@@ -24,8 +24,11 @@ import {
   LIVE_FIND_HIGHLIGHT_THROTTLE_MS,
   markProgrammaticInnerScroll,
   MAX_TOOL_OUTPUT_FIND_MARKS,
+  resolveAnchorForFindMatch,
   resolveVisibleLinesForFindMatch,
   sliceToolOutputTail,
+  sliceToolOutputWindow,
+  stepAnchorEarlier,
   TOOL_OUTPUT_REVEAL_BATCH_LINES,
 } from '../utils/toolOutputWindow';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
@@ -175,14 +178,25 @@ export function ToolCodeSection({
   const preRef = useRef<HTMLPreElement | null>(null);
   const [visibleLines, setVisibleLines] = useState(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
   const [tailPaused, setTailPaused] = useState(false);
+  const [pausedStartOffset, setPausedStartOffset] = useState<number | null>(null);
   const pendingPrependRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const pendingJumpToLatestRef = useRef(false);
 
   const tailWindow = useMemo(
-    () => (output ? sliceToolOutputTail(text, visibleLines) : null),
-    [output, text, visibleLines],
+    () => (output ? sliceToolOutputWindow(text, visibleLines, tailPaused ? pausedStartOffset : null) : null),
+    [output, text, visibleLines, tailPaused, pausedStartOffset],
   );
+  const currentStartOffsetRef = useRef(0);
+  currentStartOffsetRef.current = tailWindow?.startOffset ?? 0;
+
+  const pauseAtCurrentWindow = useCallback(() => {
+    setTailPaused(true);
+    setPausedStartOffset((prev) => (prev === null ? currentStartOffsetRef.current : prev));
+  }, []);
+
   const visibleText = tailWindow ? tailWindow.visibleText : text;
   const hiddenLineCount = tailWindow?.hiddenLineCount ?? 0;
+  const trailingHiddenLineCount = tailWindow?.trailingHiddenLineCount ?? 0;
   const trimmedQuery = findQuery.trim();
 
   const hiddenMatchCount = useMemo(() => {
@@ -198,7 +212,24 @@ export function ToolCodeSection({
       : undefined;
 
   useEffect(() => {
-    if (!output || !revealToken || !trimmedQuery) return;
+    if (!output || !revealToken || !trimmedQuery || !tailWindow) return;
+    if (tailPaused && pausedStartOffset !== null) {
+      const resolved = resolveAnchorForFindMatch(
+        text,
+        trimmedQuery,
+        tailWindow,
+        visibleLines,
+        targetInSection,
+        TOOL_OUTPUT_REVEAL_BATCH_LINES,
+      );
+      if (resolved.changed) {
+        setPausedStartOffset(resolved.nextStartOffset);
+        if (resolved.nextVisibleLines !== visibleLines) {
+          setVisibleLines(resolved.nextVisibleLines);
+        }
+      }
+      return;
+    }
     const needed = resolveVisibleLinesForFindMatch(
       text,
       trimmedQuery,
@@ -208,9 +239,13 @@ export function ToolCodeSection({
     );
     if (needed > visibleLines) {
       setVisibleLines(needed);
-      if (isLive) setTailPaused(true);
+      if (isLive) {
+        const nextWindow = sliceToolOutputTail(text, needed);
+        setTailPaused(true);
+        setPausedStartOffset(nextWindow.startOffset);
+      }
     }
-  }, [output, revealToken, targetInSection, trimmedQuery, text, visibleLines, isLive]);
+  }, [output, revealToken, targetInSection, trimmedQuery, text, visibleLines, isLive, tailPaused, pausedStartOffset, tailWindow]);
 
   const [liveHighlightText, setLiveHighlightText] = useState(visibleText);
   const lastHighlightAtRef = useRef(0);
@@ -281,6 +316,13 @@ export function ToolCodeSection({
       }
       return;
     }
+    if (pendingJumpToLatestRef.current) {
+      pendingJumpToLatestRef.current = false;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      markProgrammaticInnerScroll(el, maxTop);
+      el.scrollTop = maxTop;
+      return;
+    }
     if (!isLive || tailPaused) return;
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
     if (maxTop > 0 && Math.abs(el.scrollTop - maxTop) > 1) {
@@ -295,15 +337,16 @@ export function ToolCodeSection({
     const distFromBottom = Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
     if (distFromBottom <= INNER_TAIL_BOTTOM_EPSILON_PX) {
       setTailPaused(false);
+      setPausedStartOffset(null);
     } else if (isLive) {
-      setTailPaused(true);
+      pauseAtCurrentWindow();
     }
-  }, [isLive]);
+  }, [isLive, pauseAtCurrentWindow]);
 
   const handleWheel = useCallback((event: WheelEvent<HTMLPreElement>) => {
     clearProgrammaticInnerScroll(event.currentTarget);
-    if (event.deltaY < 0 && isLive) setTailPaused(true);
-  }, [isLive]);
+    if (event.deltaY < 0 && isLive) pauseAtCurrentWindow();
+  }, [isLive, pauseAtCurrentWindow]);
 
   const handleUserInteract = useCallback((event: SyntheticEvent<HTMLPreElement>) => {
     clearProgrammaticInnerScroll(event.currentTarget);
@@ -312,23 +355,34 @@ export function ToolCodeSection({
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLPreElement>) => {
     if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
       clearProgrammaticInnerScroll(event.currentTarget);
-      if (isLive) setTailPaused(true);
+      if (isLive) pauseAtCurrentWindow();
     } else if (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === 'End') {
       clearProgrammaticInnerScroll(event.currentTarget);
     }
-  }, [isLive]);
+  }, [isLive, pauseAtCurrentWindow]);
 
   const handleRevealEarlier = useCallback(() => {
     const el = preRef.current;
     if (el) {
       pendingPrependRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
     }
-    if (isLive) setTailPaused(true);
+    if (tailPaused || isLive) {
+      const anchor = pausedStartOffset ?? currentStartOffsetRef.current;
+      const stepped = stepAnchorEarlier(text, anchor, TOOL_OUTPUT_REVEAL_BATCH_LINES);
+      if (isLive) setTailPaused(true);
+      setPausedStartOffset(stepped.startOffset);
+      if (stepped.addedLines > 0) {
+        setVisibleLines((prev) => prev + stepped.addedLines);
+      }
+      return;
+    }
     setVisibleLines((prev) => prev + TOOL_OUTPUT_REVEAL_BATCH_LINES);
-  }, [isLive]);
+  }, [isLive, tailPaused, pausedStartOffset, text]);
 
   const handleJumpToLatest = useCallback(() => {
+    pendingJumpToLatestRef.current = true;
     setTailPaused(false);
+    setPausedStartOffset(null);
     const el = preRef.current;
     if (!el) return;
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -336,7 +390,8 @@ export function ToolCodeSection({
     el.scrollTop = maxTop;
   }, []);
 
-  const showOutputControls = output && (hiddenLineCount > 0 || (isLive && tailPaused));
+  const showJumpToLatest = tailPaused && (isLive || trailingHiddenLineCount > 0);
+  const showOutputControls = output && (hiddenLineCount > 0 || showJumpToLatest);
   const revealStep = Math.min(TOOL_OUTPUT_REVEAL_BATCH_LINES, hiddenLineCount);
 
   return (
@@ -361,7 +416,7 @@ export function ToolCodeSection({
                 </button>
               </>
             )}
-            {isLive && tailPaused && (
+            {showJumpToLatest && (
               <button
                 type="button"
                 className="ah-tool-output-jump-btn"

@@ -102,8 +102,11 @@ import {
   isProgrammaticInnerScroll,
   markProgrammaticInnerScroll,
   MAX_TOOL_OUTPUT_FIND_MARKS,
+  resolveAnchorForFindMatch,
   resolveVisibleLinesForFindMatch,
   sliceToolOutputTail,
+  sliceToolOutputWindow,
+  stepAnchorEarlier,
   TOOL_OUTPUT_REVEAL_BATCH_LINES,
 } from '../src/utils/toolOutputWindow';
 import { useOsmatChatViewportStage } from '../src/utils/useChatViewportStage';
@@ -142,6 +145,76 @@ describe('toolOutputWindow pure slicing and bounded find', () => {
     const expanded = sliceToolOutputTail(stream, DEFAULT_TOOL_OUTPUT_TAIL_LINES + TOOL_OUTPUT_REVEAL_BATCH_LINES);
     expect(expanded.hiddenLineCount).toBe(1801);
     expect(expanded.visibleText.startsWith('line 1802: ok\n')).toBe(true);
+  });
+
+  it('freezes the earliest visible line and keeps the window bounded when paused while new lines append', () => {
+    const base300 = buildLines(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
+    const initial = sliceToolOutputWindow(base300, DEFAULT_TOOL_OUTPUT_TAIL_LINES, null);
+    expect(initial.startOffset).toBe(0);
+    expect(initial.visibleText.startsWith('line 1: ok\n')).toBe(true);
+    expect(initial.trailingHiddenLineCount).toBe(0);
+
+    // Pause at startOffset = 0, then append to 301, 310, and 650 lines.
+    for (const total of [301, 310, 650]) {
+      const grown = buildLines(total);
+      const frozen = sliceToolOutputWindow(grown, DEFAULT_TOOL_OUTPUT_TAIL_LINES, initial.startOffset);
+      expect(frozen.startOffset).toBe(0);
+      expect(frozen.hiddenLineCount).toBe(0);
+      expect(frozen.trailingHiddenLineCount).toBe(total - DEFAULT_TOOL_OUTPUT_TAIL_LINES);
+      expect(frozen.totalLineCount).toBe(total);
+      expect(frozen.isTruncated).toBe(true);
+      expect(frozen.visibleText.startsWith('line 1: ok\n')).toBe(true);
+      expect(frozen.visibleText.endsWith('line 300: ok\n')).toBe(true);
+      expect(frozen.visibleText).not.toContain('line 301: ok');
+    }
+
+    // Mid-stream pause at line 201 (500 lines total), append to 550 lines.
+    const base500 = buildLines(500);
+    const midTail = sliceToolOutputWindow(base500, DEFAULT_TOOL_OUTPUT_TAIL_LINES, null);
+    expect(midTail.visibleText.startsWith('line 201: ok\n')).toBe(true);
+
+    const grown550 = buildLines(550);
+    const midFrozen = sliceToolOutputWindow(grown550, DEFAULT_TOOL_OUTPUT_TAIL_LINES, midTail.startOffset);
+    expect(midFrozen.hiddenLineCount).toBe(200);
+    expect(midFrozen.trailingHiddenLineCount).toBe(50);
+    expect(midFrozen.visibleText.startsWith('line 201: ok\n')).toBe(true);
+    expect(midFrozen.visibleText.endsWith('line 500: ok\n')).toBe(true);
+
+    // Stepping earlier while paused prepends earlier lines without shifting the end line.
+    const stepped = stepAnchorEarlier(grown550, midFrozen.startOffset, 100);
+    expect(stepped.addedLines).toBe(100);
+    const expandedFrozen = sliceToolOutputWindow(
+      grown550,
+      DEFAULT_TOOL_OUTPUT_TAIL_LINES + stepped.addedLines,
+      stepped.startOffset,
+    );
+    expect(expandedFrozen.hiddenLineCount).toBe(100);
+    expect(expandedFrozen.trailingHiddenLineCount).toBe(50);
+    expect(expandedFrozen.visibleText.startsWith('line 101: ok\n')).toBe(true);
+    expect(expandedFrozen.visibleText.endsWith('line 500: ok\n')).toBe(true);
+
+    // Resuming (anchor = null) immediately follows the latest tail.
+    const resumed = sliceToolOutputWindow(grown550, DEFAULT_TOOL_OUTPUT_TAIL_LINES, null);
+    expect(resumed.trailingHiddenLineCount).toBe(0);
+    expect(resumed.visibleText.startsWith('line 251: ok\n')).toBe(true);
+    expect(resumed.visibleText.endsWith('line 550: ok\n')).toBe(true);
+
+    // Find-in-Chat on a paused window steps earlier or unfreezes to trailing matches as needed.
+    const findText = buildLines(550, (n) => (n === 50 || n === 520 ? `line ${n}: TARGET` : `line ${n}: ok`));
+    const findAnchor = findText.indexOf('line 201: ok\n');
+    const pausedFindWin = sliceToolOutputWindow(findText, DEFAULT_TOOL_OUTPUT_TAIL_LINES, findAnchor);
+    expect(pausedFindWin.trailingHiddenLineCount).toBe(50);
+    const toEarlier = resolveAnchorForFindMatch(findText, 'TARGET', pausedFindWin, DEFAULT_TOOL_OUTPUT_TAIL_LINES, 0, 100);
+    expect(toEarlier.changed).toBe(true);
+    expect(toEarlier.nextStartOffset).toBe(0);
+    const toTrailing = resolveAnchorForFindMatch(findText, 'TARGET', pausedFindWin, DEFAULT_TOOL_OUTPUT_TAIL_LINES, 1, 100);
+    expect(toTrailing.changed).toBe(true);
+    expect(toTrailing.nextStartOffset).toBeNull();
+
+    // Invalid (non-line-boundary) anchor safely falls back to tail slicing.
+    const fallback = sliceToolOutputWindow(grown550, DEFAULT_TOOL_OUTPUT_TAIL_LINES, midTail.startOffset + 2);
+    expect(fallback.trailingHiddenLineCount).toBe(0);
+    expect(fallback.visibleText.endsWith('line 550: ok\n')).toBe(true);
   });
 
   it('caps Find-in-Chat match ranges at MAX_TOOL_OUTPUT_FIND_MARKS', () => {
@@ -578,5 +651,98 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
     expect(scrollFindMarkIntoHost(mark, host, 1)).toBe(true);
     expect(inner.scrollTop).toBe(530);
     expect(host.scrollTop).toBe(0);
+  });
+
+  it('preserves earliest visible line identity in ToolCodeSection when paused and resumes latest tail on Jump to latest', () => {
+    const harness: HookHarness = { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+    const preEl = { scrollTop: 0, scrollHeight: 1200, clientHeight: 260 };
+
+    const findNode = (
+      node: unknown,
+      predicate: (el: { type?: unknown; props?: Record<string, unknown> }) => boolean,
+    ): { type?: unknown; props?: Record<string, unknown> } | null => {
+      if (!node || typeof node !== 'object') return null;
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (predicate(el)) return el;
+      const children = el.props?.children;
+      if (Array.isArray(children)) {
+        for (const c of children) {
+          const hit = findNode(c, predicate);
+          if (hit) return hit;
+        }
+      } else if (children) {
+        return findNode(children, predicate);
+      }
+      return null;
+    };
+
+    const renderSection = (text: string, isLive = true) => {
+      activeHarness = harness;
+      harness.cursor = 0;
+      harness.pendingEffects = [];
+      let tree: ReactElement;
+      try {
+        tree = ToolCodeSection({ label: 'Output', text, output: true, isLive, isEn: true });
+        // Bind preRef (first ref slot) to our mock <pre> before flushing effects.
+        if (harness.refs[0]) harness.refs[0].current = preEl;
+        for (const eff of harness.pendingEffects) {
+          const prev = harness.effects[eff.index];
+          if (!prev || depsChanged(prev.deps, eff.deps)) {
+            prev?.cleanup?.();
+            const cleanup = eff.create();
+            harness.effects[eff.index] = { deps: eff.deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined };
+          }
+        }
+      } finally {
+        activeHarness = null;
+      }
+      return tree;
+    };
+
+    const readVisibleText = (tree: ReactElement): string => {
+      const region = findNode(tree, (el) => el.type === ScrollableCodeRegion);
+      return String(region?.props?.children ?? '');
+    };
+
+    // 1. Initial live render with 300 lines: pinned to bottom.
+    const tree300 = renderSection(buildLines(300));
+    expect(readVisibleText(tree300).startsWith('line 1: ok\n')).toBe(true);
+    expect(preEl.scrollTop).toBe(940);
+
+    // 2. User scrolls up to scrollTop = 0 and pauses tail-follow.
+    const region300 = findNode(tree300, (el) => el.type === ScrollableCodeRegion);
+    (region300?.props?.onWheel as (e: unknown) => void)?.({ deltaY: -40, currentTarget: preEl });
+    preEl.scrollTop = 0;
+    (region300?.props?.onScroll as (e: unknown) => void)?.({ currentTarget: preEl });
+
+    // 3. Stream appends to 301, 310, and 450 lines while paused: line 1 stays visible and window remains bounded.
+    for (const total of [301, 310, 450]) {
+      const pausedTree = renderSection(buildLines(total));
+      const text = readVisibleText(pausedTree);
+      expect(text.startsWith('line 1: ok\n')).toBe(true);
+      expect(text.endsWith('line 300: ok\n')).toBe(true);
+      expect(text).not.toContain('line 301: ok');
+      expect(preEl.scrollTop).toBe(0);
+      const jumpBtn = findNode(
+        pausedTree,
+        (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn',
+      );
+      expect(jumpBtn).not.toBeNull();
+    }
+
+    // 4. Clicking "Jump to latest" resumes tail-following to the newest 300 lines and pins scrollTop to bottom.
+    const paused450 = renderSection(buildLines(450));
+    const jumpBtn = findNode(
+      paused450,
+      (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn',
+    );
+    (jumpBtn?.props?.onClick as () => void)?.();
+    const resumedTree = renderSection(buildLines(450));
+    const resumedText = readVisibleText(resumedTree);
+    expect(resumedText.startsWith('line 151: ok\n')).toBe(true);
+    expect(resumedText.endsWith('line 450: ok\n')).toBe(true);
+    expect(preEl.scrollTop).toBe(940);
+
+    for (const eff of harness.effects) eff?.cleanup?.();
   });
 });

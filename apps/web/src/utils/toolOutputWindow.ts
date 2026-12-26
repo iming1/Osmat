@@ -20,6 +20,11 @@ export interface ToolOutputTailWindow {
   isTruncated: boolean;
 }
 
+export interface ToolOutputAnchorWindow extends ToolOutputTailWindow {
+  endOffset: number;
+  trailingHiddenLineCount: number;
+}
+
 export interface BoundedFindRanges {
   ranges: Array<readonly [number, number]>;
   windowStart: number;
@@ -36,6 +41,13 @@ function countNewlinesInRange(text: string, start: number, end: number): number 
     idx = found + 1;
   }
   return count;
+}
+
+function countLinesInRange(text: string, start: number, end: number): number {
+  if (start >= end) return 0;
+  const effectiveEnd = text[end - 1] === '\n' ? end - 1 : end;
+  if (effectiveEnd <= start) return 1;
+  return countNewlinesInRange(text, start, effectiveEnd) + 1;
 }
 
 /**
@@ -103,6 +115,180 @@ export function sliceToolOutputTail(
     startOffset,
     isTruncated: hiddenLineCount > 0,
   };
+}
+
+/**
+ * Slices a bounded window of at most `maxLines` lines from `text`.
+ * When `anchorStartOffset` is provided and valid (paused reading mode), freezes
+ * the window start at that line boundary so appending new output never evicts
+ * the user's current reading lines while still keeping DOM size bounded.
+ */
+export function sliceToolOutputWindow(
+  text: string,
+  maxLines = DEFAULT_TOOL_OUTPUT_TAIL_LINES,
+  anchorStartOffset?: number | null,
+): ToolOutputAnchorWindow {
+  if (!text) {
+    return {
+      visibleText: '',
+      hiddenLineCount: 0,
+      trailingHiddenLineCount: 0,
+      totalLineCount: 0,
+      startOffset: 0,
+      endOffset: 0,
+      isTruncated: false,
+    };
+  }
+  const hasValidAnchor =
+    typeof anchorStartOffset === 'number' &&
+    Number.isFinite(anchorStartOffset) &&
+    anchorStartOffset >= 0 &&
+    anchorStartOffset < text.length &&
+    (anchorStartOffset === 0 || text[anchorStartOffset - 1] === '\n');
+
+  if (!hasValidAnchor) {
+    const tail = sliceToolOutputTail(text, maxLines);
+    return {
+      ...tail,
+      endOffset: text.length,
+      trailingHiddenLineCount: 0,
+    };
+  }
+
+  const startOffset = Math.floor(anchorStartOffset);
+  const safeMax = Math.max(1, Math.floor(maxLines));
+  let seenLines = 0;
+  let cursor = startOffset;
+  let endOffset = text.length;
+  while (cursor < text.length) {
+    const nl = text.indexOf('\n', cursor);
+    seenLines += 1;
+    if (nl === -1) {
+      endOffset = text.length;
+      break;
+    }
+    if (seenLines >= safeMax) {
+      endOffset = nl + 1;
+      break;
+    }
+    cursor = nl + 1;
+  }
+
+  const hiddenLineCount = startOffset > 0 ? countNewlinesInRange(text, 0, startOffset) : 0;
+  const trailingHiddenLineCount = countLinesInRange(text, endOffset, text.length);
+  return {
+    visibleText: startOffset === 0 && endOffset === text.length ? text : text.slice(startOffset, endOffset),
+    hiddenLineCount,
+    trailingHiddenLineCount,
+    totalLineCount: hiddenLineCount + seenLines + trailingHiddenLineCount,
+    startOffset,
+    endOffset,
+    isTruncated: hiddenLineCount > 0 || trailingHiddenLineCount > 0,
+  };
+}
+
+/**
+ * Moves a frozen reading anchor backward by up to `stepLines` lines.
+ */
+export function stepAnchorEarlier(
+  text: string,
+  currentStartOffset: number,
+  stepLines = TOOL_OUTPUT_REVEAL_BATCH_LINES,
+): { startOffset: number; addedLines: number } {
+  const safeStart = Math.max(0, Math.min(text.length, Math.floor(currentStartOffset)));
+  const safeStep = Math.max(1, Math.floor(stepLines));
+  if (safeStart === 0) return { startOffset: 0, addedLines: 0 };
+  let addedLines = 0;
+  let cursor = safeStart - 1;
+  if (text[cursor] === '\n') cursor -= 1;
+  let nextStart = 0;
+  while (addedLines < safeStep) {
+    if (cursor < 0) {
+      addedLines += 1;
+      nextStart = 0;
+      break;
+    }
+    const nl = text.lastIndexOf('\n', cursor);
+    addedLines += 1;
+    if (nl === -1) {
+      nextStart = 0;
+      break;
+    }
+    if (addedLines >= safeStep) {
+      nextStart = nl + 1;
+      break;
+    }
+    cursor = nl - 1;
+  }
+  return { startOffset: nextStart, addedLines };
+}
+
+/**
+ * Resolves how a frozen paused window should adjust when Find-in-Chat activates
+ * a match before `startOffset` or after `endOffset`.
+ */
+export function resolveAnchorForFindMatch(
+  text: string,
+  query: string,
+  currentWindow: ToolOutputAnchorWindow,
+  currentVisibleLines: number,
+  targetMatchIndex?: number,
+  batchSize = TOOL_OUTPUT_REVEAL_BATCH_LINES,
+): { nextStartOffset: number | null; nextVisibleLines: number; changed: boolean } {
+  const q = query.trim();
+  if (!text || !q || (targetMatchIndex !== undefined && targetMatchIndex < 0)) {
+    return { nextStartOffset: currentWindow.startOffset, nextVisibleLines: currentVisibleLines, changed: false };
+  }
+
+  let hiddenMatchCount = 0;
+  let earlierTargetOffset = -1;
+  if (currentWindow.startOffset > 0) {
+    const hiddenPrefix = text.slice(0, currentWindow.startOffset);
+    forEachChatFindMatch(hiddenPrefix, q, (start) => {
+      if (targetMatchIndex === undefined) {
+        if (earlierTargetOffset === -1) earlierTargetOffset = start;
+      } else if (hiddenMatchCount === targetMatchIndex) {
+        earlierTargetOffset = start;
+      }
+      hiddenMatchCount += 1;
+    });
+  }
+
+  if (earlierTargetOffset >= 0) {
+    const lineStart = earlierTargetOffset === 0 ? 0 : text.lastIndexOf('\n', earlierTargetOffset - 1) + 1;
+    const linesNeeded = countLinesInRange(text, lineStart, currentWindow.startOffset);
+    const safeBatch = Math.max(1, Math.floor(batchSize));
+    const batches = Math.max(1, Math.ceil(linesNeeded / safeBatch));
+    const stepped = stepAnchorEarlier(text, currentWindow.startOffset, batches * safeBatch);
+    return {
+      nextStartOffset: stepped.startOffset,
+      nextVisibleLines: currentVisibleLines + stepped.addedLines,
+      changed: stepped.startOffset !== currentWindow.startOffset || stepped.addedLines > 0,
+    };
+  }
+
+  if (currentWindow.trailingHiddenLineCount > 0 && targetMatchIndex !== undefined) {
+    let visibleMatchCount = 0;
+    forEachChatFindMatch(currentWindow.visibleText, q, () => {
+      visibleMatchCount += 1;
+    });
+    if (targetMatchIndex >= hiddenMatchCount + visibleMatchCount) {
+      const nextVisibleLines = resolveVisibleLinesForFindMatch(
+        text,
+        q,
+        currentVisibleLines,
+        targetMatchIndex,
+        batchSize,
+      );
+      return {
+        nextStartOffset: null,
+        nextVisibleLines,
+        changed: true,
+      };
+    }
+  }
+
+  return { nextStartOffset: currentWindow.startOffset, nextVisibleLines: currentVisibleLines, changed: false };
 }
 
 /**
