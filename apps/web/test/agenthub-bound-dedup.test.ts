@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildAgentHubSidebarModel } from '../src/lib/agenthubSessionTree';
+import {
+  buildAgentHubSidebarModel,
+  hostGenerationRank,
+  resolveCandidateConnectPlan,
+} from '../src/lib/agenthubSessionTree';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteFold';
 
 const RUNNER: RemoteRunnerInfo = {
@@ -127,5 +131,86 @@ describe('buildAgentHubSidebarModel bound session deduplication priority', () =>
     const tieB = makeSession({ hubSessionId: 'hub-b', lastActivityAtMs: 2000 });
     expect(runDedup([tieA, tieB]).items[0]?.hubSessionId).toBe('hub-a');
     expect(runDedup([tieB, tieA]).items[0]?.hubSessionId).toBe('hub-a');
+  });
+
+  it('ranks hostGeneration first (match=2 > blank=1 > mismatch=0) and aligns sidebar with resolveCandidateConnectPlan', () => {
+    expect(hostGenerationRank('gen-2', 'gen-2')).toBe(2);
+    expect(hostGenerationRank(' gen-2 ', 'gen-2')).toBe(2);
+    expect(hostGenerationRank('gen-2', '')).toBe(1);
+    expect(hostGenerationRank('', 'gen-1')).toBe(1);
+    expect(hostGenerationRank(undefined, undefined)).toBe(1);
+    expect(hostGenerationRank('gen-2', 'gen-1')).toBe(0);
+
+    const pid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const restartedRunner: RemoteRunnerInfo = {
+      ...RUNNER,
+      hostGeneration: 'gen-2',
+      candidates: [
+        {
+          providerSessionId: pid,
+          provider: 'codex',
+          title: 'Active thread',
+          workspacePath: '/ws/app',
+          executionState: 'idle',
+          lastActivityAtMs: 2000,
+        },
+      ],
+    };
+    const staleNewer = makeSession({
+      hubSessionId: 'hub-stale-gen1',
+      providerSessionId: pid,
+      hostGeneration: 'gen-1',
+      controlConnected: true,
+      executionState: 'running',
+      lastActivityAtMs: 9000,
+    });
+    const currentOlder = makeSession({
+      hubSessionId: 'hub-current-gen2',
+      providerSessionId: pid,
+      hostGeneration: 'gen-2',
+      controlConnected: false,
+      executionState: 'idle',
+      lastActivityAtMs: 5000,
+    });
+    const blankGen = makeSession({
+      hubSessionId: 'hub-blank-gen',
+      providerSessionId: pid,
+      hostGeneration: '',
+      controlConnected: false,
+      executionState: 'idle',
+      lastActivityAtMs: 7000,
+    });
+
+    for (const ordered of [[staleNewer, currentOlder], [currentOlder, staleNewer]]) {
+      const model = buildAgentHubSidebarModel({
+        runners: [restartedRunner],
+        sessions: ordered,
+        selectedRunnerId: 'ws-1',
+        selectedAgentId: 'all',
+        searchQuery: '',
+        pendingCountForSession: () => 0,
+      });
+      const plan = resolveCandidateConnectPlan({
+        runner: restartedRunner,
+        candidate: restartedRunner.candidates![0]!,
+        sessions: ordered,
+        makeFallbackHubId: () => 'fallback-hub',
+      });
+      expect(model.items).toHaveLength(1);
+      expect(model.items[0]?.hubSessionId).toBe('hub-current-gen2');
+      expect(plan).toEqual({ kind: 'existing', hubSessionId: 'hub-current-gen2' });
+    }
+
+    for (const ordered of [[staleNewer, blankGen], [blankGen, staleNewer]]) {
+      const model = buildAgentHubSidebarModel({
+        runners: [restartedRunner],
+        sessions: ordered,
+        selectedRunnerId: 'ws-1',
+        selectedAgentId: 'all',
+        searchQuery: '',
+        pendingCountForSession: () => 0,
+      });
+      expect(model.items[0]?.hubSessionId).toBe('hub-blank-gen');
+    }
   });
 });

@@ -696,4 +696,93 @@ describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regres
   it('keeps unified control strip danger contrast >= 4.5:1, glass exclusion, and focus-ring clearance', () => {
     assertControlStripCssAccessibilityAndGlass();
   });
+
+  it('preserves desktopActive, write exclusivity, and preview-only routing across all waiting desktop states', () => {
+    const waitingStates = ['awaiting_permission', 'waiting_approval', 'awaiting_input', 'waiting_input'] as const;
+    const pid = '11111111-2222-4333-8444-555555555555';
+
+    for (const state of waitingStates) {
+      const runner: RemoteRunnerInfo = {
+        id: 'ws-wait',
+        deviceName: 'Studio-PC',
+        online: true,
+        hostGeneration: 'gen-2',
+        workspaces: ['/ws/app'],
+        workspaceLabels: { '/ws/app': 'App' },
+        remoteFsSupported: false,
+        candidates: [
+          {
+            providerSessionId: pid,
+            provider: 'codex',
+            title: 'Desktop waiting thread',
+            workspacePath: '/ws/app',
+            executionState: state,
+            lastActivityAtMs: 2000,
+            resumable: true,
+          },
+        ],
+      };
+      const bound: RemoteSessionInfo = {
+        runnerId: 'ws-wait',
+        hubSessionId: `hub-${state}`,
+        providerSessionId: pid,
+        title: 'Desktop waiting thread',
+        agent: 'codex',
+        workspacePath: '/ws/app',
+        online: true,
+        controlConnected: false,
+        executionState: state,
+        hostGeneration: 'gen-2',
+        desktopActive: true,
+        lastActivityAtMs: 2000,
+      };
+
+      const [enriched] = enrichSessionsWithRunners([bound], [runner]);
+      expect(enriched?.executionState).toBe(state);
+      expect(enriched?.desktopActive).toBe(true);
+
+      const view = resolveCodexControlView({
+        session: enriched!,
+        runner,
+        sessions: [enriched!],
+        controlPhase: 'readonly',
+        browserOnline: true,
+        fromCache: false,
+        isEn: false,
+        waiting: true,
+        isRemoteRunning: false,
+        releasing: false,
+        hasQueued: false,
+        hasPendingOptimisticPrompt: false,
+        cmdBusy: false,
+        controlPending: false,
+        controlNotice: '',
+        controlReleased: false,
+      });
+      expect(view.desktopOccupied).toBe(true);
+      expect(view.interventionsBlocked).toBe(true);
+      expect(view.canEnqueuePrompt).toBe(false);
+      expect(view.slimStatusNote).toBe('Codex 桌面端占用中');
+
+      const plan = resolveCandidateConnectPlan({
+        runner,
+        candidate: runner.candidates![0]!,
+        sessions: [],
+        makeFallbackHubId: () => 'fallback-hub',
+      });
+      expect(plan.kind).toBe('connect');
+      expect(plan.mode).toBe('preview');
+
+      const sidebar = buildAgentHubSidebarModel({
+        runners: [runner],
+        sessions: [],
+        selectedRunnerId: 'ws-wait',
+        selectedAgentId: 'all',
+        searchQuery: '',
+        pendingCountForSession: () => 0,
+      });
+      expect(sidebar.items[0]?.desktopActive).toBe(true);
+      expect(sidebar.items[0]?.status.dotClass).toBe('waiting');
+    }
+  });
 });
