@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 同步跨标签页 `osmat-gateway-base` 网关切换事件并延后冷启动未水合账号比对：`useProductStore` 与 `useAgentHubEndpoint` 在 `useEffect` 中监听 `window` `storage` 事件（含清空存储），跨标签页切换网关时自动重置网关态、刷新 bootstrap 并重绑远端 SSE 流，且不回写冗余 `localStorage`；`writeCache` 写入 `osmat.v25.agenthub-snapshot-cache` 前校验当前实时网关哈希，阻断切换竞态期缓存污染；冷启动 settings 尚未水合（`account === undefined`）且网关哈希一致时保留热缓存与 `activeTarget`，匹配账号水合零次重置，真实切换账号或登出仍单次重置连接。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
