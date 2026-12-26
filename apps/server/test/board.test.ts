@@ -2,7 +2,7 @@
  * Task board rules and the real agent loop behind a card (`board.test.ts`).
  * Author: Tanner
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,34 @@ function harness() {
 const columns = (service: BoardService) => Object.fromEntries(service.get().cards.map((card) => [card.title, card.column]));
 
 describe('BoardService', () => {
+  it('does not change cards, start work or abort a run when a write fails', async () => {
+    const h = harness();
+    const service = h.open();
+    const [card] = service.add([{ title: 'only' }]);
+    const path = join(dir, 'board.json');
+    const block = () => { renameSync(path, path + '.bak'); mkdirSync(path); };
+    const unblock = () => { rmSync(path, { recursive: true }); renameSync(path + '.bak', path); };
+    block();
+    expect(() => service.setParallel(1)).toThrow();
+    expect(() => service.add([{ title: 'two' }])).toThrow();
+    expect(() => service.update(card!.id, { title: 'edited' })).toThrow();
+    expect(() => service.run(card!.id)).toThrow();
+    service.tick();
+    expect(h.started).toHaveLength(0);
+    expect(service.get()).toEqual({ parallel: 0, cards: [card] });
+    unblock();
+    service.run(card!.id);
+    expect(h.started).toHaveLength(1);
+    block();
+    expect(() => service.move(card!.id, 'done')).toThrow();
+    expect(() => service.remove(card!.id)).toThrow();
+    expect(h.running.size).toBe(1);
+    unblock();
+    await h.finish('s-only');
+    service.dispose();
+    expect(h.open().get().cards).toMatchObject([{ id: card!.id, column: 'review', lastReply: '好了' }]);
+  });
+
   it('runs a card, waits for review, and continues the same conversation', async () => {
     const h = harness();
     const service = h.open();

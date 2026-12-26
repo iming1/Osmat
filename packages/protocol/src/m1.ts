@@ -118,6 +118,8 @@ export interface WireUserMessage {
   role: 'user';
   content: string;
   images?: WireImageAttachment[];
+  /** Local queue receipt, stripped before model dispatch. */
+  steerId?: string;
 }
 
 export type WireConversationMessage =

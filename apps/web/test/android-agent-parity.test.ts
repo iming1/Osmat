@@ -518,7 +518,7 @@ describe('@osmat/web android-standalone Agent v2.6.5 parity', () => {
     expect(toolsHtml).not.toContain('glob_files');
   });
 
-  it('preserves pre-truncation history and parallel tool_result lineage during android-standalone truncate-and-rerun streaming', async () => {
+  it('edits an Android turn on a new branch, retaining the source and parallel tool_result lineage', async () => {
     const storage = createMockStorage();
     (globalThis as { window?: unknown }).window = {
       location: { hostname: '127.0.0.1', protocol: 'http:', port: '4391', pathname: '/', search: '', hash: '' },
@@ -529,29 +529,31 @@ describe('@osmat/web android-standalone Agent v2.6.5 parity', () => {
       OsmatAndroidBridge: { getLoopbackToken: () => 'tok_trunc_live' },
     };
 
-    const truncatedServerRec = {
-      id: 'sess_tr_1', title: 'TruncTest', modelId: 'cloud/group/codex-business-fast',
+    const branchRecord = {
+      id: 'branch', title: 'Retry', modelId: 'cloud/group/codex-business-fast',
       entries: [
         { id: 'u1', parentId: null, timestamp: '2026-12-10T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Turn 1' },
         { id: 'a1', parentId: 'u1', timestamp: '2026-12-10T00:00:01Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Reply 1' },
       ],
     };
     let liveBranchDuringStream: string[] = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.endsWith('/v1/android/status')) return makeJsonResponse({ ok: true, version: '2.6.5', terminal: { ready: true, engine: 'posix', workspaceRoot: '/ws' }, config: {} });
-      if (url.endsWith('/v1/sessions')) return makeJsonResponse({ ok: true, sessions: [truncatedServerRec] });
+      if (url.endsWith('/v1/sessions')) return makeJsonResponse({ ok: true, sessions: [] });
       if (url.endsWith('/v1/memory')) return makeJsonResponse({ ok: true, memoryMd: '', userMd: '' });
       if (url.endsWith('/v1/models/probe')) return makeJsonResponse({ ok: true, models: [] });
-      if (url.endsWith('/v1/sessions/sess_tr_1/truncate')) return makeJsonResponse({ ok: true, session: truncatedServerRec });
+      if (init?.method === 'POST') requests.push({ url, body: JSON.parse(String(init.body)) });
+      if (url.endsWith('/v1/sessions/sess_tr_1/branch')) return makeJsonResponse({ ok: true, session: branchRecord });
       if (url.endsWith('/v1/runs/stream')) {
         return makeSseResponse([
-          'event: tool_start\ndata: {"runId":"r_tr","sessionId":"sess_tr_1","turn":1,"toolCallId":"tc_1","name":"exec_shell","input":{"command":"echo 1"}}\n\n',
-          'event: tool_start\ndata: {"runId":"r_tr","sessionId":"sess_tr_1","turn":1,"toolCallId":"tc_2","name":"exec_shell","input":{"command":"echo 2"}}\n\n',
-          'event: tool_end\ndata: {"runId":"r_tr","sessionId":"sess_tr_1","turn":1,"toolCallId":"tc_1","name":"exec_shell","ok":true,"status":"completed","output":"1"}\n\n',
-          'event: tool_end\ndata: {"runId":"r_tr","sessionId":"sess_tr_1","turn":1,"toolCallId":"tc_2","name":"exec_shell","ok":true,"status":"completed","output":"2"}\n\n',
-          'event: text_delta\ndata: {"runId":"r_tr","sessionId":"sess_tr_1","turn":2,"delta":"Edited reply"}\n\n',
-          'event: run_done\ndata: {"ok":true,"runId":"r_tr","sessionId":"sess_tr_1","modelId":"cloud/group/codex-business-fast","turns":2,"text":"Edited reply","todos":[]}\n\n',
+          'event: tool_start\ndata: {"runId":"r_tr","sessionId":"branch","turn":1,"toolCallId":"tc_1","name":"exec_shell","input":{"command":"echo 1"}}\n\n',
+          'event: tool_start\ndata: {"runId":"r_tr","sessionId":"branch","turn":1,"toolCallId":"tc_2","name":"exec_shell","input":{"command":"echo 2"}}\n\n',
+          'event: tool_end\ndata: {"runId":"r_tr","sessionId":"branch","turn":1,"toolCallId":"tc_1","name":"exec_shell","ok":true,"status":"completed","output":"1"}\n\n',
+          'event: tool_end\ndata: {"runId":"r_tr","sessionId":"branch","turn":1,"toolCallId":"tc_2","name":"exec_shell","ok":true,"status":"completed","output":"2"}\n\n',
+          'event: text_delta\ndata: {"runId":"r_tr","sessionId":"branch","turn":2,"delta":"Edited reply"}\n\n',
+          'event: run_done\ndata: {"ok":true,"runId":"r_tr","sessionId":"branch","modelId":"cloud/group/codex-business-fast","turns":2,"text":"Edited reply","todos":[]}\n\n',
         ]);
       }
       if (url.endsWith('/v1/sessions/sess_tr_1')) return makeJsonResponse({ ok: false }, 404);
@@ -581,7 +583,7 @@ describe('@osmat/web android-standalone Agent v2.6.5 parity', () => {
       pendingApproval: null, pendingApprovals: [], setPendingApprovals: vi.fn(), setActivePageState: vi.fn(),
       setSessions: (updater) => {
         sessionsState = typeof updater === 'function' ? updater(sessionsState) : updater;
-        const cur = sessionsState[0];
+        const cur = sessionsState.find((session) => session.sessionId === 'branch');
         if (cur) liveBranchDuringStream = getSessionActiveBranchEntries(cur.entries, cur.activeLeafId).map((e) => e.id);
       },
       setStreamingRun: vi.fn(), setLastRunAborted: vi.fn(), setQueuedBySession: vi.fn(),
@@ -594,14 +596,23 @@ describe('@osmat/web android-standalone Agent v2.6.5 parity', () => {
       sendPromptRef: { current: async () => false },
     };
 
-    let capturedSend: ProductRunActionsDeps['sendPromptRef']['current'] | null = null;
+    let edit!: ReturnType<typeof useProductRunActions>['editUserEntryAndRerun'];
+    let finished!: Promise<boolean>;
     function Harness() {
       const actions = useProductRunActions(deps);
-      capturedSend = actions.sendPrompt;
+      deps.sendPromptRef.current = (...args) => (finished = actions.sendPrompt(...args));
+      edit = actions.editUserEntryAndRerun;
       return null;
     }
     renderToStaticMarkup(createElement(Harness));
-    await capturedSend!('Edited Turn 2', 'sess_tr_1', { truncateBeforeEntryId: 'u2' });
+    expect(await edit('u2', 'Edited Turn 2')).toBe(true);
+    await finished;
+    expect(requests.some(({ url }) => url.endsWith('/truncate'))).toBe(false);
+    expect(requests.find(({ url }) => url.endsWith('/branch'))?.body).toEqual({ beforeEntryId: 'u2' });
+    const sent = requests.find(({ url }) => url.endsWith('/runs/stream'))?.body;
+    expect(sent?.sessionId).toBe('branch');
+    expect(sent).not.toHaveProperty('truncateBeforeEntryId');
+    expect(sessionsState.find((s) => s.sessionId === 'sess_tr_1')?.entries.map((e) => e.id)).toEqual(['u1', 'a1', 'u2', 'a2']);
 
     expect(liveBranchDuringStream).toContain('u1');
     expect(liveBranchDuringStream).toContain('a1');
@@ -609,7 +620,8 @@ describe('@osmat/web android-standalone Agent v2.6.5 parity', () => {
     expect(liveBranchDuringStream).not.toContain('a2');
     expect(liveBranchDuringStream).toContain('tc_1_res');
     expect(liveBranchDuringStream).toContain('tc_2_res');
-    const finalBranch = getSessionActiveBranchEntries(sessionsState[0]!.entries, sessionsState[0]!.activeLeafId);
+    const branch = sessionsState.find((s) => s.sessionId === 'branch')!;
+    const finalBranch = getSessionActiveBranchEntries(branch.entries, branch.activeLeafId);
     expect(finalBranch.some((e) => e.kind === 'assistant' && e.content === 'Edited reply')).toBe(true);
   });
 

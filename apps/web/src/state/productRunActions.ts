@@ -22,12 +22,12 @@ import type {
 import { resolveRunModelAndEffort } from './composerPreferences';
 import { clearSessionRunUsage, getComposerText, setComposerTextValue, setStreamingDeltaSnapshot } from './ephemeralStores';
 import {
-  getSessionActiveBranchEntries, knownSessionEntryCount,
+  createQueuedFollowUpItem, getSessionActiveBranchEntries, knownSessionEntryCount,
   resolveAttachmentScopeKey, resolveSubmittedUserParentId, settleSessionQueue,
 } from './productSessionTree';
 import { settlePostRunSession } from './productRunReconciliation';
 import {
-  createProductSession, fetchProductJson, fetchProductSession, getActiveConnectionInfo,
+  branchProductSession, createProductSession, fetchProductJson, fetchProductSession, getActiveConnectionInfo,
   resolveHubApiUrl, resolveProductApprovalDetailed, sortSessionsList,
 } from './productApiClient';
 import {
@@ -162,10 +162,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
           activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
           deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
           setCheckpoints, setCompiledPrompt, setPendingApprovals, pushToast, onOpenModelSettings,
+          onSteerApplied: (sid, runId, ids) => {
+            for (const item of queuedBySessionRef.current[sid] ?? []) {
+              if (item.steerRunId === runId && ids.includes(item.id)) removeQueuedPrompt(item.id);
+            }
+          },
         },
         ctx,
       ),
-    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, onOpenModelSettings, promptCompileSeqRef, pushToast, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
+    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
   );
 
   // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.
@@ -182,7 +187,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     queuedBySessionRef.current = queues;
     setQueuedBySession(queues);
     if (next) void sendPromptRef.current(next.text, next.sessionId, { images: next.images, queuedId: next.id });
-  }, [queuedBySessionRef, runEpochRef, sendPromptRef, streamingRunRef]);
+  }, [queuedBySessionRef, runEpochRef, sendPromptRef, setQueuedBySession, streamingRunRef]);
 
   const sendPrompt = useCallback(async (
     overrideText?: string,
@@ -228,7 +233,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     let sid = initialSid;
     let myEpoch = 0;
     let runId = '';
-    let backendAlreadyTruncated = false;
+    let retryBranch: PersistentChatSession | undefined;
+    const truncateBefore = connectionMode === 'android-standalone' ? undefined : opts?.truncateBeforeEntryId;
     let fallbackMode: ResolvedHarnessMode = 'pi-sovereign';
     let userEntry!: SessionTreeEntry;
     let preRunEntryIds = new Set<string>();
@@ -238,7 +244,20 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
 
     const entryEpoch = runEpochRef.current;
     try {
-      if (!sid) {
+      if (sid && connectionMode === 'android-standalone' && opts?.truncateBeforeEntryId) {
+        const current = () => runEpochRef.current === entryEpoch && !deletedSessionIdsRef.current.has(initialSid);
+        const branch = await branchProductSession(sid, { beforeEntryId: opts.truncateBeforeEntryId }, null, current);
+        if (!current()) return false;
+        if (!branch) {
+          pushToast(getActiveStoreMessages().toastBranchCreateFailed);
+          return false;
+        }
+        setSessions((prev) => sortSessionsList([branch, ...prev.filter((s) => s.sessionId !== branch.sessionId)]));
+        if (activeSessionIdRef.current !== initialSid || streamingRunRef.current) return false;
+        retryBranch = branch;
+        sid = branch.sessionId;
+        setActiveSessionId(sid);
+      } else if (!sid) {
         const created = await createProductSession({
           title: autoTitle, workspacePath: selectedWorkspacePath || undefined,
           agentId: selectedAgentId || 'osmat', strengthProfile,
@@ -264,18 +283,17 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       }
 
       let truncatedSessionTodos: PersistentChatSession['todos'] | undefined;
-      if (opts?.truncateBeforeEntryId) {
+      if (truncateBefore) {
         const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
         if (connectionMode !== 'server-hub') {
-          const truncated = await truncateProductSessionEntries(base, connectionMode, sid, { beforeEntryId: opts.truncateBeforeEntryId });
+          const truncated = await truncateProductSessionEntries(base, connectionMode, sid, { beforeEntryId: truncateBefore });
           if (runEpochRef.current !== entryEpoch) return false;
-          backendAlreadyTruncated = connectionMode === 'android-standalone' && truncated !== null;
           if (truncated) truncatedSessionTodos = truncated.todos;
         }
         setSessions((prev) =>
           prev.map((s) => {
             if (s.sessionId !== sid) return s;
-            const pruned = truncateSessionTreeEntries(s.entries, { beforeEntryId: opts.truncateBeforeEntryId });
+            const pruned = truncateSessionTreeEntries(s.entries, { beforeEntryId: truncateBefore });
             if (!pruned) return s;
             const nextTodos =
               truncatedSessionTodos ??
@@ -300,15 +318,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       setPromptSuggestion(undefined);
       runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const nowIso = new Date().toISOString();
-      const curSession = sessionsRef.current.find((s) => s.sessionId === sid);
+      const curSession = retryBranch ?? sessionsRef.current.find((s) => s.sessionId === sid);
       const baseEntries = curSession?.entries ?? [];
       preRunEntryIds = new Set(baseEntries.map((e) => e.id));
       const rawBranch = curSession ? getSessionActiveBranchEntries(baseEntries, curSession.activeLeafId) : [];
       const activeBranchEntries = (() => {
-        if (!opts?.truncateBeforeEntryId) return rawBranch;
-        const bCut = rawBranch.findIndex((e) => e.id === opts.truncateBeforeEntryId);
+        if (!truncateBefore) return rawBranch;
+        const bCut = rawBranch.findIndex((e) => e.id === truncateBefore);
         if (bCut >= 0) return rawBranch.slice(0, bCut);
-        const pruned = truncateSessionTreeEntries(baseEntries, { beforeEntryId: opts.truncateBeforeEntryId });
+        const pruned = truncateSessionTreeEntries(baseEntries, { beforeEntryId: truncateBefore });
         return pruned ? getSessionActiveBranchEntries(pruned.entries, pruned.activeLeafId) : rawBranch;
       })();
       fallbackMode = toResolvedMode(harnessMode, strengthProfile);
@@ -344,10 +362,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       runSettledPromise = new Promise<void>((r) => { resolveRunSettled = r; });
       activeRunSettledRef.current = runSettledPromise;
       const initialRunTodos = (() => {
-        if (!opts?.truncateBeforeEntryId) return curSession?.todos ?? [];
+        if (!truncateBefore) return curSession?.todos ?? [];
         if (truncatedSessionTodos) return truncatedSessionTodos;
         if (!curSession) return [];
-        const pruned = truncateSessionTreeEntries(baseEntries, { beforeEntryId: opts.truncateBeforeEntryId });
+        const pruned = truncateSessionTreeEntries(baseEntries, { beforeEntryId: truncateBefore });
         if (!pruned) return curSession.todos;
         return hasTodoWriteEntries(baseEntries)
           ? resolveBranchTodos(pruned.entries, pruned.activeLeafId, [])
@@ -369,7 +387,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       startingRunRef.current = false;
     }
 
-    const targetSession = sessionsRef.current.find((s) => s.sessionId === sid);
+    const targetSession = retryBranch ?? sessionsRef.current.find((s) => s.sessionId === sid);
     const { modelId: runModelId, effort: runEffort } = resolveRunModelAndEffort({
       models, sessionModelId: opts?.modelId?.trim() || targetSession?.modelId, sessionEffort: targetSession?.effort,
       selectedModelId, effortLevel, fallbackModelId: settings.defaultModelId,
@@ -403,7 +421,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: runModelId, ...(opts?.persistModel !== undefined ? { persistModel: opts.persistModel } : {}),
         agentId: runAgentId, workspacePath: runWsPath, strengthProfile: runProfile,
         harnessMode: runHarness, permissionPolicy, executionPlane: runPlane, effort: runEffort,
-        ...(!backendAlreadyTruncated && opts?.truncateBeforeEntryId ? { truncateBeforeEntryId: opts.truncateBeforeEntryId } : {}),
+        ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
@@ -486,6 +504,11 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const live = activeRuns.find((r) => r.sessionId === cleanId && !r.finished);
     if (!live) {
       clearSessionApproval(cleanId);
+      if (queuedBySessionRef.current[cleanId]?.some(item => item.steerRunId && !item.paused)) {
+        const { queues } = settleSessionQueue(queuedBySessionRef.current, cleanId, true);
+        queuedBySessionRef.current = queues;
+        setQueuedBySession(queues);
+      }
       return false;
     }
     if (live.pendingApproval) {
@@ -601,7 +624,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   }, [
     activeSessionIdRef, approvalSnapshotRef, clearRunApproval, clearSessionApproval, connectionMode, createStreamEventProcessor, deletedSessionIdsRef, dequeueAndSendNext, executionPlane, harnessMode, pushToast,
     fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setPendingApprovals, setSessions,
-    setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef,
+    queuedBySessionRef, setQueuedBySession, setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef,
   ]);
 
   const steerActiveRun = useCallback(async (
@@ -622,18 +645,30 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         onAccepted: opts?.onAccepted,
       });
     }
+    const sid = cur.sessionId;
+    if (opts?.targetSessionId && opts.targetSessionId !== sid) return false;
+    const items = queuedBySessionRef.current[sid] ?? [];
+    const item = queuedId ? items.find((entry) => entry.id === queuedId) : createQueuedFollowUpItem(sid, clean, images);
+    if (!item || (item.steerRunId && !item.paused)) return false;
+    // Register before POST: the stream receipt can arrive before the HTTP response.
+    const pending = { ...item, paused: false, steerRunId: cur.runId };
+    const next = queuedId ? items.map(entry => entry === item ? pending : entry) : [...items, pending];
+    queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: next };
+    setQueuedBySession(queuedBySessionRef.current);
+    const epoch = runEpochRef.current;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
     const work = (async (): Promise<boolean> => {
-      const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images).catch(() => false);
-      if (ok) {
-        if (queuedId) removeQueuedPrompt(queuedId);
+      const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id);
+      if (epoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sid)) return false;
+      if (ok !== false || !queuedBySessionRef.current[sid]?.includes(pending)) {
         opts?.onAccepted?.();
         return true;
       }
-      if (!queuedId) {
-        enqueuePrompt(clean, cur.sessionId, images);
-        opts?.onAccepted?.();
-      }
+      // An explicit rejection can fall back to the normal queue.
+      const restored = queuedBySessionRef.current[sid]!.map(entry => entry === pending ? item : entry);
+      queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: restored };
+      setQueuedBySession(queuedBySessionRef.current);
+      if (!queuedId) opts?.onAccepted?.();
       pushToast(getActiveStoreMessages().toastSteerKeptInQueue);
       return !queuedId;
     })();
@@ -643,7 +678,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     } finally {
       if (promoting.current === work) promoting.current = null;
     }
-  }, [activeSessionIdRef, connectionMode, enqueuePrompt, pushToast, removeQueuedPrompt, sendPromptRef, streamingRunRef]);
+  }, [activeSessionIdRef, connectionMode, deletedSessionIdsRef, pushToast, queuedBySessionRef, runEpochRef, sendPromptRef, setQueuedBySession, streamingRunRef]);
 
   const abortRun = useCallback(async () => {
     const cur = streamingRunRef.current;

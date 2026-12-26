@@ -4,7 +4,7 @@
  * Author: Tanner
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type {
   ArbiterWriteCheckResult,
@@ -21,6 +21,7 @@ import {
   evaluateWriteScope,
 } from '@osmat/harness';
 import type { SqliteDatabaseLike, SqliteStatementLike } from './product-sqlite-schema.js';
+import { safeRealpath } from './workspace-fs-helpers.js';
 
 const stmtCacheByDb = new WeakMap<SqliteDatabaseLike, Map<string, SqliteStatementLike>>();
 
@@ -52,10 +53,7 @@ export function normalizeWorkspacePath(rawPath?: string | null): string {
   const trimmed = rawPath?.trim();
   if (!trimmed) return '';
   const abs = resolve(trimmed);
-  let real = abs;
-  try {
-    if (existsSync(abs)) real = realpathSync(abs);
-  } catch { /* fallback to abs */ }
+  const real = safeRealpath(abs) ?? abs;
   const slashed = real.replaceAll('\\', '/');
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
 }
@@ -66,10 +64,7 @@ export function normalizeWorkspacePath(rawPath?: string | null): string {
  */
 export function resolveCanonicalRepoIdentity(rawPath: string): RepoIdentity {
   const abs = resolve(rawPath);
-  let real = abs;
-  try {
-    if (existsSync(abs)) real = realpathSync(abs);
-  } catch { /* fallback to abs */ }
+  const real = safeRealpath(abs) ?? abs;
 
   let cursor = real;
   let gitCommonRoot: string | null = null;
@@ -108,10 +103,7 @@ export function resolveCanonicalRepoIdentity(rawPath: string): RepoIdentity {
   }
 
   const repoRoot = gitCommonRoot ?? real;
-  let canonicalRoot = repoRoot;
-  try {
-    if (existsSync(repoRoot)) canonicalRoot = realpathSync(repoRoot);
-  } catch { /* fallback */ }
+  const canonicalRoot = safeRealpath(repoRoot) ?? repoRoot;
   const normalizedForHash = normalizeWorkspacePath(canonicalRoot);
   const repoKey = `repo-${createHash('sha256').update(normalizedForHash).digest('hex').slice(0, 16)}`;
   return {

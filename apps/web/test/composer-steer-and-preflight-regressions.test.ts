@@ -436,11 +436,10 @@ describe('Local mid-run steering acceptance-gated draft clear & promoting serial
     expect(onAcceptedForwarded).toHaveBeenCalledTimes(1);
   });
 
-  it('serializes direct steer via promoting.current so settling stream waits and dispatches fallback queued prompt', async () => {
+  it.each(['rejected', 'failed', 'applied'])('settles a pending steer once when the run is %s', async (outcome) => {
     let finishStream!: () => void;
     let resolveSteer!: (ok: boolean) => void;
-    const dispatchedPrompts: string[] = [];
-
+    const harness = createRunActionsHarness();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('/v1/runs/stream')) {
@@ -449,7 +448,13 @@ describe('Local mid-run steering acceptance-gated draft clear & promoting serial
             const enc = new TextEncoder();
             controller.enqueue(enc.encode('event: run_started\ndata: {"runId":"r_first","sessionId":"sess_1"}\n\n'));
             finishStream = () => {
-              controller.enqueue(enc.encode('event: run_done\ndata: {"ok":true,"runId":"r_first","sessionId":"sess_1","modelId":"openai/codex-fast","turns":1,"text":"done","todos":[]}\n\n'));
+              if (outcome === 'applied') {
+                const steer = harness.getQueued().sess_1![0]!;
+                const receipt = { runId: steer.steerRunId, sessionId: 'sess_1', steerIds: [steer.id] };
+                controller.enqueue(enc.encode(`event: steer_applied\ndata: ${JSON.stringify(receipt)}\n\n`.repeat(2)));
+              }
+              const event = outcome === 'failed' ? 'run_error' : 'run_done';
+              controller.enqueue(enc.encode(`event: ${event}\ndata: {"runId":"r_first","sessionId":"sess_1","message":"failed","turns":1,"text":"done"}\n\n`));
               controller.close();
             };
           },
@@ -460,44 +465,35 @@ describe('Local mid-run steering acceptance-gated draft clear & promoting serial
       }
       return makeSseResponse([]);
     }) as unknown as typeof fetch;
-
     vi.spyOn(productSseClient, 'steerActiveProductRun').mockImplementationOnce(
       () => new Promise<boolean>((resolve) => { resolveSteer = resolve; }),
     );
-
-    const harness = createRunActionsHarness();
-    harness.deps.sendPromptRef.current = vi.fn(async (text?: string) => {
-      if (text) dispatchedPrompts.push(text);
-      return true;
-    });
-
-    // Start first streaming run
+    const dispatch = vi.fn(async () => true);
+    harness.deps.sendPromptRef.current = dispatch;
     const firstRunPromise = harness.actions.sendPrompt('turn 1', 'sess_1');
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
     expect(harness.deps.streamingRunRef.current?.sessionId).toBe('sess_1');
-
-    // Issue direct mid-run steer (without queuedId) while run 1 is streaming
     const onAccepted = vi.fn();
     const steerPromise = harness.actions.steerActiveRun('follow up steer', undefined, {
       targetSessionId: 'sess_1',
       onAccepted,
     });
-
-    // Stream settles BEFORE steerActiveProductRun resolves
+    // Exercise both orderings of the POST and the stream receipt, including replay.
+    if (outcome === 'failed') resolveSteer(true);
     finishStream();
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
-
-    // dequeueAndSendNext must still be waiting on promoting.current
-    expect(dispatchedPrompts).toEqual([]);
-    expect(onAccepted).not.toHaveBeenCalled();
-
-    // Steer fails because stream already ended -> enqueues & calls onAccepted -> dequeueAndSendNext drains it
-    resolveSteer(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    if (outcome !== 'failed') {
+      expect(onAccepted).not.toHaveBeenCalled();
+      resolveSteer(outcome === 'applied');
+    }
     expect(await steerPromise).toBe(true);
     await firstRunPromise;
-
     expect(onAccepted).toHaveBeenCalledTimes(1);
-    expect(dispatchedPrompts).toEqual(['follow up steer']);
+    if (outcome === 'rejected') expect(dispatch).toHaveBeenCalledWith('follow up steer', 'sess_1', expect.anything());
+    else expect(dispatch).not.toHaveBeenCalled();
+    if (outcome === 'failed') expect(harness.getQueued().sess_1).toMatchObject([{ text: 'follow up steer', paused: true }]);
+    if (outcome === 'applied') expect(harness.getQueued().sess_1).toBeUndefined();
   });
 });
 

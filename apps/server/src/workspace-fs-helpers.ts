@@ -41,7 +41,7 @@ export async function isDirectoryAsync(target: string): Promise<boolean> {
 
 export function safeRealpath(target: string): string | null {
   try {
-    return realpathSync(target);
+    return realpathSync.native(target);
   } catch {
     return null;
   }

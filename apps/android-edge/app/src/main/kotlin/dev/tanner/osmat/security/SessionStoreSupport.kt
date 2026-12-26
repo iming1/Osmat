@@ -369,13 +369,14 @@ internal object SessionStoreSupport {
         entryId: String,
         newSessionId: String? = null,
         newTitle: String? = null,
+        beforeEntry: Boolean = false,
     ): BranchSessionResult {
         val source = existing.firstOrNull { it.id == sourceSessionId } ?: return BranchSessionResult.NotFound
-        val sliced = if (entryId.isBlank()) {
-            sanitizeTrailingDanglingTools(source.messages)
-        } else {
-            sliceInclusiveAtEntry(source, projectEntries(source), entryId) ?: return BranchSessionResult.NotFound
-        }
+        val sliced = when {
+            beforeEntry -> sliceBeforeEntry(source, projectEntries(source), entryId)
+            entryId.isBlank() -> sanitizeTrailingDanglingTools(source.messages)
+            else -> sliceInclusiveAtEntry(source, projectEntries(source), entryId)
+        } ?: return BranchSessionResult.NotFound
         return SessionMutationFencing.createBranchResult(existing, source, sliced, newSessionId, newTitle)
     }
 
@@ -403,7 +404,7 @@ internal object SessionStoreSupport {
                 msg.role == "assistant" -> {
                     val thought = extractEffectiveThinking(msg)
                     if (msg.content.isNotEmpty() || thought.isNotEmpty() || msg.toolCalls.isEmpty()) {
-                        sb.append("### Assistant — ${record.modelId} ($ts)\n\n")
+                        sb.append("### Assistant — ${msg.modelId.ifBlank { record.modelId }} ($ts)\n\n")
                         if (thought.isNotEmpty()) sb.append("<details><summary>Thinking</summary>\n\n$thought\n\n</details>\n\n")
                         if (msg.content.isNotEmpty()) sb.append("${msg.content}\n\n")
                     }
@@ -589,7 +590,8 @@ internal object SessionStoreSupport {
                                 put("id", eid)
                                 if (parentSnap == null) put("parentId", JsonNull) else put("parentId", parentSnap)
                                 put("timestamp", isoTs); put("kind", "assistant"); put("harnessMode", resolvedMode)
-                                if (record.modelId.isNotBlank()) put("modelId", record.modelId)
+                                val model = msg.modelId.ifBlank { record.modelId }
+                                if (model.isNotBlank()) put("modelId", model)
                                 put("content", msg.content)
                                 if (effectiveThinking.isNotEmpty()) put("thinking", effectiveThinking)
                                 msg.thinkingBlocks.firstOrNull { it.signature.isNotBlank() }?.signature?.let { put("thinkingSignature", it) }

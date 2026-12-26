@@ -169,6 +169,7 @@ export interface StreamEventProcessorDeps {
   setCompiledPrompt: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
   setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
+  onSteerApplied?: (sessionId: string, runId: string, ids: string[]) => void;
   onOpenModelSettings?: () => void;
   getLocale?: () => OsmatLocale;
 }
@@ -500,6 +501,7 @@ export function createRunStreamEventProcessor(
         removeNativeApprovalByResolvedEvent(prev, { ...ev, sessionId: ctx.sid, runId: effectiveRunId }),
       );
     } else if (ev.type === 'steer_applied') {
+      if (ev.steerIds?.length) deps.onSteerApplied?.(ctx.sid, effectiveRunId, ev.steerIds);
       pushToast(getActiveStoreMessages(getLocale).toastSteerApplied);
     } else if (ev.type === 'dag_update') {
       updateRun((p) => ({ ...p, liveDagNodes: ev.nodes }));

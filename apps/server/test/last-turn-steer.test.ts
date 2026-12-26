@@ -27,7 +27,7 @@ it.each([
         if (msg.role === 'user' && (msg.content === 'early' || msg.content === 'late')) received.push(msg.content);
       }
       const result = await fetch(`${url}/v1/runs/steer-test/steer`, {
-        method: 'POST', headers, body: JSON.stringify({ message: last ? 'late' : 'early' }),
+        method: 'POST', headers, body: JSON.stringify({ message: last ? 'late' : 'early', steerId: last ? 'id-late' : 'id-early' }),
       });
       statuses.push(result.status);
       const body = await result.json() as { error?: string };
@@ -53,6 +53,8 @@ it.each([
     expect(statuses).toEqual(maxTurns === 1 ? [409] : [200, 409]);
     expect(errors).toEqual(['steer_closed']);
     expect(stream.match(/event: steer_applied/g) ?? []).toHaveLength(maxTurns - 1);
+    if (maxTurns > 1) expect(stream).toContain('"steerIds":["id-early"]');
+    expect(stream).not.toContain('id-late');
   } finally {
     await server.shutdown();
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });

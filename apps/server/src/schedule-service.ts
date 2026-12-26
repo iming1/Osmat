@@ -71,33 +71,29 @@ export class ScheduleService {
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, target: 'isolated',
       timeoutMinutes: 30, enabled: true, nextRunAt: null, createdAt: stamp, updatedAt: stamp,
     }, input);
-    this.tasks.push(task);
-    this.commit();
+    this.commit([...this.tasks, task]);
     return { ...task };
   }
 
   update(id: string, input: Record<string, unknown>): ScheduledTask {
     const task = this.require(id);
-    Object.assign(task, this.validate(task, input), { updatedAt: new Date(this.now()).toISOString() });
-    this.commit();
-    return { ...task };
+    const updated = { ...this.validate(task, input), updatedAt: new Date(this.now()).toISOString() };
+    this.commit(this.tasks.map((item) => item === task ? updated : item));
+    return { ...updated };
   }
 
   remove(id: string): void {
     const task = this.require(id);
     const running = this.active.get(id);
-    this.tasks = this.tasks.filter((item) => item !== task);
-    this.runs = this.runs.filter((run) => run.taskId !== id);
-    this.commit();
+    this.commit(this.tasks.filter((item) => item !== task), this.runs.filter((run) => run.taskId !== id));
     if (running?.runId) this.host.abort(running.runId);
   }
 
   /** Points tasks that continue `from` at another conversation, or switches them off when there is none. */
   retarget(from: string, to: string | null): void {
-    const tasks = this.tasks.filter((task) => task.sessionId === from);
-    if (tasks.length === 0) return;
-    for (const task of tasks) Object.assign(task, to ? { sessionId: to } : { enabled: false, nextRunAt: null });
-    this.commit();
+    if (!this.tasks.some((task) => task.sessionId === from)) return;
+    const patch = to ? { sessionId: to } : { enabled: false, nextRunAt: null };
+    this.commit(this.tasks.map((task) => task.sessionId === from ? { ...task, ...patch } : task));
   }
 
   runNow(id: string): ScheduleRunRecord {
@@ -111,24 +107,25 @@ export class ScheduleService {
   tick(): void {
     if (this.disposed) return;
     const now = this.now();
-    let changed = false;
     for (const task of this.tasks) {
       if (!task.enabled || !task.nextRunAt || Date.parse(task.nextRunAt) > now) continue;
       const busy = this.active.has(task.id);
       // A due task waits for a free slot or its conversation instead of being dropped.
       if (!busy && (this.active.size >= MAX_CONCURRENT_RUNS || this.isTargetBusy(task))) continue;
       const next = nextRun(task.kind, task.schedule, task.timezone, now);
-      task.nextRunAt = next === null ? null : new Date(next).toISOString();
-      if (next === null) task.enabled = false;
-      changed = true;
-      if (busy) {
-        const stamp = new Date(now).toISOString();
-        this.record({ id: randomUUID(), taskId: task.id, trigger: 'schedule', status: 'skipped', startedAt: stamp, finishedAt: stamp, error: '上一次运行还没结束。' });
-      } else {
-        this.launch(task, 'schedule');
+      const updated = { ...task, enabled: next !== null, nextRunAt: next === null ? null : new Date(next).toISOString() };
+      try {
+        if (busy) {
+          const stamp = new Date(now).toISOString();
+          this.record(updated, { id: randomUUID(), taskId: task.id, trigger: 'schedule', status: 'skipped', startedAt: stamp, finishedAt: stamp, error: '上一次运行还没结束。' });
+        } else {
+          this.launch(updated, 'schedule');
+        }
+      } catch (err) {
+        console.error('[osmat-hub] schedules.json could not be saved', err);
+        break;
       }
     }
-    if (changed) this.saveInBackground();
     this.arm();
   }
 
@@ -137,7 +134,7 @@ export class ScheduleService {
       id: randomUUID(), taskId: task.id, trigger, status: 'running', startedAt: new Date(this.now()).toISOString(),
       runId: `sched_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
     };
-    this.record(run);
+    this.record(task, run);
     this.active.set(task.id, run);
     void this.execute({ ...task }, run);
     return run;
@@ -208,7 +205,7 @@ export class ScheduleService {
   }
 
   private applyTiming(task: ScheduledTask, base: ScheduledTask, kind: ScheduleKind, schedule: string): void {
-    const timingChanged = kind !== base.kind || schedule !== base.schedule || task.timezone !== base.timezone;
+    const timingChanged = !base.schedule || kind !== base.kind || schedule !== base.schedule || task.timezone !== base.timezone;
     task.kind = kind;
     const now = this.now();
     if (timingChanged || (task.enabled && !base.enabled)) {
@@ -234,14 +231,17 @@ export class ScheduleService {
     return { ...run, status: 'interrupted', finishedAt: new Date(this.now()).toISOString(), error: '服务在运行期间停止，结果未确认。' };
   }
 
-  private record(run: ScheduleRunRecord): void {
-    this.runs.push(run);
-    const own = this.runs.filter((item) => item.taskId === run.taskId);
-    if (own.length > MAX_RUNS_PER_TASK) this.runs.splice(this.runs.indexOf(own.find((item) => item.status !== 'running')!), 1);
+  private record(task: ScheduledTask, run: ScheduleRunRecord): void {
+    const runs = [...this.runs, run];
+    const own = runs.filter((item) => item.taskId === run.taskId);
+    if (own.length > MAX_RUNS_PER_TASK) runs.splice(runs.indexOf(own.find((item) => item.status !== 'running')!), 1);
+    this.commit(this.tasks.map((item) => item.id === task.id ? task : item), runs);
   }
 
-  private commit(): void {
-    this.save();
+  private commit(tasks: ScheduledTask[], runs = this.runs): void {
+    this.save(tasks, runs);
+    this.tasks = tasks;
+    this.runs = runs;
     this.arm();
   }
 
@@ -277,7 +277,7 @@ export class ScheduleService {
     }
   }
 
-  private save(): void {
-    if (this.filePath) writeAtomicUtf8Sync(this.filePath, `${JSON.stringify({ tasks: this.tasks, runs: this.runs }, null, 2)}\n`);
+  private save(tasks = this.tasks, runs = this.runs): void {
+    if (this.filePath) writeAtomicUtf8Sync(this.filePath, `${JSON.stringify({ tasks, runs }, null, 2)}\n`);
   }
 }

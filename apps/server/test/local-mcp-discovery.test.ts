@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import {
   buildLocalMcpSourceDescriptors,
@@ -9,6 +9,11 @@ import {
   importDiscoveredLocalMcpServers,
 } from '../src/local-mcp-discovery.js';
 import { disposeLocalMcpPool } from '../src/mcp-client.js';
+
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, homedir: vi.fn(os.homedir) };
+});
 
 const tempDirs: string[] = [];
 const runningServers: OsmatServerHandle[] = [];
@@ -44,7 +49,7 @@ describe('buildLocalMcpSourceDescriptors', () => {
       platform: 'darwin',
     });
     expect(darwin).toHaveLength(10);
-    const darwinById = new Map(darwin.map((d) => [d.id, d.path]));
+    const darwinById = new Map(darwin.map((d) => [d.id, d.path.replaceAll('\\', '/')]));
     expect(darwinById.get('claude-desktop')).toBe('/Users/example/Library/Application Support/Claude/claude_desktop_config.json');
     expect(darwinById.get('vscode')).toBe('/Users/example/Library/Application Support/Code/User/mcp.json');
     expect(darwinById.get('claude-code-user')).toBe('/Users/example/.claude.json');
@@ -72,7 +77,7 @@ describe('buildLocalMcpSourceDescriptors', () => {
       env: { XDG_CONFIG_HOME: '/home/example/.xdg', CODEX_HOME: '/home/example/.custom-codex' },
       platform: 'linux',
     });
-    const linuxById = new Map(linux.map((d) => [d.id, d.path]));
+    const linuxById = new Map(linux.map((d) => [d.id, d.path.replaceAll('\\', '/')]));
     expect(linuxById.get('claude-desktop')).toBe('/home/example/.xdg/Claude/claude_desktop_config.json');
     expect(linuxById.get('vscode')).toBe('/home/example/.xdg/Code/User/mcp.json');
     expect(linuxById.get('opencode')).toBe('/home/example/.xdg/opencode/opencode.json');
@@ -585,13 +590,9 @@ describe('Local MCP Discovery & Import HTTP Routes', () => {
       },
     });
 
-    const prevHome = process.env.HOME;
-    const prevXdg = process.env.XDG_CONFIG_HOME;
-    const prevEnvMcp = process.env.OSMAT_MCP_CONFIG;
-    process.env.HOME = fakeHome;
-    process.env.XDG_CONFIG_HOME = join(fakeHome, '.config');
-    delete process.env.OSMAT_MCP_CONFIG;
-
+    vi.mocked(homedir).mockReturnValue(fakeHome);
+    vi.stubEnv('XDG_CONFIG_HOME', join(fakeHome, '.config'));
+    vi.stubEnv('OSMAT_MCP_CONFIG', undefined);
     try {
       const server = createOsmatServer({
         dataDir,
@@ -641,11 +642,8 @@ describe('Local MCP Discovery & Import HTTP Routes', () => {
       expect(impJson.imported).toEqual(['cursor-http']);
       expect(impJson.servers.some((s) => s.name === 'cursor-http' && s.status === 'disabled')).toBe(true);
     } finally {
-      if (prevHome !== undefined) process.env.HOME = prevHome;
-      else delete process.env.HOME;
-      if (prevXdg !== undefined) process.env.XDG_CONFIG_HOME = prevXdg;
-      else delete process.env.XDG_CONFIG_HOME;
-      if (prevEnvMcp !== undefined) process.env.OSMAT_MCP_CONFIG = prevEnvMcp;
+      vi.mocked(homedir).mockReset();
+      vi.unstubAllEnvs();
     }
   });
 });

@@ -630,7 +630,7 @@ export async function handleDetachedRunControlRoute(
     return true;
   }
 
-  if (method === 'POST' && pathname === '/v1/internal/shutdown') {
+  if (method === 'POST' && (pathname === '/v1/internal/shutdown' || pathname === '/v1/internal/can-quit')) {
     const remote = (req.socket?.remoteAddress ?? '').replace(/^::ffff:/, '').trim();
     if (!remote || (remote !== '127.0.0.1' && remote !== '::1') || hasProxyForwardingHeaders(req)) {
       sendJson(res, 403, { ok: false, error: 'forbidden', message: 'Internal shutdown is restricted to direct loopback.' });
@@ -649,6 +649,11 @@ export async function handleDetachedRunControlRoute(
         sendJson(res, 403, { ok: false, error: 'forbidden_shutdown_token', message: 'Missing or invalid host shutdown token.' });
         return true;
       }
+    }
+    if (pathname === '/v1/internal/can-quit') {
+      const busy = productStore.listActiveRuns().length > 0;
+      sendJson(res, busy ? 409 : 200, { ok: !busy, busy });
+      return true;
     }
     productStore.abortAllActiveRuns();
     await Promise.all([store.flush(), productStore.flush()]);

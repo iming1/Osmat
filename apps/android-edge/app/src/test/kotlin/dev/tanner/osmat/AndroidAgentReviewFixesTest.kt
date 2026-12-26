@@ -294,6 +294,62 @@ class AndroidAgentReviewFixesTest {
     }
 
     @Test
+    fun retryBranchesBeforeTheQuestionAndOnlyOverridesTheModelForOneRun() {
+        val root = Files.createTempDirectory("osmat-retry-").toFile()
+        val key = SecureConfigStore.generateJvmTestKey()
+        val dir = File(root, "store")
+        val store = SecureConfigStore(key, storageDir = dir)
+        val models = mutableListOf<String>()
+        val wire = object : PhoneDirectWireClient() {
+            override fun streamAgentTurn(
+                request: AgentWireRequest,
+                onThinkingDelta: (String) -> Unit,
+                onTextDelta: (String) -> Unit,
+            ): AgentWireOutcome {
+                models.add(request.modelId)
+                return AgentWireOutcome(ok = true, statusCode = 200, protocol = request.protocol, text = "new answer")
+            }
+        }
+        val server = LoopbackControlServer(requestedPort = 0, wireClient = wire, configStore = store, posixShell = EmbeddedPosixShell(workspaceRoot = File(root, "ws")))
+        try {
+            val port = server.start()
+            val messages = listOf(
+                SecureConfigStore.StoredSessionMessage("user", "original", 10L, "u1"),
+                SecureConfigStore.StoredSessionMessage("assistant", "old answer", 20L, "a1"),
+                SecureConfigStore.StoredSessionMessage("user", "follow-up", 30L, "u2"),
+                SecureConfigStore.StoredSessionMessage("assistant", "second answer", 40L, "a2"),
+            )
+            store.appendStructuredMessages("source", "test/A", messages)
+            fun branch(entry: String, id: String) = httpRequest(port, "POST", "/v1/sessions/source/branch",
+                """{"beforeEntryId":"$entry","newSessionId":"$id"}""").first
+            fun retry(id: String) = httpRequest(port, "POST", "/v1/runs/stream",
+                """{"sessionId":"$id","modelId":"test/B","persistModel":false,"prompt":"original"}""").second
+            assertEquals(404, branch("gone", "invalid"))
+            assertEquals(200, branch("u1", "root"))
+            assertTrue(store.getSession("root")!!.messages.isEmpty())
+            assertTrue(retry("root").contains("GATEWAY_UNCONFIGURED"))
+            assertEquals(messages, SecureConfigStore(key, storageDir = dir).getSession("source")!!.messages)
+            store.saveGatewayConfig(apiBaseUrl = "http://127.0.0.1:1", defaultModel = "test/C")
+            assertEquals(200, branch("u2", "mid"))
+            assertEquals(messages.take(2), store.getSession("mid")!!.messages)
+            assertTrue(retry("mid").contains("run_done"))
+            val next = httpRequest(port, "POST", "/v1/runs/stream", """{"sessionId":"mid","prompt":"next"}""")
+            assertTrue(next.second.contains("run_done"))
+            assertEquals(listOf("test/B", "test/A"), models)
+            val restored = SecureConfigStore(key, storageDir = dir)
+            assertEquals("test/A", restored.getSession("mid")!!.modelId)
+            val entries = restored.getSession("mid")!!.toJson()["entries"]!!.jsonArray
+            assertEquals(listOf("test/A", "test/B", "test/A"), entries.map { it.jsonObject }
+                .filter { it["kind"]?.jsonPrimitive?.content == "assistant" }
+                .map { it["modelId"]!!.jsonPrimitive.content })
+            assertEquals(messages, restored.getSession("source")!!.messages)
+        } finally {
+            server.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun supersededRunFlushesBeforeReplacementAndUnconfiguredTruncatePreservesHistory() {
         val tempRoot = Files.createTempDirectory("osmat-review-race-").toFile()
         val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))

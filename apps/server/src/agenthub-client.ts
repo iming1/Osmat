@@ -91,6 +91,8 @@ export class AgentHubGatewayClient {
   private readonly probing = new Set<string>();
   private readonly verifiedRoutes = new Set<string>();
   private accountEpoch = 0;
+  private loginSequence = 0;
+  public get loginGeneration(): number { return this.loginSequence; }
   private sessionAbort = new AbortController();
 
   constructor(
@@ -418,6 +420,7 @@ export class AgentHubGatewayClient {
     cfClientId?: string;
     cfClientSecret?: string;
   }): Promise<AgentHubProxyResponse> {
+    const attempt = ++this.loginSequence;
     const settings = this.productStore.getSettings();
     const requestedBaseUrl = params.baseUrl?.trim();
     const storedBaseUrl = settings.agentHubBaseUrl.trim();
@@ -446,6 +449,7 @@ export class AgentHubGatewayClient {
         return this.fail(502, 'AGENTHUB_REDIRECT_BLOCKED', 'Refusing to follow HTTP redirect on AgentHub login.');
       }
       const parsed = parseJsonObject(await response.text(), 500);
+      if (attempt !== this.loginSequence) return this.fail(409, 'LOGIN_SUPERSEDED', '登录已被后续操作取代。');
       if (!response.ok) {
         const rawErr =
           (typeof parsed.message === 'string' && parsed.message.trim()) ||
@@ -485,6 +489,7 @@ export class AgentHubGatewayClient {
   }
 
   public logout(): void {
+    this.loginSequence += 1;
     this.resetSessionState();
     this.productStore.updateSettings({ agentHubToken: '', agentHubCookie: '' });
   }

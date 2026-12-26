@@ -331,11 +331,10 @@ pub struct SingleInstanceServer {
 
 impl SingleInstanceServer {
     pub fn start(listener: TcpListener, expected_token: String) -> Self {
-        Self::start_with_quit_guard(
-            listener,
-            expected_token,
-            crate::runner_runtime::allows_ipc_quit,
-        )
+        Self::start_with_quit_guard(listener, expected_token, || {
+            crate::runner_runtime::allows_ipc_quit()
+                && crate::host_runtime::managed_hub_allows_quit()
+        })
     }
 
     fn start_with_quit_guard(

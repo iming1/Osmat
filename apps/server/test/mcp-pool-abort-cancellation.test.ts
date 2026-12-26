@@ -161,6 +161,15 @@ function writeAbortTestStdioServer(
   return scriptPath;
 }
 
+// Process startup is independent of the short cancellation windows under test.
+async function warmWorker(cfg: LocalMcpServerConfig): Promise<number> {
+  const warm = await invokeLocalMcpServer({ ...cfg, timeoutMs: 2_000 }, 'tools/call', {
+    name: 'probe', arguments: { tag: 'warm' },
+  });
+  expect(warm.ok).toBe(true);
+  return parseToolPayload<{ pid: number }>(warm).pid;
+}
+
 afterEach(async () => {
   await disposeLocalMcpPool();
   configureLocalMcpPool();
@@ -183,9 +192,7 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
       timeoutMs: 2_000,
     };
 
-    const warm = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'probe', arguments: { tag: 'warm' } });
-    expect(warm.ok).toBe(true);
-    const pid1 = parseToolPayload<{ pid: number }>(warm).pid;
+    const pid1 = await warmWorker(cfg);
 
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 50);
@@ -230,9 +237,7 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
       timeoutMs: 300,
     };
 
-    const warm = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'probe', arguments: { tag: 'warm' } });
-    expect(warm.ok).toBe(true);
-    const pid1 = parseToolPayload<{ pid: number }>(warm).pid;
+    const pid1 = await warmWorker(cfg);
 
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 50);
@@ -275,9 +280,7 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
       timeoutMs: 250,
     };
 
-    const warm = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'probe', arguments: { tag: 'warm' } });
-    expect(warm.ok).toBe(true);
-    const pid1 = parseToolPayload<{ pid: number }>(warm).pid;
+    const pid1 = await warmWorker(cfg);
 
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 40);
@@ -343,7 +346,8 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
     expect(abortedDuringInit.error).toContain('aborted');
 
     // Wait for initialize to complete and verify the worker was neither cancelled nor evicted.
-    await new Promise((r) => setTimeout(r, 320));
+    await expect.poll(() => readJsonLines<{ method: string }>(logPath).map((e) => e.method),
+      { timeout: cfg.timeoutMs }).toContain('notifications/initialized');
     expect(getLocalMcpPoolStats().stdioCount).toBe(1);
 
     const events = readJsonLines<{ method: string | null }>(logPath);
@@ -410,9 +414,7 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
       timeoutMs: 250,
     };
 
-    const warm = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'probe', arguments: { tag: 'warm' } });
-    expect(warm.ok).toBe(true);
-    const pid1 = parseToolPayload<{ pid: number }>(warm).pid;
+    const pid1 = await warmWorker(cfg);
 
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 40);
@@ -450,9 +452,7 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
       timeoutMs: 220,
     };
 
-    const warm = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'probe', arguments: { tag: 'warm' } });
-    expect(warm.ok).toBe(true);
-    const pid1 = parseToolPayload<{ pid: number }>(warm).pid;
+    const pid1 = await warmWorker(cfg);
 
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 30);
@@ -506,9 +506,7 @@ describe('PooledStdioConnection abort cancellation and liveness eviction', () =>
       timeoutMs: 160,
     };
 
-    const warm = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'probe', arguments: { tag: 'warm' } });
-    expect(warm.ok).toBe(true);
-    const pid1 = parseToolPayload<{ pid: number }>(warm).pid;
+    const pid1 = await warmWorker(cfg);
 
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 30);
