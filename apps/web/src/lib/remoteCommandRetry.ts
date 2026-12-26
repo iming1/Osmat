@@ -96,6 +96,10 @@ export function classifyRemoteCommandResult<TData extends {
   };
   hub_session_id?: string;
   status?: string;
+  queued?: boolean;
+  session?: unknown;
+  command?: unknown;
+  raw?: string;
   client_cmd_id?: string;
   indeterminate?: boolean;
   error?: string;
@@ -161,6 +165,26 @@ export function classifyRemoteCommandResult<TData extends {
       (command.action === 'resolve_approval' && receipt?.result?.response_sent === false)) {
     const errorCode = receipt?.code || 'command_rejected';
     return { ...result, ok: false, errorCode, errorMessage: formatRemoteErrorCode(errorCode), outcome: 'failed', clientCmdId };
+  }
+  const dataRecord = result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null;
+  const hasValidReceipt = Boolean(receipt && typeof receipt.status === 'string' && receipt.status.trim().length > 0);
+  const hasRawText = typeof dataRecord?.raw === 'string';
+  const hasStructuredAck =
+    hasValidReceipt ||
+    (typeof dataRecord?.status === 'string' && dataRecord.status.trim().length > 0) ||
+    dataRecord?.queued === true ||
+    (dataRecord?.session !== undefined && dataRecord.session !== null) ||
+    (dataRecord?.command !== undefined && dataRecord.command !== null);
+  if (!dataRecord || (hasRawText && !hasValidReceipt) || (result.status !== 202 && !hasStructuredAck)) {
+    return {
+      ok: false,
+      status: result.status,
+      data: null,
+      errorCode: 'command_outcome_unknown',
+      errorMessage: UNKNOWN_OUTCOME_MESSAGE,
+      outcome: 'indeterminate',
+      clientCmdId,
+    };
   }
   if (command.action === 'resolve_approval' &&
       ((result.data?.hub_session_id && result.data.hub_session_id !== hubSessionId) ||

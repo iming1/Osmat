@@ -121,6 +121,62 @@ export function parseJsonObject(rawText: string, fallbackSlice = 1024): Record<s
   }
 }
 
+export function buildProxyJsonResponse(method: string, response: BufferedRemoteResponse): AgentHubProxyResponse {
+  const retryAfterMeta = parseRetryAfterMeta(response.retryAfter);
+  if (!response.ok) {
+    const parsed = parseJsonObject(response.text, 1024);
+    return {
+      ok: false,
+      status: response.status,
+      code: typeof parsed.error === 'string' ? parsed.error : `HTTP_${response.status}`,
+      ...retryAfterMeta,
+      body: { ok: false, ...parsed },
+    };
+  }
+
+  const trimmed = response.text.trim();
+  if (response.status === 204 && !trimmed) {
+    return { ok: true, status: 204, ...retryAfterMeta, body: { ok: true } };
+  }
+
+  let val: unknown;
+  let validJson = false;
+  if (trimmed) {
+    try {
+      val = JSON.parse(trimmed) as unknown;
+      validJson = true;
+    } catch {
+      validJson = false;
+    }
+  }
+
+  if (!validJson) {
+    const reason = !trimmed
+      ? 'Upstream returned an empty HTTP 2xx response.'
+      : 'Upstream returned a non-JSON HTTP 2xx response.';
+    if (method.toUpperCase() !== 'GET') {
+      return {
+        ...failProxyResponse(502, 'command_outcome_unknown', reason, { indeterminate: true }),
+        ...retryAfterMeta,
+      };
+    }
+    return {
+      ...failProxyResponse(502, 'AGENTHUB_INVALID_JSON', reason),
+      ...retryAfterMeta,
+    };
+  }
+
+  const parsed = val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : { data: val };
+  return {
+    ok: true,
+    status: response.status,
+    ...retryAfterMeta,
+    body: { ok: true, ...parsed },
+  };
+}
+
 export async function readResponseTextWithSignal(response: Response, signal: AbortSignal): Promise<string> {
   if (signal.aborted) {
     void response.body?.cancel().catch(() => undefined);

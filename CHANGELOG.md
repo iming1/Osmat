@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复反向代理、Cloudflare Access 或网关门户返回 HTTP 200 HTML 或空响应体时远端指令被误判为已执行的问题：服务端 `buildProxyJsonResponse` 对非 204 的 2xx 响应强制校验 JSON（写请求失败闭合为 HTTP 502 `command_outcome_unknown` + `indeterminate: true`，GET 请求返回 HTTP 502 `AGENTHUB_INVALID_JSON`，非 2xx 错误仍保留诊断 `raw` 片段），并在 `normalizeCommandReceiptResponse` 与 Web 端 `classifyRemoteCommandResult` 叠加无回执/空响应兜底守卫，确保保留草稿并按 `clientCmdId` 对账。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
