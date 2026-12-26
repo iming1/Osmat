@@ -565,6 +565,82 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     unmountHarness(h);
   });
 
+  it('locks all file rows across alternating A -> B -> A clicks while pending and allows retry after failure', async () => {
+    const { makeEl } = setupFakeDom();
+    const firstReadA = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
+    const retryReadA = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
+    let reads = 0;
+    const onClose = vi.fn();
+    const store = createAddMenuStore({
+      listWorkspaceTree: vi.fn(async () => [
+        { path: 'alpha.ts', isDir: false },
+        { path: 'beta.ts', isDir: false },
+      ]),
+      readWorkspaceFile: vi.fn(() => {
+        reads += 1;
+        return reads === 1 ? firstReadA.promise : retryReadA.promise;
+      }),
+    });
+
+    const h = createHookHarness();
+    const render = () => {
+      const tree = renderWithHarness(h, () =>
+        ComposerAddMenuPopover({
+          store,
+          onTriggerFileUpload: () => {},
+          onTriggerPhotoUpload: () => {},
+          onOpenWorkspacePicker: () => {},
+          isMobile: false,
+          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
+          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
+          onClose,
+        }),
+      );
+      flushEffects(h);
+      return tree;
+    };
+
+    let tree = render();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    await flushMicrotasks();
+    tree = render();
+
+    const getRows = () => findElements(tree, (el) => el.props.className === 'composer-ws-dir-row');
+
+    // Click A -> re-render
+    (getRows()[0]!.props.onClick as () => void)();
+    tree = render();
+    expect(getRows().map((r) => r.props.disabled)).toEqual([true, true]);
+
+    // Click B while A is pending -> re-render (must be blocked synchronously)
+    (getRows()[1]!.props.onClick as () => void)();
+    tree = render();
+    expect(getRows().map((r) => r.props.disabled)).toEqual([true, true]);
+
+    // Click A again while A is still pending -> re-render (must NOT trigger duplicate read of A)
+    (getRows()[0]!.props.onClick as () => void)();
+    tree = render();
+    expect(store.readWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(store.readWorkspaceFile).toHaveBeenCalledWith('alpha.ts');
+
+    // Fail A -> unlocks all rows so A can be retried
+    firstReadA.reject(new Error('read failed'));
+    await flushMicrotasks();
+    tree = render();
+    expect(store.pushToast).toHaveBeenCalledWith('Unable to read workspace file');
+    expect(getRows().map((r) => r.props.disabled)).toEqual([false, false]);
+
+    // Retry A -> succeeds
+    (getRows()[0]!.props.onClick as () => void)();
+    expect(store.readWorkspaceFile).toHaveBeenCalledTimes(2);
+    retryReadA.resolve({ ok: true, path: 'alpha.ts', content: 'alpha ok', truncated: false });
+    await flushMicrotasks();
+    expect(store.addQuote).toHaveBeenCalledTimes(1);
+    expect(store.addQuote).toHaveBeenCalledWith('alpha.ts', 'alpha ok');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmountHarness(h);
+  });
+
   it('shows Chinese error toast when readWorkspaceFile rejects in zh locale', async () => {
     mockLocale = 'zh';
     const { makeEl } = setupFakeDom();

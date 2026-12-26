@@ -89,8 +89,8 @@ export function ComposerAddMenuPopover({
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const listReqSeqRef = useRef(0);
-  const attachingPathRef = useRef<string | null>(null);
-  const [attachingPath, setAttachingPath] = useState<string | null>(null);
+  const attachingRef = useRef(false);
+  const [attaching, setAttaching] = useState(false);
   const [files, setFiles] = useState<WorkspaceTreeFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const boxStyle = useComposerPopoverStyle({
@@ -130,10 +130,10 @@ export function ComposerAddMenuPopover({
   };
 
   const attachWorkspaceFile = (filePath: string) => {
-    if (attachingPathRef.current === filePath) return;
+    if (attachingRef.current) return;
     const reqScope = scopeKeyRef.current;
-    attachingPathRef.current = filePath;
-    setAttachingPath(filePath);
+    attachingRef.current = true;
+    setAttaching(true);
     void store
       .readWorkspaceFile(filePath)
       .then((res) => {
@@ -154,10 +154,8 @@ export function ComposerAddMenuPopover({
         store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
       })
       .finally(() => {
-        if (attachingPathRef.current === filePath) {
-          attachingPathRef.current = null;
-          if (mountedRef.current) setAttachingPath(null);
-        }
+        attachingRef.current = false;
+        if (mountedRef.current) setAttaching(false);
       });
   };
 
@@ -205,7 +203,7 @@ export function ComposerAddMenuPopover({
                   key={file.path}
                   type="button"
                   className="composer-ws-dir-row"
-                  disabled={attachingPath === file.path}
+                  disabled={attaching}
                   onClick={() => attachWorkspaceFile(file.path)}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.path}</span>
