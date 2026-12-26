@@ -90,9 +90,20 @@ export async function saveCustomBackdropBlob(
     let tx: IDBTransaction | null = null;
     const onAbort = () => {
       if (settled) return;
+      if (!tx) {
+        finish(createAbortError());
+        return;
+      }
+      if (typeof tx.abort !== 'function') {
+        return;
+      }
       try {
-        tx?.abort();
-      } catch { /* transaction may already be finishing */ }
+        tx.abort();
+      } catch {
+        // IndexedDB throws InvalidStateError when the transaction is already committing/finished;
+        // let oncomplete / onabort / onerror report whether the write actually committed or rolled back.
+        return;
+      }
       finish(createAbortError());
     };
     const finish = (err?: unknown) => {

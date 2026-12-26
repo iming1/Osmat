@@ -69,11 +69,16 @@ interface MockDb {
 
 function createMemoryIndexedDb(options?: {
   initialBlob?: Blob;
-  deferPut?: (blob: Blob, commit: () => void) => void;
+  deferPut?: (
+    blob: Blob,
+    commit: () => void,
+    controls: { beginCommit: () => void },
+  ) => void;
 }) {
   let storedBlob: Blob | undefined = options?.initialBlob;
   let putCount = 0;
   let abortCount = 0;
+  let abortThrowCount = 0;
   let deleteCount = 0;
   let closeCount = 0;
 
@@ -84,8 +89,7 @@ function createMemoryIndexedDb(options?: {
         onversionchange: null,
         close: vi.fn(() => { closeCount += 1; }),
         transaction: () => {
-          let finished = false;
-          let aborted = false;
+          let state: 'active' | 'committing' | 'finished' = 'active';
           const tx: {
             error: Error | null;
             oncomplete: (() => void) | null;
@@ -99,23 +103,34 @@ function createMemoryIndexedDb(options?: {
             onerror: null,
             onabort: null,
             abort: () => {
-              if (finished) return;
-              finished = true;
-              aborted = true;
+              if (state !== 'active') {
+                abortThrowCount += 1;
+                const err = new Error('Transaction is already committing or finished');
+                err.name = 'InvalidStateError';
+                throw err;
+              }
+              state = 'finished';
               abortCount += 1;
               queueMicrotask(() => tx.onabort?.());
             },
             objectStore: () => ({
               put: (value: unknown) => {
                 putCount += 1;
-                const commit = () => {
-                  if (finished || aborted) return;
-                  finished = true;
+                const beginCommit = () => {
+                  if (state !== 'active') return;
+                  state = 'committing';
                   storedBlob = value as Blob;
+                };
+                const commit = () => {
+                  if (state === 'finished') return;
+                  if (state === 'active') {
+                    storedBlob = value as Blob;
+                  }
+                  state = 'finished';
                   queueMicrotask(() => tx.oncomplete?.());
                 };
                 if (options?.deferPut) {
-                  options.deferPut(value as Blob, commit);
+                  options.deferPut(value as Blob, commit, { beginCommit });
                 } else {
                   commit();
                 }
@@ -132,7 +147,7 @@ function createMemoryIndexedDb(options?: {
               },
               delete: () => {
                 deleteCount += 1;
-                finished = true;
+                state = 'finished';
                 storedBlob = undefined;
                 queueMicrotask(() => tx.oncomplete?.());
                 return {};
@@ -160,6 +175,7 @@ function createMemoryIndexedDb(options?: {
     getStoredBlob: () => storedBlob,
     getPutCount: () => putCount,
     getAbortCount: () => abortCount,
+    getAbortThrowCount: () => abortThrowCount,
     getDeleteCount: () => deleteCount,
     getCloseCount: () => closeCount,
   };
@@ -169,6 +185,22 @@ async function flushMicrotasks(rounds = 8) {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
   }
+}
+
+function createMockOpenReq(transaction: () => unknown): MockOpenReq {
+  return {
+    result: {
+      objectStoreNames: { contains: () => true },
+      onversionchange: null,
+      close: vi.fn(),
+      transaction,
+    },
+    error: null,
+    onsuccess: null,
+    onerror: null,
+    onblocked: null,
+    onupgradeneeded: null,
+  };
 }
 
 describe('openMediaDb IndexedDB open resilience', () => {
@@ -200,22 +232,9 @@ describe('openMediaDb IndexedDB open resilience', () => {
     const requests: MockOpenReq[] = [];
     vi.stubGlobal('indexedDB', {
       open: () => {
-        const db: MockDb = {
-          objectStoreNames: { contains: () => true },
-          onversionchange: null,
-          close: vi.fn(),
-          transaction: () => {
-            throw new Error('should not start transaction on blocked open');
-          },
-        };
-        const req: MockOpenReq = {
-          result: db,
-          error: null,
-          onsuccess: null,
-          onerror: null,
-          onblocked: null,
-          onupgradeneeded: null,
-        };
+        const req = createMockOpenReq(() => {
+          throw new Error('should not start transaction on blocked open');
+        });
         requests.push(req);
         queueMicrotask(() => req.onblocked?.());
         return req;
@@ -236,22 +255,9 @@ describe('openMediaDb IndexedDB open resilience', () => {
     const requests: MockOpenReq[] = [];
     vi.stubGlobal('indexedDB', {
       open: () => {
-        const db: MockDb = {
-          objectStoreNames: { contains: () => true },
-          onversionchange: null,
-          close: vi.fn(),
-          transaction: () => {
-            throw new Error('should not start transaction on timed-out open');
-          },
-        };
-        const req: MockOpenReq = {
-          result: db,
-          error: null,
-          onsuccess: null,
-          onerror: null,
-          onblocked: null,
-          onupgradeneeded: null,
-        };
+        const req = createMockOpenReq(() => {
+          throw new Error('should not start transaction on timed-out open');
+        });
         requests.push(req);
         return req;
       },
@@ -278,39 +284,26 @@ describe('openMediaDb IndexedDB open resilience', () => {
     let completeTx: (() => void) | null = null;
     vi.stubGlobal('indexedDB', {
       open: () => {
-        const db: MockDb = {
-          objectStoreNames: { contains: () => true },
-          onversionchange: null,
-          close: vi.fn(),
-          transaction: () => {
-            const tx: {
-              oncomplete: (() => void) | null;
-              onerror: (() => void) | null;
-              onabort: (() => void) | null;
-              objectStore: () => { put: () => Record<string, unknown> };
-            } = {
-              oncomplete: null,
-              onerror: null,
-              onabort: null,
-              objectStore: () => ({
-                put: () => {
-                  completeTx = () => tx.oncomplete?.();
-                  return {};
-                },
-              }),
-            };
-            return tx;
-          },
-        };
-        openedDb = db;
-        const req: MockOpenReq = {
-          result: db,
-          error: null,
-          onsuccess: null,
-          onerror: null,
-          onblocked: null,
-          onupgradeneeded: null,
-        };
+        const req = createMockOpenReq(() => {
+          const tx: {
+            oncomplete: (() => void) | null;
+            onerror: (() => void) | null;
+            onabort: (() => void) | null;
+            objectStore: () => { put: () => Record<string, unknown> };
+          } = {
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            objectStore: () => ({
+              put: () => {
+                completeTx = () => tx.oncomplete?.();
+                return {};
+              },
+            }),
+          };
+          return tx;
+        });
+        openedDb = req.result;
         queueMicrotask(() => req.onsuccess?.());
         return req;
       },
@@ -335,20 +328,7 @@ describe('openMediaDb IndexedDB open resilience', () => {
     });
     vi.stubGlobal('indexedDB', {
       open: () => {
-        const db: MockDb = {
-          objectStoreNames: { contains: () => true },
-          onversionchange: null,
-          close: vi.fn(),
-          transaction: transactionSpy,
-        };
-        const req: MockOpenReq = {
-          result: db,
-          error: null,
-          onsuccess: null,
-          onerror: null,
-          onblocked: null,
-          onupgradeneeded: null,
-        };
+        const req = createMockOpenReq(transactionSpy);
         requests.push(req);
         return req;
       },
@@ -362,6 +342,41 @@ describe('openMediaDb IndexedDB open resilience', () => {
     requests[0]!.onsuccess?.();
     expect(requests[0]!.result.close).toHaveBeenCalledTimes(1);
     expect(transactionSpy).not.toHaveBeenCalled();
+  });
+
+  it('resolves when abort fires after transaction entered committing state and oncomplete arrives late', async () => {
+    let fireComplete: (() => void) | null = null;
+    const memIdb = createMemoryIndexedDb({
+      deferPut: (_blob, commit, { beginCommit }) => {
+        beginCommit();
+        fireComplete = commit;
+      },
+    });
+    vi.stubGlobal('indexedDB', memIdb.indexedDB);
+
+    const controller = new AbortController();
+    let outcome: 'pending' | 'resolved' | 'rejected' = 'pending';
+    const savePromise = saveCustomBackdropBlob(new Blob(['committed.mp4'], { type: 'video/mp4' }), {
+      signal: controller.signal,
+    }).then(
+      () => { outcome = 'resolved'; },
+      () => { outcome = 'rejected'; },
+    );
+    await flushMicrotasks();
+    expect(fireComplete).not.toBeNull();
+
+    // Abort arrives after commit started (tx.abort throws InvalidStateError)
+    controller.abort();
+    await flushMicrotasks();
+    expect(memIdb.getAbortThrowCount()).toBe(1);
+    expect(outcome).toBe('pending');
+
+    // Late oncomplete confirms the write actually committed
+    fireComplete!();
+    await savePromise;
+    expect(outcome).toBe('resolved');
+    expect(memIdb.getCloseCount()).toBe(1);
+    expect(await (await loadCustomBackdropBlob())?.text()).toBe('committed.mp4');
   });
 });
 
@@ -382,6 +397,29 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
       }
     }
     vi.stubGlobal('Image', InstantImage);
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => {
+        if (tag !== 'video') return {};
+        const video = {
+          preload: '',
+          muted: false,
+          playsInline: false,
+          onloadedmetadata: null as (() => void) | null,
+          onloadeddata: null as (() => void) | null,
+          oncanplay: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          _src: '',
+          get src() { return this._src; },
+          set src(v: string) {
+            this._src = v;
+            if (v) queueMicrotask(() => this.onloadedmetadata?.());
+          },
+          removeAttribute: () => { video._src = ''; },
+          load: () => {},
+        };
+        return video;
+      },
+    });
 
     let urlSeq = 0;
     const revokedUrls: string[] = [];
@@ -433,8 +471,8 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     expect(clearButton).toBeDefined();
     expect(modeControl).toBeDefined();
 
-    const triggerFileUpload = (name: string) => {
-      const file = new Blob([name], { type: 'image/png' }) as unknown as File;
+    const triggerFileUpload = (name: string, mimeType = 'image/png') => {
+      const file = new Blob([name], { type: mimeType }) as unknown as File;
       Object.defineProperty(file, 'name', { value: name });
       const target = { files: [file], value: name };
       return (fileInput.props.onChange as (e: { target: typeof target }) => void)({ target });
@@ -641,5 +679,89 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     expect(memIdb.getDeleteCount()).toBe(0);
     expect(await memIdb.getStoredBlob()?.text()).toBe('old-wallpaper.png');
     expect(await (await loadCustomBackdropBlob())?.text()).toBe('old-wallpaper.png');
+  });
+
+  it('syncs mediaKind and revision when mode switches after replacement video already started committing', async () => {
+    let fireComplete: (() => void) | null = null;
+    const memIdb = createMemoryIndexedDb({
+      initialBlob: new Blob(['old-image.png'], { type: 'image/png' }),
+      deferPut: (_blob, commit, { beginCommit }) => {
+        beginCommit();
+        fireComplete = commit;
+      },
+    });
+    vi.stubGlobal('indexedDB', memIdb.indexedDB);
+
+    const initialPrefs = {
+      ...makeMediaPrefs(),
+      background: {
+        ...makeMediaPrefs().background,
+        mediaKind: 'image' as const,
+        mediaRevision: 'rev-old',
+      },
+    };
+    const { triggerFileUpload, triggerModeChange, getPrefs, revokedUrls, toasts } = mountSheetHandlers({
+      initialPrefs,
+    });
+
+    // Replace existing image with a video; DB write commits before oncomplete fires
+    triggerFileUpload('replacement.mp4', 'video/mp4');
+    await flushMicrotasks(12);
+    expect(fireComplete).not.toBeNull();
+
+    // User switches to preset mode during the commit->oncomplete gap
+    triggerModeChange('preset');
+    await flushMicrotasks(12);
+    expect(memIdb.getAbortThrowCount()).toBe(1);
+    expect(getPrefs().background.mode).toBe('preset');
+
+    // Late oncomplete confirms the video blob was committed; prefs metadata must match the new video
+    fireComplete!();
+    await flushMicrotasks(16);
+
+    expect(revokedUrls).toEqual(['blob:test-1']);
+    expect(toasts).toEqual([]);
+    expect(getPrefs().background.mode).toBe('preset');
+    expect(getPrefs().background.mediaKind).toBe('video');
+    expect(getPrefs().background.hasStoredBlob).toBe(true);
+    expect(getPrefs().background.mediaExternalUrl).toBe('');
+    expect(getPrefs().background.mediaRevision).toBeTruthy();
+    expect(getPrefs().background.mediaRevision).not.toBe('rev-old');
+    expect(await (await loadCustomBackdropBlob())?.text()).toBe('replacement.mp4');
+  });
+
+  it('does not re-enable hasStoredBlob when handleClearMedia supersedes a committing upload', async () => {
+    let fireComplete: (() => void) | null = null;
+    const memIdb = createMemoryIndexedDb({
+      initialBlob: new Blob(['old-image.png'], { type: 'image/png' }),
+      deferPut: (_blob, commit, { beginCommit }) => {
+        beginCommit();
+        fireComplete = commit;
+      },
+    });
+    vi.stubGlobal('indexedDB', memIdb.indexedDB);
+
+    const { triggerFileUpload, triggerClear, getPrefs, revokedUrls, toasts } = mountSheetHandlers();
+
+    triggerFileUpload('committing.mp4', 'video/mp4');
+    await flushMicrotasks(12);
+    expect(fireComplete).not.toBeNull();
+
+    // User clears media while upload #1 is already committing; clear queues delete after commit
+    triggerClear();
+    await flushMicrotasks(12);
+    expect(memIdb.getAbortThrowCount()).toBe(1);
+    expect(memIdb.getDeleteCount()).toBe(1);
+
+    // Late oncomplete from superseded upload #1 must not clobber the cleared prefs
+    fireComplete!();
+    await flushMicrotasks(16);
+
+    expect(revokedUrls).toEqual(['blob:test-1']);
+    expect(toasts).toEqual([]);
+    expect(getPrefs().background.mode).toBe('none');
+    expect(getPrefs().background.mediaKind).toBeNull();
+    expect(getPrefs().background.hasStoredBlob).toBe(false);
+    expect(await loadCustomBackdropBlob()).toBeNull();
   });
 });
