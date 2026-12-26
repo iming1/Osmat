@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import dev.tanner.osmat.MainActivity
 import dev.tanner.osmat.R
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
@@ -58,6 +59,9 @@ object OsmatWorkOverlayManager {
     private val mainHandler: Handler? by lazy { runCatching { Looper.getMainLooper()?.let(::Handler) }.getOrNull() }
     private val stealthHideDepth = AtomicInteger(0)
     @Volatile private var fileChooserHidden = false
+    @Volatile private var restoreExpandedOnNextBackground = false
+    @Volatile private var fileChooserActiveCheck: (() -> Boolean)? = null
+    @Volatile private var fileChooserAbandonHook: (() -> Unit)? = null
     private var appContext: Context? = null
     private var activity = WeakReference<MainActivity>(null)
     @Volatile private var sessionWindow: FloatingSessionWindow? = null
@@ -246,7 +250,13 @@ object OsmatWorkOverlayManager {
         closeOverlay: () -> Unit = ::closeSessionWindow,
         pauseStoppedWebView: () -> Unit = { activity.get()?.pauseWebViewIfStopped() },
         notifyRemote: (Boolean) -> Unit = remote::onScreenInteractiveChanged,
+        abandonFileChooser: () -> Unit = ::abandonActiveFileChooser,
     ) {
+        if (!interactive) {
+            fileChooserHidden = false
+            restoreExpandedOnNextBackground = false
+            abandonFileChooser()
+        }
         if (shouldCloseSessionWindowOnScreenChange(interactive, hasOverlay())) {
             closeOverlay()
             pauseStoppedWebView()
@@ -282,13 +292,78 @@ object OsmatWorkOverlayManager {
         appContext?.let { ctx -> runCatching { ctx.unregisterReceiver(receiver) } }
     }
 
-    internal fun attachActivity(owner: MainActivity) {
+    internal fun createFileChooserCoordinator(owner: MainActivity): FloatingFileChooserCoordinator =
+        FloatingFileChooserCoordinator(
+            setOverlayHidden = ::setFileChooserHidden,
+            isFloatingSessionActive = {
+                showingSession && !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            },
+            onRestoreFloatingOverlay = {
+                if (runCatching { owner.moveTaskToBack(true) }.getOrDefault(false)) {
+                    requestRestoreExpandedOnNextBackground()
+                }
+            },
+        )
+
+    internal fun registerFileChooserHook(
+        isActive: () -> Boolean,
+        onAbandon: () -> Unit,
+    ) {
+        fileChooserActiveCheck = isActive
+        fileChooserAbandonHook = onAbandon
+    }
+
+    internal fun clearFileChooserHook() {
+        fileChooserActiveCheck = null
+        fileChooserAbandonHook = null
+    }
+
+    internal fun isFileChooserActiveNow(): Boolean =
+        runCatching { fileChooserActiveCheck?.invoke() == true }.getOrDefault(false)
+
+    internal fun abandonActiveFileChooser() {
+        fileChooserAbandonHook?.let { hook -> runCatching { hook() } }
+    }
+
+    internal fun requestRestoreExpandedOnNextBackground() {
+        restoreExpandedOnNextBackground = true
+    }
+
+    internal fun consumeRestoreExpandedOnNextBackground(): Boolean {
+        val pending = restoreExpandedOnNextBackground
+        restoreExpandedOnNextBackground = false
+        return pending
+    }
+
+    internal fun reconcileFileChooserHidden(
+        inForeground: Boolean,
+        isPickerActive: () -> Boolean = ::isFileChooserActiveNow,
+    ): Boolean {
+        if (fileChooserHidden && (inForeground || !isPickerActive())) {
+            fileChooserHidden = false
+            return true
+        }
+        return false
+    }
+
+    internal fun attachActivity(
+        owner: MainActivity,
+        fileChooser: FloatingFileChooserCoordinator? = null,
+    ) {
         activity = WeakReference(owner)
+        if (fileChooser != null) {
+            registerFileChooserHook(
+                isActive = { fileChooser.isActive },
+                onAbandon = fileChooser::onAbandoned,
+            )
+        }
     }
 
     internal fun detachActivity(owner: MainActivity) {
         if (activity.get() !== owner) return
+        restoreExpandedOnNextBackground = false
         closeSessionWindow()
+        clearFileChooserHook()
         activity.clear()
     }
 
@@ -346,13 +421,18 @@ object OsmatWorkOverlayManager {
         )
         sessionWindow = window
         showingSession = false
+        val expandAfterShow = consumeRestoreExpandedOnNextBackground()
         try {
-            window.show(isOverlayHiddenNow())
+            window.show(isOverlayHiddenNow(), startExpanded = expandAfterShow)
             updateHandle()
         } catch (error: RuntimeException) {
             android.util.Log.w("OsmatOverlay", "Unable to show conversation", error)
             closeSessionWindow()
         }
+    }
+
+    internal fun collapseSessionWindow() {
+        sessionWindow?.collapse()
     }
 
     internal fun setFileChooserHidden(hidden: Boolean) {
@@ -369,11 +449,15 @@ object OsmatWorkOverlayManager {
     internal fun isOverlayHiddenNow(): Boolean = stealthHideDepth.get() > 0 || fileChooserHidden
 
     internal fun closeSessionWindow() {
-        val window = sessionWindow ?: return
+        val window = sessionWindow
         sessionWindow = null
         showingSession = false
-        lastHandleHeight = window.heightFraction
-        window.close()
+        fileChooserHidden = false
+        abandonActiveFileChooser()
+        if (window != null) {
+            lastHandleHeight = window.heightFraction
+            window.close()
+        }
     }
 
     internal fun onSessionChanged(owner: MainActivity) {
@@ -412,7 +496,10 @@ object OsmatWorkOverlayManager {
         val ctx = context.applicationContext
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (!enabled) mainHandler?.post { closeSessionWindow() }
+        if (!enabled) {
+            restoreExpandedOnNextBackground = false
+            mainHandler?.post { closeSessionWindow() }
+        }
     }
 
     fun requestOverlayPermission(context: Context): Boolean = runCatching {
@@ -435,7 +522,9 @@ object OsmatWorkOverlayManager {
         unregisterScreenStateReceiver()
         localRuns.clear()
         remote.bind(null)
+        restoreExpandedOnNextBackground = false
         closeSessionWindow()
+        clearFileChooserHook()
     }
 
     internal fun resetRemoteAccountState() {
@@ -446,6 +535,7 @@ object OsmatWorkOverlayManager {
 
     fun onAppForegroundChanged(context: Context, inForeground: Boolean) {
         appContext = context.applicationContext
+        reconcileFileChooserHidden(inForeground)
         if (inForeground) closeSessionWindow() else openSessionWindow()
         remote.setBackground(!inForeground)
     }

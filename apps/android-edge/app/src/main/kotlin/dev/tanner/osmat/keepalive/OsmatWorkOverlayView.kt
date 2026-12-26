@@ -222,6 +222,11 @@ internal class OsmatWorkOverlayView(
         transition(target)
     }
 
+    fun expand() {
+        if (dock == Dock.NONE) return
+        transition(Dock.NONE)
+    }
+
     private fun cancelMotion() {
         val current = motion ?: return
         motion = null

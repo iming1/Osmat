@@ -1,8 +1,10 @@
 package dev.tanner.osmat
 
+import android.content.Intent
 import android.net.Uri
 import dev.tanner.osmat.keepalive.FloatingFileChooserCoordinator
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
+import dev.tanner.osmat.keepalive.OverlayExternalLinkHandoff
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -139,5 +141,224 @@ class FloatingFileChooserCoordinatorTest {
         assertTrue(OsmatWorkOverlayManager.isOverlayHiddenNow())
         OsmatWorkOverlayManager.setFileChooserHidden(false)
         assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+    }
+
+    @Test
+    fun `screen off abandonment settles active callback once and clears fileChooserHidden`() {
+        val deliveries = mutableListOf<Array<Uri>?>()
+        var restoreCalls = 0
+        val coordinator = FloatingFileChooserCoordinator(
+            setOverlayHidden = OsmatWorkOverlayManager::setFileChooserHidden,
+            isFloatingSessionActive = { true },
+            onRestoreFloatingOverlay = { restoreCalls += 1 },
+        )
+        OsmatWorkOverlayManager.registerFileChooserHook(
+            isActive = { coordinator.isActive },
+            onAbandon = coordinator::onAbandoned,
+        )
+        try {
+            coordinator.startWithDeliver(deliver = deliveries::add, launchPicker = {})
+            assertTrue(coordinator.isActive)
+            assertTrue(coordinator.wasStartedFromFloating)
+            assertTrue(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+            OsmatWorkOverlayManager.onScreenInteractiveChanged(
+                interactive = false,
+                hasOverlay = { false },
+                closeOverlay = {},
+                pauseStoppedWebView = {},
+                notifyRemote = {},
+            )
+
+            assertFalse(coordinator.isActive)
+            assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+            assertEquals(1, deliveries.size)
+            assertNull(deliveries[0])
+            assertEquals(0, restoreCalls)
+            assertTrue(
+                OsmatWorkOverlayManager.shouldOpenSessionWindow(
+                    hasExistingWindow = false,
+                    floatingSessionKey = "session-1",
+                    enabled = true,
+                    overlayPermissionGranted = true,
+                    keyguardLocked = false,
+                    fileChooserHidden = OsmatWorkOverlayManager.isOverlayHiddenNow(),
+                    screenInteractive = true,
+                ),
+            )
+
+            // Late result or destroy after screen-off abandonment must not re-deliver or restore.
+            coordinator.onResultUris(resultOk = true, uris = listOf(Uri.EMPTY))
+            coordinator.onDestroy()
+            assertEquals(1, deliveries.size)
+            assertEquals(0, restoreCalls)
+        } finally {
+            OsmatWorkOverlayManager.clearFileChooserHook()
+            OsmatWorkOverlayManager.setFileChooserHidden(false)
+        }
+    }
+
+    @Test
+    fun `closeSessionWindow clears fileChooserHidden and abandons active picker once`() {
+        val deliveries = mutableListOf<Array<Uri>?>()
+        val coordinator = FloatingFileChooserCoordinator(
+            setOverlayHidden = OsmatWorkOverlayManager::setFileChooserHidden,
+        )
+        OsmatWorkOverlayManager.registerFileChooserHook(
+            isActive = { coordinator.isActive },
+            onAbandon = coordinator::onAbandoned,
+        )
+        try {
+            coordinator.startWithDeliver(deliver = deliveries::add, launchPicker = {})
+            assertTrue(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+            OsmatWorkOverlayManager.closeSessionWindow()
+
+            assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+            assertFalse(coordinator.isActive)
+            assertEquals(1, deliveries.size)
+            assertNull(deliveries[0])
+        } finally {
+            OsmatWorkOverlayManager.clearFileChooserHook()
+            OsmatWorkOverlayManager.setFileChooserHidden(false)
+        }
+    }
+
+    @Test
+    fun `reconcileFileChooserHidden preserves active picker on backgrounding and clears stale flag`() {
+        try {
+            OsmatWorkOverlayManager.setFileChooserHidden(true)
+            assertFalse(
+                OsmatWorkOverlayManager.reconcileFileChooserHidden(
+                    inForeground = false,
+                    isPickerActive = { true },
+                ),
+            )
+            assertTrue(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+            assertTrue(
+                OsmatWorkOverlayManager.reconcileFileChooserHidden(
+                    inForeground = false,
+                    isPickerActive = { false },
+                ),
+            )
+            assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+            OsmatWorkOverlayManager.setFileChooserHidden(true)
+            assertTrue(
+                OsmatWorkOverlayManager.reconcileFileChooserHidden(
+                    inForeground = true,
+                    isPickerActive = { true },
+                ),
+            )
+            assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+        } finally {
+            OsmatWorkOverlayManager.setFileChooserHidden(false)
+        }
+    }
+
+    @Test
+    fun `floating-initiated picker restores overlay on completion and cancel but not on abandonment`() {
+        val events = mutableListOf<String>()
+        var floatingActive = true
+        val coordinator = FloatingFileChooserCoordinator(
+            setOverlayHidden = { hidden -> events.add(if (hidden) "hide" else "show") },
+            isFloatingSessionActive = { floatingActive },
+            onRestoreFloatingOverlay = { events.add("restore") },
+        )
+
+        coordinator.startWithDeliver(
+            deliver = { uris -> events.add("deliver:${uris?.size ?: "null"}") },
+            launchPicker = {},
+        )
+        coordinator.onResultUris(resultOk = true, uris = listOf(Uri.EMPTY))
+        assertEquals(listOf("hide", "show", "deliver:1", "restore"), events)
+
+        events.clear()
+        coordinator.startWithDeliver(deliver = { events.add("deliver:${it?.size ?: "null"}") }, launchPicker = {})
+        coordinator.onResultUris(resultOk = false, uris = emptyList())
+        assertEquals(listOf("hide", "show", "deliver:null", "restore"), events)
+
+        events.clear()
+        coordinator.startWithDeliver(deliver = { events.add("deliver:${it?.size ?: "null"}") }, launchPicker = {})
+        coordinator.onAbandoned()
+        assertEquals(listOf("hide", "show", "deliver:null"), events)
+
+        events.clear()
+        floatingActive = false
+        coordinator.startWithDeliver(deliver = { events.add("deliver:${it?.size ?: "null"}") }, launchPicker = {})
+        coordinator.onResultUris(resultOk = true, uris = listOf(Uri.EMPTY))
+        assertEquals(listOf("hide", "show", "deliver:1"), events)
+
+        OsmatWorkOverlayManager.requestRestoreExpandedOnNextBackground()
+        assertTrue(OsmatWorkOverlayManager.consumeRestoreExpandedOnNextBackground())
+        assertFalse(OsmatWorkOverlayManager.consumeRestoreExpandedOnNextBackground())
+
+        OsmatWorkOverlayManager.requestRestoreExpandedOnNextBackground()
+        OsmatWorkOverlayManager.onScreenInteractiveChanged(
+            interactive = false,
+            hasOverlay = { false },
+            closeOverlay = {},
+            pauseStoppedWebView = {},
+            notifyRemote = {},
+        )
+        assertFalse(OsmatWorkOverlayManager.consumeRestoreExpandedOnNextBackground())
+    }
+
+    @Test
+    fun `external link handoff validates schemes, control chars, hosts, and NEW_TASK flag`() {
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://example.com/docs", "https", "example.com"))
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://example.com", "HTTP", "example.com"))
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("mailto:tanner@example.com", "mailto", null))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("javascript:alert(1)", "javascript", null))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("file:///etc/hosts", "file", ""))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://example.com\n", "https", "example.com"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://", "https", ""))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://   ", "http", "   "))
+        assertTrue((OverlayExternalLinkHandoff.EXTERNAL_INTENT_FLAGS and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+    }
+
+    @Test
+    fun `external link handoff collapses overlay before launch on main and background threads`() {
+        val mainEvents = mutableListOf<String>()
+        val mainOk = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { true },
+            runOnUiThread = { error("should run inline on main thread") },
+            collapseOverlay = { mainEvents.add("collapse") },
+            launch = { mainEvents.add("launch") },
+        )
+        assertTrue(mainOk)
+        assertEquals(listOf("collapse", "launch"), mainEvents)
+
+        val mainFailed = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { true },
+            runOnUiThread = { error("should run inline on main thread") },
+            collapseOverlay = { mainEvents.add("collapse_fail") },
+            launch = { throw IllegalStateException("no browser") },
+        )
+        assertFalse(mainFailed)
+        assertEquals(listOf("collapse", "launch", "collapse_fail"), mainEvents)
+
+        val bgEvents = mutableListOf<String>()
+        val bgOk = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { false },
+            runOnUiThread = { runnable ->
+                val uiThread = Thread(runnable, "test-ui-handoff")
+                uiThread.start()
+            },
+            collapseOverlay = { bgEvents.add("collapse") },
+            launch = { bgEvents.add("launch") },
+        )
+        assertTrue(bgOk)
+        assertEquals(listOf("collapse", "launch"), bgEvents)
+
+        val bgFailed = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { false },
+            runOnUiThread = { runnable -> Thread(runnable, "test-ui-handoff-fail").start() },
+            collapseOverlay = { bgEvents.add("collapse_bg_fail") },
+            launch = { throw SecurityException("blocked") },
+        )
+        assertFalse(bgFailed)
+        assertEquals(listOf("collapse", "launch", "collapse_bg_fail"), bgEvents)
     }
 }

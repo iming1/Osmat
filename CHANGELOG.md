@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Android 悬浮窗展开时打开外部链接不自动收起且缺少 `FLAG_ACTIVITY_NEW_TASK`、以及悬浮窗发起文件选择在完成/取消或息屏切应用放弃后状态残留的问题：暴露 `FloatingSessionWindow.collapse()` 并新增 `OverlayExternalLinkHandoff` 统一收口 `OsmatAndroidBridge.openExternalLink` 与 `MainActivity.shouldOverrideUrlLoading`（在 UI 线程先收起悬浮窗再以 `FLAG_ACTIVITY_NEW_TASK` 启动外部应用或选择器）；在 `FloatingFileChooserCoordinator` 与 `OsmatWorkOverlayManager` 中新增息屏、`closeSessionWindow()`、`detachActivity()` 放弃重置钩子与前后台陈旧 `fileChooserHidden` 对账，支持悬浮窗发起选文件完成后退回后台自动恢复悬浮窗，保持 `ValueCallback` 严格仅回调一次（不改变语音听写前台策略），并补充 Android JVM 回归单测。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
