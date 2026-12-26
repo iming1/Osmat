@@ -461,4 +461,298 @@ describe('useAppNotifications WebView alert gating', () => {
 
     expect(postAlertNotification).not.toHaveBeenCalled();
   });
+
+  it('re-registers and suppresses duplicate local alerts after same-origin disconnect/reconnect and fences stale completions', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: true,
+      hasToken: true,
+      token: 'fcm-tok-reconnect',
+    });
+
+    let resolveStale!: (v: { ok: boolean; status: typeof configuredHubStatus }) => void;
+    const stalePromise = new Promise<{ ok: boolean; status: typeof configuredHubStatus }>((r) => {
+      resolveStale = r;
+    });
+    const regSpy = vi
+      .spyOn(productConfigActions, 'registerFcmDeviceToken')
+      .mockResolvedValueOnce({ ok: true, status: configuredHubStatus })
+      .mockReturnValueOnce(stalePromise)
+      .mockResolvedValueOnce({ ok: true, status: configuredHubStatus });
+
+    // Initial registration succeeds
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(regSpy).toHaveBeenCalledTimes(1);
+
+    // Start a forced registration on the old connection, then disconnect before it settles
+    const staleSync = syncAndroidFcmToHub(true);
+    expect(regSpy).toHaveBeenCalledTimes(2);
+    resetActiveConnectionInfo();
+
+    // Reconnect to the same hubOrigin; stale completion from old connection arrives late and must be ignored
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    resolveStale({ ok: true, status: configuredHubStatus });
+    expect(await staleSync).toBe(true);
+
+    // Normal sync after reconnect must re-register rather than hitting stale dedup cache
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(regSpy).toHaveBeenCalledTimes(3);
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_reconnect', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_reconnect', approvalId: 'ap_reconnect', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'uptime', title: 'Uptime' },
+        ],
+      }),
+    );
+
+    expect(postAlertNotification).not.toHaveBeenCalled();
+  });
+
+  it('re-registers and suppresses duplicate local alerts when Android FCM token is temporarily lost and recovers', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    let bridgeStatus = { configured: true, available: true, hasToken: true, token: 'fcm-tok-transient', deviceName: 'Pixel-Test' };
+    const postAlertNotification = vi.fn(() => true);
+    vi.stubGlobal('window', {
+      OsmatAndroidBridge: {
+        isAppInForeground: () => false,
+        postAlertNotification,
+        playAlertSound: vi.fn(() => true),
+        setTaskAlerts: vi.fn(),
+        refreshFcmToken: vi.fn(() => true),
+        getFcmStatusJson: () => JSON.stringify(bridgeStatus),
+      },
+    });
+
+    const regSpy = vi
+      .spyOn(productConfigActions, 'registerFcmDeviceToken')
+      .mockResolvedValueOnce({ ok: true, status: configuredHubStatus })
+      .mockResolvedValueOnce({ ok: true, status: configuredHubStatus });
+
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(regSpy).toHaveBeenCalledTimes(1);
+
+    // Token temporarily disappears
+    bridgeStatus = { ...bridgeStatus, hasToken: false, token: '' };
+    expect(await syncAndroidFcmToHub(false)).toBe(false);
+
+    // Same token recovers; normal sync must re-register and restore readiness
+    bridgeStatus = { ...bridgeStatus, hasToken: true, token: 'fcm-tok-transient' };
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(regSpy).toHaveBeenCalledTimes(2);
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_tok_recover', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_tok_recover', approvalId: 'ap_tok_recover', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'ls', title: 'List' },
+        ],
+      }),
+    );
+
+    expect(postAlertNotification).not.toHaveBeenCalled();
+  });
+
+  it('falls back to local alerts after removing current device, avoids auto re-register, and restores dedup on manual re-sync', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: true,
+      hasToken: true,
+      token: 'fcm-tok-self-device',
+    });
+    const selfDevice = {
+      id: 'dev_self_1',
+      deviceName: 'Pixel-Test',
+      platform: 'android',
+      tokenPreview: 'fcm-tok...vice',
+      updatedAt: '2026-12-26T00:00:00Z',
+    };
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/notifications/fcm/register') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            device: selfDevice,
+            status: { ...configuredHubStatus, deviceCount: 1, devices: [selfDevice] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/notifications/fcm/devices/dev_self_1') && init?.method === 'DELETE') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            removed: true,
+            status: { ...configuredHubStatus, deviceCount: 0, devices: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? 'GET'} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Remove this device via real removeFcmDeviceToken
+    const removed = await productConfigActions.removeFcmDeviceToken('dev_self_1');
+    expect(removed.ok).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Automatic sync must NOT silently re-register the user-removed device
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Next approval + reply completion must fall back to local Android bridge alerts
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_after_remove', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_removed', approvalId: 'ap_removed', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'whoami', title: 'Whoami' },
+        ],
+      }),
+    );
+    expect(postAlertNotification).toHaveBeenCalledTimes(2);
+
+    // Manual re-sync via registerFcmDeviceToken restores readiness and suppresses duplicate local alerts again
+    postAlertNotification.mockClear();
+    const resynced = await productConfigActions.registerFcmDeviceToken({
+      token: 'fcm-tok-self-device',
+      deviceName: 'Pixel-Test',
+      platform: 'android',
+    });
+    expect(resynced.ok).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_after_resync', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_resynced', approvalId: 'ap_resynced', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'date', title: 'Date' },
+        ],
+      }),
+    );
+    expect(postAlertNotification).not.toHaveBeenCalled();
+  });
+
+  it('keeps local alert suppression intact when removing a different device from the hub', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: true,
+      hasToken: true,
+      token: 'fcm-tok-keep-self',
+    });
+    const selfDevice = {
+      id: 'dev_self_2',
+      deviceName: 'Pixel-Test',
+      platform: 'android',
+      tokenPreview: 'fcm-tok...self',
+      updatedAt: '2026-12-26T00:00:00Z',
+    };
+    const otherDevice = {
+      id: 'dev_other_9',
+      deviceName: 'Tablet-Other',
+      platform: 'android',
+      tokenPreview: 'fcm-tok...othr',
+      updatedAt: '2026-12-26T00:00:00Z',
+    };
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/notifications/fcm/register') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            device: selfDevice,
+            status: { ...configuredHubStatus, deviceCount: 2, devices: [selfDevice, otherDevice] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/notifications/fcm/devices/dev_other_9') && init?.method === 'DELETE') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            removed: true,
+            status: { ...configuredHubStatus, deviceCount: 1, devices: [selfDevice] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? 'GET'} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    const removedOther = await productConfigActions.removeFcmDeviceToken('dev_other_9');
+    expect(removedOther.ok).toBe(true);
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_other_removed', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_other_removed', approvalId: 'ap_other_removed', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'pwd', title: 'Pwd' },
+        ],
+      }),
+    );
+
+    expect(postAlertNotification).not.toHaveBeenCalled();
+  });
 });

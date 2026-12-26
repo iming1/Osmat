@@ -18,6 +18,7 @@ import {
   readAndroidFcmBridgeStatus,
   registerFcmDeviceToken,
   requestAndroidFcmTokenRefresh,
+  subscribeFcmDeviceMutations,
   type AndroidFcmBridgeStatus,
 } from './productConfigActions';
 
@@ -103,6 +104,7 @@ export function waitForAndroidFcmToken(timeoutMs = 1_800): Promise<AndroidFcmBri
 
 let lastAutoSyncedHubKey = '';
 let confirmedHubFcmReadyKey = '';
+let confirmedHubFcmDeviceId = '';
 let hubSyncInFlight: Promise<boolean> | null = null;
 let hubSyncInFlightKey = '';
 let hubSyncSeq = 0;
@@ -116,6 +118,33 @@ function setConfirmedHubFcmReadyKey(nextKey: string): void {
   if (confirmedHubFcmReadyKey === nextKey) return;
   confirmedHubFcmReadyKey = nextKey;
   for (const listener of serverHubFcmReadinessListeners) listener();
+}
+
+function invalidateServerHubFcmSyncState(clearDedupCache = true): void {
+  hubSyncSeq += 1;
+  hubSyncInFlight = null;
+  hubSyncInFlightKey = '';
+  confirmedHubFcmDeviceId = '';
+  if (clearDedupCache) {
+    lastAutoSyncedHubKey = '';
+  }
+  setConfirmedHubFcmReadyKey('');
+}
+
+function applyServerHubFcmRegistrationResult(
+  syncKey: string,
+  res: { ok: boolean; device?: { id?: string }; status?: { configured?: boolean } },
+): void {
+  if (res.ok) {
+    lastAutoSyncedHubKey = syncKey;
+    const isConfigured = res.status?.configured === true;
+    confirmedHubFcmDeviceId = isConfigured ? (res.device?.id ?? '').trim() : '';
+    setConfirmedHubFcmReadyKey(isConfigured ? syncKey : '');
+  } else {
+    if (lastAutoSyncedHubKey === syncKey) lastAutoSyncedHubKey = '';
+    confirmedHubFcmDeviceId = '';
+    setConfirmedHubFcmReadyKey('');
+  }
 }
 
 export function buildServerHubFcmSyncKey(hubOrigin: string | undefined, token: string | undefined): string {
@@ -140,15 +169,52 @@ export function subscribeServerHubFcmReadiness(listener: () => void): () => void
 }
 
 subscribeActiveConnectionInfo((next) => {
-  if (!confirmedHubFcmReadyKey) return;
-  if (next.mode !== 'server-hub' || !confirmedHubFcmReadyKey.startsWith(`${next.hubOrigin || ''}|`)) {
-    setConfirmedHubFcmReadyKey('');
+  const hasAnyHubState = Boolean(confirmedHubFcmReadyKey || lastAutoSyncedHubKey || hubSyncInFlight || hubSyncInFlightKey);
+  if (!hasAnyHubState) return;
+  const originPrefix = `${next.hubOrigin || ''}|`;
+  const matchesOrigin =
+    next.mode === 'server-hub' &&
+    (!confirmedHubFcmReadyKey || confirmedHubFcmReadyKey.startsWith(originPrefix)) &&
+    (!lastAutoSyncedHubKey || lastAutoSyncedHubKey.startsWith(originPrefix)) &&
+    (!hubSyncInFlightKey || hubSyncInFlightKey.startsWith(originPrefix));
+  if (!matchesOrigin) {
+    invalidateServerHubFcmSyncState(true);
   }
+});
+
+subscribeFcmDeviceMutations((event) => {
+  if (event.kind === 'remove') {
+    if (!event.ok || !confirmedHubFcmReadyKey) return;
+    if (!confirmedHubFcmReadyKey.startsWith(`${event.hubOrigin || ''}|`)) return;
+    const removedConfirmedDevice = Boolean(confirmedHubFcmDeviceId) && event.deviceId === confirmedHubFcmDeviceId;
+    const serverHasNoDevices = event.status?.deviceCount === 0 || event.status?.configured === false;
+    const missingFromPopulatedList =
+      Boolean(confirmedHubFcmDeviceId) &&
+      Array.isArray(event.status?.devices) &&
+      event.status.devices.length > 0 &&
+      !event.status.devices.some((device) => device.id === confirmedHubFcmDeviceId);
+    if (removedConfirmedDevice || serverHasNoDevices || missingFromPopulatedList) {
+      // Preserve lastAutoSyncedHubKey so automatic sync does not re-register a device the user explicitly removed.
+      invalidateServerHubFcmSyncState(false);
+    }
+    return;
+  }
+
+  const syncKey = buildServerHubFcmSyncKey(event.hubOrigin, event.token);
+  if (!syncKey) return;
+  if (hubSyncInFlight && hubSyncInFlightKey === syncKey) return;
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub' || conn.hubOrigin !== event.hubOrigin) return;
+  const androidFcm = readAndroidFcmBridgeStatus();
+  if (!androidFcm?.hasToken || buildServerHubFcmSyncKey(conn.hubOrigin, androidFcm.token) !== syncKey) return;
+  hubSyncSeq += 1;
+  applyServerHubFcmRegistrationResult(syncKey, event);
 });
 
 export function resetAndroidPushSyncCacheForTest(): void {
   lastAutoSyncedHubKey = '';
   confirmedHubFcmReadyKey = '';
+  confirmedHubFcmDeviceId = '';
   hubSyncInFlight = null;
   hubSyncInFlightKey = '';
   hubSyncSeq = 0;
@@ -161,17 +227,18 @@ export function resetAndroidPushSyncCacheForTest(): void {
 export async function syncAndroidFcmToHub(force = false): Promise<boolean> {
   const conn = getActiveConnectionInfo();
   if (conn.mode !== 'server-hub') {
-    setConfirmedHubFcmReadyKey('');
+    invalidateServerHubFcmSyncState(true);
     return false;
   }
   const androidFcm = readAndroidFcmBridgeStatus();
   if (!androidFcm?.hasToken || !androidFcm.token) {
-    setConfirmedHubFcmReadyKey('');
+    invalidateServerHubFcmSyncState(true);
     if (androidFcm?.configured) requestAndroidFcmTokenRefresh();
     return false;
   }
   const syncKey = buildServerHubFcmSyncKey(conn.hubOrigin, androidFcm.token);
   if (confirmedHubFcmReadyKey && confirmedHubFcmReadyKey !== syncKey) {
+    confirmedHubFcmDeviceId = '';
     setConfirmedHubFcmReadyKey('');
   }
   if (!force && syncKey === lastAutoSyncedHubKey) return true;
@@ -187,12 +254,12 @@ export async function syncAndroidFcmToHub(force = false): Promise<boolean> {
         appVersion: androidFcm.appVersion,
       });
       if (seq === hubSyncSeq) {
-        if (res.ok) {
-          lastAutoSyncedHubKey = syncKey;
-          setConfirmedHubFcmReadyKey(res.status?.configured === true ? syncKey : '');
+        const liveConn = getActiveConnectionInfo();
+        const liveToken = readAndroidFcmBridgeStatus()?.token ?? '';
+        if (liveConn.mode !== 'server-hub' || buildServerHubFcmSyncKey(liveConn.hubOrigin, liveToken) !== syncKey) {
+          invalidateServerHubFcmSyncState(true);
         } else {
-          if (lastAutoSyncedHubKey === syncKey) lastAutoSyncedHubKey = '';
-          setConfirmedHubFcmReadyKey('');
+          applyServerHubFcmRegistrationResult(syncKey, res);
         }
       }
       return res.ok;
@@ -298,7 +365,7 @@ export function useAndroidPushAndDeepLink(params: {
     }
     const syncAll = (force = false) => {
       if (params.connectionMode === 'server-hub') void syncAndroidFcmToHub(force);
-      else setConfirmedHubFcmReadyKey('');
+      else invalidateServerHubFcmSyncState(true);
       void syncAndroidAgentHubFcmIfEnabled(
         params.agentHubFcmEnabled,
         params.agentHubConfigured,
