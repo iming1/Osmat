@@ -25,6 +25,7 @@
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
+- 统一 Markdown 告警块、Dovet 状态与发送者标签及已结束 Swarm 成员卡的颜色语义令牌（新增 `--info-ink` 与 `--violet-ink`，移除 `.ah-swarm-member.is-killed` 的整卡透明度衰减），修复浅/深色主题下 WCAG 2.2 AA（>= 4.5:1）对比度不足问题并补充令牌对比度回归测试。
 
 ## [2.11.7] - 2026-12-26
 
