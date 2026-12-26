@@ -641,4 +641,47 @@ describe('collectWorkspaceGitDiff', () => {
       files: [],
     });
   });
+
+  it('classifies subPath realpath EACCES, ENOTDIR, and ENOENT into 403, 400, and 404 on /v1/workspaces/files', async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, 'data');
+    const wsDir = join(root, 'ws');
+    const noSearchParent = join(wsDir, 'no-search-parent');
+    const childInsideNoSearch = join(noSearchParent, 'child');
+    mkdirSync(childInsideNoSearch, { recursive: true });
+    writeFileSync(join(wsDir, 'plain.txt'), 'hello\n', 'utf8');
+    writeFileSync(join(childInsideNoSearch, 'nested.txt'), 'nested\n', 'utf8');
+
+    const srv = createOsmatServer({ dataDir, workspaceDir: wsDir, port: 0, skipAdbProbe: true });
+    servers.push(srv);
+    const { url } = await srv.start(0);
+
+    // 1. Truly missing nested subPath -> ENOENT -> 404 path_not_found
+    const missingResp = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('missing-parent/child')}`,
+    );
+    expect(missingResp.status).toBe(404);
+    expect(await missingResp.json()).toMatchObject({ ok: false, error: 'path_not_found', files: [] });
+
+    // 2. Child under a regular file -> ENOTDIR -> 400 not_a_directory
+    const notDirResp = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('plain.txt/child')}`,
+    );
+    expect(notDirResp.status).toBe(400);
+    expect(await notDirResp.json()).toMatchObject({ ok: false, error: 'not_a_directory', files: [] });
+
+    // 3. Child under a parent directory lacking search (+x) permission -> EACCES -> 403 permission_denied
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(noSearchParent, 0o600);
+      try {
+        const deniedResp = await fetch(
+          `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('no-search-parent/child')}`,
+        );
+        expect(deniedResp.status).toBe(403);
+        expect(await deniedResp.json()).toMatchObject({ ok: false, error: 'permission_denied', files: [] });
+      } finally {
+        chmodSync(noSearchParent, 0o755);
+      }
+    }
+  });
 });

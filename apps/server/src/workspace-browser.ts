@@ -6,7 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, parse, relative, resolve } from 'node:path';
 import type {
@@ -194,6 +194,14 @@ function applyGitMeta(ws: WorkspaceDirectoryEntry, meta: WorkspaceGitMeta): void
   ws.gitRepoName = meta.gitRepoName;
   ws.gitLastCommitHash = meta.gitLastCommitHash;
   ws.gitLastCommitSubject = meta.gitLastCommitSubject;
+}
+
+function classifyWorkspaceFsError(err: unknown): 'permission_denied' | 'path_not_found' | 'not_a_directory' | 'read_failed' {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code === 'EACCES' || code === 'EPERM') return 'permission_denied';
+  if (code === 'ENOENT') return 'path_not_found';
+  if (code === 'ENOTDIR') return 'not_a_directory';
+  return 'read_failed';
 }
 
 export interface WorkspaceSelectOutcome {
@@ -597,9 +605,13 @@ export class RegisteredWorkspaceBrowser {
     if (rel && (!isPathInsideRoot(root, target) || this.isInsideProtectedDataDir(target))) {
       return { ok: false, error: 'forbidden_path', files: [] };
     }
-    const realTarget = rel ? await safeRealpathAsync(target) : realRoot;
-    if (!realTarget) {
-      return { ok: false, error: 'path_not_found', workspacePath: root, files: [] };
+    let realTarget = realRoot;
+    if (rel) {
+      try {
+        realTarget = await realpath(target);
+      } catch (err) {
+        return { ok: false, error: classifyWorkspaceFsError(err), workspacePath: root, files: [] };
+      }
     }
     if (!isPathInsideRoot(realRoot, realTarget)) {
       return { ok: false, error: 'forbidden_path', files: [] };
@@ -687,16 +699,7 @@ export class RegisteredWorkspaceBrowser {
         }
       } catch (err) {
         if (curr.depth === 0) {
-          const code = (err as NodeJS.ErrnoException | null)?.code;
-          const error =
-            code === 'EACCES' || code === 'EPERM'
-              ? 'permission_denied'
-              : code === 'ENOENT'
-                ? 'path_not_found'
-                : code === 'ENOTDIR'
-                  ? 'not_a_directory'
-                  : 'read_failed';
-          return { ok: false, error, workspacePath: root, files: [] };
+          return { ok: false, error: classifyWorkspaceFsError(err), workspacePath: root, files: [] };
         }
         /* ignore unreadable deeper subdirectories */
       }
