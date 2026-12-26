@@ -311,4 +311,48 @@ class AndroidCompactionStagingAndCarryoverTest {
         )
         assertNull("has_more must be omitted when false", cleared.sessions.single()["has_more"])
     }
+
+    @Test
+    fun pcSessionMergeResolvesLegacyEmptyToolNameViaToolCallIndex() {
+        val messages = listOf(
+            StoredSessionMessage(
+                role = "assistant",
+                content = "",
+                toolCalls = listOf(
+                    SecureConfigStore.StoredToolCall("tc_legacy_pc", "pc_control"),
+                    SecureConfigStore.StoredToolCall("tc_legacy_shell", "exec_shell"),
+                ),
+            ),
+            StoredSessionMessage(
+                role = "tool",
+                content = """{"runnerId":"pc-legacy","hubSessionId":"hub-legacy","cursor":27,"commandId":"cmd-legacy","status":"indeterminate","state":"running","code":"COMMAND_OUTCOME_UNKNOWN","has_more":true,"local":true}""",
+                toolCallId = "tc_legacy_pc",
+                toolName = "",
+            ),
+            StoredSessionMessage(
+                role = "tool",
+                content = """{"runnerId":"pc-ignored","hubSessionId":"hub-ignored","cursor":99}""",
+                toolCallId = "tc_legacy_shell",
+                toolName = "",
+            ),
+        )
+
+        assertTrue(
+            "hasFoldablePcControl must recognize legacy empty toolName resolved via toolCallId",
+            PcSessionContextSupport.hasFoldablePcControl(messages, 0, messages.size),
+        )
+
+        val merged = PcSessionContextSupport.mergePcSessions(seed = emptyList(), messages = messages)
+        assertTrue("sawPcControl must be true for resolved legacy row", merged.sawPcControl)
+        assertEquals(1, merged.sessions.size)
+        val session = merged.sessions.single()
+        assertEquals("pc-legacy", session["runnerId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("hub-legacy", session["hubSessionId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("27", session["after"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("cmd-legacy", session["commandId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("indeterminate", session["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("running", session["state"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("COMMAND_OUTCOME_UNKNOWN", session["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, session["has_more"]?.jsonPrimitive?.booleanOrNull)
+    }
 }
