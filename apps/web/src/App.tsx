@@ -91,10 +91,6 @@ export function App() {
   const settingsNavSeqRef = useRef(0);
 
   const openModelSettingsRef = useRef<() => void>(() => {});
-  const store = useProductStore({
-    onOpenModelSettings: () => openModelSettingsRef.current(),
-    initialLocalSessionId: initialStage.lastLocalSessionId,
-  });
   const [themeMode, setThemeMode] = useState<OsmatThemeMode>(readStoredOsmatTheme);
   const themeModeRef = useRef<OsmatThemeMode>(themeMode);
   themeModeRef.current = themeMode;
@@ -107,6 +103,11 @@ export function App() {
   } = useUiPreferences(themeMode, setThemeMode);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  const store = useProductStore({
+    onOpenModelSettings: () => openModelSettingsRef.current(),
+    initialLocalSessionId: initialStage.lastLocalSessionId,
+    suggestedReplies: prefs.chat.suggestedReplies,
+  });
   const inTauriHost = isTauriDesktopHost();
   const agentHub = useAgentHubStore({
     native: inTauriHost && localPageUrl(new URL(resolveHubApiUrl('/'), window.location.href).href) ? store : undefined,
@@ -658,6 +659,7 @@ export function App() {
                             stageVisible={isLocalStageVisible}
                             folded={false}
                             runningSend={prefs.chat.runningSend}
+                            suggestedReplies={prefs.chat.suggestedReplies}
                           />
                         }
                       />
@@ -681,6 +683,7 @@ export function App() {
                       stageVisible={isLocalStageVisible}
                       folded={composerFolded}
                       runningSend={prefs.chat.runningSend}
+                      suggestedReplies={prefs.chat.suggestedReplies}
                       onExpandFolded={() => setComposerFolded(false)}
                     />
                   </div>

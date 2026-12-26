@@ -108,6 +108,7 @@ export interface AgentHubComposerDockProps {
   writeBlockedReason?: string;
   canSteer: boolean;
   runningSend?: OsmatChatUiPrefs['runningSend'];
+  suggestedReplies?: boolean;
   syncDrafts: boolean;
   onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<boolean>;
 }
@@ -128,6 +129,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   isMobile,
   isEn,
   isRemoteRunning,
+  suggestedReplies = false,
   cmdBusy,
   controlPending,
   browserOnline,
@@ -525,7 +527,9 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         queueIndex={selectedIndex}
         onQueueIndexChange={setQueueIndex}
         promptDraft={promptDraft}
+        suggestedReplies={suggestedReplies}
         promptSuggestion={!agentHub.hasPendingOptimisticPrompt ? agentHub.activePromptSuggestion : undefined}
+        onDismissPromptSuggestion={agentHub.dismissPromptSuggestion}
         queuedPrompt={bufferedPayload?.command.text ?? ''}
         queuedAttachmentCount={bufferedPayload?.command.attachments?.length ?? 0}
         attachments={agentHub.queue.attachments}

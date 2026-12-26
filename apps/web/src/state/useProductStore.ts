@@ -55,6 +55,7 @@ export { resolveActiveQueuedPrompt, resolveInitialProductBootDefaults };
 export function useProductStore(options?: {
   onOpenModelSettings?: () => void;
   initialLocalSessionId?: string | null;
+  suggestedReplies?: boolean;
 }): OsmatProductStore {
   const [activePageState, setActivePageState] = useState<MainPageId>('chat');
   const {
@@ -622,7 +623,7 @@ export function useProductStore(options?: {
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef,
+    deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
   });
 
   const saveGatewayBaseUrl = useCallback(async (url: string) => {
@@ -760,7 +761,7 @@ export function useProductStore(options?: {
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion,
+    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -782,7 +783,7 @@ export function useProductStore(options?: {
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion,
+    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
     rollbackCheckpoint, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,

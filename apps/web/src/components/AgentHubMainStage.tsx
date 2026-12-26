@@ -579,6 +579,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
                   const lastAssistantBlock = lastAssistantBlockIdx >= 0 ? turnBlocks[lastAssistantBlockIdx] : undefined;
                   const followupBodyText =
                     showSuggestedReplies &&
+                    !agentHub.hasActivePromptSuggestion &&
                     !find.findQuery &&
                     isLastTurn &&
                     !active &&
@@ -781,6 +782,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           writeBlockedReason={writeBlockedReason}
           canSteer={canSteer}
           runningSend={chatPrefs?.runningSend}
+          suggestedReplies={showSuggestedReplies}
           syncDrafts={chatPrefs?.syncDrafts === true}
           onDispatchPayload={dispatchPayload}
         />

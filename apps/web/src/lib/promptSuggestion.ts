@@ -5,12 +5,54 @@ export interface NativePromptSuggestion {
   sessionId: string;
   sourceEntryId: string;
   text: string;
+  dismissed?: boolean;
+}
+
+export interface RemotePromptSuggestion {
+  turnId: string;
+  text: string;
+}
+
+export function hasNativePromptSuggestion(
+  session: PersistentChatSession | null,
+  suggestion?: NativePromptSuggestion,
+): boolean {
+  if (!session || !suggestion || suggestion.sessionId !== session.sessionId) return false;
+  const leaf = session.activeLeafId === undefined ? session.entries.at(-1)?.id : session.activeLeafId;
+  return suggestion.sourceEntryId === leaf;
 }
 
 export function nativePromptSuggestion(session: PersistentChatSession | null, suggestion?: NativePromptSuggestion): string | undefined {
-  if (!session || suggestion?.sessionId !== session.sessionId) return undefined;
-  const leaf = session.activeLeafId === undefined ? session.entries.at(-1)?.id : session.activeLeafId;
-  return suggestion.sourceEntryId === leaf ? suggestion.text : undefined;
+  if (!hasNativePromptSuggestion(session, suggestion) || suggestion?.dismissed) return undefined;
+  return suggestion?.text;
+}
+
+export function remotePromptSuggestionKey(runnerId: string, hubSessionId: string, turnId: string): string {
+  return `${runnerId}:${hubSessionId}:${turnId}`;
+}
+
+export function resolveVisibleComposerPromptSuggestion(options: {
+  suggestedReplies?: boolean;
+  stageVisible?: boolean;
+  blocked?: boolean;
+  text?: string;
+}): string | undefined {
+  if (!options.suggestedReplies || !options.stageVisible || options.blocked) return undefined;
+  return options.text || undefined;
+}
+
+export function resolveRemotePromptSuggestionState(
+  suggestion: RemotePromptSuggestion | undefined,
+  target: { runnerId: string; hubSessionId: string } | null,
+  dismissedKeys: ReadonlySet<string>,
+): { key?: string; text?: string; hasModelSuggestion: boolean } {
+  if (!target || !suggestion) return { hasModelSuggestion: false };
+  const key = remotePromptSuggestionKey(target.runnerId, target.hubSessionId, suggestion.turnId);
+  return {
+    key,
+    text: dismissedKeys.has(key) ? undefined : suggestion.text,
+    hasModelSuggestion: true,
+  };
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -25,7 +67,7 @@ export function readPromptSuggestionText(value: unknown): string | undefined {
 
 export function latestRemotePromptSuggestion(
   events: readonly RemoteEventEnvelope[], hubSessionId: string,
-): string | undefined {
+): RemotePromptSuggestion | undefined {
   let turnId: string | undefined;
   let finished = false;
   let suggestion: string | undefined;
@@ -45,5 +87,5 @@ export function latestRemotePromptSuggestion(
       suggestion = readPromptSuggestionText(params.text);
     }
   }
-  return finished ? suggestion : undefined;
+  return finished && turnId && suggestion ? { turnId, text: suggestion } : undefined;
 }

@@ -9,6 +9,7 @@ import { classifyRunError, isModelSettingsRecoverableError, type MagpieSessionRo
 import { useI18n } from '../i18n/messages';
 import { buildSiblingBranchIndex, getSessionActiveBranchEntries, type BranchSiblingInfo } from '../state/productSessionTree';
 import { isMissingModelErrorText } from '../state/productRunStreamProcessor';
+import { hasNativePromptSuggestion } from '../lib/promptSuggestion';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -90,6 +91,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const mergeAdjacentTools = chatPrefs?.mergeAdjacentTools !== false;
   const showTimestamps = Boolean(chatPrefs?.showTimestamps);
   const showSuggestedReplies = Boolean(chatPrefs?.suggestedReplies);
+  const hasModelSuggestion = hasNativePromptSuggestion(store.activeSession, store.promptSuggestion);
 
   const session = store.activeSession;
   const sessionId = session?.sessionId ?? '';
@@ -616,7 +618,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
             {durationMs !== undefined && showActions ? <TurnDuration durationMs={durationMs} isEn={locale === 'en'} /> : null}
             {isJumpHit ? renderSearchHitBadge() : null}
           </footer>}
-          {showSuggestedReplies && isLatestAssistant && !isFailedEntry && !findQuery ? (
+          {showSuggestedReplies && !hasModelSuggestion && isLatestAssistant && !isFailedEntry && !findQuery ? (
             <div className="timeline-followup-row">
               {buildContextualFollowups(bodyText, locale, t.suggestedFollowups).map((chip) => (
                 <button key={chip} type="button" className="timeline-followup-chip" onClick={() => void store.sendPrompt(chip)}>
