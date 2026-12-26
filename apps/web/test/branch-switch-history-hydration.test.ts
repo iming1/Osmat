@@ -210,30 +210,69 @@ describe('mergeLoadedSessionIntoList branch switch preservation during history h
     expect(sessions[0]).toBe(fresh);
   });
 
-  it('keeps fresh.updatedAt when session.updatedAt is older than fresh.updatedAt', () => {
+  it('converges to fresh when server switched to a newer branch after local confirmation', () => {
+    const entriesWithC: SessionTreeEntry[] = [
+      ...fullEntries,
+      makeEntry('leafC', 'u1', 'assistant', 'branch C answer'),
+    ];
+    const before = makeSession({
+      activeLeafId: 'leafA',
+      entries: [],
+      todos: [{ id: 'todo-a', title: 'Branch A task', status: 'pending' }],
+      updatedAt: '2026-12-26T10:01:00.000Z',
+    });
+    const switchedToB = makeSession({
+      activeLeafId: 'leafB',
+      entries: [],
+      todos: [{ id: 'todo-b', title: 'Branch B task', status: 'pending' }],
+      updatedAt: '2026-12-26T10:02:00.000Z',
+    });
+    const newerServerC = makeSession({
+      activeLeafId: 'leafC',
+      entries: entriesWithC,
+      todos: [{ id: 'todo-c', title: 'Branch C task', status: 'completed' }],
+      updatedAt: '2026-12-26T10:03:00.000Z',
+    });
+
+    const { sessions, resolved } = mergeLoadedSessionIntoList([switchedToB], newerServerC, before, null);
+
+    expect(resolved).toBe(newerServerC);
+    expect(resolved.activeLeafId).toBe('leafC');
+    expect(resolved.todos).toEqual(newerServerC.todos);
+    expect(resolved.updatedAt).toBe('2026-12-26T10:03:00.000Z');
+    expect(sessions[0]).toBe(newerServerC);
+  });
+
+  it('converges to fresh when fresh.updatedAt equals session.updatedAt and ordering cannot be proven', () => {
+    const entriesWithC: SessionTreeEntry[] = [
+      ...fullEntries,
+      makeEntry('leafC', 'u1', 'assistant', 'branch C answer'),
+    ];
     const before = makeSession({
       activeLeafId: 'leafA',
       entries: [],
       updatedAt: '2026-12-26T10:01:00.000Z',
     });
-    const switched = makeSession({
+    const switchedToB = makeSession({
       activeLeafId: 'leafB',
       entries: [],
       todos: [{ id: 'todo-b', title: 'Branch B task', status: 'pending' }],
-      updatedAt: '2026-12-26T10:01:30.000Z',
+      updatedAt: '2026-12-26T10:02:00.000Z',
     });
-    const fresh = makeSession({
-      activeLeafId: 'leafA',
-      entries: fullEntries,
-      todos: [{ id: 'todo-a', title: 'Branch A task', status: 'pending' }],
-      updatedAt: '2026-12-26T10:03:00.000Z',
+    const sameTimestampServerC = makeSession({
+      activeLeafId: 'leafC',
+      entries: entriesWithC,
+      todos: [{ id: 'todo-c', title: 'Branch C task', status: 'completed' }],
+      updatedAt: '2026-12-26T10:02:00.000Z',
     });
 
-    const { resolved } = mergeLoadedSessionIntoList([switched], fresh, before, null);
+    const { sessions, resolved } = mergeLoadedSessionIntoList([switchedToB], sameTimestampServerC, before, null);
 
-    expect(resolved.activeLeafId).toBe('leafB');
-    expect(resolved.todos).toEqual(switched.todos);
-    expect(resolved.updatedAt).toBe('2026-12-26T10:03:00.000Z');
+    expect(resolved).toBe(sameTimestampServerC);
+    expect(resolved.activeLeafId).toBe('leafC');
+    expect(resolved.todos).toEqual(sameTimestampServerC.todos);
+    expect(resolved.updatedAt).toBe('2026-12-26T10:02:00.000Z');
+    expect(sessions[0]).toBe(sameTimestampServerC);
   });
 
   it('preserves existing non-empty non-stale and active-streaming merge behaviors', () => {

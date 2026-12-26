@@ -327,16 +327,9 @@ export function settleSessionQueue(queues: Record<string, QueuedFollowUpItem[]>,
 }
 
 function isTimestampNewer(candidate: string | undefined, baseline: string | undefined): boolean {
-  const next = candidate?.trim() ?? '';
-  if (!next) return false;
-  const base = baseline?.trim() ?? '';
-  if (!base) return true;
-  const nextMs = Date.parse(next);
-  const baseMs = Date.parse(base);
-  if (Number.isFinite(nextMs) && Number.isFinite(baseMs)) return nextMs > baseMs;
-  if (!Number.isFinite(nextMs) && Number.isFinite(baseMs)) return false;
-  if (Number.isFinite(nextMs) && !Number.isFinite(baseMs)) return true;
-  return next > base;
+  const nextMs = Date.parse(candidate?.trim() ?? '');
+  const baseMs = Date.parse(baseline?.trim() ?? '');
+  return Number.isFinite(nextMs) && Number.isFinite(baseMs) && nextMs > baseMs;
 }
 
 export function mergeLoadedSessionIntoList(
@@ -369,12 +362,12 @@ export function mergeLoadedSessionIntoList(
             session.activeLeafId === null ||
             (Boolean(session.activeLeafId) && fresh.entries.some((entry) => entry.id === session.activeLeafId))
           );
-          if (leafValid) {
+          if (leafValid && isTimestampNewer(session.updatedAt, fresh.updatedAt)) {
             resolved = {
               ...fresh,
               activeLeafId: session.activeLeafId,
               todos: session.todos,
-              ...(isTimestampNewer(session.updatedAt, fresh.updatedAt) ? { updatedAt: session.updatedAt } : {}),
+              updatedAt: session.updatedAt,
             };
             return resolved;
           }
