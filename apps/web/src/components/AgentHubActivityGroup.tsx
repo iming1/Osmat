@@ -86,6 +86,7 @@ export const AgentHubActivityGroup = memo(function AgentHubActivityGroup({
       unwrapSingle={unwrapSingle}
       describe={describeToolItem}
       renderTool={renderTool}
+      onQuote={onQuote}
     />
   );
 });

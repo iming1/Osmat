@@ -1,0 +1,489 @@
+/**
+ * Behavioral & Unit Regression Suite for Responsive Split Diff & Inline Quote Comments
+ * (`split-diff-and-inline-comments.test.ts`).
+ * Covers:
+ * - `diffSplitLayout.ts`: pairing additions, deletions, replacements, uneven hunks,
+ *   hunk/meta full-width rows, context lines, responsive width thresholds, and `<file>:L<n>` formatting.
+ * - `UnifiedDiffViewer` + `SplitDiffTable` + `DiffLineCommentPopover`:
+ *   Unified/Split toggle, narrow viewport & narrow container fallback preserving desktop preference,
+ *   inline comment popover anchored inside diff row/table, Escape close & Enter/Ctrl+Enter submit,
+ *   and EN/ZH localization.
+ * - Dual-track wiring across native Osmat (`store.addQuote`) and remote AgentHub
+ *   (`addRemoteSessionQuote` -> `AgentHubComposerDock` quote tray).
+ * Author: Tanner
+ */
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+interface HookHarness {
+  cursor: number;
+  states: unknown[];
+  refs: Array<{ current: unknown }>;
+  memos: Array<{ value: unknown; deps?: unknown[] }>;
+  effects: Array<{ deps?: unknown[]; cleanup?: (() => void) | void }>;
+  pendingEffects: Array<{ index: number; create: () => void | (() => void); deps?: unknown[] }>;
+}
+
+const harnessBox = vi.hoisted(() => ({ current: null as HookHarness | null }));
+
+function depsChanged(prev?: unknown[], next?: unknown[]): boolean {
+  if (!prev || !next || prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+function createHarness(): HookHarness {
+  return { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+}
+
+function renderWithHarness<T>(h: HookHarness, fn: () => T): T {
+  harnessBox.current = h;
+  h.cursor = 0;
+  h.pendingEffects = [];
+  try {
+    return fn();
+  } finally {
+    harnessBox.current = null;
+  }
+}
+
+function flushEffects(h: HookHarness): void {
+  const pending = h.pendingEffects.splice(0);
+  for (const eff of pending) {
+    const prev = h.effects[eff.index];
+    if (!prev || depsChanged(prev.deps, eff.deps)) {
+      if (typeof prev?.cleanup === 'function') prev.cleanup();
+      const cleanup = eff.create();
+      h.effects[eff.index] = { deps: eff.deps, cleanup };
+    }
+  }
+}
+
+function unmountHarness(h: HookHarness): void {
+  for (const eff of h.effects) {
+    if (typeof eff?.cleanup === 'function') eff.cleanup();
+  }
+  h.effects = [];
+}
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState<T>(initial: T | (() => T)) {
+      const h = harnessBox.current;
+      if (!h) return actual.useState(initial);
+      const idx = h.cursor++;
+      if (!(idx in h.states)) {
+        h.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        h.states[idx] = typeof next === 'function' ? (next as (prev: T) => T)(h.states[idx] as T) : next;
+      };
+      return [h.states[idx] as T, setState] as const;
+    },
+    useRef<T>(initial: T) {
+      const h = harnessBox.current;
+      if (!h) return actual.useRef(initial);
+      const idx = h.cursor++;
+      if (!h.refs[idx]) h.refs[idx] = { current: initial };
+      return h.refs[idx] as { current: T };
+    },
+    useMemo<T>(factory: () => T, deps?: unknown[]) {
+      const h = harnessBox.current;
+      if (!h) return actual.useMemo(factory, deps);
+      const idx = h.cursor++;
+      const prev = h.memos[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        const value = factory();
+        h.memos[idx] = { value, deps };
+        return value;
+      }
+      return prev.value as T;
+    },
+    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]) {
+      const h = harnessBox.current;
+      if (!h) return actual.useCallback(fn, deps ?? []);
+      const idx = h.cursor++;
+      const prev = h.memos[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        h.memos[idx] = { value: fn, deps };
+        return fn;
+      }
+      return prev.value as T;
+    },
+    useEffect(create: () => void | (() => void), deps?: unknown[]) {
+      const h = harnessBox.current;
+      if (!h) return actual.useEffect(create, deps);
+      const idx = h.cursor++;
+      h.pendingEffects.push({ index: idx, create, deps });
+    },
+  };
+});
+
+import {
+  buildSplitDiffRows,
+  canUseSplitDiffLayout,
+  DIFF_SPLIT_MIN_CONTAINER_PX,
+  DIFF_SPLIT_MIN_VIEWPORT_PX,
+  formatDiffLineCommentQuote,
+  inferDiffFilePath,
+} from '../src/lib/diffSplitLayout';
+import { parseAllUnifiedDiffs, type ParsedDiffLine } from '../src/lib/universalDiffParser';
+import { UnifiedDiffViewer } from '../src/components/UnifiedDiffViewer';
+import { SplitDiffTable } from '../src/components/SplitDiffTable';
+import { DiffLineCommentPopover } from '../src/components/DiffLineCommentPopover';
+import { addRemoteSessionQuote } from '../src/components/AgentHubComposerDock';
+import { AgentHubToolCard } from '../src/components/AgentHubToolCard';
+
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (!node || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') {
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, out);
+    return out;
+  }
+  if (isValidElement(node)) {
+    const el = node as ReactElement<Record<string, unknown>>;
+    if (predicate(el)) out.push(el);
+    if (el.props?.children !== undefined) {
+      findElements(el.props.children as ReactNode, predicate, out);
+    }
+  }
+  return out;
+}
+
+const SAMPLE_PATCH = [
+  '--- a/src/auth.ts',
+  '+++ b/src/auth.ts',
+  '@@ -10,5 +10,6 @@ export function login(user: string) {',
+  '   const trimmed = user.trim();',
+  '-  if (!trimmed) return false;',
+  '-  return checkLegacy(trimmed);',
+  '+  if (!trimmed) {',
+  '+    return false;',
+  '+  }',
+  '+  return checkModern(trimmed);',
+  ' }',
+].join('\n');
+
+const SAMPLE_PARSED = parseAllUnifiedDiffs(SAMPLE_PATCH, 'src/auth.ts')[0]!;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('diffSplitLayout pure helpers', () => {
+  it('pairs replacements, uneven hunks, pure adds/dels, hunk headers, meta, and context lines', () => {
+    const rows = buildSplitDiffRows(SAMPLE_PARSED.lines);
+    expect(rows[0]).toMatchObject({ kind: 'meta', text: '--- a/src/auth.ts' });
+    expect(rows[1]).toMatchObject({ kind: 'meta', text: '+++ b/src/auth.ts' });
+    expect(rows[2]).toMatchObject({ kind: 'hunk' });
+    // Context line appears on both sides with matching old/new line numbers
+    expect(rows[3]).toMatchObject({
+      kind: 'pair',
+      left: { side: 'old', lineNumber: 10 },
+      right: { side: 'new', lineNumber: 10 },
+    });
+    // 2 deletions paired with 4 additions -> 4 pair rows, last 2 padded with left: null
+    expect(rows[4]).toMatchObject({
+      kind: 'pair',
+      left: { side: 'old', lineNumber: 11, line: { kind: 'del' } },
+      right: { side: 'new', lineNumber: 11, line: { kind: 'add' } },
+    });
+    expect(rows[5]).toMatchObject({
+      kind: 'pair',
+      left: { side: 'old', lineNumber: 12, line: { kind: 'del' } },
+      right: { side: 'new', lineNumber: 12, line: { kind: 'add' } },
+    });
+    expect(rows[6]).toMatchObject({
+      kind: 'pair',
+      left: null,
+      right: { side: 'new', lineNumber: 13, line: { kind: 'add' } },
+    });
+    expect(rows[7]).toMatchObject({
+      kind: 'pair',
+      left: null,
+      right: { side: 'new', lineNumber: 14, line: { kind: 'add' } },
+    });
+    // Closing context line
+    expect(rows[8]).toMatchObject({
+      kind: 'pair',
+      left: { side: 'old', lineNumber: 13 },
+      right: { side: 'new', lineNumber: 15 },
+    });
+  });
+
+  it('pads uneven deletion-heavy hunks with right: null and handles add-before-del runs', () => {
+    const lines: ParsedDiffLine[] = [
+      { kind: 'del', text: '-old1', oldLine: 1 },
+      { kind: 'del', text: '-old2', oldLine: 2 },
+      { kind: 'del', text: '-old3', oldLine: 3 },
+      { kind: 'add', text: '+new1', newLine: 1 },
+      { kind: 'del', text: '-laterDel', oldLine: 4 },
+    ];
+    const rows = buildSplitDiffRows(lines);
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toMatchObject({ kind: 'pair', left: { lineNumber: 1 }, right: { lineNumber: 1 } });
+    expect(rows[1]).toMatchObject({ kind: 'pair', left: { lineNumber: 2 }, right: null });
+    expect(rows[2]).toMatchObject({ kind: 'pair', left: { lineNumber: 3 }, right: null });
+    expect(rows[3]).toMatchObject({ kind: 'pair', left: { lineNumber: 4 }, right: null });
+  });
+
+  it('enforces responsive viewport (>= 768) and container (>= 640) thresholds', () => {
+    expect(canUseSplitDiffLayout(DIFF_SPLIT_MIN_VIEWPORT_PX, DIFF_SPLIT_MIN_CONTAINER_PX)).toBe(true);
+    expect(canUseSplitDiffLayout(1440, 900)).toBe(true);
+    expect(canUseSplitDiffLayout(1440, null)).toBe(true);
+    expect(canUseSplitDiffLayout(390, 390)).toBe(false);
+    expect(canUseSplitDiffLayout(767, 700)).toBe(false);
+    expect(canUseSplitDiffLayout(1440, 639)).toBe(false);
+  });
+
+  it('formats structured <filePath>:L<lineNumber> quotes and infers fallback file paths', () => {
+    expect(inferDiffFilePath(SAMPLE_PARSED.lines)).toBe('src/auth.ts');
+    expect(inferDiffFilePath(SAMPLE_PARSED.lines, 'custom/path.ts')).toBe('custom/path.ts');
+
+    const withNote = formatDiffLineCommentQuote({
+      filePath: 'src/auth.ts',
+      lineNumber: 14,
+      side: 'new',
+      lineKind: 'add',
+      lineText: '+  return checkModern(trimmed);',
+      note: 'Please validate empty token here',
+      isEn: true,
+    });
+    expect(withNote.label).toBe('src/auth.ts:L14');
+    expect(withNote.quoteText).toBe('`+  return checkModern(trimmed);`\nPlease validate empty token here');
+
+    const withoutNote = formatDiffLineCommentQuote({
+      filePath: 'src/auth.ts',
+      lineNumber: 11,
+      side: 'old',
+      lineKind: 'del',
+      lineText: '-  if (!trimmed) return false;',
+      note: '   ',
+      isEn: false,
+    });
+    expect(withoutNote.label).toBe('src/auth.ts:L11');
+    expect(withoutNote.quoteText).toBe('`-  if (!trimmed) return false;`');
+  });
+});
+
+describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
+  const ViewerFn = (UnifiedDiffViewer as unknown as { type: (props: Record<string, unknown>) => ReactElement }).type;
+
+  it('toggles Unified/Split on desktop and falls back to Unified on narrow viewport without losing desktop preference', () => {
+    const resizeListeners = new Set<() => void>();
+    const fakeWindow = {
+      innerWidth: 1440,
+      addEventListener: (_evt: string, cb: () => void) => resizeListeners.add(cb),
+      removeEventListener: (_evt: string, cb: () => void) => resizeListeners.delete(cb),
+    };
+    vi.stubGlobal('window', fakeWindow);
+
+    const h = createHarness();
+    const render = () =>
+      renderWithHarness(h, () =>
+        ViewerFn({
+          lines: SAMPLE_PARSED.lines,
+          patch: SAMPLE_PARSED.patch,
+          filePath: 'src/auth.ts',
+          isEn: true,
+          showCopy: true,
+        }),
+      );
+
+    let tree = render();
+    flushEffects(h);
+
+    // Initially unified on 1440px desktop with segmented toggle visible
+    const splitBtn = findElements(tree, (el) => el.type === 'button' && el.props.children === 'Split')[0];
+    expect(splitBtn).toBeDefined();
+    expect(splitBtn!.props['aria-pressed']).toBe(false);
+
+    // Switch to Split mode
+    (splitBtn!.props.onClick as () => void)();
+    tree = render();
+    expect(findElements(tree, (el) => el.type === SplitDiffTable)).toHaveLength(1);
+
+    // Shrink viewport to 390px mobile -> falls back to Unified & hides split toggle
+    fakeWindow.innerWidth = 390;
+    for (const cb of resizeListeners) cb();
+    tree = render();
+    expect(findElements(tree, (el) => el.type === SplitDiffTable)).toHaveLength(0);
+    expect(findElements(tree, (el) => el.type === 'button' && el.props.children === 'Split')).toHaveLength(0);
+
+    // Restore desktop 1440px -> preferred Split mode automatically restored
+    fakeWindow.innerWidth = 1440;
+    for (const cb of resizeListeners) cb();
+    tree = render();
+    expect(findElements(tree, (el) => el.type === SplitDiffTable)).toHaveLength(1);
+
+    unmountHarness(h);
+  });
+
+  it('opens inline comment popover on a diff line and submits structured quote via onCommentLine', () => {
+    const onCommentLine = vi.fn();
+    const h = createHarness();
+    const render = () =>
+      renderWithHarness(h, () =>
+        ViewerFn({
+          lines: SAMPLE_PARSED.lines,
+          patch: SAMPLE_PARSED.patch,
+          filePath: 'src/auth.ts',
+          isEn: false,
+          onCommentLine,
+        }),
+      );
+
+    let tree = render();
+    flushEffects(h);
+
+    // Find comment trigger button for line 14 (added line)
+    const triggers = findElements(
+      tree,
+      (el) => el.type === 'button' && typeof el.props.className === 'string' && el.props.className.includes('ah-diff-comment-trigger'),
+    );
+    expect(triggers.length).toBeGreaterThan(0);
+    const line14Trigger = triggers.find((el) => el.props['aria-label'] === '评论第 14 行');
+    expect(line14Trigger).toBeDefined();
+
+    // Click trigger to open anchored inline popover
+    (line14Trigger!.props.onClick as (e: { currentTarget: null }) => void)({ currentTarget: null });
+    tree = render();
+    const popovers = findElements(tree, (el) => el.type === DiffLineCommentPopover);
+    expect(popovers).toHaveLength(1);
+    expect(popovers[0]!.props.targetLabel).toBe('src/auth.ts:L14');
+
+    // Submit note through popover callback
+    (popovers[0]!.props.onSubmit as (note: string) => void)('这里需要处理空值');
+    expect(onCommentLine).toHaveBeenCalledTimes(1);
+    expect(onCommentLine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: 'src/auth.ts',
+        lineNumber: 14,
+        side: 'new',
+        lineKind: 'add',
+        label: 'src/auth.ts:L14',
+        quoteText: '`+  return checkModern(trimmed);`\n这里需要处理空值',
+      }),
+    );
+
+    // Popover closes after submit
+    tree = render();
+    expect(findElements(tree, (el) => el.type === DiffLineCommentPopover)).toHaveLength(0);
+    unmountHarness(h);
+  });
+
+  it('handles Enter / Ctrl+Enter submit and Escape close inside DiffLineCommentPopover', () => {
+    const onSubmit = vi.fn();
+    const onClose = vi.fn();
+    const h = createHarness();
+    const render = () =>
+      renderWithHarness(h, () =>
+        DiffLineCommentPopover({
+          targetLabel: 'src/auth.ts:L14',
+          lineText: '+  return checkModern(trimmed);',
+          isEn: true,
+          onSubmit,
+          onClose,
+        }),
+      );
+
+    let tree = render();
+    const textarea = findElements(tree, (el) => el.type === 'textarea')[0]!;
+    (textarea.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'Check edge case' } });
+    tree = render();
+    const updatedTextarea = findElements(tree, (el) => el.type === 'textarea')[0]!;
+
+    // Escape closes without submitting
+    (updatedTextarea.props.onKeyDown as (e: Record<string, unknown>) => void)({
+      key: 'Escape',
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      nativeEvent: { isComposing: false },
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Ctrl+Enter submits current note
+    (updatedTextarea.props.onKeyDown as (e: Record<string, unknown>) => void)({
+      key: 'Enter',
+      ctrlKey: true,
+      shiftKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      nativeEvent: { isComposing: false },
+    });
+    expect(onSubmit).toHaveBeenCalledWith('Check edge case');
+    unmountHarness(h);
+  });
+
+  it('renders SplitDiffTable SSR markup with localized Chinese & English labels inside ScrollableCodeRegion', () => {
+    const htmlZh = renderToStaticMarkup(
+      createElement(UnifiedDiffViewer, {
+        lines: SAMPLE_PARSED.lines,
+        filePath: 'src/auth.ts',
+        isEn: false,
+        defaultMode: 'split',
+        showCopy: true,
+        onCommentLine: () => {},
+      }),
+    );
+    expect(htmlZh).toContain('role="region"');
+    expect(htmlZh).toContain('tabindex="0"');
+    expect(htmlZh).toContain('双栏');
+    expect(htmlZh).toContain('单栏');
+    expect(htmlZh).toContain('ah-diff-split-table');
+    expect(htmlZh).toContain('评论第 14 行');
+
+    const htmlEn = renderToStaticMarkup(
+      createElement(UnifiedDiffViewer, {
+        lines: SAMPLE_PARSED.lines,
+        filePath: 'src/auth.ts',
+        isEn: true,
+        defaultMode: 'split',
+        showCopy: true,
+        onCommentLine: () => {},
+      }),
+    );
+    expect(htmlEn).toContain('Unified');
+    expect(htmlEn).toContain('Split');
+    expect(htmlEn).toContain('Comment on line L14');
+  });
+});
+
+describe('Dual-track remote AgentHub quote wiring', () => {
+  it('enqueues remote session quotes via addRemoteSessionQuote and wires AgentHubToolCard diffs', () => {
+    expect(addRemoteSessionQuote('ah:runner-1::sess-1', 'src/auth.ts:L14', '`+return ok;`\nCheck this', true)).toBe(true);
+    expect(addRemoteSessionQuote('', 'src/auth.ts:L14', 'empty scope', true)).toBe(false);
+    expect(addRemoteSessionQuote('ah:runner-1::sess-1', 'src/auth.ts:L14', '   ', true)).toBe(false);
+
+    const onQuote = vi.fn();
+    const html = renderToStaticMarkup(
+      createElement(AgentHubToolCard, {
+        item: {
+          id: 'tool-diff-1',
+          kind: 'tool',
+          title: 'edit_file · src/auth.ts',
+          status: 'completed',
+          diff: SAMPLE_PATCH,
+        } as never,
+        isEn: true,
+        compact: false,
+        onQuote,
+      }),
+    );
+    expect(html).toContain('src/auth.ts');
+  });
+});

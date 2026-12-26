@@ -30,6 +30,7 @@ const remoteQuotesByScope = new Map<string, QuotedSnippet[]>();
 
 interface ActiveDockHandle {
   syncAcceptedSubmit: (originalDraft: string, submittedQuoteIds: ReadonlySet<string> | null) => void;
+  addQuote: (label: string, text: string) => void;
 }
 
 const activeDockByScope = new Map<string, ActiveDockHandle>();
@@ -49,6 +50,33 @@ function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void
     if (oldestKey !== undefined) remoteQuotesByScope.delete(oldestKey);
   }
   remoteQuotesByScope.set(scopeKey, next);
+}
+
+/**
+ * Enqueues a quote into a remote AgentHub session's `AgentHubComposerDock` quote tray.
+ * Routes directly to the mounted dock when active, or persists into `remoteQuotesByScope`
+ * so the dock hydrates it immediately on mount.
+ */
+export function addRemoteSessionQuote(
+  scopeKey: string,
+  label: string,
+  text: string,
+  isEn = false,
+): boolean {
+  const clean = text.trim();
+  if (!scopeKey || !clean) return false;
+  const activeDock = activeDockByScope.get(scopeKey);
+  if (activeDock) {
+    activeDock.addQuote(label, clean);
+    return true;
+  }
+  const nextItem: QuotedSnippet = {
+    id: `rqt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    label: label.trim() || (isEn ? 'Quote' : '引用片段'),
+    text: clean,
+  };
+  writeRemoteSessionQuotes(scopeKey, [...readRemoteSessionQuotes(scopeKey), nextItem]);
+  return true;
 }
 
 type ComposerProps = ComponentProps<typeof AgentHubComposer>;
@@ -217,6 +245,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   useDraftPersistence(sessionScopeKey, promptDraft, draftRef);
   useEffect(() => {
     const handle: ActiveDockHandle = {
+      addQuote,
       syncAcceptedSubmit: (originalDraft, submittedQuoteIds) => {
         if (activeScopeKeyRef.current !== sessionScopeKey) return;
         if (submittedQuoteIds && submittedQuoteIds.size > 0) {
@@ -239,7 +268,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         activeDockByScope.delete(sessionScopeKey);
       }
     };
-  }, [clearSharedDraft, draftScope, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [addQuote, clearSharedDraft, draftScope, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     if (!draftHandoffRef) return;
     draftHandoffRef.current = {

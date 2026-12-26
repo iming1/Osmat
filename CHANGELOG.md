@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 为 `UnifiedDiffViewer` 新增响应式单栏/双栏（Unified / Split）差异切换与行内引用评论浮层（`diffSplitLayout.ts`、`SplitDiffTable.tsx`、`DiffLineCommentPopover.tsx`、`diff-viewer-split.css`）：桌面宽屏（视口 `>= 768px` 且容器 `>= 640px`）支持双栏并排对比，窄屏自动回退单栏并保留桌面偏好；点击任意变更或上下文行可在行内锚定浮层填写批注并按 `<filePath>:L<lineNumber>` 结构化引用至输入框，统一覆盖 Osmat 原生与 AgentHub 远端全部 5 处差异视图（右侧 Review、工具卡片、活动汇总与检查点弹窗）。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。

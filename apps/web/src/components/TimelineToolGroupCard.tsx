@@ -395,7 +395,15 @@ function NativeToolRowBody({
       {typeof shell === 'string' && <ToolCodeSection label={isEn ? 'Command' : '命令'} text={shell} findQuery={findQuery} />}
       {inputJson && !firstDiff && <ToolCodeSection label={isEn ? 'Parameters' : '参数'} text={inputJson} findQuery={findQuery} />}
       {firstDiff ? (
-        <UnifiedDiffViewer lines={firstDiff.lines} patch={firstDiff.patch} maxInitialLines={240} isEn={isEn} compact />
+        <UnifiedDiffViewer
+          lines={firstDiff.lines}
+          patch={firstDiff.patch}
+          filePath={firstDiff.filePath}
+          maxInitialLines={240}
+          isEn={isEn}
+          compact
+          onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
+        />
       ) : item.outputText ? (
         <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.outputText} output findQuery={findQuery} />
       ) : null}
@@ -592,6 +600,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
       revealToolItemId={revealTarget?.toolItemId}
       describe={describeMergedToolItem}
       renderTool={renderTool}
+      onQuote={onQuote}
     />
   );
 });

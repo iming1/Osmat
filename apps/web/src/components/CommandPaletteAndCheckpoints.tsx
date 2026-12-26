@@ -628,11 +628,16 @@ export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
                   <UnifiedDiffViewer
                     lines={lines}
                     patch={patch}
+                    filePath={cp.filePath}
                     maxInitialLines={140}
                     isEn={isEn}
                     showCopy
                     compact
                     ariaLabel={isEn ? `Checkpoint diff for ${cp.filePath}` : `检查点差异：${cp.filePath}`}
+                    onCommentLine={(c) => {
+                      store.addQuote(c.label, c.quoteText);
+                      store.pushToast(isEn ? `Quoted ${c.label}` : `已添加到引用：${c.label}`);
+                    }}
                   />
                 );
               })()}

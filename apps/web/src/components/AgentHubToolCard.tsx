@@ -275,9 +275,11 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                 <UnifiedDiffViewer
                   lines={allDiffs[0]!.lines}
                   patch={allDiffs[0]!.patch}
+                  filePath={allDiffs[0]!.filePath}
                   maxInitialLines={160}
                   isEn={isEn}
                   compact
+                  onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
                 />
               ) : (
                 allDiffs.length > 1 && <div className="ah-diff-multi-stack">
@@ -293,9 +295,11 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                       <UnifiedDiffViewer
                         lines={d.lines}
                         patch={d.patch}
+                        filePath={d.filePath}
                         maxInitialLines={120}
                         isEn={isEn}
                         compact
+                        onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
                       />
                     </details>
                   ))}
