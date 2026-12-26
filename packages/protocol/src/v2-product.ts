@@ -164,7 +164,6 @@ export interface FileCheckpointRecord {
 }
 
 export const ESTIMATED_TOKENS_PER_IMAGE = 1024;
-
 export function estimateTextTokens(text: string | undefined): number {
   if (!text) return 0;
   let cjk = 0;
@@ -180,6 +179,7 @@ export interface PersistentChatSession {
   title: string;
   pinned: boolean;
   archived: boolean;
+  groupId?: string | null;
   workspaceLabel: string;
   workspacePath?: string;
   agentId?: string;

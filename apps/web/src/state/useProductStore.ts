@@ -697,6 +697,7 @@ export function useProductStore(options?: {
     renameSession,
     togglePinSession,
     archiveSession,
+    assignSessionGroup,
     deleteSession,
     branchFromEntry,
     exportSessionMarkdown,
@@ -723,17 +724,17 @@ export function useProductStore(options?: {
     pushToast(m.toastCheckpointRestored(res.checkpoint.filePath));
   }, [pushToast]);
 
-  const updateSettings = useCallback(async (patch: ProductSettingsPatch): Promise<boolean> => {
+  const updateSettings = useCallback(async (patch: ProductSettingsPatch, opts?: { silent?: boolean }): Promise<boolean> => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const outcome = await updateProductSettings(patch, settingsRef.current, scopeGuard.isCurrent);
     if (!scopeGuard.isCurrent()) return false;
     setSettings(outcome.settings);
     const m = getActiveStoreMessages();
     if (outcome.ok) {
-      pushToast(m.toastSettingsSaved);
+      if (!opts?.silent) pushToast(m.toastSettingsSaved);
       return true;
     }
-    pushToast(outcome.error ?? m.toastSettingsSaveFailed);
+    if (!opts?.silent) pushToast(outcome.error ?? m.toastSettingsSaveFailed);
     return false;
   }, [pushToast]);
 
@@ -752,7 +753,7 @@ export function useProductStore(options?: {
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession,
-    archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
+    archiveSession, assignSessionGroup, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane,
     effortLevel, setEffortLevel,
@@ -777,7 +778,7 @@ export function useProductStore(options?: {
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
-    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession, archiveSession,
+    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession, archiveSession, assignSessionGroup,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,

@@ -6,7 +6,7 @@ import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
-  SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
@@ -56,6 +56,7 @@ export interface ProductSettingsState {
   fcmEnabled?: boolean;
   notificationsEnabled?: boolean;
   autoApprove?: AutoApproveSettings;
+  sessionGroups?: SessionGroup[];
 }
 
 export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelProfiles'> & {
@@ -228,6 +229,7 @@ export interface OsmatProductStore {
   renameSession: (id: string, title: string) => Promise<void>;
   togglePinSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
+  assignSessionGroup?: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   branchFromEntry: (sessionId: string, entryId: string) => Promise<void>;
   switchSessionBranchLeaf?: (sessionId: string, leafId: string) => Promise<boolean | void>;
@@ -297,7 +299,7 @@ export interface OsmatProductStore {
 
   // Prompt, Skills & Memory
   settings: ProductSettingsState;
-  updateSettings: (patch: ProductSettingsPatch) => Promise<boolean>;
+  updateSettings: (patch: ProductSettingsPatch, opts?: { silent?: boolean }) => Promise<boolean>;
   compiledPrompt: CompiledSystemPrompt | null;
   refreshCompiledPrompt: (invalidate?: boolean) => Promise<void>;
   memory: DeclarativeMemoryState;

@@ -557,7 +557,7 @@ export async function createProductSession(opts?: {
 
 export async function updateProductSession(
   sessionId: string,
-  patch: Partial<Pick<PersistentChatSession, 'title' | 'pinned' | 'archived' | 'workspacePath' | 'workspaceLabel' | 'agentId' | 'strengthProfile' | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'>>,
+  patch: Partial<Pick<PersistentChatSession, 'title' | 'pinned' | 'archived' | 'groupId' | 'workspacePath' | 'workspaceLabel' | 'agentId' | 'strengthProfile' | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'>>,
 ): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck();
   const mode = getActiveConnectionInfo().mode;

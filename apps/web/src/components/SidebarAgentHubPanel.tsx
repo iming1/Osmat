@@ -12,7 +12,6 @@ import {
   combineConversations,
   conversationSelectionKey,
   filterConversations,
-  groupClusterTasks,
   isSidebarScopeHydrating,
   LOCAL_DEVICE,
   partitionConversationsByTab,
@@ -23,6 +22,13 @@ import {
   type ClusterGroup,
   type Conversation,
 } from '../lib/conversationList';
+import {
+  buildGroupedSidebarEntries,
+  resolveConversationGroupId,
+  sidebarGroupedEntryKey,
+  type SidebarGroupedEntry,
+} from '../lib/sidebarSessionGroups';
+import { useSidebarSessionGroups } from '../hooks/useSidebarSessionGroups';
 import {
   buildSidebarRowRenderContext,
   reconcileConversations,
@@ -53,17 +59,18 @@ import {
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
-import { handleRovingTabKeyDown } from '../utils/useAccessibleOverlay';
 import { preloadAgentHubMain } from '../utils/viewPreloader';
 import { AgentHubBrandIcon } from './AgentHubBrandIcon';
 import { CdsSelect, type CdsSelectOption } from './CdsSelect';
-import { IconCheckSquare, IconClose, IconMonitor, IconSearch } from './Icons';
+import { IconClose, IconMonitor, IconSearch } from './Icons';
 import {
   supportsCrossSessionSearch,
   type SessionSearchHit,
 } from '../state/sessionSearchClient';
 import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
+import { SidebarGroupDialog } from './SidebarGroupDialog';
+import { SidebarGroupHeaderRow, SidebarTabActionBar } from './SidebarGroupSection';
 import { SidebarSearchHits } from './SidebarSearchHits';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
 import { SidebarVirtualList } from './SidebarVirtualList';
@@ -139,6 +146,15 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const [expandedOverrides, setExpandedOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 
   const archiveStore = useArchivedRemoteSessions();
+  const sessionGroups = product.sessionGroups ?? [];
+  const groupCtl = useSidebarSessionGroups({
+    groups: sessionGroups,
+    sessions: product.sessions,
+    isEn,
+    updateSettings: product.updateSettings,
+    assignSessionGroup: product.assignSessionGroup,
+    pushToast: product.pushToast,
+  });
   const undoStackRef = useRef<ArchiveUndoEntry[]>([]);
   const lastLocalRunnerIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -248,7 +264,20 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn),
     [tabPool, device, selectedAgentId, deferredSearchQuery, isEn],
   );
-  const displayedPool = useMemo(() => batchMode ? model.items : groupClusterTasks(model.items), [model.items, batchMode]);
+  const groupedModel = useMemo(
+    () => buildGroupedSidebarEntries({
+      items: model.items,
+      groups: sessionGroups,
+      collapsedGroupIds: groupCtl.collapsedIds,
+      getRemoteGroupId: groupCtl.remoteGroups.getGroupId,
+      batchMode,
+      searchQuery: deferredSearchQuery,
+      showArchived,
+      isEn,
+    }),
+    [model.items, sessionGroups, groupCtl.collapsedIds, groupCtl.remoteGroups.getGroupId, batchMode, deferredSearchQuery, showArchived, isEn],
+  );
+  const displayedPool = groupedModel.entries;
   const activeFiltered = useMemo(
     () => (!showArchived && !showPinned
       ? model.items
@@ -260,9 +289,15 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [activeFiltered],
   );
   const visibleItems = useMemo(() => displayedPool.slice(0, visibleCount), [displayedPool, visibleCount]);
+  const visibleBatchConversations = useMemo(
+    () => batchMode
+      ? visibleItems.filter((entry): entry is Conversation => entry.kind !== 'group-header' && entry.kind !== 'cluster')
+      : [],
+    [batchMode, visibleItems],
+  );
   const selectedVisibleItems = useMemo(
-    () => batchMode ? pickVisibleBatchItems(model.items.slice(0, visibleCount), batchSelectedKeys) : [],
-    [batchMode, model.items, visibleCount, batchSelectedKeys],
+    () => batchMode ? pickVisibleBatchItems(visibleBatchConversations, batchSelectedKeys) : [],
+    [batchMode, visibleBatchConversations, batchSelectedKeys],
   );
 
   const deviceOptions = useMemo<CdsSelectOption[]>(() => {
@@ -427,6 +462,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     await archiveControllerRef.current?.applyBatchArchive(picked);
   };
 
+  const handleApplyBatchMoveToGroup = async (groupId: string | null) => {
+    if (selectedVisibleItems.length === 0) return;
+    setBatchSelectedKeys(new Set());
+    setBatchMode(false);
+    await groupCtl.moveConversationsBatch(selectedVisibleItems, groupId);
+  };
+
   const searchScope = useMemo(
     () => resolveCrossSessionSearchScope({
       device,
@@ -490,9 +532,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (isMobile) product.setDrawerOpen(false);
   }, [hub.selectRemoteSession, isMobile, onOpenRemoteSession, product.setDrawerOpen]);
   const showDeviceTagOnRow = device === 'all' && deviceCount > 1;
-  const allVisibleSelected = visibleItems.length > 0 && selectedVisibleItems.length === visibleItems.length;
+  const allVisibleSelected = visibleBatchConversations.length > 0 && selectedVisibleItems.length === visibleBatchConversations.length;
   const toggleAllVisibleBatch = () => {
-    setBatchSelectedKeys(new Set(allVisibleSelected ? [] : visibleItems.map(sidebarEntryKey)));
+    setBatchSelectedKeys(new Set(allVisibleSelected ? [] : visibleBatchConversations.map(conversationSelectionKey)));
   };
   const localSelectedCount = selectedVisibleItems.filter((item) => item.kind === 'local').length;
 
@@ -565,81 +607,24 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           ) : null}
         </div>
 
-        {/* Archive Filter & Batch Archive Bar */}
-        <div className="ah-sb-archive-bar">
-          <div
-            className="ah-sb-archive-tabs"
-            role="tablist"
-            aria-label={isEn ? 'Session archive view' : '会话归档视图'}
-            onKeyDown={(e) => handleRovingTabKeyDown(
-              e,
-              hasPinnedItems || showPinned ? (['all', 'pinned', 'archived'] as const) : (['all', 'archived'] as const),
-              activeArchiveTab,
-              selectArchiveTab,
-            )}
-          >
-            <button
-              type="button"
-              role="tab"
-              tabIndex={activeArchiveTab === 'all' ? 0 : -1}
-              aria-selected={activeArchiveTab === 'all'}
-              className={`ah-sb-archive-tab${activeArchiveTab === 'all' ? ' active' : ''}`}
-              onClick={() => selectArchiveTab('all')}
-            >
-              <span>{t.filterAll}</span>
-              <span className="tabular">{activeFiltered.length}</span>
-            </button>
-            {hasPinnedItems || showPinned ? (
-              <button
-                type="button"
-                role="tab"
-                tabIndex={activeArchiveTab === 'pinned' ? 0 : -1}
-                aria-selected={activeArchiveTab === 'pinned'}
-                className={`ah-sb-archive-tab${activeArchiveTab === 'pinned' ? ' active' : ''}`}
-                onClick={() => selectArchiveTab('pinned')}
-              >
-                <span>{t.filterPinned}</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              role="tab"
-              tabIndex={activeArchiveTab === 'archived' ? 0 : -1}
-              aria-selected={activeArchiveTab === 'archived'}
-              className={`ah-sb-archive-tab${activeArchiveTab === 'archived' ? ' active' : ''}`}
-              onClick={() => selectArchiveTab('archived')}
-            >
-              <span>{t.filterArchived}</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className={`ah-sb-batch-toggle${batchMode ? ' active' : ''}`}
-            disabled={displayedPool.length === 0 && !batchMode}
-            title={isEn ? 'Batch archive, restore, or delete local sessions' : '批量归档、恢复或删除本地会话'}
-            onClick={() => {
-              triggerTactileFeedback('tick');
-              setBatchMode((prev) => !prev);
-              setBatchSelectedKeys(new Set());
-            }}
-          >
-            <IconCheckSquare size={12} />
-            <span>{batchMode ? (isEn ? 'Done' : '完成') : (isEn ? 'Batch' : '批量')}</span>
-          </button>
-        </div>
+        {/* Archive Filter, New Folder & Batch Bar */}
+        {SidebarTabActionBar({
+          isEn, activeTab: activeArchiveTab, activeCount: activeFiltered.length,
+          hasPinnedItems, showPinned, showArchived,
+          batchMode, canBatch: model.items.length > 0,
+          filterAllLabel: t.filterAll, filterPinnedLabel: t.filterPinned, filterArchivedLabel: t.filterArchived,
+          onSelectTab: selectArchiveTab,
+          onCreateGroup: () => { triggerTactileFeedback('tick'); groupCtl.openCreateDialog(); },
+          onToggleBatchMode: () => { triggerTactileFeedback('tick'); setBatchMode((p) => !p); setBatchSelectedKeys(new Set()); },
+        })}
 
         {batchMode ? (
           <SidebarBatchBar
-            isEn={isEn}
-            showArchived={showArchived}
-            visibleCount={visibleItems.length}
-            selectedCount={selectedVisibleItems.length}
-            localSelectedCount={localSelectedCount}
-            remoteSelectedCount={selectedVisibleItems.length - localSelectedCount}
-            allVisibleSelected={allVisibleSelected}
-            onToggleSelectAll={toggleAllVisibleBatch}
-            onApplyArchive={() => { void handleApplyBatchArchive(); }}
+            isEn={isEn} showArchived={showArchived} visibleCount={visibleBatchConversations.length}
+            selectedCount={selectedVisibleItems.length} localSelectedCount={localSelectedCount}
+            remoteSelectedCount={selectedVisibleItems.length - localSelectedCount} allVisibleSelected={allVisibleSelected}
+            groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
+            onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
             onConfirmDelete={handleApplyBatchDelete}
           />
         ) : null}
@@ -714,14 +699,27 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     onOpen={handleOpenItem}
                     onWarm={scheduleWarm}
                     onCancelWarm={cancelWarm}
-                    onToggleArchive={handleToggleSingleArchive}
-                    onExportRemote={handleExportRemote}
-                    onStartRename={handleStartRename}
-                    onCloseRename={handleCloseRename}
+                    onToggleArchive={handleToggleSingleArchive} onExportRemote={handleExportRemote}
+                    groups={sessionGroups}
+                    currentGroupId={resolveConversationGroupId(item, groupCtl.validGroupIds, groupCtl.remoteGroups.getGroupId)}
+                    onMoveToGroup={(target, gid) => { void groupCtl.moveConversationToGroup(target, gid); }}
+                    onCreateGroupForItem={(target) => groupCtl.openCreateDialog(target)}
+                    onStartRename={handleStartRename} onCloseRename={handleCloseRename}
                   />
                 );
               };
-              const renderEntry = (entry: Conversation | ClusterGroup) => {
+              const renderEntry = (entry: SidebarGroupedEntry) => {
+                if (entry.kind === 'group-header') {
+                  return (
+                    <SidebarGroupHeaderRow
+                      key={entry.key} entry={entry} isEn={isEn}
+                      onToggleCollapse={(gid) => { triggerTactileFeedback('tick'); groupCtl.toggleGroupCollapsed(gid); }}
+                      onRenameGroup={groupCtl.openRenameDialog}
+                      onReorderGroup={(gid, dir) => { void groupCtl.reorderGroup(gid, dir); }}
+                      onDeleteGroup={groupCtl.openDeleteDialog}
+                    />
+                  );
+                }
                 if (entry.kind !== 'cluster') return renderRow(entry);
                 const selected = entry.members.find(member =>
                   resolveSidebarRowRenderState(member, conversationSelectionKey(member), rowCtx).isSelected);
@@ -734,7 +732,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
               return (
                 <SidebarVirtualList
                   items={visibleItems}
-                  getKey={sidebarEntryKey}
+                  getKey={sidebarGroupedEntryKey}
                   scrollContainerRef={treeRef}
                   renderItem={renderEntry}
                 />
@@ -790,6 +788,11 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           </div>
         ) : null}
       </nav>
+      <SidebarGroupDialog
+        dialog={groupCtl.dialog} groups={sessionGroups} isEn={isEn}
+        onClose={groupCtl.closeDialog} onCreate={groupCtl.submitCreateGroup}
+        onRename={groupCtl.submitRenameGroup} onDelete={groupCtl.confirmDeleteGroup}
+      />
     </div>
   );
 });

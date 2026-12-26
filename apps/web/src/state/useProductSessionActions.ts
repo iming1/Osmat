@@ -185,6 +185,31 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     return true;
   }, [gatewayScopeSeqRef, activeSessionIdRef, pendingRestoreSessionIdRef, setSessions, pushToast, setActiveSessionId, setPendingRestoreSessionId]);
 
+  const assignSessionGroup = useCallback(async (id: string, groupId: string | null, opts?: { silent?: boolean }): Promise<boolean> => {
+    const target = sessionsRef.current.find((s) => s.sessionId === id);
+    if (!target) return false;
+    const nextGroupId = typeof groupId === 'string' && groupId.trim() ? groupId.trim() : null;
+    const prevGroupId = typeof target.groupId === 'string' && target.groupId.trim() ? target.groupId.trim() : null;
+    if (nextGroupId === prevGroupId) return true;
+    const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const applyGroup = (s: PersistentChatSession, gid: string | null): PersistentChatSession => {
+      if (gid) return { ...s, groupId: gid };
+      const copy = { ...s };
+      delete copy.groupId;
+      return copy;
+    };
+    setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, nextGroupId) : s)));
+    const updated = await updateProductSession(id, { groupId: nextGroupId }).catch(() => null);
+    if (!scopeGuard.isCurrent()) return false;
+    if (!updated) {
+      setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, prevGroupId) : s)));
+      if (!opts?.silent) pushToast(getActiveStoreMessages().toastSettingsSaveFailed);
+      return false;
+    }
+    setSessions((prev) => applyConfirmedSessionPatch(prev, id, updated));
+    return true;
+  }, [gatewayScopeSeqRef, sessionsRef, setSessions, pushToast]);
+
   const deleteSession = useCallback(async (id: string, opts?: { silent?: boolean }): Promise<boolean> => {
     const silent = Boolean(opts?.silent);
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
@@ -276,6 +301,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     renameSession,
     togglePinSession,
     archiveSession,
+    assignSessionGroup,
     deleteSession,
     branchFromEntry,
     exportSessionMarkdown,
