@@ -25,6 +25,7 @@
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
+- 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
 
 ## [2.11.7] - 2026-12-26
 

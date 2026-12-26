@@ -111,8 +111,10 @@ internal object OnDeviceAgentHelpers {
     fun extractScreenshotAttachment(
         rawJson: String,
         toolName: String,
+        allowImages: Boolean = true,
     ): Pair<String, PhoneDirectWireClient.WireImageAttachment?> {
         if (!rawJson.contains("\"screenshotBase64\"")) return rawJson to null
+        if (!allowImages) return stripScreenshotBlobForSse(rawJson) to null
         val parsed = json.parseObjectOrNull(rawJson) ?: return rawJson to null
         val b64Raw = parsed["screenshotBase64"].strOrNull()?.trim().orEmpty()
         if (b64Raw.isEmpty()) return stripScreenshotBlobForSse(rawJson) to null

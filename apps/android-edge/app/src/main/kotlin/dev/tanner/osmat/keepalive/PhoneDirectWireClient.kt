@@ -171,6 +171,7 @@ open class PhoneDirectWireClient(
         val extraHeaders: Map<String, String> = emptyMap(),
         val reasoningEffort: String? = null,
         val thinkingBudgetTokens: Int = 0,
+        val supportsImageInput: Boolean = true,
         val isCancelled: (() -> Boolean)? = null,
         val onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     )
@@ -588,8 +589,12 @@ open class PhoneDirectWireClient(
                     }
                     val u = payload["usage"].objOrNull()
                     if (u != null) {
-                        val hits = u["prompt_tokens_details"].objOrNull()?.get("cached_tokens").intOrNull()
+                        val promptDetails = u["prompt_tokens_details"].objOrNull()
+                        val hits = promptDetails?.get("cached_tokens").intOrNull()
                             ?: u["prompt_cache_hit_tokens"].intOrNull()
+                        val writes = promptDetails?.get("cache_write_tokens").intOrNull()
+                            ?: u["cache_write_tokens"].intOrNull()
+                            ?: u["prompt_cache_write_tokens"].intOrNull()
                         val miss = u["prompt_cache_miss_tokens"].intOrNull()
                         val resolvedPrompt = u["prompt_tokens"].intOrNull() ?: when {
                             hits != null && miss != null -> hits + miss
@@ -600,6 +605,7 @@ open class PhoneDirectWireClient(
                         resolvedPrompt?.let { st.inTokens = it }
                         u["completion_tokens"].intOrNull()?.let { st.outTokens = it }
                         hits?.let { st.cacheReadTokens = it }
+                        writes?.let { st.cacheWriteTokens = it }
                     }
                 }
 

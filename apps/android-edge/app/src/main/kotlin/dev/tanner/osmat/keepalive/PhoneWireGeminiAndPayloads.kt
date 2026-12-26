@@ -286,6 +286,7 @@ internal object PhoneWireGeminiAndPayloads {
     }
 
     private fun buildAnthropicPayload(req: PhoneDirectWireClient.AgentWireRequest): String {
+        val allowImages = req.supportsImageInput
         val budgetTokens = resolveAnthropicThinkingBudget(req)
         val safeMaxTokens = if (budgetTokens > 0) maxOf(req.maxOutputTokens, budgetTokens + 4096) else req.maxOutputTokens
         val normalizeToolId = createAnthropicToolIdNormalizer(req.messages)
@@ -299,30 +300,42 @@ internal object PhoneWireGeminiAndPayloads {
                 turns.add(if (blocks != null) AnthropicTurn(role, null, blocks.toMutableList()) else AnthropicTurn(role, text.orEmpty(), mutableListOf()))
                 return
             }
-            if (prev.textOnly != null) {
-                prev.textOnly.orEmpty().takeIf { it.isNotEmpty() }?.let { prev.blocks.add(buildJsonObject { put("type", "text"); put("text", it) }) }
-                prev.textOnly = null
+            val existingBlocks = prev.textOnly?.let { prevText ->
+                if (prevText.isNotEmpty()) listOf(buildJsonObject { put("type", "text"); put("text", prevText) }) else emptyList()
+            } ?: prev.blocks
+            val incomingBlocks = blocks ?: text?.takeIf { it.isNotEmpty() }?.let {
+                listOf(buildJsonObject { put("type", "text"); put("text", it) })
+            }.orEmpty()
+            val merged = if (role == "assistant") {
+                PhoneWireContractHelpers.mergeAnthropicAssistantBlocks(existingBlocks, incomingBlocks)
+            } else {
+                (existingBlocks + incomingBlocks).filterNot(PhoneWireContractHelpers::isWhitespaceOnlyAnthropicTextBlock)
             }
-            if (blocks != null) prev.blocks.addAll(blocks)
-            else if (!text.isNullOrEmpty()) prev.blocks.add(buildJsonObject { put("type", "text"); put("text", text) })
+            if (merged.isNotEmpty()) {
+                prev.textOnly = null
+                prev.blocks.clear()
+                prev.blocks.addAll(merged)
+            }
         }
 
         var i = 0
         while (i < req.messages.size) {
             when (val msg = req.messages[i]) {
                 is PhoneDirectWireClient.AgentMessage.User -> {
-                    if (msg.images.isNotEmpty()) {
+                    val hasImages = msg.images.isNotEmpty()
+                    if (allowImages && hasImages) {
                         val blocks = ArrayList<JsonObject>(msg.images.size + 1)
                         if (msg.content.isNotBlank()) blocks.add(buildJsonObject { put("type", "text"); put("text", msg.content) })
                         msg.images.forEach { blocks.add(toAnthropicImageBlock(it)) }
                         pushTextOrBlocks("user", null, blocks)
-                    } else if (msg.content.isNotEmpty() || turns.isEmpty()) {
-                        pushTextOrBlocks("user", msg.content, null)
+                    } else {
+                        val text = PhoneWireContractHelpers.resolveWireUserText(msg.content, hasImages, allowImages)
+                        if (text.isNotBlank() || turns.isEmpty()) pushTextOrBlocks("user", text, null)
                     }
                     i++
                 }
                 is PhoneDirectWireClient.AgentMessage.Assistant -> {
-                    val validThinking = msg.thinkingBlocks.filter { it.redactedData.isNotEmpty() || (it.thinking.isNotEmpty() && it.signature.isNotEmpty()) }
+                    val validThinking = msg.thinkingBlocks.filter { it.redactedData.isNotEmpty() || it.signature.isNotEmpty() }
                     if (msg.toolCalls.isNotEmpty() || validThinking.isNotEmpty()) {
                         val blocks = ArrayList<JsonObject>(validThinking.size + msg.toolCalls.size + 1)
                         for (tb in validThinking) {
@@ -351,7 +364,7 @@ internal object PhoneWireGeminiAndPayloads {
                         val tr = req.messages[i++] as PhoneDirectWireClient.AgentMessage.ToolResult
                         resultBlocks.add(buildJsonObject {
                             put("type", "tool_result"); put("tool_use_id", normalizeToolId(tr.toolCallId))
-                            if (tr.images.isNotEmpty()) {
+                            if (allowImages && tr.images.isNotEmpty()) {
                                 put("content", buildJsonArray {
                                     if (tr.content.isNotBlank()) add(buildJsonObject { put("type", "text"); put("text", tr.content) })
                                     tr.images.forEach { add(toAnthropicImageBlock(it)) }
@@ -368,13 +381,14 @@ internal object PhoneWireGeminiAndPayloads {
         }
 
         turns.lastOrNull()?.takeIf { it.role == "user" }?.let { tail ->
-            tail.textOnly?.let { text ->
-                if (text.isEmpty()) return@let
-                tail.blocks.add(buildJsonObject { put("type", "text"); put("text", text) })
+            val candidateBlocks = tail.textOnly?.let { text ->
+                if (text.isNotEmpty()) mutableListOf(buildJsonObject { put("type", "text"); put("text", text) }) else mutableListOf()
+            } ?: tail.blocks
+            if (PhoneWireContractHelpers.attachAnthropicUserCacheBreakpoint(candidateBlocks) && tail.textOnly != null) {
                 tail.textOnly = null
+                tail.blocks.clear()
+                tail.blocks.addAll(candidateBlocks)
             }
-            val last = tail.blocks.lastOrNull() ?: return@let
-            tail.blocks[tail.blocks.lastIndex] = JsonObject(last + ("cache_control" to buildJsonObject { put("type", "ephemeral") }))
         }
         return buildJsonObject {
             put("model", req.modelId)
@@ -412,6 +426,7 @@ internal object PhoneWireGeminiAndPayloads {
     }
 
     private fun buildResponsesPayload(req: PhoneDirectWireClient.AgentWireRequest): String {
+        val allowImages = req.supportsImageInput
         val effort = openAiEffort(req)
         val firstUser = req.messages.singleOrNull() as? PhoneDirectWireClient.AgentMessage.User
         return buildJsonObject {
@@ -433,15 +448,16 @@ internal object PhoneWireGeminiAndPayloads {
                     }
                 })
             }
-            if (firstUser != null && firstUser.images.isEmpty() && req.tools.isEmpty()) {
-                put("input", firstUser.content)
+            if (firstUser != null && (!allowImages || firstUser.images.isEmpty()) && req.tools.isEmpty()) {
+                put("input", PhoneWireContractHelpers.resolveWireUserText(firstUser.content, firstUser.images.isNotEmpty(), allowImages))
             } else {
                 put("input", buildJsonArray {
                     var i = 0
                     while (i < req.messages.size) {
                         when (val msg = req.messages[i]) {
                             is PhoneDirectWireClient.AgentMessage.User -> {
-                                if (msg.images.isNotEmpty()) {
+                                val hasImages = msg.images.isNotEmpty()
+                                if (allowImages && hasImages) {
                                     add(buildJsonObject {
                                         put("role", "user")
                                         put("content", buildJsonArray {
@@ -452,7 +468,10 @@ internal object PhoneWireGeminiAndPayloads {
                                         })
                                     })
                                 } else {
-                                    add(buildJsonObject { put("role", "user"); put("content", msg.content) })
+                                    add(buildJsonObject {
+                                        put("role", "user")
+                                        put("content", PhoneWireContractHelpers.resolveWireUserText(msg.content, hasImages, allowImages))
+                                    })
                                 }
                                 i++
                             }
@@ -471,7 +490,7 @@ internal object PhoneWireGeminiAndPayloads {
                                 while (i < req.messages.size && req.messages[i] is PhoneDirectWireClient.AgentMessage.ToolResult) {
                                     val tr = req.messages[i++] as PhoneDirectWireClient.AgentMessage.ToolResult
                                     add(buildJsonObject { put("type", "function_call_output"); put("call_id", tr.toolCallId); put("output", tr.content) })
-                                    if (tr.images.isNotEmpty()) {
+                                    if (allowImages && tr.images.isNotEmpty()) {
                                         val label = tr.toolName.ifBlank { "tool" }
                                         deferredVisualParts.add(buildJsonObject { put("type", "input_text"); put("text", "[Visual output from tool $label]") })
                                         tr.images.forEach { img ->
@@ -494,8 +513,11 @@ internal object PhoneWireGeminiAndPayloads {
     }
 
     private fun buildChatCompletionsPayload(req: PhoneDirectWireClient.AgentWireRequest): String {
+        val allowImages = req.supportsImageInput
         val effort = openAiEffort(req)
         val allowReasoningContent = supportsOpenAiReasoningContent(req.modelId, req.baseUrl)
+        val requireReasoningContent = allowReasoningContent &&
+            PhoneWireContractHelpers.requiresOpenAiReasoningContentOnToolTurn(req.modelId, req.baseUrl)
         val usesMaxCompletionTokens = OPENAI_MAX_COMPLETION_TOKENS_MODEL_REGEX.containsMatchIn(stripProviderPrefix(req.modelId))
         return buildJsonObject {
             put("model", req.modelId)
@@ -521,7 +543,8 @@ internal object PhoneWireGeminiAndPayloads {
                 while (i < req.messages.size) {
                     when (val msg = req.messages[i]) {
                         is PhoneDirectWireClient.AgentMessage.User -> {
-                            if (msg.images.isNotEmpty()) {
+                            val hasImages = msg.images.isNotEmpty()
+                            if (allowImages && hasImages) {
                                 add(buildJsonObject {
                                     put("role", "user")
                                     put("content", buildJsonArray {
@@ -535,7 +558,10 @@ internal object PhoneWireGeminiAndPayloads {
                                     })
                                 })
                             } else {
-                                add(buildJsonObject { put("role", "user"); put("content", msg.content) })
+                                add(buildJsonObject {
+                                    put("role", "user")
+                                    put("content", PhoneWireContractHelpers.resolveWireUserText(msg.content, hasImages, allowImages))
+                                })
                             }
                             i++
                         }
@@ -547,7 +573,9 @@ internal object PhoneWireGeminiAndPayloads {
                                     val reasoning = msg.reasoningContent.ifEmpty {
                                         msg.thinkingBlocks.mapNotNull { it.thinking.takeIf(String::isNotEmpty) }.joinToString("")
                                     }
-                                    if (allowReasoningContent && reasoning.isNotEmpty()) put("reasoning_content", reasoning)
+                                    if (allowReasoningContent && (reasoning.isNotEmpty() || requireReasoningContent)) {
+                                        put("reasoning_content", reasoning)
+                                    }
                                     put("tool_calls", buildJsonArray {
                                         msg.toolCalls.forEach { tc ->
                                             add(buildJsonObject {
@@ -569,8 +597,10 @@ internal object PhoneWireGeminiAndPayloads {
                             while (i < req.messages.size && req.messages[i] is PhoneDirectWireClient.AgentMessage.ToolResult) {
                                 val tr = req.messages[i++] as PhoneDirectWireClient.AgentMessage.ToolResult
                                 add(buildJsonObject { put("role", "tool"); put("tool_call_id", tr.toolCallId); put("content", tr.content) })
-                                val label = tr.toolName.ifBlank { "tool" }
-                                tr.images.forEach { img -> visualAttachments.add(label to img) }
+                                if (allowImages) {
+                                    val label = tr.toolName.ifBlank { "tool" }
+                                    tr.images.forEach { img -> visualAttachments.add(label to img) }
+                                }
                             }
                             if (visualAttachments.isNotEmpty()) {
                                 val toolLabels = visualAttachments.map { it.first }.distinct().joinToString(", ")
@@ -620,6 +650,7 @@ internal object PhoneWireGeminiAndPayloads {
     )
 
     internal fun buildGeminiPayload(req: PhoneDirectWireClient.AgentWireRequest): String {
+        val allowImages = req.supportsImageInput
         val contents = ArrayList<GeminiContentTurn>(req.messages.size)
         val pendingImages = mutableListOf<JsonObject>()
         fun pushOrMerge(role: String, parts: List<JsonObject>, isFunctionResponse: Boolean = false) {
@@ -635,10 +666,14 @@ internal object PhoneWireGeminiAndPayloads {
         for ((index, msg) in req.messages.withIndex()) {
             when (msg) {
                 is PhoneDirectWireClient.AgentMessage.User -> {
-                    val parts = ArrayList<JsonObject>(msg.images.size + 1)
-                    if (msg.content.isNotEmpty()) parts.add(buildJsonObject { put("text", msg.content) })
-                    msg.images.forEach { img ->
-                        parts.add(buildJsonObject { put("inlineData", buildJsonObject { put("mimeType", img.mediaType); put("data", img.dataBase64) }) })
+                    val hasImages = msg.images.isNotEmpty()
+                    val text = PhoneWireContractHelpers.resolveWireUserText(msg.content, hasImages, allowImages)
+                    val parts = ArrayList<JsonObject>(if (allowImages) msg.images.size + 1 else 1)
+                    if (text.isNotEmpty()) parts.add(buildJsonObject { put("text", text) })
+                    if (allowImages) {
+                        msg.images.forEach { img ->
+                            parts.add(buildJsonObject { put("inlineData", buildJsonObject { put("mimeType", img.mediaType); put("data", img.dataBase64) }) })
+                        }
                     }
                     if (parts.isEmpty()) parts.add(buildJsonObject { put("text", "") })
                     pushOrMerge("user", parts)
@@ -691,7 +726,7 @@ internal object PhoneWireGeminiAndPayloads {
                         })
                     }
                     pushOrMerge("user", listOf(fnPart), isFunctionResponse = true)
-                    if (msg.images.isNotEmpty()) {
+                    if (allowImages && msg.images.isNotEmpty()) {
                         pendingImages.add(buildJsonObject { put("text", "[Visual output from tool $toolName]") })
                         msg.images.forEach { img ->
                             pendingImages.add(buildJsonObject { put("inlineData", buildJsonObject { put("mimeType", img.mediaType); put("data", img.dataBase64) }) })
