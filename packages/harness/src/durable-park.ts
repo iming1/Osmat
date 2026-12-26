@@ -6,12 +6,29 @@ import type {
 } from '@osmat/protocol';
 import { estimateEntryTokens } from './pi-sovereign.js';
 
+export type ParkClockInput = Date | string | number;
+
 export interface ParkRunParams {
   runId: string;
   sessionId: string;
   reason: ParkedRunTicket['reason'];
   checkpointStep: number;
   replaySafety: 'safe' | 'unsafe';
+  ttlMs?: number;
+  now?: ParkClockInput;
+}
+
+export interface ResumeParkedRunOptions {
+  now?: ParkClockInput;
+}
+
+function resolveNowMs(now?: ParkClockInput): number {
+  if (now === undefined) return Date.now();
+  const ms = now instanceof Date ? now.getTime() : typeof now === 'number' ? now : Date.parse(now);
+  if (!Number.isFinite(ms)) {
+    throw new RangeError('Durable park clock input `now` must be a valid timestamp.');
+  }
+  return ms;
 }
 
 /**
@@ -25,10 +42,15 @@ export function parkRunOnSignal(params: ParkRunParams): ParkedRunTicket {
   if (!runId || !sessionId) {
     throw new Error('parkRunOnSignal requires non-empty runId and sessionId.');
   }
+  if (params.ttlMs !== undefined && (typeof params.ttlMs !== 'number' || !Number.isFinite(params.ttlMs) || params.ttlMs <= 0)) {
+    throw new RangeError('parkRunOnSignal requires ttlMs to be a positive finite number.');
+  }
 
+  const nowMs = resolveNowMs(params.now);
   const step = Math.max(0, Math.floor(params.checkpointStep));
   const parkId = `park-${runId}-s${step}`;
   const wakeSignalKey = `sig:${sessionId}:${runId}:${params.reason}:${step}`;
+  const expiresAt = params.ttlMs !== undefined ? new Date(nowMs + params.ttlMs).toISOString() : undefined;
 
   return {
     parkId,
@@ -40,7 +62,8 @@ export function parkRunOnSignal(params: ParkRunParams): ParkedRunTicket {
     replaySafety: params.replaySafety,
     activeMemoryBytes: 0,
     status: 'parked',
-    parkedAt: new Date().toISOString()
+    parkedAt: new Date(nowMs).toISOString(),
+    ...(expiresAt !== undefined ? { expiresAt } : {})
   };
 }
 
@@ -62,13 +85,25 @@ export class DurableParkError extends Error {
  */
 export function resumeParkedRunWithSignal(
   ticket: ParkedRunTicket,
-  signalPayload: string
+  signalPayload: string,
+  nowOrOptions?: ParkClockInput | ResumeParkedRunOptions
 ): ParkedRunTicket {
   if (ticket.status === 'expired') {
     throw new DurableParkError('park_expired', `Cannot resume expired ParkedRunTicket (${ticket.parkId}).`);
   }
   if (ticket.status !== 'parked') {
     throw new DurableParkError('already_resumed', `ParkedRunTicket (${ticket.parkId}) has already been resumed.`);
+  }
+  const clockInput =
+    nowOrOptions !== null && typeof nowOrOptions === 'object' && !(nowOrOptions instanceof Date)
+      ? nowOrOptions.now
+      : nowOrOptions;
+  const nowMs = resolveNowMs(clockInput);
+  if (ticket.expiresAt !== undefined) {
+    const expiresAtMs = Date.parse(ticket.expiresAt);
+    if (Number.isFinite(expiresAtMs) && nowMs >= expiresAtMs) {
+      throw new DurableParkError('park_expired', `ParkedRunTicket (${ticket.parkId}) expired at ${ticket.expiresAt}.`);
+    }
   }
   if (signalPayload.trim().length === 0) {
     throw new DurableParkError('invalid_signal', `Signal payload required to resume ParkedRunTicket (${ticket.parkId}).`);
@@ -78,7 +113,7 @@ export function resumeParkedRunWithSignal(
     ...ticket,
     activeMemoryBytes: 0,
     status: 'resumed',
-    resumedAt: new Date().toISOString(),
+    resumedAt: new Date(nowMs).toISOString(),
     signalPayload
   };
 }

@@ -573,6 +573,72 @@ describe('@osmat/harness — Durable ToolPark & Gap-Aware Transcript Slicing', (
     }
   });
 
+  it('enforces optional ttlMs/expiresAt with deterministic now and keeps omitted ttlMs non-expiring', () => {
+    const baseMs = Date.parse('2026-12-26T10:00:00.000Z');
+    const ttlTicket = parkRunOnSignal({
+      runId: 'run-ttl-01',
+      sessionId: 'sess-ttl-01',
+      reason: 'strongbox_biometric',
+      checkpointStep: 2,
+      replaySafety: 'unsafe',
+      ttlMs: 5_000,
+      now: baseMs,
+    });
+    expect(ttlTicket.parkedAt).toBe('2026-12-26T10:00:00.000Z');
+    expect(ttlTicket.expiresAt).toBe('2026-12-26T10:00:05.000Z');
+
+    // Before expiry succeeds using deterministic now
+    const resumedBeforeExpiry = resumeParkedRunWithSignal(ttlTicket, 'sig-before', baseMs + 4_999);
+    expect(resumedBeforeExpiry.status).toBe('resumed');
+    expect(resumedBeforeExpiry.resumedAt).toBe('2026-12-26T10:00:04.999Z');
+
+    // At exact expiry boundary (now >= Date.parse(expiresAt)) throws DurableParkError('park_expired')
+    for (const expiredClock of [baseMs + 5_000, new Date(baseMs + 5_001), '2026-12-26T10:01:00.000Z']) {
+      try {
+        resumeParkedRunWithSignal(ttlTicket, 'sig-late', expiredClock);
+        expect.unreachable('Expected DurableParkError(park_expired)');
+      } catch (err) {
+        expect(err).toBeInstanceOf(DurableParkError);
+        expect((err as DurableParkError).code).toBe('park_expired');
+      }
+    }
+
+    // Omitted ttlMs / missing expiresAt remains non-expiring even far in the future
+    const legacyTicket = parkRunOnSignal({
+      runId: 'run-legacy-01',
+      sessionId: 'sess-legacy-01',
+      reason: 'desktop_owner_confirm',
+      checkpointStep: 1,
+      replaySafety: 'safe',
+      now: baseMs,
+    });
+    expect(legacyTicket.expiresAt).toBeUndefined();
+    const resumedLegacy = resumeParkedRunWithSignal(legacyTicket, 'sig-future', { now: baseMs + 365 * 86_400_000 });
+    expect(resumedLegacy.status).toBe('resumed');
+
+    // Invalid ttlMs values fail fast
+    expect(() =>
+      parkRunOnSignal({
+        runId: 'run-bad-ttl',
+        sessionId: 'sess-bad-ttl',
+        reason: 'cashier_handoff',
+        checkpointStep: 1,
+        replaySafety: 'unsafe',
+        ttlMs: 0,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      parkRunOnSignal({
+        runId: 'run-bad-ttl',
+        sessionId: 'sess-bad-ttl',
+        reason: 'cashier_handoff',
+        checkpointStep: 1,
+        replaySafety: 'unsafe',
+        ttlMs: -100,
+      }),
+    ).toThrow(RangeError);
+  });
+
   it('inserts typed gap item, keeps newest maxWindow entries, and bounds 200k-char entry summaries', () => {
     const entries = makeEntries(12);
 

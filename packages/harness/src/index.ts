@@ -66,7 +66,7 @@ export {
   resumeParkedRunWithSignal,
   sliceTranscriptWithGap,
 } from './durable-park.js';
-export type { DurableParkErrorCode, ParkRunParams } from './durable-park.js';
+export type { DurableParkErrorCode, ParkClockInput, ParkRunParams, ResumeParkedRunOptions } from './durable-park.js';
 
 export {
   AGENTS_MD_MAX_CHARS,

@@ -56,6 +56,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     });
     expect(runRes.status).toBe(503);
     const createdRun = (await runRes.json()) as { runId: string; payloadSha256: string };
+    hub1.store.getRun(createdRun.runId)!.status = 'running';
 
     const parkRes = await fetch(`${started1.url}/v1/runs/${createdRun.runId}/park`, {
       method: 'POST',
