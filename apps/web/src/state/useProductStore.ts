@@ -13,7 +13,7 @@ import type {
   PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, BootstrapRefreshResult, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
+  ActiveStreamingRun, BootstrapRefreshResult, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
   OsmatHomeMetadata, OsmatProductStore, ProductEffortLevel, ProductSettingsPatch, ProductSettingsState,
   QueuedFollowUpItem, QuotedSnippet, ScopedQueuedPrompt, SessionFilterKind,
 } from '../types/product';
@@ -123,6 +123,7 @@ export function useProductStore(options?: {
   const [imagesByScope, setImagesByScope] = useState<Record<string, ComposerImageAttachment[]>>({});
   const [streamingRun, setStreamingRun] = useState<ActiveStreamingRun | null>(null);
   const [lastRunAborted, setLastRunAborted] = useState<boolean>(false);
+  const [lastRunOutcome, setLastRunOutcome] = useState<LastRunOutcome | undefined>(undefined);
   const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedFollowUpItem[]>>({});
   const {
     pendingApprovals, pendingApproval, setPendingApprovals, clearAllApprovals, clearSessionApproval,
@@ -617,7 +618,7 @@ export function useProductStore(options?: {
     strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
-    setSessions, setStreamingRun, setLastRunAborted, setQueuedBySession, setCheckpoints,
+    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, refreshAgentHub,
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
@@ -760,7 +761,7 @@ export function useProductStore(options?: {
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion,
+    streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -782,7 +783,7 @@ export function useProductStore(options?: {
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion,
+    streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
     rollbackCheckpoint, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,

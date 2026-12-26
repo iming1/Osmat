@@ -346,7 +346,11 @@ export function useAppNotifications(params: {
     const curRun = store.streamingRun;
     const prevRun = prevRunRef.current;
     if (prevRun && curRun === null) {
-      if (!store.lastRunAborted && notifications.notifyReplies) {
+      const canNotifyReply =
+        !store.lastRunAborted &&
+        (store.lastRunOutcome === undefined || store.lastRunOutcome === 'completed') &&
+        notifications.notifyReplies;
+      if (canNotifyReply) {
         const finishedSession = store.sessions.find((s) => s.sessionId === prevRun.sessionId);
         if (finishedSession) {
           const title = finishedSession.title || (locale === 'en' ? 'Reply Ready' : '回复已完成');
@@ -368,5 +372,5 @@ export function useAppNotifications(params: {
     if (curRun) {
       prevRunRef.current = { runId: curRun.runId, sessionId: curRun.sessionId };
     }
-  }, [store.streamingRun, store.lastRunAborted, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, localNotifPrefs, onOpenLocalSession]);
+  }, [store.streamingRun, store.lastRunAborted, store.lastRunOutcome, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, localNotifPrefs, onOpenLocalSession]);
 }
