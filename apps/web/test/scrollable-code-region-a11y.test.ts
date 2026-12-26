@@ -3,7 +3,7 @@
  * (`scrollable-code-region-a11y.test.ts`).
  * Verifies the shared polymorphic `ScrollableCodeRegion` primitive, its inset `:focus-visible`
  * CSS rule, and rendered accessibility semantics (`tabindex="0"`, `role="region"`, localized
- * `aria-label`) across all nine migrated viewers plus `ToolCodeSection`.
+ * `aria-label`) across all migrated viewers plus `ToolCodeSection`.
  * Author: Tanner
  */
 import { readFileSync } from 'node:fs';
@@ -33,7 +33,9 @@ import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider, type OsmatLocale } from '../src/i18n/messages';
 import { ScrollableCodeRegion } from '../src/components/ScrollableCodeRegion';
-import { FencedCodeBlock } from '../src/components/MarkdownCodeAndBlocks';
+import { FencedCodeBlock, MarkdownBlockItem } from '../src/components/MarkdownCodeAndBlocks';
+import { MarkdownCodePreview } from '../src/components/MarkdownCodePreview';
+import { CommandsHubTab } from '../src/components/CommandsHubTab';
 import { UnifiedDiffViewer } from '../src/components/UnifiedDiffViewer';
 import { AgentHubApprovalCard } from '../src/components/AgentHubApprovalCard';
 import { ComposerApprovalBanner } from '../src/components/ComposerAuxiliaryBars';
@@ -348,6 +350,124 @@ describe('ScrollableCodeRegion viewer migrations', () => {
     );
     expect(sheetHtml).toContain('<pre class="scrollable-code-region ah-code-pre mono" role="region" tabindex="0" aria-label="MCP 测试输出">');
   });
+
+  it('renders CommandsHubTab command template preview through ScrollableCodeRegion in en and zh', () => {
+    const store = {
+      connectionMode: 'server-hub',
+      commands: [
+        {
+          id: 'deploy',
+          scope: 'global',
+          description: 'Deploy service',
+          body: 'Run npm run verify\nThen deploy to production',
+          filePath: '~/.Osmat/commands/deploy.md',
+        },
+      ],
+      refreshCommands: vi.fn(),
+      createCommand: vi.fn(),
+      patchCommand: vi.fn(),
+      deleteCommand: vi.fn(),
+    } as unknown as OsmatProductStore;
+
+    // useState order in CommandsHubTab: 0: selectedId, 1: creating, 2: editing
+    const enHtml = renderWithStateOverrides(
+      { 0: 'deploy' },
+      () => renderToStaticMarkup(createElement(CommandsHubTab, { store, isEn: true })),
+    );
+    expect(enHtml).toContain('class="scrollable-code-region stat-tile mono"');
+    expect(enHtml).toContain('role="region"');
+    expect(enHtml).toContain('tabindex="0"');
+    expect(enHtml).toContain('aria-label="Command template preview"');
+
+    const zhHtml = renderWithStateOverrides(
+      { 0: 'deploy' },
+      () => renderToStaticMarkup(createElement(CommandsHubTab, { store, isEn: false })),
+    );
+    expect(zhHtml).toContain('class="scrollable-code-region stat-tile mono"');
+    expect(zhHtml).toContain('role="region"');
+    expect(zhHtml).toContain('tabindex="0"');
+    expect(zhHtml).toContain('aria-label="命令模板预览"');
+  });
+
+  it('renders MermaidPreview and SvgPreview through ScrollableCodeRegion in en and zh while leaving HtmlPreview unchanged', () => {
+    const fallback = createElement('pre', null, 'fallback');
+
+    // useState order in MermaidPreview: 0: state
+    const mermaidState = { status: 'ready', svg: '<svg viewBox="0 0 100 40"><text>Flow</text></svg>' };
+    const mermaidEn = renderWithStateOverrides(
+      { 0: mermaidState },
+      () => renderWithLocale('en', createElement(MarkdownCodePreview, { kind: 'mermaid', code: 'graph TD; A-->B;', fallbackCode: fallback })),
+    );
+    expect(mermaidEn).toContain('<div class="scrollable-code-region md-code-preview md-code-preview-mermaid" role="region" tabindex="0" aria-label="Mermaid diagram preview">');
+
+    const mermaidZh = renderWithStateOverrides(
+      { 0: mermaidState },
+      () => renderWithLocale('zh', createElement(MarkdownCodePreview, { kind: 'mermaid', code: 'graph TD; A-->B;', fallbackCode: fallback })),
+    );
+    expect(mermaidZh).toContain('<div class="scrollable-code-region md-code-preview md-code-preview-mermaid" role="region" tabindex="0" aria-label="Mermaid 图表预览">');
+
+    const prevDomParser = globalThis.DOMParser;
+    const prevXmlSerializer = globalThis.XMLSerializer;
+    try {
+      const makeSvgRoot = () => ({
+        nodeType: 1,
+        localName: 'svg',
+        tagName: 'svg',
+        attributes: [{ name: 'viewBox', value: '0 0 100 40' }],
+        childNodes: [{ nodeType: 1, localName: 'rect', tagName: 'rect', attributes: [], childNodes: [], removeAttribute() {}, removeChild() {} }],
+        removeAttribute() {},
+        removeChild() {},
+        outerHTML: '<svg viewBox="0 0 100 40"><rect></rect></svg>',
+      });
+      globalThis.DOMParser = class FakeDOMParser {
+        parseFromString() {
+          return {
+            documentElement: makeSvgRoot(),
+            getElementsByTagName: () => [],
+          } as unknown as Document;
+        }
+      } as unknown as typeof DOMParser;
+      globalThis.XMLSerializer = undefined as unknown as typeof XMLSerializer;
+
+      const svgCode = '<svg viewBox="0 0 100 40"><rect /></svg>';
+      const svgEn = renderWithLocale(
+        'en',
+        createElement(MarkdownCodePreview, { kind: 'svg', code: svgCode, fallbackCode: fallback }),
+      );
+      expect(svgEn).toContain('<div class="scrollable-code-region md-code-preview md-code-preview-svg" role="region" tabindex="0" aria-label="SVG graphic preview">');
+
+      const svgZh = renderWithLocale(
+        'zh',
+        createElement(MarkdownCodePreview, { kind: 'svg', code: svgCode, fallbackCode: fallback }),
+      );
+      expect(svgZh).toContain('<div class="scrollable-code-region md-code-preview md-code-preview-svg" role="region" tabindex="0" aria-label="SVG 图形预览">');
+    } finally {
+      globalThis.DOMParser = prevDomParser;
+      globalThis.XMLSerializer = prevXmlSerializer;
+    }
+
+    const htmlPreview = renderWithLocale(
+      'en',
+      createElement(MarkdownCodePreview, { kind: 'html', code: '<p>Hello</p>', fallbackCode: fallback }),
+    );
+    expect(htmlPreview).toContain('<div class="md-code-preview md-code-preview-html">');
+    expect(htmlPreview).not.toContain('scrollable-code-region');
+  });
+
+  it('renders display math blocks through ScrollableCodeRegion in en and zh', () => {
+    const mathBlock = '$$\\sum_{i=1}^{n} x_i = \\frac{n(n+1)}{2}$$';
+    const enHtml = renderWithLocale(
+      'en',
+      createElement(MarkdownBlockItem, { block: mathBlock, findQuery: '', blockKey: 'math-en', isStreaming: false }),
+    );
+    expect(enHtml).toContain('<div class="scrollable-code-region md-math-block-wrap" role="region" tabindex="0" aria-label="Math formula">');
+
+    const zhHtml = renderWithLocale(
+      'zh',
+      createElement(MarkdownBlockItem, { block: mathBlock, findQuery: '', blockKey: 'math-zh', isStreaming: false }),
+    );
+    expect(zhHtml).toContain('<div class="scrollable-code-region md-math-block-wrap" role="region" tabindex="0" aria-label="数学公式">');
+  });
 });
 
 describe('ScrollableCodeRegion focus-visible stylesheet rule', () => {
@@ -359,6 +479,17 @@ describe('ScrollableCodeRegion focus-visible stylesheet rule', () => {
     const ruleBody = css.slice(ruleIdx, blockEnd + 1);
     expect(ruleBody).toContain('outline: 2px solid var(--cds-clay)');
     expect(ruleBody).toContain('outline-offset: -2px');
+    expect(ruleBody).not.toContain('!important');
+  });
+
+  it('avoids nested horizontal scroll trapping on .md-math-block .katex-display', () => {
+    const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/markdown.css'), 'utf8');
+    const ruleIdx = css.indexOf('.md-math-block .katex-display');
+    expect(ruleIdx).toBeGreaterThan(-1);
+    const blockEnd = css.indexOf('}', ruleIdx);
+    const ruleBody = css.slice(ruleIdx, blockEnd + 1);
+    expect(ruleBody).toContain('overflow-x: visible');
+    expect(ruleBody).not.toContain('overflow-x: auto');
     expect(ruleBody).not.toContain('!important');
   });
 });

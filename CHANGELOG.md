@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+- 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
+
 - 修复从 Markdown 表格上竖滑时会话卡住的问题。手机长表随正文展开，宽表可横滑，桌面长表滚到边缘后可继续滚动会话。远程会话的接管状态、工作区和操作紧凑排列在标题下方，与正文分隔。
 
 [本批 PR 的审查与验证记录](docs/PR-REVIEW-2026-12-26.md)
