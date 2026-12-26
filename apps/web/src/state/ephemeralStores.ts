@@ -6,10 +6,11 @@
  * Author: Tanner
  */
 import type {
-  CompactionPayload, ContextEditPayload, ResolvedHarnessMode, SessionTreeEntry, WireTokenUsage,
+  CompactionPayload, ContextEditPayload, ModelPricePerMillion, ResolvedHarnessMode, SessionTreeEntry, WireTokenUsage,
 } from '@osmat/protocol';
 import { useSyncExternalStore } from 'react';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
+import { estimateTokenUsageUsd, resolveTotalPromptTokens, safeNonNegativeTokenCount } from '../lib/usageCost';
 import { createRafBatcher as createCoreRafBatcher } from '@xiaoran7/agenthub-remote-core/transport';
 
 type Listener = () => void;
@@ -17,20 +18,85 @@ type Listener = () => void;
 // A run may include many model requests. Keep cumulative run totals separate from single-turn prompt size.
 export const lastUsageBySession = new Map<string, WireTokenUsage>();
 export const lastTurnUsageBySession = new Map<string, WireTokenUsage>();
+const lastRunCostUsdBySession = new Map<string, number | null>();
+const sessionCumulativeUsageBySession = new Map<string, SessionCumulativeUsage>();
+
+export interface SessionCumulativeUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  runCount: number;
+  pricedRunCount: number;
+  hasUnpricedRuns: boolean;
+  totalCostUsd: number | null;
+}
+
+export interface LocalUsageAggregate {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  sessionCount: number;
+  runCount: number;
+  pricedRunCount: number;
+  hasUnpricedRuns: boolean;
+  totalCostUsd: number | null;
+}
 
 export interface SessionRunUsageSnapshot {
   totalUsage?: WireTokenUsage;
   lastTurnUsage?: WireTokenUsage;
+  lastRunCostUsd: number | null;
+  sessionUsage?: SessionCumulativeUsage;
 }
 
 export function recordSessionRunUsage(
   sessionId: string,
-  params: { turnsExecuted: number; usage: WireTokenUsage; lastTurnUsage?: WireTokenUsage },
+  params: {
+    turnsExecuted: number;
+    usage: WireTokenUsage;
+    lastTurnUsage?: WireTokenUsage;
+    price?: ModelPricePerMillion;
+  },
 ): void {
   if (params.turnsExecuted <= 0) return;
   lastUsageBySession.set(sessionId, params.usage);
   if (params.lastTurnUsage) lastTurnUsageBySession.set(sessionId, params.lastTurnUsage);
   else lastTurnUsageBySession.delete(sessionId);
+
+  const runCostUsd = estimateTokenUsageUsd(params.usage, params.price);
+  lastRunCostUsdBySession.set(sessionId, runCostUsd);
+
+  const prev = sessionCumulativeUsageBySession.get(sessionId) ?? {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    runCount: 0,
+    pricedRunCount: 0,
+    hasUnpricedRuns: false,
+    totalCostUsd: null,
+  };
+  const reported = params.usage.reported !== false;
+  const inputTokens = prev.inputTokens + (reported ? resolveTotalPromptTokens(params.usage) : 0);
+  const outputTokens = prev.outputTokens + (reported ? safeNonNegativeTokenCount(params.usage.outputTokens) : 0);
+  const cacheReadTokens = prev.cacheReadTokens + (reported ? safeNonNegativeTokenCount(params.usage.cacheReadTokens) : 0);
+  const cacheWriteTokens = prev.cacheWriteTokens + (reported ? safeNonNegativeTokenCount(params.usage.cacheWriteTokens) : 0);
+  const pricedRunCount = prev.pricedRunCount + (runCostUsd !== null ? 1 : 0);
+  const totalCostUsd = runCostUsd !== null ? (prev.totalCostUsd ?? 0) + runCostUsd : prev.totalCostUsd;
+
+  sessionCumulativeUsageBySession.set(sessionId, {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    runCount: prev.runCount + 1,
+    pricedRunCount,
+    hasUnpricedRuns: prev.hasUnpricedRuns || runCostUsd === null,
+    totalCostUsd,
+  });
 }
 
 export function getSessionRunUsage(sessionId: string | undefined): SessionRunUsageSnapshot | undefined {
@@ -38,15 +104,59 @@ export function getSessionRunUsage(sessionId: string | undefined): SessionRunUsa
   const totalUsage = lastUsageBySession.get(sessionId);
   if (!totalUsage) {
     lastTurnUsageBySession.delete(sessionId);
+    lastRunCostUsdBySession.delete(sessionId);
+    sessionCumulativeUsageBySession.delete(sessionId);
     return undefined;
   }
   const lastTurnUsage = lastTurnUsageBySession.get(sessionId);
-  return { totalUsage, lastTurnUsage };
+  const lastRunCostUsd = lastRunCostUsdBySession.get(sessionId) ?? null;
+  const sessionUsage = sessionCumulativeUsageBySession.get(sessionId);
+  return { totalUsage, lastTurnUsage, lastRunCostUsd, sessionUsage };
+}
+
+export function getLocalUsageAggregate(): LocalUsageAggregate {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let sessionCount = 0;
+  let runCount = 0;
+  let pricedRunCount = 0;
+  let hasUnpricedRuns = false;
+  let totalCostUsd = 0;
+
+  for (const [sessionId, usage] of sessionCumulativeUsageBySession) {
+    if (!lastUsageBySession.has(sessionId)) continue;
+    sessionCount += 1;
+    inputTokens += usage.inputTokens;
+    outputTokens += usage.outputTokens;
+    cacheReadTokens += usage.cacheReadTokens;
+    cacheWriteTokens += usage.cacheWriteTokens;
+    runCount += usage.runCount;
+    pricedRunCount += usage.pricedRunCount;
+    if (usage.hasUnpricedRuns) hasUnpricedRuns = true;
+    if (usage.totalCostUsd !== null) totalCostUsd += usage.totalCostUsd;
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    sessionCount,
+    runCount,
+    pricedRunCount,
+    hasUnpricedRuns,
+    totalCostUsd: pricedRunCount > 0 ? totalCostUsd : null,
+  };
 }
 
 export function clearSessionRunUsage(sessionId: string): void {
   lastUsageBySession.delete(sessionId);
   lastTurnUsageBySession.delete(sessionId);
+  lastRunCostUsdBySession.delete(sessionId);
+  sessionCumulativeUsageBySession.delete(sessionId);
 }
 
 export function buildLiveCompactionEntries(params: {
@@ -204,6 +314,8 @@ export function resetEphemeralTenantStores(): void {
   setComposerTextValue('');
   lastUsageBySession.clear();
   lastTurnUsageBySession.clear();
+  lastRunCostUsdBySession.clear();
+  sessionCumulativeUsageBySession.clear();
   setStreamingDeltaSnapshot(null);
 }
 
