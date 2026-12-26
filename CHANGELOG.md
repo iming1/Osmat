@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 统一 Android 跨设备客户端（`AndroidCrossDevicePcClient`）的网关错误归一化逻辑：`pc_control` 的 `system_status` 对所有非 2xx 响应返回 `<= 12,000` 字符的合法 JSON（含数值 `status`、`code`、`error` 与截断 `message`，保留 501 `UNSUPPORTED_GATEWAY_FEATURE` 与 404 自定义错误码/默认 `RUNNER_NOT_FOUND`）以在 `/v1/cross-device/invoke` 透传上游状态码；`resolveRemoteControlSession` 回退 `GET /system` 失败时保留 `status`/`code`/`message`；`GET /v1/cross-device/peers` 在网关失败时对齐桌面端补充 `warning` 字段并保持 `ok: true` 与 `pcs`/`phones` 结构，新增对应 JVM 单元测试。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
