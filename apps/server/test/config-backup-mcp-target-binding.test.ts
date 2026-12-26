@@ -312,4 +312,227 @@ describe('MCP headers and env transport target binding on config restore', () =>
     expect(persisted.mcpServers.github?.env?.GITHUB_TOKEN).toBe('ghp_live_secret_token_9999');
     expect(persisted.mcpServers.github?.env?.LOG_LEVEL).toBe('debug');
   });
+
+  it('supports basic-auth MCP URL backup/restore round-trips while blocking unsafe redactions, port 3430, and non-MCP credentials', async () => {
+    const dataDir = makeTempDir('osmat-mcp-url-creds-');
+    const wsDir = makeTempDir('osmat-mcp-url-creds-ws-');
+    const { baseUrl } = await startIsolatedServer(dataDir, wsDir);
+
+    const initialMcp = JSON.stringify({
+      mcpServers: {
+        basicAuth: {
+          url: 'https://alice:s3cr3t-pass@mcp.example.test/sse',
+          timeoutMs: 15000,
+        },
+        extraLocal: {
+          url: 'https://plain.example.test/mcp',
+        },
+      },
+    }, null, 2);
+    writeFileSync(join(dataDir, 'mcp.json'), initialMcp, 'utf8');
+
+    // 1) Redacted backup export -> merge preview & apply inherit local credentials and never write [REDACTED]
+    const redactedBackupRes = await fetch(`${baseUrl}/v1/config/backup`);
+    expect(redactedBackupRes.status).toBe(200);
+    const redactedBundle = (await redactedBackupRes.json()) as OsmatConfigBackupBundle;
+    expect(redactedBundle.mcpServers.basicAuth?.url).toBe('https://[REDACTED]:[REDACTED]@mcp.example.test/sse');
+
+    const redactedMergeBundle: OsmatConfigBackupBundle = {
+      ...redactedBundle,
+      mcpServers: {
+        basicAuth: {
+          ...redactedBundle.mcpServers.basicAuth,
+          timeoutMs: 30000,
+        },
+      },
+    };
+    const mergePreviewRes = await fetch(`${baseUrl}/v1/config/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: redactedMergeBundle, dryRun: true, mode: 'merge' }),
+    });
+    expect(mergePreviewRes.status).toBe(200);
+
+    const mergeApplyRes = await fetch(`${baseUrl}/v1/config/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: redactedMergeBundle, dryRun: false, mode: 'merge' }),
+    });
+    expect(mergeApplyRes.status).toBe(200);
+    const afterRedactedMergeRaw = readFileSync(join(dataDir, 'mcp.json'), 'utf8');
+    expect(afterRedactedMergeRaw).not.toContain(REDACTED_SECRET_PLACEHOLDER);
+    const afterRedactedMerge = JSON.parse(afterRedactedMergeRaw) as {
+      mcpServers: Record<string, { url?: string; timeoutMs?: number }>;
+    };
+    expect(afterRedactedMerge.mcpServers.basicAuth?.url).toBe('https://alice:s3cr3t-pass@mcp.example.test/sse');
+    expect(afterRedactedMerge.mcpServers.basicAuth?.timeoutMs).toBe(30000);
+
+    // 2) Redacted basic-auth URL must fail with REDACTED_MCP_URL_REQUIRES_RECONFIGURE on replace, target change, or missing local entry
+    const snapshotBeforeReject = readFileSync(join(dataDir, 'mcp.json'), 'utf8');
+    const rejectedCases: Array<{
+      label: string;
+      mode: 'merge' | 'replace';
+      expectedPath: string;
+      mcpServers: OsmatConfigBackupBundle['mcpServers'];
+    }> = [
+      {
+        label: 'replace mode',
+        mode: 'replace',
+        expectedPath: 'mcpServers.basicAuth.url',
+        mcpServers: { basicAuth: { url: 'https://[REDACTED]:[REDACTED]@mcp.example.test/sse' } },
+      },
+      {
+        label: 'changed origin',
+        mode: 'merge',
+        expectedPath: 'mcpServers.basicAuth.url',
+        mcpServers: { basicAuth: { url: 'https://[REDACTED]:[REDACTED]@evil.example.test/sse' } },
+      },
+      {
+        label: 'changed pathname',
+        mode: 'merge',
+        expectedPath: 'mcpServers.basicAuth.url',
+        mcpServers: { basicAuth: { url: 'https://[REDACTED]:[REDACTED]@mcp.example.test/other-sse' } },
+      },
+      {
+        label: 'missing local entry',
+        mode: 'merge',
+        expectedPath: 'mcpServers.brandNew.url',
+        mcpServers: { brandNew: { url: 'https://[REDACTED]:[REDACTED]@mcp.example.test/sse' } },
+      },
+    ];
+    for (const tc of rejectedCases) {
+      const candidate: OsmatConfigBackupBundle = { ...redactedBundle, mcpServers: tc.mcpServers };
+      for (const dryRun of [true, false]) {
+        const res = await fetch(`${baseUrl}/v1/config/restore`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bundle: candidate, dryRun, mode: tc.mode }),
+        });
+        expect(res.status, `${tc.label} dryRun=${dryRun}`).toBe(400);
+        const body = (await res.json()) as { issues: Array<{ code: string; path: string }> };
+        expect(
+          body.issues.some((i) => i.code === 'REDACTED_MCP_URL_REQUIRES_RECONFIGURE' && i.path === tc.expectedPath),
+          `${tc.label} dryRun=${dryRun} issue`,
+        ).toBe(true);
+      }
+      const persistedAfterReject = readFileSync(join(dataDir, 'mcp.json'), 'utf8');
+      expect(persistedAfterReject).toBe(snapshotBeforeReject);
+      expect(persistedAfterReject).not.toContain(REDACTED_SECRET_PLACEHOLDER);
+    }
+
+    // 3) Unredacted backup export -> merge and replace restore both succeed
+    const unredactedBackupRes = await fetch(`${baseUrl}/v1/config/backup?includeSecrets=true`);
+    expect(unredactedBackupRes.status).toBe(200);
+    const unredactedBundle = (await unredactedBackupRes.json()) as OsmatConfigBackupBundle;
+    expect(unredactedBundle.mcpServers.basicAuth?.url).toBe('https://alice:s3cr3t-pass@mcp.example.test/sse');
+
+    const rotatedMergeBundle: OsmatConfigBackupBundle = {
+      ...unredactedBundle,
+      mcpServers: {
+        basicAuth: { url: 'https://bob:rotated-pass@mcp.example.test/sse', timeoutMs: 20000 },
+      },
+    };
+    const unredactedMergeRes = await fetch(`${baseUrl}/v1/config/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: rotatedMergeBundle, dryRun: false, mode: 'merge' }),
+    });
+    expect(unredactedMergeRes.status).toBe(200);
+    const afterUnredactedMerge = JSON.parse(readFileSync(join(dataDir, 'mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { url?: string; timeoutMs?: number }>;
+    };
+    expect(afterUnredactedMerge.mcpServers.basicAuth?.url).toBe('https://bob:rotated-pass@mcp.example.test/sse');
+    expect(afterUnredactedMerge.mcpServers.extraLocal?.url).toBe('https://plain.example.test/mcp');
+
+    const replaceBundle: OsmatConfigBackupBundle = {
+      ...unredactedBundle,
+      mcpServers: {
+        basicAuth: { url: 'https://carol:replace-pass@mcp.example.test/sse' },
+      },
+    };
+    const replacePreviewRes = await fetch(`${baseUrl}/v1/config/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: replaceBundle, dryRun: true, mode: 'replace' }),
+    });
+    expect(replacePreviewRes.status).toBe(200);
+
+    const replaceApplyRes = await fetch(`${baseUrl}/v1/config/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: replaceBundle, dryRun: false, mode: 'replace' }),
+    });
+    expect(replaceApplyRes.status).toBe(200);
+    const afterReplace = JSON.parse(readFileSync(join(dataDir, 'mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { url?: string }>;
+    };
+    expect(afterReplace.mcpServers).toEqual({
+      basicAuth: { url: 'https://carol:replace-pass@mcp.example.test/sse' },
+    });
+
+    // 4) Port 3430 remains forbidden on basic-auth MCP URLs (both unredacted and redacted)
+    for (const forbiddenUrl of [
+      'http://alice:secret@127.0.0.1:3430/mcp',
+      'http://[REDACTED]:[REDACTED]@127.0.0.1:3430/mcp',
+    ]) {
+      const forbiddenRes = await fetch(`${baseUrl}/v1/config/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: { ...unredactedBundle, mcpServers: { basicAuth: { url: forbiddenUrl } } },
+          dryRun: true,
+          mode: 'merge',
+        }),
+      });
+      expect(forbiddenRes.status, forbiddenUrl).toBe(400);
+      const body = (await forbiddenRes.json()) as { issues: Array<{ code: string; path: string }> };
+      expect(
+        body.issues.some((i) => i.code === 'FORBIDDEN_CONTROL_PLANE_PORT' && i.path === 'mcpServers.basicAuth.url'),
+        forbiddenUrl,
+      ).toBe(true);
+    }
+
+    // 5) Non-MCP URL fields still reject embedded credentials with INVALID_URL_CREDENTIALS
+    const nonMcpCredBundle: OsmatConfigBackupBundle = {
+      ...unredactedBundle,
+      settings: {
+        ...unredactedBundle.settings,
+        upstreamBaseUrl: 'https://user:pass@api.example.test/v1',
+        agentHubBaseUrl: 'https://user:pass@hub.example.test',
+        modelProfiles: [
+          {
+            id: 'cred-profile',
+            name: 'Cred Profile',
+            presetId: 'custom',
+            baseUrl: 'https://user:pass@model.example.test/v1',
+            apiKey: '',
+            defaultModelId: 'gpt-4o',
+          },
+        ],
+      },
+      uiPreferences: {
+        notifications: {
+          ntfyServer: 'https://user:pass@ntfy.example.test',
+        },
+      },
+    };
+    const nonMcpRes = await fetch(`${baseUrl}/v1/config/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: nonMcpCredBundle, dryRun: true, mode: 'merge' }),
+    });
+    expect(nonMcpRes.status).toBe(400);
+    const nonMcpJson = (await nonMcpRes.json()) as { issues: Array<{ code: string; path: string }> };
+    for (const expectedPath of [
+      'settings.upstreamBaseUrl',
+      'settings.agentHubBaseUrl',
+      'settings.modelProfiles[0].baseUrl',
+      'uiPreferences.notifications.ntfyServer',
+    ]) {
+      expect(
+        nonMcpJson.issues.some((i) => i.code === 'INVALID_URL_CREDENTIALS' && i.path === expectedPath),
+        expectedPath,
+      ).toBe(true);
+    }
+  });
 });

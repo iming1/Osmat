@@ -520,9 +520,9 @@ export function mergeMcpSecretMap(options: {
   return out;
 }
 
-function pushUrlDiagnostics(path: string, value: unknown, issues: ConfigBackupValidationIssue[]): void {
+function pushUrlDiagnostics(path: string, value: unknown, issues: ConfigBackupValidationIssue[], options?: { allowEmbeddedCredentials?: boolean }): void {
   const diags: OsmatConfigDiagnostic[] = [];
-  validateConfigBaseUrl(path, value, diags);
+  validateConfigBaseUrl(path, value, diags, options);
   for (const d of diags) {
     issues.push({
       code: d.code,
@@ -685,7 +685,7 @@ export function validateConfigBackupBundle(
       } else {
         for (const [name, entry] of Object.entries(raw.mcpServers)) {
           if (isPlainRecord(entry) && typeof entry.url === 'string') {
-            pushUrlDiagnostics(`mcpServers.${name}.url`, entry.url, issues);
+            pushUrlDiagnostics(`mcpServers.${name}.url`, entry.url, issues, { allowEmbeddedCredentials: true });
           }
         }
       }

@@ -194,6 +194,7 @@ export function validateConfigBaseUrl(
   field: string,
   value: unknown,
   diagnostics: OsmatConfigDiagnostic[],
+  options?: { allowEmbeddedCredentials?: boolean },
 ): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'string') {
@@ -217,7 +218,7 @@ export function validateConfigBaseUrl(
     diagnostics.push({ code: 'INVALID_URL_SCHEME', field, message: 'must use http: or https: scheme' });
     return undefined;
   }
-  if (parsed.username !== '' || parsed.password !== '') {
+  if (options?.allowEmbeddedCredentials !== true && (parsed.username !== '' || parsed.password !== '')) {
     diagnostics.push({ code: 'INVALID_URL_CREDENTIALS', field, message: 'must not contain embedded credentials' });
     return undefined;
   }
