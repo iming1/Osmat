@@ -8,6 +8,7 @@ import {
   dispatchWorkspaceOrCodemodeTool,
   verifyClaimReceipt,
 } from '@osmat/harness';
+import { createOsmatServer } from '../src/index.js';
 import { executeQuickJsWasiCodemode } from '../src/quickjs-runner.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
 
@@ -428,5 +429,56 @@ describe('QuickJS workspace calls', () => {
     expect(allowed.checkpoints).toBeUndefined();
     expect(checkpoint).not.toHaveBeenCalled();
     expect(await readFile(file, 'utf8')).toBe('after-non-enoent\n');
+  });
+
+  it('omits checkpoints and file snapshots from both top-level and result in POST /v1/codemode/run-custom HTTP responses', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-cm-http-data-'));
+    const demoFile = join(workspace.rootDir, 'demo.txt');
+    const beforeMarker = 'BEFORE_SNAPSHOT_MARKER_9911';
+    const afterMarker = 'AFTER_SNAPSHOT_MARKER_2233';
+    await writeFile(demoFile, `${'x'.repeat(120)}\n${beforeMarker}\n`);
+
+    const hub = createOsmatServer({
+      port: 0,
+      workspaceDir: workspace.rootDir,
+      dataDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    try {
+      const started = await hub.start(0, '127.0.0.1');
+      const res = await fetch(`${started.url}/v1/codemode/run-custom`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: [
+            "await tools.workspace_read_file({ path: 'demo.txt' });",
+            `await tools.workspace_write_file({ path: 'demo.txt', content: '${afterMarker}\\n' });`,
+            'return 0;',
+          ].join('\n'),
+        }),
+      });
+      expect(res.status).toBe(200);
+      const rawText = await res.text();
+      const body = JSON.parse(rawText) as {
+        ok: boolean;
+        finalOutput: string;
+        checkpoints?: unknown;
+        result?: { checkpoints?: unknown };
+      };
+      expect(body.ok).toBe(true);
+      expect(body.finalOutput).toBe('0');
+      expect(body.checkpoints).toBeUndefined();
+      expect('checkpoints' in body).toBe(false);
+      expect(body.result?.checkpoints).toBeUndefined();
+      expect('checkpoints' in (body.result ?? {})).toBe(false);
+      expect(rawText).not.toContain(beforeMarker);
+      expect(rawText).not.toContain('beforeContent');
+      expect(rawText).not.toContain('diffPatch');
+      expect(await readFile(demoFile, 'utf8')).toBe(`${afterMarker}\n`);
+    } finally {
+      await hub.shutdown();
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 });
