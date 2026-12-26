@@ -516,7 +516,7 @@ type InFlightPreload = { promise: Promise<boolean>; controller: AbortController;
 
 export function createRemotePreloader(
   source: HistorySource,
-  rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & { onRateLimited?: (retryAfterMs: number) => void },
+  rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & { onRateLimited?: (retryAfterMs?: number) => void },
 ) {
   const targets = new Map<string, WarmSession>();
   const inFlight = new Map<string, InFlightPreload>();

@@ -226,7 +226,7 @@ export async function readRemoteHistory(
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
-  rateLimitOpts?: { localOnly?: boolean; onRateLimited?: (retryAfterMs: number) => void },
+  rateLimitOpts?: { localOnly?: boolean; onRateLimited?: (retryAfterMs?: number) => void },
 ) {
   const { runnerId, hubSessionId } = target;
   const localOnly = Boolean(rateLimitOpts?.localOnly);
@@ -258,7 +258,7 @@ export async function readRemoteHistory(
   if (localOnly) return null;
   const readDetail = async () => {
     const response = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, gateway, backgroundPreload).catch(() => null);
-    if (response?.status === 429 && typeof response.retryAfterMs === 'number' && response.retryAfterMs > 0) {
+    if (response?.status === 429) {
       onRateLimited?.(response.retryAfterMs);
     }
     return response?.ok ? response.data : null;
@@ -318,7 +318,7 @@ export async function readRemoteHistory(
     providerSessionId: detail?.binding?.provider_session_id || session?.providerSessionId,
   });
   let result = await readEvents();
-  if (result.status === 429 && typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
+  if (result.status === 429) {
     onRateLimited?.(result.retryAfterMs);
   }
   if (gateway && !signal.aborted && !hasLoadedHistory(result.data?.events ?? [])) {
@@ -326,7 +326,7 @@ export async function readRemoteHistory(
     detail = await readDetail();
     range = historyFetchWindow(null, detail);
     result = await readEvents();
-    if (result.status === 429 && typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
+    if (result.status === 429) {
       onRateLimited?.(result.retryAfterMs);
     }
   }

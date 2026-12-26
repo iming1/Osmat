@@ -364,8 +364,14 @@ describe('useAgentHubStore auth-expired polling pause', () => {
       preloaderSpy.resync.mockClear();
 
       await vi.advanceTimersByTimeAsync(300_000);
-      expect(sessionFetchCount).toBeGreaterThanOrEqual(10);
-      expect(preloaderSpy.resync).toHaveBeenCalled();
+      if (status === 429) {
+        expect(sessionFetchCount).toBeGreaterThanOrEqual(2);
+        expect(sessionFetchCount).toBeLessThanOrEqual(7);
+        expect(preloaderSpy.resync).not.toHaveBeenCalled();
+      } else {
+        expect(sessionFetchCount).toBeGreaterThanOrEqual(10);
+        expect(preloaderSpy.resync).toHaveBeenCalled();
+      }
 
       mounted.unmount();
     }

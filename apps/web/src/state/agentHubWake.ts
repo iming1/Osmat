@@ -10,7 +10,7 @@ export const WAKE_COOLDOWN_MS = 1_000;
 export const DEFAULT_WAKE_STALE_THRESHOLD_MS = 20_000;
 export const MIN_HIDDEN_FORCE_REVIVE_MS = 3_000;
 
-export type WakeTriggerReason = 'visibility' | 'online' | 'power-resumed';
+export type WakeTriggerReason = 'visibility' | 'online' | 'power-resumed' | 'pageshow';
 
 export interface WakeExecutionContext {
   reason: WakeTriggerReason;
@@ -39,6 +39,7 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
   let hiddenAtMs: number | null = isHidden() ? now() : null;
   let latchedForceRevive = false;
   let lastWakeAtMs: number | null = null;
+  let lastWakeForceRevive = false;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
   let pending: { reason: WakeTriggerReason; forceRevive: boolean; hiddenDurationMs: number | null } | null = null;
   let disposed = false;
@@ -49,11 +50,13 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
   };
   const executeWake = (reason: WakeTriggerReason, forceRevive: boolean, hiddenDurationMs: number | null) => {
     lastWakeAtMs = now();
+    lastWakeForceRevive = forceRevive;
     latchedForceRevive = false;
     pending = null;
     onWake({ reason, forceRevive, staleThresholdMs: forceRevive ? 0 : staleThresholdMs, hiddenDurationMs });
   };
-  const isForceReviveReason = (reason: WakeTriggerReason) => reason === 'online' || reason === 'power-resumed';
+  const isForceReviveReason = (reason: WakeTriggerReason) =>
+    reason === 'online' || reason === 'power-resumed' || reason === 'pageshow';
   const trigger = (reason: WakeTriggerReason) => {
     if (disposed) return;
     if (isHidden()) {
@@ -71,9 +74,13 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
       executeWake(reason, forceRevive, hiddenDurationMs);
       return;
     }
+    // Coalesce burst events within cooldown into the leading wake unless a stronger forceRevive upgrade arrives.
+    if (!forceRevive || lastWakeForceRevive) {
+      return;
+    }
     pending = {
       reason,
-      forceRevive: (pending?.forceRevive ?? false) || forceRevive,
+      forceRevive: true,
       hiddenDurationMs: hiddenDurationMs ?? pending?.hiddenDurationMs ?? null,
     };
     if (pendingTimer !== null) return;
@@ -96,7 +103,11 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
     if (!isBrowserOnline()) return;
     trigger('power-resumed');
   };
-  const dispose = () => { disposed = true; latchedForceRevive = false; cancelPending(); };
+  const handlePageShow = (event?: { persisted?: boolean }) => {
+    if (!event?.persisted) return;
+    trigger('pageshow');
+  };
+  const dispose = () => { disposed = true; latchedForceRevive = false; lastWakeForceRevive = false; cancelPending(); };
   const attach = (
     doc: Pick<Document, 'addEventListener' | 'removeEventListener'> | null = typeof document !== 'undefined' ? document : null,
     win: Pick<Window, 'addEventListener' | 'removeEventListener'> | null = typeof window !== 'undefined' ? window : null,
@@ -104,12 +115,22 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
     doc?.addEventListener('visibilitychange', handleVisibilityChange);
     win?.addEventListener('online', handleOnline);
     win?.addEventListener(OSMAT_POWER_RESUMED_EVENT, handlePowerResumed);
+    win?.addEventListener('pageshow', handlePageShow as EventListener);
     return () => {
       doc?.removeEventListener('visibilitychange', handleVisibilityChange);
       win?.removeEventListener('online', handleOnline);
       win?.removeEventListener(OSMAT_POWER_RESUMED_EVENT, handlePowerResumed);
+      win?.removeEventListener('pageshow', handlePageShow as EventListener);
       dispose();
     };
   };
-  return { handleVisibilityChange, handleOnline, handlePowerResumed, hasPendingTrailingWake: () => pendingTimer !== null, dispose, attach };
+  return {
+    handleVisibilityChange,
+    handleOnline,
+    handlePowerResumed,
+    handlePageShow,
+    hasPendingTrailingWake: () => pendingTimer !== null,
+    dispose,
+    attach,
+  };
 }

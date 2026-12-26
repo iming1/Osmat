@@ -211,17 +211,36 @@ describe('Wave 4 AgentHub wake controller (#52)', () => {
       expect(harness.receivedIds).toEqual([1, 2]);
       expect(harness.stats()).toEqual({ fetchCount: 2, abortedFetchCount: 1, activeFetches: 1 });
 
-      // Online burst within 1s cooldown coalesces into trailing wake with staleThresholdMs=0
+      // Online burst within 1s cooldown after a forceRevive leading wake coalesces without duplicate trailing wake
+      await vi.advanceTimersByTimeAsync(200);
+      wake.handleOnline();
+      expect(wake.hasPendingTrailingWake()).toBe(false);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(wakes).toHaveLength(2);
+
+      // After cooldown, a short non-forced wake followed by online schedules a forceRevive trailing upgrade
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(500);
+      hidden = false;
+      wake.handleVisibilityChange();
+      expect(wakes[2]).toEqual({ reason: 'visibility', forceRevive: false, staleThresholdMs: 20_000 });
       await vi.advanceTimersByTimeAsync(200);
       wake.handleOnline();
       expect(wake.hasPendingTrailingWake()).toBe(true);
       await vi.advanceTimersByTimeAsync(800);
       expect(wake.hasPendingTrailingWake()).toBe(false);
-      expect(wakes[2]).toEqual({ reason: 'online', forceRevive: true, staleThresholdMs: 0 });
+      expect(wakes[3]).toEqual({ reason: 'online', forceRevive: true, staleThresholdMs: 0 });
       await vi.advanceTimersByTimeAsync(50);
       expect(harness.receivedIds).toEqual([1, 2, 3]);
 
-      // Pending trailing wake cancels on backgrounding or dispose
+      // Pending trailing upgrade cancels on backgrounding or dispose
+      await vi.advanceTimersByTimeAsync(1_200);
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(500);
+      hidden = false;
+      wake.handleVisibilityChange();
       await vi.advanceTimersByTimeAsync(200);
       wake.handleOnline();
       expect(wake.hasPendingTrailingWake()).toBe(true);
@@ -229,8 +248,14 @@ describe('Wave 4 AgentHub wake controller (#52)', () => {
       wake.handleVisibilityChange();
       expect(wake.hasPendingTrailingWake()).toBe(false);
       await vi.advanceTimersByTimeAsync(1_200);
-      expect(wakes).toHaveLength(3);
+      expect(wakes).toHaveLength(5);
 
+      hidden = false;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(1_200);
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(500);
       hidden = false;
       wake.handleVisibilityChange();
       await vi.advanceTimersByTimeAsync(200);
@@ -239,7 +264,7 @@ describe('Wave 4 AgentHub wake controller (#52)', () => {
       wake.dispose();
       expect(wake.hasPendingTrailingWake()).toBe(false);
       await vi.advanceTimersByTimeAsync(1_200);
-      expect(wakes).toHaveLength(4);
+      expect(wakes).toHaveLength(7);
     } finally {
       wake.dispose();
       harness.close();

@@ -403,7 +403,10 @@ export function useAgentHubStore(params: {
         outcome = 'ready';
       }, opts?.preferLocal, false, opts?.reconcileGap, {
         localOnly,
-        onRateLimited: (retryAfterMs) => rateLimitRef.current.record(endpointKey, retryAfterMs),
+        onRateLimited: (retryAfterMs?: number) =>
+          typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+            ? rateLimitRef.current.record(endpointKey, retryAfterMs)
+            : rateLimitRef.current.recordFallback(endpointKey),
       });
       if (request.signal.aborted || activeTargetRef.current !== target) return;
       const applyRetry = (decision: HistoryRetryDecision) => {

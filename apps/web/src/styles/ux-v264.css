@@ -517,6 +517,20 @@
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.sidebar-ws-error.ah-sb-offline-card {
+  background: var(--well-bg);
+  border-color: var(--remote-border);
+  color: var(--remote-ink);
+}
+.ah-sb-offline-summary {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--remote-ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .ah-sb-error-details {
   display: block;
   width: 100%;

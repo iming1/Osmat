@@ -9,6 +9,7 @@
 import { parseRetryAfterMs } from '@osmat/plugins';
 import { parseDirectSseBatch as parseCoreSseBatch, type DirectSseBatchResult, type StreamFrame } from '@xiaoran7/agenthub-remote-core/transport';
 import { dispatchPlatformAuthExpired, isPlatformGatewayBuild } from './platformGateway';
+import { computeHeaderlessRateLimitBackoffMs } from './rateLimitCooldown';
 
 const STREAM_CONNECT_TIMEOUT_MS = 25_000;
 const AUTH_RETRY_WAIT_MS = 45_000;
@@ -201,17 +202,24 @@ function authHeaderSignature(headers?: HeadersInit): string {
   return `${h.get('authorization') ?? ''}\0${h.get('x-osmat-token') ?? ''}`;
 }
 
+export interface GuardedStreamFetchOptions {
+  onAuthStatus?: (paused: boolean) => void;
+}
+
 export type GuardedStreamFetch = typeof fetch & {
   resetAuthBlock: () => void;
 };
 
 export function createGuardedStreamFetch(
   baseFetch: typeof fetch = (...args) => globalThis.fetch(...args),
+  options?: GuardedStreamFetchOptions,
 ): GuardedStreamFetch {
+  const onAuthStatus = options?.onAuthStatus;
   let blockedAuthSig: string | null = null;
   let blockedAuthUntilMs = 0;
   let rateLimitUntilMs = 0;
   let rateLimitAuthSig: string | null = null;
+  let rateLimitBackoffAttempt = 0;
   let lastAttemptAt = 0;
 
   const guardedFetch = (async (input, init) => {
@@ -219,6 +227,7 @@ export function createGuardedStreamFetch(
     if (blockedAuthSig !== null && blockedAuthSig !== sig) {
       blockedAuthSig = null;
       blockedAuthUntilMs = 0;
+      onAuthStatus?.(false);
     }
     if (blockedAuthSig !== null && blockedAuthSig === sig) {
       const remainingMs = Math.max(0, blockedAuthUntilMs - Date.now());
@@ -230,6 +239,7 @@ export function createGuardedStreamFetch(
         blockedAuthSig = null;
         blockedAuthUntilMs = 0;
         if (outcome === 'token-ready') {
+          onAuthStatus?.(false);
           throw init?.signal?.aborted ? createAbortError(init.signal) : new DOMException('Stream auth refreshed', 'AbortError');
         }
       } else {
@@ -240,6 +250,7 @@ export function createGuardedStreamFetch(
     if (rateLimitAuthSig !== null && rateLimitAuthSig !== sig) {
       rateLimitUntilMs = 0;
       rateLimitAuthSig = null;
+      rateLimitBackoffAttempt = 0;
     }
     if (rateLimitUntilMs > 0) {
       const remainingMs = rateLimitUntilMs - Date.now();
@@ -251,6 +262,8 @@ export function createGuardedStreamFetch(
         rateLimitUntilMs = 0;
         rateLimitAuthSig = null;
         if (outcome === 'token-ready') {
+          rateLimitBackoffAttempt = 0;
+          onAuthStatus?.(false);
           throw init?.signal?.aborted ? createAbortError(init.signal) : new DOMException('Stream auth refreshed', 'AbortError');
         }
       } else {
@@ -286,23 +299,32 @@ export function createGuardedStreamFetch(
         blockedAuthUntilMs = Date.now() + AUTH_RETRY_WAIT_MS;
         rateLimitUntilMs = 0;
         rateLimitAuthSig = null;
+        rateLimitBackoffAttempt = 0;
+        onAuthStatus?.(true);
         if (res.status === 401 && isPlatformGatewayBuild()) dispatchPlatformAuthExpired();
       } else if (res.status === 429) {
         blockedAuthSig = null;
         blockedAuthUntilMs = 0;
+        const nowMs = Date.now();
         const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
         if (retryAfterMs !== null && retryAfterMs > 0) {
-          rateLimitUntilMs = Date.now() + retryAfterMs;
-          rateLimitAuthSig = sig;
+          rateLimitUntilMs = Math.max(rateLimitUntilMs, nowMs + retryAfterMs);
+          rateLimitBackoffAttempt = 0;
         } else {
-          rateLimitUntilMs = 0;
-          rateLimitAuthSig = null;
+          const fallbackMs = computeHeaderlessRateLimitBackoffMs(rateLimitBackoffAttempt);
+          rateLimitBackoffAttempt += 1;
+          if (fallbackMs > 0) {
+            rateLimitUntilMs = Math.max(rateLimitUntilMs, nowMs + fallbackMs);
+          }
         }
+        rateLimitAuthSig = sig;
       } else {
         blockedAuthSig = null;
         blockedAuthUntilMs = 0;
         rateLimitUntilMs = 0;
         rateLimitAuthSig = null;
+        rateLimitBackoffAttempt = 0;
+        if (res.ok) onAuthStatus?.(false);
       }
       return res;
     } finally {
@@ -315,7 +337,9 @@ export function createGuardedStreamFetch(
     blockedAuthUntilMs = 0;
     rateLimitUntilMs = 0;
     rateLimitAuthSig = null;
+    rateLimitBackoffAttempt = 0;
     lastAttemptAt = 0;
+    onAuthStatus?.(false);
   };
 
   return guardedFetch;
