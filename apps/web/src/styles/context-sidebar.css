@@ -190,6 +190,11 @@
 
 .ctx-section-caption, .ctx-inline-hint { margin: 0; font-size: 12px; line-height: 1.55; color: var(--remote-muted); }
 .ctx-mini-proc-list, .ctx-todo-mini-list, .ctx-panel-stack, .ctx-file-list { display: flex; flex-direction: column; gap: 6px; }
+.ctx-file-list { transition: opacity 0.14s ease; }
+.ctx-file-list.is-loading { opacity: 0.65; }
+@media (prefers-reduced-motion: reduce) {
+  .ctx-file-list { transition: none; }
+}
 .ctx-todo-mini-row { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--remote-ink); }
 .ctx-todo-mini-row .is-done { color: var(--remote-muted); text-decoration: line-through; }
 .ctx-todo-dot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--remote-muted); flex-shrink: 0; }
