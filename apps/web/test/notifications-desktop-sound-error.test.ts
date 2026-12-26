@@ -98,11 +98,12 @@ interface RecordedOscillator {
 
 function installFakeAudioContext(opts: {
   initialState?: AudioContextState;
-  resumeResult?: 'resolve-running' | 'reject';
+  resumeResult?: 'resolve-running' | 'reject' | 'pending';
 } = {}) {
   const { initialState = 'running', resumeResult = 'resolve-running' } = opts;
   const oscillators: RecordedOscillator[] = [];
   const listeners = new Map<string, Set<() => void>>();
+  const pendingResolvers: Array<() => void> = [];
   let resumeCalls = 0;
   let ctorCalls = 0;
 
@@ -117,6 +118,14 @@ function installFakeAudioContext(opts: {
       resumeCalls += 1;
       if (resumeResult === 'reject') {
         return Promise.reject(new Error('NotAllowedError'));
+      }
+      if (resumeResult === 'pending') {
+        return new Promise<void>((resolve) => {
+          pendingResolvers.push(() => {
+            this.state = 'running';
+            resolve();
+          });
+        });
       }
       this.state = 'running';
       return Promise.resolve();
@@ -160,6 +169,10 @@ function installFakeAudioContext(opts: {
     },
     fireGesture: (type: 'pointerdown' | 'keydown') => {
       for (const fn of Array.from(listeners.get(type) ?? [])) fn();
+    },
+    resolvePendingResume: async () => {
+      for (const resolve of pendingResolvers.splice(0)) resolve();
+      await Promise.resolve();
     },
   };
 }
@@ -299,16 +312,46 @@ describe('desktopAlertSound & quiet hours', () => {
       removeEventListener: audio.removeEventListener,
     });
 
-    expect(() => playDesktopAlertSound('reply', { soundEnabled: true })).not.toThrow();
+    expect(playDesktopAlertSound('reply', { soundEnabled: true })).toBe(false);
     await Promise.resolve();
     expect(audio.oscillators).toHaveLength(0);
-    expect(audio.getResumeCalls()).toBe(1);
+    expect(audio.getResumeCalls()).toBe(0);
 
     // Pointer gesture triggers unlock resume attempt and detaches listeners
     audio.fireGesture('pointerdown');
-    expect(audio.getResumeCalls()).toBe(2);
+    await Promise.resolve();
+    expect(audio.getResumeCalls()).toBe(1);
+    expect(audio.oscillators).toHaveLength(0);
     expect(audio.listeners.get('pointerdown')?.size ?? 0).toBe(0);
     expect(audio.listeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('drops stale alerts while suspended so pending -> mute -> unlock never replays old chimes, and plays once after re-enabling', async () => {
+    const audio = installFakeAudioContext({ initialState: 'suspended', resumeResult: 'pending' });
+    vi.stubGlobal('window', {
+      AudioContext: audio.FakeAudioContext,
+      addEventListener: audio.addEventListener,
+      removeEventListener: audio.removeEventListener,
+    });
+
+    const daytime = new Date(2026, 11, 26, 12, 0);
+    expect(playDesktopAlertSound('error', { soundEnabled: true, quietHoursEnabled: false }, daytime)).toBe(false);
+    expect(playDesktopAlertSound('reply', { soundEnabled: true, quietHoursEnabled: false }, daytime)).toBe(false);
+    expect(playDesktopAlertSound('approval', { soundEnabled: true, quietHoursEnabled: false }, daytime)).toBe(false);
+    expect(audio.oscillators).toHaveLength(0);
+
+    // User mutes alerts, then interacts with the page so gesture unlock resolves AudioContext
+    audio.fireGesture('pointerdown');
+    await audio.resolvePendingResume();
+    expect(audio.getResumeCalls()).toBe(1);
+    expect(audio.oscillators).toHaveLength(0);
+    expect(playDesktopAlertSound('reply', { soundEnabled: false, quietHoursEnabled: false }, daytime)).toBe(false);
+    expect(audio.oscillators).toHaveLength(0);
+
+    // Re-enabling sound plays only the new alert once (2 tone steps for 'reply')
+    expect(playDesktopAlertSound('reply', { soundEnabled: true, quietHoursEnabled: false }, daytime)).toBe(true);
+    expect(audio.oscillators).toHaveLength(2);
+    expect(audio.oscillators.map((o) => o.frequencies[0])).toEqual([523.25, 659.25]);
   });
 });
 

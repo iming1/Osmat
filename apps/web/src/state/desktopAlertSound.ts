@@ -160,24 +160,11 @@ export function playDesktopAlertSound(
   if (prefs?.soundEnabled === false) return false;
   if (isWithinQuietHours(prefs, now)) return false;
 
-  ensureDesktopAudioGestureUnlock();
   const ctx = getOrCreateAudioContext();
   if (!ctx) return false;
 
-  if (ctx.state === 'suspended') {
-    try {
-      const resumed = ctx.resume();
-      if (resumed && typeof resumed.then === 'function') {
-        void resumed.then(
-          () => {
-            if (ctx.state === 'running') {
-              synthesizeChime(ctx, kind);
-            }
-          },
-          () => { /* autoplay blocked before user gesture; silent no-op */ },
-        );
-      }
-    } catch { /* ignore */ }
+  if (ctx.state !== 'running') {
+    ensureDesktopAudioGestureUnlock();
     return false;
   }
 
