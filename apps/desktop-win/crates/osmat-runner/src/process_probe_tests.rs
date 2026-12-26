@@ -163,6 +163,22 @@ fn quit_requires_idle_sessions_and_no_pending_approvals() {
 }
 
 #[test]
+fn quit_allows_detached_history_but_protects_uncertain_turns_and_questions() {
+    let mut snapshot = serde_json::json!({
+        "type":"snapshot", "result":{
+            "sessions":[{"execution_state":"unknown","control_connected":false,"current_turn_id":null}],
+            "pending_approvals":[]
+        }
+    });
+    assert!(super::snapshot_is_idle(&snapshot.to_string()));
+    snapshot["result"]["sessions"][0]["control_connected"] = true.into();
+    assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+    snapshot["result"]["sessions"][0]["execution_state"] = "idle".into();
+    snapshot["result"]["pending_questions"] = serde_json::json!([{}]);
+    assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+}
+
+#[test]
 fn quit_checks_authenticated_snapshot_beyond_status_probe_size() {
     use std::io::{BufRead, BufReader};
     let dir = tempfile::tempdir().unwrap();
@@ -180,8 +196,8 @@ fn quit_checks_authenticated_snapshot_beyond_status_probe_size() {
             assert!(headers[0].starts_with("GET /api/snapshot "));
             assert!(headers.iter().any(|h| h.ends_with("test-token")));
             let body = serde_json::json!({"type":"snapshot","result":{
-                "sessions":[{"workspace_path":"x".repeat(40000),"execution_state":"idle"},
-                            {"execution_state":state}],
+                "sessions":[{"workspace_path":"x".repeat(40000),"execution_state":"idle","current_turn_id":null},
+                            {"execution_state":state,"current_turn_id":null}],
                 "pending_approvals":[]
             }});
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}").unwrap();

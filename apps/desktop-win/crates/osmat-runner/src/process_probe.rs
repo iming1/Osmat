@@ -205,13 +205,20 @@ fn snapshot_is_idle(body: &str) -> bool {
         && result["pending_approvals"]
             .as_array()
             .is_some_and(Vec::is_empty)
+        && result
+            .get("pending_questions")
+            .is_none_or(|questions| questions.as_array().is_some_and(Vec::is_empty))
         && result["sessions"].as_array().is_some_and(|sessions| {
             sessions.iter().all(|session| {
-                session["current_turn_id"].is_null()
-                    && matches!(
-                        session["execution_state"].as_str(),
-                        Some("idle" | "completed" | "terminated" | "error" | "unknown")
-                    )
+                session
+                    .get("current_turn_id")
+                    .is_some_and(serde_json::Value::is_null)
+                    && match session["execution_state"].as_str() {
+                        Some("idle" | "completed" | "terminated" | "error") => true,
+                        // Restored history is detached. A connected unknown turn may still be running.
+                        Some("unknown") => session["control_connected"] == false,
+                        _ => false,
+                    }
             })
         })
 }
