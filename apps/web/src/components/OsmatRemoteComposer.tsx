@@ -45,7 +45,8 @@ import { ComposerModelControl } from './ComposerEffortOptions';
 import { ComposerModelList } from './ComposerModelPopover';
 import { ComposerRemoteLaunchPermissionControl, RemoteModelControl } from './ComposerRemoteControls';
 import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
-import { ComposerInput, ComposerPermissionButton, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { nativePromptSuggestion } from '../lib/promptSuggestion';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from './ComposerToolsPopovers';
 import { ComposerSlashAndFileMenu, useComposerAutocompleteController } from './ComposerSlashAndFileMenu';
 import { ComposerWorkspaceMenu } from './ComposerWorkspaceMenu';
@@ -667,7 +668,8 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
             listboxId={acCombobox.listboxId}
             getOptionId={acCombobox.getOptionId}
           />
-          <ComposerInput
+          <ComposerInput suggestion={stageVisible && !activeRemoteLaunch && !composerText && !canSendIdle && !store.queuedPrompts?.length && !isCurrentSessionRunning && !voice.active &&
+              <ComposerPromptSuggestion text={nativePromptSuggestion(store.activeSession, store.promptSuggestion)} isEn={isEn} onAccept={text => { store.setComposerText(text); textareaRef.current?.focus(); }} />}
             attachments={attachedImages.length > 0 && <ComposerImageTray images={attachedImages} onRemove={id => store.removeImageAttachment?.(id)} />}
             context={!activeRemoteLaunch && <ComposerContextRing
               store={store} composerDraft={composerText} open={openMenu === 'context'}

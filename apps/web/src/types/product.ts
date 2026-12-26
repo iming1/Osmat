@@ -148,6 +148,7 @@ export interface BootstrapRefreshResult {
 }
 
 export interface OsmatProductStore {
+  promptSuggestion?: import('../lib/promptSuggestion').NativePromptSuggestion;
   // Navigation & Chrome
   activePage: MainPageId;
   setActivePage: (page: MainPageId) => void;

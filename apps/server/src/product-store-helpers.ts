@@ -80,6 +80,7 @@ export interface ActiveRunController {
   finishListeners?: Set<() => void>;
   pendingApproval?: PendingRunApprovalState;
   finishedAtMs?: number;
+  promptSuggestion?: Promise<import('./prompt-suggestion.js').RunPromptSuggestion | null>;
 }
 
 export interface ProductStoreOptions {

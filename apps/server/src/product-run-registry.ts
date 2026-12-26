@@ -313,6 +313,12 @@ export class ProductRunRegistry {
     return this.activeRuns.get(key) ?? this.activeRunsBySession.get(key);
   }
 
+  getPromptSuggestion(runId: string, sessionId: string): ActiveRunController['promptSuggestion'] {
+    this.pruneRecentFinished();
+    const ctrl = this.activeRuns.get(runId) ?? this.recentFinished.get(runId);
+    return ctrl?.sessionId === sessionId && ctrl.status === 'completed' ? ctrl.promptSuggestion : undefined;
+  }
+
   enqueueSteer(runId: string, message: WireUserMessage) {
     const ctrl = this.getActiveRun(runId);
     if (!ctrl || ctrl.abortController.signal.aborted || ctrl.status === 'completed' || ctrl.status === 'failed') {

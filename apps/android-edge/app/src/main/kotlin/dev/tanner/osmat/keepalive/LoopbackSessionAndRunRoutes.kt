@@ -421,6 +421,12 @@ internal class LoopbackSessionAndRunRoutes(
         val subAction = rest.substring(slashIdx + 1)
 
         return when {
+            method == "GET" && subAction == "prompt-suggestion" -> {
+                val suggestion = runRegistry.getPromptSuggestion(runId, req.query["sessionId"].orEmpty())
+                respond(200, buildJsonObject { put("suggestion", suggestion ?: JsonNull) }.toString())
+                true
+            }
+
             method == "GET" && subAction == "events" -> {
                 val afterRaw = req.query["after"]
                     ?: safeHeaders.entries.firstOrNull { it.key.equals("last-event-id", ignoreCase = true) }?.value
@@ -583,6 +589,7 @@ internal class LoopbackSessionAndRunRoutes(
                 onAbortableConnection = { hook -> handle.setAbortConnectionHook(hook) },
                 onActiveProcess = { proc -> handle.setActiveProcess(proc) },
                 drainSteer = handle::drainSteer,
+                schedulePromptSuggestion = if (body["suggestNextPrompt"].boolOrNull() == true) handle::schedulePromptSuggestion else null,
                 awaitApproval = if (enableApprovals) {
                     { turn, toolCallId, toolName, input, code, reason, risk ->
                         handle.awaitApproval(

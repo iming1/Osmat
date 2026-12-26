@@ -216,13 +216,30 @@ export function ComposerPermissionButton({ mode, isEn, open, onClick, buttonRef,
   );
 }
 
-export function ComposerInput({ attachments, context, children }: {
+export function ComposerPromptSuggestion({ text, isEn, onAccept }: {
+  text?: string;
+  isEn: boolean;
+  onAccept: (text: string) => void;
+}) {
+  if (!text) return null;
+  return (
+    <button type="button" className="composer-prompt-suggestion"
+      aria-label={`${isEn ? 'Use suggested prompt' : '填入建议提示词'}: ${text}`}
+      title={text} onClick={() => onAccept(text)}>
+      <span>{text}</span>
+    </button>
+  );
+}
+
+export function ComposerInput({ attachments, context, suggestion, children }: {
   attachments?: ReactNode;
   context?: ReactNode;
+  suggestion?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
+      {suggestion}
       {attachments && <div className="composer-attachment-row">
         <div className="composer-media">{attachments}</div>
         {context}

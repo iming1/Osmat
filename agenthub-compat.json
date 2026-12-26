@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "upstream": "https://github.com/xiaoran7/agenthub",
-  "revision": "ebf9c57e93ae8b7958cf141cbca58a4a4f969c09",
+  "revision": "b4f785518217dd5e9291cfa80c273e04666bd2d5",
   "remote_core_package": "@xiaoran7/agenthub-remote-core",
   "remote_core_version": "2.8.81",
   "protocol_version": "v3",
@@ -10,5 +10,5 @@
     "version": "2.8.81",
     "variant": "headless-embedded"
   },
-  "source_sha256": "c65be64b9e45be9c90c855d3e4955c53bd9b633c9afd8f578931227001049162"
+  "source_sha256": "f4884f695021dbdbb853b03e71ccbc79c27a25a4bfe585310f8c26341de875d1"
 }
