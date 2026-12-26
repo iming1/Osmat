@@ -46,6 +46,7 @@ export function ComposerAddMenuPopover({
   store,
   dovetPlugin,
   currentWsLabel,
+  hideWorkspaceFiles,
   onOpenDovetStage,
   onTriggerFileUpload,
   onTriggerPhotoUpload,
@@ -59,6 +60,7 @@ export function ComposerAddMenuPopover({
   store: OsmatProductStore;
   dovetPlugin?: DovetPluginStore;
   currentWsLabel?: string;
+  hideWorkspaceFiles?: boolean;
   onOpenDovetStage?: () => void;
   onTriggerFileUpload: () => void;
   onTriggerPhotoUpload: () => void;
@@ -76,6 +78,19 @@ export function ComposerAddMenuPopover({
     if (subView !== 'overview') return registerOverlayBackHandler(() => setSubView('overview'));
   }, [subView]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const scopeKey = `${store.activeSession?.sessionId ?? store.activeSessionId ?? ''}\0${store.activeSession?.workspacePath ?? store.selectedWorkspacePath ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const listReqSeqRef = useRef(0);
+  const attachingPathRef = useRef<string | null>(null);
+  const [attachingPath, setAttachingPath] = useState<string | null>(null);
   const [files, setFiles] = useState<WorkspaceTreeFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const boxStyle = useComposerPopoverStyle({
@@ -94,28 +109,56 @@ export function ComposerAddMenuPopover({
   });
 
   const openWorkspaceFiles = () => {
+    const reqSeq = ++listReqSeqRef.current;
+    const reqScope = scopeKeyRef.current;
     setSubView('files');
     setFilesLoading(true);
     void store
       .listWorkspaceTree('')
-      .then((items) => setFiles(items.filter((f) => !f.isDir).slice(0, 24)))
-      .catch(() => setFiles([]))
-      .finally(() => setFilesLoading(false));
+      .then((items) => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFiles(items.filter((f) => !f.isDir).slice(0, 24));
+      })
+      .catch(() => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFiles([]);
+      })
+      .finally(() => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFilesLoading(false);
+      });
   };
 
   const attachWorkspaceFile = (filePath: string) => {
-    void store.readWorkspaceFile(filePath).then((res) => {
-      if (res.ok && typeof res.content === 'string') {
-        const snippet = res.content.length > 16_000
-          ? `${res.content.slice(0, 16_000)}\n...(已截断，仅附前 16KB)`
-          : (res.content || `(${filePath}, 0 B)`);
-        store.addQuote(res.path || filePath, snippet);
-        store.pushToast(isEn ? `Added ${filePath} to context` : `已引用 ${filePath} 到上下文`);
-        onClose();
-      } else {
+    if (attachingPathRef.current === filePath) return;
+    const reqScope = scopeKeyRef.current;
+    attachingPathRef.current = filePath;
+    setAttachingPath(filePath);
+    void store
+      .readWorkspaceFile(filePath)
+      .then((res) => {
+        if (!mountedRef.current || scopeKeyRef.current !== reqScope) return;
+        if (res.ok && typeof res.content === 'string') {
+          const snippet = res.content.length > 16_000
+            ? `${res.content.slice(0, 16_000)}\n...(已截断，仅附前 16KB)`
+            : (res.content || `(${filePath}, 0 B)`);
+          store.addQuote(res.path || filePath, snippet);
+          store.pushToast(isEn ? `Added ${filePath} to context` : `已引用 ${filePath} 到上下文`);
+          onClose();
+        } else {
+          store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || scopeKeyRef.current !== reqScope) return;
         store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
-      }
-    });
+      })
+      .finally(() => {
+        if (attachingPathRef.current === filePath) {
+          attachingPathRef.current = null;
+          if (mountedRef.current) setAttachingPath(null);
+        }
+      });
   };
 
   const enabledSkills = store.skills.filter((s) => s.enabled).length;
@@ -141,7 +184,7 @@ export function ComposerAddMenuPopover({
           onClose={onClose}
           onOpenDovetStage={onOpenDovetStage}
         />
-      ) : subView === 'files' ? (
+      ) : subView === 'files' && !hideWorkspaceFiles ? (
         <div className="composer-ws-browser">
           <div className="composer-ws-head">
             <strong>{isEn ? 'Quote Workspace File' : '引用工作区文件'}</strong>
@@ -162,6 +205,7 @@ export function ComposerAddMenuPopover({
                   key={file.path}
                   type="button"
                   className="composer-ws-dir-row"
+                  disabled={attachingPath === file.path}
                   onClick={() => attachWorkspaceFile(file.path)}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.path}</span>
@@ -218,15 +262,17 @@ export function ComposerAddMenuPopover({
             {currentWsLabel ? <span className="composer-add-hint">{currentWsLabel}</span> : <IconChevronRight size={13} />}
           </button>
 
-          <button
-            type="button"
-            className="remote-attach-menu-item"
-            onClick={openWorkspaceFiles}
-          >
-            <IconFileText size={15} />
-            <span style={{ flex: 1 }}>{isEn ? 'Mentions / Project Files' : '引用项目文件'}</span>
-            <IconChevronRight size={13} />
-          </button>
+          {!hideWorkspaceFiles ? (
+            <button
+              type="button"
+              className="remote-attach-menu-item"
+              onClick={openWorkspaceFiles}
+            >
+              <IconFileText size={15} />
+              <span style={{ flex: 1 }}>{isEn ? 'Mentions / Project Files' : '引用项目文件'}</span>
+              <IconChevronRight size={13} />
+            </button>
+          ) : null}
 
           {dovetPlugin?.config.enabled ? (
             <button
