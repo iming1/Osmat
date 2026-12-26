@@ -603,6 +603,7 @@ export function useProductStore(options?: {
 
   const {
     liveEntriesRef,
+    promptSuggestion, clearPromptSuggestion,
     sendPrompt,
     reattachActiveSessionRun,
     steerActiveRun,
@@ -626,6 +627,7 @@ export function useProductStore(options?: {
 
   const saveGatewayBaseUrl = useCallback(async (url: string) => {
     gatewayScopeSeqRef.current += 1;
+    clearPromptSuggestion();
     resetStateForGatewaySwitch({
       runEpochRef, runAbortRef, manualAbortedRef, setLastRunAborted, streamingRunRef, setStreamingRun,
       liveEntriesRef, activeRunSettledRef, queuedBySessionRef, setQueuedBySession, clearAllApprovals,
@@ -642,7 +644,7 @@ export function useProductStore(options?: {
     await refreshBootstrap();
     const m = getActiveStoreMessages();
     pushToast(url.trim() ? m.toastGatewayUrlSaved : m.toastGatewayUrlReset);
-  }, [clearAllApprovals, refreshBootstrap, pushToast, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
+  }, [clearAllApprovals, clearPromptSuggestion, refreshBootstrap, pushToast, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
 
   const promoteQueuedPromptToSteer = useCallback(async (itemId: string) => {
     const target = Object.values(queuedBySessionRef.current).flat().find((it) => it.id === itemId);
@@ -758,7 +760,7 @@ export function useProductStore(options?: {
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun,
+    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -780,7 +782,7 @@ export function useProductStore(options?: {
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts,
+    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
     rollbackCheckpoint, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,

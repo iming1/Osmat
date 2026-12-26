@@ -2,11 +2,12 @@
  * Osmat v2.6.8 — Product Run Lifecycle, Multi-Turn Streaming, Detached Re-Attach & Retry/Edit Actions (`productRunActions.ts`).
  * Author: Tanner
  */
-import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { hasTodoWriteEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { firstPromptTitle } from '../lib/codexTranscript';
 import { formatQuotedPrompt, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
+import { readPromptSuggestionText, type NativePromptSuggestion } from '../lib/promptSuggestion';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
@@ -26,7 +27,7 @@ import {
 } from './productSessionTree';
 import { settlePostRunSession } from './productRunReconciliation';
 import {
-  createProductSession, fetchProductSession, getActiveConnectionInfo,
+  createProductSession, fetchProductJson, fetchProductSession, getActiveConnectionInfo,
   resolveHubApiUrl, resolveProductApprovalDetailed, sortSessionsList,
 } from './productApiClient';
 import {
@@ -131,6 +132,20 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   const clearSessionApproval = useCallback((sessionId: string) => {
     setPendingApprovals((prev) => removeNativeApprovalBySession(prev, sessionId));
   }, [setPendingApprovals]);
+
+  const [promptSuggestion, setPromptSuggestion] = useState<NativePromptSuggestion>();
+  const clearPromptSuggestion = useCallback(() => setPromptSuggestion(undefined), []);
+  const fetchPromptSuggestion = useCallback((sessionId: string, runId: string, epoch: number, base?: string) => {
+    const path = `/v1/runs/${encodeURIComponent(runId)}/prompt-suggestion?sessionId=${encodeURIComponent(sessionId)}`;
+    void fetchProductJson(base ? `${base}${path}` : resolveHubApiUrl(path), { cache: 'no-store' }, 6_500).then(({ ok, data }) => {
+      if (!ok || runEpochRef.current !== epoch || deletedSessionIdsRef.current.has(sessionId)) return;
+      const suggestion = data?.suggestion as { sourceEntryId?: unknown; text?: unknown } | null | undefined;
+      const text = readPromptSuggestionText(suggestion?.text);
+      if (text && typeof suggestion?.sourceEntryId === 'string') {
+        setPromptSuggestion({ sessionId, sourceEntryId: suggestion.sourceEntryId, text });
+      }
+    });
+  }, [deletedSessionIdsRef, runEpochRef]);
 
   const clearRunApproval = useCallback((runIds: readonly string[], sessionId?: string) => {
     setPendingApprovals((prev) => removeNativeApprovalByRun(prev, runIds, sessionId));
@@ -282,6 +297,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         clearSessionRunUsage(sid);
       }
       myEpoch = ++runEpochRef.current;
+      setPromptSuggestion(undefined);
       runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const nowIso = new Date().toISOString();
       const curSession = sessionsRef.current.find((s) => s.sessionId === sid);
@@ -396,6 +412,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         }),
         onEvent: event => {
           if (myEpoch !== runEpochRef.current) return;
+          if (!sawTerminal && event.type === 'run_done' && event.turnsExecuted > 0) {
+            fetchPromptSuggestion(sid, event.runId || processor.getState().effectiveRunId, myEpoch);
+          }
           if (event.type === 'run_done' || event.type === 'run_error') sawTerminal = true;
           if (opts?.queuedId && (event.type === 'run_start' || event.type === 'run_done')) {
             removeQueuedPrompt(opts.queuedId);
@@ -441,7 +460,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     connectionMode, settings, hostCapabilities, models, setActiveSessionId, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, clearRunApproval, upsertApproval,
     refreshAgentHub, refreshBootstrap, createStreamEventProcessor, activeSessionIdRef, sessionsRef,
-    streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef,
+    streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, fetchPromptSuggestion,
     activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
   ]);
 
@@ -483,6 +502,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     if (activeSessionIdRef.current !== cleanId) return false;
 
     const myEpoch = ++runEpochRef.current;
+    setPromptSuggestion(undefined);
     const abortCtrl = new AbortController();
     runAbortRef.current = abortCtrl;
     manualAbortedRef.current = false;
@@ -539,6 +559,9 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
           signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
         }),
         onEvent: (ev) => {
+          if (!sawTerminal && ev.type === 'run_done' && ev.turnsExecuted > 0 && myEpoch === runEpochRef.current) {
+            fetchPromptSuggestion(cleanId, live.runId, myEpoch, base);
+          }
           if (ev.type === 'run_done' || ev.type === 'run_error') sawTerminal = true;
           processor.handleEvent(ev);
         },
@@ -577,7 +600,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     activeSessionIdRef, approvalSnapshotRef, clearRunApproval, clearSessionApproval, connectionMode, createStreamEventProcessor, deletedSessionIdsRef, dequeueAndSendNext, executionPlane, harnessMode, pushToast,
-    refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setPendingApprovals, setSessions,
+    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setPendingApprovals, setSessions,
     setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef,
   ]);
 
@@ -676,6 +699,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
 
   return {
     liveEntriesRef,
+    promptSuggestion,
+    clearPromptSuggestion,
     sendPrompt,
     reattachActiveSessionRun,
     steerActiveRun,

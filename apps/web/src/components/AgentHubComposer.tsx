@@ -67,7 +67,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
-import { ComposerInput, ComposerPermissionButton, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import {
   AgentHubComposerPopover,
   RemoteModelControl,
@@ -136,6 +136,7 @@ export interface AgentHubComposerProps {
   onQueueIndexChange?: (index: number) => void;
   canSendGoalNow?: boolean;
   promptDraft: string;
+  promptSuggestion?: string;
   queuedPrompt: string;
   queuedAttachmentCount?: number;
   attachments: RemoteAttachmentPayload[];
@@ -188,6 +189,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   queueIndex = 0,
   onQueueIndexChange,
   promptDraft,
+  promptSuggestion,
   queuedPrompt,
   queuedAttachmentCount = 0,
   attachments = [],
@@ -610,6 +612,10 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         <label htmlFor={inputId} className="visually-hidden">
           {copy.messageWorkstation}
         </label>
+        {stageVisible && promptSuggestion && !promptDraft && !hasQuotes && !attachments.length &&
+          !isRemoteRunning && !turnTransition && !cmdBusy && !writeBlocked && !queuedState && !sendingQueued && !queueMutating && !voice.active &&
+          <ComposerPromptSuggestion text={promptSuggestion} isEn={isEn}
+            onAccept={text => { onPromptDraftChange(text); textareaRef.current?.focus(); }} />}
         <ComposerInput
           attachments={attachments.length > 0 && <>
             <RemoteMessageImages images={attachmentPreviews} align="composer" isEn={isEn}

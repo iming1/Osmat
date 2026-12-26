@@ -5,9 +5,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -120,6 +122,7 @@ class AndroidRunRegistry(
         @Volatile var activeProcess: Process? = null
         @Volatile var pendingApproval: PendingApproval? = null
         @Volatile var sessionEpoch: Long? = null
+        @Volatile var promptSuggestion: Deferred<JsonObject?>? = null
         val cancelled = AtomicBoolean(false)
         val events = ArrayDeque<BufferedRunEvent>(64)
         var lastSeq: Long = 0L
@@ -136,6 +139,12 @@ class AndroidRunRegistry(
 
         fun publishEvent(event: String, dataJson: String): Long =
             this@AndroidRunRegistry.publishEventInternal(entry, event, dataJson)
+
+        fun schedulePromptSuggestion(sourceEntryId: String, generate: suspend () -> String?) {
+            entry.promptSuggestion = scope.async {
+                generate()?.let { text -> buildJsonObject { put("sourceEntryId", sourceEntryId); put("text", text) } }
+            }
+        }
 
         fun setAbortConnectionHook(hook: (() -> Unit)?) {
             entry.abortConnectionHook = hook
@@ -360,6 +369,21 @@ class AndroidRunRegistry(
         job.invokeOnCompletion { finishRun(entry) }
         job.start()
         return cleanRunId
+    }
+
+    fun getPromptSuggestion(runId: String, sessionId: String): JsonObject? {
+        val suggestion = synchronized(lock) {
+            pruneRecentFinishedLocked()
+            val entry = activeRuns[runId] ?: recentFinished[runId]
+            entry?.takeIf { it.sessionId == sessionId && it.status == STATUS_COMPLETED }?.promptSuggestion
+        } ?: return null
+        return runBlocking {
+            try {
+                withTimeoutOrNull(6_000) { suggestion.await() }
+            } catch (_: CancellationException) {
+                null
+            }
+        }
     }
 
     fun subscribe(

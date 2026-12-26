@@ -421,6 +421,7 @@ async function handleRequest(req) {
     const wireSid = rawWireSid || addPrefix(sid);
     const { text: prompt, images, rawImageCount } = extractPromptPayload(params);
     const effort = typeof params._meta?.effort === 'string' ? params._meta.effort.trim() : '';
+    const sourceTurnId = typeof params._meta?.['osmat/turnId'] === 'string' ? params._meta['osmat/turnId'] : '';
     if (rawImageCount > (images?.length ?? 0)) {
       sendErr(id, -32602, 'Invalid params: image attachments must be PNG/JPEG/WebP/GIF within size limits.');
       return;
@@ -461,6 +462,7 @@ async function handleRequest(req) {
           collabMode: params.collabMode,
           writeScope: params.writeScope,
           agentId: 'osmat',
+          ...(sourceTurnId ? { suggestNextPrompt: true } : {}),
           ...(modelId ? { modelId } : {}),
           ...(effort ? { effort } : {}),
           ...(workspacePath ? { workspacePath } : {}),
@@ -588,6 +590,15 @@ async function handleRequest(req) {
         sendErr(id, -32000, 'Osmat stream ended before run_done');
       } else {
         sendRes(id, { stopReason: 'end_turn', sessionId: addPrefix(sid) });
+        if (sourceTurnId && runState.runId) {
+          const path = '/v1/runs/' + encodeURIComponent(runState.runId) + '/prompt-suggestion?sessionId=' + encodeURIComponent(sid);
+          void hubFetch(path, {}, 6500).then(async reply => {
+            if (!reply.ok) return;
+            const { suggestion } = await reply.json();
+            if (stdinClosed || (cancelGenerations.get(sid) || 0) !== expectedCancelGen || !suggestion?.text) return;
+            send({ jsonrpc: '2.0', method: '_osmat/session/prompt-suggestion', params: { sessionId: wireSid, turnId: sourceTurnId, text: suggestion.text } });
+          }).catch(() => {});
+        }
       }
     } catch (err) {
       if (!runState.denialFailed && (ac.signal.aborted || runState.cancelled)) {
