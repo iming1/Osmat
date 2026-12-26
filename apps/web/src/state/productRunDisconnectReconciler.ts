@@ -90,7 +90,7 @@ export async function reconcileDetachedRunDisconnect(
   if (keepActiveState) {
     processor.cancelPendingDelta();
   } else {
-    if (streamError != null && !abortedAfterProbe && myEpoch === runEpochRef.current) {
+    if (streamError != null && !sawTerminal && !abortedAfterProbe && myEpoch === runEpochRef.current) {
       const msg = streamError instanceof Error ? streamError.message : String(streamError);
       const interrupted = getActiveStoreMessages().toastConnectionInterrupted(msg);
       pushToast(interrupted);
