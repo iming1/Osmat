@@ -45,6 +45,7 @@ import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { maskSecretKey } from './product-store.js';
 import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
 import { resolvePreviewPrompt } from './prompt-preview.js';
+import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor } from './magpie-model-discovery.js';
 import { discoverMagpieModelsReadOnly, hasSameUrlOrigin, isMaskedApiKeyPlaceholder, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
@@ -698,6 +699,16 @@ export async function handleProductRuntimeRoute(
       const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : loopRes.entries;
       if (isRunStillAuthoritative()) {
         productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
+        if (body.suggestNextPrompt === true && requestedAgentId === 'osmat' && loopRes.ok && loopRes.turnsExecuted > 0 && !runSignal.aborted) {
+          const entries = loopRes.entries.slice(priorCount);
+          const answer = entries.findLast(entry => entry.kind === 'assistant' && typeof entry.content === 'string' && entry.content.trim());
+          const user = entries.findLast(entry => isRealUserTurnEntry(entry) || entry.title === 'Live Steer Instruction');
+          if (typeof answer?.content === 'string' && typeof user?.content === 'string') {
+            runCtrl.promptSuggestion = suggestNextPrompt(streamTurnWithMagpie, {
+              endpointBase, apiKey: apiKey || 'magpie-osmat', sessionId: session.sessionId, model, signal: runSignal,
+            }, answer.id, user.content, answer.content);
+          }
+        }
         if (loopRes.ok && useDreams) {
           productStore.dreams.schedule(effectiveWsRoot, dreamSummarizer(store, options, model.id));
         }

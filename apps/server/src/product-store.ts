@@ -745,6 +745,10 @@ export class ProductStore {
     return this.runRegistry.getActiveRun(runIdOrSessionId);
   }
 
+  getPromptSuggestion(runId: string, sessionId: string): ActiveRunController['promptSuggestion'] {
+    return this.runRegistry.getPromptSuggestion(runId, sessionId);
+  }
+
   listActiveRuns(sessionId?: string): ActiveRunSummary[] {
     return this.runRegistry.listActiveRuns(sessionId);
   }

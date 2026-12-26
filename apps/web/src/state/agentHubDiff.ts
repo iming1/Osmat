@@ -71,6 +71,7 @@ export interface AgentHubGlobalStore {
   activeRunner: RemoteRunnerInfo | null;
   activeItems: MergedRemoteTranscriptItem[];
   activeContext?: RemoteContextUsage | null;
+  activePromptSuggestion?: string;
   activePlanSteps: PlanStepEntry[];
   activeRetry?: TurnRetry;
   activeNativeCommands?: ReadonlyArray<NativeSlashCommand>;
