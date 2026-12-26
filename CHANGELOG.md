@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复浏览器在无打开页面或仅停留在认证子路由时后台轮换 PWA Web Push 订阅（`pushsubscriptionchange`）导致客户端 `PLATFORM_PUSH_OWNER_STORAGE_KEY` 停留在旧端点、设置页误显示未开启的问题（`apps/web/public/sw.js`、`apps/web/src/lib/platformPush.ts`）：Service Worker 在 `POST /v1/push/subscriptions` 成功后将轮换交接记录持久化到仅存元数据的同源 Cache Storage（零 `fetch` 拦截），多跳连续轮换自动折叠保留最早 `oldEndpoint`；前端在 `inspectPlatformWebPush` 与 `attachPlatformWebPushSubscriptionSync` 中按严格账号归属与当前活跃订阅校验对账并在对账、过期、启用及登出/401 清理时清除交接记录，补充零标签页单次与多跳轮换、一键关闭、跨账号隔离与登出清理回归测试。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
