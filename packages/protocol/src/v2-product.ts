@@ -620,6 +620,7 @@ export type RunStreamSseEvent =
       sessionId: string;
       turn: number;
       messages: string[];
+      steerIds?: string[];
     }
   | {
       type: 'run_done';

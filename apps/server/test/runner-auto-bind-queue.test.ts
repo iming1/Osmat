@@ -122,6 +122,11 @@ describe('AgentHubRunnerSidecarManager keyed autoBindToGateway queue', () => {
     });
     await firstBindStarted.promise;
 
+    let current = true;
+    const superseded = sidecar.autoBindToGateway('https://hub.example.test', 'STALE', {
+      authFingerprint: 'fp_stale', isCurrent: () => current,
+    });
+    current = false;
     const pB = sidecar.autoBindToGateway('https://hub.example.test', 'CODE_ACCOUNT_B', {
       authFingerprint: 'fp_account_b',
     });
@@ -132,6 +137,7 @@ describe('AgentHubRunnerSidecarManager keyed autoBindToGateway queue', () => {
 
     releaseFirstBind.resolve();
     const [resA, resB] = await Promise.all([pA, pB]);
+    expect(await superseded).toMatchObject({ ok: false, error: 'LOGIN_SUPERSEDED' });
 
     expect(maxConcurrentBinds).toBe(1);
     expect(bindRequests).toEqual([

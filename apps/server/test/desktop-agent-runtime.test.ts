@@ -99,7 +99,6 @@ describe('@osmat/server desktop agent runtime parity', () => {
     const dataDir = join(dir, 'data');
     mkdirSync(wsDir, { recursive: true });
     let shutdownCalled = false;
-
     const streamTurnOverride: WireStreamFn = async (req) => {
       await new Promise((r) => setTimeout(r, 120));
       req.onEvent?.({ type: 'text_delta', delta: 'Detached completion ok' });
@@ -110,7 +109,6 @@ describe('@osmat/server desktop agent runtime parity', () => {
         usage: { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
       };
     };
-
     const srv = await createOsmatServer({
       port: 0,
       workspaceDir: wsDir,
@@ -121,7 +119,6 @@ describe('@osmat/server desktop agent runtime parity', () => {
     });
     activeServers.push(srv);
     const { url: base } = await srv.start(0);
-
     // Start run and abort the client HTTP socket immediately (detached run MUST survive!)
     const clientAbort = new AbortController();
     const runId = 'run_detached_1';
@@ -135,7 +132,6 @@ describe('@osmat/server desktop agent runtime parity', () => {
     setTimeout(() => clientAbort.abort(), 30);
     await reqPromise;
 
-    // Wait briefly for the detached background run to finish and inspect replay buffer
     await new Promise((r) => setTimeout(r, 220));
     const replayRes = await fetch(`${base}/v1/runs/${encodeURIComponent(runId)}/events?after=0`);
     expect(replayRes.status).toBe(200);
@@ -148,7 +144,6 @@ describe('@osmat/server desktop agent runtime parity', () => {
     const sessJson = (await sessRes.json()) as { session: { entries: Array<{ id: string; kind: string; content?: string }> } };
     expect(sessJson.session.entries.some((e) => e.kind === 'assistant' && e.content?.includes('Detached completion ok'))).toBe(true);
 
-    // Truncate session entries before assistant entry
     const assistantEntry = sessJson.session.entries.find((e) => e.kind === 'assistant')!;
     const truncRes = await fetch(`${base}/v1/sessions/${encodeURIComponent(sessionId)}/truncate`, {
       method: 'POST',
@@ -160,7 +155,15 @@ describe('@osmat/server desktop agent runtime parity', () => {
     expect(truncJson.ok).toBe(true);
     expect(truncJson.session.entries.some((e) => e.kind === 'assistant')).toBe(false);
 
-    // Graceful internal shutdown hook (runs after 25ms flush delay)
+    const canQuit = () => fetch(`${base}/v1/internal/can-quit`, { method: 'POST' });
+    const ctrl = srv.productStore.registerRun('native', sessionId);
+    expect((await canQuit()).status).toBe(409);
+    ctrl.status = 'awaiting_approval';
+    expect((await canQuit()).status).toBe(409);
+    expect(ctrl.abortController.signal.aborted).toBe(false);
+    srv.productStore.finishRun('native', ctrl);
+    expect((await canQuit()).status).toBe(200);
+    expect(shutdownCalled).toBe(false);
     const shutRes = await fetch(`${base}/v1/internal/shutdown`, { method: 'POST' });
     expect(shutRes.status).toBe(200);
     await new Promise((r) => setTimeout(r, 80));

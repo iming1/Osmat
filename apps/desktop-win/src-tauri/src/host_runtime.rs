@@ -106,6 +106,18 @@ fn reap_registered_hub_child() {
     }
 }
 
+pub(super) fn managed_hub_allows_quit() -> bool {
+    let alive = {
+        let mut guard = managed_hub_child()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_mut()
+            .is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_))))
+    };
+    !alive || crate::hub_auth::hub_allows_quit(LOCAL_HUB_PORT)
+}
+
 pub fn stop_managed_hub_child() {
     HUB_STOP_REQUESTED.store(true, Ordering::SeqCst);
     let has_managed = managed_hub_child()

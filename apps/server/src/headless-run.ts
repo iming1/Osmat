@@ -25,12 +25,15 @@ export function unattendedPolicy(harnessMode: string | undefined): 'strict' | 'a
 /** Accepts the response surface used by `sendJson` and the SSE sink; the event frames themselves are dropped. */
 class DiscardedResponse extends PassThrough {
   statusCode = 200;
+  errorBody = '';
   headersSent = false;
   private readonly headers = new Map<string, unknown>();
 
   constructor() {
     super();
-    this.resume();
+    this.on('data', (chunk: Buffer) => {
+      if (this.statusCode >= 400) this.errorBody += chunk.toString('utf8');
+    });
   }
 
   writeHead(statusCode: number): this {
@@ -59,7 +62,10 @@ export async function executeHeadlessRun(
   } finally {
     res.destroy();
   }
-  if (res.statusCode >= 400) return { ok: false, error: `运行请求被拒绝（HTTP ${res.statusCode}）。` };
+  if (res.statusCode >= 400) {
+    const detail = res.errorBody && JSON.parse(res.errorBody).message;
+    return { ok: false, error: `运行请求被拒绝（HTTP ${res.statusCode}）。${detail || ''}` };
+  }
   const events = productStore.subscribeRunEvents(body.runId, 0, () => {}).replay;
   const last = events.findLast(({ event }) => event.type === 'run_done' || event.type === 'run_error')?.event;
   if (last?.type !== 'run_done') {

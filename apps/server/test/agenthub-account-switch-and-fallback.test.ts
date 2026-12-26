@@ -107,6 +107,21 @@ describe('AgentHub account switch fencing, Retry-After preservation, and bounded
     return (await server.start(0)).url;
   }
 
+  it.each(['logout', 'login'])('discards a late login after another %s', async (action) => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    await bootServer(async () => Response.json({}), false);
+    const client = new AgentHubGatewayClient(server!.productStore, async (_, init) =>
+      String(init?.body).includes('slow@') ? pending : Response.json({ token: 'account-b' }));
+    const login = (email: string) => client.login({ baseUrl: PUBLIC_ORIGIN, email, password: 'pw' });
+    const slow = login('slow@example.org');
+    if (action === 'logout') client.logout();
+    else expect((await login('fast@example.org')).status).toBe(200);
+    finish(Response.json({ token: 'account-a' }));
+    expect((await slow).status).toBe(409);
+    expect(server!.productStore.getSettings().agentHubToken).toBe(action === 'logout' ? '' : 'account-b');
+  });
+
   it('aborts in-flight Account A GET/SSE on login/logout, clears Tailnet cooldown, and prevents Account B poisoning', async () => {
     let tailnetHitsForB = 0;
     let publicHitsForB = 0;

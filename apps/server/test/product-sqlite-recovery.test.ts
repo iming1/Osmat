@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, closeSync, writeSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, closeSync, writeSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -308,12 +308,13 @@ describe('SQLite corruption quarantine and server startup recovery', () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'osmat-quarantine-wal-'));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
     const engine = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
-    // Same order as the POSIX quarantine: the WAL is archived first, then the still-open handle is released.
-    const archivedWal = `${engine.dbPath}-wal.corrupt.1`;
-    renameSync(`${engine.dbPath}-wal`, archivedWal);
-    const before = readFileSync(archivedWal);
+    const walPath = `${engine.dbPath}-wal`;
+    const before = readFileSync(walPath);
     expect(before.length).toBeGreaterThan(0);
-    engine.closeWithoutCheckpoint();
+    // Exercise both rename-before-close and Windows' locked WAL snapshot.
+    const { backupPath, quarantinedFiles } = quarantineCorruptSqliteFiles(engine.dbPath, () => engine.closeWithoutCheckpoint());
+    const archivedWal = walPath + backupPath.slice(engine.dbPath.length);
+    expect(quarantinedFiles).toContain(archivedWal);
     expect(readFileSync(archivedWal).equals(before)).toBe(true);
   });
 

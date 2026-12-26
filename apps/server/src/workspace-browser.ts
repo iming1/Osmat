@@ -5,7 +5,7 @@
  * Author: Tanner
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, parse, relative, resolve } from 'node:path';
@@ -445,21 +445,23 @@ export class RegisteredWorkspaceBrowser {
     if (!pathOrId?.trim()) return this.defaultWorkspaceRoot;
     const clean = pathOrId.trim();
     const byId = this.workspaces.get(clean) ?? this.scopedWorkspaces.get(clean);
-    if (byId && existsSync(byId.path)) return byId.path;
-
-    const abs = resolve(clean);
-    const candidateReal = this.getCachedRealPath(abs);
-    const normAbs = process.platform === 'win32' ? abs.toLowerCase() : abs;
+    const abs = byId?.path ?? resolve(clean);
+    // A cached real path can outlive a renamed workspace.
+    try {
+      if (!statSync(abs).isDirectory()) return null;
+    } catch {
+      return null;
+    }
+    if (byId) return byId.path;
+    const lookupId = makeWorkspaceId(abs);
+    const direct = this.workspaces.get(lookupId) ?? this.scopedWorkspaces.get(lookupId);
+    if (direct && relative(direct.path, abs) === '') return direct.path;
+    const real = safeRealpath(abs);
+    if (!real) return null;
     for (const pool of [this.workspaces.values(), this.scopedWorkspaces.values()]) {
       for (const ws of pool) {
-        const wsNorm = process.platform === 'win32' ? ws.path.toLowerCase() : ws.path;
-        if (wsNorm === normAbs && existsSync(ws.path)) return ws.path;
-        if (candidateReal) {
-          const wsReal = this.getCachedRealPath(ws.path);
-          if (wsReal && isPathInsideRoot(wsReal, candidateReal) && isPathInsideRoot(candidateReal, wsReal)) {
-            return ws.path;
-          }
-        }
+        const registered = safeRealpath(ws.path);
+        if (registered && relative(registered, real) === '') return ws.path;
       }
     }
     return null;

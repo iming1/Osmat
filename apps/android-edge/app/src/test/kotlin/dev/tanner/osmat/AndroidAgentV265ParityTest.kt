@@ -463,7 +463,7 @@ class AndroidAgentV265ParityTest {
 
                 val steerUrl = "/v1/runs/$runId/steer"
                 assertEquals(400, httpReq(port, "POST", steerUrl, """{"text":"skip","images":[{}]}""").first)
-                val (steerCode, _) = httpReq(port, "POST", steerUrl, """{"text":"STEER_NOW","images":[{"mediaType":"image/png","dataBase64":"aW1n"}]}""")
+                val (steerCode, _) = httpReq(port, "POST", steerUrl, """{"steerId":"q_live","text":"STEER_NOW","images":[{"mediaType":"image/png","dataBase64":"aW1n"}]}""")
                 assertEquals(200, steerCode)
                 allowTurn2.countDown()
                 try {
@@ -478,6 +478,7 @@ class AndroidAgentV265ParityTest {
                 val (repCode, repSse) = httpReq(port, "GET", "/v1/runs/$runId/events?after=$firstSeq")
                 assertEquals(200, repCode)
                 assertTrue("Replay must include steer_applied", repSse.contains("event: steer_applied"))
+                assertEquals(1, repSse.split("\"steerIds\":[\"q_live\"]").size - 1)
                 assertTrue("Replay must include tool_output_delta", repSse.contains("event: tool_output_delta"))
                 assertTrue("Replay must finish with STEER_APPLIED_OK", repSse.contains("STEER_APPLIED_OK"))
 

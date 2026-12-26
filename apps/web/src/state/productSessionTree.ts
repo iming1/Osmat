@@ -12,6 +12,7 @@ import {
 
 export interface QueuedFollowUpItem {
   paused?: boolean;
+  steerRunId?: string;
   id: string;
   sessionId: string;
   text: string;
@@ -316,11 +317,12 @@ export function shiftSessionQueueHead(
 
 export function settleSessionQueue(queues: Record<string, QueuedFollowUpItem[]>, sid: string, paused: boolean) {
   const pending = queues[sid];
-  if (paused && pending?.length) {
-    return { queues: { ...queues, [sid]: pending.map(item => ({ ...item, paused: true })) }, next: undefined };
+  if (pending?.length && (paused || pending.some(item => item.steerRunId && !item.paused))) {
+    const held = pending.map(item => ({ ...item, paused: true }));
+    return { queues: { ...queues, [sid]: held }, next: undefined };
   }
-  const heads = Object.values(queues).flatMap(items => items[0] && !items[0].paused ? [items[0]] : []);
-  const next = pending?.[0] ?? heads.sort((left, right) => left.createdAt - right.createdAt)[0];
+  const heads = Object.values(queues).flatMap(items => items[0] && !items[0].paused && !items[0].steerRunId ? [items[0]] : []);
+  const next = pending?.[0] && !pending[0].steerRunId ? pending[0] : heads.sort((left, right) => left.createdAt - right.createdAt)[0];
   return { queues, next: paused ? undefined : next };
 }
 

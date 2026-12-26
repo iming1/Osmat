@@ -69,6 +69,12 @@ export interface AgentHubRunnerSidecarOptions {
   fetchImpl?: typeof fetch;
 }
 
+interface BindOptions {
+  forceRebind?: boolean;
+  authFingerprint?: string;
+  isCurrent?: () => boolean;
+}
+
 export class AgentHubRunnerSidecarManager {
   private readonly explicitBinPath?: string;
   private readonly port: number;
@@ -613,7 +619,7 @@ export class AgentHubRunnerSidecarManager {
   public async autoBindToGateway(
     gatewayUrl: string,
     bindingCode: string,
-    options: { forceRebind?: boolean; authFingerprint?: string } = {},
+    options: BindOptions = {},
   ): Promise<RunnerBindOutcome> {
     const key = buildRunnerBindKey(gatewayUrl, options);
     return this.bindQueue.enqueue(key, () => this.doAutoBindToGateway(gatewayUrl, bindingCode, options));
@@ -622,7 +628,7 @@ export class AgentHubRunnerSidecarManager {
   private async doAutoBindToGateway(
     gatewayUrl: string,
     bindingCode: string,
-    options: { forceRebind?: boolean; authFingerprint?: string } = {},
+    options: BindOptions,
   ): Promise<RunnerBindOutcome> {
     const cleanGateway = gatewayUrl.trim().replace(/\/+$/, '');
     const cleanCode = bindingCode.trim();
@@ -637,6 +643,8 @@ export class AgentHubRunnerSidecarManager {
     }
 
     let current = await this.getStatus(true);
+    const stale = () => options.isCurrent?.() === false;
+    if (stale()) return { ok: false, status: current, error: 'LOGIN_SUPERSEDED' };
     const confirmed = this.hasConfirmedBindingFor(cleanGateway, cleanFp || undefined);
     if (!options.forceRebind && confirmed.bound && confirmed.deviceId) {
       return {
@@ -700,6 +708,7 @@ export class AgentHubRunnerSidecarManager {
       for (let i = 0; i < tokenAttempts.length; i += 1) {
         const localWebToken = tokenAttempts[i] ?? null;
         const csrfToken = await this.fetchLocalRunnerCsrfToken(localWebToken);
+        if (stale()) return { ok: false, status: current, error: 'LOGIN_SUPERSEDED' };
         const headers: Record<string, string> = {
           Accept: 'application/json',
           'Content-Type': 'application/json',
@@ -747,6 +756,7 @@ export class AgentHubRunnerSidecarManager {
           message: typeof parsed.message === 'string' ? parsed.message : `Runner 自动绑定失败 (HTTP ${resp.status})`,
         };
       }
+      if (stale()) return { ok: false, status: current, error: 'LOGIN_SUPERSEDED' };
       this.syncGatewayHint(cleanGateway, cleanFp || undefined);
       const nextStatus = await this.getStatus(true);
       const binding = (parsed.binding && typeof parsed.binding === 'object' ? parsed.binding : parsed) as Record<string, unknown>;

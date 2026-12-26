@@ -597,19 +597,24 @@ export async function deleteProductSession(sessionId: string): Promise<boolean> 
   return true;
 }
 
-export async function branchProductSession(sessionId: string, entryId: string, fallbackSource?: PersistentChatSession | null, isScopeCurrent?: () => boolean): Promise<PersistentChatSession | null> {
+export async function branchProductSession(
+  sessionId: string, entryId: string | { beforeEntryId: string },
+  fallbackSource?: PersistentChatSession | null, isScopeCurrent?: () => boolean,
+): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck(isScopeCurrent);
   const mode = getActiveConnectionInfo().mode;
-  if (mode === 'server-hub') {
-    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', { entryId }));
-    return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
-  }
   if (mode === 'android-standalone') {
-    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', { entryId }));
+    const body = typeof entryId === 'string' ? { entryId } : entryId;
+    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', body));
     if (!res.ok || !res.data?.session || !canPersist()) return null;
     const mapped = mapAndroidRecordToSession(res.data.session as Record<string, unknown>, readLocalJson(LS_PRODUCT_KEYS.androidOverlay, {}));
     syncAndroidSessionOverlay(mapped);
     return mapped;
+  }
+  if (typeof entryId !== 'string') return null;
+  if (mode === 'server-hub') {
+    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', { entryId }));
+    return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
   if (!canPersist()) return null;
   const src = fallbackSource ?? (await fetchProductSession(sessionId));

@@ -27,6 +27,7 @@ interface UpstreamRecord {
 
 interface FakeGatewayOptions {
   delayMs?: number;
+  onRequest?: () => void;
   statusByAction?: Record<string, { status: number; headers?: Record<string, string>; body: Record<string, unknown> }>;
 }
 
@@ -113,6 +114,7 @@ function startSlowGateway(opts: FakeGatewayOptions = {}): Promise<{
             resolveDone();
           }
         });
+        opts.onRequest?.();
       });
     });
 
@@ -201,10 +203,8 @@ describe('Remote desktop POST proxy client-abort propagation', () => {
   it.each(['capture', 'screen_info', 'list_windows', 'clipboard_get'] as const)(
     'aborts upstream gateway request promptly when client aborts read-only POST .../desktop (%s)',
     async (action) => {
-      const { base, gateway } = await bootHubWithGateway({ delayMs: 1_500 });
-
       const ac = new AbortController();
-      const abortTimer = setTimeout(() => ac.abort(), 100);
+      const { base, gateway } = await bootHubWithGateway({ delayMs: 1_500, onRequest: () => ac.abort() });
       await expect(
         fetch(`${base}/v3/remote/runners/runner-win-01/desktop`, {
           method: 'POST',
@@ -213,7 +213,6 @@ describe('Remote desktop POST proxy client-abort propagation', () => {
           signal: ac.signal,
         }),
       ).rejects.toThrow();
-      clearTimeout(abortTimer);
 
       expect(gateway.records).toHaveLength(1);
       const rec = gateway.records[0]!;
@@ -228,15 +227,15 @@ describe('Remote desktop POST proxy client-abort propagation', () => {
   );
 
   it('lets mutating POST desktop actions and /queue finish upstream without writing to closed responses', async () => {
-    const { base, gateway } = await bootHubWithGateway({ delayMs: 250 });
+    let ac: AbortController;
+    const { base, gateway } = await bootHubWithGateway({ delayMs: 250, onRequest: () => ac.abort() });
 
     for (const reqCase of [
       { path: '/v3/remote/runners/runner-win-01/desktop', body: { action: 'input', kind: 'mouse_click', x: 10, y: 20 } },
       { path: '/v3/remote/runners/runner-win-01/desktop', body: { action: 'focus_window', hwnd: 12345 } },
       { path: '/v3/remote/sessions/runner-win-01/hub-1/queue', body: { text: 'hello' } },
     ]) {
-      const ac = new AbortController();
-      const abortTimer = setTimeout(() => ac.abort(), 80);
+      ac = new AbortController();
       await expect(
         fetch(`${base}${reqCase.path}`, {
           method: 'POST',
@@ -245,7 +244,6 @@ describe('Remote desktop POST proxy client-abort propagation', () => {
           signal: ac.signal,
         }),
       ).rejects.toThrow();
-      clearTimeout(abortTimer);
     }
 
     expect(gateway.records).toHaveLength(3);

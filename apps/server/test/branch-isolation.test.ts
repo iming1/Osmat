@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompiledSystemPrompt, PersistentChatSession, WireTurnRequest, WireTurnResult } from '@osmat/protocol';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductStore } from '../src/product-store.js';
@@ -43,6 +43,63 @@ describe('Server branch isolation (prompt cache, memory, todos & legacy SQLite f
       const dir = tempDirs.pop()!;
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
+  });
+
+  it('rejects a lost workspace before compiling, executing, or continuing a scheduled session', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'osmat-bound-'));
+    tempDirs.push(root);
+    const dataDir = join(root, 'data');
+    const workspaceDir = join(root, 'default');
+    const other = join(root, 'other');
+    mkdirSync(workspaceDir);
+    mkdirSync(other);
+    let calls = 0;
+    const boot = async () => {
+      server = createOsmatServer({ dataDir, workspaceDir, skipAdbProbe: true, streamTurnOverride: async (req) => {
+        calls++;
+        return okTurn(req, 'unexpected');
+      } });
+      return server.start(0);
+    };
+    let { url } = await boot();
+    const post = (path: string, body: unknown) => fetch(url + path, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
+    expect((await post('/v1/workspaces/select', { path: other })).ok).toBe(true);
+    const { sessionId } = server!.productStore.createSession({ title: 'bound', workspacePath: other });
+    const { task } = await (await post('/v1/schedules', { target: 'session', sessionId, prompt: 'read', kind: 'every', schedule: '1h' })).json();
+    expect((await post('/v1/prompt/compile', { sessionId })).ok).toBe(true);
+    renameSync(other, other + '-moved');
+    for (const path of ['/v1/prompt/compile', '/v1/terminal/exec', '/v1/runs/stream']) {
+      expect((await post(path, { sessionId, prompt: 'read', command: 'echo marker' })).status).toBe(403);
+    }
+    await server!.shutdown();
+    ({ url } = await boot());
+    const route = '/v1/schedules/' + task.id;
+    expect((await post(route + '/run', {})).status).toBe(202);
+    await vi.waitFor(async () => {
+      const { runs } = await (await fetch(url + route + '/runs')).json();
+      expect(runs[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/403.*工作区/) });
+    });
+    expect(server!.productStore.getSession(sessionId)?.entries).toEqual([]);
+    expect(calls).toBe(0);
+  });
+
+  it('rejects a missing branch parent before updating or creating a session', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'osmat-parent-'));
+    tempDirs.push(dataDir);
+    server = createOsmatServer({ dataDir, workspaceDir: dataDir, skipAdbProbe: true });
+    const { url } = await server.start(0);
+    const original = server.productStore.createSession({ title: 'before', modelId: 'model-a' });
+    for (const sessionId of [original.sessionId, 'absent']) {
+      const res = await fetch(url + '/v1/runs/stream', {
+        method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ sessionId, prompt: 'retry', branchParentId: 'gone', modelId: 'model-b' }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_active_leaf_id' });
+      expect(server.productStore.getActiveRun(sessionId)).toBeFalsy();
+    }
+    expect(server.productStore.getSession('absent')).toBeFalsy();
+    expect(server.productStore.getSession(original.sessionId)).toEqual(original);
   });
 
   it('prevents cross-branch memory/todo leaks, hits B -> A sibling prompt cache, and preserves legacy SQLite todos', async () => {

@@ -2,7 +2,7 @@
  * Scheduled task timing, persistence, dispatch and agent tool coverage.
  * Author: Tanner
  */
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +79,39 @@ function harness(overrides: Partial<ScheduleHost> = {}) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('ScheduleService', () => {
+  it('commits a schedule and the next due time before making them visible or starting work', async () => {
+    const { clock, open, finishers } = harness();
+    const service = open();
+    const path = join(dir, 'schedules.json');
+    const input = { prompt: 'x', kind: 'at', schedule: '1m' };
+    await mkdir(path);
+    expect(() => service.create(input)).toThrow();
+    expect(service.list()).toEqual([]);
+    await rm(path, { recursive: true });
+    const task = service.create(input);
+    await rename(path, path + '.bak');
+    await mkdir(path);
+    expect(() => service.update(task.id, { prompt: 'y' })).toThrow();
+    expect(() => service.remove(task.id)).toThrow();
+    expect(() => service.runNow(task.id)).toThrow();
+    clock.now += 60_000;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    service.tick();
+    log.mockRestore();
+    expect(service.list()).toEqual([task]);
+    expect(service.history(task.id)).toEqual([]);
+    expect(finishers).toHaveLength(0);
+    await rm(path, { recursive: true });
+    await rename(path + '.bak', path);
+    service.tick();
+    service.dispose();
+    const restarted = open();
+    restarted.start();
+    expect(finishers).toHaveLength(1);
+    expect(restarted.list()).toEqual([{ ...task, enabled: false, nextRunAt: null }]);
+    restarted.dispose();
+  });
+
   it('collapses missed intervals into one run and records the result', async () => {
     const { clock, finishers, open } = harness();
     const service = open();
@@ -265,6 +298,7 @@ describe('hub integration', () => {
       const res = await fetch(`${url}${path}`, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
       return { status: res.status, data: await res.json() as Record<string, any> };
     };
+    expect((await send('/v1/schedules', 'POST', { prompt: 'x' })).status).toBe(400);
     expect((await send('/v1/schedules', 'POST', { prompt: 'x', kind: 'cron', schedule: 'nope' })).status).toBe(400);
     const { data: { task } } = await send('/v1/schedules', 'POST', { name: '晨报', prompt: '写晨报', modelId: 'claude-opus-4.6', kind: 'cron', schedule: '0 9 * * *', timezone: 'Asia/Shanghai' });
     expect((await send(`/v1/schedules/${task.id}/run`, 'POST')).status).toBe(202);
