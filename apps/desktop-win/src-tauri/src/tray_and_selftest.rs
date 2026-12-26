@@ -4,7 +4,7 @@
 use crate::host_runtime::ensure_local_hub_online;
 use crate::runner_runtime::{ensure_osmat_runner_online_if_enabled, restart_osmat_runner};
 use crate::window_lifecycle::{
-    WindowOpenFeedbackAction, WindowOpenFeedbackState, WINDOW_ERROR_NOTIFY_COOLDOWN,
+    WindowOpenFeedbackCoordinator, WindowOpenTooltip, WINDOW_ERROR_NOTIFY_COOLDOWN,
 };
 use crate::{
     is_quit_requested, mark_quit_requested, open_or_focus_main_window,
@@ -17,7 +17,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
@@ -143,14 +143,9 @@ pub(crate) fn spawn_embedded_runner_tray_suppressor(child_pid: u32) {
     });
 }
 
-fn window_feedback_state() -> &'static Mutex<WindowOpenFeedbackState> {
-    static STATE: OnceLock<Mutex<WindowOpenFeedbackState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN)))
-}
-
-fn window_error_notify_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+fn window_feedback_coordinator() -> &'static WindowOpenFeedbackCoordinator {
+    static COORDINATOR: OnceLock<WindowOpenFeedbackCoordinator> = OnceLock::new();
+    COORDINATOR.get_or_init(|| WindowOpenFeedbackCoordinator::new(WINDOW_ERROR_NOTIFY_COOLDOWN))
 }
 
 fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
@@ -163,50 +158,25 @@ fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
 /// tray tooltip status and a rate-limited Windows toast notification.
 pub(crate) fn open_or_focus_main_window_with_feedback(app: &AppHandle, activate_focus: bool) {
     let (attempt_seq, result) = open_or_focus_main_window_with_seq(app, activate_focus);
-    if is_quit_requested() || attempt_seq == 0 {
-        return;
-    }
-
-    let notify_err = {
-        let mut state = window_feedback_state()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if is_quit_requested() {
-            return;
-        }
-        match state.record_outcome(attempt_seq, result.is_ok(), Instant::now()) {
-            WindowOpenFeedbackAction::IgnoreStale => None,
-            WindowOpenFeedbackAction::RestoreDefaultTooltip => {
-                update_tray_tooltip(app, DEFAULT_TRAY_TOOLTIP);
-                None
-            }
-            WindowOpenFeedbackAction::ShowError { notify } => {
-                update_tray_tooltip(app, WINDOW_OPEN_ERROR_TOOLTIP);
-                if notify {
-                    result.err()
-                } else {
-                    None
-                }
-            }
-        }
-    };
-
-    if let Some(err) = notify_err {
-        let _notify_guard = window_error_notify_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let should_dispatch = !is_quit_requested()
-            && window_feedback_state()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .claim_pending_notification(attempt_seq);
-        if !should_dispatch {
-            return;
-        }
-        let body =
-            format!("WebView2 窗口创建失败，可点击托盘图标重试。错误详情已写入 crash.log：{err}");
-        let _ = crate::desktop_actions::notify(app, "无法打开 Osmat 工作台窗口", &body, None);
-    }
+    window_feedback_coordinator().commit_outcome(
+        attempt_seq,
+        result.map(|_| ()),
+        Instant::now(),
+        is_quit_requested,
+        |tooltip| {
+            let text = match tooltip {
+                WindowOpenTooltip::Default => DEFAULT_TRAY_TOOLTIP,
+                WindowOpenTooltip::Error => WINDOW_OPEN_ERROR_TOOLTIP,
+            };
+            update_tray_tooltip(app, text);
+        },
+        |err| {
+            let body = format!(
+                "WebView2 窗口创建失败，可点击托盘图标重试。错误详情已写入 crash.log：{err}"
+            );
+            let _ = crate::desktop_actions::notify(app, "无法打开 Osmat 工作台窗口", &body, None);
+        },
+    );
 }
 
 /// Opens or focuses the main workbench immediately (<10ms) and ensures the local Hub (:4390)

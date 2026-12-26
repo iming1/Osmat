@@ -330,6 +330,12 @@ impl AlertCooldown {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpenTooltip {
+    Default,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowOpenFeedbackAction {
     /// A newer open attempt already committed feedback; drop this stale result.
     IgnoreStale,
@@ -344,7 +350,6 @@ pub enum WindowOpenFeedbackAction {
 #[derive(Debug)]
 pub struct WindowOpenFeedbackState {
     last_applied_seq: u64,
-    pending_notify_seq: Option<u64>,
     cooldown: AlertCooldown,
 }
 
@@ -352,7 +357,6 @@ impl WindowOpenFeedbackState {
     pub fn new(notify_cooldown: Duration) -> Self {
         Self {
             last_applied_seq: 0,
-            pending_notify_seq: None,
             cooldown: AlertCooldown::new(notify_cooldown),
         }
     }
@@ -368,27 +372,64 @@ impl WindowOpenFeedbackState {
         }
         self.last_applied_seq = attempt_seq;
         if succeeded {
-            self.pending_notify_seq = None;
             self.cooldown.reset();
             WindowOpenFeedbackAction::RestoreDefaultTooltip
         } else {
             let notify = self.cooldown.should_notify_at(now);
-            if notify {
-                self.pending_notify_seq = Some(attempt_seq);
-            }
             WindowOpenFeedbackAction::ShowError { notify }
         }
     }
+}
 
-    /// Claims a previously approved error notification right before dispatch.
-    /// Returns `false` if a newer success or newer approved error notification
-    /// has already superseded `attempt_seq`.
-    pub fn claim_pending_notification(&mut self, attempt_seq: u64) -> bool {
-        if self.pending_notify_seq == Some(attempt_seq) {
-            self.pending_notify_seq = None;
-            true
-        } else {
-            false
+/// Serializes both success and failure window-open feedback (tray tooltip updates
+/// and rate-limited error notifications) under one lock so an older failure can
+/// never emit a late error toast after a newer success has restored the default
+/// tooltip, without holding `window_create_lock` or blocking the UI thread.
+#[derive(Debug)]
+pub struct WindowOpenFeedbackCoordinator {
+    state: Mutex<WindowOpenFeedbackState>,
+}
+
+impl WindowOpenFeedbackCoordinator {
+    pub fn new(notify_cooldown: Duration) -> Self {
+        Self {
+            state: Mutex::new(WindowOpenFeedbackState::new(notify_cooldown)),
+        }
+    }
+
+    pub fn commit_outcome<E, Q, T, N>(
+        &self,
+        attempt_seq: u64,
+        result: Result<(), E>,
+        now: Instant,
+        is_quit_requested: Q,
+        mut on_tooltip: T,
+        mut on_notify: N,
+    ) where
+        Q: Fn() -> bool,
+        T: FnMut(WindowOpenTooltip),
+        N: FnMut(E),
+    {
+        if is_quit_requested() || attempt_seq == 0 {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if is_quit_requested() {
+            return;
+        }
+        match state.record_outcome(attempt_seq, result.is_ok(), now) {
+            WindowOpenFeedbackAction::IgnoreStale => {}
+            WindowOpenFeedbackAction::RestoreDefaultTooltip => {
+                on_tooltip(WindowOpenTooltip::Default);
+            }
+            WindowOpenFeedbackAction::ShowError { notify } => {
+                on_tooltip(WindowOpenTooltip::Error);
+                if notify && !is_quit_requested() {
+                    if let Err(err) = result {
+                        on_notify(err);
+                    }
+                }
+            }
         }
     }
 }

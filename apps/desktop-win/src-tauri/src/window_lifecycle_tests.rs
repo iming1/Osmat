@@ -485,63 +485,142 @@ fn stale_success_arriving_after_newer_failure_does_not_hide_error_or_reset_coold
 }
 
 #[test]
-fn pending_error_notification_is_cancelled_when_newer_success_arrives_before_dispatch() {
-    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+fn coordinator_serializes_in_flight_error_notification_before_newer_success_tooltip() {
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    let coordinator = Arc::new(WindowOpenFeedbackCoordinator::new(
+        WINDOW_ERROR_NOTIFY_COOLDOWN,
+    ));
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered_notify_tx, entered_notify_rx) = mpsc::channel();
+    let (release_notify_tx, release_notify_rx) = mpsc::channel();
     let t0 = Instant::now();
 
-    // Attempt 1 fails and is approved for toast dispatch, then pauses before sending.
+    // Thread A (attempt 1, failed) enters feedback commit, updates error tooltip,
+    // and pauses right before/during actual toast dispatch.
+    let coord_a = Arc::clone(&coordinator);
+    let events_a = Arc::clone(&events);
+    let handle_a = thread::spawn(move || {
+        coord_a.commit_outcome(
+            1,
+            Err("err-1"),
+            t0,
+            || false,
+            |tooltip| {
+                events_a
+                    .lock()
+                    .unwrap()
+                    .push(format!("tooltip:{tooltip:?}"));
+            },
+            |err| {
+                entered_notify_tx.send(()).unwrap();
+                release_notify_rx.recv().unwrap();
+                events_a.lock().unwrap().push(format!("notify:{err}"));
+            },
+        );
+    });
+
+    entered_notify_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("attempt 1 should reach notification dispatch");
+
+    // Thread B (attempt 2, succeeded) arrives while attempt 1 is paused before dispatch.
+    let coord_b = Arc::clone(&coordinator);
+    let events_b = Arc::clone(&events);
+    let (b_started_tx, b_started_rx) = mpsc::channel();
+    let handle_b = thread::spawn(move || {
+        b_started_tx.send(()).unwrap();
+        coord_b.commit_outcome(
+            2,
+            Ok::<(), &str>(()),
+            t0 + Duration::from_millis(50),
+            || false,
+            |tooltip| {
+                events_b
+                    .lock()
+                    .unwrap()
+                    .push(format!("tooltip:{tooltip:?}"));
+            },
+            |err| {
+                events_b.lock().unwrap().push(format!("notify:{err}"));
+            },
+        );
+    });
+
+    b_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("attempt 2 should start");
+    // Give thread B a chance to contend on the coordinator lock; it must not restore the
+    // default tooltip ahead of attempt 1's in-flight notification.
+    thread::sleep(Duration::from_millis(30));
     assert_eq!(
-        feedback.record_outcome(1, false, t0),
-        WindowOpenFeedbackAction::ShowError { notify: true }
+        *events.lock().unwrap(),
+        vec!["tooltip:Error".to_string()],
+        "newer success must wait for in-flight error notification rather than restoring tooltip first"
     );
 
-    // Attempt 2 succeeds and restores the default tooltip before attempt 1 dispatches its toast.
-    assert_eq!(
-        feedback.record_outcome(2, true, t0 + Duration::from_millis(50)),
-        WindowOpenFeedbackAction::RestoreDefaultTooltip
-    );
+    release_notify_tx.send(()).unwrap();
+    handle_a.join().unwrap();
+    handle_b.join().unwrap();
 
-    // Attempt 1 resuming late must not dispatch the stale error toast.
-    assert!(!feedback.claim_pending_notification(1));
-
-    // A genuine later failure (attempt 3) still gets approved and dispatched once.
     assert_eq!(
-        feedback.record_outcome(3, false, t0 + Duration::from_millis(100)),
-        WindowOpenFeedbackAction::ShowError { notify: true }
+        *events.lock().unwrap(),
+        vec![
+            "tooltip:Error".to_string(),
+            "notify:err-1".to_string(),
+            "tooltip:Default".to_string(),
+        ]
     );
-    assert!(feedback.claim_pending_notification(3));
-    assert!(!feedback.claim_pending_notification(3));
 }
 
 #[test]
-fn pending_error_notification_survives_rate_limited_failure_and_is_superseded_by_newer_alert() {
-    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+fn coordinator_drops_delayed_failure_notification_when_newer_success_commits_first() {
+    use std::cell::RefCell;
+
+    let coordinator = WindowOpenFeedbackCoordinator::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let events = RefCell::new(Vec::<String>::new());
     let t0 = Instant::now();
 
-    // Attempt 1 fails and is approved for toast dispatch.
-    assert_eq!(
-        feedback.record_outcome(1, false, t0),
-        WindowOpenFeedbackAction::ShowError { notify: true }
+    // Attempt 2 succeeds and commits feedback first.
+    coordinator.commit_outcome(
+        2,
+        Ok::<(), &str>(()),
+        t0,
+        || false,
+        |tooltip| events.borrow_mut().push(format!("tooltip:{tooltip:?}")),
+        |err| events.borrow_mut().push(format!("notify:{err}")),
     );
 
-    // Attempt 2 also fails within the cooldown window (rate-limited); window is still in error
-    // state so attempt 1's pending toast remains valid to dispatch.
-    assert_eq!(
-        feedback.record_outcome(2, false, t0 + Duration::from_secs(1)),
-        WindowOpenFeedbackAction::ShowError { notify: false }
+    // Attempt 1's delayed failure arrives later and must emit neither tooltip nor toast.
+    coordinator.commit_outcome(
+        1,
+        Err("stale-err-1"),
+        t0 + Duration::from_millis(50),
+        || false,
+        |tooltip| events.borrow_mut().push(format!("tooltip:{tooltip:?}")),
+        |err| events.borrow_mut().push(format!("notify:{err}")),
     );
-    assert!(feedback.claim_pending_notification(1));
 
-    // Attempt 3 is approved after cooldown, then superseded by attempt 4 after another cooldown.
-    let t1 = t0 + WINDOW_ERROR_NOTIFY_COOLDOWN;
-    assert_eq!(
-        feedback.record_outcome(3, false, t1),
-        WindowOpenFeedbackAction::ShowError { notify: true }
+    assert_eq!(*events.borrow(), vec!["tooltip:Default".to_string()]);
+}
+
+#[test]
+fn coordinator_skips_feedback_when_quit_requested() {
+    use std::cell::RefCell;
+
+    let coordinator = WindowOpenFeedbackCoordinator::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let events = RefCell::new(Vec::<String>::new());
+    let t0 = Instant::now();
+
+    coordinator.commit_outcome(
+        1,
+        Err("err-during-quit"),
+        t0,
+        || true,
+        |tooltip| events.borrow_mut().push(format!("tooltip:{tooltip:?}")),
+        |err| events.borrow_mut().push(format!("notify:{err}")),
     );
-    assert_eq!(
-        feedback.record_outcome(4, false, t1 + WINDOW_ERROR_NOTIFY_COOLDOWN),
-        WindowOpenFeedbackAction::ShowError { notify: true }
-    );
-    assert!(!feedback.claim_pending_notification(3));
-    assert!(feedback.claim_pending_notification(4));
+
+    assert!(events.borrow().is_empty());
 }
