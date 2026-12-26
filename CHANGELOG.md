@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Android 端事件流与移动端中继在退避等待前复用过期 `wakeSeq` 导致 `429 Retry-After` 与指数退避被中途唤醒跳过的问题；`GET /v3/remote/stream` 在原生流冷却期内直接返回 `429` 与 `Retry-After`，不再回退直连上游。同步补齐 `POST /v1/config` 切账号对在途登录的 `loginSequence` 围栏、GET 合并键的传输/账号代次隔离，以及跨设备路由的原始 HTTP 状态码与 `Retry-After` 透传（`/v3/remote/sessions` 非 2xx 时短路 `/v3/remote/mobile-nodes`）。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
