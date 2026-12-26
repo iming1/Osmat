@@ -191,10 +191,18 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
       hdrs.forEach((v, k) => { flat[k] = v; });
       seenHeaders.push(flat);
       if (url === 'https://direct-ok.example.com/v1/models') {
-        return new Response(
-          JSON.stringify({ models: [{ id: 'openai/gpt-5.4' }] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        const models = [
+          { id: 'openai/gpt-5.4' },
+          { id: 'claude-opus-4-6' },
+          {
+            id: 'openrouter/deepseek-r1',
+            context_length: 163_840,
+            architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+            supported_parameters: ['reasoning'],
+          },
+          { id: 'flux-image', architecture: { output_modalities: ['image'] } },
+        ];
+        return new Response(JSON.stringify({ models }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       return new Response(
         JSON.stringify({ error: { message: 'bad key sk-secret-direct-999' } }),
@@ -207,9 +215,25 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
 
     const okRes = await probeEndpointModels({ baseUrl: 'https://direct-ok.example.com/v1/', apiKey: 'sk-direct-1' });
     expect(okRes.ok).toBe(true);
-    expect(okRes.models.map((m) => m.id)).toEqual(['openai/gpt-5.4']);
+    expect(okRes.models.map((m) => m.id)).toEqual(['openai/gpt-5.4', 'claude-opus-4-6', 'openrouter/deepseek-r1']);
+    expect(okRes.models[1]).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 64_000,
+      reasoning: true,
+      supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    });
+    expect(okRes.models[2]).toMatchObject({
+      contextWindow: 163_840,
+      reasoning: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
+    expect(seenHeaders[0]).toMatchObject({
+      authorization: 'Bearer sk-direct-1',
+      'x-api-key': 'sk-direct-1',
+      'anthropic-version': '2023-06-01',
+    });
     expect(seenHeaders[0]?.['x-magpie-prices']).toBeUndefined();
-    expect(seenHeaders[0]?.authorization).toBe('Bearer sk-direct-1');
+    expect(seenHeaders[0]?.['x-magpie-drawers']).toBeUndefined();
 
     const failRes = await probeEndpointModels({ baseUrl: 'https://direct-401.example.com/v1', apiKey: 'sk-secret-direct-999' });
     expect(failRes.ok).toBe(false);
@@ -241,6 +265,7 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
               thinking: true,
               supportedGenerationMethods: ['generateContent'],
             },
+            { name: 'models/aqa', supportedGenerationMethods: ['generateAnswer'] },
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -258,9 +283,11 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
     expect(seenCalls[0]?.url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
     expect(seenCalls[0]?.headers['x-goog-api-key']).toBe('AIza-browser-test');
     expect(seenCalls[0]?.headers.authorization).toBeUndefined();
+    expect(res.models).toHaveLength(1);
     expect(res.models[0]).toMatchObject({
       id: 'gemini-2.5-pro',
       displayName: 'Gemini 2.5 Pro',
+      provider: 'google',
       contextWindow: 1_048_576,
       maxOutputTokens: 65_536,
       reasoning: true,

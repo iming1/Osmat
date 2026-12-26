@@ -41,7 +41,7 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     };
   }
 
-  it('sends Anthropic headers only for Anthropic endpoints, redacts URL secrets in probe errors, and parses models[] in probeDirectModelsIfConfigured', async () => {
+  it('sends Anthropic relay headers for non-Gemini endpoints, redacts URL secrets in probe errors, and filters/backfills models[] in probeDirectModelsIfConfigured', async () => {
     mockBrowserLocalWindow();
     const requests: Array<{ url: string; headers: Record<string, string> }> = [];
 
@@ -69,7 +69,13 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
       }
       if (url === 'https://models-array.example.com/v1/models') {
         return new Response(
-          JSON.stringify({ models: [{ id: 'gpt-5.4', owned_by: 'openai' }] }),
+          JSON.stringify({
+            models: [
+              { id: 'claude-opus-4-6' },
+              { id: 'text-embedding-3-small' },
+              { id: 'whisper-1' },
+            ],
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
@@ -96,14 +102,16 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     expect(requests[0]?.headers['x-api-key']).toBe('sk-ant-test-key-001');
     expect(requests[0]?.headers['anthropic-version']).toBe('2023-06-01');
 
-    // 2. OpenAI-compatible /openai path stays CORS-safe without Anthropic headers
+    // 2. Non-Gemini /openai path sends Authorization + Anthropic relay headers while staying CORS-safe without Magpie headers
     const compatProbe = await probeEndpointModels({
       baseUrl: 'https://api.anthropic.com/openai/v1',
       apiKey: 'sk-ant-test-key-001',
     });
     expect(compatProbe.ok).toBe(true);
-    expect(requests[1]?.headers['x-api-key']).toBeUndefined();
-    expect(requests[1]?.headers['anthropic-version']).toBeUndefined();
+    expect(requests[1]?.headers.authorization).toBe('Bearer sk-ant-test-key-001');
+    expect(requests[1]?.headers['x-api-key']).toBe('sk-ant-test-key-001');
+    expect(requests[1]?.headers['anthropic-version']).toBe('2023-06-01');
+    expect(requests[1]?.headers['x-magpie-prices']).toBeUndefined();
 
     // 3. extractProbeErrorDetail redacts URL credentials and query keys
     const errProbe = await probeEndpointModels({
@@ -127,9 +135,8 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     expect(directAnth.map((m) => m.id)).toEqual(['claude-sonnet-4-5']);
     expect(requests[3]?.headers['x-api-key']).toBe('sk-ant-direct-002');
     expect(requests[3]?.headers['anthropic-version']).toBe('2023-06-01');
-    expect(requests[3]?.headers['x-magpie-prices']).toBeUndefined();
 
-    // 5. probeDirectModelsIfConfigured keeps non-Anthropic endpoints free of Anthropic headers and parses models[]
+    // 5. probeDirectModelsIfConfigured sends Anthropic relay headers, filters non-chat models, and backfills builtin capabilities
     const directOther = await probeDirectModelsIfConfigured(
       {
         ...DEFAULT_PRODUCT_SETTINGS,
@@ -138,13 +145,19 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
       },
       null,
     );
-    expect(directOther.map((m) => m.id)).toEqual(['gpt-5.4']);
-    expect(requests[4]?.headers['x-api-key']).toBeUndefined();
-    expect(requests[4]?.headers['anthropic-version']).toBeUndefined();
+    expect(directOther.map((m) => m.id)).toEqual(['claude-opus-4-6']);
+    expect(directOther[0]).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 64_000,
+      reasoning: true,
+      supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    });
+    expect(requests[4]?.headers['x-api-key']).toBe('sk-openai-direct-003');
+    expect(requests[4]?.headers['anthropic-version']).toBe('2023-06-01');
     expect(requests[4]?.headers.authorization).toBe('Bearer sk-openai-direct-003');
   });
 
-  it('separates Gemini, Anthropic, OpenAI-compat, and Magpie headers in buildDirectModelProbeHeaders', () => {
+  it('separates Gemini, non-Gemini relay, and Magpie headers in buildDirectModelProbeHeaders', () => {
     const geminiHeaders = buildDirectModelProbeHeaders(
       'https://generativelanguage.googleapis.com/v1beta',
       'AIza-gemini-key',
@@ -163,12 +176,14 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     expect(geminiOpenAiCompat).toEqual({
       Accept: 'application/json',
       Authorization: 'Bearer AIza-gemini-key',
+      'x-api-key': 'AIza-gemini-key',
+      'anthropic-version': '2023-06-01',
     });
 
     const anthropicHeaders = buildDirectModelProbeHeaders(
       'https://api.anthropic.com',
       'sk-ant-key',
-      true,
+      false,
     );
     expect(anthropicHeaders).toEqual({
       Accept: 'application/json',
@@ -183,9 +198,12 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
       true,
     );
     expect(magpieHeaders).toEqual({
+      Accept: 'application/json',
       'X-Magpie-Prices': '1',
       'X-Magpie-Drawers': '1',
       Authorization: 'Bearer mp-key-1',
+      'x-api-key': 'mp-key-1',
+      'anthropic-version': '2023-06-01',
     });
 
     expect(

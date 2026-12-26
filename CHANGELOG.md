@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 抽离同构模型发现管线 `packages/plugins/src/model-discovery-pipeline.ts` 并从 `@osmat/plugins` 导出，统一 Web 浏览器直连探测（`productConfigActions.ts`、`productModelProbe.ts`）与服务端 Hub 发现（`magpie-model-discovery.ts`）的载荷解析、非对话模型过滤（含 Gemini `supportedGenerationMethods`）、Gemini 元数据补全、内置模型目录能力回填与非 Gemini 端点 Anthropic 中继请求头，同时保留浏览器跨域安全与密钥脱敏。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
