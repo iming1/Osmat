@@ -143,13 +143,13 @@ export function useCompiledPromptSync(params: UseCompiledPromptSyncParams): UseC
   }, [activeSessionId, resetCompiledPrompt]);
 
   useEffect(() => {
-    if (!bootstrapped || isActiveSessionRunningRef.current) return;
+    if (!bootstrapped || isActiveSessionRunning) return;
     const timer = setTimeout(() => {
       if (isActiveSessionRunningRef.current) return;
       void refreshCompiledPrompt(false);
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [bootstrapped, activeSessionId, activeLeafId, refreshCompiledPrompt, debounceMs]);
+  }, [bootstrapped, activeSessionId, activeLeafId, isActiveSessionRunning, refreshCompiledPrompt, debounceMs]);
 
   return {
     compiledPrompt,

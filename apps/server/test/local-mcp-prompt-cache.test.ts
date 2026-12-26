@@ -127,4 +127,80 @@ describe('Local MCP prompt cache invalidation', () => {
       try { mcpSrv.close(); } catch { /* already closed */ }
     }
   });
+
+  it('invalidates default tiered POST /v1/prompt/compile cache when mcp.json changes externally on disk', async () => {
+    const homeDir = makeTempDir('osmat-mcp-tiered-home-');
+    const projDir = makeTempDir('osmat-mcp-tiered-proj-');
+    mkdirSync(join(projDir, '.Osmat'), { recursive: true });
+    const mcpUrl = 'http://127.0.0.1:1/mcp';
+    const mcpPath = join(homeDir, 'mcp.json');
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers: { alphaSrv: { url: mcpUrl } } }), 'utf8');
+
+    const noopStream = async (req: WireTurnRequest): Promise<WireTurnResult> => ({
+      ok: true, protocolUsed: 'openai-responses', stopReason: 'end_turn',
+      text: 'ok', thinking: '', toolCalls: [],
+      resolvedModel: req.model.id, resolvedProvider: req.model.provider, ttftMs: 1,
+      usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
+    const srv = createOsmatServer({ port: 0, workspaceDir: projDir, dataDir: homeDir, skipAdbProbe: true, streamTurnOverride: noopStream });
+    const { url } = await srv.start(0, '127.0.0.1');
+    try {
+      const createSess = async () =>
+        ((await (await fetch(`${url}/v1/sessions`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Tiered MCP Cache', workspacePath: projDir, modelId: 'gpt-5.4', harnessMode: 'pi-sovereign' }),
+        })).json()) as { session: { sessionId: string } }).session.sessionId;
+      const [previewSid, liveSid] = await Promise.all([createSess(), createSess()]);
+
+      const compileTiered = (sid: string) =>
+        fetch(`${url}/v1/prompt/compile`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid, workspacePath: projDir, modelId: 'gpt-5.4', harnessMode: 'pi-sovereign' }),
+        }).then((r) => r.json() as Promise<{
+          ok: boolean;
+          fromCache: boolean;
+          prompt: {
+            configurationHash?: string;
+            activeToolNames: string[];
+            deferredToolNames?: string[];
+            registeredTools?: Array<{ name: string; description: string }>;
+          };
+        }>);
+
+      // Prime cold preview cache in default tiered mode (local_mcp is deferred, not active)
+      const p1 = await compileTiered(previewSid);
+      expect(p1.fromCache).toBe(false);
+      expect(p1.prompt.activeToolNames).not.toContain('local_mcp');
+      expect(p1.prompt.deferredToolNames).toContain('local_mcp');
+      expect(p1.prompt.registeredTools?.find((t) => t.name === 'local_mcp')?.description).toContain('alphaSrv');
+
+      const p2 = await compileTiered(previewSid);
+      expect(p2.fromCache).toBe(true);
+      expect(p2.prompt.configurationHash).toBe(p1.prompt.configurationHash);
+
+      // Prime live session cache via /v1/runs/stream, then verify preview hits live cache cleanly
+      await (await fetch(`${url}/v1/runs/stream`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: liveSid, prompt: 'ping', workspacePath: projDir, modelId: 'gpt-5.4', harnessMode: 'pi-sovereign', disableApprovals: true }),
+      })).text();
+      const liveHit = await compileTiered(liveSid);
+      expect(liveHit.fromCache).toBe(true);
+      expect(liveHit.prompt.registeredTools?.find((t) => t.name === 'local_mcp')?.description).toContain('alphaSrv');
+
+      // Externally edit .Osmat/mcp.json on disk without calling PUT /v1/mcp/local/config
+      writeFileSync(mcpPath, JSON.stringify({ mcpServers: { alphaSrv: { url: mcpUrl }, gammaSrv: { url: mcpUrl } } }), 'utf8');
+
+      const afterPreview = await compileTiered(previewSid);
+      expect(afterPreview.fromCache).toBe(false);
+      expect(afterPreview.prompt.configurationHash).not.toBe(p1.prompt.configurationHash);
+      expect(afterPreview.prompt.registeredTools?.find((t) => t.name === 'local_mcp')?.description).toContain('gammaSrv');
+
+      const afterLive = await compileTiered(liveSid);
+      expect(afterLive.fromCache).toBe(false);
+      expect(afterLive.prompt.configurationHash).not.toBe(liveHit.prompt.configurationHash);
+      expect(afterLive.prompt.registeredTools?.find((t) => t.name === 'local_mcp')?.description).toContain('gammaSrv');
+    } finally {
+      await srv.shutdown();
+    }
+  });
 });

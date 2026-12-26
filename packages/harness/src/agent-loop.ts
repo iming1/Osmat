@@ -170,7 +170,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     capabilities: options.hostCapabilities ?? { platform: 'browser', workspaceRoot: workspace.rootDir },
     agentsMdContent: options.agentsMdContent, skills: frozenSkills, memory: frozenMemory,
     startInstruction: options.startInstruction, activeToolNames: currentToolNames(), toolSchemas: activeTools,
-    conversationDate: options.conversationDate,
+    registeredTools: [...activeTools, ...deferredToolPool.filter((t) => !toolSchemaMap.has(t.name))], conversationDate: options.conversationDate,
   }, branchSlot.currentKey());
 
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');

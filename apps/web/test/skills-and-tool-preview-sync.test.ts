@@ -84,6 +84,50 @@ describe('workspace skills API and PromptSkillsMemoryPage controls', () => {
     expect(html).not.toContain('type="checkbox" role="switch"');
   });
 
+  it('excludes phone_assist_read alongside other mobile-only tools in non-mobile Tools tab', () => {
+    const fakeStore = {
+      connectionMode: 'server-hub',
+      gatewayBaseUrl: '',
+      hostCapabilities: { platform: 'linux', workspaceRoot: '/tmp/ws' },
+      models: [],
+      selectedModelId: 'default',
+      skills: [],
+      compiledPrompt: {
+        compiledAt: '2026-12-23T00:00:00.000Z',
+        layers: [],
+        activeToolNames: ['read_file'],
+        deferredToolNames: ['local_mcp'],
+        registeredTools: [
+          { name: 'read_file', description: 'Read file' },
+          { name: 'local_mcp', description: 'Invoke local MCP server' },
+          { name: 'phone_assist_read', description: 'Read Android foreground screen' },
+          { name: 'phone_screen_observe', description: 'Observe phone screen' },
+          { name: 'android_media_control', description: 'Control Android media' },
+          { name: 'termux_exec', description: 'Run Termux shell' },
+        ],
+      },
+      activeSession: null,
+      refreshCompiledPrompt: vi.fn(async () => {}),
+      refreshBootstrap: vi.fn(async () => {}),
+      toggleSkill: vi.fn(async () => {}),
+      createSkill: vi.fn(async () => ({ ok: true })),
+      patchSkill: vi.fn(async () => ({ ok: true })),
+      deleteSkill: vi.fn(async () => ({ ok: true })),
+      pushToast: vi.fn(),
+    } as unknown as OsmatProductStore;
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, null, createElement(PromptSkillsMemoryPage, { store: fakeStore, isMobile: false, initialTab: 'tools' })),
+    );
+
+    expect(html).toContain('read_file');
+    expect(html).toContain('local_mcp');
+    expect(html).not.toContain('phone_assist_read');
+    expect(html).not.toContain('phone_screen_observe');
+    expect(html).not.toContain('android_media_control');
+    expect(html).not.toContain('termux_exec');
+  });
+
   it('disables Revoke All while in flight, surfaces error toast on null response without refreshing, and refreshes only on success', async () => {
     vi.resetModules();
 

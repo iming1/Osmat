@@ -181,10 +181,22 @@ describe('useCompiledPromptSync', () => {
     expect(renderHook(base).compiledPrompt).toBeNull();
   });
 
-  it('pauses debounced preview while active session is running and preserves live prompt_compiled snapshot after run ends', async () => {
+  it('pauses debounced preview while active session is running and triggers a debounced refresh after run ends', async () => {
     const initialPreview = makePrompt('preview-1', 1200, 300, ['read_file']);
     const liveRunPrompt = makePrompt('run-1', 3450, 900, ['read_file', 'tool_search', 'local_mcp']);
-    compileProductPromptMock.mockResolvedValue(initialPreview);
+    const postRunPreview: CompiledSystemPrompt = {
+      ...makePrompt('run-1', 3450, 900, ['read_file', 'tool_search', 'local_mcp']),
+      deferredToolNames: ['bg_process'],
+      registeredTools: [
+        { name: 'read_file', description: 'Read file' },
+        { name: 'tool_search', description: 'Search deferred tools' },
+        { name: 'local_mcp', description: 'Invoke local MCP server' },
+        { name: 'bg_process', description: 'Manage background tasks' },
+      ],
+    };
+    compileProductPromptMock
+      .mockResolvedValueOnce(initialPreview)
+      .mockResolvedValueOnce(postRunPreview);
 
     const base = makeBaseParams({ bootstrapped: true, activeSessionId: 'sess-a', activeLeafId: 'leaf-1', isActiveSessionRunning: false });
     renderHook(base);
@@ -239,12 +251,17 @@ describe('useCompiledPromptSync', () => {
     expect(duringRun?.totalTokens).toBe(3450);
     expect(duringRun?.activeToolNames).toEqual(['read_file', 'tool_search', 'local_mcp']);
 
-    // Run finishes (isActiveSessionRunning -> false): live snapshot must NOT be immediately overwritten
+    // Run finishes (isActiveSessionRunning -> false): live snapshot is kept immediately, then debounced refresh re-hydrates metadata
     const afterRunParams = { ...base, activeLeafId: 'leaf-4', isActiveSessionRunning: false };
-    renderHook(afterRunParams);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(compileProductPromptMock).toHaveBeenCalledTimes(1);
     expect(renderHook(afterRunParams).compiledPrompt?.totalTokens).toBe(3450);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(2);
+    const refreshed = renderHook(afterRunParams).compiledPrompt;
+    expect(refreshed?.totalTokens).toBe(3450);
+    expect(refreshed?.registeredTools?.map((t) => t.name)).toContain('local_mcp');
+    expect(refreshed?.deferredToolNames).toEqual(['bg_process']);
   });
 
   it('drops in-flight preview responses during run and after promptCompileSeqRef bump, while ignoring background session events', async () => {
