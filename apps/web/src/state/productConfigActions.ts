@@ -655,6 +655,7 @@ export async function fetchFcmPushStatus(): Promise<FcmPushStatusResponse | null
 export type FcmDeviceMutationEvent =
   | {
       kind: 'register';
+      source: 'auto' | 'manual';
       hubOrigin: string;
       token: string;
       ok: boolean;
@@ -682,16 +683,20 @@ function emitFcmDeviceMutation(event: FcmDeviceMutationEvent): void {
   for (const listener of fcmDeviceMutationListeners) listener(event);
 }
 
-export async function registerFcmDeviceToken(params: {
-  token: string;
-  deviceName?: string;
-  platform?: string;
-  appVersion?: string;
-}): Promise<{ ok: boolean; device?: FcmRegisteredDeviceSummary; status?: FcmPushStatusResponse; message?: string }> {
+export async function registerFcmDeviceToken(
+  params: {
+    token: string;
+    deviceName?: string;
+    platform?: string;
+    appVersion?: string;
+  },
+  options?: { source?: 'auto' | 'manual' },
+): Promise<{ ok: boolean; device?: FcmRegisteredDeviceSummary; status?: FcmPushStatusResponse; message?: string }> {
   const conn = getActiveConnectionInfo();
   if (conn.mode !== 'server-hub') {
     return { ok: false, message: '请先连接 Osmat 控制面服务' };
   }
+  const source = options?.source ?? 'manual';
   const res = await fetchJsonWithTimeout(
     resolveHubApiUrl('/v1/notifications/fcm/register'),
     {
@@ -704,10 +709,10 @@ export async function registerFcmDeviceToken(params: {
   if (res.ok && res.data) {
     const device = res.data.device as FcmRegisteredDeviceSummary | undefined;
     const status = res.data.status as FcmPushStatusResponse | undefined;
-    emitFcmDeviceMutation({ kind: 'register', hubOrigin: conn.hubOrigin, token: params.token, ok: true, device, status });
+    emitFcmDeviceMutation({ kind: 'register', source, hubOrigin: conn.hubOrigin, token: params.token, ok: true, device, status });
     return { ok: true, device, status };
   }
-  emitFcmDeviceMutation({ kind: 'register', hubOrigin: conn.hubOrigin, token: params.token, ok: false });
+  emitFcmDeviceMutation({ kind: 'register', source, hubOrigin: conn.hubOrigin, token: params.token, ok: false });
   return {
     ok: false,
     message: res.timedOut

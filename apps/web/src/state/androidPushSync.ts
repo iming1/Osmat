@@ -200,14 +200,16 @@ subscribeFcmDeviceMutations((event) => {
     return;
   }
 
+  if (event.source !== 'manual') return;
   const syncKey = buildServerHubFcmSyncKey(event.hubOrigin, event.token);
   if (!syncKey) return;
-  if (hubSyncInFlight && hubSyncInFlightKey === syncKey) return;
   const conn = getActiveConnectionInfo();
   if (conn.mode !== 'server-hub' || conn.hubOrigin !== event.hubOrigin) return;
   const androidFcm = readAndroidFcmBridgeStatus();
   if (!androidFcm?.hasToken || buildServerHubFcmSyncKey(conn.hubOrigin, androidFcm.token) !== syncKey) return;
   hubSyncSeq += 1;
+  hubSyncInFlight = null;
+  hubSyncInFlightKey = '';
   applyServerHubFcmRegistrationResult(syncKey, event);
 });
 
@@ -247,12 +249,15 @@ export async function syncAndroidFcmToHub(force = false): Promise<boolean> {
   hubSyncInFlightKey = syncKey;
   hubSyncInFlight = (async () => {
     try {
-      const res = await registerFcmDeviceToken({
-        token: androidFcm.token,
-        deviceName: androidFcm.deviceName,
-        platform: 'android',
-        appVersion: androidFcm.appVersion,
-      });
+      const res = await registerFcmDeviceToken(
+        {
+          token: androidFcm.token,
+          deviceName: androidFcm.deviceName,
+          platform: 'android',
+          appVersion: androidFcm.appVersion,
+        },
+        { source: 'auto' },
+      );
       if (seq === hubSyncSeq) {
         const liveConn = getActiveConnectionInfo();
         const liveToken = readAndroidFcmBridgeStatus()?.token ?? '';

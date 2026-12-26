@@ -45,6 +45,7 @@ vi.mock('../src/utils/interactionPhysics', () => ({
 
 import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
 import {
+  getServerHubFcmReadyKey,
   resetAndroidPushSyncCacheForTest,
   syncAndroidFcmToHub,
 } from '../src/state/androidPushSync';
@@ -470,33 +471,46 @@ describe('useAppNotifications WebView alert gating', () => {
       token: 'fcm-tok-reconnect',
     });
 
-    let resolveStale!: (v: { ok: boolean; status: typeof configuredHubStatus }) => void;
-    const stalePromise = new Promise<{ ok: boolean; status: typeof configuredHubStatus }>((r) => {
-      resolveStale = r;
+    let resolveStaleFetch!: (res: Response) => void;
+    const staleFetchPromise = new Promise<Response>((r) => {
+      resolveStaleFetch = r;
     });
-    const regSpy = vi
-      .spyOn(productConfigActions, 'registerFcmDeviceToken')
-      .mockResolvedValueOnce({ ok: true, status: configuredHubStatus })
-      .mockReturnValueOnce(stalePromise)
-      .mockResolvedValueOnce({ ok: true, status: configuredHubStatus });
+    const makeOkResponse = () =>
+      new Response(JSON.stringify({ ok: true, status: configuredHubStatus }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    let registerCalls = 0;
+    const fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/notifications/fcm/register') && init?.method === 'POST') {
+        registerCalls += 1;
+        if (registerCalls === 2) return staleFetchPromise;
+        return Promise.resolve(makeOkResponse());
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? 'GET'} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchSpy);
 
     // Initial registration succeeds
     expect(await syncAndroidFcmToHub(false)).toBe(true);
-    expect(regSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     // Start a forced registration on the old connection, then disconnect before it settles
     const staleSync = syncAndroidFcmToHub(true);
-    expect(regSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     resetActiveConnectionInfo();
 
     // Reconnect to the same hubOrigin; stale completion from old connection arrives late and must be ignored
     setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
-    resolveStale({ ok: true, status: configuredHubStatus });
+    resolveStaleFetch(makeOkResponse());
     expect(await staleSync).toBe(true);
+    expect(getServerHubFcmReadyKey()).toBe('');
 
     // Normal sync after reconnect must re-register rather than hitting stale dedup cache
     expect(await syncAndroidFcmToHub(false)).toBe(true);
-    expect(regSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(getServerHubFcmReadyKey()).toBe('http://hub.local:4390|fcm-tok-reconnect');
 
     renderNotificationsHook(
       makeBaseParams({
