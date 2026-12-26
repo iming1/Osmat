@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Markdown 裸链接吸收中文/全角标点导致回环地址 `localPageUrl` 拦截失效、尖括号链接未去首尾空格，以及 POSIX 绝对文件路径、含括号 Windows 路径与冒号/`#L` 行列范围后缀解析缺失的问题（`markdownInlineParser.ts`、`MarkdownFileLink.tsx`、`MarkdownCodeAndBlocks.tsx`、`externalLinks.ts`），并补充回归测试。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
