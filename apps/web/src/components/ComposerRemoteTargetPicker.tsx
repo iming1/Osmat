@@ -414,7 +414,7 @@ export function ComposerRemoteTargetPicker({
 function unavailableReason(choice: RemoteAgentChoice, isEn: boolean) {
   if (choice.launchable) return undefined;
   if (choice.brandId === 'antigravity' && choice.reason === 'runtime_not_found') {
-    return isEn ? 'Open Antigravity on this computer or install the agy CLI.' : '在这台电脑上打开 Antigravity，或安装 agy 命令行工具。';
+    return isEn ? 'This workstation could not find the Antigravity desktop service or the agy CLI.' : '工作站未检测到 Antigravity 桌面服务或 agy 命令行工具。';
   }
   if (choice.reason === 'binary_not_found') return isEn ? 'Not detected on this device' : '这台设备上未检测到该 Agent';
   return isEn ? 'Unavailable for new chats' : '暂时无法新建对话';
