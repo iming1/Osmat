@@ -438,8 +438,8 @@ dialog.osmat-dialog:has(.session-link-detail) {
 
 .md-math-block .katex-display {
   margin: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow-x: visible;
+  overflow-y: clip;
   padding: 2px 0;
 }
 
