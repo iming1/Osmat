@@ -218,6 +218,7 @@ export function useOsmatChatViewportStage({
     if (!targetEl) return false;
     const hostRect = host.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
+    if (targetRect.width === 0 && targetRect.height === 0) return false;
     const zoom = getActiveCssZoom();
     const maxTop = Math.max(0, host.scrollHeight - host.clientHeight);
     const targetTopInHost = host.scrollTop + (targetRect.top - hostRect.top) / zoom;
