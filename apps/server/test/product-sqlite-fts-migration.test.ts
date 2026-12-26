@@ -104,7 +104,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     engine2.flushSync();
 
     const internal = engine2 as unknown as InternalSqlite;
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(9);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(10);
     const titleMaps = internal.db.prepare('SELECT session_id, fts_rowid FROM session_title_fts_map ORDER BY session_id ASC').all();
     expect(titleMaps.map((r) => r.session_id)).toEqual(['sess_post_v8', 'sess_pre_v3']);
     expect(titleMaps.every((r) => Number(r.fts_rowid) < 0)).toBe(true);
@@ -145,7 +145,7 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
 
     const repaired = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
     const internal = repaired as unknown as InternalSqlite;
-    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(9);
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(10);
 
     const likeSpy = vi.spyOn(internal.stSearchLike, 'all');
     expect(repaired.searchSessions('旧版遗留标题', 10).map((h) => h.sessionId)).toEqual(['sess_legacy']);

@@ -608,12 +608,18 @@ export async function handleProductRuntimeRoute(
         productStore.getSessionEpoch(session!.sessionId) === runEpoch &&
         productStore.getActiveRun(session!.sessionId) === runCtrl;
 
+      let activeTurnId: string | undefined;
+      let activeEntryId: string | undefined;
       const hostHandlers = createServerHostToolHandlers({
         workspace: effectiveWorkspace, desktopBridge, sessionId: session.sessionId, sessionCwds: options.sessionCwds,
         skipAdbProbe: options.skipAdbProbe, adbBinPath: options.adbBinPath, adbRunner: options.adbRunner,
         signal: runCtrl.abortController.signal, fetchImpl: options.fetchImpl,
         shellError: collabPrep?.shellError,
-        onCheckpointCreated: (cp) => { cp.checkpointId = productStore.addCheckpoint({ ...cp, workspacePath: effectiveWsRoot }).checkpointId; },
+        onCheckpointCreated: (cp) => {
+          if (!cp.turnId && activeTurnId) cp.turnId = activeTurnId;
+          if (!cp.entryId && (activeEntryId || activeTurnId)) cp.entryId = activeEntryId ?? activeTurnId;
+          cp.checkpointId = productStore.addCheckpoint({ ...cp, workspacePath: effectiveWsRoot }).checkpointId;
+        },
         onTodoUpdate: (todos) => {
           if (isRunStillAuthoritative()) productStore.updateSessionTodosFast(session!.sessionId, todos, runEpoch);
         },
@@ -691,6 +697,8 @@ export async function handleProductRuntimeRoute(
         startInstruction: own.startInstruction, ...(coordinationContext ? { coordinationContext } : {}), agentsMdContent, hostCapabilities, hostHandlers,
         signal: runCtrl.abortController.signal,
         onEntry: (entry) => {
+          if (isRealUserTurnEntry(entry) || entry.title === 'Live Steer Instruction') activeTurnId = entry.id;
+          activeEntryId = entry.id;
           if (isRunStillAuthoritative()) {
             if (isRealUserTurnEntry(entry)) entry.memoryWorkspace = useDreams ? effectiveWsRoot : null;
             productStore.appendSessionEntriesFast(session!.sessionId, [entry], undefined, runEpoch);

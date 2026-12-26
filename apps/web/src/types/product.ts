@@ -7,6 +7,7 @@ import type {
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
   SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
@@ -294,6 +295,17 @@ export interface OsmatProductStore {
   // Checkpoints
   checkpoints: FileCheckpointRecord[];
   rollbackCheckpoint: (checkpointId: string) => Promise<void>;
+  previewTurnRestore?: (
+    sessionId: string,
+    turnId: string,
+    mode?: TurnRestoreMode,
+    signal?: AbortSignal,
+  ) => Promise<TurnRestoreResponse>;
+  restoreTurn?: (
+    sessionId: string,
+    turnId: string,
+    mode: TurnRestoreMode,
+  ) => Promise<TurnRestoreResponse>;
 
   // Prompt, Skills & Memory
   settings: ProductSettingsState;
