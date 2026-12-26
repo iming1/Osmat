@@ -425,6 +425,8 @@ class ShizukuShellUserService internal constructor(
                         }
                     }
                 }
+            }.onFailure {
+                truncated = true
             }
             return DrainedStream(out.toByteArray(), truncated)
         }

@@ -17,6 +17,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import rikka.shizuku.Shizuku
 import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.security.KeyPair
@@ -393,6 +395,105 @@ class ShizukuActivityDumpStreamFilterTest {
         }
 
         assertEquals(0, screenshotCalls)
+        assertTrue(inputCalls.isEmpty())
+    }
+
+    @Test
+    fun streamReadFailureAfterValidPrefix_marksTruncatedAndDisplay0FailsClosedClearingCache() = runTest {
+        val validPrefixBytes = (validDisplay0Dump + "\n").toByteArray(Charsets.UTF_8)
+        assertTrue(validPrefixBytes.size < ShizukuShellUserService.MAX_STREAM_BYTES)
+
+        fun failingAfterPrefixStream(): InputStream = object : InputStream() {
+            private var offset = 0
+            override fun read(): Int {
+                if (offset < validPrefixBytes.size) return validPrefixBytes[offset++].toInt() and 0xFF
+                throw IOException("simulated stream read error after valid prefix")
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (offset < validPrefixBytes.size) {
+                    val count = minOf(len, validPrefixBytes.size - offset)
+                    System.arraycopy(validPrefixBytes, offset, b, off, count)
+                    offset += count
+                    return count
+                }
+                throw IOException("simulated stream read error after valid prefix")
+            }
+        }
+
+        // Both unfiltered and line-filtered drains must mark truncated=true on read failure.
+        val rawDrained = ShizukuShellUserService.drainStreamBounded(
+            stream = failingAfterPrefixStream(),
+            maxBytes = ShizukuShellUserService.MAX_STREAM_BYTES,
+            lineFilter = null,
+        )
+        assertTrue("Unfiltered stream read failure must mark truncated=true", rawDrained.truncated)
+
+        val filteredDrained = ShizukuShellUserService.drainStreamBounded(
+            stream = failingAfterPrefixStream(),
+            maxBytes = ShizukuShellUserService.MAX_STREAM_BYTES,
+            lineFilter = ShizukuDisplayInspector::isActivityDumpRelevantLine,
+        )
+        assertTrue("Filtered stream read failure must mark truncated=true", filteredDrained.truncated)
+        assertTrue("Valid prefix bytes should still be retained before failure", filteredDrained.bytes.isNotEmpty())
+
+        val rawJson = ShizukuShellUserService.encodeExecResult(exitCode = 0, stdout = filteredDrained)
+        val parsedExec = stubBinderManager().parseExecJson(rawJson)
+        assertTrue(parsedExec.ok)
+        assertTrue(parsedExec.stdoutTruncated)
+
+        val inspection = ShizukuDisplayInspector.inspectExecResultForDisplay(parsedExec, 0)
+        assertFalse("Partial activity dump from failed stream must not be verified", inspection.verified)
+        assertEquals("dumpsys_truncated", inspection.unverifiedReason)
+
+        // End-to-end Display 0: reject observation/actuation and clear cachedScreen.
+        val controller = armedController()
+        var dumpsysResult = ShizukuBinderManager.ShizukuExecResult(exitCode = 0, stdout = validDisplay0Dump)
+        var screenshotCalls = 0
+        val inputCalls = ArrayList<List<String>>()
+        val executor = ShizukuStepExecutor(
+            context = null,
+            backend = fakeBackend(
+                controller = controller,
+                xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = safeTaobaoXml) },
+                screenshotProvider = {
+                    screenshotCalls += 1
+                    byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x09, 0x08)
+                },
+                onExec = { argv ->
+                    if (argv.firstOrNull() == "dumpsys") {
+                        dumpsysResult
+                    } else {
+                        inputCalls.add(argv)
+                        ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                    }
+                },
+            ),
+            controller = controller,
+            settleDelayMs = 0L,
+        )
+
+        val okObs = executor.observeScreen(includeScreenshot = false, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        assertEquals(true, okObs["ok"]?.jsonPrimitive?.booleanOrNull)
+
+        dumpsysResult = parsedExec
+        val failObs = executor.observeScreen(includeScreenshot = true, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        assertEquals(false, failObs["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("UNVERIFIED_MAIN_DISPLAY_SURFACE", failObs["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, failObs["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertNull(failObs["screenshotBase64"])
+        assertEquals(0, screenshotCalls)
+
+        val failAct = executor.executeActions(listOf("tap 200 240"), includeScreenshot = true)
+        assertEquals(false, failAct["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("UNVERIFIED_MAIN_DISPLAY_SURFACE", failAct["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, failAct["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertTrue(inputCalls.isEmpty())
+        assertEquals(0, screenshotCalls)
+
+        dumpsysResult = ShizukuBinderManager.ShizukuExecResult(exitCode = 0, stdout = validDisplay0Dump)
+        val staleTap = executor.executeActions(listOf("tap #1"))
+        assertEquals("STALE_ELEMENT", staleTap["code"]?.jsonPrimitive?.contentOrNull)
         assertTrue(inputCalls.isEmpty())
     }
 }
