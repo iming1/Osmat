@@ -312,8 +312,21 @@ export function ComposerPermissionPopover({
   const permission = localComposerPermission(store.harnessMode);
   const persistedAutoApprove = normalizeAutoApproveSettings(store.settings?.autoApprove);
   const [autoApproveDraft, setAutoApproveDraft] = useState<AutoApproveSettings>(persistedAutoApprove);
+  const mountedRef = useRef(true);
+  const persistedAutoApproveRef = useRef<AutoApproveSettings>(persistedAutoApprove);
+  const autoApproveDraftRef = useRef<AutoApproveSettings>(persistedAutoApprove);
+  const saveSeqRef = useRef(0);
   useEffect(() => {
-    setAutoApproveDraft(normalizeAutoApproveSettings(store.settings?.autoApprove));
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const nextPersisted = normalizeAutoApproveSettings(store.settings?.autoApprove);
+    persistedAutoApproveRef.current = nextPersisted;
+    autoApproveDraftRef.current = nextPersisted;
+    setAutoApproveDraft(nextPersisted);
   }, [
     store.settings?.autoApprove?.readOnlyFiles,
     store.settings?.autoApprove?.workspaceEdits,
@@ -335,13 +348,25 @@ export function ComposerPermissionPopover({
 
   if (typeof document === 'undefined') return null;
 
-  const handleToggleCategory = (category: AutoApproveCategory) => {
+  const handleToggleCategory = async (category: AutoApproveCategory) => {
     const next: AutoApproveSettings = {
-      ...autoApproveDraft,
-      [category]: !autoApproveDraft[category],
+      ...autoApproveDraftRef.current,
+      [category]: !autoApproveDraftRef.current[category],
     };
+    const saveSeq = ++saveSeqRef.current;
+    autoApproveDraftRef.current = next;
     setAutoApproveDraft(next);
-    void store.updateSettings({ autoApprove: next });
+    let saved = false;
+    try {
+      saved = await store.updateSettings({ autoApprove: next });
+    } catch {
+      saved = false;
+    }
+    if (!saved && mountedRef.current && saveSeq === saveSeqRef.current) {
+      const rollback = persistedAutoApproveRef.current;
+      autoApproveDraftRef.current = rollback;
+      setAutoApproveDraft(rollback);
+    }
   };
 
   return createPortal(
@@ -407,7 +432,7 @@ export function ComposerPermissionPopover({
                     aria-label={label}
                     data-auto-approve-toggle={item.key}
                     className={`composer-auto-approve-switch${checked ? ' is-on' : ''}`}
-                    onClick={() => handleToggleCategory(item.key)}
+                    onClick={() => void handleToggleCategory(item.key)}
                   >
                     <span className="composer-auto-approve-thumb" />
                   </button>
