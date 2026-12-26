@@ -26,6 +26,10 @@
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 
+### 优化
+
+- 优化页内查找（Find-in-Chat）索引性能（`apps/web/src/utils/timelineFindIndex.ts`）：在 `countMarkdownOccurrences` 中为不含反斜杠且查询不含换行的块增加基于 `hasChatFindMatch` 的原文预过滤，并以 4,096 条上限的 `Map` 缓存 `visitMarkdownHighlightSegments` 抽取结果，使 Osmat 原生与 AgentHub 远端时间线共同受益；在 `collectToolItemOccurrenceCount` 中以 `WeakMap` 缓存非 diff 工具参数的 `JSON.stringify` 结果，保持与 DOM `<mark>` 1:1 一致，并在 `apps/web/test/find-in-chat-diff-and-ime.test.ts` 补充转义 Markdown、Unicode 大小写折叠、工具参数缓存与远端时间线回归测试。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。

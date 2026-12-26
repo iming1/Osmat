@@ -7,9 +7,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionTreeEntry } from '@osmat/protocol';
 import { I18nProvider } from '../src/i18n/messages';
+import { MarkdownView } from '../src/components/MarkdownView';
+import * as markdownInlineParser from '../src/components/markdownInlineParser';
 import { buildTimelineBlocks, ToolGroupCard } from '../src/components/TimelineToolGroupCard';
 import { TimelineFindBar, type TimelineFindBarProps } from '../src/components/TimelineFindBar';
-import { buildTimelineFindIndex } from '../src/utils/timelineFindIndex';
+import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
+import { buildRemoteTimelineFindIndex } from '../src/lib/remoteChatFind';
+import { buildTimelineFindIndex, countMarkdownOccurrences } from '../src/utils/timelineFindIndex';
 
 describe('Find-in-Chat diff-tool parity and IME guard', () => {
   it('skips hidden Parameters/Output for diff-rendered tools while keeping argSummary and Command 1:1 with DOM marks', () => {
@@ -155,5 +159,265 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
     expect(preventEsc).toHaveBeenCalledTimes(1);
     expect(stopEsc).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves 1:1 DOM mark parity for escaped Markdown, LaTeX, blockquote newlines, and Unicode case-folding across cold and cached lookups', () => {
+    const countRenderedMarkdownMarks = (content: string, findQuery: string) => {
+      const html = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(MarkdownView, { content, findQuery }),
+        ),
+      );
+      return (html.match(/<mark class="chat-find-mark">/g) ?? []).length;
+    };
+
+    const cases: Array<{ name: string; markdown: string; query: string; expected: number }> = [
+      {
+        name: 'escaped table pipe',
+        markdown: '| Col |\n| --- |\n| left \\| right |',
+        query: 'left | right',
+        expected: 1,
+      },
+      {
+        name: 'escaped asterisk',
+        markdown: 'Literal \\*star\\* token',
+        query: '*star*',
+        expected: 0,
+      },
+      {
+        name: 'escaped asterisk single char',
+        markdown: 'Literal \\*star\\* token',
+        query: '*',
+        expected: 2,
+      },
+      {
+        name: 'LaTeX delimiter with plain text',
+        markdown: 'Formula \\(x + 1\\) next to plain_alpha',
+        query: 'plain_alpha',
+        expected: 1,
+      },
+      {
+        name: 'blockquote multi-line query bypasses pre-filter',
+        markdown: '> quote alpha line\n> quote beta line',
+        query: 'quote alpha line\nquote beta line',
+        expected: 1,
+      },
+      {
+        name: 'Unicode dotted I (\\u0130) does not falsely match ASCII i',
+        markdown: 'City \u0130stanbul',
+        query: 'i',
+        expected: 1,
+      },
+      {
+        name: 'Unicode dotted I (\\u0130) exact match',
+        markdown: 'City \u0130stanbul',
+        query: '\u0130',
+        expected: 1,
+      },
+      {
+        name: 'Unicode Kelvin sign (\\u212A) does not falsely match ASCII k',
+        markdown: 'Temp 300\u212A and key',
+        query: 'k',
+        expected: 1,
+      },
+      {
+        name: 'Unicode Kelvin sign (\\u212A) exact match',
+        markdown: 'Temp 300\u212A and key',
+        query: '\u212A',
+        expected: 1,
+      },
+      {
+        name: 'Unicode Kelvin sign query does not match ASCII K',
+        markdown: 'Keep calm and carry on',
+        query: '\u212A',
+        expected: 0,
+      },
+    ];
+
+    for (const tc of cases) {
+      const domCount = countRenderedMarkdownMarks(tc.markdown, tc.query);
+      expect(domCount, `${tc.name} DOM count`).toBe(tc.expected);
+      // Cold lookup
+      expect(countMarkdownOccurrences(tc.markdown, tc.query), `${tc.name} cold`).toBe(domCount);
+      // Warm cached lookup
+      expect(countMarkdownOccurrences(tc.markdown, tc.query), `${tc.name} cached`).toBe(domCount);
+    }
+  });
+
+  it('caches non-diff tool rawInput JSON serialization across queries while preserving command vs non-command parity', () => {
+    const readInput = {
+      path: 'src/cache-target.ts',
+      flag: 'TOOL_JSON_NEEDLE',
+      command: 'echo NOT_OMITTED_FOR_READ',
+    };
+    const bashInput = {
+      command: 'echo CMD_ONLY_NEEDLE',
+      cwd: '/tmp/CMD_EXTRA_NEEDLE',
+    };
+    const bashCommandOnlyInput = {
+      command: 'echo ONLY_SHELL_KEY',
+    };
+
+    const entries: SessionTreeEntry[] = [
+      {
+        id: 'read1',
+        parentId: null,
+        timestamp: '2026-12-26T00:01:00Z',
+        kind: 'tool_call',
+        harnessMode: 'auto',
+        toolName: 'read_file',
+        toolInput: readInput,
+        toolStatus: 'completed',
+      },
+      {
+        id: 'read1_res',
+        parentId: 'read1',
+        timestamp: '2026-12-26T00:01:01Z',
+        kind: 'tool_result',
+        harnessMode: 'auto',
+        toolName: 'read_file',
+        toolStatus: 'completed',
+        content: 'ok',
+      },
+      {
+        id: 'bash1',
+        parentId: 'read1_res',
+        timestamp: '2026-12-26T00:01:02Z',
+        kind: 'tool_call',
+        harnessMode: 'auto',
+        toolName: 'bash',
+        toolInput: bashInput,
+        toolStatus: 'completed',
+      },
+      {
+        id: 'bash1_res',
+        parentId: 'bash1',
+        timestamp: '2026-12-26T00:01:03Z',
+        kind: 'tool_result',
+        harnessMode: 'auto',
+        toolName: 'bash',
+        toolStatus: 'completed',
+        content: 'done',
+      },
+      {
+        id: 'bash2',
+        parentId: 'bash1_res',
+        timestamp: '2026-12-26T00:01:04Z',
+        kind: 'tool_call',
+        harnessMode: 'auto',
+        toolName: 'bash',
+        toolInput: bashCommandOnlyInput,
+        toolStatus: 'completed',
+      },
+      {
+        id: 'bash2_res',
+        parentId: 'bash2',
+        timestamp: '2026-12-26T00:01:05Z',
+        kind: 'tool_result',
+        harnessMode: 'auto',
+        toolName: 'bash',
+        toolStatus: 'completed',
+        content: 'done',
+      },
+    ];
+
+    const blocks = buildTimelineBlocks(entries);
+    const toolBlock = blocks[0];
+    expect(toolBlock?.kind).toBe('tool_group');
+    if (!toolBlock || toolBlock.kind !== 'tool_group') return;
+
+    const countToolMarks = (query: string, toolIndex: number) => {
+      const html = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(ToolGroupCard, {
+            blockId: toolBlock.id,
+            items: toolBlock.items,
+            defaultExpanded: true,
+            findQuery: query,
+            revealTarget: { token: toolIndex + 1, toolItemId: toolBlock.items[toolIndex]!.id, inThinking: false },
+          }),
+        ),
+      );
+      return (html.match(/<mark class="chat-find-mark">/g) ?? []).length;
+    };
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      expect(buildTimelineFindIndex(blocks, 'TOOL_JSON_NEEDLE', true).totalCount).toBe(1);
+      expect(buildTimelineFindIndex(blocks, 'NOT_OMITTED_FOR_READ', true).totalCount).toBe(1);
+      expect(buildTimelineFindIndex(blocks, 'CMD_EXTRA_NEEDLE', true).totalCount).toBe(1);
+      expect(buildTimelineFindIndex(blocks, 'ONLY_SHELL_KEY', true).totalCount).toBe(2);
+
+      // Only readInput and bashInput have non-empty `rest` objects; repeated queries reuse WeakMap cache
+      expect(stringifySpy).toHaveBeenCalledTimes(2);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(countToolMarks('TOOL_JSON_NEEDLE', 0)).toBe(1);
+    expect(countToolMarks('NOT_OMITTED_FOR_READ', 0)).toBe(1);
+    expect(countToolMarks('CMD_EXTRA_NEEDLE', 1)).toBe(1);
+    expect(countToolMarks('ONLY_SHELL_KEY', 2)).toBe(2);
+  });
+
+  it('skips non-matching Markdown via pre-filter and reuses cached segments across native and remote timelines', () => {
+    const hitMarkdown = 'Unique **hit-block-payload** containing `UNIQUE_PREFILTER_HIT_999` and EXTRA_CACHED_TOKEN.';
+    const remoteOnlyHit = 'Remote-only **segment** with `UNIQUE_PREFILTER_HIT_999` inside.';
+
+    const entries: SessionTreeEntry[] = Array.from({ length: 10 }, (_, idx) => ({
+      id: `a_${idx}`,
+      parentId: idx === 0 ? null : `a_${idx - 1}`,
+      timestamp: `2026-12-26T00:02:${String(idx).padStart(2, '0')}Z`,
+      kind: 'assistant' as const,
+      harnessMode: 'auto' as const,
+      content: idx === 4 ? hitMarkdown : `Unrelated native markdown block #${idx} with **bold** and \`code_${idx}\`.`,
+    }));
+    const blocks = buildTimelineBlocks(entries);
+
+    const visitSpy = vi.spyOn(markdownInlineParser, 'visitMarkdownHighlightSegments');
+    try {
+      // First query: 9 blocks skipped by raw pre-filter, only 1 block parsed
+      expect(buildTimelineFindIndex(blocks, 'UNIQUE_PREFILTER_HIT_999', true).totalCount).toBe(1);
+      expect(visitSpy).toHaveBeenCalledTimes(1);
+
+      // Repeated query and second query on same cached block: 0 new parses
+      expect(buildTimelineFindIndex(blocks, 'UNIQUE_PREFILTER_HIT_999', true).totalCount).toBe(1);
+      expect(buildTimelineFindIndex(blocks, 'EXTRA_CACHED_TOKEN', true).totalCount).toBe(1);
+      expect(visitSpy).toHaveBeenCalledTimes(1);
+
+      // Remote timeline shares countMarkdownOccurrences cache & pre-filter
+      const remoteTurns = [
+        {
+          blocks: buildTurnRenderBlocks(
+            [
+              ...Array.from({ length: 5 }, (_, idx) => ({
+                id: `rem_miss_${idx}`,
+                kind: 'assistant' as const,
+                text: `Unrelated remote turn #${idx} with *italic* text.`,
+              })),
+              { id: 'rem_shared', kind: 'assistant' as const, text: hitMarkdown },
+              { id: 'rem_new_hit', kind: 'assistant' as const, text: remoteOnlyHit },
+            ],
+            't_remote',
+            { showToolActivity: true, mergeAdjacentTools: true },
+          ),
+        },
+      ];
+
+      expect(
+        buildRemoteTimelineFindIndex(remoteTurns, 'UNIQUE_PREFILTER_HIT_999', {
+          showReasoning: true,
+          showToolActivity: true,
+        }).totalCount,
+      ).toBe(2);
+      // 5 remote misses skipped, rem_shared hit cache, only rem_new_hit parsed (+1 -> total 2)
+      expect(visitSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      visitSpy.mockRestore();
+    }
   });
 });

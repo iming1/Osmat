@@ -7,7 +7,7 @@ import type { MergedToolItem, TimelineBlock } from '../components/TimelineToolGr
 import { toolPreview } from '../components/ToolActivitySummary';
 import { visitMarkdownHighlightSegments } from '../components/markdownInlineParser';
 import { extractAllToolDiffs } from '../lib/universalDiffParser';
-import { countChatFindMatches } from './chatFindMatch';
+import { countChatFindMatches, hasChatFindMatch } from './chatFindMatch';
 
 export interface TimelineFindMatch {
   blockId: string;
@@ -42,12 +42,51 @@ export function countCaseInsensitiveOccurrences(text: string, query: string): nu
   return countChatFindMatches(text, query);
 }
 
-export function countMarkdownOccurrences(markdown: string, query: string): number {
-  if (!markdown || !query.trim()) return 0;
-  let count = 0;
+const MARKDOWN_SEGMENTS_CACHE_MAX = 4096;
+const markdownSegmentsCache = new Map<string, readonly string[]>();
+
+const toolRestJsonCache = new WeakMap<Record<string, unknown>, string | null>();
+const commandToolRestJsonCache = new WeakMap<Record<string, unknown>, string | null>();
+
+function getMarkdownHighlightSegments(markdown: string): readonly string[] {
+  const cached = markdownSegmentsCache.get(markdown);
+  if (cached !== undefined) return cached;
+  const segments: string[] = [];
   visitMarkdownHighlightSegments(markdown, (segment) => {
-    count += countCaseInsensitiveOccurrences(segment, query);
+    segments.push(segment);
   });
+  if (markdownSegmentsCache.size >= MARKDOWN_SEGMENTS_CACHE_MAX) {
+    const oldest = markdownSegmentsCache.keys().next().value;
+    if (oldest !== undefined) markdownSegmentsCache.delete(oldest);
+  }
+  markdownSegmentsCache.set(markdown, segments);
+  return segments;
+}
+
+function getSerializedToolRestJson(
+  rawInput: Record<string, unknown>,
+  commandKeyToOmit: 'command' | 'cmd' | undefined,
+): string | null {
+  const cache = commandKeyToOmit ? commandToolRestJsonCache : toolRestJsonCache;
+  const cached = cache.get(rawInput);
+  if (cached !== undefined) return cached;
+  const rest: Record<string, unknown> = { ...rawInput };
+  if (commandKeyToOmit) delete rest[commandKeyToOmit];
+  const serialized = Object.keys(rest).length > 0 ? JSON.stringify(rest, null, 2) : null;
+  cache.set(rawInput, serialized);
+  return serialized;
+}
+
+export function countMarkdownOccurrences(markdown: string, query: string): number {
+  const q = query.trim();
+  if (!markdown || !q) return 0;
+  if (!markdown.includes('\\') && !q.includes('\n') && !q.includes('\r') && !hasChatFindMatch(markdown, q)) {
+    return 0;
+  }
+  let count = 0;
+  for (const segment of getMarkdownHighlightSegments(markdown)) {
+    count += countCaseInsensitiveOccurrences(segment, q);
+  }
   return count;
 }
 
@@ -67,10 +106,12 @@ function collectToolItemOccurrenceCount(item: MergedToolItem, query: string): nu
       count += countCaseInsensitiveOccurrences(shell, query);
     }
     if (!hasDiff) {
-      const rest: Record<string, unknown> = { ...rawInput };
-      if (typeof shell === 'string') delete rest[commandKey];
-      if (Object.keys(rest).length > 0) {
-        count += countCaseInsensitiveOccurrences(JSON.stringify(rest, null, 2), query);
+      const serialized = getSerializedToolRestJson(
+        rawInput,
+        typeof shell === 'string' ? commandKey : undefined,
+      );
+      if (serialized !== null) {
+        count += countCaseInsensitiveOccurrences(serialized, query);
       }
     }
   }
