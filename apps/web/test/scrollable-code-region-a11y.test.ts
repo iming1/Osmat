@@ -489,7 +489,9 @@ describe('ScrollableCodeRegion focus-visible stylesheet rule', () => {
     const blockEnd = css.indexOf('}', ruleIdx);
     const ruleBody = css.slice(ruleIdx, blockEnd + 1);
     expect(ruleBody).toContain('overflow-x: visible');
+    expect(ruleBody).toContain('overflow-y: clip');
     expect(ruleBody).not.toContain('overflow-x: auto');
+    expect(ruleBody).not.toContain('overflow-y: hidden');
     expect(ruleBody).not.toContain('!important');
   });
 });
