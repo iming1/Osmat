@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Codex 会话身份交接（预览接管与候选会话连接解析）时阅读锚点、防抖草稿与输入框引用丢失的问题：`migrateScrollPosition` 新增可选 `transformAnchor` 回调并在 `migrateRemoteHubIdentityState` 中将 `::fromHubSessionId::` 重基为 `::toHubSessionId::`；`AgentHubComposerDock` 按作用域暴露 `flush`/`markMigrated` 交接句柄并防止 `useDraftPersistence` 延迟定时器或卸载清理回写旧键，同时新增 `migrateRemoteSessionQuotes`（保留非空目标引用、遵守 24 作用域上限并接入租户缓存清理）供 `resumeCandidate` 与 `changeSessionControl` 共用。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
