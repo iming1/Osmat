@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLATFORM_AUTH_EXPIRED_EVENT } from '../src/lib/platformGateway';
 import { DesktopRecordReader, DesktopStream, enqueueDesktopInput, guardDesktopStreamCallbacks } from '../src/lib/remoteDesktopStream';
 import type { RunnerDesktopInputPayload } from '../src/lib/remoteDesktopClient';
 
@@ -57,7 +58,10 @@ describe('desktop stream input queue', () => {
 });
 
 describe('desktop stream control path', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   const options = (signal: AbortSignal) => {
     const noop = () => undefined;
@@ -586,5 +590,109 @@ describe('desktop stream control path', () => {
     expect(raw.onStats).toHaveBeenCalledTimes(1);
     expect(raw.onInputError).toHaveBeenCalledTimes(1);
     expect(raw.onWindowLost).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails fast with 0 retries and dispatches PLATFORM_AUTH_EXPIRED_EVENT on GET 401 in gateway mode', async () => {
+    vi.stubEnv('VITE_OSMAT_PLATFORM_MODE', 'gateway');
+    const dispatched: string[] = [];
+    const page = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: (ev: Event) => {
+        dispatched.push(ev.type);
+        return true;
+      },
+    };
+    let fetchCalls = 0;
+    vi.stubGlobal('window', { ...page, setTimeout, clearTimeout, location: new URL('http://localhost/') });
+    vi.stubGlobal('document', { ...page, hidden: false });
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    vi.stubGlobal('VideoDecoder', class {});
+    vi.stubGlobal('EncodedVideoChunk', class {});
+    vi.stubGlobal('fetch', async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify({ error: 'unauthorized' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const onReconnecting = vi.fn();
+    const abort = new AbortController();
+    const outcome = await new DesktopStream({ ...options(abort.signal), onReconnecting }).run();
+
+    expect(outcome).toEqual({ kind: 'failed', code: 'auth_expired' });
+    expect(fetchCalls).toBe(1);
+    expect(dispatched).toEqual([PLATFORM_AUTH_EXPIRED_EVENT]);
+    expect(onReconnecting).not.toHaveBeenCalled();
+  });
+
+  it('fails fast with 0 retries and dispatches PLATFORM_AUTH_EXPIRED_EVENT on control POST 401 in gateway mode', async () => {
+    vi.stubEnv('VITE_OSMAT_PLATFORM_MODE', 'gateway');
+    const dispatched: string[] = [];
+    const methods: string[] = [];
+    const page = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: (ev: Event) => {
+        dispatched.push(ev.type);
+        return true;
+      },
+    };
+    vi.stubGlobal('window', { ...page, setTimeout, clearTimeout, location: new URL('http://localhost/') });
+    vi.stubGlobal('document', { ...page, hidden: false });
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    vi.stubGlobal('VideoDecoder', class {});
+    vi.stubGlobal('EncodedVideoChunk', class {});
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const method = init.method ?? 'GET';
+      methods.push(method);
+      if (method === 'POST') {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return openStream(init, wire(2, 1, 1_000, [1]));
+    });
+
+    const onReconnecting = vi.fn();
+    const abort = new AbortController();
+    const outcome = await new DesktopStream({ ...options(abort.signal), onReconnecting }).run();
+
+    expect(outcome).toEqual({ kind: 'failed', code: 'auth_expired' });
+    expect(methods).toEqual(['GET', 'POST']);
+    expect(dispatched).toEqual([PLATFORM_AUTH_EXPIRED_EVENT]);
+    expect(onReconnecting).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch PLATFORM_AUTH_EXPIRED_EVENT on 401 outside gateway mode while still failing fast', async () => {
+    vi.stubEnv('VITE_OSMAT_PLATFORM_MODE', '');
+    const dispatched: string[] = [];
+    const page = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: (ev: Event) => {
+        dispatched.push(ev.type);
+        return true;
+      },
+    };
+    let fetchCalls = 0;
+    vi.stubGlobal('window', { ...page, setTimeout, clearTimeout, location: new URL('http://localhost/') });
+    vi.stubGlobal('document', { ...page, hidden: false });
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    vi.stubGlobal('VideoDecoder', class {});
+    vi.stubGlobal('EncodedVideoChunk', class {});
+    vi.stubGlobal('fetch', async () => {
+      fetchCalls += 1;
+      return new Response('', { status: 401 });
+    });
+
+    const abort = new AbortController();
+    const outcome = await new DesktopStream(options(abort.signal)).run();
+
+    expect(outcome).toEqual({ kind: 'failed', code: 'auth_expired' });
+    expect(fetchCalls).toBe(1);
+    expect(dispatched).toEqual([]);
   });
 });

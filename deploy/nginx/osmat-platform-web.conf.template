@@ -200,6 +200,12 @@ server {
         proxy_send_timeout 86400s;
     }
 
+    location = /v3/remote/media {
+        proxy_pass ${GATEWAY_ORIGIN};
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
     location = /v3/remote/stream {
         proxy_pass ${GATEWAY_ORIGIN};
         proxy_buffering off;

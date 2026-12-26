@@ -5,7 +5,8 @@
  * explicit unsupported responses continue to return `unsupported: true`.
  * Author: Tanner
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLATFORM_AUTH_EXPIRED_EVENT } from '../src/lib/platformGateway';
 import {
   describeDesktopError,
   fetchRemoteRunnerSystemStatus,
@@ -16,6 +17,8 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function mockJsonResponse(body: unknown, status: number): void {
@@ -181,6 +184,67 @@ describe('remoteDesktopClient HTTP 404 business vs unsupported classification', 
       expect(describeDesktopError('device_not_found')).toContain('目标工作站不存在或已解绑');
       expect(describeDesktopError('DEVICE_NOT_FOUND')).toContain('目标工作站不存在或已解绑');
       expect(describeDesktopError('runner_not_found')).toContain('目标工作站执行器不存在或已解绑');
+    });
+  });
+
+  describe('HTTP 401 auth-expiry dispatch', () => {
+    it('dispatches PLATFORM_AUTH_EXPIRED_EVENT on HTTP 401 in gateway mode for desktop RPC and telemetry', async () => {
+      vi.stubEnv('VITE_OSMAT_PLATFORM_MODE', 'gateway');
+      const dispatched: string[] = [];
+      vi.stubGlobal('window', {
+        location: new URL('http://localhost/'),
+        dispatchEvent: (ev: Event) => {
+          dispatched.push(ev.type);
+          return true;
+        },
+      });
+
+      mockJsonResponse({ ok: false, error: 'unauthorized' }, 401);
+      const rpcRes = await fetchRunnerDesktopScreenInfo('ws-auth');
+      expect(rpcRes.ok).toBe(false);
+      expect(rpcRes.status).toBe(401);
+      expect(rpcRes.unsupported).toBe(false);
+      expect(rpcRes.errorCode).toBe('unauthorized');
+
+      globalThis.fetch = (async () => new Response('', { status: 401 })) as typeof fetch;
+      const rpcEmptyRes = await fetchRunnerDesktopScreenInfo('ws-auth');
+      expect(rpcEmptyRes.ok).toBe(false);
+      expect(rpcEmptyRes.status).toBe(401);
+      expect(rpcEmptyRes.error).toContain('HTTP 401');
+
+      globalThis.fetch = (async () => new Response('', { status: 401 })) as typeof fetch;
+      const sysRes = await fetchRemoteRunnerSystemStatus('ws-auth');
+      expect(sysRes.ok).toBe(false);
+      expect(sysRes.snapshot).toBeNull();
+      expect(sysRes.unsupported).toBe(false);
+      expect(sysRes.error).toContain('HTTP 401');
+
+      expect(dispatched).toEqual([
+        PLATFORM_AUTH_EXPIRED_EVENT,
+        PLATFORM_AUTH_EXPIRED_EVENT,
+        PLATFORM_AUTH_EXPIRED_EVENT,
+      ]);
+    });
+
+    it('keeps non-gateway mode as a no-op for PLATFORM_AUTH_EXPIRED_EVENT on HTTP 401', async () => {
+      vi.stubEnv('VITE_OSMAT_PLATFORM_MODE', '');
+      const dispatched: string[] = [];
+      vi.stubGlobal('window', {
+        location: new URL('http://localhost/'),
+        dispatchEvent: (ev: Event) => {
+          dispatched.push(ev.type);
+          return true;
+        },
+      });
+
+      mockJsonResponse({ ok: false, error: 'unauthorized' }, 401);
+      const rpcRes = await fetchRunnerDesktopScreenInfo('ws-local');
+      expect(rpcRes.ok).toBe(false);
+      expect(rpcRes.status).toBe(401);
+
+      const sysRes = await fetchRemoteRunnerSystemStatus('ws-local');
+      expect(sysRes.ok).toBe(false);
+      expect(dispatched).toEqual([]);
     });
   });
 });
