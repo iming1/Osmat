@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
