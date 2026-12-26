@@ -120,25 +120,49 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         sock.getOutputStream().flush()
     }
 
+    private class MockUpstream(
+        private val server: ServerSocket,
+        private val thread: Thread,
+        private val stopLatch: CountDownLatch,
+        val error: AtomicReference<Throwable?>,
+    ) : AutoCloseable {
+        val port: Int get() = server.localPort
+        override fun close() {
+            stopLatch.countDown()
+            runCatching { server.close() }
+            thread.join(1_000)
+        }
+    }
+
     private fun startMockServer(
-        stopLatch: CountDownLatch,
         handler: (Socket, RawReq, Int) -> Unit,
-    ): Pair<ServerSocket, Thread> {
+    ): MockUpstream {
+        val stopLatch = CountDownLatch(1)
+        val readyLatch = CountDownLatch(1)
+        val errorRef = AtomicReference<Throwable?>(null)
         val count = AtomicInteger(0)
         val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
         val thread = Thread {
+            readyLatch.countDown()
             while (!server.isClosed && stopLatch.count > 0) {
                 val sock = runCatching { server.accept() }.getOrNull() ?: break
                 val idx = count.incrementAndGet()
                 Thread {
                     sock.use {
                         val req = runCatching { readHttpRequest(it) }.getOrNull() ?: return@use
-                        handler(it, req, idx)
+                        try {
+                            handler(it, req, idx)
+                        } catch (t: Throwable) {
+                            if (stopLatch.count > 0 && !server.isClosed) {
+                                errorRef.compareAndSet(null, t)
+                            }
+                        }
                     }
                 }.apply { isDaemon = true; start() }
             }
         }.apply { isDaemon = true; start() }
-        return server to thread
+        assertTrue("Synthetic upstream server should become ready", readyLatch.await(3, TimeUnit.SECONDS))
+        return MockUpstream(server, thread, stopLatch, errorRef)
     }
 
     private data class LoopbackResp(
@@ -179,14 +203,13 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
 
     @Test
     fun nativeKeepAliveStreamHonors429RetryAfterDespiteMidStreamSignalWake() {
-        val stopLatch = CountDownLatch(1)
         val firstReqArrived = CountDownLatch(1)
         val releaseFirstResp = CountDownLatch(1)
         val secondReqArrived = CountDownLatch(1)
         val firstRespSentAtMs = AtomicLong(0L)
         val secondReqAtMs = AtomicLong(0L)
 
-        val (server, serverThread) = startMockServer(stopLatch) { sock, _, idx ->
+        val upstream = startMockServer { sock, _, idx ->
             if (idx == 1) {
                 firstReqArrived.countDown()
                 releaseFirstResp.await(3, TimeUnit.SECONDS)
@@ -212,7 +235,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         }
 
         val (dir, store) = newStore("osmat-sse-wake-429")
-        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-429")
+        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${upstream.port}", token = "tok-429")
         val stream = NativeAgentHubKeepAliveStream(
             configStore = store,
             agentHubClient = AgentHubGatewayClient(store),
@@ -222,37 +245,35 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         )
         try {
             stream.start()
-            assertTrue("First SSE request should reach upstream", firstReqArrived.await(3, TimeUnit.SECONDS))
+            assertTrue("First SSE request should reach upstream (err=${upstream.error.get()})", firstReqArrived.await(3, TimeUnit.SECONDS))
             // Fire mid-stream signalWake() while upstream 429 response is still in flight.
             stream.setScreenInteractive(false)
             stream.setScreenInteractive(true)
             releaseFirstResp.countDown()
 
-            assertTrue("Second SSE attempt should eventually fire", secondReqArrived.await(4, TimeUnit.SECONDS))
+            assertTrue("Second SSE attempt should eventually fire (err=${upstream.error.get()})", secondReqArrived.await(4, TimeUnit.SECONDS))
             val elapsedMs = secondReqAtMs.get() - firstRespSentAtMs.get()
             assertTrue(
                 "Mid-stream signalWake() must not collapse 429 Retry-After=1s to 0ms (elapsed=${elapsedMs}ms)",
                 elapsedMs >= 750L,
             )
+            assertNull("Unexpected upstream handler error", upstream.error.get())
         } finally {
             stream.close()
-            stopLatch.countDown()
-            runCatching { server.close() }
-            serverThread.join(1_000)
+            upstream.close()
             dir.deleteRecursively()
         }
     }
 
     @Test
     fun mobileNodeRelayHonors429RetryAfterDespiteMidStreamWake() {
-        val stopLatch = CountDownLatch(1)
         val firstHbArrived = CountDownLatch(1)
         val releaseFirstHb = CountDownLatch(1)
         val secondHbArrived = CountDownLatch(1)
         val firstHbSentAtMs = AtomicLong(0L)
         val secondHbAtMs = AtomicLong(0L)
 
-        val (server, serverThread) = startMockServer(stopLatch) { sock, req, _ ->
+        val upstream = startMockServer { sock, req, _ ->
             if (req.path == "/v3/remote/mobile-nodes/heartbeat") {
                 if (firstHbArrived.count > 0) {
                     firstHbArrived.countDown()
@@ -282,7 +303,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         }
 
         val (dir, store) = newStore("osmat-relay-wake-429")
-        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-relay")
+        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${upstream.port}", token = "tok-relay")
         val bridge = AndroidCrossDeviceBridge(
             context = null,
             configStore = store,
@@ -294,22 +315,21 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         bridge.updateConfig(buildJsonObject { put("allowRemoteDeviceControl", true) })
         try {
             bridge.startMobileNodeRelay()
-            assertTrue("First heartbeat should reach upstream", firstHbArrived.await(3, TimeUnit.SECONDS))
+            assertTrue("First heartbeat should reach upstream (err=${upstream.error.get()})", firstHbArrived.await(3, TimeUnit.SECONDS))
             // Fire mid-request wakeRelay() while heartbeat 429 response is still in flight.
             bridge.wakeRelay()
             releaseFirstHb.countDown()
 
-            assertTrue("Second heartbeat should arrive after Retry-After", secondHbArrived.await(4, TimeUnit.SECONDS))
+            assertTrue("Second heartbeat should arrive after Retry-After (err=${upstream.error.get()})", secondHbArrived.await(4, TimeUnit.SECONDS))
             val elapsedMs = secondHbAtMs.get() - firstHbSentAtMs.get()
             assertTrue(
                 "Mid-request wake() must not collapse relay 429 Retry-After=1s to 0ms (elapsed=${elapsedMs}ms)",
                 elapsedMs >= 750L,
             )
+            assertNull("Unexpected upstream handler error", upstream.error.get())
         } finally {
             bridge.close()
-            stopLatch.countDown()
-            runCatching { server.close() }
-            serverThread.join(1_000)
+            upstream.close()
             dir.deleteRecursively()
         }
     }
@@ -321,24 +341,27 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         assertEquals(1L, NativeAgentHubStreamPolicy.remainingCooldownSeconds(1_000_000_001L, nowNanos = 1_000_000_000L))
         assertEquals(5L, NativeAgentHubStreamPolicy.remainingCooldownSeconds(5_500_000_000L, nowNanos = 1_000_000_000L))
 
-        val stopLatch = CountDownLatch(1)
         val upstreamStreamHits = AtomicInteger(0)
-        val (server, serverThread) = startMockServer(stopLatch) { sock, req, _ ->
+        val upstreamStreamArrived = CountDownLatch(1)
+        val upstream429Sent = CountDownLatch(1)
+        val upstream = startMockServer { sock, req, _ ->
             if (req.path.startsWith("/v3/remote/stream")) {
                 upstreamStreamHits.incrementAndGet()
+                upstreamStreamArrived.countDown()
                 writeHttpResponse(
                     sock,
                     429,
                     """{"ok":false,"error":"rate_limited"}""",
                     mapOf("Retry-After" to "5"),
                 )
+                upstream429Sent.countDown()
             } else {
                 writeHttpResponse(sock, 200, """{"ok":true}""")
             }
         }
 
         val (dir, store) = newStore("osmat-loopback-cooldown")
-        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-cool")
+        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${upstream.port}", token = "tok-cool")
         val loopbackToken = "loop-cool-token"
         LoopbackControlServer(
             requestedPort = 0,
@@ -350,8 +373,16 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
                 val port = loopback.start()
                 loopback.startNativeKeepAliveStream()
                 assertTrue(
-                    "Native keepalive stream should enter active cooldown after upstream 429",
-                    waitUntil(3_000L) { loopback.nativeAgentHubStream.activeCooldownRetryAfterSeconds() != null },
+                    "Native keepalive stream should reach synthetic upstream (upstreamErr=${upstream.error.get()})",
+                    upstreamStreamArrived.await(5, TimeUnit.SECONDS),
+                )
+                assertTrue(
+                    "Synthetic upstream should finish writing 429 response (upstreamErr=${upstream.error.get()})",
+                    upstream429Sent.await(5, TimeUnit.SECONDS),
+                )
+                assertTrue(
+                    "Native keepalive stream should enter active cooldown after upstream 429 (hits=${upstreamStreamHits.get()}, upstreamErr=${upstream.error.get()})",
+                    waitUntil(5_000L) { loopback.nativeAgentHubStream.activeCooldownRetryAfterSeconds() != null },
                 )
                 val hitsBeforeClient = upstreamStreamHits.get()
                 val resp = callLoopback(port, loopbackToken, "GET", "/v3/remote/stream")
@@ -364,10 +395,9 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
                     hitsBeforeClient,
                     upstreamStreamHits.get(),
                 )
+                assertNull("Unexpected upstream handler error", upstream.error.get())
             } finally {
-                stopLatch.countDown()
-                runCatching { server.close() }
-                serverThread.join(1_000)
+                upstream.close()
                 dir.deleteRecursively()
             }
         }
@@ -375,11 +405,10 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
 
     @Test
     fun postConfigAccountSwitchBumpsLoginSequenceAndFencesInFlightLogin() {
-        val stopLatch = CountDownLatch(1)
         val loginAReachedUpstream = CountDownLatch(1)
         val releaseLoginA = CountDownLatch(1)
 
-        val (server, serverThread) = startMockServer(stopLatch) { sock, req, _ ->
+        val upstream = startMockServer { sock, req, _ ->
             if (req.method == "POST" && req.path == "/v1/auth/login") {
                 loginAReachedUpstream.countDown()
                 releaseLoginA.await(4, TimeUnit.SECONDS)
@@ -395,7 +424,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         }
 
         val (dir, store) = newStore("osmat-config-login-fence")
-        val baseUrl = "http://127.0.0.1:${server.localPort}"
+        val baseUrl = "http://127.0.0.1:${upstream.port}"
         store.saveAgentHubConfig(baseUrl = baseUrl, token = "tok-initial")
         val loopbackToken = "loop-fence-token"
         LoopbackControlServer(
@@ -407,20 +436,32 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
             try {
                 val port = loopback.start()
                 val loginARespRef = AtomicReference<LoopbackResp?>()
+                val loginAThreadError = AtomicReference<Throwable?>()
+                val loginAThreadStarted = CountDownLatch(1)
                 val loginADone = CountDownLatch(1)
                 Thread {
-                    val res = callLoopback(
-                        port,
-                        loopbackToken,
-                        "POST",
-                        "/v1/agenthub/login",
-                        """{"baseUrl":"$baseUrl","email":"alice@example.com","password":"pw-a"}""",
-                    )
-                    loginARespRef.set(res)
-                    loginADone.countDown()
+                    loginAThreadStarted.countDown()
+                    try {
+                        val res = callLoopback(
+                            port,
+                            loopbackToken,
+                            "POST",
+                            "/v1/agenthub/login",
+                            """{"baseUrl":"$baseUrl","email":"alice@example.com","password":"pw-a"}""",
+                        )
+                        loginARespRef.set(res)
+                    } catch (t: Throwable) {
+                        loginAThreadError.set(t)
+                    } finally {
+                        loginADone.countDown()
+                    }
                 }.apply { isDaemon = true; start() }
 
-                assertTrue("Account A login should reach upstream", loginAReachedUpstream.await(3, TimeUnit.SECONDS))
+                assertTrue("Account A login worker thread should start", loginAThreadStarted.await(3, TimeUnit.SECONDS))
+                assertTrue(
+                    "Account A login should reach upstream (loginResp=${loginARespRef.get()}, threadErr=${loginAThreadError.get()}, upstreamErr=${upstream.error.get()})",
+                    loginAReachedUpstream.await(5, TimeUnit.SECONDS),
+                )
 
                 val cfgResp = callLoopback(
                     port,
@@ -433,7 +474,12 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
                 assertEquals("tok-account-b", store.getAgentHubConfig().token)
 
                 releaseLoginA.countDown()
-                assertTrue("Account A login should finish", loginADone.await(4, TimeUnit.SECONDS))
+                assertTrue(
+                    "Account A login should finish (threadErr=${loginAThreadError.get()}, upstreamErr=${upstream.error.get()})",
+                    loginADone.await(5, TimeUnit.SECONDS),
+                )
+                assertNull("Account A login background thread threw an exception", loginAThreadError.get())
+                assertNull("Unexpected upstream handler error", upstream.error.get())
 
                 val loginAResp = loginARespRef.get()
                 assertNotNull(loginAResp)
@@ -444,9 +490,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
                 assertEquals("", finalCfg.cookie)
             } finally {
                 releaseLoginA.countDown()
-                stopLatch.countDown()
-                runCatching { server.close() }
-                serverThread.join(1_000)
+                upstream.close()
                 dir.deleteRecursively()
             }
         }
@@ -469,10 +513,9 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         assertNotEquals("Different account generations must produce distinct flight keys", keyT0A0, keyT0A1)
         assertNotEquals("Different transport vs account generations must produce distinct keys", keyT1A0, keyT0A1)
 
-        val stopLatch = CountDownLatch(1)
         val firstGetReached = CountDownLatch(1)
         val releaseFirstGet = CountDownLatch(1)
-        val (server, serverThread) = startMockServer(stopLatch) { sock, _, idx ->
+        val upstream = startMockServer { sock, _, idx ->
             if (idx == 1) {
                 firstGetReached.countDown()
                 releaseFirstGet.await(3, TimeUnit.SECONDS)
@@ -483,17 +526,26 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         }
 
         val (dir, store) = newStore("osmat-flight-key-handover")
-        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-handover")
+        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${upstream.port}", token = "tok-handover")
         val client = AgentHubGatewayClient(store)
         try {
             val firstResRef = AtomicReference<AgentHubGatewayClient.GatewayCallResult?>()
+            val firstErrRef = AtomicReference<Throwable?>()
             val firstDone = CountDownLatch(1)
             Thread {
-                firstResRef.set(client.proxyJson("GET", "/v3/remote/sessions", null))
-                firstDone.countDown()
+                try {
+                    firstResRef.set(client.proxyJson("GET", "/v3/remote/sessions", null))
+                } catch (t: Throwable) {
+                    firstErrRef.set(t)
+                } finally {
+                    firstDone.countDown()
+                }
             }.apply { isDaemon = true; start() }
 
-            assertTrue("Pre-handover GET should reach upstream", firstGetReached.await(3, TimeUnit.SECONDS))
+            assertTrue(
+                "Pre-handover GET should reach upstream (err=${firstErrRef.get()}, upstreamErr=${upstream.error.get()})",
+                firstGetReached.await(3, TimeUnit.SECONDS),
+            )
             client.invalidateActiveTransport(accountSwitch = false)
 
             val freshRes = client.proxyJson("GET", "/v3/remote/sessions", null)
@@ -503,22 +555,21 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
 
             releaseFirstGet.countDown()
             assertTrue("Pre-handover GET should complete", firstDone.await(3, TimeUnit.SECONDS))
+            assertNull("Pre-handover GET background thread threw an exception", firstErrRef.get())
+            assertNull("Unexpected upstream handler error", upstream.error.get())
             val firstRes = firstResRef.get()
             assertNotNull(firstRes)
             assertEquals(499, firstRes!!.status)
             assertTrue(firstRes.bodyJson.contains("CLIENT_ABORTED"))
         } finally {
             releaseFirstGet.countDown()
-            stopLatch.countDown()
-            runCatching { server.close() }
-            serverThread.join(1_000)
+            upstream.close()
             dir.deleteRecursively()
         }
     }
 
     @Test
     fun crossDeviceRoutesPropagateUpstreamStatusesAndRetryAfterAndShortCircuitMobileNodes() {
-        val stopLatch = CountDownLatch(1)
         val sessionsStatus = AtomicInteger(401)
         val sessionsRetryAfter = AtomicReference<String?>(null)
         val mobileNodesCalls = AtomicInteger(0)
@@ -527,7 +578,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         val rcStatus = AtomicInteger(429)
         val rcRetryAfter = AtomicReference<String?>("7")
 
-        val (server, serverThread) = startMockServer(stopLatch) { sock, req, _ ->
+        val upstream = startMockServer { sock, req, _ ->
             when {
                 req.path == "/v3/remote/sessions" -> {
                     val st = sessionsStatus.get()
@@ -556,7 +607,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         }
 
         val (dir, store) = newStore("osmat-xdev-status-propagation")
-        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-xdev")
+        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${upstream.port}", token = "tok-xdev")
         val loopbackToken = "loop-xdev-token"
         LoopbackControlServer(
             requestedPort = 0,
@@ -651,10 +702,9 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
                 )
                 assertEquals(401, rc401.status)
                 assertNull(rc401.retryAfter)
+                assertNull("Unexpected upstream handler error", upstream.error.get())
             } finally {
-                stopLatch.countDown()
-                runCatching { server.close() }
-                serverThread.join(1_000)
+                upstream.close()
                 dir.deleteRecursively()
             }
         }
