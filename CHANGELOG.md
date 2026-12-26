@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复快照守卫（`apps/web/src/state/agentHubSnapshotGuard.ts`）将空输出 `running` 工具快照误判为已确认而清空实时流式 `outputDelta` 输出的问题：区分已完成工具（保留网关裁剪 `output: ""` 合法放行）与仍在运行且本地已累积非空流式输出的工具，在 SSE（`mergeStreamFrames`）与 HTTP/本机直连（`reconcileHistoryRefresh`）恢复路径均保留完整实时工具输出，补充回归测试 `apps/web/test/remote-history-tool-recovery.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
