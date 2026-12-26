@@ -3,7 +3,7 @@ import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset'
 import {
   parseSharedComposer, requestRemoteV3Json, type RemoteSessionInfo,
 } from '../lib/agenthubRemoteClient';
-import type { RemoteComposerChoice, SharedComposer } from '../lib/composerPermissions';
+import { isComposerPermission, type RemoteComposerChoice, type SharedComposer } from '../lib/composerPermissions';
 import { composerKey } from './composerPreferences';
 import { readLocalJson, writeLocalJson } from './productAndroidBridge';
 
@@ -166,7 +166,7 @@ function sanitizePatch(raw: unknown): Patch {
   if (typeof src.model === 'string') out.model = src.model;
   if (typeof src.custom === 'boolean') out.custom = src.custom;
   if (typeof src.effort === 'string') out.effort = src.effort;
-  if (src.permissionMode === 'auto' || src.permissionMode === 'bypassPermissions') {
+  if (isComposerPermission(src.permissionMode)) {
     out.permissionMode = src.permissionMode;
   }
   return out;

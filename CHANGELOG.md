@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复远程会话偏好同步丢弃 `strict`（严格模式）权限设置的问题：在 `apps/web/src/lib/composerPermissions.ts` 基于 `COMPOSER_PERMISSIONS` 导出单一事实源校验函数 `isComposerPermission`，并替换 `apps/web/src/state/remoteSessionPreferences.ts`（`sanitizePatch`）与 `apps/web/src/lib/agenthubRemoteClient.ts`（`parseSharedComposer`）中的硬编码白名单，确保 `strict` 权限在本地缓存、网关快照与跨设备同步中完整保留并兼容旧网关省略或非法字段，补充回归单测 `apps/web/test/remote-strict-permission-sync.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

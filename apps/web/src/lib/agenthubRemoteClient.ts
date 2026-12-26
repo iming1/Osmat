@@ -61,7 +61,7 @@ import {
   type GatewayState,
   type RemoteGatewayStatus,
 } from '../state/agentHubGatewayFeedback';
-import type { SharedComposer } from './composerPermissions';
+import { isComposerPermission, type SharedComposer } from './composerPermissions';
 
 export * from './agenthubRemoteFold';
 export type SnapshotBindingUpdate = CoreSnapshotBindingUpdate & {
@@ -146,7 +146,7 @@ export function parseSharedComposer(value: unknown): SharedComposer | null | und
     revision: raw.revision,
     ...(typeof raw.model === 'string' ? { model: raw.model, custom: raw.custom === true } : {}),
     ...(typeof raw.effort === 'string' ? { effort: raw.effort } : {}),
-    ...(raw.permissionMode === 'auto' || raw.permissionMode === 'bypassPermissions' ? { permissionMode: raw.permissionMode } : {}),
+    ...(isComposerPermission(raw.permissionMode) ? { permissionMode: raw.permissionMode } : {}),
   };
 }
 
