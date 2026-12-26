@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { preloadRemoteUsageSummary } from '../lib/agenthubInsightsCache';
+import { clearAgentHubInsightsCache, preloadRemoteUsageSummary } from '../lib/agenthubInsightsCache';
 import { enrichSessionsWithRunners, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { useDesktopPreviews } from './desktopPreviewActivity';
 import { syncControlPhaseForSession } from '../lib/codexControlView';
@@ -91,6 +91,7 @@ export function useAgentHubStore(params: {
     authGuardRef.current.setPaused(false);
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
+    clearAgentHubInsightsCache();
   });
   const draftScopeRef = useRef(draftScope); draftScopeRef.current = draftScope;
   const cached = initial.cache;
@@ -182,8 +183,8 @@ export function useAgentHubStore(params: {
   const preloader = useMemo(() => createRemotePreloader(historySource, bindRateLimitCooldown(rateLimitRef.current, endpointKey)), [endpointKey, historySource]);
   useEffect(() => preloader.clear, [preloader, endpointKey]);
 
-  const resetConnection = useCallback(() => {
-    resetRemoteConnectionCaches();
+  const resetConnection = useCallback((opts?: { preserveInsightsScope?: string }) => {
+    resetRemoteConnectionCaches(opts);
     resetRemoteComposerCapabilities();
     connectionEpochRef.current += 1;
     navigationEpochRef.current += 1;
@@ -322,7 +323,7 @@ export function useAgentHubStore(params: {
         });
       }
       if (!snap.gateway && nextRunners.some((r) => r.online)) {
-        preloadRemoteUsageSummary('7d');
+        preloadRemoteUsageSummary('7d', endpointKey);
       }
       const forceHello = opts?.forceHello === true;
       const needHelloIds = selectRunnersNeedingHello(nextRunners, helloTrackerRef.current, now, forceHello, pending);
@@ -465,7 +466,7 @@ export function useAgentHubStore(params: {
     const endpointSwitched = prevEndpointKeyRef.current !== endpointKey;
     if (endpointSwitched) {
       prevEndpointKeyRef.current = endpointKey;
-      resetConnection();
+      resetConnection({ preserveInsightsScope: endpointKey });
     } else if (!network.online || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey)) {
       if (network.online && activeTargetRef.current) {
         void refreshActiveHistory(false, { background: true });

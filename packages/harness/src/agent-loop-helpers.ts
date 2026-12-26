@@ -739,3 +739,34 @@ export function buildEarlyAbortedLoopResult(
     errorMessage: message,
   };
 }
+
+export function buildAdaptiveLoopResult(params: {
+  ok: boolean;
+  usedLiveWire: boolean;
+  protocolUsed: WireProtocol;
+  turnsExecuted: number;
+  resolvedModel: string;
+  resolvedProvider: string;
+  firstTtftMs?: number;
+  totalUsage: LiveAgentLoopResult['totalUsage'];
+  lastTurnUsage?: LiveAgentLoopResult['lastTurnUsage'];
+  entries: SessionTreeEntry[];
+  compactionsTriggered: number;
+  guardsTriggered: string[];
+  workspaceFilesModified: string[];
+  compiledPrompt: LiveAgentLoopResult['compiledPrompt'];
+  todos: TodoChecklistItem[];
+  checkpoints: LiveAgentLoopResult['checkpoints'];
+  memoryState: LiveAgentLoopResult['memoryState'];
+  pausedForApproval?: LiveAgentLoopResult['pausedForApproval'];
+  errorMessage?: string;
+}): LiveAgentLoopResult {
+  const { firstTtftMs, lastTurnUsage, pausedForApproval, errorMessage, ...rest } = params;
+  return {
+    ...rest,
+    ttftMs: firstTtftMs ?? 0,
+    ...(rest.turnsExecuted > 0 && lastTurnUsage ? { lastTurnUsage } : {}),
+    ...(pausedForApproval ? { pausedForApproval } : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+  };
+}

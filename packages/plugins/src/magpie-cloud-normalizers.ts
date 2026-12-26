@@ -432,7 +432,7 @@ export function summarizeUsageWindowFromSeries(
     map: Map<string, MagpieUsageBucket>,
     key: string,
     rawVal: unknown,
-  ) => {
+  ): number | null => {
     const bo = asObj(rawVal);
     const prev = map.get(key) ?? {
       key,
@@ -449,17 +449,16 @@ export function summarizeUsageWindowFromSeries(
     const cacheRead = asOptNum(bo.cache_read_tokens ?? bo.cacheReadTokens ?? bo.cache_read) ?? null;
     const cacheWrite = asOptNum(bo.cache_write_tokens ?? bo.cacheWriteTokens ?? bo.cache_write) ?? null;
     const bucketErrors = asOptNum(bo.errors);
+    const bucketTotal = resolveOptionalUsageTotalTokens(bo, input, output, cacheRead, cacheWrite, key);
     prev.requests = addOptionalMetric(prev.requests, asOptNum(bo.calls ?? bo.requests ?? bo.count) ?? null);
     prev.inputTokens = addOptionalMetric(prev.inputTokens, input);
     prev.outputTokens = addOptionalMetric(prev.outputTokens, output);
     prev.cacheReadTokens = addOptionalMetric(prev.cacheReadTokens, cacheRead);
-    prev.totalTokens = addOptionalMetric(
-      prev.totalTokens,
-      resolveOptionalUsageTotalTokens(bo, input, output, cacheRead, cacheWrite, key),
-    );
+    prev.totalTokens = addOptionalMetric(prev.totalTokens, bucketTotal);
     prev.costUsd = addOptionalMetric(prev.costUsd, asOptNum(bo.cost ?? bo.costUsd ?? bo.cost_usd) ?? null);
     if (bucketErrors !== undefined) prev.errors = (prev.errors ?? 0) + bucketErrors;
     map.set(key, prev);
+    return bucketTotal;
   };
 
   for (const item of selected) {
@@ -473,20 +472,27 @@ export function summarizeUsageWindowFromSeries(
     outputTokens = addOptionalMetric(outputTokens, bOutput);
     cacheReadTokens = addOptionalMetric(cacheReadTokens, bCacheRead);
     cacheWriteTokens = addOptionalMetric(cacheWriteTokens, bCacheWrite);
-    const entryHint = nonEmptyStr(eo.provider ?? eo.providerName ?? eo.model ?? rawUsage.provider ?? rawUsage.model) || undefined;
-    totalTokens = addOptionalMetric(
-      totalTokens,
-      resolveOptionalUsageTotalTokens(eo, bInput, bOutput, bCacheRead, bCacheWrite, entryHint),
-    );
     costUsd = addOptionalMetric(costUsd, asOptNum(eo.cost ?? eo.cost_usd ?? eo.costUsd) ?? null);
     errors = addOptionalMetric(errors, asOptNum(eo.errors) ?? null);
     const by = asObj(eo.by);
     const byMod = asObj(by.model);
     for (const [k, v] of Object.entries(byMod)) accumulateBucket(modelMap, k, v);
     const byProv = asObj(by.provider);
-    for (const [k, v] of Object.entries(byProv)) accumulateBucket(providerMap, k, v);
+    let itemProviderTotal: number | null = null;
+    for (const [k, v] of Object.entries(byProv)) {
+      itemProviderTotal = addOptionalMetric(itemProviderTotal, accumulateBucket(providerMap, k, v));
+    }
     const byAcc = asObj(by.account);
     for (const [k, v] of Object.entries(byAcc)) accumulateBucket(accountMap, k, v);
+    const explicitItemTotal = asOptNum(eo.total_tokens) ?? asOptNum(eo.totalTokens) ?? asOptNum(eo.tokens);
+    const entryHint = nonEmptyStr(eo.provider ?? eo.providerName ?? eo.model ?? rawUsage.provider ?? rawUsage.model) || undefined;
+    const itemTotal =
+      explicitItemTotal !== undefined
+        ? explicitItemTotal
+        : itemProviderTotal !== null
+          ? itemProviderTotal
+          : resolveOptionalUsageTotalTokens(eo, bInput, bOutput, bCacheRead, bCacheWrite, entryHint);
+    totalTokens = addOptionalMetric(totalTokens, itemTotal);
   }
 
   const byTokensDesc = (a: MagpieUsageBucket, b: MagpieUsageBucket) => (b.totalTokens ?? -1) - (a.totalTokens ?? -1);
@@ -532,7 +538,8 @@ export function normalizeUsageSummary(
   const cacheWrite = asOptNum(totals.cache_write_tokens) ?? asOptNum(totals.cacheWriteTokens) ?? asOptNum(totals.cache_write) ?? null;
   const summaryHint = nonEmptyStr(totals.provider ?? totals.providerName ?? totals.model ?? o.provider ?? o.providerName ?? o.model) || undefined;
   const requests = asOptNum(totals.requests) ?? asOptNum(totals.calls) ?? asOptNum(totals.count) ?? null;
-  const totalTokens = resolveOptionalUsageTotalTokens(totals, input, output, cacheRead, cacheWrite, summaryHint);
+  const explicitTotal = asOptNum(totals.total_tokens) ?? asOptNum(totals.totalTokens) ?? asOptNum(totals.tokens);
+  const fallbackTotalTokens = resolveOptionalUsageTotalTokens(totals, input, output, cacheRead, cacheWrite, summaryHint);
   const costUsd = asOptNum(totals.cost_usd) ?? asOptNum(totals.costUsd) ?? asOptNum(totals.cost) ?? null;
   const errors = asOptNum(totals.errors) ?? null;
   const hasExplicitTotals =
@@ -543,7 +550,7 @@ export function normalizeUsageSummary(
     output !== null ||
     cacheRead !== null ||
     cacheWrite !== null ||
-    totalTokens !== null ||
+    fallbackTotalTokens !== null ||
     costUsd !== null ||
     errors !== null;
   if (preferTopLevelTotals && !hasExplicitTotals) {
@@ -556,6 +563,19 @@ export function normalizeUsageSummary(
       };
     }
   }
+  const allByProvider = normalizeBucketList(o.by_provider ?? o.byProvider ?? o.providers);
+  let providerTotalSum: number | null = null;
+  if (explicitTotal === undefined && allByProvider.length > 0) {
+    for (const bucket of allByProvider) {
+      providerTotalSum = addOptionalMetric(providerTotalSum, bucket.totalTokens);
+    }
+  }
+  const totalTokens =
+    explicitTotal !== undefined
+      ? explicitTotal
+      : providerTotalSum !== null
+        ? providerTotalSum
+        : fallbackTotalTokens;
   return {
     ok: true,
     window,
@@ -568,7 +588,7 @@ export function normalizeUsageSummary(
     costUsd,
     errors,
     byModel: normalizeBucketList(o.by_model ?? o.byModel ?? o.models).slice(0, 24),
-    byProvider: normalizeBucketList(o.by_provider ?? o.byProvider ?? o.providers).slice(0, 24),
+    byProvider: allByProvider.slice(0, 24),
     byAccount: normalizeBucketList(o.by_account ?? o.byAccount ?? o.accounts).slice(0, 24),
   };
 }

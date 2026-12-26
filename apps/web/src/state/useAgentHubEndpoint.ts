@@ -129,11 +129,13 @@ export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpoi
   return { initial, endpointKey: String(revision), draftScope, writeCache };
 }
 
-export function resetRemoteConnectionCaches(): void {
+export function resetRemoteConnectionCaches(options?: { preserveInsightsScope?: string }): void {
   disconnectArchiveSync();
   resetDraftEndpointCapabilities();
   clearCachedRemoteSessionEvents();
-  clearAgentHubInsightsCache();
+  clearAgentHubInsightsCache(
+    options?.preserveInsightsScope !== undefined ? { exceptScope: options.preserveInsightsScope } : undefined,
+  );
   clearApprovalCommandAttempts();
   clearQuestionCommandAttempts();
   clearAllQuestionDrafts();

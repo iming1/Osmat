@@ -30,6 +30,7 @@ import {
 import { resolvePermissionPolicy } from './agent-loop-approval.js';
 import {
   ABORTED_LOOP_MESSAGE,
+  buildAdaptiveLoopResult,
   buildEarlyAbortedLoopResult,
   buildToolExchangeRecords,
   formatWirePromptContent,
@@ -355,26 +356,12 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
   const buildResult = (ok: boolean, usedLiveWire: boolean, errorMessage?: string, pausedForApproval?: LiveAgentLoopResult['pausedForApproval']): LiveAgentLoopResult => {
     branchSlot.finalize(entries, lastEntryId);
-    return {
-    ok,
-    usedLiveWire,
-    protocolUsed,
-    turnsExecuted,
-    resolvedModel,
-    resolvedProvider,
-    ttftMs: firstTtftMs ?? 0,
-    totalUsage,
-    entries,
-    compactionsTriggered,
-    guardsTriggered,
-    workspaceFilesModified,
-    compiledPrompt: activePrompt,
-    todos,
-    checkpoints,
-    memoryState: memoryStore.getState(),
-    ...(pausedForApproval ? { pausedForApproval } : {}),
-    ...(errorMessage ? { errorMessage } : {}),
-  };
+    return buildAdaptiveLoopResult({
+      ok, usedLiveWire, protocolUsed, turnsExecuted, resolvedModel, resolvedProvider,
+      firstTtftMs, totalUsage, lastTurnUsage, entries, compactionsTriggered,
+      guardsTriggered, workspaceFilesModified, compiledPrompt: activePrompt,
+      todos, checkpoints, memoryState: memoryStore.getState(), pausedForApproval, errorMessage,
+    });
   };
 
   const emitRunDone = (turns: number): void => {
