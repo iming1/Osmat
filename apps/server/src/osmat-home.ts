@@ -6,10 +6,10 @@
  * Author: Tanner
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { normalizeAutoApproveSettings, type AutoApproveSettings, type ExecutionPlane, type HarnessMode, type SkillCategory, type SkillDocument } from '@osmat/protocol';
 import { scanSkillContent } from '@osmat/harness';
 import {
@@ -18,6 +18,7 @@ import {
   type ProductSettings,
 } from './product-store-helpers.js';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
+import { isPathInsideRoot } from './workspace-path-guard.js';
 
 export interface OsmatConfigDiagnostic {
   code: string;
@@ -501,22 +502,25 @@ export function parseSkillMarkdownFile(
   };
 }
 
-function isRelativeSubpath(skillsRootReal: string, targetReal: string): boolean {
-  const rel = relative(skillsRootReal, targetReal);
-  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
-}
-
-function isWithinSkillsRoot(skillsRootReal: string, targetPath: string): boolean {
+function isWithinSkillsRoot(skillsRootReal: string, targetPath: string, rejectSymlink = false): boolean {
   try {
-    return isRelativeSubpath(skillsRootReal, realpathSync(targetPath));
+    if (rejectSymlink) {
+      const st = lstatSync(targetPath, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isFile()) return false;
+    }
+    return isPathInsideRoot(skillsRootReal, realpathSync.native(targetPath));
   } catch {
     return false;
   }
 }
 
-async function isWithinSkillsRootAsync(skillsRootReal: string, targetPath: string): Promise<boolean> {
+async function isWithinSkillsRootAsync(skillsRootReal: string, targetPath: string, rejectSymlink = false): Promise<boolean> {
   try {
-    return isRelativeSubpath(skillsRootReal, await realpath(targetPath));
+    if (rejectSymlink) {
+      const st = await lstat(targetPath);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+    }
+    return isPathInsideRoot(skillsRootReal, await realpath(targetPath));
   } catch {
     return false;
   }
@@ -528,14 +532,15 @@ interface DiskSkillCandidate {
   isNested: boolean;
 }
 
-function collectDiskSkillCandidates(skillsDir: string): { rootReal: string; candidates: DiskSkillCandidate[] } | null {
+function collectDiskSkillCandidates(skillsDir: string, source: 'global' | 'project' = 'global'): { rootReal: string; candidates: DiskSkillCandidate[] } | null {
   if (!skillsDir || !existsSync(skillsDir)) return null;
   let rootReal: string;
   try {
-    rootReal = realpathSync(skillsDir);
+    rootReal = realpathSync.native(skillsDir);
   } catch {
     return null;
   }
+  const strictProject = source === 'project';
   const candidates: DiskSkillCandidate[] = [];
   try {
     const entries = readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -543,12 +548,12 @@ function collectDiskSkillCandidates(skillsDir: string): { rootReal: string; cand
       if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue;
       if (ent.isFile() && ent.name.toLowerCase().endsWith('.md') && ent.name.toLowerCase() !== 'readme.md') {
         const filePath = join(skillsDir, ent.name);
-        if (isWithinSkillsRoot(rootReal, filePath)) {
+        if (isWithinSkillsRoot(rootReal, filePath, strictProject)) {
           candidates.push({ filePath, fallbackId: basename(ent.name, '.md'), isNested: false });
         }
       } else if (ent.isDirectory()) {
         const nested = join(skillsDir, ent.name, 'SKILL.md');
-        if (existsSync(nested) && isWithinSkillsRoot(rootReal, nested)) {
+        if (existsSync(nested) && isWithinSkillsRoot(rootReal, nested, strictProject)) {
           candidates.push({ filePath: nested, fallbackId: ent.name, isNested: true });
         }
       }
@@ -558,8 +563,8 @@ function collectDiskSkillCandidates(skillsDir: string): { rootReal: string; cand
 }
 
 /** Fast stat-only signature for detecting disk skill additions, edits, and deletions without reading file bodies. */
-export function computeDiskSkillsSignature(skillsDir: string): string {
-  const collected = collectDiskSkillCandidates(skillsDir);
+export function computeDiskSkillsSignature(skillsDir: string, source: 'global' | 'project' = 'global'): string {
+  const collected = collectDiskSkillCandidates(skillsDir, source);
   if (!collected || collected.candidates.length === 0) return 'empty';
   const parts: string[] = [];
   for (const cand of collected.candidates) {
@@ -574,6 +579,7 @@ export function computeDiskSkillsSignature(skillsDir: string): string {
 
 async function collectDiskSkillCandidatesAsync(
   skillsDir: string,
+  source: 'global' | 'project' = 'global',
 ): Promise<{ rootReal: string; candidates: DiskSkillCandidate[] } | null> {
   if (!skillsDir) return null;
   let rootReal: string;
@@ -582,6 +588,7 @@ async function collectDiskSkillCandidatesAsync(
   } catch {
     return null;
   }
+  const strictProject = source === 'project';
   const candidates: DiskSkillCandidate[] = [];
   try {
     const entries = (await readdir(skillsDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
@@ -589,12 +596,12 @@ async function collectDiskSkillCandidatesAsync(
       if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue;
       if (ent.isFile() && ent.name.toLowerCase().endsWith('.md') && ent.name.toLowerCase() !== 'readme.md') {
         const filePath = join(skillsDir, ent.name);
-        if (await isWithinSkillsRootAsync(rootReal, filePath)) {
+        if (await isWithinSkillsRootAsync(rootReal, filePath, strictProject)) {
           candidates.push({ filePath, fallbackId: basename(ent.name, '.md'), isNested: false });
         }
       } else if (ent.isDirectory()) {
         const nested = join(skillsDir, ent.name, 'SKILL.md');
-        if (await isWithinSkillsRootAsync(rootReal, nested)) {
+        if (await isWithinSkillsRootAsync(rootReal, nested, strictProject)) {
           candidates.push({ filePath: nested, fallbackId: ent.name, isNested: true });
         }
       }
@@ -604,8 +611,8 @@ async function collectDiskSkillCandidatesAsync(
 }
 
 /** Async stat-only signature for detecting disk skill additions, edits, and deletions without blocking the event loop. */
-export async function computeDiskSkillsSignatureAsync(skillsDir: string): Promise<string> {
-  const collected = await collectDiskSkillCandidatesAsync(skillsDir);
+export async function computeDiskSkillsSignatureAsync(skillsDir: string, source: 'global' | 'project' = 'global'): Promise<string> {
+  const collected = await collectDiskSkillCandidatesAsync(skillsDir, source);
   if (!collected || collected.candidates.length === 0) return 'empty';
   const parts: string[] = [];
   for (const cand of collected.candidates) {
@@ -670,7 +677,7 @@ export function loadDiskSkillsFromOsmatHome(
   skillsDir: string,
   source: 'global' | 'project' = 'global',
 ): SkillDocument[] {
-  const collected = collectDiskSkillCandidates(skillsDir);
+  const collected = collectDiskSkillCandidates(skillsDir, source);
   if (!collected) return [];
   const out: SkillDocument[] = [];
   const seen = new Set<string>();
@@ -693,7 +700,7 @@ export async function loadDiskSkillsFromOsmatHomeAsync(
   skillsDir: string,
   source: 'global' | 'project' = 'global',
 ): Promise<SkillDocument[]> {
-  const collected = await collectDiskSkillCandidatesAsync(skillsDir);
+  const collected = await collectDiskSkillCandidatesAsync(skillsDir, source);
   if (!collected) return [];
   const out: SkillDocument[] = [];
   const seen = new Set<string>();
