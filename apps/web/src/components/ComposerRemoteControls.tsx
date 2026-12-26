@@ -17,6 +17,7 @@ import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconCheck, IconClose, IconImage, IconPaperclip, IconSearch, IconSlash, IconSpark, IconStop } from './Icons';
 import { ComposerPermissionButton } from './ComposerToolbar';
 import { ModelVendorIcon } from './ModelVendorIcon';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 import { COMPOSER_PERMISSIONS, type ComposerPermission } from '../lib/composerPermissions';
 
 function navigateMenu(event: KeyboardEvent<HTMLDivElement>) {
@@ -309,12 +310,18 @@ function MemoryDraftItem({ root, isEn, insert }: { root?: string; isEn: boolean;
     setPreview(memory.text);
   }
   return <>
-    <button type="button" className="ah-composer-popover-item" role="menuitem" onClick={() => void load()}>
+    <button type="button" className="ah-composer-popover-item" onClick={() => void load()}>
       <IconSpark size={14} /><span>{status || label}</span>
     </button>
     {preview && <>
-      <div style={{ maxHeight: 140, overflow: 'auto', overflowWrap: 'anywhere', padding: 8 }}>{preview}</div>
-      <button type="button" className="ah-composer-popover-item" role="menuitem" onClick={() => insert(label + '\n' + preview)}>
+      <ScrollableCodeRegion
+        as="div"
+        aria-label={isEn ? `${label} preview` : `${label}预览`}
+        style={{ maxHeight: 140, overflow: 'auto', overflowWrap: 'anywhere', padding: 8 }}
+      >
+        {preview}
+      </ScrollableCodeRegion>
+      <button type="button" className="ah-composer-popover-item" onClick={() => insert(label + '\n' + preview)}>
         <IconCheck size={14} /><span>{isEn ? 'Insert into draft' : '插入当前草稿'}</span>
       </button>
     </>}
@@ -367,27 +374,27 @@ export function AgentHubComposerPopover({
     openPopover === 'attach' ? (
       <div
         ref={popoverRef}
+        tabIndex={-1}
         data-ah-composer-popover="attach"
         className="ah-composer-popover is-portaled"
-        role="menu"
-        onKeyDown={navigateMenu}
+        role="dialog"
         aria-label={isEn ? 'Attachments and commands' : '附件与快捷入口'}
         style={popoverStyle ?? fallbackPos}
       >
-        <button type="button" className="ah-composer-popover-item" role="menuitem" onClick={onUploadImages}>
+        <button type="button" className="ah-composer-popover-item" onClick={onUploadImages}>
           <IconImage size={14} />
           <span>{isEn ? 'Photos' : '照片'}</span>
         </button>
-        <button type="button" className="ah-composer-popover-item" role="menuitem" onClick={onUploadFiles}>
+        <button type="button" className="ah-composer-popover-item" onClick={onUploadFiles}>
           <IconPaperclip size={14} />
           <span>{isEn ? 'Upload files' : '上传文件'}</span>
         </button>
         {onInsertMemory && <MemoryDraftItem key={memoryWorkspace} root={memoryWorkspace} isEn={isEn} insert={onInsertMemory} />}
-        {onOpenSlash && <button type="button" className="ah-composer-popover-item" role="menuitem" onClick={onOpenSlash}>
+        {onOpenSlash && <button type="button" className="ah-composer-popover-item" onClick={onOpenSlash}>
           <IconSlash size={14} />
           <span>{isEn ? 'Native slash commands (/)' : '原生斜杠命令 (/)'}</span>
         </button>}
-        {onStop && <button type="button" className="ah-composer-popover-item" role="menuitem" onClick={() => { onClose(); onStop(); }}>
+        {onStop && <button type="button" className="ah-composer-popover-item" onClick={() => { onClose(); onStop(); }}>
           <IconStop size={14} />
           <span>{isEn ? 'Stop current task' : '停止当前任务'}</span>
         </button>}
