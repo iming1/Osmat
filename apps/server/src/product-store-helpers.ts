@@ -330,6 +330,31 @@ export function stripCheckpointBlobs(cp: FileCheckpointRecord): FileCheckpointRe
   return { ...cp, beforeContent: '', afterContent: '' };
 }
 
+export function pruneSessionCheckpoints(
+  checkpointsMeta: FileCheckpointRecord[],
+  checkpointsMetaById: Map<string, FileCheckpointRecord>,
+  memoryCheckpointBlobs: Map<string, { beforeContent: string; afterContent: string }>,
+  sessionId: string,
+  onRemoved?: (checkpointId: string) => void,
+): number {
+  let removed = 0;
+  let writeIdx = 0;
+  for (let i = 0; i < checkpointsMeta.length; i += 1) {
+    const cp = checkpointsMeta[i]!;
+    if (cp.sessionId === sessionId) {
+      checkpointsMetaById.delete(cp.checkpointId);
+      memoryCheckpointBlobs.delete(cp.checkpointId);
+      onRemoved?.(cp.checkpointId);
+      removed += 1;
+    } else {
+      checkpointsMeta[writeIdx] = cp;
+      writeIdx += 1;
+    }
+  }
+  if (removed > 0) checkpointsMeta.length = writeIdx;
+  return removed;
+}
+
 export function buildNewSessionRecord(
   input: CreateSessionInput,
   defaults: { workspaceLabel: string; settings: ProductSettings },
