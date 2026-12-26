@@ -211,8 +211,13 @@ export function ToolCodeSection({
       ? targetInSection - hiddenMatchCount
       : undefined;
 
+  const lastRevealKeyRef = useRef('');
+
   useEffect(() => {
     if (!output || !revealToken || !trimmedQuery || !tailWindow) return;
+    const revealKey = `${revealToken}:${targetInSection ?? ''}`;
+    const isNewReveal = revealKey !== lastRevealKeyRef.current;
+    if (isNewReveal) lastRevealKeyRef.current = revealKey;
     if (tailPaused && pausedStartOffset !== null) {
       const resolved = resolveAnchorForFindMatch(
         text,
@@ -244,6 +249,9 @@ export function ToolCodeSection({
         setTailPaused(true);
         setPausedStartOffset(nextWindow.startOffset);
       }
+    } else if (isNewReveal && isLive && (targetInSection === undefined || targetInSection >= 0)) {
+      setTailPaused(true);
+      setPausedStartOffset(tailWindow.startOffset);
     }
   }, [output, revealToken, targetInSection, trimmedQuery, text, visibleLines, isLive, tailPaused, pausedStartOffset, tailWindow]);
 

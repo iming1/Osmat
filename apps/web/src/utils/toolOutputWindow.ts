@@ -234,7 +234,7 @@ export function resolveAnchorForFindMatch(
   currentVisibleLines: number,
   targetMatchIndex?: number,
   batchSize = TOOL_OUTPUT_REVEAL_BATCH_LINES,
-): { nextStartOffset: number | null; nextVisibleLines: number; changed: boolean } {
+): { nextStartOffset: number; nextVisibleLines: number; changed: boolean } {
   const q = query.trim();
   if (!text || !q || (targetMatchIndex !== undefined && targetMatchIndex < 0)) {
     return { nextStartOffset: currentWindow.startOffset, nextVisibleLines: currentVisibleLines, changed: false };
@@ -273,18 +273,33 @@ export function resolveAnchorForFindMatch(
       visibleMatchCount += 1;
     });
     if (targetMatchIndex >= hiddenMatchCount + visibleMatchCount) {
-      const nextVisibleLines = resolveVisibleLinesForFindMatch(
-        text,
-        q,
-        currentVisibleLines,
-        targetMatchIndex,
-        batchSize,
-      );
-      return {
-        nextStartOffset: null,
-        nextVisibleLines,
-        changed: true,
-      };
+      const trailingTargetIndex = targetMatchIndex - (hiddenMatchCount + visibleMatchCount);
+      let trailingMatchCount = 0;
+      let trailingTargetOffset = -1;
+      const trailingSuffix = text.slice(currentWindow.endOffset);
+      forEachChatFindMatch(trailingSuffix, q, (start) => {
+        if (trailingMatchCount === trailingTargetIndex) {
+          trailingTargetOffset = currentWindow.endOffset + start;
+        }
+        trailingMatchCount += 1;
+      });
+      if (trailingTargetOffset >= 0) {
+        const nextVisibleLines = resolveVisibleLinesForFindMatch(
+          text,
+          q,
+          currentVisibleLines,
+          targetMatchIndex,
+          batchSize,
+        );
+        const nextWindow = sliceToolOutputTail(text, nextVisibleLines);
+        return {
+          nextStartOffset: nextWindow.startOffset,
+          nextVisibleLines,
+          changed:
+            nextWindow.startOffset !== currentWindow.startOffset ||
+            nextVisibleLines !== currentVisibleLines,
+        };
+      }
     }
   }
 

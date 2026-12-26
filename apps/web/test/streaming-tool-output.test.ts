@@ -199,7 +199,7 @@ describe('toolOutputWindow pure slicing and bounded find', () => {
     expect(resumed.visibleText.startsWith('line 251: ok\n')).toBe(true);
     expect(resumed.visibleText.endsWith('line 550: ok\n')).toBe(true);
 
-    // Find-in-Chat on a paused window steps earlier or unfreezes to trailing matches as needed.
+    // Find-in-Chat on a paused window steps earlier or anchors to the jumped trailing window.
     const findText = buildLines(550, (n) => (n === 50 || n === 520 ? `line ${n}: TARGET` : `line ${n}: ok`));
     const findAnchor = findText.indexOf('line 201: ok\n');
     const pausedFindWin = sliceToolOutputWindow(findText, DEFAULT_TOOL_OUTPUT_TAIL_LINES, findAnchor);
@@ -209,7 +209,24 @@ describe('toolOutputWindow pure slicing and bounded find', () => {
     expect(toEarlier.nextStartOffset).toBe(0);
     const toTrailing = resolveAnchorForFindMatch(findText, 'TARGET', pausedFindWin, DEFAULT_TOOL_OUTPUT_TAIL_LINES, 1, 100);
     expect(toTrailing.changed).toBe(true);
-    expect(toTrailing.nextStartOffset).toBeNull();
+    expect(toTrailing.nextStartOffset).toBe(findText.indexOf('line 251: ok\n'));
+    // Out-of-range target index does not jump.
+    expect(resolveAnchorForFindMatch(findText, 'TARGET', pausedFindWin, DEFAULT_TOOL_OUTPUT_TAIL_LINES, 9, 100).changed).toBe(false);
+
+    // Pause at 1–300 of 450 -> jump to match on line 450 (window 151–450) -> append to 500 stays frozen on 151–450.
+    const find450 = buildLines(450, (n) => (n === 450 ? 'line 450: END_HIT' : `line ${n}: ok`));
+    const paused1To300 = sliceToolOutputWindow(find450, DEFAULT_TOOL_OUTPUT_TAIL_LINES, 0);
+    const jumped = resolveAnchorForFindMatch(find450, 'END_HIT', paused1To300, DEFAULT_TOOL_OUTPUT_TAIL_LINES, 0);
+    expect(jumped).toEqual({
+      nextStartOffset: find450.indexOf('line 151: ok\n'),
+      nextVisibleLines: DEFAULT_TOOL_OUTPUT_TAIL_LINES,
+      changed: true,
+    });
+    const find500 = `${find450}${Array.from({ length: 50 }, (_, i) => `line ${451 + i}: ok\n`).join('')}`;
+    const afterAppend = sliceToolOutputWindow(find500, jumped.nextVisibleLines, jumped.nextStartOffset);
+    expect(afterAppend.visibleText.startsWith('line 151: ok\n')).toBe(true);
+    expect(afterAppend.visibleText.endsWith('line 450: END_HIT\n')).toBe(true);
+    expect(afterAppend.trailingHiddenLineCount).toBe(50);
 
     // Invalid (non-line-boundary) anchor safely falls back to tail slicing.
     const fallback = sliceToolOutputWindow(grown550, DEFAULT_TOOL_OUTPUT_TAIL_LINES, midTail.startOffset + 2);
@@ -650,6 +667,7 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
 
     expect(scrollFindMarkIntoHost(mark, host, 1)).toBe(true);
     expect(inner.scrollTop).toBe(530);
+    expect(isProgrammaticInnerScroll(inner as unknown as Element)).toBe(true);
     expect(host.scrollTop).toBe(0);
   });
 
@@ -676,14 +694,25 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
       return null;
     };
 
-    const renderSection = (text: string, isLive = true) => {
+    const renderSection = (
+      text: string,
+      opts?: { isLive?: boolean; findQuery?: string; revealToken?: number; revealMatchIndex?: number },
+    ) => {
       activeHarness = harness;
       harness.cursor = 0;
       harness.pendingEffects = [];
       let tree: ReactElement;
       try {
-        tree = ToolCodeSection({ label: 'Output', text, output: true, isLive, isEn: true });
-        // Bind preRef (first ref slot) to our mock <pre> before flushing effects.
+        tree = ToolCodeSection({
+          label: 'Output',
+          text,
+          output: true,
+          isLive: opts?.isLive ?? true,
+          isEn: true,
+          findQuery: opts?.findQuery,
+          revealToken: opts?.revealToken,
+          revealMatchIndex: opts?.revealMatchIndex,
+        });
         if (harness.refs[0]) harness.refs[0].current = preEl;
         for (const eff of harness.pendingEffects) {
           const prev = harness.effects[eff.index];
@@ -699,10 +728,14 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
       return tree;
     };
 
-    const readVisibleText = (tree: ReactElement): string => {
-      const region = findNode(tree, (el) => el.type === ScrollableCodeRegion);
-      return String(region?.props?.children ?? '');
+    const flattenText = (node: unknown): string => {
+      if (typeof node === 'string') return node;
+      if (Array.isArray(node)) return node.map(flattenText).join('');
+      if (node && typeof node === 'object') return flattenText((node as { props?: { children?: unknown } }).props?.children);
+      return '';
     };
+    const readVisibleText = (tree: ReactElement): string =>
+      flattenText(findNode(tree, (el) => el.type === ScrollableCodeRegion)?.props?.children);
 
     // 1. Initial live render with 300 lines: pinned to bottom.
     const tree300 = renderSection(buildLines(300));
@@ -716,32 +749,41 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
     (region300?.props?.onScroll as (e: unknown) => void)?.({ currentTarget: preEl });
 
     // 3. Stream appends to 301, 310, and 450 lines while paused: line 1 stays visible and window remains bounded.
-    for (const total of [301, 310, 450]) {
-      const pausedTree = renderSection(buildLines(total));
+    const lines450 = buildLines(450, (n) => (n === 450 ? 'line 450: END_HIT' : `line ${n}: ok`));
+    for (const sample of [buildLines(301), buildLines(310), lines450]) {
+      const pausedTree = renderSection(sample);
       const text = readVisibleText(pausedTree);
       expect(text.startsWith('line 1: ok\n')).toBe(true);
       expect(text.endsWith('line 300: ok\n')).toBe(true);
       expect(text).not.toContain('line 301: ok');
       expect(preEl.scrollTop).toBe(0);
-      const jumpBtn = findNode(
-        pausedTree,
-        (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn',
-      );
-      expect(jumpBtn).not.toBeNull();
     }
 
-    // 4. Clicking "Jump to latest" resumes tail-following to the newest 300 lines and pins scrollTop to bottom.
-    const paused450 = renderSection(buildLines(450));
-    const jumpBtn = findNode(
-      paused450,
-      (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn',
-    );
+    // 4. While paused on 1–300, Find-in-Chat navigates to line 450 -> window anchors at 151–450 and stays frozen on append to 500.
+    const findOpts = { findQuery: 'END_HIT', revealToken: 1, revealMatchIndex: 0 };
+    renderSection(lines450, findOpts);
+    const jumped450 = renderSection(lines450, findOpts);
+    expect(readVisibleText(jumped450).startsWith('line 151: ok\n')).toBe(true);
+    expect(readVisibleText(jumped450).endsWith('line 450: END_HIT\n')).toBe(true);
+    // Programmatic inner scroll to the bottom match does not unpause tailPaused.
+    markProgrammaticInnerScroll(preEl as unknown as Element, 940);
+    preEl.scrollTop = 940;
+    (findNode(jumped450, (el) => el.type === ScrollableCodeRegion)?.props?.onScroll as (e: unknown) => void)?.({ currentTarget: preEl });
+
+    const lines500 = `${lines450}${Array.from({ length: 50 }, (_, i) => `line ${451 + i}: ok\n`).join('')}`;
+    const afterAppend500 = renderSection(lines500, findOpts);
+    expect(readVisibleText(afterAppend500).startsWith('line 151: ok\n')).toBe(true);
+    expect(readVisibleText(afterAppend500).endsWith('line 450: END_HIT\n')).toBe(true);
+
+    // 5. Clicking "Jump to latest" resumes tail-following to 201–500 and pins scrollTop to bottom without re-pausing.
+    const jumpBtn = findNode(afterAppend500, (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn');
+    expect(jumpBtn).not.toBeNull();
     (jumpBtn?.props?.onClick as () => void)?.();
-    const resumedTree = renderSection(buildLines(450));
-    const resumedText = readVisibleText(resumedTree);
-    expect(resumedText.startsWith('line 151: ok\n')).toBe(true);
-    expect(resumedText.endsWith('line 450: ok\n')).toBe(true);
+    const resumedTree = renderSection(lines500, findOpts);
+    expect(readVisibleText(resumedTree).startsWith('line 201: ok\n')).toBe(true);
+    expect(readVisibleText(resumedTree).endsWith('line 500: ok\n')).toBe(true);
     expect(preEl.scrollTop).toBe(940);
+    expect(findNode(resumedTree, (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn')).toBeNull();
 
     for (const eff of harness.effects) eff?.cleanup?.();
   });

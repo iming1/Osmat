@@ -8,6 +8,7 @@ import { toolPreview } from '../components/ToolActivitySummary';
 import { visitMarkdownHighlightSegments } from '../components/markdownInlineParser';
 import { extractAllToolDiffs } from '../lib/universalDiffParser';
 import { countChatFindMatches } from './chatFindMatch';
+import { markProgrammaticInnerScroll } from './toolOutputWindow';
 
 export interface TimelineFindMatch {
   blockId: string;
@@ -296,7 +297,9 @@ export function scrollFindMarkIntoHost(
       const innerMaxTop = Math.max(0, inner.scrollHeight - inner.clientHeight);
       const topInInner = inner.scrollTop + (innerMarkRect.top - innerRect.top) / zoom;
       const centeredInner = topInInner - Math.max(0, (inner.clientHeight - innerMarkRect.height / zoom) / 2);
-      inner.scrollTop = Math.max(0, Math.min(Math.round(centeredInner), innerMaxTop));
+      const nextInnerTop = Math.max(0, Math.min(Math.round(centeredInner), innerMaxTop));
+      markProgrammaticInnerScroll(inner, nextInnerTop);
+      inner.scrollTop = nextInnerTop;
     }
   }
   const hostRect = host.getBoundingClientRect();
