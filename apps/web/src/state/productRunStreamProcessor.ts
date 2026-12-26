@@ -514,6 +514,13 @@ export function createRunStreamEventProcessor(
     } else if (ev.type === 'run_error') {
       resetToolSummaries();
       flushStreamDelta();
+      if (ev.usage) {
+        recordSessionRunUsage(ctx.sid, {
+          turnsExecuted: Math.max(1, ev.turn),
+          usage: ev.usage,
+          ...(ev.lastTurnUsage ? { lastTurnUsage: ev.lastTurnUsage } : {}),
+        });
+      }
       if (streamingRunRef.current?.sessionId === ctx.sid && streamingRunRef.current.activeTools.some((t) => t.status === 'running')) {
         updateRun((p) => ({
           ...p,
