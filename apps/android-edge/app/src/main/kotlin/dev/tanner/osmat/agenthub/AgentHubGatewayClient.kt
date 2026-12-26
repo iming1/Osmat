@@ -69,29 +69,12 @@ class AgentHubGatewayClient(
 
     internal fun activeSseStreamCount(): Int = activeSseConnections.activeCount
 
-    fun statusJson(): JsonObject {
-        val cfg = configStore.getAgentHubConfig()
-        val configured = cfg.baseUrl.isNotBlank()
-        if (!configured) {
-            return buildJsonObject {
-                put("ok", true)
-                put("configured", false)
-                put("connected", false)
-                put("baseUrl", "")
-                put("hasAuth", false)
-                put("code", "AGENTHUB_NOT_CONFIGURED")
-            }
+    fun statusJson(): JsonObject = statusProbeResult().body
+
+    internal fun statusProbeResult(): AgentHubStatusProbe.StatusProbeResult =
+        AgentHubStatusProbe.probe(configStore, json) { path, timeoutMs ->
+            proxyJson("GET", path, null, readTimeoutMs = timeoutMs, allowRetry = false)
         }
-        val probe = proxyJson("GET", "/v3/remote/sessions", null)
-        return buildJsonObject {
-            put("ok", true)
-            put("configured", true)
-            put("connected", probe.ok)
-            put("baseUrl", cfg.baseUrl)
-            put("hasAuth", cfg.token.isNotBlank() || cfg.cookie.isNotBlank())
-            put("statusCode", probe.status)
-        }
-    }
 
     fun login(
         baseUrlOverride: String? = null,
@@ -259,6 +242,7 @@ class AgentHubGatewayClient(
         readTimeoutMs: Int = READ_TIMEOUT_MS,
         isCancelled: (() -> Boolean)? = null,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
+        allowRetry: Boolean = true,
     ): GatewayCallResult {
         if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) return AgentHubHttpCancelSupport.clientAbortedResult(preSend = true)
         val requestAccountGen = accountGeneration.get()
@@ -301,8 +285,8 @@ class AgentHubGatewayClient(
             readTimeoutMs.coerceAtLeast(1_000)
         }
         val isLongPoll = querySuffix.contains("wait_ms=", ignoreCase = true)
-        val allowRetry = upperMethod == "GET" && !isLongPoll
-        val coalesce = allowRetry &&
+        val effectiveAllowRetry = allowRetry && upperMethod == "GET" && !isLongPoll
+        val coalesce = effectiveAllowRetry &&
             readTimeoutMs == READ_TIMEOUT_MS &&
             isCancelled == null &&
             onAbortableConnection == null &&
@@ -310,7 +294,7 @@ class AgentHubGatewayClient(
         if (!coalesce) {
             return executeProxyJson(
                 upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
-                effectiveReadTimeout, allowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
+                effectiveReadTimeout, effectiveAllowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
             )
         }
 
@@ -321,14 +305,14 @@ class AgentHubGatewayClient(
             return runCatching { existing.get() }.getOrElse {
                 executeProxyJson(
                     upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
-                    effectiveReadTimeout, allowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
+                    effectiveReadTimeout, effectiveAllowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
                 )
             }
         }
         return try {
             val result = executeProxyJson(
                 upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
-                effectiveReadTimeout, allowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
+                effectiveReadTimeout, effectiveAllowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
             )
             created.complete(result)
             result
@@ -377,7 +361,7 @@ class AgentHubGatewayClient(
                 conn = openConnection(targetUrl).apply {
                     requestMethod = upperMethod
                     instanceFollowRedirects = false
-                    connectTimeout = CONNECT_TIMEOUT_MS
+                    connectTimeout = minOf(CONNECT_TIMEOUT_MS, effectiveReadTimeout)
                     readTimeout = effectiveReadTimeout
                     setRequestProperty("Accept", "application/json")
                     if (attempt > 0) setRequestProperty("Connection", "close")
