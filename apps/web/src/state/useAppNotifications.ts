@@ -3,7 +3,7 @@
  * Dispatches approval & reply completion alerts for local sessions and AgentHub workstations.
  * Author: Tanner
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { OsmatLocale } from '../i18n/messages';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteFold';
 import { getAgentBrandMeta, isLiveWaitingExecutionState, isRemoteSessionRunning, isTerminalExecutionState } from '../lib/agenthubSessionTree';
@@ -11,6 +11,13 @@ import { collectCurrentTurnTools, extractLivePlanSteps, overlayToolLabel, resolv
 import { androidWorkBridge } from './notificationsBridge';
 import { questionKey } from './agentHubInterventions';
 import { peekRemoteSession } from './agentHubPreload';
+import {
+  buildServerHubFcmSyncKey,
+  getServerHubFcmReadyKey,
+  subscribeServerHubFcmReadiness,
+} from './androidPushSync';
+import { getActiveConnectionInfo } from './productApiClient';
+import { readAndroidFcmBridgeStatus } from './productConfigActions';
 import { approvalKey } from './useVisibleApprovals';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import type { OsmatNotificationPrefs } from './uiPreferences';
@@ -39,6 +46,7 @@ export function resolveWebViewAlertOwnership(params: {
   hasAndroidBridge: boolean;
   hasNativeTaskAlerts?: boolean;
   hasSyncRemoteWork?: boolean;
+  serverHubFcmReady?: boolean;
 }): WebViewAlertOwnership {
   const {
     connectionMode,
@@ -46,13 +54,29 @@ export function resolveWebViewAlertOwnership(params: {
     hasAndroidBridge,
     hasNativeTaskAlerts = hasAndroidBridge,
     hasSyncRemoteWork = false,
+    serverHubFcmReady = false,
   } = params;
   const standaloneNative = connectionMode === 'android-standalone' && hasNativeTaskAlerts;
-  const serverHubFcm = connectionMode === 'server-hub' && hasAndroidBridge && notifications.fcmEnabled !== false;
+  const serverHubFcm = connectionMode === 'server-hub' && hasAndroidBridge && serverHubFcmReady === true;
   return {
     localAlreadyHandled: standaloneNative || serverHubFcm,
     agentHubRemoteAlreadyHandled: hasSyncRemoteWork || (hasAndroidBridge && Boolean(notifications.agentHubFcmEnabled)),
   };
+}
+
+function evaluateServerHubFcmReady(params: {
+  connectionMode: ConnectionRuntimeMode;
+  serverFcmEnabled?: boolean;
+  localFcmEnabled?: boolean;
+  confirmedReadyKey: string;
+}): boolean {
+  if (params.connectionMode !== 'server-hub') return false;
+  if (params.serverFcmEnabled === false || params.localFcmEnabled === false) return false;
+  const androidFcm = readAndroidFcmBridgeStatus();
+  if (!androidFcm?.configured || !androidFcm.hasToken || !androidFcm.token) return false;
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub') return false;
+  return params.confirmedReadyKey === buildServerHubFcmSyncKey(conn.hubOrigin, androidFcm.token);
 }
 
 export function remoteWorkState(session: RemoteSessionInfo): string {
@@ -211,6 +235,17 @@ export function useAppNotifications(params: {
   const hasAndroidBridge = Boolean(bridge?.postAlertNotification || bridge?.setTaskAlerts);
   const hasNativeTaskAlerts = Boolean(bridge?.setTaskAlerts);
   const hasSyncRemoteWork = Boolean(bridge?.syncRemoteWork);
+  const confirmedHubFcmReadyKey = useSyncExternalStore(
+    subscribeServerHubFcmReadiness,
+    getServerHubFcmReadyKey,
+    getServerHubFcmReadyKey,
+  );
+  const serverHubFcmReady = evaluateServerHubFcmReady({
+    connectionMode: store.connectionMode,
+    serverFcmEnabled: store.settings?.fcmEnabled,
+    localFcmEnabled: notifications.fcmEnabled,
+    confirmedReadyKey: confirmedHubFcmReadyKey,
+  });
   const { localAlreadyHandled, agentHubRemoteAlreadyHandled } = useMemo(
     () =>
       resolveWebViewAlertOwnership({
@@ -219,8 +254,9 @@ export function useAppNotifications(params: {
         hasAndroidBridge,
         hasNativeTaskAlerts,
         hasSyncRemoteWork,
+        serverHubFcmReady,
       }),
-    [store.connectionMode, notifications.fcmEnabled, notifications.agentHubFcmEnabled, hasAndroidBridge, hasNativeTaskAlerts, hasSyncRemoteWork],
+    [store.connectionMode, notifications.agentHubFcmEnabled, hasAndroidBridge, hasNativeTaskAlerts, hasSyncRemoteWork, serverHubFcmReady],
   );
   const localNotifPrefs = useMemo(
     () => resolveLocalNotificationPrefs(store.connectionMode, notifications),

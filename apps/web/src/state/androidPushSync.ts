@@ -13,6 +13,7 @@ import type { ConnectionRuntimeMode } from '../types/product';
 import { androidWorkBridge } from './notificationsBridge';
 import { readNotificationPermissionState } from './uiPreferences';
 import { getActiveConnectionInfo } from './productApiClient';
+import { subscribeActiveConnectionInfo } from './productBootstrapConn';
 import {
   readAndroidFcmBridgeStatus,
   registerFcmDeviceToken,
@@ -101,6 +102,7 @@ export function waitForAndroidFcmToken(timeoutMs = 1_800): Promise<AndroidFcmBri
 }
 
 let lastAutoSyncedHubKey = '';
+let confirmedHubFcmReadyKey = '';
 let hubSyncInFlight: Promise<boolean> | null = null;
 let hubSyncInFlightKey = '';
 let hubSyncSeq = 0;
@@ -108,9 +110,45 @@ let lastAutoSyncedAgentHubKey = '';
 let agentHubSyncInFlight: Promise<boolean> | null = null;
 let agentHubSyncInFlightKey = '';
 let agentHubSyncSeq = 0;
+const serverHubFcmReadinessListeners = new Set<() => void>();
+
+function setConfirmedHubFcmReadyKey(nextKey: string): void {
+  if (confirmedHubFcmReadyKey === nextKey) return;
+  confirmedHubFcmReadyKey = nextKey;
+  for (const listener of serverHubFcmReadinessListeners) listener();
+}
+
+export function buildServerHubFcmSyncKey(hubOrigin: string | undefined, token: string | undefined): string {
+  const cleanToken = (token ?? '').trim();
+  return cleanToken ? `${hubOrigin || ''}|${cleanToken}` : '';
+}
+
+export function getServerHubFcmReadyKey(): string {
+  return confirmedHubFcmReadyKey;
+}
+
+export function isServerHubFcmRegistrationReady(hubOrigin: string | undefined, token: string | undefined): boolean {
+  const key = buildServerHubFcmSyncKey(hubOrigin, token);
+  return Boolean(key) && confirmedHubFcmReadyKey === key;
+}
+
+export function subscribeServerHubFcmReadiness(listener: () => void): () => void {
+  serverHubFcmReadinessListeners.add(listener);
+  return () => {
+    serverHubFcmReadinessListeners.delete(listener);
+  };
+}
+
+subscribeActiveConnectionInfo((next) => {
+  if (!confirmedHubFcmReadyKey) return;
+  if (next.mode !== 'server-hub' || !confirmedHubFcmReadyKey.startsWith(`${next.hubOrigin || ''}|`)) {
+    setConfirmedHubFcmReadyKey('');
+  }
+});
 
 export function resetAndroidPushSyncCacheForTest(): void {
   lastAutoSyncedHubKey = '';
+  confirmedHubFcmReadyKey = '';
   hubSyncInFlight = null;
   hubSyncInFlightKey = '';
   hubSyncSeq = 0;
@@ -122,13 +160,20 @@ export function resetAndroidPushSyncCacheForTest(): void {
 
 export async function syncAndroidFcmToHub(force = false): Promise<boolean> {
   const conn = getActiveConnectionInfo();
-  if (conn.mode !== 'server-hub') return false;
+  if (conn.mode !== 'server-hub') {
+    setConfirmedHubFcmReadyKey('');
+    return false;
+  }
   const androidFcm = readAndroidFcmBridgeStatus();
   if (!androidFcm?.hasToken || !androidFcm.token) {
+    setConfirmedHubFcmReadyKey('');
     if (androidFcm?.configured) requestAndroidFcmTokenRefresh();
     return false;
   }
-  const syncKey = `${conn.hubOrigin || ''}|${androidFcm.token}`;
+  const syncKey = buildServerHubFcmSyncKey(conn.hubOrigin, androidFcm.token);
+  if (confirmedHubFcmReadyKey && confirmedHubFcmReadyKey !== syncKey) {
+    setConfirmedHubFcmReadyKey('');
+  }
   if (!force && syncKey === lastAutoSyncedHubKey) return true;
   if (!force && hubSyncInFlight && hubSyncInFlightKey === syncKey) return hubSyncInFlight;
   const seq = ++hubSyncSeq;
@@ -141,7 +186,15 @@ export async function syncAndroidFcmToHub(force = false): Promise<boolean> {
         platform: 'android',
         appVersion: androidFcm.appVersion,
       });
-      if (res.ok && seq === hubSyncSeq) lastAutoSyncedHubKey = syncKey;
+      if (seq === hubSyncSeq) {
+        if (res.ok) {
+          lastAutoSyncedHubKey = syncKey;
+          setConfirmedHubFcmReadyKey(res.status?.configured === true ? syncKey : '');
+        } else {
+          if (lastAutoSyncedHubKey === syncKey) lastAutoSyncedHubKey = '';
+          setConfirmedHubFcmReadyKey('');
+        }
+      }
       return res.ok;
     } finally {
       if (seq === hubSyncSeq) {
@@ -245,6 +298,7 @@ export function useAndroidPushAndDeepLink(params: {
     }
     const syncAll = (force = false) => {
       if (params.connectionMode === 'server-hub') void syncAndroidFcmToHub(force);
+      else setConfirmedHubFcmReadyKey('');
       void syncAndroidAgentHubFcmIfEnabled(
         params.agentHubFcmEnabled,
         params.agentHubConfigured,

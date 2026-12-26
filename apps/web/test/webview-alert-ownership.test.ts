@@ -45,6 +45,12 @@ vi.mock('../src/utils/interactionPhysics', () => ({
 
 import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
 import {
+  resetAndroidPushSyncCacheForTest,
+  syncAndroidFcmToHub,
+} from '../src/state/androidPushSync';
+import { resetActiveConnectionInfo, setActiveConnectionInfo } from '../src/state/productBootstrapConn';
+import * as productConfigActions from '../src/state/productConfigActions';
+import {
   resolveWebViewAlertOwnership,
   useAppNotifications,
 } from '../src/state/useAppNotifications';
@@ -59,6 +65,7 @@ function resetHookState(): void {
 
 function makeBaseParams(overrides: {
   connectionMode?: 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
+  settings?: { fcmEnabled?: boolean };
   notifications?: Partial<typeof DEFAULT_UI_PREFS.notifications>;
   pendingApprovals?: Array<Record<string, unknown>>;
   streamingRun?: { runId: string; sessionId: string } | null;
@@ -69,6 +76,7 @@ function makeBaseParams(overrides: {
   return {
     store: {
       connectionMode: overrides.connectionMode ?? 'server-hub',
+      settings: overrides.settings ?? { fcmEnabled: true },
       pendingApprovals: overrides.pendingApprovals ?? [],
       streamingRun: overrides.streamingRun ?? null,
       lastRunAborted: false,
@@ -109,24 +117,38 @@ function renderNotificationsHook(params: Parameters<typeof useAppNotifications>[
 
 afterEach(() => {
   resetHookState();
+  resetAndroidPushSyncCacheForTest();
+  resetActiveConnectionInfo();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('resolveWebViewAlertOwnership', () => {
-  it('suppresses local alerts in server-hub mode on Android when fcmEnabled is true or omitted', () => {
+  it('suppresses local alerts in server-hub mode on Android only when serverHubFcmReady is verified true', () => {
     expect(
       resolveWebViewAlertOwnership({
         connectionMode: 'server-hub',
         notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
         hasAndroidBridge: true,
         hasNativeTaskAlerts: true,
+        serverHubFcmReady: true,
       }),
     ).toEqual({ localAlreadyHandled: true, agentHubRemoteAlreadyHandled: false });
 
     expect(
       resolveWebViewAlertOwnership({
         connectionMode: 'server-hub',
-        notifications: { fcmEnabled: false, agentHubFcmEnabled: false },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        hasAndroidBridge: true,
+        hasNativeTaskAlerts: true,
+        serverHubFcmReady: false,
+      }),
+    ).toEqual({ localAlreadyHandled: false, agentHubRemoteAlreadyHandled: false });
+
+    expect(
+      resolveWebViewAlertOwnership({
+        connectionMode: 'server-hub',
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
         hasAndroidBridge: true,
         hasNativeTaskAlerts: true,
       }),
@@ -177,7 +199,15 @@ describe('resolveWebViewAlertOwnership', () => {
 });
 
 describe('useAppNotifications WebView alert gating', () => {
-  function stubAndroidBridge(withSetTaskAlerts = true) {
+  function stubAndroidBridge(
+    withSetTaskAlerts = true,
+    fcmStatus: { configured: boolean; available?: boolean; hasToken: boolean; token: string } = {
+      configured: false,
+      available: false,
+      hasToken: false,
+      token: '',
+    },
+  ) {
     const postAlertNotification = vi.fn(() => true);
     const playAlertSound = vi.fn(() => true);
     const setTaskAlerts = vi.fn();
@@ -186,19 +216,47 @@ describe('useAppNotifications WebView alert gating', () => {
         isAppInForeground: () => false,
         postAlertNotification,
         playAlertSound,
+        getFcmStatusJson: () =>
+          JSON.stringify({
+            configured: fcmStatus.configured,
+            available: fcmStatus.available ?? fcmStatus.configured,
+            hasToken: fcmStatus.hasToken,
+            token: fcmStatus.token,
+            deviceName: 'Pixel-Test',
+          }),
         ...(withSetTaskAlerts ? { setTaskAlerts } : {}),
       },
     });
     return { postAlertNotification, playAlertSound, setTaskAlerts };
   }
 
-  it('makes zero postAlertNotification calls in server-hub mode when fcmEnabled=true and agentHubFcmEnabled=true', () => {
-    const { postAlertNotification } = stubAndroidBridge();
+  const configuredHubStatus = {
+    configured: true,
+    serviceAccountSource: 'file' as const,
+    deviceCount: 1,
+    devices: [],
+    channelId: 'osmat_alerts_v3',
+  };
+
+  it('makes zero postAlertNotification calls in server-hub mode when FCM is configured, enabled, and confirmed registered (0 duplicates)', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: true,
+      hasToken: true,
+      token: 'fcm-tok-active',
+    });
+    vi.spyOn(productConfigActions, 'registerFcmDeviceToken').mockResolvedValueOnce({
+      ok: true,
+      status: configuredHubStatus,
+    });
+    const sendFcmSpy = vi.spyOn(productConfigActions, 'sendFcmPushNotification');
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
 
     // Start a run, then finish it + raise local approval + remote approval + remote question
     renderNotificationsHook(
       makeBaseParams({
         connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
         notifications: { fcmEnabled: true, agentHubFcmEnabled: true },
         streamingRun: { runId: 'run_1', sessionId: 'sess_1' },
       }),
@@ -207,6 +265,7 @@ describe('useAppNotifications WebView alert gating', () => {
     renderNotificationsHook(
       makeBaseParams({
         connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
         notifications: { fcmEnabled: true, agentHubFcmEnabled: true },
         streamingRun: null,
         pendingApprovals: [
@@ -222,6 +281,122 @@ describe('useAppNotifications WebView alert gating', () => {
     );
 
     expect(postAlertNotification).not.toHaveBeenCalled();
+    expect(sendFcmSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back to local Android bridge alerts in server-hub mode when Android APK lacks Firebase config/token', () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: false,
+      hasToken: false,
+      token: '',
+    });
+    const sendFcmSpy = vi.spyOn(productConfigActions, 'sendFcmPushNotification');
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_unconf_apk', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_apk', approvalId: 'ap_apk', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'git status', title: 'Check git' },
+        ],
+      }),
+    );
+
+    expect(postAlertNotification).toHaveBeenCalledTimes(2);
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('exec_shell'), 'git status', 'sess_1');
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('Server Hub Chat'), expect.any(String), 'sess_1');
+    expect(sendFcmSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back to local Android bridge alerts in server-hub mode when self-hosted hub reports status.configured=false', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: true,
+      hasToken: true,
+      token: 'fcm-tok-hub-unconf',
+    });
+    vi.spyOn(productConfigActions, 'registerFcmDeviceToken').mockResolvedValueOnce({
+      ok: true,
+      status: { ...configuredHubStatus, configured: false, serviceAccountSource: 'none' },
+    });
+    const sendFcmSpy = vi.spyOn(productConfigActions, 'sendFcmPushNotification');
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_unconf_hub', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: true },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_hub', approvalId: 'ap_hub', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'npm run build', title: 'Build' },
+        ],
+      }),
+    );
+
+    expect(postAlertNotification).toHaveBeenCalledTimes(2);
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('exec_shell'), 'npm run build', 'sess_1');
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('Server Hub Chat'), expect.any(String), 'sess_1');
+    expect(sendFcmSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back to local Android bridge alerts when desktop disables store.settings.fcmEnabled even if local fcmEnabled=true', async () => {
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub.local:4390', androidOrigin: null });
+    const { postAlertNotification } = stubAndroidBridge(true, {
+      configured: true,
+      hasToken: true,
+      token: 'fcm-tok-disabled',
+    });
+    vi.spyOn(productConfigActions, 'registerFcmDeviceToken').mockResolvedValueOnce({
+      ok: true,
+      status: configuredHubStatus,
+    });
+    const sendFcmSpy = vi.spyOn(productConfigActions, 'sendFcmPushNotification');
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: false },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: { runId: 'run_desktop_off', sessionId: 'sess_1' },
+      }),
+    );
+    renderNotificationsHook(
+      makeBaseParams({
+        connectionMode: 'server-hub',
+        settings: { fcmEnabled: false },
+        notifications: { fcmEnabled: true, agentHubFcmEnabled: false },
+        streamingRun: null,
+        pendingApprovals: [
+          { id: 'ap_off', approvalId: 'ap_off', sessionId: 'sess_1', toolName: 'exec_shell', detail: 'echo ok', title: 'Echo' },
+        ],
+      }),
+    );
+
+    expect(postAlertNotification).toHaveBeenCalledTimes(2);
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('exec_shell'), 'echo ok', 'sess_1');
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('Server Hub Chat'), expect.any(String), 'sess_1');
+    expect(sendFcmSpy).not.toHaveBeenCalled();
   });
 
   it('posts local Android bridge alerts in server-hub mode when fcmEnabled=false and agentHubFcmEnabled=false', () => {
