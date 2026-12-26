@@ -63,6 +63,7 @@ export interface AgentHubMainStageProps {
   session: RemoteSessionInfo;
   isMobile: boolean;
   chatPrefs?: OsmatChatUiPrefs;
+  textSize?: string;
   findInChatOpen?: boolean;
   findInChatQuery?: string;
   onFindInChatOpenChange?: (open: boolean) => void;
@@ -89,6 +90,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   session,
   isMobile,
   chatPrefs,
+  textSize,
   findInChatOpen = false,
   findInChatQuery = '',
   onFindInChatOpenChange,
@@ -202,11 +204,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
 
   const getScrollHost = useCallback(() => scrollRef.current, []);
   const lastItemLen = activeItems.at(-1)?.text.length ?? 0;
-  const contentVersion =
-    activeItems.length * 100000 +
-    activePendingApprovals.length * 10 +
-    activePendingQuestions.length * 10 +
-    (isRemoteRunning ? 1 : 0);
+  const contentVersion = `${activeItems.length}:${activePendingApprovals.length}:${activePendingQuestions.length}:${isRemoteRunning ? 1 : 0}:${showToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
 
   const viewportStage = useOsmatChatViewportStage({
     getScrollHost,
