@@ -74,16 +74,34 @@ function formatUnixTime(sec: number): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
 
-function resolveSenderLabel(item: DovetMessageItem): string {
+function resolveSenderLabel(item: DovetMessageItem, isEn: boolean): string {
   if (item.senderName?.trim()) return item.senderName.trim();
   const s = item.sender.toLowerCase();
   if (s === 'osmat') return 'Osma';
-  if (s === 'phone') return '手机';
-  if (s === 'pc') return '电脑';
+  if (s === 'phone') return isEn ? 'Phone' : '手机';
+  if (s === 'pc') return isEn ? 'PC' : '电脑';
   if (s === 'agy') return 'Antigravity';
   if (s === 'claude') return 'Claude';
   if (s === 'codex') return 'Codex';
   return item.sender;
+}
+
+export function formatDovetPulledFileQuote(
+  pulled: { fileName: string; relativePath: string; bytesWritten: number; textPreview?: string },
+  isEn: boolean,
+): { label: string; body: string } {
+  const previewBlock = pulled.textPreview
+    ? isEn
+      ? `\n\nPreview snippet:\n${pulled.textPreview.slice(0, 800)}`
+      : `\n\n预览片段:\n${pulled.textPreview.slice(0, 800)}`
+    : '';
+  const body = isEn
+    ? `File pulled from Dovet to workspace: ${pulled.relativePath} (${formatBytes(pulled.bytesWritten)})${previewBlock}`
+    : `文件已从 Dovet 拉取到工作区: ${pulled.relativePath} (${formatBytes(pulled.bytesWritten)})${previewBlock}`;
+  return {
+    label: isEn ? `Dovet File · ${pulled.fileName}` : `Dovet 文件 · ${pulled.fileName}`,
+    body,
+  };
 }
 
 function resolveSenderTone(sender: string): string {
@@ -276,7 +294,7 @@ export const DovetStage = memo(function DovetStage({
 
   const handlePullToChat = useCallback(async (item: DovetMessageItem) => {
     if (item.type === 'text') {
-      const label = `Dovet · ${resolveSenderLabel(item)}`;
+      const label = `Dovet · ${resolveSenderLabel(item, isEn)}`;
       onBringToChat(label, (item.text ?? '').slice(0, 1200));
       return;
     }
@@ -289,11 +307,8 @@ export const DovetStage = memo(function DovetStage({
         workspacePath: store.selectedWorkspacePath || undefined,
       });
       if (!pulled) return;
-      const previewBlock = pulled.textPreview
-        ? `\n\n预览片段:\n${pulled.textPreview.slice(0, 800)}`
-        : '';
-      const quoteBody = `文件已从 Dovet 拉取到工作区: ${pulled.relativePath} (${formatBytes(pulled.bytesWritten)})${previewBlock}`;
-      onBringToChat(`Dovet 文件 · ${pulled.fileName}`, quoteBody);
+      const quote = formatDovetPulledFileQuote(pulled, isEn);
+      onBringToChat(quote.label, quote.body);
       store.pushToast(
         isEn
           ? `Pulled ${pulled.fileName} to ${pulled.relativePath}`
@@ -399,7 +414,7 @@ export const DovetStage = memo(function DovetStage({
       <section className="dovet-column" aria-label={activeChannel?.title || 'Dovet'}>
         <header className="dovet-column-head">
           <div className="dovet-column-title-wrap">
-            <h2>{activeChannel?.title || (activeRoom || '设备互传')}</h2>
+            <h2>{activeChannel?.title || activeRoom || (isEn ? 'Device Transfer' : '设备互传')}</h2>
             {activeChannel?.subtitle ? <p>{activeChannel.subtitle}</p> : null}
           </div>
           <div className="dovet-column-tools">
@@ -490,7 +505,7 @@ export const DovetStage = memo(function DovetStage({
               return (
                 <article key={itemKey} data-message-id={item.id} className={`dovet-msg-card${isSelf ? ' is-self' : ''}`}>
                   <header className="dovet-msg-head">
-                    <span className={`dovet-sender-pill is-${tone}`}>{resolveSenderLabel(item)}</span>
+                    <span className={`dovet-sender-pill is-${tone}`}>{resolveSenderLabel(item, isEn)}</span>
                     {item.meta?.summary ? <span className="dovet-meta-chip">{item.meta.summary}</span> : null}
                     {item.meta?.workspace ? <span className="dovet-meta-chip is-muted">{item.meta.workspace}</span> : null}
                     {item.meta?.round !== undefined ? <span className="dovet-meta-chip is-muted tabular">R{item.meta.round}</span> : null}

@@ -5,27 +5,91 @@
  * and fails if any unexpected CJK UI copy leaks into English output.
  * Author: Tanner
  */
-import { createElement, type ReactElement } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
+  DovetMessageItem,
   MagpieDashboardSnapshot,
   MagpieKeyLimitResponse,
   MagpieQuotaCard,
   MagpieUsageRequestRow,
   MagpieUsageSummaryResponse,
 } from '@osmat/protocol';
+
+type MiniHookHarness = {
+  cursor: number;
+  states: unknown[];
+  refs: Array<{ current: unknown }>;
+  memos: Array<{ value: unknown; deps?: unknown[] }>;
+  effects: Array<{ deps?: unknown[]; cleanup?: (() => void) | void }>;
+  pendingEffects: Array<{ index: number; create: () => void | (() => void); deps?: unknown[] }>;
+};
+
+let activeHarness: MiniHookHarness | null = null;
+let harnessI18nValue: unknown = null;
+
+function depsChanged(prev?: unknown[], next?: unknown[]): boolean {
+  return !prev || !next || prev.length !== next.length || prev.some((v, i) => !Object.is(v, next[i]));
+}
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useContext<T>(ctx: React.Context<T>): T {
+      if (activeHarness && harnessI18nValue) return harnessI18nValue as T;
+      return actual.useContext(ctx);
+    },
+    useState<T>(initial: T | (() => T)) {
+      const h = activeHarness;
+      if (!h) return actual.useState(initial);
+      const idx = h.cursor++;
+      if (!(idx in h.states)) h.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
+      return [
+        h.states[idx] as T,
+        (next: T | ((prev: T) => T)) => {
+          h.states[idx] = typeof next === 'function' ? (next as (prev: T) => T)(h.states[idx] as T) : next;
+        },
+      ] as const;
+    },
+    useRef<T>(initial: T) {
+      const h = activeHarness;
+      if (!h) return actual.useRef(initial);
+      const idx = h.cursor++;
+      return (h.refs[idx] ??= { current: initial }) as { current: T };
+    },
+    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useCallback(fn, deps ?? []);
+      const idx = h.cursor++;
+      const prev = h.memos[idx];
+      if (!prev || depsChanged(prev.deps, deps)) h.memos[idx] = { value: fn, deps };
+      return h.memos[idx]!.value as T;
+    },
+    useEffect(create: () => void | (() => void), deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useEffect(create, deps);
+      h.pendingEffects.push({ index: h.cursor++, create, deps });
+    },
+  };
+});
+
 import { InsightsActivityHeatmap, InsightsTrendChart } from '../src/components/AgentHubInsightsCharts';
 import { AgentHubInsightsPanel, resolveInsightsOutputSpeed } from '../src/components/AgentHubInsightsPanel';
 import { AgentHubRemoteCard } from '../src/components/AgentHubRemoteCard';
 import { AgentHubRunnerSidecarCard } from '../src/components/AgentHubRunnerSidecarCard';
 import { AndroidApkAuditCard } from '../src/components/AndroidApkAuditCard';
 import { ContextCollabPanel } from '../src/components/ContextCollabPanel';
+import { ContextWorkspaceFilesPanel } from '../src/components/ContextWorkspaceFilesPanel';
 import { DevicesAndNodesPage } from '../src/components/DevicesAndNodesPage';
+import { DovetStage, formatDovetPulledFileQuote } from '../src/components/DovetStage';
 import { MagpiePluginSheet } from '../src/components/MagpiePluginSheet';
 import { MagpieStageQuotasTab, MagpieStageUsageTab } from '../src/components/MagpieStageTabs';
 import { MagpieTelemetrySheet } from '../src/components/MagpieTelemetrySheet';
 import { ThemeToggleButton } from '../src/components/Primitives';
+import { PromptSkillsMemoryPage } from '../src/components/PromptSkillsMemoryPage';
+import { FALLBACK_TOOL_DESCRIPTIONS } from '../src/components/promptToolsCatalog';
 import { RemoteDesktopTopbar } from '../src/components/RemoteDesktopStageChrome';
 import { WindowsControlPanel } from '../src/components/WindowsControlPanel';
 import { WindowsLiveDriverCard } from '../src/components/WindowsLiveDriverCard';
@@ -40,6 +104,7 @@ import {
 } from '../src/i18n/storeToastMessages';
 import type { RemoteRunnerInfo, RemoteUsageDigest } from '../src/lib/agenthubRemoteClient';
 import { formatMagpieMcpTestOutput } from '../src/lib/magpieStageHelpers';
+import type { DovetPluginStore } from '../src/state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../src/state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../src/types/product';
 
@@ -485,5 +550,230 @@ describe('Secondary panels English render guard (locale="en")', () => {
       }),
     );
     assertNoUnexpectedCjk(topbarEn, 'RemoteDesktopTopbar(en)');
+  });
+
+  it('renders PromptSkillsMemoryPage tools catalog cleanly in English for server-hub and android-standalone', () => {
+    for (const [toolName, copy] of Object.entries(FALLBACK_TOOL_DESCRIPTIONS)) {
+      expect(copy.en.length).toBeGreaterThan(0);
+      assertNoUnexpectedCjk(copy.en, `FALLBACK_TOOL_DESCRIPTIONS.${toolName}.en`);
+      expect(copy.zh).toMatch(CJK_RE);
+    }
+
+    const serverHubStore = makeProductStore({
+      connectionMode: 'server-hub',
+      hostCapabilities: {
+        platform: 'win32',
+        workspaceRoot: '/workspace/osmat',
+        adbDevicesCount: 1,
+      } as OsmatProductStore['hostCapabilities'],
+      compiledPrompt: {
+        systemPrompt: 'System',
+        activeToolNames: ['read_file', 'exec_shell', 'phone_screen_observe', 'desktop_inspect', 'pc_list_devices', 'dovet_deliver', 'web_search'],
+        deferredToolNames: ['local_mcp'],
+        registeredTools: ['read_file', 'exec_shell', 'phone_screen_observe', 'desktop_inspect', 'pc_list_devices', 'dovet_deliver', 'local_mcp', 'web_search']
+          .map((name) => ({ name, description: '' })),
+      } as unknown as OsmatProductStore['compiledPrompt'],
+    });
+
+    const serverHubEn = renderInLocale('en', createElement(PromptSkillsMemoryPage, { store: serverHubStore, initialTab: 'tools' }));
+    assertNoUnexpectedCjk(serverHubEn, 'PromptSkillsMemoryPage(server-hub, en)');
+    for (const heading of [
+      'Workspace &amp; Code (1)',
+      'Terminal &amp; Sandbox (1)',
+      'Phone Control (1)',
+      'Windows Desktop (1)',
+      'Cross-Device Workstations (1)',
+      'Cloud &amp; Transfer (2)',
+      'Capabilities &amp; Context (1)',
+    ]) {
+      expect(serverHubEn).toContain(heading);
+    }
+    expect(serverHubEn).not.toContain('（');
+    expect(serverHubEn).not.toContain('）');
+
+    const serverHubZh = renderInLocale('zh', createElement(PromptSkillsMemoryPage, { store: serverHubStore, initialTab: 'tools' }));
+    expect(serverHubZh).toContain('工作区代码（1）');
+
+    const androidStore = makeProductStore({
+      connectionMode: 'android-standalone',
+      hostCapabilities: { platform: 'android', workspaceRoot: '/data/workspace' } as OsmatProductStore['hostCapabilities'],
+    });
+    const androidEn = renderInLocale('en', createElement(PromptSkillsMemoryPage, { store: androidStore, initialTab: 'tools' }));
+    assertNoUnexpectedCjk(androidEn, 'PromptSkillsMemoryPage(android-standalone, en)');
+    expect(androidEn).toContain('POSIX sandbox shell');
+    expect(androidEn).not.toContain('（');
+  });
+
+  it('renders ContextWorkspaceFilesPanel cleanly in English across empty, no-workspace, loading, error, file-list, and preview states', async () => {
+    const noWorkspaceHtml = renderInLocale('en', createElement(ContextWorkspaceFilesPanel, { store: makeProductStore({ selectedWorkspacePath: '' }) }));
+    assertNoUnexpectedCjk(noWorkspaceHtml, 'ContextWorkspaceFilesPanel(no-workspace, en)');
+    expect(noWorkspaceHtml).toContain('No workspace selected');
+
+    const emptyLocalHtml = renderInLocale('en', createElement(ContextWorkspaceFilesPanel, { store: makeProductStore({ selectedWorkspacePath: '/workspace/osmat' }) }));
+    assertNoUnexpectedCjk(emptyLocalHtml, 'ContextWorkspaceFilesPanel(empty-local, en)');
+    expect(emptyLocalHtml).toContain('Directory is empty');
+
+    const emptyRemoteHtml = renderInLocale('en', createElement(ContextWorkspaceFilesPanel, {
+      store: makeProductStore(),
+      remote: { runnerId: 'runner-1', hubSessionId: 'sess-1' } as never,
+    }));
+    assertNoUnexpectedCjk(emptyRemoteHtml, 'ContextWorkspaceFilesPanel(empty-remote, en)');
+    expect(emptyRemoteHtml).toContain('No displayable files found on this workstation.');
+
+    const findButtons = (node: ReactNode, out: Array<{ props: Record<string, unknown> }> = []) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const item of node) findButtons(item, out);
+        return out;
+      }
+      const el = node as ReactElement<Record<string, unknown>>;
+      if (el.type === 'button') out.push({ props: el.props });
+      if (el.props?.children) findButtons(el.props.children as ReactNode, out);
+      return out;
+    };
+
+    const h: MiniHookHarness = { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+    const runHarness = (props: Parameters<typeof ContextWorkspaceFilesPanel>[0]): ReactElement => {
+      activeHarness = h;
+      harnessI18nValue = { locale: 'en', setLocale: () => {}, t: MESSAGES.en };
+      h.cursor = 0;
+      h.pendingEffects = [];
+      try {
+        return ContextWorkspaceFilesPanel(props);
+      } finally {
+        activeHarness = null;
+        harnessI18nValue = null;
+      }
+    };
+    const flushEffects = () => {
+      for (const eff of h.pendingEffects.splice(0)) {
+        const prev = h.effects[eff.index];
+        if (!prev || depsChanged(prev.deps, eff.deps)) {
+          if (typeof prev?.cleanup === 'function') prev.cleanup();
+          h.effects[eff.index] = { deps: eff.deps, cleanup: eff.create() };
+        }
+      }
+    };
+
+    const dovetPlugin = { config: { enabled: true }, sending: false, deliverFile: vi.fn(async () => {}) } as unknown as DovetPluginStore;
+    let resolveTree!: (items: Array<{ name: string; path: string; isDir: boolean; sizeBytes: number }>) => void;
+    let rejectTree!: (err: Error) => void;
+    let resolveRead!: (res: { ok: boolean; path: string; content: string; truncated: boolean }) => void;
+    let treeCall = 0;
+
+    const statefulStore = makeProductStore({
+      selectedWorkspacePath: '/workspace/osmat',
+      listWorkspaceTree: vi.fn((_subPath, opts) => {
+        treeCall += 1;
+        if (treeCall === 1) return new Promise((_res, rej) => { rejectTree = rej; });
+        return new Promise((res) => {
+          resolveTree = (items) => {
+            opts?.onTruncated?.(true);
+            res(items);
+          };
+        });
+      }),
+      readWorkspaceFile: vi.fn(() => new Promise((res) => { resolveRead = res; })),
+    } as unknown as Partial<OsmatProductStore>);
+
+    const panelProps = { store: statefulStore, dovetPlugin };
+    runHarness(panelProps);
+    flushEffects();
+    const loadingHtml = renderToStaticMarkup(runHarness(panelProps));
+    assertNoUnexpectedCjk(loadingHtml, 'ContextWorkspaceFilesPanel(loading, en)');
+    expect(loadingHtml).toContain('Loading directory');
+
+    const flushTick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+    rejectTree(new Error('Permission denied'));
+    await flushTick();
+    const errorEl = runHarness(panelProps);
+    const errorHtml = renderToStaticMarkup(errorEl);
+    assertNoUnexpectedCjk(errorHtml, 'ContextWorkspaceFilesPanel(error, en)');
+    expect(errorHtml).toContain('Unable to read directory');
+    expect(errorHtml).toContain('Retry');
+
+    const retryBtn = findButtons(errorEl).find((b) => String(b.props.className ?? '').includes('remote-card-mini-copy'));
+    (retryBtn?.props.onClick as () => void)();
+    runHarness(panelProps);
+    flushEffects();
+    resolveTree([{ name: 'README.md', path: 'README.md', isDir: false, sizeBytes: 2048 }]);
+    await flushTick();
+    const fileListEl = runHarness(panelProps);
+    const fileListHtml = renderToStaticMarkup(fileListEl);
+    assertNoUnexpectedCjk(fileListHtml, 'ContextWorkspaceFilesPanel(file-list, en)');
+    expect(fileListHtml).toContain('Deliver directly to Dovet');
+    expect(fileListHtml).toContain('Directory is large; showing partial file list.');
+
+    const openFileBtn = findButtons(fileListEl).find((b) => b.props.className === 'ctx-file-trigger');
+    (openFileBtn?.props.onClick as () => void)();
+    const previewLoadingHtml = renderToStaticMarkup(runHarness(panelProps));
+    assertNoUnexpectedCjk(previewLoadingHtml, 'ContextWorkspaceFilesPanel(preview-loading, en)');
+    expect(previewLoadingHtml).toContain('Loading file content');
+    expect(previewLoadingHtml).toContain('Up');
+
+    resolveRead({ ok: true, path: 'README.md', content: '# Osmat', truncated: true });
+    await flushTick();
+    const previewHtml = renderToStaticMarkup(runHarness(panelProps));
+    assertNoUnexpectedCjk(previewHtml, 'ContextWorkspaceFilesPanel(preview, en)');
+    expect(previewHtml).toContain('Send to Dovet');
+    expect(previewHtml).toContain('Close file preview');
+    expect(previewHtml).toContain('File preview: README.md');
+    expect(previewHtml).toContain('File is large; showing only the beginning.');
+  });
+
+  it('renders DovetStage and formats pulled file quotes cleanly in English', () => {
+    const messages: DovetMessageItem[] = [
+      { id: 'm-phone', room: '', type: 'text', sender: 'phone', text: 'Hello from phone', time: 1766700000 },
+      { id: 'm-pc', room: '', type: 'file', sender: 'pc', name: 'build-log.txt', size: 4096, time: 1766700060 },
+    ];
+    const dovetPlugin = {
+      config: { enabled: true, senderId: 'osmat', baseUrl: 'https://dovet.example.com' },
+      serviceRevision: 1,
+      activeRoom: '',
+      roomScopeKey: 'scope-1',
+      streamState: 'live',
+      loadingRoom: false,
+      sendingText: false,
+      uploadingFiles: false,
+      channels: [{ room: '', title: '', subtitle: '', accent: 'amber', builtin: true }],
+      roomPages: new Map([['', { items: messages, hasMore: false }]]),
+      unreadByRoom: new Map<string, number>(),
+      roomErrors: new Map<string, string>(),
+      loadingOlderRooms: new Set<string>(),
+      selectRoom: vi.fn(),
+      refreshRoom: vi.fn(async () => {}),
+      loadOlderMessages: vi.fn(async () => {}),
+      reconnectStream: vi.fn(),
+      sendText: vi.fn(async () => true),
+      uploadFiles: vi.fn(async () => ({ ok: true, deliveredCount: 0, failedCount: 0, totalCount: 0, failed: [] })),
+      pullMessageToWorkspace: vi.fn(async () => null),
+      createChannel: vi.fn(async () => true),
+      deleteChannel: vi.fn(async () => true),
+      revokeMessage: vi.fn(async () => true),
+    } as unknown as DovetPluginStore;
+
+    const stageProps = { store: makeProductStore(), dovetPlugin, isMobile: false, onOpenSettings: () => {}, onBringToChat: () => {} };
+    const dovetEn = renderInLocale('en', createElement(DovetStage, stageProps));
+    assertNoUnexpectedCjk(dovetEn, 'DovetStage(en)');
+    expect(dovetEn).toContain('Device Transfer');
+    expect(dovetEn).toContain('>Phone<');
+    expect(dovetEn).toContain('>PC<');
+
+    const dovetZh = renderInLocale('zh', createElement(DovetStage, stageProps));
+    expect(dovetZh).toContain('设备互传');
+    expect(dovetZh).toContain('>手机<');
+    expect(dovetZh).toContain('>电脑<');
+
+    const pulled = { fileName: 'build-log.txt', relativePath: '.Osmat/dovet/build-log.txt', bytesWritten: 2048, textPreview: 'All checks passed' };
+    const quoteEn = formatDovetPulledFileQuote(pulled, true);
+    assertNoUnexpectedCjk(`${quoteEn.label}\n${quoteEn.body}`, 'formatDovetPulledFileQuote(en)');
+    expect(quoteEn.label).toBe('Dovet File · build-log.txt');
+    expect(quoteEn.body).toContain('File pulled from Dovet to workspace: .Osmat/dovet/build-log.txt (2.0 KB)');
+    expect(quoteEn.body).toContain('Preview snippet:\nAll checks passed');
+
+    const quoteZh = formatDovetPulledFileQuote(pulled, false);
+    expect(quoteZh.label).toBe('Dovet 文件 · build-log.txt');
+    expect(quoteZh.body).toContain('预览片段:');
   });
 });

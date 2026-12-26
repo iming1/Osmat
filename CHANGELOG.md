@@ -26,6 +26,8 @@
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 
+- 拆分 `PromptSkillsMemoryPage` 的工具目录元数据至双语模块 `promptToolsCatalog.ts`，补齐工具描述、Android 独立模式 `exec_shell`、7 组工具标题与英文计数括号、工作区文件面板（`ContextWorkspaceFilesPanel`）及 `DovetStage` 的英文界面与拉取引用文案，并扩展 `panel-i18n-en-guard.test.ts` 覆盖三个视图的英文零 CJK 泄漏回归。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。
