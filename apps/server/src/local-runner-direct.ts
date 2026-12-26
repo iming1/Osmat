@@ -44,6 +44,7 @@ import {
   requestLocalApiWithTokens,
   systemStatusDirect as readLocalSystemStatusDirect,
 } from './local-runner-readback.js';
+import { reconcilePendingLocalReceipts } from './local-runner-receipt-reconcile.js';
 import { LocalReplyDeltaCache } from './local-runner-reply-assembler.js';
 import { buildRunnerHostGenerationMap } from './local-runner-session-dedup.js';
 import type { ProductStore } from './product-store.js';
@@ -78,6 +79,7 @@ export class LocalOsmatRunnerDirectClient {
   private snapGeneration = 0;
   private inFlightLightSnap: Promise<LocalRunnerLightSnapshot | null> | null = null;
   private forceStatusRefresh = false;
+  private lastKnownCursor: number | null = null;
   private readonly receiptBuffer = new LocalCommandReceiptBuffer();
   private readonly replyDeltaCache = new LocalReplyDeltaCache();
 
@@ -95,9 +97,16 @@ export class LocalOsmatRunnerDirectClient {
     this.inFlightLightSnap = null;
   }
 
+  private noteLocalCursor(cursor: unknown): void {
+    if (typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0) {
+      this.lastKnownCursor = cursor;
+    }
+  }
+
   public invalidateAccountCaches(): void {
     this.invalidateSnapshotCaches();
     this.cachedPathToWsId.clear();
+    this.lastKnownCursor = null;
     this.receiptBuffer.clear();
     this.replyDeltaCache.clear();
   }
@@ -106,6 +115,7 @@ export class LocalOsmatRunnerDirectClient {
     this.forceStatusRefresh = true;
     (this.runnerSidecar as { invalidateStatusCache?: () => void }).invalidateStatusCache?.();
     this.invalidateSnapshotCaches();
+    this.lastKnownCursor = null;
     this.replyDeltaCache.clear();
   }
 
@@ -251,6 +261,7 @@ export class LocalOsmatRunnerDirectClient {
         cursor: typeof snapObj.cursor === 'number' ? snapObj.cursor : 0,
       };
       if (cacheGen === this.snapGeneration) this.cachedLightSnap = { at: Date.now(), snap };
+      this.noteLocalCursor(snap.cursor);
       return snap;
     })().finally(() => { if (this.inFlightLightSnap === run) this.inFlightLightSnap = null; });
     if (!bypassCache) this.inFlightLightSnap = run;
@@ -323,6 +334,7 @@ export class LocalOsmatRunnerDirectClient {
         }
       }
     }
+    this.noteLocalCursor(parsed.cursor);
     return parsed;
   }
 
@@ -343,6 +355,8 @@ export class LocalOsmatRunnerDirectClient {
       cmdPayload.host_generation = status.hostGeneration;
     }
 
+    const anchorCursor =
+      this.lastKnownCursor ?? this.cachedLightSnap?.snap.cursor ?? this.cachedLiveSnap?.snap.cursor ?? undefined;
     const res = await this.requestLocalApi(status.port, 'POST', '/api/execute', cmdPayload, 30_000, signal);
     const translated = finalizeLocalExecuteResult({
       res,
@@ -351,6 +365,7 @@ export class LocalOsmatRunnerDirectClient {
       clientCmdId: cmdPayload.client_cmd_id,
       hostGeneration: cmdPayload.host_generation,
       command: cmdPayload.command,
+      anchorCursor,
       buffer: this.receiptBuffer,
     });
     if (translated.invalidateRunnerStatus) {
@@ -384,13 +399,16 @@ export class LocalOsmatRunnerDirectClient {
       commandId,
       signal,
     });
-    if (result.status >= 200 && result.status < 300 && result.body.reset === true) {
-      const resetCursor =
-        typeof result.body.cursor === 'number' && Number.isSafeInteger(result.body.cursor)
-          ? result.body.cursor
-          : undefined;
-      this.replyDeltaCache.clearSession(localId, hubSessionId.trim(), resetCursor);
-      this.invalidateSnapshotCaches();
+    if (result.status >= 200 && result.status < 300) {
+      this.noteLocalCursor(result.body.cursor);
+      if (result.body.reset === true) {
+        const resetCursor =
+          typeof result.body.cursor === 'number' && Number.isSafeInteger(result.body.cursor)
+            ? result.body.cursor
+            : undefined;
+        this.replyDeltaCache.clearSession(localId, hubSessionId.trim(), resetCursor);
+        this.invalidateSnapshotCaches();
+      }
     }
     return result;
   }
@@ -603,6 +621,7 @@ export class LocalOsmatRunnerDirectClient {
       this.receiptBuffer.ingestRawEventReceipts(localId, unwrapped.events, hubSessionId);
     }
     const translated = translateLocalEventsResponse(res.json, localId, afterCursor, clampedLimit, hubSessionId);
+    this.noteLocalCursor(translated.body.cursor);
     if (translated.body.snapshot_required === true) {
       this.invalidateSnapshotCaches();
     }
@@ -742,19 +761,15 @@ export class LocalOsmatRunnerDirectClient {
     if (!rawBinding) return { handled: false, status: 404, body: {} };
     const binding = normalizeLocalSessionBinding(rawBinding, light.hostGeneration);
     if (this.receiptBuffer.hasPendingIndeterminate(light.runnerId, hubSessionId)) {
-      const eventsRes = await this.requestLocalApi(
-        light.port,
-        'GET',
-        '/api/events?after=0&limit=200',
-        undefined,
-        3_000,
-      );
-      if (eventsRes.ok && eventsRes.json) {
-        const unwrapped = unwrapDaemonResult(eventsRes.json);
-        if (Array.isArray(unwrapped?.events)) {
-          this.receiptBuffer.ingestRawEventReceipts(light.runnerId, unwrapped.events, hubSessionId);
-        }
-      }
+      await reconcilePendingLocalReceipts({
+        requestLocalApi: this.requestLocalApi.bind(this),
+        receiptBuffer: this.receiptBuffer,
+        port: light.port,
+        runnerId: light.runnerId,
+        hubSessionId,
+        lightCursor: light.cursor,
+        onObservedCursor: (cursor) => this.noteLocalCursor(cursor),
+      });
     }
     return {
       handled: true,

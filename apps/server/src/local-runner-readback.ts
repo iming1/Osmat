@@ -29,6 +29,7 @@ export interface LocalCommandReceiptRecord {
   hub_session_id: string;
   runner_id: string;
   status: LocalReceiptStatus;
+  anchor_cursor?: number;
   host_generation?: string | null;
   command?: Record<string, unknown>;
   code?: string;
@@ -88,11 +89,26 @@ export class LocalCommandReceiptBuffer {
     const cmdId = entry.client_cmd_id.trim();
     if (!cmdId) return;
     const existing = this.byCmdId.get(cmdId);
+    const incomingAnchor =
+      typeof entry.anchor_cursor === 'number' && Number.isSafeInteger(entry.anchor_cursor) && entry.anchor_cursor >= 0
+        ? entry.anchor_cursor
+        : undefined;
+    const existingAnchor =
+      typeof existing?.anchor_cursor === 'number' && Number.isSafeInteger(existing.anchor_cursor) && existing.anchor_cursor >= 0
+        ? existing.anchor_cursor
+        : undefined;
+    const anchorCursor =
+      entry.status === 'indeterminate'
+        ? incomingAnchor !== undefined && existingAnchor !== undefined
+          ? Math.min(incomingAnchor, existingAnchor)
+          : (incomingAnchor ?? existingAnchor)
+        : undefined;
     const normalized: LocalCommandReceiptRecord = {
       ...entry,
       client_cmd_id: cmdId,
       hub_session_id: entry.hub_session_id.trim() || existing?.hub_session_id || '',
       runner_id: entry.runner_id.trim(),
+      anchor_cursor: anchorCursor,
       ...(entry.host_generation !== undefined
         ? { host_generation: entry.host_generation }
         : existing?.host_generation !== undefined
@@ -175,6 +191,22 @@ export class LocalCommandReceiptBuffer {
     return false;
   }
 
+  public getEarliestPendingAnchorCursor(runnerId: string, hubSessionId: string): number | null {
+    const cleanRunner = runnerId.trim();
+    const cleanHub = hubSessionId.trim();
+    if (!cleanHub) return null;
+    let earliest: number | null = null;
+    for (const rec of this.byCmdId.values()) {
+      if (rec.status !== 'indeterminate') continue;
+      if (rec.hub_session_id !== cleanHub) continue;
+      if (cleanRunner && rec.runner_id && rec.runner_id !== cleanRunner) continue;
+      if (typeof rec.anchor_cursor === 'number' && Number.isSafeInteger(rec.anchor_cursor) && rec.anchor_cursor >= 0) {
+        earliest = earliest === null ? rec.anchor_cursor : Math.min(earliest, rec.anchor_cursor);
+      }
+    }
+    return earliest;
+  }
+
   public ingestRawEventReceipts(
     runnerId: string,
     rawEvents: unknown[],
@@ -215,6 +247,7 @@ export function recordTranslatedLocalExecuteReceipt(params: {
   clientCmdId: unknown;
   hostGeneration?: unknown;
   command?: unknown;
+  anchorCursor?: number;
   result: LocalDirectHttpResult;
 }): void {
   const cmdId = typeof params.clientCmdId === 'string' ? params.clientCmdId.trim() : '';
@@ -281,6 +314,12 @@ export function recordTranslatedLocalExecuteReceipt(params: {
     hub_session_id: hubSessionId,
     runner_id: params.runnerId,
     status: isIndeterminate ? 'indeterminate' : 'rejected',
+    ...(isIndeterminate &&
+    typeof params.anchorCursor === 'number' &&
+    Number.isSafeInteger(params.anchorCursor) &&
+    params.anchorCursor >= 0
+      ? { anchor_cursor: params.anchorCursor }
+      : {}),
     ...meta,
     ...(code ? { code } : {}),
     ...(message ? { message } : {}),
@@ -611,9 +650,10 @@ export function finalizeLocalExecuteResult(params: {
   clientCmdId: unknown;
   hostGeneration?: unknown;
   command?: unknown;
+  anchorCursor?: number;
   buffer: LocalCommandReceiptBuffer;
 }): LocalExecuteTranslation {
-  const { res, localId, hubSessionId, clientCmdId, hostGeneration, command, buffer } = params;
+  const { res, localId, hubSessionId, clientCmdId, hostGeneration, command, anchorCursor, buffer } = params;
   const resObj = asObj(res.json);
   if (res.status === 499 && resObj?.pre_send_abort === true) {
     return {
@@ -645,6 +685,7 @@ export function finalizeLocalExecuteResult(params: {
       clientCmdId,
       hostGeneration,
       command,
+      anchorCursor,
       result,
     });
     return { result, invalidateRunnerStatus: false, invalidateSnapshots: true };
@@ -657,6 +698,7 @@ export function finalizeLocalExecuteResult(params: {
     clientCmdId,
     hostGeneration,
     command,
+    anchorCursor,
     result: translated.result,
   });
   return translated;
