@@ -99,6 +99,9 @@ describe('SettingsDiagnosticsCard helpers & bilingual UI', () => {
     expect(enHtml).toContain('Diagnostics');
     expect(enHtml).toContain('Export JSON');
     expect(enHtml).toContain('Copy Summary');
+    expect(enHtml).toContain('popover="hint"');
+    expect(enHtml).toContain('ht-detail-help-popover');
+    expect(enHtml).not.toContain('helptip-popover');
     expect(enHtml).not.toContain('Include credentials');
     expect(enHtml).not.toContain('type="checkbox"');
     expect(/[\u4e00-\u9fff]/.test(enHtml)).toBe(false);
@@ -114,6 +117,9 @@ describe('SettingsDiagnosticsCard helpers & bilingual UI', () => {
     expect(zhHtml).toContain('故障诊断');
     expect(zhHtml).toContain('导出 JSON');
     expect(zhHtml).toContain('复制摘要');
+    expect(zhHtml).toContain('popover="hint"');
+    expect(zhHtml).toContain('ht-detail-help-popover');
+    expect(zhHtml).not.toContain('helptip-popover');
     expect(zhHtml).not.toContain('type="checkbox"');
     expect(/\p{Extended_Pictographic}/u.test(zhHtml)).toBe(false);
   });

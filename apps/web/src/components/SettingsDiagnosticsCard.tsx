@@ -13,8 +13,9 @@ import { fetchProductJson, resolveHubApiUrl } from '../state/productApiClient';
 import type { OsmatUiPreferences } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { readSafeUserAgent, sanitizeDiagnosticText } from './errorBoundaryDiagnostics';
+import { DetailHelpToggletip } from './DetailHelpTip';
 import { IconCopy, IconDownload, IconFileText } from './Icons';
-import { HelpTip, SettingsSection } from './Primitives';
+import { SettingsSection } from './Primitives';
 
 export const OSMAT_DIAGNOSTICS_SCHEMA = 'osmat.diagnostics.v1' as const;
 
@@ -256,15 +257,16 @@ export function SettingsDiagnosticsCard({
       <div className="ht-row ht-row-wrap">
         <span className="ht-icon-tile"><IconFileText size={15} /></span>
         <span className="ht-row-main">
-          <span className="ht-row-title">
+          <span className="ht-row-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             {isEn ? 'Diagnostics Bundle' : '诊断快照'}
-            <HelpTip
-              label={isEn ? 'About diagnostics bundle redaction' : '关于诊断快照脱敏'}
-              content={
+            <DetailHelpToggletip
+              title={isEn ? 'Diagnostics Bundle' : '诊断快照'}
+              detail={
                 isEn
                   ? 'Collects runtime versions, provider/MCP health, runner & host driver status, and recent structured errors. Always strips API keys, tokens, cookies, private/Tailscale IPs, home paths, and chat content.'
                   : '收集运行时版本、服务商与本地 MCP 状态、桌面执行器与宿主驱动健康度及近期结构化错误。始终自动移除 API Key、令牌、Cookie、内网/Tailscale IP、本机用户路径与对话正文。'
               }
+              isEn={isEn}
             />
           </span>
           <span className="ht-row-detail">
