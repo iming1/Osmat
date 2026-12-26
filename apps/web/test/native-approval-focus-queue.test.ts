@@ -11,6 +11,7 @@ import type { PersistentChatSession } from '@osmat/protocol';
 import { ComposerApprovalBanner } from '../src/components/ComposerAuxiliaryBars';
 import { OsmatRemoteComposer } from '../src/components/OsmatRemoteComposer';
 import { OsmatRemoteSidebar } from '../src/components/OsmatRemoteSidebar';
+import { SidebarSessionRow } from '../src/components/SidebarSessionRow';
 import { I18nProvider, type OsmatLocale } from '../src/i18n/messages';
 import { combineConversations } from '../src/lib/conversationList';
 import {
@@ -395,6 +396,56 @@ describe('per-session native approval counts and combineConversations', () => {
 
     const byUndef = combineConversations([sessA], [], undefined, undefined, undefined, true);
     expect(byUndef[0]?.pendingCount).toBe(0);
+  });
+
+  it('renders the exact numeric .ah-tree-pending-dot badge on local SidebarSessionRow when pendingCount > 0', () => {
+    const sessA = makeSession('sess_a', 'Session A');
+    const sessB = makeSession('sess_b', 'Session B');
+    const counts = new Map([['sess_a', 3]]);
+    const combined = combineConversations([sessA, sessB], [], undefined, undefined, counts, true);
+    const rowA = combined.find((item) => item.key === 'local:sess_a')!;
+    const rowB = combined.find((item) => item.key === 'local:sess_b')!;
+    const localActions = {
+      renameSession: vi.fn(async () => {}),
+      togglePinSession: vi.fn(async () => {}),
+      exportSessionMarkdown: vi.fn(),
+      exportSession: vi.fn(),
+      archiveSession: vi.fn(async () => {}),
+      deleteSession: vi.fn(async () => {}),
+    };
+    const renderRow = (item: typeof rowA) =>
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          locale: 'en',
+          setLocale: () => {},
+          children: createElement(SidebarSessionRow, {
+            item,
+            isSelected: false,
+            isChecked: false,
+            reconnecting: false,
+            isRenaming: false,
+            batchMode: false,
+            showArchived: false,
+            showDeviceTagOnRow: false,
+            isEn: true,
+            filterPinnedLabel: 'Pinned',
+            localActions,
+            onOpen: vi.fn(),
+            onWarm: vi.fn(),
+            onCancelWarm: vi.fn(),
+            onToggleArchive: vi.fn(),
+            onStartRename: vi.fn(),
+            onCloseRename: vi.fn(),
+          }),
+        }),
+      );
+
+    const htmlA = renderRow(rowA);
+    expect(htmlA).toContain('has-pending');
+    expect(htmlA).toContain('<span class="ah-tree-pending-dot tabular" title="Needs attention">3</span>');
+
+    const htmlB = renderRow(rowB);
+    expect(htmlB).not.toContain('ah-tree-pending-dot');
   });
 });
 
