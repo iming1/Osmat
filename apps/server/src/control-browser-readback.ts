@@ -13,37 +13,35 @@ interface BrowserElementLike {
 export function readControlElementValue(element: BrowserElementLike): unknown {
   if ('value' in element) return element.value;
   const blockTags = new Set(['DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
-  const isBlock = (node: BrowserElementLike) => node.nodeType === 1 && blockTags.has((node.tagName ?? '').toUpperCase());
   const collect = (container: BrowserElementLike): string[] => {
     const lines: string[] = [];
     let current = '';
     let hasCurrent = false;
+    let pendingBr = false;
     const visit = (nodes: BrowserElementLike[]) => {
-      for (let i = 0; i < nodes.length; i++) {
-        const child = nodes[i]!;
+      for (const child of nodes) {
         if (child.nodeType === 3) {
           const text = (child.nodeValue ?? '').replace(/\r\n?/g, '\n');
           if (text) {
+            if (pendingBr) {
+              lines.push(current);
+              current = '';
+              pendingBr = false;
+            }
             current += text;
             hasCurrent = true;
           }
         } else if (child.nodeType === 1) {
           const tag = (child.tagName ?? '').toUpperCase();
           if (tag === 'BR') {
-            let next: BrowserElementLike | undefined;
-            for (let j = i + 1; j < nodes.length; j++) {
-              if (nodes[j]!.nodeType === 3 && !nodes[j]!.nodeValue) continue;
-              next = nodes[j];
-              break;
-            }
-            if (!next || isBlock(next)) {
-              hasCurrent = true;
-            } else {
+            if (pendingBr) {
               lines.push(current);
               current = '';
-              hasCurrent = true;
             }
+            pendingBr = true;
+            hasCurrent = true;
           } else if (blockTags.has(tag)) {
+            pendingBr = false;
             if (hasCurrent) {
               lines.push(current);
               current = '';
