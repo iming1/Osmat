@@ -36,6 +36,7 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2_000, intervalMs
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -166,5 +167,76 @@ describe('ProductStoreAsyncWriter retry backoff and ENOENT recovery', () => {
     // Next explicit flush should recreate sessions/ and persist the re-queued session
     await writer.flush();
     expect(JSON.parse(readFileSync(sessionPath, 'utf8')).title).toBe('v2-enoent-flush');
+  });
+
+  it('respects pending retry backoff under continuous dirty markings while keeping explicit flush immediate', async () => {
+    const dir = makeTempDir('osmat-writer-backoff-dirty-');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const session = makeSession('s-backoff-dirty', 'v1');
+    let failWrites = false;
+    let drainAttempts = 0;
+
+    const writer = new ProductStoreAsyncWriter(
+      dir,
+      {
+        getSession: (id) => {
+          if (id !== session.sessionId) return undefined;
+          drainAttempts += 1;
+          if (failWrites) throw new Error('simulated persistent write failure');
+          return session;
+        },
+        getCheckpoint: () => undefined,
+        getAllCheckpoints: () => [],
+        getSettings: () => ({}),
+        getSkills: () => [],
+      },
+      30,
+    );
+
+    // Seed dirsEnsured = true so subsequent failing drains settle deterministically on microtasks
+    writer.markSessionDirty(session.sessionId);
+    await writer.flush();
+    expect(drainAttempts).toBe(1);
+
+    vi.useFakeTimers();
+    failWrites = true;
+    drainAttempts = 0;
+
+    // t=0ms: mark dirty -> initial debounced drain runs at t=30ms and schedules 200ms retry (t=230ms)
+    writer.markSessionDirty(session.sessionId);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(drainAttempts).toBe(1);
+
+    // Continuously mark dirty during the 200ms backoff window (t=40..229ms)
+    for (let step = 0; step < 4; step += 1) {
+      await vi.advanceTimersByTimeAsync(10);
+      writer.markSessionDirty(session.sessionId);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(drainAttempts).toBe(1);
+    }
+    await vi.advanceTimersByTimeAsync(39);
+    expect(drainAttempts).toBe(1);
+
+    // t=230ms: first backoff retry fires and schedules 400ms retry (t=630ms)
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drainAttempts).toBe(2);
+
+    // Continuously mark dirty during the 400ms backoff window (t=240..629ms)
+    for (let step = 0; step < 9; step += 1) {
+      await vi.advanceTimersByTimeAsync(10);
+      writer.markSessionDirty(session.sessionId);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(drainAttempts).toBe(2);
+    }
+    await vi.advanceTimersByTimeAsync(39);
+    expect(drainAttempts).toBe(2);
+
+    // t=630ms: second backoff retry fires and schedules 800ms retry (t=1430ms)
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drainAttempts).toBe(3);
+
+    // Explicit flush() must still bypass the pending retryTimer and fail fast
+    await expect(writer.flush()).rejects.toThrow('simulated persistent write failure');
+    expect(drainAttempts).toBe(4);
   });
 });

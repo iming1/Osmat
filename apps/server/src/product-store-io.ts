@@ -465,10 +465,7 @@ export class ProductStoreAsyncWriter {
   }
 
   async flush(): Promise<void> {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.clearDebounceTimer();
     this.clearRetryTimer();
     while (this.drainPromise !== null || this.hasPending()) {
       await this.startDrain();
@@ -488,7 +485,7 @@ export class ProductStoreAsyncWriter {
   }
 
   private schedule(): void {
-    if (!this.dataDir || this.timer !== null) return;
+    if (!this.dataDir || this.timer !== null || this.retryTimer !== null) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.triggerBackgroundDrain();
@@ -497,7 +494,7 @@ export class ProductStoreAsyncWriter {
   }
 
   private triggerBackgroundDrain(): void {
-    if (this.drainPromise !== null) return;
+    if (this.drainPromise !== null || this.retryTimer !== null) return;
     this.startDrain().catch((err) => {
       this.handleDrainFailure(err);
     });
@@ -524,11 +521,19 @@ export class ProductStoreAsyncWriter {
 
   private armRetry(delayMs: number): void {
     if (this.retryTimer !== null) return;
+    this.clearDebounceTimer();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.triggerBackgroundDrain();
     }, delayMs);
     this.retryTimer.unref?.();
+  }
+
+  private clearDebounceTimer(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
   }
 
   private clearRetryTimer(): void {
