@@ -18,6 +18,7 @@ import {
 import {
   attachAnthropicUserCacheBreakpoint,
   createAnthropicToolIdNormalizer,
+  formatStructuredWireError,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
@@ -28,6 +29,7 @@ import {
   requiresOpenAiReasoningContentOnToolTurn,
   resolveModelListUrl,
   resolveWireUserText,
+  selectOpenAiReasoningDetailsForReplay,
   supportsAnthropicExtendedThinking,
   supportsOpenAiReasoningContentField,
   toAnthropicImageBlocks,
@@ -434,10 +436,16 @@ export function buildOpenAiCompletionsBody(request: WireTurnRequest): Record<str
             ?.map((tb) => (tb.type === 'thinking' ? tb.thinking : ''))
             .filter(Boolean)
             .join('') ?? '');
+        const reasoningDetails = selectOpenAiReasoningDetailsForReplay(
+          msg.thinkingBlocks,
+          request.endpointBase,
+          DEFAULT_ENDPOINT_BASE,
+        );
         messages.push({
           role: 'assistant',
           content: msg.content || null,
           ...(emitReasoningContent && (reasoningContent || requireReasoningContent) ? { reasoning_content: reasoningContent } : {}),
+          ...(reasoningDetails ? { reasoning_details: reasoningDetails } : {}),
           tool_calls: msg.toolCalls.map((tc) => ({
             id: tc.id,
             type: 'function',
@@ -515,11 +523,12 @@ function extractHttpErrorDetail(rawText: string, statusText: string, secretToRed
     const parsed = JSON.parse(trimmed) as Record<string, unknown>;
     const errObj = parsed.error as Record<string, unknown> | string | undefined;
     if (typeof errObj === 'string' && errObj) return redactSecretInErrorText(errObj, secretToRedact);
-    if (errObj && typeof errObj === 'object' && typeof errObj.message === 'string') {
-      return redactSecretInErrorText(errObj.message, secretToRedact);
+    if (errObj && typeof errObj === 'object' && !Array.isArray(errObj)) {
+      const formatted = formatStructuredWireError(errObj);
+      if (formatted) return redactSecretInErrorText(formatted, secretToRedact);
     }
     if (typeof parsed.message === 'string' && parsed.message) {
-      return redactSecretInErrorText(parsed.message, secretToRedact);
+      return redactSecretInErrorText(formatStructuredWireError(parsed), secretToRedact);
     }
   } catch {
     // Use plain text slice below

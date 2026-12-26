@@ -1,4 +1,4 @@
-import type { ModelDescriptor, WireImageAttachment } from '@osmat/protocol';
+import type { ModelDescriptor, WireImageAttachment, WireThinkingBlock } from '@osmat/protocol';
 
 /**
  * Isomorphic SSE frame payload recovery and Anthropic tool ID normalization helpers.
@@ -249,4 +249,201 @@ export function attachAnthropicUserCacheBreakpoint(blocks: Array<Record<string, 
     return true;
   }
   return false;
+}
+
+function readWireErrorToken(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+/**
+ * Combines structured provider `error.code` or `error.type` with `error.message`
+ * without duplicating codes already present in the message text.
+ */
+export function formatStructuredWireError(
+  errorObj: Record<string, unknown> | undefined,
+  fallbackMessage?: string,
+): string {
+  const rawMessage = typeof errorObj?.message === 'string' && errorObj.message.trim().length > 0
+    ? errorObj.message.trim()
+    : (fallbackMessage ?? '').trim();
+  const tag = readWireErrorToken(errorObj?.code) || readWireErrorToken(errorObj?.type);
+  if (!tag) return rawMessage;
+  if (!rawMessage) return tag;
+  if (rawMessage.toLowerCase().includes(tag.toLowerCase())) return rawMessage;
+  return `${tag}: ${rawMessage}`;
+}
+
+function supportsOpenAiReasoningDetailsField(
+  endpointBase: string,
+  defaultEndpointBase: string,
+): boolean {
+  if (isOpenAiCompatEndpointBase(endpointBase) || isGeminiEndpointBase(endpointBase)) return false;
+  try {
+    const host = new URL(endpointBase.trim() || defaultEndpointBase).hostname.toLowerCase();
+    if (
+      host === 'api.openai.com' ||
+      host === 'generativelanguage.googleapis.com' ||
+      host.endsWith('.openai.azure.com')
+    ) {
+      return false;
+    }
+  } catch {
+    // Non-URL base string: fall through to allow Magpie / OpenRouter / compatible gateways.
+  }
+  return true;
+}
+
+export function selectOpenAiReasoningDetailsForReplay(
+  thinkingBlocks: readonly WireThinkingBlock[] | undefined,
+  endpointBase: string,
+  defaultEndpointBase: string,
+): Array<Record<string, unknown>> | undefined {
+  if (!thinkingBlocks || thinkingBlocks.length === 0) return undefined;
+  if (!supportsOpenAiReasoningDetailsField(endpointBase, defaultEndpointBase)) return undefined;
+  const details: Array<Record<string, unknown>> = [];
+  for (const block of thinkingBlocks) {
+    if (block.reasoningDetail) details.push({ ...block.reasoningDetail });
+  }
+  return details.length > 0 ? details : undefined;
+}
+
+export interface FinalizedOpenRouterReasoning {
+  thinkingBlocks: WireThinkingBlock[];
+  thinkingSignature?: string;
+  redactedThinking?: string;
+}
+
+export interface OpenRouterReasoningDetailsAccumulator {
+  push(items: readonly unknown[]): string;
+  finalize(): FinalizedOpenRouterReasoning | undefined;
+}
+
+/**
+ * Accumulates OpenRouter `delta.reasoning_details` (`reasoning.summary`,
+ * `reasoning.text`, `reasoning.encrypted`) across SSE chunks into ordered
+ * `WireThinkingBlock` entries while returning incremental visible thinking text.
+ */
+export function createOpenRouterReasoningDetailsAccumulator(): OpenRouterReasoningDetailsAccumulator {
+  interface Slot {
+    index: number;
+    seq: number;
+    type: string;
+    id?: string;
+    detail: Record<string, unknown>;
+  }
+  const slots = new Map<string, Slot>();
+  let nextSeq = 0;
+
+  return {
+    push(items: readonly unknown[]): string {
+      let deltaText = '';
+      for (const rawItem of items) {
+        const item = asPlainObject(rawItem);
+        const type = typeof item?.type === 'string' ? item.type.trim() : '';
+        if (!item || !type) continue;
+        if (type !== 'reasoning.summary' && type !== 'reasoning.text' && type !== 'reasoning.encrypted') {
+          continue;
+        }
+        const index = typeof item.index === 'number' && Number.isFinite(item.index) ? item.index : undefined;
+        const id = typeof item.id === 'string' && item.id.length > 0 ? item.id : undefined;
+
+        let slot: Slot | undefined;
+        if (id) {
+          slot = slots.get(`${type}:id:${id}`);
+        }
+        if (!slot && index !== undefined) {
+          const byIdx = slots.get(`${type}:idx:${index}`);
+          if (byIdx && (!id || !byIdx.id || byIdx.id === id)) slot = byIdx;
+        }
+        if (!slot && index === undefined && !id && type !== 'reasoning.encrypted') {
+          slot = slots.get(`${type}:idx:0`);
+        }
+
+        if (!slot) {
+          const seq = nextSeq++;
+          const slotIndex = index ?? (type === 'reasoning.encrypted' ? seq : 0);
+          const key = id
+            ? `${type}:id:${id}`
+            : index !== undefined || type !== 'reasoning.encrypted'
+              ? `${type}:idx:${slotIndex}`
+              : `${type}:seq:${seq}`;
+          slot = { index: slotIndex, seq, type, id, detail: { type } };
+          slots.set(key, slot);
+          if (id && index !== undefined && !slots.has(`${type}:idx:${index}`)) {
+            slots.set(`${type}:idx:${index}`, slot);
+          }
+        } else if (id && !slot.id) {
+          slot.id = id;
+          slots.set(`${type}:id:${id}`, slot);
+        }
+
+        for (const [k, v] of Object.entries(item)) {
+          if (k === 'text' || k === 'summary' || k === 'data' || k === 'signature') continue;
+          if (v !== undefined && v !== null) slot.detail[k] = v;
+        }
+
+        if (type === 'reasoning.text') {
+          if (typeof item.text === 'string' && item.text.length > 0) {
+            slot.detail.text = (typeof slot.detail.text === 'string' ? slot.detail.text : '') + item.text;
+            deltaText += item.text;
+          }
+          if (typeof item.signature === 'string' && item.signature.length > 0) {
+            const prev = typeof slot.detail.signature === 'string' ? slot.detail.signature : '';
+            if (prev !== item.signature) slot.detail.signature = prev + item.signature;
+          }
+        } else if (type === 'reasoning.summary') {
+          if (typeof item.summary === 'string' && item.summary.length > 0) {
+            slot.detail.summary = (typeof slot.detail.summary === 'string' ? slot.detail.summary : '') + item.summary;
+            deltaText += item.summary;
+          }
+        } else if (type === 'reasoning.encrypted') {
+          if (typeof item.data === 'string' && item.data.length > 0) {
+            const prev = typeof slot.detail.data === 'string' ? slot.detail.data : '';
+            if (prev !== item.data) slot.detail.data = prev + item.data;
+          }
+        }
+      }
+      return deltaText;
+    },
+
+    finalize(): FinalizedOpenRouterReasoning | undefined {
+      if (slots.size === 0) return undefined;
+      const unique = Array.from(new Set(slots.values())).sort((a, b) => (a.index - b.index) || (a.seq - b.seq));
+      const thinkingBlocks: WireThinkingBlock[] = [];
+      let thinkingSignature: string | undefined;
+      let redactedThinking: string | undefined;
+
+      for (const slot of unique) {
+        const detail = { ...slot.detail };
+        if (slot.type === 'reasoning.encrypted') {
+          const data = typeof detail.data === 'string' ? detail.data : '';
+          if (data) redactedThinking = data;
+          thinkingBlocks.push({ type: 'redacted_thinking', data, reasoningDetail: detail });
+        } else if (slot.type === 'reasoning.text') {
+          const thinking = typeof detail.text === 'string' ? detail.text : '';
+          const signature = typeof detail.signature === 'string' && detail.signature.length > 0
+            ? detail.signature
+            : undefined;
+          if (signature && !thinkingSignature) thinkingSignature = signature;
+          thinkingBlocks.push({
+            type: 'thinking',
+            thinking,
+            ...(signature ? { signature } : {}),
+            reasoningDetail: detail,
+          });
+        } else {
+          const thinking = typeof detail.summary === 'string' ? detail.summary : '';
+          thinkingBlocks.push({ type: 'thinking', thinking, reasoningDetail: detail });
+        }
+      }
+
+      return {
+        thinkingBlocks,
+        ...(thinkingSignature ? { thinkingSignature } : {}),
+        ...(redactedThinking ? { redactedThinking } : {}),
+      };
+    },
+  };
 }
