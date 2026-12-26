@@ -277,7 +277,7 @@ export function mergeModelCatalogs(
   for (const [key, val] of Object.entries(overlayAgents)) {
     if (Array.isArray(val) && val.length > 0) mergedAgents[key] = val;
   }
-  if (osmatModels.length > 0 && (!Array.isArray(mergedAgents.osmat) || mergedAgents.osmat.length === 0)) {
+  if (osmatModels.length > 0) {
     mergedAgents.osmat = osmatModels;
   }
   const mergedData = Array.isArray(overlay?.data) && overlay.data.length > 0
