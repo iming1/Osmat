@@ -197,7 +197,25 @@ export function SettingsConnectionPanel({
     setBusy(true);
     try {
       const logoutUrl = resolveHubApiUrl('/v1/agenthub/logout');
-      await fetch(logoutUrl, withAndroidLoopbackAuth(logoutUrl, { method: 'POST' }));
+      let res: Response;
+      try {
+        res = await fetch(logoutUrl, withAndroidLoopbackAuth(logoutUrl, { method: 'POST' }));
+      } catch {
+        pushUniqueToast(
+          isEn
+            ? 'Could not reach the local Osmat service to sign out. Please try again.'
+            : '无法连接本机 Osmat 服务，退出登录失败，请重试',
+        );
+        return;
+      }
+      if (!res.ok) {
+        pushUniqueToast(
+          isEn
+            ? `Sign-out failed (HTTP ${res.status})`
+            : `退出登录失败（HTTP ${res.status}）`,
+        );
+        return;
+      }
       pushUniqueToast(isEn ? 'Signed out from AgentHub' : '已退出 AgentHub 登录');
       await store.refreshBootstrap();
     } finally {
@@ -214,6 +232,26 @@ export function SettingsConnectionPanel({
     try {
       await store.saveGatewayBaseUrl(gatewayDraft);
       setGatewayDirty(false);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleResetGateway = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await store.saveGatewayBaseUrl('');
+      setGatewayDraft('');
+      setGatewayDirty(false);
+    } catch {
+      pushUniqueToast(
+        isEn
+          ? 'Failed to reset local hub URL. Please try again.'
+          : '恢复自动连接失败，请重试',
+      );
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -450,11 +488,8 @@ export function SettingsConnectionPanel({
                 <button
                   type="button"
                   className="btn btn-subtle"
-                  onClick={() => {
-                    setGatewayDraft('');
-                    setGatewayDirty(false);
-                    void store.saveGatewayBaseUrl('');
-                  }}
+                  disabled={busy}
+                  onClick={() => void handleResetGateway()}
                 >
                   {isEn ? 'Auto Discover' : '恢复自动连接'}
                 </button>
