@@ -2,7 +2,7 @@
  * Client-side 32-Profile Cap Enforcement Tests (State, Profile Bar & Settings SubView).
  * Author: Tanner
  */
-import { createElement, type ComponentProps, type FormEvent } from 'react';
+import { createElement, type ComponentProps, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelProviderProfileBar } from '../src/components/ModelProviderProfileBar';
@@ -14,11 +14,48 @@ import {
 import { DEFAULT_PRODUCT_SETTINGS } from '../src/state/productSseClient';
 import type { OsmatProductStore } from '../src/types/product';
 
+interface HookHarness {
+  states: unknown[];
+  refs: Array<{ current: unknown }>;
+  stateCursor: number;
+  refCursor: number;
+}
+
 const captured = vi.hoisted(() => ({
+  harness: null as HookHarness | null,
   barProps: null as ComponentProps<typeof ModelProviderProfileBar> | null,
+  dialogProps: null as { open: boolean; title: string; children: ReactNode; onClose: () => void } | null,
   realBar: false,
   formOnSubmit: null as ((e: FormEvent<HTMLFormElement>) => void) | null,
 }));
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: <T,>(init: T | (() => T)) => {
+      const cur = captured.harness;
+      if (!cur) return actual.useState(init);
+      const idx = cur.stateCursor++;
+      if (!(idx in cur.states)) {
+        cur.states[idx] = typeof init === 'function' ? (init as () => T)() : init;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        cur.states[idx] = typeof next === 'function' ? (next as (prev: T) => T)(cur.states[idx] as T) : next;
+      };
+      return [cur.states[idx] as T, setState] as const;
+    },
+    useRef: <T,>(init: T) => {
+      const cur = captured.harness;
+      if (!cur) return actual.useRef(init);
+      const idx = cur.refCursor++;
+      if (!cur.refs[idx]) cur.refs[idx] = { current: init };
+      return cur.refs[idx] as { current: T };
+    },
+    useMemo: <T,>(fn: () => T, deps?: unknown[]) => (captured.harness ? fn() : actual.useMemo(fn, deps)),
+    useEffect: () => {},
+  };
+});
 
 vi.mock('../src/components/ModelProviderProfileBar', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/components/ModelProviderProfileBar')>();
@@ -42,8 +79,30 @@ vi.mock('../src/components/Primitives', async (importOriginal) => {
       }
       return actual.SettingsSection(props as ComponentProps<typeof actual.SettingsSection>);
     },
+    ModalDialog: (props: { open: boolean; title: string; children: ReactNode; onClose: () => void }) => {
+      captured.dialogProps = props;
+      return null;
+    },
   };
 });
+
+function collectElements(node: ReactNode, out: ReactElement<Record<string, unknown>>[] = []): ReactElement<Record<string, unknown>>[] {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, out);
+    return out;
+  }
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (typeof el.type === 'function') {
+    collectElements((el.type as (p: Record<string, unknown>) => ReactNode)(el.props), out);
+    return out;
+  }
+  if ('type' in el && 'props' in el) {
+    out.push(el);
+    if (el.props?.children !== undefined) collectElements(el.props.children as ReactNode, out);
+  }
+  return out;
+}
 
 import { SettingsModelConfigSubView } from '../src/components/SettingsModelConfigSubView';
 
@@ -62,7 +121,9 @@ function makeProfiles(count: number): ModelProviderProfile[] {
 
 describe('32-profile cap in web profile state and UI', () => {
   afterEach(() => {
+    captured.harness = null;
     captured.barProps = null;
+    captured.dialogProps = null;
     captured.realBar = false;
     captured.formOnSubmit = null;
     vi.unstubAllGlobals();
@@ -127,7 +188,6 @@ describe('32-profile cap in web profile state and UI', () => {
   });
 
   it('guards New and Duplicate in SettingsModelConfigSubView with localized toast while allowing Delete at cap', async () => {
-    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
     const profiles = makeProfiles(32);
     const updateSettings = vi.fn(async () => true);
     const refreshBootstrap = vi.fn(async () => {});
@@ -146,24 +206,28 @@ describe('32-profile cap in web profile state and UI', () => {
       setSelectedModelId,
     } as unknown as OsmatProductStore;
 
+    captured.harness = { states: [], refs: [], stateCursor: 0, refCursor: 0 };
     const renderWithLang = (isEn: boolean) => {
-      renderToStaticMarkup(
-        createElement(SettingsModelConfigSubView, {
-          store,
-          settingsOpen: true,
-          isEn,
-          baseId: 'cap-test',
-          busy: false,
-          busyRef: { current: false },
-          setBusy: vi.fn(),
-          pushUniqueToast,
-          onBack: vi.fn(),
-        }),
-      );
-      return captured.barProps!;
+      captured.harness!.stateCursor = 0;
+      captured.harness!.refCursor = 0;
+      captured.barProps = null;
+      captured.dialogProps = null;
+      const tree = SettingsModelConfigSubView({
+        store,
+        settingsOpen: true,
+        isEn,
+        baseId: 'cap-test',
+        busy: false,
+        busyRef: { current: false },
+        setBusy: vi.fn(),
+        pushUniqueToast,
+        onBack: vi.fn(),
+      });
+      collectElements(tree);
+      return { bar: captured.barProps!, dialog: captured.dialogProps };
     };
 
-    const barEn = renderWithLang(true);
+    const { bar: barEn } = renderWithLang(true);
     barEn.onNewProfile();
     expect(pushUniqueToast).toHaveBeenLastCalledWith(expect.stringContaining('32'));
 
@@ -171,12 +235,23 @@ describe('32-profile cap in web profile state and UI', () => {
     expect(updateSettings).not.toHaveBeenCalled();
     expect(pushUniqueToast).toHaveBeenLastCalledWith(expect.stringContaining('Up to 32'));
 
-    const barZh = renderWithLang(false);
+    const { bar: barZh } = renderWithLang(false);
     barZh.onNewProfile();
     expect(pushUniqueToast).toHaveBeenLastCalledWith(expect.stringContaining('最多保存 32 个'));
 
-    // Deleting an existing profile at cap remains allowed
-    await barZh.onDeleteProfile('prof_32');
+    // Deleting an existing profile at cap remains allowed via the themed ModalDialog
+    barZh.onDeleteProfile('prof_32');
+    expect(updateSettings).not.toHaveBeenCalled();
+    const { dialog } = renderWithLang(false);
+    expect(dialog).not.toBeNull();
+    const deleteBtn = collectElements(dialog!.children).find(
+      (el) => el.type === 'button' && el.props.className === 'btn btn-compact btn-danger',
+    );
+    expect(deleteBtn).toBeDefined();
+    (deleteBtn!.props.onClick as () => void)();
+    await Promise.resolve();
+    await Promise.resolve();
+
     expect(updateSettings).toHaveBeenCalledTimes(1);
     const patchArg = updateSettings.mock.calls[0]?.[0] as { modelProfiles?: unknown[] };
     expect(patchArg.modelProfiles).toHaveLength(31);
