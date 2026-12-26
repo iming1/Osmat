@@ -305,6 +305,7 @@ export interface OsmatProductStore {
     sessionId: string,
     turnId: string,
     mode: TurnRestoreMode,
+    previewToken?: string,
   ) => Promise<TurnRestoreResponse>;
 
   // Prompt, Skills & Memory

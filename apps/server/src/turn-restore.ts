@@ -5,6 +5,7 @@
  * - Unwinds multi-edit chains in strict reverse chronological order with post-change conflict detection
  * Author: Tanner
  */
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   FileCheckpointRecord,
@@ -24,7 +25,25 @@ import type { OsmatHubStore } from './store.js';
 import type { NodeWorkspaceOperations } from './workspace-ops.js';
 
 const CONFLICT_MESSAGE = 'File changed since this checkpoint. Review the current file before rolling back.';
+const STALE_PREVIEW_MESSAGE = 'Session branch or checkpoints changed since preview. Please refresh the preview before restoring.';
 const toLf = (text: string): string => (text.includes('\r') ? text.replace(/\r\n/g, '\n').replace(/\r/g, '\n') : text);
+
+function computePreviewToken(
+  session: PersistentChatSession,
+  target: ResolvedTurnTarget,
+  checkpointIds: string[],
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify({
+      sessionId: session.sessionId,
+      turnId: target.targetEntry.id,
+      activeLeafId: session.activeLeafId ?? null,
+      targetLeafId: target.targetLeafId ?? null,
+      checkpointIds,
+    }))
+    .digest('hex')
+    .slice(0, 32);
+}
 
 export interface ResolvedTurnTarget {
   targetEntry: SessionTreeEntry;
@@ -257,9 +276,33 @@ export async function handleTurnRestoreRoute(
     matched.push(cp);
   }
 
+  const checkpointIds = matched.map((cp) => cp.checkpointId);
+  const previewToken = computePreviewToken(session, target, checkpointIds);
+
+  if (!preview && body.previewToken !== undefined) {
+    if (typeof body.previewToken !== 'string' || body.previewToken !== previewToken) {
+      const payload: TurnRestoreResponse = {
+        ok: false,
+        preview: false,
+        mode,
+        sessionId: session.sessionId,
+        turnId: target.targetEntry.id,
+        targetLeafId: target.targetLeafId,
+        previewToken,
+        affectedFiles: [],
+        checkpointIds,
+        conflicts: [],
+        ...(skippedIds.length > 0 ? { skippedIds } : {}),
+        error: 'stale_preview',
+        message: STALE_PREVIEW_MESSAGE,
+      };
+      sendJson(res, 409, payload);
+      return true;
+    }
+  }
+
   const inspection = await inspectTurnCheckpoints(session, matched, options);
   const affectedFiles = inspection.items.map((item) => item.preview);
-  const checkpointIds = matched.map((cp) => cp.checkpointId);
 
   if (preview) {
     const payload: TurnRestoreResponse = {
@@ -269,6 +312,7 @@ export async function handleTurnRestoreRoute(
       sessionId: session.sessionId,
       turnId: target.targetEntry.id,
       targetLeafId: target.targetLeafId,
+      previewToken,
       affectedFiles,
       checkpointIds,
       conflicts: inspection.conflicts,
@@ -365,6 +409,7 @@ export async function handleTurnRestoreRoute(
     sessionId: session.sessionId,
     turnId: target.targetEntry.id,
     targetLeafId: target.targetLeafId,
+    previewToken,
     affectedFiles,
     checkpointIds,
     conflicts: [],

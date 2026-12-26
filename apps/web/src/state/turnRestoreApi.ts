@@ -44,7 +44,11 @@ export async function requestTurnRestore(
     const res = await fetchWithLoopbackTokenRetry(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode, preview }),
+      body: JSON.stringify({
+        mode,
+        preview,
+        ...(req.previewToken ? { previewToken: req.previewToken } : {}),
+      }),
       ...(signal ? { signal } : {}),
     });
     const data = (await res.json().catch(() => null)) as TurnRestoreResponse | null;
@@ -101,7 +105,12 @@ export function useTurnRestoreActions(deps: TurnRestoreActionsDeps) {
   );
 
   const restoreTurn = useCallback(
-    async (sessionId: string, turnId: string, mode: TurnRestoreMode): Promise<TurnRestoreResponse> => {
+    async (
+      sessionId: string,
+      turnId: string,
+      mode: TurnRestoreMode,
+      previewToken?: string,
+    ): Promise<TurnRestoreResponse> => {
       if (streamingRunRef.current?.sessionId === sessionId) {
         const msg = getActiveStoreMessages().toastRunAlreadyActive;
         pushToast(msg);
@@ -119,7 +128,11 @@ export function useTurnRestoreActions(deps: TurnRestoreActionsDeps) {
         };
       }
       const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
-      const res = await requestTurnRestore(sessionId, turnId, { mode, preview: false });
+      const res = await requestTurnRestore(sessionId, turnId, {
+        mode,
+        preview: false,
+        ...(previewToken ? { previewToken } : {}),
+      });
       if (!scopeGuard.isCurrent()) return res;
 
       if (Array.isArray(res.checkpoints)) {

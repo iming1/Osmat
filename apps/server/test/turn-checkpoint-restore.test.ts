@@ -323,4 +323,126 @@ describe('@osmat/server turn-linked checkpoints and batch restore', () => {
     expect(loaded?.entryId).toBe('entry_json_1');
     store2.close();
   });
+
+  it('rejects stale preview with 409 without mutating files or session when another turn completes between preview and confirm', async () => {
+    const dataDir = await makeDir('osmat-tr-stale-data-');
+    const workspaceDir = await makeDir('osmat-tr-stale-ws-');
+    mkdirSync(join(workspaceDir, 'src'), { recursive: true });
+    const fileA = join(workspaceDir, 'src/a.ts');
+    const fileB = join(workspaceDir, 'src/b.ts');
+    writeFileSync(fileA, 'export const a = "v0";\n', 'utf8');
+
+    let step = 0;
+    const streamOverride = async (req: WireTurnRequest): Promise<WireTurnResult> => {
+      step += 1;
+      if (step === 1) {
+        return {
+          ok: true, protocolUsed: 'anthropic-messages', stopReason: 'tool_use', text: '', thinking: '',
+          toolCalls: [{ id: 'tc_s1', name: 'write_file', inputJson: '{}', input: { path: 'src/a.ts', content: 'export const a = "v1";\n' } }],
+          resolvedModel: req.model.id, resolvedProvider: 'anthropic', ttftMs: 5, usage: emptyUsage,
+        };
+      }
+      if (step === 2) {
+        return {
+          ok: true, protocolUsed: 'anthropic-messages', stopReason: 'end_turn', text: 'Turn 1 done', thinking: '',
+          toolCalls: [], resolvedModel: req.model.id, resolvedProvider: 'anthropic', ttftMs: 5, usage: emptyUsage,
+        };
+      }
+      if (step === 3) {
+        return {
+          ok: true, protocolUsed: 'anthropic-messages', stopReason: 'tool_use', text: '', thinking: '',
+          toolCalls: [
+            { id: 'tc_s2', name: 'write_file', inputJson: '{}', input: { path: 'src/a.ts', content: 'export const a = "v2";\n' } },
+            { id: 'tc_s3', name: 'write_file', inputJson: '{}', input: { path: 'src/b.ts', content: 'export const b = "created";\n' } },
+          ],
+          resolvedModel: req.model.id, resolvedProvider: 'anthropic', ttftMs: 5, usage: emptyUsage,
+        };
+      }
+      return {
+        ok: true, protocolUsed: 'anthropic-messages', stopReason: 'end_turn', text: 'Turn 2 done', thinking: '',
+        toolCalls: [], resolvedModel: req.model.id, resolvedProvider: 'anthropic', ttftMs: 5, usage: emptyUsage,
+      };
+    };
+
+    const srv = createOsmatServer({ port: 0, dataDir, workspaceDir, skipAdbProbe: true, streamTurnOverride: streamOverride });
+    activeServers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    await fetch(`${url}/v1/sessions`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ sessionId: 'sess_stale_preview', title: 'Stale Preview', harnessMode: 'pi-sovereign' }),
+    });
+
+    // Turn 1: only modifies src/a.ts
+    const sse1 = await (await fetch(`${url}/v1/runs/stream`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ sessionId: 'sess_stale_preview', modelId: 'anthropic/claude-opus-4-6', prompt: 'Update a to v1', harnessMode: 'pi-sovereign', disableApprovals: true }),
+    })).text();
+    const turn1Id = String(parseSseFrames(sse1).find((f) => f.event === 'run_start')?.data.userEntryId ?? '');
+    expect(turn1Id).toBeTruthy();
+
+    // Client A previews restoring to Turn 1 -> sees only 1 checkpoint (src/a.ts)
+    const preview1Res = await fetch(`${url}/v1/sessions/sess_stale_preview/turns/${encodeURIComponent(turn1Id)}/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'both', preview: true }),
+    });
+    expect(preview1Res.status).toBe(200);
+    const preview1 = (await preview1Res.json()) as TurnRestoreResponse;
+    expect(preview1.ok).toBe(true);
+    expect(preview1.checkpointIds).toHaveLength(1);
+    expect(preview1.affectedFiles.map((f) => f.filePath)).toEqual(['src/a.ts']);
+    expect(typeof preview1.previewToken).toBe('string');
+    expect(preview1.previewToken!.length).toBeGreaterThan(0);
+
+    // While Client A's dialog stays open, Client B completes Turn 2 (modifies a.ts, creates b.ts)
+    await (await fetch(`${url}/v1/runs/stream`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ sessionId: 'sess_stale_preview', modelId: 'anthropic/claude-opus-4-6', prompt: 'Update a to v2 and create b', harnessMode: 'pi-sovereign', disableApprovals: true }),
+    })).text();
+    const leafAfterTurn2 = srv.productStore.getSession('sess_stale_preview')?.activeLeafId;
+    expect(leafAfterTurn2).toBeTruthy();
+    expect(srv.productStore.getActiveRun('sess_stale_preview')).toBeUndefined();
+    expect(readFileSync(fileA, 'utf8')).toBe('export const a = "v2";\n');
+    expect(existsSync(fileB)).toBe(true);
+
+    // Client A confirms with the stale previewToken -> must fail with 409 and touch nothing
+    const staleConfirmRes = await fetch(`${url}/v1/sessions/sess_stale_preview/turns/${encodeURIComponent(turn1Id)}/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'both', previewToken: preview1.previewToken }),
+    });
+    expect(staleConfirmRes.status).toBe(409);
+    const staleConfirm = (await staleConfirmRes.json()) as TurnRestoreResponse;
+    expect(staleConfirm.ok).toBe(false);
+    expect(staleConfirm.error).toBe('stale_preview');
+    expect(staleConfirm.previewToken).toBeTruthy();
+    expect(staleConfirm.previewToken).not.toBe(preview1.previewToken);
+    expect(readFileSync(fileA, 'utf8')).toBe('export const a = "v2";\n');
+    expect(existsSync(fileB)).toBe(true);
+    expect(readFileSync(fileB, 'utf8')).toBe('export const b = "created";\n');
+    expect(srv.productStore.getSession('sess_stale_preview')?.activeLeafId).toBe(leafAfterTurn2);
+    expect(srv.productStore.listCheckpoints('sess_stale_preview').every((cp) => !cp.rolledBack)).toBe(true);
+
+    // After refreshing preview, Client A sees all 3 checkpoints and confirms with the fresh token
+    const preview2Res = await fetch(`${url}/v1/sessions/sess_stale_preview/turns/${encodeURIComponent(turn1Id)}/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'both', preview: true }),
+    });
+    expect(preview2Res.status).toBe(200);
+    const preview2 = (await preview2Res.json()) as TurnRestoreResponse;
+    expect(preview2.checkpointIds).toHaveLength(3);
+    expect(preview2.affectedFiles.map((f) => f.filePath)).toEqual(['src/b.ts', 'src/a.ts', 'src/a.ts']);
+    expect(preview2.previewToken).toBe(staleConfirm.previewToken);
+
+    const freshConfirmRes = await fetch(`${url}/v1/sessions/sess_stale_preview/turns/${encodeURIComponent(turn1Id)}/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'both', previewToken: preview2.previewToken }),
+    });
+    expect(freshConfirmRes.status).toBe(200);
+    const freshConfirm = (await freshConfirmRes.json()) as TurnRestoreResponse;
+    expect(freshConfirm.ok).toBe(true);
+    expect(freshConfirm.rolledBackIds).toHaveLength(3);
+    expect(readFileSync(fileA, 'utf8')).toBe('export const a = "v0";\n');
+    expect(existsSync(fileB)).toBe(false);
+    expect(freshConfirm.session?.activeLeafId).toBeNull();
+  });
 });

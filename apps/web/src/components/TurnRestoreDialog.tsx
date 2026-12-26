@@ -70,6 +70,8 @@ export function TurnRestoreDialog({
   const [submitting, setSubmitting] = useState(false);
   const [preview, setPreview] = useState<TurnRestoreResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [stalePreview, setStalePreview] = useState(false);
+  const [previewEpoch, setPreviewEpoch] = useState(0);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   useNativeModalDialog(dialogRef, open, onClose, { resetReturnValue: true });
@@ -79,6 +81,7 @@ export function TurnRestoreDialog({
     const controller = new AbortController();
     setLoading(true);
     setErrorMsg('');
+    setStalePreview(false);
     setExpandedId(null);
     setPreview(null);
     void store.previewTurnRestore(sessionId, turnId, 'both', controller.signal).then((res) => {
@@ -96,14 +99,14 @@ export function TurnRestoreDialog({
       }
     });
     return () => { controller.abort(); };
-  }, [open, sessionId, turnId, store.previewTurnRestore, isEn]);
+  }, [open, sessionId, turnId, previewEpoch, store.previewTurnRestore, isEn]);
 
   const affectedFiles = preview?.affectedFiles ?? [];
   const conflicts = preview?.conflicts ?? [];
   const touchesFiles = mode === 'files' || mode === 'both';
   const blockedByConflict = touchesFiles && conflicts.length > 0;
   const noFilesToRestore = mode === 'files' && !loading && affectedFiles.length === 0;
-  const confirmDisabled = loading || submitting || isStreaming || blockedByConflict || noFilesToRestore || !preview?.ok;
+  const confirmDisabled = loading || submitting || isStreaming || blockedByConflict || noFilesToRestore || stalePreview || !preview?.ok;
 
   const diffTotals = useMemo(() => {
     let additions = 0;
@@ -120,9 +123,16 @@ export function TurnRestoreDialog({
     setSubmitting(true);
     setErrorMsg('');
     try {
-      const res = await store.restoreTurn(sessionId, turnId, mode);
+      const res = await store.restoreTurn(sessionId, turnId, mode, preview?.previewToken);
       if (res.ok) {
         onClose();
+      } else if (res.error === 'stale_preview') {
+        setStalePreview(true);
+        setErrorMsg(
+          isEn
+            ? 'Session branch or checkpoints changed since preview. Refresh the preview before restoring.'
+            : '预览后会话或检查点已变化，请重新预览后再确认恢复。',
+        );
       } else {
         setPreview((prev) => (prev ? { ...prev, conflicts: res.conflicts.length > 0 ? res.conflicts : prev.conflicts } : res));
         setErrorMsg(res.message ?? res.error ?? (isEn ? 'Restore failed.' : '恢复失败。'));
@@ -305,16 +315,27 @@ export function TurnRestoreDialog({
           <button type="button" className="btn btn-compact btn-subtle" onClick={onClose}>
             {isEn ? 'Cancel' : '取消'}
           </button>
-          <button
-            type="button"
-            className="btn btn-compact btn-primary"
-            disabled={confirmDisabled}
-            onClick={() => { void handleConfirm(); }}
-          >
-            {submitting
-              ? (isEn ? 'Restoring…' : '正在恢复…')
-              : (isEn ? 'Confirm restore' : '确认恢复')}
-          </button>
+          {stalePreview ? (
+            <button
+              type="button"
+              className="btn btn-compact btn-primary"
+              disabled={loading}
+              onClick={() => setPreviewEpoch((n) => n + 1)}
+            >
+              {isEn ? 'Refresh preview' : '重新预览'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-compact btn-primary"
+              disabled={confirmDisabled}
+              onClick={() => { void handleConfirm(); }}
+            >
+              {submitting
+                ? (isEn ? 'Restoring…' : '正在恢复…')
+                : (isEn ? 'Confirm restore' : '确认恢复')}
+            </button>
+          )}
         </div>
       </div>
     </dialog>

@@ -33,6 +33,8 @@ export type TurnRestoreMode = 'files' | 'conversation' | 'both';
 export interface TurnRestoreRequest {
   mode: TurnRestoreMode;
   preview?: boolean;
+  /** Opaque version token returned by preview; verified before mutating disk or session state. */
+  previewToken?: string;
 }
 
 export interface TurnRestoreConflict {
@@ -64,6 +66,8 @@ export interface TurnRestoreResponse {
   sessionId: string;
   turnId: string;
   targetLeafId?: string | null;
+  /** Opaque version token representing the active branch leaf and matched checkpoint set. */
+  previewToken?: string;
   affectedFiles: TurnRestoreFilePreview[];
   checkpointIds: string[];
   conflicts: TurnRestoreConflict[];
