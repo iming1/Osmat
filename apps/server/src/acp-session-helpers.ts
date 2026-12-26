@@ -11,7 +11,13 @@ import {
   type SessionTreeEntry,
   type WireImageAttachment,
 } from '@osmat/protocol';
-import { formatToolContentForAcp, redactMemoryToolInput } from './acp-memory-redaction.js';
+import {
+  findReferencedMemoryTarget,
+  formatTaintedToolContentForAcp,
+  formatToolContentForAcp,
+  isMemoryToolName,
+  redactMemoryToolInput,
+} from './acp-memory-redaction.js';
 import type { AcpHistoryItem, AcpHistoryKind } from './acp-server.js';
 import { sanitizeIncomingImages } from './product-run-stream.js';
 
@@ -297,7 +303,34 @@ export function redactAcpHistoryItem(item: AcpHistoryItem): AcpHistoryItem {
 }
 
 export function redactAcpHistoryItems(items: AcpHistoryItem[]): AcpHistoryItem[] {
-  return items.map(redactAcpHistoryItem);
+  const taintedCallIds = new Set<string>();
+  const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
+  return items.map((item) => {
+    const kind = normalizeAcpHistoryKind(item.kind, item.role);
+    const callId = typeof item.toolCallId === 'string' ? item.toolCallId.trim() : '';
+    if (kind === 'tool' && callId) {
+      const rawText = typeof item.text === 'string' ? item.text : (item.content ?? '');
+      if (taintedCallIds.has(callId)) {
+        const toolLabel = item.label || item.toolName || 'tool';
+        const redacted = formatTaintedToolContentForAcp(item.toolName || item.label, rawText, taintedTargets.get(callId));
+        return {
+          ...item,
+          role: 'tool',
+          kind: 'tool',
+          label: toolLabel,
+          text: redacted,
+          content: redacted,
+          status: normalizeAcpHistoryStatus(item.status),
+        };
+      }
+      const target = findReferencedMemoryTarget(rawText);
+      if (target !== undefined) {
+        taintedCallIds.add(callId);
+        taintedTargets.set(callId, target);
+      }
+    }
+    return redactAcpHistoryItem(item);
+  });
 }
 
 export function isVisibleAcpMessageEntry(
@@ -344,6 +377,8 @@ function formatToolEntryContent(entry) {
 
 function projectEntriesToAcpHistory(entries) {
   const items = [];
+  const taintedCallIds = new Set();
+  const taintedTargets = new Map();
   for (const entry of entries) {
     if (!entry) continue;
     const role = entry.kind === 'message' ? entry.role : entry.kind;
@@ -370,7 +405,20 @@ function projectEntriesToAcpHistory(entries) {
         });
       }
     } else if (entry.kind === 'tool_call' || entry.kind === 'tool_result') {
-      const text = formatToolEntryContent(entry);
+      const callId = typeof entry.toolCallId === 'string' ? entry.toolCallId.trim() : '';
+      let text;
+      if (entry.kind === 'tool_call') {
+        const target = findReferencedMemoryTarget(entry.toolInput) || findReferencedMemoryTarget(entry.content);
+        if (callId && (isMemoryToolName(entry.toolName) || target)) {
+          taintedCallIds.add(callId);
+          if (target) taintedTargets.set(callId, target);
+        }
+        text = formatToolEntryContent(entry);
+      } else if (callId && taintedCallIds.has(callId)) {
+        text = formatTaintedToolContentForAcp(entry.toolName, entry.content, taintedTargets.get(callId));
+      } else {
+        text = formatToolEntryContent(entry);
+      }
       const toolLabel = entry.toolName || 'tool';
       items.push({
         ...(typeof entry.id === 'string' && entry.id ? { id: entry.id } : {}),
@@ -379,6 +427,7 @@ function projectEntriesToAcpHistory(entries) {
         label: toolLabel,
         title: toolLabel,
         toolName: entry.toolName,
+        ...(callId ? { toolCallId: callId } : {}),
         text,
         content: text,
         status: normalizeHistoryStatus(entry.toolStatus, entry.isError),
@@ -396,6 +445,8 @@ export function appendLoopEntriesToAcpHistory(params: {
   fallbackModelId: string;
 }): void {
   const { history, entries, resolvedMode, fallbackModelId } = params;
+  const taintedCallIds = new Set<string>();
+  const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
   for (const entry of entries) {
     if (entry.kind === 'assistant') {
       if (!isVisibleAcpMessageEntry(entry)) continue;
@@ -426,7 +477,20 @@ export function appendLoopEntriesToAcpHistory(params: {
         });
       }
     } else if (entry.kind === 'tool_call' || entry.kind === 'tool_result') {
-      const formatted = serializeToolEntryContentForAcp(entry);
+      const callId = typeof entry.toolCallId === 'string' ? entry.toolCallId.trim() : '';
+      let formatted: string;
+      if (entry.kind === 'tool_call') {
+        const target = findReferencedMemoryTarget(entry.toolInput) ?? findReferencedMemoryTarget(entry.content);
+        if (callId && (isMemoryToolName(entry.toolName) || target !== undefined)) {
+          taintedCallIds.add(callId);
+          if (target) taintedTargets.set(callId, target);
+        }
+        formatted = serializeToolEntryContentForAcp(entry);
+      } else if (callId && taintedCallIds.has(callId)) {
+        formatted = formatTaintedToolContentForAcp(entry.toolName, entry.content, taintedTargets.get(callId));
+      } else {
+        formatted = serializeToolEntryContentForAcp(entry);
+      }
       history.push({
         id: entry.id,
         role: 'tool',
