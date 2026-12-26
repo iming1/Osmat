@@ -275,6 +275,62 @@ describe('@osmat/web chatViewportAnchors & preference toggle stability', () => {
     expect(chain[1]!.offset).toBe(-400);
   });
 
+  it('reserves a bounded slot for the above-viewport stable anchor when >=8 volatile cards fill the viewport and disappear', () => {
+    (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
+    const scope = 'local:many-volatile-cards-toggle';
+    const activityCards: MockCardSpec[] = Array.from({ length: 10 }, (_, i) => ({
+      id: `activity:${i}`,
+      docTop: 500 + i * 40,
+      height: 40,
+    }));
+    const host = createMockScrollHost({
+      clientHeight: 500,
+      scrollHeight: 2000,
+      scrollTop: 500,
+      cards: [
+        { id: 'user-prev', docTop: 460, height: 40 },
+        ...activityCards,
+        { id: 'assistant-next', docTop: 1020, height: 200 },
+      ],
+    });
+
+    const chain = captureVisibleAnchors(host as unknown as HTMLElement, 1);
+    expect(chain).toHaveLength(8);
+    expect(chain.map((c) => c.id)).toEqual([
+      'activity:0',
+      'activity:1',
+      'activity:2',
+      'activity:3',
+      'activity:4',
+      'activity:5',
+      'activity:6',
+      'user-prev',
+    ]);
+    expect(chain[7]!.offset).toBe(-40);
+    expect(captureVisibleAnchors(host as unknown as HTMLElement, 1, 2).map((c) => c.id)).toEqual([
+      'activity:0',
+      'user-prev',
+    ]);
+
+    saveScrollPosition(scope, 500, 0, { id: 'activity:0', offset: 0 });
+    const mounted = mountViewportStage(() => host, scope);
+    mounted.render({ contentVersion: '1:0:1' });
+
+    // Toggling showToolActivity=false unmounts all 10 activity cards and shrinks earlier content by 200px.
+    host.scrollHeight = 1400;
+    host.setCards([
+      { id: 'user-prev', docTop: 260, height: 40 },
+      { id: 'assistant-next', docTop: 420, height: 200 },
+    ]);
+    mounted.render({ contentVersion: '0:0:1' });
+
+    // Fallback resolves user-prev at its prior -40px offset instead of losing the entire anchor chain.
+    expect(260 - host.scrollTop).toBe(-40);
+    expect(host.scrollTop).toBe(300);
+    expect(readScrollPosition(scope)).toBe(300);
+    mounted.unmount();
+  });
+
   it('walks fallback anchor chain on mid-scroll showToolActivity toggle with 0px drift on surviving card', () => {
     (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
     const scope = 'local:mid-scroll-tool-toggle';

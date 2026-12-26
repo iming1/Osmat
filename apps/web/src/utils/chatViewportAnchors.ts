@@ -96,12 +96,15 @@ export function captureVisibleAnchors(
   }
 
   if (!primary) return [];
+  const limit = Math.max(1, maxCandidates);
   const hasVisibleStable = !isVolatileAnchorId(primary.id) || visibleStable.length > 0;
-  const ordered: ViewportAnchorCandidate[] = [primary, ...visibleStable, ...visibleVolatile];
-  if (!hasVisibleStable && lastAboveStable && !seen.has(String(lastAboveStable.id))) {
-    ordered.push(lastAboveStable);
+  const aboveFallback = !hasVisibleStable && lastAboveStable && !seen.has(String(lastAboveStable.id))
+    ? lastAboveStable
+    : null;
+  if (aboveFallback && limit > 1) {
+    return [primary, ...visibleVolatile.slice(0, limit - 2), aboveFallback];
   }
-  return ordered.slice(0, Math.max(1, maxCandidates));
+  return [primary, ...visibleStable, ...visibleVolatile].slice(0, limit);
 }
 
 export function resolveAnchorChain(
