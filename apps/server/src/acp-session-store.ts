@@ -434,6 +434,15 @@ export class AcpSessionStore {
       label: 'AcpSessionStore',
       init: (db) => {
         db.exec(ACP_SESSION_DDL_SQL);
+        if (this.dbPath !== ':memory:') {
+          const checkRow = db.prepare('PRAGMA quick_check(1)').get();
+          const result = typeof checkRow?.quick_check === 'string'
+            ? checkRow.quick_check
+            : String(checkRow?.quick_check ?? 'empty');
+          if (result !== 'ok') {
+            throw new Error(`database disk image is malformed: PRAGMA quick_check failed (${result})`);
+          }
+        }
       },
     });
     this.stmtInsertSession = this.db.prepare(`
