@@ -674,4 +674,49 @@ describe('archivedSessionsStore — unsupported gateway endpoint probing', () =>
     expect(JSON.parse(localStorage.getItem(legacyScopeA) || '[]')).toEqual(['h:other-runner:acct-a-other']);
     expect(JSON.parse(localStorage.getItem(legacyScopeB) || '[]')).toEqual(['h:r1:acct-b-local']);
   });
+
+  it('prunes runner-matching legacy keys without resurrecting archives when syncing against snapshot.revision > 0', async () => {
+    const origin = 'https://upgrade.example.com';
+    const runners = [{ id: 'runner-1' }];
+    const sendCalls: Array<{ scope: string; changes: Record<string, boolean> }> = [];
+    const sendOk = async (sc: string, changes: Record<string, boolean>) => {
+      sendCalls.push({ scope: sc, changes: { ...changes } });
+      return { scope: sc, revision: 3, keys: Object.keys(changes).filter((k) => changes[k]) };
+    };
+
+    // Pre-seed unscoped LEGACY_KEY with both connected-runner and unrelated-runner keys.
+    localStorage.setItem(
+      'osmat.archivedRemoteSessions.v1',
+      JSON.stringify(['p:runner-1:sess-pre-scope-restored', 'h:other-runner:stay-unscoped']),
+    );
+
+    // Account 1 saved a local archive while on an older gateway (snapshot === null).
+    await syncRemoteArchives(null, runners, sendOk, undefined, origin, 'acct-user-1');
+    const legacyScopeUser1 = getActiveArchiveScope();
+    writeArchivedRemoteSessionKeys(new Set(['p:runner-1:sess-desktop-restored', 'p:other-runner:stay-scoped']));
+
+    // Account 2 also has local legacy archives on the same gateway.
+    await syncRemoteArchives(null, runners, sendOk, undefined, origin, 'acct-user-2');
+    const legacyScopeUser2 = getActiveArchiveScope();
+    writeArchivedRemoteSessionKeys(new Set(['p:runner-1:acct-2-local']));
+
+    // Authoritative server snapshot (revision: 2, keys: []) arrives after desktop restored the sessions.
+    const status = await syncRemoteArchives(
+      { scope: 'acct-user-1', revision: 2, keys: [] },
+      runners,
+      sendOk,
+      undefined,
+      origin,
+      'acct-user-1',
+    );
+    expect(status).toBe('noop');
+    expect(sendCalls).toEqual([]);
+    expect([...readArchivedRemoteSessionKeys()]).toEqual([]);
+    expect(localStorage.getItem('osmat.archivedRemoteSessions.v1.acct-user-1.pending')).toBeNull();
+
+    // Connected-runner legacy keys are pruned from both legacy storage keys; unrelated runner & Account 2 keys remain intact.
+    expect(JSON.parse(localStorage.getItem('osmat.archivedRemoteSessions.v1') || '[]')).toEqual(['h:other-runner:stay-unscoped']);
+    expect(JSON.parse(localStorage.getItem(legacyScopeUser1) || '[]')).toEqual(['p:other-runner:stay-scoped']);
+    expect(JSON.parse(localStorage.getItem(legacyScopeUser2) || '[]')).toEqual(['p:runner-1:acct-2-local']);
+  });
 });
