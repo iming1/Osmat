@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Windows 便携版解压覆盖安装目录后可能执行 `hub/osmat-win-driver.exe` 旧副本的问题：Tauri 宿主（`hub_auth.rs`）与服务端桥接（`desktop-bridge.ts`）统一优先查找根目录 `osmat-win-driver.exe` 再回退 `hub/`，并将 `hub_auth.rs` 的上级 `target/` 目录探测限定为 `cfg!(debug_assertions)` 调试构建。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
