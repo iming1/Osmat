@@ -6,6 +6,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 端 `memory_manage` 工具在省略 `operation` 或传入非小写/含空白读操作（如 `"READ"`、`" Read "`）时误删返回 `"content"` 并跳过 `query` 行过滤的问题（`apps/android-edge/app/src/main/kotlin/dev/tanner/osmat/keepalive/OnDeviceAgentHelpers.kt`）：在调用 `configStore.manageMemory` 前统一将 `operation` 规范化为 `(args["operation"].strOrNull() ?: "read").trim().lowercase(Locale.ROOT)` 并复用于读/写响应分支（保持空串与纯空白操作校验失败及写操作剥离 `"content"` 语义不变），补充 JVM 回归单测 `AndroidMemoryManageToolTest.kt`。
 - 将 Windows 桌面端 `osmat_notify_desktop`、`osmat_get_launch_at_login` 与 `osmat_set_launch_at_login` 三个 Tauri IPC 命令迁移至 `tauri::async_runtime::spawn_blocking` 异步阻塞线程池执行（`apps/desktop-win/src-tauri/src/host_commands.rs`），避免通知图标落盘、HKCU 注册表读写与 WinRT Toast IPC 阻塞 WebView2 UI 线程，保持既有 IPC 返回契约并补充 Rust 单元测试。
 - 修复 `OSMAT_SEARXNG_URL` 配置反向代理子路径时被丢弃的问题（`apps/server/src/web-search-providers.ts`）：在 `searchViaSearxng` 中基于解析后的 `URL.pathname` 去除末尾斜杠并拼接 `search`（已以 `/search` 结尾时保持原路径不重复追加），保留根域名、单层/多层子路径及冗余尾斜杠行为，补充独立回归测试 `apps/server/test/web-search-providers.test.ts`。
 - 修复 `apps/web/src/lib/remoteDesktopClient.ts` 中 `callRunnerDesktopRpc` 与 `fetchRemoteRunnerSystemStatus` 将业务 HTTP 404（如 `device_not_found`、`DEVICE_NOT_FOUND`、`runner_not_found`、`session_not_found`）误判为 `unsupported: true` 并覆盖服务端错误文案为升级提示的问题：新增与 `useSharedDraft.ts`/`archivedSessionsStore.ts` 对齐的大小写不敏感业务 404 识别与中文兜底提示，保留真实缺路由 404、501 与显式不支持错误码的升级提示语义，并新增回归测试 `apps/web/test/remote-desktop-client-404.test.ts`。
