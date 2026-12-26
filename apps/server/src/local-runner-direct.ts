@@ -48,9 +48,12 @@ import { LocalReplyDeltaCache } from './local-runner-reply-assembler.js';
 import { buildRunnerHostGenerationMap } from './local-runner-session-dedup.js';
 import type { ProductStore } from './product-store.js';
 import {
+  buildLocalLightSnapshot,
+  extractLocalSnapshotPayload,
   getFreshCachedLiveCatalog,
   LOCAL_SNAPSHOT_TTL_MS,
   parseLocalLiveSnapshot,
+  reconcileLocalSnapshotGenerationMismatch,
   selectFreshCachedLightSnapshot,
   upsertLocalRunnerEntry,
   type LocalRunnerLightSnapshot,
@@ -229,28 +232,27 @@ export class LocalOsmatRunnerDirectClient {
       if (!status) return null;
       const snapRes = await this.requestLocalApi(status.port, 'GET', '/api/snapshot', undefined, 4_000);
       if (!snapRes.ok) return null;
-      const snapObj = unwrapDaemonResult(snapRes.json) ?? {};
-      if (!Array.isArray(snapObj.sessions)) return null;
-      const sessions = snapObj.sessions.map((s) => asObj(s)).filter((s): s is Record<string, unknown> => Boolean(s));
+      let payload = extractLocalSnapshotPayload(snapRes.json);
+      if (!payload) return null;
       let resolvedStatus = status;
-      if (detectBindingHostGenerationMismatch(status.hostGeneration, sessions)) {
+      let allowCache = true;
+      if (detectBindingHostGenerationMismatch(status.hostGeneration, payload.sessions)) {
         const beforeInv = this.snapGeneration;
         this.invalidateRunnerStatusCache();
-        if (cacheGen === beforeInv) cacheGen = this.snapGeneration;
-        const refreshed = await this.getVerifiedLocalRunnerStatus();
-        if (refreshed) resolvedStatus = refreshed;
+        const afterInv = this.snapGeneration;
+        const reconciled = await reconcileLocalSnapshotGenerationMismatch({
+          currentStatus: status,
+          payload,
+          getVerifiedStatus: () => this.getVerifiedLocalRunnerStatus(),
+          fetchSnapshot: (p) => this.requestLocalApi(p, 'GET', '/api/snapshot', undefined, 4_000),
+        });
+        resolvedStatus = reconciled.status;
+        payload = reconciled.payload;
+        allowCache = reconciled.allowCache;
+        if (allowCache && cacheGen === beforeInv) cacheGen = afterInv;
       }
-      const snap: LocalRunnerLightSnapshot = {
-        runnerId: resolvedStatus.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID,
-        deviceName: resolvedStatus.deviceName?.trim() || '本机 osmat-runner',
-        hostGeneration: resolvedStatus.hostGeneration,
-        port: resolvedStatus.port,
-        sessions,
-        pendingApprovals: Array.isArray(snapObj.pending_approvals) ? snapObj.pending_approvals : [],
-        pendingQuestions: Array.isArray(snapObj.pending_questions) ? snapObj.pending_questions : [],
-        cursor: typeof snapObj.cursor === 'number' ? snapObj.cursor : 0,
-      };
-      if (cacheGen === this.snapGeneration) this.cachedLightSnap = { at: Date.now(), snap };
+      const snap = buildLocalLightSnapshot(resolvedStatus, payload, LOCAL_UNBOUND_RUNNER_ID);
+      if (allowCache && cacheGen === this.snapGeneration) this.cachedLightSnap = { at: Date.now(), snap };
       return snap;
     })().finally(() => { if (this.inFlightLightSnap === run) this.inFlightLightSnap = null; });
     if (!bypassCache) this.inFlightLightSnap = run;
@@ -312,16 +314,26 @@ export class LocalOsmatRunnerDirectClient {
     if (statusDrifted || bindingMismatch) {
       const beforeInv = this.snapGeneration;
       this.invalidateRunnerStatusCache();
-      onSelfInvalidate?.(beforeInv, this.snapGeneration);
+      const afterInv = this.snapGeneration;
+      let allowCache = true;
       if (bindingMismatch) {
-        const refreshed = await this.getVerifiedLocalRunnerStatus();
-        if (refreshed) {
-          parsed.hostGeneration = refreshed.hostGeneration;
-          parsed.runnerId = refreshed.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
-          parsed.deviceName = refreshed.deviceName?.trim() || '本机 osmat-runner';
-          parsed.port = refreshed.port;
-        }
+        const reconciled = await reconcileLocalSnapshotGenerationMismatch({
+          currentStatus: { ...status, hostGeneration: parsed.hostGeneration },
+          payload: parsed,
+          getVerifiedStatus: () => this.getVerifiedLocalRunnerStatus(),
+          fetchSnapshot: (p) => this.requestLocalApi(p, 'GET', '/api/snapshot', undefined, 2_500),
+          filterOnPersistentMismatch: purpose !== 'takeover',
+        });
+        Object.assign(parsed, {
+          hostGeneration: reconciled.status.hostGeneration,
+          runnerId: reconciled.status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID,
+          deviceName: reconciled.status.deviceName?.trim() || '本机 osmat-runner',
+          port: reconciled.status.port,
+          ...reconciled.payload,
+        });
+        allowCache = reconciled.allowCache;
       }
+      if (allowCache) onSelfInvalidate?.(beforeInv, afterInv);
     }
     return parsed;
   }
