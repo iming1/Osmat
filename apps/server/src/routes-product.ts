@@ -31,7 +31,13 @@ import { handleModelProbeRoute } from './routes-product-models.js';
 import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
-import { openOsmatHomeInExplorer, resolveDefaultOsmatHomeDir, serializeOsmatHomeMetadata } from './osmat-home.js';
+import {
+  openOsmatHomeInExplorer,
+  resolveDefaultOsmatHomeDir,
+  serializeOsmatHomeMetadata,
+  validateConfigBaseUrl,
+  type OsmatConfigDiagnostic,
+} from './osmat-home.js';
 import { connectLocalIntegration, discoverLocalIntegrations } from './local-integrations.js';
 import { getOrCreateWorkspaceOps, handleProductRuntimeRoute, probeHostCapabilities } from './routes-product-runtime.js';
 import { handleLocalMcpRoute } from './routes-local-mcp.js';
@@ -294,6 +300,41 @@ export async function handleOsmatProductRoute(
       rawHubCfSecret && !isMaskedApiKeyPlaceholder(rawHubCfSecret, maskSecretKey(current.agentHubCfClientSecret))
         ? rawHubCfSecret
         : '';
+    const urlDiagnostics: OsmatConfigDiagnostic[] = [];
+    if (body.upstreamBaseUrl !== undefined) {
+      validateConfigBaseUrl('upstreamBaseUrl', body.upstreamBaseUrl, urlDiagnostics);
+    }
+    if (body.apiBaseUrl !== undefined) {
+      validateConfigBaseUrl('apiBaseUrl', body.apiBaseUrl, urlDiagnostics);
+    }
+    if (body.agentHubBaseUrl !== undefined) {
+      validateConfigBaseUrl('agentHubBaseUrl', body.agentHubBaseUrl, urlDiagnostics);
+    }
+    if (Array.isArray(body.modelProfiles)) {
+      body.modelProfiles.forEach((item, idx) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+        const rawBaseUrl = (item as Record<string, unknown>).baseUrl;
+        if (rawBaseUrl !== undefined) {
+          validateConfigBaseUrl(`modelProfiles[${idx}].baseUrl`, rawBaseUrl, urlDiagnostics);
+        }
+      });
+    }
+    if (urlDiagnostics.length > 0) {
+      const first = urlDiagnostics[0]!;
+      const field = first.field ?? 'baseUrl';
+      const message =
+        first.code === 'FORBIDDEN_CONTROL_PLANE_PORT'
+          ? `${field}：端口 3430 为 Magpie 控制面保留端口，禁止配置`
+          : `${field}：URL 校验失败（${first.message}）`;
+      sendJson(res, 400, {
+        ok: false,
+        error: first.code,
+        code: first.code,
+        field,
+        message,
+      });
+      return true;
+    }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
     if ((profilesPatch.modelProfiles?.length ?? 0) > MAX_PROFILES) {
       sendJson(res, 400, {

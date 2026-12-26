@@ -484,6 +484,8 @@ export async function discoverMagpieModelsReadOnly(
   }
   if (isDefaultFetch && cacheOptions?.useCache === false) {
     const cacheState = getMagpieDiscoveryCacheState(store);
+    cacheState.epoch += 1;
+    cacheState.inFlight.clear();
     const capturedEpoch = cacheState.epoch;
     const capturedGlobalEpoch = globalMagpieDiscoveryEpoch;
     return storeCacheResult(cacheState, await runProbe(), capturedEpoch, capturedGlobalEpoch, true);
