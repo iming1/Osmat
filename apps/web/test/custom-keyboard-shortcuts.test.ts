@@ -141,11 +141,22 @@ describe('shortcutKeybindings pure logic', () => {
     expect(eventToShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK' }), 'other')).toBeNull();
   });
 
-  it('matches Mod, literal Ctrl, Alt, and Shift combos accurately', () => {
-    expect(matchesShortcutCombo(makeKeyEvent({ key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true }), ['Ctrl', 'Shift', 'M'])).toBe(true);
-    expect(matchesShortcutCombo(makeKeyEvent({ key: 'M', code: 'KeyM', metaKey: true, shiftKey: true }), ['Ctrl', 'Shift', 'M'])).toBe(false);
-    expect(matchesShortcutCombo(makeKeyEvent({ key: 'p', code: 'KeyP', metaKey: true, shiftKey: true }), ['Mod', 'Shift', 'P'])).toBe(true);
-    expect(matchesShortcutCombo(makeKeyEvent({ key: 'p', code: 'KeyP', ctrlKey: true, shiftKey: true }), ['Mod', 'Shift', 'P'])).toBe(true);
+  it('matches Mod, literal Ctrl, Alt, and Shift combos accurately across mac and non-mac platforms', () => {
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true }), ['Ctrl', 'Shift', 'M'], 'other')).toBe(true);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'M', code: 'KeyM', metaKey: true, shiftKey: true }), ['Ctrl', 'Shift', 'M'], 'other')).toBe(false);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'p', code: 'KeyP', metaKey: true, shiftKey: true }), ['Mod', 'Shift', 'P'], 'other')).toBe(true);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'p', code: 'KeyP', ctrlKey: true, shiftKey: true }), ['Mod', 'Shift', 'P'], 'other')).toBe(true);
+
+    // On macOS, Mod is strictly Meta (Cmd), Ctrl is strictly Control, and Mod+Ctrl requires both
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), ['Mod', 'K'], 'mac')).toBe(true);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), ['Mod', 'K'], 'mac')).toBe(false);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true, metaKey: true }), ['Mod', 'K'], 'mac')).toBe(false);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), ['Ctrl', 'K'], 'mac')).toBe(true);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), ['Ctrl', 'K'], 'mac')).toBe(false);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true, metaKey: true }), ['Ctrl', 'K'], 'mac')).toBe(false);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true, metaKey: true }), ['Mod', 'Ctrl', 'K'], 'mac')).toBe(true);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), ['Mod', 'Ctrl', 'K'], 'mac')).toBe(false);
+    expect(matchesShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), ['Mod', 'Ctrl', 'K'], 'mac')).toBe(false);
   });
 
   it('detects conflicts against enabled shortcuts, ignores self and disabled entries, and respects platform modifiers', () => {
@@ -217,6 +228,7 @@ describe('uiPreferences keybindings persistence', () => {
   const origWindow = globalThis.window;
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     (globalThis as Record<string, unknown>).window = origWindow;
   });
 
@@ -248,6 +260,61 @@ describe('uiPreferences keybindings persistence', () => {
       'panel-right-sidebar': { enabled: false },
     });
     expect(resolveShortcutEntry('cmdk-toggle', prefs.keybindings)?.bindings).toEqual([['Mod', 'Shift', 'P']]);
+  });
+
+  it('keeps recording, conflict detection, persistence, and resolveGlobalShortcutAction aligned on simulated MacIntel and non-mac defaults', () => {
+    const storage = new Map<string, string>();
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => storage.set(k, v),
+        removeItem: (k: string) => storage.delete(k),
+      },
+    };
+
+    // 1. Simulated MacIntel: Ctrl+K for panel-left-sidebar, default Cmd+K for cmdk-toggle, Ctrl+Cmd+K for panel-right-sidebar
+    vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: 'Macintosh; Intel Mac OS X' });
+
+    const recordedCtrlK = eventToShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }));
+    expect(recordedCtrlK).toEqual(['Ctrl', 'K']);
+    expect(findShortcutConflict('panel-left-sidebar', recordedCtrlK!, {})).toBeNull();
+
+    const savedMac = sanitizeShortcutKeybindings({
+      'panel-left-sidebar': { binding: recordedCtrlK!, enabled: true },
+    });
+    storage.set(UI_PREFS_STORAGE_KEY, JSON.stringify({ locale: 'en', keybindings: savedMac }));
+    const loadedMac = readStoredUiPrefs();
+    expect(loadedMac.keybindings).toEqual({ 'panel-left-sidebar': { binding: ['Ctrl', 'K'] } });
+
+    const macCtx = makeContext({ keybindings: loadedMac.keybindings });
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), macCtx, null)).toBe('toggle-left-sidebar');
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), macCtx, null)).toBe('toggle-command-palette');
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true, metaKey: true }), macCtx, null)).toBeNull();
+
+    // Binding Ctrl+Cmd+K to panel-right-sidebar is also distinct on macOS
+    const recordedCtrlCmdK = eventToShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true, metaKey: true }));
+    expect(recordedCtrlCmdK).toEqual(['Mod', 'Ctrl', 'K']);
+    expect(findShortcutConflict('panel-right-sidebar', recordedCtrlCmdK!, loadedMac.keybindings)).toBeNull();
+
+    const savedMacBoth = sanitizeShortcutKeybindings({
+      ...loadedMac.keybindings,
+      'panel-right-sidebar': { binding: recordedCtrlCmdK!, enabled: true },
+    });
+    storage.set(UI_PREFS_STORAGE_KEY, JSON.stringify({ locale: 'en', keybindings: savedMacBoth }));
+    const loadedMacBoth = readStoredUiPrefs();
+    const macBothCtx = makeContext({ keybindings: loadedMacBoth.keybindings });
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), macBothCtx, null)).toBe('toggle-left-sidebar');
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), macBothCtx, null)).toBe('toggle-command-palette');
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true, metaKey: true }), macBothCtx, null)).toBe('toggle-right-sidebar');
+
+    // 2. Non-mac default: Ctrl+K conflicts with Mod+K (cmdk-toggle), and default Mod+K accepts both Ctrl+K and Meta+K
+    vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows NT 10.0' });
+    expect(eventToShortcutCombo(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }))).toEqual(['Mod', 'K']);
+    expect(findShortcutConflict('panel-left-sidebar', ['Ctrl', 'K'], {})?.entryId).toBe('cmdk-toggle');
+
+    const nonMacCtx = makeContext();
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), nonMacCtx, null)).toBe('toggle-command-palette');
+    expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), nonMacCtx, null)).toBe('toggle-command-palette');
   });
 });
 

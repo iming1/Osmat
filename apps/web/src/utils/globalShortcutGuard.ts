@@ -1,4 +1,5 @@
 /** Pure modal guard and shortcut resolver for global App.tsx keydown shortcuts. Author: Tanner */
+import type { ShortcutPlatform } from '../constants/keyboardShortcuts';
 import {
   matchesShortcutCombo,
   resolveShortcutEntry,
@@ -34,6 +35,7 @@ export interface GlobalShortcutContext extends ModalShortcutGuardState {
   hasActiveChat: boolean;
   keybindings?: ShortcutKeybindingsMap;
   shortcutRecording?: boolean;
+  platform?: ShortcutPlatform;
 }
 
 export type GlobalShortcutAction =
@@ -110,10 +112,11 @@ function matchesAction(
   id: string,
   event: GlobalShortcutKeyEventLike,
   keybindings?: ShortcutKeybindingsMap,
+  platform?: ShortcutPlatform,
 ): boolean {
   const entry = resolveShortcutEntry(id, keybindings);
   if (!entry || !entry.enabled) return false;
-  return entry.bindings.some((combo) => matchesShortcutCombo(event, combo));
+  return entry.bindings.some((combo) => matchesShortcutCombo(event, combo, platform));
 }
 
 export function resolveGlobalShortcutAction(
@@ -124,13 +127,13 @@ export function resolveGlobalShortcutAction(
   if (event.defaultPrevented || event.isComposing || event.repeat) return null;
   if (context.shortcutRecording || doc?.querySelector(RECORDING_SHORTCUT_SELECTOR)) return null;
   const gate = evaluateModalShortcutGate(context, doc);
-  const { keybindings } = context;
+  const { keybindings, platform } = context;
 
-  if (matchesAction('cmdk-toggle', event, keybindings)) {
+  if (matchesAction('cmdk-toggle', event, keybindings, platform)) {
     return gate.canToggleCommandPalette ? 'toggle-command-palette' : null;
   }
 
-  if (matchesAction('shortcuts-toggle', event, keybindings)) {
+  if (matchesAction('shortcuts-toggle', event, keybindings, platform)) {
     const hasCoveringModal =
       context.commandPaletteOpen ||
       context.checkpointsModalOpen ||
@@ -148,20 +151,20 @@ export function resolveGlobalShortcutAction(
   }
 
   if (!isEditableShortcutTarget(event.target)) {
-    if (matchesAction('nav-sidebar-search', event, keybindings)) {
+    if (matchesAction('nav-sidebar-search', event, keybindings, platform)) {
       return 'focus-sidebar-search';
     }
-    if (context.dovetEnabled && matchesAction('nav-open-dovet', event, keybindings)) {
+    if (context.dovetEnabled && matchesAction('nav-open-dovet', event, keybindings, platform)) {
       return 'open-dovet';
     }
   }
-  if (matchesAction('panel-left-sidebar', event, keybindings)) {
+  if (matchesAction('panel-left-sidebar', event, keybindings, platform)) {
     return 'toggle-left-sidebar';
   }
-  if (matchesAction('panel-right-sidebar', event, keybindings)) {
+  if (matchesAction('panel-right-sidebar', event, keybindings, platform)) {
     return 'toggle-right-sidebar';
   }
-  if (context.hasActiveChat && matchesAction('chat-find', event, keybindings)) {
+  if (context.hasActiveChat && matchesAction('chat-find', event, keybindings, platform)) {
     return 'toggle-find-in-chat';
   }
 

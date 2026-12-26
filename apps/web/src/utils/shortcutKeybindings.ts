@@ -92,22 +92,85 @@ function combosExactEqual(
   return true;
 }
 
+interface PlatformModifierState {
+  readonly mod: boolean;
+  readonly ctrl: boolean;
+  readonly alt: boolean;
+  readonly shift: boolean;
+}
+
+function modifiersFromCombo(
+  combo: readonly ShortcutKeyToken[],
+  platform: ShortcutPlatform,
+): PlatformModifierState {
+  let mod = false;
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  for (const token of combo) {
+    if (token === 'Mod') mod = true;
+    else if (token === 'Ctrl') {
+      if (platform === 'mac') ctrl = true;
+      else mod = true;
+    } else if (token === 'Alt') alt = true;
+    else if (token === 'Shift') shift = true;
+  }
+  return { mod, ctrl, alt, shift };
+}
+
+function modifiersFromEvent(
+  event: Pick<ShortcutKeyEventLike, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  platform: ShortcutPlatform,
+): PlatformModifierState {
+  if (platform === 'mac') {
+    return {
+      mod: Boolean(event.metaKey),
+      ctrl: Boolean(event.ctrlKey),
+      alt: Boolean(event.altKey),
+      shift: Boolean(event.shiftKey),
+    };
+  }
+  return {
+    mod: Boolean(event.ctrlKey || event.metaKey),
+    ctrl: false,
+    alt: Boolean(event.altKey),
+    shift: Boolean(event.shiftKey),
+  };
+}
+
+function modifierStateToTokens(mods: PlatformModifierState): ShortcutKeyToken[] {
+  const tokens: ShortcutKeyToken[] = [];
+  if (mods.mod) tokens.push('Mod');
+  if (mods.ctrl) tokens.push('Ctrl');
+  if (mods.alt) tokens.push('Alt');
+  if (mods.shift) tokens.push('Shift');
+  return tokens;
+}
+
+function matchesPlatformModifiers(
+  event: Pick<ShortcutKeyEventLike, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  combo: readonly ShortcutKeyToken[],
+  platform: ShortcutPlatform,
+): boolean {
+  const eventMods = modifiersFromEvent(event, platform);
+  const comboMods = modifiersFromCombo(combo, platform);
+  if (eventMods.alt !== comboMods.alt || eventMods.shift !== comboMods.shift) return false;
+  if (platform === 'mac') {
+    return eventMods.mod === comboMods.mod && eventMods.ctrl === comboMods.ctrl;
+  }
+  if (combo.includes('Ctrl') && !combo.includes('Mod')) {
+    return Boolean(event.ctrlKey && !event.metaKey);
+  }
+  return eventMods.mod === comboMods.mod;
+}
+
 function canonicalConflictKey(
   combo: readonly ShortcutKeyToken[],
   platform: ShortcutPlatform,
 ): string {
-  const mods = new Set<string>();
-  let primary = '';
-  for (const token of combo) {
-    if (MODIFIER_SET.has(token)) {
-      if (platform !== 'mac' && token === 'Ctrl') mods.add('Mod');
-      else mods.add(token);
-    } else {
-      primary = token;
-    }
-  }
-  const ordered = MODIFIER_ORDER.filter((m) => mods.has(m));
-  return [...ordered, primary].join('+');
+  const mods = modifiersFromCombo(combo, platform);
+  const primary = combo.find((token) => !MODIFIER_SET.has(token)) ?? '';
+  return [...modifierStateToTokens(mods), primary].join('+');
 }
 
 export function normalizeShortcutCombo(raw: unknown): ShortcutKeyToken[] | null {
@@ -229,43 +292,19 @@ export function eventToShortcutCombo(
   if (event.isComposing || isLoneModifierEvent(event)) return null;
   const primary = eventCodeToPrimaryToken(event.code) ?? eventKeyToPrimaryToken(event.key);
   if (!primary) return null;
-  const tokens: ShortcutKeyToken[] = [];
-  if (platform === 'mac') {
-    if (event.metaKey) tokens.push('Mod');
-    if (event.ctrlKey) tokens.push('Ctrl');
-  } else if (event.ctrlKey || event.metaKey) {
-    tokens.push('Mod');
-  }
-  if (event.altKey) tokens.push('Alt');
-  if (event.shiftKey) tokens.push('Shift');
-  tokens.push(primary);
+  const tokens = [...modifierStateToTokens(modifiersFromEvent(event, platform)), primary];
   return normalizeShortcutCombo(tokens);
 }
 
 export function matchesShortcutCombo(
   event: ShortcutKeyEventLike,
   combo: readonly ShortcutKeyToken[],
+  platform: ShortcutPlatform = detectShortcutPlatform(),
 ): boolean {
   if (event.isComposing) return false;
   const primaryToken = combo.find((token) => !MODIFIER_SET.has(token));
   if (!primaryToken) return false;
-  const wantsMod = combo.includes('Mod');
-  const wantsCtrl = combo.includes('Ctrl');
-  const wantsAlt = combo.includes('Alt');
-  const wantsShift = combo.includes('Shift');
-
-  if (wantsMod && wantsCtrl) {
-    if (!(event.metaKey && event.ctrlKey)) return false;
-  } else if (wantsMod) {
-    if (!(event.ctrlKey || event.metaKey)) return false;
-  } else if (wantsCtrl) {
-    if (!(event.ctrlKey && !event.metaKey)) return false;
-  } else if (event.ctrlKey || event.metaKey) {
-    return false;
-  }
-
-  if (event.altKey !== wantsAlt) return false;
-  if (event.shiftKey !== wantsShift) return false;
+  if (!matchesPlatformModifiers(event, combo, platform)) return false;
 
   const eventPrimary = eventCodeToPrimaryToken(event.code) ?? eventKeyToPrimaryToken(event.key);
   return eventPrimary === primaryToken;
