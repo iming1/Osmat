@@ -622,7 +622,7 @@ export function useProductStore(options?: {
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef,
+    deletedSessionIdsRef, sendPromptRef, commandsRef, gatewayScopeSeqRef,
   });
 
   const saveGatewayBaseUrl = useCallback(async (url: string) => {
