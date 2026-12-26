@@ -406,6 +406,48 @@ class GatewayStreamHubCursorResetTest {
         assertFalse("Post-gap frame must not be written", written.contains("approval.hardware_signed"))
     }
 
+    @Test
+    fun sseStream_disconnectsWithoutWritingWhenEmptyReplayReceivesOutOfOrderLiveFrames() {
+        val pending = FailFastSseQueue<LoopbackEventsSseHandler.EventsStreamSignal>(
+            ArrayBlockingQueue(8),
+            LoopbackEventsSseHandler.EventsStreamSignal.Close,
+        )
+        // Simulate concurrent publish threads enqueuing seq=2 before seq=1 on a fresh empty hub.
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 2L, type = "approval.hardware_signed", payloadJson = """{"n":2}"""),
+            ),
+        )
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 1L, type = "run.delta", payloadJson = """{"n":1}"""),
+            ),
+        )
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 3L, type = "run.delta", payloadJson = """{"n":3}"""),
+            ),
+        )
+        val emptyReplay = GatewayStreamHub.ReplaySnapshot(
+            effectiveAfterSeq = 0L,
+            frames = emptyList(),
+            cursorReset = false,
+            replayGap = false,
+            oldestRetainedSeq = null,
+            latestSeq = 0L,
+        )
+        val out = ByteArrayOutputStream()
+        LoopbackEventsSseHandler.streamReplayAndLive(
+            replay = emptyReplay,
+            pendingFrames = pending,
+            running = AtomicBoolean(true),
+            output = out,
+        )
+        val written = out.toString(StandardCharsets.UTF_8.name())
+        assertTrue("Out-of-order live frame 2 after empty replay must disconnect without writing", parseSseIds(written).isEmpty())
+        assertFalse("Frame 2 must not be written before frame 1", written.contains("approval.hardware_signed"))
+    }
+
     private fun withLoopbackServer(
         streamHub: GatewayStreamHub = GatewayStreamHub(),
         block: (LoopbackControlServer, Int) -> Unit,

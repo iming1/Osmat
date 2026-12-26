@@ -137,7 +137,7 @@ internal object LoopbackEventsSseHandler {
             var closed = false
             val firstFrame = (first as EventsStreamSignal.Frame).frame
             if (firstFrame.seq > lastSentSeq) {
-                if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, firstFrame.seq, requireFromZero = false)) {
+                if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, firstFrame.seq, requireFromZero = true)) {
                     return
                 }
                 output.write(firstFrame.sseWireBytes)
@@ -167,7 +167,7 @@ internal object LoopbackEventsSseHandler {
                 }
                 val nextFrame = (next as EventsStreamSignal.Frame).frame
                 if (nextFrame.seq > lastSentSeq) {
-                    if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, nextFrame.seq, requireFromZero = false)) {
+                    if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, nextFrame.seq, requireFromZero = true)) {
                         closed = true
                         break
                     }
