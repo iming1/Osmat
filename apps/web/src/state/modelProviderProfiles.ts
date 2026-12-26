@@ -6,11 +6,25 @@
  */
 import { stripUrlCredentials } from '@osmat/plugins';
 import {
-  getModelProviderPreset,
-  getPresetDisplayName,
+  MAX_MODEL_PROFILES,
+  MIGRATED_PROFILE_ID,
+  defaultModelProviderProfileName,
+  extractValidProfileOrigin,
+  hasSameProfileOrigin,
   inferPresetIdFromBaseUrl,
   type ModelProviderPresetId,
+} from '@osmat/protocol';
+import {
+  getModelProviderPreset,
+  getPresetDisplayName,
 } from '../constants/modelProviderPresets';
+
+export {
+  MAX_MODEL_PROFILES,
+  MIGRATED_PROFILE_ID,
+  extractValidProfileOrigin,
+  hasSameProfileOrigin,
+};
 
 export interface ModelProviderProfile {
   id: string;
@@ -35,32 +49,9 @@ export interface ModelProviderProfilePatch {
   defaultModelId: string;
 }
 
-export const MIGRATED_PROFILE_ID = 'profile_migrated_default';
-export const MAX_MODEL_PROFILES = 32;
-
 /** Drops `user:pass@` from an endpoint: profile URLs are returned and cached in clear text. */
 export function cleanBaseUrl(value: string | undefined): string {
   return stripUrlCredentials(value ?? '');
-}
-
-export function extractValidProfileOrigin(rawUrl: string | undefined): string {
-  const trimmed = typeof rawUrl === 'string' ? rawUrl.replace(/[\r\n]+/g, '').trim() : '';
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!parsed.hostname) return '';
-    const origin = parsed.origin.toLowerCase();
-    return origin && origin !== 'null' ? origin : '';
-  } catch {
-    return '';
-  }
-}
-
-export function hasSameProfileOrigin(urlA: string | undefined, urlB: string | undefined): boolean {
-  const a = extractValidProfileOrigin(urlA);
-  const b = extractValidProfileOrigin(urlB);
-  return Boolean(a && b && a === b);
 }
 
 export function normalizeProfileBaseUrl(rawUrl: string | undefined): string {
@@ -140,21 +131,6 @@ export function maskLocalApiKey(raw: string): string {
   return `${trimmed.slice(0, 4)}\u2022\u2022\u2022\u2022${trimmed.slice(-4)}`;
 }
 
-function defaultNameForProfile(presetId: ModelProviderPresetId, baseUrl: string, isEn = true): string {
-  if (presetId !== 'custom') {
-    return getPresetDisplayName(getModelProviderPreset(presetId), isEn);
-  }
-  if (baseUrl.trim()) {
-    try {
-      const parsed = new URL(/^https?:\/\//.test(baseUrl) ? baseUrl : `https://${baseUrl}`);
-      if (parsed.host) return parsed.host;
-    } catch {
-      // Ignore invalid URL
-    }
-  }
-  return isEn ? 'Custom Provider' : '自定义接口';
-}
-
 export function normalizeModelProviderProfiles(params: {
   rawProfiles: unknown;
   rawActiveId: unknown;
@@ -187,7 +163,7 @@ export function normalizeModelProviderProfiles(params: {
     const presetId = getModelProviderPreset(
       typeof rec.presetId === 'string' && rec.presetId.trim() ? rec.presetId : inferPresetIdFromBaseUrl(baseUrl),
     ).id;
-    const name = (typeof rec.name === 'string' ? rec.name.trim() : '') || defaultNameForProfile(presetId, baseUrl);
+    const name = (typeof rec.name === 'string' ? rec.name.trim() : '') || defaultModelProviderProfileName(presetId, baseUrl);
     const rawApiKey = typeof rec.apiKey === 'string' ? rec.apiKey : '';
     const apiKey = hasValidOrigin ? rawApiKey : '';
     const hasApiKey = hasValidOrigin
@@ -227,7 +203,7 @@ export function normalizeModelProviderProfiles(params: {
     const presetId = inferPresetIdFromBaseUrl(fallbackBaseUrl);
     list.push({
       id: MIGRATED_PROFILE_ID,
-      name: defaultNameForProfile(presetId, fallbackBaseUrl),
+      name: defaultModelProviderProfileName(presetId, fallbackBaseUrl),
       presetId,
       baseUrl: fallbackBaseUrl,
       apiKey: fallbackApiKey,
