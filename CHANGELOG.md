@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复多工作站并行运行时，延迟到达的 `partial`、`pending` 或 `unavailable` 远端会话快照借用全局游标覆盖活跃会话状态并阻塞后续 SSE 更新的问题：`retainMissingSessions` 与 `readSessionSnapshots` 将快照真实因果游标与保留的全局游标分离（`partial` 保留服务端游标，`pending`/`unavailable` 使用 `0`），同时在 `reconcileSessionSnapshot` 中复用 `isPassiveDowngrade` 拦截同游标与零游标被动降级，并在无游标非降级快照到达时保留原 `bindingCursor`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
