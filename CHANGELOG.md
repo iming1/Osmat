@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复浏览器本地模式 `updateProductSession` 缺少 `activeLeafId` 合法性校验与分支待办投影的问题（`apps/web/src/state/productSessionTree.ts`、`apps/web/src/state/productApiClient.ts`）：抽离 `applyLocalSessionPatch` 对齐服务端 `assertValidPatchActiveLeafId`/`applySessionMetaPatch` 语义（裁剪非空 `activeLeafId`、节点不存在时返回 `null` 且不写 `localStorage`、保留 `null`、空/空白串删除 `activeLeafId`），并在 `activeLeafId` 变更且未显式传入 `patch.todos` 数组时经 `resolveBranchTodos` 重新投影分支待办（保留无 `todo_write` 记录的旧会话回退待办），补充单元测试与 `createBranchSwitcher` 回归测试。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
