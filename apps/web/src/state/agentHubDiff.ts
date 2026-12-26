@@ -117,6 +117,7 @@ export interface AgentHubGlobalStore {
     workspacePath: string,
     label: string,
     handoffPrompt: string,
+    opts?: Pick<LaunchWorkspaceOptions, 'onPromptDispatched'>,
   ) => Promise<boolean>;
   pushToast?: (message: string) => void;
 }

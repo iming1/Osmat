@@ -8,6 +8,7 @@ import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
   clearAcceptedLocalDraft,
+  clearSubmittedComposerText,
   formatQuotedPrompt,
   shouldClearSubmittedDraft,
   submitRemoteWorkspaceLaunch,
@@ -764,12 +765,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
       <ComposerDelegateFolderModal
         agentHub={agentHub} delegateRunner={delegateRunner} store={store} composerText={composerText}
-        onClearDraft={() => {
-          imeGuard.reset();
-          composerTextRef.current = '';
-          writeSessionDraft(draftScopeKey, '');
-          store.setComposerText('');
-        }}
+        onClearDraft={(submittedDraft) => clearSubmittedComposerText({
+          submittedScopeKey: draftScopeKey, submittedDraft, currentScopeKey: draftScopeKeyRef.current,
+          composerTextRef, setComposerText: store.setComposerText, resetIme: imeGuard.reset,
+        })}
         onClose={() => setDelegateRunner(null)}
       />
 
