@@ -30,7 +30,7 @@ describe('desktop previews without a turn ID', () => {
     const runners = [{ ...runner, candidates: [candidate, recent, { ...candidate, providerSessionId: 'unbound' }] }];
     const sessions = enrichSessionsWithRunners([binding, { ...binding, hubSessionId: 'other', providerSessionId: 'live' }], runners);
     const view = resolveDesktopPreviews(runners, sessions, now);
-    expect(view.nextExpiry).toBe(now + 29 * minute);
+    expect(view.nextExpiry).toBe(now + 30 * minute);
     expect(view.sessions.map(isRemoteSessionRunning)).toEqual([false, true]);
     expect(view.sessions[0]).toMatchObject({ executionState: 'unknown', desktopActive: false });
     expect(view.runners[0]!.candidates[0]!.desktopActive).toBeUndefined();
@@ -38,17 +38,18 @@ describe('desktop previews without a turn ID', () => {
     const sidebar = buildAgentHubSidebarModel({ ...filters, ...view });
     expect(sidebar.activeCount).toBe(1);
     expect(sidebar.items[0]!.providerSessionId).toBe('live');
-    expect(resolveDesktopPreviews(runners, sessions, view.nextExpiry).sessions.some(isRemoteSessionRunning)).toBe(false);
+    expect(resolveDesktopPreviews(runners, sessions, view.nextExpiry, view.observations).sessions.some(isRemoteSessionRunning)).toBe(false);
     expect(candidate.desktopActive).toBe(true);
     const updated = [{ ...runner, candidates: [{ ...candidate, lastActivityAtMs: now }] }];
-    expect(resolveDesktopPreviews(updated, enrichSessionsWithRunners([binding], updated), now).sessions[0]!.desktopActive).toBe(true);
+    expect(resolveDesktopPreviews(updated, enrichSessionsWithRunners([binding], updated), now, view.observations).sessions[0]!.desktopActive).toBe(true);
   });
 
   it('opening a stale desktop preview does not restart the timer or lock the composer', () => {
+    const initial = resolveDesktopPreviews([runner], [], now - 30 * minute);
     const reopened = { ...binding, desktopActive: true, lastActivityAtMs: now };
     const sessions = enrichSessionsWithRunners([reopened], [runner]);
     expect(sessions[0]!.desktopSessionId).toBe(candidate.providerSessionId);
-    const view = resolveDesktopPreviews([runner], sessions, now);
+    const view = resolveDesktopPreviews([runner], sessions, now, initial.observations);
     const session = view.sessions[0]!;
     const control = resolveCodexControlView({
       session, sessions: view.sessions, runner: view.runners[0]!, controlPhase: 'readonly',
@@ -70,7 +71,7 @@ describe('desktop previews without a turn ID', () => {
     expect(resolveDesktopPreviews([], sessions, now).sessions).toEqual(sessions);
   });
 
-  it('expires stale Codex candidate and bound session subagents after 35 minutes so sidebar and family stay idle', () => {
+  it('expires stale Codex candidate and bound session subagents via same-runner delta and client observation so sidebar and family stay idle', () => {
     const staleAt = now - 35 * minute;
     const staleSub: RemoteSubagentInfo = {
       id: 'sub-1', providerSessionId: 'sub-session-1', title: 'Worker',
@@ -83,7 +84,10 @@ describe('desktop previews without a turn ID', () => {
       ...candidate, providerSessionId: 'parent-bound', lastActivityAtMs: staleAt,
       subagents: [{ ...staleSub, id: 'sub-2', providerSessionId: 'sub-session-2' }],
     };
-    const runners = [{ ...runner, candidates: [candWithSub, boundCand] }];
+    const freshSibling: RemoteDiscoveryCandidate = {
+      ...candidate, providerSessionId: 'fresh-idle', executionState: 'idle', desktopActive: false, lastActivityAtMs: now,
+    };
+    const runners = [{ ...runner, candidates: [candWithSub, boundCand, freshSibling] }];
     const sessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'parent-bound' }], runners);
 
     const view = resolveDesktopPreviews(runners, sessions, now);
@@ -95,8 +99,8 @@ describe('desktop previews without a turn ID', () => {
 
     const sidebar = buildAgentHubSidebarModel({ ...filters, ...view, isEn: true });
     expect(sidebar.activeCount).toBe(0);
-    expect(sidebar.items).toHaveLength(2);
-    for (const item of sidebar.items) {
+    expect(sidebar.items.filter(item => item.providerSessionId !== 'fresh-idle')).toHaveLength(2);
+    for (const item of sidebar.items.filter(item => item.providerSessionId !== 'fresh-idle')) {
       expect(item.status.dotClass).toBe('idle');
       expect(item.status.badgeLabel).toBe('');
       expect(item.childItems?.[0]?.status.dotClass).toBe('idle');
@@ -105,35 +109,92 @@ describe('desktop previews without a turn ID', () => {
     const family = resolveRemoteSubagentFamily(view.runners, view.sessions, view.sessions[0]!);
     expect(family?.runningCount).toBe(0);
     expect(family?.subagents[0]?.isRunning).toBe(false);
+
+    // Removing the newer sibling on the next snapshot keeps expired subagents expired until their own activity advances.
+    const withoutSibling = [{ ...runner, candidates: [candWithSub, boundCand] }];
+    const stillExpired = resolveDesktopPreviews(withoutSibling, sessions, now + minute, view.observations);
+    expect(stillExpired.runners[0]!.candidates[0]!.subagents![0]!.executionState).toBe('unknown');
+    expect(stillExpired.sessions[0]!.subagents![0]!.executionState).toBe('unknown');
+    expect(stillExpired.nextExpiry).toBe(Infinity);
+
+    const revivedSub = { ...staleSub, id: 'sub-2', providerSessionId: 'sub-session-2', lastActivityAtMs: staleAt + minute };
+    const revivedRunners = [{ ...runner, candidates: [candWithSub, { ...boundCand, subagents: [revivedSub] }] }];
+    const revivedSessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'parent-bound' }], revivedRunners);
+    const revived = resolveDesktopPreviews(revivedRunners, revivedSessions, now + 2 * minute, stillExpired.observations);
+    expect(revived.runners[0]!.candidates[1]!.subagents![0]!.executionState).toBe('running');
+    expect(revived.sessions[0]!.subagents![0]!.executionState).toBe('running');
+    expect(revived.nextExpiry).toBe(now + 32 * minute);
   });
 
-  it('keeps live Codex subagents running when parent expired earlier and arms nextExpiry', () => {
-    const staleAt = now - 35 * minute;
-    const liveSub: RemoteSubagentInfo = {
-      id: 'sub-live', providerSessionId: 'sub-live-1', title: 'Live Worker',
-      executionState: 'running', lastActivityAtMs: now - 5 * minute,
-    };
-    const parentCand: RemoteDiscoveryCandidate = {
-      ...candidate, providerSessionId: 'parent-live-sub', lastActivityAtMs: staleAt, subagents: [liveSub],
-    };
-    const runners = [{ ...runner, candidates: [parentCand] }];
-    const sessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'parent-live-sub' }], runners);
+  it('handles bidirectional clock skew, parent expiring before live subagent, independent subagent baselines, and waiting approval preservation', () => {
+    for (const skewMinutes of [-31, 20]) {
+      const wsNow = now + skewMinutes * minute;
+      const liveSub: RemoteSubagentInfo = {
+        id: 'sub-live', providerSessionId: 'sub-live-1', title: 'Live Worker',
+        executionState: 'running', lastActivityAtMs: wsNow,
+      };
+      const approvalSub: RemoteSubagentInfo = {
+        id: 'sub-wait', providerSessionId: 'sub-wait-1', title: 'Approval Worker',
+        executionState: 'awaiting_permission', lastActivityAtMs: wsNow - 35 * minute,
+      };
+      const parentCand: RemoteDiscoveryCandidate = {
+        ...candidate,
+        providerSessionId: `parent-skew-${skewMinutes}`,
+        lastActivityAtMs: wsNow - 35 * minute,
+        subagents: [liveSub, approvalSub],
+      };
+      const runners = [{ ...runner, candidates: [parentCand] }];
+      const sessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: parentCand.providerSessionId }], runners);
 
-    const view = resolveDesktopPreviews(runners, sessions, now);
-    expect(view.nextExpiry).toBe(now + 25 * minute);
-    expect(view.runners[0]!.candidates[0]!.executionState).toBe('unknown');
-    expect(view.runners[0]!.candidates[0]!.subagents).toBe(parentCand.subagents);
-    expect(view.sessions[0]!.subagents).toBe(sessions[0]!.subagents);
+      // First snapshot: parent expires immediately via same-workstation delta against liveSub,
+      // while freshly updated liveSub stays running even when workstation clock is 31 min behind browser,
+      // and approvalSub is never cleared.
+      const first = resolveDesktopPreviews(runners, sessions, now);
+      expect(first.runners[0]!.candidates[0]!.executionState).toBe('unknown');
+      expect(first.runners[0]!.candidates[0]!.desktopActive).toBeUndefined();
+      expect(first.runners[0]!.candidates[0]!.subagents).toBe(parentCand.subagents);
+      expect(first.sessions[0]!.executionState).toBe('unknown');
+      expect(first.sessions[0]!.subagents).toBe(sessions[0]!.subagents);
+      expect(first.nextExpiry).toBe(now + 30 * minute);
 
-    const sidebarLive = buildAgentHubSidebarModel({ ...filters, ...view, isEn: true });
-    expect(sidebarLive.activeCount).toBe(1);
-    expect(sidebarLive.items[0]!.status.dotClass).toBe('running');
+      const sidebarLive = buildAgentHubSidebarModel({ ...filters, ...first, isEn: true });
+      expect(sidebarLive.activeCount).toBe(1);
+      expect(sidebarLive.items[0]!.status.dotClass).toBe('waiting');
+      expect(sidebarLive.items[0]!.childItems?.map(child => child.status.dotClass)).toEqual(['waiting', 'running']);
+      const familyLive = resolveRemoteSubagentFamily(first.runners, first.sessions, first.sessions[0]!);
+      expect(familyLive?.runningCount).toBe(1);
 
-    const expiredView = resolveDesktopPreviews(runners, sessions, view.nextExpiry);
-    expect(expiredView.nextExpiry).toBe(Infinity);
-    expect(expiredView.runners[0]!.candidates[0]!.subagents![0]!.executionState).toBe('unknown');
-    expect(expiredView.sessions[0]!.subagents![0]!.executionState).toBe('unknown');
-    expect(buildAgentHubSidebarModel({ ...filters, ...expiredView, isEn: true }).activeCount).toBe(0);
+      // Mid-window: unchanged snapshot keeps original client expiry; advancing liveSub's own timestamp extends only liveSub.
+      const unchanged = resolveDesktopPreviews(runners, sessions, now + 10 * minute, first.observations);
+      expect(unchanged.runners[0]!.candidates[0]!.subagents![0]!.executionState).toBe('running');
+      expect(unchanged.nextExpiry).toBe(now + 30 * minute);
+
+      const advancedSub: RemoteSubagentInfo = { ...liveSub, lastActivityAtMs: wsNow + 15 * minute };
+      const advancedRunners = [{ ...runner, candidates: [{ ...parentCand, subagents: [advancedSub, approvalSub] }] }];
+      const advancedSessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: parentCand.providerSessionId }], advancedRunners);
+      const refreshed = resolveDesktopPreviews(advancedRunners, advancedSessions, now + 15 * minute, unchanged.observations);
+      expect(refreshed.runners[0]!.candidates[0]!.executionState).toBe('unknown');
+      expect(refreshed.runners[0]!.candidates[0]!.subagents![0]!.executionState).toBe('running');
+      expect(refreshed.nextExpiry).toBe(now + 45 * minute);
+
+      // At original 30m mark, refreshed liveSub is still running.
+      const midAlive = resolveDesktopPreviews(advancedRunners, advancedSessions, now + 30 * minute, refreshed.observations);
+      expect(midAlive.runners[0]!.candidates[0]!.subagents![0]!.executionState).toBe('running');
+      expect(midAlive.sessions[0]!.subagents![0]!.executionState).toBe('running');
+
+      // At refreshed client expiry (45m), liveSub expires promptly even under +20m workstation skew,
+      // while awaiting_permission subagent remains intact.
+      const expiredView = resolveDesktopPreviews(advancedRunners, advancedSessions, refreshed.nextExpiry, midAlive.observations);
+      expect(expiredView.nextExpiry).toBe(Infinity);
+      expect(expiredView.runners[0]!.candidates[0]!.subagents![0]!.executionState).toBe('unknown');
+      expect(expiredView.runners[0]!.candidates[0]!.subagents![1]!.executionState).toBe('awaiting_permission');
+      expect(expiredView.sessions[0]!.subagents![0]!.executionState).toBe('unknown');
+      expect(expiredView.sessions[0]!.subagents![1]!.executionState).toBe('awaiting_permission');
+      const sidebarExpired = buildAgentHubSidebarModel({ ...filters, ...expiredView, isEn: true });
+      expect(sidebarExpired.activeCount).toBe(1);
+      expect(sidebarExpired.items[0]!.childItems?.map(child => child.status.dotClass)).toEqual(['waiting', 'idle']);
+      expect(resolveRemoteSubagentFamily(expiredView.runners, expiredView.sessions, expiredView.sessions[0]!)?.runningCount).toBe(0);
+    }
   });
 
   it('preserves waiting, non-Codex, owned, and timestamp-less subagents without copying unchanged records', () => {
@@ -188,10 +249,16 @@ describe('desktop previews without a turn ID', () => {
       lastActivityAtMs: staleAt, subagents: [noTimestampSub],
     };
 
+    const initial = resolveDesktopPreviews(
+      [unchangedRunner, fallbackRunner],
+      [ownedSession, activeTurnSession, claudeSession, idleParentWithStaleSub],
+      now - 30 * minute,
+    );
     const view = resolveDesktopPreviews(
       [unchangedRunner, fallbackRunner],
       [ownedSession, activeTurnSession, claudeSession, idleParentWithStaleSub],
       now,
+      initial.observations,
     );
 
     expect(view.runners[0]).toBe(unchangedRunner);
