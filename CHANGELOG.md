@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 加固 Markdown 内联 SVG 预览清洗器（`apps/web/src/components/MarkdownCodePreview.tsx`）：在 `sanitizeSvgElement` 中拒绝非 `http://www.w3.org/2000/svg` 命名空间元素，改为仅允许 `Element`（`nodeType === 1`）与 `Text`（`nodeType === 3`）子节点以剥离 `CDATASection`、`Comment`、`ProcessingInstruction` 等非白名单节点，禁止 `title`/`desc` HTML 集成点保留子元素并在剥离后无文本时移除空节点；在 `sanitizeSvgMarkup` 序列化输出阶段增加 `<![CDATA[` 纵深拦截，补充回归测试（`apps/web/test/markdown-code-preview.test.ts`）。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
