@@ -4,7 +4,7 @@
  * `TimelineFindBar`, `useActiveFindMark`, stepping, disclosure expansion, and occurrence counting.
  * Author: Tanner
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useCallback, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import type { ConversationItem } from './agenthubRemoteFold';
 import { splitThinkingContent } from './agenthubRemoteFold';
 import type { TurnRenderBlock } from './agenthubTurnBlocks';
@@ -14,16 +14,15 @@ import {
   formatCleanToolHeader,
   isRedactedPathOnly,
 } from '../components/AgentHubToolCard';
-import { formatFindStatusAnnouncement, useActiveFindMark, type TimelineFindBarProps } from '../components/TimelineFindBar';
+import { useTimelineFindController } from '../components/TimelineFindBar';
 import type { ToolGroupRevealTarget } from '../components/TimelineToolGroupCard';
 import { toolPreview } from '../components/ToolActivitySummary';
 import {
   countCaseInsensitiveOccurrences,
   countMarkdownOccurrences,
+  createTimelineFindAccumulator,
   EMPTY_TIMELINE_FIND_INDEX,
-  stepFindMatchIndex,
   type TimelineFindIndex,
-  type TimelineFindMatch,
 } from '../utils/timelineFindIndex';
 
 export interface RemoteChatFindOptions {
@@ -74,25 +73,7 @@ export function buildRemoteTimelineFindIndex(
 
   const showReasoning = options.showReasoning === true;
   const showToolActivity = options.showToolActivity !== false;
-  const matches: TimelineFindMatch[] = [];
-  const matchingBlockIds = new Set<string>();
-  const matchingToolItemIds = new Set<string>();
-
-  const pushMatches = (
-    count: number,
-    meta: Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>,
-  ) => {
-    if (count <= 0) return;
-    matchingBlockIds.add(meta.blockId);
-    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
-    for (let i = 0; i < count; i += 1) {
-      matches.push({
-        ...meta,
-        occurrenceIndex: matches.length,
-        localOccurrenceIndex: i,
-      });
-    }
-  };
+  const { pushMatches, build } = createTimelineFindAccumulator(query);
 
   for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
     const turn = turns[turnIndex];
@@ -181,13 +162,7 @@ export function buildRemoteTimelineFindIndex(
     }
   }
 
-  return {
-    query,
-    matches,
-    totalCount: matches.length,
-    matchingBlockIds,
-    matchingToolItemIds,
-  };
+  return build();
 }
 
 export function useRemoteTimelineFind({
@@ -232,127 +207,49 @@ export function useRemoteTimelineFind({
   onFindInChatOpenChange?: (open: boolean) => void;
   onFindInChatQueryChange?: (query: string) => void;
 }) {
-  const [localFindQuery, setLocalFindQuery] = useState(findInChatQuery);
-  const [debouncedFindQuery, setDebouncedFindQuery] = useState(() => (findInChatOpen ? findInChatQuery.trim() : ''));
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
-  const [revealToken, setRevealToken] = useState(() => (findInChatOpen && findInChatQuery.trim() ? 1 : 0));
-
-  useEffect(() => {
-    setLocalFindQuery(findInChatQuery);
-  }, [findInChatQuery]);
-
-  const rawFindQuery = findInChatOpen ? localFindQuery.trim() : '';
-  useEffect(() => {
-    if (!rawFindQuery) {
-      setDebouncedFindQuery('');
-      return;
-    }
-    if (rawFindQuery === debouncedFindQuery) return;
-    const timer = globalThis.setTimeout(() => setDebouncedFindQuery(rawFindQuery), 120);
-    return () => globalThis.clearTimeout(timer);
-  }, [rawFindQuery, debouncedFindQuery]);
-
-  const findQuery = findInChatOpen ? debouncedFindQuery : '';
-  const findIndex = useMemo(
-    () => buildRemoteTimelineFindIndex(turns, findQuery, { showReasoning, showToolActivity }),
-    [turns, findQuery, showReasoning, showToolActivity],
+  const buildIndex = useCallback(
+    (query: string) => buildRemoteTimelineFindIndex(turns, query, { showReasoning, showToolActivity }),
+    [turns, showReasoning, showToolActivity],
   );
 
-  const prevFindQueryRef = useRef(findQuery);
-  useEffect(() => {
-    if (prevFindQueryRef.current === findQuery) return;
-    prevFindQueryRef.current = findQuery;
-    setActiveMatchIndex(0);
-    if (findQuery) setRevealToken((tok) => tok + 1);
-  }, [findQuery]);
-
-  const prevScopeRef = useRef(sessionScopeKey);
-  useEffect(() => {
-    if (prevScopeRef.current === sessionScopeKey) return;
-    prevScopeRef.current = sessionScopeKey;
-    setLocalFindQuery('');
-    setDebouncedFindQuery('');
-    setActiveMatchIndex(0);
-    setRevealToken(0);
-  }, [sessionScopeKey]);
-
-  const clampedMatchIndex = findIndex.totalCount > 0 ? Math.min(activeMatchIndex, findIndex.totalCount - 1) : 0;
-  const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;
-
-  useEffect(() => {
-    if (!activeFindMatch || activeFindMatch.blockIndex >= hiddenEarlierCount) return;
-    const targetStart = Math.max(0, activeFindMatch.blockIndex - 2);
-    viewportStage.keepHistoryPosition(targetStart);
-    setWindowLimit(turns.length - targetStart);
-  }, [activeFindMatch, hiddenEarlierCount, turns.length, viewportStage.keepHistoryPosition, setWindowLimit]);
-
-  useActiveFindMark({
-    timelineRef: stageInnerRef,
-    activeFindMatch,
-    findQuery,
-    hiddenEarlierCount,
-    revealToken,
-    getScrollContainer: getScrollHost,
-    jumpToMessage: viewportStage.jumpToMessage,
-    keepAnchorPosition: viewportStage.keepAnchorPosition,
-    notifyStreamingFrame: viewportStage.notifyStreamingFrame,
-  });
-
-  const handleQueryChange = useCallback(
-    (next: string) => {
-      setLocalFindQuery(next);
-      onFindInChatQueryChange?.(next);
+  const handleExpandHistoryForMatch = useCallback(
+    (targetStart: number) => {
+      viewportStage.keepHistoryPosition(targetStart);
+      setWindowLimit(turns.length - targetStart);
     },
-    [onFindInChatQueryChange],
+    [viewportStage.keepHistoryPosition, setWindowLimit, turns.length],
   );
 
-  const stepFindMatch = useCallback(
-    (delta: 1 | -1) => {
-      if (findIndex.totalCount <= 0) return;
-      setActiveMatchIndex((cur) => stepFindMatchIndex(cur, findIndex.totalCount, delta));
-      setRevealToken((tok) => tok + 1);
-    },
-    [findIndex.totalCount],
-  );
-
-  const clearFindQuery = useCallback(() => {
-    setLocalFindQuery('');
-    setDebouncedFindQuery('');
-    setActiveMatchIndex(0);
-    setRevealToken(0);
-    onFindInChatQueryChange?.('');
-  }, [onFindInChatQueryChange]);
-
-  const closeFindInChat = useCallback(() => {
-    clearFindQuery();
+  const handleClose = useCallback(() => {
     onFindInChatOpenChange?.(false);
-  }, [clearFindQuery, onFindInChatOpenChange]);
+  }, [onFindInChatOpenChange]);
 
-  const findStatusAnnouncement = formatFindStatusAnnouncement(findQuery, findIndex.totalCount, locale);
-  const [announcedFindStatus, setAnnouncedFindStatus] = useState(findStatusAnnouncement);
-  useEffect(() => {
-    if (!findStatusAnnouncement) {
-      setAnnouncedFindStatus('');
-      return;
-    }
-    const timer = globalThis.setTimeout(() => setAnnouncedFindStatus(findStatusAnnouncement), 250);
-    return () => globalThis.clearTimeout(timer);
-  }, [findStatusAnnouncement]);
-
-  const findBarProps: TimelineFindBarProps = {
-    query: localFindQuery,
-    activeQuery: findQuery,
-    currentIndex: clampedMatchIndex,
-    totalCount: findIndex.totalCount,
+  const {
+    findQuery,
+    findIndex,
+    activeFindMatch,
+    revealToken,
+    announcedFindStatus,
+    findBarProps,
+  } = useTimelineFindController({
+    isOpen: findInChatOpen,
+    externalQuery: findInChatQuery,
+    scopeKey: sessionScopeKey,
     locale,
     findLabel,
     clearLabel,
     closeLabel,
-    onQueryChange: handleQueryChange,
-    onStep: stepFindMatch,
-    onClear: clearFindQuery,
-    onClose: closeFindInChat,
-  };
+    timelineRef: stageInnerRef,
+    hiddenEarlierCount,
+    getScrollContainer: getScrollHost,
+    jumpToMessage: viewportStage.jumpToMessage,
+    keepAnchorPosition: viewportStage.keepAnchorPosition,
+    notifyStreamingFrame: viewportStage.notifyStreamingFrame,
+    buildIndex,
+    onExpandHistoryForMatch: handleExpandHistoryForMatch,
+    onExternalQueryChange: onFindInChatQueryChange,
+    onClose: handleClose,
+  });
 
   const getActivityRevealTarget = (blockKey: string): ToolGroupRevealTarget | undefined =>
     activeFindMatch && activeFindMatch.blockId === blockKey && revealToken > 0

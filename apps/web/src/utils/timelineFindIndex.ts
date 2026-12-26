@@ -80,6 +80,43 @@ function collectToolItemOccurrenceCount(item: MergedToolItem, query: string): nu
   return count;
 }
 
+export type TimelineFindMatchMeta = Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>;
+
+export interface TimelineFindAccumulator {
+  pushMatches: (count: number, meta: TimelineFindMatchMeta) => void;
+  build: () => TimelineFindIndex;
+}
+
+export function createTimelineFindAccumulator(query: string): TimelineFindAccumulator {
+  const matches: TimelineFindMatch[] = [];
+  const matchingBlockIds = new Set<string>();
+  const matchingToolItemIds = new Set<string>();
+
+  return {
+    pushMatches(count, meta) {
+      if (count <= 0) return;
+      matchingBlockIds.add(meta.blockId);
+      if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
+      for (let i = 0; i < count; i += 1) {
+        matches.push({
+          ...meta,
+          occurrenceIndex: matches.length,
+          localOccurrenceIndex: i,
+        });
+      }
+    },
+    build() {
+      return {
+        query,
+        matches,
+        totalCount: matches.length,
+        matchingBlockIds,
+        matchingToolItemIds,
+      };
+    },
+  };
+}
+
 export function buildTimelineFindIndex(
   blocks: readonly TimelineBlock[],
   rawQuery: string,
@@ -88,25 +125,7 @@ export function buildTimelineFindIndex(
   const query = rawQuery.trim();
   if (!query) return EMPTY_TIMELINE_FIND_INDEX;
 
-  const matches: TimelineFindMatch[] = [];
-  const matchingBlockIds = new Set<string>();
-  const matchingToolItemIds = new Set<string>();
-
-  const pushMatches = (
-    count: number,
-    meta: Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>,
-  ) => {
-    if (count <= 0) return;
-    matchingBlockIds.add(meta.blockId);
-    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
-    for (let i = 0; i < count; i += 1) {
-      matches.push({
-        ...meta,
-        occurrenceIndex: matches.length,
-        localOccurrenceIndex: i,
-      });
-    }
-  };
+  const { pushMatches, build } = createTimelineFindAccumulator(query);
 
   for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
     const block = blocks[blockIndex];
@@ -187,13 +206,7 @@ export function buildTimelineFindIndex(
     }
   }
 
-  return {
-    query,
-    matches,
-    totalCount: matches.length,
-    matchingBlockIds,
-    matchingToolItemIds,
-  };
+  return build();
 }
 
 export function stepFindMatchIndex(currentIndex: number, totalCount: number, delta: 1 | -1): number {

@@ -4,16 +4,14 @@
  * `TimelineFindBar` and `timelineFindIndex` stay out of the initial entry chunk.
  * Author: Tanner
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, type RefObject } from 'react';
 import {
   buildTimelineFindIndex,
-  stepFindMatchIndex,
   type TimelineFindMatch,
 } from '../utils/timelineFindIndex';
 import {
-  formatFindStatusAnnouncement,
   TimelineFindBar,
-  useActiveFindMark,
+  useTimelineFindController,
 } from './TimelineFindBar';
 import type { TimelineBlock } from './TimelineToolGroupCard';
 
@@ -72,85 +70,35 @@ export const TimelineFindController = memo(function TimelineFindController({
   onFindStateChange,
   onClose,
 }: TimelineFindControllerProps) {
-  const [localFindQuery, setLocalFindQuery] = useState<string>(() => storeFindQuery);
-  const [debouncedFindQuery, setDebouncedFindQuery] = useState<string>(() => storeFindQuery.trim());
-  const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
-  const [revealToken, setRevealToken] = useState<number>(0);
-  const lastStoreFindQueryRef = useRef(storeFindQuery);
-
-  useEffect(() => {
-    if (lastStoreFindQueryRef.current !== storeFindQuery) {
-      lastStoreFindQueryRef.current = storeFindQuery;
-      setLocalFindQuery(storeFindQuery);
-      setDebouncedFindQuery(storeFindQuery.trim());
-    }
-  }, [storeFindQuery]);
-
-  const prevSessionIdRef = useRef(sessionId);
-  useEffect(() => {
-    if (prevSessionIdRef.current === sessionId) return;
-    prevSessionIdRef.current = sessionId;
-    setLocalFindQuery('');
-    setDebouncedFindQuery('');
-    setActiveMatchIndex(0);
-    setRevealToken(0);
-  }, [sessionId]);
-
-  const rawFindQuery = localFindQuery.trim();
-  useEffect(() => {
-    if (!rawFindQuery) {
-      setDebouncedFindQuery('');
-      return;
-    }
-    if (rawFindQuery === debouncedFindQuery) return;
-    const timer = globalThis.setTimeout(() => setDebouncedFindQuery(rawFindQuery), 120);
-    return () => globalThis.clearTimeout(timer);
-  }, [rawFindQuery, debouncedFindQuery]);
-
-  const findQuery = debouncedFindQuery;
-  const findIndex = useMemo(
-    () => buildTimelineFindIndex(visibleBlocks, findQuery, showReasoning),
-    [visibleBlocks, findQuery, showReasoning],
+  const buildIndex = useCallback(
+    (query: string) => buildTimelineFindIndex(visibleBlocks, query, showReasoning),
+    [visibleBlocks, showReasoning],
   );
 
-  const prevFindQueryRef = useRef(findQuery);
-  useEffect(() => {
-    if (prevFindQueryRef.current === findQuery) return;
-    prevFindQueryRef.current = findQuery;
-    setActiveMatchIndex(0);
-    if (findQuery) setRevealToken((tok) => tok + 1);
-  }, [findQuery]);
-
-  const clampedMatchIndex = findIndex.totalCount > 0 ? Math.min(activeMatchIndex, findIndex.totalCount - 1) : 0;
-  const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;
-
-  useEffect(() => {
-    if (!activeFindMatch || activeFindMatch.blockIndex >= hiddenEarlierCount) return;
-    onExpandHistoryForMatch(Math.max(0, activeFindMatch.blockIndex - 2));
-  }, [activeFindMatch, hiddenEarlierCount, onExpandHistoryForMatch]);
-
-  useActiveFindMark({
-    timelineRef,
-    activeFindMatch,
+  const {
     findQuery,
-    hiddenEarlierCount,
+    findIndex,
+    activeFindMatch,
     revealToken,
+    announcedFindStatus,
+    findBarProps,
+  } = useTimelineFindController({
+    externalQuery: storeFindQuery,
+    scopeKey: sessionId,
+    locale,
+    findLabel,
+    clearLabel,
+    closeLabel,
+    timelineRef,
+    hiddenEarlierCount,
     getScrollContainer,
     jumpToMessage,
     keepAnchorPosition,
     notifyStreamingFrame,
+    buildIndex,
+    onExpandHistoryForMatch,
+    onClose,
   });
-
-  const findStatusAnnouncement = formatFindStatusAnnouncement(findQuery, findIndex.totalCount, locale);
-  const [announcedFindStatus, setAnnouncedFindStatus] = useState(findStatusAnnouncement);
-  useEffect(() => {
-    if (!findStatusAnnouncement) {
-      setAnnouncedFindStatus('');
-      return;
-    }
-    const timer = globalThis.setTimeout(() => setAnnouncedFindStatus(findStatusAnnouncement), 250);
-    return () => globalThis.clearTimeout(timer);
-  }, [findStatusAnnouncement]);
 
   useEffect(() => {
     onFindStateChange({
@@ -166,38 +114,5 @@ export const TimelineFindController = memo(function TimelineFindController({
     onFindStateChange(EMPTY_TIMELINE_FIND_STATE);
   }, [onFindStateChange]);
 
-  const stepFindMatch = useCallback((delta: 1 | -1) => {
-    if (findIndex.totalCount <= 0) return;
-    setActiveMatchIndex((cur) => stepFindMatchIndex(cur, findIndex.totalCount, delta));
-    setRevealToken((tok) => tok + 1);
-  }, [findIndex.totalCount]);
-
-  const handleClear = useCallback(() => {
-    setLocalFindQuery('');
-    setDebouncedFindQuery('');
-    setActiveMatchIndex(0);
-    setRevealToken(0);
-  }, []);
-
-  const handleClose = useCallback(() => {
-    handleClear();
-    onClose();
-  }, [handleClear, onClose]);
-
-  return (
-    <TimelineFindBar
-      query={localFindQuery}
-      activeQuery={findQuery}
-      currentIndex={clampedMatchIndex}
-      totalCount={findIndex.totalCount}
-      locale={locale}
-      findLabel={findLabel}
-      clearLabel={clearLabel}
-      closeLabel={closeLabel}
-      onQueryChange={setLocalFindQuery}
-      onStep={stepFindMatch}
-      onClear={handleClear}
-      onClose={handleClose}
-    />
-  );
+  return <TimelineFindBar {...findBarProps} />;
 });
