@@ -6,6 +6,7 @@
 
 ## [Unreleased]
 
+- 修复 `apps/web/src/lib/remoteDesktopClient.ts` 中 `callRunnerDesktopRpc` 与 `fetchRemoteRunnerSystemStatus` 将业务 HTTP 404（如 `device_not_found`、`DEVICE_NOT_FOUND`、`runner_not_found`、`session_not_found`）误判为 `unsupported: true` 并覆盖服务端错误文案为升级提示的问题：新增与 `useSharedDraft.ts`/`archivedSessionsStore.ts` 对齐的大小写不敏感业务 404 识别与中文兜底提示，保留真实缺路由 404、501 与显式不支持错误码的升级提示语义，并新增回归测试 `apps/web/test/remote-desktop-client-404.test.ts`。
 - 修复 Dovet 房间前台刷新（`loadingRoom`）与后台静默刷新共用 `refreshSeqByRoomRef` 导致刷新图标持续旋转及空房间卡在加载骨架，以及 `channelRemoved` 移除当前活跃房间切换到 `osmat` 时未清除 `loadingRoom` 的问题（`apps/web/src/state/useDovetPluginStore.ts`）：新增独立单调序号 `loadingRoomSeqRef` 专门跟踪前台刷新加载态（保持 `refreshSeqByRoomRef` 原有页面与错误响应新鲜度排序不变），在 `applyConfig` 重置与 `channelRemoved` 移出活跃房间时推进序号并清除 `loadingRoom`，并在 `apps/web/test/dovet-mode-reset-and-room-errors.test.ts` 补充前后台重叠刷新、连续前台刷新及活跃房间移除回归测试。
 - 修复本机工作站会话在后台刷新时正文消失、反复显示加载提示的问题。Runner 要求重新读取快照时，工作台保留当前消息，取得有效快照后再更新正文。
 - 修复 Windows 本机工作站在 Runner 初始化期间反复离线、会话无法加载的问题（#756）。启动时最多回收 512 个 SQLite 空闲页，余量由运行中的 Runner 分批回收。仅当进程明确报告 "daemon_starting" 时才延长等待，总计最多 30 秒，无响应仍按 8 秒处理。
