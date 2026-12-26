@@ -1,0 +1,499 @@
+/**
+ * Behavioral regression tests for composite-keyed native approval banner,
+ * sequential keyboard focus handoff, exact per-session pending counts,
+ * and cross-stage sidebar Review focus handoff.
+ * Author: Tanner
+ */
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PersistentChatSession } from '@osmat/protocol';
+import { ComposerApprovalBanner } from '../src/components/ComposerAuxiliaryBars';
+import { OsmatRemoteComposer } from '../src/components/OsmatRemoteComposer';
+import { OsmatRemoteSidebar } from '../src/components/OsmatRemoteSidebar';
+import { I18nProvider, type OsmatLocale } from '../src/i18n/messages';
+import { combineConversations } from '../src/lib/conversationList';
+import {
+  countNativeApprovalsBySession,
+  countSessionNativeApprovals,
+  nativeApprovalKey,
+} from '../src/state/nativeApprovalStore';
+import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
+import type { OsmatProductStore, PendingRuntimeApproval } from '../src/types/product';
+import {
+  findRemoteInterventionCard,
+  focusRemoteInterventionCard,
+  handoffInterventionFocus,
+  INTERVENTION_ATTR,
+  INTERVENTION_KEY_ATTR,
+  scheduleRemoteInterventionFocus,
+} from '../src/utils/interventionFocus';
+
+function makeApproval(overrides: Partial<PendingRuntimeApproval> = {}): PendingRuntimeApproval {
+  return {
+    id: 'tc_shared',
+    runId: 'run_1',
+    sessionId: 'sess_1',
+    toolName: 'exec_shell',
+    title: 'exec_shell 需要你的确认',
+    detail: 'Run verification command',
+    risk: 'high',
+    ...overrides,
+  };
+}
+
+function makeSession(sessionId: string, title: string): PersistentChatSession {
+  return {
+    sessionId,
+    title,
+    agentId: 'osmat',
+    modelId: 'anthropic/claude-opus-4-6',
+    harnessMode: 'auto',
+    executionPlane: 'cloud-hub',
+    createdAt: '2026-12-24T00:00:00Z',
+    updatedAt: '2026-12-24T00:00:00Z',
+    pinned: false,
+    archived: false,
+    workspaceLabel: 'workspace',
+    todos: [],
+    entries: [],
+  };
+}
+
+function findReactElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (!node || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findReactElements(child, predicate, out);
+    return out;
+  }
+  if (isValidElement<Record<string, unknown>>(node)) {
+    if (predicate(node)) out.push(node);
+    findReactElements(node.props.children as ReactNode, predicate, out);
+  }
+  return out;
+}
+
+function escapeAttr(value: string): string {
+  return value.replaceAll('"', '&quot;');
+}
+
+function createMockStore(overrides: Partial<OsmatProductStore> = {}): OsmatProductStore {
+  return {
+    activeSession: makeSession('sess_1', 'Build Release Pipeline'),
+    sessions: [
+      makeSession('sess_1', 'Build Release Pipeline'),
+      makeSession('sess_2', 'Fix Database Migration'),
+    ],
+    pendingApproval: null,
+    pendingApprovals: [],
+    streamingRun: null,
+    streamingSessionId: null,
+    connectionMode: 'server-hub',
+    magpieConnected: false,
+    drawerOpen: false,
+    sidebarCollapsed: false,
+    sidebarWidth: 280,
+    settingsOpen: false,
+    commandPaletteOpen: false,
+    rightSidebarOpen: false,
+    quotes: [],
+    queuedPrompt: null,
+    queuedPrompts: [],
+    commands: [],
+    agents: [{ id: 'osmat', label: 'Osmat', available: true }],
+    models: [],
+    workspaces: [],
+    selectedAgentId: 'osmat',
+    selectedModelId: 'anthropic/claude-opus-4-6',
+    selectedWorkspacePath: '/workspace',
+    harnessMode: 'auto',
+    strengthProfile: 'auto',
+    effortLevel: '',
+    settings: {},
+    hostCapabilities: { platform: 'browser', workspaceRoot: '/workspace' },
+    selectSession: vi.fn(),
+    openWelcome: vi.fn(),
+    setDrawerOpen: vi.fn(),
+    toggleSidebarCollapsed: vi.fn(),
+    setSidebarWidth: vi.fn(),
+    setCommandPaletteOpen: vi.fn(),
+    setSettingsOpen: vi.fn(),
+    resolvePendingApproval: vi.fn(async () => {}),
+    refreshBootstrap: vi.fn(async () => {}),
+    setComposerText: vi.fn(),
+    sendPrompt: vi.fn(async () => true),
+    steerActiveRun: vi.fn(async () => {}),
+    enqueuePrompt: vi.fn(),
+    removeQuote: vi.fn(),
+    clearQuotes: vi.fn(),
+    getImageAttachments: () => [],
+    clearImageAttachments: vi.fn(),
+    pushToast: vi.fn(),
+    ...overrides,
+  } as unknown as OsmatProductStore;
+}
+
+function createMockAgentHub(overrides: Partial<AgentHubGlobalStore> = {}): AgentHubGlobalStore {
+  return {
+    activeSession: null,
+    activeRunner: null,
+    activeTarget: null,
+    allPendingApprovals: [],
+    allPendingQuestions: [],
+    onlineRunners: [],
+    runners: [],
+    sessions: [],
+    streamState: 'idle',
+    gatewayPhase: 'idle',
+    endpointKey: 'local',
+    clearRemoteTarget: vi.fn(),
+    refreshSnapshot: vi.fn(async () => {}),
+    pendingCountForSession: () => 0,
+    ...overrides,
+  } as unknown as AgentHubGlobalStore;
+}
+
+function renderComposerTree(params: {
+  store: OsmatProductStore;
+  agentHub?: AgentHubGlobalStore;
+  collapsed?: boolean;
+  locale?: OsmatLocale;
+}) {
+  const ComposerInner = (OsmatRemoteComposer as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
+  let captured: ReactNode = null;
+  function Capture() {
+    captured = ComposerInner({
+      store: params.store,
+      agentHub: params.agentHub ?? createMockAgentHub(),
+      isMobile: false,
+      collapsed: params.collapsed ?? false,
+      stageVisible: true,
+    });
+    return null;
+  }
+  renderToStaticMarkup(
+    createElement(I18nProvider, {
+      locale: params.locale ?? 'en',
+      setLocale: () => {},
+      children: createElement(Capture),
+    }),
+  );
+  return captured;
+}
+
+function renderSidebarTree(params: {
+  store: OsmatProductStore;
+  agentHub?: AgentHubGlobalStore;
+  primaryStage?: 'local' | 'remote';
+  isMobile?: boolean;
+  locale?: OsmatLocale;
+  onSwitchStage?: (next: 'local' | 'remote', opts?: { clearRemote?: boolean }) => void;
+}) {
+  const SidebarInner = (OsmatRemoteSidebar as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
+  let captured: ReactNode = null;
+  const onSwitchStage = params.onSwitchStage ?? vi.fn();
+  function Capture() {
+    captured = SidebarInner({
+      store: params.store,
+      agentHub: params.agentHub ?? createMockAgentHub(),
+      primaryStage: params.primaryStage ?? 'local',
+      onSwitchStage,
+      isMobile: params.isMobile ?? false,
+    });
+    return null;
+  }
+  const html = renderToStaticMarkup(
+    createElement(I18nProvider, {
+      locale: params.locale ?? 'en',
+      setLocale: () => {},
+      children: createElement(Capture),
+    }),
+  );
+  return { tree: captured, html, onSwitchStage };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('native approval banner keying and sequential keyboard focus handoff', () => {
+  it('keys ComposerApprovalBanner on composite nativeApprovalKey in both expanded and collapsed modes and resets focus across N=20 sequential trials', () => {
+    const latenciesMs: number[] = [];
+    let safeFocusResets = 0;
+    let accidentalApprovals = 0;
+
+    for (let i = 0; i < 20; i += 1) {
+      const first = makeApproval({ id: 'tc_shared', runId: `run_${i}_a`, sessionId: 'sess_1', toolName: 'exec_shell' });
+      const second = makeApproval({ id: 'tc_shared', runId: `run_${i}_b`, sessionId: 'sess_1', toolName: 'file_write' });
+      const firstKey = nativeApprovalKey(first);
+      const secondKey = nativeApprovalKey(second);
+      expect(firstKey).not.toBe(secondKey);
+
+      const t0 = performance.now();
+      const firstHtml = renderToStaticMarkup(
+        createElement(I18nProvider, {
+          locale: 'en',
+          setLocale: () => {},
+          children: createElement(ComposerApprovalBanner, {
+            approval: first,
+            queueCount: 2,
+            onResolve: () => {},
+          }),
+        }),
+      );
+      latenciesMs.push(performance.now() - t0);
+
+      expect(firstHtml).toContain('id="osmat-approval-banner"');
+      expect(firstHtml).toContain('tabindex="-1"');
+      expect(firstHtml).toContain(`${INTERVENTION_ATTR}="native-approval"`);
+      expect(firstHtml).toContain(`${INTERVENTION_KEY_ATTR}="${escapeAttr(firstKey)}"`);
+      expect(firstHtml).toContain('data-approval-queue-count="2"');
+      expect(firstHtml).toContain('2 pending');
+
+      const collapsed = i % 2 === 1;
+      const treeBefore = renderComposerTree({
+        store: createMockStore({ pendingApproval: first, pendingApprovals: [first, second] }),
+        collapsed,
+      });
+      const treeAfter = renderComposerTree({
+        store: createMockStore({ pendingApproval: second, pendingApprovals: [second] }),
+        collapsed,
+      });
+
+      const bannerBefore = findReactElements(treeBefore, (el) => el.type === ComposerApprovalBanner)[0];
+      const bannerAfter = findReactElements(treeAfter, (el) => el.type === ComposerApprovalBanner)[0];
+      expect(bannerBefore?.key).toBe(firstKey);
+      expect(bannerBefore?.props.queueCount).toBe(2);
+      expect(bannerAfter?.key).toBe(secondKey);
+      expect(bannerAfter?.props.queueCount).toBe(1);
+      expect(bannerBefore?.key).not.toBe(bannerAfter?.key);
+
+      // Because React key changed, the previous Approve button unmounts (isConnected = false)
+      // and handoffInterventionFocus moves focus to the newly mounted #osmat-approval-banner.
+      const detachedApproveBtn = { isConnected: false, tagName: 'BUTTON' } as unknown as HTMLElement;
+      const bodyEl = { isConnected: true, tagName: 'BODY' } as unknown as HTMLElement;
+      let activeElement: Element = detachedApproveBtn;
+      const nextBannerEl = {
+        id: 'osmat-approval-banner',
+        tabIndex: -1,
+        isConnected: true,
+        focus: vi.fn(() => {
+          activeElement = nextBannerEl as unknown as Element;
+        }),
+      } as unknown as HTMLElement & { focus: ReturnType<typeof vi.fn> };
+
+      const container = {
+        querySelector: (selector: string) => (selector === `[${INTERVENTION_ATTR}]` ? nextBannerEl : null),
+      } as unknown as ParentNode;
+
+      const movedTo = handoffInterventionFocus({
+        container,
+        fallbackTarget: null,
+        hadInterventionFocus: true,
+        doc: { activeElement, body: bodyEl },
+      });
+
+      expect(movedTo).toBe('intervention');
+      expect(nextBannerEl.focus).toHaveBeenCalledWith({ preventScroll: true });
+      if (activeElement === (nextBannerEl as unknown as Element)) {
+        safeFocusResets += 1;
+      }
+      // Pressing Enter or Space on the container (tabIndex=-1, not a button) does not trigger approval.
+      const isFocusedOnActionButton = (activeElement as { tagName?: string }).tagName === 'BUTTON';
+      if (isFocusedOnActionButton) {
+        accidentalApprovals += 1;
+      }
+    }
+
+    const sorted = [...latenciesMs].sort((a, b) => a - b);
+    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
+    expect(safeFocusResets).toBe(20);
+    expect(accidentalApprovals).toBe(0);
+    expect(p95).toBeLessThanOrEqual(25);
+  });
+
+  it('hides queueCount badge when <= 1 and shows localized tabular-nums badge when > 1', () => {
+    const approval = makeApproval();
+    const singleHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        locale: 'zh',
+        setLocale: () => {},
+        children: createElement(ComposerApprovalBanner, { approval, queueCount: 1, onResolve: () => {} }),
+      }),
+    );
+    expect(singleHtml).not.toContain('data-approval-queue-count');
+
+    const multiZhHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        locale: 'zh',
+        setLocale: () => {},
+        children: createElement(ComposerApprovalBanner, { approval, queueCount: 3, onResolve: () => {} }),
+      }),
+    );
+    expect(multiZhHtml).toContain('class="pill tabular"');
+    expect(multiZhHtml).toContain('data-approval-queue-count="3"');
+    expect(multiZhHtml).toContain('3 项待审批');
+  });
+});
+
+describe('per-session native approval counts and combineConversations', () => {
+  it('computes exact per-session counts across N=20 multi-approval runs and preserves backward compatibility', () => {
+    const sessA = makeSession('sess_a', 'Session A');
+    const sessB = makeSession('sess_b', 'Session B');
+    const sessC = makeSession('sess_c', 'Session C');
+
+    let exactCountMatches = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const countA = (i % 4) + 2; // 2..5
+      const countB = (i % 3) + 1; // 1..3
+      const approvals: PendingRuntimeApproval[] = [
+        ...Array.from({ length: countA }, (_, idx) =>
+          makeApproval({ id: `apr_a_${idx}`, runId: `run_a_${idx}`, sessionId: 'sess_a' }),
+        ),
+        ...Array.from({ length: countB }, (_, idx) =>
+          makeApproval({ id: `apr_b_${idx}`, runId: `run_b_${idx}`, sessionId: 'sess_b' }),
+        ),
+      ];
+
+      const countsMap = countNativeApprovalsBySession(approvals);
+      expect(countsMap.get('sess_a')).toBe(countA);
+      expect(countsMap.get('sess_b')).toBe(countB);
+      expect(countSessionNativeApprovals(approvals, 'sess_a')).toBe(countA);
+      expect(countSessionNativeApprovals(approvals, 'sess_b')).toBe(countB);
+      expect(countSessionNativeApprovals(approvals, 'sess_c')).toBe(0);
+
+      const combined = combineConversations([sessA, sessB, sessC], [], undefined, undefined, countsMap, true);
+      const rowA = combined.find((item) => item.key === 'local:sess_a');
+      const rowB = combined.find((item) => item.key === 'local:sess_b');
+      const rowC = combined.find((item) => item.key === 'local:sess_c');
+
+      if (rowA?.pendingCount === countA && rowB?.pendingCount === countB && rowC?.pendingCount === 0) {
+        exactCountMatches += 1;
+      }
+      expect(rowA?.status.badgeKind).toBe('waiting');
+      expect(rowB?.status.badgeKind).toBe('waiting');
+      expect(rowC?.status.badgeKind).not.toBe('waiting');
+    }
+    expect(exactCountMatches).toBe(20);
+
+    // Backward compatibility: string, ReadonlySet<string>, and undefined
+    const byString = combineConversations([sessA, sessB], [], undefined, undefined, 'sess_a', true);
+    expect(byString.find((item) => item.key === 'local:sess_a')?.pendingCount).toBe(1);
+    expect(byString.find((item) => item.key === 'local:sess_b')?.pendingCount).toBe(0);
+
+    const bySet = combineConversations([sessA, sessB], [], undefined, undefined, new Set(['sess_b']), true);
+    expect(bySet.find((item) => item.key === 'local:sess_a')?.pendingCount).toBe(0);
+    expect(bySet.find((item) => item.key === 'local:sess_b')?.pendingCount).toBe(1);
+
+    const byUndef = combineConversations([sessA], [], undefined, undefined, undefined, true);
+    expect(byUndef[0]?.pendingCount).toBe(0);
+  });
+});
+
+describe('sidebar native approval session title and remote-stage Review focus handoff', () => {
+  it('supports native-approval lookup and scheduled double-rAF focus in interventionFocus', () => {
+    const approval = makeApproval({ id: 'tc_shared', runId: 'run_42', sessionId: 'sess_1' });
+    const key = nativeApprovalKey(approval);
+    const focus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const bannerEl = { focus, scrollIntoView } as unknown as HTMLElement;
+    const queries: string[] = [];
+    const fakeDoc = {
+      querySelector: (selector: string) => {
+        queries.push(selector);
+        return selector.includes('data-osmat-intervention="native-approval"') ? bannerEl : null;
+      },
+    } as unknown as Document;
+
+    expect(findRemoteInterventionCard('native-approval', key, fakeDoc)).toBe(bannerEl);
+    expect(focusRemoteInterventionCard('native-approval', key, fakeDoc)).toBe(true);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('document', fakeDoc);
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+
+    focus.mockClear();
+    scheduleRemoteInterventionFocus('native-approval', key);
+    expect(rafQueue).toHaveLength(1);
+    rafQueue.shift()!(16);
+    expect(rafQueue).toHaveLength(1);
+    expect(focus).not.toHaveBeenCalled();
+    rafQueue.shift()!(32);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(queries.some((q) => q.includes('data-osmat-intervention="native-approval"'))).toBe(true);
+  });
+
+  it('displays owning session titles, renders Review on remote stages even for activeSession, and focuses #osmat-approval-banner on click', () => {
+    const appr1 = makeApproval({ id: 'tc_shared', runId: 'run_1', sessionId: 'sess_1', toolName: 'exec_shell' });
+    const appr2 = makeApproval({ id: 'tc_shared', runId: 'run_2', sessionId: 'sess_2', toolName: 'exec_shell' });
+    const selectSession = vi.fn();
+    const setDrawerOpen = vi.fn();
+    const store = createMockStore({
+      activeSession: makeSession('sess_1', 'Build Release Pipeline'),
+      pendingApproval: appr1,
+      pendingApprovals: [appr1, appr2],
+      selectSession,
+      setDrawerOpen,
+    });
+    const remoteTargetHub = createMockAgentHub({
+      activeTarget: { runnerId: 'runner-1', hubSessionId: 'hub-9' },
+    });
+
+    const bannerFocus = vi.fn();
+    const fakeDoc = {
+      querySelector: (selector: string) =>
+        selector.includes('data-osmat-intervention="native-approval"')
+          ? ({ focus: bannerFocus, scrollIntoView: vi.fn() } as unknown as HTMLElement)
+          : null,
+    } as unknown as Document;
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('document', fakeDoc);
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+
+    const { tree, onSwitchStage } = renderSidebarTree({
+      store,
+      agentHub: remoteTargetHub,
+      primaryStage: 'remote',
+      isMobile: true,
+      locale: 'en',
+    });
+
+    const sessionLabels = findReactElements(tree, (el) => el.props.className === 'remote-attention-item-session');
+    expect(sessionLabels.map((el) => el.props.children)).toEqual([
+      'Build Release Pipeline',
+      'Fix Database Migration',
+    ]);
+
+    const reviewButtons = findReactElements(
+      tree,
+      (el) => el.type === 'button' && el.props.children === 'Review',
+    );
+    // Both cards get Review because user is currently viewing a remote stage!
+    expect(reviewButtons).toHaveLength(2);
+
+    (reviewButtons[0]!.props.onClick as () => void)();
+    expect(onSwitchStage).toHaveBeenCalledWith('local', { clearRemote: true });
+    expect(selectSession).toHaveBeenCalledWith('sess_1');
+    expect(setDrawerOpen).toHaveBeenCalledWith(false);
+
+    // Flush double-rAF scheduled focus handoff
+    while (rafQueue.length > 0) rafQueue.shift()!(16);
+    expect(bannerFocus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+});

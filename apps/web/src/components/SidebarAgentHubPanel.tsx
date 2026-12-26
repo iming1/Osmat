@@ -43,7 +43,7 @@ import {
   openSidebarSubagent,
   type SidebarOpenSessionDeps,
 } from '../state/sidebarSessionOpen';
-import { getNativeApprovalsList } from '../state/nativeApprovalStore';
+import { countNativeApprovalsBySession, getNativeApprovalsList } from '../state/nativeApprovalStore';
 import {
   extractSidebarAgentHubSlice,
   extractSidebarProductSlice,
@@ -178,13 +178,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (localRunner?.id) lastLocalRunnerIdRef.current = localRunner.id;
   }, [localRunner?.id, archiveStore.scope, hub.endpointKey, product.gatewayBaseUrl]);
   const treeRef = useRef<HTMLElement | null>(null);
-  const nativeApprovalSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of getNativeApprovalsList(product)) {
-      if (item.sessionId) ids.add(item.sessionId);
-    }
-    return ids;
-  }, [product.pendingApprovals, product.pendingApproval]);
+  const nativeApprovalCounts = useMemo(
+    () => countNativeApprovalsBySession(getNativeApprovalsList(product)),
+    [product.pendingApprovals, product.pendingApproval],
+  );
   const prevConversationsMapRef = useRef<Map<string, Conversation>>(new Map());
   const reconciledConversations = useMemo(
     () =>
@@ -192,13 +189,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
         prevConversationsMapRef.current,
         combineConversations(
           product.sessions, remote.items, localRunner,
-          product.streamingSessionId, nativeApprovalSessionIds, isEn,
+          product.streamingSessionId, nativeApprovalCounts, isEn,
         ).map((item) => {
           const label = runnerLabels.get(item.runnerId);
           return label && label !== item.runnerLabel ? { ...item, runnerLabel: label } : item;
         }),
       ),
-    [product.sessions, remote.items, localRunner, product.streamingSessionId, nativeApprovalSessionIds, isEn, runnerLabels],
+    [product.sessions, remote.items, localRunner, product.streamingSessionId, nativeApprovalCounts, isEn, runnerLabels],
   );
   useEffect(() => {
     prevConversationsMapRef.current = reconciledConversations.byKey;

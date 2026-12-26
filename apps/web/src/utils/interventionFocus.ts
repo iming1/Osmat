@@ -20,7 +20,7 @@ function isFocusLostToRoot(active: Element | null, body: Element | null): boolea
 }
 
 export function findRemoteInterventionCard(
-  kind: 'approval' | 'question',
+  kind: InterventionKind,
   key?: string,
   root: ParentNode | null = typeof document !== 'undefined' ? document : null,
 ): HTMLElement | null {
@@ -35,7 +35,7 @@ export function findRemoteInterventionCard(
 }
 
 export function focusRemoteInterventionCard(
-  kind: 'approval' | 'question',
+  kind: InterventionKind,
   key?: string,
   root?: ParentNode | null,
 ): boolean {
@@ -49,7 +49,7 @@ export function focusRemoteInterventionCard(
 }
 
 export function scheduleRemoteInterventionFocus(
-  kind: 'approval' | 'question',
+  kind: InterventionKind,
   key?: string,
 ): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;

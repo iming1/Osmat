@@ -66,17 +66,29 @@ function priority(item: Conversation) {
   return item.kind === 'local' && item.session.pinned ? 1 : 0;
 }
 
+function resolveNativePendingCount(
+  approvalIds: string | ReadonlySet<string> | ReadonlyMap<string, number> | undefined,
+  sessionId: string,
+): number {
+  if (!approvalIds) return 0;
+  if (typeof approvalIds === 'string') return approvalIds === sessionId ? 1 : 0;
+  if ('get' in approvalIds && typeof approvalIds.get === 'function') {
+    const count = approvalIds.get(sessionId);
+    return typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  }
+  return approvalIds.has(sessionId) ? 1 : 0;
+}
+
 export function combineConversations(
   sessions: readonly PersistentChatSession[], remote: readonly AgentHubSidebarItem[],
-  localRunner: RemoteRunnerInfo | undefined, runningId: string | undefined, approvalIds: string | ReadonlySet<string> | undefined,
+  localRunner: RemoteRunnerInfo | undefined, runningId: string | undefined,
+  approvalIds: string | ReadonlySet<string> | ReadonlyMap<string, number> | undefined,
   isEn: boolean,
 ): Conversation[] {
   const local = new Map<string, LocalConversation>();
   for (const session of sessions) {
     const agent = session.agentId || 'osmat';
-    const pendingCount = Number(
-      typeof approvalIds === 'string' ? approvalIds === session.sessionId : Boolean(approvalIds?.has(session.sessionId)),
-    );
+    const pendingCount = resolveNativePendingCount(approvalIds, session.sessionId);
     const executionState = runningId === session.sessionId ? 'running' : 'idle';
     local.set(session.sessionId, {
       kind: 'local', session, key: `local:${session.sessionId}`, title: session.title,

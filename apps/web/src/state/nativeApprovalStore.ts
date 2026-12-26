@@ -261,6 +261,33 @@ export function selectSessionNativeApproval(
   return null;
 }
 
+export function countNativeApprovalsBySession(
+  approvals: readonly PendingRuntimeApproval[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of approvals) {
+    const sid = item.sessionId?.trim();
+    if (!sid) continue;
+    counts.set(sid, (counts.get(sid) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function countSessionNativeApprovals(
+  approvals: readonly PendingRuntimeApproval[],
+  sessionId?: string | null,
+  fallback?: PendingRuntimeApproval | null,
+): number {
+  if (approvals.length > 0) {
+    if (sessionId) {
+      const exactCount = approvals.filter((a) => a.sessionId === sessionId).length;
+      if (exactCount > 0) return exactCount;
+    }
+    return approvals.filter((a) => !a.sessionId).length;
+  }
+  return fallback && (!fallback.sessionId || fallback.sessionId === sessionId) ? 1 : 0;
+}
+
 export function findNativeApprovalById(
   approvals: readonly PendingRuntimeApproval[],
   target?: NativeApprovalTarget | null,

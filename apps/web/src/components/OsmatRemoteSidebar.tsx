@@ -6,6 +6,7 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { formatGatewayPhaseLabel, formatLocalizedConnectionLabel } from '../utils/copyLabels';
+import { scheduleRemoteInterventionFocus } from '../utils/interventionFocus';
 import { handleDesktopDragMouseDown, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { intentPreloadHandlers, preloadCommandPalette, preloadSettingsPage } from '../utils/viewPreloader';
 import { BrandLogo } from './BrandLogo';
@@ -71,6 +72,13 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
       : formatGatewayPhaseLabel(agentHub.gatewayPhase, locale))
     : formatLocalizedConnectionLabel(store, locale, t);
   const approvals = getNativeApprovalsList(store);
+  const sessionTitles = approvals.length > 0
+    ? new Map((store.sessions ?? []).map((s) => [s.sessionId, s.title?.trim() ?? '']))
+    : null;
+  const distinctApprovalSessions = approvals.length > 1
+    ? new Set(approvals.map((a) => a.sessionId).filter(Boolean)).size
+    : approvals.length;
+  const viewingRemoteOrOtherStage = primaryStage !== 'local' || Boolean(agentHub.activeTarget);
   const { productSlice, agentHubSlice } = useSidebarStoreSlice(store, agentHub);
   const navDepsRef = useRef({ store, agentHub, onSwitchStage, isMobile });
   navDepsRef.current = { store, agentHub, onSwitchStage, isMobile };
@@ -139,6 +147,13 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
             </div>
             {approvals.map((approval) => {
               const approvalKey = nativeApprovalKey(approval);
+              const rawSessionTitle = approval.sessionId ? (sessionTitles?.get(approval.sessionId) ?? '') : '';
+              const sessionLabel = rawSessionTitle && rawSessionTitle !== approval.title
+                ? rawSessionTitle
+                : (distinctApprovalSessions > 1 && approval.sessionId ? approval.sessionId : '');
+              const showReview = Boolean(
+                approval.sessionId && (viewingRemoteOrOtherStage || approval.sessionId !== store.activeSession?.sessionId),
+              );
               return (
               <div
                 key={approvalKey}
@@ -149,6 +164,9 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                   <div className="remote-attention-item-title">{approval.title}</div>
                   {approvals.length > 1 ? <span className="pill pill-danger">{approval.toolName}</span> : null}
                 </div>
+                {sessionLabel ? (
+                  <div className="remote-attention-item-session" title={sessionLabel}>{sessionLabel}</div>
+                ) : null}
                 <div className="remote-attention-item-desc">{approval.detail}</div>
                 {approval.failed ? (
                   <span className="ah-opt-failed" role="alert">
@@ -156,9 +174,17 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                   </span>
                 ) : null}
                 <div className="remote-attention-actions">
-                  {approval.sessionId && approval.sessionId !== store.activeSession?.sessionId ? (
-                    <button type="button" className="remote-attention-decline"
-                      onClick={() => openLocal(approval.sessionId)}>{isEn ? 'Review' : '查看审批'}</button>
+                  {showReview ? (
+                    <button
+                      type="button"
+                      className="remote-attention-decline"
+                      onClick={() => {
+                        openLocal(approval.sessionId);
+                        scheduleRemoteInterventionFocus('native-approval', approvalKey);
+                      }}
+                    >
+                      {isEn ? 'Review' : '查看审批'}
+                    </button>
                   ) : null}
                   <button type="button" className="remote-attention-decline" disabled={!!approval.submitting}
                     onClick={() => void store.resolvePendingApproval(false, false, approvalKey)}>
