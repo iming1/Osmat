@@ -11,8 +11,10 @@ import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import '../i18n/registerModalMessages';
 import { useI18n } from '../i18n/messages';
 import { getAgentBrandMeta } from '../lib/agenthubSessionTree';
+import { buildModelPaletteEntries } from '../lib/commandPaletteModelEntries';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import { annotateUnifiedLines, parseAllUnifiedDiffs } from '../lib/universalDiffParser';
+import { selectModelProfile } from '../state/modelProviderProfiles';
 import {
   DEFAULT_SESSION_SEARCH_LIMIT,
   searchProductSessions,
@@ -27,7 +29,7 @@ import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { isImeComposingEvent, useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
 import {
-  IconKeyboard,
+  IconCpu, IconKeyboard,
   IconChat, IconClose, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
   IconPlus, IconRefresh, IconSliders, IconSpark, IconSun,
 } from './Icons';
@@ -39,10 +41,10 @@ import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { highlightMatch } from './TimelineToolGroupCard';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 
-export type PaletteGroupKey = 'remote' | 'pages' | 'actions' | 'sessions' | 'messages' | 'skills';
+export type PaletteGroupKey = 'remote' | 'pages' | 'actions' | 'models' | 'sessions' | 'messages' | 'skills';
 export type PaletteCapBucket = 'remoteSessions' | 'localSessions';
 
-export const PALETTE_GROUP_ORDER: readonly PaletteGroupKey[] = ['remote', 'pages', 'actions', 'sessions', 'messages', 'skills'];
+export const PALETTE_GROUP_ORDER: readonly PaletteGroupKey[] = ['remote', 'pages', 'actions', 'models', 'sessions', 'messages', 'skills'];
 export const MAX_REMOTE_SESSION_RESULTS = 8;
 export const MAX_LOCAL_SESSION_RESULTS = 15;
 const CMDK_SEARCH_DEBOUNCE_MS = 200;
@@ -73,6 +75,7 @@ export function filterPaletteEntries(entries: readonly PaletteEntry[], query: st
     remote: [],
     pages: [],
     actions: [],
+    models: [],
     sessions: [],
     messages: [],
     skills: [],
@@ -181,6 +184,7 @@ export function CommandPaletteModal({
       remote: isPlatformGateway ? t.cmdkGroupWorkstation : t.cmdkGroupAgentHub,
       pages: t.cmdkGroupPages,
       actions: t.cmdkGroupActions,
+      models: t.cmdkGroupModels,
       sessions: t.cmdkGroupSessions,
       messages: t.cmdkGroupMessages,
       skills: t.cmdkGroupSkills,
@@ -363,6 +367,30 @@ export function CommandPaletteModal({
       );
     }
 
+    list.push(
+      ...buildModelPaletteEntries({
+        isPlatformGateway,
+        models: store.models ?? [],
+        selectedModelId: store.selectedModelId ?? '',
+        profiles: store.settings?.modelProfiles,
+        activeProfileId: store.settings?.activeModelProfileId,
+        labels: {
+          modelEntryLabel: t.cmdkSwitchModelLabel,
+          profileEntryLabel: t.cmdkSwitchProfileLabel,
+          currentBadge: t.cmdkBadgeCurrent,
+          profileBadge: t.cmdkBadgeProvider,
+        },
+        onSelectModel: (modelId) => {
+          close();
+          store.setSelectedModelId(modelId);
+        },
+        onSelectProfile: (profile) => {
+          close();
+          void selectModelProfile(store, profile);
+        },
+      }),
+    );
+
     for (const sess of store.sessions) {
       list.push({
         id: `sess-${sess.sessionId}`, group: 'sessions', capBucket: 'localSessions', label: sess.title,
@@ -502,6 +530,7 @@ export function CommandPaletteModal({
                 >
                   <span style={{ display: 'inline-flex', alignItems: item.snippet ? 'flex-start' : 'center', gap: 8, minWidth: 0, flex: 1 }}>
                     {item.group === 'remote' ? <IconMonitor size={14} />
+                    : item.group === 'models' ? <IconCpu size={14} />
                     : item.group === 'messages' ? <IconChat size={14} />
                     : item.group === 'pages' ? (
                       item.id === 'nav-prompts' ? <IconSpark size={14} /> : item.id === 'nav-devices' ? <IconPhone size={14} /> : <IconChat size={14} />
