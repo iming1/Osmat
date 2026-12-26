@@ -4,6 +4,7 @@ import android.content.Context
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.AndroidCrossDeviceBridge
 import dev.tanner.osmat.agenthub.NativeAgentHubKeepAliveStream
+import dev.tanner.osmat.dovet.DovetGatewayClient
 import dev.tanner.osmat.magpie.MagpieCloudGatewayClient
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.privilege.EmbeddedTermuxBootstrap
@@ -45,6 +46,7 @@ internal class LoopbackV2Routes(
     private val nativeAgentHubStream: NativeAgentHubKeepAliveStream? = null,
     private val crossDeviceBridge: AndroidCrossDeviceBridge? = null,
     private val magpieClient: MagpieCloudGatewayClient? = null,
+    private val dovetClient: DovetGatewayClient? = null,
 ) {
 
     private fun hasAgentHubAuthOrOriginChanged(
@@ -114,6 +116,19 @@ internal class LoopbackV2Routes(
         val path = req.path
 
         when {
+            (method == "GET" || method == "HEAD") && path == "/v1/tools" -> {
+                val snapshot = OnDeviceToolCatalog.buildSnapshot(
+                    configStore = configStore,
+                    magpieClient = magpieClient,
+                    dovetClient = dovetClient,
+                    crossDeviceBridge = crossDeviceBridge,
+                    sessionId = req.query["sessionId"],
+                    harnessMode = req.query["harnessMode"],
+                )
+                respond(200, snapshot.toJsonString())
+                return true
+            }
+
             method == "GET" && path == "/v1/android/status" -> {
                 val hermesInstalled = context?.let(NotificationOwnerHandoff::isLegacyHermesInstalled) ?: false
                 val handoffDone = configStore.isHandoffCompleted()
