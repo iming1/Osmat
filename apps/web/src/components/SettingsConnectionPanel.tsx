@@ -25,6 +25,7 @@ import {
   IconSpark,
 } from './Icons';
 import { LocalIntegrationsSettingsCard } from './LocalIntegrationPromptDialog';
+import { createBoundedAbort, raceWithAbortSignal } from './runnerSidecarHelpers';
 import { SettingsModelConfigSubView } from './SettingsModelConfigSubView';
 import {
   SettingsDivider,
@@ -195,12 +196,34 @@ export function SettingsConnectionPanel({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const bound = createBoundedAbort(10_000);
     try {
       const logoutUrl = resolveHubApiUrl('/v1/agenthub/logout');
-      await fetch(logoutUrl, withAndroidLoopbackAuth(logoutUrl, { method: 'POST' }));
+      const res = await fetch(
+        logoutUrl,
+        withAndroidLoopbackAuth(logoutUrl, { method: 'POST', signal: bound.ctrl.signal }),
+      );
+      const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
+        if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;
+        return null;
+      })) as { message?: string; error?: string } | null;
+      if (!res.ok) {
+        const detail =
+          (typeof data?.message === 'string' && data.message.trim()) ||
+          (typeof data?.error === 'string' && data.error.trim()) ||
+          `HTTP ${res.status}`;
+        pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
+        return;
+      }
       pushUniqueToast(isEn ? 'Signed out from AgentHub' : '已退出 AgentHub 登录');
       await store.refreshBootstrap();
+    } catch (err) {
+      const detail = bound.isTimedOut()
+        ? (isEn ? 'request timed out' : '请求超时')
+        : (err instanceof Error && err.message.trim() ? err.message.trim() : (isEn ? 'network error' : '网络异常'));
+      pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
     } finally {
+      bound.cleanup();
       busyRef.current = false;
       setBusy(false);
     }
