@@ -719,4 +719,51 @@ describe('archivedSessionsStore — unsupported gateway endpoint probing', () =>
     expect(JSON.parse(localStorage.getItem(legacyScopeUser1) || '[]')).toEqual(['p:other-runner:stay-scoped']);
     expect(JSON.parse(localStorage.getItem(legacyScopeUser2) || '[]')).toEqual(['p:runner-1:acct-2-local']);
   });
+
+  it('does not resurrect legacy archives when a late revision=0 snapshot arrives after revision=2 in the same scope', async () => {
+    const origin = 'https://upgrade.example.com';
+    const sendCalls: Array<{ scope: string; changes: Record<string, boolean> }> = [];
+    const sendOk = async (sc: string, changes: Record<string, boolean>) => {
+      sendCalls.push({ scope: sc, changes: { ...changes } });
+      return { scope: sc, revision: 3, keys: Object.keys(changes).filter((k) => changes[k]) };
+    };
+
+    // Pre-seed legacy keys for pc2 in both unscoped LEGACY_KEY and account legacy scoped storage.
+    localStorage.setItem(
+      'osmat.archivedRemoteSessions.v1',
+      JSON.stringify(['p:pc2:sess-restored-unscoped', 'h:other-runner:stay-unscoped']),
+    );
+    await syncRemoteArchives(null, [{ id: 'pc1' }, { id: 'pc2' }], sendOk, undefined, origin, 'acct-user-1');
+    const legacyScopeUser1 = getActiveArchiveScope();
+    writeArchivedRemoteSessionKeys(new Set(['p:pc2:sess-restored-scoped', 'p:other-runner:stay-scoped']));
+
+    // First authoritative sync has revision=2, keys=[], runners=[pc1] (pc2 not yet listed).
+    const firstStatus = await syncRemoteArchives(
+      { scope: 'acct-user-1', revision: 2, keys: [] },
+      [{ id: 'pc1' }],
+      sendOk,
+      undefined,
+      origin,
+      'acct-user-1',
+    );
+    expect(firstStatus).toBe('noop');
+
+    // Late-arriving stale snapshot (revision=0) for the same gateway & scope now includes pc2.
+    const lateStatus = await syncRemoteArchives(
+      { scope: 'acct-user-1', revision: 0, keys: [] },
+      [{ id: 'pc1' }, { id: 'pc2' }],
+      sendOk,
+      undefined,
+      origin,
+      'acct-user-1',
+    );
+    expect(lateStatus).toBe('noop');
+    expect(sendCalls).toEqual([]);
+    expect([...readArchivedRemoteSessionKeys()]).toEqual([]);
+    expect(localStorage.getItem('osmat.archivedRemoteSessions.v1.acct-user-1.pending')).toBeNull();
+
+    // pc2's superseded legacy keys are pruned while unrelated runner keys stay intact.
+    expect(JSON.parse(localStorage.getItem('osmat.archivedRemoteSessions.v1') || '[]')).toEqual(['h:other-runner:stay-unscoped']);
+    expect(JSON.parse(localStorage.getItem(legacyScopeUser1) || '[]')).toEqual(['p:other-runner:stay-scoped']);
+  });
 });

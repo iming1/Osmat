@@ -441,10 +441,12 @@ export function syncRemoteArchives(
     refreshCapabilitySnapshot(true);
     return Promise.resolve('unsupported');
   }
-  // Import legacy marks only for an uninitialized server scope (revision === 0);
-  // once authoritative state exists (revision > 0), prune superseded legacy keys without re-queueing.
-  if (snapshot.revision >= 0) {
-    const enqueueLegacy = snapshot.revision === 0;
+  // Import legacy marks only for an uninitialized server scope (effective revision === 0);
+  // once authoritative state exists (revision > 0, including an already-accepted higher revision
+  // on the same gateway and scope), prune superseded legacy keys without re-queueing.
+  const effectiveRevision = shared ? Math.max(shared.revision, snapshot.revision) : snapshot.revision;
+  if (effectiveRevision >= 0) {
+    const enqueueLegacy = effectiveRevision === 0;
     importLegacyKeysFrom(LEGACY_KEY, runners, enqueueLegacy);
     if (nextOrigin || nextAccount) {
       importLegacyKeysFrom(LEGACY_KEY + '.' + legacyScopedKey(nextOrigin, nextAccount), runners, enqueueLegacy);
