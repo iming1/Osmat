@@ -587,7 +587,7 @@ export class RegisteredWorkspaceBrowser {
       return { ok: false, error: 'workspace_not_registered', files: [] };
     }
     const realRoot = await safeRealpathAsync(root);
-    if (!realRoot) return { ok: true, workspacePath: root, files: [], truncated: false };
+    if (!realRoot) return { ok: false, error: 'workspace_missing', workspacePath: root, files: [] };
 
     const rel = (subPath ?? '').replace(/^[/\\]+/, '');
     if (rel && hasForbiddenPathSegment(rel)) {
@@ -599,7 +599,7 @@ export class RegisteredWorkspaceBrowser {
     }
     const realTarget = rel ? await safeRealpathAsync(target) : realRoot;
     if (!realTarget) {
-      return { ok: true, workspacePath: root, files: [], truncated: false };
+      return { ok: false, error: 'path_not_found', workspacePath: root, files: [] };
     }
     if (!isPathInsideRoot(realRoot, realTarget)) {
       return { ok: false, error: 'forbidden_path', files: [] };
@@ -608,7 +608,7 @@ export class RegisteredWorkspaceBrowser {
       return { ok: false, error: 'forbidden_path', files: [] };
     }
     if (!(await isDirectoryAsync(realTarget))) {
-      return { ok: true, workspacePath: root, files: [], truncated: false };
+      return { ok: false, error: 'not_a_directory', workspacePath: root, files: [] };
     }
 
     const items: WorkspaceTreeFileItem[] = [];
@@ -685,7 +685,21 @@ export class RegisteredWorkspaceBrowser {
             }
           }
         }
-      } catch { /* ignore */ }
+      } catch (err) {
+        if (curr.depth === 0) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          const error =
+            code === 'EACCES' || code === 'EPERM'
+              ? 'permission_denied'
+              : code === 'ENOENT'
+                ? 'path_not_found'
+                : code === 'ENOTDIR'
+                  ? 'not_a_directory'
+                  : 'read_failed';
+          return { ok: false, error, workspacePath: root, files: [] };
+        }
+        /* ignore unreadable deeper subdirectories */
+      }
     }
     return { ok: true, workspacePath: root, files: items, truncated };
   }
