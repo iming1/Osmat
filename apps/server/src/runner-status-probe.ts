@@ -41,6 +41,7 @@ export interface DesktopRunnerStatus {
   managedByOsmat: boolean;
   supervisedBy: 'tauri-host' | 'osmat-server';
   portOccupiedByOther?: boolean;
+  runnerStarting?: boolean;
   hostNotRunning?: boolean;
   binaryFound: boolean;
   binaryName: string | null;
@@ -157,6 +158,7 @@ export function buildDesktopRunnerStatus(input: {
     managedByOsmat: classified.managedByOsmat,
     supervisedBy: resolveRunnerSupervisor(),
     portOccupiedByOther: classified.portConflict,
+    runnerStarting: classified.runnerStarting,
     hostNotRunning: liveProbe.hostNotRunning,
     binaryFound: Boolean(binaryPath),
     binaryName: binaryPath ? basename(binaryPath) : null,
@@ -684,7 +686,8 @@ export function doesBindOutcomeMatchTarget(
 
 interface QueuedTask<T> {
   key: string;
-  run: () => Promise<T>;
+  run: (hasCurrentCaller: () => boolean) => Promise<T>;
+  predicates: Array<() => boolean>;
   promise: Promise<T>;
   resolve: (value: T) => void;
   reject: (reason: unknown) => void;
@@ -693,22 +696,29 @@ interface QueuedTask<T> {
 /**
  * Keyed single-flight + FIFO serialized queue:
  * - Coalesces concurrent calls only when their normalized keys match the active task (with empty queue)
- *   or the tail pending task.
+ *   or the tail pending task, while tracking each attached caller's `isCurrent` predicate independently.
  * - Executes mismatched calls sequentially in FIFO order without sharing caller AbortSignals.
  */
 export class KeyedSerialQueue<T> {
-  private active: { key: string; promise: Promise<T> } | null = null;
+  private active: { key: string; promise: Promise<T>; predicates: Array<() => boolean> } | null = null;
   private pending: Array<QueuedTask<T>> = [];
 
-  public enqueue(key: string, run: () => Promise<T>): Promise<T> {
+  public enqueue(
+    key: string,
+    run: (hasCurrentCaller: () => boolean) => Promise<T>,
+    isCurrent?: () => boolean,
+  ): Promise<T> {
+    const callerIsCurrent = isCurrent ?? (() => true);
     if (!this.active) {
-      return this.start(key, run);
+      return this.start(key, run, [callerIsCurrent]);
     }
     if (this.pending.length === 0 && this.active.key === key) {
+      this.active.predicates.push(callerIsCurrent);
       return this.active.promise;
     }
     const tail = this.pending[this.pending.length - 1];
     if (tail && tail.key === key) {
+      tail.predicates.push(callerIsCurrent);
       return tail.promise;
     }
     let resolve!: (value: T) => void;
@@ -717,26 +727,31 @@ export class KeyedSerialQueue<T> {
       resolve = res;
       reject = rej;
     });
-    this.pending.push({ key, run, promise, resolve, reject });
+    this.pending.push({ key, run, predicates: [callerIsCurrent], promise, resolve, reject });
     return promise;
   }
 
-  private start(key: string, run: () => Promise<T>): Promise<T> {
+  private start(
+    key: string,
+    run: (hasCurrentCaller: () => boolean) => Promise<T>,
+    predicates: Array<() => boolean>,
+  ): Promise<T> {
+    const hasCurrentCaller = () => predicates.some((check) => check());
     const promise = Promise.resolve()
-      .then(run)
+      .then(() => run(hasCurrentCaller))
       .finally(() => {
         if (this.active?.promise === promise) {
           this.active = null;
         }
         this.drainNext();
       });
-    this.active = { key, promise };
+    this.active = { key, promise, predicates };
     return promise;
   }
 
   private drainNext(): void {
     if (this.active || this.pending.length === 0) return;
     const next = this.pending.shift()!;
-    this.start(next.key, next.run).then(next.resolve, next.reject);
+    this.start(next.key, next.run, next.predicates).then(next.resolve, next.reject);
   }
 }
