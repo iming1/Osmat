@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { expandSlashCommandPrompt, extractPromptVariables, substitutePromptVariables } from '@osmat/harness';
+import { extractPromptVariables, matchSlashCommandPrompt, substitutePromptVariables } from '@osmat/harness';
 import type { PromptSnippet, SlashCommandDocument } from '@osmat/protocol';
 import { insertTextAtCursor } from '../state/promptSnippetsStore';
 import type { ImeCompositionGuard } from '../utils/useImeCompositionGuard';
@@ -26,7 +26,7 @@ export interface ComposerPromptToolbarConfig {
   onStartVariableFill: (req: PendingVariableFillRequest) => void;
   onCloseVariableFill: () => void;
   onInsertText: (expandedText: string) => void;
-  onSendFilledText?: (expandedText: string) => void;
+  onSendFilledText?: (expandedText: string, alternateSend: boolean) => void;
   onOpenLibrary?: () => void;
   disabled?: boolean;
 }
@@ -39,7 +39,7 @@ export function useComposerPromptControl(params: {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   getCurrentText: () => string;
   onChangeText: (nextText: string, nextCursor: number) => void;
-  onSendFilledText: (expandedText: string) => void;
+  onSendFilledText: (expandedText: string, alternateSend: boolean) => void;
   onOpenLibrary?: () => void;
   onWillOpenPicker?: () => void;
   scopeKey: string;
@@ -75,19 +75,22 @@ export function useComposerPromptControl(params: {
     rawText: string,
     commands: ReadonlyArray<Pick<SlashCommandDocument, 'id' | 'body'>>,
     reservedIds?: ReadonlySet<string>,
+    alternateSend = false,
   ): boolean => {
     const trimmed = rawText.trim();
     if (!trimmed.startsWith('/') || commands.length === 0) return false;
-    const expanded = expandSlashCommandPrompt(trimmed, commands, reservedIds);
-    if (!expanded.expanded) return false;
-    const variables = extractPromptVariables(expanded.text);
+    const matched = matchSlashCommandPrompt(trimmed, commands, reservedIds);
+    if (!matched.matched || matched.body === undefined) return false;
+    const variables = extractPromptVariables(matched.body);
     if (variables.length === 0) return false;
     setPickerOpen(false);
     setPendingVariableFill({
-      title: `/${expanded.commandId ?? 'command'}`,
-      template: expanded.text,
+      title: `/${matched.commandId ?? 'command'}`,
+      template: matched.body,
+      slashArguments: matched.rawArguments ?? '',
       variables,
       mode: 'send',
+      alternateSend,
     });
     return true;
   }, []);
@@ -197,9 +200,10 @@ export function ComposerPromptToolbarControl({ config }: { config: ComposerPromp
 
   const handleConfirmVariables = (expandedText: string) => {
     const mode = pendingVariableFill?.mode ?? 'insert';
+    const alternateSend = Boolean(pendingVariableFill?.alternateSend);
     onCloseVariableFill();
     if (mode === 'send' && onSendFilledText) {
-      onSendFilledText(expandedText);
+      onSendFilledText(expandedText, alternateSend);
     } else {
       onInsertText(expandedText);
     }

@@ -3,8 +3,9 @@ import {
   extractPromptVariables,
   hasPromptVariables,
   substitutePromptVariables,
+  substituteSlashCommandTemplate,
 } from '../src/prompt-variables.js';
-import { expandSlashCommandPrompt } from '../src/slash-commands.js';
+import { expandSlashCommandPrompt, matchSlashCommandPrompt } from '../src/slash-commands.js';
 
 describe('prompt variable extraction and plain-text substitution (packages/harness)', () => {
   it('extracts unique {{var}} and ${var} placeholders in first-appearance order', () => {
@@ -77,5 +78,46 @@ describe('prompt variable extraction and plain-text substitution (packages/harne
     expect(substitutePromptVariables(expanded.text, { branch: 'release/2.11' })).toBe(
       'Review auth changes on release/2.11',
     );
+  });
+
+  it('extracts variables only from slash command templates and keeps $ARGUMENTS strictly literal', () => {
+    const explainOnly = [{ id: 'fixture', body: 'Explain $ARGUMENTS' }];
+    const matchedExplain = matchSlashCommandPrompt('/fixture ${HOME}', explainOnly);
+    expect(matchedExplain).toEqual({
+      matched: true,
+      commandId: 'fixture',
+      body: 'Explain $ARGUMENTS',
+      rawArguments: '${HOME}',
+    });
+    expect(extractPromptVariables(matchedExplain.body!)).toEqual([]);
+    expect(expandSlashCommandPrompt('/fixture ${HOME}', explainOnly).text).toBe('Explain ${HOME}');
+
+    const mixedTemplate = 'Review {{branch=main}} for $ARGUMENTS and verify {{branch}}';
+    expect(extractPromptVariables(mixedTemplate)).toEqual([{ name: 'branch', defaultValue: 'main' }]);
+    expect(
+      substituteSlashCommandTemplate(
+        mixedTemplate,
+        { branch: 'release/2.11' },
+        '${HOME} and {{branch}}',
+      ),
+    ).toBe('Review release/2.11 for ${HOME} and {{branch}} and verify release/2.11');
+
+    // Single-pass guarantee: filled variable value containing `$ARGUMENTS` is never re-expanded
+    expect(
+      substituteSlashCommandTemplate(
+        'Review {{branch=main}} for $ARGUMENTS',
+        { branch: '$ARGUMENTS' },
+        '${HOME}',
+      ),
+    ).toBe('Review $ARGUMENTS for ${HOME}');
+
+    // Template without `$ARGUMENTS` still appends literal arguments untouched
+    expect(
+      substituteSlashCommandTemplate(
+        'Review {{branch=main}}',
+        { branch: 'feat/x' },
+        '${HOME} {{branch}}',
+      ),
+    ).toBe('Review feat/x\n\n${HOME} {{branch}}');
   });
 });

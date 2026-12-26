@@ -14,6 +14,7 @@ import {
   isWithinLocalImageBudget,
   resolveComposerGitBadgeState,
   resolveComposerWorkspaceDisplay,
+  resolveRemoteLaunchReservedSlashCommandIds,
   shouldClearSubmittedDraft,
   submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
@@ -341,7 +342,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       store.setComposerText(nextText);
       setCursorIndex(nextCursor);
     },
-    onSendFilledText: (expandedText) => submitComposerText(expandedText, false, true),
+    onSendFilledText: (expandedText, alternateSend) => submitComposerText(expandedText, alternateSend, true),
     onOpenLibrary: () => store.setActivePage('prompts'),
     onWillOpenPicker: () => setOpenMenu(null),
     scopeKey: targetScopeKey,
@@ -373,7 +374,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const dispatchMidRunPrompt = (rawText: string, alternate = false, alreadyExpanded = false) => {
     imeGuard.reset();
     const trimmed = rawText.trim();
-    if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(trimmed, store.commands ?? [])) return;
+    if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(trimmed, store.commands ?? [], undefined, alternate)) return;
     const text = trimmed ? (alreadyExpanded ? trimmed : expandSlashCommandPrompt(trimmed, store.commands ?? []).text) : '';
     if (!canSendIdle || !checkLocalImages()) return;
     const activeSid = store.activeSession?.sessionId;
@@ -411,11 +412,12 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       return;
     }
     if (!canSendIdle) return;
-    if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(rawText, store.commands ?? [])) return;
+    const reservedSlashIds = resolveRemoteLaunchReservedSlashCommandIds({ activeRemoteLaunch, activeRemoteAgentId, runner: activeRemoteRunner, agentHub });
+    if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(rawText, store.commands ?? [], reservedSlashIds, alternate)) return;
     if (activeRemoteLaunch) {
       submitRemoteWorkspaceLaunch({
         activeRemoteLaunch, activeRemoteAgentId, agentHub, desktop, isPlatformGateway, isEn, store, composerText: rawText,
-        composerTextRef, draftScopeKey, draftScopeKeyRef, attachedImages, remoteModelId, effectiveRemoteEffort,
+        alreadyExpanded, composerTextRef, draftScopeKey, draftScopeKeyRef, attachedImages, remoteModelId, effectiveRemoteEffort,
         remotePermissionMode, launchingRemoteRef, setLaunchingRemote, setOpenMenu, onOpenRemoteSession,
       });
       return;

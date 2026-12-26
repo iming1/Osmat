@@ -441,7 +441,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     }
     const text = (overridePromptText ?? promptDraft).trim();
     if (!text && attachments.length === 0 && !hasQuotes) return;
-    if (overridePromptText === undefined && promptControl.tryInterceptSlashVariables(text, customCommands ?? [], reservedSlashCommandIds)) {
+    if (overridePromptText === undefined && promptControl.tryInterceptSlashVariables(text, customCommands ?? [], reservedSlashCommandIds, alternate)) {
       return;
     }
     const prompt = text
@@ -498,7 +498,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       onPromptDraftChange(nextText);
       setCursorIndex(nextCursor);
     },
-    onSendFilledText: (expandedText) => submit(false, expandedText),
+    onSendFilledText: (expandedText, alternateSend) => submit(alternateSend, expandedText),
     onWillOpenPicker: () => setOpenPopover(null),
     scopeKey: sessionScopeKey,
     disabled: !stageVisible,

@@ -190,3 +190,33 @@ export function substitutePromptVariables(
 
   return out.join('');
 }
+
+/**
+ * Substitute named `{{var}}` / `${var}` placeholders in a slash command template body
+ * while keeping user-supplied `$ARGUMENTS` strictly literal (single pass, no re-parsing).
+ */
+export function substituteSlashCommandTemplate(
+  body: string,
+  values: Readonly<Record<string, string | undefined>>,
+  rawArguments: string,
+): string {
+  const trimmedBody = body.trim();
+  const args = rawArguments.trim();
+  if (trimmedBody.includes('$ARGUMENTS')) {
+    const descriptors = extractPromptVariables(trimmedBody);
+    const resolvedValues: Record<string, string | undefined> = { ...values };
+    for (const desc of descriptors) {
+      if (resolvedValues[desc.name] === undefined && desc.defaultValue !== undefined) {
+        resolvedValues[desc.name] = desc.defaultValue;
+      }
+    }
+    return trimmedBody
+      .split('$ARGUMENTS')
+      .map((segment) => substitutePromptVariables(segment, resolvedValues))
+      .join(args)
+      .trim();
+  }
+  const substituted = substitutePromptVariables(trimmedBody, values);
+  if (!args) return substituted;
+  return `${substituted}\n\n${args}`;
+}

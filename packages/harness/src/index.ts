@@ -188,6 +188,7 @@ export {
   expandSlashCommandPrompt,
   expandSlashCommandTemplate,
   isValidSlashCommandSlug,
+  matchSlashCommandPrompt,
   parseSlashCommandMarkdown,
   serializeSlashCommandMarkdown,
   validateSlashCommandSlug,
@@ -195,6 +196,7 @@ export {
 export type {
   ParsedSlashCommandMarkdown,
   SlashCommandExpansionResult,
+  SlashCommandMatchResult,
   SlashCommandSlugValidation,
 } from './slash-commands.js';
 
@@ -202,5 +204,6 @@ export {
   extractPromptVariables,
   hasPromptVariables,
   substitutePromptVariables,
+  substituteSlashCommandTemplate,
 } from './prompt-variables.js';
 

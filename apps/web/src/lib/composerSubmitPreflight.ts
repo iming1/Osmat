@@ -504,6 +504,25 @@ export function preflightRemoteLaunch(params: {
   return { ok: true, initialPrompt, attachments };
 }
 
+export function resolveRemoteLaunchReservedSlashCommandIds(params: {
+  activeRemoteLaunch: RemoteLaunchTarget | null;
+  activeRemoteAgentId: string;
+  runner?: Pick<RemoteRunnerInfo, 'codexGoal'> | null;
+  agentHub?: Pick<AgentHubGlobalStore, 'activeSession' | 'activeNativeCommands'>;
+}): ReadonlySet<string> | undefined {
+  const { activeRemoteLaunch, activeRemoteAgentId, runner, agentHub } = params;
+  if (!activeRemoteLaunch) return undefined;
+  const remoteNativeCommands =
+    agentHub?.activeSession?.runnerId === activeRemoteLaunch.runnerId
+    && agentHub.activeSession.agent === activeRemoteAgentId
+      ? agentHub.activeNativeCommands
+      : undefined;
+  return buildRemoteReservedSlashCommandIds(
+    Boolean(runner?.codexGoal && activeRemoteAgentId === 'codex'),
+    remoteNativeCommands,
+  );
+}
+
 export function submitRemoteWorkspaceLaunch(params: {
   activeRemoteLaunch: RemoteLaunchTarget;
   activeRemoteAgentId: string;
@@ -516,6 +535,7 @@ export function submitRemoteWorkspaceLaunch(params: {
     'quotes' | 'pushToast' | 'setComposerText' | 'clearQuotes' | 'clearImageAttachments' | 'removeImageAttachment'
   > & Partial<Pick<OsmatProductStore, 'commands'>>;
   composerText: string;
+  alreadyExpanded?: boolean;
   composerTextRef: MutableRefObject<string>;
   draftScopeKey: string;
   draftScopeKeyRef?: MutableRefObject<string>;
@@ -530,8 +550,8 @@ export function submitRemoteWorkspaceLaunch(params: {
 }): void {
   const {
     activeRemoteLaunch, activeRemoteAgentId, agentHub, desktop, isPlatformGateway = false, isEn, store, composerText,
-    composerTextRef, draftScopeKey, draftScopeKeyRef, attachedImages, remoteModelId, effectiveRemoteEffort,
-    remotePermissionMode, launchingRemoteRef, setLaunchingRemote, setOpenMenu, onOpenRemoteSession,
+    alreadyExpanded = false, composerTextRef, draftScopeKey, draftScopeKeyRef, attachedImages, remoteModelId,
+    effectiveRemoteEffort, remotePermissionMode, launchingRemoteRef, setLaunchingRemote, setOpenMenu, onOpenRemoteSession,
   } = params;
   if (launchingRemoteRef.current) return;
   const runner = agentHub?.runners.find((r) => r.id === activeRemoteLaunch.runnerId);
@@ -556,16 +576,13 @@ export function submitRemoteWorkspaceLaunch(params: {
     setOpenMenu('workspace');
     return;
   }
-  const remoteNativeCommands =
-    agentHub?.activeSession?.runnerId === activeRemoteLaunch.runnerId
-    && agentHub.activeSession.agent === activeRemoteAgentId
-      ? agentHub.activeNativeCommands
-      : undefined;
-  const reservedSlashCommandIds = buildRemoteReservedSlashCommandIds(
-    Boolean(runner.codexGoal && activeRemoteAgentId === 'codex'),
-    remoteNativeCommands,
-  );
-  const expandedText = composerText.trim()
+  const reservedSlashCommandIds = resolveRemoteLaunchReservedSlashCommandIds({
+    activeRemoteLaunch,
+    activeRemoteAgentId,
+    runner,
+    agentHub,
+  });
+  const expandedText = !alreadyExpanded && composerText.trim()
     ? expandSlashCommandPrompt(composerText, store.commands ?? [], reservedSlashCommandIds).text
     : composerText;
   const preflight = preflightRemoteLaunch({

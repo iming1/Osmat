@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { substitutePromptVariables } from '@osmat/harness';
+import { substitutePromptVariables, substituteSlashCommandTemplate } from '@osmat/harness';
 import type { PromptVariableDescriptor } from '@osmat/protocol';
 import { useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconCheck, IconClose } from './Icons';
@@ -17,6 +17,8 @@ export interface PendingVariableFillRequest {
   template: string;
   variables: PromptVariableDescriptor[];
   mode: 'insert' | 'send';
+  slashArguments?: string;
+  alternateSend?: boolean;
 }
 
 export interface ComposerVariableFillPopoverProps {
@@ -57,8 +59,11 @@ export function ComposerVariableFillPopover({
   useEffect(() => registerOverlayBackHandler(onClose), [onClose]);
 
   const previewText = useMemo(
-    () => substitutePromptVariables(request.template, values),
-    [request.template, values],
+    () =>
+      request.slashArguments !== undefined
+        ? substituteSlashCommandTemplate(request.template, values, request.slashArguments)
+        : substitutePromptVariables(request.template, values),
+    [request.template, request.slashArguments, values],
   );
 
   const isComposing = (e: ReactKeyboardEvent<HTMLElement>) =>

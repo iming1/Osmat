@@ -7,7 +7,7 @@
  */
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { extractPromptVariables } from '@osmat/harness';
-import type { PromptSnippet } from '@osmat/protocol';
+import { MAX_PROMPT_SNIPPETS, normalizePromptSnippets, type PromptSnippet } from '@osmat/protocol';
 import {
   createPromptSnippetItem,
   deletePromptSnippetItem,
@@ -47,6 +47,11 @@ const KNOWN_AGENT_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
 export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
   const baseId = useId().replace(/:/g, '');
   const snippets = store.settings?.promptSnippets ?? [];
+  const normalizedCount = useMemo(() => normalizePromptSnippets(snippets).length, [snippets]);
+  const atSnippetLimit = normalizedCount >= MAX_PROMPT_SNIPPETS;
+  const limitReachedMessage = isEn
+    ? `Prompt library limit reached (${MAX_PROMPT_SNIPPETS}). Delete an existing prompt before adding a new one.`
+    : `提示词库已达上限（${MAX_PROMPT_SNIPPETS} 条），请先删除旧条目再新建。`;
 
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -109,6 +114,10 @@ export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
   const handleCreate = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (saving) return;
+    if (atSnippetLimit) {
+      setFormError(limitReachedMessage);
+      return;
+    }
     if (!title.trim()) {
       setFormError(isEn ? 'Prompt title cannot be empty.' : '提示词标题不能为空。');
       return;
@@ -118,6 +127,10 @@ export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
       return;
     }
     const next = createPromptSnippetItem(snippets, { title, description, body, agentIds });
+    if (next.length <= normalizedCount) {
+      setFormError(limitReachedMessage);
+      return;
+    }
     if (await persistSnippets(next)) {
       setTitle('');
       setDescription('');
@@ -374,7 +387,10 @@ export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
         <button
           type="button"
           className="btn btn-compact btn-primary"
+          disabled={atSnippetLimit}
+          title={atSnippetLimit ? limitReachedMessage : undefined}
           onClick={() => {
+            if (atSnippetLimit) return;
             setTitle('');
             setDescription('');
             setBody('');
@@ -387,6 +403,13 @@ export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
           <span>{isEn ? 'New Prompt' : '新建提示词'}</span>
         </button>
       </div>
+
+      {atSnippetLimit ? (
+        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.78125rem', color: 'var(--danger-ink)' }}>
+          <IconAlertFence size={14} />
+          <span>{limitReachedMessage}</span>
+        </div>
+      ) : null}
 
       {filteredSnippets.length === 0 ? (
         <div className="stat-tile" style={{ gap: 4 }}>
