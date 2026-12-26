@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import {
+  extractPromptVariables,
+  hasPromptVariables,
+  substitutePromptVariables,
+} from '../src/prompt-variables.js';
+import { expandSlashCommandPrompt } from '../src/slash-commands.js';
+
+describe('prompt variable extraction and plain-text substitution (packages/harness)', () => {
+  it('extracts unique {{var}} and ${var} placeholders in first-appearance order', () => {
+    const template = 'Review branch {{branch}} focusing on ${focus} and double-check {{branch}} for ${risk}.';
+    expect(extractPromptVariables(template)).toEqual([
+      { name: 'branch' },
+      { name: 'focus' },
+      { name: 'risk' },
+    ]);
+    expect(hasPromptVariables(template)).toBe(true);
+  });
+
+  it('supports default values for both mustache and dollar-brace syntax', () => {
+    const template = 'Compare {{base=main}} against ${head:-HEAD} with focus {{area:security}}.';
+    expect(extractPromptVariables(template)).toEqual([
+      { name: 'base', defaultValue: 'main' },
+      { name: 'head', defaultValue: 'HEAD' },
+      { name: 'area', defaultValue: 'security' },
+    ]);
+
+    expect(substitutePromptVariables(template, {})).toBe(
+      'Compare main against HEAD with focus security.',
+    );
+    expect(substitutePromptVariables(template, { head: 'feat/auth', area: 'perf' })).toBe(
+      'Compare main against feat/auth with focus perf.',
+    );
+  });
+
+  it('propagates default value when duplicate variable defines it on a later occurrence', () => {
+    const template = 'Deploy {{env}} now, verifying {{env=staging}} health.';
+    expect(extractPromptVariables(template)).toEqual([{ name: 'env', defaultValue: 'staging' }]);
+    expect(substitutePromptVariables(template, {})).toBe('Deploy staging now, verifying staging health.');
+  });
+
+  it('ignores escaped braces during extraction and unescapes them during substitution', () => {
+    const template = 'Literal \\{{not_a_var}} and \\${also_literal}, real {{target}} and ${mode=fast}.';
+    expect(extractPromptVariables(template)).toEqual([
+      { name: 'target' },
+      { name: 'mode', defaultValue: 'fast' },
+    ]);
+    expect(substitutePromptVariables(template, { target: 'web' })).toBe(
+      'Literal {{not_a_var}} and ${also_literal}, real web and fast.',
+    );
+  });
+
+  it('performs plain-text substitution with no recursive macro expansion or regex $& quirks', () => {
+    const template = 'A={{first}}, B=${second}';
+    expect(
+      substitutePromptVariables(template, {
+        first: '${second} $& $$ $1',
+        second: '{{first}}',
+      }),
+    ).toBe('A=${second} $& $$ $1, B={{first}}');
+  });
+
+  it('leaves malformed, empty, or unclosed placeholders and $ARGUMENTS untouched', () => {
+    const template = 'Keep $ARGUMENTS, {{}}, ${}, {{unclosed, ${unclosed, and {{bad name}} literal.';
+    expect(extractPromptVariables(template)).toEqual([]);
+    expect(hasPromptVariables(template)).toBe(false);
+    expect(substitutePromptVariables(template, {})).toBe(template);
+
+    const commands = [{ id: 'review-pr', body: 'Review $ARGUMENTS on {{branch=main}}' }];
+    const expanded = expandSlashCommandPrompt('/review-pr auth changes', commands);
+    expect(expanded).toEqual({
+      expanded: true,
+      commandId: 'review-pr',
+      text: 'Review auth changes on {{branch=main}}',
+    });
+    expect(extractPromptVariables(expanded.text)).toEqual([{ name: 'branch', defaultValue: 'main' }]);
+    expect(substitutePromptVariables(expanded.text, { branch: 'release/2.11' })).toBe(
+      'Review auth changes on release/2.11',
+    );
+  });
+});

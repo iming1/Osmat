@@ -7,6 +7,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type ComponentProps, type MutableRefObject } from 'react';
 import { isCodexGoalCommand } from '../lib/agentSlashCommands';
 import { useSlashCommands } from '../state/productCommandsApi';
+import { usePromptSnippets } from '../state/promptSnippetsStore';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
 import {
   exceedsRemoteCommandBudget,
@@ -143,6 +144,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
 }: AgentHubComposerDockProps) {
   const [promptDraft, setPromptDraft] = useState<string>(() => readScopedSessionDraft(session, draftScope));
   const customCommands = useSlashCommands(session.workspacePath);
+  const promptSnippets = usePromptSnippets();
   const draftRef = useRef(promptDraft);
   draftRef.current = promptDraft;
   const [quoteState, setQuoteState] = useState<{ scopeKey: string; items: QuotedSnippet[] }>(() => ({
@@ -502,6 +504,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         canSendGoalNow={canSendGoalNow}
         nativeCommands={nativeCommands}
         customCommands={customCommands}
+        promptSnippets={promptSnippets}
         isMobile={isMobile}
         isEn={isEn}
         isRemoteRunning={isRemoteRunning}

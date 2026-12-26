@@ -23,7 +23,7 @@ import {
 } from 'react';
 import { MESSAGES } from '../i18n/messages';
 import { expandSlashCommandPrompt } from '@osmat/harness';
-import { MAX_REMOTE_ATTACHMENT_BYTES, type SlashCommandDocument } from '@osmat/protocol';
+import { MAX_REMOTE_ATTACHMENT_BYTES, type PromptSnippet, type SlashCommandDocument } from '@osmat/protocol';
 import { runningSendIntent } from '../lib/sendIntent';
 import type { RunningSendMode } from '../state/uiPreferences';
 import type { RemoteDraft } from '../state/useRemotePromptQueue';
@@ -68,6 +68,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { useComposerPromptControl } from './ComposerPromptToolbarControl';
 import {
   AgentHubComposerPopover,
   RemoteModelControl,
@@ -110,6 +111,7 @@ export interface AgentHubComposerProps {
   codexGoal?: boolean;
   nativeCommands?: ReadonlyArray<NativeSlashCommand>;
   customCommands?: ReadonlyArray<SlashCommandDocument>;
+  promptSnippets?: ReadonlyArray<PromptSnippet>;
   isMobile: boolean;
   isEn: boolean;
   stageVisible?: boolean;
@@ -159,7 +161,7 @@ export { computeOpenSlashDraft };
 export const AgentHubComposer = memo(function AgentHubComposer({
   session,
   codexGoal,
-  nativeCommands, customCommands,
+  nativeCommands, customCommands, promptSnippets = [],
   runnerLabel,
   modelOptions = [],
   isMobile,
@@ -424,7 +426,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     });
   };
 
-  const submit = (alternate = false) => {
+  const submit = (alternate = false, overridePromptText?: string) => {
     if (voice.active || submitting.current || queueMutating || turnTransition) return;
     const queueIntent = runningSendIntent(runningSend, alternate) === 'queue';
     const canDirectNow = canDeliverNow || (canSendGoalNow && isGoalDraft) || (allowSteer && !queueIntent);
@@ -437,10 +439,13 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       );
       return;
     }
-    const text = promptDraft.trim();
+    const text = (overridePromptText ?? promptDraft).trim();
     if (!text && attachments.length === 0 && !hasQuotes) return;
+    if (overridePromptText === undefined && promptControl.tryInterceptSlashVariables(text, customCommands ?? [], reservedSlashCommandIds)) {
+      return;
+    }
     const prompt = text
-      ? expandSlashCommandPrompt(text, customCommands ?? [], reservedSlashCommandIds).text
+      ? (overridePromptText !== undefined ? text : expandSlashCommandPrompt(text, customCommands ?? [], reservedSlashCommandIds).text)
       : (hasQuotes ? '' : (isEn ? 'Inspect the attached file(s).' : '请查看附件内容。'));
     if ((isGoalDraft || (codexGoal && isCodexGoalCommand(prompt))) && (attachments.length > 0 || hasQuotes)) {
       onToast?.(
@@ -479,6 +484,25 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       attachments: wireAttachments,
     }, queueIntent).finally(() => { submitting.current = false; });
   };
+
+  const promptControl = useComposerPromptControl({
+    snippets: promptSnippets,
+    activeAgentId: session.agent,
+    isEn,
+    imeGuard,
+    textareaRef,
+    getCurrentText: () => promptDraftRef.current,
+    onChangeText: (nextText, nextCursor) => {
+      promptDraftRef.current = nextText;
+      setSlashIndex(0);
+      onPromptDraftChange(nextText);
+      setCursorIndex(nextCursor);
+    },
+    onSendFilledText: (expandedText) => submit(false, expandedText),
+    onWillOpenPicker: () => setOpenPopover(null),
+    scopeKey: sessionScopeKey,
+    disabled: !stageVisible,
+  });
 
   const handleFormSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -684,7 +708,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
           />
         </ComposerInput>
 
-        <ComposerToolbar voice={voice} canSend={canSend && !writeBlocked && !turnTransition} sendDisabled={queueMutating}
+        <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} canSend={canSend && !writeBlocked && !turnTransition} sendDisabled={queueMutating}
           sendLabel={writeBlocked && writeBlockedReason ? writeBlockedReason : willSendNow ? (allowSteer ? copy.sendSteer : copy.sendBtn) : copy.addToQueue}
           onStop={canInterruptTurn ? onInterrupt : undefined}
           stopDisabled={turnTransition === 'stopping' || (cmdBusy && turnTransition !== 'starting')}

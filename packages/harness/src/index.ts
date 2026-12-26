@@ -197,3 +197,10 @@ export type {
   SlashCommandExpansionResult,
   SlashCommandSlugValidation,
 } from './slash-commands.js';
+
+export {
+  extractPromptVariables,
+  hasPromptVariables,
+  substitutePromptVariables,
+} from './prompt-variables.js';
+

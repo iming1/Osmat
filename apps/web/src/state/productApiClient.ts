@@ -37,6 +37,7 @@ import { probeDirectModels } from './productModelProbe';
 import { getDesktopLocalHubToken, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { clientVersion } from '../lib/clientRelease';
+import { notifyPromptSnippetsChanged } from './promptSnippetsStore';
 
 export {
   DEFAULT_PRODUCT_SETTINGS, getActiveConnectionInfo, getAndroidLoopbackToken, getDesktopHubToken,
@@ -190,6 +191,9 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
       setActiveConnectionInfo({ mode: 'platform-gateway', hubOrigin: '', androidOrigin: null });
     }
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const localSnippets =
+      normalizeProductSettings(readLocalJson<Record<string, unknown> | null>(LS_PRODUCT_KEYS.settings, null)).promptSnippets ?? [];
+    if (isScopeCurrent()) notifyPromptSnippetsChanged(localSnippets);
     return {
       serverVersion: clientVersion,
       connectionMode: 'platform-gateway',
@@ -202,6 +206,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
         ...DEFAULT_PRODUCT_SETTINGS,
         agentHubBaseUrl: origin,
         hasAgentHubAuth: true,
+        promptSnippets: localSnippets,
       },
       hostCapabilities: DEFAULT_HOST_CAPABILITIES,
       models: [],
@@ -259,6 +264,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
           setActiveConnectionInfo({ mode: 'android-standalone', hubOrigin: origin, androidOrigin: origin });
           clearStandaloneMemoryStorage();
           writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(settings));
+          notifyPromptSnippetsChanged(settings.promptSnippets);
           if (rawList) writeCachedProductBootstrap(androidPayload, requestScope, requestEpoch);
         }
         return androidPayload;
@@ -316,6 +322,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
         setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: origin, androidOrigin: onAndroid ? '' : null });
         clearStandaloneMemoryStorage();
         writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(settings));
+        notifyPromptSnippetsChanged(settings.promptSnippets);
         writeCachedProductBootstrap(hubPayload, requestScope, requestEpoch);
       }
       return hubPayload;
@@ -448,7 +455,7 @@ export async function updateProductSettings(
     const res = await fetchJson(resolveHubApiUrl('/v1/product/settings'), jsonPost('PATCH', serverPayload));
     if (res.ok && res.data?.settings) {
       const synced = normalizeProductSettings(res.data.settings as Record<string, unknown>);
-      if (canPersist()) writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(synced));
+      if (canPersist()) { writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(synced)); notifyPromptSnippetsChanged(synced.promptSnippets); }
       return { ok: true, settings: synced };
     }
     return { ok: false, settings: base, error: String(res.data?.message ?? res.data?.error ?? '保存设置失败') };
@@ -468,13 +475,13 @@ export async function updateProductSettings(
         upstreamApiKey: '',
         agentHubToken: '',
       });
-      if (canPersist()) writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(synced));
+      if (canPersist()) { writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(synced)); notifyPromptSnippetsChanged(synced.promptSnippets); }
       return { ok: true, settings: synced };
     }
     return { ok: false, settings: base, error: String(res.data?.message ?? res.data?.error ?? '保存手机配置失败') };
   }
 
-  if (canPersist()) writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(nextLocal));
+  if (canPersist()) { writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(nextLocal)); notifyPromptSnippetsChanged(nextLocal.promptSnippets); }
   return { ok: true, settings: nextLocal };
 }
 

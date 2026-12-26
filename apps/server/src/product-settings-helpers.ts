@@ -7,10 +7,12 @@ import { createHash } from 'node:crypto';
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS,
   normalizeAutoApproveSettings,
+  normalizePromptSnippets,
   type AutoApproveSettings,
   type ExecutionPlane,
   type HarnessMode,
   type ModelStrengthProfile,
+  type PromptSnippet,
 } from '@osmat/protocol';
 import {
   extractValidProfileOrigin,
@@ -48,6 +50,7 @@ export interface ProductSettings {
   fcmEnabled: boolean;
   notificationsEnabled: boolean;
   autoApprove?: AutoApproveSettings;
+  promptSnippets?: PromptSnippet[];
 }
 
 export interface PublicProductSettings extends Omit<ProductSettings, 'upstreamApiKey' | 'modelProfiles' | 'agentHubToken' | 'agentHubCookie' | 'agentHubCfClientSecret'> {
@@ -122,6 +125,9 @@ export function normalizeProductSettings(base: ProductSettings, patch: Partial<P
     fcmEnabled: typeof patch.fcmEnabled === 'boolean' ? patch.fcmEnabled : base.fcmEnabled,
     notificationsEnabled: typeof patch.notificationsEnabled === 'boolean' ? patch.notificationsEnabled : base.notificationsEnabled,
     autoApprove: normalizeAutoApproveSettings(patch.autoApprove, normalizeAutoApproveSettings(base.autoApprove)),
+    promptSnippets: patch.promptSnippets !== undefined
+      ? normalizePromptSnippets(patch.promptSnippets)
+      : normalizePromptSnippets(base.promptSnippets),
   };
 }
 
@@ -156,6 +162,7 @@ export function buildDefaultProductSettings(magpieUrl?: string): {
       fcmEnabled: true,
       notificationsEnabled: true,
       autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
+      promptSnippets: [],
     },
   };
 }
@@ -175,6 +182,7 @@ export function toPublicProductSettings(settings: ProductSettings): PublicProduc
   return {
     ...rest,
     autoApprove: normalizeAutoApproveSettings(settings.autoApprove),
+    promptSnippets: normalizePromptSnippets(settings.promptSnippets),
     upstreamBaseUrl: cleanBaseUrl(unified.upstreamBaseUrl),
     defaultModelId: unified.defaultModelId,
     sidebarPages: [...rest.sidebarPages],

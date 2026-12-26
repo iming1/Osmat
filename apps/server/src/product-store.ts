@@ -714,6 +714,7 @@ export class ProductStore {
       ...this.settings,
       sidebarPages: [...this.settings.sidebarPages],
       ...(this.settings.modelProfiles ? { modelProfiles: this.settings.modelProfiles.map((p) => ({ ...p })) } : {}),
+      ...(this.settings.promptSnippets ? { promptSnippets: this.settings.promptSnippets.map((s) => ({ ...s, agentIds: [...s.agentIds] })) } : {}),
     };
   }
 

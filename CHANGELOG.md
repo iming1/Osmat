@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 新增跨模式客户端同步提示词库与行内变量填充浮层：在「命令」页提供支持搜索、排序与按 Agent 作用域绑定的提示词管理（覆盖 `server-hub`、`android-standalone`、`browser-local` 与 `platform-gateway` 四种运行模式，并保留既有 `.Osmat/commands/*.md` 文件斜杠命令）；在 Osmat 原生与 AgentHub 远端输入框工具栏新增提示词选择器，支持在光标处插入并在发送或插入前填充 `{{var}}` / `${var}` 命名变量（兼容默认回退值、转义花括号及原有 `$ARGUMENTS` 行为）。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。

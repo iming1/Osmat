@@ -6,7 +6,7 @@ import { DEFAULT_DIY_PROFILE, classifyMagpieModel } from '@osmat/plugins';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { readStoredUiPrefs } from './uiPreferences';
 import {
-  DEFAULT_AUTO_APPROVE_SETTINGS, hasTodoWriteEntries, isHarnessMode, normalizeAutoApproveSettings,
+  DEFAULT_AUTO_APPROVE_SETTINGS, hasTodoWriteEntries, isHarnessMode, normalizeAutoApproveSettings, normalizePromptSnippets,
   parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries,
 } from '@osmat/protocol';
 import type {
@@ -74,7 +74,7 @@ export const DEFAULT_PRODUCT_SETTINGS: ProductSettingsState = {
   hasUpstreamApiKey: false, upstreamApiKeyMasked: '', modelProfiles: [], activeModelProfileId: '',
   sidebarPages: ['chat', 'terminal', 'prompts', 'devices'],
   smartPcActiveMute: true, fcmEnabled: true, notificationsEnabled: true,
-  autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
+  autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS }, promptSnippets: [],
 };
 
 export type NormalizedRunStreamEvent = RunStreamSseEvent & { runId?: string; finalText?: string };
@@ -258,6 +258,9 @@ export function normalizeProductSettings(raw: Record<string, unknown> | Partial<
     fcmEnabled: typeof src.fcmEnabled === 'boolean' ? src.fcmEnabled : (typeof saved.fcmEnabled === 'boolean' ? saved.fcmEnabled : true),
     notificationsEnabled: typeof src.notificationsEnabled === 'boolean' ? src.notificationsEnabled : (typeof saved.notificationsEnabled === 'boolean' ? saved.notificationsEnabled : true),
     autoApprove: normalizeAutoApproveSettings(src.autoApprove, normalizeAutoApproveSettings(saved.autoApprove)),
+    promptSnippets: Array.isArray(src.promptSnippets)
+      ? normalizePromptSnippets(src.promptSnippets)
+      : normalizePromptSnippets(saved.promptSnippets),
   };
 }
 

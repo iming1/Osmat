@@ -6,7 +6,7 @@
  */
 import type { MutableRefObject } from 'react';
 import { expandSlashCommandPrompt } from '@osmat/harness';
-import { MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
+import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
 import { DEFAULT_PERMISSION, remotePermissionSettings, type ComposerPermission } from './composerPermissions';
 import { buildRemoteReservedSlashCommandIds, isCodexGoalCommand } from './agentSlashCommands';
 import { resolveWireWorkspaceId } from './agenthubSessionTree';
@@ -23,6 +23,84 @@ export const REMOTE_PAYLOAD_TOO_LARGE_EN =
 export const REMOTE_ATTACHMENT_TOO_LARGE_ZH = '远端单张图片不能超过 6 MiB，请移除超大图片后重试';
 export const REMOTE_ATTACHMENT_TOO_LARGE_EN =
   'Remote images must be 6 MiB or smaller per file. Remove oversized images and try again.';
+
+export function buildTargetScopeKey(
+  draftScopeKey: string,
+  runnerId: string,
+  workspacePath: string,
+  remoteAgentId: string,
+  localAgentId: string,
+): string {
+  return JSON.stringify([draftScopeKey, runnerId, workspacePath, remoteAgentId, localAgentId || 'osmat']);
+}
+
+export function isWithinLocalImageBudget(images: ReadonlyArray<{ sizeBytes: number }>): boolean {
+  return (
+    images.every((img) => img.sizeBytes <= MAX_IMAGE_FILE_BYTES) &&
+    images.reduce((sum, img) => sum + img.sizeBytes, 0) <= MAX_IMAGE_TOTAL_BYTES
+  );
+}
+
+export function resolveComposerWorkspaceDisplay(params: {
+  activeSession: OsmatProductStore['activeSession'];
+  selectedWorkspacePath: string;
+}): { currentWsPath: string; currentWsLabel: string } {
+  let currentWsPath = '';
+  if (params.activeSession) {
+    if (params.activeSession.workspacePath) {
+      const raw = params.activeSession.workspacePath.trim();
+      currentWsPath = raw === '.' ? '' : raw;
+    } else if (params.activeSession.workspaceLabel !== '') {
+      const raw = (params.selectedWorkspacePath || '').trim();
+      currentWsPath = raw === '.' ? '' : raw;
+    }
+  } else {
+    const raw = (params.selectedWorkspacePath || '').trim();
+    currentWsPath = raw === '.' ? '' : raw;
+  }
+
+  let currentWsLabel = '';
+  if (!currentWsPath) {
+    const saved = (params.activeSession?.workspaceLabel ?? '').trim();
+    currentWsLabel = saved === '.' ? '' : saved;
+  } else {
+    const leaf = currentWsPath.split(/[/\\]/).filter(Boolean).pop() ?? '';
+    currentWsLabel = leaf === '.' ? '' : leaf;
+  }
+  return { currentWsPath, currentWsLabel };
+}
+
+export function resolveComposerGitBadgeState(params: {
+  workspaces: OsmatProductStore['workspaces'];
+  selectedWorkspacePath: string;
+  currentWsPath: string;
+  hostCapabilities: OsmatProductStore['hostCapabilities'];
+}) {
+  const activeWorkspaceEntry =
+    params.workspaces.find(
+      (w) => w.path === params.selectedWorkspacePath || (params.currentWsPath && w.path.toLowerCase() === params.currentWsPath.toLowerCase()),
+    ) ?? null;
+  const matchesRoot = Boolean(params.currentWsPath && params.currentWsPath === params.hostCapabilities.workspaceRoot);
+  return {
+    activeWorkspaceEntry,
+    activeGitBranch: activeWorkspaceEntry?.gitBranch || (matchesRoot ? params.hostCapabilities.gitBranch : undefined),
+    activeGitDirty: activeWorkspaceEntry?.gitDirtyCount ?? (matchesRoot ? params.hostCapabilities.gitDirtyCount : undefined) ?? 0,
+    activeGitAhead: activeWorkspaceEntry?.gitAhead ?? 0,
+    activeGitBehind: activeWorkspaceEntry?.gitBehind ?? 0,
+  };
+}
+
+export function buildStrengthItems(t: {
+  tierAuto: string; tierAutoDesc: string;
+  tierPi: string; tierPiDesc: string;
+  tierOmo: string; tierOmoDesc: string;
+}): ReadonlyArray<{ value: 'auto' | 'strong-pi' | 'weak-omo'; label: string; desc: string }> {
+  return [
+    { value: 'auto', label: t.tierAuto, desc: t.tierAutoDesc },
+    { value: 'strong-pi', label: t.tierPi, desc: t.tierPiDesc },
+    { value: 'weak-omo', label: t.tierOmo, desc: t.tierOmoDesc },
+  ];
+}
 
 export interface RemoteAttachmentWireItem {
   name: string;
