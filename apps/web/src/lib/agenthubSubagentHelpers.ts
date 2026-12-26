@@ -39,6 +39,23 @@ export function inferClaudeSubagentParentId(providerSessionId: string | undefine
   return `claude_${m[1]}`;
 }
 
+export function subagentLabels(items: readonly { title: string; providerSessionId?: string; key?: string }[]): string[] {
+  const names = items.map(item => item.title.replace(/^Cluster:\s+(?=\S)/i, ''));
+  const keys = items.map(item => item.providerSessionId || item.key || '');
+  const ids = new Map<string, string[]>();
+  keys.forEach((key, index) => {
+    const name = names[index]!;
+    const siblings = ids.get(name);
+    if (siblings) siblings.push(key);
+    else ids.set(name, [key]);
+  });
+  for (const siblings of ids.values()) siblings.sort();
+  return names.map((name, index) => {
+    const siblings = ids.get(name)!;
+    return siblings.length === 1 ? name : `#${siblings.indexOf(keys[index]!) + 1} · ${name}`;
+  });
+}
+
 /**
  * Generates runner-scoped canonical lookup keys for a session or subagent ID.
  * Handles provider prefix variants (`antigravity_`, `ag_`, `claude_`) strictly within the same `runnerId`.

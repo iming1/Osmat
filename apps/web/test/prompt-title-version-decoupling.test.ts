@@ -264,9 +264,10 @@ describe('promptTitleVersion decoupling for hydratedSessions', () => {
     expect(storeSrc).not.toContain('activePromptTitle');
     expect(storeSrc).toContain('usePromptTitleVersion()');
     const memoBlock = storeSrc.slice(
-      storeSrc.indexOf('const hydratedSessions = useMemo('),
+      storeSrc.indexOf('const enrichedSessions = useMemo('),
       storeSrc.indexOf('preloader.update('),
     );
     expect(memoBlock).toContain('promptTitleVersion');
+    expect(memoBlock).toContain('useDesktopPreviews(namedRunners, enrichedSessions)');
   });
 });

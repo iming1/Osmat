@@ -562,9 +562,13 @@ internal class RemoteWorkMonitor(
             val state = executionState(candidate.text("execution_state"))
             if (controlled && state != "idle") return state
             val active = candidate.flag("desktop_active")
+            val lastActivity = candidate.text("last_activity_at_ms").toLongOrNull() ?: 0
+            val expired = !controlled && candidate.text("provider") == "codex" && lastActivity > 0 &&
+                System.currentTimeMillis() - lastActivity >= 30 * 60_000L
             return when {
                 state != "idle" && state != "unknown" && state != "running" -> state
                 active == false -> "idle"
+                expired && (active == true || state == "running") -> "unknown"
                 active == true -> "running"
                 controlled -> "unknown"
                 else -> state

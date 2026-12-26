@@ -444,7 +444,7 @@ export function resolveCodexControlView(input: CodexControlViewInput): CodexCont
         : effectiveReleasing
           ? (isEn ? 'Releasing…' : '正在释放…')
           : desktopOccupied
-            ? (isEn ? 'Active in Codex Desktop' : 'Codex 桌面端运行中')
+            ? (isEn ? 'Active in Codex Desktop' : isRemoteRunning ? 'Codex 桌面端运行中' : 'Codex 桌面端占用中')
             : '';
 
   const showContext =

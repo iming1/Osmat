@@ -715,8 +715,7 @@ describe('Coarse-pointer sidebar touch targets CSS cascade', () => {
     expect(coarseIdx).toBeGreaterThan(subRowBaseIdx);
 
     const v263CoarseBlock = v263.slice(coarseIdx);
-    expect(v263CoarseBlock).toContain('.ah-tree-sub-toggle { width: 34px; height: 34px; }');
-    expect(v263CoarseBlock).toContain('.ah-tree-subrow { min-height: 36px; }');
+    expect(v263CoarseBlock).toContain('.ah-tree-sub-toggle, .ah-tree-subrow { min-height: 44px; }');
     expect(v263CoarseBlock).not.toContain('!important');
 
     const clearBaseIdx = shell.indexOf('.remote-search-clear {');

@@ -304,6 +304,20 @@ class WorkOverlayAndRecoveryTest {
     }
 
     @Test
+    fun `interrupted desktop preview expires without a completion alert and resumes on new activity`() {
+        val task = RemoteWork("pc", "one", state = "running", startedAtMs = 123, desktopSessionId = "native")
+        val snapshot = """{"sessions":[{"runner_id":"pc","hub_session_id":"one","execution_state":"running"}]}"""
+        fun reconcile(age: Long) = RemoteWorkMonitor.reconcile(mapOf(task.key to task), snapshot) {
+            """{"hello":{"discovery":{"candidates":[{"provider_session_id":"native","provider":"codex",
+                "execution_state":"running","desktop_active":true,"last_activity_at_ms":${System.currentTimeMillis() - age}}]}}}"""
+        }
+        val expired = reconcile(46 * 60_000L).single()
+        assertEquals("unknown", expired.state)
+        assertFalse(expired.completed)
+        assertTrue(reconcile(1_000L).isEmpty())
+    }
+
+    @Test
     fun `controlled Codex status without a turn checks native work before keeping the overlay active`() {
         val task = RemoteWork("pc", "one", "turn", 123, state = "running", start = true)
         val requested = mapOf(task.key to task)

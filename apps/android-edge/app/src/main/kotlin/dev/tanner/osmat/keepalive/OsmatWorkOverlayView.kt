@@ -72,7 +72,7 @@ internal class OsmatWorkOverlayView(
     private var collapseProgress = 1f
     private var motion: ValueAnimator? = null
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val handleWidth get() = dp(36)
+    private val handleWidth get() = dp(32)
     private val handleHeight get() = dp(60)
     private lateinit var controls: WorkOverlayControls
     val content = LinearLayout(context).apply {
@@ -80,7 +80,7 @@ internal class OsmatWorkOverlayView(
         clipToOutline = true
     }
 
-    fun setup(buttons: WorkOverlayControls, initialDock: Dock = Dock.RIGHT) {
+    fun setup(buttons: WorkOverlayControls, initialDock: Dock, heightFraction: Float) {
         controls = buttons
         dock = initialDock
         visualEdge = if (initialDock == Dock.NONE) Dock.RIGHT else initialDock
@@ -89,7 +89,7 @@ internal class OsmatWorkOverlayView(
         addView(content)
         addView(buttons.handle)
         buttons.handle.setOnClickListener { transition(Dock.NONE) }
-        resize()
+        resize(heightFraction)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -103,7 +103,13 @@ internal class OsmatWorkOverlayView(
         post { if (isAttachedToWindow) resize() }
     }
 
-    private fun resize() {
+    fun handleHeightFraction(): Float {
+        val travel = safeBounds.height() - handleHeight
+        if (travel <= 0 || handleTop == Int.MIN_VALUE) return 0.5f
+        return ((handleTop - safeBounds.top).toFloat() / travel).coerceIn(0f, 1f)
+    }
+
+    private fun resize(heightFraction: Float = handleHeightFraction()) {
         val metrics = resources.displayMetrics
         displayBounds.set(0, 0, metrics.widthPixels, metrics.heightPixels)
         safeBounds.set(displayBounds)
@@ -119,15 +125,11 @@ internal class OsmatWorkOverlayView(
         val width = WorkOverlayControls.fitDimension(dp(312), safeBounds.width() - dp(32))
         val height = WorkOverlayControls.fitDimension(dp(468), safeBounds.height() - dp(32))
         val x = if (panel.isEmpty) safeBounds.centerX() - width / 2 else panel.left
-        val y = if (panel.isEmpty) safeBounds.centerY() - height / 2 else panel.top
+        handleTop = safeBounds.top + ((safeBounds.height() - handleHeight).coerceAtLeast(0) * heightFraction).roundToInt()
+        val y = if (dock != Dock.NONE) handleTop + handleHeight / 2 - height / 2 else panel.top
         panel.set(0, 0, width, height)
         movePanel(x, y)
-        handleTop = clampHandleTop(
-            if (handleTop == Int.MIN_VALUE) panel.centerY() - handleHeight / 2 else handleTop,
-            handleHeight,
-            safeBounds.top,
-            safeBounds.bottom,
-        )
+        if (dock == Dock.NONE) handleTop = panel.centerY() - handleHeight / 2
         cancelMotion()
         collapseProgress = if (dock == Dock.NONE) 0f else 1f
         resetVisualTransform()
@@ -215,8 +217,8 @@ internal class OsmatWorkOverlayView(
     }
 
     fun collapse() {
+        if (dock != Dock.NONE) return
         val target = resolveCollapseDock(panel.centerX(), safeBounds.centerX(), slop, visualEdge)
-        handleTop = clampHandleTop(panel.centerY() - handleHeight / 2, handleHeight, safeBounds.top, safeBounds.bottom)
         transition(target)
     }
 
@@ -275,9 +277,8 @@ internal class OsmatWorkOverlayView(
         content.pivotY = (handleTop + handleHeight / 2f - panel.top).coerceIn(0f, panel.height().toFloat())
         fun frame(progress: Float) {
             collapseProgress = progress
-            val scale = 1f - 0.86f * progress
-            content.scaleX = scale
-            content.scaleY = scale
+            content.scaleX = 1f - (1f - handleWidth.toFloat() / panel.width()) * progress
+            content.scaleY = 1f - (1f - handleHeight.toFloat() / panel.height()) * progress
             content.translationX = travel * progress
             content.alpha = ((1f - progress) * 1.7f).coerceAtMost(1f)
             controls.handle.alpha = ((progress - 0.5f) * 2f).coerceAtLeast(0f)
@@ -292,7 +293,7 @@ internal class OsmatWorkOverlayView(
                 motion = null
                 collapseProgress = plan.targetProgress
                 layoutWindow()
-                resetVisualTransform()
+                if (plan.opening) resetVisualTransform()
                 if (plan.opening && isAttachedToWindow) requestApplyInsets()
             }
         }
@@ -310,7 +311,7 @@ internal class OsmatWorkOverlayView(
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (motion == null) return super.onInterceptTouchEvent(event)
         // Allow tapping handle or toolbar during an animation to interrupt and reverse smoothly.
-        if (isPointInChild(controls.handle, event.x, event.y)) return false
+        if (controls.handle.alpha > 0f && isPointInChild(controls.handle, event.x, event.y)) return false
         val toolbarHit = Rect()
         controls.toolbar.getHitRect(toolbarHit)
         toolbarHit.offset(content.left, content.top)
@@ -371,7 +372,7 @@ internal class OsmatWorkOverlayView(
                             )
                             params.x = drag.panelLeft
                             params.y = drag.windowY
-                        } else {
+                        } else if (abs(dy) > abs(dx)) {
                             handleTop = clampHandleTop(startWindowY + dy, handleHeight, safeBounds.top, safeBounds.bottom)
                             movePanel(panel.left, handleTop + handleHeight / 2 - panel.height() / 2)
                             params.x = if (dock == Dock.RIGHT) displayBounds.right - handleWidth else displayBounds.left
@@ -602,9 +603,9 @@ internal class OsmatWorkOverlayView(
             current: Dock,
             dy: Int = 0,
         ): Dock = when {
-            abs(dx) <= slop -> current
-            current == Dock.LEFT -> if (dx > slop && dx >= abs(dy)) Dock.NONE else Dock.LEFT
-            current == Dock.RIGHT -> if (dx < -slop && -dx >= abs(dy)) Dock.NONE else Dock.RIGHT
+            abs(dx) <= slop * 2 || abs(dx) < abs(dy) -> current
+            current == Dock.LEFT -> if (dx > 0) Dock.NONE else Dock.LEFT
+            current == Dock.RIGHT -> if (dx < 0) Dock.NONE else Dock.RIGHT
             dx < 0 && left <= slop -> Dock.LEFT
             dx > 0 && left + width >= screenWidth - slop -> Dock.RIGHT
             else -> Dock.NONE

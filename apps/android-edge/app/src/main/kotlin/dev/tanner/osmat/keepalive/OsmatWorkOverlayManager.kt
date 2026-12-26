@@ -66,6 +66,7 @@ object OsmatWorkOverlayManager {
     @Volatile internal var showingSession = false
         private set
     private var lastDockEdge = OsmatWorkOverlayView.Dock.RIGHT
+    private var lastHandleHeight = 0.5f
     private var showTools = true
     private val localRuns = linkedMapOf<String, OverlaySnapshot>()
     private var screenStateReceiver: BroadcastReceiver? = null
@@ -334,6 +335,7 @@ object OsmatWorkOverlayManager {
             browser = browser,
             palette = colors ?: OverlayColors.system(owner),
             initialDock = initialDock,
+            initialHeightFraction = lastHandleHeight,
             onExpanded = { showingSession = it },
             onDockChanged = { edge ->
                 if (edge == OsmatWorkOverlayView.Dock.LEFT || edge == OsmatWorkOverlayView.Dock.RIGHT) {
@@ -370,6 +372,7 @@ object OsmatWorkOverlayManager {
         val window = sessionWindow ?: return
         sessionWindow = null
         showingSession = false
+        lastHandleHeight = window.heightFraction
         window.close()
     }
 
