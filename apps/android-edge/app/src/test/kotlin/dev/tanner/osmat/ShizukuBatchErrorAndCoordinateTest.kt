@@ -240,4 +240,91 @@ class ShizukuBatchErrorAndCoordinateTest {
         )
         assertEquals(2, validRes["steps"]?.jsonArray?.size)
     }
+
+    @Test
+    fun executeActions_clampsSwipeCoordinatesAndDurationToDisplayBounds() = runTest {
+        val controller = generateArmedController()
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = taobaoDumpsys)
+                } else {
+                    inputCalls.add(argv)
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        for (invalid in listOf("swipe 10 20 30", "swipe 10 abc 30 40")) {
+            val err = executor.executeActions(listOf(invalid))
+            assertEquals(false, err["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("INVALID_ACTION", err["code"]?.jsonPrimitive?.contentOrNull)
+            assertEquals(true, err["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        }
+        assertTrue(inputCalls.isEmpty())
+
+        // Unobserved swipe (cachedScreen == null) succeeds and clamps coordinates to 0..1079 x 0..2399
+        val res = executor.executeActions(
+            listOf(
+                "swipe -50 -20 2000 3000 400",
+                "swipe 1080 2400 0 0 10",
+                "swipe 100 200 300 400 99999",
+                "swipe 100 200 300 400",
+            ),
+        )
+        assertEquals(true, res["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(
+            listOf(
+                listOf("input", "swipe", "0", "0", "1079", "2399", "400"),
+                listOf("input", "swipe", "1079", "2399", "0", "0", "50"),
+                listOf("input", "swipe", "100", "200", "300", "400", "5000"),
+                listOf("input", "swipe", "100", "200", "300", "400", "320"),
+            ),
+            inputCalls,
+        )
+        assertEquals(4, res["steps"]?.jsonArray?.size)
+    }
+
+    @Test
+    fun executeActions_allowsPostMutationCoordinateSwipeInSameBatchAfterCachedScreenCleared() = runTest {
+        val controller = generateArmedController()
+        var topComponent = "com.taobao.taobao/.TBMainActivity"
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 $topComponent t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    if (inputCalls.size == 1) {
+                        // Step 1 navigates to another activity; onMutated clears cachedScreen before step 2.
+                        topComponent = "com.taobao.taobao/.DetailActivity"
+                    }
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val res = executor.executeActions(listOf("tap 200 240", "swipe 100 500 900 500 300"))
+        assertEquals(true, res["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(
+            listOf(
+                listOf("input", "tap", "200", "240"),
+                listOf("input", "swipe", "100", "500", "900", "500", "300"),
+            ),
+            inputCalls,
+        )
+        assertEquals(2, res["steps"]?.jsonArray?.size)
+    }
 }
