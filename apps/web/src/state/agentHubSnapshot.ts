@@ -1,4 +1,13 @@
-import { fetchRemoteSessionsSnapshot, retainMissingSessions, type RemoteSessionsSnapshot } from '../lib/agenthubRemoteClient';
+import {
+  fetchRemoteSessionsSnapshot,
+  parseRemoteSessionsSnapshotData,
+  retainMissingSessions,
+  type RemoteSessionsSnapshot,
+} from '../lib/agenthubRemoteClient';
+import {
+  consumeGatewaySessionsPreload,
+  hasMatchingGatewaySessionsPreload,
+} from '../lib/gatewayBootPreload';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { localPageUrl } from '../utils/externalLinks';
 import { isAndroidLoopbackHostRuntime } from './productAndroidBridge';
@@ -33,7 +42,18 @@ export async function readSessionSnapshots(
   localFirst: boolean,
   current: () => SessionList,
   apply: (snapshot: Snapshot) => void,
+  platformTenantScope?: string,
 ) {
+  // Adopt a single-flight gateway boot preload once when the authenticated tenant scope matches.
+  if (!localFirst && platformTenantScope && hasMatchingGatewaySessionsPreload(platformTenantScope)) {
+    const preloaded = await consumeGatewaySessionsPreload(platformTenantScope, signal);
+    if (signal.aborted) return;
+    if (preloaded?.ok && preloaded.data) {
+      const parsed = parseRemoteSessionsSnapshotData(preloaded.data);
+      apply(parsed.gateway ? { ...parsed, ...retainMissingSessions(parsed, current(), parsed.gateway.state) } : parsed);
+      return;
+    }
+  }
   // The Hub may be an older version that ignores the local query. Only a marked
   // local response can be applied early, and it must never replace a completed read.
   let finished = false;
@@ -72,6 +92,7 @@ export function createSnapshotRequestRunner(getEpoch: () => number) {
       current: () => SessionList,
       apply: (snapshot: Snapshot) => void,
       onDone?: () => void,
+      platformTenantScope?: string,
     ) {
       active?.abort();
       const request = new AbortController();
@@ -81,7 +102,7 @@ export function createSnapshotRequestRunner(getEpoch: () => number) {
       try {
         await readSessionSnapshots(request.signal, localFirst, current, (snap) => {
           if (isCurrent()) apply(snap);
-        });
+        }, platformTenantScope);
       } finally {
         if (active === request) active = null;
         if (isCurrent()) onDone?.();

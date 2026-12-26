@@ -26,6 +26,8 @@
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 
+- 优化云端网关冷启动并行预加载并切断三处工作台静态导入泄漏（`gatewayBootPreload.ts`、`AppEntryGateway.tsx`、`PlatformGatewayShell.tsx`、`platformAccountScope.ts`、`agentHubSnapshot.ts`、`useAgentHubStore.ts`、`App.tsx`、`highlightText.tsx`、`clipboardCopy.ts`）：为已登录回访浏览器增加非敏感登录提示，在非认证令牌路由下将 `App`、核心语言包与单飞 `GET /v3/remote/sessions` 与 `/v1/auth/me` 并行启动，挂载后按租户作用域一次性接管快照且零重复请求；登出、401 或切换工作区时立即清除提示并丢弃预加载数据；将 `OsmatRemoteTimeline` 改为按需懒加载，并将 `highlightMatch` 与 `copyTextUniversal` 下沉至独立叶模块，使网关首屏 `App` 块剥离 Markdown、Diff 与本地时间线代码。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。

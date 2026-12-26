@@ -24,6 +24,11 @@ import {
   type PlatformAccountView,
 } from '../lib/platformGateway';
 import { clearPlatformTenantCaches } from '../lib/platformCacheReset';
+import {
+  discardGatewayBootPreload,
+  markGatewayAuthHint,
+  maybeStartGatewayBootPreload,
+} from '../lib/gatewayBootPreload';
 import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 import { attachPreAppWebPushDeepLinkSync, syncRemoteDeepLinkTargetToWindow } from '../lib/remoteDeepLink';
 import { attachPlatformWebPushSubscriptionSync } from '../lib/platformPush';
@@ -546,7 +551,7 @@ export function AccountGateView({
   );
 }
 
-export function PlatformGatewayShell({ children }: { children: ReactNode }) {
+export function PlatformGatewayShell({ children, onBootPreload }: { children: ReactNode; onBootPreload?: () => unknown }) {
   const enabled = isPlatformGatewayBuild();
   const [locale, setLocaleState] = useState<'zh' | 'en'>(readStoredLocale);
   const [themeMode, setThemeMode] = useState<OsmatThemeMode>(readStoredOsmatTheme);
@@ -615,14 +620,16 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
     try {
       await refreshAccount();
     } catch (err) {
+      discardGatewayBootPreload();
       setBootError(err);
     }
   }, [refreshAccount]);
 
   useEffect(() => {
     if (!enabled || isVerifyEmailRoute || isResetPasswordRoute) return;
+    maybeStartGatewayBootPreload(pathname, onBootPreload);
     void loadBootAccount();
-  }, [enabled, isResetPasswordRoute, isVerifyEmailRoute, loadBootAccount]);
+  }, [enabled, isResetPasswordRoute, isVerifyEmailRoute, loadBootAccount, onBootPreload, pathname]);
 
   useEffect(() => {
     if (!isGatewayErrorView || typeof window === 'undefined') return;
@@ -766,6 +773,7 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
         notice={authNotice}
         onAuthenticated={(signedIn) => {
           clearPlatformTenantCaches();
+          markGatewayAuthHint();
           applyAccountScope(signedIn);
           setAuthNoticeKey('');
           setBootError(null);
