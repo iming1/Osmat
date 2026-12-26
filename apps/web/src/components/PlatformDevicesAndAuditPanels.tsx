@@ -117,6 +117,10 @@ export function PlatformDevicesPanel({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const agentHubRef = useRef(agentHub);
+  agentHubRef.current = agentHub;
+  const remoteDesktopRef = useRef(remoteDesktop);
+  remoteDesktopRef.current = remoteDesktop;
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -213,6 +217,11 @@ export function PlatformDevicesPanel({
     }
   };
 
+  const handleRefreshDevices = () => {
+    void loadDevices();
+    void agentHubRef.current?.refreshSnapshot({ silent: true, forceHello: true });
+  };
+
   const handleConfirmRevoke = async () => {
     if (!pendingRevoke) return;
     const target = pendingRevoke;
@@ -220,11 +229,24 @@ export function PlatformDevicesPanel({
     await runWithBusyKey(target.device_id, async () => {
       try {
         await revokePlatformDevice(target.device_id);
-        store.pushToast(isEn ? 'Device revoked' : '设备已撤销');
+        const currentHub = agentHubRef.current;
+        if (currentHub?.activeTarget?.runnerId === target.device_id) {
+          currentHub.clearRemoteTarget();
+        }
+        const currentDesktop = remoteDesktopRef.current;
+        const matchesRevoked = (overlayTarget: { runnerId?: string; deviceKey: string } | null | undefined) =>
+          Boolean(overlayTarget && (overlayTarget.runnerId === target.device_id || overlayTarget.deviceKey === target.device_id));
+        if (matchesRevoked(currentDesktop?.detailTarget)) {
+          currentDesktop?.closeDeviceDetail();
+        }
+        if (matchesRevoked(currentDesktop?.activeDesktopTarget)) {
+          currentDesktop?.closeRemoteDesktop();
+        }
+        storeRef.current.pushToast(isEn ? 'Device revoked' : '设备已撤销');
         void loadDevices();
-        void agentHub?.refreshSnapshot({ silent: true, forceHello: true });
+        void currentHub?.refreshSnapshot({ silent: true, forceHello: true });
       } catch (err) {
-        store.pushToast(platformAccountErrorMessage(err, isEn));
+        storeRef.current.pushToast(platformAccountErrorMessage(err, isEn));
       }
     });
   };
@@ -257,7 +279,7 @@ export function PlatformDevicesPanel({
               type="button"
               className="btn btn-compact btn-subtle"
               aria-label={isEn ? 'Refresh devices' : '刷新设备列表'}
-              onClick={() => void loadDevices()}
+              onClick={handleRefreshDevices}
             >
               <IconRefresh size={14} />
             </button>

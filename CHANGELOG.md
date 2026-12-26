@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复平台设备面板撤销工作站后未清理当前匹配的远端活跃会话目标与远控浮层、手动点击刷新设备列表未同步刷新远端快照，以及英文界面连接占位会话标题硬编码中文的问题（`PlatformDevicesAndAuditPanels.tsx`、`agentHubDiff.ts`、`useAgentHubStore.ts`）：在 `PlatformDevicesPanel` 通过 ref 读取最新 `agentHub`/`remoteDesktop` 状态并在确认撤销成功后按 `device_id` 精确清理匹配的 `activeTarget`、`detailTarget` 与 `activeDesktopTarget`（保留非匹配目标及失败撤销状态，维持离线目标保留语义）；将刷新设备按钮统一接入 `handleRefreshDevices` 同步调用 `loadDevices()` 与 `agentHub.refreshSnapshot({ silent: true, forceHello: true })`；为 `buildConnectingSessionPlaceholder` 增加可选 `isEn` 参数并在 `useAgentHubStore` 透传 `params.isEn`，同步补充行为回归单测。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

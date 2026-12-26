@@ -11,6 +11,8 @@ import type {
   PlatformDeviceRecord,
   PlatformWebSession,
 } from '../src/lib/platformGateway';
+import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
+import type { ActiveDeviceDetailTarget, RemoteDesktopStore } from '../src/state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../src/types/product';
 
 type EffectEntry = { deps?: readonly unknown[]; cleanup?: (() => void) | void };
@@ -182,6 +184,7 @@ vi.mock('../src/lib/platformGateway', async (importOriginal) => {
 
 import { PlatformAccountPanel, useBusyKeys } from '../src/components/PlatformAccountPanel';
 import { PlatformDevicesPanel } from '../src/components/PlatformDevicesAndAuditPanels';
+import { buildConnectingSessionPlaceholder } from '../src/state/agentHubDiff';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -606,5 +609,167 @@ describe('useBusyKeys, PlatformDevicesPanel & PlatformAccountPanel concurrency a
 
     expect(mocks.refreshAccount).not.toHaveBeenCalled();
     expect(pushToast).toHaveBeenCalledWith('Verification email sent');
+  });
+
+  it('PlatformDevicesPanel clears matching activeTarget & overlays on revoke, preserves non-matching or failed revokes, and reads live refs post-await', async () => {
+    const devices: PlatformDeviceRecord[] = [
+      { device_id: 'dev-1', display_name: 'Workstation A', online: true, revoked: false, os: 'linux' },
+      { device_id: 'dev-2', display_name: 'Workstation B', online: true, revoked: false, os: 'win32' },
+    ];
+    mocks.fetchPlatformDevices.mockResolvedValue(devices);
+
+    const makeHub = (runnerId: string | null) => {
+      const clearRemoteTarget = vi.fn();
+      const refreshSnapshot = vi.fn(async () => undefined);
+      return {
+        clearRemoteTarget,
+        refreshSnapshot,
+        hub: {
+          activeTarget: runnerId ? { runnerId, hubSessionId: 'hub-1' } : null,
+          clearRemoteTarget,
+          refreshSnapshot,
+        } as unknown as AgentHubGlobalStore,
+      };
+    };
+
+    const makeDesktop = (detailTarget: ActiveDeviceDetailTarget | null, activeDesktopTarget: ActiveDeviceDetailTarget | null) => {
+      const closeDeviceDetail = vi.fn();
+      const closeRemoteDesktop = vi.fn();
+      return {
+        closeDeviceDetail,
+        closeRemoteDesktop,
+        desktop: {
+          detailTarget,
+          activeDesktopTarget,
+          closeDeviceDetail,
+          closeRemoteDesktop,
+        } as unknown as RemoteDesktopStore,
+      };
+    };
+
+    // Case 1: Matching activeTarget + detailTarget (by deviceKey) + activeDesktopTarget (by runnerId) are all cleared on confirmed revoke.
+    const h1 = createHookHarness();
+    activeHarnesses.push(h1);
+    const { store: store1 } = makeStore();
+    let currentHub = makeHub('dev-1');
+    let currentDesktop = makeDesktop(
+      { deviceKey: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
+      { deviceKey: 'local-key', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 1 },
+    );
+    mocks.revokePlatformDevice.mockResolvedValueOnce(undefined);
+    const render1 = () => {
+      const tree = renderWithHarness(h1, () => PlatformDevicesPanel({ store: store1, agentHub: currentHub.hub, remoteDesktop: currentDesktop.desktop }));
+      flushEffects(h1);
+      return tree;
+    };
+    render1();
+    await flushMicrotasks();
+    let tree = render1();
+    findButtons(tree).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
+    tree = render1();
+    findButtons(tree).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
+    await flushMicrotasks();
+
+    expect(currentHub.clearRemoteTarget).toHaveBeenCalledTimes(1);
+    expect(currentDesktop.closeDeviceDetail).toHaveBeenCalledTimes(1);
+    expect(currentDesktop.closeRemoteDesktop).toHaveBeenCalledTimes(1);
+    expect(currentHub.refreshSnapshot).toHaveBeenCalledWith({ silent: true, forceHello: true });
+
+    // Case 2: Non-matching target/overlays remain untouched when another device is revoked, AND live refs are read post-await.
+    const revokeInFlight = deferred<void>();
+    mocks.revokePlatformDevice.mockImplementationOnce(() => revokeInFlight.promise);
+    const hubStart = makeHub('dev-1');
+    const hubSwitched = makeHub('dev-2');
+    const desktopStart = makeDesktop(
+      { deviceKey: 'dev-1', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
+      { deviceKey: 'dev-2', runnerId: 'dev-2', deviceName: 'Workstation B', online: true, runningTaskCount: 0 },
+    );
+    const desktopSwitched = makeDesktop(
+      { deviceKey: 'dev-2', runnerId: 'dev-2', deviceName: 'Workstation B', online: true, runningTaskCount: 0 },
+      { deviceKey: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
+    );
+    currentHub = hubStart;
+    currentDesktop = desktopStart;
+    tree = render1();
+    findButtons(tree).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
+    tree = render1();
+    findButtons(tree).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
+
+    // User switches active target & overlays while dev-1 revocation is in flight.
+    currentHub = hubSwitched;
+    currentDesktop = desktopSwitched;
+    render1();
+
+    revokeInFlight.resolve();
+    await flushMicrotasks();
+
+    expect(hubStart.clearRemoteTarget).not.toHaveBeenCalled();
+    expect(hubSwitched.clearRemoteTarget).not.toHaveBeenCalled();
+    expect(desktopSwitched.closeDeviceDetail).not.toHaveBeenCalled();
+    expect(desktopSwitched.closeRemoteDesktop).toHaveBeenCalledTimes(1);
+    expect(hubSwitched.refreshSnapshot).toHaveBeenCalledWith({ silent: true, forceHello: true });
+
+    // Case 3: Failed revoke leaves matching target & overlays untouched and displays error toast.
+    const { store: storeErr, pushToast: pushErrToast } = makeStore();
+    const hErr = createHookHarness();
+    activeHarnesses.push(hErr);
+    const hubErr = makeHub('dev-1');
+    const desktopErr = makeDesktop(
+      { deviceKey: 'dev-1', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
+      { deviceKey: 'dev-1', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
+    );
+    mocks.revokePlatformDevice.mockRejectedValueOnce(new Error('revoke failed'));
+    const renderErr = () => {
+      const t = renderWithHarness(hErr, () => PlatformDevicesPanel({ store: storeErr, agentHub: hubErr.hub, remoteDesktop: desktopErr.desktop }));
+      flushEffects(hErr);
+      return t;
+    };
+    renderErr();
+    await flushMicrotasks();
+    tree = renderErr();
+    findButtons(tree).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
+    tree = renderErr();
+    findButtons(tree).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
+    await flushMicrotasks();
+
+    expect(hubErr.clearRemoteTarget).not.toHaveBeenCalled();
+    expect(desktopErr.closeDeviceDetail).not.toHaveBeenCalled();
+    expect(desktopErr.closeRemoteDesktop).not.toHaveBeenCalled();
+    expect(pushErrToast).toHaveBeenCalled();
+  });
+
+  it('PlatformDevicesPanel Refresh devices button refreshes both /v1/devices and agentHub snapshot', async () => {
+    mocks.fetchPlatformDevices.mockResolvedValue([]);
+    const refreshSnapshot = vi.fn(async () => undefined);
+    const agentHub = { refreshSnapshot } as unknown as AgentHubGlobalStore;
+    const h = createHookHarness();
+    activeHarnesses.push(h);
+    const { store } = makeStore();
+    const renderPanel = () => {
+      const tree = renderWithHarness(h, () => PlatformDevicesPanel({ store, agentHub }));
+      flushEffects(h);
+      return tree;
+    };
+
+    const tree = renderPanel();
+    await flushMicrotasks();
+    expect(mocks.fetchPlatformDevices).toHaveBeenCalledTimes(1);
+    expect(refreshSnapshot).not.toHaveBeenCalled();
+
+    const refreshBtn = findButtons(tree).find((b) => (b.props as { 'aria-label'?: string })['aria-label'] === 'Refresh devices');
+    expect(refreshBtn).toBeDefined();
+    refreshBtn!.props.onClick?.();
+    await flushMicrotasks();
+
+    expect(mocks.fetchPlatformDevices).toHaveBeenCalledTimes(2);
+    expect(refreshSnapshot).toHaveBeenCalledTimes(1);
+    expect(refreshSnapshot).toHaveBeenCalledWith({ silent: true, forceHello: true });
+  });
+
+  it('buildConnectingSessionPlaceholder localizes fallback title for English and Chinese locales', () => {
+    const target = { runnerId: 'pc-revoked', hubSessionId: 'hub-9' };
+    expect(buildConnectingSessionPlaceholder(target, [], true).title).toBe('Connecting to remote session…');
+    expect(buildConnectingSessionPlaceholder(target, [], false).title).toBe('正在连接远端会话…');
+    expect(buildConnectingSessionPlaceholder(target, []).title).toBe('正在连接远端会话…');
   });
 });
