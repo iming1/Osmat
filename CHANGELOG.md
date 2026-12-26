@@ -6,6 +6,7 @@
 
 ## [Unreleased]
 
+- 将 Windows 桌面端 `osmat_notify_desktop`、`osmat_get_launch_at_login` 与 `osmat_set_launch_at_login` 三个 Tauri IPC 命令迁移至 `tauri::async_runtime::spawn_blocking` 异步阻塞线程池执行（`apps/desktop-win/src-tauri/src/host_commands.rs`），避免通知图标落盘、HKCU 注册表读写与 WinRT Toast IPC 阻塞 WebView2 UI 线程，保持既有 IPC 返回契约并补充 Rust 单元测试。
 - 修复 `OSMAT_SEARXNG_URL` 配置反向代理子路径时被丢弃的问题（`apps/server/src/web-search-providers.ts`）：在 `searchViaSearxng` 中基于解析后的 `URL.pathname` 去除末尾斜杠并拼接 `search`（已以 `/search` 结尾时保持原路径不重复追加），保留根域名、单层/多层子路径及冗余尾斜杠行为，补充独立回归测试 `apps/server/test/web-search-providers.test.ts`。
 - 修复 `apps/web/src/lib/remoteDesktopClient.ts` 中 `callRunnerDesktopRpc` 与 `fetchRemoteRunnerSystemStatus` 将业务 HTTP 404（如 `device_not_found`、`DEVICE_NOT_FOUND`、`runner_not_found`、`session_not_found`）误判为 `unsupported: true` 并覆盖服务端错误文案为升级提示的问题：新增与 `useSharedDraft.ts`/`archivedSessionsStore.ts` 对齐的大小写不敏感业务 404 识别与中文兜底提示，保留真实缺路由 404、501 与显式不支持错误码的升级提示语义，并新增回归测试 `apps/web/test/remote-desktop-client-404.test.ts`。
 - 修复 Dovet 房间前台刷新（`loadingRoom`）与后台静默刷新共用 `refreshSeqByRoomRef` 导致刷新图标持续旋转及空房间卡在加载骨架，以及 `channelRemoved` 移除当前活跃房间切换到 `osmat` 时未清除 `loadingRoom` 的问题（`apps/web/src/state/useDovetPluginStore.ts`）：新增独立单调序号 `loadingRoomSeqRef` 专门跟踪前台刷新加载态（保持 `refreshSeqByRoomRef` 原有页面与错误响应新鲜度排序不变），在 `applyConfig` 重置与 `channelRemoved` 移出活跃房间时推进序号并清除 `loadingRoom`，并在 `apps/web/test/dovet-mode-reset-and-room-errors.test.ts` 补充前后台重叠刷新、连续前台刷新及活跃房间移除回归测试。
