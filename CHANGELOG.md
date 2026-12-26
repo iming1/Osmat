@@ -8,7 +8,7 @@
 
 ### 修复
 
-- Android CI（`test-android-jvm`）在执行 Gradle 前先安装 Node 24 并构建 `apps/web/dist` 前端产物，将校验范围扩展为 `:app:testArm64DebugUnitTest`、`:app:assembleArm64Debug` 与 `:app:lintArm64Debug`（覆盖 `verifyWebWorkbenchAssetsFresh` 与资源同步），失败时自动上传 `android-lint-reports` 诊断报告，并同步更新 `AGENTS.md` 本地复现说明。
+- Android CI（`test-android-jvm`）在执行 Gradle 前先安装 Node 24 并构建 `apps/web/dist` 前端产物，将校验范围扩展为 `:app:testArm64DebugUnitTest`、`:app:assembleArm64Debug` 与 `:app:lintArm64Debug`（覆盖 `verifyWebWorkbenchAssetsFresh` 与资源同步），失败时自动上传 `android-lint-reports` 诊断报告，同步修复暴露的 Android Lint 问题（Android 11 `Rect.inset` 兼容、`OsmatWorkOverlayManager` `@AnyThread` 线程约束标注、`values-zh-rCN` 缺失的 `work_*` 字符串）并更新 `AGENTS.md` 本地复现说明。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
