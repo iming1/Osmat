@@ -80,6 +80,7 @@ export function clientAbortedHttpResult(preSendAbort = false): LocalDirectHttpRe
 export class LocalCommandReceiptBuffer {
   private readonly maxEntries: number;
   private readonly byCmdId = new Map<string, LocalCommandReceiptRecord>();
+  private clearEpoch = 0;
 
   constructor(maxEntries = DEFAULT_RECEIPT_BUFFER_CAPACITY) {
     this.maxEntries = Math.max(1, Math.trunc(maxEntries));
@@ -191,20 +192,25 @@ export class LocalCommandReceiptBuffer {
     return false;
   }
 
-  public getEarliestPendingAnchorCursor(runnerId: string, hubSessionId: string): number | null {
+  public getPendingAnchorRange(runnerId: string, hubSessionId: string): { earliest: number | null; latest: number | null } {
     const cleanRunner = runnerId.trim();
     const cleanHub = hubSessionId.trim();
-    if (!cleanHub) return null;
+    if (!cleanHub) return { earliest: null, latest: null };
     let earliest: number | null = null;
+    let latest: number | null = null;
     for (const rec of this.byCmdId.values()) {
-      if (rec.status !== 'indeterminate') continue;
-      if (rec.hub_session_id !== cleanHub) continue;
+      if (rec.status !== 'indeterminate' || rec.hub_session_id !== cleanHub) continue;
       if (cleanRunner && rec.runner_id && rec.runner_id !== cleanRunner) continue;
       if (typeof rec.anchor_cursor === 'number' && Number.isSafeInteger(rec.anchor_cursor) && rec.anchor_cursor >= 0) {
         earliest = earliest === null ? rec.anchor_cursor : Math.min(earliest, rec.anchor_cursor);
+        latest = latest === null ? rec.anchor_cursor : Math.max(latest, rec.anchor_cursor);
       }
     }
-    return earliest;
+    return { earliest, latest };
+  }
+
+  public getEarliestPendingAnchorCursor(runnerId: string, hubSessionId: string): number | null {
+    return this.getPendingAnchorRange(runnerId, hubSessionId).earliest;
   }
 
   public ingestRawEventReceipts(
@@ -237,6 +243,11 @@ export class LocalCommandReceiptBuffer {
 
   public clear(): void {
     this.byCmdId.clear();
+    this.clearEpoch += 1;
+  }
+
+  public getClearEpoch(): number {
+    return this.clearEpoch;
   }
 }
 

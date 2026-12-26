@@ -6,7 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { LocalOsmatRunnerDirectClient } from '../src/local-runner-direct.js';
-import { LocalCommandReceiptBuffer } from '../src/local-runner-readback.js';
+import { LocalCommandReceiptBuffer, type LocalApiRequester } from '../src/local-runner-readback.js';
+import { reconcilePendingLocalReceipts } from '../src/local-runner-receipt-reconcile.js';
 
 const CSRF_TOKEN = '0123456789abcdef0123456789abcdef';
 
@@ -422,5 +423,267 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       client_cmd_id: 'cmd-evicted-1',
       status: 'indeterminate',
     });
+  });
+
+  it('converges newer accepted command while older indeterminate command lacks receipt without stalling or re-scanning from 0', async () => {
+    const buffer = new LocalCommandReceiptBuffer();
+    buffer.record({
+      client_cmd_id: 'cmd-old-missing',
+      hub_session_id: 'hub-dual',
+      runner_id: 'runner-1',
+      status: 'indeterminate',
+      anchor_cursor: 20,
+    });
+    buffer.record({
+      client_cmd_id: 'cmd-new-1710',
+      hub_session_id: 'hub-dual',
+      runner_id: 'runner-1',
+      status: 'indeterminate',
+      anchor_cursor: 1700,
+    });
+
+    const requestedAfters: number[] = [];
+    const journalMax = 1750;
+    const requestLocalApi: LocalApiRequester = async (_port, _method, path) => {
+      const u = new URL(`http://127.0.0.1${path}`);
+      const after = Number(u.searchParams.get('after') ?? '0');
+      const limit = Number(u.searchParams.get('limit') ?? '200');
+      requestedAfters.push(after);
+      if (after >= journalMax) {
+        return {
+          ok: true,
+          status: 200,
+          json: { type: 'events', result: { cursor: journalMax, has_more: false, events: [] } },
+        };
+      }
+      const end = Math.min(journalMax, after + limit);
+      const events: Array<Record<string, unknown>> = [];
+      for (let c = after + 1; c <= end; c += 1) {
+        if (c === 1710) {
+          events.push({
+            cursor: c,
+            payload: {
+              type: 'receipt',
+              receipt: {
+                client_cmd_id: 'cmd-new-1710',
+                hub_session_id: 'hub-dual',
+                status: 'accepted',
+                result: { turn_id: 't-1710' },
+              },
+            },
+          });
+        } else {
+          events.push({
+            cursor: c,
+            payload: { type: 'event', event: { hub_session_id: 'hub-dual', kind: 'delta' } },
+          });
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: {
+          type: 'events',
+          result: { cursor: end, has_more: end < journalMax, events },
+        },
+      };
+    };
+
+    // Round 1: bounded to 8 pages total (7 forward + 1 reserved latest-anchor page at 1680)
+    await reconcilePendingLocalReceipts({
+      requestLocalApi,
+      receiptBuffer: buffer,
+      port: 4200,
+      runnerId: 'runner-1',
+      hubSessionId: 'hub-dual',
+      lightCursor: journalMax,
+    });
+    expect(requestedAfters).toEqual([0, 200, 400, 600, 800, 1000, 1200, 1680]);
+    expect(buffer.get('cmd-new-1710')?.status).toBe('accepted');
+    expect(buffer.get('cmd-old-missing')?.status).toBe('indeterminate');
+
+    // Round 2: resumes from cursor 1400 instead of restarting at 0, finishes at 1750 in 2 pages
+    requestedAfters.length = 0;
+    await reconcilePendingLocalReceipts({
+      requestLocalApi,
+      receiptBuffer: buffer,
+      port: 4200,
+      runnerId: 'runner-1',
+      hubSessionId: 'hub-dual',
+      lightCursor: journalMax,
+    });
+    expect(requestedAfters).toEqual([1400, 1600]);
+    expect(buffer.get('cmd-old-missing')?.status).toBe('indeterminate');
+
+    // Round 3: stays at tail cursor 1750 (1 page) instead of repeating 0..1400
+    requestedAfters.length = 0;
+    await reconcilePendingLocalReceipts({
+      requestLocalApi,
+      receiptBuffer: buffer,
+      port: 4200,
+      runnerId: 'runner-1',
+      hubSessionId: 'hub-dual',
+      lightCursor: journalMax,
+    });
+    expect(requestedAfters).toEqual([1750]);
+    expect(buffer.get('cmd-old-missing')?.status).toBe('indeterminate');
+  });
+
+  it('resumes across rounds to reconcile a newer command whose receipt is more than one page past its anchor', async () => {
+    const buffer = new LocalCommandReceiptBuffer();
+    buffer.record({
+      client_cmd_id: 'cmd-old-none',
+      hub_session_id: 'hub-resume',
+      runner_id: 'runner-1',
+      status: 'indeterminate',
+      anchor_cursor: 20,
+    });
+    buffer.record({
+      client_cmd_id: 'cmd-new-1950',
+      hub_session_id: 'hub-resume',
+      runner_id: 'runner-1',
+      status: 'indeterminate',
+      anchor_cursor: 1700,
+    });
+
+    const requestedAfters: number[] = [];
+    const journalMax = 2000;
+    const requestLocalApi: LocalApiRequester = async (_port, _method, path) => {
+      const u = new URL(`http://127.0.0.1${path}`);
+      const after = Number(u.searchParams.get('after') ?? '0');
+      const limit = Number(u.searchParams.get('limit') ?? '200');
+      requestedAfters.push(after);
+      const end = Math.min(journalMax, after + limit);
+      const events: Array<Record<string, unknown>> = [];
+      if (after < 1950 && end >= 1950) {
+        events.push({
+          cursor: 1950,
+          payload: {
+            type: 'receipt',
+            receipt: {
+              client_cmd_id: 'cmd-new-1950',
+              hub_session_id: 'hub-resume',
+              status: 'accepted',
+            },
+          },
+        });
+      } else if (end > after) {
+        events.push({
+          cursor: end,
+          payload: { type: 'event', event: { hub_session_id: 'hub-resume', kind: 'delta' } },
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: { type: 'events', result: { cursor: end, has_more: end < journalMax, events } },
+      };
+    };
+
+    // Round 1: 7 forward pages (0..1200 -> 1400) + 1 reserved latest-anchor page (1680 -> 1880)
+    await reconcilePendingLocalReceipts({
+      requestLocalApi,
+      receiptBuffer: buffer,
+      port: 4200,
+      runnerId: 'runner-1',
+      hubSessionId: 'hub-resume',
+      lightCursor: journalMax,
+    });
+    expect(requestedAfters).toHaveLength(8);
+    expect(buffer.get('cmd-new-1950')?.status).toBe('indeterminate');
+
+    // Round 2: resumes from 1400 -> 1400, 1600, 1800 -> reaches 1950 and converges cmd-new-1950
+    requestedAfters.length = 0;
+    await reconcilePendingLocalReceipts({
+      requestLocalApi,
+      receiptBuffer: buffer,
+      port: 4200,
+      runnerId: 'runner-1',
+      hubSessionId: 'hub-resume',
+      lightCursor: journalMax,
+    });
+    expect(requestedAfters).toEqual([1400, 1600, 1800]);
+    expect(buffer.get('cmd-new-1950')?.status).toBe('accepted');
+    expect(buffer.get('cmd-old-none')?.status).toBe('indeterminate');
+  });
+
+  it('reconciles newer timed-out command via direct client without replaying the older unknown command', async () => {
+    let executeCount = 0;
+    let snapshotCursor = 20;
+    const client = makeDirectClient(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/') {
+        return new Response('<html></html>', { status: 200, headers: { 'X-AgentHub-Csrf': CSRF_TOKEN } });
+      }
+      if (u.pathname === '/api/execute') {
+        executeCount += 1;
+        return new Response(JSON.stringify({ error: 'command_timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.pathname === '/api/snapshot') {
+        return new Response(JSON.stringify({
+          type: 'snapshot',
+          result: {
+            cursor: snapshotCursor,
+            sessions: [{ hub_session_id: 'hub-dual-e2e', agent: 'codex', execution_state: 'idle' }],
+            pending_approvals: [],
+            pending_questions: [],
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.pathname === '/api/events') {
+        const after = Number(u.searchParams.get('after') ?? '0');
+        const limit = Number(u.searchParams.get('limit') ?? '200');
+        const end = Math.min(1750, after + limit);
+        const events =
+          after < 1710 && end >= 1710
+            ? [{
+                cursor: 1710,
+                payload: {
+                  type: 'receipt',
+                  receipt: {
+                    client_cmd_id: 'cmd-e2e-new',
+                    hub_session_id: 'hub-dual-e2e',
+                    status: 'accepted',
+                  },
+                },
+              }]
+            : [{ cursor: end, payload: { type: 'event', event: { hub_session_id: 'hub-dual-e2e', kind: 'delta' } } }];
+        return new Response(JSON.stringify({
+          type: 'events',
+          result: { cursor: end, has_more: end < 1750, events },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    // Establish anchor 20 and execute cmd-e2e-old (no receipt ever appears)
+    await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-dual-e2e');
+    await client.executeCommandDirect('runner-local-1', {
+      client_cmd_id: 'cmd-e2e-old',
+      hub_session_id: 'hub-dual-e2e',
+      command: { action: 'send_prompt', text: 'old-unknown' },
+    });
+
+    // Advance cursor to 1700 and execute cmd-e2e-new (accepted at 1710)
+    snapshotCursor = 1700;
+    await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-dual-e2e');
+    await client.executeCommandDirect('runner-local-1', {
+      client_cmd_id: 'cmd-e2e-new',
+      hub_session_id: 'hub-dual-e2e',
+      command: { action: 'send_prompt', text: 'new-confirmed' },
+    });
+    expect(executeCount).toBe(2);
+
+    snapshotCursor = 1750;
+    const detail = await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-dual-e2e');
+    expect(detail.status).toBe(200);
+    expect(executeCount).toBe(2);
+    const commands = detail.body.commands as Array<{ receipt: Record<string, unknown> }>;
+    const byId = new Map(commands.map((c) => [String(c.receipt.client_cmd_id), c.receipt]));
+    expect(byId.get('cmd-e2e-new')).toMatchObject({ status: 'accepted' });
+    expect(byId.get('cmd-e2e-old')).toMatchObject({ status: 'indeterminate' });
   });
 });

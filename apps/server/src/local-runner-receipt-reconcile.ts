@@ -15,6 +15,58 @@ const RECONCILE_ANCHOR_LOOKBACK = 20;
 const RECONCILE_FALLBACK_LOOKBACK = 400;
 const RECONCILE_TAIL_LOOKBACK_INITIAL = 200;
 const RECONCILE_TAIL_LOOKBACK_SHRUNK = 50;
+const RECONCILE_MAX_TRACKED_SESSIONS = 200;
+
+interface SessionReconcileProgress {
+  resumeCursor: number;
+  lastEarliestAnchor: number | null;
+  lastLatestAnchor: number | null;
+  clearEpoch: number;
+}
+
+const sessionProgressByBuffer = new WeakMap<LocalCommandReceiptBuffer, Map<string, SessionReconcileProgress>>();
+
+function sessionProgressKey(runnerId: string, hubSessionId: string): string {
+  return `${runnerId.trim()}\0${hubSessionId.trim()}`;
+}
+
+function getSessionProgress(
+  receiptBuffer: LocalCommandReceiptBuffer,
+  key: string,
+): SessionReconcileProgress | null {
+  const map = sessionProgressByBuffer.get(receiptBuffer);
+  if (!map) return null;
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (entry.clearEpoch !== receiptBuffer.getClearEpoch()) {
+    map.clear();
+    return null;
+  }
+  return entry;
+}
+
+function setSessionProgress(
+  receiptBuffer: LocalCommandReceiptBuffer,
+  key: string,
+  progress: SessionReconcileProgress,
+): void {
+  let map = sessionProgressByBuffer.get(receiptBuffer);
+  if (!map) {
+    map = new Map<string, SessionReconcileProgress>();
+    sessionProgressByBuffer.set(receiptBuffer, map);
+  }
+  if (map.has(key)) map.delete(key);
+  map.set(key, progress);
+  while (map.size > RECONCILE_MAX_TRACKED_SESSIONS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function clearSessionProgress(receiptBuffer: LocalCommandReceiptBuffer, key: string): void {
+  sessionProgressByBuffer.get(receiptBuffer)?.delete(key);
+}
 
 function readNonNegativeSafeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -27,6 +79,38 @@ function computeInitialCursor(anchorCursor: number | null, lightCursor: number):
     return Math.max(0, clampedAnchor - RECONCILE_ANCHOR_LOOKBACK);
   }
   return Math.max(0, safeLight - RECONCILE_FALLBACK_LOOKBACK);
+}
+
+function resolveStartCursor(params: {
+  earliestAnchor: number | null;
+  latestAnchor: number | null;
+  earliestStart: number;
+  latestStart: number | null;
+  safeLight: number;
+  progress: SessionReconcileProgress | null;
+}): number {
+  const { earliestAnchor, latestAnchor, earliestStart, latestStart, safeLight, progress } = params;
+  if (!progress) return earliestStart;
+  if (progress.resumeCursor < earliestStart) return earliestStart;
+  if (safeLight > 0 && progress.resumeCursor > safeLight) return earliestStart;
+
+  let start = progress.resumeCursor;
+  if (
+    earliestAnchor !== null &&
+    (progress.lastEarliestAnchor === null || earliestAnchor < progress.lastEarliestAnchor) &&
+    earliestStart < start
+  ) {
+    start = earliestStart;
+  }
+  if (
+    latestAnchor !== null &&
+    (progress.lastLatestAnchor === null || latestAnchor > progress.lastLatestAnchor) &&
+    latestStart !== null &&
+    latestStart < start
+  ) {
+    start = Math.max(earliestStart, latestStart);
+  }
+  return start;
 }
 
 function resolveNextEventCursor(unwrapped: Record<string, unknown>, rawEvents: unknown[], currentCursor: number): number {
@@ -62,16 +146,39 @@ export async function reconcilePendingLocalReceipts(params: {
     signal,
     onObservedCursor,
   } = params;
-  if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) return;
+  const key = sessionProgressKey(runnerId, hubSessionId);
+  if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) {
+    clearSessionProgress(receiptBuffer, key);
+    return;
+  }
 
   const maxPages = Math.max(1, Math.trunc(params.maxPages ?? RECONCILE_MAX_PAGES));
   const pageLimit = Math.max(1, Math.min(256, Math.trunc(params.pageLimit ?? RECONCILE_EVENTS_PAGE_LIMIT)));
-  const anchorCursor = receiptBuffer.getEarliestPendingAnchorCursor(runnerId, hubSessionId);
-  let cursor = computeInitialCursor(anchorCursor, lightCursor);
-  let snapshotRequiredRetries = 0;
+  const safeLight = readNonNegativeSafeInt(lightCursor) ?? 0;
+  const { earliest: earliestAnchor, latest: latestAnchor } = receiptBuffer.getPendingAnchorRange(runnerId, hubSessionId);
+  const earliestStart = computeInitialCursor(earliestAnchor, safeLight);
+  const latestStart = latestAnchor !== null ? computeInitialCursor(latestAnchor, safeLight) : null;
+  const existingProgress = getSessionProgress(receiptBuffer, key);
 
-  for (let page = 0; page < maxPages; page += 1) {
+  let cursor = resolveStartCursor({
+    earliestAnchor,
+    latestAnchor,
+    earliestStart,
+    latestStart,
+    safeLight,
+    progress: existingProgress,
+  });
+  const reserveLatestPage = maxPages >= 2 && latestStart !== null && latestStart > cursor;
+  const forwardMaxPages = reserveLatestPage ? maxPages - 1 : maxPages;
+  let progressedCursor = cursor;
+  let snapshotRequiredRetries = 0;
+  let hitTerminalSnapshotRequired = false;
+
+  for (let page = 0; page < forwardMaxPages; page += 1) {
     if (signal?.aborted || !receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) {
+      if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) {
+        clearSessionProgress(receiptBuffer, key);
+      }
       return;
     }
     const eventsRes = await requestLocalApi(
@@ -92,9 +199,12 @@ export async function reconcilePendingLocalReceipts(params: {
       const tailBaseCursor =
         readNonNegativeSafeInt(snapObj?.cursor) ??
         readNonNegativeSafeInt(unwrapped.cursor) ??
-        (readNonNegativeSafeInt(lightCursor) ?? 0);
+        safeLight;
       if (tailBaseCursor > 0) onObservedCursor?.(tailBaseCursor);
-      if (snapshotRequiredRetries >= 2) return;
+      if (snapshotRequiredRetries >= 2) {
+        hitTerminalSnapshotRequired = true;
+        break;
+      }
 
       let lookback =
         snapshotRequiredRetries === 0 ? RECONCILE_TAIL_LOOKBACK_INITIAL : RECONCILE_TAIL_LOOKBACK_SHRUNK;
@@ -104,9 +214,13 @@ export async function reconcilePendingLocalReceipts(params: {
         lookback = RECONCILE_TAIL_LOOKBACK_SHRUNK;
         nextCursor = Math.max(0, tailBaseCursor - lookback);
       }
-      if (nextCursor <= cursor) return;
+      if (nextCursor <= cursor) {
+        hitTerminalSnapshotRequired = true;
+        break;
+      }
 
       cursor = nextCursor;
+      progressedCursor = nextCursor;
       snapshotRequiredRetries += 1;
       continue;
     }
@@ -118,12 +232,70 @@ export async function reconcilePendingLocalReceipts(params: {
 
     const nextCursor = resolveNextEventCursor(unwrapped, rawEvents, cursor);
     if (nextCursor > 0) onObservedCursor?.(nextCursor);
+    progressedCursor = Math.max(progressedCursor, nextCursor);
 
-    if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) return;
-    if (rawEvents.length === 0 || nextCursor <= cursor) return;
-    if (unwrapped.has_more === false) return;
-    if (typeof unwrapped.has_more !== 'boolean' && rawEvents.length < pageLimit) return;
+    if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) {
+      clearSessionProgress(receiptBuffer, key);
+      return;
+    }
+    if (rawEvents.length === 0 || nextCursor <= cursor) break;
+    if (unwrapped.has_more === false) break;
+    if (typeof unwrapped.has_more !== 'boolean' && rawEvents.length < pageLimit) break;
 
     cursor = nextCursor;
   }
+
+  if (
+    !hitTerminalSnapshotRequired &&
+    reserveLatestPage &&
+    latestStart !== null &&
+    progressedCursor < latestStart &&
+    !signal?.aborted &&
+    receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)
+  ) {
+    const latestRes = await requestLocalApi(
+      port,
+      'GET',
+      `/api/events?after=${latestStart}&limit=${pageLimit}`,
+      undefined,
+      3_000,
+      signal,
+    );
+    if (latestRes.ok && latestRes.json) {
+      const unwrapped = unwrapDaemonResult(latestRes.json);
+      if (unwrapped) {
+        if (unwrapped.status === 'snapshot_required') {
+          const snapObj = asObj(unwrapped.snapshot);
+          const tailBaseCursor =
+            readNonNegativeSafeInt(snapObj?.cursor) ??
+            readNonNegativeSafeInt(unwrapped.cursor) ??
+            safeLight;
+          if (tailBaseCursor > 0) onObservedCursor?.(tailBaseCursor);
+        } else {
+          const rawEvents = Array.isArray(unwrapped.events) ? unwrapped.events : [];
+          if (rawEvents.length > 0) {
+            receiptBuffer.ingestRawEventReceipts(runnerId, rawEvents, hubSessionId);
+          }
+          const observed = resolveNextEventCursor(unwrapped, rawEvents, latestStart);
+          if (observed > 0) onObservedCursor?.(observed);
+        }
+      }
+    }
+  }
+
+  if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) {
+    clearSessionProgress(receiptBuffer, key);
+    return;
+  }
+  if (hitTerminalSnapshotRequired) {
+    clearSessionProgress(receiptBuffer, key);
+    return;
+  }
+  const remainingRange = receiptBuffer.getPendingAnchorRange(runnerId, hubSessionId);
+  setSessionProgress(receiptBuffer, key, {
+    resumeCursor: progressedCursor,
+    lastEarliestAnchor: remainingRange.earliest,
+    lastLatestAnchor: remainingRange.latest,
+    clearEpoch: receiptBuffer.getClearEpoch(),
+  });
 }
