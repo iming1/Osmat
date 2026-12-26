@@ -23,6 +23,7 @@ import { useI18n } from '../i18n/messages';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
+import { ComposerRulesPopover } from './ComposerRulesPopover';
 import { DetailHelpToggletip } from './DetailHelpTip';
 import { DovetComposerPicker } from './DovetComposerPicker';
 import {
@@ -37,6 +38,7 @@ import {
   IconLayers,
   IconPaperclip,
   IconPlug,
+  IconSliders,
   IconSpark,
   IconStop,
   IconTerminal,
@@ -71,7 +73,7 @@ export function ComposerAddMenuPopover({
 }) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
-  const [subView, setSubView] = useState<'overview' | 'files' | 'dovet'>('overview');
+  const [subView, setSubView] = useState<'overview' | 'files' | 'dovet' | 'rules'>('overview');
   useEffect(() => {
     if (subView !== 'overview') return registerOverlayBackHandler(() => setSubView('overview'));
   }, [subView]);
@@ -119,8 +121,21 @@ export function ComposerAddMenuPopover({
   };
 
   const enabledSkills = store.skills.filter((s) => s.enabled).length;
+  const rulesSummary = store.rulesSummary;
 
   if (typeof document === 'undefined') return null;
+  if (subView === 'rules') {
+    return (
+      <ComposerRulesPopover
+        store={store}
+        isMobile={isMobile}
+        anchorRef={anchorRef}
+        composerCardRef={composerCardRef}
+        onBack={() => setSubView('overview')}
+        onClose={onClose}
+      />
+    );
+  }
 
   return createPortal(
     <div
@@ -245,6 +260,21 @@ export function ComposerAddMenuPopover({
           ) : null}
 
           <div className="remote-attach-menu-divider" />
+
+          <button
+            type="button"
+            className="remote-attach-menu-item"
+            data-composer-open-rules="true"
+            onClick={() => setSubView('rules')}
+          >
+            <IconSliders size={15} />
+            <span style={{ flex: 1 }}>{isEn ? 'Project Rules' : '项目规则'}</span>
+            {rulesSummary?.truncated ? (
+              <span className="pill pill-warn tabular">{isEn ? 'Truncated' : '已截断'}</span>
+            ) : (
+              <span className="composer-add-hint tabular">{rulesSummary?.enabledCount ?? 0}</span>
+            )}
+          </button>
 
           <button
             type="button"

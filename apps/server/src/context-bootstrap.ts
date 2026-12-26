@@ -4,7 +4,7 @@
  * and workspace `AGENTS.md` for each `(dataDir/OSMAT_HOME, cwd)` pair.
  * Author: Tanner
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { MemoryTargetFile, SkillDocument, SkillsRegistryPort } from '@osmat/protocol';
 import { DeclarativeMemoryStore, SkillsRegistry } from '@osmat/harness';
@@ -19,9 +19,8 @@ import {
 } from './osmat-home.js';
 import { mergeSeedSkills } from './product-store-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
+import { resolveEnabledProjectRules } from './rules-sync.js';
 import { DiskSkillSynchronizer, sameRealPath } from './skill-sync.js';
-
-const agentsMdCache = new Map<string, { file: string; mtimeMs: number; content: string }>();
 
 function cloneSkill(skill: SkillDocument): SkillDocument {
   return {
@@ -31,27 +30,8 @@ function cloneSkill(skill: SkillDocument): SkillDocument {
   };
 }
 
-export function readWorkspaceAgentsMd(workspaceRoot: string): string | undefined {
-  const absRoot = resolve(workspaceRoot);
-  for (const name of ['AGENTS.md', 'AGENT.md', 'CLAUDE.md']) {
-    const candidate = join(absRoot, name);
-    if (!existsSync(candidate)) continue;
-    try {
-      const st = statSync(candidate);
-      const cached = agentsMdCache.get(absRoot);
-      if (cached && cached.file === candidate && cached.mtimeMs === st.mtimeMs) return cached.content;
-      const content = readFileSync(candidate, 'utf8');
-      if (agentsMdCache.size >= 32) {
-        const oldest = agentsMdCache.keys().next().value;
-        if (oldest !== undefined) agentsMdCache.delete(oldest);
-      }
-      agentsMdCache.set(absRoot, { file: candidate, mtimeMs: st.mtimeMs, content });
-      return content;
-    } catch {
-      /* ignore unreadable instruction file */
-    }
-  }
-  return undefined;
+export function readWorkspaceAgentsMd(workspaceRoot: string, osmatHomeDir?: string): string | undefined {
+  return resolveEnabledProjectRules(osmatHomeDir, workspaceRoot).content;
 }
 
 export interface ScopedAgentContext {
@@ -190,7 +170,7 @@ export function bootstrapScopedAgentContext(options: {
     refreshProjectSkills(targetWorkspaceDir);
   };
 
-  const agentsMdContent = readWorkspaceAgentsMd(workspaceDir);
+  const agentsMdContent = readWorkspaceAgentsMd(workspaceDir, osmatHomeDir);
 
   const ctx: ScopedAgentContext = {
     osmatHomeDir,
@@ -210,7 +190,7 @@ export function bootstrapScopedAgentContext(options: {
     refreshWorkspaceContext: (targetWorkspaceDir?: string) => {
       const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
       return {
-        agentsMdContent: readWorkspaceAgentsMd(effectiveWorkspaceDir),
+        agentsMdContent: readWorkspaceAgentsMd(effectiveWorkspaceDir, osmatHomeDir),
       };
     },
   };

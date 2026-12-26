@@ -35,7 +35,7 @@ import {
 import { botRunContext } from './routes-bots.js';
 import { leadRunLimits } from './routes-teams.js';
 import { parseDispatchMode, parseWriteScopeInput } from './routes-collab.js';
-import { readWorkspaceAgentsMd } from './context-bootstrap.js';
+import { resolveEnabledProjectRules } from './rules-sync.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
 import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
@@ -246,10 +246,10 @@ export async function handleProductRuntimeRoute(
     const deferredToolNames = deferredTools.map((tool) => tool.name);
     const registeredTools = [...activeTools, ...deferredTools].map(({ name, description }) => ({ name, description }));
     const own = botRunContext(options, sessionId ?? '', typeof body.startInstruction === 'string' ? body.startInstruction : settings.startInstruction);
-    const agentsMdContent = readWorkspaceAgentsMd(previewRoot);
+    const resolvedRules = resolveEnabledProjectRules(productStore.osmatHome?.rootDir, previewRoot);
 
     const compileParams = {
-      model, decision, diy, strengthProfile, capabilities, agentsMdContent,
+      model, decision, diy, strengthProfile, capabilities, agentsMdContent: resolvedRules.content,
       skills: (await resolveWorkspaceSkillsAsync(productStore, previewRoot)).skills,
       memory: own.memoryStore.getState(),
       startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, conversationDate: conversationDate(existingSession?.createdAt),
@@ -258,7 +258,7 @@ export async function handleProductRuntimeRoute(
     const { prompt: basePrompt, fromCache } = resolvePreviewPrompt({
       liveCache: productStore.promptCache, sessionId, branchKey, compileParams, invalidate: body.invalidate === true,
     });
-    const prompt = { ...basePrompt, deferredToolNames, registeredTools };
+    const prompt = { ...basePrompt, deferredToolNames, registeredTools, rulesSummary: resolvedRules.summary };
     sendJson(res, 200, { ok: true, ...(sessionId ? { sessionId } : {}), fromCache, prompt, ...prompt });
     return true;
   }
@@ -599,8 +599,8 @@ export async function handleProductRuntimeRoute(
       if (isReasoningEffort(requestedEffort) && model.supportedEfforts.includes(requestedEffort)) {
         decision.recommendedEffort = requestedEffort;
       }
-      // Always provide mtime-cached AGENTS.md so mid-run compaction never loses project rules & breaks upstream KV-Cache!
-      const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot);
+      // Assemble enabled global + workspace rules deterministically so mid-run compaction preserves active rules.
+      const agentsMdContent = resolveEnabledProjectRules(productStore.osmatHome?.rootDir, effectiveWsRoot).content;
       // Resolve layered builtin + global + project skills without persisting project skills globally
       const scopedSkills = await waitSetup(resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot));
 

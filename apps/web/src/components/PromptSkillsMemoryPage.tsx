@@ -12,6 +12,8 @@ import { DEFAULT_DIY_PROFILE, classifyMagpieModel } from '@osmat/plugins';
 import type { CompiledPromptToolDescriptor, SkillCategory, SkillDocument } from '@osmat/protocol';
 import { WorkspaceMemoryPanel } from './WorkspaceMemoryPanel';
 import { CommandsHubTab } from './CommandsHubTab';
+import { RulesHubTab } from './RulesHubTab';
+import { consumePendingRulesHubTab, subscribeRulesHubTabRequest } from '../state/productRulesApi';
 import { useI18n } from '../i18n/messages';
 import { loadSkillForEdit, updateProductSession } from '../state/productApiClient';
 import type { OsmatProductStore } from '../types/product';
@@ -21,7 +23,7 @@ import { SkillInstallPanel } from './SkillInstallPanel';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { ModernSwitch, ZeroShiftTabs, registerOverlayBackHandler, type TabSpec } from './Primitives';
 
-type HubTabId = 'skills' | 'commands' | 'tools' | 'memory';
+type HubTabId = 'skills' | 'rules' | 'commands' | 'tools' | 'memory';
 
 const FALLBACK_TOOL_DESCRIPTIONS = {
   glob_files: '按路径模式快速查找工作区内的匹配文件',
@@ -123,7 +125,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   const baseId = useId().replace(/:/g, '');
   const { locale } = useI18n();
   const isEn = locale === 'en';
-  const [activeTab, setActiveTab] = useState<HubTabId>(initialTab);
+  const [activeTab, setActiveTab] = useState<HubTabId>(() => (consumePendingRulesHubTab() ? 'rules' : initialTab));
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [creatingMode, setCreatingMode] = useState<boolean>(false);
   const editRequest = useRef<AbortController | null>(null);
@@ -154,6 +156,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   const [skillError, setSkillError] = useState<string>('');
   const [creatingSkill, setCreatingSkill] = useState<boolean>(false);
 
+  useEffect(() => subscribeRulesHubTabRequest(() => { consumePendingRulesHubTab(); setActiveTab('rules'); }), []);
   useEffect(() => {
     if (activeTab === 'skills' && !store.compiledPrompt) void store.refreshCompiledPrompt(false);
   }, [activeTab, store.compiledPrompt, store.refreshCompiledPrompt]);
@@ -333,10 +336,11 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   );
   const tabs = useMemo<ReadonlyArray<TabSpec<HubTabId>>>(() => [
     { id: 'skills', label: isEn ? 'Skills' : '技能库', badge: `${visibleSkills.filter((s) => s.enabled).length}` },
+    { id: 'rules', label: isEn ? 'Rules' : '规则', badge: `${store.rulesSummary?.enabledCount ?? 0}` },
     { id: 'commands', label: isEn ? 'Commands' : '命令', badge: `${store.commands?.length ?? 0}` },
     { id: 'tools', label: isEn ? 'Tools' : '工具范围' },
     ...(store.connectionMode === 'server-hub' || isAndroidStandalone ? [{ id: 'memory' as const, label: isEn ? 'Memory' : '记忆' }] : []),
-  ], [isEn, visibleSkills, store.commands, store.connectionMode, isAndroidStandalone]);
+  ], [isEn, visibleSkills, store.rulesSummary, store.commands, store.connectionMode, isAndroidStandalone]);
 
   return (
     <div className="product-subpage-inner">
@@ -357,14 +361,11 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
           minHeight={420}
         >
           {(tab) => {
-            if (tab === 'commands') {
-              return activeTab === tab ? <CommandsHubTab store={store} isEn={isEn} /> : null;
-            }
+            if (tab === 'rules') return activeTab === tab ? <RulesHubTab store={store} isEn={isEn} /> : null;
+            if (tab === 'commands') return activeTab === tab ? <CommandsHubTab store={store} isEn={isEn} /> : null;
             if (tab === 'memory') {
               const root = isAndroidStandalone ? '' : store.activeSession?.workspacePath || store.selectedWorkspacePath || '';
-              return activeTab === tab
-                ? <WorkspaceMemoryPanel key={JSON.stringify([store.gatewayBaseUrl, root])} store={store} root={root} en={isEn} />
-                : null;
+              return activeTab === tab ? <WorkspaceMemoryPanel key={JSON.stringify([store.gatewayBaseUrl, root])} store={store} root={root} en={isEn} /> : null;
             }
             if (tab === 'skills') {
               if (creatingMode) {

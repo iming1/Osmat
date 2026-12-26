@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 新增项目与全局规则管理能力：服务端提供 `/v1/rules`（`GET`/`POST`/`PATCH`/`DELETE`）扫描 `~/.Osmat/rules/*.md`、工作区根目录（`AGENTS.md`/`AGENT.md`/`CLAUDE.md`）与 `.Osmat/rules/*.md`，严格校验已登记工作区路径、原子写盘并与私密记忆（`MEMORY.md`/`USER.md`）隔离；按确定顺序拼装已启用规则并透传 `truncateAgentsMdSmart`（24,000 字符上限）真实字符数与截断状态；Web 端在技能与工具中心新增"规则"标签页，并在输入框上下文浮层新增项目规则快捷开关与截断提示。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
