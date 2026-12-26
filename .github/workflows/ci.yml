@@ -164,7 +164,7 @@ jobs:
       - name: Build workspace and Web frontend for Tauri
         run: npm run build
 
-      - name: Test Windows SQLite cleanup, recovery and local discovery
+      - name: Test Windows SQLite, local discovery and workspace operations
         run: >-
           npx vitest run
           apps/server/test/abort-cancel-approval-push.test.ts
@@ -173,6 +173,8 @@ jobs:
           apps/server/test/product-sqlite-recovery.test.ts
           apps/server/test/mcp-pool-abort-cancellation.test.ts
           apps/server/test/desktop-agent-runtime.test.ts
+          apps/server/test/workspace-ops-guards.test.ts
+          apps/server/test/arbiter-workspace-scoping.test.ts
 
       - name: Build debug Windows driver for hub bundle
         working-directory: apps/desktop-win
