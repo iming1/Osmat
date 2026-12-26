@@ -54,6 +54,7 @@ export type {
 export interface LocalMcpManagementOptions {
   osmatHomeDir?: string | null;
   workspaceRoot?: string | null;
+  allowProjectOverride?: boolean;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   probeTimeoutMs?: number;
@@ -159,6 +160,7 @@ function collectConfigErrorsAndDisabled(options: LocalMcpManagementOptions): Par
   }
   const disabledMap = new Map<string, InactiveConfigEntry>();
   const unapprovedMap = new Map<string, InactiveConfigEntry>();
+  const allowProjectOverride = options.allowProjectOverride === true;
   const hasDistinctWorkspaceFile = Boolean(
     workspacePath && !isSameCanonicalPath(workspacePath, globalPath) && existsSync(workspacePath),
   );
@@ -215,7 +217,8 @@ function collectConfigErrorsAndDisabled(options: LocalMcpManagementOptions): Par
           disabledMap.set(name, { name, scope, source, transport });
         }
       } else if (source === 'project' && !workspaceApproved) {
-        if ((hasCommand || isHttp) && !disabledMap.has(name)) {
+        if ((hasCommand || isHttp) && (allowProjectOverride || !disabledMap.has(name))) {
+          if (allowProjectOverride) disabledMap.delete(name);
           unapprovedMap.set(name, { name, scope, source, transport });
         }
       } else if (source !== 'project' || !disabledMap.has(name)) {
@@ -233,6 +236,7 @@ function collectConfigErrorsAndDisabled(options: LocalMcpManagementOptions): Par
   const enabled = loadLocalMcpServers({
     osmatHomeDir: options.osmatHomeDir,
     workspaceRoot: options.workspaceRoot,
+    allowProjectOverride,
   });
 
   // Remove any server that is active in enabled from disabledMap and unapprovedMap
