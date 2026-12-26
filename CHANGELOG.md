@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Web 网关模式切换工作区时若 `/v1/auth/me` 瞬时失败导致客户端仍停留在旧工作区作用域并污染旧工作区本地缓存、以及正常切换遗留远控浮层与重复触发快照请求的问题（`PlatformAccountPanel.tsx`、`PlatformGatewayShell.tsx`、`OsmatSettingsPage.tsx`）：`handleSwitchWorkspace` 在 `POST /v1/team/workspace` 成功后立即清空租户缓存、提交目标工作区与列表到 `account` 并触发浮层与远端目标清理（`PlatformGatewayShell` 的函数式 `setAccount` 同步调用 `applyAccountScope` 以立即推进 `endpointKey` 并重置连接），移除 `OsmatSettingsPage` 中冗余的同步 `refreshSnapshot` 调用，重试路径继续安全清缓存且仅在 `refreshAccount()` 返回非空账号后弹出切换成功提示，补充回归测试 `apps/web/test/platform-workspace-switch-isolation.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
