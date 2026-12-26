@@ -42,10 +42,6 @@ const MISSING_MODEL_ERROR_RE = /no model selected or discovered|configure an api
 
 export { resolveActiveLocale };
 
-export function isMissingModelRunError(ev: { code?: string; message?: string }): boolean {
-  return classifyRunError(ev) === 'no_model';
-}
-
 export function isMissingModelErrorText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
