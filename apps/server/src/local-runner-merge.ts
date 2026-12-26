@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto';
 import { readReasoningEfforts } from '@osmat/protocol';
 import { resolveCrossIdSessionPrecedence } from './local-runner-protocol.js';
 import {
+  buildCrossIdPrecedenceInput,
+  collapseDedupedSessionSlot,
   isHostGenerationStale,
   mergeRunnerHostGenerationMap,
   readActivityAtMs,
@@ -568,9 +570,9 @@ export function mergeDedupedRemoteSessions(
   );
   const sessionIdxByKey = new Map<string, number>();
   const sessionIdxByProviderKey = new Map<string, number>();
-  const merged: Array<Record<string, unknown>> = [];
+  const merged: Array<Record<string, unknown> | null> = [];
   // Store local-only prepends separately with negative indices `-(idx + 1)` for O(N) dedup (same order as repeated unshift).
-  const prepended: Array<Record<string, unknown>> = [];
+  const prepended: Array<Record<string, unknown> | null> = [];
   const getAt = (idx: number) => (idx < 0 ? prepended[-idx - 1]! : merged[idx]!);
   const setAt = (idx: number, val: Record<string, unknown>) => {
     if (idx < 0) prepended[-idx - 1] = val;
@@ -585,9 +587,20 @@ export function mergeDedupedRemoteSessions(
     const hubKey = rid && hid ? `${rid}::${hid}` : '';
     const provKey = rid && pid ? `${rid}::${pid}` : '';
 
-    const existingIdx =
-      (hubKey ? sessionIdxByKey.get(hubKey) : undefined) ??
-      (provKey ? sessionIdxByProviderKey.get(provKey) : undefined);
+    const hubIdx = hubKey ? sessionIdxByKey.get(hubKey) : undefined;
+    const provIdx = provKey ? sessionIdxByProviderKey.get(provKey) : undefined;
+    let existingIdx = hubIdx ?? provIdx;
+
+    if (hubIdx !== undefined && provIdx !== undefined && hubIdx !== provIdx) {
+      const provWins = shouldReplaceDedupedBaseSession(
+        merged[hubIdx]!,
+        merged[provIdx]!,
+        effectiveRunnerHostGenerations.get(rid.trim()),
+      );
+      const droppedIdx = provWins ? hubIdx : provIdx;
+      existingIdx = provWins ? provIdx : hubIdx;
+      collapseDedupedSessionSlot(merged, prepended, sessionIdxByKey, sessionIdxByProviderKey, droppedIdx, existingIdx);
+    }
 
     if (existingIdx !== undefined) {
       const existing = merged[existingIdx]!;
@@ -612,9 +625,19 @@ export function mergeDedupedRemoteSessions(
     const hubKey = `${trimmedRunnerId}::${hid}`;
     const provKey = pid ? `${trimmedRunnerId}::${pid}` : '';
     const provider = inferProviderFromBinding(binding);
-    const existingIdx =
-      sessionIdxByKey.get(hubKey) ??
-      (provKey ? sessionIdxByProviderKey.get(provKey) : undefined);
+    const hubIdx = sessionIdxByKey.get(hubKey);
+    const provIdx = provKey ? sessionIdxByProviderKey.get(provKey) : undefined;
+    let existingIdx = hubIdx ?? provIdx;
+
+    if (hubIdx !== undefined && provIdx !== undefined && hubIdx !== provIdx) {
+      const keepProv = resolveCrossIdSessionPrecedence(
+        buildCrossIdPrecedenceInput(getAt(provIdx), binding, liveHostGen),
+      ).keepExisting;
+      const droppedIdx = keepProv ? hubIdx : provIdx;
+      existingIdx = keepProv ? provIdx : hubIdx;
+      collapseDedupedSessionSlot(merged, prepended, sessionIdxByKey, sessionIdxByProviderKey, droppedIdx, existingIdx);
+    }
+
     if (existingIdx !== undefined) {
       if (existingIdx >= 0) matchedBaseIndices.add(existingIdx);
       const prev = getAt(existingIdx);
@@ -749,7 +772,8 @@ export function mergeDedupedRemoteSessions(
     };
     for (let i = 0; i < merged.length; i++) {
       if (matchedBaseIndices.has(i)) continue;
-      const entry = merged[i]!;
+      const entry = merged[i];
+      if (!entry) continue;
       if (String(entry.runner_id ?? entry.runnerId ?? '') !== trimmedRunnerId) continue;
       const binding = asObj(entry.binding);
       merged[i] = {
@@ -760,5 +784,7 @@ export function mergeDedupedRemoteSessions(
     }
   }
 
-  return prepended.length ? [...prepended.reverse(), ...merged] : merged;
+  const nonNull = (entry: Record<string, unknown> | null): entry is Record<string, unknown> => entry !== null;
+  const finalMerged = merged.filter(nonNull);
+  return prepended.length ? [...prepended.reverse().filter(nonNull), ...finalMerged] : finalMerged;
 }

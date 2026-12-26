@@ -112,3 +112,43 @@ export function shouldReplaceDedupedBaseSession(
     (nextScore === prevScore && readActivityAtMs(incoming) > readActivityAtMs(existing))
   );
 }
+
+/**
+ * Tombstones a superseded session slot (`null` in `merged` or negative-indexed `prepended`)
+ * and re-points every index map entry from `droppedIdx` to `survivingIdx`.
+ */
+export function collapseDedupedSessionSlot(
+  merged: Array<Record<string, unknown> | null>,
+  prepended: Array<Record<string, unknown> | null>,
+  sessionIdxByKey: Map<string, number>,
+  sessionIdxByProviderKey: Map<string, number>,
+  droppedIdx: number,
+  survivingIdx: number,
+): void {
+  if (droppedIdx === survivingIdx) return;
+  if (droppedIdx < 0) prepended[-droppedIdx - 1] = null;
+  else merged[droppedIdx] = null;
+  for (const [key, idx] of sessionIdxByKey) {
+    if (idx === droppedIdx) sessionIdxByKey.set(key, survivingIdx);
+  }
+  for (const [key, idx] of sessionIdxByProviderKey) {
+    if (idx === droppedIdx) sessionIdxByProviderKey.set(key, survivingIdx);
+  }
+}
+
+export function buildCrossIdPrecedenceInput(
+  prev: Record<string, unknown>,
+  incomingBinding: Record<string, unknown>,
+  liveHostGen: string,
+) {
+  const prevActivityMs = readActivityAtMs(prev);
+  const incomingActivityMs = readActivityAtMs(incomingBinding);
+  return {
+    prevHostGen: readSessionHostGeneration(prev),
+    liveHostGen,
+    incomingStale: prevActivityMs > 0 && incomingActivityMs > 0 && incomingActivityMs < prevActivityMs,
+    incomingNewer: prevActivityMs > 0 && incomingActivityMs > prevActivityMs,
+    prevPriorityScore: remoteSessionPriorityScore(prev),
+    incomingPriorityScore: remoteSessionPriorityScore({ ...incomingBinding, online: true }),
+  };
+}
