@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复设置内联子页面导航、`BottomSheet` 与原生 `<dialog>` 弹窗的键盘焦点丢失及浮层退出顺序问题：新增 `useSettingsSubViewFocus` 并在五个内联设置面板（外观、对话、通知、连接、插件）接入进入聚焦与返回焦点恢复；为 `BottomSheet` 补齐打开聚焦、`Tab`/`Shift+Tab` 焦点循环与关闭还原；为 `useNativeModalDialog` 补齐关闭与卸载焦点还原（覆盖 `Ctrl+K` 关闭命令面板）；稳定 `SettingsNotificationsPanel` 的回退处理器依赖并区分 `overlayBackStack` 栈顶浮层类型，使叠在原生 `<dialog>` 之上的 `BottomSheet` 优先响应 `Escape`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
