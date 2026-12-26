@@ -13,7 +13,12 @@ import { buildTimelineBlocks, ToolGroupCard } from '../src/components/TimelineTo
 import { TimelineFindBar, type TimelineFindBarProps } from '../src/components/TimelineFindBar';
 import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
 import { buildRemoteTimelineFindIndex } from '../src/lib/remoteChatFind';
-import { buildTimelineFindIndex, countMarkdownOccurrences } from '../src/utils/timelineFindIndex';
+import {
+  buildTimelineFindIndex,
+  clearMarkdownSegmentsCache,
+  countMarkdownOccurrences,
+  getMarkdownSegmentsCacheStats,
+} from '../src/utils/timelineFindIndex';
 
 describe('Find-in-Chat diff-tool parity and IME guard', () => {
   it('skips hidden Parameters/Output for diff-rendered tools while keeping argSummary and Command 1:1 with DOM marks', () => {
@@ -365,6 +370,7 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
   });
 
   it('skips non-matching Markdown via pre-filter and reuses cached segments across native and remote timelines', () => {
+    clearMarkdownSegmentsCache();
     const hitMarkdown = 'Unique **hit-block-payload** containing `UNIQUE_PREFILTER_HIT_999` and EXTRA_CACHED_TOKEN.';
     const remoteOnlyHit = 'Remote-only **segment** with `UNIQUE_PREFILTER_HIT_999` inside.';
 
@@ -389,20 +395,26 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
       expect(buildTimelineFindIndex(blocks, 'EXTRA_CACHED_TOKEN', true).totalCount).toBe(1);
       expect(visitSpy).toHaveBeenCalledTimes(1);
 
-      // Remote timeline shares countMarkdownOccurrences cache & pre-filter
+      // Remote timeline uses the same pre-filter & slot-aware segment cache
       const remoteTurns = [
+        ...Array.from({ length: 5 }, (_, idx) => ({
+          blocks: buildTurnRenderBlocks(
+            [{ id: `rem_miss_${idx}`, kind: 'assistant' as const, text: `Unrelated remote turn #${idx} with *italic* text.` }],
+            `t_remote_miss_${idx}`,
+            { showToolActivity: true, mergeAdjacentTools: true },
+          ),
+        })),
         {
           blocks: buildTurnRenderBlocks(
-            [
-              ...Array.from({ length: 5 }, (_, idx) => ({
-                id: `rem_miss_${idx}`,
-                kind: 'assistant' as const,
-                text: `Unrelated remote turn #${idx} with *italic* text.`,
-              })),
-              { id: 'rem_shared', kind: 'assistant' as const, text: hitMarkdown },
-              { id: 'rem_new_hit', kind: 'assistant' as const, text: remoteOnlyHit },
-            ],
-            't_remote',
+            [{ id: 'rem_hit_1', kind: 'assistant' as const, text: hitMarkdown }],
+            't_remote_hit_1',
+            { showToolActivity: true, mergeAdjacentTools: true },
+          ),
+        },
+        {
+          blocks: buildTurnRenderBlocks(
+            [{ id: 'rem_hit_2', kind: 'assistant' as const, text: remoteOnlyHit }],
+            't_remote_hit_2',
             { showToolActivity: true, mergeAdjacentTools: true },
           ),
         },
@@ -414,10 +426,97 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
           showToolActivity: true,
         }).totalCount,
       ).toBe(2);
-      // 5 remote misses skipped, rem_shared hit cache, only rem_new_hit parsed (+1 -> total 2)
-      expect(visitSpy).toHaveBeenCalledTimes(2);
+      // 5 remote misses skipped, 2 remote hits parsed (+2 -> total 3)
+      expect(visitSpy).toHaveBeenCalledTimes(3);
+
+      // Repeated remote query reuses cached segments (0 new parses)
+      expect(
+        buildRemoteTimelineFindIndex(remoteTurns, 'EXTRA_CACHED_TOKEN', {
+          showReasoning: true,
+          showToolActivity: true,
+        }).totalCount,
+      ).toBe(1);
+      expect(visitSpy).toHaveBeenCalledTimes(3);
     } finally {
       visitSpy.mockRestore();
+      clearMarkdownSegmentsCache();
     }
+  });
+
+  it('bounds cumulative Markdown cache chars across 256 growing versions, replaces streaming slots in-place, and releases on clear', () => {
+    clearMarkdownSegmentsCache();
+    const chunk = `${'a'.repeat(240)} STREAM_GROW_HIT\n`;
+
+    // 1. Direct countMarkdownOccurrences without slotKey: 256 growing versions (~65k chars at v256)
+    //    must stay strictly within the character budget instead of retaining all 256 keys (~8.35M chars).
+    let growing = '';
+    for (let v = 1; v <= 256; v += 1) {
+      growing += chunk;
+      expect(countMarkdownOccurrences(growing, 'STREAM_GROW_HIT')).toBe(v);
+    }
+    const rawStats = getMarkdownSegmentsCacheStats();
+    expect(rawStats.entries).toBeLessThan(32);
+    expect(rawStats.chars).toBeLessThanOrEqual(rawStats.maxChars);
+
+    // 2. Explicit release clears all retained entries and chars (used on find close / session switch).
+    clearMarkdownSegmentsCache();
+    expect(getMarkdownSegmentsCacheStats()).toMatchObject({ entries: 0, chars: 0 });
+
+    // 3. Native streaming message growth replaces its own slot in-place without evicting stable siblings.
+    const stableContent = 'Stable sibling message with **STREAM_GROW_HIT** token.';
+    let streamBody = '';
+    for (let v = 1; v <= 256; v += 1) {
+      streamBody += chunk;
+      const blocks = buildTimelineBlocks([
+        {
+          id: 'stable_msg',
+          parentId: null,
+          timestamp: '2026-12-26T00:03:00Z',
+          kind: 'assistant',
+          harnessMode: 'auto',
+          content: stableContent,
+        },
+        {
+          id: 'streaming_msg',
+          parentId: 'stable_msg',
+          timestamp: '2026-12-26T00:03:01Z',
+          kind: 'assistant',
+          harnessMode: 'auto',
+          content: streamBody,
+        },
+      ]);
+      expect(buildTimelineFindIndex(blocks, 'STREAM_GROW_HIT', true).totalCount).toBe(1 + v);
+    }
+    const nativeStreamStats = getMarkdownSegmentsCacheStats();
+    expect(nativeStreamStats.entries).toBe(2);
+    expect(nativeStreamStats.chars).toBeLessThanOrEqual(nativeStreamStats.maxChars);
+
+    // 4. Remote streaming growth also replaces its slot in-place.
+    clearMarkdownSegmentsCache();
+    let remoteBody = '';
+    for (let v = 1; v <= 32; v += 1) {
+      remoteBody += chunk;
+      const remoteTurns = [
+        {
+          blocks: buildTurnRenderBlocks(
+            [{ id: 'remote_stream_1', kind: 'assistant' as const, text: remoteBody }],
+            't_stream',
+            { showToolActivity: true, mergeAdjacentTools: true },
+          ),
+        },
+      ];
+      expect(
+        buildRemoteTimelineFindIndex(remoteTurns, 'STREAM_GROW_HIT', {
+          showReasoning: true,
+          showToolActivity: true,
+        }).totalCount,
+      ).toBe(v);
+    }
+    expect(getMarkdownSegmentsCacheStats().entries).toBe(1);
+
+    // 5. Oversized single message (> maxChars budget) is not cached and evicts stale slot version.
+    const oversized = `${'x'.repeat(600_000)} OVERSIZED_NEEDLE`;
+    expect(countMarkdownOccurrences(oversized, 'OVERSIZED_NEEDLE', 'remote:i:remote_stream_1:body')).toBe(1);
+    expect(getMarkdownSegmentsCacheStats()).toMatchObject({ entries: 0, chars: 0 });
   });
 });

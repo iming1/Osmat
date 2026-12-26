@@ -18,6 +18,7 @@ import { formatFindStatusAnnouncement, useActiveFindMark, type TimelineFindBarPr
 import type { ToolGroupRevealTarget } from '../components/TimelineToolGroupCard';
 import { toolPreview } from '../components/ToolActivitySummary';
 import {
+  clearMarkdownSegmentsCache,
   countCaseInsensitiveOccurrences,
   countMarkdownOccurrences,
   EMPTY_TIMELINE_FIND_INDEX,
@@ -124,7 +125,7 @@ export function buildRemoteTimelineFindIndex(
         const entryId = toolItems[0]?.id ?? block.key;
         if (thinkingSegments.length > 0) {
           const joinedThinking = thinkingSegments.join('\n\n---\n\n');
-          pushMatches(countMarkdownOccurrences(joinedThinking, query), {
+          pushMatches(countMarkdownOccurrences(joinedThinking, query, `remote:a:${block.key}:thinking`), {
             blockId: block.key,
             blockIndex: turnIndex,
             blockKind: 'tool_group',
@@ -161,7 +162,7 @@ export function buildRemoteTimelineFindIndex(
       const parsed = splitThinkingContent(raw, false);
       const visibleThinking = showReasoning ? parsed.thinking?.trim() : '';
       if (visibleThinking) {
-        pushMatches(countMarkdownOccurrences(visibleThinking, query), {
+        pushMatches(countMarkdownOccurrences(visibleThinking, query, `remote:i:${block.item.id}:thinking`), {
           blockId: block.key,
           blockIndex: turnIndex,
           blockKind: 'entry',
@@ -170,7 +171,7 @@ export function buildRemoteTimelineFindIndex(
         });
       }
       if (parsed.cleanText.trim()) {
-        pushMatches(countMarkdownOccurrences(parsed.cleanText, query), {
+        pushMatches(countMarkdownOccurrences(parsed.cleanText, query, `remote:i:${block.item.id}:body`), {
           blockId: block.key,
           blockIndex: turnIndex,
           blockKind: 'entry',
@@ -270,11 +271,25 @@ export function useRemoteTimelineFind({
   useEffect(() => {
     if (prevScopeRef.current === sessionScopeKey) return;
     prevScopeRef.current = sessionScopeKey;
+    clearMarkdownSegmentsCache();
     setLocalFindQuery('');
     setDebouncedFindQuery('');
     setActiveMatchIndex(0);
     setRevealToken(0);
   }, [sessionScopeKey]);
+
+  const prevOpenRef = useRef(findInChatOpen);
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = findInChatOpen;
+    if (wasOpen && !findInChatOpen) {
+      clearMarkdownSegmentsCache();
+    }
+  }, [findInChatOpen]);
+
+  useEffect(() => () => {
+    clearMarkdownSegmentsCache();
+  }, []);
 
   const clampedMatchIndex = findIndex.totalCount > 0 ? Math.min(activeMatchIndex, findIndex.totalCount - 1) : 0;
   const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;

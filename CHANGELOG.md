@@ -28,7 +28,7 @@
 
 ### 优化
 
-- 优化页内查找（Find-in-Chat）索引性能（`apps/web/src/utils/timelineFindIndex.ts`）：在 `countMarkdownOccurrences` 中为不含反斜杠且查询不含换行的块增加基于 `hasChatFindMatch` 的原文预过滤，并以 4,096 条上限的 `Map` 缓存 `visitMarkdownHighlightSegments` 抽取结果，使 Osmat 原生与 AgentHub 远端时间线共同受益；在 `collectToolItemOccurrenceCount` 中以 `WeakMap` 缓存非 diff 工具参数的 `JSON.stringify` 结果，保持与 DOM `<mark>` 1:1 一致，并在 `apps/web/test/find-in-chat-diff-and-ime.test.ts` 补充转义 Markdown、Unicode 大小写折叠、工具参数缓存与远端时间线回归测试。
+- 优化页内查找（Find-in-Chat）索引性能（`apps/web/src/utils/timelineFindIndex.ts`）：在 `countMarkdownOccurrences` 中为不含反斜杠且查询不含换行的块增加基于 `hasChatFindMatch` 的原文预过滤，并以带条目与总字符预算（1,024 条 / 100 万 UTF-16 code units）的槽位感知 LRU 缓存复用 `visitMarkdownHighlightSegments` 抽取结果——流式增长按消息槽位原地替换、关闭查找与切换会话自动清空，使 Osmat 原生与 AgentHub 远端时间线共同受益；在 `collectToolItemOccurrenceCount` 中以 `WeakMap` 缓存非 diff 工具参数的 `JSON.stringify` 结果，保持与 DOM `<mark>` 1:1 一致，并在 `apps/web/test/find-in-chat-diff-and-ime.test.ts` 补充转义 Markdown、Unicode 大小写折叠、工具参数缓存、流式连续增长预算淘汰与释放回归测试。
 
 ## [2.11.7] - 2026-12-26
 

@@ -42,24 +42,68 @@ export function countCaseInsensitiveOccurrences(text: string, query: string): nu
   return countChatFindMatches(text, query);
 }
 
-const MARKDOWN_SEGMENTS_CACHE_MAX = 4096;
-const markdownSegmentsCache = new Map<string, readonly string[]>();
+const MARKDOWN_SEGMENTS_CACHE_MAX_ENTRIES = 1024;
+const MARKDOWN_SEGMENTS_CACHE_MAX_CHARS = 1_000_000;
+
+interface MarkdownSegmentsCacheEntry {
+  markdown: string;
+  segments: readonly string[];
+  chars: number;
+}
+
+const markdownSegmentsCache = new Map<string, MarkdownSegmentsCacheEntry>();
+let markdownSegmentsCacheChars = 0;
 
 const toolRestJsonCache = new WeakMap<Record<string, unknown>, string | null>();
 const commandToolRestJsonCache = new WeakMap<Record<string, unknown>, string | null>();
 
-function getMarkdownHighlightSegments(markdown: string): readonly string[] {
-  const cached = markdownSegmentsCache.get(markdown);
-  if (cached !== undefined) return cached;
+export function clearMarkdownSegmentsCache(): void {
+  markdownSegmentsCache.clear();
+  markdownSegmentsCacheChars = 0;
+}
+
+export function getMarkdownSegmentsCacheStats(): { entries: number; chars: number; maxChars: number } {
+  return {
+    entries: markdownSegmentsCache.size,
+    chars: markdownSegmentsCacheChars,
+    maxChars: MARKDOWN_SEGMENTS_CACHE_MAX_CHARS,
+  };
+}
+
+function getMarkdownHighlightSegments(markdown: string, cacheSlotKey?: string): readonly string[] {
+  const cacheKey = cacheSlotKey ?? markdown;
+  const existing = markdownSegmentsCache.get(cacheKey);
+  if (existing !== undefined) {
+    if (existing.markdown === markdown) {
+      markdownSegmentsCache.delete(cacheKey);
+      markdownSegmentsCache.set(cacheKey, existing);
+      return existing.segments;
+    }
+    markdownSegmentsCache.delete(cacheKey);
+    markdownSegmentsCacheChars -= existing.chars;
+  }
+
   const segments: string[] = [];
+  let segmentsChars = 0;
   visitMarkdownHighlightSegments(markdown, (segment) => {
     segments.push(segment);
+    segmentsChars += segment.length;
   });
-  if (markdownSegmentsCache.size >= MARKDOWN_SEGMENTS_CACHE_MAX) {
-    const oldest = markdownSegmentsCache.keys().next().value;
-    if (oldest !== undefined) markdownSegmentsCache.delete(oldest);
+
+  const entryChars = markdown.length + segmentsChars;
+  if (entryChars <= MARKDOWN_SEGMENTS_CACHE_MAX_CHARS) {
+    while (
+      markdownSegmentsCache.size >= MARKDOWN_SEGMENTS_CACHE_MAX_ENTRIES ||
+      markdownSegmentsCacheChars + entryChars > MARKDOWN_SEGMENTS_CACHE_MAX_CHARS
+    ) {
+      const oldest = markdownSegmentsCache.entries().next().value;
+      if (!oldest) break;
+      markdownSegmentsCache.delete(oldest[0]);
+      markdownSegmentsCacheChars -= oldest[1].chars;
+    }
+    markdownSegmentsCache.set(cacheKey, { markdown, segments, chars: entryChars });
+    markdownSegmentsCacheChars += entryChars;
   }
-  markdownSegmentsCache.set(markdown, segments);
   return segments;
 }
 
@@ -77,14 +121,18 @@ function getSerializedToolRestJson(
   return serialized;
 }
 
-export function countMarkdownOccurrences(markdown: string, query: string): number {
+export function countMarkdownOccurrences(
+  markdown: string,
+  query: string,
+  cacheSlotKey?: string,
+): number {
   const q = query.trim();
   if (!markdown || !q) return 0;
   if (!markdown.includes('\\') && !q.includes('\n') && !q.includes('\r') && !hasChatFindMatch(markdown, q)) {
     return 0;
   }
   let count = 0;
-  for (const segment of getMarkdownHighlightSegments(markdown)) {
+  for (const segment of getMarkdownHighlightSegments(markdown, cacheSlotKey)) {
     count += countCaseInsensitiveOccurrences(segment, q);
   }
   return count;
@@ -157,7 +205,7 @@ export function buildTimelineFindIndex(
       const entryId = block.items[0]?.id ?? block.id;
       if (showReasoning && block.thinkingSegments && block.thinkingSegments.length > 0) {
         const joinedThinking = block.thinkingSegments.map((s) => s.trim()).filter(Boolean).join('\n\n---\n\n');
-        pushMatches(countMarkdownOccurrences(joinedThinking, query), {
+        pushMatches(countMarkdownOccurrences(joinedThinking, query, `native:tg:${block.id}:thinking`), {
           blockId: block.id,
           blockIndex,
           blockKind: 'tool_group',
@@ -208,7 +256,7 @@ export function buildTimelineFindIndex(
     }
 
     if (showInlineThinking && entry.thinking) {
-      pushMatches(countMarkdownOccurrences(entry.thinking.trim(), query), {
+      pushMatches(countMarkdownOccurrences(entry.thinking.trim(), query, `native:e:${entry.id}:thinking`), {
         blockId: entry.id,
         blockIndex,
         blockKind: 'entry',
@@ -218,7 +266,7 @@ export function buildTimelineFindIndex(
     }
 
     if (bodyText.trim()) {
-      pushMatches(countMarkdownOccurrences(bodyText, query), {
+      pushMatches(countMarkdownOccurrences(bodyText, query, `native:e:${entry.id}:body`), {
         blockId: entry.id,
         blockIndex,
         blockKind: 'entry',
