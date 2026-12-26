@@ -26,6 +26,8 @@
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 
+- 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。
