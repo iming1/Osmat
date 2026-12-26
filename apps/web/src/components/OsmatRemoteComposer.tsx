@@ -21,7 +21,7 @@ import {
 } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
 import { useComposerText } from '../state/ephemeralStores';
-import { countSessionNativeApprovals, getNativeApprovalsList, nativeApprovalKey, selectSessionNativeApproval } from '../state/nativeApprovalStore';
+import { countSessionNativeApprovals, getNativeApprovalsList, nativeApprovalKey, selectSessionNativeApproval, useReviewedNativeApprovalKey } from '../state/nativeApprovalStore';
 import { triggerOsmatHaptic, type RunningSendMode } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -319,7 +319,8 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   useTextareaAutoResize(textareaRef, composerText, stageVisible && !collapsed);
 
   const nativeApprovals = getNativeApprovalsList(store);
-  const visibleApproval = selectSessionNativeApproval(nativeApprovals, store.activeSession?.sessionId, store.pendingApproval);
+  const reviewedApprovalKey = useReviewedNativeApprovalKey();
+  const visibleApproval = selectSessionNativeApproval(nativeApprovals, store.activeSession?.sessionId, store.pendingApproval, reviewedApprovalKey);
   const visibleApprovalKey = visibleApproval ? nativeApprovalKey(visibleApproval) : '';
   const visibleApprovalQueueCount = visibleApproval ? countSessionNativeApprovals(nativeApprovals, store.activeSession?.sessionId, store.pendingApproval) : 0;
   useInterventionFocusHandoff({

@@ -19,10 +19,15 @@ function isFocusLostToRoot(active: Element | null, body: Element | null): boolea
   return false;
 }
 
+export interface FindInterventionCardOptions {
+  allowFallback?: boolean;
+}
+
 export function findRemoteInterventionCard(
   kind: InterventionKind,
   key?: string,
   root: ParentNode | null = typeof document !== 'undefined' ? document : null,
+  options?: FindInterventionCardOptions,
 ): HTMLElement | null {
   if (!root) return null;
   if (key) {
@@ -30,6 +35,9 @@ export function findRemoteInterventionCard(
       `[${INTERVENTION_ATTR}="${kind}"][${INTERVENTION_KEY_ATTR}="${cssEscapeValue(key)}"]`,
     );
     if (exact) return exact;
+    if (options?.allowFallback === false || kind === 'native-approval') {
+      return null;
+    }
   }
   return root.querySelector<HTMLElement>(`[${INTERVENTION_ATTR}="${kind}"]`);
 }
@@ -38,8 +46,9 @@ export function focusRemoteInterventionCard(
   kind: InterventionKind,
   key?: string,
   root?: ParentNode | null,
+  options?: FindInterventionCardOptions,
 ): boolean {
-  const el = findRemoteInterventionCard(kind, key, root);
+  const el = findRemoteInterventionCard(kind, key, root, options);
   if (!el) return false;
   if (typeof el.scrollIntoView === 'function') {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -51,10 +60,11 @@ export function focusRemoteInterventionCard(
 export function scheduleRemoteInterventionFocus(
   kind: InterventionKind,
   key?: string,
+  options?: FindInterventionCardOptions,
 ): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const run = () => {
-    focusRemoteInterventionCard(kind, key);
+    focusRemoteInterventionCard(kind, key, undefined, options);
   };
   if (typeof window.requestAnimationFrame === 'function') {
     window.requestAnimationFrame(() => window.requestAnimationFrame(run));

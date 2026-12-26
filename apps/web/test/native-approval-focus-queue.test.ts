@@ -17,6 +17,8 @@ import {
   countNativeApprovalsBySession,
   countSessionNativeApprovals,
   nativeApprovalKey,
+  selectSessionNativeApproval,
+  setReviewedNativeApprovalKey,
 } from '../src/state/nativeApprovalStore';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { OsmatProductStore, PendingRuntimeApproval } from '../src/types/product';
@@ -217,6 +219,7 @@ function renderSidebarTree(params: {
 }
 
 afterEach(() => {
+  setReviewedNativeApprovalKey(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -406,13 +409,32 @@ describe('sidebar native approval session title and remote-stage Review focus ha
     const fakeDoc = {
       querySelector: (selector: string) => {
         queries.push(selector);
-        return selector.includes('data-osmat-intervention="native-approval"') ? bannerEl : null;
+        return selector.includes('data-osmat-intervention="native-approval"') && selector.includes('run_42')
+          ? bannerEl
+          : null;
       },
     } as unknown as Document;
 
     expect(findRemoteInterventionCard('native-approval', key, fakeDoc)).toBe(bannerEl);
     expect(focusRemoteInterventionCard('native-approval', key, fakeDoc)).toBe(true);
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    // Keyed native-approval lookup must never fall back to a different approval card.
+    const otherFocus = vi.fn();
+    const otherBannerEl = { focus: otherFocus, scrollIntoView: vi.fn() } as unknown as HTMLElement;
+    const missQueries: string[] = [];
+    const strictDoc = {
+      querySelector: (selector: string) => {
+        missQueries.push(selector);
+        if (selector === `[${INTERVENTION_ATTR}="native-approval"]`) return otherBannerEl;
+        return null;
+      },
+    } as unknown as Document;
+    expect(findRemoteInterventionCard('native-approval', key, strictDoc)).toBeNull();
+    expect(focusRemoteInterventionCard('native-approval', key, strictDoc)).toBe(false);
+    expect(missQueries).toHaveLength(2);
+    expect(missQueries.every((q) => q.includes(INTERVENTION_KEY_ATTR))).toBe(true);
+    expect(otherFocus).not.toHaveBeenCalled();
 
     const rafQueue: FrameRequestCallback[] = [];
     vi.stubGlobal('document', fakeDoc);
@@ -495,5 +517,174 @@ describe('sidebar native approval session title and remote-stage Review focus ha
     // Flush double-rAF scheduled focus handoff
     while (rafQueue.length > 0) rafQueue.shift()!(16);
     expect(bannerFocus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it('selects and focuses run_2 when clicking Review on the second card of the same session under remote stage, without focusing run_1', () => {
+    const apprRun1 = makeApproval({
+      id: 'tc_shared',
+      runId: 'run_1',
+      sessionId: 'sess_1',
+      toolName: 'exec_shell',
+      title: 'exec_shell 需要你的确认',
+      detail: 'Run 1 command',
+    });
+    const apprRun2 = makeApproval({
+      id: 'tc_shared',
+      runId: 'run_2',
+      sessionId: 'sess_1',
+      toolName: 'file_write',
+      title: 'file_write 需要你的确认',
+      detail: 'Run 2 write',
+    });
+    const keyRun1 = nativeApprovalKey(apprRun1);
+    const keyRun2 = nativeApprovalKey(apprRun2);
+    const selectSession = vi.fn();
+    const store = createMockStore({
+      activeSession: makeSession('sess_1', 'Build Release Pipeline'),
+      pendingApproval: apprRun1,
+      pendingApprovals: [apprRun1, apprRun2],
+      selectSession,
+    });
+    const remoteTargetHub = createMockAgentHub({
+      activeTarget: { runnerId: 'runner-1', hubSessionId: 'hub-9' },
+    });
+
+    const run1Focus = vi.fn();
+    const run2Focus = vi.fn();
+    const run1El = { focus: run1Focus, scrollIntoView: vi.fn() } as unknown as HTMLElement;
+    const run2El = { focus: run2Focus, scrollIntoView: vi.fn() } as unknown as HTMLElement;
+    let renderedBannerKey = '';
+    const queries: string[] = [];
+    const fakeDoc = {
+      querySelector: (selector: string) => {
+        queries.push(selector);
+        const activeEl = renderedBannerKey === keyRun2 ? run2El : renderedBannerKey === keyRun1 ? run1El : null;
+        if (!activeEl) return null;
+        if (selector === `[${INTERVENTION_ATTR}="native-approval"]`) return activeEl;
+        if (selector.includes(INTERVENTION_KEY_ATTR)) {
+          if (renderedBannerKey === keyRun2 && selector.includes('run_2')) return run2El;
+          if (renderedBannerKey === keyRun1 && selector.includes('run_1')) return run1El;
+        }
+        return null;
+      },
+    } as unknown as Document;
+
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('document', fakeDoc);
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+
+    const { tree, onSwitchStage } = renderSidebarTree({
+      store,
+      agentHub: remoteTargetHub,
+      primaryStage: 'remote',
+      locale: 'zh',
+    });
+    const reviewButtons = findReactElements(
+      tree,
+      (el) => el.type === 'button' && el.props.children === '查看审批',
+    );
+    expect(reviewButtons).toHaveLength(2);
+
+    // Click Review on the second card (run_2)
+    (reviewButtons[1]!.props.onClick as () => void)();
+    expect(onSwitchStage).toHaveBeenCalledWith('local', { clearRemote: true });
+    expect(selectSession).toHaveBeenCalledWith('sess_1');
+
+    // Composer now renders run_2 (not queue head run_1) with exact composite key and queueCount=2
+    const composerTree = renderComposerTree({ store });
+    const banner = findReactElements(composerTree, (el) => el.type === ComposerApprovalBanner)[0];
+    expect(banner?.key).toBe(keyRun2);
+    expect((banner?.props.approval as PendingRuntimeApproval | undefined)?.runId).toBe('run_2');
+    expect(banner?.props.queueCount).toBe(2);
+    renderedBannerKey = String(banner?.key ?? '');
+
+    while (rafQueue.length > 0) rafQueue.shift()!(16);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain(INTERVENTION_KEY_ATTR);
+    expect(queries[0]).toContain('run_2');
+    expect(run2Focus).toHaveBeenCalledTimes(1);
+    expect(run2Focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(run1Focus).not.toHaveBeenCalled();
+
+    // On local stage, run_2 is now displayed so only run_1 offers Review
+    const localSidebar = renderSidebarTree({ store, primaryStage: 'local', locale: 'zh' });
+    const localReviewButtons = findReactElements(
+      localSidebar.tree,
+      (el) => el.type === 'button' && el.props.children === '查看审批',
+    );
+    expect(localReviewButtons).toHaveLength(1);
+  });
+
+  it('does not fall back to focusing run_1 when the reviewed run_2 approval disappears before focus runs', () => {
+    const apprRun1 = makeApproval({ id: 'tc_shared', runId: 'run_1', sessionId: 'sess_1', toolName: 'exec_shell' });
+    const apprRun2 = makeApproval({ id: 'tc_shared', runId: 'run_2', sessionId: 'sess_1', toolName: 'file_write' });
+    const keyRun1 = nativeApprovalKey(apprRun1);
+    const keyRun2 = nativeApprovalKey(apprRun2);
+
+    const storeBefore = createMockStore({
+      activeSession: makeSession('sess_1', 'Build Release Pipeline'),
+      pendingApproval: apprRun1,
+      pendingApprovals: [apprRun1, apprRun2],
+    });
+    const remoteTargetHub = createMockAgentHub({
+      activeTarget: { runnerId: 'runner-1', hubSessionId: 'hub-9' },
+    });
+
+    const run1Focus = vi.fn();
+    const run1El = { focus: run1Focus, scrollIntoView: vi.fn() } as unknown as HTMLElement;
+    const queries: string[] = [];
+    const fakeDoc = {
+      querySelector: (selector: string) => {
+        queries.push(selector);
+        // Only run_1 is mounted in DOM after run_2 disappears
+        if (selector === `[${INTERVENTION_ATTR}="native-approval"]`) return run1El;
+        if (selector.includes(INTERVENTION_KEY_ATTR) && selector.includes('run_1')) return run1El;
+        return null;
+      },
+    } as unknown as Document;
+
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('document', fakeDoc);
+    vi.stubGlobal('window', {
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+    });
+
+    const { tree } = renderSidebarTree({
+      store: storeBefore,
+      agentHub: remoteTargetHub,
+      primaryStage: 'remote',
+      locale: 'zh',
+    });
+    const reviewButtons = findReactElements(
+      tree,
+      (el) => el.type === 'button' && el.props.children === '查看审批',
+    );
+    (reviewButtons[1]!.props.onClick as () => void)();
+
+    // run_2 disappears before composer renders / focus executes; only run_1 remains
+    const storeAfterDisappear = createMockStore({
+      activeSession: makeSession('sess_1', 'Build Release Pipeline'),
+      pendingApproval: apprRun1,
+      pendingApprovals: [apprRun1],
+    });
+    expect(selectSessionNativeApproval([apprRun1], 'sess_1', apprRun1, keyRun2)?.runId).toBe('run_1');
+    const composerTree = renderComposerTree({ store: storeAfterDisappear });
+    const banner = findReactElements(composerTree, (el) => el.type === ComposerApprovalBanner)[0];
+    expect(banner?.key).toBe(keyRun1);
+
+    // Flushing double-rAF queries ONLY for run_2 with exact key and never focuses run_1
+    while (rafQueue.length > 0) rafQueue.shift()!(16);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain(INTERVENTION_KEY_ATTR);
+    expect(queries[0]).toContain('run_2');
+    expect(run1Focus).not.toHaveBeenCalled();
   });
 });

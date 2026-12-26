@@ -1,6 +1,12 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '../i18n/messages';
-import { getNativeApprovalsList, nativeApprovalKey } from '../state/nativeApprovalStore';
+import {
+  getNativeApprovalsList,
+  nativeApprovalKey,
+  selectSessionNativeApproval,
+  setReviewedNativeApprovalKey,
+  useReviewedNativeApprovalKey,
+} from '../state/nativeApprovalStore';
 import { useSidebarStoreSlice } from '../state/sidebarStoreSlice';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
@@ -72,6 +78,14 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
       : formatGatewayPhaseLabel(agentHub.gatewayPhase, locale))
     : formatLocalizedConnectionLabel(store, locale, t);
   const approvals = getNativeApprovalsList(store);
+  const reviewedApprovalKey = useReviewedNativeApprovalKey();
+  const activeDisplayedApproval = selectSessionNativeApproval(
+    approvals,
+    store.activeSession?.sessionId,
+    store.pendingApproval,
+    reviewedApprovalKey,
+  );
+  const activeDisplayedApprovalKey = activeDisplayedApproval ? nativeApprovalKey(activeDisplayedApproval) : '';
   const sessionTitles = approvals.length > 0
     ? new Map((store.sessions ?? []).map((s) => [s.sessionId, s.title?.trim() ?? '']))
     : null;
@@ -85,6 +99,7 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
 
   const openLocal = useCallback((sessionId?: string) => {
     const { store: s, agentHub: ah, onSwitchStage: switchStage, isMobile: mobile } = navDepsRef.current;
+    setReviewedNativeApprovalKey(null);
     if (switchStage) switchStage('local', { clearRemote: true });
     else ah.clearRemoteTarget();
     if (sessionId) s.selectSession(sessionId);
@@ -152,7 +167,11 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                 ? rawSessionTitle
                 : (distinctApprovalSessions > 1 && approval.sessionId ? approval.sessionId : '');
               const showReview = Boolean(
-                approval.sessionId && (viewingRemoteOrOtherStage || approval.sessionId !== store.activeSession?.sessionId),
+                approval.sessionId && (
+                  viewingRemoteOrOtherStage
+                  || approval.sessionId !== store.activeSession?.sessionId
+                  || approvalKey !== activeDisplayedApprovalKey
+                ),
               );
               return (
               <div
@@ -180,6 +199,7 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                       className="remote-attention-decline"
                       onClick={() => {
                         openLocal(approval.sessionId);
+                        setReviewedNativeApprovalKey(approvalKey);
                         scheduleRemoteInterventionFocus('native-approval', approvalKey);
                       }}
                     >
