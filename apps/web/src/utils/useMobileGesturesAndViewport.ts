@@ -196,15 +196,16 @@ export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile:
   storeRef.current = store;
   mobileRef.current = isMobile;
 
-  // 1. Dynamic `--vvh` sync on mobile so Android soft keyboard lifts composer cleanly without clipping header.
+  // 1. Dynamic `--vvh` & `--vv-bottom-inset` sync on mobile so Android soft keyboard lifts composer & bottom sheets cleanly.
   // Desktop relies on `height: 100%` so browser CSS `zoom` (90% / 110%) never overflows or leaves bottom gaps.
-  // Observe root `style` mutations so external `document.documentElement.style.zoom` updates keep `--osmat-css-zoom` & `--vvh` aligned.
+  // Observe root `style` mutations so external `document.documentElement.style.zoom` updates keep `--osmat-css-zoom`, `--vvh` & `--vv-bottom-inset` aligned.
   useEffect(() => {
     const root = document.documentElement;
     const rootStyle = root.style;
     const vv = window.visualViewport;
     let lastVvhZoom: number | null = null;
     let lastVvHeight: number | null = null;
+    let lastVvBottomInset: number | null = null;
 
     const syncCssZoom = (): number => {
       const zoom = getActiveCssZoom();
@@ -221,13 +222,30 @@ export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile:
       const zoom = syncCssZoom();
       if (!isMobile || !vv) return;
       const height = vv.height;
+      const offsetTop = Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+      const layoutHeight =
+        typeof window.innerHeight === 'number' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+          ? window.innerHeight
+          : typeof root.clientHeight === 'number' && Number.isFinite(root.clientHeight) && root.clientHeight > 0
+            ? root.clientHeight
+            : height;
+      const bottomInsetPx = Math.max(0, Math.round((layoutHeight - (offsetTop + height)) / zoom));
       const nextVvh = `${Math.round(height / zoom)}px`;
+      const nextBottomInset = bottomInsetPx > 0 ? `${bottomInsetPx}px` : '';
       const currentVvh = rootStyle.getPropertyValue?.('--vvh')?.trim() ?? '';
+      const currentBottomInset = rootStyle.getPropertyValue?.('--vv-bottom-inset')?.trim() ?? '';
       if (zoom !== lastVvhZoom || height !== lastVvHeight || (forceVvh && currentVvh !== nextVvh)) {
         lastVvhZoom = zoom;
         lastVvHeight = height;
         if (currentVvh !== nextVvh) {
           rootStyle.setProperty('--vvh', nextVvh);
+        }
+      }
+      if (bottomInsetPx !== lastVvBottomInset || (forceVvh && currentBottomInset !== nextBottomInset)) {
+        lastVvBottomInset = bottomInsetPx;
+        if (currentBottomInset !== nextBottomInset) {
+          if (nextBottomInset) rootStyle.setProperty('--vv-bottom-inset', nextBottomInset);
+          else rootStyle.removeProperty('--vv-bottom-inset');
         }
       }
     };
@@ -237,6 +255,7 @@ export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile:
 
     if (!isMobile || !vv) {
       rootStyle.removeProperty('--vvh');
+      rootStyle.removeProperty('--vv-bottom-inset');
     }
     syncViewportHeight(true);
 
@@ -248,6 +267,7 @@ export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile:
 
     if (isMobile && vv) {
       vv.addEventListener('resize', onViewportEvent);
+      vv.addEventListener('scroll', onViewportEvent);
       window.addEventListener('resize', onViewportEvent);
       window.addEventListener(OSMAT_WINDOW_ZOOM_EVENT, onViewportEvent);
     }
@@ -256,10 +276,12 @@ export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile:
       observer?.disconnect();
       if (isMobile && vv) {
         vv.removeEventListener('resize', onViewportEvent);
+        vv.removeEventListener('scroll', onViewportEvent);
         window.removeEventListener('resize', onViewportEvent);
         window.removeEventListener(OSMAT_WINDOW_ZOOM_EVENT, onViewportEvent);
       }
       rootStyle.removeProperty('--vvh');
+      rootStyle.removeProperty('--vv-bottom-inset');
     };
   }, [isMobile]);
 

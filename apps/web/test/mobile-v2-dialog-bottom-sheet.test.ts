@@ -217,7 +217,7 @@ describe('mobile v2 dialog bottom-sheet cascade & --vvh height clamping', () => 
     const mobileDecls = parseDeclarations(mobileDialogRule!.body);
     expect(mobileDecls.get('width')).toBe('100%');
     expect(mobileDecls.get('max-width')).toBe('100%');
-    expect(mobileDecls.get('margin')).toBe('auto 0 0');
+    expect(mobileDecls.get('margin')).toBe('auto 0 var(--vv-bottom-inset, 0px)');
     expect(mobileDecls.get('border-radius')).toBe('20px 20px 0 0');
     expect(mobileDecls.get('max-height')).toBe(
       'calc(0.9 * var(--vvh, calc(100dvh / var(--osmat-css-zoom, 1))))',
