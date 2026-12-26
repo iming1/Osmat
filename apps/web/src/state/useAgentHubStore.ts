@@ -665,8 +665,8 @@ export function useAgentHubStore(params: {
 
   const allPendingApprovals = useVisibleApprovals(useMemo(
     () => mergeGlobalPendingApprovals(globalApprovals, activeTarget, activeFolded.pendingApprovals, sessionTitleMap,
-      historyOwner === activeTarget ? activeCommands : [], hydratedSessions),
-    [activeFolded.pendingApprovals, activeTarget, globalApprovals, sessionTitleMap, historyOwner, activeCommands, hydratedSessions],
+      historyVisible ? activeCommands : [], hydratedSessions),
+    [activeFolded.pendingApprovals, activeTarget, globalApprovals, sessionTitleMap, historyVisible, activeCommands, hydratedSessions],
   ));
   const allPendingQuestions = useMemo(
     () => mergeGlobalPendingQuestions(globalQuestions, activeTarget, activeFolded.pendingQuestions, sessionTitleMap,
