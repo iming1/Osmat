@@ -436,6 +436,15 @@ export async function handleDetachedRunControlRoute(
     return true;
   }
 
+  const suggestionMatch = method === 'GET' ? /^\/v1\/runs\/([^/]+)\/prompt-suggestion$/.exec(pathname) : null;
+  if (suggestionMatch) {
+    const sessionId = new URL(req.url || pathname, 'http://127.0.0.1').searchParams.get('sessionId') ?? '';
+    const suggestion = await productStore.getPromptSuggestion(decodeURIComponent(suggestionMatch[1]!), sessionId);
+    res.setHeader('Cache-Control', 'no-store');
+    sendJson(res, 200, { suggestion: suggestion ?? null });
+    return true;
+  }
+
   const eventsMatch = method === 'GET' ? /^\/v1\/runs\/([^/]+)\/events$/.exec(pathname) : null;
   if (eventsMatch) {
     const runId = decodeURIComponent(eventsMatch[1]!);

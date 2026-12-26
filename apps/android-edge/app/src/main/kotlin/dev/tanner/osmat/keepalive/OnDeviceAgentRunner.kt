@@ -77,6 +77,7 @@ class OnDeviceAgentRunner(
         val onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
         val onActiveProcess: ((Process?) -> Unit)? = null,
         val drainSteer: (SteerBoundary) -> List<PhoneDirectWireClient.AgentMessage.User> = { emptyList() },
+        val schedulePromptSuggestion: ((String, suspend () -> String?) -> Unit)? = null,
         val awaitApproval: (suspend (
             turn: Int,
             toolCallId: String,
@@ -335,6 +336,7 @@ class OnDeviceAgentRunner(
 
         val fullAssistantReply = StringBuilder()
         var lastTurnText = ""
+        var latestUserPrompt = params.prompt
         var completedTurns = 0
         var endedOnToolExecution = false
         var totalInputTokens: Int? = null; var totalOutputTokens: Int? = null
@@ -359,6 +361,7 @@ class OnDeviceAgentRunner(
 
         fun applySteerMessages(turn: Int, msgs: List<PhoneDirectWireClient.AgentMessage.User>) {
             for (message in msgs) {
+                latestUserPrompt = message.content
                 steerSeq += 1
                 conversation.add(message)
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(
@@ -655,6 +658,14 @@ class OnDeviceAgentRunner(
             }
             if (useDreams) dreams.schedule(resolvedModel)
             val usageObj = totalUsage()
+            if (lastTurnText.isNotBlank() && !isWireCancelled()) {
+                val user = latestUserPrompt
+                val assistant = lastTurnText
+                runControl?.schedulePromptSuggestion?.invoke("${params.runId}_assistant") {
+                    suggestNextPrompt(wireClient, resolvedBaseUrl, resolvedApiKey, resolvedModel, resolvedProtocol,
+                        params.sessionId, mpExtraHeaders, user, assistant)
+                }
+            }
             emit("run_done", buildJsonObject {
                 put("type", "run_done"); put("ok", true); put("runId", params.runId); put("sessionId", params.sessionId)
                 put("modelId", resolvedModel); put("resolvedModel", resolvedModel)

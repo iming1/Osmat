@@ -595,6 +595,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
       ...(params.persistModel !== undefined ? { persistModel: params.persistModel } : {}),
       contextPolicy: parseContextPolicy(readStoredUiPrefs().chat.contextPolicy),
       enableApprovals: true,
+      suggestNextPrompt: params.agentId === 'osmat' || !params.agentId,
       harnessMode: params.harnessMode, executionPlane: params.executionPlane, effort: params.effort ?? '',
       upstreamBaseUrl: params.settings.upstreamBaseUrl, apiBaseUrl: params.settings.upstreamBaseUrl,
       ...(params.settings.upstreamApiKey ? { upstreamApiKey: params.settings.upstreamApiKey, apiKey: params.settings.upstreamApiKey } : {}),
