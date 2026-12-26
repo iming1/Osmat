@@ -23,6 +23,7 @@ import {
   unregisterAgentHubFcmToken,
   type RemoteEventEnvelope,
 } from '../src/lib/agenthubRemoteClient';
+import { endsUnknownSession } from '../src/lib/remoteStreamGuard';
 import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
 import {
   applyBindingUpdatesToSessions,
@@ -295,6 +296,8 @@ describe('AgentHub remote-core forward contract', () => {
   it.each([
     ['missing', undefined, true],
     ['empty', '', true],
+    ['whitespace-only', '   ', true],
+    ['null', null, true],
     ['another session', 'hub-other', false],
   ])('reconciles receipts and turn ends whose session ID is %s', (_label, hub_session_id, reconciles) => {
     for (const payload of [
@@ -310,6 +313,35 @@ describe('AgentHub remote-core forward contract', () => {
       expect(batch.relevant).toBe(reconciles);
       expect(batch.events).toHaveLength(0);
     }
+  });
+
+  it('inspects only canonical hub_session_id fields in endsUnknownSession and ignores malformed JSON safely', () => {
+    const frameOf = (payload: unknown) => ({
+      id: '8',
+      event: 'remote',
+      data: JSON.stringify({ cursor: 8, runner_id: 'r1', payload }),
+    });
+    for (const payload of [
+      { type: 'event', event: { kind: 'turn/completed', raw: { params: { hub_session_id: 'hub-meta' } } } },
+      { type: 'event', event: { kind: 'turn/completed', meta: { hub_session_id: 'hub-meta' } } },
+      { type: 'receipt', receipt: { client_cmd_id: 'c2', status: 'completed', meta: { hub_session_id: 'hub-meta' } } },
+      { type: 'receipt', receipt: { client_cmd_id: 'c3', status: 'completed', result: { hub_session_id: 'hub-meta' } } },
+    ]) {
+      const batch = parseDirectSseBatch([frameOf(payload)], 'r1', 'hub-1');
+      expect(batch.needsDetailReconcile).toBe(true);
+      expect(batch.relevant).toBe(true);
+    }
+    for (const payload of [
+      { type: 'event', hub_session_id: 'hub-other', event: { kind: 'turn/completed' } },
+      { type: 'event', event: { kind: 'turn/completed', binding: { hub_session_id: 'hub-other' } } },
+      { type: 'receipt', receipt: { client_cmd_id: 'c4', result: { binding: { hub_session_id: 'hub-other' } } } },
+    ]) {
+      const batch = parseDirectSseBatch([frameOf(payload)], 'r1', 'hub-1');
+      expect(batch.needsDetailReconcile).toBe(false);
+      expect(batch.relevant).toBe(false);
+    }
+    expect(endsUnknownSession({ id: '9', event: 'remote', data: '{"type":"receipt", broken' }, 'r1')).toBe(false);
+    expect(endsUnknownSession({ id: '10', event: 'remote', data: '"receipt"' }, 'r1')).toBe(false);
   });
 
   it('handles history/snapshot_updated via parseDirectSseBatch, extractReadyRunnerIds, title hot-updates, and v2.8.61 errors', () => {

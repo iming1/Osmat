@@ -16,12 +16,35 @@ export const HUB_TOKEN_READY_EVENT = 'osmat:hub-token-ready';
 
 type AuthWaitOutcome = 'abort' | 'token-ready' | 'timeout';
 
-function endsUnknownSession(frame: StreamFrame, runnerId: string): boolean {
-  if (/"hub_session_id"\s*:\s*"[^"]/.test(frame.data)) return false;
+function hasNonEmptySessionId(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function endsUnknownSession(frame: StreamFrame, runnerId: string): boolean {
+  if (!frame.data.includes('"turn/completed"') && !frame.data.includes('"receipt"')) return false;
   try {
-    const { runner_id, payload } = JSON.parse(frame.data);
-    return runner_id === runnerId &&
-      (payload?.type === 'receipt' || (payload?.type === 'event' && payload.event?.kind === 'turn/completed'));
+    const parsed = JSON.parse(frame.data) as {
+      runner_id?: unknown;
+      payload?: {
+        type?: unknown;
+        hub_session_id?: unknown;
+        event?: { kind?: unknown; hub_session_id?: unknown; binding?: { hub_session_id?: unknown } };
+        receipt?: { hub_session_id?: unknown; result?: { binding?: { hub_session_id?: unknown } } };
+      };
+    } | null;
+    if (!parsed || typeof parsed !== 'object' || parsed.runner_id !== runnerId) return false;
+    const payload = parsed.payload;
+    if (!payload || typeof payload !== 'object') return false;
+    const isReceiptOrTurnEnd =
+      payload.type === 'receipt' || (payload.type === 'event' && payload.event?.kind === 'turn/completed');
+    if (!isReceiptOrTurnEnd) return false;
+    return ![
+      payload.hub_session_id,
+      payload.event?.hub_session_id,
+      payload.event?.binding?.hub_session_id,
+      payload.receipt?.hub_session_id,
+      payload.receipt?.result?.binding?.hub_session_id,
+    ].some(hasNonEmptySessionId);
   } catch {
     return false;
   }
