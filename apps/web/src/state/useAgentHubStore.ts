@@ -175,11 +175,24 @@ export function useAgentHubStore(params: {
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
 
+  const pauseAuth = useCallback(() => {
+    authGuardRef.current.setPaused(true);
+    if (pendingHistoryRetryRef.current.key) {
+      timersRef.current.cancel(`pending-hist:${pendingHistoryRetryRef.current.key}`);
+    }
+  }, []);
+  const recordRateLimit = useCallback((retryAfterMs: number) => {
+    rateLimitRef.current.record(endpointKey, retryAfterMs);
+  }, [endpointKey]);
   const historySource = useCallback(() => ({
     sessions: sessionsRef.current, runners: runnersRef.current, alreadyPreviewed: autoPreviewedKeysRef.current,
     streamConnected: streamStateRef.current === 'connected',
   }), []);
-  const preloader = useMemo(() => createRemotePreloader(historySource, bindRateLimitCooldown(rateLimitRef.current, endpointKey)), [endpointKey, historySource]);
+  const preloader = useMemo(() => createRemotePreloader(historySource, {
+    ...bindRateLimitCooldown(rateLimitRef.current, endpointKey),
+    isAuthPaused: () => authGuardRef.current.isPaused(),
+    onAuthError: pauseAuth,
+  }), [endpointKey, historySource, pauseAuth]);
   useEffect(() => preloader.clear, [preloader, endpointKey]);
 
   const resetConnection = useCallback(() => {
@@ -231,9 +244,11 @@ export function useAgentHubStore(params: {
       helloEpochRef, helloTrackerRef, timersRef, runnersRef, sessionsRef,
       globalCursorRef, fromCacheRef,
       shouldSkipRemote: () => authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey),
+      onAuthError: pauseAuth,
+      onRateLimited: recordRateLimit,
       setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
     });
-  }, [endpointKey, writeCache]);
+  }, [endpointKey, pauseAuth, recordRateLimit, writeCache]);
 
   const refreshSnapshot = useCallback(async (opts?: { silent?: boolean; forceHello?: boolean }) => {
     const scope = draftScopeRef.current;
@@ -403,7 +418,8 @@ export function useAgentHubStore(params: {
         outcome = 'ready';
       }, opts?.preferLocal, false, opts?.reconcileGap, {
         localOnly,
-        onRateLimited: (retryAfterMs) => rateLimitRef.current.record(endpointKey, retryAfterMs),
+        onAuthError: pauseAuth,
+        onRateLimited: recordRateLimit,
       });
       if (request.signal.aborted || activeTargetRef.current !== target) return;
       const applyRetry = (decision: HistoryRetryDecision) => {
@@ -458,7 +474,7 @@ export function useAgentHubStore(params: {
         }
       }
     }
-  }, [applyBindings, commitActiveEvents, endpointKey, historySource, preloader, refreshSnapshot]);
+  }, [applyBindings, commitActiveEvents, endpointKey, historySource, pauseAuth, preloader, recordRateLimit, refreshSnapshot]);
 
   const prevEndpointKeyRef = useRef(initial.changed ? null : endpointKey);
   useEffect(() => {
