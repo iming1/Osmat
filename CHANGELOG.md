@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 远端非原子新建会话（`connectInitialPrompt === false`）在 `connect` 返回未知结果时立即将首条消息从 `sending` 转为可重试的 `failed` 并保留 `launch` 元数据与对账 ID，重试时先对账 `connect` 再发首条提示词；候选会话续接在 `503 runner_offline`/`daemon_starting`/`network_offline` 或未送达重试期间保留 `pendingMap` 直到确认连接或收到对应命令的终态失败回执，接入 `cmdBusy` 并在迁移 `hubSessionId` 前同步刷盘 180ms 防抖草稿；收紧 `canInterruptAfterStart` 为客户端启动归属校验，阻断确定性失败或被新轮次取代的 `202`/超时启动误中断下一轮对话，同时保留同轮快速停止。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

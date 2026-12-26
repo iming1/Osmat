@@ -19,6 +19,7 @@ import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinui
 import {
   applyAcceptedTurnStartToSessions,
   applyDispatchOutcomeToOptimisticPrompt,
+  applyLaunchDispatchOutcomeToOptimisticPrompt,
   buildSendPromptCommand,
   canApplyTurnStart,
   canInterruptAfterStart,
@@ -32,12 +33,14 @@ import {
   resolveRemoteCommandRetryStatus,
   resolveRetryPromptOptions,
   retainUnreconciled,
+  type InterruptStartOwnership,
   type RemoteCommandRetryDecision,
 } from './remoteCommandReconcile';
 
 export {
   applyAcceptedTurnStartToSessions,
   applyDispatchOutcomeToOptimisticPrompt,
+  applyLaunchDispatchOutcomeToOptimisticPrompt,
   buildSendPromptCommand,
   canApplyTurnStart,
   canInterruptAfterStart,
@@ -51,6 +54,7 @@ export {
   resolveRemoteCommandRetryStatus,
   resolveRetryPromptOptions,
   retainUnreconciled,
+  type InterruptStartOwnership,
   type RemoteCommandRetryDecision,
 };
 
