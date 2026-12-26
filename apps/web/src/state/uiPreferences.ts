@@ -154,6 +154,7 @@ const PREFS_DEBOUNCE_MS = 150;
 const IDB_NAME = 'osmat_media_store_v1';
 const IDB_STORE = 'wallpapers';
 const IDB_KEY = 'custom_backdrop_blob';
+const IDB_OPEN_TIMEOUT_MS = 4000;
 
 let mediaRevisionSeq = 0;
 
@@ -486,14 +487,45 @@ export function createUiPrefsPersister(debounceMs: number = PREFS_DEBOUNCE_MS) {
 /* IndexedDB Media Blob Storage for Custom Image / Video Wallpapers */
 function openMediaDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    if (typeof indexedDB === 'undefined' || typeof indexedDB?.open !== 'function') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    let settled = false;
+    let req: IDBOpenDBRequest;
+    const finish = (db?: IDBDatabase, err?: unknown) => {
+      if (settled) {
+        if (db && typeof db.close === 'function') db.close();
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (err !== undefined || !db) {
+        reject(err ?? new Error('IndexedDB open failed'));
+        return;
+      }
+      db.onversionchange = () => {
+        if (typeof db.close === 'function') db.close();
+      };
+      resolve(db);
+    };
+    const timer = setTimeout(() => {
+      finish(undefined, new Error('IndexedDB open timed out'));
+    }, IDB_OPEN_TIMEOUT_MS);
+    try {
+      req = indexedDB.open(IDB_NAME, 1);
+    } catch (err) {
+      finish(undefined, err);
+      return;
+    }
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(IDB_STORE)) {
         req.result.createObjectStore(IDB_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => finish(undefined, new Error('IndexedDB open blocked'));
+    req.onsuccess = () => finish(req.result);
+    req.onerror = () => finish(undefined, req.error ?? new Error('IndexedDB open failed'));
   });
 }
 

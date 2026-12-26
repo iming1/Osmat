@@ -115,6 +115,7 @@ export function SettingsBackgroundSheet({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const probeSeqRef = useRef<number>(0);
+  const latestBlobSaveSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
   const [urlDraft, setUrlDraft] = useState<string>(prefs.background.mediaExternalUrl);
   const [failedMediaSrc, setFailedMediaSrc] = useState<string>('');
@@ -232,6 +233,7 @@ export function SettingsBackgroundSheet({
       );
       return;
     }
+    latestBlobSaveSeqRef.current = seq;
     try {
       await saveCustomBackdropBlob(file);
     } catch {
@@ -248,6 +250,9 @@ export function SettingsBackgroundSheet({
     }
     if (!mountedRef.current || seq !== probeSeqRef.current) {
       URL.revokeObjectURL(objectUrl);
+      if (latestBlobSaveSeqRef.current === seq) {
+        void clearCustomBackdropBlob();
+      }
       return;
     }
     setVerifyingMedia(false);
