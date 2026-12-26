@@ -13,6 +13,7 @@ import {
   scrollFindMarkIntoHost,
   type TimelineFindMatch,
 } from '../utils/timelineFindIndex';
+import { getFindMatchStableKey } from '../utils/timelineFindIncremental';
 import { IconArrowDown, IconArrowUp, IconClose } from './Icons';
 
 export function useActiveFindMark({
@@ -37,12 +38,44 @@ export function useActiveFindMark({
   notifyStreamingFrame: () => void;
 }) {
   const activeMarkRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
+  const lastRevealedTokenRef = useRef<number>(0);
+  const lastActiveMatchKeyRef = useRef<string>('');
+
+  useEffect(() => () => {
     if (activeMarkRef.current) {
       activeMarkRef.current.classList.remove('is-active');
       activeMarkRef.current = null;
     }
-    if (!activeFindMatch || !findQuery || activeFindMatch.blockIndex < hiddenEarlierCount) return;
+    lastActiveMatchKeyRef.current = '';
+  }, []);
+
+  useEffect(() => {
+    const clearActiveMark = () => {
+      if (activeMarkRef.current) {
+        activeMarkRef.current.classList.remove('is-active');
+        activeMarkRef.current = null;
+      }
+      lastActiveMatchKeyRef.current = '';
+    };
+
+    if (revealToken <= 0) {
+      lastRevealedTokenRef.current = 0;
+    }
+
+    if (!activeFindMatch || !findQuery || activeFindMatch.blockIndex < hiddenEarlierCount) {
+      clearActiveMark();
+      return;
+    }
+
+    const shouldReveal = revealToken > 0 && revealToken !== lastRevealedTokenRef.current;
+    const matchKey = getFindMatchStableKey(activeFindMatch);
+
+    if (!shouldReveal && activeMarkRef.current?.isConnected && lastActiveMatchKeyRef.current === matchKey) {
+      return;
+    }
+
+    clearActiveMark();
+
     let cancelled = false;
     let rafId: number | null = null;
     const applyActiveMark = (allowRetry: boolean) => {
@@ -53,12 +86,19 @@ export function useActiveFindMark({
       if (!mark) {
         if (allowRetry && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
           rafId = window.requestAnimationFrame(() => applyActiveMark(false));
+        } else if (shouldReveal) {
+          lastRevealedTokenRef.current = revealToken;
         }
         return;
       }
-      revealCollapsedDetailsAncestors(mark, root);
       mark.classList.add('is-active');
       activeMarkRef.current = mark;
+      lastActiveMatchKeyRef.current = matchKey;
+
+      if (!shouldReveal) return;
+
+      lastRevealedTokenRef.current = revealToken;
+      revealCollapsedDetailsAncestors(mark, root);
       const host = getScrollContainer();
       if (!host || !host.clientHeight) return;
       if (scrollFindMarkIntoHost(mark, host, getActiveCssZoom())) {
@@ -72,10 +112,6 @@ export function useActiveFindMark({
     return () => {
       cancelled = true;
       if (rafId !== null && typeof window !== 'undefined') window.cancelAnimationFrame(rafId);
-      if (activeMarkRef.current) {
-        activeMarkRef.current.classList.remove('is-active');
-        activeMarkRef.current = null;
-      }
     };
   }, [
     activeFindMatch,

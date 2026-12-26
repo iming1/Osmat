@@ -8,6 +8,7 @@ import { toolPreview } from '../components/ToolActivitySummary';
 import { visitMarkdownHighlightSegments } from '../components/markdownInlineParser';
 import { extractAllToolDiffs } from '../lib/universalDiffParser';
 import { countChatFindMatches } from './chatFindMatch';
+import type { FindMatchTemplate } from './timelineFindIncremental';
 
 export interface TimelineFindMatch {
   blockId: string;
@@ -80,6 +81,99 @@ function collectToolItemOccurrenceCount(item: MergedToolItem, query: string): nu
   return count;
 }
 
+const EMPTY_MATCH_SLICE: readonly FindMatchTemplate[] = Object.freeze([]);
+
+export function scanTimelineBlockMatches(
+  block: TimelineBlock,
+  query: string,
+  showReasoning: boolean,
+): readonly FindMatchTemplate[] {
+  let slice: FindMatchTemplate[] | null = null;
+  const pushMatches = (
+    count: number,
+    meta: Omit<FindMatchTemplate, 'localOccurrenceIndex'>,
+  ) => {
+    if (count <= 0) return;
+    if (!slice) slice = [];
+    for (let i = 0; i < count; i += 1) {
+      slice.push({
+        ...meta,
+        localOccurrenceIndex: i,
+      });
+    }
+  };
+
+  if (block.kind === 'tool_group') {
+    const entryId = block.items[0]?.id ?? block.id;
+    if (showReasoning && block.thinkingSegments && block.thinkingSegments.length > 0) {
+      const joinedThinking = block.thinkingSegments.map((s) => s.trim()).filter(Boolean).join('\n\n---\n\n');
+      pushMatches(countMarkdownOccurrences(joinedThinking, query), {
+        blockId: block.id,
+        blockKind: 'tool_group',
+        entryId,
+        inThinking: true,
+      });
+    }
+    for (const item of block.items) {
+      const count = collectToolItemOccurrenceCount(item, query);
+      pushMatches(count, {
+        blockId: block.id,
+        blockKind: 'tool_group',
+        entryId: item.id,
+        toolItemId: item.id,
+        inThinking: false,
+      });
+    }
+    return slice ?? EMPTY_MATCH_SLICE;
+  }
+
+  const entry = block.entry;
+  if (
+    entry.kind === 'system_delta' ||
+    entry.kind === 'mode_handoff' ||
+    entry.kind === 'context_edit' ||
+    entry.kind === 'compaction'
+  ) {
+    return EMPTY_MATCH_SLICE;
+  }
+
+  if (entry.kind === 'user') {
+    const text = entry.content ?? '';
+    pushMatches(countCaseInsensitiveOccurrences(text, query), {
+      blockId: entry.id,
+      blockKind: 'entry',
+      entryId: entry.id,
+      inThinking: false,
+    });
+    return slice ?? EMPTY_MATCH_SLICE;
+  }
+
+  const bodyText = entry.content ?? '';
+  const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
+  if (!bodyText.trim() && !showInlineThinking && !(entry.dagSnapshot && entry.dagSnapshot.length > 0)) {
+    return EMPTY_MATCH_SLICE;
+  }
+
+  if (showInlineThinking && entry.thinking) {
+    pushMatches(countMarkdownOccurrences(entry.thinking.trim(), query), {
+      blockId: entry.id,
+      blockKind: 'entry',
+      entryId: entry.id,
+      inThinking: true,
+    });
+  }
+
+  if (bodyText.trim()) {
+    pushMatches(countMarkdownOccurrences(bodyText, query), {
+      blockId: entry.id,
+      blockKind: 'entry',
+      entryId: entry.id,
+      inThinking: false,
+    });
+  }
+  return slice ?? EMPTY_MATCH_SLICE;
+}
+
 export function buildTimelineFindIndex(
   blocks: readonly TimelineBlock[],
   rawQuery: string,
@@ -92,97 +186,19 @@ export function buildTimelineFindIndex(
   const matchingBlockIds = new Set<string>();
   const matchingToolItemIds = new Set<string>();
 
-  const pushMatches = (
-    count: number,
-    meta: Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>,
-  ) => {
-    if (count <= 0) return;
-    matchingBlockIds.add(meta.blockId);
-    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
-    for (let i = 0; i < count; i += 1) {
-      matches.push({
-        ...meta,
-        occurrenceIndex: matches.length,
-        localOccurrenceIndex: i,
-      });
-    }
-  };
-
   for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
     const block = blocks[blockIndex];
     if (!block) continue;
-
-    if (block.kind === 'tool_group') {
-      const entryId = block.items[0]?.id ?? block.id;
-      if (showReasoning && block.thinkingSegments && block.thinkingSegments.length > 0) {
-        const joinedThinking = block.thinkingSegments.map((s) => s.trim()).filter(Boolean).join('\n\n---\n\n');
-        pushMatches(countMarkdownOccurrences(joinedThinking, query), {
-          blockId: block.id,
-          blockIndex,
-          blockKind: 'tool_group',
-          entryId,
-          inThinking: true,
-        });
-      }
-      for (const item of block.items) {
-        const count = collectToolItemOccurrenceCount(item, query);
-        pushMatches(count, {
-          blockId: block.id,
-          blockIndex,
-          blockKind: 'tool_group',
-          entryId: item.id,
-          toolItemId: item.id,
-          inThinking: false,
-        });
-      }
-      continue;
-    }
-
-    const entry = block.entry;
-    if (
-      entry.kind === 'system_delta' ||
-      entry.kind === 'mode_handoff' ||
-      entry.kind === 'context_edit' ||
-      entry.kind === 'compaction'
-    ) {
-      continue;
-    }
-
-    if (entry.kind === 'user') {
-      const text = entry.content ?? '';
-      pushMatches(countCaseInsensitiveOccurrences(text, query), {
-        blockId: entry.id,
+    const slice = scanTimelineBlockMatches(block, query, showReasoning);
+    if (slice.length === 0) continue;
+    for (let i = 0; i < slice.length; i += 1) {
+      const item = slice[i]!;
+      matchingBlockIds.add(item.blockId);
+      if (item.toolItemId) matchingToolItemIds.add(item.toolItemId);
+      matches.push({
+        ...item,
         blockIndex,
-        blockKind: 'entry',
-        entryId: entry.id,
-        inThinking: false,
-      });
-      continue;
-    }
-
-    const bodyText = entry.content ?? '';
-    const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
-    if (!bodyText.trim() && !showInlineThinking && !(entry.dagSnapshot && entry.dagSnapshot.length > 0)) {
-      continue;
-    }
-
-    if (showInlineThinking && entry.thinking) {
-      pushMatches(countMarkdownOccurrences(entry.thinking.trim(), query), {
-        blockId: entry.id,
-        blockIndex,
-        blockKind: 'entry',
-        entryId: entry.id,
-        inThinking: true,
-      });
-    }
-
-    if (bodyText.trim()) {
-      pushMatches(countMarkdownOccurrences(bodyText, query), {
-        blockId: entry.id,
-        blockIndex,
-        blockKind: 'entry',
-        entryId: entry.id,
-        inThinking: false,
+        occurrenceIndex: matches.length,
       });
     }
   }
