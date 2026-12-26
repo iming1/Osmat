@@ -325,16 +325,18 @@ describe('@osmat/web Markdown preview pause & intra-message sub-block anchoring'
     wrapMounted.unmount();
   });
 
-  it('hydrates legacy anchors without blockIndex, preserves valid blockIndex, and strips invalid blockIndex', () => {
+  it('hydrates legacy anchors without blockIndex, preserves valid blockIndex/blockOffset, and strips invalid sub-block fields', () => {
     const store = new Map<string, string>([
       [
         'osmat.v25.scroll-positions',
         JSON.stringify({
           'legacy:scope': { top: 320, anchor: { id: 'm1', offset: -20 } },
-          'valid:zero': { top: 420, anchor: { id: 'm2', offset: 12, blockIndex: 0 } },
-          'valid:sub': { top: 600, anchor: { id: 'm3', offset: -8, blockIndex: 3 } },
-          'invalid:neg': { top: 500, anchor: { id: 'm4', offset: 0, blockIndex: -1 } },
-          'invalid:float': { top: 510, anchor: { id: 'm5', offset: 4, blockIndex: 1.5 } },
+          'valid:zero': { top: 420, anchor: { id: 'm2', offset: -420, blockIndex: 0, blockOffset: 12 } },
+          'valid:sub': { top: 600, anchor: { id: 'm3', offset: -600, blockIndex: 3, blockOffset: -8 } },
+          'invalid:neg': { top: 500, anchor: { id: 'm4', offset: 0, blockIndex: -1, blockOffset: 10 } },
+          'invalid:float': { top: 510, anchor: { id: 'm5', offset: 4, blockIndex: 1.5, blockOffset: 10 } },
+          'invalid:no-block-offset': { top: 520, anchor: { id: 'm6', offset: -120, blockIndex: 2 } },
+          'invalid:bad-block-offset': { top: 530, anchor: { id: 'm7', offset: -120, blockIndex: 2, blockOffset: 'bad' } },
         }),
       ],
     ]);
@@ -350,13 +352,15 @@ describe('@osmat/web Markdown preview pause & intra-message sub-block anchoring'
 
     resetScrollMapCacheForTest();
     expect(readMessageAnchor('legacy:scope')).toEqual({ id: 'm1', offset: -20 });
-    expect(readMessageAnchor('valid:zero')).toEqual({ id: 'm2', offset: 12, blockIndex: 0 });
-    expect(readMessageAnchor('valid:sub')).toEqual({ id: 'm3', offset: -8, blockIndex: 3 });
+    expect(readMessageAnchor('valid:zero')).toEqual({ id: 'm2', offset: -420, blockIndex: 0, blockOffset: 12 });
+    expect(readMessageAnchor('valid:sub')).toEqual({ id: 'm3', offset: -600, blockIndex: 3, blockOffset: -8 });
     expect(readMessageAnchor('invalid:neg')).toEqual({ id: 'm4', offset: 0 });
     expect(readMessageAnchor('invalid:float')).toEqual({ id: 'm5', offset: 4 });
+    expect(readMessageAnchor('invalid:no-block-offset')).toEqual({ id: 'm6', offset: -120 });
+    expect(readMessageAnchor('invalid:bad-block-offset')).toEqual({ id: 'm7', offset: -120 });
   });
 
-  it('captures sub-block blockIndex mid-message and compensates async Mermaid ResizeObserver expansion with 0px drift', () => {
+  it('captures sub-block blockIndex/blockOffset mid-message and compensates async Mermaid ResizeObserver expansion with 0px drift', () => {
     (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
     (globalThis as { Element?: unknown }).Element = MockDomEl;
 
@@ -395,7 +399,7 @@ describe('@osmat/web Markdown preview pause & intra-message sub-block anchoring'
     // User scrolls up mid-message to scrollTop = 600 where block #3 sits at viewport top.
     host.scrollTop = 600;
     host.dispatchScroll();
-    expect(readMessageAnchor(scope)).toEqual({ id: 'm_long', offset: 0, blockIndex: 3 });
+    expect(readMessageAnchor(scope)).toEqual({ id: 'm_long', offset: -600, blockIndex: 3, blockOffset: 0 });
 
     // Async Mermaid SVG replaces 46px placeholder with 428px diagram (+382px above reading line).
     host.scrollHeight = 2382;
@@ -421,11 +425,76 @@ describe('@osmat/web Markdown preview pause & intra-message sub-block anchoring'
     mounted.unmount();
   });
 
-  it('omits blockIndex when card top is inside viewport and falls back to card when sub-block is missing or zero-height', () => {
+  it('preserves reading position in card coordinates when an anchored sub-block disappears or collapses on a long card', () => {
     (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
     (globalThis as { Element?: unknown }).Element = MockDomEl;
 
-    // Card top inside viewport -> anchor without blockIndex.
+    const scope = 'remote:long-card-subblock-disappear';
+    const host = createMockHostWithSubBlocks({
+      clientHeight: 900,
+      scrollHeight: 2600,
+      scrollTop: 1250,
+      cards: [
+        {
+          id: 'm_long',
+          docTop: 0,
+          height: 2600,
+          blocks: [
+            { docTop: 20, height: 560 },
+            { docTop: 600, height: 580 },
+            { docTop: 1200, height: 240 }, // First visible sub-block at -50px
+            { docTop: 1460, height: 900 },
+          ],
+        },
+      ],
+    });
+    const mounted = mountStage(() => host, scope);
+    mounted.render();
+
+    // Scroll to 1250 inside long card (docTop=0): card offset=-1250, block #2 offset=-50.
+    host.scrollTop = 1250;
+    host.dispatchScroll();
+    expect(readMessageAnchor(scope)).toEqual({ id: 'm_long', offset: -1250, blockIndex: 2, blockOffset: -50 });
+
+    // Sub-block #2 disappears on re-render while card stays at docTop=0 -> stays at 1250 (no jump to 50).
+    host.setCards([
+      {
+        id: 'm_long',
+        docTop: 0,
+        height: 2600,
+        blocks: [
+          { docTop: 20, height: 560 },
+          { docTop: 600, height: 580 },
+        ],
+      },
+    ]);
+    mounted.render({ contentVersion: 2 });
+    expect(host.scrollTop).toBe(1250);
+
+    // Sub-block #2 becomes zero-height (hidden) while earlier content prepends +300px above card -> shifts to 1550.
+    host.scrollHeight = 2900;
+    host.setCards([
+      {
+        id: 'm_long',
+        docTop: 300,
+        height: 2600,
+        blocks: [
+          { docTop: 320, height: 560 },
+          { docTop: 900, height: 580 },
+          { docTop: 1500, height: 0 }, // hidden
+        ],
+      },
+    ]);
+    mounted.render({ contentVersion: 3 });
+    expect(host.scrollTop).toBe(1550);
+    mounted.unmount();
+  });
+
+  it('omits blockIndex when card top is inside viewport and falls back to card offset when sub-block is missing or zero-height', () => {
+    (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
+    (globalThis as { Element?: unknown }).Element = MockDomEl;
+
+    // Card top inside viewport -> anchor without blockIndex/blockOffset.
     const topVisibleScope = 'local:card-top-visible';
     const topVisibleHost = createMockHostWithSubBlocks({
       clientHeight: 900,
@@ -447,9 +516,9 @@ describe('@osmat/web Markdown preview pause & intra-message sub-block anchoring'
     expect(readMessageAnchor(topVisibleScope)).toEqual({ id: 'm_vis', offset: 20 });
     topVisibleMounted.unmount();
 
-    // Stored blockIndex out of bounds or hidden (offsetHeight === 0) falls back to card element.
+    // Stored blockIndex out of bounds or hidden (offsetHeight === 0) falls back to card element with card offset.
     const fallbackScope = 'local:missing-subblock-fallback';
-    saveScrollPosition(fallbackScope, 1200, 0, { id: 'm_card', offset: -100, blockIndex: 4 });
+    saveScrollPosition(fallbackScope, 1200, 0, { id: 'm_card', offset: -100, blockIndex: 4, blockOffset: -20 });
     const fallbackHost = createMockHostWithSubBlocks({
       clientHeight: 900,
       scrollHeight: 2600,
@@ -468,7 +537,7 @@ describe('@osmat/web Markdown preview pause & intra-message sub-block anchoring'
     });
     const fallbackMounted = mountStage(() => fallbackHost, fallbackScope);
     fallbackMounted.render();
-    // Card top is at 1350, target offset is -100 -> restoredTop = 1450 (falls back to card, not 0).
+    // Card top is at 1350, card target offset is -100 -> restoredTop = 1450 (uses card offset, not blockOffset).
     expect(fallbackHost.scrollTop).toBe(1450);
     fallbackMounted.unmount();
   });

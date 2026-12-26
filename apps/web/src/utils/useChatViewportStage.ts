@@ -48,16 +48,22 @@ function visibleMessage(host: HTMLElement) {
   for (const card of host.querySelectorAll<HTMLElement>('[data-message-id]')) {
     const rect = card.getBoundingClientRect();
     if (rect.height && rect.bottom > top && rect.top < bottom && card.dataset.messageId) {
+      const cardOffset = (rect.top - top) / zoom;
       if (rect.top < top && typeof card.querySelectorAll === 'function') {
         const blocks = card.querySelectorAll<HTMLElement>('.remote-md-content > *');
         for (let i = 0; i < blocks.length; i++) {
           const blockRect = blocks[i]!.getBoundingClientRect();
           if (blockRect.height && blockRect.bottom > top && blockRect.top < bottom) {
-            return { id: card.dataset.messageId, offset: (blockRect.top - top) / zoom, blockIndex: i };
+            return {
+              id: card.dataset.messageId,
+              offset: cardOffset,
+              blockIndex: i,
+              blockOffset: (blockRect.top - top) / zoom,
+            };
           }
         }
       }
-      return { id: card.dataset.messageId, offset: (rect.top - top) / zoom };
+      return { id: card.dataset.messageId, offset: cardOffset };
     }
   }
 }
@@ -114,12 +120,15 @@ export function useOsmatChatViewportStage({
       const anchor = readMessageAnchor(sessionScopeKey);
       const card = anchor && findMessageCard(host, anchor.id);
       if (anchor && card?.offsetHeight) {
-        const subBlock = anchor.blockIndex !== undefined && typeof card.querySelectorAll === 'function'
-          ? card.querySelectorAll<HTMLElement>('.remote-md-content > *')[anchor.blockIndex]
+        const hasSubAnchor = anchor.blockIndex !== undefined && Number.isFinite(anchor.blockOffset);
+        const subBlock = hasSubAnchor && typeof card.querySelectorAll === 'function'
+          ? card.querySelectorAll<HTMLElement>('.remote-md-content > *')[anchor.blockIndex!]
           : undefined;
-        const targetEl = subBlock?.offsetHeight ? subBlock : card;
+        const useSubBlock = Boolean(hasSubAnchor && subBlock?.offsetHeight);
+        const targetEl = useSubBlock ? subBlock! : card;
+        const targetOffset = useSubBlock ? anchor.blockOffset! : anchor.offset;
         const offset = targetEl.getBoundingClientRect().top - host.getBoundingClientRect().top;
-        const restoredTop = Math.max(0, top + offset / zoom - anchor.offset);
+        const restoredTop = Math.max(0, top + offset / zoom - targetOffset);
         saved = shrinkClamped && restoredTop >= maxTop - epsilon ? null : restoredTop;
       } else if (shrinkClamped && saved > maxTop && host.querySelector('[data-message-id]')) {
         saved = null;
