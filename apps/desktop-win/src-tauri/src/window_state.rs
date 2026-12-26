@@ -75,8 +75,8 @@ pub struct RevealPlan {
 
 pub fn plan_window_reveal(should_maximize: bool, activate_focus: bool) -> RevealPlan {
     RevealPlan {
-        maximize: should_maximize,
-        show: true,
+        maximize: should_maximize && activate_focus,
+        show: activate_focus,
         uncloak: true,
         focus: activate_focus,
     }

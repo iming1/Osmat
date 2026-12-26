@@ -287,6 +287,14 @@ fn pending_restore_maximized_guards_events_until_ui_thread_maximize_finishes() {
     tracker.seed(saved.clone());
     set_pending_restore_maximized(true);
 
+    // An unfocused reveal skips maximize/show and keeps PENDING_RESTORE_MAXIMIZED set.
+    let unfocused_plan = plan_window_reveal(is_pending_restore_maximized(), false);
+    assert!(!unfocused_plan.maximize && !unfocused_plan.show && unfocused_plan.uncloak);
+    if unfocused_plan.maximize {
+        set_pending_restore_maximized(false);
+    }
+    assert!(is_pending_restore_maximized());
+
     // Worker schedules reveal; UI thread peeks pending flag to plan maximize without clearing yet.
     let plan = plan_window_reveal(is_pending_restore_maximized(), true);
     assert!(plan.maximize);
@@ -375,7 +383,7 @@ fn reveal_plan_covers_all_maximized_and_focus_pairs() {
         plan_window_reveal(false, false),
         RevealPlan {
             maximize: false,
-            show: true,
+            show: false,
             uncloak: true,
             focus: false,
         }
@@ -392,8 +400,8 @@ fn reveal_plan_covers_all_maximized_and_focus_pairs() {
     assert_eq!(
         plan_window_reveal(true, false),
         RevealPlan {
-            maximize: true,
-            show: true,
+            maximize: false,
+            show: false,
             uncloak: true,
             focus: false,
         }
