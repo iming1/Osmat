@@ -556,6 +556,10 @@ export async function handleEmbeddedAgentHubRoute(
           : { signal };
         const proxied = await agentHubClient.proxyJson('GET', `${safePath}${forwardSearch}`, undefined, proxyOpts);
         if (signal.aborted) return true;
+        if (proxied.status === 499) {
+          if (!res.writableEnded && !res.destroyed) sendJson(res, proxied.status, proxied.body);
+          return true;
+        }
         const enriched = await localDirect.enrichRemoteSessionsResponse(proxied.status, proxied.body, false, proxied.retryAfterMs);
         if (!res.writableEnded && !res.destroyed && !signal.aborted) {
           sendJson(
@@ -590,6 +594,10 @@ export async function handleEmbeddedAgentHubRoute(
           ...(localMatches ? [localDirect.fetchLiveSnapshot().catch(() => null)] : []),
         ]);
         if (signal.aborted) return true;
+        if (proxied.status === 499) {
+          if (!res.writableEnded && !res.destroyed) sendJson(res, proxied.status, proxied.body);
+          return true;
+        }
         const retryAfterMs = 'retryAfterMs' in proxied ? proxied.retryAfterMs : undefined;
         const enriched = await localDirect.enrichRemoteRunnerHelloResponse(
           targetRunnerId, proxied.status, proxied.body, osmatModels, isSyntheticLocal, retryAfterMs,
@@ -716,7 +724,7 @@ export async function handleEmbeddedAgentHubRoute(
             ? { timeoutMs: LOCAL_FALLBACK_CLOUD_TIMEOUT_MS, maxRetries: 0, signal }
             : { signal },
         );
-        const useEmptyFallback = Boolean(emptyLocalFallback && !proxied.ok && proxied.status !== 401 && proxied.status !== 403);
+        const useEmptyFallback = Boolean(emptyLocalFallback && !proxied.ok && proxied.status !== 401 && proxied.status !== 403 && proxied.status !== 499);
         const degradationMeta = useEmptyFallback
           ? buildGatewayDegradationMeta(proxied.status, proxied.body, false, proxied.retryAfterMs)
           : null;

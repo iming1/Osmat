@@ -104,7 +104,8 @@ export class AgentHubGatewayClient {
     this.fetchImpl = fetchImpl ?? fetch;
   }
 
-  private resetSessionState(): void {
+  public resetSessionState(supersedeLogin = false): void {
+    if (supersedeLogin) this.loginSequence += 1;
     this.accountEpoch += 1;
     const prevAbort = this.sessionAbort;
     this.sessionAbort = new AbortController();
@@ -489,8 +490,7 @@ export class AgentHubGatewayClient {
   }
 
   public logout(): void {
-    this.loginSequence += 1;
-    this.resetSessionState();
+    this.resetSessionState(true);
     this.productStore.updateSettings({ agentHubToken: '', agentHubCookie: '' });
   }
 
