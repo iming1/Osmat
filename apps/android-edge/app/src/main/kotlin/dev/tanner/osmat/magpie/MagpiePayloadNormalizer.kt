@@ -753,4 +753,25 @@ internal object MagpiePayloadNormalizer {
             put(key, value)
         }
     }
+
+    fun clientAbortedResult(): MagpieCloudGatewayClient.GatewayCallResult = MagpieCloudGatewayClient.GatewayCallResult(
+        ok = false,
+        status = 499,
+        bodyJson = """{"ok":false,"error":"CLIENT_ABORTED","code":"CLIENT_ABORTED","message":"Request cancelled by caller."}""",
+        errorCode = "CLIENT_ABORTED",
+    )
+
+    fun isLocalLanOrTailnetHost(host: String): Boolean {
+        val h = host.trim('[', ']').lowercase()
+        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.endsWith(".ts.net") || h.endsWith(".local")) {
+            return true
+        }
+        val parts = h.split('.')
+        if (parts.size != 4) return false
+        val nums = parts.map { it.toIntOrNull() ?: return false }
+        if (nums.any { it < 0 || it > 255 }) return false
+        val a = nums[0]
+        val b = nums[1]
+        return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
+    }
 }

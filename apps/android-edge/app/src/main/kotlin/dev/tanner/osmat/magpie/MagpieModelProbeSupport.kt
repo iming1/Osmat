@@ -215,4 +215,47 @@ internal object MagpieModelProbeSupport {
         }
         return "模型接口地址格式无效，请输入完整的 https:// 接口地址。"
     }
+
+    fun extractErrorCode(json: Json, raw: String): String? {
+        val obj = json.parseObjectOrNull(raw) ?: return null
+        val errEl = obj["error"]
+        val nested = errEl.objOrNull()?.get("code").strOrNull()
+        if (!nested.isNullOrBlank()) return nested
+        return obj["code"].strOrNull() ?: errEl.strOrNull()
+    }
+
+    fun invalidEndpointResult(rawUrl: String): MagpieCloudGatewayClient.GatewayCallResult {
+        val notConfigured = rawUrl.isBlank()
+        val code = if (notConfigured) "MAGPIE_NOT_CONFIGURED" else "MAGPIE_INVALID_OR_INSECURE_URL"
+        return MagpieCloudGatewayClient.GatewayCallResult(
+            ok = false,
+            status = if (notConfigured) 503 else 400,
+            bodyJson = buildJsonObject {
+                put("ok", false)
+                put("error", code)
+                put("code", code)
+                put("message", "Configure a valid HTTPS (or LAN/Tailnet HTTP) Magpie Gateway URL.")
+            }.toString(),
+            errorCode = code,
+        )
+    }
+
+    fun mapNetworkExceptionResult(err: Exception, baseUrl: String): MagpieCloudGatewayClient.GatewayCallResult {
+        val (errCode, msg) = when (err) {
+            is java.net.UnknownHostException -> "UPSTREAM_DNS_ERROR" to "无法解析模型网关域名（${err.message ?: baseUrl}），请检查接口地址是否拼写正确。"
+            is java.net.SocketTimeoutException -> "UPSTREAM_TIMEOUT" to "连接模型网关超时，请检查网络或代理设置。"
+            is java.net.ConnectException -> "UPSTREAM_CONNECTION_REFUSED" to "无法连接到模型网关（${err.message ?: "连接被拒绝"}），请确认目标服务已启动。"
+            else -> "MAGPIE_GATEWAY_UNREACHABLE" to (err.message ?: "Magpie gateway request failed")
+        }
+        return MagpieCloudGatewayClient.GatewayCallResult(
+            ok = false,
+            status = 502,
+            bodyJson = buildJsonObject {
+                put("ok", false)
+                put("error", errCode)
+                put("message", msg)
+            }.toString(),
+            errorCode = errCode,
+        )
+    }
 }
