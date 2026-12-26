@@ -66,7 +66,7 @@ export function projectActiveBranchEntries(
   chain.reverse();
 
   const head = chain[0];
-  if (head && !hasNonEmptyParentId(head)) {
+  if (head && !hasNonEmptyParentId(head) && !(hasTreeLinks && head.kind === 'user' && chain.length > 1)) {
     const headIdx = entries.findIndex((e) => e.id === head.id);
     if (headIdx > 0) {
       const prefix = entries.slice(0, headIdx);
@@ -79,6 +79,62 @@ export function projectActiveBranchEntries(
     }
   }
   return chain;
+}
+
+/**
+ * Resolves the effective `branchParentId` for forking before `targetEntryId`.
+ * Returns the entry's own `parentId` when non-empty; for legacy flat entries with unset
+ * `parentId`, projects the active branch and returns the immediately preceding entry ID
+ * (or `null` when at index 0 or not on the active branch).
+ */
+export function resolveBranchParentIdForEntry(
+  entries: readonly SessionTreeEntry[],
+  targetEntryId: string,
+  activeLeafId?: string | null,
+): string | null {
+  const targetId = targetEntryId.trim();
+  if (!targetId || entries.length === 0) return null;
+  const target = entries.find((e) => e.id === targetId);
+  if (!target) return null;
+  if (hasNonEmptyParentId(target)) return target.parentId!.trim();
+  const branch = projectActiveBranchEntries(entries, activeLeafId);
+  const branchIdx = branch.findIndex((e) => e.id === targetId);
+  return branchIdx > 0 ? branch[branchIdx - 1]!.id : null;
+}
+
+/**
+ * Materializes linear `parentId` links for a leading legacy flat run (consecutive entries
+ * with unset `parentId` that include at least one non-user entry). Keeps `entries[0].parentId`
+ * as `null`, links each flat entry `i > 0` to `entries[i - 1].id`, and returns the original
+ * array reference unchanged when no legacy flat run exists.
+ */
+export function normalizeLegacyFlatEntryParents(entries: SessionTreeEntry[]): SessionTreeEntry[];
+export function normalizeLegacyFlatEntryParents(entries: readonly SessionTreeEntry[]): readonly SessionTreeEntry[];
+export function normalizeLegacyFlatEntryParents(
+  entries: readonly SessionTreeEntry[],
+): readonly SessionTreeEntry[] {
+  let flatRunLen = 0;
+  while (flatRunLen < entries.length && !hasNonEmptyParentId(entries[flatRunLen]!)) {
+    flatRunLen += 1;
+  }
+  if (flatRunLen < 2) return entries;
+  let hasNonUserInFlatRun = false;
+  for (let i = 0; i < flatRunLen; i += 1) {
+    if (entries[i]!.kind !== 'user') {
+      hasNonUserInFlatRun = true;
+      break;
+    }
+  }
+  if (!hasNonUserInFlatRun) return entries;
+
+  const next = entries.slice();
+  if (next[0]!.parentId !== null) {
+    next[0] = { ...next[0]!, parentId: null };
+  }
+  for (let i = 1; i < flatRunLen; i += 1) {
+    next[i] = { ...next[i]!, parentId: next[i - 1]!.id };
+  }
+  return next;
 }
 
 /**
