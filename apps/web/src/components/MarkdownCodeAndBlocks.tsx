@@ -566,9 +566,13 @@ export const MarkdownBlockItem = memo(function MarkdownBlockItem({
   const displayMathBody = extractDisplayMathBody(trimmed);
   if (displayMathBody) {
     return (
-      <div className="md-math-block-wrap">
+      <ScrollableCodeRegion
+        as="div"
+        className="md-math-block-wrap"
+        aria-label={locale === 'en' ? 'Math formula' : '数学公式'}
+      >
         <MathFormula tex={displayMathBody} display />
-      </div>
+      </ScrollableCodeRegion>
     );
   }
 

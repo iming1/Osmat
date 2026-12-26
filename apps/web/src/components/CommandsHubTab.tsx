@@ -20,6 +20,7 @@ import {
 } from './Icons';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { registerOverlayBackHandler } from './Primitives';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export interface CommandsHubTabProps {
   store: OsmatProductStore;
@@ -327,8 +328,9 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
             {selectedCommand.description ? (
               <p className="muted-text" style={{ margin: 0, fontSize: '0.84375rem' }}>{selectedCommand.description}</p>
             ) : null}
-            <pre
+            <ScrollableCodeRegion
               className="stat-tile mono"
+              aria-label={isEn ? 'Command template preview' : '命令模板预览'}
               style={{
                 margin: 0,
                 whiteSpace: 'pre-wrap',
@@ -339,7 +341,7 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
               }}
             >
               {selectedCommand.body}
-            </pre>
+            </ScrollableCodeRegion>
             {editError ? (
               <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.78125rem', color: 'var(--danger-ink)' }}>
                 <IconAlertFence size={14} /><span>{editError}</span>
