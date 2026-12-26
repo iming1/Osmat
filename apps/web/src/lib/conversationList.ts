@@ -5,6 +5,7 @@ import {
   type AgentHubSidebarItem,
 } from './agenthubSessionTree';
 import { subItemMatchesQuery } from './agenthubSubagentTree';
+import { canonicalPathKey, normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
 
 export const LOCAL_DEVICE = 'local:';
 
@@ -32,12 +33,13 @@ export function groupClusterTasks(items: readonly Conversation[]): (Conversation
   const groups = new Map<string, ClusterGroup>();
   const entries: (Conversation | ClusterGroup)[] = [];
   for (const item of items) {
+    const normalizedPath = normalizeReadableWorkspacePath(item.workspacePath);
     if (item.kind === 'local' || item.normalizedAgent !== 'antigravity' || item.parentProviderSessionId ||
-        item.childItems?.length || !item.workspacePath || item.workspacePath === '.' || !/^Cluster:\s+\S/i.test(item.title)) {
+        item.childItems?.length || !normalizedPath || normalizedPath === '.' || !/^Cluster:\s+\S/i.test(item.title)) {
       entries.push(item);
       continue;
     }
-    const key = JSON.stringify(['cluster', item.runnerId, item.workspacePath]);
+    const key = JSON.stringify(['cluster', item.runnerId, canonicalPathKey(normalizedPath)]);
     const group = groups.get(key);
     if (group) group.members.push(item);
     else {

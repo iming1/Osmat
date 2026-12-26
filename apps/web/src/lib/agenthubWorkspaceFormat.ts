@@ -114,7 +114,7 @@ export function isSyntheticTempWorkspace(wireId: string, readablePath: string): 
   return false;
 }
 
-function canonicalPathKey(normalizedPath: string): string {
+export function canonicalPathKey(normalizedPath: string): string {
   if (/^[A-Za-z]:\//.test(normalizedPath) || normalizedPath.startsWith('~/')) {
     return normalizedPath.toLowerCase();
   }
