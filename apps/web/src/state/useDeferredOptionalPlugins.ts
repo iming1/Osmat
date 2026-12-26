@@ -50,6 +50,12 @@ export function useDeferredOptionalPlugins({
     (runtimeRequested || primaryStage === 'dovet' || primaryStage === 'magpie' || settingsOpen);
 
   useEffect(() => {
+    if (shouldMountPluginRuntimes) return;
+    setLiveMagpiePlugin(null);
+    setLiveDovetPlugin(null);
+  }, [shouldMountPluginRuntimes]);
+
+  useEffect(() => {
     if (!canLoadOptionalPlugins || runtimeRequested) return;
     const timer = window.setTimeout(() => setRuntimeRequested(true), 120);
     return () => window.clearTimeout(timer);
@@ -70,8 +76,8 @@ export function useDeferredOptionalPlugins({
   }, [prefsRef]);
 
   return {
-    magpiePlugin: liveMagpiePlugin ?? dormantMagpiePlugin,
-    dovetPlugin: liveDovetPlugin ?? dormantDovetPlugin,
+    magpiePlugin: shouldMountPluginRuntimes ? (liveMagpiePlugin ?? dormantMagpiePlugin) : dormantMagpiePlugin,
+    dovetPlugin: shouldMountPluginRuntimes ? (liveDovetPlugin ?? dormantDovetPlugin) : dormantDovetPlugin,
     shouldMountPluginRuntimes,
     setLiveMagpiePlugin,
     setLiveDovetPlugin,
