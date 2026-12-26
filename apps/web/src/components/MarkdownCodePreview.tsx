@@ -8,6 +8,7 @@
  */
 import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useI18n } from '../i18n/messages';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export type CodePreviewKind = 'mermaid' | 'svg' | 'html';
 
@@ -339,9 +340,9 @@ function MermaidPreview({ code, fallbackCode }: { code: string; fallbackCode: Re
   }
 
   return (
-    <div
+    <ScrollableCodeRegion
+      as="div"
       className="md-code-preview md-code-preview-mermaid"
-      role="region"
       aria-label={locale === 'en' ? 'Mermaid diagram preview' : 'Mermaid 图表预览'}
       // Mermaid is initialized with `securityLevel: 'strict'`.
       dangerouslySetInnerHTML={{ __html: state.svg }}
@@ -370,9 +371,9 @@ function SvgPreview({ code, fallbackCode }: { code: string; fallbackCode: ReactN
   }
 
   return (
-    <div
+    <ScrollableCodeRegion
+      as="div"
       className="md-code-preview md-code-preview-svg"
-      role="region"
       aria-label={locale === 'en' ? 'SVG graphic preview' : 'SVG 图形预览'}
       // Sanitized via strict DOM tag/attribute/URL allowlist in `sanitizeSvgMarkup`.
       dangerouslySetInnerHTML={{ __html: sanitized }}
