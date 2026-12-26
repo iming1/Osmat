@@ -9,6 +9,7 @@ import { isCodexGoalCommand } from '../lib/agentSlashCommands';
 import { useSlashCommands } from '../state/productCommandsApi';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
 import {
+  canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
   formatQuotedPrompt,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
@@ -190,7 +191,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   const queueHeadPaused = queued[0]?.state === 'failed';
   const bufferedText = bufferedPayload?.command.text ?? '';
   const bufferedGoal = canSendGoalNow && isCodexGoalCommand(bufferedText);
-  const bufferedAllowSteerNow = !bufferedGoal && canSteer && !bufferedText.startsWith('/');
+  const bufferedAllowSteerNow = canSteerRemoteDraft({ canSteer, prompt: bufferedText, isGoal: bufferedGoal });
   const canRetryHeadDirectNow = selectedIndex === 0 && canRetryQueueHeadNow;
   const canRetryDirectNow = bufferedGoal || canRetryHeadDirectNow || bufferedAllowSteerNow;
   const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !canRetryDirectNow && queued.length > 1;
@@ -272,7 +273,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   }, [activeDraftScopeKey, addQuote, agentHub.queue, clearSharedDraft, draftHandoffRef, sessionScopeKey]);
 
   const handleComposerSubmit = useCallback(
-    async (payload: AgentHubComposerSubmitPayload, queue = true) => {
+    async (payload: AgentHubComposerSubmitPayload, queue = true, wasSlashCommand = false) => {
       const original = draftRef.current;
       const capturedScopeKey = sessionScopeKey;
       if (inFlightSubmitScopes.has(capturedScopeKey)) return;
@@ -308,7 +309,13 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         ? payload
         : { ...payload, prompt: mergedPrompt };
       const goal = canSendGoalNow && isCodexGoalCommand(nextPayload.prompt);
-      const allowSteerNow = !goal && canSteer && !queue && !nextPayload.prompt.startsWith('/');
+      const allowSteerNow = canSteerRemoteDraft({
+        canSteer,
+        prompt: nextPayload.prompt,
+        isGoal: goal,
+        queueIntent: queue,
+        wasSlashCommand,
+      });
       if (desktopOccupied || (!goal && !canDeliverNow && !allowSteerNow && !canEnqueuePrompt)) {
         if (writeBlockedReason) agentHub.pushToast?.(writeBlockedReason);
         return;
@@ -317,7 +324,9 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       inFlightSubmitScopes.add(capturedScopeKey);
       let accepted = false;
       try {
-        accepted = defer ? await agentHub.queue.enqueue(nextPayload) : await onDispatchPayload(nextPayload, !goal && canSteer);
+        accepted = defer
+          ? await agentHub.queue.enqueue(nextPayload)
+          : await onDispatchPayload(nextPayload, !goal && allowSteerNow);
       } finally {
         inFlightSubmitScopes.delete(capturedScopeKey);
       }
@@ -419,7 +428,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         : {}),
     };
     const goal = canSendGoalNow && isCodexGoalCommand(payload.prompt);
-    const allowSteerNow = !goal && canSteer && !payload.prompt.startsWith('/');
+    const allowSteerNow = canSteerRemoteDraft({ canSteer, prompt: payload.prompt, isGoal: goal });
     const canDirectNow = goal || (selectedIndex === 0 && canRetryQueueHeadNow) || allowSteerNow;
     if (!canDirectNow && queued.length > 1) {
       agentHub.pushToast?.(fifoRetryBlockedReason);
