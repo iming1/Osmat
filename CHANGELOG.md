@@ -6,6 +6,7 @@
 
 ## [Unreleased]
 
+- 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 - 修复从 Markdown 表格上竖滑时会话卡住的问题。手机长表随正文展开，宽表可横滑，桌面长表滚到边缘后可继续滚动会话。远程会话的接管状态、工作区和操作紧凑排列在标题下方，与正文分隔。
 
 [本批 PR 的审查与验证记录](docs/PR-REVIEW-2026-12-26.md)
