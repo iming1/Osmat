@@ -97,7 +97,7 @@ export async function probeArbiterFile(
   providedHash = '',
 ) {
   try {
-    const { absPath, relPath } = resolveJailedWorkspacePath(realpathSync(root), path, dataDirCtx);
+    const { absPath, relPath } = resolveJailedWorkspacePath(realpathSync.native(root), path, dataDirCtx);
     const info = await stat(absPath).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') return null;
       throw err;
@@ -142,7 +142,7 @@ export class ArbiterWorkspaceOps implements WorkspaceOperations {
 
   private resolveLockRelPath(rawPath: string): string {
     try {
-      return resolveJailedWorkspacePath(realpathSync(this.rootDir), rawPath, this.inner.protectedDataDirCtx).relPath;
+      return resolveJailedWorkspacePath(this.rootDir, rawPath, this.inner.protectedDataDirCtx).relPath;
     } catch {
       return rawPath;
     }
@@ -412,10 +412,10 @@ function normalizeShellCwd(rootDir: string, rawCwd?: string): string | undefined
   if (!trimmed) return undefined;
   if (isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
     try {
-      const base = realpathSync(rootDir);
+      const base = realpathSync.native(rootDir);
       let target = resolve(trimmed);
       try {
-        target = realpathSync(target);
+        target = realpathSync.native(target);
       } catch {
         /* non-existent subdir */
       }

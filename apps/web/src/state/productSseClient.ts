@@ -443,7 +443,8 @@ export function normalizeIncomingFrame(
       approved: Boolean(raw.approved),
     });
   } else if (type === 'steer_applied') {
-    emit({ type: 'steer_applied', runId, sessionId, turn, messages: Array.isArray(raw.messages) ? raw.messages.map(String) : [] });
+    const steerIds = Array.isArray(raw.steerIds) ? raw.steerIds.filter((id): id is string => typeof id === 'string') : [];
+    emit({ type: 'steer_applied', runId, sessionId, turn, steerIds, messages: Array.isArray(raw.messages) ? raw.messages.map(String) : [] });
   } else if (type === 'dag_update' && Array.isArray(raw.nodes)) {
     emit({ type: 'dag_update', runId, sessionId, nodes: raw.nodes as DagNodeState[] });
   } else if (type === 'run_done') {
@@ -663,16 +664,18 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
   throw streamErr ?? new Error('SSE stream ended before completion');
 }
 
-export async function steerActiveProductRun(baseUrl: string, mode: ConnectionRuntimeMode, runId: string, text: string, images?: WireImageAttachment[]): Promise<boolean> {
+export async function steerActiveProductRun(
+  baseUrl: string, mode: ConnectionRuntimeMode, runId: string, text: string, images?: WireImageAttachment[], steerId?: string,
+): Promise<boolean | undefined> {
   if (mode !== 'server-hub' && mode !== 'android-standalone') return false;
   const url = `${baseUrl}/v1/runs/${encodeURIComponent(runId)}/steer`;
   try {
     const res = await fetchWithLoopbackTokenRetry(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(18_000),
-      body: JSON.stringify({ message: text, images }),
+      body: JSON.stringify({ message: text, images, steerId }),
     });
-    return res.ok;
-  } catch { return false; }
+    return res.status >= 500 ? undefined : res.ok;
+  } catch { return undefined; } // Delivery is unknown. Wait for the stream receipt instead of retrying.
 }
 
 export async function abortActiveProductRun(baseUrl: string, mode: ConnectionRuntimeMode, runId: string): Promise<boolean> {

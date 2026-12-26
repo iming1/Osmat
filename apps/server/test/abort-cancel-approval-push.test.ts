@@ -8,19 +8,21 @@ import { ProductStore } from '../src/product-store.js';
 import { createDetachedRunEventSink } from '../src/product-run-stream.js';
 import type { FcmPushManager, FcmPushPayload } from '../src/fcm-push.js';
 
-const tempDirs: string[] = [];
+const stores = new Map<string, ProductStore>();
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  for (const [dir, store] of stores) {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
+  stores.clear();
 });
 
 function createTestHarness() {
   const dir = mkdtempSync(join(tmpdir(), 'osmat-abort-push-'));
-  tempDirs.push(dir);
   const store = new OsmatHubStore();
   const productStore = new ProductStore({ dataDir: dir, workspaceRoot: dir });
+  stores.set(dir, productStore);
   productStore.updateSettings({ fcmEnabled: true, notificationsEnabled: true });
 
   const sentNotifications: FcmPushPayload[] = [];

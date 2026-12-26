@@ -73,7 +73,7 @@ describe('@osmat/server Magpie discovery cache (per-store, positive-only)', () =
       expect(await run.text()).not.toContain('run_error');
       expect(usedModels[0]).toBe('openai/gpt-live');
     } finally {
-      await srv.close();
+      await srv.shutdown();
       rmSync(dir, { recursive: true, force: true });
     }
   });

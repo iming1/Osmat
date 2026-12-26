@@ -115,18 +115,22 @@ class GatewayStreamHubCursorResetTest {
                         runCatching {
                             writeGetRequest(socket, port, path, extraHeaders)
                             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+                            var frameId: Long? = null
                             while (true) {
                                 val line = reader.readLine() ?: break
                                 if (line.startsWith(": connected")) {
                                     connectedLatch.countDown()
                                 } else if (line.startsWith("id: ")) {
-                                    val id = line.removePrefix("id: ").trim().toLongOrNull()
+                                    frameId = line.removePrefix("id: ").trim().toLongOrNull()
+                                } else if (line.startsWith("event: ")) {
+                                    receivedEvents.add(line.removePrefix("event: ").trim())
+                                } else if (line.isEmpty()) {
+                                    val id = frameId
+                                    frameId = null
                                     if (id != null && id > baseSeq) {
                                         receivedIds.add(id)
                                         deliveredLatch.countDown()
                                     }
-                                } else if (line.startsWith("event: ")) {
-                                    receivedEvents.add(line.removePrefix("event: ").trim())
                                 }
                             }
                         }

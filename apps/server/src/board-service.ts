@@ -59,8 +59,7 @@ export class BoardService {
     if (typeof parallel !== 'number' || !Number.isInteger(parallel) || parallel < 0 || parallel > MAX_CONCURRENT_RUNS) {
       throw new BoardError(`parallel 须为 0 到 ${MAX_CONCURRENT_RUNS} 的整数。`);
     }
-    this.board.parallel = parallel;
-    this.save();
+    this.save({ ...this.board, parallel });
     this.tick();
   }
 
@@ -71,24 +70,22 @@ export class BoardService {
     const cards = inputs.map((input) => this.validate({
       id: `card_${randomUUID().slice(0, 8)}`, title: '', body: '', workspacePath: '', column: 'todo', createdAt: stamp, updatedAt: stamp,
     }, input));
-    this.board.cards.push(...cards);
-    this.save();
+    this.save({ ...this.board, cards: [...this.board.cards, ...cards] });
     this.tick();
-    return cards.map((card) => this.view(card));
+    return cards.map((card) => this.view(this.require(card.id)));
   }
 
   update(id: string, input: Record<string, unknown>): BoardCard {
     const card = this.require(id);
     if (card.column === 'doing') throw new BoardError('这张卡片正在运行，请等它停下再修改。');
-    Object.assign(card, this.validate(card, input), { updatedAt: this.stamp() });
-    this.save();
-    return this.view(card);
+    const updated = { ...this.validate(card, input), updatedAt: this.stamp() };
+    this.save({ ...this.board, cards: this.board.cards.map((item) => item === card ? updated : item) });
+    return this.view(updated);
   }
 
   remove(id: string): void {
     const card = this.require(id);
-    this.board.cards = this.board.cards.filter((item) => item !== card);
-    this.save();
+    this.save({ ...this.board, cards: this.board.cards.filter((item) => item !== card) });
     if (card.column === 'doing' && card.sessionId) this.host.abort(card.sessionId);
   }
 
@@ -98,11 +95,10 @@ export class BoardService {
     if (!BOARD_COLUMNS.includes(column as BoardColumn)) throw new BoardError(`column 须为 ${BOARD_COLUMNS.join('、')} 之一。`);
     if (column === card.column) return this.view(card);
     if (column === 'doing') return this.run(id);
-    const wasDoing = card.column === 'doing';
-    this.place(card, column as BoardColumn);
-    this.save();
-    if (wasDoing && card.sessionId) this.host.abort(card.sessionId);
-    return this.view(card);
+    const moved = this.moved(card, column as BoardColumn);
+    this.save(this.withCardLast(moved));
+    if (card.column === 'doing' && card.sessionId) this.host.abort(card.sessionId);
+    return this.view(moved);
   }
 
   /** Starts a card, or continues its conversation with `followUp`. */
@@ -113,8 +109,7 @@ export class BoardService {
     if (card.column === 'doing' || this.isBusy(card)) throw new BoardError('这张卡片正在运行。');
     if (this.active.size >= MAX_CONCURRENT_RUNS) throw new BoardError(`已有 ${MAX_CONCURRENT_RUNS} 张卡片在运行，请稍后再试。`);
     this.launch(card, text);
-    this.save();
-    return this.view(card);
+    return this.view(this.require(id));
   }
 
   tick(): void {
@@ -125,18 +120,23 @@ export class BoardService {
       // The user can also work in the card's conversation directly; the card follows it.
       const column = this.host.sessionState(card.sessionId) === 'idle' ? 'review' : 'doing';
       if (column === card.column) continue;
-      this.place(card, column);
-      if (column === 'doing') delete card.lastReply;
+      const moved = this.moved(card, column);
+      if (column === 'doing') delete moved.lastReply;
+      this.board = this.withCardLast(moved);
       changed = true;
     }
+    if (changed) this.saveInBackground();
     const doing = () => this.board.cards.filter((card) => card.column === 'doing').length;
     while (doing() < this.board.parallel && this.active.size < MAX_CONCURRENT_RUNS) {
       const next = this.board.cards.find((card) => card.column === 'todo' && !this.isBusy(card));
       if (!next) break;
-      this.launch(next);
-      changed = true;
+      try {
+        this.launch(next);
+      } catch (err) {
+        console.error('[osmat-hub] board.json could not be saved', err);
+        break;
+      }
     }
-    if (changed) this.saveInBackground();
   }
 
   /** Starting a run in a busy conversation would end the one the user has there. */
@@ -144,21 +144,25 @@ export class BoardService {
     return this.active.has(card.id) || Boolean(card.sessionId && this.host.sessionState(card.sessionId) !== 'idle');
   }
 
-  private launch(card: BoardCard, followUp?: string): void {
-    this.place(card, 'doing');
+  private launch(source: BoardCard, followUp?: string): void {
+    const card = this.moved(source, 'doing');
     delete card.lastReply;
     if (card.sessionId && !this.host.sessionExists(card.sessionId)) delete card.sessionId;
-    const runId = `card_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    this.active.set(card.id, runId);
     // Without a conversation to continue, the run has not seen the card yet.
     const task = followUp && card.sessionId && this.host.sessionStarted(card.sessionId) ? [followUp] : [card.title, card.body, followUp];
+    this.save(this.withCardLast(card));
+    const runId = `card_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    this.active.set(card.id, runId);
     void this.execute(card, runId, task.filter(Boolean).join('\n\n'));
   }
 
   private async execute(card: BoardCard, runId: string, prompt: string): Promise<void> {
     let result: HeadlessRunResult;
     try {
-      card.sessionId ??= this.host.createSession(card);
+      if (!card.sessionId) {
+        card.sessionId = this.host.createSession(card);
+        this.save();
+      }
       result = await this.host.run(card, runId, prompt);
     } catch (err) {
       result = { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -166,27 +170,26 @@ export class BoardService {
     if (this.disposed) return;
     this.active.delete(card.id);
     // Moved out of `doing` means the user stopped it; a replaced run leaves the card following the newer one.
-    if (this.columnOf(card) === 'doing' && !result.superseded) {
+    if (this.board.cards.includes(card) && !result.superseded) {
       // A failed card waits in review: back in `todo`, automatic runs would start it again and again.
-      this.place(card, 'review');
-      if (result.ok) card.lastReply = (result.reply ?? '').slice(0, 2_000);
-      else card.error = result.error ?? '运行失败。';
+      const reviewed = this.moved(card, 'review');
+      if (result.ok) reviewed.lastReply = (result.reply ?? '').slice(0, 2_000);
+      else reviewed.error = result.error ?? '运行失败。';
+      this.board = this.withCardLast(reviewed);
     }
     this.saveInBackground();
     this.tick();
   }
 
-  private columnOf(card: BoardCard): BoardColumn {
-    return card.column;
+  private moved(card: BoardCard, column: BoardColumn): BoardCard {
+    const moved = { ...card, column, updatedAt: this.stamp() };
+    delete moved.error;
+    return moved;
   }
 
   /** The target column lists the most recent arrival last. */
-  private place(card: BoardCard, column: BoardColumn): void {
-    card.column = column;
-    card.updatedAt = this.stamp();
-    delete card.error;
-    if (!this.board.cards.includes(card)) return;
-    this.board.cards = [...this.board.cards.filter((item) => item !== card), card];
+  private withCardLast(card: BoardCard): TaskBoard {
+    return { ...this.board, cards: [...this.board.cards.filter((item) => item.id !== card.id), card] };
   }
 
   private validate(base: BoardCard, input: Record<string, unknown>): BoardCard {
@@ -244,7 +247,8 @@ export class BoardService {
     }
   }
 
-  private save(): void {
-    if (this.filePath) writeAtomicUtf8Sync(this.filePath, `${JSON.stringify(this.board, null, 2)}\n`);
+  private save(board = this.board): void {
+    if (this.filePath) writeAtomicUtf8Sync(this.filePath, `${JSON.stringify(board, null, 2)}\n`);
+    this.board = board;
   }
 }

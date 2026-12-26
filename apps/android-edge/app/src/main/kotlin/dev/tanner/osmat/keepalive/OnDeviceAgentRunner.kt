@@ -70,6 +70,7 @@ class OnDeviceAgentRunner(
         val thresholdPct: Int = 78,
         val keepRecentTurns: Int = 2,
         val initialSessionEpoch: Long? = null,
+        val persistModel: Boolean = true,
     )
 
     class AgentRunControl(
@@ -129,7 +130,9 @@ class OnDeviceAgentRunner(
         val resolvedApiKey = params.apiKey?.trim()?.takeIf {
             it.isNotEmpty() && !LoopbackHttpSupport.isMaskedSecretPlaceholder(it)
         } ?: if (canReuseStoredKey) storedCfg.apiKey else ""
-        val resolvedModel = params.modelId?.trim()?.takeIf { it.isNotEmpty() } ?: storedCfg.defaultModel
+        val resolvedModel = params.modelId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: configStore.getSession(params.sessionId)?.modelId?.takeIf { it.isNotBlank() }
+            ?: storedCfg.defaultModel
         val resolvedProtocol = PhoneDirectWireClient.WireProtocol.resolveEffectiveProtocol(
             params.wireProtocol?.takeIf { it.isNotBlank() } ?: if (canReuseStoredKey) storedCfg.wireProtocol else null,
             resolvedBaseUrl,
@@ -224,7 +227,8 @@ class OnDeviceAgentRunner(
             val batch = pendingPersist.toList()
             val result = runCatching {
                 configStore.appendStructuredMessages(
-                    sessionId = params.sessionId, modelId = resolvedModel, newMessages = batch,
+                    // An empty override keeps the session's current model under the store's write lock.
+                    sessionId = params.sessionId, modelId = if (params.persistModel) resolvedModel else "", newMessages = batch,
                     todos = OnDeviceAgentHelpers.toStoredTodos(currentTodos), titleHint = effectivePrompt,
                     activeAccount = activeAgentHubAccount(),
                     expectedEpoch = sessionEpoch,
@@ -363,7 +367,7 @@ class OnDeviceAgentRunner(
             for (message in msgs) {
                 latestUserPrompt = message.content
                 steerSeq += 1
-                conversation.add(message)
+                conversation.add(message.copy(steerId = null))
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(
                     "user", message.content, System.currentTimeMillis(), entryId = "${params.runId}_s$steerSeq", imageCount = message.images.size, dreamEligible = useDreams,
                 ))
@@ -371,6 +375,7 @@ class OnDeviceAgentRunner(
             emit("steer_applied", buildJsonObject {
                 put("type", "steer_applied"); put("runId", params.runId); put("sessionId", params.sessionId); put("turn", turn)
                 put("messages", buildJsonArray { msgs.forEach { add(JsonPrimitive(it.content)) } })
+                put("steerIds", buildJsonArray { msgs.mapNotNull { it.steerId }.forEach { add(JsonPrimitive(it)) } })
             })
         }
 
@@ -472,7 +477,7 @@ class OnDeviceAgentRunner(
                 }
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(
                     role = "assistant", content = turnOutcome.text, timestampMs = System.currentTimeMillis(),
-                    entryId = assistantEntryId, thinking = turnOutcome.thinking,
+                    entryId = assistantEntryId, modelId = resolvedModel, thinking = turnOutcome.thinking,
                     thinkingBlocks = turnOutcome.thinkingBlocks.map { SecureConfigStore.StoredThinkingBlock(it.thinking, it.signature, it.redactedData) },
                     reasoningContent = turnOutcome.reasoningContent,
                     toolCalls = normalizedCalls.map {

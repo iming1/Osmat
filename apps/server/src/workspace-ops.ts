@@ -121,7 +121,8 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
 
   constructor(rootDir: string, options?: { dataDir?: string | null }) {
     mkdirSync(rootDir, { recursive: true });
-    this.rootDir = realpathSync(rootDir);
+    // Match the native paths used by the jail, including Windows 8.3 aliases.
+    this.rootDir = realpathSync.native(rootDir);
     this.protectedDataDirCtx = createProtectedDataDirContext(options?.dataDir);
     this.protectedDataInsideRoot = Boolean(
       (this.protectedDataDirCtx.protectedDataDir && isPathInsideRoot(this.rootDir, this.protectedDataDirCtx.protectedDataDir)) ||
@@ -172,14 +173,14 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
     signal?.throwIfAborted();
     const parent = dirname(absPath);
     await mkdir(parent, { recursive: true });
-    const realParent = realpathSync(parent);
+    const realParent = realpathSync.native(parent);
     const relParent = relative(this.rootDir, realParent);
     if (isRelativeEscape(relParent) || hasForbiddenSegment(relParent) || this.isProtectedDataPath(realParent)) {
       throw new Error('WorkspaceBoundaryError: parent directory symlink escapes workspace jail.');
     }
     let writeTarget = absPath;
     if (existsSync(absPath) && lstatSync(absPath).isSymbolicLink()) {
-      const realTarget = realpathSync(absPath);
+      const realTarget = realpathSync.native(absPath);
       const relTarget = relative(this.rootDir, realTarget);
       if (isRelativeEscape(relTarget) || hasForbiddenSegment(relTarget) || this.isProtectedDataPath(realTarget)) {
         throw new Error('WorkspaceBoundaryError: target symlink escapes workspace jail.');

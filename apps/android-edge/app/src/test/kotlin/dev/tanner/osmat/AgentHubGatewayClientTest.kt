@@ -44,15 +44,48 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLProtocolException
 
 /**
- * Canonical JVM unit & loopback integration suite for [AgentHubGatewayClient]:
- * public-HTTP refusal, encrypted cookie login/proxy, CF Access persistence,
- * loopback token stripping, 3xx SSRF redirect blocking, and Remote v3 path normalization.
- *
+ * JVM and loopback integration tests for [AgentHubGatewayClient].
  * Author: Tanner
  */
 class AgentHubGatewayClientTest {
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun lateLoginCannotReplaceANewerLoginOrLogout() {
+        val root = Files.createTempDirectory("osmat-late-login").toFile()
+        val pool = Executors.newCachedThreadPool()
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = root)
+            val client = AgentHubGatewayClient(store, json)
+            upstream.executor = pool
+            upstream.start()
+            val url = "http://127.0.0.1:${upstream.address.port}"
+            for (logout in listOf(false, true)) {
+                val arrived = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                upstream.createContext("/v1/auth/login") { exchange ->
+                    val slow = exchange.requestBody.bufferedReader().use { it.readText() }.contains("slow@")
+                    if (slow) { arrived.countDown(); release.await(5, TimeUnit.SECONDS) }
+                    val body = """{"token":"${if (slow) "old" else "new"}"}""".toByteArray()
+                    exchange.sendResponseHeaders(200, body.size.toLong())
+                    exchange.responseBody.use { it.write(body) }
+                }
+                val old = pool.submit<Int> { client.login(url, "slow@example.org", "pw").status }
+                assertTrue(arrived.await(5, TimeUnit.SECONDS))
+                if (logout) client.logout() else assertTrue(client.login(url, "fast@example.org", "pw").ok)
+                release.countDown()
+                assertEquals(409, old.get(5, TimeUnit.SECONDS))
+                assertEquals(if (logout) "" else "new", store.getAgentHubConfig().token)
+                upstream.removeContext("/v1/auth/login")
+            }
+        } finally {
+            upstream.stop(0)
+            pool.shutdownNow()
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun enforcesHttpsOnPublicHostsAndProxiesRealRemoteV3LoginCookieAndCfAccess() {

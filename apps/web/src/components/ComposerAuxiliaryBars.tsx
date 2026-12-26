@@ -595,7 +595,8 @@ export function ComposerQueuedBar({
         <div key={item.id} className="composer-queue-bar">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
             <strong style={{ color: 'var(--cds-clay-ink)', flexShrink: 0 }}>
-              {items.length > 1 ? `${t.queuedPrefix}#${idx + 1} ` : t.queuedPrefix}
+              {item.steerRunId && item.paused ? (isEn ? 'Unconfirmed' : '待确认') :
+                items.length > 1 ? `${t.queuedPrefix}#${idx + 1} ` : t.queuedPrefix}
             </strong>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {item.text}
@@ -607,7 +608,9 @@ export function ComposerQueuedBar({
             ) : null}
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            {onPromoteToSteer && item.id !== 'single' ? (
+            {item.steerRunId && !item.paused ? (
+              <span>{isEn ? 'Awaiting confirmation' : '等待确认'}</span>
+            ) : onPromoteToSteer && item.id !== 'single' ? (
               <button
                 type="button"
                 className="btn btn-compact btn-subtle"
@@ -624,7 +627,7 @@ export function ComposerQueuedBar({
             <button
               type="button"
               className="btn btn-compact"
-              disabled={sending}
+              disabled={sending || Boolean(item.steerRunId && !item.paused)}
               style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
               onClick={() => (onRemoveItem && item.id !== 'single' ? onRemoveItem(item.id) : onCancel())}
             >

@@ -306,11 +306,11 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       appendEntry({ kind: 'user', title: 'Live Steer Instruction', content: item.content, ...attachment });
       messages.push({ role: 'user', content: item.content, ...attachment });
     }
-    onLoopEvent?.({ type: 'steer_applied', sessionId, turn, messages: normalized.map((item) => item.content) });
+    const steerIds = cleaned.flatMap((item) => item.steerId ? [item.steerId] : []);
+    onLoopEvent?.({ type: 'steer_applied', sessionId, turn, messages: normalized.map((item) => item.content), steerIds });
   };
 
   const drainCleanSteers = () => (hostHandlers.drainSteerMessages?.() ?? []).filter(message => Boolean(message.content.trim()) || (allowImages && Boolean(message.images?.length)));
-
   const applyPendingSteerMessages = (turn: number): boolean => {
     const cleaned = drainCleanSteers();
     if (cleaned.length === 0) return false;

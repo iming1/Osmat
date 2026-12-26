@@ -9,7 +9,7 @@
 import { execFile } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
-import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
+import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
   ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy, ProductHostCapabilities,
   TerminalEngineKind,
@@ -21,6 +21,7 @@ import {
 import { validateMagpieEndpoint } from '@osmat/plugins';
 import { listConnectedAdbDevicesFast } from './android-apk-inspector.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
+import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError } from './product-store-helpers.js';
 import {
   createDetachedRunEventSink,
   dispatchRunOutcomeFcmPush,
@@ -183,6 +184,13 @@ export async function handleProductRuntimeRoute(
     return true;
   }
   const { productStore, workspace, desktopBridge } = options;
+  function resolveBinding(requested: unknown, bound?: string): string | null | undefined {
+    const path = (typeof requested === 'string' && requested.trim()) || bound;
+    if (!path) return undefined;
+    const registered = resolveStrictRegisteredWorkspace(path, options);
+    if (!registered) sendJson(res, 403, { ok: false, error: 'workspace_not_registered', message: '工作区未登记或已不可用，请重新选择工作区。' });
+    return registered;
+  }
 
   if (method === 'POST' && pathname === '/v1/prompt/compile') {
     const body = await readJsonBody(req);
@@ -198,12 +206,12 @@ export async function handleProductRuntimeRoute(
     const rawMode: HarnessMode = typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : (existingSession?.harnessMode ?? settings.defaultHarnessMode);
     const harnessMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
     const executionPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (existingSession?.executionPlane ?? settings.defaultExecutionPlane);
-    const candidateWs = typeof body.workspacePath === 'string' && body.workspacePath.trim()
-      ? body.workspacePath.trim()
-      : existingSession?.workspacePath;
-    const resolvedWsRoot =
-      (candidateWs ? resolveStrictRegisteredWorkspace(candidateWs, options) : null)
-      ?? workspace.rootDir;
+    // A standalone preview may ignore an unknown path. Session previews must match execution.
+    const resolvedWsRoot = !sessionId && typeof body.workspacePath === 'string'
+      ? resolveStrictRegisteredWorkspace(body.workspacePath, options) ?? workspace.rootDir
+      : resolveBinding(body.workspacePath, existingSession?.workspacePath);
+    if (resolvedWsRoot === null) return true;
+    const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
     const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
     const model = await resolveModelDescriptor({
@@ -217,7 +225,7 @@ export async function handleProductRuntimeRoute(
     const samplePrompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt.trim() : 'Inspect workspace and verify changes.';
     const surface = executionPlane === 'phone-direct-api' ? 'android' : 'desktop';
     const decision = routeTaskAndModel(model, analyzeTaskPrompt(samplePrompt, surface), diy, harnessMode);
-    const capabilities = await probeHostCapabilities(options, resolvedWsRoot);
+    const capabilities = await probeHostCapabilities(options, previewRoot);
     const useTieredTools = body.tiered !== undefined ? body.tiered !== false : body.tieredTools !== false;
     const adbConnected = (capabilities.adbDevicesCount ?? 0) > 0;
     const effectiveActiveLeafId = Object.prototype.hasOwnProperty.call(body, 'activeLeafId')
@@ -228,7 +236,7 @@ export async function handleProductRuntimeRoute(
     const magpieRuntime = config?.enabled && config.enabledMcpServers.length && magpie?.resolveEffectiveConnection().baseUrl
       ? { runtimeId: 'magpie_mcp', tools: [magpieToolSchema(config.enabledMcpServers)], execute: async () => null }
       : null;
-    const extraTools = composeExtraToolRuntimes([magpieRuntime, ...sessionToolRuntimes(options, resolvedWsRoot, sessionId ?? '')]).extraTools ?? [];
+    const extraTools = composeExtraToolRuntimes([magpieRuntime, ...sessionToolRuntimes(options, previewRoot, sessionId ?? '')]).extraTools ?? [];
     const { activeTools, deferredToolPool, toolSchemaMap } = initializeLoopToolSurface({
       decision, surface: decision.executionPlane === 'phone-direct-api' ? 'android' : 'desktop', adbConnected,
       subagentDepth: 0, readonlySubagent: false,
@@ -238,11 +246,11 @@ export async function handleProductRuntimeRoute(
     const deferredToolNames = deferredTools.map((tool) => tool.name);
     const registeredTools = [...activeTools, ...deferredTools].map(({ name, description }) => ({ name, description }));
     const own = botRunContext(options, sessionId ?? '', typeof body.startInstruction === 'string' ? body.startInstruction : settings.startInstruction);
-    const agentsMdContent = readWorkspaceAgentsMd(resolvedWsRoot);
+    const agentsMdContent = readWorkspaceAgentsMd(previewRoot);
 
     const compileParams = {
       model, decision, diy, strengthProfile, capabilities, agentsMdContent,
-      skills: (await resolveWorkspaceSkillsAsync(productStore, resolvedWsRoot)).skills,
+      skills: (await resolveWorkspaceSkillsAsync(productStore, previewRoot)).skills,
       memory: own.memoryStore.getState(),
       startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, conversationDate: conversationDate(existingSession?.createdAt),
     };
@@ -266,21 +274,11 @@ export async function handleProductRuntimeRoute(
     const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined;
     const timeoutMs = typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) ? body.timeoutMs : undefined;
     const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : 'default';
-    const reqWsPath = typeof body.workspacePath === 'string' && body.workspacePath.trim() ? body.workspacePath.trim() : undefined;
-    let resolvedTermRoot = workspace.rootDir;
-    if (reqWsPath) {
-      const regReq = resolveStrictRegisteredWorkspace(reqWsPath, options);
-      if (!regReq) {
-        sendJson(res, 403, { ok: false, error: 'workspace_not_registered', message: 'Terminal workspacePath is not registered.' });
-        return true;
-      }
-      resolvedTermRoot = regReq;
-    } else {
-      const sessionWsPath = productStore.getSessionWorkspacePath(sessionId);
-      const fromCwd = cwd && options.workspaceBrowser ? options.workspaceBrowser.findRegisteredWorkspaceForPath(cwd) : null;
-      const fromSession = sessionWsPath ? resolveStrictRegisteredWorkspace(sessionWsPath, options) : null;
-      resolvedTermRoot = fromCwd ?? fromSession ?? workspace.rootDir;
-    }
+    const reqWsPath = typeof body.workspacePath === 'string' ? body.workspacePath.trim() : '';
+    const binding = resolveBinding(reqWsPath, productStore.getSessionWorkspacePath(sessionId));
+    if (binding === null) return true;
+    const fromCwd = !reqWsPath && cwd ? options.workspaceBrowser?.findRegisteredWorkspaceForPath(cwd) : null;
+    const resolvedTermRoot = fromCwd ?? binding ?? workspace.rootDir;
     const effectiveTermWorkspace = getOrCreateWorkspaceOps(resolvedTermRoot, workspace, productStore.dataDir);
 
     const controller = new AbortController();
@@ -321,7 +319,8 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_message', message: 'Non-empty steer message is required.' });
       return true;
     }
-    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || '请分析附带的图片。', images });
+    const steerId = typeof body.steerId === 'string' && body.steerId.length <= 128 ? body.steerId : undefined;
+    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || '请分析附带的图片。', images, steerId });
     if (enq.error) {
       sendJson(res, enq.status, { ok: false, error: enq.error });
       return true;
@@ -388,16 +387,25 @@ export async function handleProductRuntimeRoute(
       ? explicitBodyEffort
       : (isReasoningEffort(session?.effort) ? session.effort : '');
     const requestedPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (session?.executionPlane ?? settings.defaultExecutionPlane);
-    let requestedWsPath: string | undefined;
-    if (typeof body.workspacePath === 'string' && body.workspacePath.trim()) {
-      const regWs = resolveStrictRegisteredWorkspace(body.workspacePath, options);
-      if (!regWs) {
-        sendJson(res, 403, { ok: false, error: 'workspace_not_registered', message: 'Workspace path is not registered.' });
-        return true;
-      }
-      requestedWsPath = regWs;
-    } else if (session?.workspacePath) {
-      requestedWsPath = resolveStrictRegisteredWorkspace(session.workspacePath, options) ?? undefined;
+    const requestedWsPath = resolveBinding(body.workspacePath, session?.workspacePath);
+    if (requestedWsPath === null) return true;
+    const hasBranchParent = Object.hasOwn(body, 'branchParentId');
+    const branchParent = typeof body.branchParentId === 'string' ? body.branchParentId.trim() : null;
+    const truncateBefore = typeof body.truncateBeforeEntryId === 'string' ? body.truncateBeforeEntryId.trim() : '';
+    if (hasBranchParent && body.branchParentId !== null && !branchParent) {
+      sendJson(res, 400, { ok: false, error: 'invalid_branch_parent', message: '分支父节点须为有效消息 ID 或 null。' });
+      return true;
+    }
+    try {
+      const entries = session?.entries ?? [];
+      const retained = truncateBefore && branchParent
+        ? truncateSessionTreeEntries(entries, { beforeEntryId: truncateBefore })?.entries ?? []
+        : entries;
+      assertValidPatchActiveLeafId(retained, branchParent);
+    } catch (err) {
+      if (!(err instanceof InvalidActiveLeafIdError)) throw err;
+      sendJson(res, 400, { ok: false, error: err.code, message: err.message });
+      return true;
     }
 
     if (!session) {
@@ -408,10 +416,9 @@ export async function handleProductRuntimeRoute(
         modelId: requestedModelId, harnessMode: requestedMode, executionPlane: requestedPlane,
       });
     } else {
-      if (typeof body.truncateBeforeEntryId === 'string' && body.truncateBeforeEntryId.trim()) {
-        session = productStore.truncateSessionEntries(session.sessionId, { beforeEntryId: body.truncateBeforeEntryId.trim() }) ?? session;
+      if (truncateBefore) {
+        session = productStore.truncateSessionEntries(session.sessionId, { beforeEntryId: truncateBefore }) ?? session;
       }
-      const hasBranchParent = Object.prototype.hasOwnProperty.call(body, 'branchParentId');
       const explicitActiveLeaf = !hasBranchParent && Object.prototype.hasOwnProperty.call(body, 'activeLeafId')
         ? (body.activeLeafId === null
           ? null
@@ -432,9 +439,7 @@ export async function handleProductRuntimeRoute(
       }) ?? session;
     }
 
-    const effectiveActiveLeafId = Object.prototype.hasOwnProperty.call(body, 'branchParentId')
-      ? (typeof body.branchParentId === 'string' && body.branchParentId.trim() ? body.branchParentId.trim() : null)
-      : session.activeLeafId;
+    const effectiveActiveLeafId = hasBranchParent ? branchParent : session.activeLeafId;
     let streamedPersistCount = 0;
 
     const runEpoch = productStore.getSessionEpoch(session.sessionId);

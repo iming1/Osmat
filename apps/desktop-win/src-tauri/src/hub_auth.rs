@@ -138,14 +138,34 @@ pub fn resolve_win_driver_binary(exe_dir: Option<&Path>) -> Option<PathBuf> {
 
 /// Sends an authenticated loopback shutdown request and confirms HTTP 200 so Node flushes SQLite WAL before FloorJobCage reap.
 pub fn request_graceful_hub_shutdown(port: u16, api_token: &str, shutdown_token: &str) -> bool {
+    request_host_action(port, api_token, shutdown_token, "shutdown", 2200)
+}
+
+pub(super) fn hub_allows_quit(port: u16) -> bool {
+    request_host_action(
+        port,
+        local_hub_api_token(),
+        local_hub_shutdown_token(),
+        "can-quit",
+        500,
+    )
+}
+
+fn request_host_action(
+    port: u16,
+    api_token: &str,
+    shutdown_token: &str,
+    action: &str,
+    timeout_ms: u64,
+) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
         return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(2200)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
     let req = format!(
-        "POST /v1/internal/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Osmat-Token: {api_token}\r\nX-Osmat-Shutdown-Token: {shutdown_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST /v1/internal/{action} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Osmat-Token: {api_token}\r\nX-Osmat-Shutdown-Token: {shutdown_token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
         return false;
@@ -309,6 +329,26 @@ mod tests {
         assert_eq!(s1.len(), 32);
         assert!(t1.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(s1.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn quit_probe_only_allows_an_idle_hub() {
+        for status in [200, 409, 403] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0; 1024];
+                let n = conn.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("POST /v1/internal/can-quit "));
+                assert!(req.contains(local_hub_api_token()));
+                assert!(req.contains(local_hub_shutdown_token()));
+                write!(conn, "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\n\r\n").unwrap();
+            });
+            assert_eq!(hub_allows_quit(port), status == 200);
+            handle.join().unwrap();
+        }
     }
 
     #[test]

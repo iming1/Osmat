@@ -195,6 +195,7 @@ class SecureConfigStore private constructor(
         val foldOnly: Boolean = false,
         val retainedTokens: Int = 0,
         val checkpointContext: StoredContext? = null,
+        val modelId: String = "",
     )
 
     @Serializable
@@ -626,10 +627,14 @@ class SecureConfigStore private constructor(
         entryId: String,
         newSessionId: String? = null,
         newTitle: String? = null,
+        beforeEntry: Boolean = false,
     ): BranchSessionResult = synchronized(sessionIoLock) {
         val previous = ensureSessionsLoaded()
-        val result = SessionStoreSupport.branchSessionInList(previous, sourceSessionId, entryId, newSessionId, newTitle)
+        val result = SessionStoreSupport.branchSessionInList(previous, sourceSessionId, entryId, newSessionId, newTitle, beforeEntry)
         if (result is BranchSessionResult.Success) {
+            if (result.allSessions.none { it.id == sourceSessionId }) {
+                throw SessionCapacityExceededException(message = "请先腾出会话空间，创建分支会移除原会话。")
+            }
             commitSessionUpdate(result.session, previous, result.allSessions)
         }
         result

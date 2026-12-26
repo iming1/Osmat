@@ -648,7 +648,7 @@ export function useProductStore(options?: {
 
   const promoteQueuedPromptToSteer = useCallback(async (itemId: string) => {
     const target = Object.values(queuedBySessionRef.current).flat().find((it) => it.id === itemId);
-    if (!target || activeSessionIdRef.current !== target.sessionId) return;
+    if (!target || (target.steerRunId && !target.paused) || activeSessionIdRef.current !== target.sessionId) return;
     const running = streamingRunRef.current;
     if (!running) {
       await sendPromptRef.current(target.text, target.sessionId, { queuedId: itemId, images: target.images });

@@ -340,14 +340,17 @@ export async function handleEmbeddedAgentHubRoute(
 
   if (method === 'POST' && pathname === '/v1/agenthub/login') {
     const body = await readJsonBody(req);
-    const outcome = await agentHubClient.login({
+    const pending = agentHubClient.login({
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
       email: typeof body.email === 'string' ? body.email : '',
       password: typeof body.password === 'string' ? body.password : '',
       cfClientId: typeof body.cfClientId === 'string' ? body.cfClientId : undefined,
       cfClientSecret: typeof body.cfClientSecret === 'string' ? body.cfClientSecret : undefined,
     });
-    if (outcome.status >= 200 && outcome.status < 300) {
+    const generation = agentHubClient.loginGeneration;
+    const outcome = await pending;
+    const current = () => generation === agentHubClient.loginGeneration;
+    if (current() && outcome.status >= 200 && outcome.status < 300) {
       ctx.localRunnerDirect?.invalidateAccountCaches();
       const summary = agentHubClient.getStatusSummary();
       const boundBaseUrl = summary.baseUrl;
@@ -363,11 +366,11 @@ export async function handleEmbeddedAgentHubRoute(
             }
           } else {
             const st = await runnerSidecar.getStatus(false);
-            if (st.running || st.binaryFound) {
+            if (current() && (st.running || st.binaryFound)) {
               const codeRes = await agentHubClient.createDeviceBindingCode(300);
-              if (codeRes.ok && codeRes.bindingCode) {
+              if (current() && codeRes.ok && codeRes.bindingCode) {
                 const targetGateway = codeRes.baseUrl || boundBaseUrl;
-                const bindRes = await runnerSidecar.autoBindToGateway(targetGateway, codeRes.bindingCode, { authFingerprint: summary.authFingerprint });
+                const bindRes = await runnerSidecar.autoBindToGateway(targetGateway, codeRes.bindingCode, { authFingerprint: summary.authFingerprint, isCurrent: current });
                 const matchedTarget = doesBindOutcomeMatchTarget(bindRes, targetGateway, summary.authFingerprint);
                 outcome.body.runnerBinding = {
                   attempted: true,
@@ -376,7 +379,7 @@ export async function handleEmbeddedAgentHubRoute(
                   deviceId: matchedTarget ? (bindRes.deviceId ?? null) : null,
                   ...(bindRes.error ? { reason: bindRes.error } : (!matchedTarget ? { reason: 'BIND_TARGET_MISMATCH' } : {})),
                 };
-                if (matchedTarget) {
+                if (current() && matchedTarget) {
                   runnerSidecar.syncGatewayHint(targetGateway, summary.authFingerprint);
                   ctx.localRunnerDirect?.invalidateAccountCaches();
                   if (bindRes.deviceId) {
@@ -391,7 +394,8 @@ export async function handleEmbeddedAgentHubRoute(
         }
       }
     }
-    sendJson(res, outcome.status, outcome.body, mergeProxyHeaders(outcome));
+    if (current()) sendJson(res, outcome.status, outcome.body, mergeProxyHeaders(outcome));
+    else sendJson(res, 409, { ok: false, error: 'LOGIN_SUPERSEDED', message: '登录已被后续操作取代。' });
     return true;
   }
 

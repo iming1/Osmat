@@ -335,11 +335,16 @@ internal class LoopbackSessionAndRunRoutes(
                     respond(400, """{"ok":false,"error":"invalid_json"}""")
                     return true
                 }
-                val entryId = body["entryId"].strOrNull().orEmpty()
+                val before = body["beforeEntryId"].strOrNull()?.trim()
+                if (before != null && before.isEmpty()) {
+                    respond(400, """{"ok":false,"error":"invalid_entry_id"}""")
+                    return true
+                }
+                val entryId = before ?: body["entryId"].strOrNull().orEmpty()
                 val newSessionId = body["newSessionId"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 val newTitle = body["newTitle"].strOrNull() ?: body["title"].strOrNull()
                 val result = try {
-                    configStore.branchSessionWithResult(sessionId, entryId, newSessionId, newTitle)
+                    configStore.branchSessionWithResult(sessionId, entryId, newSessionId, newTitle, beforeEntry = before != null)
                 } catch (err: SessionCapacityExceededException) {
                     respondSessionCapacityExceeded(respond, err)
                     return true
@@ -489,7 +494,8 @@ internal class LoopbackSessionAndRunRoutes(
                     respond(400, """{"ok":false,"error":"message_required"}""")
                     return true
                 }
-                val (status, count) = runRegistry.enqueueSteer(runId, PhoneDirectWireClient.AgentMessage.User(text, images))
+                val steerId = body["steerId"].strOrNull()?.takeIf { it.length in 1..128 }
+                val (status, count) = runRegistry.enqueueSteer(runId, PhoneDirectWireClient.AgentMessage.User(text, images, steerId = steerId))
                 when (status) {
                     AndroidRunRegistry.SteerStatus.FULL -> respond(409, """{"ok":false,"error":"queue_full"}""")
                     AndroidRunRegistry.SteerStatus.CLOSED -> respond(409, """{"ok":false,"error":"steer_closed"}""")
@@ -559,6 +565,7 @@ internal class LoopbackSessionAndRunRoutes(
             apiKey = apiKey,
             wireProtocol = wireProtocol,
             modelId = modelId,
+            persistModel = body["persistModel"].boolOrNull() != false,
             maxTurns = maxTurns,
             images = images,
             harnessMode = harnessMode,

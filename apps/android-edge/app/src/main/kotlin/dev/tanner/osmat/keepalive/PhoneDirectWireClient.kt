@@ -139,6 +139,7 @@ open class PhoneDirectWireClient(
             val content: String,
             val images: List<WireImageAttachment> = emptyList(),
             val checkpointSummary: String? = null,
+            val steerId: String? = null,
         ) : AgentMessage()
 
         data class Assistant(

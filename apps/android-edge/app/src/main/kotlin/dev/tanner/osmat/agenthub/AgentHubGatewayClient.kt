@@ -55,6 +55,7 @@ class AgentHubGatewayClient(
     private val activeSseConnections = ActiveSseConnectionRegistry()
     private val activeGetConnections = ActiveSseConnectionRegistry()
     private val accountGeneration = AtomicLong(0L)
+    private var loginSequence = 0L
 
     fun disconnectActiveSseStreams(): Int = activeSseConnections.disconnectAll()
 
@@ -100,6 +101,7 @@ class AgentHubGatewayClient(
         cfClientSecret: String? = null,
         beforeSave: ((SecureConfigStore.AgentHubGatewayConfig) -> Unit)? = null,
     ): GatewayCallResult {
+        val attempt = synchronized(this) { ++loginSequence }
         val existing = configStore.getAgentHubConfig()
         val rawUrl = baseUrlOverride?.trim()?.takeIf { it.isNotEmpty() } ?: existing.baseUrl
         val validated = validateBaseUrl(rawUrl)
@@ -201,15 +203,20 @@ class AgentHubGatewayClient(
                 cfClientId = effCfId,
                 cfClientSecret = effCfSecret,
             )
-            beforeSave?.invoke(nextConfig)
-            configStore.saveAgentHubConfig(
-                baseUrl = validated.baseUrl,
-                token = if (cookie != null) null else bodyToken,
-                cookie = cookie,
-                cfClientId = effCfId.ifBlank { null },
-                cfClientSecret = effCfSecret.ifBlank { null },
-            )
-            invalidateActiveTransport(accountSwitch = true)
+            synchronized(this) {
+                if (attempt != loginSequence) {
+                    return GatewayCallResult(false, 409, """{"ok":false,"error":"LOGIN_SUPERSEDED","message":"登录已被后续操作取代。"}""")
+                }
+                beforeSave?.invoke(nextConfig)
+                configStore.saveAgentHubConfig(
+                    baseUrl = validated.baseUrl,
+                    token = if (cookie != null) null else bodyToken,
+                    cookie = cookie,
+                    cfClientId = effCfId.ifBlank { null },
+                    cfClientSecret = effCfSecret.ifBlank { null },
+                )
+                invalidateActiveTransport(accountSwitch = true)
+            }
             GatewayCallResult(
                 ok = true,
                 status = 200,
@@ -238,7 +245,9 @@ class AgentHubGatewayClient(
         }
     }
 
+    @Synchronized
     fun logout() {
+        loginSequence++
         configStore.saveAgentHubConfig(clearAuth = true)
         invalidateActiveTransport(accountSwitch = true)
     }
