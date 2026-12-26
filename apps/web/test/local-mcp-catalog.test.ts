@@ -211,7 +211,7 @@ describe('LocalMcpCatalogDialog & LocalMcpAddDialog initialDraft', () => {
     hooks.cleanupEffects();
   });
 
-  it('prefills LocalMcpAddDialog via initialDraft and produces valid mcp.json through editLocalMcpJson', async () => {
+  it('prefills LocalMcpAddDialog via initialDraft without leaking secrets and produces valid mcp.json after re-entry', async () => {
     vi.resetModules();
     const hooks = createHookHarness();
     vi.doMock('react', hooks.mockReact);
@@ -221,18 +221,43 @@ describe('LocalMcpCatalogDialog & LocalMcpAddDialog initialDraft', () => {
     const { LocalMcpAddDialog } = await import('../src/components/LocalMcpDialogs');
 
     const github = LOCAL_MCP_CATALOG.find((e) => e.id === 'github')!;
-    const draft = catalogEntryToDraft(github, { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_custom' });
+    const draft = catalogEntryToDraft(github, { GITHUB_PERSONAL_ACCESS_TOKEN: 'SYNTH_SECRET_GITHUB_01' });
     expect(draft).toEqual({
       name: 'github',
       transport: 'stdio',
       command: 'npx',
       args: '-y\n@modelcontextprotocol/server-github',
       url: '',
-      pairs: 'GITHUB_PERSONAL_ACCESS_TOKEN=ghp_custom',
+      pairs: 'GITHUB_PERSONAL_ACCESS_TOKEN=',
     });
 
-    // Verify editLocalMcpJson integration directly
-    const built = buildLocalMcpEntry(draft, true);
+    const onClose = vi.fn();
+    const onAdd = vi.fn(async () => '');
+    const renderAdd = () => {
+      const tree = hooks.runRender(() =>
+        LocalMcpAddDialog({
+          canUseWorkspace: true,
+          initialScope: 'workspace',
+          initialDraft: draft,
+          onClose,
+          onAdd,
+        }),
+      );
+      return { tree, elements: collectElements(tree) };
+    };
+
+    let { elements } = renderAdd();
+    const pairsArea = elements.find((el) => el.type === 'textarea' && el.props.value === 'GITHUB_PERSONAL_ACCESS_TOKEN=')!;
+    expect(pairsArea).toBeTruthy();
+
+    // User re-enters token in LocalMcpAddDialog before saving
+    (pairsArea.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'GITHUB_PERSONAL_ACCESS_TOKEN=ghp_custom' },
+    });
+    ({ elements } = renderAdd());
+
+    // Verify editLocalMcpJson integration directly with user-entered value
+    const built = buildLocalMcpEntry({ ...draft, pairs: 'GITHUB_PERSONAL_ACCESS_TOKEN=ghp_custom' }, true);
     expect(built.ok).toBe(true);
     if (built.ok) {
       const merged = editLocalMcpJson('{\n  "mcpServers": {}\n}\n', { type: 'add', name: draft.name, entry: built.entry }, true);
@@ -246,18 +271,6 @@ describe('LocalMcpCatalogDialog & LocalMcpAddDialog initialDraft', () => {
       }
     }
 
-    const onClose = vi.fn();
-    const onAdd = vi.fn(async () => '');
-    const tree = hooks.runRender(() =>
-      LocalMcpAddDialog({
-        canUseWorkspace: true,
-        initialScope: 'workspace',
-        initialDraft: draft,
-        onClose,
-        onAdd,
-      }),
-    );
-    const elements = collectElements(tree);
     const form = elements.find((el) => el.type === 'form')!;
     await (form.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => undefined });
 
@@ -268,6 +281,103 @@ describe('LocalMcpCatalogDialog & LocalMcpAddDialog initialDraft', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     hooks.cleanupEffects();
+  });
+
+  it('redacts secret values across all secret-bearing catalog entries on Customize while preserving non-sensitive fields in plain text controls', async () => {
+    vi.resetModules();
+    const catalogHooks = createHookHarness();
+    vi.doMock('react', catalogHooks.mockReact);
+    vi.doMock('../src/i18n/messages', () => ({ useI18n: () => ({ locale: 'en' }) }));
+
+    const { catalogEntryToDraft, LocalMcpCatalogDialog } = await import('../src/components/LocalMcpCatalogDialog');
+
+    const secretMarker = 'SYNTH_SECRET_MARKER_9F2A';
+    const nonSecretTeamId = 'T01234567';
+
+    for (const entryId of ['github', 'context7', 'brave-search', 'slack'] as const) {
+      const entry = LOCAL_MCP_CATALOG.find((item) => item.id === entryId)!;
+      const fields = entry.transport === 'http' ? (entry.headerFields ?? []) : (entry.envFields ?? []);
+      const injected: Record<string, string> = {};
+      for (const field of fields) {
+        injected[field.key] = field.secret ? secretMarker : nonSecretTeamId;
+      }
+      const draft = catalogEntryToDraft(entry, injected);
+      expect(draft.pairs).not.toContain(secretMarker);
+      for (const field of fields) {
+        const sep = entry.transport === 'http' ? ': ' : '=';
+        if (field.secret) {
+          expect(draft.pairs).toContain(`${field.key}${sep}`);
+        } else {
+          expect(draft.pairs).toContain(`${field.key}${sep}${nonSecretTeamId}`);
+        }
+      }
+    }
+
+    // Full Customize handoff from LocalMcpCatalogDialog -> LocalMcpAddDialog using Slack (1 secret + 1 non-secret)
+    let handedOff: { scope: LocalMcpScope; draft: ReturnType<typeof catalogEntryToDraft> } | null = null;
+    const renderCatalog = () => {
+      const tree = catalogHooks.runRender(() =>
+        LocalMcpCatalogDialog({
+          canUseWorkspace: true,
+          initialScope: 'global',
+          existingNamesByScope: { global: new Set(), workspace: new Set() },
+          onClose: vi.fn(),
+          onInstall: vi.fn(async () => ''),
+          onCustomize: (scope, draft) => {
+            handedOff = { scope, draft };
+          },
+        }),
+      );
+      return { tree, elements: collectElements(tree) };
+    };
+
+    let { elements } = renderCatalog();
+    const slackCard = elements.find((el) => el.props['data-catalog-entry'] === 'slack')!;
+    (slackCard.props.onClick as () => void)();
+    ({ elements } = renderCatalog());
+
+    const secretInput = elements.find((el) => el.type === 'input' && el.props.type === 'password')!;
+    const teamIdInput = elements.find((el) => el.type === 'input' && el.props.type === 'text')!;
+    (secretInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: secretMarker } });
+    (teamIdInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: nonSecretTeamId } });
+    ({ elements } = renderCatalog());
+
+    const customizeBtn = elements.find((el) => el.type === 'button' && textContent(el).trim() === 'Customize')!;
+    (customizeBtn.props.onClick as () => void)();
+    catalogHooks.cleanupEffects();
+
+    expect(handedOff).not.toBeNull();
+
+    vi.resetModules();
+    const addHooks = createHookHarness();
+    vi.doMock('react', addHooks.mockReact);
+    vi.doMock('../src/i18n/messages', () => ({ useI18n: () => ({ locale: 'en' }) }));
+    const { LocalMcpAddDialog } = await import('../src/components/LocalMcpDialogs');
+
+    const addTree = addHooks.runRender(() =>
+      LocalMcpAddDialog({
+        canUseWorkspace: true,
+        initialScope: handedOff!.scope,
+        initialDraft: handedOff!.draft,
+        onClose: vi.fn(),
+        onAdd: vi.fn(async () => ''),
+      }),
+    );
+    const addElements = collectElements(addTree);
+    const plainTextControls = addElements.filter(
+      (el) => (el.type === 'input' && el.props.type !== 'password') || el.type === 'textarea',
+    );
+    expect(plainTextControls.length).toBeGreaterThan(0);
+    for (const control of plainTextControls) {
+      expect(String(control.props.value ?? '')).not.toContain(secretMarker);
+    }
+
+    const pairsControl = addElements.find(
+      (el) => el.type === 'textarea' && String(el.props.value ?? '').includes('SLACK_BOT_TOKEN='),
+    );
+    expect(pairsControl).toBeTruthy();
+    expect(String(pairsControl!.props.value)).toBe(`SLACK_BOT_TOKEN=\nSLACK_TEAM_ID=${nonSecretTeamId}`);
+    addHooks.cleanupEffects();
   });
 
   it('shows Browse Catalog in header and empty state, supports direct install and Customize handoff in SettingsLocalMcpPanel', async () => {

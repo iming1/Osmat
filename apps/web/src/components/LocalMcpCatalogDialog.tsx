@@ -45,7 +45,10 @@ export function catalogEntryToDraft(
   const sep = isHttp ? ': ' : '=';
   const pairs = getLocalMcpCatalogFields(entry)
     .filter((field) => field.required || Boolean((fieldValues[field.key] ?? '').trim()))
-    .map((field) => `${field.key}${sep}${(fieldValues[field.key] ?? '').trim()}`)
+    .map((field) => {
+      const value = field.secret ? '' : (fieldValues[field.key] ?? '').trim();
+      return `${field.key}${sep}${value}`;
+    })
     .join('\n');
 
   return {
