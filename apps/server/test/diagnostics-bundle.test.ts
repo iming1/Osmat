@@ -71,6 +71,80 @@ describe('diagnostics redaction pipeline', () => {
     expect(joined).toContain('ok=1');
   });
 
+  it('redacts multi-item Cookie/Set-Cookie headers across case variants, preserves following lines, and is idempotent', async () => {
+    const markerA = 'synth_alpha_111';
+    const markerB = 'synth_beta_222';
+    const markerC = 'synth_gamma_333';
+    const markerSet = 'synth_set_444';
+
+    const multiline = [
+      'Upstream request failed',
+      `Cookie: alpha=${markerA}; beta=${markerB}; gamma=${markerC}`,
+      'status=502 route=/v1/chat timeoutMs=15000',
+      `cookie: first=${markerA}; second=${markerB}`,
+      `COOKIE: x=${markerA}; y=${markerB}; z=${markerC}`,
+      `Set-Cookie: sid=${markerSet}; Path=/; HttpOnly; SameSite=Lax`,
+      'Cookie:   ',
+      'next_line_ok=true',
+    ].join('\r\n');
+
+    const once = redactDiagnosticsText(multiline);
+    const twice = redactDiagnosticsText(once);
+    expect(twice).toBe(once);
+    for (const marker of [markerA, markerB, markerC, markerSet]) {
+      expect(once).not.toContain(marker);
+    }
+    expect(once).toContain(`Cookie: ${REDACTED_SECRET_PLACEHOLDER}\nstatus=502 route=/v1/chat timeoutMs=15000`);
+    expect(once).toContain(`cookie: ${REDACTED_SECRET_PLACEHOLDER}`);
+    expect(once).toContain(`COOKIE: ${REDACTED_SECRET_PLACEHOLDER}`);
+    expect(once).toContain(`Set-Cookie: ${REDACTED_SECRET_PLACEHOLDER}`);
+    expect(once).toContain('next_line_ok=true');
+
+    // Quoted JSON and literal null values remain structurally valid.
+    expect(redactDiagnosticsText(`{"cookie":"alpha=${markerA}; beta=${markerB}"}`)).toBe(
+      `{"cookie":"${REDACTED_SECRET_PLACEHOLDER}"}`,
+    );
+    expect(redactDiagnosticsText('{cookie: null, ok: true}')).toBe('{cookie: null, ok: true}');
+
+    // Verify DiagnosticsErrorRingBuffer -> snapshot -> redactDiagnosticsValue -> exported JSON bundle.
+    const errorBuffer = new DiagnosticsErrorRingBuffer();
+    errorBuffer.record({
+      level: 'error',
+      source: 'hub',
+      code: 'COOKIE_LEAK_CHECK',
+      message: `Cookie: alpha=${markerA}; beta=${markerB}; gamma=${markerC}\nstatus=502 upstream timeout`,
+    });
+
+    const redactedSnapshot = redactDiagnosticsValue(errorBuffer.snapshot());
+    const snapshotJson = JSON.stringify(redactedSnapshot);
+    expect(snapshotJson).not.toContain(markerA);
+    expect(snapshotJson).not.toContain(markerB);
+    expect(snapshotJson).not.toContain(markerC);
+    expect(redactedSnapshot[0]?.message).toBe(`Cookie: ${REDACTED_SECRET_PLACEHOLDER}\nstatus=502 upstream timeout`);
+
+    const dataDir = makeTempDir('osmat-diag-cookie-data-');
+    const wsDir = makeTempDir('osmat-diag-cookie-ws-');
+    const store = new OsmatHubStore();
+    const productStore = new ProductStore({ dataDir, workspaceRoot: wsDir });
+    const desktopBridge = new DesktopNativeBridge({ driverBinPath: join(dataDir, 'missing-driver.exe') });
+    vi.spyOn(desktopBridge, 'resolveDriverBinaryPath').mockReturnValue(null);
+
+    const bundle = await buildDiagnosticsBundle({
+      store,
+      productStore,
+      desktopBridge,
+      workspaceRoot: wsDir,
+      errorBuffer,
+    });
+    const exportedJson = JSON.stringify(bundle);
+    expect(exportedJson).not.toContain(markerA);
+    expect(exportedJson).not.toContain(markerB);
+    expect(exportedJson).not.toContain(markerC);
+    expect(bundle.recentErrors.entries[0]?.message).toBe(
+      `Cookie: ${REDACTED_SECRET_PLACEHOLDER}\nstatus=502 upstream timeout`,
+    );
+  });
+
   it('scrubs private IPv4 ranges and Tailscale CGNAT (100.64.0.0/10) without clobbering public IPs or versions', () => {
     const input = [
       'lan1=10.0.0.42',

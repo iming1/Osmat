@@ -169,6 +169,8 @@ const BASIC_AUTH_URL_RE = /((?:https?|wss?):\/\/)(?!\[REDACTED\]@)([^\s/:@]+:[^@
 const QUERY_SECRET_RE =
   /([?&#](?:osmat_token|loopback_token|access_token|refresh_token|id_token|client_secret|api_key|apikey|token|key|secret|password|passwd|auth|authorization|session|code|sig|signature)=)(?!\[REDACTED\])([^&#\s"'<>]+)/gi;
 const AUTH_SCHEME_RE = /\b((?:Bearer|Basic)\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{6,}/gi;
+const COOKIE_HEADER_RE =
+  /(\b(?:set[-_])?cookie[ \t]*:[ \t]*)(?!\[REDACTED\](?:[ \t]*(?=\r?\n|$))|(?:null|true|false|undefined)[ \t]*(?=[,}\]\r\n]|$)|["'\\])([^\s\r\n][^\r\n]*)/gi;
 const SECRET_KEY_PATTERN =
   '(?:[A-Za-z0-9_-]{0,32}(?:api[-_]?key|apikey|token|secret|password|passwd|passphrase|private[-_]?key)|(?:proxy[-_])?authorization|(?:set[-_])?cookie|pwd)';
 const DOUBLE_QUOTED_SECRET_KV_RE = new RegExp(
@@ -184,7 +186,7 @@ const ESCAPED_QUOTED_SECRET_KV_RE = new RegExp(
   'gi',
 );
 const UNQUOTED_SECRET_KV_RE = new RegExp(
-  `(\\b${SECRET_KEY_PATTERN}\\b\\s*[:=]\\s*)(?!\\[REDACTED\\]|(?:Bearer|Basic)\\s+|(?:null|true|false|undefined)\\b|["'\\\\])([^\\s"',;}\\]\\)&]{4,})`,
+  `(\\b${SECRET_KEY_PATTERN}\\b[ \\t]*[:=][ \\t]*)(?!\\[REDACTED\\]|(?:Bearer|Basic)\\s+|(?:null|true|false|undefined)\\b|["'\\\\])([^\\s"',;}\\]\\)&]{4,})`,
   'gi',
 );
 const KNOWN_TOKEN_RE =
@@ -245,6 +247,7 @@ export function redactDiagnosticsText(raw: string, maxLength?: number): string {
     .replace(BASIC_AUTH_URL_RE, `$1${REDACTED_SECRET_PLACEHOLDER}@`)
     .replace(QUERY_SECRET_RE, `$1${REDACTED_SECRET_PLACEHOLDER}`)
     .replace(AUTH_SCHEME_RE, `$1${REDACTED_SECRET_PLACEHOLDER}`)
+    .replace(COOKIE_HEADER_RE, `$1${REDACTED_SECRET_PLACEHOLDER}`)
     .replace(ESCAPED_QUOTED_SECRET_KV_RE, `$1${REDACTED_SECRET_PLACEHOLDER}$3`)
     .replace(DOUBLE_QUOTED_SECRET_KV_RE, `$1${REDACTED_SECRET_PLACEHOLDER}$3`)
     .replace(SINGLE_QUOTED_SECRET_KV_RE, `$1${REDACTED_SECRET_PLACEHOLDER}$3`)
