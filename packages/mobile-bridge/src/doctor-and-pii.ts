@@ -26,8 +26,17 @@ const GENERIC_ENTRY_NAV_ALLOWLIST = new Set<string>([
 
 const INTERNAL_PACKAGE_PREFIX = /^(com\.internal\.|cn\.corp\.)/i;
 
-const MULTI_PAIR_COOKIE_PATTERN =
-  /(?<![A-Za-z0-9_-])["']?((?:set[_-])?cookie)["']?[ \t]*:[ \t]*["']?[^\s=;:,"'(){}\r\n]+=[^\s;,"'()}\r\n]*(?:[ \t]*;[ \t]*[^\s=;:,"'(){}\r\n]+=[^\s;,"'()}\r\n]*)*/gi;
+const COOKIE_PAIR_NAME = String.raw`[^\s=;:,"'(){}\r\n]+`;
+const COOKIE_PLAIN_VALUE = String.raw`[^\s;,"'()}\r\n]*`;
+const COOKIE_QUOTED_VALUE = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"`;
+const COOKIE_ESCAPED_QUOTED_VALUE = String.raw`\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"`;
+const COOKIE_PAIR = `${COOKIE_PAIR_NAME}=(?:${COOKIE_QUOTED_VALUE}|${COOKIE_PLAIN_VALUE})`;
+const COOKIE_JSON_PAIR = `${COOKIE_PAIR_NAME}=(?:${COOKIE_ESCAPED_QUOTED_VALUE}|${COOKIE_PLAIN_VALUE})`;
+
+const MULTI_PAIR_COOKIE_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_-])["']?((?:set[_-])?cookie)["']?[ \t]*:[ \t]*(?:"${COOKIE_JSON_PAIR}(?:[ \t]*;[ \t]*${COOKIE_JSON_PAIR})*"?|'?${COOKIE_PAIR}(?:[ \t]*;[ \t]*${COOKIE_PAIR})*)`,
+  'gi',
+);
 
 const URL_OR_INLINE_SECRET_PATTERN =
   /["']?((?:(?:x|proxy)[_-])?authorization|(?:set[_-])?cookie|token|key|api[_-]?key|sig|code|secret|auth|password|passwd|pwd|session|sk_live)["']?\s*[=:]\s*["']?(?:(?:Bearer|Basic|Token)[ \t]+)?([^\s&"',;)}]+)/gi;

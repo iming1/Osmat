@@ -235,6 +235,30 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
     expect(multiCookie.sanitizedNotes).not.toContain('csrf_val_77');
     expect(multiCookie.findings).toHaveLength(1);
 
+    for (const quotedCase of [
+      {
+        label: 'first-pair quoted cookie',
+        rawNotes: 'Cookie: a="cookie_val_one_111"; sid=cookie_val_two_222; csrftoken=cookie_val_three_333 保留中文备注\n下一行正常内容',
+      },
+      {
+        label: 'middle-pair quoted cookie',
+        rawNotes: 'Cookie: a=cookie_val_one_111; sid="cookie_val_two_222"; csrftoken=cookie_val_three_333 保留中文备注\n下一行正常内容',
+      },
+    ]) {
+      const quotedCookie = scrubSkillForSharing({
+        skillName: quotedCase.label,
+        appPackage: 'com.demo.shop',
+        entryTexts: ['首页'],
+        rawNotes: quotedCase.rawNotes,
+      });
+      expect(quotedCookie.sanitizedNotes, quotedCase.label).toBe('Cookie=[REDACTED_SECRET] 保留中文备注\n下一行正常内容');
+      for (const placeholder of ['cookie_val_one_111', 'cookie_val_two_222', 'cookie_val_three_333']) {
+        expect(quotedCookie.sanitizedNotes, quotedCase.label).not.toContain(placeholder);
+        expect(JSON.stringify(quotedCookie), quotedCase.label).not.toContain(placeholder);
+      }
+      expect(quotedCookie.findings, quotedCase.label).toHaveLength(1);
+    }
+
     const setCookie = scrubSkillForSharing({
       skillName: 'set-cookie multi-pair check',
       appPackage: 'com.demo.shop',
@@ -249,8 +273,9 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
       skillName: 'json cookie check',
       appPackage: 'com.demo.shop',
       entryTexts: ['首页'],
-      rawNotes: '{"cookie": "a=1; sid=json_secret_sid_123", "note": "保留备注"}',
+      rawNotes: '{"cookie": "a=\\"json_val_1\\"; sid=json_secret_sid_123", "note": "保留备注"}',
     });
+    expect(jsonCookie.sanitizedNotes).not.toContain('json_val_1');
     expect(jsonCookie.sanitizedNotes).not.toContain('json_secret_sid_123');
     expect(jsonCookie.sanitizedNotes).toContain('"note": "保留备注"');
     expect(jsonCookie.findings).toHaveLength(1);
@@ -269,6 +294,7 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
 
     const crafted = [
       `Cookie: ${'k=v; '.repeat(3000)}tail_note`,
+      `Cookie: ${'k="v"; '.repeat(3000)}quoted_tail_note`,
       `${'Cookie:'.repeat(3000)} no_equals`,
       `${'Basic aaaaaaaaaaaaaaa '.repeat(2000)}`,
       `${'Token bbbbbbbbbbbbbbb '.repeat(2000)}`,
@@ -285,6 +311,7 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
     const elapsed = performance.now() - t0;
     expect(elapsed).toBeLessThan(100);
     expect(res.sanitizedNotes).toContain('tail_note');
+    expect(res.sanitizedNotes).toContain('quoted_tail_note');
     expect(res.sanitizedNotes).not.toContain('A'.repeat(20000));
   });
 
