@@ -421,6 +421,27 @@ describe('CJK bare URL boundaries, loopback interception, and angle-bracket href
     expect(segments).toEqual(['访问 ', 'http://127.0.0.1:8080', '，打开它']);
   });
 
+  it('preserves fullwidth digits/letters, halfwidth katakana, and Japanese iteration marks in bare URL paths', () => {
+    const md = [
+      '章节 https://example.com/第１章，继续。',
+      '全角字母（https://example.com/ＡＢＣ/ｘｙｚ）与半角片假名 https://example.com/ｶﾀｶﾅ。',
+      '日文迭代符 https://example.com/人々/日々！',
+    ].join('\n\n');
+
+    const html = renderToStaticMarkup(createElement(MarkdownView, { content: md }));
+    expect(html).toContain('href="https://example.com/第１章"');
+    expect(html).toContain('</a>，继续。');
+    expect(html).toContain('href="https://example.com/ＡＢＣ/ｘｙｚ"');
+    expect(html).toContain('</a>）与半角片假名');
+    expect(html).toContain('href="https://example.com/ｶﾀｶﾅ"');
+    expect(html).toContain('href="https://example.com/人々/日々"');
+    expect(html).toContain('</a>！');
+
+    const segments: string[] = [];
+    visitMarkdownHighlightSegments('章节 https://example.com/第１章，继续', (seg) => segments.push(seg));
+    expect(segments).toEqual(['章节 ', 'https://example.com/第１章', '，继续']);
+  });
+
   it('preserves localPageUrl remote-page interception for loopback URLs adjacent to CJK punctuation and trimmed angle brackets', () => {
     const html = renderToStaticMarkup(
       createElement(

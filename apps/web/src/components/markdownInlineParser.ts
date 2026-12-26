@@ -14,7 +14,10 @@ import {
 } from './MarkdownExtras';
 import { extractDisplayMathBody, extractInlineMathBody, INLINE_MATH_TOKEN_SOURCE } from './MarkdownMath';
 
-const BARE_URL_CJK_STOP = '\\u3000-\\u303f\\uff00-\\uffef\\u2014\\u2018-\\u201f\\u2026';
+const BARE_URL_CJK_STOP =
+  '\\u3001\\u3002\\u3008-\\u3011\\u3014-\\u301b\\u301d-\\u301f' +
+  '\\uff01\\uff02\\uff07-\\uff09\\uff0c\\uff0e\\uff1a-\\uff1c\\uff1e\\uff1f\\uff3b\\uff3d\\uff5b\\uff5d\\uff5f-\\uff64' +
+  '\\u2014\\u2018-\\u201f\\u2026';
 const MD_IMAGE_TOKEN_SOURCE = '!\\[([^\\]\\n]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
 const MD_LINK_TOKEN_SOURCE = '\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|(?:\\/?[a-zA-Z]:[\\\\/](?:[^()\\n]|\\([^()\\n]*\\))+)|(?:\\/(?!\\/|\\\\|\\s)(?:[^()/\\n]|\\([^()/\\n]*\\))+\\/(?:[^()\\n]|\\([^()\\n]*\\))+)|(?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
 
