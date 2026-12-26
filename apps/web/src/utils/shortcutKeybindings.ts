@@ -1,0 +1,324 @@
+/**
+ * Osmat — Pure Keyboard Shortcut Override Sanitization, Recording, Conflict & Matching (`shortcutKeybindings.ts`).
+ * Keeps `uiPreferences.ts` and `globalShortcutGuard.ts` modular and well under the 800-line ceiling.
+ * Author: Tanner
+ */
+import {
+  KEYBOARD_SHORTCUTS,
+  detectShortcutPlatform,
+  type ShortcutEntry,
+  type ShortcutKeyToken,
+  type ShortcutPlatform,
+} from '../constants/keyboardShortcuts';
+
+export interface ShortcutOverride {
+  readonly binding?: readonly ShortcutKeyToken[];
+  readonly enabled?: boolean;
+}
+
+export type ShortcutKeybindingsMap = Readonly<Record<string, ShortcutOverride>>;
+
+export interface ResolvedShortcutEntry extends ShortcutEntry {
+  readonly defaultBindings: readonly (readonly ShortcutKeyToken[])[];
+  readonly enabled: boolean;
+  readonly customized: boolean;
+}
+
+export interface ShortcutConflict {
+  readonly entryId: string;
+  readonly entry: ResolvedShortcutEntry;
+}
+
+export interface ShortcutKeyEventLike {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+}
+
+const MODIFIER_ORDER: readonly ShortcutKeyToken[] = ['Mod', 'Ctrl', 'Alt', 'Shift'];
+const MODIFIER_SET = new Set<string>(MODIFIER_ORDER);
+const FUNCTION_KEYS = new Set<string>([
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+]);
+const ALLOWED_PRIMARY_KEYS = new Set<string>([
+  ...Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i)),
+  ...Array.from({ length: 10 }, (_, i) => String(i)),
+  '/', '.', ',', ';', "'", '[', ']', '\\', '-', '=', '`',
+  'Space', 'Backspace', 'Delete',
+  ...FUNCTION_KEYS,
+]);
+
+const CODE_TO_TOKEN: Readonly<Record<string, ShortcutKeyToken>> = {
+  Slash: '/',
+  Period: '.',
+  Comma: ',',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Minus: '-',
+  Equal: '=',
+  Backquote: '`',
+  Space: 'Space',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+};
+
+const LONE_MODIFIER_KEYS = new Set([
+  'Control', 'Meta', 'Alt', 'Shift', 'OS', 'AltGraph', 'Dead', 'Process', 'Unidentified',
+]);
+
+export const CUSTOMIZABLE_SHORTCUT_IDS: ReadonlySet<string> = new Set(
+  KEYBOARD_SHORTCUTS.filter((entry) => entry.customizable).map((entry) => entry.id),
+);
+
+const ENTRY_BY_ID: ReadonlyMap<string, ShortcutEntry> = new Map(
+  KEYBOARD_SHORTCUTS.map((entry) => [entry.id, entry]),
+);
+
+function combosExactEqual(
+  a: readonly ShortcutKeyToken[],
+  b: readonly ShortcutKeyToken[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function canonicalConflictKey(
+  combo: readonly ShortcutKeyToken[],
+  platform: ShortcutPlatform,
+): string {
+  const mods = new Set<string>();
+  let primary = '';
+  for (const token of combo) {
+    if (MODIFIER_SET.has(token)) {
+      if (platform !== 'mac' && token === 'Ctrl') mods.add('Mod');
+      else mods.add(token);
+    } else {
+      primary = token;
+    }
+  }
+  const ordered = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return [...ordered, primary].join('+');
+}
+
+export function normalizeShortcutCombo(raw: unknown): ShortcutKeyToken[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 5) return null;
+  const mods = new Set<ShortcutKeyToken>();
+  let primary: ShortcutKeyToken | null = null;
+  for (const item of raw) {
+    if (typeof item !== 'string') return null;
+    if (MODIFIER_SET.has(item)) {
+      mods.add(item as ShortcutKeyToken);
+    } else if (ALLOWED_PRIMARY_KEYS.has(item)) {
+      if (primary !== null) return null;
+      primary = item as ShortcutKeyToken;
+    } else {
+      return null;
+    }
+  }
+  if (!primary) return null;
+  const hasPrimaryModifier = mods.has('Mod') || mods.has('Ctrl') || mods.has('Alt');
+  if (!hasPrimaryModifier && !FUNCTION_KEYS.has(primary)) return null;
+  const orderedMods = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return [...orderedMods, primary];
+}
+
+export function sanitizeShortcutKeybindings(raw: unknown): ShortcutKeybindingsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, ShortcutOverride> = {};
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!CUSTOMIZABLE_SHORTCUT_IDS.has(id)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const candidate = value as { binding?: unknown; enabled?: unknown };
+    const entry = ENTRY_BY_ID.get(id);
+    if (!entry) continue;
+    const normalizedBinding = candidate.binding !== undefined
+      ? normalizeShortcutCombo(candidate.binding)
+      : null;
+    const isDefaultSingle =
+      normalizedBinding !== null &&
+      entry.bindings.length === 1 &&
+      combosExactEqual(normalizedBinding, entry.bindings[0]!);
+    const binding = normalizedBinding && !isDefaultSingle ? normalizedBinding : undefined;
+    const disabled = candidate.enabled === false;
+    if (binding && disabled) {
+      result[id] = { binding, enabled: false };
+    } else if (binding) {
+      result[id] = { binding };
+    } else if (disabled) {
+      result[id] = { enabled: false };
+    }
+  }
+  return result;
+}
+
+export function resolveShortcutEntry(
+  id: string,
+  keybindings?: ShortcutKeybindingsMap,
+): ResolvedShortcutEntry | undefined {
+  const entry = ENTRY_BY_ID.get(id);
+  if (!entry) return undefined;
+  const override = entry.customizable && keybindings ? keybindings[id] : undefined;
+  const normalizedBinding = override?.binding ? normalizeShortcutCombo(override.binding) : null;
+  const enabled = override?.enabled !== false;
+  const customized = Boolean(
+    override && (
+      override.enabled === false ||
+      (normalizedBinding && !(entry.bindings.length === 1 && combosExactEqual(normalizedBinding, entry.bindings[0]!)))
+    ),
+  );
+  return {
+    ...entry,
+    bindings: normalizedBinding ? [normalizedBinding] : entry.bindings,
+    defaultBindings: entry.bindings,
+    enabled,
+    customized,
+  };
+}
+
+export function resolveShortcutEntries(
+  keybindings?: ShortcutKeybindingsMap,
+): ResolvedShortcutEntry[] {
+  return KEYBOARD_SHORTCUTS.map((entry) => resolveShortcutEntry(entry.id, keybindings)!);
+}
+
+function eventCodeToPrimaryToken(code?: string): ShortcutKeyToken | null {
+  if (!code) return null;
+  if (code.length === 4 && code.startsWith('Key')) {
+    const ch = code.slice(3).toUpperCase();
+    if (ch >= 'A' && ch <= 'Z') return ch as ShortcutKeyToken;
+  }
+  if (code.length === 6 && code.startsWith('Digit')) {
+    const d = code.slice(5);
+    if (d >= '0' && d <= '9') return d as ShortcutKeyToken;
+  }
+  if (FUNCTION_KEYS.has(code)) return code as ShortcutKeyToken;
+  return CODE_TO_TOKEN[code] ?? null;
+}
+
+function eventKeyToPrimaryToken(key: string): ShortcutKeyToken | null {
+  if (!key || LONE_MODIFIER_KEYS.has(key)) return null;
+  if (key === ' ') return 'Space';
+  if (key.length === 1) {
+    const upper = key.toUpperCase();
+    if (ALLOWED_PRIMARY_KEYS.has(upper)) return upper as ShortcutKeyToken;
+    if (ALLOWED_PRIMARY_KEYS.has(key)) return key as ShortcutKeyToken;
+    return null;
+  }
+  if (ALLOWED_PRIMARY_KEYS.has(key)) return key as ShortcutKeyToken;
+  return null;
+}
+
+export function isLoneModifierEvent(event: Pick<ShortcutKeyEventLike, 'key'>): boolean {
+  return LONE_MODIFIER_KEYS.has(event.key);
+}
+
+export function eventToShortcutCombo(
+  event: ShortcutKeyEventLike,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutKeyToken[] | null {
+  if (event.isComposing || isLoneModifierEvent(event)) return null;
+  const primary = eventCodeToPrimaryToken(event.code) ?? eventKeyToPrimaryToken(event.key);
+  if (!primary) return null;
+  const tokens: ShortcutKeyToken[] = [];
+  if (platform === 'mac') {
+    if (event.metaKey) tokens.push('Mod');
+    if (event.ctrlKey) tokens.push('Ctrl');
+  } else if (event.ctrlKey || event.metaKey) {
+    tokens.push('Mod');
+  }
+  if (event.altKey) tokens.push('Alt');
+  if (event.shiftKey) tokens.push('Shift');
+  tokens.push(primary);
+  return normalizeShortcutCombo(tokens);
+}
+
+export function matchesShortcutCombo(
+  event: ShortcutKeyEventLike,
+  combo: readonly ShortcutKeyToken[],
+): boolean {
+  if (event.isComposing) return false;
+  const primaryToken = combo.find((token) => !MODIFIER_SET.has(token));
+  if (!primaryToken) return false;
+  const wantsMod = combo.includes('Mod');
+  const wantsCtrl = combo.includes('Ctrl');
+  const wantsAlt = combo.includes('Alt');
+  const wantsShift = combo.includes('Shift');
+
+  if (wantsMod && wantsCtrl) {
+    if (!(event.metaKey && event.ctrlKey)) return false;
+  } else if (wantsMod) {
+    if (!(event.ctrlKey || event.metaKey)) return false;
+  } else if (wantsCtrl) {
+    if (!(event.ctrlKey && !event.metaKey)) return false;
+  } else if (event.ctrlKey || event.metaKey) {
+    return false;
+  }
+
+  if (event.altKey !== wantsAlt) return false;
+  if (event.shiftKey !== wantsShift) return false;
+
+  const eventPrimary = eventCodeToPrimaryToken(event.code) ?? eventKeyToPrimaryToken(event.key);
+  return eventPrimary === primaryToken;
+}
+
+export function findShortcutConflict(
+  targetId: string,
+  combo: readonly ShortcutKeyToken[],
+  keybindings?: ShortcutKeybindingsMap,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutConflict | null {
+  const normalized = normalizeShortcutCombo(combo);
+  if (!normalized) return null;
+  const targetKey = canonicalConflictKey(normalized, platform);
+  const resolved = resolveShortcutEntries(keybindings);
+  for (const entry of resolved) {
+    if (entry.id === targetId || !entry.enabled) continue;
+    if (entry.bindings.some((existing) => canonicalConflictKey(existing, platform) === targetKey)) {
+      return { entryId: entry.id, entry };
+    }
+  }
+  return null;
+}
+
+export function formatAriaKeyshortcuts(
+  combo: readonly ShortcutKeyToken[],
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): string {
+  return combo
+    .map((token) => {
+      if (token === 'Mod') return platform === 'mac' ? 'Meta' : 'Control';
+      if (token === 'Ctrl') return 'Control';
+      return token;
+    })
+    .join('+');
+}
+
+// Lightweight snapshot bridge so leaf controls (e.g. ComposerModelControl) stay in sync with uiPreferences.
+let currentKeybindingsSnapshot: ShortcutKeybindingsMap = {};
+const keybindingListeners = new Set<() => void>();
+
+export function getShortcutKeybindingsSnapshot(): ShortcutKeybindingsMap {
+  return currentKeybindingsSnapshot;
+}
+
+export function syncShortcutKeybindingsSnapshot(next?: ShortcutKeybindingsMap): void {
+  currentKeybindingsSnapshot = sanitizeShortcutKeybindings(next);
+  for (const listener of keybindingListeners) listener();
+}
+
+export function subscribeShortcutKeybindings(listener: () => void): () => void {
+  keybindingListeners.add(listener);
+  return () => {
+    keybindingListeners.delete(listener);
+  };
+}

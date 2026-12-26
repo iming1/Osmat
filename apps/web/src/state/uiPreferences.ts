@@ -10,6 +10,11 @@ import type { OsmatLocale } from '../i18n/messages';
 import { setCachedHapticsEnabled } from './notificationsBridge';
 import { triggerTactileFeedback as triggerOsmatHaptic } from '../utils/interactionPhysics';
 import { LEGACY_GATEWAY_LOCALE_KEY, UI_PREFS_STORAGE_KEY, isPlainObject, readStoredLocale } from '../utils/useDocumentMetadata';
+import {
+  sanitizeShortcutKeybindings,
+  syncShortcutKeybindingsSnapshot,
+  type ShortcutKeybindingsMap,
+} from '../utils/shortcutKeybindings';
 import { publicAssetUrl } from '../lib/platformGateway';
 import {
   ACCENT_PALETTES,
@@ -136,6 +141,7 @@ export interface OsmatUiPreferences {
   notifications: OsmatNotificationPrefs;
   chat: OsmatChatUiPrefs;
   crossDevice?: OsmatCrossDevicePrefs;
+  keybindings?: ShortcutKeybindingsMap;
 }
 
 export interface UpdateUiPrefsOptions {
@@ -255,6 +261,7 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     allowRemoteDeviceControl: false,
     reuseRunnerForRemoteControl: true,
   },
+  keybindings: {},
 };
 
 export function applySurfaceMaterialChoice(
@@ -379,6 +386,8 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       showReasoning: prevChatVer < CURRENT_CHAT_SCHEMA_VER ? false : rawChat.showReasoning === true,
       chatSchemaVer: CURRENT_CHAT_SCHEMA_VER,
     };
+    const keybindings = sanitizeShortcutKeybindings(parsed.keybindings);
+    syncShortcutKeybindingsSnapshot(keybindings);
     return {
       locale: parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(),
       surfaceStyle,
@@ -402,12 +411,14 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       notifications,
       chat,
       crossDevice: { ...DEFAULT_UI_PREFS.crossDevice!, ...(isPlainObject(parsed.crossDevice) ? parsed.crossDevice : {}) },
+      keybindings,
     };
 }
 
 function writeStoredUiPrefs(prefs: OsmatUiPreferences): void {
   cachedHapticsEnabled = prefs.notifications.haptics;
   setCachedHapticsEnabled(prefs.notifications.haptics);
+  syncShortcutKeybindingsSnapshot(prefs.keybindings);
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));

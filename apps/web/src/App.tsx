@@ -466,6 +466,7 @@ export function App() {
     hasActiveChat,
     shortcutsModalOpen,
     setShortcutsModalOpen,
+    keybindings: prefs.keybindings,
   });
 
   useTauriDesktopLifecycle(
@@ -733,7 +734,7 @@ export function App() {
 
       {shortcutsModalOpen ? (
         <LazyStageSlot scope="keyboard-shortcuts" locale={prefs.locale} fallbackVariant="modal" onDismiss={() => setShortcutsModalOpen(false)}>
-          <KeyboardShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} dovetEnabled={dovetPlugin.config.enabled} hasActiveChat={hasActiveChat} />
+          <KeyboardShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} dovetEnabled={dovetPlugin.config.enabled} hasActiveChat={hasActiveChat} keybindings={prefs.keybindings} onChangeKeybindings={(next) => updateUiPrefs((p) => ({ ...p, keybindings: next }))} />
         </LazyStageSlot>
       ) : null}
 
