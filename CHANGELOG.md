@@ -8,6 +8,7 @@
 
 ### 修复
 
+- Codex 释放控制权并收敛为 `control_connected: false`、`execution_state: "unknown"` 且无活动轮次时，Web Android 桥接（`syncAndroidWork`）与 Android 后台轮询（`RemoteWorkMonitor.reconcile`）统一按 `stopped` 静默清理跟踪状态、撤回已解除的审批/提问通知并停止轮询，不触发完成提醒，同时保留 `desktop_active: true` 桌面预览与断网降级行为。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
