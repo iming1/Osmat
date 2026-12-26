@@ -452,6 +452,7 @@ export function applyBindingUpdatesToSessions(
     }
     const cur = list[idx]!;
     const nextHostGen = rawHostGen || runner?.hostGeneration || cur.hostGeneration || '';
+    const nextOnline = runner ? runner.online : true;
     const nextWorkspacePath = nextWs || cur.workspacePath;
     const nextAgent = upd.provider || cur.agent;
     const nextTitle = incomingTitle || cur.title;
@@ -498,6 +499,7 @@ export function applyBindingUpdatesToSessions(
       cur.controlConnected !== nextCtrl ||
       cur.workspacePath !== nextWorkspacePath ||
       cur.hostGeneration !== nextHostGen ||
+      cur.online !== nextOnline ||
       cur.agent !== nextAgent ||
       cur.title !== nextTitle ||
       cur.providerSessionId !== resolvedProviderSid ||
@@ -517,6 +519,7 @@ export function applyBindingUpdatesToSessions(
         controlConnected: nextCtrl,
         workspacePath: nextWorkspacePath,
         hostGeneration: nextHostGen,
+        online: nextOnline,
         agent: nextAgent,
         ...(resolvedProviderSid ? { providerSessionId: resolvedProviderSid } : {}),
         currentTurnId: nextTurnId,
