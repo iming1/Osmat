@@ -29,6 +29,7 @@ import { matchesCollabGlob, normalizeCollabRelPath } from '@osmat/harness';
 import type { SqliteDatabaseLike } from './product-sqlite-schema.js';
 import { createProtectedDataDirContext, resolveJailedWorkspacePath } from './workspace-jail.js';
 import { isPathInsideRoot } from './workspace-path-guard.js';
+import { isSlotManagedLocalPath } from './worktree-include-guard.js';
 
 const DEFAULT_INCLUDE_FILES = ['.env', '.env.local'];
 const MAX_INCLUDE_FILE_BYTES = 2 * 1024 * 1024;
@@ -317,17 +318,11 @@ export function sanitizeBranchSlug(raw: string): string {
   return ascii || 'task';
 }
 
-export function copyWorktreeIncludes(mainRepoPath: string, worktreePath: string): string[] {
-  let realMainRepo: string;
-  let realWorktree: string;
-  try {
-    realMainRepo = realpathSync.native(mainRepoPath);
-    realWorktree = realpathSync.native(worktreePath);
-  } catch {
-    return [];
-  }
-  const dataDirCtx = createProtectedDataDirContext();
-  let candidates: string[] = [...DEFAULT_INCLUDE_FILES];
+export function readWorktreeIncludeCandidates(
+  realMainRepo: string,
+  dataDirCtx = createProtectedDataDirContext(),
+): string[] {
+  let rawCandidates: string[] = [...DEFAULT_INCLUDE_FILES];
   try {
     const { absPath: includeFile } = resolveJailedWorkspacePath(realMainRepo, '.worktreeinclude', dataDirCtx);
     const includeLst = lstatSync(includeFile, { throwIfNoEntry: false });
@@ -337,14 +332,40 @@ export function copyWorktreeIncludes(mainRepoPath: string, worktreePath: string)
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter((l) => l.length > 0 && !l.startsWith('#'));
-      if (custom.length > 0) candidates = custom;
+      if (custom.length > 0) rawCandidates = custom;
     }
   } catch { /* fallback */ }
 
-  const copied: string[] = [];
-  for (const relRaw of candidates) {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const relRaw of rawCandidates) {
     const cleanRel = normalizeCollabRelPath(relRaw);
-    if (!cleanRel || cleanRel.includes('..') || isAbsolute(cleanRel)) continue;
+    if (!cleanRel || cleanRel.includes('..') || isAbsolute(cleanRel) || seen.has(cleanRel)) continue;
+    seen.add(cleanRel);
+    out.push(cleanRel);
+  }
+  return out;
+}
+
+export function copyWorktreeIncludes(
+  mainRepoPath: string,
+  worktreePath: string,
+  opts?: { allowedRelPaths?: ReadonlySet<string> },
+): string[] {
+  let realMainRepo: string;
+  let realWorktree: string;
+  try {
+    realMainRepo = realpathSync.native(mainRepoPath);
+    realWorktree = realpathSync.native(worktreePath);
+  } catch {
+    return [];
+  }
+  const dataDirCtx = createProtectedDataDirContext();
+  const candidates = readWorktreeIncludeCandidates(realMainRepo, dataDirCtx);
+
+  const copied: string[] = [];
+  for (const cleanRel of candidates) {
+    if (opts?.allowedRelPaths && !opts.allowedRelPaths.has(cleanRel)) continue;
     try {
       const { absPath: src } = resolveJailedWorkspacePath(realMainRepo, cleanRel, dataDirCtx);
       const lst = lstatSync(src, { throwIfNoEntry: false });
@@ -594,7 +615,7 @@ export async function probeSlotChanges(slot: WorktreeSlotRecord): Promise<SlotPr
   const cStat = parseNumstatZ(numstatCommit.stdout);
   const files = new Set(cStat.files);
   for (const f of parsePorcelainPaths(porcelain.stdout)) {
-    if (slot.linkedNodeModules && (f === 'node_modules' || f.startsWith('node_modules/'))) continue;
+    if (isSlotManagedLocalPath(slot, f)) continue;
     files.add(f);
   }
   const wTot = parseNumstatTotals(numstatWork.stdout);
