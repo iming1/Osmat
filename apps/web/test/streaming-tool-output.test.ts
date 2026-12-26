@@ -86,8 +86,15 @@ import { AgentHubToolCard } from '../src/components/AgentHubToolCard';
 import { ScrollableCodeRegion } from '../src/components/ScrollableCodeRegion';
 import { ToolGroupCard, type MergedToolItem } from '../src/components/TimelineToolGroupCard';
 import { ToolCodeSection } from '../src/components/ToolActivitySummary';
+import { buildRemoteTimelineFindIndex } from '../src/lib/remoteChatFind';
 import { DETAIL_CLICK_SELECTOR, shouldPauseFollowForClick } from '../src/utils/chatViewportStage';
 import { readScrollPosition, resetScrollMapCacheForTest } from '../src/utils/experienceContinuity';
+import {
+  buildTimelineFindIndex,
+  locateActiveFindMark,
+  scrollFindMarkIntoHost,
+  stepFindMatchIndex,
+} from '../src/utils/timelineFindIndex';
 import {
   clearProgrammaticInnerScroll,
   collectBoundedFindRanges,
@@ -423,5 +430,153 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
     expect(shortHtml).toContain('role="region"');
     expect(shortHtml).toContain('tabindex="0"');
     expect(shortHtml).not.toContain('ah-tool-output-reveal-btn');
+  });
+
+  it('keeps single-line 201st match highlightable and locatable on Next/Prev across Remote & Native cards within the 200-mark cap', () => {
+    const singleLine201 = 'needle '.repeat(201);
+
+    const parseMarksFromHtml = (html: string) => {
+      const attrs: Array<string | null> = [];
+      const re = /<mark\b([^>]*)class="chat-find-mark"([^>]*)>/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(html)) !== null) {
+        const joined = `${m[1] ?? ''} ${m[2] ?? ''}`;
+        const occ = /data-find-occurrence="([^"]*)"/.exec(joined)?.[1] ?? null;
+        attrs.push(occ);
+      }
+      return attrs.map((occ, idx) => ({
+        idx,
+        occ,
+        getAttribute: (name: string) => (name === 'data-find-occurrence' ? occ : null),
+        closest: () => null,
+      }));
+    };
+
+    const makeRootForTool = (toolId: string, marks: ReturnType<typeof parseMarksFromHtml>) =>
+      ({
+        querySelector: (sel: string) =>
+          sel === `[data-message-id="tool:${toolId}"]` ? { querySelectorAll: () => marks } : null,
+      }) as unknown as HTMLElement;
+
+    // 1. Remote card: single-line 201 matches (no hidden lines to expand)
+    const remoteItem = {
+      id: 'r-201',
+      kind: 'tool' as const,
+      title: 'Run: echo',
+      command: 'echo ok',
+      output: singleLine201,
+      text: '',
+      status: 'completed' as const,
+    };
+    const remoteIndex = buildRemoteTimelineFindIndex(
+      [{ blocks: [{ kind: 'activity', key: 'act-201', entries: [{ type: 'tool', item: remoteItem }] }] }],
+      'needle',
+      { showReasoning: false, showToolActivity: true },
+    );
+    expect(remoteIndex.totalCount).toBe(201);
+
+    // Step Next from 200th (index 199) -> 201st (index 200), Prev -> 199, Next from 200 -> wraps to 0, Prev from 0 -> wraps to 200
+    const idx201 = stepFindMatchIndex(199, remoteIndex.totalCount, 1);
+    expect(idx201).toBe(200);
+    expect(stepFindMatchIndex(idx201, remoteIndex.totalCount, -1)).toBe(199);
+    expect(stepFindMatchIndex(idx201, remoteIndex.totalCount, 1)).toBe(0);
+    expect(stepFindMatchIndex(0, remoteIndex.totalCount, -1)).toBe(200);
+
+    for (const targetIdx of [0, 199, 200]) {
+      const match = remoteIndex.matches[targetIdx]!;
+      const html = renderToStaticMarkup(
+        createElement(AgentHubToolCard, {
+          item: remoteItem as never,
+          isEn: true,
+          defaultOpen: true,
+          findQuery: 'needle',
+          revealToken: targetIdx + 1,
+          revealMatchIndex: match.localOccurrenceIndex,
+        }),
+      );
+      const marks = parseMarksFromHtml(html);
+      expect(marks.length).toBeGreaterThan(0);
+      expect(marks.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_FIND_MARKS);
+      const located = locateActiveFindMark(makeRootForTool('r-201', marks), match) as unknown as { occ: string | null } | null;
+      expect(located).not.toBeNull();
+      expect(located?.occ).toBe(String(targetIdx));
+    }
+
+    // 2. Native card: preceding matches in header/command + single-line 201 matches in output (203 total)
+    const nativeItem: MergedToolItem = {
+      id: 'n-201',
+      toolName: 'run_command',
+      category: 'command',
+      argSummary: 'needle',
+      rawInput: { command: 'needle' },
+      outputText: singleLine201,
+      status: 'completed',
+    };
+    const nativeIndex = buildTimelineFindIndex(
+      [{ kind: 'tool_group', id: 'tg-201', items: [nativeItem] }],
+      'needle',
+      false,
+    );
+    expect(nativeIndex.totalCount).toBe(203);
+
+    const lastNativeIdx = stepFindMatchIndex(0, nativeIndex.totalCount, -1);
+    expect(lastNativeIdx).toBe(202);
+    const prevFromLast = stepFindMatchIndex(lastNativeIdx, nativeIndex.totalCount, -1);
+    expect(prevFromLast).toBe(201);
+
+    for (const targetIdx of [0, 1, 2, prevFromLast, lastNativeIdx]) {
+      const match = nativeIndex.matches[targetIdx]!;
+      const html = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          { locale: 'en', setLocale: () => {} },
+          createElement(ToolGroupCard, {
+            blockId: 'tg-201',
+            items: [nativeItem],
+            defaultExpanded: true,
+            unwrapSingle: true,
+            findQuery: 'needle',
+            revealTarget: {
+              token: targetIdx + 1,
+              toolItemId: 'n-201',
+              inThinking: false,
+              localOccurrenceIndex: match.localOccurrenceIndex,
+            },
+            onQuote: () => {},
+          }),
+        ),
+      );
+      const marks = parseMarksFromHtml(html);
+      // 1 preview + 1 command + <= 200 bounded output marks
+      expect(marks.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_FIND_MARKS + 2);
+      const located = locateActiveFindMark(makeRootForTool('n-201', marks), match);
+      expect(located).not.toBeNull();
+      if (targetIdx >= 2) {
+        expect((located as unknown as { occ: string | null }).occ).toBe(String(targetIdx));
+      }
+    }
+  });
+
+  it('centers active find marks inside scrollable .ah-output-pre before centering the outer timeline host', () => {
+    const inner = {
+      clientHeight: 200,
+      scrollHeight: 1000,
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 100, height: 200 }),
+    };
+    const mark = {
+      closest: (sel: string) => (sel.includes('.ah-output-pre') ? inner : null),
+      getBoundingClientRect: () => ({ top: 100 + 620 - inner.scrollTop, height: 20, width: 40 }),
+    } as unknown as HTMLElement;
+    const host = {
+      clientHeight: 600,
+      scrollHeight: 2000,
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 0, height: 600 }),
+    } as unknown as HTMLElement;
+
+    expect(scrollFindMarkIntoHost(mark, host, 1)).toBe(true);
+    expect(inner.scrollTop).toBe(530);
+    expect(host.scrollTop).toBe(0);
   });
 });

@@ -8,6 +8,7 @@ import type { SessionTreeEntry, TodoChecklistItem } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { normalizePlanStepStatus, type PlanStepEntry } from '../lib/liveTurnProgress';
 import { extractAllToolDiffs, type ParsedDiffStats } from '../lib/universalDiffParser';
+import { countChatFindMatches } from '../utils/chatFindMatch';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
 import { IconCheck, IconChevronRight, IconCopy } from './Icons';
 import { inferToolCategory, ToolActivityGroup, ToolCodeSection, ToolGlyph, toolPreview, type ToolCategory } from './ToolActivitySummary';
@@ -394,10 +395,39 @@ function NativeToolRowBody({
     return { shell: nextShell, inputJson: nextInputJson, payload: nextPayload };
   }, [item, firstDiff]);
 
+  const findOffsets = useMemo(() => {
+    const q = findQuery.trim();
+    if (!q) return { shell: 0, inputJson: 0, output: 0 };
+    const argCount = item.argSummary ? countChatFindMatches(toolPreview(item.toolName, item.argSummary), q) : 0;
+    const shellCount = typeof shell === 'string' ? countChatFindMatches(shell, q) : 0;
+    const inputCount = inputJson && !firstDiff ? countChatFindMatches(inputJson, q) : 0;
+    return {
+      shell: argCount,
+      inputJson: argCount + shellCount,
+      output: argCount + shellCount + inputCount,
+    };
+  }, [findQuery, item.argSummary, item.toolName, shell, inputJson, firstDiff]);
+
   return (
     <div className="ah-tool-body">
-      {typeof shell === 'string' && <ToolCodeSection label={isEn ? 'Command' : '命令'} text={shell} findQuery={findQuery} />}
-      {inputJson && !firstDiff && <ToolCodeSection label={isEn ? 'Parameters' : '参数'} text={inputJson} findQuery={findQuery} />}
+      {typeof shell === 'string' && (
+        <ToolCodeSection
+          label={isEn ? 'Command' : '命令'}
+          text={shell}
+          findQuery={findQuery}
+          revealMatchIndex={revealMatchIndex}
+          occurrenceOffset={findOffsets.shell}
+        />
+      )}
+      {inputJson && !firstDiff && (
+        <ToolCodeSection
+          label={isEn ? 'Parameters' : '参数'}
+          text={inputJson}
+          findQuery={findQuery}
+          revealMatchIndex={revealMatchIndex}
+          occurrenceOffset={findOffsets.inputJson}
+        />
+      )}
       {firstDiff ? (
         <UnifiedDiffViewer lines={firstDiff.lines} patch={firstDiff.patch} maxInitialLines={240} isEn={isEn} compact />
       ) : item.outputText ? (
@@ -410,6 +440,7 @@ function NativeToolRowBody({
           findQuery={findQuery}
           revealToken={revealToken}
           revealMatchIndex={revealMatchIndex}
+          occurrenceOffset={findOffsets.output}
         />
       ) : null}
       {payload && (

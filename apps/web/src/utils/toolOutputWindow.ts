@@ -22,6 +22,7 @@ export interface ToolOutputTailWindow {
 
 export interface BoundedFindRanges {
   ranges: Array<readonly [number, number]>;
+  windowStart: number;
   truncated: boolean;
 }
 
@@ -105,43 +106,65 @@ export function sliceToolOutputTail(
 }
 
 /**
- * Collects at most `maxMarks` case-insensitive match ranges in `text`, stopping
- * early once the cap is exceeded so large logs never create unbounded `<mark>` nodes.
+ * Collects at most `maxMarks` case-insensitive match ranges in `text`, centered
+ * around `targetMatchIndex` when it falls beyond the initial window so every
+ * indexed occurrence (including 201st+ matches on a single line) remains
+ * highlightable while keeping `<mark>` nodes strictly bounded.
  */
 export function collectBoundedFindRanges(
   text: string,
   query: string,
   maxMarks = MAX_TOOL_OUTPUT_FIND_MARKS,
+  targetMatchIndex?: number,
 ): BoundedFindRanges {
   const q = query.trim();
   if (!text || !q || maxMarks <= 0) {
-    return { ranges: [], truncated: false };
+    return { ranges: [], windowStart: 0, truncated: false };
   }
-  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(escaped, 'gi');
-  const ranges: Array<readonly [number, number]> = [];
-  let truncated = false;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (end <= start) {
-      re.lastIndex = start + 1;
-      continue;
+  const safeTarget =
+    typeof targetMatchIndex === 'number' && Number.isFinite(targetMatchIndex) && targetMatchIndex >= 0
+      ? Math.floor(targetMatchIndex)
+      : 0;
+  const requestedStart = safeTarget >= maxMarks ? Math.max(0, safeTarget - Math.floor(maxMarks / 2)) : 0;
+
+  const scanWindow = (windowStart: number): { ranges: Array<readonly [number, number]>; truncated: boolean; seenCount: number } => {
+    const windowEnd = windowStart + maxMarks;
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'gi');
+    const ranges: Array<readonly [number, number]> = [];
+    let seenCount = 0;
+    let truncated = windowStart > 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (end <= start) {
+        re.lastIndex = start + 1;
+        continue;
+      }
+      if (seenCount >= windowEnd) {
+        truncated = true;
+        break;
+      }
+      if (seenCount >= windowStart) {
+        ranges.push([start, end] as const);
+      }
+      seenCount += 1;
     }
-    if (ranges.length >= maxMarks) {
-      truncated = true;
-      break;
-    }
-    ranges.push([start, end] as const);
+    return { ranges, truncated, seenCount };
+  };
+
+  const primary = scanWindow(requestedStart);
+  if (primary.ranges.length > 0 || requestedStart === 0 || primary.seenCount === 0) {
+    return { ranges: primary.ranges, windowStart: requestedStart, truncated: primary.truncated };
   }
-  return { ranges, truncated };
+  const fallback = scanWindow(0);
+  return { ranges: fallback.ranges, windowStart: 0, truncated: fallback.truncated };
 }
 
 /**
  * Computes the expanded `visibleLines` count needed when Find-in-Chat activates
- * a match inside hidden earlier lines (or when earlier hidden matches exist that
- * would shift DOM `localOccurrenceIndex`).
+ * a match inside hidden earlier lines.
  */
 export function resolveVisibleLinesForFindMatch(
   text: string,
@@ -155,21 +178,25 @@ export function resolveVisibleLinesForFindMatch(
   const current = sliceToolOutputTail(text, currentVisibleLines);
   if (!current.isTruncated) return currentVisibleLines;
 
-  const hiddenPrefix = text.slice(0, current.startOffset);
-  let firstHiddenOffset = -1;
-  let hiddenMatchCount = 0;
-  forEachChatFindMatch(hiddenPrefix, q, (start) => {
-    if (firstHiddenOffset === -1) firstHiddenOffset = start;
-    hiddenMatchCount += 1;
-  });
-  if (hiddenMatchCount === 0) return currentVisibleLines;
-
   if (targetMatchIndex !== undefined && targetMatchIndex < 0) {
     return currentVisibleLines;
   }
 
-  const linesBeforeFirstMatch = countNewlinesInRange(hiddenPrefix, 0, firstHiddenOffset);
-  const neededVisibleLines = current.totalLineCount - linesBeforeFirstMatch;
+  const hiddenPrefix = text.slice(0, current.startOffset);
+  let targetOffset = -1;
+  let hiddenMatchCount = 0;
+  forEachChatFindMatch(hiddenPrefix, q, (start) => {
+    if (targetMatchIndex === undefined) {
+      if (targetOffset === -1) targetOffset = start;
+    } else if (hiddenMatchCount === targetMatchIndex) {
+      targetOffset = start;
+    }
+    hiddenMatchCount += 1;
+  });
+  if (hiddenMatchCount === 0 || targetOffset === -1) return currentVisibleLines;
+
+  const linesBeforeTarget = countNewlinesInRange(hiddenPrefix, 0, targetOffset);
+  const neededVisibleLines = current.totalLineCount - linesBeforeTarget;
   if (neededVisibleLines <= currentVisibleLines) return currentVisibleLines;
 
   const safeBatch = Math.max(1, Math.floor(batchSize));

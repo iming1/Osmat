@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { aggregateFileDiffs, extractAllToolDiffs, type DiffableToolItem, type ParsedDiffStats } from '../lib/universalDiffParser';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
+import { countChatFindMatches } from '../utils/chatFindMatch';
 import {
   clearProgrammaticInnerScroll,
   collectBoundedFindRanges,
@@ -106,21 +107,41 @@ function ToolActivitySummary({ steps, expanded, isEn, onToggle }: {
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-function renderBoundedFindHighlight(
+export function renderBoundedFindHighlight(
   text: string,
   query: string,
   keyBase: string,
-  maxMarks = MAX_TOOL_OUTPUT_FIND_MARKS,
+  options?: {
+    maxMarks?: number;
+    targetMatchIndex?: number;
+    occurrenceBase?: number;
+    forceOccurrenceAttr?: boolean;
+  },
 ): ReactNode {
-  const { ranges } = collectBoundedFindRanges(text, query, maxMarks);
+  const maxMarks = options?.maxMarks ?? MAX_TOOL_OUTPUT_FIND_MARKS;
+  const occurrenceBase = options?.occurrenceBase ?? 0;
+  const { ranges, windowStart, truncated } = collectBoundedFindRanges(
+    text,
+    query,
+    maxMarks,
+    options?.targetMatchIndex,
+  );
   if (ranges.length === 0) return text;
+  const emitOccurrenceAttr = Boolean(
+    options?.forceOccurrenceAttr || windowStart > 0 || truncated || occurrenceBase >= maxMarks,
+  );
   const nodes: ReactNode[] = [];
   let lastEnd = 0;
   for (let i = 0; i < ranges.length; i += 1) {
     const [start, end] = ranges[i]!;
     if (start > lastEnd) nodes.push(text.slice(lastEnd, start));
+    const occurrenceIndex = occurrenceBase + windowStart + i;
     nodes.push(
-      <mark key={`${keyBase}-m-${i}`} className="chat-find-mark">
+      <mark
+        key={`${keyBase}-m-${windowStart + i}`}
+        className="chat-find-mark"
+        data-find-occurrence={emitOccurrenceAttr ? String(occurrenceIndex) : undefined}
+      >
         {text.slice(start, end)}
       </mark>,
     );
@@ -139,6 +160,7 @@ export function ToolCodeSection({
   findQuery = '',
   revealToken,
   revealMatchIndex,
+  occurrenceOffset = 0,
 }: {
   label: string;
   text: string;
@@ -148,6 +170,7 @@ export function ToolCodeSection({
   findQuery?: string;
   revealToken?: number;
   revealMatchIndex?: number;
+  occurrenceOffset?: number;
 }) {
   const preRef = useRef<HTMLPreElement | null>(null);
   const [visibleLines, setVisibleLines] = useState(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
@@ -160,23 +183,35 @@ export function ToolCodeSection({
   );
   const visibleText = tailWindow ? tailWindow.visibleText : text;
   const hiddenLineCount = tailWindow?.hiddenLineCount ?? 0;
+  const trimmedQuery = findQuery.trim();
+
+  const hiddenMatchCount = useMemo(() => {
+    if (!output || !trimmedQuery || !tailWindow || tailWindow.startOffset <= 0) return 0;
+    return countChatFindMatches(text.slice(0, tailWindow.startOffset), trimmedQuery);
+  }, [output, trimmedQuery, tailWindow, text]);
+
+  const targetInSection =
+    typeof revealMatchIndex === 'number' ? revealMatchIndex - occurrenceOffset : undefined;
+  const targetInVisible =
+    targetInSection !== undefined && targetInSection >= hiddenMatchCount
+      ? targetInSection - hiddenMatchCount
+      : undefined;
 
   useEffect(() => {
-    if (!output || !revealToken || !findQuery.trim()) return;
+    if (!output || !revealToken || !trimmedQuery) return;
     const needed = resolveVisibleLinesForFindMatch(
       text,
-      findQuery,
+      trimmedQuery,
       visibleLines,
-      revealMatchIndex,
+      targetInSection,
       TOOL_OUTPUT_REVEAL_BATCH_LINES,
     );
     if (needed > visibleLines) {
       setVisibleLines(needed);
       if (isLive) setTailPaused(true);
     }
-  }, [output, revealToken, revealMatchIndex, findQuery, text, visibleLines, isLive]);
+  }, [output, revealToken, targetInSection, trimmedQuery, text, visibleLines, isLive]);
 
-  const trimmedQuery = findQuery.trim();
   const [liveHighlightText, setLiveHighlightText] = useState(visibleText);
   const lastHighlightAtRef = useRef(0);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -214,8 +249,22 @@ export function ToolCodeSection({
   const renderedContent = useMemo<ReactNode>(() => {
     if (!trimmedQuery) return visibleText;
     if (isLive && liveHighlightText !== visibleText) return visibleText;
-    return renderBoundedFindHighlight(visibleText, trimmedQuery, label, MAX_TOOL_OUTPUT_FIND_MARKS);
-  }, [visibleText, trimmedQuery, isLive, liveHighlightText, label]);
+    return renderBoundedFindHighlight(visibleText, trimmedQuery, label, {
+      maxMarks: MAX_TOOL_OUTPUT_FIND_MARKS,
+      targetMatchIndex: targetInVisible,
+      occurrenceBase: occurrenceOffset + hiddenMatchCount,
+      forceOccurrenceAttr: hiddenMatchCount > 0,
+    });
+  }, [
+    visibleText,
+    trimmedQuery,
+    isLive,
+    liveHighlightText,
+    label,
+    targetInVisible,
+    occurrenceOffset,
+    hiddenMatchCount,
+  ]);
 
   useIsoLayoutEffect(() => {
     if (!output) return;
