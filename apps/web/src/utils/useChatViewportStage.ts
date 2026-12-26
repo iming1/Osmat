@@ -44,10 +44,20 @@ function measureCardOffset(host: HTMLElement, card: HTMLElement): number {
 
 function visibleMessage(host: HTMLElement) {
   const { top, bottom } = host.getBoundingClientRect();
+  const zoom = getActiveCssZoom();
   for (const card of host.querySelectorAll<HTMLElement>('[data-message-id]')) {
     const rect = card.getBoundingClientRect();
     if (rect.height && rect.bottom > top && rect.top < bottom && card.dataset.messageId) {
-      return { id: card.dataset.messageId, offset: (rect.top - top) / getActiveCssZoom() };
+      if (rect.top < top && typeof card.querySelectorAll === 'function') {
+        const blocks = card.querySelectorAll<HTMLElement>('.remote-md-content > *');
+        for (let i = 0; i < blocks.length; i++) {
+          const blockRect = blocks[i]!.getBoundingClientRect();
+          if (blockRect.height && blockRect.bottom > top && blockRect.top < bottom) {
+            return { id: card.dataset.messageId, offset: (blockRect.top - top) / zoom, blockIndex: i };
+          }
+        }
+      }
+      return { id: card.dataset.messageId, offset: (rect.top - top) / zoom };
     }
   }
 }
@@ -104,7 +114,11 @@ export function useOsmatChatViewportStage({
       const anchor = readMessageAnchor(sessionScopeKey);
       const card = anchor && findMessageCard(host, anchor.id);
       if (anchor && card?.offsetHeight) {
-        const offset = card.getBoundingClientRect().top - host.getBoundingClientRect().top;
+        const subBlock = anchor.blockIndex !== undefined && typeof card.querySelectorAll === 'function'
+          ? card.querySelectorAll<HTMLElement>('.remote-md-content > *')[anchor.blockIndex]
+          : undefined;
+        const targetEl = subBlock?.offsetHeight ? subBlock : card;
+        const offset = targetEl.getBoundingClientRect().top - host.getBoundingClientRect().top;
         const restoredTop = Math.max(0, top + offset / zoom - anchor.offset);
         saved = shrinkClamped && restoredTop >= maxTop - epsilon ? null : restoredTop;
       } else if (shrinkClamped && saved > maxTop && host.querySelector('[data-message-id]')) {
