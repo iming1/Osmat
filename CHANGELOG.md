@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 为 Windows 桌面端 Node 探测（`node -v` 与 `where.exe node`）补齐 `FloorJobCage` 有界超时（2.5s）、防管道死锁读取、停止标志早退与进程树回收，按路径缓存成功的 `--use-env-proxy` 能力检测并将探测移出 `hub_boot_lock()`（同时向 `runner_runtime` 透传 `APP_SHUTTING_DOWN`），避免异常 Node shim 或慢 PATH 阻塞 Hub 启动、看门狗恢复、Runner 拉起与应用退出。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
