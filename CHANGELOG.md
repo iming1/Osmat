@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 `@osmat/plugins` 模型 Wire 客户端五处流式与协议边界缺陷（`wire-client.ts`、`wire-sse-parsers.ts`、`wire-gemini.ts`、`wire-protocol-helpers.ts`、`http-resilience.ts`）：在 `SseParserContext` 中实时暴露当前 `ProtocolParseOutcome` 并在 `finally` 中同步 `thinkingBlocks`，使流中断（Socket 重置、空闲超时或调用方中止）时保留已解析的正文、思考块、工具调用、已计费 `usage` 与 `x-magpie-model`/`x-magpie-provider` 路由头；抽离 `normalizeWireEndpointBase` 统一清洗粘贴后缀与查询/哈希片段；将错误脱敏切换为 `redactSecretsInErrorText` 覆盖 `apiKey`、`Bearer` 令牌与含凭据的 `extraHeaders`；在 `describeFetchError` 中区分 `AbortError`（非重试 `FETCH_ABORTED`）与 `TimeoutError`（保留 `AggregateError` 超时契约）并传入 `WIRE_HEADER_TIMEOUT_MS`；修复 `sanitizeSchemaForGemini` 误删 `properties` 映射中名为 `default`/`additionalProperties`/`$schema` 的工具参数，补充回归测试 `packages/plugins/test/wire-resilience-and-schema.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
