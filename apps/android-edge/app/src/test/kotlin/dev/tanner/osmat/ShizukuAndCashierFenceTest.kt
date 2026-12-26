@@ -376,7 +376,10 @@ class ShizukuAndCashierFenceTest {
             screenshotBytes = dummyJpeg,
             onExec = { argv ->
                 if (argv.firstOrNull() == "dumpsys") {
-                    ShizukuBinderManager.ShizukuExecResult(exitCode = 0, stdout = "")
+                    ShizukuBinderManager.ShizukuExecResult(
+                        exitCode = 0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.taobao.taobao/.TBMainActivity t10}",
+                    )
                 } else {
                     inputCalls.add(argv)
                     if (navigateToCashierOnExec) {
