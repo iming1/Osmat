@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 优化
+
+- 优化 `@osmat/harness` 中 Myers 统一 diff 引擎（`packages/harness/src/unified-diff.ts`）的回溯轨迹内存分配：`computeMyersOps` 每步仅切片保存活跃对角线窗口 `[-d .. +d]`（长度 `2 * d + 1`）并按 `d` 偏移回溯索引，输出补丁字节与既有契约保持完全一致，补充单行编辑、极端对角线及 `maxEditDistance` 边界回归测试。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
