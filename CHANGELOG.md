@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
