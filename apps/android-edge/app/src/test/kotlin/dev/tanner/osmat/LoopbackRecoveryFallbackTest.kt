@@ -1,6 +1,7 @@
 package dev.tanner.osmat
 
 import dev.tanner.osmat.keepalive.LoopbackControlServer
+import dev.tanner.osmat.keepalive.LoopbackSocketLifecycle
 import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.keepalive.WebViewRecoveryHelper
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
@@ -17,8 +18,10 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * JVM unit tests covering direct WebView recovery fallback HTML rendering,
@@ -359,6 +362,243 @@ class LoopbackRecoveryFallbackTest {
                 port = 45123,
                 rawPath = "/../secret.txt",
                 liveBoundPort = 45123,
+            ),
+        )
+    }
+
+    @Test
+    fun externalServerSocketCloseClearsBoundPortAndAllowsEnsureLoopbackServerStartedToRebind() {
+        val tempRoot = Files.createTempDirectory("osmat-loopback-reclaim-").toFile()
+        val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
+        try {
+            LoopbackControlServer(
+                requestedPort = 0,
+                assetLoader = { null },
+                configStore = store,
+                posixShell = EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")),
+                authToken = "reclaim-token",
+            ).use { server ->
+                val initialPort = OsmatKeepAliveService.ensureLoopbackServerStarted(server)
+                assertTrue("Expected initial bound port > 0", initialPort > 0)
+                assertEquals(200, fetchHealthStatus(initialPort))
+
+                // Simulate OS reclaiming/closing the ServerSocket without calling server.stop()
+                val rawSocket = server.socketLifecycle.activeServerSocket
+                assertNotNull("Expected active ServerSocket", rawSocket)
+                rawSocket!!.close()
+
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (server.boundPort != 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(10L)
+                }
+                assertEquals("Expected boundPort == 0 after socket death", 0, server.boundPort)
+                assertFalse("Expected socketLifecycle.isRunning == false after socket death", server.socketLifecycle.isRunning)
+
+                val reboundPort = OsmatKeepAliveService.ensureLoopbackServerStarted(server)
+                assertTrue("Expected rebound port > 0", reboundPort > 0)
+                assertEquals(reboundPort, server.boundPort)
+                assertEquals(200, fetchHealthStatus(reboundPort))
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun acceptLoopSocketExceptionClosesSocketResetsStateAndAllowsFreshStart() {
+        val bindAttempts = AtomicInteger(0)
+        var firstSocket: ServerSocket? = null
+        val lifecycle = LoopbackSocketLifecycle(
+            requestedPort = 0,
+            boundAddress = InetAddress.getByName(LoopbackControlServer.LOOPBACK_HOST),
+            onClientAccepted = { sock -> runCatching { sock.close() } },
+            serverSocketFactory = { port, backlog, addr ->
+                if (bindAttempts.incrementAndGet() == 1) {
+                    object : ServerSocket(port, backlog, addr) {
+                        override fun accept(): Socket {
+                            throw SocketException("Simulated OS socket reclaim")
+                        }
+                    }.also { firstSocket = it }
+                } else {
+                    ServerSocket(port, backlog, addr)
+                }
+            },
+        )
+        try {
+            val firstPort = lifecycle.start()
+            assertTrue("Expected initial port > 0", firstPort > 0)
+
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (lifecycle.boundPort != 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10L)
+            }
+            assertEquals("Expected boundPort == 0 after SocketException", 0, lifecycle.boundPort)
+            assertFalse("Expected isRunning == false after SocketException", lifecycle.isRunning)
+            assertTrue("Expected failed ServerSocket to be closed in finally", firstSocket?.isClosed == true)
+
+            val reboundPort = lifecycle.start()
+            assertTrue("Expected rebound port > 0", reboundPort > 0)
+            assertEquals(reboundPort, lifecycle.boundPort)
+            assertTrue("Expected isRunning == true after rebind", lifecycle.isRunning)
+        } finally {
+            lifecycle.stop()
+        }
+    }
+
+    @Test
+    fun resumeProbePreservesLoadingDocumentAndSkipsProbeUntilInitialPageFinishes() {
+        val probeJs = WebViewRecoveryHelper.buildResumeProbeJs(backgroundDurationMs = 1_200L)
+        assertTrue(probeJs.contains("document.readyState==='loading'"))
+        assertTrue(probeJs.contains("return 'loading'"))
+
+        assertEquals(WebViewRecoveryHelper.ResumeProbeOutcome.HEALTHY, WebViewRecoveryHelper.classifyResumeProbeResult("\"ok\""))
+        assertEquals(WebViewRecoveryHelper.ResumeProbeOutcome.LOADING, WebViewRecoveryHelper.classifyResumeProbeResult("\"loading\""))
+        assertEquals(WebViewRecoveryHelper.ResumeProbeOutcome.LOADING, WebViewRecoveryHelper.classifyResumeProbeResult("loading"))
+        assertEquals(WebViewRecoveryHelper.ResumeProbeOutcome.NEEDS_RECOVERY, WebViewRecoveryHelper.classifyResumeProbeResult("\"empty\""))
+        assertEquals(WebViewRecoveryHelper.ResumeProbeOutcome.NEEDS_RECOVERY, WebViewRecoveryHelper.classifyResumeProbeResult("\"err\""))
+        assertEquals(WebViewRecoveryHelper.ResumeProbeOutcome.NEEDS_RECOVERY, WebViewRecoveryHelper.classifyResumeProbeResult(null))
+
+        // Permission dialog pause/resume while initial load is in-flight must NOT trigger resume probe
+        assertFalse(
+            WebViewRecoveryHelper.shouldProbeAfterResume(
+                pausedAtMs = 1_000L,
+                initialLoadStarted = true,
+                currentPageFinished = false,
+            ),
+        )
+        // Fresh launch without prior pause must NOT trigger resume probe
+        assertFalse(
+            WebViewRecoveryHelper.shouldProbeAfterResume(
+                pausedAtMs = 0L,
+                initialLoadStarted = true,
+                currentPageFinished = true,
+            ),
+        )
+        // Post-load pause/resume DOES trigger resume probe
+        assertTrue(
+            WebViewRecoveryHelper.shouldProbeAfterResume(
+                pausedAtMs = 1_000L,
+                initialLoadStarted = true,
+                currentPageFinished = true,
+            ),
+        )
+    }
+
+    @Test
+    fun httpErrorFallbackTriggersOnlyForMainFrameLoopbackNonApiErrors() {
+        // Main-frame loopback 404 and 5xx trigger native fallback UI
+        assertTrue(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/index.html",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
+            ),
+        )
+        assertTrue(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/",
+                statusCode = 500,
+                activeLoopbackPort = 4391,
+            ),
+        )
+
+        // Subresource and API (/v1/*, /v3/*) 404/5xx responses are never intercepted as main-frame failures
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = false,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/assets/missing.js",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
+            ),
+        )
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = false,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/v1/sessions/missing",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
+            ),
+        )
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/v1/sessions/missing",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
+            ),
+        )
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/v3/remote/runners/missing",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
+            ),
+        )
+
+        // Non-error statuses, mismatched ports, inactive port, and external origins are ignored
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/index.html",
+                statusCode = 200,
+                activeLoopbackPort = 4391,
+            ),
+        )
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4392,
+                rawPath = "/index.html",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
+            ),
+        )
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "http",
+                host = LoopbackControlServer.LOOPBACK_HOST,
+                port = 4391,
+                rawPath = "/index.html",
+                statusCode = 404,
+                activeLoopbackPort = 0,
+            ),
+        )
+        assertFalse(
+            WebViewRecoveryHelper.shouldFallbackOnHttpError(
+                isForMainFrame = true,
+                scheme = "https",
+                host = "example.com",
+                port = 443,
+                rawPath = "/index.html",
+                statusCode = 404,
+                activeLoopbackPort = 4391,
             ),
         )
     }

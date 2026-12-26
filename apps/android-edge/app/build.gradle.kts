@@ -78,10 +78,15 @@ val webAssetStamp: String = if (webDistDir.isDirectory && webIndexFile.exists())
 } else {
     "missing"
 }
-val isPackagingBuild = gradle.startParameter.taskNames.any { taskName ->
+val isPackagingBuild = gradle.startParameter.taskNames.any { rawTaskName ->
+    val taskName = rawTaskName.trim()
     taskName.contains("assemble", ignoreCase = true) ||
         taskName.contains("bundle", ignoreCase = true) ||
-        taskName.contains("install", ignoreCase = true)
+        taskName.contains("install", ignoreCase = true) ||
+        taskName.contains("package", ignoreCase = true) ||
+        taskName.contains("publish", ignoreCase = true) ||
+        taskName.equals("build", ignoreCase = true) ||
+        taskName.endsWith(":build", ignoreCase = true)
 }
 
 val verifyWebWorkbenchAssetsFresh = tasks.register("verifyWebWorkbenchAssetsFresh") {

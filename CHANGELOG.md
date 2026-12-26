@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 加固 Android 本地回环生命周期、前台恢复探针、主文档 HTTP 404/5xx 回退与 Gradle 打包资产门禁：将 `LoopbackControlServer` 套接字生命周期抽离至 `LoopbackSocketLifecycle`，在 `acceptLoop` 退出时于 `finally` 统一关闭套接字并清零 `boundPort` 以支持自动重绑；区分首屏加载发起与 `onPageFinished` 完成状态并在 `WebViewRecoveryHelper` 恢复探针中保留 `document.readyState === 'loading'` 文档，避免权限弹窗返回时误毁首屏 WebView；补齐 `onReceivedHttpError` 对回环主文档 `>= 400` 响应的本地重试页回退（忽略非主文档及 `/v1/*`、`/v3/*` API 响应）；扩展 `apps/android-edge/app/build.gradle.kts` 的 `isPackagingBuild` 覆盖 `package*`、`publish*`、`build` 与 `:build` 任务（不误触发单元测试任务）。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
