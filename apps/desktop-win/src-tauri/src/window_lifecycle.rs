@@ -329,6 +329,52 @@ impl AlertCooldown {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpenFeedbackAction {
+    /// A newer open attempt already committed feedback; drop this stale result.
+    IgnoreStale,
+    /// Open succeeded; restore default tray tooltip.
+    RestoreDefaultTooltip,
+    /// Open failed; show error tray tooltip and optionally emit a toast notification.
+    ShowError { notify: bool },
+}
+
+/// Orders concurrent window-open feedback by monotonic attempt sequence so an older
+/// delayed result can never overwrite a newer outcome's tooltip or alert state.
+#[derive(Debug)]
+pub struct WindowOpenFeedbackState {
+    last_applied_seq: u64,
+    cooldown: AlertCooldown,
+}
+
+impl WindowOpenFeedbackState {
+    pub fn new(notify_cooldown: Duration) -> Self {
+        Self {
+            last_applied_seq: 0,
+            cooldown: AlertCooldown::new(notify_cooldown),
+        }
+    }
+
+    pub fn record_outcome(
+        &mut self,
+        attempt_seq: u64,
+        succeeded: bool,
+        now: Instant,
+    ) -> WindowOpenFeedbackAction {
+        if attempt_seq == 0 || attempt_seq <= self.last_applied_seq {
+            return WindowOpenFeedbackAction::IgnoreStale;
+        }
+        self.last_applied_seq = attempt_seq;
+        if succeeded {
+            self.cooldown.reset();
+            WindowOpenFeedbackAction::RestoreDefaultTooltip
+        } else {
+            let notify = self.cooldown.should_notify_at(now);
+            WindowOpenFeedbackAction::ShowError { notify }
+        }
+    }
+}
+
 pub fn write_recovery_crash_log(reason: &str) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)

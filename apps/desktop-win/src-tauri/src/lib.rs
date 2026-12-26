@@ -55,6 +55,7 @@ static QUIT_CLEANUP_STARTED: AtomicBool = AtomicBool::new(false);
 static QUIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
 static CLOSE_TO_TRAY_ENABLED: AtomicBool = AtomicBool::new(true);
 static FIRST_FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
+static OPEN_ATTEMPT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn window_create_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -132,15 +133,23 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
 }
 
 pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Result<bool, String> {
+    open_or_focus_main_window_with_seq(app, activate_focus).1
+}
+
+pub(crate) fn open_or_focus_main_window_with_seq(
+    app: &AppHandle,
+    activate_focus: bool,
+) -> (u64, Result<bool, String>) {
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
-        return Ok(false);
+        return (0, Ok(false));
     }
     let _guard = window_create_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
-        return Ok(false);
+        return (0, Ok(false));
     }
+    let attempt_seq = OPEN_ATTEMPT_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = init_theme_preference();
     if app.get_webview_window("main").is_some() {
         if let ExistingWindowAction::RevealNow {
@@ -150,7 +159,7 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
         {
             let _ = uncloak_and_reveal_main(app, generation, focus);
         }
-        return Ok(true);
+        return (attempt_seq, Ok(true));
     }
 
     let gen = window_lifecycle::begin_window_create(activate_focus);
@@ -192,7 +201,7 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
             window_lifecycle::on_release_window();
             let msg = format!("WebView2 create failed after retry: {err}");
             write_recovery_crash_log(&msg);
-            return Err(msg);
+            return (attempt_seq, Err(msg));
         }
     };
 
@@ -244,7 +253,7 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
         }
     });
 
-    Ok(cloak_verified)
+    (attempt_seq, Ok(cloak_verified))
 }
 
 pub(crate) fn spawn_release_main_webview(app: AppHandle) {

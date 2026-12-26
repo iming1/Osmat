@@ -435,3 +435,51 @@ fn alert_cooldown_suppresses_rapid_duplicate_notifications_and_resets_on_recover
     cooldown.reset();
     assert!(cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN + Duration::from_secs(3)));
 }
+
+#[test]
+fn stale_failure_arriving_after_newer_success_is_ignored() {
+    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    // Attempt 1 fails under window_create_lock, but attempt 2 succeeds and reports feedback first.
+    assert_eq!(
+        feedback.record_outcome(2, true, t0),
+        WindowOpenFeedbackAction::RestoreDefaultTooltip
+    );
+
+    // Attempt 1's delayed failure must not overwrite tooltip or emit an error toast.
+    assert_eq!(
+        feedback.record_outcome(1, false, t0 + Duration::from_millis(50)),
+        WindowOpenFeedbackAction::IgnoreStale
+    );
+
+    // A genuine later failure (attempt 3) still alerts immediately because attempt 1 did not pollute cooldown.
+    assert_eq!(
+        feedback.record_outcome(3, false, t0 + Duration::from_secs(1)),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+}
+
+#[test]
+fn stale_success_arriving_after_newer_failure_does_not_hide_error_or_reset_cooldown() {
+    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    // Attempt 2 fails and reports feedback first.
+    assert_eq!(
+        feedback.record_outcome(2, false, t0),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+
+    // Attempt 1's delayed success must not restore default tooltip or reset cooldown.
+    assert_eq!(
+        feedback.record_outcome(1, true, t0 + Duration::from_millis(50)),
+        WindowOpenFeedbackAction::IgnoreStale
+    );
+
+    // Attempt 3 failing within the cooldown window stays rate-limited.
+    assert_eq!(
+        feedback.record_outcome(3, false, t0 + Duration::from_secs(2)),
+        WindowOpenFeedbackAction::ShowError { notify: false }
+    );
+}

@@ -3,10 +3,13 @@
 
 use crate::host_runtime::ensure_local_hub_online;
 use crate::runner_runtime::{ensure_osmat_runner_online_if_enabled, restart_osmat_runner};
-use crate::window_lifecycle::{AlertCooldown, WINDOW_ERROR_NOTIFY_COOLDOWN};
+use crate::window_lifecycle::{
+    WindowOpenFeedbackAction, WindowOpenFeedbackState, WINDOW_ERROR_NOTIFY_COOLDOWN,
+};
 use crate::{
-    is_quit_requested, mark_quit_requested, open_or_focus_main_window, release_main_webview,
-    request_app_quit, spawn_release_main_webview,
+    is_quit_requested, mark_quit_requested, open_or_focus_main_window,
+    open_or_focus_main_window_with_seq, release_main_webview, request_app_quit,
+    spawn_release_main_webview,
 };
 use osmat_win_driver::{count_descendant_processes_by_name, get_own_memory_mb};
 use serde::Serialize;
@@ -140,9 +143,9 @@ pub(crate) fn spawn_embedded_runner_tray_suppressor(child_pid: u32) {
     });
 }
 
-fn window_error_cooldown() -> &'static Mutex<AlertCooldown> {
-    static COOLDOWN: OnceLock<Mutex<AlertCooldown>> = OnceLock::new();
-    COOLDOWN.get_or_init(|| Mutex::new(AlertCooldown::new(WINDOW_ERROR_NOTIFY_COOLDOWN)))
+fn window_feedback_state() -> &'static Mutex<WindowOpenFeedbackState> {
+    static STATE: OnceLock<Mutex<WindowOpenFeedbackState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN)))
 }
 
 fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
@@ -154,34 +157,42 @@ fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
 /// Opens or focuses the main workbench window and surfaces creation failures via
 /// tray tooltip status and a rate-limited Windows toast notification.
 pub(crate) fn open_or_focus_main_window_with_feedback(app: &AppHandle, activate_focus: bool) {
-    match open_or_focus_main_window(app, activate_focus) {
-        Ok(_) => {
-            if is_quit_requested() {
-                return;
-            }
-            window_error_cooldown()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .reset();
-            update_tray_tooltip(app, DEFAULT_TRAY_TOOLTIP);
+    let (attempt_seq, result) = open_or_focus_main_window_with_seq(app, activate_focus);
+    if is_quit_requested() || attempt_seq == 0 {
+        return;
+    }
+
+    let notify_err = {
+        let mut state = window_feedback_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if is_quit_requested() {
+            return;
         }
-        Err(err) => {
-            if is_quit_requested() {
-                return;
+        match state.record_outcome(attempt_seq, result.is_ok(), Instant::now()) {
+            WindowOpenFeedbackAction::IgnoreStale => None,
+            WindowOpenFeedbackAction::RestoreDefaultTooltip => {
+                update_tray_tooltip(app, DEFAULT_TRAY_TOOLTIP);
+                None
             }
-            update_tray_tooltip(app, WINDOW_OPEN_ERROR_TOOLTIP);
-            let should_notify = window_error_cooldown()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .should_notify_at(Instant::now());
-            if should_notify {
-                let body = format!(
-                    "WebView2 窗口创建失败，可点击托盘图标重试。错误详情已写入 crash.log：{err}"
-                );
-                let _ =
-                    crate::desktop_actions::notify(app, "无法打开 Osmat 工作台窗口", &body, None);
+            WindowOpenFeedbackAction::ShowError { notify } => {
+                update_tray_tooltip(app, WINDOW_OPEN_ERROR_TOOLTIP);
+                if notify {
+                    result.err()
+                } else {
+                    None
+                }
             }
         }
+    };
+
+    if let Some(err) = notify_err {
+        if is_quit_requested() {
+            return;
+        }
+        let body =
+            format!("WebView2 窗口创建失败，可点击托盘图标重试。错误详情已写入 crash.log：{err}");
+        let _ = crate::desktop_actions::notify(app, "无法打开 Osmat 工作台窗口", &body, None);
     }
 }
 
