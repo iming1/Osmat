@@ -26,6 +26,8 @@
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 
+- 加固配置备份的界面偏好脱敏、校验与恢复预览状态机：导出脱敏备份时同步对 `notifications.ntfyServer` 与 `background.mediaExternalUrl` 中的内嵌凭据和敏感查询参数脱敏；合并恢复仅在同源 `ntfyServer` 且同路径时继承本机 `ntfyToken` 与脱敏 URL，跨源、无效地址或替换模式一律清空；补齐服务端与前端逐字段类型/范围校验及非字符串 `ntfyServer` 保护；为 `SettingsBackupCard` 干跑预览增加 `AbortController`、序号防乱序与卸载守卫，预览或恢复期间禁用恢复策略切换并校验预览模式一致。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。
