@@ -697,7 +697,7 @@ describe('AgentHub UI, Session Tree, Diff Rollups & Timeline Grouping', () => {
     expect(highlightCodeTokens('a'.repeat(24_001), 'ts')).toBeNull();
   });
 
-  it('contains vertical and horizontal overscroll on all six inner chat scroll containers', () => {
+  it('lets table swipes scroll the timeline vertically while containing other nested scroll regions', () => {
     const stylesDir = resolve(__dirname, '../src/styles');
     const markdownCss = readFileSync(resolve(stylesDir, 'markdown.css'), 'utf8');
     const hubCss = readFileSync(resolve(stylesDir, 'agenthub-hub.css'), 'utf8');
@@ -715,10 +715,11 @@ describe('AgentHub UI, Session Tree, Diff Rollups & Timeline Grouping', () => {
     expect(codePreBlock).toContain('touch-action: pan-x pan-y;');
 
     const tableBlock = extractBlock(markdownCss, '.remote-md-table-wrapper');
-    expect(tableBlock).toContain('overscroll-behavior: contain;');
-    expect(tableBlock).not.toContain('overscroll-behavior-x: contain;');
+    expect(tableBlock).toContain('overscroll-behavior-x: contain;');
+    expect(tableBlock).not.toContain('overscroll-behavior: contain;');
+    expect(tableBlock).toContain('overflow-x: auto;');
     expect(tableBlock).toContain('touch-action: pan-x pan-y;');
-    expect(markdownCss).toContain('max-block-size: min(460px, 75vh);');
+    expect(markdownCss).toMatch(/@media \(min-width: 701px\) and \(pointer: fine\)\s*\{\s*\.remote-md-table-wrapper\s*\{\s*max-block-size: min\(460px, 75vh\);/);
     expect(markdownCss).toContain('.remote-md-table thead {\n  position: sticky;');
 
     const tabpanelBlock = extractBlock(hubCss, '.ah-activity-panels > [role="tabpanel"]');
