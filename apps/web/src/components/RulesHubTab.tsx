@@ -7,7 +7,7 @@
  *   and honest 24,000-char budget + truncation reporting from `truncateAgentsMdSmart`.
  * Author: Tanner
  */
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { ProjectRuleItem, ProjectRuleScope } from '@osmat/protocol';
 import { EMPTY_RULES_SUMMARY } from '../state/productRulesApi';
 import type { OsmatProductStore } from '../types/product';
@@ -62,18 +62,35 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const scopeKey = `${store.connectionMode}\0${store.selectedWorkspacePath?.trim() ?? ''}\0${store.gatewayBaseUrl ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
 
   useEffect(() => {
     void store.refreshRules?.();
-  }, [store.refreshRules, store.selectedWorkspacePath, store.connectionMode]);
+  }, [store.refreshRules, store.selectedWorkspacePath, store.connectionMode, store.gatewayBaseUrl]);
 
   useEffect(() => {
     if (!hasWorkspace && newScope !== 'global') setNewScope('global');
   }, [hasWorkspace, newScope]);
 
   useEffect(() => {
+    setSelectedId(null);
+    setCreating(false);
+    setEditing(false);
+    setEditContent('');
+    setEditError('');
+    setCreateError('');
     setConfirmDelete(false);
-  }, [selectedId, store.connectionMode, store.gatewayBaseUrl]);
+    setTogglingId(null);
+    setSavingEdit(false);
+    setSubmittingCreate(false);
+    setDeleting(false);
+  }, [store.selectedWorkspacePath, store.connectionMode, store.gatewayBaseUrl]);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [selectedId]);
 
   const selectedRule = useMemo(
     () => (selectedId ? rules.find((r) => r.id === selectedId) ?? null : null),
@@ -92,12 +109,14 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
 
   const handleToggle = async (rule: ProjectRuleItem, nextEnabled: boolean) => {
     if (!store.patchRule || togglingId) return;
+    const startedScope = scopeKeyRef.current;
     setTogglingId(rule.id);
     try {
       const res = await store.patchRule({ id: rule.id, enabled: nextEnabled });
+      if (scopeKeyRef.current !== startedScope) return;
       if (!res.ok) store.pushToast(res.error || (isEn ? 'Failed to toggle rule' : '切换规则状态失败'));
     } finally {
-      setTogglingId(null);
+      if (scopeKeyRef.current === startedScope) setTogglingId(null);
     }
   };
 
@@ -113,6 +132,7 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
       setCreateError(isEn ? 'Rule Markdown content cannot be empty.' : '规则正文不能为空。');
       return;
     }
+    const startedScope = scopeKeyRef.current;
     setSubmittingCreate(true);
     setCreateError('');
     try {
@@ -121,6 +141,7 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
         name: trimmedName,
         content: newContent,
       });
+      if (scopeKeyRef.current !== startedScope) return;
       if (res.ok) {
         setNewName('');
         setNewContent('');
@@ -129,17 +150,19 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
         setCreateError(res.error || (isEn ? 'Failed to create rule.' : '创建规则失败。'));
       }
     } finally {
-      setSubmittingCreate(false);
+      if (scopeKeyRef.current === startedScope) setSubmittingCreate(false);
     }
   };
 
   const handleSaveEdit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedRule || !store.patchRule || savingEdit) return;
+    const startedScope = scopeKeyRef.current;
     setSavingEdit(true);
     setEditError('');
     try {
       const res = await store.patchRule({ id: selectedRule.id, content: editContent });
+      if (scopeKeyRef.current !== startedScope) return;
       if (res.ok) {
         setEditing(false);
         store.pushToast(isEn ? `Saved ${selectedRule.name}` : `已保存规则 ${selectedRule.name}`);
@@ -147,16 +170,18 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
         setEditError(res.error || (isEn ? 'Failed to save rule.' : '保存规则失败。'));
       }
     } finally {
-      setSavingEdit(false);
+      if (scopeKeyRef.current === startedScope) setSavingEdit(false);
     }
   };
 
   const handleDelete = async () => {
     if (!selectedRule || !store.deleteRule || deleting) return;
+    const startedScope = scopeKeyRef.current;
     setDeleting(true);
     setEditError('');
     try {
       const res = await store.deleteRule(selectedRule.id);
+      if (scopeKeyRef.current !== startedScope) return;
       if (res.ok) {
         setConfirmDelete(false);
         setEditing(false);
@@ -165,7 +190,7 @@ export function RulesHubTab({ store, isEn }: RulesHubTabProps) {
         setEditError(res.error || (isEn ? 'Failed to delete rule.' : '删除规则失败。'));
       }
     } finally {
-      setDeleting(false);
+      if (scopeKeyRef.current === startedScope) setDeleting(false);
     }
   };
 

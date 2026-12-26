@@ -13,7 +13,8 @@ import type {
   ProjectRulesSummary,
 } from '@osmat/protocol';
 import type { ConnectionRuntimeMode } from '../types/product';
-import { fetchProductJson, getActiveConnectionInfo, resolveHubApiUrl } from './productApiClient';
+import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './bootstrapSwrCache';
+import { fetchProductJson, getActiveConnectionInfo, getStoredGatewayBaseUrl, resolveHubApiUrl } from './productApiClient';
 
 export const EMPTY_RULES_SUMMARY: ProjectRulesSummary = {
   rules: [],
@@ -175,25 +176,56 @@ export function useProductRulesState(params: {
   bootstrapSeq: number;
   pushToast: (message: string) => void;
   refreshCompiledPromptRef?: { current: ((invalidate?: boolean) => Promise<void>) | null };
+  gatewayScopeSeqRef?: { current: number };
 }) {
-  const { connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast, refreshCompiledPromptRef } = params;
+  const { connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast, refreshCompiledPromptRef, gatewayScopeSeqRef } = params;
   const [rulesSummary, setRulesSummary] = useState<ProjectRulesSummary>(EMPTY_RULES_SUMMARY);
   const syncSeqRef = useRef(0);
+  const connectionModeRef = useRef(connectionMode);
+  connectionModeRef.current = connectionMode;
   const wsPathRef = useRef(selectedWorkspacePath);
   wsPathRef.current = selectedWorkspacePath;
+  const gatewayScopeSeqRefRef = useRef(gatewayScopeSeqRef);
+  gatewayScopeSeqRefRef.current = gatewayScopeSeqRef;
+
+  const readScopeKey = useCallback(
+    () =>
+      `${connectionModeRef.current}\0${wsPathRef.current.trim()}\0${gatewayScopeSeqRefRef.current?.current ?? 0}\0${resolveBootstrapSwrScopeKey()}\0${getBootstrapSwrScopeEpoch()}\0${getStoredGatewayBaseUrl()}`,
+    [],
+  );
+  const scopeKeyRef = useRef<string>(readScopeKey());
+  const scopeVersionRef = useRef(0);
+  const lastEffectScopeKeyRef = useRef<string>(scopeKeyRef.current);
+
+  const syncScopeVersion = useCallback((): number => {
+    const nextKey = readScopeKey();
+    if (nextKey !== scopeKeyRef.current) {
+      scopeKeyRef.current = nextKey;
+      scopeVersionRef.current += 1;
+    }
+    return scopeVersionRef.current;
+  }, [readScopeKey]);
 
   const refreshRules = useCallback(async (signal?: AbortSignal) => {
-    if (getActiveConnectionInfo().mode !== 'server-hub') {
-      setRulesSummary(EMPTY_RULES_SUMMARY);
+    const capturedScope = syncScopeVersion();
+    if (getActiveConnectionInfo().mode !== 'server-hub' || connectionModeRef.current !== 'server-hub') {
+      if (syncScopeVersion() === capturedScope) setRulesSummary(EMPTY_RULES_SUMMARY);
       return;
     }
     const seq = ++syncSeqRef.current;
-    const next = await fetchProductRules(wsPathRef.current || undefined, signal);
-    if (seq !== syncSeqRef.current || signal?.aborted || !next) return;
+    const next = await fetchProductRules(wsPathRef.current.trim() || undefined, signal);
+    if (seq !== syncSeqRef.current || signal?.aborted || syncScopeVersion() !== capturedScope || !next) return;
     setRulesSummary(next);
-  }, []);
+  }, [syncScopeVersion]);
 
   useEffect(() => {
+    const scopeKey = readScopeKey();
+    syncScopeVersion();
+    if (scopeKey !== lastEffectScopeKeyRef.current) {
+      lastEffectScopeKeyRef.current = scopeKey;
+      syncSeqRef.current += 1;
+      setRulesSummary(EMPTY_RULES_SUMMARY);
+    }
     if (connectionMode !== 'server-hub') {
       setRulesSummary(EMPTY_RULES_SUMMARY);
       return;
@@ -204,38 +236,46 @@ export function useProductRulesState(params: {
       syncSeqRef.current += 1;
       ctrl.abort();
     };
-  }, [connectionMode, selectedWorkspacePath, bootstrapSeq, refreshRules]);
+  }, [connectionMode, selectedWorkspacePath, bootstrapSeq, readScopeKey, refreshRules, syncScopeVersion]);
 
-  const applySummary = useCallback((summary?: ProjectRulesSummary) => {
+  const applySummary = useCallback((summary: ProjectRulesSummary | undefined, capturedScope: number): boolean => {
+    if (syncScopeVersion() !== capturedScope) return false;
     if (summary) {
       syncSeqRef.current += 1;
       setRulesSummary(summary);
     }
     void refreshCompiledPromptRef?.current?.(true);
-  }, [refreshCompiledPromptRef]);
+    return true;
+  }, [refreshCompiledPromptRef, syncScopeVersion]);
 
   const createRule = useCallback(async (input: ProjectRuleCreateInput): Promise<{ ok: boolean; error?: string }> => {
-    const res = await createProductRule(input, wsPathRef.current || undefined);
-    if (res.summary) applySummary(res.summary);
+    const capturedScope = syncScopeVersion();
+    const res = await createProductRule(input, wsPathRef.current.trim() || undefined);
+    if (syncScopeVersion() !== capturedScope) return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
+    if (res.summary) applySummary(res.summary, capturedScope);
     if (!res.ok) return { ok: false, error: res.error };
     pushToast(`已创建规则 ${res.rule?.name ?? input.name}`);
     return { ok: true };
-  }, [applySummary, pushToast]);
+  }, [applySummary, pushToast, syncScopeVersion]);
 
   const patchRule = useCallback(async (input: ProjectRulePatchInput): Promise<{ ok: boolean; error?: string }> => {
-    const res = await patchProductRule(input, wsPathRef.current || undefined);
-    if (res.summary) applySummary(res.summary);
+    const capturedScope = syncScopeVersion();
+    const res = await patchProductRule(input, wsPathRef.current.trim() || undefined);
+    if (syncScopeVersion() !== capturedScope) return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
+    if (res.summary) applySummary(res.summary, capturedScope);
     if (!res.ok) return { ok: false, error: res.error };
     return { ok: true };
-  }, [applySummary]);
+  }, [applySummary, syncScopeVersion]);
 
   const deleteRule = useCallback(async (id: string): Promise<{ ok: boolean; error?: string }> => {
-    const res = await deleteProductRule(id, wsPathRef.current || undefined);
-    if (res.summary) applySummary(res.summary);
+    const capturedScope = syncScopeVersion();
+    const res = await deleteProductRule(id, wsPathRef.current.trim() || undefined);
+    if (syncScopeVersion() !== capturedScope) return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
+    if (res.summary) applySummary(res.summary, capturedScope);
     if (!res.ok) return { ok: false, error: res.error };
     pushToast('已删除规则');
     return { ok: true };
-  }, [applySummary, pushToast]);
+  }, [applySummary, pushToast, syncScopeVersion]);
 
   return { rulesSummary, refreshRules, createRule, patchRule, deleteRule };
 }

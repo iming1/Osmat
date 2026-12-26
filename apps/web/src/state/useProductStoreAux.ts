@@ -531,7 +531,7 @@ export function useProductStoreAux(params: {
     connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast,
   });
   const { rulesSummary, refreshRules, createRule, patchRule, deleteRule } = useProductRulesState({
-    connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast, refreshCompiledPromptRef,
+    connectionMode, selectedWorkspacePath, bootstrapSeq, pushToast, refreshCompiledPromptRef, gatewayScopeSeqRef,
   });
 
   useEffect(() => {

@@ -6,7 +6,13 @@ import { AGENTS_MD_MAX_CHARS, truncateAgentsMdSmart } from '@osmat/harness';
 import type { ProjectRulesSummary } from '@osmat/protocol';
 import { bootstrapScopedAgentContext } from '../src/context-bootstrap.js';
 import { createOsmatServer } from '../src/index.js';
-import { resolveEnabledProjectRules } from '../src/rules-sync.js';
+import {
+  createProjectRule,
+  deleteProjectRule,
+  parseRuleId,
+  resolveEnabledProjectRules,
+  updateProjectRule,
+} from '../src/rules-sync.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -219,5 +225,123 @@ describe('project rules discovery, /v1/rules HTTP API, and prompt assembly', () 
     expect(resolved.summary.truncated).toBe(true);
     expect(resolved.summary.omittedHeadings).toEqual(expected.omittedHeadings);
     expect(resolved.summary.omittedHeadings).toContain('## Middle Security Checklist');
+  });
+
+  it('uses consistent filename validation across scan and mutations for existing double-dot filenames', () => {
+    const homeDir = makeTempDir('osmat-rules-ddot-home-');
+    const wsDir = makeTempDir('osmat-rules-ddot-ws-');
+    const wsRulesDir = join(wsDir, '.Osmat', 'rules');
+    mkdirSync(wsRulesDir, { recursive: true });
+
+    writeFileSync(join(wsRulesDir, 'team..daily.md'), '# Daily Team Rules\nRun verify before pushing.\n', 'utf8');
+    writeFileSync(join(wsRulesDir, '.hidden.md'), 'Should stay ignored\n', 'utf8');
+
+    const initial = resolveEnabledProjectRules(homeDir, wsDir);
+    expect(initial.summary.rules.map((r) => r.id)).toEqual(['workspace:team..daily.md']);
+    expect(initial.summary.rules[0]?.enabled).toBe(true);
+    expect(initial.content).toContain('Run verify before pushing.');
+
+    // Every discovered rule ID must round-trip parseRuleId cleanly
+    for (const rule of initial.summary.rules) {
+      const parsed = parseRuleId(rule.id);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.id).toBe(rule.id);
+    }
+
+    // Toggle off -> excluded from assembled content
+    const disabled = updateProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      id: 'workspace:team..daily.md',
+      enabled: false,
+    });
+    expect(disabled.ok).toBe(true);
+    if (disabled.ok) expect(disabled.rule?.enabled).toBe(false);
+    expect(resolveEnabledProjectRules(homeDir, wsDir).content).toBeUndefined();
+
+    // Toggle back on -> re-included
+    const reenabled = updateProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      id: 'workspace:team..daily.md',
+      enabled: true,
+    });
+    expect(reenabled.ok).toBe(true);
+    if (reenabled.ok) expect(reenabled.rule?.enabled).toBe(true);
+    expect(resolveEnabledProjectRules(homeDir, wsDir).content).toContain('Run verify before pushing.');
+
+    // Delete works too, while traversal names remain rejected
+    const deleted = deleteProjectRule({ osmatHomeDir: homeDir, workspaceRoot: wsDir, id: 'workspace:team..daily.md' });
+    expect(deleted.ok).toBe(true);
+    expect(parseRuleId('workspace:../escape.md').ok).toBe(false);
+    expect(parseRuleId('workspace:..').ok).toBe(false);
+    expect(parseRuleId('workspace:..md').ok).toBe(false);
+  });
+
+  it('syncs enabled state when recreating an externally removed disabled rule (explicit true, default, and explicit false)', () => {
+    const homeDir = makeTempDir('osmat-rules-recreate-home-');
+    const wsDir = makeTempDir('osmat-rules-recreate-ws-');
+    const ruleFile = join(wsDir, '.Osmat', 'rules', 'dev.md');
+
+    // 1. Create disabled dev.md
+    const first = createProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      scope: 'workspace',
+      name: 'dev.md',
+      content: 'Old disabled dev rule',
+      enabled: false,
+    });
+    expect(first.ok).toBe(true);
+    if (first.ok) expect(first.rule?.enabled).toBe(false);
+    expect(resolveEnabledProjectRules(homeDir, wsDir).content).toBeUndefined();
+
+    // 2. Externally remove dev.md and recreate with explicit enabled: true
+    rmSync(ruleFile, { force: true });
+    const recreatedTrue = createProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      scope: 'workspace',
+      name: 'dev.md',
+      content: 'Recreated enabled dev rule',
+      enabled: true,
+    });
+    expect(recreatedTrue.ok).toBe(true);
+    if (recreatedTrue.ok) expect(recreatedTrue.rule?.enabled).toBe(true);
+    expect(resolveEnabledProjectRules(homeDir, wsDir).content).toContain('Recreated enabled dev rule');
+
+    // 3. Disable again, externally remove, and recreate with default (enabled omitted)
+    const disabledAgain = updateProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      id: 'workspace:dev.md',
+      enabled: false,
+    });
+    expect(disabledAgain.ok).toBe(true);
+    rmSync(ruleFile, { force: true });
+    const recreatedDefault = createProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      scope: 'workspace',
+      name: 'dev.md',
+      content: 'Recreated default dev rule',
+    });
+    expect(recreatedDefault.ok).toBe(true);
+    if (recreatedDefault.ok) expect(recreatedDefault.rule?.enabled).toBe(true);
+    expect(resolveEnabledProjectRules(homeDir, wsDir).content).toContain('Recreated default dev rule');
+
+    // 4. Externally remove and recreate with explicit enabled: false
+    rmSync(ruleFile, { force: true });
+    const recreatedFalse = createProjectRule({
+      osmatHomeDir: homeDir,
+      workspaceRoot: wsDir,
+      scope: 'workspace',
+      name: 'dev.md',
+      content: 'Recreated disabled dev rule',
+      enabled: false,
+    });
+    expect(recreatedFalse.ok).toBe(true);
+    if (recreatedFalse.ok) expect(recreatedFalse.rule?.enabled).toBe(false);
+    expect(resolveEnabledProjectRules(homeDir, wsDir).content).toBeUndefined();
   });
 });

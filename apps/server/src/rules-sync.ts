@@ -133,7 +133,7 @@ export function normalizeRuleFilename(
   rawName: string,
 ): { ok: true; filename: string } | { ok: false; error: string; message: string } {
   const trimmed = rawName.trim();
-  if (!trimmed || trimmed.includes('\0') || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+  if (!trimmed || trimmed.includes('\0') || trimmed.includes('/') || trimmed.includes('\\') || trimmed === '.' || trimmed === '..') {
     return { ok: false, error: 'invalid_rule_name', message: 'Rule filename must not contain path separators or traversal segments.' };
   }
   if (scope === 'workspace-root') {
@@ -200,8 +200,8 @@ function scanModularRulesDir(
   const items: ProjectRuleItem[] = [];
   for (const ent of entries) {
     if (ent.name.startsWith('.') || ent.isSymbolicLink() || !ent.isFile()) continue;
-    if (!ent.name.toLowerCase().endsWith('.md') || RESERVED_RULE_FILENAMES.has(ent.name.toLowerCase())) continue;
-    if (!MODULAR_RULE_FILE_RE.test(ent.name)) continue;
+    const checked = normalizeRuleFilename(scope, ent.name);
+    if (!checked.ok || checked.filename !== ent.name) continue;
     const fullPath = join(dirPath, ent.name);
     if (!isWithinDirSync(rootReal, fullPath)) continue;
     try {
@@ -359,9 +359,7 @@ export function createProjectRule(params: {
   }
 
   const ruleId = `${params.scope}:${checked.filename}`;
-  if (params.enabled === false) {
-    setRuleEnabledState(params.osmatHomeDir, params.workspaceRoot, params.scope, ruleId, false);
-  }
+  setRuleEnabledState(params.osmatHomeDir, params.workspaceRoot, params.scope, ruleId, params.enabled !== false);
   const { summary } = resolveEnabledProjectRules(params.osmatHomeDir, params.workspaceRoot);
   return { ok: true, rule: summary.rules.find((r) => r.id === ruleId), summary };
 }
