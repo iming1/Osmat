@@ -389,7 +389,7 @@ describe('Magpie store guards and view state alignment', () => {
     }
   });
 
-  it('aborts and ignores slower in-flight refreshDashboard when refreshQuotas runs', async () => {
+  it('keeps in-flight refreshDashboard alive when refreshQuotas runs and merges newer quotas into the slower dashboard response', async () => {
     const h = createHarness();
     harnessBox.current = h;
 
@@ -427,25 +427,34 @@ describe('Magpie store guards and view state alignment', () => {
 
     const quotasPromise = store.refreshQuotas();
     store = renderStore();
-    expect(dashSignal?.aborted).toBe(true);
-    expect(store.loadingDashboard).toBe(false);
+    expect(dashSignal?.aborted).toBe(false);
+    expect(store.loadingDashboard).toBe(true);
     expect(store.refreshingQuotas).toBe(true);
 
     const freshCard = makeQuotaCard({ id: 'quota-fresh', remainingPct: 92, usedPct: 8 });
     quotasDeferred.resolve([freshCard]);
     await quotasPromise;
     store = renderStore();
-    expect(store.dashboard?.quotas?.cards).toEqual([freshCard]);
+    // No synthetic empty dashboard shell while full dashboard load is still in flight
+    expect(store.dashboard).toBeNull();
+    expect(store.loadingDashboard).toBe(true);
+    expect(store.refreshingQuotas).toBe(false);
 
-    // Late resolution of aborted dashboard fetch must not overwrite fresh quotas
+    // Slower dashboard resolution populates full sections while merging newer quotas
     dashDeferred.resolve(
       makeDashboard({
+        degradedEndpoints: ['quotas'],
         quotas: { ok: true, cards: [makeQuotaCard({ id: 'quota-stale', remainingPct: 10, usedPct: 90 })] },
+        mcpServers: [{ name: 'web-search', endpoint: '/v1/magpie/mcp/web-search', enabled: true }],
       }),
     );
     await dashPromise;
     store = renderStore();
+    expect(store.loadingDashboard).toBe(false);
     expect(store.dashboard?.quotas?.cards).toEqual([freshCard]);
+    expect(store.dashboard?.degradedEndpoints).toEqual([]);
+    expect(store.dashboard?.usage?.requests).toBe(12);
+    expect(store.dashboard?.mcpServers).toHaveLength(1);
   });
 
   it('aborts and ignores concurrent reloadConfig when saveConfig resolves with newer config', async () => {

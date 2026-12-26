@@ -498,6 +498,10 @@ describe('Magpie forceRefresh, quota hydration, honest models, and MCP guards', 
       (modelsTabBtn!.props as { onClick: () => void }).onClick();
       tree = renderStage();
       runPendingEffects(h);
+      // While loadingModels is true, heading renders (--) instead of (0)
+      tree = renderStage();
+      expect(textContent(tree)).toContain('网关可用模型 (--)');
+      expect(textContent(tree)).not.toContain('网关可用模型 (0)');
       await Promise.resolve();
       await Promise.resolve();
       tree = renderStage();
@@ -708,5 +712,83 @@ describe('Magpie forceRefresh, quota hydration, honest models, and MCP guards', 
     sheetTree = renderSheet();
     expect(textContent(sheetTree)).not.toContain('stale_a');
     expect(textContent(sheetTree)).not.toContain('stale_b');
+  });
+
+  it('decouples refreshQuotas from in-flight refreshDashboard, merges newer quotas monotonically, and preserves probedAt and dashboardError', async () => {
+    const h = createHarness();
+    harnessBox.current = h;
+    const dash1 = createDeferred<MagpieDashboardSnapshot | null>();
+    const quotas1 = createDeferred<MagpieQuotaCard[] | null>();
+    let dashSignal: AbortSignal | undefined;
+
+    vi.spyOn(magpiePluginClient, 'fetchMagpiePluginConfig').mockResolvedValue(makeConfig());
+    vi.spyOn(magpiePluginClient, 'fetchMagpieDashboard').mockImplementation((_w, opts) => {
+      dashSignal = opts?.signal;
+      return dash1.promise;
+    });
+    vi.spyOn(magpiePluginClient, 'refreshMagpieQuotasRemote').mockImplementation(() => quotas1.promise);
+
+    const renderStore = () => {
+      h.stateIdx = 0;
+      h.refIdx = 0;
+      h.effectIdx = 0;
+      return useMagpiePluginStore({
+        connectionMode: 'hub-local',
+        primaryBaseUrl: 'http://127.0.0.1:3425',
+        onToast: () => {},
+      });
+    };
+
+    let store = renderStore();
+    await store.reloadConfig();
+    store = renderStore();
+
+    const dashPromise = store.refreshDashboard('24h');
+    const quotaPromise = store.refreshQuotas();
+    store = renderStore();
+    expect(dashSignal?.aborted).toBe(false);
+    expect(store.loadingDashboard).toBe(true);
+    expect(store.refreshingQuotas).toBe(true);
+
+    const freshCard: MagpieQuotaCard = {
+      id: 'quota-newer',
+      provider: 'openai',
+      label: 'OpenAI Newer',
+      remainingPct: 88,
+      usedPct: 12,
+      windows: [{ label: '5h', remainingPct: 88, usedPct: 12 }],
+    };
+    quotas1.resolve([freshCard]);
+    await quotaPromise;
+    store = renderStore();
+    expect(store.dashboard).toBeNull();
+
+    dash1.resolve(
+      makeDashboard({
+        probedAt: '2026-12-23T08:00:00.000Z',
+        degradedEndpoints: ['quotas'],
+        quotas: { ok: false, cards: [] },
+        usage: {
+          ok: true, window: '24h', requests: 7, inputTokens: 100, outputTokens: 50,
+          cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 150, costUsd: 0.1,
+          errors: 0, byModel: [], byProvider: [], byAccount: [],
+        },
+      }),
+    );
+    await dashPromise;
+    store = renderStore();
+    expect(store.dashboard?.quotas?.cards).toEqual([freshCard]);
+    expect(store.dashboard?.degradedEndpoints).toEqual([]);
+    expect(store.dashboard?.usage?.requests).toBe(7);
+    expect(store.dashboard?.mcpServers).toHaveLength(2);
+
+    // Failed dashboard refresh sets dashboardError; subsequent partial refreshQuotas keeps probedAt and dashboardError intact
+    vi.spyOn(magpiePluginClient, 'fetchMagpieDashboard').mockResolvedValueOnce(null);
+    await store.refreshDashboard('24h');
+    vi.spyOn(magpiePluginClient, 'refreshMagpieQuotasRemote').mockResolvedValueOnce([freshCard]);
+    await store.refreshQuotas();
+    store = renderStore();
+    expect(store.dashboard?.probedAt).toBe('2026-12-23T08:00:00.000Z');
+    expect(store.dashboardError).toBeTruthy();
   });
 });

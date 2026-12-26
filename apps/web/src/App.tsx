@@ -608,7 +608,7 @@ export function App() {
                       store={store}
                       dovetPlugin={dovetPlugin}
                       isMobile={isMobile}
-                      onOpenSettings={() => store.setSettingsOpen(true)}
+                      onOpenSettings={() => openSettingsAt('plugins', 'dovet')}
                       onBringToChat={handleBringDovetToChat}
                     />
                   </LazyStageSlot>

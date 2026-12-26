@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Magpie 并发刷新配额与状态徽章不一致问题（`useMagpiePluginStore.ts`、`magpieStageHelpers.ts`、`SettingsUsagePanel.tsx`、`OsmatRemoteHeader.tsx`、`MagpieStage.tsx`、`MagpieTelemetrySheet.tsx`、`App.tsx`）：将 `refreshQuotas` 与 `dashboardAbortRef`/`dashboardGenRef` 解耦并引入单调配额序号，慢速 `refreshDashboard` 合并更新后的配额而不覆盖或制造空白健康壳，局部配额刷新不再推进全量 `probedAt` 或掩盖 `dashboardError`；新增纯函数 `deriveMagpieHealthStatus` 统一收口顶栏、设置页、控制台与抽屉的 7 种健康态，部分接口降级或快照失败时不再展示绿色已连通标识；`MagpieStage` 加载模型目录期间标题显示 `(--)`，并将 `DovetStage` 设置入口直达 `openSettingsAt('plugins', 'dovet')`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

@@ -377,7 +377,7 @@ describe('Magpie dashboard error guards, quota recovery, and credential invalida
     expect(store.dashboardError).toBe('网关遥测刷新失败，当前显示可能已过期');
   });
 
-  it('clears quotas from degradedEndpoints and updates probedAt on refreshQuotas, and keeps unfetched accounts as -- when prev is null', async () => {
+  it('clears quotas from degradedEndpoints without advancing full-dashboard probedAt on refreshQuotas, and keeps unfetched accounts as -- when prev is null', async () => {
     const h = createHarness();
     harnessBox.current = h;
     const freshCards = [makeQuotaCard({ id: 'quota-fresh', remainingPct: 45, usedPct: 55 })];
@@ -445,7 +445,7 @@ describe('Magpie dashboard error guards, quota recovery, and credential invalida
     );
     expect(sheetTraceHtml).toContain('上游账号</span><strong class="mp-kpi-num">--</strong>');
 
-    // Case B: refreshQuotas when prev has degradedEndpoints: ['quotas'] -> removes 'quotas' and updates probedAt
+    // Case B: refreshQuotas when prev has degradedEndpoints: ['quotas'] -> removes 'quotas' without advancing full-dashboard probedAt
     harnessBox.current = h;
     await store.refreshDashboard('24h');
     store = renderStore();
@@ -455,7 +455,8 @@ describe('Magpie dashboard error guards, quota recovery, and credential invalida
     await store.refreshQuotas();
     store = renderStore();
     expect(store.dashboard?.degradedEndpoints).toEqual([]);
-    expect(store.dashboard?.probedAt).not.toBe('2026-12-24T07:00:00.000Z');
+    expect(store.dashboard?.probedAt).toBe('2026-12-24T07:00:00.000Z');
+    expect(store.dashboard?.quotas?.updatedAt).toBeTruthy();
     expect(store.dashboard?.quotas?.ok).toBe(true);
     expect(store.dashboard?.quotas?.cards).toEqual(freshCards);
 

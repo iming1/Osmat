@@ -2,12 +2,34 @@
  * Osmat — Pure Helpers & Formatting Utilities for Magpie Gateway Console (`magpieStageHelpers.ts`).
  * Author: Tanner
  */
-import type { MagpieDashboardSnapshot, MagpieQuotaCard, MagpieQuotaWindow } from '@osmat/protocol';
+import type {
+  MagpieDashboardSnapshot,
+  MagpieQuotaCard,
+  MagpieQuotaWindow,
+  MagpieStatuslinePayload,
+} from '@osmat/protocol';
 import { formatCompactTokens, formatUsd } from './agenthubRemoteClient';
 
 export type MagpieStageTabId = 'quotas' | 'usage' | 'accounts' | 'models' | 'settings';
 export type MagpieSectionAvailability = 'unconfigured' | 'loading' | 'degraded' | 'unsynced' | 'ready';
 export type MagpieTelemetrySection = 'quotas' | 'requests' | 'traces' | 'mcp';
+export type MagpieHealthStatus =
+  | 'disabled'
+  | 'unconfigured'
+  | 'pending'
+  | 'sync_failed'
+  | 'stale'
+  | 'degraded'
+  | 'connected';
+
+export interface MagpieHealthInput {
+  config: { enabled: boolean; effectiveBaseUrl?: string | null };
+  dashboard?: MagpieDashboardSnapshot | null;
+  statusline?: MagpieStatuslinePayload | null;
+  dashboardError?: string | null;
+  statuslineError?: string | null;
+  degradedEndpoints?: ReadonlyArray<string> | null;
+}
 
 export interface MagpieSectionAvailabilityInput {
   config: { enabled: boolean; effectiveBaseUrl?: string | null };
@@ -26,6 +48,7 @@ export interface MagpieSectionAvailabilities {
 export interface MagpieTelemetryViewStateInput {
   config: { enabled: boolean; effectiveBaseUrl?: string | null };
   dashboard: MagpieDashboardSnapshot | null;
+  statusline?: MagpieStatuslinePayload | null;
   loadingDashboard: boolean;
   window: string;
   telemetryVersion?: number;
@@ -39,6 +62,7 @@ export interface MagpieTelemetryViewState {
   canRefresh: boolean;
   hasHealthySnapshot: boolean;
   errorMessage: string | null;
+  healthStatus: MagpieHealthStatus;
   isConnected: boolean;
   hasErrorState: boolean;
   cards: MagpieQuotaCard[];
@@ -63,6 +87,29 @@ export interface MagpieTelemetryViewState {
 
 export function canRefreshMagpie(config: { enabled: boolean; effectiveBaseUrl?: string | null }): boolean {
   return config.enabled && Boolean(config.effectiveBaseUrl?.trim());
+}
+
+export function deriveMagpieHealthStatus(input: MagpieHealthInput): MagpieHealthStatus {
+  if (!input.config.enabled) return 'disabled';
+  if (!canRefreshMagpie(input.config)) return 'unconfigured';
+
+  const degradedEndpoints = input.degradedEndpoints ?? input.dashboard?.degradedEndpoints ?? [];
+  const hasDegraded = degradedEndpoints.length > 0;
+  const { dashboard, statusline, dashboardError, statuslineError } = input;
+
+  if (dashboard) {
+    if (!dashboard.ok) return 'sync_failed';
+    if (dashboardError || statuslineError || (statusline && !statusline.ok)) return 'stale';
+    if (hasDegraded) return 'degraded';
+    return 'connected';
+  }
+
+  if (dashboardError) return 'sync_failed';
+  if (statusline && !statusline.ok) return 'sync_failed';
+  if (statuslineError) return statusline?.ok ? 'stale' : 'sync_failed';
+  if (hasDegraded) return 'degraded';
+  if (statusline?.ok) return 'connected';
+  return 'pending';
 }
 
 function hasDashboardTelemetry(dashboard: MagpieDashboardSnapshot): boolean {
@@ -289,8 +336,15 @@ export function deriveMagpieTelemetryViewState(
   const canRefresh = canRefreshMagpie(config);
   const hasHealthySnapshot = Boolean(dashboard?.ok);
   const errorMessage = refreshError || dashboard?.error || null;
-  const isConnected = canRefresh && hasHealthySnapshot && !errorMessage;
-  const hasErrorState = Boolean(errorMessage) || Boolean(dashboard && !dashboard.ok);
+  const healthStatus = deriveMagpieHealthStatus({
+    config,
+    dashboard,
+    statusline: input.statusline,
+    dashboardError: input.dashboardError,
+    statuslineError: input.statuslineError,
+  });
+  const isConnected = healthStatus === 'connected';
+  const hasErrorState = healthStatus === 'sync_failed' || healthStatus === 'stale';
   const cards = dashboard?.quotas?.cards ?? [];
   const { unreadCards, activeQuotaCards, issueCards } = partitionMagpieQuotaCards(cards);
   const degradedSet = new Set(dashboard?.degradedEndpoints ?? []);
@@ -319,6 +373,7 @@ export function deriveMagpieTelemetryViewState(
     canRefresh,
     hasHealthySnapshot,
     errorMessage,
+    healthStatus,
     isConnected,
     hasErrorState,
     cards,

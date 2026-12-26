@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/messages';
 import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
 import { getAgentBrandMeta, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { humanizeToolStatusLabel } from '../lib/liveTurnProgress';
+import { deriveMagpieHealthStatus } from '../lib/magpieStageHelpers';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import { bindHeaderScrolledHost } from '../state/ephemeralStores';
@@ -369,7 +370,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
               onClick={() => onSwitchStage(inMagpie ? 'local' : 'magpie')}
             >
               <IconMagpie size={17} />
-              {magpiePlugin.statusline?.ok && !magpiePlugin.statuslineError && !magpiePlugin.dashboardError ? (
+              {deriveMagpieHealthStatus(magpiePlugin) === 'connected' ? (
                 <span className="mp-header-status-dot" aria-hidden="true" />
               ) : null}
             </button>
