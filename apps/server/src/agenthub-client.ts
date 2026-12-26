@@ -548,7 +548,7 @@ export class AgentHubGatewayClient {
     const { isSystemPath, isCoalescablePath } = resolveProxyGetCoalescePolicy(method, safePath, querySuffix);
     const defaultTimeout = isSystemPath
       ? SYSTEM_TIMEOUT_MS
-      : (/\/(?:hello|events)$|\/usage\//i.test(safePath) ? LARGE_PAYLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      : (/\/(?:hello|events|commands)$|\/usage\//i.test(safePath) ? LARGE_PAYLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     const timeoutMs =
       typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
         ? Math.max(1_000, Math.min(60_000, Math.round(options.timeoutMs)))

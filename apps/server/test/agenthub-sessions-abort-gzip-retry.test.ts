@@ -13,7 +13,7 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentHubGatewayClient } from '../src/agenthub-client.js';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { handleEmbeddedAgentHubRoute } from '../src/routes-agenthub-v3.js';
@@ -479,5 +479,104 @@ describe('AgentHub sessions timeout, abort wiring, and gzip drop retries (dual-e
     expect(postWriteCount).toBe(1);
     const duplicateWriteCount = Math.max(0, postWriteCount - 1);
     expect(duplicateWriteCount).toBe(0);
+  });
+
+  it('uses 30s timeout for POST /v3/remote/runners/:id/commands, honors timeoutMs override, never retries POST, and returns 502 after 30s', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'osmat-cmd-timeout-'));
+    tempDirs.push(root);
+    const hub = createOsmatServer({
+      dataDir: join(root, 'data'),
+      workspaceDir: join(root, 'ws'),
+      agentHubHomeDir: join(root, 'legacy'),
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    hubs.push(hub);
+    hub.productStore.updateSettings({ agentHubBaseUrl: 'http://127.0.0.1:49999', agentHubToken: 'tok-cmd', agentHubCookie: '' });
+
+    vi.useFakeTimers();
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+      return ac.signal;
+    });
+
+    try {
+      const observedTimeouts: number[] = [];
+      let upstreamDelayMs = 25_000;
+      let fetchCalls = 0;
+      const fakeFetch: typeof fetch = (_input, init) => {
+        fetchCalls += 1;
+        return new Promise<Response>((resolve, reject) => {
+          const sig = init?.signal;
+          const timer = setTimeout(() => {
+            resolve(new Response(JSON.stringify({ ok: true, outcome: 'executed' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }));
+          }, upstreamDelayMs);
+          sig?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(sig.reason ?? new DOMException('Aborted', 'TimeoutError'));
+          }, { once: true });
+        });
+      };
+
+      const client = new AgentHubGatewayClient(hub.productStore, fakeFetch);
+
+      // 1. Slow command (25s) succeeds under the 30s default timeout
+      timeoutSpy.mockClear();
+      fetchCalls = 0;
+      upstreamDelayMs = 25_000;
+      const okPromise = client.proxyJson(
+        'POST',
+        '/v3/remote/runners/runner-1/commands',
+        { client_cmd_id: 'cmd-slow-25s', command: { action: 'resolve_approval' } },
+      );
+      await vi.advanceTimersByTimeAsync(25_000);
+      const okRes = await okPromise;
+      observedTimeouts.push(...timeoutSpy.mock.calls.map(([ms]) => ms));
+      expect(okRes.ok).toBe(true);
+      expect(okRes.status).toBe(200);
+      expect(fetchCalls).toBe(1);
+      expect(observedTimeouts).toEqual([30_000]);
+
+      // 2. Command exceeding 30s aborts at 30s with HTTP 502 AGENTHUB_UNREACHABLE and 0 retries
+      fetchCalls = 0;
+      upstreamDelayMs = 35_000;
+      const failPromise = client.proxyJson(
+        'POST',
+        '/v3/remote/runners/runner-1/commands',
+        { client_cmd_id: 'cmd-hang-35s', command: { action: 'answer_question' } },
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      const failRes = await failPromise;
+      expect(failRes.ok).toBe(false);
+      expect(failRes.status).toBe(502);
+      expect(failRes.code).toBe('AGENTHUB_UNREACHABLE');
+      expect(failRes.body.attempts).toBe(1);
+      expect(fetchCalls).toBe(1);
+
+      // 3. Explicit options.timeoutMs override still takes precedence over 30s default
+      timeoutSpy.mockClear();
+      fetchCalls = 0;
+      upstreamDelayMs = 10_000;
+      const overridePromise = client.proxyJson(
+        'POST',
+        '/v3/remote/runners/runner-1/commands',
+        { client_cmd_id: 'cmd-override-5s', command: { action: 'ping' } },
+        { timeoutMs: 5_000 },
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const overrideRes = await overridePromise;
+      expect(overrideRes.ok).toBe(false);
+      expect(overrideRes.status).toBe(502);
+      expect(overrideRes.code).toBe('AGENTHUB_UNREACHABLE');
+      expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+      expect(fetchCalls).toBe(1);
+    } finally {
+      timeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
