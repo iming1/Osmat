@@ -158,7 +158,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
             requestMethod = method
             connectTimeout = 5_000
             readTimeout = 5_000
-            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("X-Osmat-Token", token)
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -348,6 +348,7 @@ class AndroidWakeBackoffFencingAndCrossDeviceTest {
         ).use { loopback ->
             try {
                 val port = loopback.start()
+                loopback.startNativeKeepAliveStream()
                 assertTrue(
                     "Native keepalive stream should enter active cooldown after upstream 429",
                     waitUntil(3_000L) { loopback.nativeAgentHubStream.activeCooldownRetryAfterSeconds() != null },
