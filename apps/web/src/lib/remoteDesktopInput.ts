@@ -363,7 +363,7 @@ export function finishTouchGesture(
   ];
 }
 
-export const IDLE_BACKOFF_STEPS_MS = [340, 600, 1200, 2000] as const;
+export const IDLE_BACKOFF_STEPS_MS = [1500, 2500, 3000] as const;
 
 export function computeIdleBackoffMs(idleStreak: number): number {
   const idx = Math.max(0, Math.min(IDLE_BACKOFF_STEPS_MS.length - 1, Math.floor(idleStreak) - 1));
