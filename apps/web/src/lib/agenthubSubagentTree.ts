@@ -383,6 +383,7 @@ export function nestSubagentSidebarItems(
 
     out.push({
       ...item,
+      ownActivity: { status: item.status, pendingCount: item.pendingCount },
       pendingCount: totalPending,
       lastActivityAtMs: mergedActivity,
       status,

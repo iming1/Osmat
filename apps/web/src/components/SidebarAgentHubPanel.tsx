@@ -12,12 +12,15 @@ import {
   combineConversations,
   conversationSelectionKey,
   filterConversations,
+  groupClusterTasks,
   isSidebarScopeHydrating,
   LOCAL_DEVICE,
   partitionConversationsByTab,
   pickVisibleBatchItems,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
+  sidebarEntryKey,
+  type ClusterGroup,
   type Conversation,
 } from '../lib/conversationList';
 import {
@@ -54,12 +57,7 @@ import { handleRovingTabKeyDown } from '../utils/useAccessibleOverlay';
 import { preloadAgentHubMain } from '../utils/viewPreloader';
 import { AgentHubBrandIcon } from './AgentHubBrandIcon';
 import { CdsSelect, type CdsSelectOption } from './CdsSelect';
-import {
-  IconCheckSquare,
-  IconClose,
-  IconMonitor,
-  IconSearch,
-} from './Icons';
+import { IconCheckSquare, IconClose, IconMonitor, IconSearch } from './Icons';
 import {
   supportsCrossSessionSearch,
   type SessionSearchHit,
@@ -67,7 +65,7 @@ import {
 import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
 import { SidebarSearchHits } from './SidebarSearchHits';
-import { SidebarSessionRow } from './SidebarSessionRow';
+import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
 import { SidebarVirtualList } from './SidebarVirtualList';
 
 const PAGE_SIZE = 24;
@@ -78,12 +76,11 @@ export function shouldOfferExpandAllOnly(expandClicks: number, remaining: number
 }
 
 export function resolveParentExpanded(
-  item: Conversation,
+  item: Conversation | ClusterGroup,
   expandedOverrides: ReadonlyMap<string, boolean>,
   autoExpand: boolean,
 ): boolean {
-  const manualExpand = expandedOverrides.get(conversationSelectionKey(item));
-  return manualExpand !== undefined ? manualExpand : autoExpand;
+  return expandedOverrides.get(sidebarEntryKey(item)) ?? autoExpand;
 }
 
 export interface SidebarAgentHubPanelProps {
@@ -124,9 +121,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [expandClicks, setExpandClicks] = useState<number>(0);
-  const resetPagination = () => {
+  const resetListSelection = () => {
     setVisibleCount(PAGE_SIZE);
     setExpandClicks(0);
+    setBatchSelectedKeys(new Set());
   };
   const searchInputRef = useRef<HTMLInputElement>(null);
   const showArchived = product.sessionFilter === 'archived';
@@ -134,8 +132,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const activeArchiveTab: 'all' | 'pinned' | 'archived' = showArchived ? 'archived' : showPinned ? 'pinned' : 'all';
   const selectArchiveTab = (next: 'all' | 'pinned' | 'archived') => {
     product.setSessionFilter(next);
-    setBatchSelectedKeys(new Set());
-    resetPagination();
+    resetListSelection();
   };
   const [batchMode, setBatchMode] = useState<boolean>(false);
   const [batchSelectedKeys, setBatchSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -150,10 +147,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     setSelectedRunnerId('all');
     setSelectedAgentId('all');
     setRenamingId(null);
-    setVisibleCount(PAGE_SIZE);
-    setExpandClicks(0);
+    resetListSelection();
     setBatchMode(false);
-    setBatchSelectedKeys(new Set());
     setExpandedOverrides(new Map());
   }, [archiveStore.scope, hub.endpointKey, product.gatewayBaseUrl]);
 
@@ -253,7 +248,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     () => filterConversations(tabPool, device, selectedAgentId, deferredSearchQuery, isEn),
     [tabPool, device, selectedAgentId, deferredSearchQuery, isEn],
   );
-  const displayedPool = model.items;
+  const displayedPool = useMemo(() => batchMode ? model.items : groupClusterTasks(model.items), [model.items, batchMode]);
   const activeFiltered = useMemo(
     () => (!showArchived && !showPinned
       ? model.items
@@ -266,8 +261,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   );
   const visibleItems = useMemo(() => displayedPool.slice(0, visibleCount), [displayedPool, visibleCount]);
   const selectedVisibleItems = useMemo(
-    () => (batchMode ? pickVisibleBatchItems(visibleItems, batchSelectedKeys) : []),
-    [batchMode, visibleItems, batchSelectedKeys],
+    () => batchMode ? pickVisibleBatchItems(model.items.slice(0, visibleCount), batchSelectedKeys) : [],
+    [batchMode, model.items, visibleCount, batchSelectedKeys],
   );
 
   const deviceOptions = useMemo<CdsSelectOption[]>(() => {
@@ -495,12 +490,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (isMobile) product.setDrawerOpen(false);
   }, [hub.selectRemoteSession, isMobile, onOpenRemoteSession, product.setDrawerOpen]);
   const showDeviceTagOnRow = device === 'all' && deviceCount > 1;
+  const allVisibleSelected = visibleItems.length > 0 && selectedVisibleItems.length === visibleItems.length;
   const toggleAllVisibleBatch = () => {
-    setBatchSelectedKeys(
-      visibleItems.length > 0 && selectedVisibleItems.length === visibleItems.length
-        ? new Set()
-        : new Set(visibleItems.map(conversationSelectionKey)),
-    );
+    setBatchSelectedKeys(new Set(allVisibleSelected ? [] : visibleItems.map(sidebarEntryKey)));
   };
   const localSelectedCount = selectedVisibleItems.filter((item) => item.kind === 'local').length;
 
@@ -519,8 +511,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                 onChange={(val) => {
                   setSelectedRunnerId(val);
                   setSelectedAgentId('all');
-                  resetPagination();
-                  setBatchSelectedKeys(new Set());
+                  resetListSelection();
                 }}
               />
             </div>
@@ -536,8 +527,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
               options={agentSelectOptions}
               onChange={(val) => {
                 setSelectedAgentId(val);
-                resetPagination();
-                setBatchSelectedKeys(new Set());
+                resetListSelection();
               }}
             />
           </div>
@@ -553,8 +543,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             value={searchQuery}
             onChange={(e) => {
               setSearchQuery(e.target.value);
-              resetPagination();
-              setBatchSelectedKeys(new Set());
+              setExpandedOverrides(new Map());
+              resetListSelection();
             }}
             placeholder={isEn ? 'Filter sessions, agent, folder…' : '筛选会话、Agent 或目录…'}
             aria-label={isEn ? 'Search conversations' : '搜索对话'}
@@ -566,8 +556,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
               aria-label={isEn ? 'Clear search' : '清空搜索'}
               onClick={() => {
                 setSearchQuery('');
-                resetPagination();
-                setBatchSelectedKeys(new Set());
+                resetListSelection();
                 searchInputRef.current?.focus({ preventScroll: true });
               }}
             >
@@ -648,7 +637,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             selectedCount={selectedVisibleItems.length}
             localSelectedCount={localSelectedCount}
             remoteSelectedCount={selectedVisibleItems.length - localSelectedCount}
-            allVisibleSelected={visibleItems.length > 0 && selectedVisibleItems.length === visibleItems.length}
+            allVisibleSelected={allVisibleSelected}
             onToggleSelectAll={toggleAllVisibleBatch}
             onApplyArchive={() => { void handleApplyBatchArchive(); }}
             onConfirmDelete={handleApplyBatchDelete}
@@ -700,12 +689,14 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                 expandedOverrides,
                 renamingId,
               });
-              const renderRow = (item: Conversation, selectionKey = conversationSelectionKey(item)) => {
+              const renderRow = (item: Conversation, taskLabel?: string) => {
+                const selectionKey = conversationSelectionKey(item);
                 const rowState = resolveSidebarRowRenderState(item, selectionKey, rowCtx);
                 return (
                   <SidebarSessionRow
                     key={selectionKey}
                     item={item}
+                    taskLabel={taskLabel}
                     isSelected={rowState.isSelected}
                     isChecked={rowState.isChecked}
                     reconnecting={rowState.reconnecting}
@@ -730,12 +721,22 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                   />
                 );
               };
+              const renderEntry = (entry: Conversation | ClusterGroup) => {
+                if (entry.kind !== 'cluster') return renderRow(entry);
+                const selected = entry.members.find(member =>
+                  resolveSidebarRowRenderState(member, conversationSelectionKey(member), rowCtx).isSelected);
+                const expanded = resolveParentExpanded(entry, expandedOverrides, Boolean(selected || rowCtx.searchLower));
+                return (
+                  <SidebarClusterRow key={entry.key} group={entry} selected={selected} expanded={expanded}
+                    isEn={isEn} showDevice={showDeviceTagOnRow} onToggle={handleToggleExpandParent} renderRow={renderRow} />
+                );
+              };
               return (
                 <SidebarVirtualList
                   items={visibleItems}
-                  getKey={conversationSelectionKey}
+                  getKey={sidebarEntryKey}
                   scrollContainerRef={treeRef}
-                  renderItem={renderRow}
+                  renderItem={renderEntry}
                 />
               );
             })()}

@@ -210,6 +210,14 @@ class WorkOverlayGesturesAndDockTest {
     }
 
     @Test
+    fun `moving the panel vertically near either edge and small horizontal slips do not tuck it`() {
+        assertEquals(Dock.NONE, OsmatWorkOverlayView.resolveDock(0, 960, 1080, 16, -55, Dock.NONE, 280))
+        assertEquals(Dock.NONE, OsmatWorkOverlayView.resolveDock(120, 960, 1080, 16, 55, Dock.NONE, -280))
+        assertEquals(Dock.NONE, OsmatWorkOverlayView.resolveDock(0, 960, 1080, 16, -24, Dock.NONE, 0))
+        assertEquals(Dock.RIGHT, OsmatWorkOverlayView.resolveDock(120, 960, 1080, 16, 105, Dock.NONE, -12))
+    }
+
+    @Test
     fun `collapse target preserves preferred edge near center and picks nearest edge when dragged`() {
         assertEquals(Dock.RIGHT, OsmatWorkOverlayView.resolveCollapseDock(539, 540, 16, Dock.RIGHT))
         assertEquals(Dock.LEFT, OsmatWorkOverlayView.resolveCollapseDock(541, 540, 16, Dock.LEFT))

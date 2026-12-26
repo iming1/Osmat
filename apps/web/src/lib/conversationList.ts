@@ -18,6 +18,37 @@ type LocalConversation = Pick<AgentHubSidebarItem,
 };
 export type Conversation = AgentHubSidebarItem | LocalConversation;
 
+export interface ClusterGroup {
+  kind: 'cluster';
+  key: string;
+  members: AgentHubSidebarItem[];
+}
+
+export function sidebarEntryKey(item: Conversation | ClusterGroup) {
+  return item.kind === 'cluster' ? item.key : conversationSelectionKey(item);
+}
+
+export function groupClusterTasks(items: readonly Conversation[]): (Conversation | ClusterGroup)[] {
+  const groups = new Map<string, ClusterGroup>();
+  const entries: (Conversation | ClusterGroup)[] = [];
+  for (const item of items) {
+    if (item.kind === 'local' || item.normalizedAgent !== 'antigravity' || item.parentProviderSessionId ||
+        item.childItems?.length || !item.workspacePath || item.workspacePath === '.' || !/^Cluster:\s+\S/i.test(item.title)) {
+      entries.push(item);
+      continue;
+    }
+    const key = JSON.stringify(['cluster', item.runnerId, item.workspacePath]);
+    const group = groups.get(key);
+    if (group) group.members.push(item);
+    else {
+      const first: ClusterGroup = { kind: 'cluster', key, members: [item] };
+      groups.set(key, first);
+      entries.push(first);
+    }
+  }
+  return entries.map(entry => entry.kind === 'cluster' && entry.members.length === 1 ? entry.members[0]! : entry);
+}
+
 export function nativeSessionId(
   nativeIds: ReadonlySet<string>, localRunnerId: string | undefined,
   item?: Pick<RemoteSessionInfo, 'providerSessionId' | 'runnerId' | 'agent'>,

@@ -19,6 +19,7 @@ internal class FloatingSessionWindow(
     private val browser: WebView,
     private var palette: OverlayColors,
     private val initialDock: OsmatWorkOverlayView.Dock = OsmatWorkOverlayView.Dock.RIGHT,
+    private val initialHeightFraction: Float = 0.5f,
     private val onExpanded: (Boolean) -> Unit,
     private val onDockChanged: (OsmatWorkOverlayView.Dock) -> Unit = {},
     private val onClose: () -> Unit,
@@ -35,6 +36,7 @@ internal class FloatingSessionWindow(
         PixelFormat.TRANSLUCENT,
     ).apply {
         gravity = Gravity.TOP or Gravity.LEFT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) setCanPlayMoveAnimation(false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -107,7 +109,7 @@ internal class FloatingSessionWindow(
     fun show(hidden: Boolean) {
         val startDock = if (initialDock == OsmatWorkOverlayView.Dock.NONE) OsmatWorkOverlayView.Dock.RIGHT else initialDock
         expanded = false
-        root.setup(controls, startDock)
+        root.setup(controls, startDock, initialHeightFraction)
         applyColors(palette)
         hideForCapture(hidden)
         manager.addView(root, params)
@@ -138,6 +140,8 @@ internal class FloatingSessionWindow(
             }
         }
     }
+
+    val heightFraction get() = root.handleHeightFraction()
 
     fun close() {
         root.dismissImeAndResetPadding()
