@@ -6,6 +6,7 @@
 
 ## [Unreleased]
 
+- 修复 Node 22 下 Web 端假时钟单测微任务冲刷不足的问题（`apps/web/test/diagnostic-cards-body-abort.test.ts`、`apps/web/test/platform-binding-clock-skew.test.ts`）：提高 `flushMicrotasks` 与 `clickButton` 的 `await Promise.resolve()` 轮次至 24 次，以完整排空 Undici `Response.prototype.json()` 与 React 状态提交微任务链，保持假时钟与业务断言不变。
 - 为 Android 端 `edit_file`（`apps/android-edge/app/src/main/kotlin/dev/tanner/osmat/keepalive/OnDeviceFileAndSkillTools.kt`）补齐二进制扩展名拦截（`BINARY_EXTS`）、256 KiB 输入文件上限（`MAX_READ_BYTES`）、替换前扩容预检及 512 KiB 写入字节上限（`MAX_WRITE_BYTES`），与 `read_file`/`write_file` 保持一致并避免大文件替换 OOM 或就地破坏二进制文件，同时在 `AndroidAgentAuditUpgradesTest.kt` 补充边界与回滚回归测试。
 - 修复 Android 端 `memory_manage` 工具在省略 `operation` 或传入非小写/含空白读操作（如 `"READ"`、`" Read "`）时误删返回 `"content"` 并跳过 `query` 行过滤的问题（`apps/android-edge/app/src/main/kotlin/dev/tanner/osmat/keepalive/OnDeviceAgentHelpers.kt`）：在调用 `configStore.manageMemory` 前统一将 `operation` 规范化为 `(args["operation"].strOrNull() ?: "read").trim().lowercase(Locale.ROOT)` 并复用于读/写响应分支（保持空串与纯空白操作校验失败及写操作剥离 `"content"` 语义不变），补充 JVM 回归单测 `AndroidMemoryManageToolTest.kt`。
 - 将 Windows 桌面端 `osmat_notify_desktop`、`osmat_get_launch_at_login` 与 `osmat_set_launch_at_login` 三个 Tauri IPC 命令迁移至 `tauri::async_runtime::spawn_blocking` 异步阻塞线程池执行（`apps/desktop-win/src-tauri/src/host_commands.rs`），避免通知图标落盘、HKCU 注册表读写与 WinRT Toast IPC 阻塞 WebView2 UI 线程，保持既有 IPC 返回契约并补充 Rust 单元测试。
