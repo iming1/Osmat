@@ -151,3 +151,49 @@ export function normalizeCodexPatchHunks(
 
   return { lines: out, hunkBudgets };
 }
+
+export interface SearchReplacePair {
+  before: string;
+  after: string;
+}
+
+export function extractSearchReplacePairs(raw: string): SearchReplacePair[] {
+  const pairs: SearchReplacePair[] = [];
+  const lines = raw.split(/\r?\n/);
+  let state: 'idle' | 'search' | 'replace' = 'idle';
+  let searchLines: string[] = [];
+  let replaceLines: string[] = [];
+
+  for (const line of lines) {
+    if (line === '<<<<<<< SEARCH') {
+      state = 'search';
+      searchLines = [];
+      replaceLines = [];
+      continue;
+    }
+    if (state === 'search') {
+      if (line === '=======') {
+        state = 'replace';
+        continue;
+      }
+      searchLines.push(line);
+      continue;
+    }
+    if (state === 'replace') {
+      if (line === '>>>>>>> REPLACE') {
+        const before = searchLines.join('\n');
+        const after = replaceLines.join('\n');
+        if (before.length > 0 || after.length > 0) {
+          pairs.push({ before, after });
+        }
+        state = 'idle';
+        searchLines = [];
+        replaceLines = [];
+        continue;
+      }
+      replaceLines.push(line);
+    }
+  }
+
+  return pairs;
+}
