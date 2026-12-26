@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 本地 MCP 设置新增内置精选目录与引导安装流程（`packages/protocol/src/local-mcp-catalog.ts`、`LocalMcpCatalogDialog.tsx`、`LocalMcpDialogs.tsx`、`SettingsLocalMcpPanel.tsx`）：支持关键词搜索、分类筛选、作用域重复检测、精确命令/URL 预览、必填环境变量/请求头校验与明文保存/执行风险提示，可直接通过既有 `PUT /v1/mcp/local/config` 写入或预填至添加弹窗自定义，保留工作区 `.Osmat/mcp.json` SHA-256 信任授权边界。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
