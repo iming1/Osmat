@@ -435,8 +435,9 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
       resolveRemoteAgentModelOptions(resolvedRunner, session.agent, {
         isEn,
         currentModelId: session.model,
+        fallbackOsmatModels: agentHub.fallbackOsmatModels,
       }),
-    [isEn, resolvedRunner, session.agent, session.model],
+    [agentHub.fallbackOsmatModels, isEn, resolvedRunner, session.agent, session.model],
   );
   const readableWsPath = useMemo(() => {
     const mapped = resolvedRunner?.workspaceLabels?.[session.workspacePath] || session.workspacePath || '.';
