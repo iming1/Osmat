@@ -56,6 +56,7 @@ export interface CodemodeExecutionResult {
   errorHint?: string; // e.g. Levenshtein Proxy suggestion or stalled() deadlock diagnostic
   memoryTainted?: boolean;
   memoryTargets?: Array<'MEMORY.md' | 'USER.md'>;
+  checkpoints?: import('./v2-product.js').FileCheckpointRecord[];
   telemetry: {
     classicReactTurns: number;
     classicContextTokens: number;

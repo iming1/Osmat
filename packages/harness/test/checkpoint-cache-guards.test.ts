@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  FileCheckpointRecord,
   ModelDescriptor,
   OsmatDiyProfile,
+  RunStreamSseEvent,
   WireStreamFn,
   WireToolCall,
   WireTurnRequest,
@@ -10,6 +12,7 @@ import type {
   WorkspaceReadResult,
 } from '@osmat/protocol';
 import {
+  MAX_CHECKPOINT_CACHE_CHARS,
   analyzeTaskPrompt,
   dispatchWorkspaceOrCodemodeTool,
   routeTaskAndModel,
@@ -20,8 +23,6 @@ import {
  * Regression tests for targeted cache invalidation and checkpoint truncation guards.
  * Author: Tanner
  */
-
-const MAX_CHECKPOINT_CACHE_CHARS = 8 * 1024 * 1024;
 
 const FRONTIER_MODEL: ModelDescriptor = {
   id: 'claude-opus-4.6',
@@ -652,5 +653,94 @@ describe('targeted cache invalidation and checkpoint truncation guards', () => {
       expect(readTokens.has('stale.txt')).toBe(false);
       expect(readTokens.get('fresh.txt')).toBe(`tok-${i}`);
     }
+  });
+
+  it('forwards codemode checkpoints through dispatchWorkspaceOrCodemodeTool and runAdaptiveAgentLoop with stripped SSE payloads', async () => {
+    const { workspace } = createMemoryWorkspace({ 'a.txt': 'v1\n' });
+    const decision = makeDecision(['read-before-write-lock']);
+    const cp1: FileCheckpointRecord = {
+      checkpointId: 'persisted-cm-1',
+      sessionId: 'cm-sse-test',
+      filePath: 'new.txt',
+      existedBefore: false,
+      existsAfter: true,
+      beforeContent: '',
+      afterContent: 'hello\n',
+      additions: 1,
+      deletions: 0,
+      diffPatch: '--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello',
+      createdAt: '2026-12-26T00:00:00.000Z',
+      rolledBack: false,
+    };
+    const cp2: FileCheckpointRecord = {
+      checkpointId: 'persisted-cm-2',
+      sessionId: 'cm-sse-test',
+      filePath: 'a.txt',
+      existedBefore: true,
+      existsAfter: true,
+      beforeContent: 'v1\n',
+      afterContent: 'v2\n',
+      additions: 1,
+      deletions: 1,
+      diffPatch: '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-v1\n+v2',
+      createdAt: '2026-12-26T00:00:01.000Z',
+      rolledBack: false,
+    };
+    const codemodeRunner = async () => ({
+      ok: true,
+      engine: 'quickjs-wasi' as const,
+      warmStartMs: 1,
+      totalDurationMs: 2,
+      finalOutput: 'ok',
+      consoleLogs: [],
+      journal: [],
+      checkpoints: [cp1, cp2],
+      telemetry: {
+        classicReactTurns: 3,
+        classicContextTokens: 2200,
+        classicEstimatedLatencyMs: 2800,
+        codemodeTurns: 1 as const,
+        codemodeContextTokens: 64,
+        contextSavedPct: 97,
+        latencySavedPct: 65,
+      },
+    });
+
+    // 1. Direct dispatch forwards cmRes.checkpoints onto ToolDispatchOutcome
+    const outcome = await dispatchWorkspaceOrCodemodeTool({
+      call: makeCall('cm-1', 'codemode', { code: 'return "ok";' }),
+      decision,
+      workspace,
+      readTokensByPath: new Map(),
+      codemodeRunner,
+    });
+    expect(outcome.checkpoints).toEqual([cp1, cp2]);
+
+    // 2. Agent loop appends checkpoints in order and emits stripped checkpoint_created SSE events
+    const events: RunStreamSseEvent[] = [];
+    let turn = 0;
+    const streamTurn: WireStreamFn = async () => {
+      turn += 1;
+      if (turn === 1) return makeTurn('', [makeCall('cm-loop', 'codemode', { code: 'return "ok";' })]);
+      return makeTurn('Done.');
+    };
+    const loopRes = await runAdaptiveAgentLoop({
+      prompt: 'Run codemode edits.',
+      model: FRONTIER_MODEL,
+      decision,
+      diy: makeDiy(),
+      workspace,
+      codemodeRunner,
+      streamTurn,
+      sessionId: 'cm-sse-test',
+      tieredTools: false,
+      maxTurns: 4,
+      onLoopEvent: (ev) => events.push(ev),
+    });
+    expect(loopRes.ok).toBe(true);
+    expect(loopRes.checkpoints).toEqual([cp1, cp2]);
+    const cpEvents = events.filter((e): e is Extract<RunStreamSseEvent, { type: 'checkpoint_created' }> => e.type === 'checkpoint_created');
+    expect(cpEvents.map((e) => e.checkpoint.checkpointId)).toEqual(['persisted-cm-1', 'persisted-cm-2']);
+    expect(cpEvents.every((e) => e.checkpoint.beforeContent === '' && e.checkpoint.afterContent === '')).toBe(true);
   });
 });

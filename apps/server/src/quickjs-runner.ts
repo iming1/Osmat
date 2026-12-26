@@ -14,10 +14,13 @@ import {
 } from 'quickjs-wasi';
 import type {
   CodemodeExecutionResult, CodemodeJournalEntry, CodemodeToolSpec,
-  DeclarativeMemoryStorePort, ExtendedHostToolHandlers, WorkspaceOperations,
+  DeclarativeMemoryStorePort, ExtendedHostToolHandlers, FileCheckpointRecord, WorkspaceOperations,
   WorkspaceEditResult, WorkspaceReadResult, WorkspaceWriteResult,
 } from '@osmat/protocol';
-import { buildUnifiedDiffPatch, getDefaultCodemodeTools, normalizeWorkspacePath, parseSpecWeightGrams, stableJson } from '@osmat/harness';
+import {
+  MAX_CHECKPOINT_CACHE_CHARS, buildUnifiedDiffPatch, getDefaultCodemodeTools,
+  normalizeWorkspacePath, parseSpecWeightGrams, stableJson,
+} from '@osmat/harness';
 
 export interface QuickJsCodemodeOptions {
   maxToolCalls?: number;
@@ -354,8 +357,9 @@ type HostOptions = QuickJsCodemodeOptions & { readTokensByPath: Map<string, stri
 function buildProductionHostTools(
   workspace: WorkspaceOperations,
   options: HostOptions,
-): { toolsMap: Map<string, HostToolEntry>; toolNamesJson: string } {
+): { toolsMap: Map<string, HostToolEntry>; toolNamesJson: string; checkpoints: FileCheckpointRecord[] } {
   const map = new Map<string, HostToolEntry>();
+  const checkpoints: FileCheckpointRecord[] = [];
   const { hostHandlers: hh, readTokensByPath: tokens } = options;
   const tokenFor = (a: Record<string, unknown>, path: string) =>
     typeof a.readToken === 'string' && a.readToken ? a.readToken : tokens.get(normalizeWorkspacePath(path));
@@ -381,10 +385,9 @@ function buildProductionHostTools(
   });
   let cmCpSeq = 0;
   const emitCodemodeCheckpoint = (filePath: string, existedBefore: boolean, beforeContent: string, afterContent: string): void => {
-    if (!hh?.onCheckpointCreated) return;
     const diff = buildUnifiedDiffPatch(filePath, beforeContent, afterContent, existedBefore);
     cmCpSeq += 1;
-    hh.onCheckpointCreated({
+    const cp: FileCheckpointRecord = {
       checkpointId: `${options.sessionId ?? 'codemode'}-cmcp-${Date.now().toString(36)}-${cmCpSeq}`,
       sessionId: options.sessionId ?? 'codemode',
       filePath,
@@ -397,7 +400,9 @@ function buildProductionHostTools(
       diffPatch: diff.patch,
       createdAt: new Date().toISOString(),
       rolledBack: false,
-    });
+    };
+    hh?.onCheckpointCreated?.(cp);
+    checkpoints.push(cp);
   };
   map.set('write_file', {
     spec: makeSpec('write_file', 'unsafe'),
@@ -407,14 +412,19 @@ function buildProductionHostTools(
       const readToken = tokenFor(a, path);
       const pre = await snapshot(path);
       signal.throwIfAborted();
-      if (pre.ok && !readToken) {
+      const isNotFound = !pre.ok && (pre.notFound === true || /\bENOENT\b/.test(pre.error ?? ''));
+      const preReadUnavailable = !pre.ok && !isNotFound;
+      const existedBefore = !isNotFound;
+      if (existedBefore && !readToken) {
         return { ok: false, path, error: '[GUARD:read-before-write-lock] Must call read_file before overwriting ' + path };
       }
       // An empty token also rejects a file created between the snapshot and the workspace lock.
       const res = await workspace.writeFile({ path, content: a.content, readToken: readToken ?? '', signal });
       if (res.ok) {
         options.onFileModified?.(res.path);
-        if (!pre.truncated) emitCodemodeCheckpoint(res.path, pre.ok, pre.ok ? pre.content : '', a.content);
+        if (!preReadUnavailable && !pre.truncated && a.content.length <= MAX_CHECKPOINT_CACHE_CHARS) {
+          emitCodemodeCheckpoint(res.path, existedBefore, pre.ok ? pre.content : '', a.content);
+        }
       }
       return res;
     },
@@ -440,7 +450,7 @@ function buildProductionHostTools(
       if (!readToken) {
         return { ok: false, path: rawPath, error: '[GUARD:read-before-write-lock] Must call read_file before editing ' + rawPath };
       }
-      const pre = hh?.onCheckpointCreated ? await snapshot(rawPath) : null;
+      const pre = await snapshot(rawPath);
       signal.throwIfAborted();
       const res = await workspace.editFile({
         path: rawPath,
@@ -454,9 +464,11 @@ function buildProductionHostTools(
       });
       if (res.ok) {
         options.onFileModified?.(res.path);
-        if (pre && pre.ok && !pre.truncated) {
+        if (pre.ok && !pre.truncated) {
           const post = await snapshot(rawPath);
-          if (post.ok && !post.truncated) emitCodemodeCheckpoint(res.path, true, pre.content, post.content);
+          if (post.ok && !post.truncated && post.content.length <= MAX_CHECKPOINT_CACHE_CHARS) {
+            emitCodemodeCheckpoint(res.path, true, pre.content, post.content);
+          }
         }
       }
       return res;
@@ -479,22 +491,23 @@ function buildProductionHostTools(
   map.set('workspace_read_file', map.get('read_file')!);
   map.set('workspace_write_file', map.get('write_file')!);
   map.set('workspace_edit_file', map.get('edit_file')!);
-  return { toolsMap: map, toolNamesJson: JSON.stringify([...map.keys()]) };
+  return { toolsMap: map, toolNamesJson: JSON.stringify([...map.keys()]), checkpoints };
 }
 
-function buildHostTools(options: HostOptions): { toolsMap: Map<string, HostToolEntry>; toolNamesJson: string } {
+function buildHostTools(options: HostOptions): { toolsMap: Map<string, HostToolEntry>; toolNamesJson: string; checkpoints: FileCheckpointRecord[] } {
   const { workspace } = options;
   if (options.productionOnly && workspace) {
     return buildProductionHostTools(workspace, options);
   }
   const staticMap = getStaticHostTools();
-  if (!workspace) return { toolsMap: staticMap, toolNamesJson: CACHED_STATIC_TOOL_NAMES_JSON! };
+  if (!workspace) return { toolsMap: staticMap, toolNamesJson: CACHED_STATIC_TOOL_NAMES_JSON!, checkpoints: [] };
 
+  const prod = buildProductionHostTools(workspace, options);
   const map = new Map(staticMap);
-  for (const [name, entry] of buildProductionHostTools(workspace, options).toolsMap) {
+  for (const [name, entry] of prod.toolsMap) {
     if (name === 'read_file' || name.startsWith('workspace_')) map.set(name, entry);
   }
-  return { toolsMap: map, toolNamesJson: JSON.stringify([...map.keys()]) };
+  return { toolsMap: map, toolNamesJson: JSON.stringify([...map.keys()]), checkpoints: prod.checkpoints };
 }
 
 function buildTelemetry(code: string, finalOutput: string, journalCount: number, totalDurationMs: number): CodemodeExecutionResult['telemetry'] {
@@ -744,11 +757,11 @@ export async function executeQuickJsWasiCodemode(
   const timeoutMs = Math.max(20, Math.min(15_000, Math.floor(options?.timeoutMs ?? DEFAULT_TIMEOUT_MS)));
   const initialStoreJson = options?.initialStore ? JSON.stringify(options.initialStore) : '{}';
   const tokens = options?.readTokensByPath ?? new Map<string, string>();
-  const tools = buildHostTools({ ...options, readTokensByPath: tokens });
+  const { toolsMap, toolNamesJson, checkpoints } = buildHostTools({ ...options, readTokensByPath: tokens });
   const startedAt = performance.now();
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const params = { tmpl, code, ...tools, maxToolCalls, timeoutMs, initialStoreJson, signal, deadlineMs: startedAt + timeoutMs, tokens };
+  const params = { tmpl, code, toolsMap, toolNamesJson, maxToolCalls, timeoutMs, initialStoreJson, signal, deadlineMs: startedAt + timeoutMs, tokens };
   let pass: WasmPassOutcome;
   if (options?.simulateCrashReplay) {
     const dryJournal = new Map<number, ReplayEntry>();
@@ -768,6 +781,7 @@ export async function executeQuickJsWasiCodemode(
     journal: pass.journal, finalOutput: pass.finalOutput, errorHint: pass.errorHint,
     ...(pass.memoryTainted ? { memoryTainted: true } : {}),
     ...(pass.memoryTargets?.length ? { memoryTargets: pass.memoryTargets } : {}),
+    ...(checkpoints.length > 0 ? { checkpoints } : {}),
     telemetry: buildTelemetry(code, pass.finalOutput, pass.journal.length, totalDurationMs),
   };
 }

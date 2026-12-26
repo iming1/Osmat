@@ -51,6 +51,7 @@ export interface ToolDispatchOutcome {
   images?: WireImageAttachment[];
   diffStat?: { additions: number; deletions: number; patch?: string };
   checkpoint?: FileCheckpointRecord;
+  checkpoints?: FileCheckpointRecord[];
   todosUpdated?: TodoChecklistItem[];
   pauseForApproval?: { code: string; reason: string };
   guardTriggered?: string;

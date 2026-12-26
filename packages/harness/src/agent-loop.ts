@@ -62,6 +62,7 @@ import {
   handlePostToolApprovalPause,
   planConcurrentReadonlyPrefetch,
   recordAssistantTurn,
+  recordOutcomeCheckpoints,
   skipRemainingBatchToolCalls,
   type PostTurnGuardState,
   type PrefetchedToolMap,
@@ -725,11 +726,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
           if (outcome.modifiedPaths) {
             for (const mp of outcome.modifiedPaths) recordModified(mp);
           }
-          if (outcome.checkpoint) {
-            checkpoints.push(outcome.checkpoint);
-            const sseCheckpoint = { ...outcome.checkpoint, beforeContent: '', afterContent: '' };
-            onLoopEvent?.({ type: 'checkpoint_created', sessionId, checkpoint: sseCheckpoint });
-          }
+          recordOutcomeCheckpoints({ sessionId, outcome, checkpoints, onLoopEvent });
           if (outcome.todosUpdated) {
             postTurnGuardState.activeRunTodosUpdated = true;
             todos = outcome.todosUpdated;
