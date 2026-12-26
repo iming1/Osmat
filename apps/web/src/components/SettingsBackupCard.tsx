@@ -198,6 +198,7 @@ export function SettingsBackupCard({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dryRunSeqRef = useRef(0);
   const dryRunAbortRef = useRef<AbortController | null>(null);
+  const restoreModeRef = useRef<RestoreMode>('merge');
 
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -351,11 +352,12 @@ export function SettingsBackupCard({
     }
 
     setPendingBundle(parsed);
-    await runDryRunPreview(parsed, restoreMode);
+    await runDryRunPreview(parsed, restoreModeRef.current);
   };
 
   const handleModeChange = (nextMode: RestoreMode) => {
-    if (applying || nextMode === restoreMode) return;
+    if (applying || nextMode === restoreModeRef.current) return;
+    restoreModeRef.current = nextMode;
     setRestoreMode(nextMode);
     if (pendingBundle) {
       void runDryRunPreview(pendingBundle, nextMode);

@@ -628,5 +628,66 @@ describe('SettingsBackupCard dry-run sequencing, abort, and confirmation guards'
     calls[3]!.deferred.resolve(jsonResponse({ ok: true, preview: makePreview('replace') }));
     await load2;
   });
+
+  it('uses the latest restore mode when switching modes while file.text() is pending and allows confirm', async () => {
+    const calls: Array<{ body: Record<string, unknown>; signal?: AbortSignal; deferred: Deferred<Response> }> = [];
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const deferred = createDeferred<Response>();
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      calls.push({ body, signal: init?.signal ?? undefined, deferred });
+      return deferred.promise;
+    }) as typeof fetch;
+
+    const store = makeStoreStub();
+    let view = renderCard(store);
+    const bundleJson = JSON.stringify({ $schema: 'osmat.backup.v1', settings: {} });
+    const delayedText = createDeferred<string>();
+
+    const filePromise = view.fileInput.props.onChange(makeFileChangeEvent({
+      name: 'delayed.json',
+      size: bundleJson.length,
+      text: () => delayedText.promise,
+    }));
+    await flushMicrotasks();
+
+    // Still reading file.text(): no dry-run request has fired yet.
+    expect(calls).toHaveLength(0);
+
+    // Switch from merge to replace before file.text() resolves.
+    view = renderCard(store);
+    view.segmented.props.onChange('replace');
+    await flushMicrotasks();
+    expect(calls).toHaveLength(0);
+
+    // Now let file.text() succeed: it must issue a single dry-run for 'replace', never 'merge'.
+    delayedText.resolve(bundleJson);
+    await flushMicrotasks();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body.dryRun).toBe(true);
+    expect(calls[0]!.body.mode).toBe('replace');
+
+    calls[0]!.deferred.resolve(jsonResponse({ ok: true, preview: makePreview('replace') }));
+    await filePromise;
+    await flushMicrotasks();
+
+    view = renderCard(store);
+    expect(view.segmented.props.value).toBe('replace');
+    expect(view.alert).toBeUndefined();
+    expect(view.previewPanel).toBeDefined();
+    expect(extractText(view.previewPanel)).toContain('-2 removed');
+    expect(view.confirmBtn?.props.disabled).toBe(false);
+    expect(extractText(view.confirmBtn)).toContain('Confirm Replace Restore');
+
+    // Confirming restore posts dryRun: false with mode: 'replace'.
+    view.confirmBtn!.props.onClick();
+    await flushMicrotasks();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.body.dryRun).toBe(false);
+    expect(calls[1]!.body.mode).toBe('replace');
+
+    calls[1]!.deferred.resolve(jsonResponse({ ok: true }));
+    await flushMicrotasks();
+  });
 });
 
