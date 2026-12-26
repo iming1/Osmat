@@ -196,6 +196,60 @@ fn is_possible_http_prefix(raw: &[u8]) -> bool {
     }
 }
 
+fn snapshot_is_idle(body: &str) -> bool {
+    let Ok(snapshot) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let result = &snapshot["result"];
+    snapshot["type"] == "snapshot"
+        && result["pending_approvals"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && result
+            .get("pending_questions")
+            .is_none_or(|questions| questions.as_array().is_some_and(Vec::is_empty))
+        && result["sessions"].as_array().is_some_and(|sessions| {
+            sessions.iter().all(|session| {
+                session
+                    .get("current_turn_id")
+                    .is_some_and(serde_json::Value::is_null)
+                    && match session["execution_state"].as_str() {
+                        Some("idle" | "completed" | "terminated" | "error") => true,
+                        // Restored history is detached. A connected unknown turn may still be running.
+                        Some("unknown") => session["control_connected"] == false,
+                        _ => false,
+                    }
+            })
+        })
+}
+
+/// Only an authenticated, complete idle snapshot permits unattended desktop shutdown.
+pub fn runner_allows_quit(port: u16, runner_dir: &Path) -> bool {
+    let Ok(token) = fs::read_to_string(runner_dir.join(crate::config::LOCAL_WEB_TOKEN_FILE)) else {
+        return false;
+    };
+    let token = strip_utf8_bom(&token).trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return false;
+    }
+    let timeout = Duration::from_millis(500);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let mut raw = Vec::new();
+    if stream.set_read_timeout(Some(timeout)).is_err()
+        || stream.set_write_timeout(Some(timeout)).is_err()
+        || write!(stream, "GET /api/snapshot HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").is_err()
+        || stream.take(8 * 1024 * 1024).read_to_end(&mut raw).is_err()
+    {
+        return false;
+    }
+    raw.starts_with(b"HTTP/1.1 200 ")
+        && has_json_content_type(&raw)
+        && decode_http_body(&raw).is_some_and(|body| snapshot_is_idle(&body))
+}
+
 pub fn probe_runner_http_api_status(
     port: u16,
     local_web_token: Option<&str>,
