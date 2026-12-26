@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 加固 `@osmat/plugins` 的 Magpie 遥测归一化与模型分类器（`magpie-cloud-normalizers.ts`、`magpie-plugin.ts`）：新增 `firstOptNum`/`firstNonEmptyStr` 避免空字符串别名遮蔽有效回退值并保留显式 `0` 与 `null`/`undefined` 语义；在 `normalizeQuotaWindow` 中使显式 `remaining_pct` 优先于裸 `used <= 100` 启发式；在 `summarizeUsageWindowFromSeries` 与 `normalizeUsageSummary` 中检查嵌套 `by.provider`/`by.model`（及 `by_provider`/`by_model`）传播一致的缓存计费模式至总计与非厂商 `byAccount` 桶，并在混合服务商条目缺少显式 `total_tokens` 时按已归一化嵌套桶汇总避免漏计 Anthropic 缓存读 Token；为 `resolveWireProtocol` 与 `classifyMagpieModel` 补充 `native_endpoints`/`endpoints`/`owned_by`/`display_name` 运行时类型守卫，防止畸形 `/v1/models` 条目中止目录加载，并新增 `packages/plugins/test/magpie-normalizers.test.ts` 回归测试。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
