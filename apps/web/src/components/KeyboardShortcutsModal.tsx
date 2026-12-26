@@ -19,8 +19,10 @@ import {
   eventToShortcutCombo,
   findShortcutConflict,
   isLoneModifierEvent,
+  resetShortcutEntry,
   resolveShortcutEntries,
   sanitizeShortcutKeybindings,
+  setShortcutEnabled,
   type ShortcutKeybindingsMap,
 } from '../utils/shortcutKeybindings';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
@@ -181,21 +183,33 @@ export function KeyboardShortcutsModal({
   const toggleEntryEnabled = (entryId: string, enabled: boolean) => {
     if (!onChangeKeybindings) return;
     if (recordingId === entryId && !enabled) setRecordingId(null);
+    const result = setShortcutEnabled(entryId, enabled, keybindings, resolvedPlatform);
+    if (!result.ok && result.conflict && result.combo) {
+      const conflictLabel = locale === 'en' ? result.conflict.entry.label.en : result.conflict.entry.label.zh;
+      setFeedback({
+        entryId,
+        message: t.shortcutsConflictActionAlert(formatShortcutLabel(result.combo, resolvedPlatform), conflictLabel),
+      });
+      return;
+    }
     if (feedback?.entryId === entryId) setFeedback(null);
-    const next = sanitizeShortcutKeybindings({
-      ...keybindings,
-      [entryId]: { ...keybindings?.[entryId], enabled },
-    });
-    onChangeKeybindings(next);
+    onChangeKeybindings(result.keybindings);
   };
 
   const resetEntry = (entryId: string) => {
     if (!onChangeKeybindings) return;
     if (recordingId === entryId) setRecordingId(null);
+    const result = resetShortcutEntry(entryId, keybindings, resolvedPlatform);
+    if (!result.ok && result.conflict && result.combo) {
+      const conflictLabel = locale === 'en' ? result.conflict.entry.label.en : result.conflict.entry.label.zh;
+      setFeedback({
+        entryId,
+        message: t.shortcutsConflictActionAlert(formatShortcutLabel(result.combo, resolvedPlatform), conflictLabel),
+      });
+      return;
+    }
     if (feedback?.entryId === entryId) setFeedback(null);
-    const rest: Record<string, ShortcutKeybindingsMap[string]> = { ...keybindings };
-    delete rest[entryId];
-    onChangeKeybindings(sanitizeShortcutKeybindings(rest));
+    onChangeKeybindings(result.keybindings);
   };
 
   const resetAll = () => {

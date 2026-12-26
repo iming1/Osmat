@@ -29,6 +29,13 @@ export interface ShortcutConflict {
   readonly entry: ResolvedShortcutEntry;
 }
 
+export interface ShortcutMutationResult {
+  readonly ok: boolean;
+  readonly keybindings: ShortcutKeybindingsMap;
+  readonly conflict?: ShortcutConflict;
+  readonly combo?: readonly ShortcutKeyToken[];
+}
+
 export interface ShortcutKeyEventLike {
   key: string;
   code?: string;
@@ -327,6 +334,58 @@ export function findShortcutConflict(
     }
   }
   return null;
+}
+
+function findResolvedEntryConflict(
+  entryId: string,
+  candidate: ShortcutKeybindingsMap,
+  platform: ShortcutPlatform,
+): { conflict: ShortcutConflict; combo: readonly ShortcutKeyToken[] } | null {
+  const resolved = resolveShortcutEntry(entryId, candidate);
+  if (!resolved || !resolved.enabled) return null;
+  for (const combo of resolved.bindings) {
+    const conflict = findShortcutConflict(entryId, combo, candidate, platform);
+    if (conflict) return { conflict, combo };
+  }
+  return null;
+}
+
+export function setShortcutEnabled(
+  entryId: string,
+  enabled: boolean,
+  keybindings?: ShortcutKeybindingsMap,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutMutationResult {
+  const current = sanitizeShortcutKeybindings(keybindings);
+  if (!CUSTOMIZABLE_SHORTCUT_IDS.has(entryId)) return { ok: true, keybindings: current };
+  const next = sanitizeShortcutKeybindings({
+    ...current,
+    [entryId]: { ...current[entryId], enabled },
+  });
+  if (enabled) {
+    const hit = findResolvedEntryConflict(entryId, next, platform);
+    if (hit) {
+      return { ok: false, keybindings: current, conflict: hit.conflict, combo: hit.combo };
+    }
+  }
+  return { ok: true, keybindings: next };
+}
+
+export function resetShortcutEntry(
+  entryId: string,
+  keybindings?: ShortcutKeybindingsMap,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutMutationResult {
+  const current = sanitizeShortcutKeybindings(keybindings);
+  if (!CUSTOMIZABLE_SHORTCUT_IDS.has(entryId)) return { ok: true, keybindings: current };
+  const rest: Record<string, ShortcutOverride> = { ...current };
+  delete rest[entryId];
+  const next = sanitizeShortcutKeybindings(rest);
+  const hit = findResolvedEntryConflict(entryId, next, platform);
+  if (hit) {
+    return { ok: false, keybindings: current, conflict: hit.conflict, combo: hit.combo };
+  }
+  return { ok: true, keybindings: next };
 }
 
 export function formatAriaKeyshortcuts(

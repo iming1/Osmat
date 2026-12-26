@@ -86,6 +86,8 @@ export const MODAL_MESSAGES_ZH = {
   shortcutsDisabledBadge: '已停用',
   shortcutsConflictAlert: (combo: string, existingLabel: string) =>
     `${combo} 已被「${existingLabel}」占用，请换一个组合键`,
+  shortcutsConflictActionAlert: (combo: string, existingLabel: string) =>
+    `${combo} 已被「${existingLabel}」占用，请先修改或停用冲突项`,
   shortcutsInvalidCombo: '请包含修饰键（Ctrl/Cmd/Alt）或使用功能键（F1–F12）',
 } as const;
 
@@ -171,5 +173,7 @@ export const MODAL_MESSAGES_EN = {
   shortcutsDisabledBadge: 'Disabled',
   shortcutsConflictAlert: (combo: string, existingLabel: string) =>
     `${combo} is already assigned to "${existingLabel}". Press another combination.`,
+  shortcutsConflictActionAlert: (combo: string, existingLabel: string) =>
+    `${combo} is already assigned to "${existingLabel}". Rebind or disable it first.`,
   shortcutsInvalidCombo: 'Include a modifier (Ctrl/Cmd/Alt) or use a function key (F1–F12).',
 } as const;

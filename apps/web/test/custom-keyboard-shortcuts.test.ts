@@ -26,9 +26,11 @@ import {
   eventToShortcutCombo,
   findShortcutConflict,
   matchesShortcutCombo,
+  resetShortcutEntry,
   resolveShortcutEntries,
   resolveShortcutEntry,
   sanitizeShortcutKeybindings,
+  setShortcutEnabled,
   type ShortcutKeybindingsMap,
 } from '../src/utils/shortcutKeybindings';
 
@@ -182,6 +184,52 @@ describe('shortcutKeybindings pure logic', () => {
     const groups = filterShortcutGroups('Ctrl+Shift+P', { entries: resolved });
     const ids = groups.flatMap((g) => g.entries.map((e) => e.id));
     expect(ids).toContain('cmdk-toggle');
+  });
+
+  it('blocks re-enabling or per-item resetting a shortcut when another enabled entry holds the same combo', () => {
+    // Transition 1: disable left sidebar (Mod+B) -> assign Mod+B to right sidebar -> re-enable left sidebar
+    const disabledLeft = setShortcutEnabled('panel-left-sidebar', false, {}, 'other');
+    expect(disabledLeft.ok).toBe(true);
+    expect(findShortcutConflict('panel-right-sidebar', ['Mod', 'B'], disabledLeft.keybindings, 'other')).toBeNull();
+
+    const rightTakesModB = sanitizeShortcutKeybindings({
+      ...disabledLeft.keybindings,
+      'panel-right-sidebar': { binding: ['Mod', 'B'], enabled: true },
+    });
+    const reenableLeft = setShortcutEnabled('panel-left-sidebar', true, rightTakesModB, 'other');
+    expect(reenableLeft.ok).toBe(false);
+    expect(reenableLeft.conflict?.entryId).toBe('panel-right-sidebar');
+    expect(reenableLeft.combo).toEqual(['Mod', 'B']);
+    expect(reenableLeft.keybindings).toEqual(rightTakesModB);
+    expect(resolveShortcutEntry('panel-left-sidebar', reenableLeft.keybindings)?.enabled).toBe(false);
+
+    // Transition 2: remap left sidebar -> assign default Mod+B to right sidebar -> reset left sidebar
+    const leftRemapped = sanitizeShortcutKeybindings({
+      'panel-left-sidebar': { binding: ['Mod', 'Shift', 'L'] },
+      'panel-right-sidebar': { binding: ['Mod', 'B'] },
+    });
+    const resetLeft = resetShortcutEntry('panel-left-sidebar', leftRemapped, 'other');
+    expect(resetLeft.ok).toBe(false);
+    expect(resetLeft.conflict?.entryId).toBe('panel-right-sidebar');
+    expect(resetLeft.combo).toEqual(['Mod', 'B']);
+    expect(resetLeft.keybindings).toEqual(leftRemapped);
+
+    // Once the conflicting right-sidebar entry is disabled, both re-enable and reset succeed
+    const rightDisabled = setShortcutEnabled('panel-right-sidebar', false, leftRemapped, 'other');
+    expect(rightDisabled.ok).toBe(true);
+    const resetAfterResolve = resetShortcutEntry('panel-left-sidebar', rightDisabled.keybindings, 'other');
+    expect(resetAfterResolve.ok).toBe(true);
+    expect(resetAfterResolve.keybindings).toEqual({
+      'panel-right-sidebar': { binding: ['Mod', 'B'], enabled: false },
+    });
+
+    // macOS modifier parity: Ctrl+B on right sidebar does not block re-enabling Cmd+B (Mod+B) on left sidebar
+    const macDisabledLeft: ShortcutKeybindingsMap = {
+      'panel-left-sidebar': { enabled: false },
+      'panel-right-sidebar': { binding: ['Ctrl', 'B'] },
+    };
+    expect(setShortcutEnabled('panel-left-sidebar', true, macDisabledLeft, 'mac').ok).toBe(true);
+    expect(setShortcutEnabled('panel-left-sidebar', true, macDisabledLeft, 'other').ok).toBe(false);
   });
 });
 
@@ -535,5 +583,56 @@ describe('KeyboardShortcutsModal interactive recording, conflict, toggle & reset
     expect(resetAllBtn).toBeDefined();
     (resetAllBtn.props.onClick as () => void)();
     expect(h.getKeybindings()).toEqual({});
+  });
+
+  it('rejects conflicting re-enable and per-row reset with inline alerts in KeyboardShortcutsModal', async () => {
+    const h = await mountModalHarness('en');
+
+    // Scenario 1: Disable left sidebar (Mod+B), assign Mod+B to right sidebar, then try re-enabling left sidebar
+    h.setKeybindings({
+      'panel-left-sidebar': { enabled: false },
+      'panel-right-sidebar': { binding: ['Mod', 'B'] },
+    });
+    let tree = h.render('other');
+    let elements = collectElements(tree);
+    const leftSwitch = elements.find(
+      (el) => el.type === 'input' && el.props.role === 'switch' && String(el.props['aria-label'] ?? '').includes('left conversations sidebar'),
+    )!;
+    h.onChangeKeybindings.mockClear();
+    (leftSwitch.props.onChange as (e: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
+    expect(h.onChangeKeybindings).not.toHaveBeenCalled();
+    expect(h.getKeybindings()).toEqual({
+      'panel-left-sidebar': { enabled: false },
+      'panel-right-sidebar': { binding: ['Mod', 'B'] },
+    });
+    tree = h.render('other');
+    elements = collectElements(tree);
+    const enableAlert = elements.find((el) => el.props.role === 'alert');
+    expect(enableAlert).toBeDefined();
+    expect(collectText(enableAlert)).toContain('Ctrl+B');
+
+    // Scenario 2: Remap left sidebar, assign Mod+B to right sidebar, then try per-row reset on left sidebar
+    h.setKeybindings({
+      'panel-left-sidebar': { binding: ['Mod', 'Shift', 'L'] },
+      'panel-right-sidebar': { binding: ['Mod', 'B'] },
+    });
+    tree = h.render('other');
+    elements = collectElements(tree);
+    const leftResetBtn = elements.find(
+      (el) => el.type === 'button' && el.props.className === 'shortcuts-reset-btn' && String(el.props['aria-label'] ?? '').includes('left conversations sidebar'),
+    )!;
+    expect(leftResetBtn).toBeDefined();
+    h.onChangeKeybindings.mockClear();
+    (leftResetBtn.props.onClick as () => void)();
+    expect(h.onChangeKeybindings).not.toHaveBeenCalled();
+    expect(h.getKeybindings()).toEqual({
+      'panel-left-sidebar': { binding: ['Mod', 'Shift', 'L'] },
+      'panel-right-sidebar': { binding: ['Mod', 'B'] },
+    });
+    tree = h.render('other');
+    elements = collectElements(tree);
+    const resetAlert = elements.find((el) => el.props.role === 'alert');
+    expect(resetAlert).toBeDefined();
+    expect(collectText(resetAlert)).toContain('Ctrl+B');
   });
 });
