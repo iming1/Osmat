@@ -42,6 +42,7 @@ export const STORE_TOAST_MESSAGES_EN = {
 
   // Store bootstrap, gateway URL, checkpoints & settings
   toastBootstrapFallbackLocal: 'Initial connection failed. Switched to local mode.',
+  toastLocalStorageQuotaExceeded: 'Browser local storage is full. The active chat is kept in memory—export or delete older chats to free space.',
   toastGatewayUrlSaved: 'Server URL saved. Reconnecting…',
   toastGatewayUrlReset: 'Restored default local auto-connect',
   toastRollbackFailed: 'Rollback failed',

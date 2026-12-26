@@ -16,6 +16,36 @@ import type {
 import type {
   ConnectionRuntimeMode, OsmatHomeMetadata, ProductSettingsPatch, ProductSettingsState,
 } from '../types/product';
+import {
+  compactSessionsForQuota,
+  isDefaultSessionTitle,
+  isQuotaExceededError,
+  normalizeSessionRecord,
+  normalizeSessionsList,
+  onLocalStorageQuotaWarning,
+  OSMAT_LOCAL_STORAGE_QUOTA_EVENT,
+  writeLocalJsonWithRecovery,
+  type LocalJsonWriteOptions,
+  type LocalJsonWriteResult,
+  type LocalJsonWriteStatus,
+  type LocalStorageQuotaWarningDetail,
+  type SessionCompactionResult,
+} from './localStorageRecovery';
+
+export {
+  compactSessionsForQuota,
+  isDefaultSessionTitle,
+  isQuotaExceededError,
+  normalizeSessionRecord,
+  normalizeSessionsList,
+  onLocalStorageQuotaWarning,
+  OSMAT_LOCAL_STORAGE_QUOTA_EVENT,
+  type LocalJsonWriteOptions,
+  type LocalJsonWriteResult,
+  type LocalJsonWriteStatus,
+  type LocalStorageQuotaWarningDetail,
+  type SessionCompactionResult,
+};
 
 export interface ProductBootstrapPayload {
   serverVersion: string;
@@ -109,24 +139,16 @@ export function readLocalJson<T>(key: string, fallback: T): T {
 }
 
 export function sortSessionsList(list: PersistentChatSession[]): PersistentChatSession[] {
-  if (!Array.isArray(list)) return [];
-  return list
-    .filter((item): item is PersistentChatSession => isPlainObject(item) && typeof item.sessionId === 'string')
-    .sort((a, b) => {
-      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-      const aUpdated = typeof a.updatedAt === 'string' ? a.updatedAt : '';
-      const bUpdated = typeof b.updatedAt === 'string' ? b.updatedAt : '';
-      return bUpdated > aUpdated ? 1 : bUpdated < aUpdated ? -1 : 0;
-    });
+  return normalizeSessionsList(list).sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    const aUpdated = typeof a.updatedAt === 'string' ? a.updatedAt : '';
+    const bUpdated = typeof b.updatedAt === 'string' ? b.updatedAt : '';
+    return bUpdated > aUpdated ? 1 : bUpdated < aUpdated ? -1 : 0;
+  });
 }
 
-export function writeLocalJson(key: string, value: unknown): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* ignore */
-  }
+export function writeLocalJson(key: string, value: unknown, options?: LocalJsonWriteOptions): LocalJsonWriteResult {
+  return writeLocalJsonWithRecovery(key, value, options);
 }
 
 interface AndroidLoopbackBridge {

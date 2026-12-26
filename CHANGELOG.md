@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复浏览器本地模式（`browser-local`）在 `localStorage` 满配额、损坏记录恢复、默认标题命名与分支元数据透传上的四处缺陷：抽离 `apps/web/src/state/localStorageRecovery.ts`，将 `writeLocalJson` 升级为结构化写入结果并在触发 `QuotaExceededError` 时按确定性 LRU 优先压缩最旧的非置顶非活跃会话后重试一次（仍不足时保留内存态活跃会话、不静默清空既有会话并通过 Toast 发出可操作空间不足提示）；在 `sortSessionsList`、`readBootstrapSwrSnapshot` 与本地会话读写路径统一规范化 `entries`/`todos` 数组并隔离畸形记录；`saveStandaloneSessionTurn` 将默认中文标题 `"新建对话"` 与空/`"New Session"` 同等替换为 `autoTitle`；`branchProductSession` 完整透传 `workspacePath`、`workspaceLabel`、`agentId` 与 `strengthProfile`，补充回归测试 `apps/web/test/local-storage-recovery-and-parity.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

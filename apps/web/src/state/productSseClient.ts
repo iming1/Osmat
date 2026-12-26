@@ -28,8 +28,8 @@ import {
 import {
   LS_PRODUCT_KEYS, type AndroidSessionOverlay,
   getAndroidLoopbackToken, getDesktopHubToken, isAndroidLoopbackHostRuntime,
-  isAndroidLoopbackRequestUrl, isDesktopLocalHubRequestUrl, mapAndroidRecordToSession,
-  patchAndroidSessionOverlay, readLocalJson, removeAndroidSessionOverlay,
+  isAndroidLoopbackRequestUrl, isDefaultSessionTitle, isDesktopLocalHubRequestUrl, mapAndroidRecordToSession,
+  normalizeSessionsList, patchAndroidSessionOverlay, readLocalJson, removeAndroidSessionOverlay,
   resetAndroidLoopbackTokenCacheForTest, setDesktopHubToken, sliceEntriesByTruncateOpts,
   syncAndroidSessionOverlay, truncateAndroidSessionOverlay, withAndroidLoopbackAuth, writeLocalJson,
 } from './productAndroidBridge';
@@ -273,11 +273,11 @@ export function saveStandaloneSessionTurn(
   if (mode === 'android-standalone') {
     const overlay = readLocalJson<Record<string, AndroidSessionOverlay>>(LS_PRODUCT_KEYS.androidOverlay, {});
     const cur = overlay[sessionId] ?? {};
-    overlay[sessionId] = { ...cur, ...(autoTitle && !cur.title ? { title: autoTitle } : {}), entries: merge(cur.entries ?? []), ...(todos ? { todos } : {}) };
-    writeLocalJson(LS_PRODUCT_KEYS.androidOverlay, overlay);
+    overlay[sessionId] = { ...cur, ...(autoTitle && isDefaultSessionTitle(cur.title) ? { title: autoTitle } : {}), entries: merge(Array.isArray(cur.entries) ? cur.entries : []), ...(todos ? { todos } : {}) };
+    writeLocalJson(LS_PRODUCT_KEYS.androidOverlay, overlay, { activeSessionId: sessionId });
     return null;
   }
-  const sessions = readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []);
+  const sessions = normalizeSessionsList(readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []));
   const now = new Date().toISOString();
   let idx = sessions.findIndex((s) => s.sessionId === sessionId);
   if (idx === -1) {
@@ -291,12 +291,12 @@ export function saveStandaloneSessionTurn(
   }
   const cur = sessions[idx]!;
   const updated: PersistentChatSession = {
-    ...cur, title: (!cur.title || cur.title === 'New Session') && autoTitle ? autoTitle : cur.title,
+    ...cur, title: isDefaultSessionTitle(cur.title) && autoTitle ? autoTitle : cur.title,
     ...(lastIncomingId ? { activeLeafId: lastIncomingId } : {}),
     entries: merge(cur.entries), todos: todos ?? cur.todos, updatedAt: now,
   };
   sessions[idx] = updated;
-  writeLocalJson(LS_PRODUCT_KEYS.sessions, sessions);
+  writeLocalJson(LS_PRODUCT_KEYS.sessions, sessions, { activeSessionId: sessionId });
   return updated;
 }
 
@@ -762,7 +762,7 @@ export async function truncateProductSessionEntries(
     }
   }
   if (mode === 'browser-local') {
-    const sessions = readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []);
+    const sessions = normalizeSessionsList(readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []));
     const idx = sessions.findIndex((s) => s.sessionId === sessionId);
     if (idx === -1) return null;
     const cur = sessions[idx]!;
@@ -779,7 +779,7 @@ export async function truncateProductSessionEntries(
     if (pruned.activeLeafId !== undefined) updated.activeLeafId = pruned.activeLeafId;
     else delete updated.activeLeafId;
     sessions[idx] = updated;
-    writeLocalJson(LS_PRODUCT_KEYS.sessions, sessions);
+    writeLocalJson(LS_PRODUCT_KEYS.sessions, sessions, { activeSessionId: sessionId });
     return updated;
   }
   return null;
