@@ -109,6 +109,8 @@ export interface AgentHubComposerDockProps {
   canSteer: boolean;
   runningSend?: OsmatChatUiPrefs['runningSend'];
   syncDrafts: boolean;
+  folded?: boolean;
+  onExpandFolded?: () => void;
   onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<boolean>;
 }
 
@@ -139,6 +141,8 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   canSteer,
   runningSend,
   syncDrafts,
+  folded = false,
+  onExpandFolded,
   onDispatchPayload,
 }: AgentHubComposerDockProps) {
   const [promptDraft, setPromptDraft] = useState<string>(() => readScopedSessionDraft(session, draftScope));
@@ -540,6 +544,9 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         onCancelQueued={handleCancelQueued}
         onToast={handleToast}
         isInputActiveRef={isInputActiveRef}
+        folded={folded}
+        hasSharedDraftConflict={Boolean(sharedDraft.conflict)}
+        onExpandFolded={onExpandFolded}
       />
     </>
   );
