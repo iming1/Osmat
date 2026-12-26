@@ -259,9 +259,10 @@ fn resolves_local_hub_runtime_endpoint_and_validates_loopback_and_tokens() {
     assert_eq!(fallback.token, None);
 
     // Runtime file in osmat_home is discovered when OSMAT_DATA_DIR is not set.
+    let live_pid = std::process::id();
     fs::write(
         osmat_home.join("local-hub-runtime.json"),
-        r#"{"url":"http://127.0.0.1:4411/","token":"home-tok"}"#,
+        format!(r#"{{"url":"http://127.0.0.1:4411/","pid":{live_pid},"token":"home-tok"}}"#),
     )
     .unwrap();
     let from_home = discovery::resolve_local_hub_endpoint_with(None, None, None, None, &osmat_home)
@@ -280,7 +281,7 @@ fn resolves_local_hub_runtime_endpoint_and_validates_loopback_and_tokens() {
     // OSMAT_DATA_DIR is read when present, and IPv6 loopback [::1] is allowed.
     fs::write(
         data_dir.join("local-hub-runtime.json"),
-        r#"{"url":"http://[::1]:4422","token":"data-tok"}"#,
+        format!(r#"{{"url":"http://[::1]:4422","pid":{live_pid},"token":"data-tok"}}"#),
     )
     .unwrap();
     let from_data =
@@ -353,7 +354,7 @@ fn resolves_local_hub_runtime_endpoint_and_validates_loopback_and_tokens() {
     // Non-loopback URLs and CR/LF tokens are rejected safely; explicit OSMAT_DATA_DIR stays isolated.
     fs::write(
         data_dir.join("local-hub-runtime.json"),
-        r#"{"url":"http://192.168.1.50:4390","token":"leaked-tok"}"#,
+        format!(r#"{{"url":"http://192.168.1.50:4390","pid":{live_pid},"token":"leaked-tok"}}"#),
     )
     .unwrap();
     let rejected_isolated = discovery::resolve_local_hub_endpoint_with(

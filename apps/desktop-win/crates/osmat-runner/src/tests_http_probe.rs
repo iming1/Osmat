@@ -19,7 +19,10 @@ fn probes_local_hub_sessions_with_auth_chunked_non_200_and_large_payload() {
     let port = listener.local_addr().unwrap().port();
     fs::write(
         base.join("local-hub-runtime.json"),
-        format!(r#"{{"url":"http://127.0.0.1:{port}","token":"hub-secret-99"}}"#),
+        format!(
+            r#"{{"url":"http://127.0.0.1:{port}","pid":{},"token":"hub-secret-99"}}"#,
+            std::process::id()
+        ),
     )
     .unwrap();
     let srv = thread::spawn(move || {

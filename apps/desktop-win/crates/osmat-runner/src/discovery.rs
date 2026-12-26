@@ -235,9 +235,71 @@ pub(crate) fn parse_loopback_hub_endpoint(raw: &str) -> Option<(SocketAddr, Stri
     None
 }
 
-fn read_runtime_hub_file(path: &Path) -> Option<((SocketAddr, String), Option<String>)> {
+#[cfg(windows)]
+fn is_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            let mut exit_code = 0u32;
+            let alive = unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok()
+                && exit_code == STILL_ACTIVE.0 as u32;
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            alive
+        }
+        Err(err) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+    }
+}
+
+#[cfg(not(windows))]
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+fn read_runtime_hub_file(
+    path: &Path,
+    is_pid_alive: impl Fn(u32) -> bool,
+) -> Option<((SocketAddr, String), Option<String>)> {
     let raw = fs::read_to_string(path).ok()?;
     let val = serde_json::from_str::<serde_json::Value>(strip_utf8_bom(&raw)).ok()?;
+    let pid = val
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&p| p > 0)?;
+    if !is_pid_alive(pid) {
+        return None;
+    }
     let url = val.get("url").and_then(|v| v.as_str())?;
     let parsed_endpoint = parse_loopback_hub_endpoint(url)?;
     let token = sanitize_header_token(val.get("token").and_then(|v| v.as_str()));
@@ -248,12 +310,13 @@ fn is_same_hub_origin(a: &(SocketAddr, String), b: &(SocketAddr, String)) -> boo
     a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1)
 }
 
-pub(crate) fn resolve_local_hub_endpoint_with(
+pub(crate) fn resolve_local_hub_endpoint_with_liveness(
     env_url: Option<&str>,
     env_local_hub_token: Option<&str>,
     env_api_token: Option<&str>,
     env_data_dir: Option<&Path>,
     osmat_home: &Path,
+    is_pid_alive: impl Fn(u32) -> bool,
 ) -> Option<LocalHubEndpoint> {
     let parsed_env_url = env_url.and_then(parse_loopback_hub_endpoint);
     let env_token =
@@ -272,7 +335,7 @@ pub(crate) fn resolve_local_hub_endpoint_with(
         .unwrap_or(osmat_home)
         .join(LOCAL_HUB_RUNTIME_FILE);
 
-    if let Some((file_endpoint, file_token)) = read_runtime_hub_file(&candidate) {
+    if let Some((file_endpoint, file_token)) = read_runtime_hub_file(&candidate, is_pid_alive) {
         if let Some(env_ep) = parsed_env_url {
             let token = if is_same_hub_origin(&env_ep, &file_endpoint) {
                 env_token.or(file_token)
@@ -309,6 +372,23 @@ pub(crate) fn resolve_local_hub_endpoint_with(
         host_header: format!("127.0.0.1:{DEFAULT_LOCAL_HUB_PORT}"),
         token: env_token,
     })
+}
+
+pub(crate) fn resolve_local_hub_endpoint_with(
+    env_url: Option<&str>,
+    env_local_hub_token: Option<&str>,
+    env_api_token: Option<&str>,
+    env_data_dir: Option<&Path>,
+    osmat_home: &Path,
+) -> Option<LocalHubEndpoint> {
+    resolve_local_hub_endpoint_with_liveness(
+        env_url,
+        env_local_hub_token,
+        env_api_token,
+        env_data_dir,
+        osmat_home,
+        is_process_alive,
+    )
 }
 
 pub(crate) fn resolve_local_hub_endpoint(osmat_home: &Path) -> Option<LocalHubEndpoint> {
@@ -457,5 +537,98 @@ mod tests {
                 "127.0.0.1:4390".to_string(),
             ))
         );
+    }
+
+    #[test]
+    fn resolve_local_hub_endpoint_skips_dead_or_invalid_pid_without_unlinking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime_path = dir.path().join(LOCAL_HUB_RUNTIME_FILE);
+
+        // 1. Dead PID falls back to default 127.0.0.1:4390 (and stays on disk read-only).
+        fs::write(
+            &runtime_path,
+            r#"{"url":"http://127.0.0.1:4499","pid":424242,"token":"stale-tok"}"#,
+        )
+        .unwrap();
+        let fallback =
+            resolve_local_hub_endpoint_with_liveness(None, None, None, None, dir.path(), |_| false)
+                .expect("dead pid should fall back to 4390");
+        assert_eq!(
+            fallback.addr,
+            SocketAddr::from(([127, 0, 0, 1], DEFAULT_LOCAL_HUB_PORT))
+        );
+        assert_eq!(fallback.token, None);
+        assert!(runtime_path.exists(), "discovery must remain read-only");
+
+        // 2. Dead PID with explicit OSMAT_DATA_DIR preserves isolation (returns None).
+        let isolated = resolve_local_hub_endpoint_with_liveness(
+            None,
+            None,
+            None,
+            Some(dir.path()),
+            dir.path(),
+            |_| false,
+        );
+        assert_eq!(isolated, None);
+
+        // 3. Dead PID matching OSMAT_LOCAL_HUB_URL origin must NOT leak stale token.
+        let same_origin_dead = resolve_local_hub_endpoint_with_liveness(
+            Some("http://127.0.0.1:4499"),
+            None,
+            None,
+            None,
+            dir.path(),
+            |_| false,
+        )
+        .expect("explicit env URL should still resolve");
+        assert_eq!(
+            same_origin_dead.addr,
+            SocketAddr::from(([127, 0, 0, 1], 4499))
+        );
+        assert_eq!(same_origin_dead.token, None);
+
+        // 4. Live PID is accepted for both default resolution and same-origin token reuse.
+        let live =
+            resolve_local_hub_endpoint_with_liveness(None, None, None, None, dir.path(), |pid| {
+                pid == 424242
+            })
+            .expect("live pid should resolve");
+        assert_eq!(live.addr, SocketAddr::from(([127, 0, 0, 1], 4499)));
+        assert_eq!(live.token.as_deref(), Some("stale-tok"));
+
+        let same_origin_live = resolve_local_hub_endpoint_with_liveness(
+            Some("http://127.0.0.1:4499"),
+            None,
+            None,
+            None,
+            dir.path(),
+            |pid| pid == 424242,
+        )
+        .expect("same-origin live pid should reuse token");
+        assert_eq!(same_origin_live.token.as_deref(), Some("stale-tok"));
+
+        // 5. Missing, zero, negative, non-integer, or overflowing PID values are rejected.
+        for bad_json in [
+            r#"{"url":"http://127.0.0.1:4499","token":"t"}"#,
+            r#"{"url":"http://127.0.0.1:4499","pid":0,"token":"t"}"#,
+            r#"{"url":"http://127.0.0.1:4499","pid":-1,"token":"t"}"#,
+            r#"{"url":"http://127.0.0.1:4499","pid":12.5,"token":"t"}"#,
+            r#"{"url":"http://127.0.0.1:4499","pid":"123","token":"t"}"#,
+            r#"{"url":"http://127.0.0.1:4499","pid":5000000000,"token":"t"}"#,
+        ] {
+            fs::write(&runtime_path, bad_json).unwrap();
+            let res = resolve_local_hub_endpoint_with_liveness(
+                None,
+                None,
+                None,
+                Some(dir.path()),
+                dir.path(),
+                |_| true,
+            );
+            assert_eq!(
+                res, None,
+                "invalid pid payload should be skipped: {bad_json}"
+            );
+        }
     }
 }

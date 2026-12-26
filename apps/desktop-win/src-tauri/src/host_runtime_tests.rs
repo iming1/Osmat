@@ -279,3 +279,34 @@ fn hub_readiness_probe_rejects_outdated_and_unversioned_hubs() {
         msg_without_ver.contains("did not report a version") && msg_without_ver.contains("2.11.2")
     );
 }
+
+#[test]
+fn remove_runtime_file_if_pid_matches_only_deletes_matching_pid() {
+    let dir = make_temp_test_dir("reap-runtime-cleanup");
+    let runtime_path = dir.join("local-hub-runtime.json");
+
+    // Different PID is preserved.
+    fs::write(
+        &runtime_path,
+        r#"{"url":"http://127.0.0.1:4390","pid":9001,"token":"live"}"#,
+    )
+    .expect("write other pid");
+    remove_runtime_file_if_pid_matches(&dir, 9002);
+    assert!(runtime_path.exists());
+
+    // Malformed JSON or missing PID is preserved.
+    fs::write(&runtime_path, "{not-json").expect("write malformed");
+    remove_runtime_file_if_pid_matches(&dir, 9002);
+    assert!(runtime_path.exists());
+
+    // Matching PID (including BOM-prefixed JSON) is removed.
+    fs::write(
+        &runtime_path,
+        "\u{feff}{\"url\":\"http://127.0.0.1:4390\",\"pid\":9002,\"token\":\"reaped\"}",
+    )
+    .expect("write matching pid");
+    remove_runtime_file_if_pid_matches(&dir, 9002);
+    assert!(!runtime_path.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}

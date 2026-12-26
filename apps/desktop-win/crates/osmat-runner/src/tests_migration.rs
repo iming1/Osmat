@@ -285,7 +285,10 @@ fn utf8_bom_readers_and_bearer_probe_sanitization() {
     // 4. BOM-prefixed local-hub-runtime.json parses cleanly
     fs::write(
         hub_dir.join("local-hub-runtime.json"),
-        "\u{feff}{\"url\":\"http://127.0.0.1:4390\",\"token\":\"hub-tok-1\"}",
+        format!(
+            "\u{feff}{{\"url\":\"http://127.0.0.1:4390\",\"pid\":{},\"token\":\"hub-tok-1\"}}",
+            std::process::id()
+        ),
     )
     .unwrap();
     let endpoint =
