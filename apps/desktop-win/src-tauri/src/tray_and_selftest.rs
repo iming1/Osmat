@@ -148,6 +148,11 @@ fn window_feedback_state() -> &'static Mutex<WindowOpenFeedbackState> {
     STATE.get_or_init(|| Mutex::new(WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN)))
 }
 
+fn window_error_notify_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(tooltip));
@@ -187,7 +192,15 @@ pub(crate) fn open_or_focus_main_window_with_feedback(app: &AppHandle, activate_
     };
 
     if let Some(err) = notify_err {
-        if is_quit_requested() {
+        let _notify_guard = window_error_notify_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let should_dispatch = !is_quit_requested()
+            && window_feedback_state()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .claim_pending_notification(attempt_seq);
+        if !should_dispatch {
             return;
         }
         let body =

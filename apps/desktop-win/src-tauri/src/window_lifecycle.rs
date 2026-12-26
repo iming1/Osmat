@@ -344,6 +344,7 @@ pub enum WindowOpenFeedbackAction {
 #[derive(Debug)]
 pub struct WindowOpenFeedbackState {
     last_applied_seq: u64,
+    pending_notify_seq: Option<u64>,
     cooldown: AlertCooldown,
 }
 
@@ -351,6 +352,7 @@ impl WindowOpenFeedbackState {
     pub fn new(notify_cooldown: Duration) -> Self {
         Self {
             last_applied_seq: 0,
+            pending_notify_seq: None,
             cooldown: AlertCooldown::new(notify_cooldown),
         }
     }
@@ -366,11 +368,27 @@ impl WindowOpenFeedbackState {
         }
         self.last_applied_seq = attempt_seq;
         if succeeded {
+            self.pending_notify_seq = None;
             self.cooldown.reset();
             WindowOpenFeedbackAction::RestoreDefaultTooltip
         } else {
             let notify = self.cooldown.should_notify_at(now);
+            if notify {
+                self.pending_notify_seq = Some(attempt_seq);
+            }
             WindowOpenFeedbackAction::ShowError { notify }
+        }
+    }
+
+    /// Claims a previously approved error notification right before dispatch.
+    /// Returns `false` if a newer success or newer approved error notification
+    /// has already superseded `attempt_seq`.
+    pub fn claim_pending_notification(&mut self, attempt_seq: u64) -> bool {
+        if self.pending_notify_seq == Some(attempt_seq) {
+            self.pending_notify_seq = None;
+            true
+        } else {
+            false
         }
     }
 }

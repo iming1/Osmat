@@ -483,3 +483,65 @@ fn stale_success_arriving_after_newer_failure_does_not_hide_error_or_reset_coold
         WindowOpenFeedbackAction::ShowError { notify: false }
     );
 }
+
+#[test]
+fn pending_error_notification_is_cancelled_when_newer_success_arrives_before_dispatch() {
+    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    // Attempt 1 fails and is approved for toast dispatch, then pauses before sending.
+    assert_eq!(
+        feedback.record_outcome(1, false, t0),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+
+    // Attempt 2 succeeds and restores the default tooltip before attempt 1 dispatches its toast.
+    assert_eq!(
+        feedback.record_outcome(2, true, t0 + Duration::from_millis(50)),
+        WindowOpenFeedbackAction::RestoreDefaultTooltip
+    );
+
+    // Attempt 1 resuming late must not dispatch the stale error toast.
+    assert!(!feedback.claim_pending_notification(1));
+
+    // A genuine later failure (attempt 3) still gets approved and dispatched once.
+    assert_eq!(
+        feedback.record_outcome(3, false, t0 + Duration::from_millis(100)),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+    assert!(feedback.claim_pending_notification(3));
+    assert!(!feedback.claim_pending_notification(3));
+}
+
+#[test]
+fn pending_error_notification_survives_rate_limited_failure_and_is_superseded_by_newer_alert() {
+    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    // Attempt 1 fails and is approved for toast dispatch.
+    assert_eq!(
+        feedback.record_outcome(1, false, t0),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+
+    // Attempt 2 also fails within the cooldown window (rate-limited); window is still in error
+    // state so attempt 1's pending toast remains valid to dispatch.
+    assert_eq!(
+        feedback.record_outcome(2, false, t0 + Duration::from_secs(1)),
+        WindowOpenFeedbackAction::ShowError { notify: false }
+    );
+    assert!(feedback.claim_pending_notification(1));
+
+    // Attempt 3 is approved after cooldown, then superseded by attempt 4 after another cooldown.
+    let t1 = t0 + WINDOW_ERROR_NOTIFY_COOLDOWN;
+    assert_eq!(
+        feedback.record_outcome(3, false, t1),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+    assert_eq!(
+        feedback.record_outcome(4, false, t1 + WINDOW_ERROR_NOTIFY_COOLDOWN),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+    assert!(!feedback.claim_pending_notification(3));
+    assert!(feedback.claim_pending_notification(4));
+}
