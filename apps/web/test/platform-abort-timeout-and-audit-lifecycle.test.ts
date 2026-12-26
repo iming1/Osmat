@@ -67,6 +67,37 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
+function createDelayedBodyFetch(status = 200) {
+  const signals: Array<AbortSignal | undefined> = [];
+  const bodyDeferreds: Array<Deferred<unknown>> = [];
+  let jsonCalls = 0;
+  const mock = vi.fn<typeof fetch>((_input, init) => {
+    const signal = init?.signal ?? undefined;
+    signals.push(signal);
+    const bodyDeferred = createDeferred<unknown>();
+    bodyDeferreds.push(bodyDeferred);
+    const response = {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: () => {
+        jsonCalls += 1;
+        const onAbort = () => {
+          bodyDeferred.reject(signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+        };
+        if (signal?.aborted) {
+          onAbort();
+        } else {
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }
+        return bodyDeferred.promise;
+      },
+    } as unknown as Response;
+    return Promise.resolve(response);
+  });
+  return { mock, signals, bodyDeferreds, getJsonCalls: () => jsonCalls };
+}
+
 async function flushMicrotasks(rounds = 6): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
@@ -229,6 +260,7 @@ vi.mock('../src/components/ContextHostTelemetryCard', () => ({
 }));
 
 import {
+  PlatformAccountError,
   fetchPlatformAudit,
   fetchPlatformDevices,
   platformAccountErrorMessage,
@@ -398,6 +430,151 @@ describe('platformFetch combined caller abort + 12s timeout and fetchPlatformAud
     expect(signals[0]?.aborted).toBe(true);
     expect((caught as DOMException).name).toBe('AbortError');
   });
+
+  it.each([
+    { mode: 'native' as const },
+    { mode: 'no-any' as const },
+    { mode: 'no-timeout' as const },
+  ])(
+    'keeps abort and 12s timeout active after 200 headers while json() is pending ($mode)',
+    async ({ mode }) => {
+      vi.useFakeTimers();
+      const origAny = AbortSignal.any;
+      const origTimeout = AbortSignal.timeout;
+      if (mode === 'native') {
+        installFakeAbortSignalTimeout();
+      } else if (mode === 'no-any') {
+        installFakeAbortSignalTimeout();
+        Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+      } else {
+        Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true });
+      }
+
+      try {
+        // 1) Delayed 200 body on fetchPlatformAudit: caller abort after entering json()
+        const delayedAudit = createDelayedBodyFetch(200);
+        vi.stubGlobal('fetch', delayedAudit.mock);
+        const auditCtrl = new AbortController();
+        let auditErr: unknown = null;
+        const auditReq = fetchPlatformAudit('account', undefined, auditCtrl.signal).catch((e) => {
+          auditErr = e;
+        });
+        await flushMicrotasks();
+        expect(delayedAudit.getJsonCalls()).toBe(1);
+        expect(delayedAudit.signals[0]?.aborted).toBe(false);
+
+        auditCtrl.abort(new DOMException('audit closed during body', 'AbortError'));
+        await auditReq;
+        expect(delayedAudit.signals[0]?.aborted).toBe(true);
+        expect((auditErr as Error).name).toBe('AbortError');
+
+        // 2) Delayed 200 body on fetchPlatformDevices: 12,000ms timeout after entering json()
+        const delayedDevices = createDelayedBodyFetch(200);
+        vi.stubGlobal('fetch', delayedDevices.mock);
+        const devCtrl = new AbortController();
+        let devErr: unknown = null;
+        const devReq = fetchPlatformDevices(devCtrl.signal).catch((e) => {
+          devErr = e;
+        });
+        await flushMicrotasks();
+        expect(delayedDevices.getJsonCalls()).toBe(1);
+        await vi.advanceTimersByTimeAsync(11_999);
+        expect(delayedDevices.signals[0]?.aborted).toBe(false);
+        expect(devErr).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(1);
+        await devReq;
+        expect(delayedDevices.signals[0]?.aborted).toBe(true);
+        expect((devErr as Error).name).toBe('TimeoutError');
+      } finally {
+        Object.defineProperty(AbortSignal, 'any', { value: origAny, configurable: true, writable: true });
+        Object.defineProperty(AbortSignal, 'timeout', { value: origTimeout, configurable: true, writable: true });
+      }
+    },
+  );
+
+  it.each([
+    { mode: 'no-any' as const },
+    { mode: 'no-timeout' as const },
+  ])(
+    'covers error-body parsing and cleans up fallback listeners/timers only after body settles ($mode)',
+    async ({ mode }) => {
+      vi.useFakeTimers();
+      const origAny = AbortSignal.any;
+      const origTimeout = AbortSignal.timeout;
+      if (mode === 'no-any') {
+        installFakeAbortSignalTimeout();
+        Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+      } else {
+        Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true });
+      }
+
+      try {
+        // 1) Normal 200 body: cleanup must wait until res.json() finishes
+        const okFetch = createDelayedBodyFetch(200);
+        vi.stubGlobal('fetch', okFetch.mock);
+        const okCtrl = new AbortController();
+        const removeSpy = vi.spyOn(okCtrl.signal, 'removeEventListener');
+        const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+        const okReq = fetchPlatformDevices(okCtrl.signal);
+        await flushMicrotasks();
+        expect(okFetch.getJsonCalls()).toBe(1);
+        expect(removeSpy).not.toHaveBeenCalled();
+        if (mode === 'no-timeout') expect(clearSpy).not.toHaveBeenCalled();
+
+        okFetch.bodyDeferreds[0]!.resolve({ devices: [] });
+        expect(await okReq).toEqual([]);
+        expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+        if (mode === 'no-timeout') expect(clearSpy).toHaveBeenCalled();
+
+        // 2) Delayed 500 error body: caller abort during toError() aborts signal & cleans up
+        const errAbortFetch = createDelayedBodyFetch(500);
+        vi.stubGlobal('fetch', errAbortFetch.mock);
+        const errCtrl = new AbortController();
+        let errAbort: unknown = null;
+        const errAbortReq = fetchPlatformAudit('workspace', undefined, errCtrl.signal).catch((e) => {
+          errAbort = e;
+        });
+        await flushMicrotasks();
+        expect(errAbortFetch.getJsonCalls()).toBe(1);
+        errCtrl.abort(new DOMException('cancel error body', 'AbortError'));
+        await errAbortReq;
+        expect(errAbortFetch.signals[0]?.aborted).toBe(true);
+        expect((errAbort as Error).name).toBe('AbortError');
+
+        // 3) Delayed 500 error body: 12s timeout during toError() aborts signal; normal error body resolves PlatformAccountError and cleans up
+        const errTimeoutFetch = createDelayedBodyFetch(500);
+        vi.stubGlobal('fetch', errTimeoutFetch.mock);
+        let errTimeout: unknown = null;
+        const errTimeoutReq = fetchPlatformDevices(new AbortController().signal).catch((e) => {
+          errTimeout = e;
+        });
+        await flushMicrotasks();
+        await vi.advanceTimersByTimeAsync(12_000);
+        await errTimeoutReq;
+        expect(errTimeoutFetch.signals[0]?.aborted).toBe(true);
+        expect((errTimeout as Error).name).toBe('TimeoutError');
+
+        const errNormalFetch = createDelayedBodyFetch(502);
+        vi.stubGlobal('fetch', errNormalFetch.mock);
+        const normalErrCtrl = new AbortController();
+        const normalErrRemoveSpy = vi.spyOn(normalErrCtrl.signal, 'removeEventListener');
+        const normalErrReq = fetchPlatformDevices(normalErrCtrl.signal);
+        await flushMicrotasks();
+        expect(normalErrRemoveSpy).not.toHaveBeenCalled();
+        errNormalFetch.bodyDeferreds[0]!.resolve({ error: 'gateway_unreachable' });
+        await expect(normalErrReq).rejects.toMatchObject({
+          name: 'PlatformAccountError',
+          status: 502,
+          code: 'gateway_unreachable',
+        } satisfies Partial<PlatformAccountError>);
+        expect(normalErrRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+      } finally {
+        Object.defineProperty(AbortSignal, 'any', { value: origAny, configurable: true, writable: true });
+        Object.defineProperty(AbortSignal, 'timeout', { value: origTimeout, configurable: true, writable: true });
+      }
+    },
+  );
 });
 
 describe('PlatformSystemAuditPanel abort & unmount lifecycle', () => {
