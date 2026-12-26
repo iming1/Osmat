@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复右侧并行协作面板（`OsmatContextSidebar`、`ContextCollabPanel`）的生命周期轮询、错误展示与远端会话门控问题：为 `ContextCollabPanel` 透传 `active` 与侧栏顶栏 `refresh` 计数并按 `server-hub && !activeRemoteSession` 门控入口与活跃 Tab 回退至 `overview`；在面板可见且未隐藏时接入 3 秒可见性轮询与 `AbortController` 中止清理；切换工作区或离开 `server-hub` 时立即清空旧 `overview`、`slotDiffs`、`liveConflictIntents` 与错误提示并在新工作区加载失败时不残留旧槽位；首屏加载改用双语读取状态文案，仅在确认 `isGitRepo === false` 时显示非 Git 目录；完整映射 `WorktreeSlotStatus` 状态胶囊、危险卡片边框、`slot.lastError` 展示以及非可运行槽位的按钮禁用态（错误槽位保留放弃清理按钮），同步补充行为回归测试。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
