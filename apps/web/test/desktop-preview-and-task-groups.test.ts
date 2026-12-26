@@ -119,6 +119,38 @@ describe('desktop previews without a turn ID', () => {
     expect(view.nextExpiry).toBe(now + 30 * minute);
   });
 
+  it('keeps an expired preview expired after a newer sibling disappears and only recovers when its own activity advances', () => {
+    const candidateA: RemoteDiscoveryCandidate = { ...candidate, providerSessionId: 'cand-a', lastActivityAtMs: now - 31 * minute };
+    const candidateB: RemoteDiscoveryCandidate = { ...candidate, providerSessionId: 'cand-b', lastActivityAtMs: now };
+    const bindingA: RemoteSessionInfo = { ...binding, hubSessionId: 'hub-a', providerSessionId: 'cand-a' };
+
+    const frame1Runners = [{ ...runner, candidates: [candidateA, candidateB] }];
+    const frame1Sessions = enrichSessionsWithRunners([bindingA], frame1Runners);
+    const frame1 = resolveDesktopPreviews(frame1Runners, frame1Sessions, now);
+    expect(frame1.runners[0]!.candidates[0]).toMatchObject({ executionState: 'unknown', desktopActive: undefined });
+    expect(frame1.sessions[0]).toMatchObject({ executionState: 'unknown', desktopActive: false });
+    expect(isRemoteSessionRunning(frame1.sessions[0]!)).toBe(false);
+
+    // 1 minute later: B disappears from the candidate list while A's timestamp is unchanged.
+    const frame2Runners = [{ ...runner, candidates: [candidateA] }];
+    const frame2Sessions = enrichSessionsWithRunners([bindingA], frame2Runners);
+    const frame2 = resolveDesktopPreviews(frame2Runners, frame2Sessions, now + minute, frame1.observations);
+    expect(frame2.runners[0]!.candidates[0]).toMatchObject({ executionState: 'unknown', desktopActive: undefined });
+    expect(frame2.sessions[0]).toMatchObject({ executionState: 'unknown', desktopActive: false });
+    expect(isRemoteSessionRunning(frame2.sessions[0]!)).toBe(false);
+    expect(frame2.nextExpiry).toBe(Infinity);
+
+    // 2 minutes later: A reports newer activity and recovers with a fresh 30-minute client window.
+    const refreshedA: RemoteDiscoveryCandidate = { ...candidateA, lastActivityAtMs: candidateA.lastActivityAtMs! + minute };
+    const frame3Runners = [{ ...runner, candidates: [refreshedA] }];
+    const frame3Sessions = enrichSessionsWithRunners([bindingA], frame3Runners);
+    const frame3 = resolveDesktopPreviews(frame3Runners, frame3Sessions, now + 2 * minute, frame2.observations);
+    expect(frame3.runners[0]!.candidates[0]).toMatchObject({ executionState: 'running', desktopActive: true });
+    expect(frame3.sessions[0]).toMatchObject({ executionState: 'running', desktopActive: true });
+    expect(isRemoteSessionRunning(frame3.sessions[0]!)).toBe(true);
+    expect(frame3.nextExpiry).toBe(now + 32 * minute);
+  });
+
   it('advances observedAtMs only when remote lastActivityAtMs increases and prunes inactive keys without mutating inputs', () => {
     const base = { ...candidate, providerSessionId: 'active', lastActivityAtMs: now - 5 * minute };
     const runners = [{ ...runner, candidates: [base] }];

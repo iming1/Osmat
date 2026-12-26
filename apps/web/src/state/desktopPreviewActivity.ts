@@ -7,6 +7,7 @@ const CODEX_ROLLOUT_LIFETIME_MS = 30 * 60_000;
 export interface DesktopPreviewObservation {
   lastActivityAtMs: number;
   observedAtMs: number;
+  expired?: boolean;
 }
 
 function previewKey(runnerId: string, sessionId: string) {
@@ -42,12 +43,15 @@ export function resolveDesktopPreviews(
     const prev = observations.get(key) ?? previousObservations?.get(key);
     const observation: DesktopPreviewObservation =
       prev && activityAtMs <= prev.lastActivityAtMs ? prev : { lastActivityAtMs: activityAtMs, observedAtMs: now };
-    observations.set(key, observation);
 
     const runnerLatest = runnerLatestActivity.get(runnerId);
-    if (runnerLatest !== undefined && runnerLatest - activityAtMs >= CODEX_ROLLOUT_LIFETIME_MS) return true;
     const clientExpiry = observation.observedAtMs + CODEX_ROLLOUT_LIFETIME_MS;
-    if (clientExpiry <= now) return true;
+    const isExpired =
+      Boolean(observation.expired) ||
+      (runnerLatest !== undefined && runnerLatest - activityAtMs >= CODEX_ROLLOUT_LIFETIME_MS) ||
+      clientExpiry <= now;
+    observations.set(key, isExpired && !observation.expired ? { ...observation, expired: true } : observation);
+    if (isExpired) return true;
     nextExpiry = Math.min(nextExpiry, clientExpiry);
     return false;
   }
