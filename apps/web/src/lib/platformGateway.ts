@@ -152,10 +152,58 @@ export function dispatchPlatformAuthExpired(): void {
 
 const AUTH_TIMEOUT_MS = 12_000;
 
-function timeoutSignal(): AbortSignal | undefined {
-  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-    ? AbortSignal.timeout(AUTH_TIMEOUT_MS)
-    : undefined;
+function createTimeoutError(): Error {
+  if (typeof DOMException === 'function') {
+    return new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  }
+  const err = new Error('The operation was aborted due to timeout');
+  err.name = 'TimeoutError';
+  return err;
+}
+
+function createPlatformFetchSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs = AUTH_TIMEOUT_MS,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (callerSignal?.aborted) {
+    return { signal: callerSignal, cleanup: () => {} };
+  }
+  const hasTimeoutFn = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  if (hasTimeoutFn) {
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    if (!callerSignal) {
+      return { signal: timeoutSig, cleanup: () => {} };
+    }
+    if (typeof AbortSignal.any === 'function') {
+      return { signal: AbortSignal.any([callerSignal, timeoutSig]), cleanup: () => {} };
+    }
+    const ctrl = new AbortController();
+    const onCallerAbort = () => ctrl.abort(callerSignal.reason);
+    const onTimeoutAbort = () => ctrl.abort(timeoutSig.reason ?? createTimeoutError());
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
+    return {
+      signal: ctrl.signal,
+      cleanup: () => {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+        timeoutSig.removeEventListener('abort', onTimeoutAbort);
+      },
+    };
+  }
+  if (typeof AbortController === 'function') {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(createTimeoutError()), timeoutMs);
+    const onCallerAbort = () => ctrl.abort(callerSignal?.reason);
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+    return {
+      signal: ctrl.signal,
+      cleanup: () => {
+        clearTimeout(timer);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
+      },
+    };
+  }
+  return { signal: callerSignal ?? undefined, cleanup: () => {} };
 }
 
 async function toError(res: Response): Promise<PlatformAccountError> {
@@ -190,13 +238,18 @@ function normalizePlatformPath(url: string): string {
 }
 
 export async function platformFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  const signal = init.signal ?? timeoutSignal();
-  const res = await fetch(url, {
-    ...init,
-    credentials: init.credentials ?? 'same-origin',
-    cache: init.cache ?? 'no-store',
-    ...(signal ? { signal } : {}),
-  });
+  const { signal, cleanup } = createPlatformFetchSignal(init.signal);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      credentials: init.credentials ?? 'same-origin',
+      cache: init.cache ?? 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+  } finally {
+    cleanup();
+  }
   if (res.status === 401 && !AUTH_EXPIRED_SKIP_PATHS.has(normalizePlatformPath(url))) {
     dispatchPlatformAuthExpired();
   }
@@ -353,10 +406,14 @@ export async function revokePlatformDevice(deviceId: string): Promise<void> {
   if (!res.ok) throw await toError(res);
 }
 
-export async function fetchPlatformAudit(scope: PlatformAuditScope, before?: string): Promise<PlatformAuditPage> {
+export async function fetchPlatformAudit(
+  scope: PlatformAuditScope,
+  before?: string,
+  signal?: AbortSignal,
+): Promise<PlatformAuditPage> {
   const qs = new URLSearchParams({ scope, limit: '30' });
   if (before) qs.set('before', before);
-  const res = await platformFetch(`/v1/audit?${qs.toString()}`);
+  const res = await platformFetch(`/v1/audit?${qs.toString()}`, signal ? { signal } : undefined);
   if (!res.ok) throw await toError(res);
   return (await res.json()) as PlatformAuditPage;
 }

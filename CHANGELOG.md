@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复云网关 `platformFetch` 在传入调用方 `AbortSignal` 时跳过 12 秒 `AUTH_TIMEOUT_MS` 超时、`fetchPlatformAudit` 未透传取消信号，以及 `PlatformSystemAuditPanel` 缺少请求中止/卸载清理与 `PlatformDevicesPanel` 变更回调缺少卸载守卫的问题：`platformFetch` 改用 `AbortSignal.any`（旧运行时回退至联动 `AbortController` 并在请求结束时清理定时器与监听）组合调用方信号与 12 秒超时；`fetchPlatformAudit` 新增可选 `signal` 参数；`PlatformSystemAuditPanel` 在切换审计范围与面板卸载时立即中止在途 `/v1/audit` 请求；`handleGenerateBinding` 与 `handleConfirmRevoke` 在 `await` 后校验 `mountedRef.current` 避免卸载后触发刷新或状态写入。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
