@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Web 网关未登录认证页切换浅/深色主题时未同步更新强调色内联 CSS 变量导致链接对比度跌破 WCAG AA 4.5:1 的问题（抽取零依赖 `accentTokens.ts`，在 `theme-boot.js` 与 `applyUiPrefsToDom` 写入 `data-accent`，由 `applyOsmatTheme` 同步更新全部 12 项强调色变量、`data-ultra-glass` 及 Android 叠层外观）；并为 `.osmat-auth-page` 启用纵向滚动与 `.osmat-auth-main` 防压缩布局，解决短视口（如 `390x500`、`844x390`）裁切提交按钮的问题。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
