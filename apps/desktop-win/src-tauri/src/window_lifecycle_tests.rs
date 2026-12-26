@@ -360,3 +360,78 @@ fn restore_alive_after_release_failure_reopens_retry_path_after_timeout() {
     assert!(retry_closed_gen > failed_gen);
     assert_eq!(machine.state(), WindowRevealState::Closed);
 }
+
+#[test]
+fn per_attempt_retry_recovers_from_single_transient_error() {
+    let mut attempts = 0usize;
+    let mut sleeps = Vec::new();
+
+    let result = try_build_window_with_retry(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err("transient webview2 lock")
+            } else {
+                Ok("window-handle")
+            }
+        },
+        |delay| sleeps.push(delay),
+        WEBVIEW_CREATE_RETRY_DELAY,
+    );
+
+    assert_eq!(result, Ok("window-handle"));
+    assert_eq!(attempts, 2);
+    assert_eq!(sleeps, vec![Duration::from_millis(120)]);
+}
+
+#[test]
+fn double_failure_in_one_open_does_not_block_later_open_from_retrying() {
+    let mut first_open_attempts = 0usize;
+    let mut first_open_sleeps = Vec::new();
+    let first_open: Result<&str, &str> = try_build_window_with_retry(
+        || {
+            first_open_attempts += 1;
+            Err("webview2 busy during sleep resume")
+        },
+        |delay| first_open_sleeps.push(delay),
+        WEBVIEW_CREATE_RETRY_DELAY,
+    );
+    assert_eq!(first_open, Err("webview2 busy during sleep resume"));
+    assert_eq!(first_open_attempts, 2);
+    assert_eq!(first_open_sleeps, vec![WEBVIEW_CREATE_RETRY_DELAY]);
+
+    // A later tray click gets a fresh retry budget and recovers on its retry.
+    let mut second_open_attempts = 0usize;
+    let mut second_open_sleeps = Vec::new();
+    let second_open = try_build_window_with_retry(
+        || {
+            second_open_attempts += 1;
+            if second_open_attempts == 1 {
+                Err("still settling")
+            } else {
+                Ok("recovered-window")
+            }
+        },
+        |delay| second_open_sleeps.push(delay),
+        WEBVIEW_CREATE_RETRY_DELAY,
+    );
+    assert_eq!(second_open, Ok("recovered-window"));
+    assert_eq!(second_open_attempts, 2);
+    assert_eq!(second_open_sleeps, vec![WEBVIEW_CREATE_RETRY_DELAY]);
+}
+
+#[test]
+fn alert_cooldown_suppresses_rapid_duplicate_notifications_and_resets_on_recovery() {
+    let mut cooldown = AlertCooldown::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    assert!(cooldown.should_notify_at(t0));
+    assert!(!cooldown.should_notify_at(t0 + Duration::from_secs(1)));
+    assert!(!cooldown.should_notify_at(t0 + Duration::from_secs(14)));
+    assert!(cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN));
+    assert!(!cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN + Duration::from_secs(2)));
+
+    // After a successful window open resets cooldown, a subsequent failure alerts immediately.
+    cooldown.reset();
+    assert!(cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN + Duration::from_secs(3)));
+}

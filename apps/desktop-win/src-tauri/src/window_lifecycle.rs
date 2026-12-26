@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const FALLBACK_UNCLOAK_TIMEOUT_MS: u64 = 1200;
 pub const WINDOW_DESTROY_TIMEOUT: Duration = Duration::from_millis(1500);
+pub const WEBVIEW_CREATE_RETRY_DELAY: Duration = Duration::from_millis(120);
+pub const WINDOW_ERROR_NOTIFY_COOLDOWN: Duration = Duration::from_secs(15);
 pub const SINGLE_INSTANCE_ACK_PREFIX: &str = "OSMAT_ACK";
 
 static UI_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
@@ -276,6 +278,57 @@ pub fn decide_exit_requested(
     }
 }
 
+/// Runs one initial window build and at most one retry after `retry_delay` within a single
+/// open attempt, so a double failure never locks out subsequent open attempts.
+pub fn try_build_window_with_retry<T, E, F, S>(
+    mut build_once: F,
+    mut sleep_fn: S,
+    retry_delay: Duration,
+) -> Result<T, E>
+where
+    F: FnMut() -> Result<T, E>,
+    S: FnMut(Duration),
+{
+    match build_once() {
+        Ok(win) => Ok(win),
+        Err(_first_err) => {
+            sleep_fn(retry_delay);
+            build_once()
+        }
+    }
+}
+
+/// Cooldown gate that suppresses rapid duplicate desktop error alerts while allowing
+/// immediate notification again after recovery or once the cooldown window elapses.
+#[derive(Debug)]
+pub struct AlertCooldown {
+    cooldown: Duration,
+    last_notified_at: Option<Instant>,
+}
+
+impl AlertCooldown {
+    pub fn new(cooldown: Duration) -> Self {
+        Self {
+            cooldown,
+            last_notified_at: None,
+        }
+    }
+
+    pub fn should_notify_at(&mut self, now: Instant) -> bool {
+        if let Some(last) = self.last_notified_at {
+            if now.saturating_duration_since(last) < self.cooldown {
+                return false;
+            }
+        }
+        self.last_notified_at = Some(now);
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.last_notified_at = None;
+    }
+}
+
 pub fn write_recovery_crash_log(reason: &str) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -284,7 +337,7 @@ pub fn write_recovery_crash_log(reason: &str) {
     let log_dir = env::temp_dir().join("osmat-desktop");
     let _ = fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("crash.log");
-    let entry = format!("[{ts}] RecoveryBudget exhausted (max=1): {reason}\n");
+    let entry = format!("[{ts}] WebView2 open failed after per-attempt retry (max=1): {reason}\n");
     let _ = fs::write(log_path, entry);
 }
 

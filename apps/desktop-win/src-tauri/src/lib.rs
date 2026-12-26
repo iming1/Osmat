@@ -30,7 +30,7 @@ use single_instance::{
     shutdown_active_single_instance_server, SingleInstanceBindOutcome, SingleInstanceServer,
     SINGLE_INSTANCE_PORT,
 };
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -55,11 +55,14 @@ static QUIT_CLEANUP_STARTED: AtomicBool = AtomicBool::new(false);
 static QUIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
 static CLOSE_TO_TRAY_ENABLED: AtomicBool = AtomicBool::new(true);
 static FIRST_FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
-static RECOVERY_RETRIES_USED: AtomicU32 = AtomicU32::new(0);
 
 fn window_create_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub(crate) fn is_quit_requested() -> bool {
+    QUIT_REQUESTED.load(Ordering::SeqCst)
 }
 
 pub(crate) fn mark_quit_requested() {
@@ -179,29 +182,19 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
         builder.build()
     };
 
-    let win = match build_once() {
+    let win = match window_lifecycle::try_build_window_with_retry(
+        build_once,
+        thread::sleep,
+        window_lifecycle::WEBVIEW_CREATE_RETRY_DELAY,
+    ) {
         Ok(w) => w,
-        Err(first_err) => {
-            let prev = RECOVERY_RETRIES_USED.fetch_add(1, Ordering::SeqCst);
-            if prev >= 1 {
-                window_lifecycle::on_release_window();
-                let msg = format!("WebView2 create failed after retry: {first_err}");
-                write_recovery_crash_log(&msg);
-                return Err(msg);
-            }
-            thread::sleep(Duration::from_millis(120));
-            match build_once() {
-                Ok(w) => w,
-                Err(second_err) => {
-                    window_lifecycle::on_release_window();
-                    let msg = format!("WebView2 retry failed: {second_err}");
-                    write_recovery_crash_log(&msg);
-                    return Err(msg);
-                }
-            }
+        Err(err) => {
+            window_lifecycle::on_release_window();
+            let msg = format!("WebView2 create failed after retry: {err}");
+            write_recovery_crash_log(&msg);
+            return Err(msg);
         }
     };
-    RECOVERY_RETRIES_USED.store(0, Ordering::SeqCst);
 
     let saved_zoom = get_zoom_factor();
     if (saved_zoom - 1.0).abs() > 0.001 && win.set_zoom(saved_zoom).is_err() {
@@ -583,7 +576,7 @@ pub fn run_desktop_host() {
                 server.attach_callbacks(
                     move || {
                         // Show/focus window immediately (<10ms) and ensure hub & runner health off-thread to prevent 2.7s wake stalls.
-                        let _ = open_or_focus_main_window(&show_app, true);
+                        tray_and_selftest::open_or_focus_main_window_with_feedback(&show_app, true);
                         thread::spawn(|| {
                             let _ = ensure_local_hub_online();
                         });

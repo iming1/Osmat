@@ -3,9 +3,10 @@
 
 use crate::host_runtime::ensure_local_hub_online;
 use crate::runner_runtime::{ensure_osmat_runner_online_if_enabled, restart_osmat_runner};
+use crate::window_lifecycle::{AlertCooldown, WINDOW_ERROR_NOTIFY_COOLDOWN};
 use crate::{
-    mark_quit_requested, open_or_focus_main_window, release_main_webview, request_app_quit,
-    spawn_release_main_webview,
+    is_quit_requested, mark_quit_requested, open_or_focus_main_window, release_main_webview,
+    request_app_quit, spawn_release_main_webview,
 };
 use osmat_win_driver::{count_descendant_processes_by_name, get_own_memory_mb};
 use serde::Serialize;
@@ -13,11 +14,16 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::AppHandle;
+
+const TRAY_ID: &str = "osmat-tray";
+const DEFAULT_TRAY_TOOLTIP: &str = "Osmat — 跨端智能体工作台 (含 osmat-runner)";
+const WINDOW_OPEN_ERROR_TOOLTIP: &str = "Osmat — 窗口打开失败，点击托盘重试（详情见 crash.log）";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostLaunchOptions {
@@ -134,11 +140,56 @@ pub(crate) fn spawn_embedded_runner_tray_suppressor(child_pid: u32) {
     });
 }
 
+fn window_error_cooldown() -> &'static Mutex<AlertCooldown> {
+    static COOLDOWN: OnceLock<Mutex<AlertCooldown>> = OnceLock::new();
+    COOLDOWN.get_or_init(|| Mutex::new(AlertCooldown::new(WINDOW_ERROR_NOTIFY_COOLDOWN)))
+}
+
+fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+/// Opens or focuses the main workbench window and surfaces creation failures via
+/// tray tooltip status and a rate-limited Windows toast notification.
+pub(crate) fn open_or_focus_main_window_with_feedback(app: &AppHandle, activate_focus: bool) {
+    match open_or_focus_main_window(app, activate_focus) {
+        Ok(_) => {
+            if is_quit_requested() {
+                return;
+            }
+            window_error_cooldown()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset();
+            update_tray_tooltip(app, DEFAULT_TRAY_TOOLTIP);
+        }
+        Err(err) => {
+            if is_quit_requested() {
+                return;
+            }
+            update_tray_tooltip(app, WINDOW_OPEN_ERROR_TOOLTIP);
+            let should_notify = window_error_cooldown()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .should_notify_at(Instant::now());
+            if should_notify {
+                let body = format!(
+                    "WebView2 窗口创建失败，可点击托盘图标重试。错误详情已写入 crash.log：{err}"
+                );
+                let _ =
+                    crate::desktop_actions::notify(app, "无法打开 Osmat 工作台窗口", &body, None);
+            }
+        }
+    }
+}
+
 /// Opens or focuses the main workbench immediately (<10ms) and ensures the local Hub (:4390)
 /// and `osmat-runner` are also woken off-thread — critical when the host was booted with `--headless-tray`.
 pub(crate) fn wake_workbench_and_hub(app_handle: AppHandle) {
     thread::spawn(move || {
-        let _ = open_or_focus_main_window(&app_handle, true);
+        open_or_focus_main_window_with_feedback(&app_handle, true);
     });
     thread::spawn(|| {
         let _ = ensure_local_hub_online();
@@ -176,8 +227,8 @@ pub(crate) fn setup_tray_icon(app: &AppHandle) -> tauri::Result<()> {
         &[&open_item, &release_item, &restart_runner_item, &quit_item],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("osmat-tray")
-        .tooltip("Osmat — 跨端智能体工作台 (含 osmat-runner)")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip(DEFAULT_TRAY_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
