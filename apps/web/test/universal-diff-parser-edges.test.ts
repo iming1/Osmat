@@ -649,5 +649,57 @@ describe('Claude Code structuredPatch precedence over synthetic edits', () => {
     );
     expect(invalidStructured).toHaveLength(1);
     expect(invalidStructured[0]).toMatchObject({ filePath: 'src/fallback-multi.ts', added: 1, removed: 1 });
+
+    // Empty hunk lines array with non-zero header counts must fall back to old_string/new_string
+    const emptyLinesStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-empty-lines.ts',
+        structuredPatch: [{ oldStart: 42, oldLines: 1, newStart: 42, newLines: 1, lines: [] }],
+        old_string: 'old',
+        new_string: 'new',
+      },
+      'Edit: src/fallback-empty-lines.ts',
+    );
+    expect(emptyLinesStructured).toHaveLength(1);
+    expect(emptyLinesStructured[0]).toMatchObject({
+      filePath: 'src/fallback-empty-lines.ts',
+      added: 1,
+      removed: 1,
+    });
+    expect(emptyLinesStructured[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(['-old']);
+    expect(emptyLinesStructured[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual(['+new']);
+
+    // Truncated hunk whose body line counts do not match declared oldLines/newLines must fall back
+    const truncatedStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-truncated.ts',
+        structuredPatch: [{ oldStart: 10, oldLines: 2, newStart: 10, newLines: 2, lines: ['-old'] }],
+        old_string: 'old',
+        new_string: 'new',
+      },
+      'Edit: src/fallback-truncated.ts',
+    );
+    expect(truncatedStructured).toHaveLength(1);
+    expect(truncatedStructured[0]).toMatchObject({
+      filePath: 'src/fallback-truncated.ts',
+      added: 1,
+      removed: 1,
+    });
+
+    // Context-only structuredPatch (0+/0-) must fall back to valid edits
+    const contextOnlyStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-context-only.ts',
+        structuredPatch: [{ oldStart: 5, oldLines: 1, newStart: 5, newLines: 1, lines: [' const same = true;'] }],
+        edits: [{ old_string: 'before', new_string: 'after' }],
+      },
+      'MultiEdit: src/fallback-context-only.ts',
+    );
+    expect(contextOnlyStructured).toHaveLength(1);
+    expect(contextOnlyStructured[0]).toMatchObject({
+      filePath: 'src/fallback-context-only.ts',
+      added: 1,
+      removed: 1,
+    });
   });
 });

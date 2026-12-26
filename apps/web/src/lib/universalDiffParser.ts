@@ -10,6 +10,7 @@
  */
 import { buildUnifiedDiffPatch } from '@osmat/harness/unified-diff';
 import {
+  buildStructuredPatchLines,
   consumeHunkBudget,
   extractSearchReplacePairs,
   hasValidUnifiedDiff,
@@ -517,24 +518,11 @@ function parseEditEntryObject(rec: Record<string, unknown>): { before: string; a
 }
 
 function parseStructuredPatchArray(filePath: string, rawArr: unknown): ParsedDiffStats | null {
-  if (!Array.isArray(rawArr) || rawArr.length === 0) return null;
-  const patchLines: string[] = [`--- a/${filePath}`, `+++ b/${filePath}`];
-  let validHunks = 0;
-  for (const hunk of rawArr) {
-    const rec = asRecord(hunk);
-    if (!rec || !Array.isArray(rec.lines)) continue;
-    const oldStart = typeof rec.oldStart === 'number' ? rec.oldStart : 1;
-    const oldLines = typeof rec.oldLines === 'number' ? rec.oldLines : 1;
-    const newStart = typeof rec.newStart === 'number' ? rec.newStart : 1;
-    const newLines = typeof rec.newLines === 'number' ? rec.newLines : 1;
-    patchLines.push(`@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`);
-    for (const ln of rec.lines) {
-      if (typeof ln === 'string') patchLines.push(ln);
-    }
-    validHunks += 1;
-  }
-  if (validHunks === 0) return null;
-  return buildParsedFromUnified(patchLines.join('\n'), filePath);
+  const patchLines = buildStructuredPatchLines(filePath, rawArr);
+  if (!patchLines) return null;
+  const parsed = buildParsedFromUnified(patchLines.join('\n'), filePath);
+  if (!parsed || (parsed.added === 0 && parsed.removed === 0)) return null;
+  return parsed;
 }
 
 function extractDiffsFromJsonObject(obj: Record<string, unknown>, toolTitle = ''): ParsedDiffStats[] {

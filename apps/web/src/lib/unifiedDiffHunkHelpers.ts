@@ -197,3 +197,36 @@ export function extractSearchReplacePairs(raw: string): SearchReplacePair[] {
 
   return pairs;
 }
+
+function isNonNegativeInt(val: unknown): val is number {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 0;
+}
+
+export function buildStructuredPatchLines(filePath: string, rawArr: unknown): string[] | null {
+  if (!Array.isArray(rawArr) || rawArr.length === 0) return null;
+  const patchLines: string[] = [`--- a/${filePath}`, `+++ b/${filePath}`];
+
+  for (const hunk of rawArr) {
+    if (!hunk || typeof hunk !== 'object' || Array.isArray(hunk)) return null;
+    const rec = hunk as Record<string, unknown>;
+    if (!Array.isArray(rec.lines)) return null;
+    const bodyLines = rec.lines.filter((ln): ln is string => typeof ln === 'string');
+    if (bodyLines.length === 0 || bodyLines.length !== rec.lines.length) return null;
+
+    const { oldCount, newCount } = countHunkBodyLines(bodyLines);
+    if (oldCount === 0 && newCount === 0) return null;
+
+    if (rec.oldStart !== undefined && !isNonNegativeInt(rec.oldStart)) return null;
+    if (rec.newStart !== undefined && !isNonNegativeInt(rec.newStart)) return null;
+    if (rec.oldLines !== undefined && (!isNonNegativeInt(rec.oldLines) || rec.oldLines !== oldCount)) return null;
+    if (rec.newLines !== undefined && (!isNonNegativeInt(rec.newLines) || rec.newLines !== newCount)) return null;
+
+    const oldStart = rec.oldStart ?? (oldCount === 0 ? 0 : 1);
+    const newStart = rec.newStart ?? (newCount === 0 ? 0 : 1);
+    const oldLines = rec.oldLines ?? oldCount;
+    const newLines = rec.newLines ?? newCount;
+    patchLines.push(`@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`, ...bodyLines);
+  }
+
+  return patchLines;
+}
