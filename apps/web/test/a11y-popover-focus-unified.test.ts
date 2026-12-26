@@ -308,9 +308,9 @@ describe('Unified useComposerPopoverFocus regressions', () => {
     expect(container).not.toBeNull();
     expect(container.contains(getActive())).toBe(true);
 
-    // Enter 'files' submenu by clicking "Mentions / Project Files" button
+    // Enter 'files' submenu by clicking "Context Mentions" button
     const filesBtn = container.querySelectorAll<FakeElement>('button').find((b) =>
-      JSON.stringify(b.props.children).includes('Mentions / Project Files'),
+      JSON.stringify(b.props.children).includes('Context Mentions'),
     );
     expect(filesBtn).toBeDefined();
     (filesBtn!.props.onClick as () => void)();

@@ -6,9 +6,20 @@
 import type { SkillDocument, SlashCommandDocument, WorkspaceTreeFileItem } from '@osmat/protocol';
 import { BUILTIN_SLASH_COMMAND_IDS } from '@osmat/harness';
 import type { NativeSlashCommand } from './agentSlashCommands';
+import {
+  buildTypedArgumentMentionItem,
+  formatWorkspaceMentionItem,
+  getEnabledMentionProviders,
+  hasAnyMentionCapability,
+  parseTypedMentionPrefix,
+  providerToAutocompleteItem,
+  resolveMentionCapabilities,
+  type ComposerMentionCapabilities,
+  type MentionProviderId,
+} from './composerMentionProviders';
 import type { OsmatProductStore } from '../types/product';
 
-export type ComposerAutocompleteMode = 'slash' | 'file';
+export type ComposerAutocompleteMode = 'slash' | 'file' | 'mention';
 
 export interface ComposerAutocompleteItem {
   id: string;
@@ -16,6 +27,7 @@ export interface ComposerAutocompleteItem {
   label: string;
   description: string;
   badge?: string;
+  icon?: MentionProviderId;
   action?: 'compact' | 'new_session' | 'open_review' | 'focus_tree' | 'insert_text';
   insertText?: string;
 }
@@ -34,9 +46,11 @@ export function hasAvailableSlashCommands(params: {
   nativeCommands?: ReadonlyArray<NativeSlashCommand>;
   customCommands?: ReadonlyArray<SlashCommandDocument>;
   disableFileMention?: boolean;
+  mentionCapabilities?: ComposerMentionCapabilities;
 }): boolean {
-  const { agentId, codexGoal, nativeCommands, customCommands, disableFileMention = false } = params;
-  const localOsmat = !disableFileMention && (!agentId || agentId === 'osmat');
+  const { agentId, codexGoal, nativeCommands, customCommands, disableFileMention = false, mentionCapabilities } = params;
+  const caps = resolveMentionCapabilities({ mentionCapabilities, disableFileMention });
+  const localOsmat = caps.workspaceFiles && (!agentId || agentId === 'osmat');
   if (localOsmat) return true;
   if (codexGoal) return true;
   if (customCommands && customCommands.length > 0) return true;
@@ -141,13 +155,16 @@ export function resolveComposerAutocomplete(params: {
   nativeCommands?: ReadonlyArray<NativeSlashCommand>;
   customCommands?: ReadonlyArray<SlashCommandDocument>;
   disableFileMention?: boolean;
+  mentionCapabilities?: ComposerMentionCapabilities;
 }): ComposerAutocompleteMatch | null {
   const {
-    text, skills, workspaceFiles, isEn, agentId, codexGoal, nativeCommands, customCommands, disableFileMention = false,
+    text, skills, workspaceFiles, isEn, agentId, codexGoal, nativeCommands, customCommands,
+    disableFileMention = false, mentionCapabilities,
   } = params;
   const cursor = typeof params.cursorIndex === 'number' ? Math.max(0, Math.min(text.length, params.cursorIndex)) : text.length;
   const beforeCursor = text.slice(0, cursor);
-  const localOsmat = !disableFileMention && (!agentId || agentId === 'osmat');
+  const caps = resolveMentionCapabilities({ mentionCapabilities, disableFileMention });
+  const localOsmat = caps.workspaceFiles && (!agentId || agentId === 'osmat');
 
   // 1. Slash command mode: leading `/...` on the first line before any whitespace.
   const slashMatch = /^\/([^\s]*)$/.exec(beforeCursor);
@@ -260,41 +277,98 @@ export function resolveComposerAutocomplete(params: {
     return { mode: 'slash', tokenStart: 0, tokenEnd: findTokenEnd(text, cursor), query, items: scored };
   }
 
-  // 2. `@file` fuzzy workspace path & directory mention anywhere after start-of-string or whitespace.
-  if (disableFileMention) return null;
+  // 2. Unified `@` mention providers & workspace file/dir fuzzy autocomplete.
+  if (!hasAnyMentionCapability(caps)) return null;
   const atToken = extractActiveAtToken(beforeCursor);
   if (atToken) {
     const { query, tokenStart, quoted } = atToken;
-    const trailingSlash = query.endsWith('/');
-    const queryLower = trailingSlash ? query.toLowerCase() : '';
-    const matched: Array<{ item: WorkspaceTreeFileItem; score: number }> = [];
-    for (let i = 0; i < workspaceFiles.length; i += 1) {
-      const f = workspaceFiles[i]!;
-      const candidate = f.isDir ? (f.path.endsWith('/') ? f.path : `${f.path}/`) : f.path;
-      if (trailingSlash && f.isDir && candidate.toLowerCase() === queryLower) continue;
-      const baseScore = fuzzyScore(candidate, query);
-      if (baseScore > 0) matched.push({ item: f, score: baseScore + (f.isDir ? 0 : 10) });
-    }
-    const scored = matched
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8)
-      .map<ComposerAutocompleteItem>(({ item }) => {
-        const useQuotes = quoted || /\s/.test(item.path);
-        return {
-          id: `${item.isDir ? 'dir' : 'file'}:${item.path}`,
-          mode: 'file',
-          label: item.isDir ? `@${item.path}/` : `@${item.path}`,
-          description: item.name,
-          badge: item.isDir ? (isEn ? 'Dir' : '目录') : (isEn ? 'File' : '文件'),
-          action: 'insert_text',
-          insertText: useQuotes
-            ? (item.isDir ? `@"${item.path}/` : `@"${item.path}" `)
-            : (item.isDir ? `@${item.path}/` : `@${item.path} `),
-        };
-      });
+    const tokenEnd = findTokenEnd(text, cursor, quoted);
+    const enabledProviders = getEnabledMentionProviders(caps);
 
-    if (scored.length === 0) return null;
-    return { mode: 'file', tokenStart, tokenEnd: findTokenEnd(text, cursor, quoted), query, items: scored };
+    const scoreWorkspaceEntries = (
+      pathQuery: string,
+      opts: { filter?: 'file' | 'dir'; prefix?: 'file' | 'dir'; limit: number },
+    ): ComposerAutocompleteItem[] => {
+      if (!caps.workspaceFiles) return [];
+      const trailingSlash = pathQuery.endsWith('/');
+      const queryLower = trailingSlash ? pathQuery.toLowerCase() : '';
+      const matched: Array<{ item: WorkspaceTreeFileItem; score: number }> = [];
+      for (let i = 0; i < workspaceFiles.length; i += 1) {
+        const f = workspaceFiles[i]!;
+        if (opts.filter === 'file' && f.isDir) continue;
+        if (opts.filter === 'dir' && !f.isDir) continue;
+        const candidate = f.isDir ? (f.path.endsWith('/') ? f.path : `${f.path}/`) : f.path;
+        if (trailingSlash && f.isDir && candidate.toLowerCase() === queryLower) continue;
+        const baseScore = fuzzyScore(candidate, pathQuery);
+        if (baseScore > 0) matched.push({ item: f, score: baseScore + (f.isDir ? 0 : 10) });
+      }
+      return matched
+        .sort((a, b) => b.score - a.score)
+        .slice(0, opts.limit)
+        .map(({ item }) => formatWorkspaceMentionItem(item, { isEn, quoted, prefix: opts.prefix }));
+    };
+
+    // 2a. Typed provider prefixes: `@url:<arg>`, `@terminal:<arg>`, `@file:<path>`, `@dir:<path>`
+    const typed = !quoted ? parseTypedMentionPrefix(query) : null;
+    if (typed) {
+      if (typed.provider === 'url') {
+        if (!caps.url) return null;
+        return {
+          mode: 'mention',
+          tokenStart,
+          tokenEnd,
+          query,
+          items: [buildTypedArgumentMentionItem('url', typed.argument, isEn)],
+        };
+      }
+      if (typed.provider === 'terminal') {
+        if (!caps.terminal) return null;
+        return {
+          mode: 'mention',
+          tokenStart,
+          tokenEnd,
+          query,
+          items: [buildTypedArgumentMentionItem('terminal', typed.argument, isEn)],
+        };
+      }
+      if (typed.provider === 'file' || typed.provider === 'dir') {
+        if (!caps.workspaceFiles) return null;
+        const items = scoreWorkspaceEntries(typed.argument, {
+          filter: typed.provider,
+          prefix: typed.provider,
+          limit: 8,
+        });
+        if (items.length === 0) return null;
+        return { mode: 'mention', tokenStart, tokenEnd, query, items };
+      }
+    }
+
+    // 2b. Bare `@` shows enabled top-level providers first, then workspace files/dirs.
+    if (!quoted && query === '') {
+      const providerItems = enabledProviders.map((p) => providerToAutocompleteItem(p, isEn));
+      const fileItems = scoreWorkspaceEntries('', { limit: Math.max(0, 8 - providerItems.length) });
+      const combined = [...providerItems, ...fileItems];
+      if (combined.length === 0) return null;
+      return { mode: 'mention', tokenStart, tokenEnd, query, items: combined };
+    }
+
+    // 2c. Non-empty query: match providers (when unquoted & no `/`) and workspace files.
+    const matchedProviders: ComposerAutocompleteItem[] = !quoted && !query.includes('/')
+      ? enabledProviders
+          .map((p, idx) => {
+            const score = fuzzyScore(p.id, query);
+            return { p, score: score > 0 ? score + (10 - idx) : -1 };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .map(({ p }) => providerToAutocompleteItem(p, isEn))
+      : [];
+
+    const fileItems = scoreWorkspaceEntries(query, { limit: Math.max(1, 8 - matchedProviders.length) });
+    const combined = [...matchedProviders, ...fileItems].slice(0, 8);
+    if (combined.length === 0) return null;
+    const mode: ComposerAutocompleteMode = matchedProviders.length > 0 ? 'mention' : 'file';
+    return { mode, tokenStart, tokenEnd, query, items: combined };
   }
 
   return null;
