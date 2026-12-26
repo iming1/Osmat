@@ -24,8 +24,11 @@
 | 模式 | 适用场景 | 核心约束 |
 | :--- | :--- | :--- |
 | `readonly` | 探索、检索、代码审查 | 硬禁所有写工具与破坏性 Shell 命令，无限并发 |
-| `scoped_shared` | 同仓非重叠模块的轻量快改（0 拷贝、0 重编译） | 必须声明排他 `writeScope`（glob 白名单）；与其他活跃写租约有交集时拒绝同树并发（自动建议升格 `isolated_worktree`）；命中热点文件 `protectedHotspots` 时拒绝直写 |
+| `scoped_shared` 显式任务 | 指定共享模式或声明文件范围 | 同一工作树内的显式范围互斥。申请时检查重叠，写入时校验范围和热点授权。 |
+| `scoped_shared` 普通对话 | 未指定模式、文件范围和隔离槽位 | 自动签发 `implicit: true` 租约。普通对话计入活跃写入者，显式任务仍可申请文件范围。 |
 | `isolated_worktree` | **双轨默认并行策略**：检测到同仓已有活跃写任务时自动选用，或重重构手动开启 | 独立 `git worktree` + `osmat/slot/<slug>-<shortId>` 分支；Worker 永无权直接修改主工作树或 `merge main` |
+
+普通对话每次写文件或执行会修改文件的 Shell 命令时，重新检查同一工作树的租约。文件已由显式任务认领时返回 `LEASE_SCOPE_OVERLAP`。另一名写入者加入后，普通对话写热点文件会收到 `HOTSPOT_PROTECTED`。只读任务和其他工作树的任务不占用本树的写入名额。并行写入结束后仍要执行 Intent-CAS 过期读取检查。
 
 ### 铁律 2：带意图的乐观锁（Intent-CAS）与决策账本
 在 [workspace-ops.ts](../apps/server/src/workspace-ops.ts) 原有 `computeContentReadToken` 与 `LINE#HASH|` 基础上，建立单仓 SQLite WAL 仲裁内核 `RepoArbiter`：
@@ -40,6 +43,7 @@
 
 ### 铁律 3：并行态禁破坏性 Git + 单一顺序合并台（Single Integrator）
 - 同树并行态下，`detectDestructiveGitCommand` 硬拦截 `git reset --hard`、`git checkout --`、`git restore`、`git stash`、`git clean -fd`、`git add -A` 等全树破坏性命令。
+- 检查 `find` 的文件输出和内嵌命令时，固定目标按执行目录和授权范围判断。`-execdir`、`-okdir` 的执行目录取决于匹配结果。内联脚本支持紧贴式参数，Python 解释器选项解析止于脚本入口。
 - 隔离 Worktree 槽位收尾统一进入 **Osmat 单一顺序合并队列**：
   1. 校验主分支工作区干净与槽位变更摘要；
   2. 将槽位分支在槽位内 `git rebase <baseBranch>`（若撞冲突立即 `rebase --abort` 并回传冲突文件清单与双方意图，绝不静默丢代码）；
