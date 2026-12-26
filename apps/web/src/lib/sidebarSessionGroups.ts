@@ -8,6 +8,7 @@
 import type { SessionGroup } from '@osmat/protocol';
 import type { RemoteArchivableRef } from '../state/archivedSessionsStore';
 import {
+  conversationSelectionKey,
   groupClusterTasks,
   sidebarEntryKey,
   type ClusterGroup,
@@ -15,6 +16,36 @@ import {
 } from './conversationList';
 
 export const UNGROUPED_SECTION_KEY = '__ungrouped__';
+
+export function resolveSelectedBatchConversations(
+  filteredItems: readonly Conversation[],
+  selectedKeys: ReadonlySet<string>,
+): Conversation[] {
+  if (selectedKeys.size === 0 || filteredItems.length === 0) return [];
+  return filteredItems.filter((item) => selectedKeys.has(conversationSelectionKey(item)));
+}
+
+export function areAllVisibleBatchItemsSelected(
+  visibleConversations: readonly Conversation[],
+  selectedKeys: ReadonlySet<string>,
+): boolean {
+  if (visibleConversations.length === 0) return false;
+  return visibleConversations.every((item) => selectedKeys.has(conversationSelectionKey(item)));
+}
+
+export function toggleVisibleBatchSelection(
+  prevKeys: ReadonlySet<string>,
+  visibleConversations: readonly Conversation[],
+): Set<string> {
+  if (areAllVisibleBatchItemsSelected(visibleConversations, prevKeys)) {
+    return new Set();
+  }
+  const next = new Set(prevKeys);
+  for (const item of visibleConversations) {
+    next.add(conversationSelectionKey(item));
+  }
+  return next;
+}
 
 export interface SidebarGroupHeaderEntry {
   kind: 'group-header';

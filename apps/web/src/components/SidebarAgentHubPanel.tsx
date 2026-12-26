@@ -15,7 +15,6 @@ import {
   isSidebarScopeHydrating,
   LOCAL_DEVICE,
   partitionConversationsByTab,
-  pickVisibleBatchItems,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
   sidebarEntryKey,
@@ -23,9 +22,8 @@ import {
   type Conversation,
 } from '../lib/conversationList';
 import {
-  buildGroupedSidebarEntries,
-  resolveConversationGroupId,
-  sidebarGroupedEntryKey,
+  areAllVisibleBatchItemsSelected, buildGroupedSidebarEntries, resolveConversationGroupId,
+  resolveSelectedBatchConversations, sidebarGroupedEntryKey, toggleVisibleBatchSelection,
   type SidebarGroupedEntry,
 } from '../lib/sidebarSessionGroups';
 import { useSidebarSessionGroups } from '../hooks/useSidebarSessionGroups';
@@ -295,9 +293,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
       : [],
     [batchMode, visibleItems],
   );
-  const selectedVisibleItems = useMemo(
-    () => batchMode ? pickVisibleBatchItems(visibleBatchConversations, batchSelectedKeys) : [],
-    [batchMode, visibleBatchConversations, batchSelectedKeys],
+  const selectedBatchItems = useMemo(
+    () => (batchMode ? resolveSelectedBatchConversations(model.items, batchSelectedKeys) : []),
+    [batchMode, model.items, batchSelectedKeys],
   );
 
   const deviceOptions = useMemo<CdsSelectOption[]>(() => {
@@ -455,7 +453,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   );
 
   const handleApplyBatchArchive = async () => {
-    const picked = selectedVisibleItems;
+    const picked = selectedBatchItems;
     if (picked.length === 0) return;
     setBatchSelectedKeys(new Set());
     setBatchMode(false);
@@ -463,10 +461,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   };
 
   const handleApplyBatchMoveToGroup = async (groupId: string | null) => {
-    if (selectedVisibleItems.length === 0) return;
+    if (selectedBatchItems.length === 0) return;
     setBatchSelectedKeys(new Set());
     setBatchMode(false);
-    await groupCtl.moveConversationsBatch(selectedVisibleItems, groupId);
+    await groupCtl.moveConversationsBatch(selectedBatchItems, groupId);
   };
 
   const searchScope = useMemo(
@@ -480,7 +478,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   );
 
   const handleApplyBatchDelete = async () => {
-    const picked = selectedVisibleItems;
+    const picked = selectedBatchItems;
     if (!picked.some((item) => item.kind === 'local')) return;
     const result = await archiveControllerRef.current?.applyBatchDelete(picked);
     if (!result?.aborted) {
@@ -532,11 +530,11 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (isMobile) product.setDrawerOpen(false);
   }, [hub.selectRemoteSession, isMobile, onOpenRemoteSession, product.setDrawerOpen]);
   const showDeviceTagOnRow = device === 'all' && deviceCount > 1;
-  const allVisibleSelected = visibleBatchConversations.length > 0 && selectedVisibleItems.length === visibleBatchConversations.length;
+  const allVisibleSelected = areAllVisibleBatchItemsSelected(visibleBatchConversations, batchSelectedKeys);
   const toggleAllVisibleBatch = () => {
-    setBatchSelectedKeys(new Set(allVisibleSelected ? [] : visibleBatchConversations.map(conversationSelectionKey)));
+    setBatchSelectedKeys((prev) => toggleVisibleBatchSelection(prev, visibleBatchConversations));
   };
-  const localSelectedCount = selectedVisibleItems.filter((item) => item.kind === 'local').length;
+  const localSelectedCount = selectedBatchItems.filter((item) => item.kind === 'local').length;
 
   return (
     <div className="ah-sb-panel">
@@ -621,8 +619,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
         {batchMode ? (
           <SidebarBatchBar
             isEn={isEn} showArchived={showArchived} visibleCount={visibleBatchConversations.length}
-            selectedCount={selectedVisibleItems.length} localSelectedCount={localSelectedCount}
-            remoteSelectedCount={selectedVisibleItems.length - localSelectedCount} allVisibleSelected={allVisibleSelected}
+            selectedCount={selectedBatchItems.length} localSelectedCount={localSelectedCount}
+            remoteSelectedCount={selectedBatchItems.length - localSelectedCount} allVisibleSelected={allVisibleSelected}
             groups={sessionGroups} onApplyBatchMoveToGroup={(gid) => { void handleApplyBatchMoveToGroup(gid); }}
             onToggleSelectAll={toggleAllVisibleBatch} onApplyArchive={() => { void handleApplyBatchArchive(); }}
             onConfirmDelete={handleApplyBatchDelete}

@@ -84,24 +84,46 @@ export function useSidebarSessionGroups({
   }, [assignSessionGroup, groups, isEn, pushToast, remoteGroups, validGroupIds]);
 
   const moveConversationsBatch = useCallback(async (items: readonly Conversation[], groupId: string | null) => {
-    if (items.length === 0) return;
+    if (items.length === 0) return { succeeded: 0, failed: 0 };
     const targetId = groupId && validGroupIds.has(groupId) ? groupId : null;
     const localItems = items.filter((item): item is Extract<Conversation, { kind: 'local' }> => item.kind === 'local');
     const remoteItems = items.filter((item): item is Exclude<Conversation, { kind: 'local' }> => item.kind !== 'local');
     if (remoteItems.length > 0) {
       remoteGroups.assignMany(remoteItems, targetId);
     }
+    let localSuccessCount = 0;
+    let failedCount = 0;
     if (localItems.length > 0) {
-      await Promise.all(localItems.map((item) => assignSessionGroup(item.session.sessionId, targetId, { silent: true })));
+      const results = await Promise.all(
+        localItems.map((item) => assignSessionGroup(item.session.sessionId, targetId, { silent: true })),
+      );
+      localSuccessCount = results.filter(Boolean).length;
+      failedCount = results.length - localSuccessCount;
     }
+    const succeededCount = remoteItems.length + localSuccessCount;
     const targetName = targetId
       ? groups.find((g) => g.id === targetId)?.name ?? ''
       : (isEn ? 'Ungrouped' : '未分组');
-    pushToast(
-      isEn
-        ? `Moved ${items.length} ${items.length === 1 ? 'session' : 'sessions'} to ${targetName}`
-        : `已将 ${items.length} 个会话移至「${targetName}」`,
-    );
+    if (succeededCount === 0) {
+      pushToast(
+        isEn
+          ? `Failed to move ${failedCount} ${failedCount === 1 ? 'session' : 'sessions'} to ${targetName}`
+          : `移动 ${failedCount} 个会话至「${targetName}」失败`,
+      );
+    } else if (failedCount > 0) {
+      pushToast(
+        isEn
+          ? `Moved ${succeededCount} ${succeededCount === 1 ? 'session' : 'sessions'} to ${targetName}; ${failedCount} failed`
+          : `已将 ${succeededCount} 个会话移至「${targetName}」，${failedCount} 个失败`,
+      );
+    } else {
+      pushToast(
+        isEn
+          ? `Moved ${succeededCount} ${succeededCount === 1 ? 'session' : 'sessions'} to ${targetName}`
+          : `已将 ${succeededCount} 个会话移至「${targetName}」`,
+      );
+    }
+    return { succeeded: succeededCount, failed: failedCount };
   }, [assignSessionGroup, groups, isEn, pushToast, remoteGroups, validGroupIds]);
 
   const submitCreateGroup = useCallback(async (rawName: string): Promise<string | null> => {
@@ -112,12 +134,21 @@ export function useSidebarSessionGroups({
     const pendingItem = dialog?.mode === 'create' ? dialog.pendingMoveItem : undefined;
     setDialog(null);
     if (pendingItem) {
+      let moved = true;
       if (pendingItem.kind === 'local') {
-        await assignSessionGroup(pendingItem.session.sessionId, result.group.id);
+        moved = await assignSessionGroup(pendingItem.session.sessionId, result.group.id, { silent: true });
       } else {
         remoteGroups.assignOne(pendingItem, result.group.id);
       }
-      pushToast(isEn ? `Created "${result.group.name}" and moved session` : `已创建「${result.group.name}」并移入会话`);
+      if (moved) {
+        pushToast(isEn ? `Created "${result.group.name}" and moved session` : `已创建「${result.group.name}」并移入会话`);
+      } else {
+        pushToast(
+          isEn
+            ? `Folder "${result.group.name}" created, but failed to move session`
+            : `已创建分组「${result.group.name}」，但移入会话失败`,
+        );
+      }
     } else {
       pushToast(isEn ? `Folder "${result.group.name}" created` : `已创建分组「${result.group.name}」`);
     }
@@ -149,15 +180,27 @@ export function useSidebarSessionGroups({
     remoteGroups.clearGroup(group.id);
     collapsed.removeGroup(group.id);
     const affectedLocal = sessions.filter((s) => s.groupId === group.id);
+    let failedLocal = 0;
     if (affectedLocal.length > 0) {
-      await Promise.all(affectedLocal.map((s) => assignSessionGroup(s.sessionId, null, { silent: true })));
+      const results = await Promise.all(
+        affectedLocal.map((s) => assignSessionGroup(s.sessionId, null, { silent: true })),
+      );
+      failedLocal = results.filter((ok) => !ok).length;
     }
     setDialog(null);
-    pushToast(
-      isEn
-        ? `Folder "${group.name}" deleted; sessions moved to Ungrouped`
-        : `已删除分组「${group.name}」，会话已移回未分组`,
-    );
+    if (failedLocal > 0) {
+      pushToast(
+        isEn
+          ? `Folder "${group.name}" deleted, but ${failedLocal} ${failedLocal === 1 ? 'session' : 'sessions'} failed to update`
+          : `已删除分组「${group.name}」，但 ${failedLocal} 个会话更新失败`,
+      );
+    } else {
+      pushToast(
+        isEn
+          ? `Folder "${group.name}" deleted; sessions moved to Ungrouped`
+          : `已删除分组「${group.name}」，会话已移回未分组`,
+      );
+    }
   }, [assignSessionGroup, collapsed, groups, isEn, pushToast, remoteGroups, sessions, updateSettings]);
 
   const toggleGroupCollapsed = useCallback((groupId: string | null) => {

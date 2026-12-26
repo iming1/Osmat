@@ -76,6 +76,22 @@ export interface UseProductSessionActionsParams {
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
 }
 
+interface GroupAssignTracker {
+  seqBySession: Map<string, number>;
+  inFlightBySession: Map<string, { count: number; confirmedGroupId: string | null }>;
+}
+
+const groupAssignTrackers = new WeakMap<MutableRefObject<PersistentChatSession[]>, GroupAssignTracker>();
+
+function getGroupAssignTracker(sessionsRef: MutableRefObject<PersistentChatSession[]>): GroupAssignTracker {
+  let tracker = groupAssignTrackers.get(sessionsRef);
+  if (!tracker) {
+    tracker = { seqBySession: new Map(), inFlightBySession: new Map() };
+    groupAssignTrackers.set(sessionsRef, tracker);
+  }
+  return tracker;
+}
+
 export function useProductSessionActions(params: UseProductSessionActionsParams) {
   const {
     connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
@@ -190,8 +206,15 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     if (!target) return false;
     const nextGroupId = typeof groupId === 'string' && groupId.trim() ? groupId.trim() : null;
     const prevGroupId = typeof target.groupId === 'string' && target.groupId.trim() ? target.groupId.trim() : null;
-    if (nextGroupId === prevGroupId) return true;
+    const tracker = getGroupAssignTracker(sessionsRef);
+    const existingFlight = tracker.inFlightBySession.get(id);
+    if (!existingFlight && nextGroupId === prevGroupId) return true;
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const opSeq = (tracker.seqBySession.get(id) ?? 0) + 1;
+    tracker.seqBySession.set(id, opSeq);
+    const flight = existingFlight ?? { count: 0, confirmedGroupId: prevGroupId };
+    flight.count += 1;
+    tracker.inFlightBySession.set(id, flight);
     const applyGroup = (s: PersistentChatSession, gid: string | null): PersistentChatSession => {
       if (gid) return { ...s, groupId: gid };
       const copy = { ...s };
@@ -200,13 +223,29 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     };
     setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, nextGroupId) : s)));
     const updated = await updateProductSession(id, { groupId: nextGroupId }).catch(() => null);
-    if (!scopeGuard.isCurrent()) return false;
+    const curFlight = tracker.inFlightBySession.get(id);
+    const isCurrentScope = scopeGuard.isCurrent();
+    const isLatestOp = tracker.seqBySession.get(id) === opSeq;
+    if (curFlight) {
+      if (updated && isCurrentScope) {
+        const confirmed = typeof updated.groupId === 'string' && updated.groupId.trim() ? updated.groupId.trim() : null;
+        curFlight.confirmedGroupId = confirmed;
+      }
+      curFlight.count -= 1;
+      if (curFlight.count <= 0) tracker.inFlightBySession.delete(id);
+    }
+    if (!isCurrentScope) return false;
     if (!updated) {
-      setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, prevGroupId) : s)));
-      if (!opts?.silent) pushToast(getActiveStoreMessages().toastSettingsSaveFailed);
+      if (isLatestOp) {
+        const rollbackGroupId = curFlight ? curFlight.confirmedGroupId : prevGroupId;
+        setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, rollbackGroupId) : s)));
+        if (!opts?.silent) pushToast(getActiveStoreMessages().toastSettingsSaveFailed);
+      }
       return false;
     }
-    setSessions((prev) => applyConfirmedSessionPatch(prev, id, updated));
+    if (isLatestOp) {
+      setSessions((prev) => applyConfirmedSessionPatch(prev, id, updated));
+    }
     return true;
   }, [gatewayScopeSeqRef, sessionsRef, setSessions, pushToast]);
 

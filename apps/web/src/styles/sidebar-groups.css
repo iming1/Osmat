@@ -234,7 +234,8 @@
 }
 
 .ah-sb-batch-move-menu {
-  right: 0;
+  left: 0;
+  right: auto;
   min-width: 168px;
   max-height: 220px;
   overflow-y: auto;

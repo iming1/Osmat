@@ -3,10 +3,14 @@ import type { PersistentChatSession, SessionGroup } from '@osmat/protocol';
 import type { AgentHubSidebarItem } from '../src/lib/agenthubSessionTree';
 import type { Conversation } from '../src/lib/conversationList';
 import {
+  areAllVisibleBatchItemsSelected,
   buildGroupedSidebarEntries,
   resolveConversationGroupId,
+  resolveSelectedBatchConversations,
   sidebarGroupedEntryKey,
+  toggleVisibleBatchSelection,
 } from '../src/lib/sidebarSessionGroups';
+import { conversationSelectionKey } from '../src/lib/conversationList';
 
 function makeLocal(id: string, title: string, groupId?: string | null): Conversation {
   const session: PersistentChatSession = {
@@ -167,5 +171,99 @@ describe('buildGroupedSidebarEntries', () => {
       'Frontend:false',
       'Auth fix',
     ]);
+  });
+});
+
+describe('batch selection across folder collapse, expand, and live reorder', () => {
+  it('preserves selected sessions in collapsed folders while keeping Select Visible scoped to visible rows', () => {
+    const sFront = makeLocal('l1', 'Auth fix', 'g_front');
+    const sInfra = makeLocal('l2', 'Docker deploy', 'g_infra');
+    const sExtra = makeLocal('l3', 'Metrics', 'g_infra');
+    const filteredItems = [sFront, sInfra, sExtra];
+
+    // User selects one session in Frontend and one in Infra
+    let selectedKeys = new Set([conversationSelectionKey(sFront), conversationSelectionKey(sInfra)]);
+
+    // Collapse Frontend: visible rows drop to [sInfra, sExtra], but resolved batch target stays [sFront, sInfra]
+    const collapsed = buildGroupedSidebarEntries({
+      items: filteredItems,
+      groups: GROUPS,
+      collapsedGroupIds: new Set(['g_front']),
+      getRemoteGroupId: () => null,
+      batchMode: true,
+      searchQuery: '',
+      showArchived: false,
+      isEn: true,
+    });
+    const visibleCollapsed = collapsed.entries.filter(
+      (entry): entry is Conversation => entry.kind !== 'group-header' && entry.kind !== 'cluster',
+    );
+    expect(visibleCollapsed.map((it) => it.key)).toEqual(['local:l2', 'local:l3']);
+    expect(resolveSelectedBatchConversations(filteredItems, selectedKeys).map((it) => it.key)).toEqual([
+      'local:l1',
+      'local:l2',
+    ]);
+    expect(areAllVisibleBatchItemsSelected(visibleCollapsed, selectedKeys)).toBe(false);
+
+    // "Select visible" selects only visible rows (adding l3) without dropping collapsed l1
+    selectedKeys = toggleVisibleBatchSelection(selectedKeys, visibleCollapsed);
+    expect(areAllVisibleBatchItemsSelected(visibleCollapsed, selectedKeys)).toBe(true);
+    expect(resolveSelectedBatchConversations(filteredItems, selectedKeys).map((it) => it.key)).toEqual([
+      'local:l1',
+      'local:l2',
+      'local:l3',
+    ]);
+
+    // Expand Frontend again: all three remain selected and visible
+    const expanded = buildGroupedSidebarEntries({
+      items: filteredItems,
+      groups: GROUPS,
+      collapsedGroupIds: new Set(),
+      getRemoteGroupId: () => null,
+      batchMode: true,
+      searchQuery: '',
+      showArchived: false,
+      isEn: true,
+    });
+    const visibleExpanded = expanded.entries.filter(
+      (entry): entry is Conversation => entry.kind !== 'group-header' && entry.kind !== 'cluster',
+    );
+    expect(visibleExpanded.map((it) => it.key)).toEqual(['local:l1', 'local:l2', 'local:l3']);
+    expect(areAllVisibleBatchItemsSelected(visibleExpanded, selectedKeys)).toBe(true);
+
+    // Clicking "Clear" when all visible are selected clears the entire selection
+    selectedKeys = toggleVisibleBatchSelection(selectedKeys, visibleExpanded);
+    expect(selectedKeys.size).toBe(0);
+    expect(resolveSelectedBatchConversations(filteredItems, selectedKeys)).toEqual([]);
+  });
+
+  it('keeps checked sessions pushed past PAGE_SIZE = 24 by live reorder in the batch target set', () => {
+    const PAGE_SIZE = 24;
+    const initial = Array.from({ length: 26 }, (_, i) => makeLocal(`s${i}`, `Session ${i}`, 'g_front'));
+    const selectedKeys = new Set([
+      conversationSelectionKey(initial[0]!),
+      conversationSelectionKey(initial[23]!),
+    ]);
+
+    // Live reorder inserts a new session at the top, pushing s23 past the first 24 visible entries
+    const reordered = [makeLocal('s_new', 'Incoming', 'g_front'), ...initial];
+    const grouped = buildGroupedSidebarEntries({
+      items: reordered,
+      groups: GROUPS,
+      collapsedGroupIds: new Set(),
+      getRemoteGroupId: () => null,
+      batchMode: true,
+      searchQuery: '',
+      showArchived: false,
+      isEn: true,
+    });
+    const visiblePage1 = grouped.entries
+      .slice(0, PAGE_SIZE)
+      .filter((entry): entry is Conversation => entry.kind !== 'group-header' && entry.kind !== 'cluster');
+    expect(visiblePage1.some((it) => it.key === 'local:s23')).toBe(false);
+
+    // Resolving against full filtered items preserves both s0 and s23 so neither is silently dropped
+    const resolved = resolveSelectedBatchConversations(reordered, selectedKeys);
+    expect(resolved.map((it) => it.key)).toEqual(['local:s0', 'local:s23']);
   });
 });
