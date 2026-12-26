@@ -293,16 +293,22 @@ dialog.osmat-dialog:has(.session-link-detail) {
   margin: 10px 0 14px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
   touch-action: pan-x pan-y;
   border-radius: 10px;
   border: 1px solid var(--remote-line);
   background: var(--remote-card);
 }
 
+/* Touch readers scroll the conversation vertically, even over long tables. */
+@media (min-width: 701px) and (pointer: fine) {
+  .remote-md-table-wrapper { max-block-size: min(460px, 75vh); }
+}
+
 .remote-md-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.90625rem;
   line-height: 1.5;
 }
@@ -545,17 +551,6 @@ dialog.osmat-dialog:has(.session-link-detail) {
 .remote-md-table-wrapper:focus-visible {
   outline: 2px solid var(--cds-clay, var(--accent-primary));
   outline-offset: 2px;
-}
-
-.remote-md-table-wrapper {
-  max-block-size: min(460px, 75vh);
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
-.remote-md-table {
-  border-collapse: separate;
-  border-spacing: 0;
 }
 
 .remote-md-table thead {

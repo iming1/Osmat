@@ -180,13 +180,13 @@ export function AgentHubControlStrip({
       </div>
       <div className="ah-context-strip-actions">
         {control.pending ? (
-          <button type="button" className="btn btn-compact btn-subtle ah-strip-action-btn" onClick={control.stop}>
+          <button type="button" className="btn ah-strip-action-btn" onClick={control.stop}>
             {control.stopLabel}
           </button>
         ) : statusNote ? (
           <span className={`pill ${offline ? 'pill-danger' : 'pill-muted'}`}>{statusNote}</span>
         ) : canRelease || canAcquire ? (
-          <button type="button" className="btn btn-compact btn-subtle ah-strip-action-btn" disabled={busy}
+          <button type="button" className="btn ah-strip-action-btn" disabled={busy}
             onClick={() => void control.start(canRelease ? 'release' : 'acquire')}>
             {canRelease ? (isEn ? 'Release control' : '释放控制权') : control.takeoverLabel}
           </button>
