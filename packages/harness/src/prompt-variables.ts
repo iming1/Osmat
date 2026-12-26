@@ -15,11 +15,7 @@ interface ParsedVariableToken {
   endIndex: number;
 }
 
-function parseMustacheToken(template: string, start: number): ParsedVariableToken | null {
-  // Starts at `{{`
-  const closeIdx = template.indexOf('}}', start + 2);
-  if (closeIdx === -1) return null;
-  const inner = template.slice(start + 2, closeIdx);
+function parseVariableInner(inner: string): { name: string; defaultValue?: string } | null {
   if (!inner || inner.includes('\n') || inner.includes('{') || inner.includes('}')) return null;
 
   let namePart = inner;
@@ -32,7 +28,7 @@ function parseMustacheToken(template: string, start: number): ParsedVariableToke
   if (sepIdx >= 0) {
     namePart = inner.slice(0, sepIdx);
     const rawDefault = inner.slice(sepIdx + 1);
-    defaultValue = rawDefault.startsWith('-') && inner[sepIdx] === ':' ? rawDefault.slice(1) : rawDefault;
+    defaultValue = inner[sepIdx] === ':' && rawDefault.startsWith('-') ? rawDefault.slice(1) : rawDefault;
   }
 
   const name = namePart.trim();
@@ -40,41 +36,25 @@ function parseMustacheToken(template: string, start: number): ParsedVariableToke
   return {
     name,
     ...(defaultValue !== undefined ? { defaultValue } : {}),
-    endIndex: closeIdx + 2,
   };
+}
+
+function parseMustacheToken(template: string, start: number): ParsedVariableToken | null {
+  // Starts at `{{`
+  const closeIdx = template.indexOf('}}', start + 2);
+  if (closeIdx === -1) return null;
+  const parsed = parseVariableInner(template.slice(start + 2, closeIdx));
+  if (!parsed) return null;
+  return { ...parsed, endIndex: closeIdx + 2 };
 }
 
 function parseDollarBraceToken(template: string, start: number): ParsedVariableToken | null {
   // Starts at `${`
   const closeIdx = template.indexOf('}', start + 2);
   if (closeIdx === -1) return null;
-  const inner = template.slice(start + 2, closeIdx);
-  if (!inner || inner.includes('\n') || inner.includes('{') || inner.includes('}')) return null;
-
-  let namePart = inner;
-  let defaultValue: string | undefined;
-  const colonDashIdx = inner.indexOf(':-');
-  const eqIdx = inner.indexOf('=');
-  const colonIdx = inner.indexOf(':');
-
-  if (colonDashIdx >= 0 && (eqIdx === -1 || colonDashIdx < eqIdx)) {
-    namePart = inner.slice(0, colonDashIdx);
-    defaultValue = inner.slice(colonDashIdx + 2);
-  } else if (eqIdx >= 0 && (colonIdx === -1 || eqIdx < colonIdx)) {
-    namePart = inner.slice(0, eqIdx);
-    defaultValue = inner.slice(eqIdx + 1);
-  } else if (colonIdx >= 0) {
-    namePart = inner.slice(0, colonIdx);
-    defaultValue = inner.slice(colonIdx + 1);
-  }
-
-  const name = namePart.trim();
-  if (!VAR_NAME_RE.test(name)) return null;
-  return {
-    name,
-    ...(defaultValue !== undefined ? { defaultValue } : {}),
-    endIndex: closeIdx + 1,
-  };
+  const parsed = parseVariableInner(template.slice(start + 2, closeIdx));
+  if (!parsed) return null;
+  return { ...parsed, endIndex: closeIdx + 1 };
 }
 
 /**

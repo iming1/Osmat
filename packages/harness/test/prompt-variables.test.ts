@@ -34,6 +34,29 @@ describe('prompt variable extraction and plain-text substitution (packages/harne
     );
   });
 
+  it('parses first default-value separator when defaults themselves contain :-, :, or =', () => {
+    const cases: ReadonlyArray<{ template: string; expectedName: string; expectedDefault: string }> = [
+      { template: '${color:navy:-blue}', expectedName: 'color', expectedDefault: 'navy:-blue' },
+      { template: '{{color:navy:-blue}}', expectedName: 'color', expectedDefault: 'navy:-blue' },
+      { template: '${color:-navy:-blue}', expectedName: 'color', expectedDefault: 'navy:-blue' },
+      { template: '${color=navy:-blue}', expectedName: 'color', expectedDefault: 'navy:-blue' },
+      { template: '${expr:a=b:-c}', expectedName: 'expr', expectedDefault: 'a=b:-c' },
+      { template: '${expr:-a=b}', expectedName: 'expr', expectedDefault: 'a=b' },
+      { template: '${expr=a=b:c}', expectedName: 'expr', expectedDefault: 'a=b:c' },
+      { template: '{{expr=a:-b=c}}', expectedName: 'expr', expectedDefault: 'a:-b=c' },
+      { template: '${flag=-verbose}', expectedName: 'flag', expectedDefault: '-verbose' },
+      { template: '${flag:--verbose}', expectedName: 'flag', expectedDefault: '-verbose' },
+    ];
+
+    for (const { template, expectedName, expectedDefault } of cases) {
+      expect(extractPromptVariables(template)).toEqual([
+        { name: expectedName, defaultValue: expectedDefault },
+      ]);
+      expect(substitutePromptVariables(template, {})).toBe(expectedDefault);
+      expect(substitutePromptVariables(template, { [expectedName]: 'override' })).toBe('override');
+    }
+  });
+
   it('propagates default value when duplicate variable defines it on a later occurrence', () => {
     const template = 'Deploy {{env}} now, verifying {{env=staging}} health.';
     expect(extractPromptVariables(template)).toEqual([{ name: 'env', defaultValue: 'staging' }]);
