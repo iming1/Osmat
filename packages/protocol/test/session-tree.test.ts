@@ -10,6 +10,7 @@ import {
   normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchParentIdForEntry,
+  resolveBranchTodos,
   type SessionTreeEntry,
 } from '../src/index.js';
 
@@ -157,5 +158,84 @@ describe('session-tree legacy flat branch helpers', () => {
       mk('ru2', null, 'user', 'Root v2'),
     ];
     expect(projectActiveBranchEntries(rootSiblings, 'ru2').map((e) => e.id)).toEqual(['ru2']);
+  });
+
+  it('preserves existing independent root branches during materialization and keeps projection/todos invariant across roundtrip', () => {
+    const oldTodo: SessionTreeEntry = {
+      id: 't_old',
+      parentId: null,
+      timestamp: NOW,
+      kind: 'tool_result',
+      harnessMode: 'pi-sovereign',
+      toolName: 'todo_write',
+      toolStatus: 'completed',
+      content: JSON.stringify({
+        ok: true,
+        todos: [{ id: 'old-1', title: 'Old flat task', status: 'in_progress' }],
+      }),
+    };
+    const unnormalizedRootFork: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Remember secret ALPHA-42'),
+      oldTodo,
+      mk('a1', null, 'assistant', 'Saved ALPHA-42'),
+      mk('u2', null, 'user', 'Turn 2 original'),
+      mk('a2', null, 'assistant', 'Turn 2 original reply'),
+      mk('u1_new', null, 'user', 'Fresh Turn 1'),
+      mk('a1_new', 'u1_new', 'assistant', 'Fresh Reply 1'),
+    ];
+
+    const normalized = normalizeLegacyFlatEntryParents(unnormalizedRootFork);
+    expect(normalized.map((e) => [e.id, e.parentId])).toEqual([
+      ['u1', null],
+      ['t_old', 'u1'],
+      ['a1', 't_old'],
+      ['u2', 'a1'],
+      ['a2', 'u2'],
+      ['u1_new', null],
+      ['a1_new', 'u1_new'],
+    ]);
+    // Existing independent root branch entries keep exact object references (not rewritten/persisted)
+    expect(normalized[5]).toBe(unnormalizedRootFork[5]);
+    expect(normalized[6]).toBe(unnormalizedRootFork[6]);
+
+    // Single user followed by independent root branch has no legacy flat prefix to materialize
+    const singleUserWithRootFork: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Single root v1'),
+      mk('u2', null, 'user', 'Single root v2'),
+      mk('a2', 'u2', 'assistant', 'Reply v2'),
+    ];
+    expect(normalizeLegacyFlatEntryParents(singleUserWithRootFork)).toBe(singleUserWithRootFork);
+
+    // Roundtrip parity: projection and branch todos match before and after materialization for every leaf
+    const fixtures: readonly SessionTreeEntry[][] = [
+      legacyFlat,
+      [...legacyFlat, mk('u3', 'a2', 'user', 'Turn 3'), mk('a3', 'u3', 'assistant', 'Reply 3')],
+      unnormalizedRootFork,
+      [mk('ru1', null, 'user', 'Root v1'), mk('ru2', null, 'user', 'Root v2')],
+      singleUserWithRootFork,
+    ];
+
+    for (const fixture of fixtures) {
+      const materialized = normalizeLegacyFlatEntryParents(fixture);
+      const leafIds: Array<string | null | undefined> = [
+        undefined,
+        null,
+        'missing-id',
+        ...fixture.map((e) => e.id),
+      ];
+      for (const leafId of leafIds) {
+        expect(projectActiveBranchEntries(materialized, leafId).map((e) => e.id)).toEqual(
+          projectActiveBranchEntries(fixture, leafId).map((e) => e.id),
+        );
+        expect(resolveBranchTodos(materialized, leafId)).toEqual(resolveBranchTodos(fixture, leafId));
+      }
+    }
+
+    // Independent root branch does not inherit old flat todos either before or after materialization
+    expect(resolveBranchTodos(unnormalizedRootFork, 'a1_new')).toEqual([]);
+    expect(resolveBranchTodos(normalized, 'a1_new')).toEqual([]);
+    expect(resolveBranchTodos(normalized, 'a2')).toEqual([
+      { id: 'old-1', title: 'Old flat task', status: 'in_progress' },
+    ]);
   });
 });
