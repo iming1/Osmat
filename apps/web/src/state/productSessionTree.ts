@@ -326,6 +326,19 @@ export function settleSessionQueue(queues: Record<string, QueuedFollowUpItem[]>,
   return { queues, next: paused ? undefined : next };
 }
 
+function isTimestampNewer(candidate: string | undefined, baseline: string | undefined): boolean {
+  const next = candidate?.trim() ?? '';
+  if (!next) return false;
+  const base = baseline?.trim() ?? '';
+  if (!base) return true;
+  const nextMs = Date.parse(next);
+  const baseMs = Date.parse(base);
+  if (Number.isFinite(nextMs) && Number.isFinite(baseMs)) return nextMs > baseMs;
+  if (!Number.isFinite(nextMs) && Number.isFinite(baseMs)) return false;
+  if (Number.isFinite(nextMs) && !Number.isFinite(baseMs)) return true;
+  return next > base;
+}
+
 export function mergeLoadedSessionIntoList(
   previous: readonly PersistentChatSession[],
   fresh: PersistentChatSession,
@@ -343,13 +356,28 @@ export function mergeLoadedSessionIntoList(
           resolved = mergeStreamingSessionHistory(fresh, session, live);
           return resolved;
         }
-        if (session.activeLeafId !== before?.activeLeafId && session.entries.length && !isEntriesStale?.(session.entries)) {
-          if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
-            resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
+        if (session.activeLeafId !== before?.activeLeafId) {
+          if (session.entries.length && !isEntriesStale?.(session.entries)) {
+            if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
+              resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
+              return resolved;
+            }
+            resolved = session;
+            return session;
+          }
+          const leafValid = session.activeLeafId !== fresh.activeLeafId && (
+            session.activeLeafId === null ||
+            (Boolean(session.activeLeafId) && fresh.entries.some((entry) => entry.id === session.activeLeafId))
+          );
+          if (leafValid) {
+            resolved = {
+              ...fresh,
+              activeLeafId: session.activeLeafId,
+              todos: session.todos,
+              ...(isTimestampNewer(session.updatedAt, fresh.updatedAt) ? { updatedAt: session.updatedAt } : {}),
+            };
             return resolved;
           }
-          resolved = session;
-          return session;
         }
         return fresh;
       })
