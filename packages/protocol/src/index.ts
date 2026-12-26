@@ -22,3 +22,4 @@ export * from './bot.js';
 export * from './run-error.js';
 export * from './slash-command.js';
 export * from './local-mcp.js';
+export * from './config-backup.js';

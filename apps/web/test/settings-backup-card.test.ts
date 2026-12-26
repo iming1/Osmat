@@ -5,12 +5,12 @@
  */
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { REDACTED_SECRET_PLACEHOLDER } from '@osmat/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n/messages';
 import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../src/state/uiPreferences';
 import type { OsmatProductStore } from '../src/types/product';
 import {
-  REDACTED_SECRET_PLACEHOLDER,
   SettingsBackupCard,
   mergeRestoredUiPrefs,
   sanitizeUiPrefsForBackup,

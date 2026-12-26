@@ -6,6 +6,14 @@
  * Author: Tanner
  */
 import { useRef, useState, type ChangeEvent } from 'react';
+import {
+  isPlainRecord,
+  REDACTED_SECRET_PLACEHOLDER,
+  type ConfigBackupValidationIssue,
+  type ConfigRestoreMode,
+  type ConfigRestorePreview,
+  type DomainDiffSummary,
+} from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { fetchProductJson, resolveHubApiUrl } from '../state/productApiClient';
 import {
@@ -28,45 +36,6 @@ import {
   SettingsSection,
   SettingsSwitchRow,
 } from './Primitives';
-
-export const REDACTED_SECRET_PLACEHOLDER = '[REDACTED]';
-export type RestoreMode = 'merge' | 'replace';
-
-export interface BackupValidationIssue {
-  code: string;
-  path: string;
-  message: string;
-  messageZh: string;
-}
-
-export interface DomainDiffSummary {
-  added: number;
-  updated: number;
-  unchanged: number;
-  removed: number;
-}
-
-export interface BackupRestorePreview {
-  schemaVersion: number;
-  exportedAt: string;
-  serverVersion: string;
-  secretsIncluded: boolean;
-  mode: RestoreMode;
-  dryRun: boolean;
-  summary: {
-    settingsChangedFields: string[];
-    modelProfiles: DomainDiffSummary;
-    mcpServers: DomainDiffSummary;
-    commands: DomainDiffSummary;
-    uiPreferencesIncluded: boolean;
-  };
-  redactedFields: string[];
-  warnings: Array<{ code: string; path?: string; message: string; messageZh: string }>;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 /**
  * Produces a portable declarative snapshot of client UI preferences:
@@ -112,7 +81,7 @@ export function sanitizeUiPrefsForBackup(
 export function mergeRestoredUiPrefs(
   prev: OsmatUiPreferences,
   incoming: Record<string, unknown>,
-  mode: RestoreMode,
+  mode: ConfigRestoreMode,
 ): OsmatUiPreferences {
   const base = mode === 'replace' ? DEFAULT_UI_PREFS : prev;
   const rawBg = isPlainRecord(incoming.background) ? incoming.background : {};
@@ -199,11 +168,11 @@ export function SettingsBackupCard({
 
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [restoreMode, setRestoreMode] = useState<RestoreMode>('merge');
+  const [restoreMode, setRestoreMode] = useState<ConfigRestoreMode>('merge');
   const [selectedFileName, setSelectedFileName] = useState('');
   const [pendingBundle, setPendingBundle] = useState<Record<string, unknown> | null>(null);
-  const [preview, setPreview] = useState<BackupRestorePreview | null>(null);
-  const [issues, setIssues] = useState<BackupValidationIssue[]>([]);
+  const [preview, setPreview] = useState<ConfigRestorePreview | null>(null);
+  const [issues, setIssues] = useState<ConfigBackupValidationIssue[]>([]);
   const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
 
@@ -243,7 +212,7 @@ export function SettingsBackupCard({
     }
   };
 
-  const runDryRunPreview = async (bundle: Record<string, unknown>, mode: RestoreMode) => {
+  const runDryRunPreview = async (bundle: Record<string, unknown>, mode: ConfigRestoreMode) => {
     setPreviewing(true);
     setIssues([]);
     setPreview(null);
@@ -258,7 +227,7 @@ export function SettingsBackupCard({
         10_000,
       );
       if (!res.ok || !res.data?.ok) {
-        const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as BackupValidationIssue[]) : [];
+        const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as ConfigBackupValidationIssue[]) : [];
         if (rawIssues.length > 0) {
           setIssues(rawIssues);
         } else {
@@ -271,7 +240,7 @@ export function SettingsBackupCard({
         }
         return;
       }
-      setPreview(res.data.preview as BackupRestorePreview);
+      setPreview(res.data.preview as ConfigRestorePreview);
     } finally {
       setPreviewing(false);
     }
@@ -324,7 +293,7 @@ export function SettingsBackupCard({
     await runDryRunPreview(parsed, restoreMode);
   };
 
-  const handleModeChange = (nextMode: RestoreMode) => {
+  const handleModeChange = (nextMode: ConfigRestoreMode) => {
     setRestoreMode(nextMode);
     if (pendingBundle) {
       void runDryRunPreview(pendingBundle, nextMode);
@@ -353,7 +322,7 @@ export function SettingsBackupCard({
         15_000,
       );
       if (!res.ok || !res.data?.ok) {
-        const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as BackupValidationIssue[]) : [];
+        const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as ConfigBackupValidationIssue[]) : [];
         setIssues(rawIssues.length > 0 ? rawIssues : [{
           code: String(res.data?.error ?? 'RESTORE_FAILED'),
           path: '$',
@@ -469,7 +438,7 @@ export function SettingsBackupCard({
             : '合并模式保留本机既有凭据与未提及项；替换模式按备份内容全量覆盖各配置域。'
         }
       >
-        <SegmentedControl<RestoreMode>
+        <SegmentedControl<ConfigRestoreMode>
           ariaLabel={isEn ? 'Restore Mode' : '恢复策略'}
           compact
           value={restoreMode}
