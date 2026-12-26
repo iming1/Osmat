@@ -354,6 +354,8 @@ function NativeToolRowBody({
   copiedBtn,
   quoteBtn,
   findQuery = '',
+  revealToken,
+  revealMatchIndex,
   onQuote,
 }: {
   item: MergedToolItem;
@@ -363,6 +365,8 @@ function NativeToolRowBody({
   copiedBtn: string;
   quoteBtn: string;
   findQuery?: string;
+  revealToken?: number;
+  revealMatchIndex?: number;
   onQuote?: (label: string, text: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -397,7 +401,16 @@ function NativeToolRowBody({
       {firstDiff ? (
         <UnifiedDiffViewer lines={firstDiff.lines} patch={firstDiff.patch} maxInitialLines={240} isEn={isEn} compact />
       ) : item.outputText ? (
-        <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.outputText} output findQuery={findQuery} />
+        <ToolCodeSection
+          label={isEn ? 'Output' : '输出'}
+          text={item.outputText}
+          output
+          isLive={item.status === 'running'}
+          isEn={isEn}
+          findQuery={findQuery}
+          revealToken={revealToken}
+          revealMatchIndex={revealMatchIndex}
+        />
       ) : null}
       {payload && (
         <div className="ah-tool-foot-actions">
@@ -423,6 +436,7 @@ const NativeToolRow = memo(function NativeToolRow({
   quoteBtn,
   findQuery = '',
   revealToken,
+  revealMatchIndex,
   onQuote,
 }: {
   item: MergedToolItem;
@@ -434,6 +448,7 @@ const NativeToolRow = memo(function NativeToolRow({
   quoteBtn: string;
   findQuery?: string;
   revealToken?: number;
+  revealMatchIndex?: number;
   onQuote?: (label: string, text: string) => void;
 }) {
   const [open, setOpen] = useState(() => Boolean(revealToken));
@@ -510,6 +525,8 @@ const NativeToolRow = memo(function NativeToolRow({
               copiedBtn={copiedBtn}
               quoteBtn={quoteBtn}
               findQuery={findQuery}
+              revealToken={revealToken}
+              revealMatchIndex={revealMatchIndex}
               onQuote={onQuote}
             />
           </div>
@@ -523,6 +540,7 @@ export interface ToolGroupRevealTarget {
   token: number;
   toolItemId?: string;
   inThinking: boolean;
+  localOccurrenceIndex?: number;
 }
 
 export const ToolGroupCard = memo(function ToolGroupCard({
@@ -571,6 +589,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         quoteBtn={t.quoteBtn}
         findQuery={findQuery}
         revealToken={revealTarget?.toolItemId === item.id ? revealTarget.token : undefined}
+        revealMatchIndex={revealTarget?.toolItemId === item.id ? revealTarget.localOccurrenceIndex : undefined}
         onQuote={onQuote}
       />
     ),

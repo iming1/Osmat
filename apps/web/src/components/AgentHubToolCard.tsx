@@ -154,6 +154,7 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
   defaultOpen = false,
   findQuery = '',
   revealToken,
+  revealMatchIndex,
   onQuote,
 }: {
   item: ConversationItem;
@@ -162,6 +163,7 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
   defaultOpen?: boolean;
   findQuery?: string;
   revealToken?: number;
+  revealMatchIndex?: number;
   onQuote?: (label: string, text: string) => void;
 }) {
   const [open, setOpen] = useState(() => defaultOpen || Boolean(revealToken));
@@ -304,7 +306,16 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
               {fullDetail && <ToolCodeSection label={isEn ? 'Input' : '输入'} text={fullDetail} findQuery={findQuery} />}
               {description && <p className="ah-tool-desc-copy">{findQuery ? highlightFind(description, findQuery, `td-${item.id}`) : description}</p>}
               {item.output?.trim() && diffSource !== 'output' && (
-                <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.output} output findQuery={findQuery} />
+                <ToolCodeSection
+                  label={isEn ? 'Output' : '输出'}
+                  text={item.output}
+                  output
+                  isLive={status === 'running'}
+                  isEn={isEn}
+                  findQuery={findQuery}
+                  revealToken={revealToken}
+                  revealMatchIndex={revealMatchIndex}
+                />
               )}
               <div className="ah-tool-foot-actions">
                 <button type="button" className={`ah-mini-copy-btn${copied ? ' is-copied' : ''}`} onClick={() => void handleCopyOutput()}>

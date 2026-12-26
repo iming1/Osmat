@@ -1,11 +1,37 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type SyntheticEvent,
+  type UIEvent,
+  type WheelEvent,
+} from 'react';
 import { aggregateFileDiffs, extractAllToolDiffs, type DiffableToolItem, type ParsedDiffStats } from '../lib/universalDiffParser';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
+import {
+  clearProgrammaticInnerScroll,
+  collectBoundedFindRanges,
+  DEFAULT_TOOL_OUTPUT_TAIL_LINES,
+  INNER_TAIL_BOTTOM_EPSILON_PX,
+  isProgrammaticInnerScroll,
+  LIVE_FIND_HIGHLIGHT_THROTTLE_MS,
+  markProgrammaticInnerScroll,
+  MAX_TOOL_OUTPUT_FIND_MARKS,
+  resolveVisibleLinesForFindMatch,
+  sliceToolOutputTail,
+  TOOL_OUTPUT_REVEAL_BATCH_LINES,
+} from '../utils/toolOutputWindow';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
-import { highlightFind } from './MarkdownCodeAndBlocks';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 import { IconChevronRight, IconCodeLab, IconEdit, IconFileText, IconGlobe, IconPlugins, IconSearch, IconTerminal } from './Icons';
+import '../styles/tool-output-controls.css';
 
 const actions = {
   read: ['读取文件', 'Read files', IconFileText],
@@ -78,22 +104,239 @@ function ToolActivitySummary({ steps, expanded, isEn, onToggle }: {
   );
 }
 
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function renderBoundedFindHighlight(
+  text: string,
+  query: string,
+  keyBase: string,
+  maxMarks = MAX_TOOL_OUTPUT_FIND_MARKS,
+): ReactNode {
+  const { ranges } = collectBoundedFindRanges(text, query, maxMarks);
+  if (ranges.length === 0) return text;
+  const nodes: ReactNode[] = [];
+  let lastEnd = 0;
+  for (let i = 0; i < ranges.length; i += 1) {
+    const [start, end] = ranges[i]!;
+    if (start > lastEnd) nodes.push(text.slice(lastEnd, start));
+    nodes.push(
+      <mark key={`${keyBase}-m-${i}`} className="chat-find-mark">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    lastEnd = end;
+  }
+  if (lastEnd < text.length) nodes.push(text.slice(lastEnd));
+  return nodes;
+}
+
 export function ToolCodeSection({
   label,
   text,
   output = false,
+  isLive = false,
+  isEn = false,
   findQuery = '',
+  revealToken,
+  revealMatchIndex,
 }: {
   label: string;
   text: string;
   output?: boolean;
+  isLive?: boolean;
+  isEn?: boolean;
   findQuery?: string;
+  revealToken?: number;
+  revealMatchIndex?: number;
 }) {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const [visibleLines, setVisibleLines] = useState(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
+  const [tailPaused, setTailPaused] = useState(false);
+  const pendingPrependRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+
+  const tailWindow = useMemo(
+    () => (output ? sliceToolOutputTail(text, visibleLines) : null),
+    [output, text, visibleLines],
+  );
+  const visibleText = tailWindow ? tailWindow.visibleText : text;
+  const hiddenLineCount = tailWindow?.hiddenLineCount ?? 0;
+
+  useEffect(() => {
+    if (!output || !revealToken || !findQuery.trim()) return;
+    const needed = resolveVisibleLinesForFindMatch(
+      text,
+      findQuery,
+      visibleLines,
+      revealMatchIndex,
+      TOOL_OUTPUT_REVEAL_BATCH_LINES,
+    );
+    if (needed > visibleLines) {
+      setVisibleLines(needed);
+      if (isLive) setTailPaused(true);
+    }
+  }, [output, revealToken, revealMatchIndex, findQuery, text, visibleLines, isLive]);
+
+  const trimmedQuery = findQuery.trim();
+  const [liveHighlightText, setLiveHighlightText] = useState(visibleText);
+  const lastHighlightAtRef = useRef(0);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    if (!trimmedQuery || !isLive) {
+      setLiveHighlightText(visibleText);
+      lastHighlightAtRef.current = Date.now();
+      return;
+    }
+    const now = Date.now();
+    const elapsed = now - lastHighlightAtRef.current;
+    if (elapsed >= LIVE_FIND_HIGHLIGHT_THROTTLE_MS) {
+      lastHighlightAtRef.current = now;
+      setLiveHighlightText(visibleText);
+      return;
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      lastHighlightAtRef.current = Date.now();
+      setLiveHighlightText(visibleText);
+    }, LIVE_FIND_HIGHLIGHT_THROTTLE_MS - elapsed);
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, [visibleText, trimmedQuery, isLive]);
+
+  const renderedContent = useMemo<ReactNode>(() => {
+    if (!trimmedQuery) return visibleText;
+    if (isLive && liveHighlightText !== visibleText) return visibleText;
+    return renderBoundedFindHighlight(visibleText, trimmedQuery, label, MAX_TOOL_OUTPUT_FIND_MARKS);
+  }, [visibleText, trimmedQuery, isLive, liveHighlightText, label]);
+
+  useIsoLayoutEffect(() => {
+    if (!output) return;
+    const el = preRef.current;
+    if (!el) return;
+    if (pendingPrependRef.current) {
+      const prev = pendingPrependRef.current;
+      pendingPrependRef.current = null;
+      const delta = el.scrollHeight - prev.scrollHeight;
+      if (delta > 0) {
+        const nextTop = prev.scrollTop + delta;
+        markProgrammaticInnerScroll(el, nextTop);
+        el.scrollTop = nextTop;
+      }
+      return;
+    }
+    if (!isLive || tailPaused) return;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxTop > 0 && Math.abs(el.scrollTop - maxTop) > 1) {
+      markProgrammaticInnerScroll(el, maxTop);
+      el.scrollTop = maxTop;
+    }
+  }, [output, visibleText, isLive, tailPaused]);
+
+  const handleScroll = useCallback((event: UIEvent<HTMLPreElement>) => {
+    const el = event.currentTarget;
+    if (isProgrammaticInnerScroll(el)) return;
+    const distFromBottom = Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
+    if (distFromBottom <= INNER_TAIL_BOTTOM_EPSILON_PX) {
+      setTailPaused(false);
+    } else if (isLive) {
+      setTailPaused(true);
+    }
+  }, [isLive]);
+
+  const handleWheel = useCallback((event: WheelEvent<HTMLPreElement>) => {
+    clearProgrammaticInnerScroll(event.currentTarget);
+    if (event.deltaY < 0 && isLive) setTailPaused(true);
+  }, [isLive]);
+
+  const handleUserInteract = useCallback((event: SyntheticEvent<HTMLPreElement>) => {
+    clearProgrammaticInnerScroll(event.currentTarget);
+  }, []);
+
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLPreElement>) => {
+    if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
+      clearProgrammaticInnerScroll(event.currentTarget);
+      if (isLive) setTailPaused(true);
+    } else if (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === 'End') {
+      clearProgrammaticInnerScroll(event.currentTarget);
+    }
+  }, [isLive]);
+
+  const handleRevealEarlier = useCallback(() => {
+    const el = preRef.current;
+    if (el) {
+      pendingPrependRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+    }
+    if (isLive) setTailPaused(true);
+    setVisibleLines((prev) => prev + TOOL_OUTPUT_REVEAL_BATCH_LINES);
+  }, [isLive]);
+
+  const handleJumpToLatest = useCallback(() => {
+    setTailPaused(false);
+    const el = preRef.current;
+    if (!el) return;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    markProgrammaticInnerScroll(el, maxTop);
+    el.scrollTop = maxTop;
+  }, []);
+
+  const showOutputControls = output && (hiddenLineCount > 0 || (isLive && tailPaused));
+  const revealStep = Math.min(TOOL_OUTPUT_REVEAL_BATCH_LINES, hiddenLineCount);
+
   return (
     <div className="ah-tool-section">
-      <div className="ah-tool-section-label">{label}</div>
-      <ScrollableCodeRegion className={output ? 'ah-output-pre mono' : 'ah-code-pre mono'} aria-label={label}>
-        {findQuery ? highlightFind(text, findQuery, label) : text}
+      {showOutputControls ? (
+        <div className="ah-tool-section-head">
+          <div className="ah-tool-section-label">{label}</div>
+          <div className="ah-tool-output-controls">
+            {hiddenLineCount > 0 && (
+              <>
+                <span className="ah-tool-output-meta tabular">
+                  {isEn
+                    ? `${hiddenLineCount} earlier ${hiddenLineCount === 1 ? 'line' : 'lines'} hidden`
+                    : `已折叠更早 ${hiddenLineCount} 行`}
+                </span>
+                <button
+                  type="button"
+                  className="ah-tool-output-reveal-btn"
+                  onClick={handleRevealEarlier}
+                >
+                  {isEn ? `Show ${revealStep} earlier` : `展开更早 ${revealStep} 行`}
+                </button>
+              </>
+            )}
+            {isLive && tailPaused && (
+              <button
+                type="button"
+                className="ah-tool-output-jump-btn"
+                onClick={handleJumpToLatest}
+              >
+                {isEn ? 'Jump to latest' : '回到底部'}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="ah-tool-section-label">{label}</div>
+      )}
+      <ScrollableCodeRegion
+        ref={output ? preRef : undefined}
+        className={output ? 'ah-output-pre mono' : 'ah-code-pre mono'}
+        aria-label={label}
+        onScroll={output ? handleScroll : undefined}
+        onWheel={output ? handleWheel : undefined}
+        onTouchStart={output ? handleUserInteract : undefined}
+        onPointerDown={output ? handleUserInteract : undefined}
+        onKeyDown={output ? handleKeyDown : undefined}
+      >
+        {renderedContent}
       </ScrollableCodeRegion>
     </div>
   );

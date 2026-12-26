@@ -356,7 +356,7 @@ export function useRemoteTimelineFind({
 
   const getActivityRevealTarget = (blockKey: string): ToolGroupRevealTarget | undefined =>
     activeFindMatch && activeFindMatch.blockId === blockKey && revealToken > 0
-      ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking }
+      ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking, localOccurrenceIndex: activeFindMatch.localOccurrenceIndex }
       : undefined;
 
   const getThinkingRevealToken = (blockKey: string): number | undefined =>

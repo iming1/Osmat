@@ -1,0 +1,427 @@
+/**
+ * Osmat — Bounded Tool Output Tail Window, Live Inner Tail-Follow & Capped Find Marks
+ * Regression Suite (`streaming-tool-output.test.ts`).
+ * Author: Tanner
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+interface HookHarness {
+  cursor: number;
+  states: unknown[];
+  refs: Array<{ current: unknown }>;
+  memos: Array<{ value: unknown; deps?: unknown[] }>;
+  effects: Array<{ deps?: unknown[]; cleanup?: () => void }>;
+  pendingEffects: Array<{ index: number; create: () => void | (() => void); deps?: unknown[] }>;
+}
+
+let activeHarness: HookHarness | null = null;
+function depsChanged(prev?: unknown[], next?: unknown[]): boolean {
+  if (!prev || !next || prev.length !== next.length) return true;
+  return next.some((v, i) => !Object.is(v, prev[i]));
+}
+
+vi.mock('react', async () => {
+  const actual = await vi.importActual<typeof import('react')>('react');
+  return {
+    ...actual,
+    useState<T>(initial: T | (() => T)) {
+      const h = activeHarness;
+      if (!h) return actual.useState(initial);
+      const idx = h.cursor++;
+      if (!(idx in h.states)) h.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
+      const setState = (next: T | ((prev: T) => T)) => {
+        h.states[idx] = typeof next === 'function' ? (next as (prev: T) => T)(h.states[idx] as T) : next;
+      };
+      return [h.states[idx] as T, setState] as const;
+    },
+    useRef<T>(initial: T) {
+      const h = activeHarness;
+      if (!h) return actual.useRef(initial);
+      const idx = h.cursor++;
+      if (!h.refs[idx]) h.refs[idx] = { current: initial };
+      return h.refs[idx] as { current: T };
+    },
+    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useCallback(fn, deps ?? []);
+      const idx = h.cursor++;
+      const prev = h.memos[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        h.memos[idx] = { value: fn, deps };
+        return fn;
+      }
+      return prev.value as T;
+    },
+    useLayoutEffect(create: () => void | (() => void), deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useLayoutEffect(create, deps);
+      const idx = h.cursor++;
+      h.pendingEffects.push({ index: idx, create, deps });
+    },
+    useEffect(create: () => void | (() => void), deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useEffect(create, deps);
+      const idx = h.cursor++;
+      h.pendingEffects.push({ index: idx, create, deps });
+    },
+    useMemo<T>(factory: () => T, deps?: unknown[]) {
+      const h = activeHarness;
+      if (!h) return actual.useMemo(factory, deps ?? []);
+      const idx = h.cursor++;
+      const prev = h.memos[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        const value = factory();
+        h.memos[idx] = { value, deps };
+        return value;
+      }
+      return prev.value as T;
+    },
+  };
+});
+
+import { createElement, type ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { I18nProvider } from '../src/i18n/messages';
+import { AgentHubToolCard } from '../src/components/AgentHubToolCard';
+import { ScrollableCodeRegion } from '../src/components/ScrollableCodeRegion';
+import { ToolGroupCard, type MergedToolItem } from '../src/components/TimelineToolGroupCard';
+import { ToolCodeSection } from '../src/components/ToolActivitySummary';
+import { DETAIL_CLICK_SELECTOR, shouldPauseFollowForClick } from '../src/utils/chatViewportStage';
+import { readScrollPosition, resetScrollMapCacheForTest } from '../src/utils/experienceContinuity';
+import {
+  clearProgrammaticInnerScroll,
+  collectBoundedFindRanges,
+  DEFAULT_TOOL_OUTPUT_TAIL_LINES,
+  isProgrammaticInnerScroll,
+  markProgrammaticInnerScroll,
+  MAX_TOOL_OUTPUT_FIND_MARKS,
+  resolveVisibleLinesForFindMatch,
+  sliceToolOutputTail,
+  TOOL_OUTPUT_REVEAL_BATCH_LINES,
+} from '../src/utils/toolOutputWindow';
+import { useOsmatChatViewportStage } from '../src/utils/useChatViewportStage';
+
+function buildLines(count: number, template = (n: number) => `line ${n}: ok`): string {
+  const out: string[] = [];
+  for (let i = 1; i <= count; i += 1) out.push(template(i));
+  return `${out.join('\n')}\n`;
+}
+
+describe('toolOutputWindow pure slicing and bounded find', () => {
+  it('slices trailing lines without losing exact bytes and reports hidden counts accurately', () => {
+    expect(sliceToolOutputTail('')).toEqual({
+      visibleText: '',
+      hiddenLineCount: 0,
+      totalLineCount: 0,
+      startOffset: 0,
+      isTruncated: false,
+    });
+
+    const exact = buildLines(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
+    const exactSlice = sliceToolOutputTail(exact);
+    expect(exactSlice.isTruncated).toBe(false);
+    expect(exactSlice.hiddenLineCount).toBe(0);
+    expect(exactSlice.totalLineCount).toBe(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
+    expect(exactSlice.visibleText).toBe(exact);
+
+    const stream = buildLines(2401);
+    const tail = sliceToolOutputTail(stream);
+    expect(tail.isTruncated).toBe(true);
+    expect(tail.totalLineCount).toBe(2401);
+    expect(tail.hiddenLineCount).toBe(2101);
+    expect(tail.visibleText.startsWith('line 2102: ok\n')).toBe(true);
+    expect(tail.visibleText.endsWith('line 2401: ok\n')).toBe(true);
+
+    const expanded = sliceToolOutputTail(stream, DEFAULT_TOOL_OUTPUT_TAIL_LINES + TOOL_OUTPUT_REVEAL_BATCH_LINES);
+    expect(expanded.hiddenLineCount).toBe(1801);
+    expect(expanded.visibleText.startsWith('line 1802: ok\n')).toBe(true);
+  });
+
+  it('caps Find-in-Chat match ranges at MAX_TOOL_OUTPUT_FIND_MARKS', () => {
+    const dense = buildLines(400, (n) => `line ${n}: error foo error`);
+    const bounded = collectBoundedFindRanges(dense, 'error');
+    expect(bounded.ranges.length).toBe(MAX_TOOL_OUTPUT_FIND_MARKS);
+    expect(bounded.truncated).toBe(true);
+
+    const none = collectBoundedFindRanges(dense, 'missing-token');
+    expect(none.ranges.length).toBe(0);
+    expect(none.truncated).toBe(false);
+  });
+
+  it('auto-expands visibleLines in batches when Find-in-Chat activates a match in hidden earlier lines', () => {
+    const text = buildLines(950, (n) => (n === 120 ? 'line 120: NEEDLE failure' : `line ${n}: ok`));
+    const unchanged = resolveVisibleLinesForFindMatch(text, 'missing', DEFAULT_TOOL_OUTPUT_TAIL_LINES, 0);
+    expect(unchanged).toBe(DEFAULT_TOOL_OUTPUT_TAIL_LINES);
+
+    const expanded = resolveVisibleLinesForFindMatch(text, 'NEEDLE', DEFAULT_TOOL_OUTPUT_TAIL_LINES, 0);
+    expect(expanded).toBe(900);
+    const revealed = sliceToolOutputTail(text, expanded);
+    expect(revealed.visibleText).toContain('line 120: NEEDLE failure');
+  });
+
+  it('tracks programmatic inner scroll marks with expiry and user-override clearing', () => {
+    const el = { scrollTop: 1200, scrollHeight: 1460, clientHeight: 260 } as unknown as Element;
+    expect(isProgrammaticInnerScroll(el, 100)).toBe(false);
+
+    markProgrammaticInnerScroll(el, 1200, 100);
+    expect(isProgrammaticInnerScroll(el, 150)).toBe(true);
+
+    // User scrolling away from expectedScrollTop invalidates the programmatic mark.
+    (el as unknown as { scrollTop: number }).scrollTop = 900;
+    expect(isProgrammaticInnerScroll(el, 150)).toBe(false);
+
+    // Explicit clear on wheel/touch/pointer/keyboard invalidates immediately.
+    (el as unknown as { scrollTop: number }).scrollTop = 1200;
+    markProgrammaticInnerScroll(el, 1200, 200);
+    clearProgrammaticInnerScroll(el);
+    expect(isProgrammaticInnerScroll(el, 210)).toBe(false);
+
+    // Expired marks return false.
+    markProgrammaticInnerScroll(el, 1200, 300);
+    expect(isProgrammaticInnerScroll(el, 600)).toBe(false);
+  });
+});
+
+describe('Programmatic inner tail-follow isolation from outer chat viewport stage', () => {
+  const originalCSS = (globalThis as { CSS?: unknown }).CSS;
+  const originalElement = (globalThis as { Element?: unknown }).Element;
+
+  afterEach(() => {
+    activeHarness = null;
+    resetScrollMapCacheForTest();
+    if (originalCSS === undefined) delete (globalThis as { CSS?: unknown }).CSS;
+    else (globalThis as { CSS?: unknown }).CSS = originalCSS;
+    if (originalElement === undefined) delete (globalThis as { Element?: unknown }).Element;
+    else (globalThis as { Element?: unknown }).Element = originalElement;
+  });
+
+  it('ignores programmatic inner tail scrolls in readDetailsScroll while still pausing on genuine user scroll', () => {
+    (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
+    class MockOutputEl {
+      constructor(
+        public scrollHeight: number,
+        public clientHeight: number,
+        public scrollTop: number,
+      ) {}
+      closest(selector: string) {
+        return selector.includes('.ah-tool-card') ? this : null;
+      }
+    }
+    (globalThis as { Element?: unknown }).Element = MockOutputEl;
+
+    const listeners: Array<{ type: string; fn: (e: Event) => void; capture: boolean }> = [];
+    let scrollHeight = 2000;
+    let scrollTop = 1100;
+    const host = {
+      clientHeight: 900,
+      clientWidth: 1000,
+      offsetWidth: 1000,
+      get scrollHeight() { return scrollHeight; },
+      set scrollHeight(v: number) { scrollHeight = v; },
+      get scrollTop() { return scrollTop; },
+      set scrollTop(v: number) {
+        scrollTop = Math.max(0, Math.min(v, Math.max(0, scrollHeight - 900)));
+      },
+      style: { overflowAnchor: '', setProperty: () => {} },
+      getBoundingClientRect: () => ({ top: 0, bottom: 900, height: 900 }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: (type: string, fn: (e: Event) => void, opts?: boolean | AddEventListenerOptions) => {
+        listeners.push({ type, fn, capture: typeof opts === 'boolean' ? opts : Boolean(opts?.capture) });
+      },
+      removeEventListener: (type: string, fn: (e: Event) => void, opts?: boolean | EventListenerOptions) => {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const idx = listeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+      dispatchCapture(type: string, target: unknown) {
+        const evt = { target } as unknown as Event;
+        for (const l of listeners) if (l.type === type && l.capture) l.fn(evt);
+      },
+    };
+
+    const harness: HookHarness = { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+    const scope = 'ah:runner::streaming-tool';
+    const render = (contentVersion: number) => {
+      activeHarness = harness;
+      harness.cursor = 0;
+      harness.pendingEffects = [];
+      try {
+        useOsmatChatViewportStage({
+          getScrollHost: () => host as unknown as HTMLElement,
+          sessionScopeKey: scope,
+          hasItems: true,
+          isLoading: false,
+          contentVersion,
+        });
+        for (const eff of harness.pendingEffects) {
+          const prev = harness.effects[eff.index];
+          if (!prev || depsChanged(prev.deps, eff.deps)) {
+            prev?.cleanup?.();
+            const cleanup = eff.create();
+            harness.effects[eff.index] = { deps: eff.deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined };
+          }
+        }
+      } finally {
+        activeHarness = null;
+      }
+    };
+
+    render(1);
+    const outputEl = new MockOutputEl(1800, 260, 1540);
+    markProgrammaticInnerScroll(outputEl as unknown as Element, 1540);
+    host.dispatchCapture('scroll', outputEl);
+    expect(readScrollPosition(scope)).toBeNull();
+
+    // Outer timeline still follows new content.
+    host.scrollHeight = 2300;
+    render(2);
+    expect(host.scrollTop).toBe(1400);
+
+    // Genuine user scroll inside .ah-output-pre pauses outer follow.
+    clearProgrammaticInnerScroll(outputEl as unknown as Element);
+    outputEl.scrollTop = 1200;
+    host.dispatchCapture('scroll', outputEl);
+    expect(readScrollPosition(scope)).toBe(1400);
+    host.scrollHeight = 2600;
+    render(3);
+    expect(host.scrollTop).toBe(1400);
+
+    for (const eff of harness.effects) eff?.cleanup?.();
+  });
+
+  it('registers .ah-tool-output-reveal-btn in DETAIL_CLICK_SELECTOR without pausing on jump-to-latest', () => {
+    expect(DETAIL_CLICK_SELECTOR).toContain('.ah-tool-output-reveal-btn');
+    const makeBtn = (cls: string) => ({
+      closest: (sel: string) => (sel.split(',').some((s) => s.trim() === `.${cls}`) ? ({} as Element) : null),
+    });
+    expect(shouldPauseFollowForClick(makeBtn('ah-tool-output-reveal-btn'))).toBe(true);
+    expect(shouldPauseFollowForClick(makeBtn('ah-tool-output-jump-btn'))).toBe(false);
+  });
+});
+
+describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => {
+  it('renders bounded tail slice, tabular hidden count, reveal button, and capped find marks on Remote & Native cards', () => {
+    const longOutput = buildLines(700, (n) => `line ${n}: error check error`);
+
+    const remoteHtml = renderToStaticMarkup(
+      createElement(AgentHubToolCard, {
+        item: {
+          id: 'r-1',
+          kind: 'tool',
+          title: 'Run: npm test',
+          command: 'npm test',
+          output: longOutput,
+          text: '',
+          status: 'running',
+        } as never,
+        isEn: true,
+        defaultOpen: true,
+        findQuery: 'error',
+      }),
+    );
+    expect(remoteHtml).toContain('400 earlier lines hidden');
+    expect(remoteHtml).toContain('ah-tool-output-meta tabular');
+    expect(remoteHtml).toContain('ah-tool-output-reveal-btn');
+    expect(remoteHtml).toContain('Show 300 earlier');
+    expect(remoteHtml).not.toContain('line 1: error check error');
+    expect(remoteHtml).toContain('line 700:');
+    const remoteMarks = remoteHtml.match(/class="chat-find-mark"/g) ?? [];
+    expect(remoteMarks.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_FIND_MARKS);
+
+    const nativeItem: MergedToolItem = {
+      id: 'n-1',
+      toolName: 'run_command',
+      category: 'command',
+      argSummary: 'npm test',
+      rawInput: { command: 'npm test' },
+      outputText: longOutput,
+      status: 'running',
+    };
+    const nativeHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh', setLocale: () => {} },
+        createElement(ToolGroupCard, {
+          blockId: 'tg-1',
+          items: [nativeItem],
+          defaultExpanded: true,
+          unwrapSingle: true,
+          findQuery: 'error',
+          revealTarget: { token: 1, toolItemId: 'n-1', inThinking: false },
+          onQuote: () => {},
+        }),
+      ),
+    );
+    expect(nativeHtml).toContain('已折叠更早 400 行');
+    expect(nativeHtml).toContain('ah-tool-output-reveal-btn');
+    expect(nativeHtml).toContain('展开更早 300 行');
+    const nativeMarks = nativeHtml.match(/class="chat-find-mark"/g) ?? [];
+    expect(nativeMarks.length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_FIND_MARKS);
+  });
+
+  it('preserves full raw text for Quote/Copy even when output is tail-windowed', () => {
+    const longOutput = buildLines(500, (n) => `line ${n}: payload`);
+    const quoted: Array<{ label: string; text: string }> = [];
+    const ToolComp = (AgentHubToolCard as unknown as { type: (p: Record<string, unknown>) => ReactElement }).type;
+    activeHarness = { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+    let tree: ReactElement;
+    try {
+      tree = ToolComp({
+        item: {
+          id: 'r-copy',
+          kind: 'tool',
+          title: 'Run: echo',
+          output: longOutput,
+          text: '',
+          status: 'completed',
+        },
+        isEn: true,
+        defaultOpen: true,
+        onQuote: (label: string, text: string) => quoted.push({ label, text }),
+      });
+    } finally {
+      activeHarness = null;
+    }
+    const findQuoteBtn = (node: unknown): ((...args: unknown[]) => void) | null => {
+      if (!node || typeof node !== 'object') return null;
+      const el = node as { type?: unknown; props?: { children?: unknown; onClick?: (...args: unknown[]) => void } };
+      if (el.type === 'button' && el.props?.onClick) {
+        const text = JSON.stringify(el.props.children ?? '');
+        if (text.includes('Quote')) return el.props.onClick;
+      }
+      const children = el.props?.children;
+      if (Array.isArray(children)) {
+        for (const c of children) {
+          const hit = findQuoteBtn(c);
+          if (hit) return hit;
+        }
+      } else if (children) {
+        return findQuoteBtn(children);
+      }
+      return null;
+    };
+    const onQuoteClick = findQuoteBtn(tree);
+    expect(onQuoteClick).not.toBeNull();
+    onQuoteClick?.();
+    expect(quoted.length).toBe(1);
+    expect(quoted[0]?.text).toContain('line 1: payload\n');
+  });
+
+  it('keeps ScrollableCodeRegion ref forwarding and ToolCodeSection accessibility attributes intact', () => {
+    const refObj = { current: null };
+    const preHtml = renderToStaticMarkup(
+      createElement(ScrollableCodeRegion, { ref: refObj, className: 'ah-output-pre mono', 'aria-label': 'Output' }, 'ok'),
+    );
+    expect(preHtml).toContain('role="region"');
+    expect(preHtml).toContain('tabindex="0"');
+    expect(preHtml).toContain('aria-label="Output"');
+
+    const shortHtml = renderToStaticMarkup(
+      createElement(ToolCodeSection, { label: 'Output', text: 'hello\nworld', output: true, isLive: true, isEn: true }),
+    );
+    expect(shortHtml).toContain('role="region"');
+    expect(shortHtml).toContain('tabindex="0"');
+    expect(shortHtml).not.toContain('ah-tool-output-reveal-btn');
+  });
+});

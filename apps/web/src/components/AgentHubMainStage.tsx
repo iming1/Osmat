@@ -201,7 +201,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
 
   const getScrollHost = useCallback(() => scrollRef.current, []);
-  const lastItemLen = activeItems.at(-1)?.text.length ?? 0;
+  const lastItemLen = (activeItems.at(-1)?.text.length ?? 0) + (activeItems.at(-1)?.output?.length ?? 0);
   const contentVersion =
     activeItems.length * 100000 +
     activePendingApprovals.length * 10 +
