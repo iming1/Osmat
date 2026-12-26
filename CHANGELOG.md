@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 加固 Dovet 插件 SSRF 校验、凭据错误脱敏与运行时工具状态复核（`packages/plugins/src/dovet-guards.ts`、`packages/plugins/src/dovet-client.ts`、`apps/server/src/routes-dovet-plugin.ts`、`apps/server/src/dovet-agent-tools.ts`）：在 `normalizeDovetServerUrl` 中先剥离方括号与末尾点并新增纯 TypeScript IPv6 八段解析，以 `DOVET_METADATA_BLOCKED` 拦截 `169.254.0.0/16`、IPv6 映射/兼容/SIIT/NAT64 元数据地址、AWS IPv6 IMDS (`fd00:ec2::254`) 及带末尾点的 `metadata.google.internal`/`metadata.goog`（保留合法 `localhost`/局域网/Tailnet 明文地址）；在 `DovetRelayClient` 与 `routes-dovet-plugin.ts` 的 HTTP/SSE 错误路径统一复用 `redactSecretsInErrorText` 与 `describeFetchError` 脱敏 `authCode` 与 Bearer 凭据；在 `dovet-agent-tools.ts` 每次 `execute()` 实时复读 `DovetPluginStore` 开关与有效连接配置，运行中禁用插件、关闭 Agent 工具或清空 `serverUrl` 时零外发请求立即拒绝，并补充回归测试 `packages/plugins/test/dovet-security.test.ts` 与 `apps/server/test/dovet-agent-tools-security.test.ts`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
