@@ -8,12 +8,57 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FileCheckpointRecord } from '@osmat/protocol';
+import type { FileCheckpointRecord, HarnessDecision, WorkspaceOperations } from '@osmat/protocol';
+import { dispatchWorkspaceOrCodemodeTool } from '@osmat/harness';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { tryLoadNodeSqlite } from '../src/product-sqlite.js';
 import { ProductStore } from '../src/product-store.js';
+import { createRunCheckpointHandler } from '../src/product-store-helpers.js';
 import { safeFileSlug } from '../src/product-store-io.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
+
+const BASE_TEST_DECISION: HarnessDecision = {
+  requestedMode: 'pi-sovereign',
+  resolvedMode: 'pi-sovereign',
+  executionPlane: 'desktop-os',
+  recommendedEffort: 'medium',
+  activeTools: ['read_file', 'write_file'],
+  deferredTools: [],
+  enabledGuards: [],
+  selfCompactionEnabled: false,
+  hashlineEnabled: false,
+  rationale: [],
+  cacheStrategy: 'transcript-incremental-system',
+};
+
+function createDeferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function createGatedWorkspace(base: NodeWorkspaceOperations): {
+  workspace: WorkspaceOperations;
+  writeStarted: Promise<void>;
+  releaseWrite: () => void;
+} {
+  const started = createDeferred<void>();
+  const release = createDeferred<void>();
+  const workspace: WorkspaceOperations = {
+    rootDir: base.rootDir,
+    listFiles: (subPath, opts) => base.listFiles(subPath, opts),
+    readFile: (params) => base.readFile(params),
+    editFile: (input) => base.editFile(input),
+    writeFile: async (params) => {
+      started.resolve();
+      await release.promise;
+      return base.writeFile(params);
+    },
+  };
+  return { workspace, writeStarted: started.promise, releaseWrite: () => release.resolve() };
+}
 
 function makeCheckpoint(
   sessionId: string,
@@ -212,5 +257,207 @@ describe('deleteSession checkpoint cascade cleanup', () => {
     const rbRes = await fetch(`${url}/v1/checkpoints/cp_http_del/rollback`, { method: 'POST' });
     expect(rbRes.status).toBe(404);
     expect((await rbRes.json()) as { ok: boolean; error: string }).toMatchObject({ ok: false, error: 'not_found' });
+  });
+
+  it('drops late checkpoints from in-flight write_file after abort + deleteSession in SQLite while preserving active session rollback', async () => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+
+    const dataDir = await makeDir('osmat-del-cp-inflight-sqlite-');
+    const wsDir = await makeDir('osmat-del-cp-inflight-ws-');
+    writeFileSync(join(wsDir, 'secret.txt'), 'before-secret-sqlite', 'utf8');
+    writeFileSync(join(wsDir, 'active.txt'), 'before-active-sqlite', 'utf8');
+
+    const store1 = new ProductStore({ dataDir, workspaceRoot: wsDir });
+    activeStores.push(store1);
+
+    const deletedSession = store1.createSession({ title: 'In-flight delete target', workspacePath: wsDir });
+    const activeSession = store1.createSession({ title: 'Normal active session', workspacePath: wsDir });
+
+    const delEpoch = store1.getSessionEpoch(deletedSession.sessionId);
+    const delRunCtrl = store1.registerRun('run_inflight_sqlite', deletedSession.sessionId);
+    const baseWs = new NodeWorkspaceOperations(wsDir);
+    const gated = createGatedWorkspace(baseWs);
+
+    const writePromise = dispatchWorkspaceOrCodemodeTool({
+      call: { id: 'tc_del_1', name: 'write_file', input: { path: 'secret.txt', content: 'after-secret-sqlite' } },
+      decision: BASE_TEST_DECISION,
+      workspace: gated.workspace,
+      readTokensByPath: new Map(),
+      sessionId: deletedSession.sessionId,
+      nextCheckpointId: () => 'cp_inflight_sqlite',
+      hostHandlers: {
+        onCheckpointCreated: createRunCheckpointHandler({
+          store: store1,
+          sessionId: deletedSession.sessionId,
+          runEpoch: delEpoch,
+          runCtrl: delRunCtrl,
+          workspacePath: wsDir,
+        }),
+      },
+      signal: delRunCtrl.abortController.signal,
+    });
+
+    await gated.writeStarted;
+    expect(store1.abortRun(delRunCtrl.runId)).toMatchObject({ ok: true, sessionId: deletedSession.sessionId });
+    expect(store1.deleteSession(deletedSession.sessionId)).toBe(true);
+    expect(store1.listCheckpoints(deletedSession.sessionId)).toEqual([]);
+
+    gated.releaseWrite();
+    const delOutcome = await writePromise;
+    expect(delOutcome.toolStatus).toBe('completed');
+    expect(store1.listCheckpoints(deletedSession.sessionId)).toEqual([]);
+    expect(store1.getCheckpoint('cp_inflight_sqlite')).toBeUndefined();
+
+    // Normal active run still records its checkpoint and supports rollback
+    const activeEpoch = store1.getSessionEpoch(activeSession.sessionId);
+    const activeRunCtrl = store1.registerRun('run_active_sqlite', activeSession.sessionId);
+    const activeOutcome = await dispatchWorkspaceOrCodemodeTool({
+      call: { id: 'tc_keep_1', name: 'write_file', input: { path: 'active.txt', content: 'after-active-sqlite' } },
+      decision: BASE_TEST_DECISION,
+      workspace: baseWs,
+      readTokensByPath: new Map(),
+      sessionId: activeSession.sessionId,
+      nextCheckpointId: () => 'cp_active_sqlite',
+      hostHandlers: {
+        onCheckpointCreated: createRunCheckpointHandler({
+          store: store1,
+          sessionId: activeSession.sessionId,
+          runEpoch: activeEpoch,
+          runCtrl: activeRunCtrl,
+          workspacePath: wsDir,
+        }),
+      },
+      signal: activeRunCtrl.abortController.signal,
+    });
+    expect(activeOutcome.toolStatus).toBe('completed');
+    store1.finishRun(activeRunCtrl.runId, activeRunCtrl);
+
+    await store1.flush();
+    store1.close();
+    activeStores.pop();
+
+    const db = new sqliteMod.DatabaseSync(join(dataDir, 'osmat-product.db'));
+    try {
+      const delRows = db.prepare('SELECT COUNT(*) AS cnt FROM checkpoints WHERE session_id = ?').get(deletedSession.sessionId) as { cnt: number };
+      const delBlobs = db.prepare("SELECT COUNT(*) AS cnt FROM checkpoint_blobs WHERE checkpoint_id = 'cp_inflight_sqlite'").get() as { cnt: number };
+      expect(delRows.cnt).toBe(0);
+      expect(delBlobs.cnt).toBe(0);
+    } finally {
+      db.close();
+    }
+
+    const store2 = new ProductStore({ dataDir, workspaceRoot: wsDir });
+    activeStores.push(store2);
+    expect(store2.listCheckpoints(deletedSession.sessionId)).toEqual([]);
+    expect(store2.getCheckpoint('cp_inflight_sqlite')).toBeUndefined();
+    expect(store2.listCheckpoints(activeSession.sessionId).map((c) => c.checkpointId)).toEqual(['cp_active_sqlite']);
+
+    const rb = await store2.rollbackCheckpoint('cp_active_sqlite', new NodeWorkspaceOperations(wsDir));
+    expect(rb.ok).toBe(true);
+    expect(readFileSync(join(wsDir, 'active.txt'), 'utf8')).toBe('before-active-sqlite');
+  });
+
+  it('drops late checkpoints from in-flight write_file after abort + deleteSession in JSON fallback mode while preserving active session rollback', async () => {
+    const dataDir = await makeDir('osmat-del-cp-inflight-json-');
+    const wsDir = await makeDir('osmat-del-cp-inflight-json-ws-');
+    writeFileSync(join(wsDir, 'secret.txt'), 'before-secret-json', 'utf8');
+    writeFileSync(join(wsDir, 'active.txt'), 'before-active-json', 'utf8');
+
+    vi.resetModules();
+    vi.doMock('../src/product-sqlite.js', async () => {
+      const actual = await vi.importActual<typeof import('../src/product-sqlite.js')>('../src/product-sqlite.js');
+      return {
+        ...actual,
+        tryLoadNodeSqlite: () => null,
+      };
+    });
+
+    const { ProductStore: JsonProductStore } = await import('../src/product-store.js');
+    const store1 = new JsonProductStore({ dataDir, workspaceRoot: wsDir });
+    activeStores.push(store1);
+
+    const deletedSession = store1.createSession({ title: 'JSON in-flight delete', workspacePath: wsDir });
+    const activeSession = store1.createSession({ title: 'JSON normal active', workspacePath: wsDir });
+
+    const delEpoch = store1.getSessionEpoch(deletedSession.sessionId);
+    const delRunCtrl = store1.registerRun('run_inflight_json', deletedSession.sessionId);
+    const baseWs = new NodeWorkspaceOperations(wsDir);
+    const gated = createGatedWorkspace(baseWs);
+
+    const writePromise = dispatchWorkspaceOrCodemodeTool({
+      call: { id: 'tc_del_json', name: 'write_file', input: { path: 'secret.txt', content: 'after-secret-json' } },
+      decision: BASE_TEST_DECISION,
+      workspace: gated.workspace,
+      readTokensByPath: new Map(),
+      sessionId: deletedSession.sessionId,
+      nextCheckpointId: () => 'cp_inflight_json',
+      hostHandlers: {
+        onCheckpointCreated: createRunCheckpointHandler({
+          store: store1,
+          sessionId: deletedSession.sessionId,
+          runEpoch: delEpoch,
+          runCtrl: delRunCtrl,
+          workspacePath: wsDir,
+        }),
+      },
+      signal: delRunCtrl.abortController.signal,
+    });
+
+    await gated.writeStarted;
+    expect(store1.abortRun(delRunCtrl.runId)).toMatchObject({ ok: true, sessionId: deletedSession.sessionId });
+    expect(store1.deleteSession(deletedSession.sessionId)).toBe(true);
+    expect(store1.listCheckpoints(deletedSession.sessionId)).toEqual([]);
+
+    gated.releaseWrite();
+    const delOutcome = await writePromise;
+    expect(delOutcome.toolStatus).toBe('completed');
+    expect(store1.listCheckpoints(deletedSession.sessionId)).toEqual([]);
+    expect(store1.getCheckpoint('cp_inflight_json')).toBeUndefined();
+
+    // Active session still records and rolls back cleanly in JSON fallback mode
+    const activeEpoch = store1.getSessionEpoch(activeSession.sessionId);
+    const activeRunCtrl = store1.registerRun('run_active_json', activeSession.sessionId);
+    const activeOutcome = await dispatchWorkspaceOrCodemodeTool({
+      call: { id: 'tc_keep_json', name: 'write_file', input: { path: 'active.txt', content: 'after-active-json' } },
+      decision: BASE_TEST_DECISION,
+      workspace: baseWs,
+      readTokensByPath: new Map(),
+      sessionId: activeSession.sessionId,
+      nextCheckpointId: () => 'cp_active_json',
+      hostHandlers: {
+        onCheckpointCreated: createRunCheckpointHandler({
+          store: store1,
+          sessionId: activeSession.sessionId,
+          runEpoch: activeEpoch,
+          runCtrl: activeRunCtrl,
+          workspacePath: wsDir,
+        }),
+      },
+      signal: activeRunCtrl.abortController.signal,
+    });
+    expect(activeOutcome.toolStatus).toBe('completed');
+    store1.finishRun(activeRunCtrl.runId, activeRunCtrl);
+
+    await store1.flush();
+    const deletedBlobFile = join(dataDir, 'checkpoints', `${safeFileSlug('cp_inflight_json')}.json`);
+    expect(existsSync(deletedBlobFile)).toBe(false);
+    const persistedMeta = JSON.parse(readFileSync(join(dataDir, 'product-checkpoints.json'), 'utf8')) as FileCheckpointRecord[];
+    expect(persistedMeta.map((c) => c.checkpointId)).toEqual(['cp_active_json']);
+
+    store1.close();
+    activeStores.pop();
+
+    const store2 = new JsonProductStore({ dataDir, workspaceRoot: wsDir });
+    activeStores.push(store2);
+    expect(store2.listCheckpoints(deletedSession.sessionId)).toEqual([]);
+    expect(store2.getCheckpoint('cp_inflight_json')).toBeUndefined();
+    expect(store2.listCheckpoints(activeSession.sessionId).map((c) => c.checkpointId)).toEqual(['cp_active_json']);
+
+    const rb = await store2.rollbackCheckpoint('cp_active_json', new NodeWorkspaceOperations(wsDir));
+    expect(rb.ok).toBe(true);
+    expect(readFileSync(join(wsDir, 'active.txt'), 'utf8')).toBe('before-active-json');
+
+    vi.doUnmock('../src/product-sqlite.js');
   });
 });

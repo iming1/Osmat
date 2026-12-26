@@ -355,6 +355,39 @@ export function pruneSessionCheckpoints(
   return removed;
 }
 
+export interface AuthoritativeRunStoreView {
+  getSessionRevision(id: string): number | undefined;
+  getSessionEpoch(sessionId: string): number;
+  getActiveRun(runIdOrSessionId: string): ActiveRunController | undefined;
+}
+
+export function isRunAuthoritativeForSession(
+  store: AuthoritativeRunStoreView,
+  sessionId: string,
+  runEpoch: number,
+  runCtrl: ActiveRunController,
+): boolean {
+  return (
+    store.getSessionRevision(sessionId) !== undefined &&
+    store.getSessionEpoch(sessionId) === runEpoch &&
+    store.getActiveRun(sessionId) === runCtrl
+  );
+}
+
+export function createRunCheckpointHandler(params: {
+  store: AuthoritativeRunStoreView & { addCheckpoint(rec: FileCheckpointRecord): FileCheckpointRecord };
+  sessionId: string;
+  runEpoch: number;
+  runCtrl: ActiveRunController;
+  workspacePath: string;
+}): (cp: FileCheckpointRecord) => void {
+  const { store, sessionId, runEpoch, runCtrl, workspacePath } = params;
+  return (cp) => {
+    if (!isRunAuthoritativeForSession(store, sessionId, runEpoch, runCtrl)) return;
+    cp.checkpointId = store.addCheckpoint({ ...cp, workspacePath }).checkpointId;
+  };
+}
+
 export function buildNewSessionRecord(
   input: CreateSessionInput,
   defaults: { workspaceLabel: string; settings: ProductSettings },
