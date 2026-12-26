@@ -180,7 +180,12 @@ fn send_authenticated_command_to_port(
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, IPC_IO_TIMEOUT).ok()?;
     let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
-    let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
+    let timeout = if cmd == "QUIT" {
+        Duration::from_secs(2)
+    } else {
+        IPC_IO_TIMEOUT
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
     let line = format!("{cmd} {token}\n");
     if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
         return None;
@@ -213,6 +218,12 @@ where
         }
     }
     None
+}
+
+pub fn send_quit_once() -> bool {
+    read_instance_token().is_some_and(|token| {
+        send_authenticated_command_to_port(SINGLE_INSTANCE_PORT, "QUIT", &token).is_some()
+    })
 }
 
 pub fn send_single_instance_command_with_ack_retry(cmd: &str) -> Option<SingleInstanceAck> {
@@ -320,6 +331,18 @@ pub struct SingleInstanceServer {
 
 impl SingleInstanceServer {
     pub fn start(listener: TcpListener, expected_token: String) -> Self {
+        Self::start_with_quit_guard(
+            listener,
+            expected_token,
+            crate::runner_runtime::allows_ipc_quit,
+        )
+    }
+
+    fn start_with_quit_guard(
+        listener: TcpListener,
+        expected_token: String,
+        allows_quit: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
         let state = Arc::new(Mutex::new(DispatchState::Pending {
             show_pending: false,
             quit_pending: false,
@@ -360,6 +383,10 @@ impl SingleInstanceServer {
                     break;
                 }
                 if cmd.eq_ignore_ascii_case("QUIT") {
+                    if !allows_quit() {
+                        let _ = stream.write_all(b"OSMAT_BUSY\n");
+                        continue;
+                    }
                     let deferred_quit_cb = {
                         let mut guard = accept_state.lock().unwrap_or_else(|e| e.into_inner());
                         match &mut *guard {
