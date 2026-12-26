@@ -370,6 +370,26 @@ export function computeIdleBackoffMs(idleStreak: number): number {
   return IDLE_BACKOFF_STEPS_MS[idx]!;
 }
 
+export function computeCaptureLoopDelay(
+  unchanged: boolean,
+  decodeFailed: boolean,
+  elapsedMs: number,
+  idleStreak: number,
+  inputAckedDuringCapture: boolean,
+): { nextIdleStreak: number; delayMs: number } {
+  if (unchanged && !decodeFailed) {
+    if (inputAckedDuringCapture) {
+      return { nextIdleStreak: 0, delayMs: 0 };
+    }
+    const nextIdleStreak = idleStreak + 1;
+    return { nextIdleStreak, delayMs: computeIdleBackoffMs(nextIdleStreak) };
+  }
+  return {
+    nextIdleStreak: 0,
+    delayMs: decodeFailed ? 60 : Math.max(60, Math.min(220, Math.round(elapsedMs * 0.45))),
+  };
+}
+
 export function pruneAndComputeHudFps(
   timestamps: readonly number[],
   now: number,
