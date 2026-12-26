@@ -25,6 +25,7 @@
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
+- 将 AgentHub 与原生会话时间线样式（`agenthub-stage.css`、`agenthub-hub.css`、`agenthub-v263.css`、`remote-timeline-composer.css`）中的硬编码 `px` 字号统一转换为以 `16px` 为基准的 `rem`，并在 `cds-tokens.css` 为 `.ah-code-pre`、`.ah-output-pre`、`.remote-code-block`、`.remote-tool-output`、`.remote-diff-del` 与 `.remote-diff-add` 接入 `:root[data-wrap-code="never"]` 横向滚动规则，使远端工作站视图与原生会话在字号缩放和代码换行偏好上保持一致。
 
 ## [2.11.7] - 2026-12-26
 
