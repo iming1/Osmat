@@ -13,9 +13,11 @@ import type {
 } from '@osmat/protocol';
 import { estimateTextTokens, isReasoningEffort, projectActiveBranchEntries } from '@osmat/protocol';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
+import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import type { CollabRuntime } from './routes-collab.js';
 import type { CrossDeviceBridge } from './cross-device-bridge.js';
 import type { DesktopNativeBridge } from './desktop-bridge.js';
+import type { DiagnosticsErrorRingBuffer } from './diagnostics-bundle.js';
 import { JsonResponseCache } from './http-perf.js';
 import { handleAutomationRoute, type AutomationServices } from './routes-automation.js';
 import { SERVER_VERSION } from './index.js';
@@ -36,6 +38,7 @@ import { connectLocalIntegration, discoverLocalIntegrations } from './local-inte
 import { getOrCreateWorkspaceOps, handleProductRuntimeRoute, probeHostCapabilities } from './routes-product-runtime.js';
 import { handleLocalMcpRoute } from './routes-local-mcp.js';
 import { handleConfigBackupRoute } from './routes-config-backup.js';
+import { handleDiagnosticsRoute } from './routes-diagnostics.js';
 import { handleNotificationsRoute } from './routes-notifications.js';
 import {
   discoverMagpieModelsReadOnly,
@@ -55,6 +58,8 @@ export interface OsmatProductRouteOptions extends AutomationServices {
   productStore: ProductStore;
   workspace: NodeWorkspaceOperations;
   desktopBridge: DesktopNativeBridge;
+  runnerSidecar?: AgentHubRunnerSidecarManager;
+  diagnosticsErrors?: DiagnosticsErrorRingBuffer;
   workspaceBrowser?: RegisteredWorkspaceBrowser;
   collabRuntime?: CollabRuntime;
   magpiePluginStore?: MagpiePluginStore;
@@ -608,6 +613,7 @@ export async function handleOsmatProductRoute(
 
   if (await handleAutomationRoute(req, res, pathname, method, options)) return true;
   if (await handleConfigBackupRoute(req, res, reqUrl, store, options)) return true;
+  if (await handleDiagnosticsRoute(req, res, reqUrl, store, options)) return true;
   if (await handleLocalMcpRoute(req, res, reqUrl, options)) return true;
   if (await handleSkillSourcesRoute(req, res, reqUrl, productStore)) return true;
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;

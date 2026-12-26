@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 新增受控脱敏诊断快照端点 `GET /v1/diagnostics/bundle`（`osmat.diagnostics.v1`，`Cache-Control: no-store`）与系统设置页 `SettingsDiagnosticsCard`（支持一键导出合并客户端信息的 JSON 诊断包与复制纯文本摘要）；内置运行时版本、服务商与本地 MCP 只读健康摘要、桌面 Runner 与宿主驱动诚实可空状态、上限 200 条/512 字符的结构化内存错误环形缓冲区，并对密钥、令牌、Cookie、PEM 私钥、私网 IPv4、Tailscale CGNAT（`100.64.0.0/10`）及本机用户目录前缀执行强制脱敏。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
