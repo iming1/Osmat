@@ -185,8 +185,11 @@ export function SettingsBackgroundSheet({
     if (bg.mode === 'diy') {
       return { background: `linear-gradient(135deg, ${bg.diyColorA}, ${bg.diyColorB}, ${bg.diyColorC})` };
     }
-    if (bg.mode === 'default' || bg.mode === 'media') {
+    if (bg.mode === 'default') {
       return { background: '#171926' };
+    }
+    if (bg.mode === 'media') {
+      return { background: activeMediaPreview && !mediaLoadFailed ? '#171926' : 'var(--remote-bg)' };
     }
     const found = PRESET_DEFS.find((p) => p.id === bg.preset) ?? PRESET_DEFS[0]!;
     return { background: found.gradient };
@@ -353,12 +356,14 @@ export function SettingsBackgroundSheet({
   const useLightPreviewInk =
     (isDarkDom && activeSurface === 'acrylic' && effectivePreviewAlpha < 0.42) ||
     lightUltraGlassPreview;
+  const lightCardTopAlpha = 0.62 + effectivePreviewAlpha * 0.26;
+  const lightCardBottomAlpha = 0.56 + effectivePreviewAlpha * 0.20;
   const liveCardBg =
     activeSurface === 'solid'
       ? 'var(--remote-surface)'
       : isDarkDom || lightUltraGlassPreview
         ? `linear-gradient(155deg, rgba(34, 39, 52, ${(effectivePreviewAlpha * 0.84).toFixed(2)}), rgba(18, 21, 30, ${(effectivePreviewAlpha * 0.68).toFixed(2)}))`
-        : `linear-gradient(155deg, rgba(255, 255, 255, ${(effectivePreviewAlpha * 0.84).toFixed(2)}), rgba(244, 248, 253, ${(effectivePreviewAlpha * 0.60).toFixed(2)}))`;
+        : `linear-gradient(155deg, rgba(255, 255, 255, ${lightCardTopAlpha.toFixed(2)}), rgba(244, 248, 253, ${lightCardBottomAlpha.toFixed(2)}))`;
 
   const surfaceBadgeLabel =
     activeSurface === 'acrylic'

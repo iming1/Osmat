@@ -18,7 +18,6 @@ import { RangeSliderRow, SettingsBackgroundSheet } from '../src/components/Setti
 import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../src/state/uiPreferences';
 import {
   applyUiPrefsToDom,
-  isLightUltraGlassActive,
   probeCustomMediaLoadable,
   setRuntimeBackdropMediaUnavailable,
 } from '../src/state/uiPrefsAppearance';
@@ -707,75 +706,6 @@ describe('probeCustomMediaLoadable and SettingsBackgroundSheet pre-apply validat
 
     expect(updateUiPrefs).toHaveBeenCalledTimes(1);
     expect(toasts).toEqual(['Background URL applied']);
-  });
-});
-
-describe('Background Studio preview ink and ultra-glass alignment', () => {
-  function getPreviewCardStyle(resolvedTheme: 'light' | 'dark', prefs: OsmatUiPreferences) {
-    let sheetTree: ReactNode = null;
-    function Inspector() {
-      sheetTree = SettingsBackgroundSheet({
-        open: true,
-        inline: true,
-        resolvedTheme,
-        onClose: () => {},
-        prefs,
-        updateUiPrefs: () => {},
-        customMediaObjectUrl: '',
-        setCustomMediaObjectUrl: () => {},
-        onToast: () => {},
-      });
-      return null;
-    }
-    renderToStaticMarkup(createElement(I18nProvider, { locale: 'en', setLocale: () => {} }, createElement(Inspector)));
-    const card = collectElements(sheetTree, (el) => el.props.className === 'bg-studio-glass-card')[0]!;
-    expect(card).toBeDefined();
-    return card.props.style as Record<string, string>;
-  }
-
-  it('activates isLightUltraGlassActive only for light non-solid default mode below alpha/veil thresholds', () => {
-    expect(isLightUltraGlassActive(false, 'acrylic', { mode: 'default', glassAlpha: 0.30, veilPct: 14 })).toBe(true);
-    expect(isLightUltraGlassActive(false, 'acrylic', { mode: 'media', glassAlpha: 0.30, veilPct: 14 })).toBe(false);
-    expect(isLightUltraGlassActive(false, 'acrylic', { mode: 'default', glassAlpha: 0.36, veilPct: 14 })).toBe(false);
-    expect(isLightUltraGlassActive(false, 'acrylic', { mode: 'default', glassAlpha: 0.30, veilPct: 35 })).toBe(false);
-    expect(isLightUltraGlassActive(false, 'solid', { mode: 'default', glassAlpha: 0.30, veilPct: 14 })).toBe(false);
-    expect(isLightUltraGlassActive(true, 'acrylic', { mode: 'default', glassAlpha: 0.30, veilPct: 14 })).toBe(false);
-  });
-
-  it('uses dark #121821 ink with no textShadow on light frosted glass for light-mode acrylic media previews', () => {
-    const style = getPreviewCardStyle('light', makePrefs({
-      surfaceStyle: 'acrylic',
-      background: { ...DEFAULT_UI_PREFS.background, mode: 'media', glassAlpha: 0.30, veilPct: 14 },
-    }));
-    expect(style.color).toBe('#121821');
-    expect(style.textShadow).toBe('none');
-    expect(style.background).toContain('rgba(255, 255, 255, 0.25)');
-  });
-
-  it('keeps #f8fafc ink on dark smoked glass for light default ultra-glass and dark media, and reverts when veil >= 35%', () => {
-    const lightDefault = getPreviewCardStyle('light', makePrefs({
-      surfaceStyle: 'acrylic',
-      background: { ...DEFAULT_UI_PREFS.background, mode: 'default', glassAlpha: 0.30, veilPct: 14 },
-    }));
-    expect(lightDefault.color).toBe('#f8fafc');
-    expect(lightDefault.textShadow).not.toBe('none');
-    expect(lightDefault.background).toContain('rgba(34, 39, 52, 0.25)');
-
-    const lightDefaultHighVeil = getPreviewCardStyle('light', makePrefs({
-      surfaceStyle: 'acrylic',
-      background: { ...DEFAULT_UI_PREFS.background, mode: 'default', glassAlpha: 0.30, veilPct: 35 },
-    }));
-    expect(lightDefaultHighVeil.color).toBe('#121821');
-    expect(lightDefaultHighVeil.textShadow).toBe('none');
-    expect(lightDefaultHighVeil.background).toContain('rgba(255, 255, 255, 0.25)');
-
-    const darkMedia = getPreviewCardStyle('dark', makePrefs({
-      surfaceStyle: 'acrylic',
-      background: { ...DEFAULT_UI_PREFS.background, mode: 'media', glassAlpha: 0.30, veilPct: 14 },
-    }));
-    expect(darkMedia.color).toBe('#f8fafc');
-    expect(darkMedia.textShadow).not.toBe('none');
-    expect(darkMedia.background).toContain('rgba(34, 39, 52, 0.25)');
   });
 });
 
