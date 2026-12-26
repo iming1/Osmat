@@ -433,7 +433,10 @@ pub fn run_desktop_host() {
     let is_self_test = opts.self_test_out.is_some() || opts.self_test_stdout;
 
     if opts.quit_running {
-        let _ = send_single_instance_command_with_ack_retry("QUIT");
+        if !single_instance::send_quit_once() {
+            eprintln!("Osmat 未确认退出，请检查运行中的会话和 Runner 状态。");
+            std::process::exit(2);
+        }
         return;
     }
 

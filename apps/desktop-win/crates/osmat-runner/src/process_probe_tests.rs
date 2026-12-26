@@ -133,3 +133,77 @@ fn keeps_other_errors_and_generic_json_occupied_and_genuine_status_reachable() {
     assert!(!status.port_occupied_by_other);
     assert_eq!(status.host_generation.as_deref(), Some("gen-7"));
 }
+
+#[test]
+fn quit_requires_idle_sessions_and_no_pending_approvals() {
+    let mut snapshot = serde_json::json!({
+        "type":"snapshot", "result":{
+            "sessions":[{"execution_state":"idle","current_turn_id":null},
+                        {"execution_state":"completed","current_turn_id":null}],
+            "pending_approvals":[]
+        }
+    });
+    assert!(super::snapshot_is_idle(&snapshot.to_string()));
+    for state in [
+        "running",
+        "awaiting_input",
+        "awaiting_permission",
+        "releasing_control",
+    ] {
+        snapshot["result"]["sessions"][1]["execution_state"] = state.into();
+        assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+    }
+    snapshot["result"]["sessions"][1]["execution_state"] = "idle".into();
+    snapshot["result"]["sessions"][1]["current_turn_id"] = "turn".into();
+    assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+    snapshot["result"]["sessions"] = serde_json::json!([]);
+    snapshot["result"]["pending_approvals"] = serde_json::json!([{}]);
+    assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+    assert!(!super::snapshot_is_idle(r#"{"type":"error"}"#));
+}
+
+#[test]
+fn quit_allows_detached_history_but_protects_uncertain_turns_and_questions() {
+    let mut snapshot = serde_json::json!({
+        "type":"snapshot", "result":{
+            "sessions":[{"execution_state":"unknown","control_connected":false,"current_turn_id":null}],
+            "pending_approvals":[]
+        }
+    });
+    assert!(super::snapshot_is_idle(&snapshot.to_string()));
+    snapshot["result"]["sessions"][0]["control_connected"] = true.into();
+    assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+    snapshot["result"]["sessions"][0]["execution_state"] = "idle".into();
+    snapshot["result"]["pending_questions"] = serde_json::json!([{}]);
+    assert!(!super::snapshot_is_idle(&snapshot.to_string()));
+}
+
+#[test]
+fn quit_checks_authenticated_snapshot_beyond_status_probe_size() {
+    use std::io::{BufRead, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("local-web.token"), "test-token\n").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        for state in ["running", "idle"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert!(headers[0].starts_with("GET /api/snapshot "));
+            assert!(headers.iter().any(|h| h.ends_with("test-token")));
+            let body = serde_json::json!({"type":"snapshot","result":{
+                "sessions":[{"workspace_path":"x".repeat(40000),"execution_state":"idle","current_turn_id":null},
+                            {"execution_state":state,"current_turn_id":null}],
+                "pending_approvals":[]
+            }});
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    assert!(!super::runner_allows_quit(port, dir.path()));
+    assert!(super::runner_allows_quit(port, dir.path()));
+    server.join().unwrap();
+}

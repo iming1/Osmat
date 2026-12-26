@@ -182,6 +182,14 @@ fn reap_managed_runner_locked() {
     reap_managed_child_and_cage(managed_runner_child(), runner_job_cage());
 }
 
+pub(super) fn allows_ipc_quit() -> bool {
+    is_managed_runner_alive().is_none()
+        || osmat_runner::process_probe::runner_allows_quit(
+            configured_runner_port(),
+            &osmat_runner_home_dir(),
+        )
+}
+
 pub fn stop_managed_runner() {
     APP_SHUTTING_DOWN.store(true, Ordering::SeqCst);
     RUNNER_STOP_REQUESTED.store(true, Ordering::SeqCst);

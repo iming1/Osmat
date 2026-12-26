@@ -399,3 +399,23 @@ fn bind_retry_returns_handed_off_when_handoff_succeeds() {
         "expected HandedOff when handoff succeeds, got {outcome:?}"
     );
 }
+
+#[test]
+fn busy_quit_preserves_listener_and_callback_until_idle() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let token = generate_instance_token();
+    let idle = Arc::new(AtomicBool::new(false));
+    let guard = idle.clone();
+    let server = SingleInstanceServer::start_with_quit_guard(listener, token.clone(), move || {
+        guard.load(Ordering::SeqCst)
+    });
+    let (tx, rx) = mpsc::channel();
+    server.attach_callbacks(|| {}, move || tx.send(()).unwrap());
+    assert!(send_authenticated_command_to_port(port, "QUIT", &token).is_none());
+    assert!(send_authenticated_command_to_port(port, "PING", &token).is_some());
+    assert!(rx.try_recv().is_err());
+    idle.store(true, Ordering::SeqCst);
+    assert!(send_authenticated_command_to_port(port, "QUIT", &token).is_some());
+    rx.recv_timeout(Duration::from_secs(1)).unwrap();
+}
