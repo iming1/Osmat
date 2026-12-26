@@ -37,6 +37,7 @@ import {
   runWithInFlightGetCoalescing,
 } from './agenthub-client-helpers.js';
 import { OSMAT_REUSED_SOCKET_ERROR_SYMBOL, requestViaFreshNodeHttp, resolveEnvProxyUrl } from './outbound-http.js';
+import { TailnetRouteTracker } from './agenthub-tailnet-router.js';
 import type { ProductStore } from './product-store.js';
 import { computeAgentHubAuthFingerprint } from './product-store-helpers.js';
 import { hasSameUrlOrigin } from './routes-v2.js';
@@ -64,7 +65,6 @@ const RETRYABLE_GATEWAY_STATUSES = new Set(
 const TAILNET_CONNECT_MS = 2_000;
 const TAILNET_SSE_FIRST_BYTE_MS = 2_000;
 const TAILNET_BODY_TIMEOUT_MS = 5_000;
-const TAILNET_RETRY_MS = 60_000;
 
 interface RemoteStreamResult {
   response: Response;
@@ -87,10 +87,8 @@ export class AgentHubGatewayClient {
   private readonly fetchImpl: typeof fetch;
   private readonly hasCustomFetch: boolean;
   private readonly inFlightGets = new Map<string, InFlightGetEntry>();
-  private readonly retryAt = new Map<string, number>();
-  private readonly probing = new Set<string>();
-  private readonly verifiedRoutes = new Set<string>();
   private accountEpoch = 0;
+  private readonly tailnetRoutes = new TailnetRouteTracker(() => this.accountEpoch);
   private loginSequence = 0;
   public get loginGeneration(): number { return this.loginSequence; }
   private sessionAbort = new AbortController();
@@ -111,50 +109,14 @@ export class AgentHubGatewayClient {
     prevAbort.abort(new DOMException('Account session changed', 'AbortError'));
     for (const entry of this.inFlightGets.values()) entry.controller.abort();
     this.inFlightGets.clear();
-    this.retryAt.clear();
-    this.verifiedRoutes.clear();
-    this.probing.clear();
-  }
-
-  private tryAcquireTailnetRoute(route: string, method: string): { allowed: boolean; releaseProbe: boolean } {
-    const retryUntil = this.retryAt.get(route);
-    if (retryUntil !== undefined) {
-      if (retryUntil > Date.now() || method !== 'GET' || this.probing.has(route)) {
-        return { allowed: false, releaseProbe: false };
-      }
-      this.probing.add(route);
-      return { allowed: true, releaseProbe: true };
-    }
-    if (!this.verifiedRoutes.has(route)) {
-      if (this.probing.has(route)) return { allowed: false, releaseProbe: false };
-      if (method === 'GET') {
-        this.probing.add(route);
-        return { allowed: true, releaseProbe: true };
-      }
-    }
-    return { allowed: true, releaseProbe: false };
-  }
-
-  private markTailnetHealthy(route: string, epoch: number): void {
-    if (epoch !== this.accountEpoch) return;
-    this.retryAt.delete(route);
-    this.verifiedRoutes.add(route);
-  }
-
-  private markTailnetCooldown(route: string, epoch: number): void {
-    if (epoch !== this.accountEpoch) return;
-    this.verifiedRoutes.delete(route);
-    this.retryAt.set(route, Date.now() + TAILNET_RETRY_MS);
+    this.tailnetRoutes.clear();
   }
 
   private hasActiveTailnetProbe(baseUrl: string): boolean {
-    if (this.probing.size === 0 || !this.boundRoutes) return false;
-    const authFingerprint = this.getStatusSummary().authFingerprint;
-    for (const raw of this.boundRoutes(baseUrl, authFingerprint)) {
-      const route = tailnetOrigin(raw);
-      if (route && route !== baseUrl && this.probing.has(route)) return true;
-    }
-    return false;
+    if (!this.boundRoutes) return false;
+    return this.tailnetRoutes.hasActiveProbe(baseUrl, () =>
+      this.boundRoutes?.(baseUrl, this.getStatusSummary().authFingerprint),
+    );
   }
 
   private fail(status: number, code: string, message: string, extra?: Record<string, unknown>): AgentHubProxyResponse {
@@ -217,7 +179,7 @@ export class AgentHubGatewayClient {
     const routes = new Set(this.boundRoutes?.(base, authFingerprint).map(tailnetOrigin));
     for (const route of routes) {
       if (!route || route === base) continue;
-      const gate = this.tryAcquireTailnetRoute(route, request.method);
+      const gate = this.tailnetRoutes.tryAcquire(route, request.method);
       if (!gate.allowed) continue;
       const headers = { ...request.headers };
       delete headers['CF-Access-Client-Id'];
@@ -243,27 +205,30 @@ export class AgentHubGatewayClient {
         }
         headersReceived = true;
         clearTimeout(timer);
-        if (request.method === 'GET' && RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
-          void response.body?.cancel().catch(() => undefined);
-          this.markTailnetCooldown(route, epoch);
-          continue;
+        if (RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
+          this.tailnetRoutes.markCooldown(route, epoch);
+          if (request.method === 'GET') {
+            void response.body?.cancel().catch(() => undefined);
+            continue;
+          }
+          return { response, tailnetRoute: route };
         }
         if (request.isSse && response.ok) {
           if (!response.body) {
-            this.markTailnetCooldown(route, epoch);
+            this.tailnetRoutes.markCooldown(route, epoch);
             continue;
           }
           timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway SSE first-byte timeout', 'TimeoutError')), TAILNET_SSE_FIRST_BYTE_MS);
           timer.unref?.();
           const first = await readFirstStreamChunkWithSignal(response.body, routeSignal);
           if (!first) {
-            this.markTailnetCooldown(route, epoch);
+            this.tailnetRoutes.markCooldown(route, epoch);
             continue;
           }
-          this.markTailnetHealthy(route, epoch);
+          this.tailnetRoutes.markHealthy(route, epoch);
           return { response, tailnetRoute: route, reader: first.reader, firstChunk: first.firstChunk };
         }
-        this.markTailnetHealthy(route, epoch);
+        this.tailnetRoutes.markHealthy(route, epoch);
         return { response, tailnetRoute: route };
       } catch (err) {
         if (request.signal.aborted) throw err;
@@ -271,11 +236,11 @@ export class AgentHubGatewayClient {
           ? isRetryableBodyError(err, routeAbort.signal.aborted)
           : (routeAbort.signal.aborted || describeGatewayFetchError(err).retryable);
         if (!retryable) throw err;
-        this.markTailnetCooldown(route, epoch);
+        this.tailnetRoutes.markCooldown(route, epoch);
         if (request.method !== 'GET') throw err;
       } finally {
         clearTimeout(timer);
-        if (gate.releaseProbe && epoch === this.accountEpoch) this.probing.delete(route);
+        if (gate.releaseProbe) this.tailnetRoutes.releaseProbe(route, epoch);
       }
     }
     const response = await this.sendUpstream({ ...request, url: base + path });
@@ -303,7 +268,7 @@ export class AgentHubGatewayClient {
 
     for (const route of routes) {
       if (!route || route === base) continue;
-      const gate = this.tryAcquireTailnetRoute(route, request.method);
+      const gate = this.tailnetRoutes.tryAcquire(route, request.method);
       if (!gate.allowed) continue;
       const headers = { ...request.headers };
       delete headers['CF-Access-Client-Id'];
@@ -320,12 +285,13 @@ export class AgentHubGatewayClient {
         if (timer) { clearTimeout(timer); timer = undefined; }
         if (response.status >= 300 && response.status < 400) {
           void response.body?.cancel().catch(() => undefined);
-          this.markTailnetHealthy(route, epoch);
+          this.tailnetRoutes.markHealthy(route, epoch);
           return { ok: response.ok, status: response.status, retryAfter: null, text: '' };
         }
-        if (isGet && RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
+        const isRetryableGatewayStatus = RETRYABLE_GATEWAY_STATUSES.has(response.status);
+        if (isGet && isRetryableGatewayStatus) {
           void response.body?.cancel().catch(() => undefined);
-          this.markTailnetCooldown(route, epoch);
+          this.tailnetRoutes.markCooldown(route, epoch);
           return null;
         }
         if (routeAbort) {
@@ -335,7 +301,11 @@ export class AgentHubGatewayClient {
         const isAuthError = response.status === 401 || response.status === 403;
         try {
           const text = await readResponseTextWithSignal(response, routeSignal);
-          this.markTailnetHealthy(route, epoch);
+          if (isRetryableGatewayStatus) {
+            this.tailnetRoutes.markCooldown(route, epoch);
+          } else {
+            this.tailnetRoutes.markHealthy(route, epoch);
+          }
           return { ok: response.ok, status: response.status, retryAfter: isAuthError ? null : response.headers.get('retry-after'), text };
         } catch (err) {
           void response.body?.cancel().catch(() => undefined);
@@ -373,11 +343,11 @@ export class AgentHubGatewayClient {
           ? isRetryableBodyError(err, routeAborted)
           : (routeAborted || describeGatewayFetchError(err).retryable);
         if (!retryable) throw err;
-        this.markTailnetCooldown(route, epoch);
+        this.tailnetRoutes.markCooldown(route, epoch);
         if (!isGet || (overallTimeout.aborted && !routeAborted)) throw err;
       } finally {
         if (timer) clearTimeout(timer);
-        if (gate.releaseProbe && epoch === this.accountEpoch) this.probing.delete(route);
+        if (gate.releaseProbe) this.tailnetRoutes.releaseProbe(route, epoch);
       }
     }
 
@@ -767,7 +737,7 @@ export class AgentHubGatewayClient {
         }
       } catch (streamErr) {
         if (tailnetRoute && !abort.signal.aborted && !res.writableEnded && isRetryableBodyError(streamErr, false)) {
-          this.markTailnetCooldown(tailnetRoute, sessionEpoch);
+          this.tailnetRoutes.markCooldown(tailnetRoute, sessionEpoch);
         }
         throw streamErr;
       } finally {
