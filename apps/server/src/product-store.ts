@@ -228,9 +228,10 @@ export class ProductStore {
     if (!current.has(cleanTool)) {
       current.add(cleanTool);
       meta.allowedTools = Array.from(current);
+      meta.updatedAt = new Date().toISOString();
       const hot = this.hotSessions.get(cleanId);
-      if (hot) hot.allowedTools = [...meta.allowedTools];
-      if (this.sqlite) this.sqlite.scheduleUpdateAllowedTools(cleanId, meta.allowedTools);
+      if (hot) Object.assign(hot, { allowedTools: [...meta.allowedTools], updatedAt: meta.updatedAt });
+      if (this.sqlite) this.sqlite.scheduleUpdateAllowedTools(cleanId, meta.allowedTools, meta.updatedAt);
       else this.writer?.markSessionDirty(cleanId);
       this.bumpSessionRevision(cleanId);
     }

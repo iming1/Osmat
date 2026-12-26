@@ -271,9 +271,21 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     if (delivered.ok && delivered.filename) pushToast(m.toastSessionExported(delivered.filename));
   }, [gatewayScopeSeqRef, sessionsRef, pushToast]);
 
+  const applySessionPatch = useCallback(
+    (
+      id: string,
+      updated: PersistentChatSession,
+      fields?: Partial<Omit<PersistentChatSession, 'sessionId' | 'entries'>>,
+    ) => {
+      setSessions((prev) => applyConfirmedSessionPatch(prev, id, updated, fields ? { fields } : undefined));
+    },
+    [setSessions],
+  );
+
   return {
     createNewSession,
     renameSession,
+    applySessionPatch,
     togglePinSession,
     archiveSession,
     deleteSession,

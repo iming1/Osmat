@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复流式运行中撤销或授予本会话免确认工具（`allowedTools`）在引导刷新后回弹的问题：`PromptSkillsMemoryPage` 在 `updateProductSession` 确认后立即写入当前会话状态，`mergeBootstrapSessionsPreservingEntries` 在保留流式 `entries` 的同时按时间戳单调合并 `allowedTools` 并在空闲态比对 `allowedTools`（统一 `undefined` 与 `[]`），服务端 `allowToolInSession` 同步推进 `updatedAt`；同步将 `.session-allowed-tool-remove` 按钮热区放大至桌面 `>= 24x24px`、移动端/粗指针 `>= 44x44px`（无新增 `!important`）。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

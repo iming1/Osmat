@@ -180,6 +180,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
         );
         return;
       }
+      store.applySessionPatch?.(sid, updated, { allowedTools: updated.allowedTools ?? nextAllowed });
       store.pushToast(
         targetTool
           ? (isEn ? `Revoked session approval for ${targetTool}` : `已撤销 ${targetTool} 的本会话免确认`)
