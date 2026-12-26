@@ -492,19 +492,18 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
         {showContext && <AgentHubControlStrip control={control} canRelease={canRelease} canAcquire={canTakeoverIdleCodex}
           busy={cmdBusy} statusNote={slimStatusNote} workspace={readableWsPath} isEn={isEn}
           connected={agentHub.streamState === 'connected' || !!localOnline} offline={!agentHub.browserOnline || !session.online} />}
+        <AgentHubSwarmPanel
+          agentHub={agentHub}
+          session={session}
+          runner={resolvedRunner}
+          isRemoteRunning={isRemoteRunning}
+          isEn={isEn}
+        />
         <RemoteLinkContext.Provider value={remoteLinks}>
         <div ref={scrollRef} className="remote-scroll-area ah-stage-scroll" onScroll={onScroll}>
           {findInChatOpen ? <TimelineFindBar {...find.findBarProps} /> : null}
           <div ref={stageInnerRef} className="ah-stage-inner" id="osmat-stage-heading" tabIndex={-1} role="region" aria-label={readableWsPath}>
             <div role="status" aria-live="polite" aria-atomic="true" className="visually-hidden">{find.announcedFindStatus}</div>
-            <AgentHubSwarmPanel
-              agentHub={agentHub}
-              session={session}
-              runner={resolvedRunner}
-              isRemoteRunning={isRemoteRunning}
-              isEn={isEn}
-            />
-
             {turns.length === 0 ? (
               isRenderingEmpty ? (
                 <div className="ah-rendering-stage" role="status" aria-busy="true">

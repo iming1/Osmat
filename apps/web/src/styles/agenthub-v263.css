@@ -94,6 +94,7 @@
   font-size: 12.5px;
 }
 .ah-sb-search-box input::placeholder { color: var(--remote-muted); }
+.ah-sb-search-box input::-webkit-search-cancel-button { appearance: none; }
 
 .ah-sb-attention-strip {
   flex-shrink: 0;
@@ -656,22 +657,33 @@
   color: var(--cds-clay-ink);
   font-weight: 500;
 }
-.ah-tree-sub-toggle {
-  display: inline-flex;
+.ah-tree-cluster, .ah-tree-sub-toggle {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 9px;
+  text-align: left;
+  font: inherit;
   border: 0;
-  border-radius: 6px;
+  border-radius: 9px;
   background: transparent;
   color: var(--remote-secondary);
   cursor: pointer;
-  flex-shrink: 0;
 }
-.ah-tree-sub-toggle:hover { background: var(--remote-hover); color: var(--remote-ink); }
-.ah-tree-sub-caret { transition: transform 0.14s ease; }
-.ah-tree-sub-toggle.is-open .ah-tree-sub-caret { transform: rotate(90deg); }
+.ah-tree-cluster { min-height: 50px; }
+.ah-tree-cluster .ah-tree-meta { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ah-tree-cluster.has-selected-child { background: var(--remote-selected); }
+.ah-tree-sub-toggle {
+  width: calc(100% - 26px);
+  margin-left: 26px;
+  font-size: 12px;
+  color: var(--cds-clay-ink);
+}
+.ah-tree-cluster:hover, .ah-tree-sub-toggle:hover { background: var(--remote-hover); color: var(--remote-ink); }
+.ah-tree-sub-caret { margin-left: auto; flex: none; transition: transform 0.14s ease; }
+.is-open > .ah-tree-sub-caret { transform: rotate(90deg); }
 .ah-tree-sublist {
   display: flex;
   flex-direction: column;
@@ -714,12 +726,17 @@
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.ah-tree-subtitle, .ah-tree-sublist .ah-tree-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ah-tree-submeta { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 @media (pointer: coarse) {
   .ah-tree-copy-btn { width: 34px; height: 34px; opacity: 1; }
   .ah-tree-row-main { min-height: 34px; }
-  .ah-tree-sub-toggle { width: 34px; height: 34px; }
-  .ah-tree-subrow { min-height: 36px; }
+  .ah-tree-sub-toggle, .ah-tree-subrow { min-height: 44px; }
 }

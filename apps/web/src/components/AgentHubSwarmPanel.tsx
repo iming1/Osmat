@@ -12,6 +12,7 @@ import {
 } from '../lib/agenthubRemoteClient';
 import { formatShortModelLabel, normalizeAgentProviderId } from '../lib/agenthubSessionTree';
 import { canonicalSubagentLookupKeys, resolveRemoteSubagentFamily } from '../lib/agenthubSubagentTree';
+import { subagentLabels } from '../lib/agenthubSubagentHelpers';
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
@@ -95,7 +96,6 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
   const [openingId, setOpeningId] = useState<string | null>(null);
   const reqSeqRef = useRef<number>(0);
   const abortRef = useRef<AbortController | null>(null);
-  const userToggledRef = useRef<boolean>(false);
 
   const fetchSwarm = useCallback(async () => {
     if (!isAntigravity || !isLocalHostRunner || !lookupId) {
@@ -115,16 +115,12 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
       if (seq !== reqSeqRef.current) return;
       const next = body.swarm ?? null;
       setSwarm(next);
-      if (next && next.activeCount > 0 && !userToggledRef.current) {
-        setExpanded(true);
-      }
     } catch {
       /* read-only optional swarm panel */
     }
   }, [isAntigravity, isLocalHostRunner, lookupId]);
 
   useEffect(() => {
-    userToggledRef.current = false;
     setSwarm(null);
     setExpanded(false);
     void fetchSwarm();
@@ -204,36 +200,44 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
     const recentBoard = swarm.board.slice(-10).reverse();
     return (
       <section className="ah-swarm-panel" aria-label={isEn ? 'Antigravity Swarm' : 'Antigravity Swarm 协同'}>
-        <button
-          type="button"
-          className="ah-swarm-head"
-          aria-expanded={expanded}
-          onClick={() => {
-            userToggledRef.current = true;
-            setExpanded((prev) => !prev);
-          }}
-        >
-          <span className="ah-swarm-head-left">
-            <IconSwarm size={14} className="ah-swarm-icon" />
-            <strong className="ah-swarm-title">{swarm.title || 'Antigravity Swarm'}</strong>
-            <span className={`ah-swarm-pill${swarm.activeCount > 0 ? ' is-live' : ''}`}>
-              {swarm.activeCount > 0
-                ? (isEn ? `${swarm.activeCount} active` : `${swarm.activeCount} 运行中`)
-                : (isEn ? `${swarm.members.length} members` : `${swarm.members.length} 成员`)}
-            </span>
-            {swarm.isCurrentWorker && swarm.currentMemberName ? (
-              <span className="ah-swarm-pill is-role">@{swarm.currentMemberName}</span>
-            ) : null}
-          </span>
-          <span className="ah-swarm-head-right">
-            {swarm.totalBoardCount > 0 ? (
-              <span className="ah-swarm-meta tabular">
-                {isEn ? `${swarm.totalBoardCount} posts` : `任务板 ${swarm.totalBoardCount}`}
+        <div className="ah-swarm-head-row">
+          <button
+            type="button"
+            className="ah-swarm-head"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(prev => !prev)}
+          >
+            <span className="ah-swarm-head-left">
+              <IconSwarm size={14} className="ah-swarm-icon" />
+              <strong className="ah-swarm-title">
+                {swarm.isCurrentWorker && swarm.currentMemberName ? `@${swarm.currentMemberName}` : swarm.title || 'Antigravity Swarm'}
+              </strong>
+              <span className={`ah-swarm-pill${swarm.activeCount > 0 ? ' is-live' : ''}`}>
+                {swarm.activeCount > 0
+                  ? (isEn ? `${swarm.activeCount} active` : `${swarm.activeCount} 运行中`)
+                  : (isEn ? `${swarm.members.length} members` : `${swarm.members.length} 成员`)}
               </span>
-            ) : null}
-            <IconChevronRight size={13} className={`ah-swarm-caret${expanded ? ' is-open' : ''}`} />
-          </span>
-        </button>
+            </span>
+            <span className="ah-swarm-head-right">
+              {!swarm.isCurrentWorker && swarm.totalBoardCount > 0 ? (
+                <span className="ah-swarm-meta tabular">
+                  {isEn ? `${swarm.totalBoardCount} posts` : `任务板 ${swarm.totalBoardCount}`}
+                </span>
+              ) : null}
+              <IconChevronRight size={13} className={`ah-swarm-caret${expanded ? ' is-open' : ''}`} />
+            </span>
+          </button>
+          {swarm.isCurrentWorker && swarm.coordinatorConversationId ? (
+            <button
+              type="button"
+              className="ah-swarm-back-btn"
+              disabled={openingId === stripAgentPrefix(swarm.coordinatorConversationId)}
+              onClick={() => void openLinkedConversation(swarm.coordinatorConversationId, swarm.title || 'Coordinator')}
+            >
+              {isEn ? 'Back to coordinator' : '返回主会话'}
+            </button>
+          ) : null}
+        </div>
 
         {expanded ? (
           <div className="ah-swarm-body">
@@ -241,19 +245,6 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
               <div className="ah-swarm-goal">
                 {swarm.goalTitle ? <strong>{swarm.goalTitle}</strong> : null}
                 {swarm.goalLine ? <p>{swarm.goalLine}</p> : null}
-              </div>
-            ) : null}
-
-            {swarm.isCurrentWorker && swarm.coordinatorConversationId ? (
-              <div className="ah-swarm-return-bar">
-                <button
-                  type="button"
-                  className="ah-swarm-back-btn"
-                  disabled={openingId === stripAgentPrefix(swarm.coordinatorConversationId)}
-                  onClick={() => void openLinkedConversation(swarm.coordinatorConversationId, swarm.title || 'Coordinator')}
-                >
-                  {isEn ? 'Back to coordinator' : '返回主会话'}
-                </button>
               </div>
             ) : null}
 
@@ -318,7 +309,7 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
   }
 
   const activeFamily = family!;
-  const isFamilyExpanded = userToggledRef.current ? expanded : (expanded || activeFamily.isViewingSubagent);
+  const labels = subagentLabels(activeFamily.subagents);
   const activeSubKeys = new Set(canonicalSubagentLookupKeys(session.runnerId, session.providerSessionId, session.agent));
   return (
     <section className="ah-swarm-panel" aria-label={isEn ? 'Subagents' : '子代理会话'}>
@@ -326,11 +317,8 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
         <button
           type="button"
           className="ah-swarm-head"
-          aria-expanded={isFamilyExpanded}
-          onClick={() => {
-            userToggledRef.current = true;
-            setExpanded(!isFamilyExpanded);
-          }}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(prev => !prev)}
         >
           <span className="ah-swarm-head-left">
             <IconSwarm size={14} className="ah-swarm-icon" />
@@ -345,7 +333,7 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
                 : activeFamily.subagents.length}
             </span>
           </span>
-          <IconChevronRight size={13} className={`ah-swarm-caret${isFamilyExpanded ? ' is-open' : ''}`} />
+          <IconChevronRight size={13} className={`ah-swarm-caret${expanded ? ' is-open' : ''}`} />
         </button>
         {activeFamily.isViewingSubagent ? (
           <button
@@ -364,10 +352,10 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
           </button>
         ) : null}
       </div>
-      {isFamilyExpanded ? (
+      {expanded ? (
         <div className="ah-swarm-body">
           <div className="ah-swarm-members">
-            {activeFamily.subagents.map((sub) => {
+            {activeFamily.subagents.map((sub, index) => {
               const normCid = stripAgentPrefix(sub.providerSessionId);
               const isSelf = canonicalSubagentLookupKeys(session.runnerId, sub.providerSessionId, activeFamily.parentProvider, sub.rawId)
                 .some((k) => activeSubKeys.has(k));
@@ -390,7 +378,7 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
                 >
                   <span className="ah-swarm-member-top">
                     <span className={`ah-swarm-dot ${dotClass}`} aria-hidden="true" />
-                    <span className="ah-swarm-member-name">{sub.title}</span>
+                    <span className="ah-swarm-member-name" title={sub.title}>{labels[index]}</span>
                     <span className="ah-swarm-member-role">{roleText}</span>
                   </span>
                   <span className="ah-swarm-member-sub">

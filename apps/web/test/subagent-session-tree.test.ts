@@ -146,6 +146,7 @@ describe('Subagent session tree nesting & swarm navigation', () => {
     // Pending count on bound child bubbles up to parent so approval is never hidden
     expect(parentItem.pendingCount).toBe(2);
     expect(parentItem.status.dotClass).toBe('waiting');
+    expect(parentItem.ownActivity?.pendingCount).toBe(0);
   });
 
   it('nests Codex UUID and Claude claude_sub_<parent>__<id> subagents while keeping local branched sessions separate', () => {
@@ -405,11 +406,12 @@ describe('Subagent session tree nesting & swarm navigation', () => {
     expect(html).toContain('has-selected-child');
     expect(html).toContain('ah-tree-sublist');
     expect(html).toContain('2 子代理 · 1 运行中');
+    expect(html).not.toContain('turn-progress-indicator');
     expect(html).toContain('Check SQLite WAL');
     expect(html.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
-  it('renders AgentHubSwarmPanel with back-to-parent and sibling status on mobile remote runner', () => {
+  it('keeps parent navigation visible with the sibling list collapsed on mobile', () => {
     const parentCand: RemoteDiscoveryCandidate = {
       providerSessionId: 'antigravity_parent-m',
       workspacePath: 'ws-repo-0123456789abcdef',
@@ -435,6 +437,8 @@ describe('Subagent session tree nesting & swarm navigation', () => {
     expect(family!.isViewingSubagent).toBe(true);
     expect(family!.parentTitle).toBe('Mobile Swarm Root');
     expect(family!.runningCount).toBe(1);
+    expect(family!.subagents.map(member => member.title)).toEqual(['Worker Alpha', 'Worker Beta']);
+    expect(family!.activeSubagentId).toBe('antigravity_w1');
 
     const stubHub = {
       runners: [runner],
@@ -455,10 +459,9 @@ describe('Subagent session tree nesting & swarm navigation', () => {
 
     expect(html).toContain('返回主会话');
     expect(html).toContain('Mobile Swarm Root');
-    expect(html).toContain('Worker Alpha');
-    expect(html).toContain('Worker Beta');
+    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('1/2 运行中');
-    expect(html).toContain('is-current');
+    expect(html).not.toContain('ah-swarm-body');
   });
 
   it('parses wire DiscoverySubagent fields, propagates status diffs, and preserves subagents on merge', () => {

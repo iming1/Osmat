@@ -236,9 +236,18 @@ async function runScenario(cdp, baseUrl, spec, failures) {
         if (performance.getEntriesByType('resource').some(entry => entry.name.endsWith(discovery))) break;
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
-      document.querySelector('dialog.local-int-dialog[open] .remote-search-clear')?.click();
+      const selector = 'dialog.local-int-dialog[open]';
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const close = document.querySelector(selector + ' .remote-search-clear');
+        if (close) {
+          close.click();
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      for (let attempt = 0; attempt < 20 && document.querySelector(selector); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
     })()`);
     await delay(180);
 

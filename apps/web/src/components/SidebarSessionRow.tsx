@@ -1,14 +1,16 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { AgentHubSidebarItem, AgentHubSidebarSubItem } from '../lib/agenthubSessionTree';
-import { conversationSelectionKey, type Conversation } from '../lib/conversationList';
+import { conversationSelectionKey, type ClusterGroup, type Conversation } from '../lib/conversationList';
+import { subagentLabels } from '../lib/agenthubSubagentHelpers';
 import type { SessionExportAction } from '../lib/sessionExport';
 import { AgentHubBrandIcon } from './AgentHubBrandIcon';
-import { IconCheck, IconChevronRight } from './Icons';
+import { IconCheck, IconChevronRight, IconSwarm } from './Icons';
 import { LocalSessionActions, SessionRenameInput, type LocalSessionStoreActions } from './LocalSessionActions';
 import { RemoteSessionRowMenu } from './SessionExportMenu';
 
 export interface SidebarSessionRowProps {
   item: Conversation;
+  taskLabel?: string;
   isSelected: boolean;
   isChecked: boolean;
   reconnecting: boolean;
@@ -32,8 +34,51 @@ export interface SidebarSessionRowProps {
   onCloseRename: () => void;
 }
 
+function taskCounts(items: readonly Pick<AgentHubSidebarItem, 'status'>[], isEn: boolean) {
+  const running = items.filter(c => c.status.dotClass === 'running').length;
+  const waiting = items.filter(c => c.status.dotClass === 'waiting').length;
+  return [
+    running && (isEn ? `${running} live` : `${running} 运行中`),
+    waiting && (isEn ? `${waiting} waiting` : `${waiting} 待处理`),
+  ].filter(Boolean).join(' · ');
+}
+
+export function SidebarClusterRow({ group, selected, expanded, isEn, showDevice, onToggle, renderRow }: {
+  group: ClusterGroup;
+  selected?: AgentHubSidebarItem;
+  expanded: boolean;
+  isEn: boolean;
+  showDevice: boolean;
+  onToggle: (key: string, open: boolean) => void;
+  renderRow: (member: AgentHubSidebarItem, label: string) => ReactNode;
+}) {
+  const first = group.members[0]!;
+  const labels = subagentLabels(group.members);
+  const activity = taskCounts(group.members, isEn);
+  const location = [showDevice && first.runnerLabel, first.workspaceLeaf].filter(Boolean).join(' · ');
+  return (
+    <div className="ah-tree-slot">
+      <button type="button" aria-expanded={expanded} onClick={() => onToggle(group.key, !expanded)}
+        className={`ah-tree-cluster${expanded ? ' is-open' : ''}${selected ? ' has-selected-child' : ''}`}>
+        <span className="ah-tree-lead"><IconSwarm size={16} /></span>
+        <span className="ah-tree-copy">
+          <span className="ah-tree-title">{isEn ? 'Cluster tasks' : '并行任务 · Cluster'} ({group.members.length})</span>
+          <span className="ah-tree-meta">{activity || (selected ? labels[group.members.indexOf(selected)] : location)}</span>
+        </span>
+        <IconChevronRight size={15} className="ah-tree-sub-caret" />
+      </button>
+      {expanded && (
+        <div className="ah-tree-sublist" role="group" aria-label="Cluster">
+          {group.members.map((member, index) => renderRow(member, labels[index]!))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const SidebarSessionRow = memo(function SidebarSessionRow({
   item,
+  taskLabel,
   isSelected,
   isChecked,
   reconnecting,
@@ -56,25 +101,24 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
   onStartRename,
   onCloseRename,
 }: SidebarSessionRowProps) {
-  const isRunning = !showArchived && !reconnecting && item.status.dotClass === 'running';
-  const isLiveItem = !showArchived && (item.status.dotClass === 'running' || item.status.dotClass === 'waiting');
+  const { status, pendingCount } = item.kind === 'local' || batchMode ? item : item.ownActivity ?? item;
+  const isRunning = !showArchived && !reconnecting && status.dotClass === 'running';
+  const isLiveItem = !showArchived && (status.dotClass === 'running' || status.dotClass === 'waiting');
   const pinned = item.kind === 'local' && item.session.pinned;
   const childItems = item.kind !== 'local' ? (item.childItems ?? []) : [];
   const hasChildren = childItems.length > 0;
-  const runningChildCount = hasChildren
-    ? childItems.filter((c) => c.status.dotClass === 'running' || c.status.dotClass === 'waiting').length
-    : 0;
+  const activity = hasChildren && !showArchived ? taskCounts(childItems, isEn) : '';
+  const childLabels = isExpanded && hasChildren ? subagentLabels(childItems) : [];
   const hasSelectedChild = Boolean(selectedChildKey);
   const showMetaRow = pinned || reconnecting ||
-    item.status.badgeKind === 'waiting' ||
-    item.status.badgeKind === 'reconnecting' ||
-    showDeviceTagOnRow ||
-    hasChildren;
+    status.badgeKind === 'waiting' ||
+    status.badgeKind === 'reconnecting' ||
+    (showDeviceTagOnRow && !taskLabel);
 
   return (
     <div className="ah-tree-slot">
       <div
-        className={`ah-tree-row${isSelected ? ' selected' : ''}${hasSelectedChild && !isSelected ? ' has-selected-child' : ''}${isChecked ? ' is-batch-checked' : ''}${isLiveItem ? ' is-live-active' : ''}${item.pendingCount > 0 ? ' has-pending' : ''}`}
+        className={`ah-tree-row${isSelected ? ' selected' : ''}${hasSelectedChild && !isSelected ? ' has-selected-child' : ''}${isChecked ? ' is-batch-checked' : ''}${isLiveItem ? ' is-live-active' : ''}${pendingCount > 0 ? ' has-pending' : ''}`}
       >
         {item.kind === 'local' && isRenaming ? (
           <SessionRenameInput session={item.session} store={localActions} onClose={onCloseRename} />
@@ -96,6 +140,8 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
               <span className={`ah-tree-check${isChecked ? ' is-checked' : ''}`} aria-hidden="true">
                 {isChecked ? <IconCheck size={11} /> : null}
               </span>
+            ) : taskLabel ? (
+              <span className={`ah-tree-subdot is-${status.dotClass}`} aria-hidden="true" />
             ) : (
               <span className="ah-tree-lead" aria-hidden="true">
                 <AgentHubBrandIcon agent={item.agent} size={15} />
@@ -107,31 +153,24 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
                 className={`ah-tree-title${isRunning ? ' is-running-shimmer' : ''}`}
                 title={`${item.title}${item.workspacePath ? ` · ${item.workspacePath}` : ''}`}
               >
-                {item.title}
+                {taskLabel || item.title}
               </span>
               {showMetaRow ? (
                 <span className="ah-tree-meta">
                   {pinned ? <span className="ah-tree-tag">{filterPinnedLabel}</span> : null}
-                  {item.status.badgeKind === 'waiting' ? (
-                    <span className="ah-tree-badge is-waiting">{item.status.badgeLabel}</span>
-                  ) : reconnecting || item.status.badgeKind === 'reconnecting' ? (
-                    <span className="ah-tree-badge is-reconnecting">{reconnecting ? (isEn ? 'Reconnecting' : '重连中') : item.status.badgeLabel}</span>
+                  {status.badgeKind === 'waiting' ? (
+                    <span className="ah-tree-badge is-waiting">{status.badgeLabel}</span>
+                  ) : reconnecting || status.badgeKind === 'reconnecting' ? (
+                    <span className="ah-tree-badge is-reconnecting">{reconnecting ? (isEn ? 'Reconnecting' : '重连中') : status.badgeLabel}</span>
                   ) : null}
-                  {showDeviceTagOnRow ? (
+                  {showDeviceTagOnRow && !taskLabel ? (
                     <span className="ah-tree-tag">{item.runnerLabel}</span>
-                  ) : null}
-                  {hasChildren ? (
-                    <span className={`ah-tree-tag tabular${runningChildCount > 0 ? ' is-sub-live' : ''}`}>
-                      {runningChildCount > 0
-                        ? (isEn ? `${childItems.length} sub · ${runningChildCount} live` : `${childItems.length} 子代理 · ${runningChildCount} 运行中`)
-                        : (isEn ? `${childItems.length} subagents` : `${childItems.length} 子代理`)}
-                    </span>
                   ) : null}
                 </span>
               ) : null}
             </span>
             {isRunning && (
-              <span className="turn-progress-indicator" role="img" aria-label={item.status.badgeLabel} title={item.status.badgeLabel} />
+              <span className="turn-progress-indicator" role="img" aria-label={status.badgeLabel} title={status.badgeLabel} />
             )}
           </button>
         )}
@@ -140,26 +179,9 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
           <LocalSessionActions session={item.session} store={localActions} onRename={() => onStartRename(item.session.sessionId)} />
         ) : !batchMode && item.kind !== 'local' ? (
           <div className="ah-tree-trailing">
-            {hasChildren && onToggleExpand ? (
-              <button
-                type="button"
-                className={`ah-tree-sub-toggle${isExpanded ? ' is-open' : ''}`}
-                aria-expanded={isExpanded}
-                aria-label={isExpanded
-                  ? (isEn ? `Collapse ${childItems.length} subagents` : `收起 ${childItems.length} 个子代理`)
-                  : (isEn ? `Expand ${childItems.length} subagents` : `展开 ${childItems.length} 个子代理`)}
-                title={isExpanded ? (isEn ? 'Collapse subagents' : '收起子代理') : (isEn ? 'Expand subagents' : '展开子代理')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleExpand(conversationSelectionKey(item), !isExpanded);
-                }}
-              >
-                <IconChevronRight size={12} className="ah-tree-sub-caret" />
-              </button>
-            ) : null}
-            {item.pendingCount > 0 ? (
+            {pendingCount > 0 ? (
               <span className="ah-tree-pending-dot tabular" title={isEn ? 'Needs attention' : '待处理'}>
-                {item.pendingCount}
+                {pendingCount}
               </span>
             ) : null}
             <RemoteSessionRowMenu
@@ -172,9 +194,18 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
         ) : null}
       </div>
 
+      {hasChildren && onToggleExpand && !batchMode && (
+        <button type="button" className={`ah-tree-sub-toggle${isExpanded ? ' is-open' : ''}`}
+          aria-expanded={isExpanded}
+          onClick={() => onToggleExpand(conversationSelectionKey(item), !isExpanded)}>
+          <IconSwarm size={15} />
+          <span>{[isEn ? `${childItems.length} subagents` : `${childItems.length} 子代理`, activity].filter(Boolean).join(' · ')}</span>
+          <IconChevronRight size={14} className="ah-tree-sub-caret" />
+        </button>
+      )}
       {hasChildren && isExpanded && !batchMode ? (
         <div className="ah-tree-sublist" role="group" aria-label={isEn ? 'Subagent tasks' : '子代理任务'}>
-          {childItems.map((sub) => {
+          {childItems.map((sub, index) => {
             const subSelected = selectedChildKey === sub.key;
             const subRunning = !showArchived && sub.status.dotClass === 'running';
             const subWaiting = !showArchived && sub.status.dotClass === 'waiting';
@@ -191,7 +222,7 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
                 <span className={`ah-tree-subdot is-${sub.status.dotClass}`} aria-hidden="true" />
                 <span className="ah-tree-subcopy">
                   <span className={`ah-tree-subtitle${subRunning ? ' is-running-shimmer' : ''}`}>
-                    {sub.title}
+                    {childLabels[index]}
                   </span>
                   {sub.kindLabel || sub.status.badgeKind === 'waiting' || subRunning ? (
                     <span className="ah-tree-submeta">

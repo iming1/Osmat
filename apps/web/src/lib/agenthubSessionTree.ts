@@ -64,6 +64,7 @@ export interface AgentHubSidebarItem {
   canOpen: boolean;
   pendingCount: number;
   status: SessionLiveStatus;
+  ownActivity?: { status: SessionLiveStatus; pendingCount: number };
   subagents: RemoteSubagentInfo[];
   childItems?: AgentHubSidebarSubItem[];
   boundSession?: RemoteSessionInfo;
@@ -499,6 +500,7 @@ export function enrichSessionsWithRunners(
         ? cand.provider
         : sess.agent;
 
+    const codexPreview = resolvedDesktopActive && !currentTurnId && resolvedAgent === 'codex';
     const resolvedLastActivityAtMs =
       typeof sess.lastActivityAtMs === 'number' && typeof cand?.lastActivityAtMs === 'number'
         ? Math.max(sess.lastActivityAtMs, cand.lastActivityAtMs)
@@ -514,9 +516,9 @@ export function enrichSessionsWithRunners(
       executionState: resolvedState,
       model: sess.model ?? cand?.model,
       totalTokens: sess.totalTokens ?? cand?.totalTokens,
-      lastActivityAtMs: resolvedLastActivityAtMs,
+      lastActivityAtMs: codexPreview && cand?.desktopActive && candidateAt ? candidateAt : resolvedLastActivityAtMs,
       desktopActive: resolvedDesktopActive,
-      desktopSessionId: livePreview ? pid : undefined,
+      desktopSessionId: livePreview || codexPreview ? pid : undefined,
       parentProviderSessionId: sess.parentProviderSessionId ?? cand?.parentProviderSessionId,
       subagents: sess.subagents ?? cand?.subagents,
       hasExplicitTitle: Boolean(named),
