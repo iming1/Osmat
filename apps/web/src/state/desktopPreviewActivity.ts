@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo } from '../lib/agenthubRemoteFold';
+import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo, RemoteSubagentInfo } from '../lib/agenthubRemoteFold';
 import { isLiveRunningExecutionState, isLiveWaitingExecutionState } from '../lib/agenthubSessionTree';
 
 const CODEX_ROLLOUT_LIFETIME_MS = 30 * 60_000;
@@ -16,18 +16,55 @@ export function resolveDesktopPreviews(runners: RemoteRunnerInfo[], sessions: Re
     return false;
   }
 
+  function expireSubagents(
+    provider: string,
+    subagents: RemoteSubagentInfo[] | undefined,
+    parentLastActivityAtMs: number | undefined,
+  ): RemoteSubagentInfo[] | undefined {
+    if (provider !== 'codex' || !subagents?.length) return subagents;
+    let next: RemoteSubagentInfo[] | undefined;
+    subagents.forEach((sub, index) => {
+      if (!isLiveRunningExecutionState(sub.executionState) || isLiveWaitingExecutionState(sub.executionState)) return;
+      const lastActivityAtMs = typeof sub.lastActivityAtMs === 'number' && Number.isFinite(sub.lastActivityAtMs)
+        ? sub.lastActivityAtMs
+        : parentLastActivityAtMs;
+      if (typeof lastActivityAtMs !== 'number' || !Number.isFinite(lastActivityAtMs)) return;
+      const expiry = lastActivityAtMs + CODEX_ROLLOUT_LIFETIME_MS;
+      if (expiry <= now) {
+        next ??= subagents.slice();
+        next[index] = { ...sub, executionState: 'unknown' };
+        return;
+      }
+      nextExpiry = Math.min(nextExpiry, expiry);
+    });
+    return next ?? subagents;
+  }
+
   const visibleRunners = runners.map(runner => {
     let candidates: RemoteDiscoveryCandidate[] | undefined;
     runner.candidates.forEach((candidate, index) => {
-      if (!expired(candidate)) return;
+      const parentExpired = expired(candidate);
+      const subagents = expireSubagents(candidate.provider, candidate.subagents, candidate.lastActivityAtMs);
+      if (!parentExpired && subagents === candidate.subagents) return;
       candidates ??= runner.candidates.slice();
-      candidates[index] = { ...candidate, executionState: 'unknown', desktopActive: undefined };
+      candidates[index] = {
+        ...candidate,
+        ...(parentExpired ? { executionState: 'unknown', desktopActive: undefined } : {}),
+        ...(subagents !== candidate.subagents ? { subagents } : {}),
+      };
     });
     return candidates ? { ...runner, candidates } : runner;
   });
   const visibleSessions = sessions.map(session => {
-    if (session.controlConnected || session.currentTurnId || !session.desktopActive || !expired(session)) return session;
-    return { ...session, executionState: 'unknown', desktopActive: false, desktopSessionId: undefined };
+    if (session.controlConnected || session.currentTurnId) return session;
+    const parentExpired = Boolean(session.desktopActive) && expired(session);
+    const subagents = expireSubagents(session.agent, session.subagents, session.lastActivityAtMs);
+    if (!parentExpired && subagents === session.subagents) return session;
+    return {
+      ...session,
+      ...(parentExpired ? { executionState: 'unknown', desktopActive: false, desktopSessionId: undefined } : {}),
+      ...(subagents !== session.subagents ? { subagents } : {}),
+    };
   });
   return { runners: visibleRunners, sessions: visibleSessions, nextExpiry };
 }
