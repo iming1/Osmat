@@ -72,8 +72,16 @@ class AgentHubGatewayClient(
     fun statusJson(): JsonObject = statusProbeResult().body
 
     internal fun statusProbeResult(): AgentHubStatusProbe.StatusProbeResult =
-        AgentHubStatusProbe.probe(configStore, json) { path, timeoutMs ->
-            proxyJson("GET", path, null, readTimeoutMs = timeoutMs, allowRetry = false)
+        AgentHubStatusProbe.probe(configStore, json) { path, timeoutMs, isCancelled, onAbortableConnection ->
+            proxyJson(
+                "GET",
+                path,
+                null,
+                readTimeoutMs = timeoutMs,
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
+                allowRetry = false,
+            )
         }
 
     fun login(
@@ -391,7 +399,7 @@ class AgentHubGatewayClient(
                     )
                 }
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val bodyText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val bodyText = AgentHubHttpCancelSupport.readTextWithCancel(stream, effectiveCancelled)
                 val contentType = conn.contentType
                 val rawRetryAfter = RetryAfterHeaderCodec.readRawHeader(conn, code)
                 val safeRetryAfter = RetryAfterHeaderCodec.sanitize(rawRetryAfter)

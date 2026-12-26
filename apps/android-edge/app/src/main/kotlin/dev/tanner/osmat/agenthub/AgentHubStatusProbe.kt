@@ -1,5 +1,6 @@
 package dev.tanner.osmat.agenthub
 
+import dev.tanner.osmat.keepalive.LoopbackHttpSupport
 import dev.tanner.osmat.keepalive.arrOrNull
 import dev.tanner.osmat.keepalive.parseObjectOrNull
 import dev.tanner.osmat.keepalive.strOrNull
@@ -8,6 +9,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.net.SocketTimeoutException
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Bounded single-attempt AgentHub Gateway status probe and response normalizer
@@ -20,6 +30,11 @@ internal object AgentHubStatusProbe {
     private const val STATUS_PROBE_PATH = "/v3/remote/sessions"
     private val ERROR_CODE_REGEX = Regex("^\\w{1,64}$")
 
+    private val workerSeq = AtomicInteger(0)
+    private val probeExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "osmat-status-probe-${workerSeq.incrementAndGet()}").apply { isDaemon = true }
+    }
+
     data class StatusProbeResult(
         val body: JsonObject,
         val retryAfter: String? = null,
@@ -29,7 +44,13 @@ internal object AgentHubStatusProbe {
         configStore: SecureConfigStore,
         json: Json,
         nowEpochMs: Long = System.currentTimeMillis(),
-        executeProbe: (path: String, readTimeoutMs: Int) -> AgentHubGatewayClient.GatewayCallResult,
+        totalTimeoutMs: Long = STATUS_PROBE_TIMEOUT_MS.toLong(),
+        executeProbe: (
+            path: String,
+            readTimeoutMs: Int,
+            isCancelled: () -> Boolean,
+            onAbortableConnection: (((() -> Unit)?) -> Unit),
+        ) -> AgentHubGatewayClient.GatewayCallResult,
     ): StatusProbeResult {
         val cfg = configStore.getAgentHubConfig()
         if (cfg.baseUrl.isBlank()) {
@@ -45,12 +66,72 @@ internal object AgentHubStatusProbe {
             )
         }
 
-        val probe = executeProbe(STATUS_PROBE_PATH, STATUS_PROBE_TIMEOUT_MS)
+        val effectiveTotalTimeoutMs = totalTimeoutMs.coerceAtLeast(1L)
+        val effectiveSocketTimeoutMs = minOf(STATUS_PROBE_TIMEOUT_MS.toLong(), effectiveTotalTimeoutMs)
+            .coerceAtLeast(1_000L)
+            .toInt()
+        val timedOut = AtomicBoolean(false)
+        val abortRef = AtomicReference<(() -> Unit)?>(null)
+        val triggerAbort: (() -> Unit) -> Unit = { hook ->
+            probeExecutor.execute { runCatching { hook.invoke() } }
+        }
+        val onAbortable: ((() -> Unit)?) -> Unit = { hook ->
+            abortRef.set(hook)
+            if (hook != null && timedOut.get()) {
+                abortRef.compareAndSet(hook, null)
+                triggerAbort(hook)
+            }
+        }
+
+        val future = probeExecutor.submit(
+            Callable {
+                executeProbe(STATUS_PROBE_PATH, effectiveSocketTimeoutMs, { timedOut.get() }, onAbortable)
+            },
+        )
+        val probe = try {
+            future.get(effectiveTotalTimeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            timedOut.set(true)
+            abortRef.getAndSet(null)?.let(triggerAbort)
+            future.cancel(true)
+            timeoutCallResult(cfg.baseUrl, effectiveTotalTimeoutMs)
+        } catch (e: InterruptedException) {
+            timedOut.set(true)
+            abortRef.getAndSet(null)?.let(triggerAbort)
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            timeoutCallResult(cfg.baseUrl, effectiveTotalTimeoutMs)
+        } catch (e: ExecutionException) {
+            val cause = e.cause
+            if (cause is Error) throw cause
+            timeoutCallResult(cfg.baseUrl, effectiveTotalTimeoutMs)
+        } finally {
+            abortRef.set(null)
+        }
         return normalize(
             cfg = cfg,
             probe = probe,
             json = json,
             nowEpochMs = nowEpochMs,
+        )
+    }
+
+    private fun timeoutCallResult(baseUrl: String, deadlineMs: Long): AgentHubGatewayClient.GatewayCallResult {
+        val targetUrl = "${baseUrl.trimEnd('/')}$STATUS_PROBE_PATH"
+        val (causeCode, msg) = LoopbackHttpSupport.classifyNetworkFailure(
+            SocketTimeoutException("AgentHub status probe exceeded ${deadlineMs}ms deadline"),
+            targetUrl,
+            "AgentHub 网关",
+        )
+        return AgentHubGatewayClient.GatewayCallResult(
+            ok = false,
+            status = 502,
+            bodyJson = buildJsonObject {
+                put("ok", false)
+                put("error", "AGENTHUB_UNREACHABLE")
+                put("causeCode", causeCode)
+                put("message", msg)
+            }.toString(),
         )
     }
 
