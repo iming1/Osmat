@@ -175,4 +175,56 @@ describe('DeclarativeMemoryStore hardening: bounds, secret redaction, and patch(
       'Build target is Node 22',
     ]);
   });
+
+  it('redacts JSON.stringify secrets containing escaped quotes and mid-value [REDACTED] while preserving valid JSON and idempotency', () => {
+    const cases = [
+      {
+        label: '16-char prefix + quote + suffix',
+        prefix: 'PRE1234567890ABC',
+        suffix: 'SUF_LEAK_TOKEN_99',
+        payload: JSON.stringify({ api_key: 'PRE1234567890ABC"SUF_LEAK_TOKEN_99', label: 'long-prefix' }),
+      },
+      {
+        label: '4-char prefix + quote + suffix',
+        prefix: 'PRE4',
+        suffix: 'SUF_SHORT_PRE_88',
+        payload: JSON.stringify({ api_key: 'PRE4"SUF_SHORT_PRE_88', label: 'short-prefix' }),
+      },
+      {
+        label: 'mid-value [REDACTED] token',
+        prefix: 'PRE_MID_77',
+        suffix: 'SUF_MID_66',
+        payload: JSON.stringify({ api_key: 'PRE_MID_77[REDACTED]SUF_MID_66', label: 'mid-redacted' }),
+      },
+      {
+        label: 'trailing escaped backslash before closing quote',
+        prefix: 'PRE_SLASH_55',
+        suffix: 'SUF_SLASH_44',
+        payload: JSON.stringify({ api_key: 'PRE_SLASH_55\\SUF_SLASH_44\\', label: 'escaped-slash' }),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const store = new DeclarativeMemoryStore();
+      const added = store.add('MEMORY.md', testCase.payload);
+      expect(added.ok, testCase.label).toBe(true);
+      expect(added.redactedCount, testCase.label).toBe(1);
+
+      const stored = store.getState().memoryEntries[0]!;
+      expect(stored, testCase.label).not.toContain(testCase.prefix);
+      expect(stored, testCase.label).not.toContain(testCase.suffix);
+
+      const parsed = JSON.parse(stored) as { api_key: string; label: string };
+      expect(parsed.api_key, testCase.label).toBe('[REDACTED]');
+
+      const second = redactMemorySecrets(stored);
+      expect(second.redactedCount, testCase.label).toBe(0);
+      expect(second.sanitized, testCase.label).toBe(stored);
+    }
+
+    const singleQuoted = redactMemorySecrets("password='PRE4\\'SUF_SINGLE_QUOTED_12'");
+    expect(singleQuoted.redactedCount).toBe(1);
+    expect(singleQuoted.sanitized).toBe("password='[REDACTED]'");
+    expect(redactMemorySecrets(singleQuoted.sanitized).redactedCount).toBe(0);
+  });
 });

@@ -26,6 +26,9 @@ type SecretPattern = {
   replace: string | ((match: string, ...args: string[]) => string);
 };
 
+const REDACTED_PLACEHOLDER_RE =
+  /^(?:(?:sk-|gh_|github_pat_|AIza|AKIA|xox-)?\[REDACTED\]|\[REDACTED_(?:JWT|PRIVATE_KEY)\])$/;
+
 const SECRET_PATTERNS: SecretPattern[] = [
   { re: /\bsk-[A-Za-z0-9_-]{10,}\b/g, replace: 'sk-[REDACTED]' },
   { re: /\bBearer\s+[A-Za-z0-9._\-+/=]{10,}/gi, replace: 'Bearer [REDACTED]' },
@@ -40,9 +43,12 @@ const SECRET_PATTERNS: SecretPattern[] = [
     replace: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"([^\s"]{8,})"|'([^\s']{8,})'|([^\s"',;{}[\]]{8,}))/gi,
-    replace: (_m, g1 = '', dq = '', sq = '') =>
-      dq ? `${g1}"[REDACTED]"` : sq ? `${g1}'[REDACTED]'` : `${g1}[REDACTED]`,
+    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"((?:\\[^\s]|[^\s"\\]){8,})"|'((?:\\[^\s]|[^\s'\\]){8,})'|([^\s"',;{}[\]]{8,}))/gi,
+    replace: (match, g1 = '', dq = '', sq = '', uq = '') => {
+      const value = dq || sq || uq;
+      if (REDACTED_PLACEHOLDER_RE.test(value)) return match;
+      return dq ? `${g1}"[REDACTED]"` : sq ? `${g1}'[REDACTED]'` : `${g1}[REDACTED]`;
+    },
   },
 ];
 
@@ -58,9 +64,10 @@ export function redactMemorySecrets(raw: string): { sanitized: string; redactedC
   for (const { re, replace } of SECRET_PATTERNS) {
     re.lastIndex = 0;
     current = current.replace(re, (match, ...args: string[]) => {
-      if (match.includes('[REDACTED')) return match;
+      const next = typeof replace === 'function' ? replace(match, ...args) : replace;
+      if (next === match) return match;
       redactedCount += 1;
-      return typeof replace === 'function' ? replace(match, ...args) : replace;
+      return next;
     });
   }
   return { sanitized: current, redactedCount };
