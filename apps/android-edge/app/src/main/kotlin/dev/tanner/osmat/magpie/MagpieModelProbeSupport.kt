@@ -20,14 +20,6 @@ import java.net.URI
  * Author: Tanner
  */
 internal object MagpieModelProbeSupport {
-    private val URL_QUERY_SECRET_REGEX =
-        Regex("""([?&](?:auth|token|osmat_token|api_key|key|password|secret)=)[^&\s)'"]+""", RegexOption.IGNORE_CASE)
-    private val URL_USERINFO_SECRET_REGEX =
-        Regex("""(https?://|wss?://)[^@\s/]+@""", RegexOption.IGNORE_CASE)
-    private val BEARER_TOKEN_REGEX =
-        Regex("""\b(Bearer[ \t]+)[^\s'",;)}\]]+""", RegexOption.IGNORE_CASE)
-    private val CF_ACCESS_SECRET_HEADER_REGEX =
-        Regex("""(CF-Access-Client-Secret["']?\s*[:=]\s*["']?)[^\s,;'"}\]]+""", RegexOption.IGNORE_CASE)
     private val MODELS_PREFIX_REGEX = Regex("^models/", RegexOption.IGNORE_CASE)
 
     data class ModelProbeSpec(
@@ -148,20 +140,8 @@ internal object MagpieModelProbeSupport {
             !lower.startsWith("tts-")
     }
 
-    private fun redactSecrets(raw: String, vararg secrets: String): String {
-        var redacted = raw
-            .replace(URL_QUERY_SECRET_REGEX, "$1***")
-            .replace(URL_USERINFO_SECRET_REGEX, "$1***@")
-            .replace(BEARER_TOKEN_REGEX, "$1***")
-            .replace(CF_ACCESS_SECRET_HEADER_REGEX, "$1***")
-        for (secret in secrets) {
-            val trimmed = secret.trim()
-            if (trimmed.length >= 6) {
-                redacted = redacted.replace(trimmed, "***")
-            }
-        }
-        return redacted
-    }
+    private fun redactSecrets(raw: String, vararg secrets: String): String =
+        MagpieErrorRedactionSupport.redactText(raw, *secrets)
 
     fun formatModelProbeFailure(
         json: Json,
@@ -205,6 +185,40 @@ internal object MagpieModelProbeSupport {
             ?: errEl.strOrNull()?.trim()
             ?: trimmed.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
         return redactSecrets(extracted, secretToRedact, cfClientSecretToRedact).take(180)
+    }
+
+    private val TRAILING_MODEL_PATH_REGEX =
+        Regex("/(?:v1(?:/(?:models|chat/completions|responses|messages))?|v1beta(?:/models)?)$", RegexOption.IGNORE_CASE)
+
+    fun validateEndpoint(rawUrl: String, hasCfAccess: Boolean = false): MagpieCloudGatewayClient.ValidatedEndpoint? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+        if (uri.port == 3430) return null
+        val host = uri.host?.lowercase() ?: return null
+        val isHttps = scheme == "https"
+        if (hasCfAccess && !isHttps) return null
+        if (!isHttps && !isLocalLanOrTailnetHost(host)) return null
+        val portPart = if (uri.port > 0) ":${uri.port}" else ""
+        val cleanPath = (uri.rawPath ?: "").trimEnd('/').replace(TRAILING_MODEL_PATH_REGEX, "").trimEnd('/')
+        return MagpieCloudGatewayClient.ValidatedEndpoint("$scheme://$host$portPart$cleanPath", isHttps)
+    }
+
+    private fun isLocalLanOrTailnetHost(host: String): Boolean {
+        val h = host.trim('[', ']').lowercase()
+        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.endsWith(".ts.net") || h.endsWith(".local")) {
+            return true
+        }
+        val parts = h.split('.')
+        if (parts.size != 4) return false
+        val nums = parts.map { it.toIntOrNull() ?: return false }
+        if (nums.any { it < 0 || it > 255 }) return false
+        val a = nums[0]
+        val b = nums[1]
+        return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
     }
 
     fun describeInvalidEndpoint(rawUrl: String): String {
