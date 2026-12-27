@@ -4,6 +4,7 @@ import { openRunnerLocalPage, writeRunnerDesktopClipboard } from '../lib/remoteD
 import { IconCopy, IconMonitor } from './Icons';
 import { copyTextUniversal } from './MarkdownCodeAndBlocks';
 import { ModalDialog } from './Primitives';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export function RemotePageDialog({ url, runnerId, deviceName, online, onView, onClose }: {
   url: string;
@@ -49,7 +50,9 @@ export function RemotePageDialog({ url, runnerId, deviceName, online, onView, on
       title={isEn ? 'Local page on another computer' : '电脑上的本地网页'}>
       <div className="session-link-detail">
         <span><IconMonitor size={16} />{deviceName}{!online && (isEn ? ' · Offline' : ' · 离线')}</span>
-        <div dir="ltr">{url}</div>
+        <ScrollableCodeRegion as="div" dir="ltr" aria-label={isEn ? 'Local page URL' : '本地网页地址'}>
+          {url}
+        </ScrollableCodeRegion>
       </div>
       <div className="session-link-actions">
         <button type="button" className="btn btn-subtle" disabled={busy} onClick={async () => {
