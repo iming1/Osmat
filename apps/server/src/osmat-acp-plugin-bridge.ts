@@ -472,10 +472,10 @@ async function handleRequest(req) {
               toolNamesByCallId.set(toolCallId, payload.toolName.trim());
             }
             const toolInput = payload.input !== undefined ? payload.input : payload.toolInput;
-            const target = findReferencedMemoryTarget(toolInput);
-            if (callKey && (isMemoryToolName(payload.toolName) || target)) {
+            const taint = inspectMemoryToolCallTaint(payload.toolName, toolInput);
+            if (callKey && taint.tainted) {
               taintedToolCalls.add(callKey);
-              if (target) taintedToolTargets.set(callKey, target);
+              if (taint.target) taintedToolTargets.set(callKey, taint.target);
             }
             pushUpdate('tool_call', { toolCallId, title: payload.toolName || 'tool', status: 'in_progress' });
           } else {
