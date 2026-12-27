@@ -1,6 +1,6 @@
 /**
  * Local-Direct `/api/events` Pagination & Tail Receipt Reconciliation (`local-runner-events-pagination.ts`).
- * - Aligns local `/api/events` page cap with Runner `RemoteJournal::events_after` (256 events max).
+ * - Aligns local `/api/events` page cap with Runner `RemoteJournal::events_after` (256 rows max).
  * - Skips empty session-filtered pages server-side (bounded to 8 raw pages / 2048 raw events) so
  *   web `agenthubRemoteClient` never stalls on `history_cursor_stalled` and `fetchSessionEventsSince`
  *   never loops forever on cross-session traffic.
@@ -10,7 +10,7 @@
  */
 import { unwrapDaemonResult } from './local-runner-merge.js';
 import {
-  LOCAL_RUNNER_MAX_EVENTS_LIMIT,
+  LOCAL_RUNNER_EVENTS_MAX_LIMIT,
   translateLocalEventsResponse,
   type LocalDirectHttpResult,
 } from './local-runner-protocol.js';
@@ -61,8 +61,8 @@ export async function fetchLocalEventsPaginated(
   const clampedLimit = Math.max(
     1,
     Math.min(
-      LOCAL_RUNNER_MAX_EVENTS_LIMIT,
-      Number.isFinite(limit) ? Math.trunc(limit) : LOCAL_RUNNER_MAX_EVENTS_LIMIT,
+      LOCAL_RUNNER_EVENTS_MAX_LIMIT,
+      Number.isFinite(limit) ? Math.trunc(limit) : LOCAL_RUNNER_EVENTS_MAX_LIMIT,
     ),
   );
   const cleanHub = hubSessionId?.trim() || undefined;
@@ -122,13 +122,13 @@ export async function reconcilePendingLocalReceipts(
   if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) return;
 
   const safeCursor = Number.isFinite(snapshotCursor) ? Math.max(0, Math.trunc(snapshotCursor)) : 0;
-  let pageAfter = Math.max(0, safeCursor - LOCAL_RUNNER_MAX_EVENTS_LIMIT);
+  let pageAfter = Math.max(0, safeCursor - LOCAL_RUNNER_EVENTS_MAX_LIMIT);
 
   for (let page = 0; page <= MAX_TAIL_RECEIPT_EXTRA_PAGES; page += 1) {
     const eventsRes = await requestLocalApi(
       port,
       'GET',
-      `/api/events?after=${pageAfter}&limit=${LOCAL_RUNNER_MAX_EVENTS_LIMIT}`,
+      `/api/events?after=${pageAfter}&limit=${LOCAL_RUNNER_EVENTS_MAX_LIMIT}`,
       undefined,
       3_000,
     );
@@ -146,7 +146,7 @@ export async function reconcilePendingLocalReceipts(
     const hasMore =
       typeof unwrapped?.has_more === 'boolean'
         ? unwrapped.has_more
-        : rawEvents.length >= LOCAL_RUNNER_MAX_EVENTS_LIMIT;
+        : rawEvents.length >= LOCAL_RUNNER_EVENTS_MAX_LIMIT;
     const nextCursor =
       typeof unwrapped?.cursor === 'number' && Number.isFinite(unwrapped.cursor)
         ? unwrapped.cursor
