@@ -238,21 +238,23 @@ describe('AgentHub multi-route reads', () => {
     expect(await sseResp.text()).toContain('id: 77');
     expect(sseCalls).toEqual([tailnet, gateway]);
 
-    // 401/403 non-bypass & POST single-send safety on Tailnet 502/503/429
+    // 401/403 non-bypass & POST single-send safety on Tailnet 429/502 (with cooldown on 502)
     const send = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'rate_limited' }), { status: 429 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'bad_gateway' }), { status: 502 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'rate_limited' }), { status: 429 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 }));
     const client = new AgentHubGatewayClient(server!.productStore, send, () => [tailnet]);
     expect((await client.proxyJson('GET', '/v3/remote/sessions')).status).toBe(401);
     expect((await client.proxyJson('GET', '/v3/remote/sessions')).status).toBe(403);
-    expect((await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 1 })).status).toBe(502);
-    expect((await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 2 })).status).toBe(503);
-    expect((await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 3 })).status).toBe(429);
+    expect((await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 1 })).status).toBe(429);
+    expect((await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 2 })).status).toBe(502);
+    expect((await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 3 })).status).toBe(503);
     expect(send).toHaveBeenCalledTimes(5);
-    expect(send.mock.calls.every(([url]) => String(url).startsWith(tailnet))).toBe(true);
+    expect(send.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual([
+      tailnet, tailnet, tailnet, tailnet, gateway,
+    ]);
   });
 
   it('serves local sessions immediately when only Osmat runs locally without a configured cloud gateway', async () => {
@@ -635,8 +637,10 @@ describe('AgentHub multi-route reads', () => {
       expect((await authClient.proxyJson('GET', '/v3/remote/sessions')).status).toBe(403);
       expect(publicHits).toBe(1);
 
-      // 3. POST mid-body reset never replays on public (0 duplicate writes) and marks cooldown for future requests
+      // 3. POST mid-body reset on verified Tailnet never replays on public (0 duplicate writes) and marks cooldown
       const writeClient = makeClient();
+      tailnetMode = 'ok';
+      expect((await writeClient.proxyJson('GET', '/v3/remote/sessions')).body).toMatchObject({ origin: 'tailnet' });
       tailnetMode = 'reset200';
       const postRes = await writeClient.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 'once' });
       expect(postRes.status).toBe(502);
@@ -730,8 +734,11 @@ describe('AgentHub multi-route reads', () => {
     );
 
     try {
-      // 1. Slow Tailnet POST command & queue writes (2.3s-2.4s > 2s TAILNET_CONNECT_MS) succeed without public fallback or cooldown
+      // 1. Slow verified-Tailnet POST command & queue writes (2.3s-2.4s > 2s TAILNET_CONNECT_MS) succeed without public fallback or cooldown
       const client = makeClient();
+      tailnetMode = 'ok';
+      expect((await client.proxyJson('GET', '/v3/remote/sessions', undefined, { maxRetries: 0 })).body).toMatchObject({ origin: 'tailnet' });
+      tailnetMode = 'slowPost';
       const [cmdRes, queueRes] = await Promise.all([
         client.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 'slow-cmd' }, { timeoutMs: 8_000 }),
         client.proxyJson('POST', '/v3/remote/sessions/desk/chat/queue', { text: 'slow-queue' }, { timeoutMs: 8_000 }),
@@ -758,17 +765,20 @@ describe('AgentHub multi-route reads', () => {
       expect(getElapsed).toBeLessThan(3_500);
       expect(publicHits).toBe(1);
 
-      // 3. Tailnet POST exceeding request.timeoutMs aborts cleanly with AGENTHUB_TIMEOUT without public failover
+      // 3. Verified-Tailnet POST exceeding request.timeoutMs aborts cleanly with AGENTHUB_TIMEOUT without public failover
+      const timeoutClient = makeClient();
+      tailnetMode = 'ok';
+      expect((await timeoutClient.proxyJson('GET', '/v3/remote/sessions', undefined, { maxRetries: 0 })).body).toMatchObject({ origin: 'tailnet' });
       tailnetMode = 'stallPost';
       const postStart = Date.now();
-      const timedOutPost = await makeClient().proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 'hang' }, { timeoutMs: 1_000 });
+      const timedOutPost = await timeoutClient.proxyJson('POST', '/v3/remote/runners/desk/commands', { op: 'hang' }, { timeoutMs: 1_000 });
       const postElapsed = Date.now() - postStart;
       expect(timedOutPost).toMatchObject({ ok: false, status: 502, code: 'AGENTHUB_UNREACHABLE', body: { causeCode: 'AGENTHUB_TIMEOUT' } });
       expect(postElapsed).toBeGreaterThanOrEqual(900);
       expect(postElapsed).toBeLessThan(2_500);
       expect(tailnetPostHits).toBe(3);
       expect(publicPostHits).toBe(0);
-      expect(tailnetHits).toBe(5);
+      expect(tailnetHits).toBe(7);
     } finally {
       for (const t of timers) clearTimeout(t);
       for (const res of pendingRes) res.destroy();
