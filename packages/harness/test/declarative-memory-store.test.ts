@@ -227,4 +227,72 @@ describe('DeclarativeMemoryStore hardening: bounds, secret redaction, and patch(
     expect(singleQuoted.sanitized).toBe("password='[REDACTED]'");
     expect(redactMemorySecrets(singleQuoted.sanitized).redactedCount).toBe(0);
   });
+
+  it('redacts unquoted bare values with internal paired brackets/braces while preserving container delimiters and exact placeholder exemption', () => {
+    const bareCases = [
+      {
+        label: 'bare value with internal square brackets',
+        input: 'client_secret=EXAMPLE_PREFIX[EXAMPLE]EXAMPLE_SUFFIX',
+        expected: 'client_secret=[REDACTED]',
+        forbidden: ['EXAMPLE_PREFIX', '[EXAMPLE]', 'EXAMPLE_SUFFIX'],
+      },
+      {
+        label: 'bare value with short prefix before brackets',
+        input: 'client_secret=PRE4[EXAMPLE]EXAMPLE_SUFFIX',
+        expected: 'client_secret=[REDACTED]',
+        forbidden: ['PRE4', '[EXAMPLE]', 'EXAMPLE_SUFFIX'],
+      },
+      {
+        label: 'bare value with mid-value [REDACTED]',
+        input: 'client_secret=EXAMPLE_PREFIX[REDACTED]EXAMPLE_SUFFIX',
+        expected: 'client_secret=[REDACTED]',
+        forbidden: ['EXAMPLE_PREFIX', 'EXAMPLE_SUFFIX'],
+      },
+      {
+        label: 'outer square-bracket container with internal paired brackets',
+        input: '[client_secret=EXAMPLE_PREFIX[EXAMPLE]EXAMPLE_SUFFIX]',
+        expected: '[client_secret=[REDACTED]]',
+        forbidden: ['EXAMPLE_PREFIX', '[EXAMPLE]', 'EXAMPLE_SUFFIX'],
+      },
+      {
+        label: 'outer curly-brace container with internal paired braces',
+        input: '{client_secret=EXAMPLE_PREFIX{INNER}EXAMPLE_SUFFIX}',
+        expected: '{client_secret=[REDACTED]}',
+        forbidden: ['EXAMPLE_PREFIX', '{INNER}', 'EXAMPLE_SUFFIX'],
+      },
+      {
+        label: 'nested container delimiters preserved',
+        input: '[{api_key:EXAMPLE_PREFIX[EXAMPLE]EXAMPLE_SUFFIX}]',
+        expected: '[{api_key:[REDACTED]}]',
+        forbidden: ['EXAMPLE_PREFIX', '[EXAMPLE]', 'EXAMPLE_SUFFIX'],
+      },
+    ];
+
+    for (const testCase of bareCases) {
+      const store = new DeclarativeMemoryStore();
+      const added = store.add('MEMORY.md', testCase.input);
+      expect(added.ok, testCase.label).toBe(true);
+      expect(added.redactedCount, testCase.label).toBe(1);
+
+      const stored = store.getState().memoryEntries[0]!;
+      expect(stored, testCase.label).toBe(testCase.expected);
+      for (const token of testCase.forbidden) {
+        expect(stored, testCase.label).not.toContain(token);
+      }
+
+      const second = redactMemorySecrets(stored);
+      expect(second.redactedCount, testCase.label).toBe(0);
+      expect(second.sanitized, testCase.label).toBe(stored);
+    }
+
+    for (const placeholder of [
+      'client_secret=[REDACTED]',
+      '[client_secret=[REDACTED]]',
+      '{api_key:sk-[REDACTED]}',
+    ]) {
+      const res = redactMemorySecrets(placeholder);
+      expect(res.redactedCount, placeholder).toBe(0);
+      expect(res.sanitized, placeholder).toBe(placeholder);
+    }
+  });
 });

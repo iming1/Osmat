@@ -29,6 +29,39 @@ type SecretPattern = {
 const REDACTED_PLACEHOLDER_RE =
   /^(?:(?:sk-|gh_|github_pat_|AIza|AKIA|xox-)?\[REDACTED\]|\[REDACTED_(?:JWT|PRIVATE_KEY)\])$/;
 
+function splitBareSecretValue(raw: string): { value: string; trailing: string } {
+  let tailStart = raw.length;
+  while (tailStart > 0 && (raw[tailStart - 1] === ']' || raw[tailStart - 1] === '}')) {
+    tailStart -= 1;
+  }
+  if (tailStart === raw.length) return { value: raw, trailing: '' };
+
+  let openSquare = 0;
+  let openCurly = 0;
+  for (let i = 0; i < tailStart; i += 1) {
+    const ch = raw[i];
+    if (ch === '[') openSquare += 1;
+    else if (ch === ']' && openSquare > 0) openSquare -= 1;
+    else if (ch === '{') openCurly += 1;
+    else if (ch === '}' && openCurly > 0) openCurly -= 1;
+  }
+
+  let end = tailStart;
+  while (end < raw.length) {
+    const ch = raw[end];
+    if (ch === ']' && openSquare > 0) {
+      openSquare -= 1;
+      end += 1;
+    } else if (ch === '}' && openCurly > 0) {
+      openCurly -= 1;
+      end += 1;
+    } else {
+      break;
+    }
+  }
+  return { value: raw.slice(0, end), trailing: raw.slice(end) };
+}
+
 const SECRET_PATTERNS: SecretPattern[] = [
   { re: /\bsk-[A-Za-z0-9_-]{10,}\b/g, replace: 'sk-[REDACTED]' },
   { re: /\bBearer\s+[A-Za-z0-9._\-+/=]{10,}/gi, replace: 'Bearer [REDACTED]' },
@@ -43,11 +76,16 @@ const SECRET_PATTERNS: SecretPattern[] = [
     replace: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"((?:\\[^\s]|[^\s"\\]){8,})"|'((?:\\[^\s]|[^\s'\\]){8,})'|([^\s"',;{}[\]]{8,}))/gi,
+    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"((?:\\[^\s]|[^\s"\\]){8,})"|'((?:\\[^\s]|[^\s'\\]){8,})'|([^\s"',;]+))/gi,
     replace: (match, g1 = '', dq = '', sq = '', uq = '') => {
-      const value = dq || sq || uq;
-      if (REDACTED_PLACEHOLDER_RE.test(value)) return match;
-      return dq ? `${g1}"[REDACTED]"` : sq ? `${g1}'[REDACTED]'` : `${g1}[REDACTED]`;
+      if (dq || sq) {
+        const value = dq || sq;
+        if (REDACTED_PLACEHOLDER_RE.test(value)) return match;
+        return dq ? `${g1}"[REDACTED]"` : `${g1}'[REDACTED]'`;
+      }
+      const { value, trailing } = splitBareSecretValue(uq);
+      if (value.length < 8 || REDACTED_PLACEHOLDER_RE.test(value)) return match;
+      return `${g1}[REDACTED]${trailing}`;
     },
   },
 ];
