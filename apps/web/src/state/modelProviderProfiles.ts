@@ -615,12 +615,13 @@ export async function selectModelProfile(
     });
     if (!saved) return false;
     const result = await store.refreshBootstrap();
+    const nextModelId = (target.defaultModelId ?? '').trim();
     if (
-      target.defaultModelId
+      nextModelId
       && result?.ok === true
-      && result.models.some((item) => item.id === target.defaultModelId)
+      && result.models.some((item) => item.id === nextModelId)
     ) {
-      store.setSelectedModelId(target.defaultModelId);
+      store.setSelectedModelId(nextModelId);
     }
     return true;
   } catch {

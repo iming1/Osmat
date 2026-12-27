@@ -155,6 +155,7 @@ export interface GatewaySnapshotFeedbackResult {
   pending: boolean;
   offline: boolean;
   authError: boolean;
+  rateLimited?: boolean;
   retryAfterMs?: number;
   nextBackoffAttempt: number;
   nextError: string | null;
@@ -229,6 +230,7 @@ export function resolveGatewaySnapshotFeedback(
       pending: false,
       offline: true,
       authError: isGatewayAuthError(gateway),
+      ...(isGatewayRateLimited(gateway) ? { rateLimited: true } : {}),
       ...(gateway.retryAfterMs !== undefined ? { retryAfterMs: gateway.retryAfterMs } : {}),
       nextBackoffAttempt: currentBackoffAttempt + 1,
       nextError: formatGatewayFeedbackMessage(gateway, error),

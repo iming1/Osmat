@@ -13,7 +13,6 @@ import { useI18n } from '../i18n/messages';
 import { getAgentBrandMeta } from '../lib/agenthubSessionTree';
 import { buildModelPaletteEntries } from '../lib/commandPaletteModelEntries';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
-import { annotateUnifiedLines, parseAllUnifiedDiffs } from '../lib/universalDiffParser';
 import { selectModelProfile } from '../state/modelProviderProfiles';
 import {
   DEFAULT_SESSION_SEARCH_LIMIT,
@@ -22,7 +21,6 @@ import {
   type SessionSearchHit,
 } from '../state/sessionSearchClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
-import { useCheckpointDiffs } from '../state/useCheckpointDiffs';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
@@ -33,13 +31,8 @@ import {
   IconChat, IconClose, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
   IconPlus, IconRefresh, IconSliders, IconSpark, IconSun,
 } from './Icons';
-import {
-  CheckpointRollbackButton,
-  useCheckpointRollbackController,
-} from './CheckpointRollbackControl';
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { highlightMatch } from './TimelineToolGroupCard';
-import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 
 export type PaletteGroupKey = 'remote' | 'pages' | 'actions' | 'models' | 'sessions' | 'messages' | 'skills';
 export type PaletteCapBucket = 'remoteSessions' | 'localSessions';
@@ -625,111 +618,5 @@ export function CommandPaletteModal({
   );
 }
 
-export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
-  const { locale, t } = useI18n();
-  const isEn = locale === 'en';
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const [scope, setScope] = useState<'session' | 'all'>('session');
-  const rollback = useCheckpointRollbackController(store.rollbackCheckpoint);
-
-  useNativeModalDialog(dialogRef, store.checkpointsModalOpen, () => store.setCheckpointsModalOpen(false), {
-    resetReturnValue: true,
-  });
-
-  useEffect(() => {
-    if (!store.checkpointsModalOpen) rollback.cancelConfirm();
-  }, [store.checkpointsModalOpen, rollback.cancelConfirm]);
-
-  const sessionId = store.activeSession?.sessionId ?? '';
-  const sessionList = useMemo(
-    () => (sessionId ? store.checkpoints.filter((c) => c.sessionId === sessionId) : []),
-    [store.checkpoints, sessionId]
-  );
-  const effectiveList = scope === 'session' && sessionId ? sessionList : store.checkpoints;
-  const diffs = useCheckpointDiffs(effectiveList, scope === 'session' ? sessionId : '', store.checkpointsModalOpen);
-
-  return (
-    <dialog ref={dialogRef} className="v2-dialog checkpoints-dialog" aria-labelledby="osmat-checkpoints-title" {...({ closedby: 'any' } as Record<string, string>)}>
-      <div className="remote-modal-header">
-        <div>
-          <h2 id="osmat-checkpoints-title" style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>{t.checkpointsTitle}</h2>
-          <div className="muted-text" style={{ fontSize: 12 }}>{t.checkpointsSubtitle}</div>
-        </div>
-        <button type="button" className="remote-modal-close" aria-label={t.checkpointsCloseAria} onClick={() => dialogRef.current?.close()}>
-          <IconClose size={16} />
-        </button>
-      </div>
-
-      <div className="remote-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {sessionId ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button type="button" aria-pressed={scope === 'session'} className={`btn btn-compact ${scope === 'session' ? 'btn-primary' : 'btn-subtle'}`} onClick={() => setScope('session')}>
-              {t.checkpointsScopeSession(sessionList.length)}
-            </button>
-            <button type="button" aria-pressed={scope === 'all'} className={`btn btn-compact ${scope === 'all' ? 'btn-primary' : 'btn-subtle'}`} onClick={() => setScope('all')}>
-              {t.checkpointsScopeAll(store.checkpoints.length)}
-            </button>
-          </div>
-        ) : null}
-
-        {diffs.loading ? <span role="status">{t.checkpointsDiffLoading}</span> :
-          effectiveList.some(cp => cp.diffDeferred && !diffs.patch(cp)) ? (
-            <button type="button" className="btn btn-compact" onClick={diffs.retry}>{t.checkpointsDiffRetry}</button>
-          ) : null}
-        {effectiveList.length === 0 ? (
-          <div className="stat-tile" style={{ padding: '22px 18px', textAlign: 'center' }}>
-            <strong style={{ fontSize: 14 }}>{t.checkpointsEmptyTitle}</strong>
-            <span className="muted-text">{t.checkpointsEmptyDesc}</span>
-          </div>
-        ) : (
-          effectiveList.map((cp) => (
-            <section key={cp.checkpointId} className="stat-tile" style={{ gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <code style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--remote-ink)', wordBreak: 'break-all' }}>{cp.filePath}</code>
-                  <span className="remote-diff-badge tabular">
-                    <span className="diff-add">+{cp.additions}</span><span className="diff-del">-{cp.deletions}</span>
-                  </span>
-                  {cp.rolledBack ? <span className="pill pill-muted">{t.checkpointsRolledBack}</span> : null}
-                </div>
-                <CheckpointRollbackButton
-                  checkpointId={cp.checkpointId}
-                  rolledBack={cp.rolledBack}
-                  confirming={rollback.isConfirming(cp.checkpointId)}
-                  busy={rollback.isBusy(cp.checkpointId)}
-                  isEn={isEn}
-                  variant="modal"
-                  rollbackLabel={t.checkpointsRollbackBtn}
-                  restoredLabel={t.checkpointsRestored}
-                  rollingBackLabel={t.checkpointsRollingBack}
-                  onRequestConfirm={rollback.requestConfirm}
-                  onCancelConfirm={rollback.cancelConfirm}
-                  onConfirmRollback={(id) => { void rollback.confirmRollback(id); }}
-                />
-              </div>
-              {(() => {
-                const patch = diffs.patch(cp);
-                if (!patch) return null;
-                const parsed = parseAllUnifiedDiffs(patch, cp.filePath)[0];
-                const lines = parsed?.lines ?? annotateUnifiedLines(patch.split(/\r?\n/)).lines;
-                return (
-                  <UnifiedDiffViewer
-                    lines={lines}
-                    patch={patch}
-                    maxInitialLines={140}
-                    isEn={isEn}
-                    showCopy
-                    compact
-                    ariaLabel={isEn ? `Checkpoint diff for ${cp.filePath}` : `检查点差异：${cp.filePath}`}
-                  />
-                );
-              })()}
-            </section>
-          ))
-        )}
-      </div>
-    </dialog>
-  );
-}
-
+export { CheckpointsModal } from './CheckpointsModal';
 export { ProductToastViewport } from './ProductToastViewport';

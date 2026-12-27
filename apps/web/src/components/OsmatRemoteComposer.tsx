@@ -51,7 +51,7 @@ import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerR
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import { nativePromptSuggestion } from '../lib/promptSuggestion';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from './ComposerToolsPopovers';
-import { ComposerSlashAndFileMenu, useComposerAutocompleteController } from './ComposerSlashAndFileMenu';
+import { ComposerSlashAndFileMenu, LOCAL_MENTION_CAPABILITIES, REMOTE_MENTION_CAPABILITIES, useComposerAutocompleteController } from './ComposerSlashAndFileMenu';
 import { ComposerWorkspaceMenu } from './ComposerWorkspaceMenu';
 const AgentHubRemoteFolderModal = lazy(() =>
   import('./AgentHubRemoteFolderModal').then((m) => ({ default: m.AgentHubRemoteFolderModal })),
@@ -324,7 +324,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     disabled: collapsed || voice.active, agentId: activeAutocompleteAgentId,
     codexGoal: activeRemoteAgentId === 'codex' && activeRemoteRunner?.codexGoal,
     nativeCommands: remoteNativeCommands,
-    disableFileMention: Boolean(activeRemoteLaunch), isCurrentSessionRunning, store, isEn,
+    mentionCapabilities: activeRemoteLaunch ? REMOTE_MENTION_CAPABILITIES : LOCAL_MENTION_CAPABILITIES, isCurrentSessionRunning, store, isEn,
     writeDraft: writeSessionDraft,
   });
   syncVoiceCursorRef.current = (cursor) => {
@@ -700,12 +700,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
               {openMenu === 'add' ? (
                 <ComposerAddMenuPopover
                   store={store} dovetPlugin={dovetPlugin} currentWsLabel={activeRemoteLaunch ? workspaceLabel : currentWsLabel}
+                  hideWorkspaceFiles={Boolean(activeRemoteLaunch)}
                   onOpenDovetStage={onOpenDovetStage} onTriggerFileUpload={() => fileInputRef.current?.click()}
                   onTriggerPhotoUpload={() => photoInputRef.current?.click()}
                   onStop={isCurrentSessionRunning && canSendIdle ? () => void store.abortRun() : undefined}
-                  onOpenWorkspacePicker={() => {
-                    setOpenMenu('workspace');
-                  }}
+                  onOpenWorkspacePicker={() => setOpenMenu('workspace')}
                   isMobile={isMobile} anchorRef={addWrapRef} composerCardRef={formRef}
                   onClose={() => setOpenMenu(null)}
                 />

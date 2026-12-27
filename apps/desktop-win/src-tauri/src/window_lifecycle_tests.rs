@@ -416,3 +416,319 @@ fn reopen_cancels_pending_release_in_cloaked_state_and_allows_reschedule() {
     assert!(closed_gen > gen);
     assert_eq!(machine.state(), WindowRevealState::Closed);
 }
+
+#[test]
+fn can_eval_live_toast_requires_revealed_without_pending_release() {
+    let mut machine = WindowRevealMachine::new();
+    // Closed initial state cannot eval live toast scripts.
+    assert!(!machine.can_eval_live_toast());
+
+    // Newly created Cloaked window must rely on mount-time pending target pickup.
+    let gen1 = machine.begin_window_create(true);
+    assert!(!machine.can_eval_live_toast());
+
+    // Once revealed with no pending release, live toast eval is allowed.
+    assert!(machine.claim_initial_reveal(Some(gen1)).is_some());
+    assert!(machine.can_eval_live_toast());
+
+    // Scheduling close-to-tray immediately blocks live toast eval before lock acquisition.
+    assert_eq!(machine.try_schedule_release(), Some(gen1));
+    assert!(!machine.can_eval_live_toast());
+
+    // Entering release teardown transitions to Closed and stays ineligible during flush/destroy.
+    assert!(machine.begin_release_window(Some(gen1)).is_some());
+    assert!(!machine.can_eval_live_toast());
+
+    // Recreating the window starts Cloaked (ineligible) until first-frame reveal completes.
+    let gen2 = machine.begin_window_create(true);
+    assert!(gen2 > gen1);
+    assert!(!machine.can_eval_live_toast());
+    assert!(machine.claim_initial_reveal(Some(gen2)).is_some());
+    assert!(machine.can_eval_live_toast());
+}
+
+#[test]
+fn can_eval_live_toast_recovers_after_release_failure_and_blocks_cloaked_schedule() {
+    let mut machine = WindowRevealMachine::new();
+    let gen1 = machine.begin_window_create(false);
+    assert_eq!(machine.try_schedule_release(), Some(gen1));
+    // Claiming reveal while a release is already pending for gen1 must stay ineligible.
+    assert!(machine.claim_initial_reveal(Some(gen1)).is_some());
+    assert!(!machine.can_eval_live_toast());
+
+    let failed_gen = machine
+        .begin_release_window(Some(gen1))
+        .expect("begin release");
+    assert!(!machine.can_eval_live_toast());
+
+    // If win.destroy() fails/times out and the window stays alive, live eval recovers.
+    machine.restore_alive_after_release_failure();
+    assert!(machine.can_eval_live_toast());
+
+    assert_eq!(machine.try_schedule_release(), Some(failed_gen));
+    assert!(!machine.can_eval_live_toast());
+}
+
+#[test]
+fn per_attempt_retry_recovers_from_single_transient_error() {
+    let mut attempts = 0usize;
+    let mut sleeps = Vec::new();
+
+    let result = try_build_window_with_retry(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err("transient webview2 lock")
+            } else {
+                Ok("window-handle")
+            }
+        },
+        |delay| sleeps.push(delay),
+        WEBVIEW_CREATE_RETRY_DELAY,
+    );
+
+    assert_eq!(result, Ok("window-handle"));
+    assert_eq!(attempts, 2);
+    assert_eq!(sleeps, vec![Duration::from_millis(120)]);
+}
+
+#[test]
+fn double_failure_in_one_open_does_not_block_later_open_from_retrying() {
+    let mut first_open_attempts = 0usize;
+    let mut first_open_sleeps = Vec::new();
+    let first_open: Result<&str, &str> = try_build_window_with_retry(
+        || {
+            first_open_attempts += 1;
+            Err("webview2 busy during sleep resume")
+        },
+        |delay| first_open_sleeps.push(delay),
+        WEBVIEW_CREATE_RETRY_DELAY,
+    );
+    assert_eq!(first_open, Err("webview2 busy during sleep resume"));
+    assert_eq!(first_open_attempts, 2);
+    assert_eq!(first_open_sleeps, vec![WEBVIEW_CREATE_RETRY_DELAY]);
+
+    // A later tray click gets a fresh retry budget and recovers on its retry.
+    let mut second_open_attempts = 0usize;
+    let mut second_open_sleeps = Vec::new();
+    let second_open = try_build_window_with_retry(
+        || {
+            second_open_attempts += 1;
+            if second_open_attempts == 1 {
+                Err("still settling")
+            } else {
+                Ok("recovered-window")
+            }
+        },
+        |delay| second_open_sleeps.push(delay),
+        WEBVIEW_CREATE_RETRY_DELAY,
+    );
+    assert_eq!(second_open, Ok("recovered-window"));
+    assert_eq!(second_open_attempts, 2);
+    assert_eq!(second_open_sleeps, vec![WEBVIEW_CREATE_RETRY_DELAY]);
+}
+
+#[test]
+fn alert_cooldown_suppresses_rapid_duplicate_notifications_and_resets_on_recovery() {
+    let mut cooldown = AlertCooldown::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    assert!(cooldown.should_notify_at(t0));
+    assert!(!cooldown.should_notify_at(t0 + Duration::from_secs(1)));
+    assert!(!cooldown.should_notify_at(t0 + Duration::from_secs(14)));
+    assert!(cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN));
+    assert!(!cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN + Duration::from_secs(2)));
+
+    // After a successful window open resets cooldown, a subsequent failure alerts immediately.
+    cooldown.reset();
+    assert!(cooldown.should_notify_at(t0 + WINDOW_ERROR_NOTIFY_COOLDOWN + Duration::from_secs(3)));
+}
+
+#[test]
+fn stale_failure_arriving_after_newer_success_is_ignored() {
+    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    // Attempt 1 fails under window_create_lock, but attempt 2 succeeds and reports feedback first.
+    assert_eq!(
+        feedback.record_outcome(2, true, t0),
+        WindowOpenFeedbackAction::RestoreDefaultTooltip
+    );
+
+    // Attempt 1's delayed failure must not overwrite tooltip or emit an error toast.
+    assert_eq!(
+        feedback.record_outcome(1, false, t0 + Duration::from_millis(50)),
+        WindowOpenFeedbackAction::IgnoreStale
+    );
+
+    // A genuine later failure (attempt 3) still alerts immediately because attempt 1 did not pollute cooldown.
+    assert_eq!(
+        feedback.record_outcome(3, false, t0 + Duration::from_secs(1)),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+}
+
+#[test]
+fn stale_success_arriving_after_newer_failure_does_not_hide_error_or_reset_cooldown() {
+    let mut feedback = WindowOpenFeedbackState::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let t0 = Instant::now();
+
+    // Attempt 2 fails and reports feedback first.
+    assert_eq!(
+        feedback.record_outcome(2, false, t0),
+        WindowOpenFeedbackAction::ShowError { notify: true }
+    );
+
+    // Attempt 1's delayed success must not restore default tooltip or reset cooldown.
+    assert_eq!(
+        feedback.record_outcome(1, true, t0 + Duration::from_millis(50)),
+        WindowOpenFeedbackAction::IgnoreStale
+    );
+
+    // Attempt 3 failing within the cooldown window stays rate-limited.
+    assert_eq!(
+        feedback.record_outcome(3, false, t0 + Duration::from_secs(2)),
+        WindowOpenFeedbackAction::ShowError { notify: false }
+    );
+}
+
+#[test]
+fn coordinator_serializes_in_flight_error_notification_before_newer_success_tooltip() {
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    let coordinator = Arc::new(WindowOpenFeedbackCoordinator::new(
+        WINDOW_ERROR_NOTIFY_COOLDOWN,
+    ));
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered_notify_tx, entered_notify_rx) = mpsc::channel();
+    let (release_notify_tx, release_notify_rx) = mpsc::channel();
+    let t0 = Instant::now();
+
+    // Thread A (attempt 1, failed) enters feedback commit, updates error tooltip,
+    // and pauses right before/during actual toast dispatch.
+    let coord_a = Arc::clone(&coordinator);
+    let events_a = Arc::clone(&events);
+    let handle_a = thread::spawn(move || {
+        coord_a.commit_outcome(
+            1,
+            Err("err-1"),
+            t0,
+            || false,
+            |tooltip| {
+                events_a
+                    .lock()
+                    .unwrap()
+                    .push(format!("tooltip:{tooltip:?}"));
+            },
+            |err| {
+                entered_notify_tx.send(()).unwrap();
+                release_notify_rx.recv().unwrap();
+                events_a.lock().unwrap().push(format!("notify:{err}"));
+            },
+        );
+    });
+
+    entered_notify_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("attempt 1 should reach notification dispatch");
+
+    // Thread B (attempt 2, succeeded) arrives while attempt 1 is paused before dispatch.
+    let coord_b = Arc::clone(&coordinator);
+    let events_b = Arc::clone(&events);
+    let (b_started_tx, b_started_rx) = mpsc::channel();
+    let handle_b = thread::spawn(move || {
+        b_started_tx.send(()).unwrap();
+        coord_b.commit_outcome(
+            2,
+            Ok::<(), &str>(()),
+            t0 + Duration::from_millis(50),
+            || false,
+            |tooltip| {
+                events_b
+                    .lock()
+                    .unwrap()
+                    .push(format!("tooltip:{tooltip:?}"));
+            },
+            |err| {
+                events_b.lock().unwrap().push(format!("notify:{err}"));
+            },
+        );
+    });
+
+    b_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("attempt 2 should start");
+    // Give thread B a chance to contend on the coordinator lock; it must not restore the
+    // default tooltip ahead of attempt 1's in-flight notification.
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["tooltip:Error".to_string()],
+        "newer success must wait for in-flight error notification rather than restoring tooltip first"
+    );
+
+    release_notify_tx.send(()).unwrap();
+    handle_a.join().unwrap();
+    handle_b.join().unwrap();
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "tooltip:Error".to_string(),
+            "notify:err-1".to_string(),
+            "tooltip:Default".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn coordinator_drops_delayed_failure_notification_when_newer_success_commits_first() {
+    use std::cell::RefCell;
+
+    let coordinator = WindowOpenFeedbackCoordinator::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let events = RefCell::new(Vec::<String>::new());
+    let t0 = Instant::now();
+
+    // Attempt 2 succeeds and commits feedback first.
+    coordinator.commit_outcome(
+        2,
+        Ok::<(), &str>(()),
+        t0,
+        || false,
+        |tooltip| events.borrow_mut().push(format!("tooltip:{tooltip:?}")),
+        |err| events.borrow_mut().push(format!("notify:{err}")),
+    );
+
+    // Attempt 1's delayed failure arrives later and must emit neither tooltip nor toast.
+    coordinator.commit_outcome(
+        1,
+        Err("stale-err-1"),
+        t0 + Duration::from_millis(50),
+        || false,
+        |tooltip| events.borrow_mut().push(format!("tooltip:{tooltip:?}")),
+        |err| events.borrow_mut().push(format!("notify:{err}")),
+    );
+
+    assert_eq!(*events.borrow(), vec!["tooltip:Default".to_string()]);
+}
+
+#[test]
+fn coordinator_skips_feedback_when_quit_requested() {
+    use std::cell::RefCell;
+
+    let coordinator = WindowOpenFeedbackCoordinator::new(WINDOW_ERROR_NOTIFY_COOLDOWN);
+    let events = RefCell::new(Vec::<String>::new());
+    let t0 = Instant::now();
+
+    coordinator.commit_outcome(
+        1,
+        Err("err-during-quit"),
+        t0,
+        || true,
+        |tooltip| events.borrow_mut().push(format!("tooltip:{tooltip:?}")),
+        |err| events.borrow_mut().push(format!("notify:{err}")),
+    );
+
+    assert!(events.borrow().is_empty());
+}
