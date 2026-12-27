@@ -64,6 +64,7 @@
 - 修复会话在仅含摘要或唤醒陈旧条目期间完成分支切换后，在途历史加载返回较旧服务端快照时将已确认的 `activeLeafId`、`todos` 与 `updatedAt` 回滚到旧分支的问题；若服务端历史快照更新或目标叶子缺失则收敛至服务端分支（`productSessionTree.ts`）。
 - 修复 Web 端入口（`apps/web/src/AppEntry.tsx`）在模块顶层 `await ensureCoreLocaleMessages(readStoredLocale())` 导致语言分包加载失败时中断 `main.tsx` 模块求值、`OsmatErrorBoundary` 无法挂载并出现白屏的问题：改为在 `React.lazy` 与 `<Suspense fallback={null}>` 内并行加载 `App` 与核心语言包，并在加载失败时重置惰性包装引用，确保 `OsmatErrorBoundary` 自动重试与手动重试能够重新触发加载，同时保留网关入口拆分不变量并新增行为回归测试（`apps/web/test/app-entry-error-boundary.test.ts`）。
 - Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
+- Android 通知栏审批透传 `sessionId` 与 `runId` 作用域并拒绝空白 `approvalId`，避免并发会话同名工具调用串台；锁屏拦截与解析失败（`scope_mismatch`、`ambiguous_tool_call_id`、`service_unavailable`、`not_found`）改为在 `osmat_alerts_v3` 渠道更新中文反馈提示并按可恢复性保留重试或打开应用入口，仅在审批成功解析后立即清除通知。
 - 修复 Web 端解析内联文本附件时被附件内部 Markdown 代码块提前截断的问题：`codexTranscript.ts` 改用感知嵌套代码围栏（反引号与波浪线）的线性扫描器剥离附件外层包装，避免附件正文泄漏到消息气泡、破坏侧栏首句标题或导致 Codex 接管回放出现重复用户消息。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复 Android 回环令牌轮换后远端拉取、唤醒摘要同步与受保护 SSE 连接误触发登录失效或返回空摘要的问题：统一经 `fetchWithLoopbackTokenRetry` 强制刷新一次回环令牌并重试，令牌未变或为空时立即按 401 失败，流重试后仍 401 时按刷新后的鉴权签名进入退避。
