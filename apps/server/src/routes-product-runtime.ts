@@ -21,7 +21,7 @@ import {
 import { validateMagpieEndpoint } from '@osmat/plugins';
 import { listConnectedAdbDevicesFast } from './android-apk-inspector.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
-import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError } from './product-store-helpers.js';
+import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError, materializeLegacyFlatSessionParents } from './product-store-helpers.js';
 import {
   createDetachedRunEventSink,
   dispatchRunOutcomeFcmPush,
@@ -439,6 +439,9 @@ export async function handleProductRuntimeRoute(
       }) ?? session;
     }
 
+    if (hasBranchParent) {
+      session = materializeLegacyFlatSessionParents(productStore, session);
+    }
     const effectiveActiveLeafId = hasBranchParent ? branchParent : session.activeLeafId;
     let streamedPersistCount = 0;
 
