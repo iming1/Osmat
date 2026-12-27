@@ -424,7 +424,7 @@ export function AgentHubRunnerSidecarCard({
               </span>
             ) : null}
           </div>
-          <button type="button" className="btn btn-compact btn-subtle" disabled={loading} onClick={() => void loadStatus()}>
+          <button type="button" className="btn btn-compact btn-subtle" disabled={loading || actionBusy} onClick={() => void loadStatus()}>
             <IconRefresh size={13} className={loading ? 'is-spinning' : undefined} />
             <span>{loading ? m.ahRunnerChecking : m.ahRefresh}</span>
           </button>
@@ -547,7 +547,12 @@ export function AgentHubRunnerSidecarCard({
             <button
               type="button"
               className="btn btn-compact btn-primary"
-              disabled={actionBusy || !status.binaryFound || Boolean(status.portOccupiedByOther)}
+              disabled={
+                actionBusy ||
+                !status.binaryFound ||
+                Boolean(status.portOccupiedByOther) ||
+                Boolean(status.hostNotRunning && !status.managedByOsmat)
+              }
               aria-busy={busyAction === 'start' || undefined}
               onClick={() => void triggerAction('start')}
             >
@@ -571,7 +576,12 @@ export function AgentHubRunnerSidecarCard({
             <button
               type="button"
               className="btn btn-compact btn-primary"
-              disabled={actionBusy || (!status.running && !status.binaryFound)}
+              disabled={
+                actionBusy ||
+                (!status.running && !status.binaryFound) ||
+                Boolean(status.portOccupiedByOther) ||
+                Boolean(status.hostNotRunning)
+              }
               aria-busy={busyAction === 'bind' || undefined}
               onClick={() => void handleAutoBindRunner(bindAction.forceRebind)}
             >
