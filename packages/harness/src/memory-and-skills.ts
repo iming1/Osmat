@@ -28,18 +28,21 @@ type SecretPattern = {
 
 const SECRET_PATTERNS: SecretPattern[] = [
   { re: /\bsk-[A-Za-z0-9_-]{10,}\b/g, replace: 'sk-[REDACTED]' },
-  { re: /\bBearer\s+[A-Za-z0-9._\-+/=]{10,}\b/gi, replace: 'Bearer [REDACTED]' },
+  { re: /\bBearer\s+[A-Za-z0-9._\-+/=]{10,}/gi, replace: 'Bearer [REDACTED]' },
   { re: /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, replace: 'gh_[REDACTED]' },
+  { re: /\bgithub_pat_[A-Za-z0-9_]{16,}\b/g, replace: 'github_pat_[REDACTED]' },
   { re: /\bAIza[A-Za-z0-9_-]{16,}\b/g, replace: 'AIza[REDACTED]' },
   { re: /\bAKIA[0-9A-Z]{16}\b/g, replace: 'AKIA[REDACTED]' },
   { re: /\bxox[baprs]-[A-Za-z0-9-]+\b/g, replace: 'xox-[REDACTED]' },
+  { re: /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, replace: '[REDACTED_JWT]' },
   {
     re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*)/g,
     replace: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    re: /((?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)\s*[:=]\s*['"]?)([A-Za-z0-9._\-+/=]{8,})(['"]?)/gi,
-    replace: (_m, g1 = '', _g2 = '', g3 = '') => `${g1}[REDACTED]${g3}`,
+    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"([^\s"]{8,})"|'([^\s']{8,})'|([^\s"',;{}[\]]{8,}))/gi,
+    replace: (_m, g1 = '', dq = '', sq = '') =>
+      dq ? `${g1}"[REDACTED]"` : sq ? `${g1}'[REDACTED]'` : `${g1}[REDACTED]`,
   },
 ];
 
@@ -55,6 +58,7 @@ export function redactMemorySecrets(raw: string): { sanitized: string; redactedC
   for (const { re, replace } of SECRET_PATTERNS) {
     re.lastIndex = 0;
     current = current.replace(re, (match, ...args: string[]) => {
+      if (match.includes('[REDACTED')) return match;
       redactedCount += 1;
       return typeof replace === 'function' ? replace(match, ...args) : replace;
     });
