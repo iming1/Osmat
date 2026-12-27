@@ -368,13 +368,13 @@ export function useAndroidPushAndDeepLink(params: {
     if (lastNotifPermStateRef.current === null) {
       lastNotifPermStateRef.current = readNotificationPermissionState();
     }
-    const syncAll = (force = false) => {
+    const syncAll = (force = false, opts?: { forceAgentHub?: boolean }) => {
       if (params.connectionMode === 'server-hub') void syncAndroidFcmToHub(force);
       else invalidateServerHubFcmSyncState(true);
       void syncAndroidAgentHubFcmIfEnabled(
         params.agentHubFcmEnabled,
         params.agentHubConfigured,
-        force,
+        opts?.forceAgentHub ?? force,
         accountScopeKey,
       );
     };
@@ -386,7 +386,11 @@ export function useAndroidPushAndDeepLink(params: {
       const prevState = lastNotifPermStateRef.current;
       lastNotifPermStateRef.current = nextState;
       if (nextState === 'granted') {
-        syncAll(prevState !== 'granted');
+        const force = prevState !== 'granted';
+        const nativeAgentHubSyncActive =
+          params.connectionMode === 'android-standalone' &&
+          Boolean(readAndroidFcmBridgeStatus()?.agentHubSyncEnabled);
+        syncAll(force, { forceAgentHub: force && !nativeAgentHubSyncActive });
       }
     };
     window.addEventListener('osmat-fcm-token-ready', onTokenReady);

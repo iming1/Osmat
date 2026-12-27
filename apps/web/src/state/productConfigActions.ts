@@ -601,6 +601,7 @@ export interface AndroidFcmBridgeStatus {
   tokenPreview: string;
   deviceName: string;
   channelId: string;
+  agentHubSyncEnabled?: boolean;
   appVersion?: string;
   updatedAt?: string;
 }
@@ -623,6 +624,7 @@ export function readAndroidFcmBridgeStatus(): AndroidFcmBridgeStatus | null {
       tokenPreview: typeof parsed.tokenPreview === 'string' ? parsed.tokenPreview : '',
       deviceName: typeof parsed.deviceName === 'string' && parsed.deviceName ? parsed.deviceName : 'Android',
       channelId: typeof parsed.channelId === 'string' ? parsed.channelId : 'osmat_alerts_v3',
+      ...(typeof parsed.agentHubSyncEnabled === 'boolean' ? { agentHubSyncEnabled: parsed.agentHubSyncEnabled } : {}),
       ...(typeof parsed.appVersion === 'string' ? { appVersion: parsed.appVersion } : {}),
       ...(typeof parsed.updatedAt === 'string' ? { updatedAt: parsed.updatedAt } : {}),
     };
