@@ -63,21 +63,15 @@ function isStdinSourceTarget(args: readonly ShellToken[]): boolean {
   return v === '/dev/stdin' || v === '/dev/fd/0' || v === '/proc/self/fd/0';
 }
 
-export function collectShellStdinScripts(
+function collectStdinSources(
   seg: ParsedSegment,
   prevSeg: ParsedSegment | undefined,
-  cmd: string,
-  args: readonly ShellToken[],
-  hasInlineScript: boolean,
+  includeStdin: boolean,
 ): { scripts: string[]; opaque: boolean } {
-  const isShell = SHELL_INTERPRETERS.has(cmd);
-  const isSource = cmd === 'source' || cmd === '.';
-  if (!isShell && !isSource) return { scripts: [], opaque: false };
-
   const scripts: string[] = [];
   let opaque = false;
 
-  if ((isShell && !hasInlineScript) || (isSource && isStdinSourceTarget(args))) {
+  if (includeStdin) {
     for (const hd of seg.heredocs) scripts.push(hd.body);
     for (const hs of seg.hereStrings) {
       scripts.push(hs.value);
@@ -102,6 +96,19 @@ export function collectShellStdinScripts(
   }
 
   return { scripts, opaque };
+}
+
+export function collectShellStdinScripts(
+  seg: ParsedSegment,
+  prevSeg: ParsedSegment | undefined,
+  cmd: string,
+  args: readonly ShellToken[],
+  hasInlineScript: boolean,
+): { scripts: string[]; opaque: boolean } {
+  const isShell = SHELL_INTERPRETERS.has(cmd);
+  const isSource = cmd === 'source' || cmd === '.';
+  if (!isShell && !isSource) return { scripts: [], opaque: false };
+  return collectStdinSources(seg, prevSeg, (isShell && !hasInlineScript) || (isSource && isStdinSourceTarget(args)));
 }
 
 export interface InlineScriptFlagMatch {
@@ -172,22 +179,21 @@ export function inspectScriptInterpreterStdin(
 ): MutationExtraction | null {
   const re = SCRIPT_INTERPRETER_WRITE_RES[cmd];
   if (!re || !scriptInterpreterReadsStdin(cmd, args)) return null;
-  const scripts: string[] = [...seg.heredocs.map((h) => h.body), ...seg.hereStrings.map((t) => t.value)];
-  if (seg.prevOp === '|') {
-    scripts.push(...extractStaticStdoutScripts(prevSeg).scripts);
-  }
-  for (const ps of seg.processSubs) {
-    const subTok = tokenizeSegments(ps);
-    if (!subTok.unclosedQuote && subTok.segments.length === 1) {
-      scripts.push(...extractStaticStdoutScripts(subTok.segments[0]).scripts);
-    }
-  }
+  const { scripts, opaque } = collectStdinSources(seg, prevSeg, true);
   if (scripts.some((s) => re.test(s))) {
     return {
       mutating: true,
       rule: 'inline_script_write',
       targets: [],
       unparseable: `Stdin ${cmd} script performs file mutation.`,
+    };
+  }
+  if (opaque) {
+    return {
+      mutating: true,
+      rule: 'unverifiable_script_stdin',
+      targets: [],
+      unparseable: `Script interpreter "${cmd}" reads unverifiable script content from stdin or process substitution and was blocked fail-closed.`,
     };
   }
   return null;

@@ -7,11 +7,13 @@
 import type { DesktopRunnerStatus } from './agenthub-runner-sidecar.js';
 import {
   asObj,
+  buildWorkspacePathToIdMap,
   localWorkspaces,
   mergeLocalRunnerHelloCapabilities,
   mergeRunnerWorkspaces,
   normalizeModelsPayload,
   projectLocalRunnerCapabilities,
+  sanitizeCloudWorkspaceLabels,
   unwrapDaemonResult,
 } from './local-runner-merge.js';
 import { LOCAL_UNBOUND_RUNNER_ID } from './local-runner-protocol.js';
@@ -193,21 +195,48 @@ export function parseLocalLiveSnapshot(params: {
   };
 }
 
+export function syncCachedCloudWorkspaceLabels(
+  cache: Map<string, string>,
+  cloudWorkspaces: unknown,
+  cloudLabels?: Record<string, string> | null,
+): Record<string, string> | null {
+  if (Array.isArray(cloudWorkspaces)) {
+    const activeIds = new Set<string>();
+    for (const item of cloudWorkspaces) {
+      if (typeof item !== 'string') continue;
+      const ws = item.trim();
+      if (ws) activeIds.add(ws);
+    }
+    for (const [pathKey, wsId] of cache.entries()) {
+      if (!activeIds.has(wsId)) cache.delete(pathKey);
+    }
+  }
+  const sanitized = sanitizeCloudWorkspaceLabels(cloudWorkspaces, cloudLabels);
+  for (const [pathKey, wsId] of buildWorkspacePathToIdMap(sanitized)) {
+    cache.set(pathKey, wsId);
+  }
+  return sanitized;
+}
+
 export function upsertLocalRunnerEntry(params: {
   baseRunners: Array<Record<string, unknown>>;
   live: LocalRunnerLightSnapshot;
   local?: LocalRunnerLiveSnapshot;
   fresh?: LocalRunnerLiveSnapshot;
-}): { prevCloudLabels: Record<string, string> | null } {
+}): { prevCloudLabels: Record<string, string> | null; prevCloudWorkspaces: string[] | null } {
   const { baseRunners, live, local, fresh } = params;
   const existingRunnerIdx = baseRunners.findIndex((r) => String(r.runner_id ?? r.id ?? '') === live.runnerId);
   const localCaps = projectLocalRunnerCapabilities(local?.codexTurnSteer);
   if (existingRunnerIdx >= 0) {
     const prev = baseRunners[existingRunnerIdx]!;
     const prevHello = asObj(prev.hello);
+    const prevCloudWorkspaces = Array.isArray(prevHello?.workspaces)
+      ? prevHello.workspaces.filter((w): w is string => typeof w === 'string')
+      : null;
     const prevLabels = asObj(prevHello?.workspace_labels) as Record<string, string> | null;
+    const prevCloudLabels = sanitizeCloudWorkspaceLabels(prevCloudWorkspaces, prevLabels);
     const mergedWs = local
-      ? mergeRunnerWorkspaces(prevHello?.workspaces, prevLabels, local.workspaces, local.workspaceLabels)
+      ? mergeRunnerWorkspaces(prevHello?.workspaces, prevCloudLabels, local.workspaces, local.workspaceLabels)
       : null;
     baseRunners[existingRunnerIdx] = {
       ...prev,
@@ -225,7 +254,7 @@ export function upsertLocalRunnerEntry(params: {
         ...(local?.availableAgents.length ? { available_agents: local.availableAgents } : {}),
       },
     };
-    return { prevCloudLabels: prevLabels };
+    return { prevCloudLabels, prevCloudWorkspaces };
   }
 
   baseRunners.unshift({
@@ -246,5 +275,5 @@ export function upsertLocalRunnerEntry(params: {
       ...(fresh?.candidates ? { discovery: { candidates: fresh.candidates, has_more: fresh.discoveryPartial } } : {}),
     },
   });
-  return { prevCloudLabels: null };
+  return { prevCloudLabels: null, prevCloudWorkspaces: null };
 }

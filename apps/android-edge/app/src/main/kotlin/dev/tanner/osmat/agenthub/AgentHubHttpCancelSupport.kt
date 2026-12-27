@@ -1,6 +1,9 @@
 package dev.tanner.osmat.agenthub
 
 import dev.tanner.osmat.security.SecureConfigStore
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
@@ -142,6 +145,27 @@ internal object AgentHubHttpCancelSupport {
 
     fun clearAbortableConnection(onAbortableConnection: (((() -> Unit)?) -> Unit)?) {
         runCatching { onAbortableConnection?.invoke(null) }
+    }
+
+    /**
+     * Reads UTF-8 response body text while checking [isCancelled] before and after each read chunk
+     * so deadline-aborted connections exit promptly instead of draining remaining slow chunks.
+     */
+    fun readTextWithCancel(stream: InputStream?, isCancelled: (() -> Boolean)?): String {
+        if (stream == null) return ""
+        if (isCancelled == null) return stream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        stream.use { input ->
+            while (true) {
+                if (isRequestCancelled(isCancelled)) throw IOException("Request cancelled")
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) out.write(buf, 0, n)
+                if (isRequestCancelled(isCancelled)) throw IOException("Request cancelled")
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
     }
 
     /**

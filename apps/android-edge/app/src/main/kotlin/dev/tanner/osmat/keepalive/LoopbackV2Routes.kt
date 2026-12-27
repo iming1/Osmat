@@ -555,7 +555,8 @@ internal class LoopbackV2Routes(
             }
 
             method == "GET" && path == "/v1/agenthub/status" -> {
-                respond(200, agentHubClient.statusJson().toString())
+                val status = agentHubClient.statusProbeResult()
+                respond(200, status.body.toString(), retryAfter = status.retryAfter)
                 return true
             }
 
