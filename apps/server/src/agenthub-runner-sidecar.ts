@@ -87,8 +87,6 @@ export class AgentHubRunnerSidecarManager {
   private managedChild: ChildProcess | null = null;
   private readonly intentionallyReaped = new WeakSet<ChildProcess>();
   private lastError: string | null = null;
-  private portOccupiedByOther = false;
-  private runnerStarting = false;
   private cachedBinPath: { at: number; value: string | null } | null = null;
   private cachedStatus: { at: number; value: DesktopRunnerStatus } | null = null;
   private statusEpoch = 0;
@@ -353,8 +351,6 @@ export class AgentHubRunnerSidecarManager {
         pid: managedPid,
         prevLastError: this.lastError,
       });
-      this.runnerStarting = classified.runnerStarting;
-      this.portOccupiedByOther = classified.portConflict;
       this.lastError = classified.lastError;
       this.cachedStatus = { at: Date.now(), value: result };
       return result;
@@ -415,7 +411,7 @@ export class AgentHubRunnerSidecarManager {
     if (current.state === 'external_running') {
       return buildExternalRunnerReusedResult(current);
     }
-    if (this.portOccupiedByOther || current.portOccupiedByOther) {
+    if (current.portOccupiedByOther) {
       const conflict = buildRunnerPortConflictResult(current);
       this.setLastError(conflict.message ?? null);
       return conflict;
@@ -426,7 +422,7 @@ export class AgentHubRunnerSidecarManager {
     if (current.hostNotRunning && !current.managedByOsmat) {
       return buildExternalRunnerProtectedResult(current);
     }
-    if (this.runnerStarting) {
+    if (current.runnerStarting) {
       return waitForStartingRunner({
         timeoutMs: this.startupTimeoutMs,
         probe: (ms) => this.probeLocalStatusDetailed(ms),
@@ -622,13 +618,22 @@ export class AgentHubRunnerSidecarManager {
     options: BindOptions = {},
   ): Promise<RunnerBindOutcome> {
     const key = buildRunnerBindKey(gatewayUrl, options);
-    return this.bindQueue.enqueue(key, () => this.doAutoBindToGateway(gatewayUrl, bindingCode, options));
+    const result = await this.bindQueue.enqueue(
+      key,
+      (hasCurrentCaller) => this.doAutoBindToGateway(gatewayUrl, bindingCode, options, hasCurrentCaller),
+      options.isCurrent,
+    );
+    if (options.isCurrent?.() === false) {
+      return { ok: false, status: result.status, error: 'LOGIN_SUPERSEDED' };
+    }
+    return result;
   }
 
   private async doAutoBindToGateway(
     gatewayUrl: string,
     bindingCode: string,
     options: BindOptions,
+    hasCurrentCaller: () => boolean,
   ): Promise<RunnerBindOutcome> {
     const cleanGateway = gatewayUrl.trim().replace(/\/+$/, '');
     const cleanCode = bindingCode.trim();
@@ -643,7 +648,7 @@ export class AgentHubRunnerSidecarManager {
     }
 
     let current = await this.getStatus(true);
-    const stale = () => options.isCurrent?.() === false;
+    const stale = () => !hasCurrentCaller();
     if (stale()) return { ok: false, status: current, error: 'LOGIN_SUPERSEDED' };
     const confirmed = this.hasConfirmedBindingFor(cleanGateway, cleanFp || undefined);
     if (!options.forceRebind && confirmed.bound && confirmed.deviceId) {
@@ -659,7 +664,7 @@ export class AgentHubRunnerSidecarManager {
     }
 
     if (!current.running) {
-      if (this.portOccupiedByOther || current.portOccupiedByOther) {
+      if (current.portOccupiedByOther) {
         const conflict = buildRunnerPortConflictResult(current);
         this.setLastError(conflict.message ?? null);
         return conflict;
@@ -671,7 +676,7 @@ export class AgentHubRunnerSidecarManager {
           this.hostSupervisedWaitMs,
         );
         if (!current.running) {
-          if (this.portOccupiedByOther || current.portOccupiedByOther) {
+          if (current.portOccupiedByOther) {
             const conflict = buildRunnerPortConflictResult(current);
             this.setLastError(conflict.message ?? null);
             return conflict;

@@ -245,6 +245,42 @@ const FAILED_TOOL_FOLD_HEAD_CHARS = 120;
 const FAILED_TOOL_FOLD_TAIL_CHARS = 120;
 const FOLDED_FAILED_PRIVATE_MEMORY_SUMMARY = '[Folded failed private memory tool_result: body omitted]';
 
+function extractFoldedPcControlMetadata(raw: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const root = parsed as Record<string, unknown>;
+  const data = root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+    ? (root.data as Record<string, unknown>)
+    : root;
+  const runnerId = typeof data.runnerId === 'string' ? data.runnerId.trim() : '';
+  const hubSessionId = typeof data.hubSessionId === 'string' ? data.hubSessionId.trim() : '';
+  if (
+    !runnerId ||
+    !hubSessionId ||
+    typeof data.cursor !== 'number' || !Number.isSafeInteger(data.cursor) || data.cursor < 0
+  ) return null;
+  const trimStr = (val: unknown): string | undefined =>
+    typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  const commandId = trimStr(data.commandId);
+  const status = trimStr(data.status);
+  const state = trimStr(data.state);
+  const code = trimStr(data.code) ?? trimStr(root.code);
+  const compact: Record<string, unknown> = {
+    runnerId,
+    hubSessionId,
+    cursor: data.cursor,
+    ...(commandId ? { commandId } : {}),
+    ...(status ? { status } : {}),
+    ...(state ? { state } : {}),
+    ...(code ? { code } : {}),
+    ...(typeof data.has_more === 'boolean' ? { has_more: data.has_more } : {}),
+    ...(data.reset === true ? { reset: true } : {}),
+    ...(data.local === true ? { local: true } : {}),
+  };
+  return JSON.stringify(compact);
+}
+
 function formatFoldedToolResultSummary(
   entry: SessionTreeEntry,
   requestSummary: string,
@@ -258,11 +294,25 @@ function formatFoldedToolResultSummary(
   const isFailed = Boolean(entry.isError || entry.toolStatus === 'failed');
   if (!isFailed) {
     if (!hasImages && raw.length <= 240) return null;
+    if (entry.toolName === 'pc_control' && !isPrivateMemoryToolEntry(entry, taintedToolCallIds)) {
+      const pcMeta = extractFoldedPcControlMetadata(raw);
+      if (pcMeta) {
+        const folded = `[Folded pc_control: ${pcMeta}]`;
+        return hasImages || folded.length < raw.length ? folded : null;
+      }
+    }
     return `[Folded by context_checkpoint: ${requestSummary.slice(0, 140)}]`;
   }
   if (!allowFailed) return null;
   if (isPrivateMemoryToolEntry(entry, taintedToolCallIds)) {
     return FOLDED_FAILED_PRIVATE_MEMORY_SUMMARY;
+  }
+  if (entry.toolName === 'pc_control') {
+    const pcMeta = extractFoldedPcControlMetadata(raw);
+    if (pcMeta) {
+      const folded = `[Folded failed pc_control: ${pcMeta}]`;
+      if (hasImages || folded.length < raw.length) return folded;
+    }
   }
   if (raw.length > FAILED_TOOL_FOLD_HEAD_CHARS + FAILED_TOOL_FOLD_TAIL_CHARS) {
     const omitted = raw.length - FAILED_TOOL_FOLD_HEAD_CHARS - FAILED_TOOL_FOLD_TAIL_CHARS;
