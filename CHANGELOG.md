@@ -30,6 +30,7 @@
 ### 修复
 
 - Windows 桌面端 `--quit` 收到宿主 `OSMAT_ACK <pid>` 后有限等待宿主进程退出（最多 8 秒，超时返回退出码 2，兼容无 PID 的旧版应答），避免升级或重启时与异步收尾竞争；本机 Hub 令牌不匹配时标记 `healthy: false`，登录与连接检测在 `!ok || !healthy` 时透传真实诊断错误。
+- 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
