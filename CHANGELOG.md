@@ -13,6 +13,7 @@
 ### 修复
 
 - 为 Magpie 服务端插件新增可选生命周期宿主（`not_installed` / `installed_disabled` / `installed_enabled`）：全新实例默认不初始化 `MagpiePluginStore`、不读取旧版 `magpie-plugin.json`、不将 `magpie` 标记为默认启用、未安装时 `/v1/plugins/magpie/*` 返回 404（`MAGPIE_PLUGIN_NOT_INSTALLED`），并阻断未安装或禁用状态下的隐式 `/probe` 与兜底 `magpieUrl` 模型探测；新增 `/v1/plugins/magpie/lifecycle` 状态查询、安装、显式旧配置迁移、启用、禁用与卸载接口，禁用或卸载时立即清理仪表盘、发现与提示词缓存。
+- 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
