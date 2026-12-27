@@ -22,6 +22,7 @@ import { buildSessionDraftScopeKey, clearScopedSessionDraft, markSharedDraftDirt
 import type { QuotedSnippet } from '../types/product';
 import { readSessionDraft, useDraftPersistence, writeSessionDraft } from '../utils/experienceContinuity';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
+import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { AgentHubComposer, type AgentHubComposerSubmitPayload } from './AgentHubComposer';
 import { ComposerQuotesTray } from './ComposerAuxiliaryBars';
 
@@ -29,17 +30,26 @@ const MAX_REMOTE_QUOTE_SCOPES = 24;
 const remoteQuotesByScope = new Map<string, QuotedSnippet[]>();
 
 interface ActiveDockHandle {
+  flush: () => void;
+  markMigrated: () => void;
   syncAcceptedSubmit: (originalDraft: string, submittedQuoteIds: ReadonlySet<string> | null) => void;
 }
 
 const activeDockByScope = new Map<string, ActiveDockHandle>();
 const inFlightSubmitScopes = new Set<string>();
 
-function readRemoteSessionQuotes(scopeKey: string): QuotedSnippet[] {
+export function getActiveComposerDockHandoff(
+  scopeKey: string,
+): Pick<ComposerDraftHandoff, 'flush' | 'markMigrated'> | null {
+  const handle = activeDockByScope.get(scopeKey);
+  return handle ? { flush: handle.flush, markMigrated: handle.markMigrated } : null;
+}
+
+export function readRemoteSessionQuotes(scopeKey: string): QuotedSnippet[] {
   return remoteQuotesByScope.get(scopeKey) ?? [];
 }
 
-function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void {
+export function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void {
   if (next.length === 0) {
     remoteQuotesByScope.delete(scopeKey);
     return;
@@ -50,6 +60,21 @@ function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void
   }
   remoteQuotesByScope.set(scopeKey, next);
 }
+
+export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: string): boolean {
+  if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey) return false;
+  const source = remoteQuotesByScope.get(fromScopeKey);
+  if (!source || source.length === 0) return false;
+  const target = remoteQuotesByScope.get(toScopeKey);
+  if (target && target.length > 0) return false;
+  remoteQuotesByScope.delete(fromScopeKey);
+  writeRemoteSessionQuotes(toScopeKey, source);
+  return true;
+}
+
+registerPlatformTenantCacheResetHook(() => {
+  remoteQuotesByScope.clear();
+});
 
 type ComposerProps = ComponentProps<typeof AgentHubComposer>;
 
@@ -230,9 +255,20 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     session, syncDrafts, promptDraft, setPromptDraft, draftScope, () => isInputActiveRef.current(),
   );
   const clearSharedDraft = sharedDraft.clear;
-  useDraftPersistence(sessionScopeKey, promptDraft, draftRef);
+  const draftPersistence = useDraftPersistence(sessionScopeKey, promptDraft, draftRef);
+  const flushDraftNow = useCallback(() => {
+    writeSessionDraft(sessionScopeKey, draftRef.current);
+  }, [sessionScopeKey]);
+  const markDraftMigrated = useCallback(() => {
+    draftPersistence.markMigrated();
+    if (!readSessionDraft(sessionScopeKey)) {
+      draftRef.current = '';
+    }
+  }, [draftPersistence, sessionScopeKey]);
   useEffect(() => {
     const handle: ActiveDockHandle = {
+      flush: flushDraftNow,
+      markMigrated: markDraftMigrated,
       syncAcceptedSubmit: (originalDraft, submittedQuoteIds) => {
         if (activeScopeKeyRef.current !== sessionScopeKey) return;
         if (submittedQuoteIds && submittedQuoteIds.size > 0) {
@@ -255,16 +291,12 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         activeDockByScope.delete(sessionScopeKey);
       }
     };
-  }, [clearSharedDraft, draftScope, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [clearSharedDraft, draftScope, flushDraftNow, markDraftMigrated, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     if (!draftHandoffRef) return;
     draftHandoffRef.current = {
-      flush: () => writeSessionDraft(sessionScopeKey, draftRef.current),
-      markMigrated: () => {
-        if (!readSessionDraft(sessionScopeKey)) {
-          draftRef.current = '';
-        }
-      },
+      flush: flushDraftNow,
+      markMigrated: markDraftMigrated,
       clearIfMatches: (
         submittedText: string,
         expectedScopeKey: string,
@@ -285,7 +317,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       addQuote,
     };
     return () => { draftHandoffRef.current = null; };
-  }, [activeDraftScopeKey, addQuote, clearSharedDraft, draftHandoffRef, queue, sessionScopeKey]);
+  }, [activeDraftScopeKey, addQuote, clearSharedDraft, draftHandoffRef, flushDraftNow, markDraftMigrated, queue, sessionScopeKey]);
 
   const handleComposerSubmit = useCallback(
     async (payload: AgentHubComposerSubmitPayload, shouldQueue = true) => {
