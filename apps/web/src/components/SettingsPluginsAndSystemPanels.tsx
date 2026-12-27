@@ -6,6 +6,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../state/uiPreferences';
+import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -79,6 +80,8 @@ export function SettingsPluginsPanel({
   agentHub,
   magpiePlugin,
   dovetPlugin,
+  magpieAvailable,
+  dovetAvailable,
   remoteDesktop,
   prefs = DEFAULT_UI_PREFS,
   updateUiPrefs,
@@ -93,6 +96,8 @@ export function SettingsPluginsPanel({
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
+  magpieAvailable?: boolean;
+  dovetAvailable?: boolean;
   remoteDesktop?: RemoteDesktopStore;
   prefs?: OsmatUiPreferences;
   updateUiPrefs?: (fn: (prev: OsmatUiPreferences) => OsmatUiPreferences) => void;
@@ -105,6 +110,13 @@ export function SettingsPluginsPanel({
 }) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
+  const fallbackAvailability = resolveOptionalPluginAvailability({
+    connectionMode: store.connectionMode,
+    magpiePlugin,
+    dovetPlugin,
+  });
+  const showMagpie = Boolean(magpiePlugin && (magpieAvailable ?? fallbackAvailability.magpieAvailable));
+  const showDovet = Boolean(dovetPlugin && (dovetAvailable ?? fallbackAvailability.dovetAvailable));
   const isAndroidHost =
     store.hostCapabilities.platform === 'android' || store.connectionMode === 'android-standalone';
   const isMobileHost = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
@@ -211,7 +223,7 @@ export function SettingsPluginsPanel({
     );
   }
 
-  if (subView === 'magpie-telemetry' && magpiePlugin) {
+  if (subView === 'magpie-telemetry' && showMagpie && magpiePlugin) {
     return (
       <div className="settings-pane-stack">
         <div className="settings-sub-back-bar">
@@ -236,7 +248,7 @@ export function SettingsPluginsPanel({
     );
   }
 
-  if (subView === 'magpie' && magpiePlugin) {
+  if (subView === 'magpie' && showMagpie && magpiePlugin) {
     return (
       <div className="settings-pane-stack">
         <div className="settings-sub-back-bar">
@@ -264,7 +276,7 @@ export function SettingsPluginsPanel({
     );
   }
 
-  if (subView === 'dovet' && dovetPlugin) {
+  if (subView === 'dovet' && showDovet && dovetPlugin) {
     return (
       <div className="settings-pane-stack">
         <div className="settings-sub-back-bar">
@@ -361,7 +373,7 @@ export function SettingsPluginsPanel({
           badgeTone="muted"
           onClick={() => setSubView('local-mcp')}
         />
-        {magpiePlugin ? (
+        {showMagpie && magpiePlugin ? (
           <>
             <SettingsDivider />
             <SettingsNavRow
@@ -374,7 +386,7 @@ export function SettingsPluginsPanel({
             />
           </>
         ) : null}
-        {dovetPlugin ? (
+        {showDovet && dovetPlugin ? (
           <>
             <SettingsDivider />
             <SettingsNavRow
