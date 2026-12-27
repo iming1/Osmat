@@ -162,7 +162,11 @@ class MobileNodeRelayResultDeliveryTest {
                     val idx = attempts.getAndIncrement()
                     val code = plan.getOrElse(idx) { 200 }
                     if (code < 0) {
-                        // Drop socket without HTTP response to trigger network failure (502 AGENTHUB_UNREACHABLE)
+                        // Write a truncated response without a valid HTTP status line before closing
+                        // so JDK HttpURLConnection does not transparently retry POST (sun.net.http.retryPost)
+                        // on zero-byte EOF, while AgentHubGatewayClient still classifies it as a network drop (502).
+                        sock.getOutputStream().write("TRUNCATED\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                        sock.getOutputStream().flush()
                         sock.close()
                     } else {
                         val body = if (code in 200..299) """{"ok":true}""" else """{"ok":false,"error":"TRANSIENT_$code"}"""
