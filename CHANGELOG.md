@@ -43,6 +43,7 @@
 ### 修复
 
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
+- 修复本地 Runner 指令回执状态丢弃、迟到超时降级与 HTTP 408/429 误判（`local-runner-protocol.ts`、`local-runner-readback.ts`、`cross-device-pc-actions.ts`）：扩展 `LocalReceiptStatus` 与 `normalizeReceiptStatus` 完整解析 `accepted`/`running`/`succeeded`/`failed`/`rejected`/`cancelled`（含 `canceled` 归一化）与 `indeterminate`，`normalizeCommandReceiptResponse` 对 `cancelled` 返回 `ok: false` 与默认错误码 `command_cancelled`；在 `LocalCommandReceiptBuffer.record()` 中强制单调状态秩（`indeterminate < accepted < running < terminal`）与终态不可覆写守卫并移除 `ingestRawEventReceipts` 重复窄校验；`listForSession()` 不再为 `accepted`/`running`/`succeeded` 合成 `error` 字段；统一复用导出谓词 `isIndeterminateHttpStatus` 将 HTTP 408/429 归类为 `indeterminate` 并保留 `anchor_cursor` 供对账收敛，补充 `local-runner-receipt-contract.test.ts` 回归测试。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
 - #1183 原生和远端会话按未变块或轮次复用查找索引，切换工具与思考可见性时立即刷新。流式追加不抢回滚动位置、不重开折叠项，零命中后首次出现匹配也不跳转；主动跳转时刷新索引并按原命中定位。
 - 修复远端排队消息重试破坏 FIFO 顺序、忽略 `runningSend: "queue"` 偏好、队列清空重填后残留 `queueIndex` 遮蔽失败队首，以及空闲阻塞态误报"等待当前轮次结束"的问题（`AgentHubComposerDock.tsx`、`codexControlView.ts`、`AgentHubMainStage.tsx`）：仅允许队首（`selectedIndex === 0`）按 `runningSend` 意图决定轮次中 steer（保留非失败项显式 `Send Now`），通过 `useEffect` 在队列清空、缩短或队首新转入失败时重置 `queueIndex` 为 `0`（重置后仍支持手动翻页），并为桌面端占用、释放/切换控制权、浏览器/工作站离线、待审批/提问、运行中与待受理乐观消息输出精确中英双语提示文案。
@@ -356,6 +357,7 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
+- 修复本机直连会话回读（`readSessionDirect`）在 `/api/events` 返回无顶层游标空页时回退并发 `/api/snapshot` 游标导致静默跳过未读回复或误报 `502 CURSOR_REGRESSION` 的问题，空页改为保持 `after` 不变（保留显式 `eventsCursor` 与 `truncated` 重置游标优先级）；同时修复 `submitRunnerCommand` 本地回退云端后在 HTTP 200 归一化 `indeterminate`/`rejected`/`failed` 回执中误展开未水合 `session` 导致游标归零的问题，改为展开已水合 `cloudSession` 以保留 `resolvedCloudCursor`，并新增 `apps/server/test/local-readback-and-failover-cursor.test.ts` 回归测试。
 
 ## [2.11.7] - 2026-12-26
 
