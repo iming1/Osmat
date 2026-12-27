@@ -45,6 +45,7 @@
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - Worktree 槽位复制 `.env`、`.env.local` 或 `.worktreeinclude` 文件前先通过 `git check-ignore --no-index` 校验（未忽略或校验失败时跳过复制），并在变更探测与 `commitAndMerge` 自动暂存时排除 `slot.copiedIncludes`，防止本地敏感配置被带入 Git 历史。
 - 修复远程桌面在 H.264 断连且存在未确认文本输入时，重连提示与可点击输入错误横幅在顶部重叠并拦截点击的问题：抽离 `RemoteDesktopStageBanners` 并以 `.rd-stage-banners` 纵向排布，空态不挂载且保留画布两侧点击穿透。
+- 修复 JSON 回退持久化写入器（`ProductStoreAsyncWriter`）在瞬时写盘失败后丢失后台重试以及遇到 `ENOENT` 后不再重建目录的问题：后台写入失败改为按有界指数退避自动重试并节流告警，遇到 `ENOENT` 时重置 `dirsEnsured` 以自动重建 `sessions/`、`checkpoints/` 目录，同时保持显式 `flush()` 的 Fail Fast 语义。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - Codex 桌面预览及嵌套运行中子代理超时判定改用单时钟规则（同 Runner 工作站最新活动差值 + 客户端连续观测 30 分钟，并持久化已过期状态直至自身活动推进），消除工作站与浏览器时钟偏斜导致的活会话/子代理误退或失效滞留问题。
 - 修复桌面本机直连事件补齐（`fetchLocalEventsFallback` / `translateLocalEventsResponse`）在单次积压超过 256 条时截断尾部回复、工具结果与 `turn/completed` 的问题：导出并统一对齐 Runner 日志单页 256 条上限（`LOCAL_RUNNER_EVENTS_MAX_LIMIT = 256`），确保未显式返回 `has_more` 时按实际分页上限继续翻页补齐，并在整页均为其他会话事件时保持游标向前推进与有界跳页（最多 8 页 / 2048 条），避免触发 `history_cursor_stalled` 或死循环，同时保留显式 `has_more` 与 `snapshot_required` 语义。
