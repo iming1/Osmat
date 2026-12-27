@@ -5,6 +5,17 @@
  * Author: Tanner
  */
 import { stripUrlCredentials } from '@osmat/plugins';
+import {
+  MAX_MODEL_PROFILES,
+  MIGRATED_PROFILE_ID,
+  defaultModelProviderProfileName,
+  extractValidProfileOrigin,
+  inferPresetIdFromBaseUrl,
+  isModelProviderPresetId,
+} from '@osmat/protocol';
+
+export { extractValidProfileOrigin };
+export const MAX_PROFILES = MAX_MODEL_PROFILES;
 
 export interface StoredModelProviderProfile {
   id: string;
@@ -40,20 +51,6 @@ export interface ModelProviderProfilePatch {
   updatedAt?: string;
 }
 
-const VALID_PRESETS = new Set([
-  'openai',
-  'anthropic',
-  'gemini',
-  'deepseek',
-  'openrouter',
-  'ollama',
-  'lmstudio',
-  'custom',
-]);
-
-const MIGRATED_PROFILE_ID = 'profile_migrated_default';
-export const MAX_PROFILES = 32;
-
 function cleanLine(value: unknown): string {
   return typeof value === 'string' ? value.replace(/[\r\n]+/g, '').trim() : '';
 }
@@ -61,20 +58,6 @@ function cleanLine(value: unknown): string {
 /** Drops `user:pass@` from an endpoint: profile URLs are returned and cached in clear text. */
 export function cleanBaseUrl(value: unknown): string {
   return stripUrlCredentials(typeof value === 'string' ? value : '');
-}
-
-export function extractValidProfileOrigin(rawUrl: string | undefined): string {
-  const trimmed = cleanLine(rawUrl);
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!parsed.hostname) return '';
-    const origin = parsed.origin.toLowerCase();
-    return origin && origin !== 'null' ? origin : '';
-  } catch {
-    return '';
-  }
 }
 
 function hasValidSameProfileOrigin(
@@ -95,50 +78,8 @@ function hasValidSameProfileOrigin(
 
 function normalizePresetId(value: unknown, baseUrl: string): string {
   const raw = cleanLine(value).toLowerCase();
-  if (VALID_PRESETS.has(raw)) return raw;
-  return inferServerPresetId(baseUrl);
-}
-
-export function inferServerPresetId(baseUrl: string): string {
-  const trimmed = baseUrl.trim().toLowerCase();
-  if (!trimmed) return 'custom';
-  try {
-    const parsed = new URL(/^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`);
-    const host = parsed.hostname.toLowerCase();
-    const port = parsed.port;
-    if (host === 'api.openai.com' || host.endsWith('.openai.com')) return 'openai';
-    if (host === 'api.anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
-    if (host === 'generativelanguage.googleapis.com') return 'gemini';
-    if (host === 'api.deepseek.com' || host.endsWith('.deepseek.com')) return 'deepseek';
-    if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) return 'openrouter';
-    if (port === '11434' || host.includes('ollama')) return 'ollama';
-    if (port === '1234' || host.includes('lmstudio')) return 'lmstudio';
-  } catch {
-    // Ignore malformed URLs
-  }
-  return 'custom';
-}
-
-function defaultProfileName(presetId: string, baseUrl: string): string {
-  const labels: Record<string, string> = {
-    openai: 'OpenAI',
-    anthropic: 'Anthropic',
-    gemini: 'Gemini',
-    deepseek: 'DeepSeek',
-    openrouter: 'OpenRouter',
-    ollama: 'Ollama',
-    lmstudio: 'LM Studio',
-  };
-  if (labels[presetId]) return labels[presetId]!;
-  if (baseUrl.trim()) {
-    try {
-      const parsed = new URL(/^https?:\/\//.test(baseUrl) ? baseUrl : `https://${baseUrl}`);
-      if (parsed.host) return parsed.host;
-    } catch {
-      // Ignore malformed URL
-    }
-  }
-  return 'Custom Provider';
+  if (isModelProviderPresetId(raw)) return raw;
+  return inferPresetIdFromBaseUrl(baseUrl);
 }
 
 function isMaskedPlaceholder(rawKey: string, savedMasked?: string): boolean {
@@ -164,7 +105,7 @@ export function normalizeStoredProfiles(
       seen.add(id);
       const baseUrl = cleanBaseUrl(rec.baseUrl);
       const presetId = normalizePresetId(rec.presetId, baseUrl);
-      const name = cleanLine(rec.name) || defaultProfileName(presetId, baseUrl);
+      const name = cleanLine(rec.name) || defaultModelProviderProfileName(presetId, baseUrl);
       const apiKey = extractValidProfileOrigin(baseUrl) ? cleanLine(rec.apiKey) : '';
       const defaultModelId = cleanLine(rec.defaultModelId);
       const updatedAt = cleanLine(rec.updatedAt) || undefined;
@@ -186,10 +127,10 @@ export function normalizeStoredProfiles(
   const fallbackApiKey = extractValidProfileOrigin(fallbackBaseUrl) ? cleanLine(fallback.upstreamApiKey) : '';
   const fallbackDefaultModel = cleanLine(fallback.defaultModelId);
   if (list.length === 0 && (fallbackBaseUrl || fallbackApiKey || fallbackDefaultModel)) {
-    const presetId = inferServerPresetId(fallbackBaseUrl);
+    const presetId = inferPresetIdFromBaseUrl(fallbackBaseUrl);
     list.push({
       id: MIGRATED_PROFILE_ID,
-      name: defaultProfileName(presetId, fallbackBaseUrl),
+      name: defaultModelProviderProfileName(presetId, fallbackBaseUrl),
       presetId,
       baseUrl: fallbackBaseUrl,
       apiKey: fallbackApiKey,
@@ -224,7 +165,7 @@ export function mergeModelProfilesPatch(params: {
     const prev = existingById.get(id);
     const baseUrl = typeof item.baseUrl === 'string' ? cleanBaseUrl(item.baseUrl) : (prev?.baseUrl ?? '');
     const presetId = normalizePresetId(item.presetId ?? prev?.presetId, baseUrl);
-    const name = cleanLine(item.name) || prev?.name || defaultProfileName(presetId, baseUrl);
+    const name = cleanLine(item.name) || prev?.name || defaultModelProviderProfileName(presetId, baseUrl);
     const defaultModelId =
       typeof item.defaultModelId === 'string' ? cleanLine(item.defaultModelId) : (prev?.defaultModelId ?? '');
 
