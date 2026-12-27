@@ -181,6 +181,7 @@ export function PlatformDevicesPanel({
     await runWithBusyKey('bind', async () => {
       try {
         const nextBinding = await createPlatformDeviceBinding();
+        if (!mountedRef.current) return;
         const receivedMonoMs = performance.now();
         const receivedWallMs = Date.now();
         setNowMonoMs(receivedMonoMs);
@@ -192,7 +193,8 @@ export function PlatformDevicesPanel({
             : nextBinding.expires_at,
         });
       } catch (err) {
-        store.pushToast(platformAccountErrorMessage(err, isEn));
+        if (!mountedRef.current) return;
+        storeRef.current.pushToast(platformAccountErrorMessage(err, isEn));
       }
     });
   };
@@ -220,11 +222,13 @@ export function PlatformDevicesPanel({
     await runWithBusyKey(target.device_id, async () => {
       try {
         await revokePlatformDevice(target.device_id);
-        store.pushToast(isEn ? 'Device revoked' : '设备已撤销');
-        void loadDevices();
         void agentHub?.refreshSnapshot({ silent: true, forceHello: true });
+        if (!mountedRef.current) return;
+        storeRef.current.pushToast(isEn ? 'Device revoked' : '设备已撤销');
+        void loadDevices();
       } catch (err) {
-        store.pushToast(platformAccountErrorMessage(err, isEn));
+        if (!mountedRef.current) return;
+        storeRef.current.pushToast(platformAccountErrorMessage(err, isEn));
       }
     });
   };
@@ -609,24 +613,30 @@ export function PlatformSystemAuditPanel({
   const [auditError, setAuditError] = useState('');
   const [failedBefore, setFailedBefore] = useState<string | undefined>(undefined);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
   const reqIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const loadAudit = useCallback(async (targetScope: PlatformAuditScope, before?: string) => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
-      const page = await fetchPlatformAudit(targetScope, before);
-      if (reqId !== reqIdRef.current) return;
+      const page = await fetchPlatformAudit(targetScope, before, ctrl.signal);
+      if (!mountedRef.current || ctrl.signal.aborted || reqId !== reqIdRef.current) return;
       setEvents((prev) => (before ? [...prev, ...page.events] : page.events));
       setNextBefore(page.next_before);
       setAuditError('');
       setFailedBefore(undefined);
     } catch (err) {
-      if (reqId !== reqIdRef.current) return;
+      if (!mountedRef.current || ctrl.signal.aborted || reqId !== reqIdRef.current) return;
       setAuditError(platformAccountErrorMessage(err, isEn));
       setFailedBefore(before);
     } finally {
-      if (reqId === reqIdRef.current) {
+      if (abortRef.current === ctrl) abortRef.current = null;
+      if (mountedRef.current && reqId === reqIdRef.current) {
         setLoading(false);
       }
     }
@@ -634,6 +644,7 @@ export function PlatformSystemAuditPanel({
 
   const handleScopeChange = (next: PlatformAuditScope) => {
     if (next === scope) return;
+    abortRef.current?.abort();
     reqIdRef.current += 1;
     setScope(next);
     setEvents([]);
@@ -648,7 +659,12 @@ export function PlatformSystemAuditPanel({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadAudit(scope);
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
   }, [loadAudit, scope]);
 
   return (
