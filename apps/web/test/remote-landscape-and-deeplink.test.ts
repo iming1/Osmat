@@ -352,6 +352,133 @@ describe('useRemoteLandscape unmount & fullscreenchange regression guards', () =
     env.win.dispatchEvent('pagehide');
     expect(setRemoteLandscape).toHaveBeenLastCalledWith(false);
   });
+
+  it('exits fullscreen and resets landscape even when orientation.unlock() throws during toggleLandscape() exit', async () => {
+    const env = createFakeDomEnv();
+    env.orientation.lock.mockRejectedValueOnce(new Error('mount lock requires gesture'));
+    const unlockErr = new DOMException('Orientation unlock not supported', 'NotSupportedError');
+    env.orientation.unlock.mockImplementation(() => {
+      throw unlockErr;
+    });
+    const overlay = {
+      requestFullscreen: vi.fn(async () => {
+        env.doc.fullscreenElement = overlay as unknown as HTMLDivElement;
+      }),
+    } as unknown as HTMLDivElement;
+    const overlayRef = { current: overlay as HTMLDivElement | null };
+    const onToast = vi.fn();
+
+    const h = createHarness();
+    let res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, onToast));
+    await flush();
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, onToast));
+
+    await res.toggleLandscape();
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, onToast));
+    expect(res.landscape).toBe(true);
+    expect(env.state().fullscreenElement).toBe(overlay);
+
+    await expect(res.toggleLandscape()).resolves.toBeUndefined();
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, onToast));
+    expect(res.landscape).toBe(false);
+    expect(env.state().fullscreenElement).toBeNull();
+    expect(env.state().exitFsCalls).toBe(1);
+    expect(env.orientation.unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets landscape on fullscreenchange exit even when orientation.unlock() throws', async () => {
+    const env = createFakeDomEnv();
+    env.orientation.lock.mockRejectedValueOnce(new Error('mount lock requires gesture'));
+    env.orientation.unlock.mockImplementation(() => {
+      throw new DOMException('Orientation unlock not supported', 'NotSupportedError');
+    });
+    const overlay = {
+      requestFullscreen: vi.fn(async () => {
+        env.doc.fullscreenElement = overlay as unknown as HTMLDivElement;
+      }),
+    } as unknown as HTMLDivElement;
+    const overlayRef = { current: overlay as HTMLDivElement | null };
+
+    const h = createHarness();
+    let res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, vi.fn()));
+    await flush();
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, vi.fn()));
+
+    await res.toggleLandscape();
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, vi.fn()));
+    expect(res.landscape).toBe(true);
+
+    env.doc.fullscreenElement = null;
+    expect(() => env.doc.dispatchEvent('fullscreenchange')).not.toThrow();
+
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, vi.fn()));
+    expect(res.landscape).toBe(false);
+    expect(env.orientation.unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('exits overlay fullscreen on unmount cleanup even when orientation.unlock() throws', async () => {
+    const env = createFakeDomEnv();
+    env.orientation.lock.mockRejectedValueOnce(new Error('mount lock requires gesture'));
+    env.orientation.unlock.mockImplementation(() => {
+      throw new DOMException('Orientation unlock not supported', 'NotSupportedError');
+    });
+    const overlay = {
+      requestFullscreen: vi.fn(async () => {
+        env.doc.fullscreenElement = overlay as unknown as HTMLDivElement;
+      }),
+    } as unknown as HTMLDivElement;
+    const overlayRef = { current: overlay as HTMLDivElement | null };
+
+    const h = createHarness();
+    let res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, vi.fn()));
+    await flush();
+    res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, vi.fn()));
+
+    await res.toggleLandscape();
+    expect(env.state().fullscreenElement).toBe(overlay);
+
+    expect(() => unmountHarness(h)).not.toThrow();
+    expect(env.state().fullscreenElement).toBeNull();
+    expect(env.state().exitFsCalls).toBe(1);
+    expect(env.orientation.unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('completes stale async rollback and stale mount lock cleanup even when orientation.unlock() throws', async () => {
+    const env = createFakeDomEnv();
+    const mountLockGate = deferred<void>();
+    const fsGate = deferred<void>();
+    env.orientation.lock.mockImplementationOnce(async () => {
+      await mountLockGate.promise;
+    });
+    env.orientation.unlock.mockImplementation(() => {
+      throw new DOMException('Orientation unlock not supported', 'NotSupportedError');
+    });
+    const overlay = {
+      requestFullscreen: vi.fn(async () => {
+        await fsGate.promise;
+        env.doc.fullscreenElement = overlay as unknown as HTMLDivElement;
+      }),
+    } as unknown as HTMLDivElement;
+    const overlayRef = { current: overlay as HTMLDivElement | null };
+    const onToast = vi.fn();
+
+    const h = createHarness();
+    const res = renderHook(h, () => useRemoteLandscape(true, overlayRef, false, onToast));
+
+    const togglePromise = res.toggleLandscape();
+    expect(() => unmountHarness(h)).not.toThrow();
+    overlayRef.current = null;
+
+    mountLockGate.resolve();
+    fsGate.resolve();
+    await expect(togglePromise).resolves.toBeUndefined();
+    await flush();
+
+    expect(env.state().fullscreenElement).toBeNull();
+    expect(env.state().exitFsCalls).toBe(1);
+    expect(env.orientation.unlock).toHaveBeenCalledTimes(3);
+    expect(onToast).not.toHaveBeenCalled();
+  });
 });
 
 describe('useRemoteDesktopStore.dismissAllOverlays() and deep-link overlay dismissal', () => {

@@ -676,7 +676,7 @@ class AgentHubGatewayClient(
             AgentHubHttpCancelSupport.isSocketTimeoutException(err)
 
         private fun isLargeReadEndpoint(path: String): Boolean =
-            path.endsWith("/hello") || path.endsWith("/events") || path.contains("/usage")
+            path.endsWith("/hello") || path.endsWith("/events") || path.endsWith("/commands") || path.contains("/usage")
 
         private fun isCoalesceableReadPath(path: String): Boolean =
             path == "/v3/remote/sessions" ||
