@@ -5,26 +5,9 @@
  * Author: Tanner
  */
 import { MagpieCloudClient } from '@osmat/plugins';
-import type { WireStreamFn } from '@osmat/protocol';
 import type { ExtraToolRuntime } from './dovet-agent-tools.js';
 import { magpieToolSchema, type MagpiePluginStore } from './magpie-plugin-store.js';
 import { createProxyAwareServerFetch } from './outbound-http.js';
-
-export function wrapStreamTurnWithLiveMagpieHeaders(
-  baseStreamTurn: WireStreamFn,
-  magpiePluginStore: MagpiePluginStore | undefined,
-  endpointBase: string,
-): WireStreamFn {
-  if (!magpiePluginStore) return baseStreamTurn;
-  return (wireReq) => {
-    const liveHeaders = magpiePluginStore.modelHeaders(wireReq.endpointBase || endpointBase);
-    if (!liveHeaders) return baseStreamTurn(wireReq);
-    return baseStreamTurn({
-      ...wireReq,
-      extraHeaders: { ...liveHeaders, ...wireReq.extraHeaders },
-    });
-  };
-}
 
 export function createMagpieMcpToolRuntime(
   magpiePluginStore: MagpiePluginStore | undefined,

@@ -8,21 +8,34 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import {
+  attachStdioJsonRpcReader,
+  buildMcpServerSignature,
+  extractMcpTextContent,
+  formatMcpRpcError,
+  isMcpJsonRpcResponse,
+  isPlainRecord,
+  normalizeMcpCallResponse,
+  parseSseJsonRpcMessages,
+  validateMcpInitializeResponse,
+  type McpInvokeResult,
+  type McpPoolServerConfig,
+} from './mcp-pool-protocol.js';
 import { killProcessTreeSafe } from './process-tree.js';
 
-export interface McpPoolServerConfig {
-  name: string;
-  transport: 'stdio' | 'http';
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-  url?: string;
-  headers?: Record<string, string>;
-  timeoutMs?: number;
-}
-
-export type McpInvokeResult = { ok: boolean; result?: unknown; error?: string };
+export {
+  attachStdioJsonRpcReader,
+  buildMcpServerSignature,
+  extractMcpTextContent,
+  formatMcpRpcError,
+  isMcpJsonRpcResponse,
+  isPlainRecord,
+  normalizeMcpCallResponse,
+  parseSseJsonRpcMessages,
+  validateMcpInitializeResponse,
+  type McpInvokeResult,
+  type McpPoolServerConfig,
+};
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 const DEFAULT_INIT_TIMEOUT_MS = 25_000;
@@ -34,136 +47,6 @@ const DEFAULT_MAX_HTTP_SESSION_ENTRIES = 64;
 let poolIdleTtlMs = DEFAULT_POOL_IDLE_TTL_MS;
 let maxStdioPoolEntries = DEFAULT_MAX_STDIO_POOL_ENTRIES;
 let maxHttpSessionEntries = DEFAULT_MAX_HTTP_SESSION_ENTRIES;
-
-export function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
-}
-
-export function extractMcpTextContent(result: unknown): string {
-  if (!isPlainRecord(result)) return JSON.stringify(result ?? null);
-  const content = result.content;
-  if (Array.isArray(content)) {
-    const parts = content
-      .map((item) => {
-        if (!isPlainRecord(item)) return String(item ?? '');
-        if (typeof item.text === 'string') return item.text;
-        return JSON.stringify(item);
-      })
-      .filter(Boolean);
-    if (parts.length > 0) return parts.join('\n');
-  }
-  return JSON.stringify(result);
-}
-
-export function formatMcpRpcError(error: Record<string, unknown>, fallback?: string): string {
-  return String(error.message ?? fallback ?? JSON.stringify(error));
-}
-
-export function isMcpJsonRpcResponse(
-  msg: unknown,
-  expectedId?: number,
-): msg is Record<string, unknown> & { id: number } {
-  if (
-    !isPlainRecord(msg) ||
-    msg.method !== undefined ||
-    typeof msg.id !== 'number' ||
-    !Number.isFinite(msg.id)
-  ) {
-    return false;
-  }
-  return expectedId === undefined || msg.id === expectedId;
-}
-
-export function attachStdioJsonRpcReader(
-  stdout: NodeJS.ReadableStream | null | undefined,
-  onResponse: (msg: Record<string, unknown> & { id: number }) => void,
-): void {
-  if (!stdout) return;
-  const decoder = new StringDecoder('utf8');
-  let buf = '';
-  const processLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line.startsWith('{')) return;
-    try {
-      const msg = JSON.parse(line);
-      if (isMcpJsonRpcResponse(msg)) onResponse(msg);
-    } catch { /* ignore log lines on stdout */ }
-  };
-  const drain = (text: string, flushTrailing = false) => {
-    if (text) buf += text;
-    let nl = buf.indexOf('\n');
-    while (nl !== -1) {
-      const rawLine = buf.slice(0, nl);
-      buf = buf.slice(nl + 1);
-      processLine(rawLine);
-      nl = buf.indexOf('\n');
-    }
-    if (flushTrailing && buf) {
-      const trailing = buf;
-      buf = '';
-      processLine(trailing);
-    }
-  };
-  stdout.on('data', (chunk: Buffer | string) => {
-    drain(typeof chunk === 'string' ? chunk : decoder.write(chunk));
-  });
-  stdout.on('end', () => {
-    drain(decoder.end(), true);
-  });
-}
-
-export function validateMcpInitializeResponse(msg: Record<string, unknown> | undefined): string | null {
-  if (!msg) return 'Malformed JSON-RPC initialize response from MCP server: missing result.';
-  if (isPlainRecord(msg.error)) {
-    return formatMcpRpcError(msg.error, 'MCP initialize failed');
-  }
-  if (!Object.prototype.hasOwnProperty.call(msg, 'result')) {
-    return 'Malformed JSON-RPC initialize response from MCP server: missing result.';
-  }
-  return null;
-}
-
-export function normalizeMcpCallResponse(msg: Record<string, unknown>): McpInvokeResult {
-  if (isPlainRecord(msg.error)) {
-    return { ok: false, error: formatMcpRpcError(msg.error) };
-  }
-  if (!Object.prototype.hasOwnProperty.call(msg, 'result')) {
-    return { ok: false, error: 'Malformed JSON-RPC response from MCP server: missing result.' };
-  }
-  const isToolErr = isPlainRecord(msg.result) && msg.result.isError === true;
-  return {
-    ok: !isToolErr,
-    result: msg.result,
-    ...(isToolErr ? { error: extractMcpTextContent(msg.result) } : {}),
-  };
-}
-
-function canonicalEntries(rec?: Record<string, string>): [string, string][] {
-  if (!rec) return [];
-  return Object.entries(rec).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-}
-
-function canonicalHeaderEntries(rec?: Record<string, string>): [string, string][] {
-  if (!rec) return [];
-  const normalized: Record<string, string> = {};
-  for (const [k, v] of Object.entries(rec)) {
-    const key = k.trim().toLowerCase();
-    if (key) normalized[key] = v;
-  }
-  return canonicalEntries(normalized);
-}
-
-export function buildMcpServerSignature(cfg: McpPoolServerConfig): string {
-  return JSON.stringify({
-    transport: cfg.transport,
-    command: cfg.command ?? '',
-    args: cfg.args ?? [],
-    cwd: cfg.cwd ?? '',
-    env: canonicalEntries(cfg.env),
-    url: cfg.url ?? '',
-    headers: canonicalHeaderEntries(cfg.headers),
-  });
-}
 
 interface PendingRpc {
   resolve: (msg: Record<string, unknown>) => void;
@@ -462,7 +345,7 @@ export class PooledStdioConnection {
     const waiters = [...this.pending.values()];
     this.pending.clear();
     for (const w of waiters) w.reject(err);
-    this.disposePromise = trackStdioDisposal(terminateMcpChildTree(this.child));
+    this.disposePromise = trackStdioDisposal(this.key, terminateMcpChildTree(this.child));
     return this.disposePromise;
   }
 
@@ -472,12 +355,14 @@ export class PooledStdioConnection {
 }
 
 interface ScopeSignatureRecord {
+  ownerId?: string;
   baseFile: string;
   baseSigs: Set<string>;
   projectSigs: Set<string>;
 }
 
 export interface McpPoolScopeProvenance {
+  ownerId?: string;
   baseFile?: string;
   baseFileSignatures?: Iterable<string>;
   baseSignatures?: Iterable<string>;
@@ -485,15 +370,15 @@ export interface McpPoolScopeProvenance {
 }
 
 const stdioPool = new Map<string, PooledStdioConnection>();
-const pendingStdioDisposals = new Set<Promise<void>>();
+const pendingStdioDisposals = new Map<Promise<void>, string>();
 const scopeSignatures = new Map<string, ScopeSignatureRecord>();
 let exitHookRegistered = false;
 
-function trackStdioDisposal(disposal: Promise<void>): Promise<void> {
+function trackStdioDisposal(sig: string, disposal: Promise<void>): Promise<void> {
   const tracked = disposal.finally(() => {
     pendingStdioDisposals.delete(tracked);
   });
-  pendingStdioDisposals.add(tracked);
+  pendingStdioDisposals.set(tracked, sig);
   return disposal;
 }
 
@@ -650,9 +535,22 @@ function isSignatureReferenced(sig: string): boolean {
   return false;
 }
 
-function evictSignatureFromPools(sig: string): void {
+function isSignatureReferencedByOwner(ownerId: string, sig: string): boolean {
+  for (const record of scopeSignatures.values()) {
+    if (record.ownerId === ownerId && (record.baseSigs.has(sig) || record.projectSigs.has(sig))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function evictSignatureFromPools(sig: string): Promise<void>[] {
+  const disposals: Promise<void>[] = [];
+  for (const [pending, pendingSig] of pendingStdioDisposals.entries()) {
+    if (pendingSig === sig) disposals.push(pending);
+  }
   const conn = stdioPool.get(sig);
-  if (conn) conn.dispose();
+  if (conn) disposals.push(conn.dispose());
 
   evictHttpSignature(defaultHttpSessionPool, sig);
 
@@ -664,10 +562,52 @@ function evictSignatureFromPools(sig: string): void {
     }
     evictHttpSignature(pool, sig);
   }
+  return disposals;
 }
 
 export function evictMcpServerFromPool(cfg: McpPoolServerConfig): void {
   evictSignatureFromPools(buildMcpServerSignature(cfg));
+}
+
+export function registerMcpPoolOwnerSignatures(ownerId: string, signatures: Iterable<string>): void {
+  const normalizedOwner = ownerId.trim();
+  if (!normalizedOwner) return;
+  const ownerScopeKey = `owner:${normalizedOwner}`;
+  let record = scopeSignatures.get(ownerScopeKey);
+  for (const sig of signatures) {
+    if (!sig || isSignatureReferencedByOwner(normalizedOwner, sig)) continue;
+    if (!record) {
+      record = {
+        ownerId: normalizedOwner,
+        baseFile: '',
+        baseSigs: new Set<string>(),
+        projectSigs: new Set<string>(),
+      };
+      scopeSignatures.set(ownerScopeKey, record);
+    }
+    record.projectSigs.add(sig);
+  }
+}
+
+export function releaseMcpPoolOwner(ownerId: string): Promise<void> {
+  const normalizedOwner = ownerId.trim();
+  if (!normalizedOwner) return Promise.resolve();
+  const candidates = new Set<string>();
+  for (const [scopeKey, record] of [...scopeSignatures.entries()]) {
+    if (record.ownerId !== normalizedOwner) continue;
+    for (const sig of record.baseSigs) candidates.add(sig);
+    for (const sig of record.projectSigs) candidates.add(sig);
+    scopeSignatures.delete(scopeKey);
+  }
+  const disposals = new Set<Promise<void>>();
+  for (const sig of candidates) {
+    if (!isSignatureReferenced(sig)) {
+      for (const disposal of evictSignatureFromPools(sig)) {
+        disposals.add(disposal);
+      }
+    }
+  }
+  return disposals.size > 0 ? Promise.allSettled([...disposals]).then(() => undefined) : Promise.resolve();
 }
 
 export function reconcileMcpPoolScope(
@@ -678,6 +618,7 @@ export function reconcileMcpPoolScope(
   const prev = scopeSignatures.get(scopeKey);
   const hasSplitProvenance =
     provenance?.baseSignatures !== undefined || provenance?.projectSignatures !== undefined;
+  const normalizedOwner = provenance?.ownerId?.trim() || undefined;
   const resolvedBaseFile = provenance?.baseFile ?? '';
   const nextBaseSigs = hasSplitProvenance ? new Set(provenance?.baseSignatures ?? []) : new Set<string>();
   const nextProjectSigs = hasSplitProvenance
@@ -696,6 +637,7 @@ export function reconcileMcpPoolScope(
 
   if (nextBaseSigs.size > 0 || nextProjectSigs.size > 0) {
     scopeSignatures.set(scopeKey, {
+      ...(normalizedOwner ? { ownerId: normalizedOwner } : {}),
       baseFile: resolvedBaseFile,
       baseSigs: nextBaseSigs,
       projectSigs: nextProjectSigs,
@@ -729,7 +671,7 @@ export function reconcileMcpPoolScope(
 
 export function disposeLocalMcpPool(): Promise<void> {
   scopeSignatures.clear();
-  const disposals = new Set<Promise<void>>(pendingStdioDisposals);
+  const disposals = new Set<Promise<void>>(pendingStdioDisposals.keys());
   for (const conn of [...stdioPool.values()]) disposals.add(conn.dispose());
   stdioPool.clear();
   clearHttpPool(defaultHttpSessionPool);

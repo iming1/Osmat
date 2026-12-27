@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import type { WireStreamFn, WireTurnRequest } from '@osmat/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MagpiePluginStore, createOsmatServer, type OsmatServerHandle } from '../src/index.js';
-import { wrapStreamTurnWithLiveMagpieHeaders } from '../src/magpie-runtime-tools.js';
+import { wrapStreamTurnWithLiveMagpieHeaders } from '../src/magpie-plugin-adapter.js';
 import { ProductStore } from '../src/product-store.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
