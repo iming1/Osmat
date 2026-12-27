@@ -89,6 +89,7 @@
 - Android 独立模式执行 `fold_outputs` 折叠工具输出时保持 `messages[0]` 与 `systemPrompt` 不变：无前置检查点时不再在首部插入合成检查点导致连续两条用户消息，已有超 1,200 字符检查点时原样保留不截断，跳过已折叠的工具结果，并将裁剪后的折叠说明内联写入折叠占位符以保持冷重载回放一致；`handoff_phase` 等完整压缩仍照常刷新系统提示词与检查点摘要。
 - 定时任务和看板先保存再启动，写入失败后可重试。创建定时任务时校验首次执行时间。
 - Android 授予通知权限时去重 AgentHub FCM 注册请求（`OsmatPushManager` 已有缓存令牌时仅首次强制同步，后续 Firebase 刷新按指纹变更或失败重试触发，并合并同代次同指纹的在途强制请求；WebView 在独立模式原生同步已启用时跳过重复强制注册，保留 `server-hub` 强制同步、令牌轮换与切换账号重注册），单次授权注册请求由 3 次降至 1 次。
+- 修复 Dovet 实时 SSE 流在服务端返回错误导致 `EventSource.CLOSED` 永久关闭时一直卡在重连中的问题：区分终态关闭并转为连接异常以展示恢复栏，同时在清理订阅时解绑 `onerror` 并拦截旧连接的迟到错误回调。
 - Windows 脚本退出同时检查托管 Runner 和本地 Hub，原生任务运行中或等待审批时返回退出码 2。
 - 修复 Web 网关模式切换工作区时若 `/v1/auth/me` 瞬时失败导致客户端仍停留在旧工作区作用域并污染旧工作区本地缓存、以及正常切换遗留远控浮层与重复触发快照请求的问题（`PlatformAccountPanel.tsx`、`PlatformGatewayShell.tsx`、`OsmatSettingsPage.tsx`）：`handleSwitchWorkspace` 在 `POST /v1/team/workspace` 成功后立即清空租户缓存、提交目标工作区与列表到 `account` 并触发浮层与远端目标清理（`PlatformGatewayShell` 的函数式 `setAccount` 同步调用 `applyAccountScope` 以立即推进 `endpointKey` 并重置连接），移除 `OsmatSettingsPage` 中冗余的同步 `refreshSnapshot` 调用，重试路径继续安全清缓存且仅在 `refreshAccount()` 返回非空账号后弹出切换成功提示，补充回归测试 `apps/web/test/platform-workspace-switch-isolation.test.ts`。
 - Windows 工作区根目录使用 8.3 短路径时，文件读写和协作检查统一解析为原生路径，避免把工作区内的普通文件误判为越界。
