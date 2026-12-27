@@ -6,7 +6,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 
-export type PrimaryStageId = 'local' | 'dovet' | 'magpie';
+export type PrimaryStageId = 'local' | (string & {});
+
+const VALID_STAGE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
 export interface PersistedStageState {
   stage: PrimaryStageId;
@@ -173,12 +175,11 @@ export function readPersistedStageState(): PersistedStageState {
   if (!raw) return fallback;
   try {
     const parsed = JSON.parse(raw) as Omit<Partial<PersistedStageState>, 'stage'> & { stage?: string };
+    const rawStage = typeof parsed.stage === 'string' ? parsed.stage.trim() : '';
     const stage: PrimaryStageId =
-      parsed.stage === 'dovet'
-        ? 'dovet'
-        : parsed.stage === 'magpie'
-          ? 'magpie'
-          : 'local';
+      rawStage && rawStage !== 'local' && VALID_STAGE_ID_RE.test(rawStage)
+        ? rawStage
+        : 'local';
     const tgt = parsed.lastRemoteTarget;
     const lastRemoteTarget =
       tgt && typeof tgt.runnerId === 'string' && tgt.runnerId && typeof tgt.hubSessionId === 'string' && tgt.hubSessionId

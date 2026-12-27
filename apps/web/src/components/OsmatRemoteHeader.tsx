@@ -21,7 +21,13 @@ import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { scheduleRemoteInterventionFocus } from '../utils/interventionFocus';
-import { intentPreloadHandlers, preloadAllContextPanels, preloadDovetStage, preloadMagpieStage } from '../utils/viewPreloader';
+import { intentPreloadHandlers, preloadAllContextPanels } from '../utils/viewPreloader';
+import {
+  resolvePluginIcon,
+  resolveSlotText,
+  useResolvedPluginRegistry,
+  type HostPluginRegistry,
+} from '../plugins';
 import {
   handleDesktopDragMouseDown,
   isMobilePlatformContext,
@@ -29,9 +35,7 @@ import {
 import { DesktopWindowControls } from './DesktopWindowControls';
 import {
   IconArrowLeft,
-  IconDovet,
   IconLayers,
-  IconMagpie,
   IconMenu,
   IconMoon,
   IconPlus,
@@ -49,6 +53,7 @@ export interface OsmatRemoteHeaderProps {
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
+  pluginRegistry?: HostPluginRegistry;
   primaryStage: PrimaryStageId;
   onSwitchStage: (next: PrimaryStageId, opts?: { clearRemote?: boolean }) => void;
   onOpenRemoteSession: (runnerId: string, hubSessionId: string) => void;
@@ -66,6 +71,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   agentHub,
   magpiePlugin,
   dovetPlugin,
+  pluginRegistry,
   primaryStage,
   onSwitchStage,
   onOpenRemoteSession,
@@ -84,10 +90,18 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   const lastCompEndRef = useRef<number | null>(null);
   const cancellingRenameRef = useRef<boolean>(false);
 
-  const inDovet = primaryStage === 'dovet' && Boolean(dovetPlugin?.config.enabled);
-  const inMagpie = primaryStage === 'magpie' && Boolean(magpiePlugin?.config.enabled);
-  const remoteSession = !inDovet && !inMagpie ? agentHub?.activeSession ?? null : null;
-  const activeSession = remoteSession || inDovet || inMagpie ? null : store.activeSession;
+  const resolvedPluginRegistry = useResolvedPluginRegistry({ pluginRegistry, magpiePlugin, dovetPlugin });
+  const activeStageSlot =
+    primaryStage !== 'local' && resolvedPluginRegistry.isEnabled(primaryStage)
+      ? resolvedPluginRegistry.resolveStagePlugin(primaryStage)
+      : undefined;
+  const inPluginStage = Boolean(activeStageSlot);
+  const activeStageTitle = activeStageSlot
+    ? (activeStageSlot.entry.stageTitle?.(isEn) ?? resolveSlotText(activeStageSlot.descriptor, isEn).title)
+    : '';
+  const headerPluginSlots = resolvedPluginRegistry.resolveSlots('header');
+  const remoteSession = !inPluginStage ? agentHub?.activeSession ?? null : null;
+  const activeSession = remoteSession || inPluginStage ? null : store.activeSession;
   const hasActiveChat = Boolean(activeSession || remoteSession);
   const sessionCheckpointCount = activeSession
     ? store.checkpoints.filter((c) => c.sessionId === activeSession.sessionId).length
@@ -250,8 +264,8 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
             </button>
           ) : null}
 
-          {/* Compact back pill only for dedicated sub-pages (Magpie / Dovet) */}
-          {inMagpie || inDovet ? (
+          {/* Compact back pill for active plugin stage */}
+          {inPluginStage ? (
             <button
               type="button"
               className="header-back-crumb"
@@ -291,10 +305,8 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
                   ) : null}
                 </p>
               </>
-            ) : inMagpie ? (
-              <h1>{isEn ? 'Magpie Gateway' : 'Magpie 控制台'}</h1>
-            ) : inDovet ? (
-              <h1>{isEn ? 'Dovet Transfer' : 'Dovet 跨端互传'}</h1>
+            ) : inPluginStage ? (
+              <h1>{activeStageTitle}</h1>
             ) : activeSession ? (
               <>
                 {renaming ? (
@@ -341,39 +353,33 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
         </div>
 
         <div className="remote-main-header-actions">
-          {dovetPlugin?.config.enabled ? (
-            <button
-              type="button"
-              className={`mp-header-icon-btn${inDovet ? ' active' : ''}`}
-              aria-label={isEn ? 'Open Dovet Transfer' : '打开 Dovet 跨端互传'}
-              aria-current={inDovet ? 'page' : undefined}
-              title={isEn ? 'Dovet Transfer (Alt+3)' : 'Dovet 跨端互传 (Alt+3)'}
-              {...intentPreloadHandlers(preloadDovetStage)}
-              onClick={() => onSwitchStage(inDovet ? 'local' : 'dovet')}
-            >
-              <IconDovet size={16} />
-              {dovetPlugin.totalUnread > 0 ? (
-                <span className="mp-header-status-dot is-urgent" aria-hidden="true" />
-              ) : null}
-            </button>
-          ) : null}
-
-          {magpiePlugin?.config.enabled ? (
-            <button
-              type="button"
-              className={`mp-header-icon-btn${inMagpie ? ' active' : ''}`}
-              aria-label={isEn ? 'Open Magpie Console' : '打开 Magpie 控制台'}
-              aria-current={inMagpie ? 'page' : undefined}
-              title={isEn ? 'Magpie Gateway Console' : 'Magpie 网关控制台'}
-              {...intentPreloadHandlers(preloadMagpieStage)}
-              onClick={() => onSwitchStage(inMagpie ? 'local' : 'magpie')}
-            >
-              <IconMagpie size={17} />
-              {magpiePlugin.statusline?.ok && !magpiePlugin.statuslineError && !magpiePlugin.dashboardError ? (
-                <span className="mp-header-status-dot" aria-hidden="true" />
-              ) : null}
-            </button>
-          ) : null}
+          {headerPluginSlots.map(({ entry, descriptor }) => {
+            const stageId = descriptor.stageId ?? entry.manifest.id;
+            const isActive = inPluginStage && primaryStage === stageId;
+            const { title, detail } = resolveSlotText(descriptor, isEn);
+            const indicator = entry.getHeaderIndicator?.();
+            const preloadProps = entry.preloadStage ? intentPreloadHandlers(entry.preloadStage) : {};
+            return (
+              <button
+                key={`${entry.manifest.id}:${stageId}`}
+                type="button"
+                className={`mp-header-icon-btn${isActive ? ' active' : ''}`}
+                aria-label={detail ?? title}
+                aria-current={isActive ? 'page' : undefined}
+                title={title}
+                {...preloadProps}
+                onClick={() => onSwitchStage(isActive ? 'local' : stageId)}
+              >
+                {resolvePluginIcon(descriptor.icon, descriptor.icon === 'magpie' ? 17 : 16)}
+                {indicator?.show ? (
+                  <span
+                    className={`mp-header-status-dot${indicator.urgent ? ' is-urgent' : ''}`}
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
 
           {!isMobile && hasActiveChat ? (
             <>

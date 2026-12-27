@@ -17,6 +17,7 @@ import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
 import type { OsmatProductStore } from '../types/product';
+import { resolveSlotText, useResolvedPluginRegistry, type HostPluginRegistry } from '../plugins';
 import { formatLocalizedConnectionLabel } from '../utils/copyLabels';
 import { handleDesktopDragMouseDown, isMobilePlatformContext, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { DesktopWindowControls } from './DesktopWindowControls';
@@ -66,8 +67,10 @@ export interface OsmatSettingsPageProps {
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
+  pluginRegistry?: HostPluginRegistry;
   remoteDesktop?: RemoteDesktopStore;
   onOpenDovetStage?: () => void;
+  onOpenPluginStage?: (stageId: string) => void;
   onOpenLocalSession?: (sessionId: string) => void;
   onOpenShortcuts?: () => void;
   isMobile?: boolean;
@@ -96,8 +99,10 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   agentHub,
   magpiePlugin,
   dovetPlugin,
+  pluginRegistry,
   remoteDesktop,
   onOpenDovetStage,
+  onOpenPluginStage,
   onOpenLocalSession,
   onOpenShortcuts,
   isMobile = false,
@@ -115,6 +120,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const baseId = useId().replace(/:/g, '');
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
+  const resolvedPluginRegistry = useResolvedPluginRegistry({ pluginRegistry, magpiePlugin, dovetPlugin });
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('connection');
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
@@ -206,7 +212,11 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      setUsageView(requestedSub === 'local' || requestedSub === 'workstations' || (requestedSub === 'magpie' && magpiePlugin) ? requestedSub : 'root');
+      const validUsageSub =
+        requestedSub === 'local' ||
+        requestedSub === 'workstations' ||
+        (requestedSub ? Boolean(resolvedPluginRegistry.resolveUsageSubView(requestedSub)) : false);
+      setUsageView(validUsageSub && requestedSub ? requestedSub : 'root');
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -219,7 +229,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, Boolean(magpiePlugin)]);
+  }, [externalNavTarget, isMobile, resolvedPluginRegistry]);
 
   useEffect(() => {
     const prev = prevLayoutRef.current;
@@ -429,7 +439,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     : categories;
 
   const activeDef = categories.find((c) => c.id === activeCategory) ?? categories[0]!;
-  const usageTitles = { root: activeDef.label, workstations: isEn ? 'Workstation Usage & Capabilities' : '工作站用量与能力', magpie: isEn ? 'Magpie Quotas & Ledger' : 'Magpie 配额与用量账本', local: isEn ? 'Local Osmat Activity' : '本机 Osmat 会话统计' };
+  const resolvedUsageTitle = (() => {
+    if (usageView === 'root') return activeDef.label;
+    if (usageView === 'workstations') return isEn ? 'Workstation Usage & Capabilities' : '工作站用量与能力';
+    if (usageView === 'local') return isEn ? 'Local Osmat Activity' : '本机 Osmat 会话统计';
+    const usagePlugin = resolvedPluginRegistry.resolveUsageSubView(usageView);
+    return usagePlugin ? resolveSlotText(usagePlugin.descriptor, isEn).title : activeDef.label;
+  })();
   const showMobileIndex = isMobile && !effectiveMobileDrillOpen && !q;
 
   const renderActivePane = () => {
@@ -504,6 +520,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             store={store}
             agentHub={agentHub}
             magpiePlugin={magpiePlugin}
+            pluginRegistry={resolvedPluginRegistry}
             subView={usageView}
             onNavigate={navigateUsage}
             onOpenPlatformLogin={() => {
@@ -511,10 +528,10 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
               setActiveCategory('connection');
               setConnSubTarget((prev) => ({ view: 'agenthub', seq: prev.seq + 1 }));
             }}
-            onOpenMagpieConfig={() => {
+            onOpenPluginConfig={(pluginId) => {
               setDrillDir('none');
               setActiveCategory('plugins');
-              setPluginSubTarget((prev) => ({ view: 'magpie', seq: prev.seq + 1 }));
+              setPluginSubTarget((prev) => ({ view: pluginId, seq: prev.seq + 1 }));
             }}
           />
         );
@@ -553,11 +570,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             agentHub={agentHub}
             magpiePlugin={magpiePlugin}
             dovetPlugin={dovetPlugin}
+            pluginRegistry={resolvedPluginRegistry}
             remoteDesktop={remoteDesktop}
             prefs={prefs}
             updateUiPrefs={updateUiPrefs}
             isMobile={isMobile}
             onOpenDovetStage={onOpenDovetStage}
+            onOpenPluginStage={onOpenPluginStage}
             onOpenLocalSession={onOpenLocalSession}
             settingsOpen={isOpen}
             initialSubView={pluginSubTarget.view}
@@ -605,7 +624,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
               <IconArrowLeft size={18} />
             </button>
             <h1 id="osmat-settings-title">
-              {usageDetail ? usageTitles[usageView] : isMobile && effectiveMobileDrillOpen ? activeDef.label : t.settings}
+              {usageDetail ? resolvedUsageTitle : isMobile && effectiveMobileDrillOpen ? activeDef.label : t.settings}
             </h1>
           </div>
 

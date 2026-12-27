@@ -29,7 +29,7 @@ export function useDeferredOptionalPlugins({
   prefsRef: RefObject<OsmatUiPreferences>;
 }) {
   const [runtimeRequested, setRuntimeRequested] = useState<boolean>(
-    () => initialStage === 'dovet' || initialStage === 'magpie',
+    () => initialStage !== 'local',
   );
   const activateRuntime = useCallback(() => setRuntimeRequested(true), []);
   const [liveMagpiePlugin, setLiveMagpiePlugin] = useState<MagpiePluginStore | null>(null);
@@ -47,7 +47,7 @@ export function useDeferredOptionalPlugins({
   const canLoadOptionalPlugins = connectionMode !== 'platform-gateway' && connectionMode !== 'browser-local';
   const shouldMountPluginRuntimes =
     canLoadOptionalPlugins &&
-    (runtimeRequested || primaryStage === 'dovet' || primaryStage === 'magpie' || settingsOpen);
+    (runtimeRequested || primaryStage !== 'local' || settingsOpen);
 
   useEffect(() => {
     if (!canLoadOptionalPlugins || runtimeRequested) return;

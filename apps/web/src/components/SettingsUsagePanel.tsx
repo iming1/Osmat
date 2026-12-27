@@ -4,14 +4,19 @@
  * so usage telemetry lives cleanly in Settings rather than cluttering the sidebar or a standalone lobby.
  * Author: Tanner
  */
-import { Suspense, lazy } from 'react';
-import '../i18n/registerMagpieMessages';
+import { Fragment, Suspense, lazy } from 'react';
 import { useI18n } from '../i18n/messages';
 import { knownSessionEntryCount } from '../state/productSessionTree';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
-import { IconBarChart, IconChat, IconSpark } from './Icons';
+import {
+  resolvePluginIcon,
+  resolveSlotText,
+  useResolvedPluginRegistry,
+  type HostPluginRegistry,
+} from '../plugins';
+import { IconBarChart, IconChat } from './Icons';
 import { SettingsDivider, SettingsInfoRow, SettingsNavRow, SettingsSection } from './Primitives';
 import { formatHostSummary } from './SettingsConnectionPanel';
 
@@ -19,64 +24,34 @@ const AgentHubInsightsPanel = lazy(() =>
   import('./AgentHubInsightsPanel').then((m) => ({ default: m.AgentHubInsightsPanel })),
 );
 
-const MagpieTelemetrySheet = lazy(() =>
-  import('./MagpieTelemetrySheet').then((m) => ({ default: m.MagpieTelemetrySheet })),
-);
-
-export type UsageSubView = 'root' | 'workstations' | 'magpie' | 'local';
+export type UsageSubView = 'root' | 'workstations' | 'local' | (string & {});
 
 export interface SettingsUsagePanelProps {
   store: OsmatProductStore;
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
+  pluginRegistry?: HostPluginRegistry;
   subView: UsageSubView;
   onNavigate: (view: UsageSubView) => void;
   onOpenPlatformLogin?: () => void;
   onOpenMagpieConfig?: () => void;
-}
-
-function getMagpieRowBadge(
-  magpiePlugin: MagpiePluginStore,
-  isEn: boolean,
-  m: ReturnType<typeof useI18n>['m'],
-): { value: string; badgeTone: 'ok' | 'warn' | 'muted' } {
-  const { config, dashboard, statusline, dashboardError, statuslineError } = magpiePlugin;
-  if (!config.enabled) {
-    return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
-  }
-  if (!config.effectiveBaseUrl) {
-    return { value: isEn ? 'Unconfigured' : '未配置', badgeTone: 'warn' };
-  }
-  const hasHealthySnapshot = Boolean(dashboard?.ok || statusline?.ok);
-  const hasError = Boolean(
-    dashboardError ||
-    statuslineError ||
-    (dashboard && !dashboard.ok) ||
-    (statusline && !statusline.ok),
-  );
-  if (hasError) {
-    return {
-      value: hasHealthySnapshot ? m.mpStaleData : m.mpSyncFailed,
-      badgeTone: 'warn',
-    };
-  }
-  if (hasHealthySnapshot) {
-    return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
-  }
-  return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
+  onOpenPluginConfig?: (pluginId: string) => void;
 }
 
 export function SettingsUsagePanel({
   store,
   agentHub,
   magpiePlugin,
+  pluginRegistry,
   subView,
   onNavigate,
   onOpenPlatformLogin,
   onOpenMagpieConfig,
+  onOpenPluginConfig,
 }: SettingsUsagePanelProps) {
-  const { locale, m } = useI18n();
+  const { locale } = useI18n();
   const isEn = locale === 'en';
+  const registry = useResolvedPluginRegistry({ pluginRegistry, magpiePlugin });
 
   const runners = agentHub?.runners ?? [];
   const onlineRunners = runners.filter((r) => r.online).length;
@@ -118,41 +93,6 @@ export function SettingsUsagePanel({
     );
   }
 
-  if (subView === 'magpie' && magpiePlugin) {
-    return (
-      <div className="settings-pane-stack">
-        {!magpiePlugin.config.enabled ? (
-          <SettingsSection title={isEn ? 'Magpie Plugin Disabled' : 'Magpie 插件未启用'}>
-            <div className="settings-inline-pad settings-inline-form">
-              <p className="muted-text" style={{ margin: 0, fontSize: 13, lineHeight: 1.55 }}>
-                {m.mpEnableInSettingsHint}
-              </p>
-              {onOpenMagpieConfig ? (
-                <div className="settings-inline-actions" style={{ justifyContent: 'flex-start' }}>
-                  <button type="button" className="btn btn-compact btn-primary" onClick={onOpenMagpieConfig}>
-                    {isEn ? 'Configure Magpie' : '前往配置 Magpie'}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </SettingsSection>
-        ) : (
-          <SettingsSection title={isEn ? 'Magpie Cloud Telemetry' : 'Magpie 云端只读遥测'}>
-            <div className="settings-inline-pad">
-              <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <MagpieTelemetrySheet
-                  inline
-                  magpiePlugin={magpiePlugin}
-                  onOpenSettings={() => onOpenMagpieConfig?.()}
-                />
-              </Suspense>
-            </div>
-          </SettingsSection>
-        )}
-      </div>
-    );
-  }
-
   if (subView === 'local') {
     const archivedCount = store.sessions.filter((s) => s.archived).length;
     const totalCheckpoints = store.checkpoints.length;
@@ -172,6 +112,24 @@ export function SettingsUsagePanel({
       </div>
     );
   }
+
+  const resolvedUsagePlugin = subView !== 'root' ? registry.resolveUsageSubView(subView) : undefined;
+  if (resolvedUsagePlugin) {
+    const openConfig = (pluginId: string) => {
+      if (onOpenPluginConfig) onOpenPluginConfig(pluginId);
+      else if (pluginId === 'magpie') onOpenMagpieConfig?.();
+    };
+    return (
+      <div className="settings-pane-stack">
+        {resolvedUsagePlugin.entry.renderUsage?.({
+          locale,
+          onOpenPluginConfig: openConfig,
+        })}
+      </div>
+    );
+  }
+
+  const pluginUsageSlots = registry.resolveSlots('usage', { includeDisabled: true });
 
   return (
     <div className="settings-pane-stack">
@@ -203,22 +161,29 @@ export function SettingsUsagePanel({
           badgeTone={agentHubConnected ? 'ok' : 'muted'}
           onClick={() => onNavigate('workstations')}
         />
-        {magpiePlugin ? (() => {
-          const magpieBadge = getMagpieRowBadge(magpiePlugin, isEn, m);
+        {pluginUsageSlots.map(({ entry, descriptor }) => {
+          const slotSubView = descriptor.subViewId ?? entry.manifest.id;
+          const { title, detail } = resolveSlotText(descriptor, isEn);
+          const badge = entry.getUsageBadge
+            ? entry.getUsageBadge(isEn)
+            : {
+                value: entry.manifest.enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Off' : '未启用'),
+                badgeTone: entry.manifest.enabled ? ('ok' as const) : ('muted' as const),
+              };
           return (
-            <>
+            <Fragment key={`${entry.manifest.id}:${slotSubView}`}>
               <SettingsDivider />
               <SettingsNavRow
-                icon={<IconSpark size={15} />}
-                title={isEn ? 'Magpie Quotas & Ledger' : 'Magpie 配额与用量账本'}
-                detail={isEn ? 'Upstream gateway remaining quota, route latency & daily ledger' : '查看 Magpie 云端网关配额余量、通道健康与每日调用账本'}
-                value={magpieBadge.value}
-                badgeTone={magpieBadge.badgeTone}
-                onClick={() => onNavigate('magpie')}
+                icon={resolvePluginIcon(descriptor.icon, 15)}
+                title={title}
+                detail={detail ?? entry.manifest.description}
+                value={badge.value}
+                badgeTone={badge.badgeTone}
+                onClick={() => onNavigate(slotSubView)}
               />
-            </>
+            </Fragment>
           );
-        })() : null}
+        })}
         <SettingsDivider />
         <SettingsNavRow
           icon={<IconChat size={15} />}

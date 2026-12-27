@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 新增与重构
+
+- 新增 Web 端宿主插件注册表（`apps/web/src/plugins/`）与声明式配置表单渲染器（支持 `boolean`、`text`、`url`、`secret`、`select`、`number` 六类受限字段与原生校验，零第三方 HTML/JS 执行），并在 `@osmat/protocol` 的 `OsmatPluginManifest` 增量扩展可选的 `installed`、`settingsSchema` 与 `uiSlots` 类型。
+- 将 `Magpie` 与 `Dovet` 封装为内置注册表适配器，将设置页中的 `MagpiePluginSheet`、`DovetPluginSheet` 及其样式改为 `React.lazy` + `Suspense` 骨架按需加载，并泛化 `PrimaryStageId`、`PluginSubView`、`UsageSubView`、`pluginStageGuard`、`OsmatRemoteHeader`、`OsmatSettingsPage` 与 `App` 以通过注册表统一解析插件槽位与禁用回退。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
