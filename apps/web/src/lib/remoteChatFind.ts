@@ -500,6 +500,7 @@ export function useRemoteTimelineFind({
     findLabel,
     clearLabel,
     closeLabel,
+    fallbackFocusRef: stageInnerRef,
     onQueryChange: handleQueryChange,
     onStep: stepFindMatch,
     onClear: clearFindQuery,
