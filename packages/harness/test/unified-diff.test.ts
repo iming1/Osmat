@@ -51,4 +51,111 @@ describe('Myers multi-hunk unified diff engine (buildUnifiedDiffPatch)', () => {
     expect(res.deletions).toBe(0);
     expect(res.patch).toContain('... (diff patch truncated)');
   });
+
+  it('handles single-line insertion and deletion (d = 1)', () => {
+    const base = ['alpha', 'beta', 'gamma', 'delta'].join('\n') + '\n';
+    const inserted = ['alpha', 'beta', 'INSERTED', 'gamma', 'delta'].join('\n') + '\n';
+    const deleted = ['alpha', 'gamma', 'delta'].join('\n') + '\n';
+
+    const insRes = buildUnifiedDiffPatch('src/one.ts', base, inserted, true);
+    expect(insRes.additions).toBe(1);
+    expect(insRes.deletions).toBe(0);
+    expect(insRes.patch).toBe(
+      [
+        '--- a/src/one.ts',
+        '+++ b/src/one.ts',
+        '@@ -1,4 +1,5 @@',
+        ' alpha',
+        ' beta',
+        '+INSERTED',
+        ' gamma',
+        ' delta',
+      ].join('\n'),
+    );
+
+    const delRes = buildUnifiedDiffPatch('src/one.ts', base, deleted, true);
+    expect(delRes.additions).toBe(0);
+    expect(delRes.deletions).toBe(1);
+    expect(delRes.patch).toBe(
+      [
+        '--- a/src/one.ts',
+        '+++ b/src/one.ts',
+        '@@ -1,4 +1,3 @@',
+        ' alpha',
+        '-beta',
+        ' gamma',
+        ' delta',
+      ].join('\n'),
+    );
+  });
+
+  it('handles asymmetric pure insertions (k = -d) and pure deletions (k = +d)', () => {
+    const compact = ['head', 'mid-1', 'mid-2', 'tail'].join('\n') + '\n';
+    const expanded = [
+      'head',
+      'ins-a',
+      'ins-b',
+      'ins-c',
+      'mid-1',
+      'mid-2',
+      'ins-d',
+      'ins-e',
+      'tail',
+    ].join('\n') + '\n';
+
+    // Pure insertions across multiple positions: n = 2, m = 7, d = 5, final diagonal k = -d = -5
+    const insRes = buildUnifiedDiffPatch('src/asym.ts', compact, expanded, true);
+    expect(insRes.additions).toBe(5);
+    expect(insRes.deletions).toBe(0);
+    expect(insRes.patch).toContain('+ins-a');
+    expect(insRes.patch).toContain('+ins-e');
+    expect(insRes.patch).toContain(' mid-1');
+    expect(insRes.patch).toContain(' mid-2');
+    expect(insRes.patch).not.toContain('-mid-1');
+
+    // Pure deletions across multiple positions: n = 7, m = 2, d = 5, final diagonal k = +d = +5
+    const delRes = buildUnifiedDiffPatch('src/asym.ts', expanded, compact, true);
+    expect(delRes.additions).toBe(0);
+    expect(delRes.deletions).toBe(5);
+    expect(delRes.patch).toContain('-ins-a');
+    expect(delRes.patch).toContain('-ins-e');
+    expect(delRes.patch).toContain(' mid-1');
+    expect(delRes.patch).toContain(' mid-2');
+    expect(delRes.patch).not.toContain('+mid-1');
+  });
+
+  it('computes exact multi-hunk Myers diff at d = maxEditDistance and falls back when d > maxEditDistance', () => {
+    const base = Array.from({ length: 30 }, (_, i) => `row ${i + 1}`);
+    const after = [...base];
+    // 3 distant single-line replacements => edit distance D = 6
+    after[2] = 'row 3 CHANGED';
+    after[14] = 'row 15 CHANGED';
+    after[26] = 'row 27 CHANGED';
+
+    const beforeStr = `${base.join('\n')}\n`;
+    const afterStr = `${after.join('\n')}\n`;
+
+    // Exact boundary: d === maxEditDistance (6)
+    const exact = buildUnifiedDiffPatch('src/boundary.ts', beforeStr, afterStr, true, {
+      maxEditDistance: 6,
+    });
+    expect(exact.additions).toBe(3);
+    expect(exact.deletions).toBe(3);
+    const exactHunks = exact.patch.split('\n').filter((l) => l.startsWith('@@ '));
+    expect(exactHunks.length).toBe(3);
+    expect(exact.patch).not.toContain('-row 10');
+    expect(exact.patch).not.toContain('+row 10');
+
+    // Exceeds boundary: d = 6 > maxEditDistance (5) => triggers bounded fallback
+    const fallback = buildUnifiedDiffPatch('src/boundary.ts', beforeStr, afterStr, true, {
+      maxEditDistance: 5,
+    });
+    const midLen = 25; // rows 3..27 inclusive
+    expect(fallback.additions).toBe(midLen);
+    expect(fallback.deletions).toBe(midLen);
+    const fallbackHunks = fallback.patch.split('\n').filter((l) => l.startsWith('@@ '));
+    expect(fallbackHunks.length).toBe(1);
+    expect(fallback.patch).toContain('-row 10');
+    expect(fallback.patch).toContain('+row 10');
+  });
 });
