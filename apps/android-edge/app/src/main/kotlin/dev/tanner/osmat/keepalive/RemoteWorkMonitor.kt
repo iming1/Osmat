@@ -382,8 +382,11 @@ internal class RemoteWorkMonitor(
         }
     }
 
+    private fun effectiveApprovalTurnId(work: RemoteWork): String =
+        work.turnId.trim().ifEmpty { work.approval?.turnId?.trim().orEmpty() }
+
     private fun approvalNotificationKey(work: RemoteWork, approvalId: String): String =
-        "${work.key}:${work.turnId.trim()}:${approvalId.trim()}"
+        "${work.key}:${effectiveApprovalTurnId(work)}:${approvalId.trim()}"
 
     private fun notifyApprovalIfNeeded(work: RemoteWork) {
         if (!work.waiting) return
@@ -414,12 +417,14 @@ internal class RemoteWorkMonitor(
     private fun retractClearedInterventions(previous: RemoteWork, next: RemoteWork?) {
         val prevApprovalId = previous.approval?.id?.trim().orEmpty()
         val nextApprovalId = if (next?.waiting == true) next.approval?.id?.trim().orEmpty() else ""
+        val prevApprovalTurnId = effectiveApprovalTurnId(previous)
+        val nextApprovalTurnId = next?.let(::effectiveApprovalTurnId).orEmpty()
         val sameApproval = prevApprovalId == nextApprovalId &&
-            (next == null || previous.turnId.trim() == next.turnId.trim())
+            (next == null || prevApprovalTurnId == nextApprovalTurnId)
         if (previous.waiting && prevApprovalId.isNotEmpty() && !sameApproval) {
-            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, previous.turnId)
+            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, prevApprovalTurnId)
             onRetractNotification(scopedId)
-            if (previous.turnId.isNotBlank()) {
+            if (prevApprovalTurnId.isNotEmpty()) {
                 val sessionOnlyId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key)
                 if (sessionOnlyId != scopedId && AgentHubFcmPayloadHandler.isActiveInterventionNotification(sessionOnlyId)) {
                     onRetractNotification(sessionOnlyId)
