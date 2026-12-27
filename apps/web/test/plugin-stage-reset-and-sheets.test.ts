@@ -566,6 +566,35 @@ describe('MagpiePluginSheet probe invalidation, primary key mask hiding, and cle
     }));
     unmountHarness(case1c.h);
 
+    // 1d) Edit pinnedAccount on A -> clear URL to '' -> paste B -> save without re-selecting on B must NOT submit A's value
+    const case1d = setupSheet({
+      reusePrimaryEndpoint: false,
+      baseUrl: 'https://magpie-a.example.invalid/v1',
+      effectiveBaseUrl: 'https://magpie-a.example.invalid/v1',
+      pinnedAccount: 'acct-a',
+    });
+    tree = case1d.render();
+    const pinnedInput1d = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    (pinnedInput1d.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'acct-a-edited' } });
+    tree = case1d.render();
+    const urlInput1d = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput1d.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '' } });
+    tree = case1d.render();
+    const urlInput1dEmpty = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput1dEmpty.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'https://magpie-b.example.invalid/v1' },
+    });
+    tree = case1d.render();
+    const pinnedInput1dOnB = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    expect(pinnedInput1dOnB.props.value).toBe('');
+    const form1d = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form1d.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case1d.saveConfig).toHaveBeenCalledTimes(1);
+    expect(case1d.saveConfig.mock.calls[0]?.[0]).toMatchObject({ baseUrl: 'https://magpie-b.example.invalid/v1' });
+    expect(case1d.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccount');
+    expect(case1d.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccountExplicit');
+    unmountHarness(case1d.h);
+
     // 2) Toggle reusePrimary switch: clears stale pinnedAccount and omits it unless explicitly re-entered
     const case2 = setupSheet({
       reusePrimaryEndpoint: false,
