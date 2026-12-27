@@ -14,15 +14,26 @@ import {
   projectLocalRunnerCapabilities,
   unwrapDaemonResult,
 } from './local-runner-merge.js';
-import { detectBindingHostGenerationMismatch } from './local-runner-protocol.js';
+import { detectBindingHostGenerationMismatch, LOCAL_UNBOUND_RUNNER_ID } from './local-runner-protocol.js';
 
 export const LOCAL_SNAPSHOT_TTL_MS = 2_000;
 
 export type VerifiedLocalRunnerStatus = DesktopRunnerStatus & { hostGeneration: string };
 
+export interface LocalRunnerIdentity {
+  runnerId: string;
+  hostGeneration: string;
+  port: number;
+}
+
 export interface CachedSnapshotEntry<T> {
   at: number;
   snap: T;
+}
+
+export interface InFlightSnapshotEntry<T> {
+  identity: LocalRunnerIdentity;
+  promise: Promise<T | null>;
 }
 
 export interface LocalRunnerLiveSnapshot {
@@ -57,20 +68,57 @@ export interface LocalRunnerLightSnapshot {
   cursor: number;
 }
 
+export function buildLocalRunnerIdentity(
+  status: VerifiedLocalRunnerStatus,
+  defaultRunnerId = LOCAL_UNBOUND_RUNNER_ID,
+): LocalRunnerIdentity {
+  return {
+    runnerId: status.deviceId?.trim() || defaultRunnerId,
+    hostGeneration: status.hostGeneration,
+    port: status.port,
+  };
+}
+
+export function matchesLocalRunnerIdentity(
+  candidate: LocalRunnerIdentity | null | undefined,
+  expected: LocalRunnerIdentity | null | undefined,
+): boolean {
+  if (!candidate || !expected) return false;
+  return (
+    candidate.runnerId === expected.runnerId &&
+    candidate.hostGeneration === expected.hostGeneration &&
+    candidate.port === expected.port
+  );
+}
+
 export function getFreshCachedLiveCatalog(
   cachedLive: CachedSnapshotEntry<LocalRunnerLiveSnapshot> | null,
+  expectedIdentity?: LocalRunnerIdentity | null,
   now = Date.now(),
 ): LocalRunnerLiveSnapshot | undefined {
-  return cachedLive && now - cachedLive.at < LOCAL_SNAPSHOT_TTL_MS ? cachedLive.snap : undefined;
+  if (!cachedLive || now - cachedLive.at >= LOCAL_SNAPSHOT_TTL_MS) return undefined;
+  if (expectedIdentity && !matchesLocalRunnerIdentity(cachedLive.snap, expectedIdentity)) return undefined;
+  return cachedLive.snap;
 }
 
 export function selectFreshCachedLightSnapshot(
   cachedLight: CachedSnapshotEntry<LocalRunnerLightSnapshot> | null,
   cachedLive: CachedSnapshotEntry<LocalRunnerLiveSnapshot> | null,
+  expectedIdentity?: LocalRunnerIdentity | null,
   now = Date.now(),
 ): LocalRunnerLightSnapshot | null {
-  const light = cachedLight && now - cachedLight.at < LOCAL_SNAPSHOT_TTL_MS ? cachedLight : null;
-  const live = cachedLive && now - cachedLive.at < LOCAL_SNAPSHOT_TTL_MS ? cachedLive : null;
+  const light =
+    cachedLight &&
+    now - cachedLight.at < LOCAL_SNAPSHOT_TTL_MS &&
+    (!expectedIdentity || matchesLocalRunnerIdentity(cachedLight.snap, expectedIdentity))
+      ? cachedLight
+      : null;
+  const live =
+    cachedLive &&
+    now - cachedLive.at < LOCAL_SNAPSHOT_TTL_MS &&
+    (!expectedIdentity || matchesLocalRunnerIdentity(cachedLive.snap, expectedIdentity))
+      ? cachedLive
+      : null;
   if (light && (!live || light.at >= live.at)) return light.snap;
   if (live) {
     const s = live.snap;

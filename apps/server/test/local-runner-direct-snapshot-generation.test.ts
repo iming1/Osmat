@@ -287,4 +287,82 @@ describe('LocalOsmatRunnerDirectClient snapshot generation retry and cache fenci
     expect(snapshotFetches).toBe(afterThird);
     expect((r4.body.sessions as Array<Record<string, unknown>>)[0]?.hub_session_id).toBe('hub_light_ok');
   });
+
+  it('prevents a late gen-1 mismatch response from overwriting or wiping a newer gen-2 snapshot cache', async () => {
+    const runnerId = 'runner_cross_gen_fence';
+    let currentGen = 'gen-1';
+    let liveSnapCalls = 0;
+    let sawFirstLive!: () => void;
+    let releaseFirstLive!: (res: Response) => void;
+    const firstLiveStarted = new Promise<void>((resolve) => { sawFirstLive = resolve; });
+    const pendingFirstLive = new Promise<Response>((resolve) => { releaseFirstLive = resolve; });
+
+    const jsonReply = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: JSON_HEADERS });
+
+    const client = new LocalOsmatRunnerDirectClient({
+      runnerSidecar: {
+        getStatus: async () => ({
+          running: true,
+          port: 4200,
+          deviceId: runnerId,
+          deviceName: 'Dev PC',
+          hostGeneration: currentGen,
+        }),
+        getCandidateLocalWebTokens: () => [],
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['runnerSidecar'],
+      productStore: {} as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['productStore'],
+      fetchImpl: async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/api/status') {
+          return jsonReply({ result: { host_generation: currentGen, workspaces: [] } });
+        }
+        if (path === '/api/discover') {
+          return jsonReply({ result: { candidates: [], available_agents: [] } });
+        }
+        if (path === '/api/snapshot') {
+          liveSnapCalls += 1;
+          if (liveSnapCalls === 1) {
+            sawFirstLive();
+            return pendingFirstLive;
+          }
+          return jsonReply({
+            cursor: 200,
+            sessions: [makeBinding('hub_gen2_fresh', 'gen-2', 'idle', false)],
+            pending_approvals: [],
+            pending_questions: [],
+          });
+        }
+        return jsonReply({ result: {} });
+      },
+    });
+
+    // 1. Start an in-flight gen-1 live snapshot fetch.
+    const gen1Promise = client.fetchLiveSnapshot();
+    await firstLiveStarted;
+
+    // 2. Runner transitions to gen-2; gen-2 caller supersedes gen-1 and populates cachedLiveSnap.
+    currentGen = 'gen-2';
+    const gen2Snap = await client.fetchLiveSnapshot();
+    expect(gen2Snap?.hostGeneration).toBe('gen-2');
+    expect(gen2Snap?.cursor).toBe(200);
+    expect(liveSnapCalls).toBe(2);
+
+    // 3. Late gen-1 response resolves with mismatched gen-1 binding while /api/status drifted to gen-2.
+    releaseFirstLive(jsonReply({
+      cursor: 100,
+      sessions: [makeBinding('hub_gen1_stale', 'gen-1', 'running', true)],
+      pending_approvals: [],
+      pending_questions: [],
+    }));
+    await gen1Promise;
+
+    // 4. Subsequent gen-2 read must still hit the warm gen-2 cache (0 extra /api/snapshot fetches).
+    const callsAfterLateGen1 = liveSnapCalls;
+    const cachedGen2 = await client.fetchLiveSnapshot();
+    expect(liveSnapCalls).toBe(callsAfterLateGen1);
+    expect(cachedGen2?.hostGeneration).toBe('gen-2');
+    expect(cachedGen2?.cursor).toBe(200);
+    expect(cachedGen2?.sessions).toEqual([makeBinding('hub_gen2_fresh', 'gen-2', 'idle', false)]);
+  });
 });
