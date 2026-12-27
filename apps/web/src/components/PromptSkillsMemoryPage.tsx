@@ -8,7 +8,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { analyzeTaskPrompt, buildHarnessToolSchemas, routeTaskAndModel } from '@osmat/harness';
-import { DEFAULT_DIY_PROFILE, classifyMagpieModel } from '@osmat/plugins';
+import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
 import type { CompiledPromptToolDescriptor, SkillCategory, SkillDocument } from '@osmat/protocol';
 import { WorkspaceMemoryPanel } from './WorkspaceMemoryPanel';
 import { CommandsHubTab } from './CommandsHubTab';
@@ -24,6 +24,7 @@ import {
   FALLBACK_TOOL_DESCRIPTIONS,
   classifyToolGroup,
   getAndroidNativeToolSchemas,
+  hasLiveAndroidToolCatalog,
 } from './promptToolsCatalog';
 
 type HubTabId = 'skills' | 'commands' | 'tools' | 'memory';
@@ -142,14 +143,16 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
     }
   };
 
+  const useLiveAndroidCatalog = hasLiveAndroidToolCatalog(isAndroidStandalone, store.compiledPrompt);
+
   const allRegisteredTools = useMemo<ReadonlyArray<CompiledPromptToolDescriptor>>(() => {
-    if (store.connectionMode === 'server-hub' && store.compiledPrompt?.registeredTools?.length) {
+    if ((store.connectionMode === 'server-hub' || isAndroidStandalone) && store.compiledPrompt?.registeredTools?.length) {
       return store.compiledPrompt.registeredTools;
     }
     if (isAndroidStandalone) return getAndroidNativeToolSchemas(isEn);
     const modelId = store.selectedModelId || store.models[0]?.id || 'default';
     const found = store.models.find((m) => m.id === modelId);
-    const model = found?.modalities?.input ? found : classifyMagpieModel({ id: modelId });
+    const model = found?.modalities?.input ? found : classifyModel({ id: modelId });
     const surface = store.hostCapabilities.platform === 'android' ? 'android' : 'desktop';
     const decision = routeTaskAndModel(
       model,
@@ -217,7 +220,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
       allRegisteredTools.filter(
         (schema) =>
           showMobileCapabilities ||
-          (!schema.name.startsWith('phone_screen_') && !schema.name.startsWith('android_') && schema.name !== 'termux_exec'),
+          (!schema.name.startsWith('phone_screen_') && !schema.name.startsWith('android_') && schema.name !== 'termux_exec' && schema.name !== 'phone_assist_read'),
       ),
     [allRegisteredTools, showMobileCapabilities],
   );
@@ -234,17 +237,21 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   }, [displayedTools, isEn]);
 
   const activeToolSet = useMemo(
-    () => new Set(isAndroidStandalone ? getAndroidNativeToolSchemas(isEn).map((t) => t.name) : (store.compiledPrompt?.activeToolNames ?? [])),
-    [isAndroidStandalone, isEn, store.compiledPrompt?.activeToolNames],
+    () => new Set(
+      isAndroidStandalone && !useLiveAndroidCatalog
+        ? getAndroidNativeToolSchemas(isEn).map((t) => t.name)
+        : (store.compiledPrompt?.activeToolNames ?? []),
+    ),
+    [isAndroidStandalone, isEn, useLiveAndroidCatalog, store.compiledPrompt?.activeToolNames],
   );
   const deferredToolSet = useMemo(() => {
-    if (isAndroidStandalone) return new Set<string>();
+    if (isAndroidStandalone && !useLiveAndroidCatalog) return new Set<string>();
     const set = new Set<string>();
     for (const name of store.compiledPrompt?.deferredToolNames ?? []) {
       if (!activeToolSet.has(name)) set.add(name);
     }
     return set;
-  }, [isAndroidStandalone, store.compiledPrompt?.deferredToolNames, activeToolSet]);
+  }, [isAndroidStandalone, useLiveAndroidCatalog, store.compiledPrompt?.deferredToolNames, activeToolSet]);
   const displayedActiveCount = useMemo(
     () => displayedTools.filter((t) => activeToolSet.has(t.name)).length,
     [displayedTools, activeToolSet],

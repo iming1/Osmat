@@ -702,4 +702,37 @@ describe('ComposerContextRing fold/compaction math and usage separation', () => 
     expect(currentPrompt?.stablePrefixHash).toBe('active-hash');
     expect(currentPrompt?.totalTokens).toBe(500);
   });
+
+  it('prices thinkingBlocks, signatures, and toolCalls on un-stamped and legacy under-stamped assistant entries', () => {
+    const compiledPrompt = {
+      layers: [], combinedText: '', systemBlocks: [], totalTokens: 1000, stablePrefixHash: 'h-think',
+      cachePrefixPreserved: true, compiledAt: '2026-12-26T00:00:00Z', activeSkillIds: [], activeToolNames: [],
+    };
+    const baseEntries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: '2026-12-26T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Refactor', tokenEstimate: 16 },
+      {
+        id: 'a1', parentId: 'u1', timestamp: '2026-12-26T00:00:01Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: '',
+        thinkingBlocks: [{ type: 'redacted_thinking', data: 'R'.repeat(24000) }],
+        toolCalls: [{ id: 'tc-1', name: 'write_file', inputJson: JSON.stringify({ path: 'a.ts', content: 'A'.repeat(8000) }), input: { path: 'a.ts', content: 'A'.repeat(8000) } }],
+      },
+    ];
+    const legacyEntries: SessionTreeEntry[] = [
+      baseEntries[0]!,
+      { ...baseEntries[1]!, tokenEstimate: 12 },
+    ];
+
+    const unstamped = computeContextUsageBreakdown(makeStore({
+      compiledPrompt,
+      activeSession: { sessionId: 'sess-think-unstamped', title: 'Unstamped', entries: baseEntries, activeLeafId: 'a1', todos: [] } as never,
+    }), '');
+    const legacy = computeContextUsageBreakdown(makeStore({
+      compiledPrompt,
+      activeSession: { sessionId: 'sess-think-legacy', title: 'Legacy', entries: legacyEntries, activeLeafId: 'a1', todos: [] } as never,
+    }), '');
+
+    const unstampedMsgs = unstamped.segments.find((s) => s.id === 'messages')!.tokens;
+    const legacyMsgs = legacy.segments.find((s) => s.id === 'messages')!.tokens;
+    expect(unstampedMsgs).toBeGreaterThan(8000);
+    expect(legacyMsgs).toBe(unstampedMsgs);
+  });
 });

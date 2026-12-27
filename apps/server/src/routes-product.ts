@@ -23,6 +23,7 @@ import { handleAutomationRoute, type AutomationServices } from './routes-automat
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
@@ -56,6 +57,7 @@ import {
   sendJson,
 } from './routes-v2.js';
 import { handleSkillSourcesRoute } from './routes-skill-sources.js';
+import { handleTurnRestoreRoute } from './turn-restore.js';
 import type { OsmatHubStore } from './store.js';
 import type { RegisteredWorkspaceBrowser } from './workspace-browser.js';
 import { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -173,7 +175,7 @@ export async function handleOsmatProductRoute(
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
         skipEnvFallback: !allowFallbackMagpie,
-        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
+        gatewayAdapter: resolveGatewayAdapter(options.magpiePlugin, effectiveMagpieUrl, options.magpieLifecycle),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),
@@ -597,6 +599,17 @@ export async function handleOsmatProductRoute(
       sendJson(res, 200, { ok: true, deleted, sessionId: sid });
       return true;
     }
+  }
+
+  const turnRestoreMatch = method === 'POST' ? /^\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/restore$/.exec(pathname) : null;
+  if (turnRestoreMatch) {
+    const sid = decodeURIComponent(turnRestoreMatch[1]!);
+    const turnId = decodeURIComponent(turnRestoreMatch[2]!);
+    return handleTurnRestoreRoute(req, res, sid, turnId, store, options, (id) => {
+      const { cache: respCache } = getProductResponseCache(productStore);
+      respCache.delete(`sess:${id}`);
+      respCache.delete(`sess:${id}:active`);
+    });
   }
 
   if (method === 'GET' && pathname === '/v1/checkpoints') {

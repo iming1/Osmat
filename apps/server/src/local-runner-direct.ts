@@ -469,6 +469,7 @@ export class LocalOsmatRunnerDirectClient {
     mode: boolean | 'live' | 'catalog' = false,
     cloudRetryAfterMs?: number,
   ): Promise<{ status: number; body: Record<string, unknown> }> {
+    if (cloudStatus === 499) return { status: cloudStatus, body: cloudBody };
     const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
     const baseRunners = cloudOk && Array.isArray(cloudBody.runners)
       ? (cloudBody.runners as Array<Record<string, unknown>>).map((r) => ({ ...r }))
@@ -547,6 +548,7 @@ export class LocalOsmatRunnerDirectClient {
     localOnly = false,
     cloudRetryAfterMs?: number,
   ): Promise<{ status: number; body: Record<string, unknown> }> {
+    if (cloudStatus === 499) return { status: cloudStatus, body: cloudBody };
     const cleanRunnerId = runnerId.trim();
     const status = cleanRunnerId ? await this.getVerifiedLocalRunnerStatus() : null;
     if (!status || (status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID) !== cleanRunnerId) {

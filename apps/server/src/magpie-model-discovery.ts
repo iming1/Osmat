@@ -1,70 +1,25 @@
 import { createHash } from 'node:crypto';
-import type { MagpieDiscoveryResult, ModelDescriptor, WireProtocol } from '@osmat/protocol';
+import type { GatewayModelAdapter, MagpieDiscoveryResult, ModelDescriptor, WireProtocol } from '@osmat/protocol';
 import {
   MagpieCloudError,
-  classifyMagpieModel,
-  getBuiltinModelCatalog,
+  backfillModelDescriptorFromBuiltin,
+  buildModelProbeHeaders,
+  classifyModel,
+  extractRawModelsPayload,
+  findBuiltinModelMatch,
+  getDefaultModelCatalog,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
-  normalizeRawMagpieModel,
+  parseDiscoveredModelsPayload,
   redactUrlSecretsInMessage,
   resolveModelListUrl,
   sanitizeUrlForError,
   validateMagpieEndpoint,
-  type RawMagpieModel,
 } from '@osmat/plugins';
 import { createProxyAwareServerFetch } from './outbound-http.js';
 import { SERVER_VERSION } from './server-version.js';
 import type { OsmatHubStore } from './store.js';
-
-function normalizeRawModelItem(item: unknown, isGeminiEndpoint = false): RawMagpieModel | null {
-  const normalized = normalizeRawMagpieModel(item);
-  if (!normalized || !isGeminiEndpoint) return normalized;
-  return {
-    ...normalized,
-    ...(normalized.owned_by ? {} : { owned_by: 'google' }),
-    ...(!normalized.native_endpoints && !normalized.endpoints ? { native_endpoints: ['/v1beta/models'] } : {}),
-  };
-}
-
-function isChatCapableMagpieModel(item: unknown): item is RawMagpieModel {
-  if (!item || typeof item !== 'object') return false;
-  const candidate = item as Record<string, unknown>;
-  if (typeof candidate.id !== 'string' || !candidate.id.trim()) return false;
-  const lower = candidate.id.toLowerCase();
-  if (
-    lower.includes('embedding') ||
-    lower.includes('rerank') ||
-    lower.includes('whisper') ||
-    lower.includes('moderation') ||
-    lower.startsWith('tts-')
-  ) {
-    return false;
-  }
-  const genMethods = candidate.supportedGenerationMethods;
-  if (
-    Array.isArray(genMethods) &&
-    genMethods.length > 0 &&
-    !genMethods.some((m) => typeof m === 'string' && /generateContent/i.test(m))
-  ) {
-    return false;
-  }
-  const outMods =
-    (candidate.modalities as { output?: unknown } | undefined)?.output ??
-    (candidate.architecture as { output_modalities?: unknown } | undefined)?.output_modalities;
-  if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) return false;
-  return true;
-}
-
-function extractRawModelsPayload(payload: unknown): unknown[] | null {
-  if (Array.isArray(payload)) return payload;
-  if (!payload || typeof payload !== 'object') return null;
-  const obj = payload as Record<string, unknown>;
-  if (Array.isArray(obj.data)) return obj.data;
-  if (Array.isArray(obj.models)) return obj.models;
-  return null;
-}
 
 function redactSensitiveErrorText(raw: string, secretToRedact?: string): string {
   let out = redactUrlSecretsInMessage(raw).replace(/\b(Bearer\s+)[^\s'",;)}\]]+/gi, '$1***');
@@ -291,6 +246,7 @@ export async function discoverMagpieModelsReadOnly(
     allowStale?: boolean;
     timeoutMs?: number;
     extraHeaders?: Record<string, string>;
+    gatewayAdapter?: GatewayModelAdapter;
     omitDefaultPlaceholderKey?: boolean;
     skipEnvFallback?: boolean;
   },
@@ -329,41 +285,40 @@ export async function discoverMagpieModelsReadOnly(
   const isGeminiNative = isGeminiEndpointBase(magpieBase);
   const isAnthropicNative = isAnthropicEndpointBase(magpieBase);
   const explicitKey = (configuredApiKey ?? '').replace(/[\r\n]+/g, '').trim();
-  const bearerKey = explicitKey || (cacheOptions?.omitDefaultPlaceholderKey ? '' : 'magpie-osmat');
   const isDefaultFetch = fetchImpl === undefined || fetchImpl === fetch;
   const useCache = cacheOptions?.useCache !== false && isDefaultFetch;
   const allowStale = Boolean(cacheOptions?.allowStale);
   const timeoutMs = cacheOptions?.timeoutMs ?? 3_500;
-  const keyDigest = createHash('sha256').update(isGeminiNative ? explicitKey : bearerKey).digest('hex').slice(0, 16);
-  const headersDigest = digestExtraHeaders(cacheOptions?.extraHeaders);
-  const cacheKey = `${endpoint}|${keyDigest}|${headersDigest}|${JSON.stringify(diyProfile.tierOverrides)}`;
+  const adapterHeaders = cacheOptions?.gatewayAdapter?.buildRequestHeaders?.({
+    endpointBase: magpieBase,
+    purpose: 'discovery',
+    isGeminiNative,
+  });
+  const mergedExtraHeaders =
+    adapterHeaders || cacheOptions?.extraHeaders
+      ? { ...(adapterHeaders ?? {}), ...(cacheOptions?.extraHeaders ?? {}) }
+      : undefined;
+  const keyDigest = createHash('sha256').update(explicitKey).digest('hex').slice(0, 16);
+  const headersDigest = digestExtraHeaders(mergedExtraHeaders);
+  const adapterId = cacheOptions?.gatewayAdapter?.id ?? '';
+  const cacheKey = `${endpoint}|${keyDigest}|${headersDigest}|${adapterId}|${JSON.stringify(diyProfile.tierOverrides)}`;
 
   const runProbe = async (probeTimeoutMs = timeoutMs): Promise<MagpieDiscoveryOutcome> => {
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        'User-Agent': `osmat/${SERVER_VERSION}`,
-        ...(isGeminiNative ? {} : { 'X-Magpie-Prices': '1', 'X-Magpie-Drawers': '1' }),
-        ...(cacheOptions?.extraHeaders ?? {}),
-      };
-      if (isGeminiNative) {
-        if (explicitKey) {
-          headers['x-goog-api-key'] = explicitKey;
-        }
-      } else {
-        if (bearerKey) {
-          headers.Authorization = `Bearer ${bearerKey}`;
-        }
-        if (explicitKey) {
-          headers['x-api-key'] = explicitKey;
-          headers['anthropic-version'] = '2023-06-01';
-        }
-      }
+      const buildPageHeaders = (): Record<string, string> =>
+        buildModelProbeHeaders({
+          baseUrl: magpieBase,
+          apiKey: explicitKey,
+          gatewayAdapter: cacheOptions?.gatewayAdapter,
+          userAgent: `osmat/${SERVER_VERSION}`,
+          extraHeaders: cacheOptions?.extraHeaders,
+        });
       const effectiveFetch = createProxyAwareServerFetch(fetchImpl);
       const deadline = Date.now() + probeTimeoutMs;
       const seenCursors = new Set<string>();
       const seenModelIds = new Set<string>();
-      const chatModels: RawMagpieModel[] = [];
+      const defaultCatalog = getDefaultModelCatalog(diyProfile.tierOverrides);
+      const models: ModelDescriptor[] = [];
       let pageToken: string | undefined;
       let afterId: string | undefined;
       let lastStatus = 200;
@@ -375,7 +330,7 @@ export async function discoverMagpieModelsReadOnly(
         }
         const pageUrl = buildDiscoveryPageUrl(endpoint, { isGeminiNative, isAnthropicNative, pageToken, afterId });
         const response = await effectiveFetch(pageUrl, {
-          headers,
+          headers: buildPageHeaders(),
           redirect: 'manual',
           signal: AbortSignal.timeout(Math.max(1, remainingMs)),
         });
@@ -446,11 +401,17 @@ export async function discoverMagpieModelsReadOnly(
           };
         }
 
-        for (const item of rawList) {
-          const normalized = normalizeRawModelItem(item, isGeminiNative);
-          if (!isChatCapableMagpieModel(normalized) || seenModelIds.has(normalized.id)) continue;
-          seenModelIds.add(normalized.id);
-          chatModels.push(normalized);
+        const pageModels = parseDiscoveredModelsPayload(rawList, {
+          isGeminiEndpoint: isGeminiNative,
+          tierOverrides: diyProfile.tierOverrides,
+          builtinCatalog: defaultCatalog,
+          gatewayAdapter: cacheOptions?.gatewayAdapter,
+          preservePreclassified: false,
+        });
+        for (const model of pageModels) {
+          if (seenModelIds.has(model.id)) continue;
+          seenModelIds.add(model.id);
+          models.push(model);
         }
 
         const nextCursor = extractNextDiscoveryCursor(payload, isGeminiNative);
@@ -463,7 +424,7 @@ export async function discoverMagpieModelsReadOnly(
         }
       }
 
-      if (chatModels.length === 0) {
+      if (models.length === 0) {
         return {
           connected: false,
           endpoint: safeEndpoint,
@@ -475,13 +436,6 @@ export async function discoverMagpieModelsReadOnly(
           models: [],
         };
       }
-
-      const builtinCatalog = getBuiltinModelCatalog(diyProfile.tierOverrides);
-      const models = chatModels.map((raw) => {
-        const classified = classifyMagpieModel(raw, diyProfile.tierOverrides[raw.id]);
-        const builtin = findBuiltinModelMatch(builtinCatalog, classified.id);
-        return builtin ? backfillModelDescriptorFromBuiltin(classified, builtin) : classified;
-      });
       return {
         connected: true,
         endpoint: safeEndpoint,
@@ -570,61 +524,6 @@ export async function discoverMagpieModelsReadOnly(
   return runProbe();
 }
 
-function stripProviderPrefix(modelId: string): string {
-  const slash = modelId.indexOf('/');
-  return slash >= 0 ? modelId.slice(slash + 1) : modelId;
-}
-
-function findBuiltinModelMatch(
-  catalog: readonly ModelDescriptor[],
-  modelId: string,
-): ModelDescriptor | undefined {
-  const exact = catalog.find((m) => m.id === modelId);
-  if (exact) return exact;
-  const bareTarget = stripProviderPrefix(modelId).trim().toLowerCase();
-  if (!bareTarget) return undefined;
-  return catalog.find((m) => stripProviderPrefix(m.id).toLowerCase() === bareTarget);
-}
-
-function backfillModelDescriptorFromBuiltin(
-  live: ModelDescriptor,
-  builtin: ModelDescriptor,
-): ModelDescriptor {
-  const needsModalities = Boolean(live.modalitiesUnknown);
-  const needsReasoning = Boolean(live.reasoningUnknown) && builtin.reasoning;
-  const effectiveReasoning = live.reasoning || needsReasoning;
-  const needsEfforts =
-    Boolean(live.supportedEffortsUnknown) && effectiveReasoning && builtin.supportedEfforts.length > 0;
-  const needsContext = Boolean(live.contextWindowUnknown);
-  const needsMaxOut = Boolean(live.maxOutputTokensUnknown);
-  const needsDisplayName = live.displayName === live.id && builtin.displayName !== builtin.id;
-  const needsPrice = live.price === undefined && builtin.price !== undefined;
-
-  if (!needsModalities && !needsEfforts && !needsReasoning && !needsContext && !needsMaxOut && !needsDisplayName && !needsPrice) {
-    return live;
-  }
-
-  const merged: ModelDescriptor = {
-    ...live,
-    ...(needsDisplayName ? { displayName: builtin.displayName } : {}),
-    ...(needsContext ? { contextWindow: builtin.contextWindow } : {}),
-    ...(needsMaxOut ? { maxOutputTokens: builtin.maxOutputTokens } : {}),
-    ...(needsReasoning ? { reasoning: true } : {}),
-    ...(needsEfforts ? { supportedEfforts: [...builtin.supportedEfforts] } : {}),
-    ...(needsModalities
-      ? { modalities: { input: [...builtin.modalities.input], output: [...builtin.modalities.output] } }
-      : {}),
-    ...(needsPrice && builtin.price ? { price: { ...builtin.price } } : {}),
-    preferredWireApi: live.preferredWireApi,
-  };
-  if (needsModalities) delete merged.modalitiesUnknown;
-  if (needsContext) delete merged.contextWindowUnknown;
-  if (needsMaxOut) delete merged.maxOutputTokensUnknown;
-  if (needsReasoning) delete merged.reasoningUnknown;
-  if (needsEfforts) delete merged.supportedEffortsUnknown;
-  return merged;
-}
-
 function resolveFallbackWireApi(
   builtin: ModelDescriptor,
   upstreamBaseUrl: string,
@@ -651,10 +550,11 @@ export async function resolveModelDescriptor(params: {
   upstreamApiKey: string;
   probeLiveMagpie: boolean;
   extraHeaders?: Record<string, string>;
+  gatewayAdapter?: GatewayModelAdapter;
   fetchImpl?: typeof fetch;
 }): Promise<ModelDescriptor> {
   const diy = params.store.getDiyProfile();
-  const builtin = findBuiltinModelMatch(getBuiltinModelCatalog(diy.tierOverrides), params.requestedModelId);
+  const builtin = findBuiltinModelMatch(getDefaultModelCatalog(diy.tierOverrides), params.requestedModelId);
   let discovered: MagpieDiscoveryOutcome | null = null;
   if (params.probeLiveMagpie) {
     discovered = await discoverMagpieModelsReadOnly(
@@ -662,7 +562,12 @@ export async function resolveModelDescriptor(params: {
       params.upstreamBaseUrl,
       params.upstreamApiKey,
       params.fetchImpl,
-      params.extraHeaders ? { extraHeaders: params.extraHeaders } : undefined,
+      params.extraHeaders || params.gatewayAdapter
+        ? {
+            ...(params.extraHeaders ? { extraHeaders: params.extraHeaders } : {}),
+            ...(params.gatewayAdapter ? { gatewayAdapter: params.gatewayAdapter } : {}),
+          }
+        : undefined,
     );
     if (discovered.invalidEndpoint) {
       throw new MagpieCloudError(
@@ -683,6 +588,7 @@ export async function resolveModelDescriptor(params: {
       preferredWireApi: resolveFallbackWireApi(builtin, resolveEffectiveUpstreamBase(params.upstreamBaseUrl), discovered),
     };
   }
-  return classifyMagpieModel({ id: params.requestedModelId }, diy.tierOverrides[params.requestedModelId]);
+  const base = classifyModel({ id: params.requestedModelId }, diy.tierOverrides[params.requestedModelId]);
+  return params.gatewayAdapter?.enrichModelDescriptor?.(base) ?? base;
 }
 

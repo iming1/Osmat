@@ -214,7 +214,7 @@ describe('OsmatRemoteSidebar platform-gateway footer status', () => {
     }
   });
 
-  it('preserves non-platform-gateway connection modes (server-hub, android-standalone, browser-local)', () => {
+  it('preserves non-platform-gateway connection modes when remote gateway is unconfigured (server-hub, android-standalone, browser-local)', () => {
     const cases: ReadonlyArray<{
       mode: ConnectionRuntimeMode;
       zhLabel: string;
@@ -229,7 +229,7 @@ describe('OsmatRemoteSidebar platform-gateway footer status', () => {
       const zh = renderSidebarFooter(
         'zh',
         makeStore({ connectionMode: item.mode, connectionLabel: item.zhLabel }),
-        makeAgentHub({ gatewayPhase: 'error', onlineRunners: [] }),
+        makeAgentHub({ configured: false, gatewayPhase: 'error', onlineRunners: [] }),
       );
       expect(zh.dotClass.split(/\s+/).includes('online')).toBe(item.expectOnline);
       expect(zh.labelText).toBe(item.zhLabel);
@@ -237,7 +237,7 @@ describe('OsmatRemoteSidebar platform-gateway footer status', () => {
       const en = renderSidebarFooter(
         'en',
         makeStore({ connectionMode: item.mode, connectionLabel: item.zhLabel }),
-        makeAgentHub({ gatewayPhase: 'error', onlineRunners: [] }),
+        makeAgentHub({ configured: false, gatewayPhase: 'error', onlineRunners: [] }),
       );
       expect(en.dotClass.split(/\s+/).includes('online')).toBe(item.expectOnline);
       expect(en.labelText).toBe(item.enExpected);

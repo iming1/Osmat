@@ -104,6 +104,7 @@ export class ProductSqliteEngine {
   // Prepared statements (compiled once, reused O(1))
   private stUpsertSession!: SqliteStatementLike;
   private stDeleteSession!: SqliteStatementLike;
+  private stDeleteCheckpointsBySession!: SqliteStatementLike;
   private stSelectSessionsAll!: SqliteStatementLike;
   private stSelectSessionsActive!: SqliteStatementLike;
   private stSelectSessionMeta!: SqliteStatementLike;
@@ -212,6 +213,7 @@ export class ProductSqliteEngine {
         todos_json=excluded.todos_json, entry_count=excluded.entry_count, last_preview=excluded.last_preview
     `);
     this.stDeleteSession = this.db.prepare(`DELETE FROM sessions WHERE session_id = ?`);
+    this.stDeleteCheckpointsBySession = this.db.prepare(`DELETE FROM checkpoints WHERE session_id = ?`);
     this.stSelectSessionsAll = this.db.prepare(`SELECT * FROM sessions ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionsActive = this.db.prepare(`SELECT * FROM sessions WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionMeta = this.db.prepare(`SELECT * FROM sessions WHERE session_id = ?`);
@@ -246,9 +248,9 @@ export class ProductSqliteEngine {
 
     this.stInsertCheckpoint = this.db.prepare(`
       INSERT OR REPLACE INTO checkpoints (
-        checkpoint_id, session_id, workspace_path, file_path, existed_before, exists_after,
+        checkpoint_id, session_id, workspace_path, turn_id, entry_id, file_path, existed_before, exists_after,
         additions, deletions, diff_patch, created_at, rolled_back, truncated
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.stUpsertCheckpointBlob = this.db.prepare(`
       INSERT OR REPLACE INTO checkpoint_blobs (
@@ -499,6 +501,8 @@ export class ProductSqliteEngine {
       cp.checkpointId,
       cp.sessionId ?? '',
       cp.workspacePath ?? null,
+      cp.turnId ?? null,
+      cp.entryId ?? null,
       cp.filePath ?? '',
       cp.existedBefore ? 1 : 0,
       cp.existsAfter === undefined ? null : Number(cp.existsAfter),
@@ -640,6 +644,7 @@ export class ProductSqliteEngine {
   scheduleDeleteSession(sessionId: string): void {
     this.enqueue('deleteSession', () => {
       this.clearSessionFtsByRowIds(sessionId);
+      this.stDeleteCheckpointsBySession.run(sessionId);
       this.stDeleteSession.run(sessionId);
     });
   }

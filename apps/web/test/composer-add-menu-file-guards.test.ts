@@ -319,7 +319,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     const m1 = mountAddMenu(() => store, { onClose });
 
     let tree = m1.render();
-    const filesBtn = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!;
+    const filesBtn = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!;
     (filesBtn.props.onClick as () => void)();
     await flushMicrotasks();
     tree = m1.render();
@@ -343,7 +343,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     });
     const m2 = mountAddMenu(() => store2, { onClose });
     let tree2 = m2.render();
-    (findElements(tree2, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(tree2, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     tree2 = m2.render();
     (findElements(tree2, (el) => el.props.className === 'composer-ws-dir-row')[0]!.props.onClick as () => void)();
@@ -365,7 +365,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     const m1 = mountAddMenu(() => store, { onClose });
 
     let tree = m1.render();
-    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     tree = m1.render();
     (findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!.props.onClick as () => void)();
@@ -397,7 +397,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     });
     const m2 = mountAddMenu(() => beforeStore, { onClose: onCloseBefore });
     let listTree = m2.render();
-    (findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     listTree = m2.render();
     expect(extractText(listTree)).toContain('Loading files');
 
@@ -410,7 +410,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     listTree = m2.render();
     expect(findElements(listTree, (el) => el.props.className === 'composer-ws-dir-row')).toHaveLength(0);
     expect(extractText(listTree)).not.toContain('Loading files');
-    expect(findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))).toHaveLength(1);
+    expect(findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))).toHaveLength(1);
 
     // Late resolution from /repo-a must be discarded and must not leave loading stuck
     listA.resolve([{ path: 'old-repo-file.ts', isDir: false }]);
@@ -420,7 +420,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(extractText(listTree)).not.toContain('Loading files');
 
     // User can continue operating in /repo-c
-    (findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     listC.resolve([{ path: 'fresh-c.ts', isDir: false }]);
     await flushMicrotasks();
     listTree = m2.render();
@@ -445,7 +445,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     });
     const m3 = mountAddMenu(() => afterStore, { onClose: onCloseAfter });
     let afterTree = m3.render();
-    (findElements(afterTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(afterTree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     afterTree = m3.render();
     const staleRowA = findElements(afterTree, (el) => el.props.className === 'composer-ws-dir-row')[0]!;
@@ -470,7 +470,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(onCloseAfter).not.toHaveBeenCalled();
 
     // User can reopen files in /repo-c and quote a file from C's list
-    (findElements(afterTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(afterTree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     afterTree = m3.render();
     const cRows = findElements(afterTree, (el) => el.props.className === 'composer-ws-dir-row');
@@ -498,12 +498,12 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
 
     let tree = m.render();
     // Start request #1 (slow)
-    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     tree = m.render();
     // Go back and start request #2 (fast)
     (findElements(tree, (el) => el.props.className === 'remote-card-mini-copy')[0]!.props.onClick as () => void)();
     tree = m.render();
-    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     tree = m.render();
 
     req2.resolve([{ path: 'fresh.ts', isDir: false }]);
@@ -533,7 +533,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     const m = mountAddMenu(() => store, { onClose });
 
     let tree = m.render();
-    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     tree = m.render();
 
@@ -588,7 +588,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     const m = mountAddMenu(() => store, { onClose });
 
     let tree = m.render();
-    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     tree = m.render();
 
@@ -639,7 +639,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     const m = mountAddMenu(() => store, { onClose });
 
     let tree = m.render();
-    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('引用项目文件'))[0]!.props.onClick as () => void)();
+    (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('上下文引用 (@)'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
     tree = m.render();
     (findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!.props.onClick as () => void)();
@@ -651,12 +651,12 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     m.unmount();
   });
 
-  it('hides Mentions / Project Files when hideWorkspaceFiles=true and gates it from OsmatRemoteComposer on remote launch', () => {
+  it('hides Context Mentions when hideWorkspaceFiles=true and gates it from OsmatRemoteComposer on remote launch', () => {
     const store = createAddMenuStore();
     const m = mountAddMenu(() => store, { hideWorkspaceFiles: true });
     const tree = m.render();
 
-    expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))).toHaveLength(0);
+    expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))).toHaveLength(0);
     expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Folder'))).toHaveLength(1);
     expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Files'))).toHaveLength(1);
     m.unmount();

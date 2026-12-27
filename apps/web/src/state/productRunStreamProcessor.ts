@@ -109,7 +109,7 @@ function canMergeCompiledPromptMetadata(
   const origin = compiledPromptOrigins.get(prev);
   if (!origin || origin.sessionId !== current.sessionId) return false;
   if (!isToolCatalogCompatible(prev, next)) return false;
-  if (origin.source === 'run') return origin.runId === current.runId;
+  if (origin.source === 'run' && origin.runId === current.runId) return true;
   return Boolean(
     current.scopeKey &&
     origin.scopeKey === current.scopeKey &&
@@ -200,6 +200,15 @@ export function createRunStreamEventProcessor(
   let accTodos: TodoChecklistItem[] | undefined;
   let resolvedModel = ctx.initialModel;
   let resolvedMode: ResolvedHarnessMode = ctx.initialMode;
+  const resolveRunPrice = (modelId: string): ModelPricePerMillion | undefined => {
+    if (!deps.resolveModelPrice) return undefined;
+    const primary = modelId ? deps.resolveModelPrice(modelId) : undefined;
+    if (primary) return primary;
+    if (ctx.initialModel && ctx.initialModel !== modelId) {
+      return deps.resolveModelPrice(ctx.initialModel);
+    }
+    return undefined;
+  };
   let mutatedStateTools = false;
   let sawRunError = false;
   let runErrorCode: RunErrorCode | undefined;
@@ -519,6 +528,10 @@ export function createRunStreamEventProcessor(
     } else if (ev.type === 'steer_applied') {
       if (ev.steerIds?.length) deps.onSteerApplied?.(ctx.sid, effectiveRunId, ev.steerIds);
       pushToast(getActiveStoreMessages(getLocale).toastSteerApplied);
+    } else if (ev.type === 'mention_warning') {
+      if (Array.isArray(ev.notices) && ev.notices.length > 0) {
+        pushToast(ev.notices.slice(0, 2).join(' · '));
+      }
     } else if (ev.type === 'dag_update') {
       updateRun((p) => ({ ...p, liveDagNodes: ev.nodes }));
     } else if (ev.type === 'run_done') {
@@ -526,13 +539,13 @@ export function createRunStreamEventProcessor(
       flushStreamDelta();
       resolvedModel = ev.resolvedModel || resolvedModel;
       if (!accText && ev.finalText) accText = ev.finalText;
-      const price = resolvedModel ? deps.resolveModelPrice?.(resolvedModel) : undefined;
+      const price = resolveRunPrice(resolvedModel);
       recordSessionRunUsage(ctx.sid, { ...ev, ...(price ? { price } : {}) });
     } else if (ev.type === 'run_error') {
       resetToolSummaries();
       flushStreamDelta();
       if (ev.usage) {
-        const price = resolvedModel ? deps.resolveModelPrice?.(resolvedModel) : undefined;
+        const price = resolveRunPrice(resolvedModel);
         recordSessionRunUsage(ctx.sid, {
           turnsExecuted: Math.max(1, ev.turn),
           usage: ev.usage,
