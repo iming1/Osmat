@@ -533,10 +533,11 @@ export function buildListTree(lines: string[]): NestedListItemNode[] {
   for (const raw of lines) {
     const m = LIST_ITEM_RE.exec(raw);
     if (m) {
+      const parsedStart = m[3] ? Number.parseInt(m[3], 10) : Number.NaN;
       flat.push({
         indent: (m[1] ?? '').replace(/\t/g, '  ').length,
         ordered: Boolean(m[3]),
-        startNum: m[3] ? Math.max(1, Number.parseInt(m[3], 10) || 1) : 1,
+        startNum: Number.isFinite(parsedStart) ? Math.max(0, parsedStart) : 1,
         checked: m[4] !== undefined ? m[4].toLowerCase() === 'x' : null,
         text: m[5] ?? '',
         children: [],
@@ -554,10 +555,9 @@ export function buildListTree(lines: string[]): NestedListItemNode[] {
       stack.pop();
     }
     const parent = stack[stack.length - 1];
-    if (parent && node.indent >= parent.indent + 2) {
+    if (parent && node.indent > parent.indent) {
       parent.children.push(node);
     } else {
-      stack.length = 0;
       roots.push(node);
     }
     stack.push(node);
