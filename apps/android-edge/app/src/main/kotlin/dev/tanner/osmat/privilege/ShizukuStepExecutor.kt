@@ -312,9 +312,7 @@ class ShizukuStepExecutor(
                         // Only an observation returned to the caller establishes the numbering.
                         val observed = cachedScreen
                         val el = currentScreen.findById(elId)
-                        if (observed == null || observed.displayId != displayId ||
-                            observed.width != currentScreen.width || observed.height != currentScreen.height ||
-                            observed.packageName != currentScreen.packageName || observed.activity != currentScreen.activity ||
+                        if (observed == null || ShizukuActionGuards.hasScreenDrifted(observed, currentScreen, displayId) ||
                             el == null || observed.findById(elId) != el
                         ) {
                             cachedScreen = null
@@ -337,34 +335,23 @@ class ShizukuStepExecutor(
                     }
 
                     else -> {
-                        val parts = arg.split(Regex("\\s+"))
-                        if (parts.size != 2) {
-                            return errorJson("INVALID_ACTION", "Expected `tap #id`, `tap \"text\"`, or `tap x y`: $actionLine", recoverable = true)
+                        val coords = when (val parsed = ShizukuActionGuards.parseTapCoordinates(arg, actionLine, currentScreen.width, currentScreen.height)) {
+                            is ShizukuActionGuards.ParseResult.Invalid -> return errorJson("INVALID_ACTION", parsed.detail, recoverable = true)
+                            is ShizukuActionGuards.ParseResult.Valid -> parsed.value
                         }
-                        val rawX = parts[0].toDoubleOrNull()?.takeIf { it.isFinite() }
-                            ?: return errorJson("INVALID_ACTION", "Invalid X in $actionLine", recoverable = true)
-                        val rawY = parts[1].toDoubleOrNull()?.takeIf { it.isFinite() }
-                            ?: return errorJson("INVALID_ACTION", "Invalid Y in $actionLine", recoverable = true)
-                        val screenW = currentScreen.width
-                        val screenH = currentScreen.height
-                        val px = if ('.' in parts[0] && rawX in 0.0..1.0) (rawX * screenW).roundToInt() else rawX.roundToInt()
-                        val py = if ('.' in parts[1] && rawY in 0.0..1.0) (rawY * screenH).roundToInt() else rawY.roundToInt()
-                        val clampedX = px.coerceIn(0, (screenW - 1).coerceAtLeast(0))
-                        val clampedY = py.coerceIn(0, (screenH - 1).coerceAtLeast(0))
-                        dispatchInput(displayId, listOf("tap", clampedX.toString(), clampedY.toString()), stepIndex, actionLine, stepLogs, onMutated, clampedX, clampedY)
+                        rejectIfObservedScreenDrifted(currentScreen, displayId, actionLine)?.let { return it }
+                        dispatchInput(displayId, listOf("tap", coords.x.toString(), coords.y.toString()), stepIndex, actionLine, stepLogs, onMutated, coords.x, coords.y)
                     }
                 }
             }
 
             lower.startsWith("swipe ") -> {
-                val nums = actionLine.substring(6).trim().split(Regex("\\s+"))
-                if (nums.size !in 4..5) return errorJson("INVALID_ACTION", "Expected `swipe x1 y1 x2 y2 [ms]`: $actionLine", recoverable = true)
-                val x1 = nums[0].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe x1", recoverable = true)
-                val y1 = nums[1].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe y1", recoverable = true)
-                val x2 = nums[2].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe x2", recoverable = true)
-                val y2 = nums[3].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe y2", recoverable = true)
-                val dur = (nums.getOrNull(4)?.toLongOrNull() ?: 320L).coerceIn(50L, 5_000L)
-                dispatchInput(displayId, listOf("swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), dur.toString()), stepIndex, actionLine, stepLogs, onMutated)
+                val swipe = when (val parsed = ShizukuActionGuards.parseSwipeCommand(actionLine.substring(6), actionLine, currentScreen.width, currentScreen.height)) {
+                    is ShizukuActionGuards.ParseResult.Invalid -> return errorJson("INVALID_ACTION", parsed.detail, recoverable = true)
+                    is ShizukuActionGuards.ParseResult.Valid -> parsed.value
+                }
+                rejectIfObservedScreenDrifted(currentScreen, displayId, actionLine)?.let { return it }
+                dispatchInput(displayId, listOf("swipe", swipe.x1.toString(), swipe.y1.toString(), swipe.x2.toString(), swipe.y2.toString(), swipe.durationMs.toString()), stepIndex, actionLine, stepLogs, onMutated)
             }
 
             lower.startsWith("scroll ") -> {
@@ -405,6 +392,17 @@ class ShizukuStepExecutor(
 
             else -> errorJson("INVALID_ACTION", "Unrecognized action syntax: $actionLine", recoverable = true)
         }
+    }
+
+    private fun rejectIfObservedScreenDrifted(
+        currentScreen: ShizukuUiTreeParser.ParsedUiScreen,
+        displayId: Int,
+        actionLine: String,
+    ): JsonObject? {
+        val observed = cachedScreen ?: return null
+        if (!ShizukuActionGuards.hasScreenDrifted(observed, currentScreen, displayId)) return null
+        cachedScreen = null
+        return errorJson("STALE_ELEMENT", "Call observeScreen again before `$actionLine`.", recoverable = true)
     }
 
     private suspend fun <T> withDisplay0OverlayHidden(
