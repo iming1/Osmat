@@ -2,7 +2,6 @@ import {
   Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { expandSlashCommandPrompt } from '@osmat/harness';
 import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
@@ -10,12 +9,12 @@ import {
   buildStrengthItems,
   buildTargetScopeKey,
   clearAcceptedLocalDraft,
-  formatQuotedPrompt,
   isWithinLocalImageBudget,
   resolveComposerGitBadgeState,
-  resolveComposerWorkspaceDisplay,
+  resolveComposerWorkspaceInfo,
   resolveRemoteLaunchReservedSlashCommandIds,
   shouldClearSubmittedDraft,
+  submitMidRunPrompt,
   submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
@@ -198,7 +197,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     [store.agents, store.selectedAgentId],
   );
   const { currentWsPath, currentWsLabel } = useMemo(
-    () => resolveComposerWorkspaceDisplay({ activeSession: store.activeSession, selectedWorkspacePath: store.selectedWorkspacePath }),
+    () => resolveComposerWorkspaceInfo(store.activeSession, store.selectedWorkspacePath),
     [store.activeSession, store.selectedWorkspacePath],
   );
 
@@ -232,12 +231,18 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   intakeScopeKeyRef.current = intakeScopeKey;
   const canSendIdle = Boolean(composerText.trim() || store.quotes.length || attachedImages.length);
   const imeGuard = useImeCompositionGuard({ scopeKey: stageVisible ? draftScopeKey : null });
+  const syncVoiceCursorRef = useRef<(cursor: number) => void>(() => {});
   const voice = useComposerVoice(
     stageVisible && !launchingRemote
       ? JSON.stringify([draftScopeKey, activeRemoteLaunch?.runnerId, activeRemoteLaunch?.workspacePath ?? currentWsPath,
         activeRemoteLaunch ? activeRemoteAgentId : store.selectedAgentId])
       : null,
     textareaRef, locale, store.setComposerText, store.pushToast, imeGuard,
+    (value, cursor) => {
+      composerTextRef.current = value;
+      store.setComposerText(value);
+      syncVoiceCursorRef.current(cursor);
+    },
   );
   const collapsed = folded && isMobile && !canSendIdle && !isCurrentSessionRunning && !voice.active;
   useEffect(() => {
@@ -314,6 +319,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     disableFileMention: Boolean(activeRemoteLaunch), isCurrentSessionRunning, store, isEn,
     writeDraft: writeSessionDraft,
   });
+  syncVoiceCursorRef.current = (cursor) => {
+    setAcIndex(0);
+    setCursorIndex(cursor);
+  };
   const {
     dragHover, setDragHover, handleFileInputChange, handleDragOver, handleDrop, handleTextareaPaste,
   } = useOsmatComposerAttachmentIntake({
@@ -373,35 +382,12 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
   const dispatchMidRunPrompt = (rawText: string, alternate = false, alreadyExpanded = false) => {
     imeGuard.reset();
-    const trimmed = rawText.trim();
-    if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(trimmed, store.commands ?? [], undefined, alternate)) return;
-    const text = trimmed ? (alreadyExpanded ? trimmed : expandSlashCommandPrompt(trimmed, store.commands ?? []).text) : '';
+    if (!alreadyExpanded && promptControl.tryInterceptSlashVariables(rawText.trim(), store.commands ?? [], undefined, alternate)) return;
     if (!canSendIdle || !checkLocalImages()) return;
-    const activeSid = store.activeSession?.sessionId;
-    const fullText = formatQuotedPrompt(text, store.quotes);
-    const queuedImgs = attachedImages.length > 0
-      ? attachedImages.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64, name: img.name }))
-      : undefined;
-    const submittedDraft = composerTextRef.current;
-    const submittedScopeKey = draftScopeKey;
-    const submittedSessionId = activeSid ?? '';
-    const submittedQuoteIds = store.quotes.map((q) => q.id);
-    const submittedImageIds = attachedImages.map((img) => img.id);
-    const clearSubmitted = () => {
-      const clearLiveText = draftScopeKeyRef.current === submittedScopeKey
-        && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft);
-      clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
-      if (clearLiveText) store.setComposerText('');
-      if (submittedQuoteIds.length > 0) store.clearQuotes(submittedSessionId, submittedQuoteIds);
-      if (submittedImageIds.length > 0) store.clearImageAttachments?.(submittedSessionId, submittedImageIds);
-    };
-    if (runningSendIntent(runningSend, alternate) === 'queue') {
-      store.enqueuePrompt(fullText, activeSid, queuedImgs);
-      clearSubmitted();
-      store.pushToast(locale === 'en' ? 'Queued for next turn' : '已排入下一轮自动发送');
-    } else {
-      void store.steerActiveRun(fullText, queuedImgs, { targetSessionId: activeSid, onAccepted: clearSubmitted });
-    }
+    submitMidRunPrompt({
+      rawText, alternate, alreadyExpanded, runningSend, locale, store, attachedImages,
+      composerTextRef, draftScopeKey, draftScopeKeyRef,
+    });
   };
 
   const submitComposerText = (rawText: string, alternate = false, alreadyExpanded = false) => {

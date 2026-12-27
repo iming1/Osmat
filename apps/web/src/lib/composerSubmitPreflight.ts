@@ -12,9 +12,11 @@ import { buildRemoteReservedSlashCommandIds, isCodexGoalCommand } from './agentS
 import { resolveWireWorkspaceId } from './agenthubSessionTree';
 import { resolveRunnerRemoteAgents } from './agenthubWorkspaceFormat';
 import { exceedsUtf8Bytes, type RemoteRunnerInfo } from './agenthubRemoteClient';
+import { runningSendIntent } from './sendIntent';
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
 import type { RemoteLaunchTarget } from '../components/ComposerRemoteTargetPicker';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
+import type { RunningSendMode } from '../state/uiPreferences';
 import type { ComposerImageAttachment, OsmatProductStore, QuotedSnippet } from '../types/product';
 
 export const REMOTE_PAYLOAD_TOO_LARGE_ZH = '远端单条消息的附件总量过大，请移除部分附件后重试';
@@ -39,35 +41,6 @@ export function isWithinLocalImageBudget(images: ReadonlyArray<{ sizeBytes: numb
     images.every((img) => img.sizeBytes <= MAX_IMAGE_FILE_BYTES) &&
     images.reduce((sum, img) => sum + img.sizeBytes, 0) <= MAX_IMAGE_TOTAL_BYTES
   );
-}
-
-export function resolveComposerWorkspaceDisplay(params: {
-  activeSession: OsmatProductStore['activeSession'];
-  selectedWorkspacePath: string;
-}): { currentWsPath: string; currentWsLabel: string } {
-  let currentWsPath = '';
-  if (params.activeSession) {
-    if (params.activeSession.workspacePath) {
-      const raw = params.activeSession.workspacePath.trim();
-      currentWsPath = raw === '.' ? '' : raw;
-    } else if (params.activeSession.workspaceLabel !== '') {
-      const raw = (params.selectedWorkspacePath || '').trim();
-      currentWsPath = raw === '.' ? '' : raw;
-    }
-  } else {
-    const raw = (params.selectedWorkspacePath || '').trim();
-    currentWsPath = raw === '.' ? '' : raw;
-  }
-
-  let currentWsLabel = '';
-  if (!currentWsPath) {
-    const saved = (params.activeSession?.workspaceLabel ?? '').trim();
-    currentWsLabel = saved === '.' ? '' : saved;
-  } else {
-    const leaf = currentWsPath.split(/[/\\]/).filter(Boolean).pop() ?? '';
-    currentWsLabel = leaf === '.' ? '' : leaf;
-  }
-  return { currentWsPath, currentWsLabel };
 }
 
 export function resolveComposerGitBadgeState(params: {
@@ -647,4 +620,72 @@ export function submitRemoteWorkspaceLaunch(params: {
       launchingRemoteRef.current = false;
       setLaunchingRemote(false);
     });
+}
+
+export function resolveComposerWorkspaceInfo(
+  activeSession: OsmatProductStore['activeSession'],
+  selectedWorkspacePath: string,
+): { currentWsPath: string; currentWsLabel: string } {
+  let currentWsPath = '';
+  if (activeSession?.workspacePath) {
+    const raw = activeSession.workspacePath.trim();
+    currentWsPath = raw === '.' ? '' : raw;
+  } else if (!activeSession || activeSession.workspaceLabel !== '') {
+    const raw = (selectedWorkspacePath || '').trim();
+    currentWsPath = raw === '.' ? '' : raw;
+  }
+  let currentWsLabel = '';
+  if (!currentWsPath) {
+    const saved = (activeSession?.workspaceLabel ?? '').trim();
+    currentWsLabel = saved === '.' ? '' : saved;
+  } else {
+    const leaf = currentWsPath.split(/[/\\]/).filter(Boolean).pop() ?? '';
+    currentWsLabel = leaf === '.' ? '' : leaf;
+  }
+  return { currentWsPath, currentWsLabel };
+}
+
+export function submitMidRunPrompt(params: {
+  rawText: string;
+  alternate?: boolean;
+  alreadyExpanded?: boolean;
+  runningSend?: RunningSendMode;
+  locale: string;
+  store: OsmatProductStore;
+  attachedImages: ComposerImageAttachment[];
+  composerTextRef: MutableRefObject<string>;
+  draftScopeKey: string;
+  draftScopeKeyRef: MutableRefObject<string>;
+}): void {
+  const {
+    rawText, alternate = false, alreadyExpanded = false, runningSend, locale, store,
+    attachedImages, composerTextRef, draftScopeKey, draftScopeKeyRef,
+  } = params;
+  const trimmed = rawText.trim();
+  const text = trimmed ? (alreadyExpanded ? trimmed : expandSlashCommandPrompt(trimmed, store.commands ?? []).text) : '';
+  const activeSid = store.activeSession?.sessionId;
+  const fullText = formatQuotedPrompt(text, store.quotes);
+  const queuedImgs = attachedImages.length > 0
+    ? attachedImages.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64, name: img.name }))
+    : undefined;
+  const submittedDraft = composerTextRef.current;
+  const submittedScopeKey = draftScopeKey;
+  const submittedSessionId = activeSid ?? '';
+  const submittedQuoteIds = store.quotes.map((q) => q.id);
+  const submittedImageIds = attachedImages.map((img) => img.id);
+  const clearSubmitted = () => {
+    const clearLiveText = draftScopeKeyRef.current === submittedScopeKey
+      && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft);
+    clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
+    if (clearLiveText) store.setComposerText('');
+    if (submittedQuoteIds.length > 0) store.clearQuotes(submittedSessionId, submittedQuoteIds);
+    if (submittedImageIds.length > 0) store.clearImageAttachments?.(submittedSessionId, submittedImageIds);
+  };
+  if (runningSendIntent(runningSend, alternate) === 'queue') {
+    store.enqueuePrompt(fullText, activeSid, queuedImgs);
+    clearSubmitted();
+    store.pushToast(locale === 'en' ? 'Queued for next turn' : '已排入下一轮自动发送');
+  } else {
+    void store.steerActiveRun(fullText, queuedImgs, { targetSessionId: activeSid, onAccepted: clearSubmitted });
+  }
 }
