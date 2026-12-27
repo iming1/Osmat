@@ -18,7 +18,13 @@ import {
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
-import { formatRemoteQueueError, isIndeterminateRemoteQueueError } from '../state/useRemotePromptQueue';
+import {
+  consumeRemoteEnqueueOutcome,
+  formatRemoteQueueError,
+  isIndeterminateRemoteQueueError,
+  type RemoteEnqueueOutcome,
+} from '../state/useRemotePromptQueue';
+import { hasDirectPromptCmdId } from '../lib/remoteInFlightJournal';
 import { buildSessionDraftScopeKey, clearScopedSessionDraft, markSharedDraftDirty, readScopedSessionDraft, useSharedDraft, type DraftScopeIdentity } from '../state/useSharedDraft';
 import type { QuotedSnippet } from '../types/product';
 import { readSessionDraft, useDraftPersistence, writeSessionDraft } from '../utils/experienceContinuity';
@@ -34,12 +40,14 @@ interface ActiveDockHandle {
   flush: () => void;
   markMigrated: () => void;
   syncAcceptedSubmit: (originalDraft: string, submittedQuoteIds: ReadonlySet<string> | null) => void;
+  restoreRejectedSubmit: (originalDraft: string) => void;
   appendQueuedDraft: (text: string, attachments?: AgentHubComposerSubmitPayload['attachments']) => boolean;
   addQuote: (label: string, text: string) => void;
 }
 
 const activeDockByScope = new Map<string, ActiveDockHandle>();
 const inFlightSubmitScopes = new Set<string>();
+const inFlightSubmittedDraftByScope = new Map<string, string>();
 
 export function getActiveComposerDockHandoff(
   scopeKey: string,
@@ -77,6 +85,7 @@ export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: str
 
 registerPlatformTenantCacheResetHook(() => {
   remoteQuotesByScope.clear();
+  inFlightSubmittedDraftByScope.clear();
 });
 
 /**
@@ -214,10 +223,16 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   onExpandFolded,
   onDispatchPayload,
 }: AgentHubComposerDockProps) {
-  const [promptDraft, setPromptDraft] = useState<string>(() => readScopedSessionDraft(session, draftScope));
+  const [promptDraft, setPromptDraft] = useState<string>(
+    () => readScopedSessionDraft(session, draftScope) || inFlightSubmittedDraftByScope.get(sessionScopeKey) || '',
+  );
   const customCommands = useSlashCommands(session.workspacePath);
   const draftRef = useRef(promptDraft);
   draftRef.current = promptDraft;
+  const inFlightSubmitted = inFlightSubmittedDraftByScope.get(sessionScopeKey);
+  const persistedDraft = inFlightSubmitted !== undefined && promptDraft === inFlightSubmitted ? '' : promptDraft;
+  const persistedDraftRef = useRef(persistedDraft);
+  persistedDraftRef.current = persistedDraft;
   const [quoteState, setQuoteState] = useState<{ scopeKey: string; items: QuotedSnippet[] }>(() => ({
     scopeKey: sessionScopeKey,
     items: readRemoteSessionQuotes(sessionScopeKey),
@@ -285,14 +300,26 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     session, syncDrafts, promptDraft, setPromptDraft, draftScope, () => isInputActiveRef.current(),
   );
   const clearSharedDraft = sharedDraft.clear;
-  const draftPersistence = useDraftPersistence(sessionScopeKey, promptDraft, draftRef);
+  const flushSharedDraftClear = sharedDraft.flushClear;
+  const draftPersistence = useDraftPersistence(sessionScopeKey, persistedDraft, persistedDraftRef);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !syncDrafts) return;
+    const onPageHide = () => {
+      if (inFlightSubmittedDraftByScope.has(sessionScopeKey)) {
+        flushSharedDraftClear();
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => { window.removeEventListener('pagehide', onPageHide); };
+  }, [flushSharedDraftClear, sessionScopeKey, syncDrafts]);
   const flushDraftNow = useCallback(() => {
-    writeSessionDraft(sessionScopeKey, draftRef.current);
+    writeSessionDraft(sessionScopeKey, persistedDraftRef.current);
   }, [sessionScopeKey]);
   const markDraftMigrated = useCallback(() => {
     draftPersistence.markMigrated();
     if (!readSessionDraft(sessionScopeKey)) {
       draftRef.current = '';
+      persistedDraftRef.current = '';
     }
   }, [draftPersistence, sessionScopeKey]);
   const appendLocalDraft = useCallback((
@@ -303,6 +330,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     if (text) {
       const nextDraft = draftRef.current ? `${draftRef.current}\n${text}` : text;
       draftRef.current = nextDraft;
+      persistedDraftRef.current = nextDraft;
       setPromptDraft(nextDraft);
       writeSessionDraft(sessionScopeKey, nextDraft);
     }
@@ -328,10 +356,18 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         }
         if (draftRef.current === originalDraft) {
           draftRef.current = '';
+          persistedDraftRef.current = '';
           setPromptDraft('');
           clearScopedSessionDraft({ runnerId: session.runnerId, hubSessionId: session.hubSessionId }, draftScope, originalDraft);
           if (readSessionDraft(sessionScopeKey) === originalDraft) writeSessionDraft(sessionScopeKey, '');
           clearSharedDraft();
+        }
+      },
+      restoreRejectedSubmit: (originalDraft) => {
+        if (activeScopeKeyRef.current !== sessionScopeKey || !originalDraft) return;
+        if (draftRef.current === originalDraft) {
+          persistedDraftRef.current = originalDraft;
+          writeSessionDraft(sessionScopeKey, originalDraft);
         }
       },
       appendQueuedDraft: appendLocalDraft,
@@ -357,6 +393,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         const expected = submittedText.trim();
         if (expected && draftRef.current.trim() === expected) {
           draftRef.current = '';
+          persistedDraftRef.current = '';
           setPromptDraft('');
           if (readSessionDraft(sessionScopeKey).trim() === expected) writeSessionDraft(sessionScopeKey, '');
           clearSharedDraft();
@@ -420,15 +457,48 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       }
       const defer = !goal && !canDeliverNow && !allowSteerNow;
       inFlightSubmitScopes.add(capturedScopeKey);
+      inFlightSubmittedDraftByScope.set(capturedScopeKey, original);
+      persistedDraftRef.current = '';
+      clearScopedSessionDraft(session, draftScope, original);
+      if (readSessionDraft(capturedScopeKey) === original) writeSessionDraft(capturedScopeKey, '');
+      const restoreDraftIfUnchanged = () => {
+        if (!original) return;
+        const dock = activeDockByScope.get(capturedScopeKey);
+        if (dock) {
+          dock.restoreRejectedSubmit(original);
+        } else if (!readSessionDraft(capturedScopeKey)) {
+          writeSessionDraft(capturedScopeKey, original);
+        }
+      };
       let accepted = false;
+      let enqueueOutcome: RemoteEnqueueOutcome | undefined;
+      let directOutcome: boolean | 'failed_optimistic' = false;
       try {
-        accepted = defer
-          ? await queue.enqueue(nextPayload)
-          : (await onDispatchPayload(nextPayload, !goal && allowSteerNow)) === true;
+        if (defer) {
+          consumeRemoteEnqueueOutcome(session);
+          accepted = await queue.enqueue(nextPayload);
+          enqueueOutcome = consumeRemoteEnqueueOutcome(session);
+        } else {
+          directOutcome = await onDispatchPayload(nextPayload, !goal && allowSteerNow);
+          accepted = directOutcome === true;
+        }
+      } catch (err) {
+        inFlightSubmittedDraftByScope.delete(capturedScopeKey);
+        restoreDraftIfUnchanged();
+        throw err;
       } finally {
         inFlightSubmitScopes.delete(capturedScopeKey);
+        inFlightSubmittedDraftByScope.delete(capturedScopeKey);
       }
-      if (!accepted) return;
+      if (!accepted) {
+        const deterministicNonDelivery = defer
+          ? enqueueOutcome !== 'indeterminate'
+          : directOutcome !== 'failed_optimistic' || !hasDirectPromptCmdId(session.runnerId, session.hubSessionId);
+        if (deterministicNonDelivery) {
+          restoreDraftIfUnchanged();
+        }
+        return;
+      }
       if (defer) triggerTactileFeedback('confirm');
       const submittedIds = currentQuotes.length > 0 ? new Set(currentQuotes.map((q) => q.id)) : null;
       if (submittedIds) {
@@ -569,6 +639,14 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     () => { if (bufferedPayload) void queue.remove(bufferedPayload.id); },
     [bufferedPayload, queue],
   );
+  const handlePromptDraftChange = useCallback((next: string) => {
+    setPromptDraft(next);
+    const suppressed = inFlightSubmittedDraftByScope.get(sessionScopeKey);
+    if (suppressed !== undefined && next !== suppressed) {
+      persistedDraftRef.current = next;
+      writeSessionDraft(sessionScopeKey, next);
+    }
+  }, [sessionScopeKey]);
   const handleToast = useCallback((msg: string) => pushToast?.(msg), [pushToast]);
 
   return (
@@ -631,7 +709,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         attachments={queue.attachments}
         hasQuotes={quotes.length > 0}
         setAttachments={queue.setAttachments}
-        onPromptDraftChange={setPromptDraft}
+        onPromptDraftChange={handlePromptDraftChange}
         onSubmitPrompt={handleComposerSubmit}
         onInterrupt={handleInterrupt}
         onRetryQueued={handleRetryQueued}
