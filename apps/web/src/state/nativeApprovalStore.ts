@@ -192,6 +192,24 @@ export function removeNativeApprovalByRun(
   );
 }
 
+export function clearAbortedRunApprovals(
+  tracker: ApprovalSnapshotTracker,
+  setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>,
+  sessionId: string,
+  runId?: string,
+): void {
+  if (!sessionId && !runId) return;
+  const fenceId = stampApprovalSnapshotFence(tracker, { sessionId });
+  setPendingApprovals((prev) => {
+    const next = removeNativeApprovalByRun(prev, runId ? [runId] : [], sessionId);
+    if (prev !== next) {
+      const keys = Object.keys(prev).filter((key) => !Object.hasOwn(next, key));
+      stampApprovalSnapshotFence(tracker, { keys }, fenceId);
+    }
+    return next;
+  });
+}
+
 export function removeNativeApprovalById(map: NativeApprovalMap, target: NativeApprovalTarget): NativeApprovalMap {
   if (typeof target === 'string' && !target.trim()) return map;
   return removeNativeApprovalWhere(map, (item, key) => matchesNativeApprovalTarget(item, key, target));
