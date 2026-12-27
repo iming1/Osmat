@@ -11,11 +11,8 @@ import {
   fetchActiveProductRuns, syncAndroidSessionOverlay,
   type ActiveRunDescriptor,
 } from './productSseClient';
-import { getActiveStoreMessages, STORE_TOAST_MESSAGES_ZH } from '../i18n/storeToastMessages';
+import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { nativeApprovalKey, toPendingRuntimeApproval, type ApprovalSnapshotTracker } from './nativeApprovalStore';
-
-export const BACKGROUND_RUN_DISCONNECT_TOAST =
-  STORE_TOAST_MESSAGES_ZH.toastDisconnectedBackgroundRunning;
 
 export type ApprovalSnapshotFence = ApprovalSnapshotTracker;
 
