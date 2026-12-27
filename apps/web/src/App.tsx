@@ -250,6 +250,7 @@ export function App() {
   const switchPrimaryStage = useCallback(
     (nextStage: PrimaryStageId, opts?: { clearRemote?: boolean }) => {
       triggerTactileFeedback('tick');
+      remoteDesktop.dismissAllOverlays();
       if (nextStage === 'local' && !opts?.clearRemote && backStage()) return;
       if (nextStage === 'local') stageTrail.current = [];
       else if (nextStage !== primaryStage) {
@@ -265,7 +266,7 @@ export function App() {
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, store, primaryStage],
+    [agentHub, isMobile, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(
@@ -549,7 +550,8 @@ export function App() {
         data-right-docked={rightDocked ? 'true' : undefined}
         data-settings-open={store.settingsOpen ? 'true' : undefined}
         data-stage={showRemoteSession ? 'agenthub' : showPluginStage ? effectivePrimaryStage : 'local'}
-        inert={store.settingsOpen || undefined}
+        inert={(store.settingsOpen || Boolean(remoteDesktop.activeDesktopTarget)) || undefined}
+        aria-hidden={remoteDesktop.activeDesktopTarget ? true : undefined}
       >
         <OsmatRemoteSidebar
           store={store}
