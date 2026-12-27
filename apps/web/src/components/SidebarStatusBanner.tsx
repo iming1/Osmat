@@ -31,6 +31,20 @@ export function resolveSidebarStatusBanner(
       detail: '',
     };
   }
+  if (gatewayPhase === 'auth_required') {
+    return {
+      kind: 'error',
+      summary: isEn ? 'Sign-in required · please sign in again' : '需要重新登录 · 请重新登录后继续',
+      detail: '',
+    };
+  }
+  if (gatewayPhase === 'error') {
+    return {
+      kind: 'error',
+      summary: isEn ? 'Gateway error · retrying connection' : '网关连接异常 · 正在后台重试',
+      detail: '',
+    };
+  }
   return null;
 }
 

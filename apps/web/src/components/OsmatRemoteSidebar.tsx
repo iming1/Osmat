@@ -235,7 +235,7 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
         <div className="remote-sidebar-footer">
           <div className="sidebar-footer-row">
             <button type="button" className="sidebar-quiet-status"
-              onClick={() => void (isPlatformGateway ? agentHub.refreshSnapshot({ forceHello: true }) : store.refreshBootstrap())}
+              onClick={() => void ((isPlatformGateway || isConfiguredServerHub) ? agentHub.refreshSnapshot({ forceHello: true }) : store.refreshBootstrap())}
               title={connection}>
               <span className={`remote-status-dot ${online ? 'online' : ''}`} /><span>{connection}</span>
             </button>
