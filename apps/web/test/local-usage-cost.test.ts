@@ -13,7 +13,7 @@ import type { ModelPricePerMillion, PersistentChatSession, WireTokenUsage } from
 import { ContextBreakdown, computeContextUsageBreakdown } from '../src/components/ComposerContextRing';
 import { SettingsUsagePanel } from '../src/components/SettingsUsagePanel';
 import { I18nProvider } from '../src/i18n/messages';
-import { estimateTokenUsageUsd, formatOptionalUsd } from '../src/lib/usageCost';
+import { estimateTokenUsageUsd, formatOptionalUsd, resolveModelPriceFromCatalog } from '../src/lib/usageCost';
 import {
   clearSessionRunUsage,
   getLocalUsageAggregate,
@@ -188,6 +188,43 @@ describe('estimateTokenUsageUsd', () => {
   });
 });
 
+describe('resolveModelPriceFromCatalog', () => {
+  it('matches exact, trimmed/case-insensitive, provider-prefixed, and dated snapshot model IDs', () => {
+    const catalog = [
+      { id: 'anthropic/claude-opus-4-6', price: CLAUDE_PRICE },
+      { id: 'openai/gpt-4.1', price: OPENAI_PRICE },
+      { id: 'google/gemini-2.5-pro', price: GEMINI_PRICE },
+      { id: 'openai/gpt-4.1-mini', price: { input: 0.4, output: 1.6 } },
+    ];
+
+    expect(resolveModelPriceFromCatalog(catalog, 'anthropic/claude-opus-4-6')).toEqual(CLAUDE_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, '  Anthropic/Claude-Opus-4-6  ')).toEqual(CLAUDE_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'claude-opus-4-6')).toEqual(CLAUDE_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'claude-opus-4-6-20260501')).toEqual(CLAUDE_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'anthropic/claude-opus-4-6-20260501')).toEqual(CLAUDE_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'gpt-4.1-2025-04-14')).toEqual(OPENAI_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'models/gemini-2.5-pro')).toEqual(GEMINI_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'cloud/google/gemini-2.5-pro-20260501')).toEqual(GEMINI_PRICE);
+    expect(resolveModelPriceFromCatalog(catalog, 'gpt-4.1-mini-2025-04-14')).toEqual({ input: 0.4, output: 1.6 });
+  });
+
+  it('returns undefined on ambiguous bare-name matches or non-matching variant suffixes', () => {
+    const ambiguousCatalog = [
+      { id: 'anthropic/claude-opus-4-6', price: CLAUDE_PRICE },
+      { id: 'vertex/claude-opus-4-6', price: { input: 5, output: 25 } },
+      { id: 'openai/gpt-4.1', price: OPENAI_PRICE },
+    ];
+
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, 'claude-opus-4-6')).toBeUndefined();
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, 'claude-opus-4-6-20260501')).toBeUndefined();
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, 'anthropic/claude-opus-4-6-20260501')).toEqual(CLAUDE_PRICE);
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, 'gpt-4.1-mini')).toBeUndefined();
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, 'gpt-4.1-mini-2025-04-14')).toBeUndefined();
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, '   ')).toBeUndefined();
+    expect(resolveModelPriceFromCatalog(ambiguousCatalog, undefined)).toBeUndefined();
+  });
+});
+
 describe('ephemeralStores accumulation, model switching, and tenant reset', () => {
   it('accumulates multi-run spend across mid-session model switches at run_done', () => {
     const sid = 'sess-switch';
@@ -241,6 +278,23 @@ describe('ephemeralStores accumulation, model switching, and tenant reset', () =
     expect(afterRun3?.sessionUsage?.hasUnpricedRuns).toBe(true);
     expect(afterRun3?.sessionUsage?.runCount).toBe(3);
     expect(afterRun3?.sessionUsage?.pricedRunCount).toBe(2);
+  });
+
+  it('falls back to ctx.initialModel price when resolvedModel misses on run_done', () => {
+    const sid = 'sess-initial-fallback';
+    const prices = { 'anthropic/claude-opus-4-6': CLAUDE_PRICE };
+    const proc = makeStreamProcessor(sid, 'anthropic/claude-opus-4-6', prices);
+    proc.handleEvent({
+      type: 'run_done',
+      turnsExecuted: 1,
+      resolvedModel: 'upstream-backend-routed-opus',
+      usage: { inputTokens: 10_000, totalInputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0, reported: true },
+    } as never);
+
+    const usage = getSessionRunUsage(sid);
+    expect(usage?.lastRunCostUsd).toBeCloseTo(0.06, 9);
+    expect(usage?.sessionUsage?.totalCostUsd).toBeCloseTo(0.06, 9);
+    expect(usage?.sessionUsage?.hasUnpricedRuns).toBe(false);
   });
 
   it('clears per-session and aggregate totals on clearSessionRunUsage and resetEphemeralTenantStores', () => {
