@@ -6,8 +6,8 @@
  * - Never persists project-scoped skills into global SQLite or `~/.Osmat/skills/`
  * Author: Tanner
  */
-import { existsSync, realpathSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { SkillCategory, SkillDocument, SkillsRegistryPort } from '@osmat/protocol';
 import type { SkillsRegistry } from '@osmat/harness';
@@ -21,6 +21,7 @@ import {
   writeCustomSkillToOsmatHome,
 } from './osmat-home.js';
 import type { ProductStore } from './product-store.js';
+import { isPathInsideRoot } from './workspace-path-guard.js';
 
 const DISK_SKILL_SYNC_TTL_MS = 2_000;
 const PROJECT_SKILL_CACHE_MAX_ENTRIES = 32;
@@ -237,6 +238,48 @@ export class DiskSkillSynchronizer {
   }
 }
 
+export function resolveSafeProjectSkillsDir(workspaceRoot?: string | null): string | null {
+  const trimmed = workspaceRoot?.trim();
+  if (!trimmed) return null;
+  try {
+    const realRoot = realpathSync.native(resolve(trimmed));
+    if (!statSync(realRoot).isDirectory()) return null;
+    const osmatDir = join(realRoot, '.Osmat');
+    const osmatStat = lstatSync(osmatDir, { throwIfNoEntry: false });
+    if (!osmatStat || osmatStat.isSymbolicLink() || !osmatStat.isDirectory()) return null;
+    const realOsmatDir = realpathSync.native(osmatDir);
+    if (!isPathInsideRoot(realRoot, realOsmatDir)) return null;
+    const skillsDir = join(realOsmatDir, 'skills');
+    const skillsStat = lstatSync(skillsDir, { throwIfNoEntry: false });
+    if (!skillsStat || skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) return null;
+    const realSkillsDir = realpathSync.native(skillsDir);
+    return isPathInsideRoot(realRoot, realSkillsDir) ? realSkillsDir : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSafeProjectSkillsDirAsync(workspaceRoot?: string | null): Promise<string | null> {
+  const trimmed = workspaceRoot?.trim();
+  if (!trimmed) return null;
+  try {
+    const realRoot = await realpath(resolve(trimmed));
+    if (!(await stat(realRoot)).isDirectory()) return null;
+    const osmatDir = join(realRoot, '.Osmat');
+    const osmatStat = await lstat(osmatDir);
+    if (osmatStat.isSymbolicLink() || !osmatStat.isDirectory()) return null;
+    const realOsmatDir = await realpath(osmatDir);
+    if (!isPathInsideRoot(realRoot, realOsmatDir)) return null;
+    const skillsDir = join(realOsmatDir, 'skills');
+    const skillsStat = await lstat(skillsDir);
+    if (skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) return null;
+    const realSkillsDir = await realpath(skillsDir);
+    return isPathInsideRoot(realRoot, realSkillsDir) ? realSkillsDir : null;
+  } catch {
+    return null;
+  }
+}
+
 export function sameRealPath(dirA: string | null | undefined, dirB: string): boolean {
   if (!dirA || !existsSync(dirA) || !existsSync(dirB)) return false;
   try {
@@ -303,7 +346,7 @@ async function loadCachedProjectSkillsAsync(
     if (await sameRealPathAsync(globalSkillsDir, projectSkillsDir)) {
       return [];
     }
-    const signature = await computeDiskSkillsSignatureAsync(projectSkillsDir);
+    const signature = await computeDiskSkillsSignatureAsync(projectSkillsDir, 'project');
     const prev = projectSkillCache.get(projectSkillsDir);
     if (!forceRefresh && prev && prev.signature === signature) {
       setProjectSkillCache(projectSkillsDir, { ...prev, lastCheckedAt: Date.now() });
@@ -410,7 +453,7 @@ export function resolveWorkspaceSkills(
   productStore: ProductStore,
   workspaceRoot?: string | null,
 ): WorkspaceSkillResolution {
-  const projectSkillsDir = workspaceRoot?.trim() ? join(resolve(workspaceRoot.trim()), '.Osmat', 'skills') : null;
+  const projectSkillsDir = resolveSafeProjectSkillsDir(workspaceRoot);
   const projectSkills: SkillDocument[] =
     projectSkillsDir && !sameRealPath(productStore.osmatHome?.skillsDir, projectSkillsDir)
       ? loadDiskSkillsFromOsmatHome(projectSkillsDir, 'project')
@@ -430,7 +473,7 @@ export async function resolveWorkspaceSkillsAsync(
   options?: { forceRefresh?: boolean },
 ): Promise<WorkspaceSkillResolution> {
   const forceRefresh = options?.forceRefresh === true;
-  const projectSkillsDir = workspaceRoot?.trim() ? join(resolve(workspaceRoot.trim()), '.Osmat', 'skills') : null;
+  const projectSkillsDir = await resolveSafeProjectSkillsDirAsync(workspaceRoot);
   const [, projectSkills] = await Promise.all([
     productStore.syncDiskSkillsIfStaleAsync(forceRefresh),
     projectSkillsDir
