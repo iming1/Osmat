@@ -41,10 +41,12 @@ export interface ExtractedRawEventReceipt {
 export const LOCAL_UNBOUND_RUNNER_ID = 'local-osmat-runner';
 export const LOCAL_RUNNER_MAX_EVENTS_LIMIT = 256;
 
-const PRE_DELIVERY_LOCAL_ERROR_CODES = new Set([
+export const PRE_DELIVERY_LOCAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'daemon_starting',
   'host_queue_timeout',
+  'host_queue_full',
   'host_not_running',
+  'host_unreachable',
   'runner_not_running',
   'local_runner_unavailable',
 ]);
