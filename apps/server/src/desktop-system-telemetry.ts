@@ -21,6 +21,10 @@ import type { DesktopNativeBridge } from './desktop-bridge.js';
 const CACHE_TTL_MS = 2_500;
 export const DEFAULT_TELEMETRY_STALE_AFTER_MS = 30_000;
 
+export type RemoteControlHostMetadata = Omit<DeviceRemoteDesktopHostInfo['openuu'], 'running'> & {
+  running: boolean | null;
+};
+
 export interface SystemTelemetryProbes {
   cpus?: typeof cpus;
   statfsSync?: typeof statfsSync;
@@ -319,11 +323,14 @@ export class DesktopSystemTelemetryService {
   }
 
   /** Fast synchronous read-only remote-control host metadata without spawning driver subprocesses. */
-  public getRemoteControlHostInfo(): DeviceRemoteDesktopHostInfo['openuu'] {
+  public getRemoteControlHostInfo(): RemoteControlHostMetadata {
     if (this.cached && Date.now() - this.cached.at < CACHE_TTL_MS && this.cached.snapshot.remoteDesktop?.openuu) {
       return this.cached.snapshot.remoteDesktop.openuu;
     }
-    return probeOpenUuConfigMetadata(this.openUuConfigPaths);
+    return {
+      ...probeOpenUuConfigMetadata(this.openUuConfigPaths),
+      running: null,
+    };
   }
 
   async getSnapshot(force = false): Promise<DeviceSystemSnapshot> {

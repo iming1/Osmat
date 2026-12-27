@@ -7,6 +7,7 @@ mod file_links;
 mod host_commands;
 pub mod host_runtime;
 pub mod hub_auth;
+mod node_probe;
 pub mod power_wake;
 pub mod runner_runtime;
 pub mod single_instance;
@@ -15,6 +16,7 @@ pub(crate) mod tray_and_selftest;
 pub mod win32_shell;
 mod window_events;
 pub mod window_lifecycle;
+mod window_reveal_state;
 pub mod window_state;
 pub mod window_theme;
 
@@ -25,10 +27,10 @@ use osmat_win_driver::init_per_monitor_dpi_v2;
 use runner_runtime::{ensure_osmat_runner_online_if_enabled, stop_managed_runner};
 use single_instance::{
     bind_single_instance_or_handoff, load_or_create_instance_token,
-    notify_single_instance_handoff_failed, register_active_single_instance_server,
-    send_single_instance_command_with_ack_retry, should_notify_handoff_failure,
-    shutdown_active_single_instance_server, SingleInstanceBindOutcome, SingleInstanceServer,
-    SINGLE_INSTANCE_PORT,
+    mark_active_single_instance_server_shutting_down, notify_single_instance_handoff_failed,
+    register_active_single_instance_server, send_single_instance_command_with_ack_retry,
+    should_notify_handoff_failure, shutdown_active_single_instance_server,
+    SingleInstanceBindOutcome, SingleInstanceServer, SINGLE_INSTANCE_PORT,
 };
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -39,7 +41,7 @@ use tray_and_selftest::{parse_launch_options, setup_tray_icon, spawn_self_test_r
 use win32_shell::{
     allow_host_set_foreground, clear_caption_hit_rects, force_reveal_and_focus_hwnd_raw,
     get_zoom_factor, install_window_shell_hooks_raw, sanitize_zoom_factor, set_caption_hit_rects,
-    set_zoom_factor, CssRect,
+    set_zoom_factor, show_cloaked_hwnd_no_activate_raw, CssRect,
 };
 use window_events::{
     emit_window_zoom_event, handle_main_window_metric_event, notify_maximized_state_if_changed,
@@ -68,7 +70,7 @@ pub(crate) fn mark_quit_requested() {
 
 pub(crate) fn request_app_quit(app: &AppHandle) {
     mark_quit_requested();
-    shutdown_active_single_instance_server();
+    mark_active_single_instance_server_shutting_down();
     if QUIT_CLEANUP_STARTED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -77,6 +79,7 @@ pub(crate) fn request_app_quit(app: &AppHandle) {
     }
     let handle = app.clone();
     thread::spawn(move || {
+        shutdown_active_single_instance_server();
         toast_activation::shutdown_toast_activator();
         let _ = release_main_webview(&handle);
         power_wake::unregister_system_power_listener();
@@ -120,6 +123,9 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
             if let Ok(hwnd) = live_win.hwnd() {
                 force_reveal_and_focus_hwnd_raw(hwnd.0 as usize, plan.focus);
             }
+        }
+        if !plan.focus && !plan.maximize {
+            window_state::mark_pending_restore_maximized_deferred();
         }
         if plan.focus {
             let _ = live_win.set_focus();
@@ -232,6 +238,27 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
         if !window_state::apply_saved_window_placement(app, &win, saved, gen) {
             let _ = win.center();
         }
+    }
+
+    if cloak_verified {
+        let pump_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let current_gen = window_lifecycle::current_window_generation();
+            if current_gen != gen {
+                return;
+            }
+            if let Some(hwnd) = pump_handle
+                .get_webview_window("main")
+                .and_then(|live_win| live_win.hwnd().ok())
+            {
+                let _ = show_cloaked_hwnd_no_activate_raw(
+                    hwnd.0 as usize,
+                    cloak_verified,
+                    gen,
+                    current_gen,
+                );
+            }
+        });
     }
 
     let fallback_handle = app.clone();
@@ -381,6 +408,7 @@ fn osmat_window_is_maximized(app: AppHandle) -> bool {
 #[tauri::command]
 fn osmat_window_toggle_maximize(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
+        window_state::consume_deferred_restore_maximized_on_user_interaction();
         let maximized = win.is_maximized().unwrap_or(false);
         let toggle_res = if maximized {
             win.unmaximize()
@@ -397,6 +425,7 @@ fn osmat_window_toggle_maximize(app: AppHandle) -> bool {
 #[tauri::command]
 fn osmat_window_start_dragging(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
+        window_state::consume_deferred_restore_maximized_on_user_interaction();
         return win.start_dragging().is_ok();
     }
     false
@@ -501,6 +530,9 @@ pub fn run_desktop_host() {
                             *new_inner_size,
                         );
                         handle_main_window_metric_event(window, event);
+                    }
+                    WindowEvent::Focused(true) => {
+                        window_state::consume_deferred_restore_maximized_on_user_interaction();
                     }
                     WindowEvent::Destroyed => {
                         reset_emitted_maximized_state();

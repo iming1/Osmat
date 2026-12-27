@@ -5,7 +5,6 @@
  * Author: Tanner
  */
 import { createHash } from 'node:crypto';
-import { readReasoningEfforts } from '@osmat/protocol';
 import { resolveCrossIdSessionPrecedence } from './local-runner-protocol.js';
 import {
   buildCrossIdPrecedenceInput,
@@ -112,6 +111,29 @@ export function canonicalWorkspacePathKey(raw: string): string {
   return norm;
 }
 
+export function sanitizeCloudWorkspaceLabels(
+  cloudWorkspacesRaw: unknown,
+  cloudLabelsRaw: Record<string, string> | null | undefined,
+): Record<string, string> | null {
+  if (!cloudLabelsRaw || !Array.isArray(cloudWorkspacesRaw)) return null;
+  const activeIds = new Set<string>();
+  for (const item of cloudWorkspacesRaw) {
+    if (typeof item !== 'string') continue;
+    const ws = item.trim();
+    if (ws) activeIds.add(ws);
+  }
+  if (activeIds.size === 0) return null;
+  const sanitized: Record<string, string> = {};
+  let count = 0;
+  for (const [id, label] of Object.entries(cloudLabelsRaw)) {
+    const cleanId = id.trim();
+    if (!cleanId || typeof label !== 'string' || !activeIds.has(cleanId)) continue;
+    sanitized[cleanId] = label;
+    count += 1;
+  }
+  return count > 0 ? sanitized : null;
+}
+
 export function mergeRunnerWorkspaces(
   cloudWorkspacesRaw: unknown,
   cloudLabelsRaw: Record<string, string> | null | undefined,
@@ -216,83 +238,6 @@ export function resolvePreferredWorkspacePath(
     return rawPrev;
   }
   return undefined;
-}
-
-export function normalizeModelsPayload(raw: unknown): Record<string, unknown> | null {
-  const unwrapped = unwrapDaemonResult(raw);
-  if (!unwrapped) return null;
-  const agents = asObj(unwrapped.agents);
-  const data = Array.isArray(unwrapped.data) ? unwrapped.data : null;
-  if (!agents && !data) return null;
-  return {
-    ...(agents ? { agents: { ...agents } } : {}),
-    ...(data ? { data } : {}),
-  };
-}
-
-export function withLocalClaudeEfforts(
-  body: Record<string, unknown>,
-  settings: Record<string, unknown> | null,
-  upstreamBase: string,
-  upstreamModels: readonly Record<string, unknown>[],
-) {
-  const hello = asObj(body.hello);
-  const models = asObj(hello?.models);
-  const agents = asObj(models?.agents);
-  const entries = agents?.claude_code;
-  const env = asObj(settings?.env);
-  const capabilities = env?.CLAUDE_CODE_MODEL_CAPABILITIES;
-  const base = env?.ANTHROPIC_BASE_URL;
-  if (!Array.isArray(entries) || typeof capabilities !== 'string' || typeof base !== 'string'
-    || !upstreamBase || base.trim().replace(/\/+$/, '') !== upstreamBase) return body;
-
-  const flagsById = new Map<string, Set<string>>();
-  for (const entry of capabilities.split(';')) {
-    const [id, flags] = entry.split('=');
-    if (id && flags) flagsById.set(id.trim(), new Set(flags.split(',').map(flag => flag.trim())));
-  }
-  const upstream = new Map(upstreamModels.map(model => [model.id, readReasoningEfforts(model)]));
-  const hasDefault = entries.some(model => (model?.isDefault ?? model?.is_default) === true);
-  const claude = entries.map(entry => {
-    const model = asObj(entry);
-    if (!model || typeof model.id !== 'string') return entry;
-    const flags = flagsById.get(model.id);
-    const levels = upstream.get(model.id);
-    const marked = !hasDefault && settings?.model === model.id && model.isDefault == null && model.is_default == null
-      ? { ...model, is_default: true } : model;
-    if (readReasoningEfforts(model) || !flags?.has('effort') || !levels?.length) return marked;
-    const efforts = levels.filter(level => level !== 'none' && (level !== 'xhigh' || flags.has('xhigh_effort')));
-    if (efforts.length && flags.has('max_effort')) efforts.push('max');
-    return { ...marked, supported_reasoning_levels: efforts };
-  });
-  return { ...body, hello: { ...hello, models: { ...models, agents: { ...agents, claude_code: claude } } } };
-}
-
-export function mergeModelCatalogs(
-  base: Record<string, unknown> | null,
-  overlay: Record<string, unknown> | null,
-  osmatModels: Array<Record<string, unknown>>,
-): Record<string, unknown> | null {
-  const baseAgents = asObj(base?.agents) ?? {};
-  const overlayAgents = asObj(overlay?.agents) ?? {};
-  const mergedAgents: Record<string, unknown> = { ...baseAgents };
-  for (const [key, val] of Object.entries(overlayAgents)) {
-    if (Array.isArray(val) && val.length > 0) mergedAgents[key] = val;
-  }
-  if (osmatModels.length > 0 && (!Array.isArray(mergedAgents.osmat) || mergedAgents.osmat.length === 0)) {
-    mergedAgents.osmat = osmatModels;
-  }
-  const mergedData = Array.isArray(overlay?.data) && overlay.data.length > 0
-    ? overlay.data
-    : Array.isArray(base?.data)
-      ? base.data
-      : undefined;
-  const hasAgents = Object.keys(mergedAgents).length > 0;
-  if (!hasAgents && !mergedData) return null;
-  return {
-    ...(hasAgents ? { agents: mergedAgents } : {}),
-    ...(mergedData ? { data: mergedData } : {}),
-  };
 }
 
 // The native archive flag drives Osmat's local row. Keep the mirror discoverable for remote restore.

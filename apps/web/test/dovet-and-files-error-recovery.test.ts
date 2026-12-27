@@ -430,6 +430,200 @@ describe('DovetStage & useDovetPluginStore inline error recovery', () => {
     expect(reconnectStream).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
+
+  it('subscribeDovetLiveStream distinguishes EventSource.CLOSED from CONNECTING and clears es.onerror before close', async () => {
+    const origWindow = globalThis.window;
+    const origEventSource = globalThis.EventSource;
+    const { subscribeDovetLiveStream: realSubscribe } = await vi.importActual<
+      typeof import('../src/lib/dovetPluginClient')
+    >('../src/lib/dovetPluginClient');
+
+    class FakeEventSource {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSED = 2;
+      static instances: FakeEventSource[] = [];
+      readyState = FakeEventSource.CONNECTING;
+      onerror: ((evt: unknown) => void) | null = null;
+      onerrorAtClose: ((evt: unknown) => void) | null | undefined = undefined;
+      closed = false;
+      removedTypes: string[] = [];
+      constructor(public readonly url: string) {
+        FakeEventSource.instances.push(this);
+      }
+      addEventListener() {}
+      removeEventListener(type: string) {
+        this.removedTypes.push(type);
+      }
+      close() {
+        this.onerrorAtClose = this.onerror;
+        this.closed = true;
+        this.readyState = FakeEventSource.CLOSED;
+      }
+    }
+
+    (globalThis as unknown as { window: unknown }).window = {
+      location: {
+        protocol: 'http:',
+        hostname: 'localhost',
+        port: '4390',
+        origin: 'http://localhost:4390',
+        href: 'http://localhost:4390/',
+        pathname: '/',
+        search: '',
+      },
+    };
+    (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+    try {
+      const errorCalls: Array<{ closed: boolean }> = [];
+      const unsub = realSubscribe({
+        onEvent: () => {},
+        onError: (info) => errorCalls.push(info),
+      });
+      const es = FakeEventSource.instances[0];
+      expect(es).toBeDefined();
+
+      // Transient network drop while browser retries (CONNECTING)
+      es.readyState = FakeEventSource.CONNECTING;
+      es.onerror?.({});
+      expect(errorCalls).toEqual([{ closed: false }]);
+
+      // Terminal HTTP/non-stream error where browser permanently closes EventSource (CLOSED)
+      es.readyState = FakeEventSource.CLOSED;
+      es.onerror?.({});
+      expect(errorCalls).toEqual([{ closed: false }, { closed: true }]);
+
+      // Cleanup detaches es.onerror = null before calling es.close()
+      unsub();
+      expect(es.closed).toBe(true);
+      expect(es.onerror).toBeNull();
+      expect(es.onerrorAtClose).toBeNull();
+      expect(es.removedTypes).toContain('connected');
+    } finally {
+      (globalThis as unknown as { window?: unknown }).window = origWindow;
+      (globalThis as unknown as { EventSource?: unknown }).EventSource = origEventSource;
+    }
+  });
+
+  it('transitions terminal CLOSED errors to error (rendering DovetRoomErrorBar), keeps transient errors reconnecting, and suppresses stale errors after reconnectStream', async () => {
+    const DovetStageInner = (DovetStage as unknown as { type: (p: DovetStageProps) => ReactElement }).type;
+    const subs: Array<{
+      onEvent: (ev: DovetLiveStreamEvent) => void;
+      onError?: (info: { closed: boolean }) => void;
+      unsub: ReturnType<typeof vi.fn>;
+    }> = [];
+    const cachedMsg: DovetMessageItem = {
+      id: 77,
+      room: 'osmat',
+      type: 'text',
+      text: 'Cached before terminal SSE close',
+      sender: 'phone',
+      time: 1700000077,
+    };
+
+    dovetClientMocks.fetchDovetPluginConfig.mockResolvedValue({
+      ...DEFAULT_DOVET_PUBLIC_CONFIG,
+      enabled: true,
+      defaultRoom: 'osmat',
+    });
+    dovetClientMocks.fetchDovetChannels.mockResolvedValue({
+      ok: true,
+      data: {
+        channels: [
+          { room: 'osmat', title: 'Osmat', kind: 'agent', subtitle: 'Relay', accent: 'osmanthus', pinned: true, builtin: true },
+        ],
+      },
+    });
+    dovetClientMocks.fetchDovetMessages.mockResolvedValue({
+      ok: true,
+      data: { items: [cachedMsg], hasMore: false },
+    });
+    dovetClientMocks.subscribeDovetLiveStream.mockImplementation((opts: {
+      onEvent: (ev: DovetLiveStreamEvent) => void;
+      onError?: (info: { closed: boolean }) => void;
+    }) => {
+      const unsub = vi.fn();
+      subs.push({ onEvent: opts.onEvent, onError: opts.onError, unsub });
+      return unsub;
+    });
+
+    const h = createHookHarness();
+    const renderStore = () => renderWithHarness(h, () => useDovetPluginStore({
+      connectionMode: 'server-hub',
+      isDovetStageActive: true,
+      onToast: vi.fn(),
+    }));
+
+    let store = renderStore();
+    flushEffects(h);
+    await flushMicrotasks();
+    store = renderStore();
+    flushEffects(h);
+    await flushMicrotasks();
+    store = renderStore();
+
+    expect(subs).toHaveLength(1);
+    subs[0].onEvent({ type: 'connected', mode: 'ws' } as DovetLiveStreamEvent);
+    store = renderStore();
+    expect(store.streamState).toBe('live');
+
+    // Transient CONNECTING error keeps streamState in 'reconnecting' without error bar
+    subs[0].onError?.({ closed: false });
+    store = renderStore();
+    expect(store.streamState).toBe('reconnecting');
+    const stageH = createHookHarness();
+    const reconnectingTree = renderWithHarness(stageH, () => DovetStageInner({
+      store: makeProductStore(),
+      dovetPlugin: store,
+      isMobile: false,
+      onOpenSettings: vi.fn(),
+      onBringToChat: vi.fn(),
+    }));
+    expect(collectElements(reconnectingTree, (el) => el.props.role === 'alert')).toHaveLength(0);
+
+    // Terminal CLOSED error transitions to 'error' and exposes DovetRoomErrorBar with Reconnect
+    subs[0].onError?.({ closed: true });
+    store = renderStore();
+    expect(store.streamState).toBe('error');
+    const errorTree = renderWithHarness(stageH, () => DovetStageInner({
+      store: makeProductStore(),
+      dovetPlugin: store,
+      isMobile: false,
+      onOpenSettings: vi.fn(),
+      onBringToChat: vi.fn(),
+    }));
+    const alerts = collectElements(errorTree, (el) => el.props.role === 'alert');
+    expect(alerts).toHaveLength(1);
+    expect(String(alerts[0].props.className)).toContain('dovet-stream-error-bar');
+    expect(collectText(errorTree)).toContain('Cached before terminal SSE close');
+
+    // Clicking Reconnect re-subscribes and recovers to 'live'
+    const reconnectBtn = collectElements(alerts[0], (el) => el.type === 'button')[0];
+    expect(collectText(reconnectBtn)).toContain('Reconnect');
+    (reconnectBtn.props.onClick as () => void)();
+    store = renderStore();
+    flushEffects(h);
+    store = renderStore();
+    expect(subs).toHaveLength(2);
+    expect(subs[0].unsub).toHaveBeenCalledTimes(1);
+    expect(store.streamState).toBe('reconnecting');
+
+    subs[1].onEvent({ type: 'connected', mode: 'ws' } as DovetLiveStreamEvent);
+    store = renderStore();
+    expect(store.streamState).toBe('live');
+
+    // Stale error callbacks from the superseded first stream must be ignored
+    subs[0].onError?.({ closed: true });
+    subs[0].onError?.({ closed: false });
+    store = renderStore();
+    expect(store.streamState).toBe('live');
+
+    unmountHarness(h);
+    // Late error after unmount must also be suppressed (cleanup sets streamState to 'idle')
+    subs[1].onError?.({ closed: true });
+    expect(renderStore().streamState).toBe('idle');
+  });
 });
 
 describe('ContextWorkspaceFilesPanel inline error recovery', () => {

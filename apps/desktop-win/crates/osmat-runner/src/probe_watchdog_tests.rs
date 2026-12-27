@@ -185,6 +185,7 @@ fn auto_ensure_guard_respects_stop_requested_and_preserves_manual_override() {
     let watchdog_armed = AtomicBool::new(true);
     assert!(try_disarm_watchdog_for_stop(
         "managed_running",
+        false,
         &stop_requested,
         &watchdog_armed
     ));
@@ -257,6 +258,7 @@ fn auto_ensure_state_machine_aborts_when_manual_stop_arrives_during_status_probe
                     let _stop_guard = lock.lock().unwrap();
                     assert!(try_disarm_watchdog_for_stop(
                         "managed_running",
+                        false,
                         &stop_requested,
                         &watchdog_armed,
                     ));

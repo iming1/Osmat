@@ -121,7 +121,12 @@ where
     FWake: FnOnce(),
     FRefresh: FnOnce() -> OsmatRunnerStatus,
 {
-    if !try_disarm_watchdog_for_stop(&current.state, stop_requested, watchdog_armed) {
+    if !try_disarm_watchdog_for_stop(
+        &current.state,
+        current.host_not_running && !current.managed_by_osmat,
+        stop_requested,
+        watchdog_armed,
+    ) {
         let msg = "当前运行的是外部独立启动的 Runner，Osmat 不会强行终止非自身托管进程".to_string();
         set_last_error(Some(msg.clone()));
         return RunnerActionOutcome {

@@ -88,16 +88,90 @@ export class DovetRelayError extends Error {
   }
 }
 
+function canonicalizeDovetHostname(hostname: string): string {
+  return hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+}
+
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])] as [number, number, number, number];
+  return octets.some((n) => n < 0 || n > 255) ? null : octets;
+}
+
+function parseIpv6Half(side: string, allowIpv4Tail: boolean): number[] | null {
+  if (!side) return [];
+  const parts = side.split(':');
+  const words: number[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (allowIpv4Tail && i === parts.length - 1 && part.includes('.')) {
+      const octets = parseIpv4Octets(part);
+      if (!octets) return null;
+      words.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+    words.push(parseInt(part, 16));
+  }
+  return words;
+}
+
+function parseIpv6Words(rawHost: string): number[] | null {
+  const host = rawHost.split('%', 1)[0] ?? rawHost;
+  if (!host.includes(':')) return null;
+  const halves = host.split('::');
+  if (halves.length > 2) return null;
+  if (halves.length === 1) {
+    const words = parseIpv6Half(halves[0]!, true);
+    return words && words.length === 8 ? words : null;
+  }
+  const left = parseIpv6Half(halves[0]!, false);
+  const right = parseIpv6Half(halves[1]!, true);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isCloudMetadataHost(hostLower: string): boolean {
+  if (hostLower === 'metadata.google.internal' || hostLower === 'metadata.goog') {
+    return true;
+  }
+  const v4 = parseIpv4Octets(hostLower);
+  if (v4) {
+    return v4[0] === 169 && v4[1] === 254;
+  }
+  const w = parseIpv6Words(hostLower);
+  if (!w) return false;
+  const isLinkLocalV4Tail = w[6] === 0xa9fe;
+  // IPv6-mapped IPv4 (::ffff:169.254.0.0/112) & IPv4-compatible (::169.254.0.0/112)
+  if (isLinkLocalV4Tail && w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && (w[5] === 0xffff || w[5] === 0)) {
+    return true;
+  }
+  // SIIT (::ffff:0:169.254.0.0/112)
+  if (isLinkLocalV4Tail && w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xffff && w[5] === 0) {
+    return true;
+  }
+  // NAT64 well-known prefix (64:ff9b::169.254.0.0/112)
+  if (isLinkLocalV4Tail && w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
+    return true;
+  }
+  // AWS IPv6 IMDS (fd00:ec2::254)
+  if (w[0] === 0xfd00 && w[1] === 0x0ec2 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0 && w[6] === 0 && w[7] === 0x0254) {
+    return true;
+  }
+  return false;
+}
+
 function isAllowedPlaintextDovetHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const host = canonicalizeDovetHostname(hostname);
   if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.ts.net') || host.endsWith('.local')) {
     return true;
   }
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!v4) return false;
-  const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])];
-  if (octets.some((n) => n < 0 || n > 255)) return false;
-  const [a, b] = [octets[0]!, octets[1]!];
+  const octets = parseIpv4Octets(host);
+  if (!octets) return false;
+  const [a, b] = octets;
   return (
     a === 127 ||
     a === 10 ||
@@ -123,8 +197,8 @@ export function normalizeDovetServerUrl(raw?: string | null): string {
   if (parsed.username || parsed.password) {
     throw new DovetRelayError('DOVET_CREDENTIALS_IN_URL', '禁止在 Dovet URL 中内嵌账号密码。', 400);
   }
-  const hostLower = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (hostLower.startsWith('169.254.') || hostLower === 'metadata.google.internal') {
+  const hostLower = canonicalizeDovetHostname(parsed.hostname);
+  if (isCloudMetadataHost(hostLower)) {
     throw new DovetRelayError('DOVET_METADATA_BLOCKED', '禁止将 Dovet 地址指向云实例元数据网段。', 400);
   }
   if (parsed.protocol === 'http:' && !isAllowedPlaintextDovetHost(hostLower)) {

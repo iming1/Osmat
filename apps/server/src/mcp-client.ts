@@ -25,7 +25,6 @@ import {
   getHttpSessionPool,
   getHttpSignatureVersion,
   getLocalMcpPoolStats,
-  isMcpJsonRpcResponse,
   isPlainRecord,
   normalizeMcpCallResponse,
   parseSseJsonRpcMessages,
@@ -38,6 +37,7 @@ import {
   type CachedHttpSession,
   type McpInvokeResult,
 } from './mcp-pool.js';
+import { readSseJsonRpcResponse } from './mcp-sse.js';
 import {
   canonicalizePath,
   canonicalizeWorkspaceMcpConfigPath,
@@ -473,23 +473,19 @@ async function invokeHttpMcp(
       const errText = await res.text().catch(() => '');
       return { ok: false, status: res.status, error: `HTTP ${res.status}: ${errText.trim().slice(0, 300) || res.statusText}` };
     }
-    const text = await res.text();
     const ct = (res.headers.get('content-type') ?? '').toLowerCase();
     const isNotification = payload.id === undefined;
     if (ct.includes('text/event-stream')) {
-      if (isNotification) return { ok: true, status: res.status, sessionId: nextSessionId };
-      const msgs = parseSseJsonRpcMessages(text);
-      const target =
-        typeof payload.id === 'number'
-          ? msgs.find((m) => isMcpJsonRpcResponse(m, payload.id as number))
-          : undefined;
-      if (target) return { ok: true, status: res.status, msg: target, sessionId: nextSessionId };
-      return {
-        ok: false,
-        status: res.status,
-        error: msgs.length > 0 ? 'Missing matching JSON-RPC response ID in SSE MCP stream.' : 'Empty SSE MCP response.',
-      };
+      if (isNotification) {
+        await res.body?.cancel().catch(() => undefined);
+        return { ok: true, status: res.status, sessionId: nextSessionId };
+      }
+      const sse = await readSseJsonRpcResponse(res, typeof payload.id === 'number' ? payload.id : undefined);
+      return sse.ok
+        ? { ok: true, status: res.status, msg: sse.msg, sessionId: nextSessionId }
+        : { ok: false, status: res.status, error: sse.error };
     }
+    const text = await res.text();
     if (!text.trim()) {
       return isNotification
         ? { ok: true, status: res.status, sessionId: nextSessionId }
