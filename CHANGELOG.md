@@ -110,6 +110,7 @@
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 - 修复旧版扁平会话（所有消息 `parentId` 为 `null`）在编辑重发、重新生成与重试时丢失前文上下文并合并分支的问题：客户端通过 `resolveBranchParentIdForEntry` 推导有效父节点，`POST /v1/runs/stream` 仅在首次分支写入时按需物化前导扁平消息的线性 `parentId` 链路，`projectActiveBranchEntries` 收紧根节点 `user` 子树投影以避免拼回旧扁平前缀，保留兄弟分支切换与只读旧会话兼容。
 - 紧凑浮层视口（`701px`–`1120px`）透传 `isCompactOverlay` 至 Android 返回键拦截器（`useMobileGesturesAndViewport.ts`、`App.tsx`），使 `window.__osmatHandleAndroidBack()` 在平板与横屏下按与 `Escape` 一致的优先级先回退右侧边栏子标签再关闭浮层，同时保持桌面端停靠侧栏不被误关。
+- 修复 Codex 会话身份交接（预览接管与候选会话连接解析）时阅读锚点、防抖草稿与输入框引用丢失的问题：`migrateScrollPosition` 新增可选 `transformAnchor` 回调并在 `migrateRemoteHubIdentityState` 中将 `::fromHubSessionId::` 重基为 `::toHubSessionId::`；`AgentHubComposerDock` 按作用域暴露 `flush`/`markMigrated` 交接句柄并防止 `useDraftPersistence` 延迟定时器或卸载清理回写旧键，同时新增 `migrateRemoteSessionQuotes`（保留非空目标引用、遵守 24 作用域上限并接入租户缓存清理）供 `resumeCandidate` 与 `changeSessionControl` 共用。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 - 网关短暂不可用后通过 SSE 收到已有会话的绑定更新时，按当前 Runner 在线状态同步恢复会话的 `online` 标记，使重连后的活跃历史会话立即恢复侧栏运行状态与历史补拉，同时继续保持离线 Runner 判定与游标/代次围栏。
