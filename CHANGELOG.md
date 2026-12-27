@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 文档
+
+- 新增 O4 跨端插件迁移、回滚与验收权威指南（`docs/13-PLUGIN-MIGRATION-ACCEPTANCE.md`），并在 `docs/00-INDEX.md` 与 `docs/05-PLUGIN-ECOSYSTEM.md` 建立索引：明确 A1–A3/P2/O1–O3 契约先行与内置 Magpie 移除阻断门禁，覆盖 Windows / Web / Android 全旅程（无插件冷启动、启用配置、只读 `:3425` 云端数据红线、停用回滚、非 Magpie 模型连续性、升级配置保留与 Android 脱离 PC/AgentHub 独立本地运行），并提供区分 Fixture、Headless Browser、Android JVM、Windows Rust/Tauri/WebView2、Android 模拟器与真机的可复用验证边界报告模板。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
