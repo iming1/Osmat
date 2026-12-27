@@ -452,25 +452,22 @@ describe('Unified quote trays across Osmat native and AgentHub remote', () => {
       const handoffRef: { current: ComposerDraftHandoff | null } = { current: null };
       const goalSession = makeRemoteSession({ hubSessionId: 'hub_goal_dock' });
       const dockProps: AgentHubComposerDockProps = {
-        agentHub: {
-          activeItems: [],
-          startingTurn: false,
-          controlPhase: 'idle',
-          pushToast: (m: string) => dockToasts.push(m),
-          sendSessionCommand: vi.fn(async () => true),
-          queue: {
-            items: [],
-            busy: false,
-            attachments: [],
-            setAttachments: vi.fn(),
-            enqueue: vi.fn(async (p: AgentHubComposerSubmitPayload) => {
-              enqueued.push(p);
-              return true;
-            }),
-            remove: vi.fn(async () => true),
-            steer: vi.fn(async () => true),
-          },
-        } as unknown as AgentHubComposerDockProps['agentHub'],
+        startingTurn: false,
+        controlPhase: 'idle',
+        pushToast: (m: string) => dockToasts.push(m),
+        sendSessionCommand: vi.fn(async () => true),
+        queue: {
+          items: [],
+          busy: false,
+          attachments: [],
+          setAttachments: vi.fn(),
+          enqueue: vi.fn(async (p: AgentHubComposerSubmitPayload) => {
+            enqueued.push(p);
+            return true;
+          }),
+          remove: vi.fn(async () => true),
+          steer: vi.fn(async () => true),
+        } as unknown as AgentHubComposerDockProps['queue'],
         session: goalSession,
         sessionScopeKey: `ep:${goalSession.runnerId}:${goalSession.hubSessionId}`,
         draftHandoffRef: handoffRef,
@@ -572,25 +569,22 @@ describe('Unified quote trays across Osmat native and AgentHub remote', () => {
 
     const handoffRef: { current: ComposerDraftHandoff | null } = { current: null };
     const makeProps = (session: RemoteSessionInfo, overrides: Partial<AgentHubComposerDockProps> = {}): AgentHubComposerDockProps => ({
-      agentHub: {
-        activeItems: [],
-        startingTurn: false,
-        controlPhase: 'idle',
-        pushToast: (m: string) => toasts.push(m),
-        sendSessionCommand: vi.fn(async () => true),
-        queue: {
-          items: [],
-          busy: false,
-          attachments: [],
-          setAttachments: vi.fn(),
-          enqueue: vi.fn(async (p: AgentHubComposerSubmitPayload) => {
-            enqueued.push(p);
-            return true;
-          }),
-          remove: vi.fn(async () => true),
-          steer: vi.fn(async () => true),
-        },
-      } as unknown as AgentHubComposerDockProps['agentHub'],
+      startingTurn: false,
+      controlPhase: 'idle',
+      pushToast: (m: string) => toasts.push(m),
+      sendSessionCommand: vi.fn(async () => true),
+      queue: {
+        items: [],
+        busy: false,
+        attachments: [],
+        setAttachments: vi.fn(),
+        enqueue: vi.fn(async (p: AgentHubComposerSubmitPayload) => {
+          enqueued.push(p);
+          return true;
+        }),
+        remove: vi.fn(async () => true),
+        steer: vi.fn(async () => true),
+      } as unknown as AgentHubComposerDockProps['queue'],
       session,
       sessionScopeKey: `ep:${session.runnerId}:${session.hubSessionId}`,
       draftHandoffRef: handoffRef,
