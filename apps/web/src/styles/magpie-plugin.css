@@ -78,10 +78,17 @@
 .mp-telemetry-host {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
   min-width: 0;
+  max-width: 100%;
   font-size: 12.5px;
   color: var(--remote-secondary);
+}
+.mp-telemetry-host > .mono {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .mp-telemetry-top-actions {
   display: inline-flex;
@@ -168,7 +175,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+.mp-row-between > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.mp-row-between > .mono {
+  overflow-wrap: anywhere;
 }
 .mp-card {
   display: flex;

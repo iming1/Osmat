@@ -164,6 +164,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
           activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
           deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
           setCheckpoints, setCompiledPrompt, setPendingApprovals, pushToast, onOpenModelSettings,
+          resolveModelPrice: (modelId) => models.find((m) => m.id === modelId)?.price,
           onSteerApplied: (sid, runId, ids) => {
             for (const item of queuedBySessionRef.current[sid] ?? []) {
               if (item.steerRunId === runId && ids.includes(item.id)) removeQueuedPrompt(item.id);
@@ -172,7 +173,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         },
         ctx,
       ),
-    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
+    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, models, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
   );
 
   // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.
@@ -427,8 +428,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef,
-          signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          connectionMode,
+          resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
+          sessionId: sid, runIds: [processor.getState().effectiveRunId, runId],
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
+          pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
         onEvent: event => {
           if (myEpoch !== runEpochRef.current) return;
@@ -506,6 +511,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const live = activeRuns.find((r) => r.sessionId === cleanId && !r.finished);
     if (!live) {
       clearSessionApproval(cleanId);
+      if (promoting.current) await promoting.current;
+      if (
+        runEpochRef.current !== entryEpoch
+        || deletedSessionIdsRef.current.has(cleanId)
+        || streamingRunRef.current?.sessionId === cleanId
+      ) return false;
       if (queuedBySessionRef.current[cleanId]?.some(item => item.steerRunId && !item.paused)) {
         const { queues } = settleSessionQueue(queuedBySessionRef.current, cleanId, true);
         queuedBySessionRef.current = queues;
@@ -580,8 +591,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: curSession?.modelId || selectedModelId,
         signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, sessionId: cleanId, myEpoch, runEpochRef, deletedSessionIdsRef,
-          signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId],
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
+          pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
         onEvent: (ev) => {
           if (!sawTerminal && ev.type === 'run_done' && ev.turnsExecuted > 0 && myEpoch === runEpochRef.current) {
@@ -662,12 +675,13 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const work = (async (): Promise<boolean> => {
       const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id);
       if (epoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sid)) return false;
-      if (ok !== false || !queuedBySessionRef.current[sid]?.includes(pending)) {
+      const matchesPending = (entry: QueuedFollowUpItem) => entry.id === pending.id && entry.steerRunId === cur.runId;
+      if (ok !== false || !queuedBySessionRef.current[sid]?.some(matchesPending)) {
         opts?.onAccepted?.();
         return true;
       }
       // An explicit rejection can fall back to the normal queue.
-      const restored = queuedBySessionRef.current[sid]!.map(entry => entry === pending ? item : entry);
+      const restored = queuedBySessionRef.current[sid]!.map(entry => matchesPending(entry) ? item : entry);
       queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: restored };
       setQueuedBySession(queuedBySessionRef.current);
       if (!queuedId) opts?.onAccepted?.();

@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import { createPortal } from 'react-dom';
 import { ESTIMATED_TOKENS_PER_IMAGE, estimateTextTokens } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
+import { formatOptionalUsd } from '../lib/usageCost';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
 import { getSessionRunUsage, getStreamingDeltaSnapshot, subscribeStreamingDelta } from '../state/ephemeralStores';
 import type { OsmatProductStore } from '../types/product';
@@ -505,6 +506,11 @@ export function ContextBreakdown({ store, summary, isEn }: {
   const legacyCacheWrite = !lastTurn ? safeTokenCount(totalReported?.cacheWriteTokens) : 0;
   const hasReportedRunUsage = Boolean((lastTurn && lastTurnPrompt > 0) || (totalReported && (totalInput > 0 || totalOutput > 0)));
   const showUnknownUsage = Boolean(!hasReportedRunUsage && totalUsage?.reported === false);
+  const lastRunCostUsd = runUsage?.lastRunCostUsd ?? null;
+  const sessionUsage = runUsage?.sessionUsage;
+  const sessionCostUsd = sessionUsage?.totalCostUsd ?? null;
+  const hasEstimatedCost = lastRunCostUsd !== null || sessionCostUsd !== null;
+  const isPartialSessionCost = Boolean(sessionCostUsd !== null && sessionUsage?.hasUnpricedRuns);
   return (
     <>
       <div className="ctx-ring-bar" aria-hidden="true">
@@ -606,6 +612,25 @@ export function ContextBreakdown({ store, summary, isEn }: {
               )}
             </>
           )}
+          {hasEstimatedCost && (
+            <>
+              <div className="ctx-ring-legend-row">
+                <span>{isEn ? 'Last run · est. cost' : '本轮预估费用'}</span>
+                <span className="ctx-ring-legend-val tabular">
+                  <span>{formatOptionalUsd(lastRunCostUsd)}</span>
+                </span>
+              </div>
+              {sessionCostUsd !== null && (
+                <div className="ctx-ring-legend-row">
+                  <span>{isEn ? 'Session total · est. cost' : '本会话累计费用'}</span>
+                  <span className="ctx-ring-legend-val tabular">
+                    <span>{formatOptionalUsd(sessionCostUsd)}</span>
+                    {isPartialSessionCost && <small>{isEn ? 'partial' : '部分'}</small>}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
       {showUnknownUsage && (
@@ -616,6 +641,15 @@ export function ContextBreakdown({ store, summary, isEn }: {
               <span>{isEn ? 'Unavailable' : '未提供'}</span>
             </span>
           </div>
+          {sessionCostUsd !== null && (
+            <div className="ctx-ring-legend-row">
+              <span>{isEn ? 'Session total · est. cost' : '本会话累计费用'}</span>
+              <span className="ctx-ring-legend-val tabular">
+                <span>{formatOptionalUsd(sessionCostUsd)}</span>
+                {isPartialSessionCost && <small>{isEn ? 'partial' : '部分'}</small>}
+              </span>
+            </div>
+          )}
         </div>
       )}
       {store.quotes.length > 0 && (

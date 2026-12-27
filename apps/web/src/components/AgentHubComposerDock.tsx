@@ -142,7 +142,9 @@ export interface AgentHubComposerDockProps {
   canSteer: boolean;
   runningSend?: OsmatChatUiPrefs['runningSend'];
   syncDrafts: boolean;
-  onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<boolean>;
+  folded?: boolean;
+  onExpandFolded?: () => void;
+  onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<boolean | 'failed_optimistic'>;
 }
 
 export const AgentHubComposerDock = memo(function AgentHubComposerDock({
@@ -179,6 +181,8 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   canSteer,
   runningSend,
   syncDrafts,
+  folded = false,
+  onExpandFolded,
   onDispatchPayload,
 }: AgentHubComposerDockProps) {
   const [promptDraft, setPromptDraft] = useState<string>(() => readScopedSessionDraft(session, draftScope));
@@ -370,7 +374,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       try {
         accepted = defer
           ? await queue.enqueue(nextPayload)
-          : await onDispatchPayload(nextPayload, !goal && allowSteerNow);
+          : (await onDispatchPayload(nextPayload, !goal && allowSteerNow)) === true;
       } finally {
         inFlightSubmitScopes.delete(capturedScopeKey);
       }
@@ -493,16 +497,17 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         appendQueuedToDraft(target.command.text, target.command.attachments, capturedScopeKey, capturedTarget, capturedDraftScope);
         return;
       }
-      let accepted = false;
+      let outcome: boolean | 'failed_optimistic' = false;
       try {
-        accepted = canDirectNow
+        outcome = canDirectNow
           ? await onDispatchPayload(payload, !goal && allowSteerNow)
           : await queue.enqueue(payload);
       } catch {
-        accepted = false;
+        outcome = false;
       }
+      if (outcome === 'failed_optimistic') return;
       const stillSameScope = mountedRef.current && activeScopeKeyRef.current === capturedScopeKey;
-      if (accepted) {
+      if (outcome) {
         if (stillSameScope) triggerTactileFeedback('confirm');
         return;
       }
@@ -593,6 +598,9 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         onCancelQueued={handleCancelQueued}
         onToast={handleToast}
         isInputActiveRef={isInputActiveRef}
+        folded={folded}
+        hasSharedDraftConflict={Boolean(sharedDraft.conflict)}
+        onExpandFolded={onExpandFolded}
       />
     </>
   );
