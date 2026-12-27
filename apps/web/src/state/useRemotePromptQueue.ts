@@ -337,6 +337,10 @@ export async function executeRemoteQueueRequest(
         } catch {
           // Pre-dispatch reconciliation failed; proceed with idempotent enqueue using persisted clientCmdId.
         }
+        if (!isScopeValid()) {
+          reportOutcome('indeterminate');
+          return false;
+        }
       }
       const revision = scope.revision;
       try {
@@ -610,7 +614,7 @@ export function useRemotePromptQueue(
       draft, key, retry.current!, request, makeClientCmdId, inFlightEnqueue.current,
       (nextOutcome) => { outcome = nextOutcome; },
     );
-    if (outcome) recordRemoteEnqueueOutcome(path, outcome);
+    if (outcome && isScopeValid()) recordRemoteEnqueueOutcome(path, outcome);
     if (ok && origin && isScopeValid()) {
       rememberSentImages(origin.runnerId, origin.hubSessionId, id, draft.attachments);
     }
