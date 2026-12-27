@@ -182,6 +182,7 @@ describe('Parallel runtime setup & bounded-concurrency disk skill scan', () => {
       },
       fetchImpl: stubFetch,
     });
+    srv.magpieLifecycle.install({ enabled: true });
     servers.push(srv);
 
     testHooks.computeSigAsyncHook = async (dir) => {
