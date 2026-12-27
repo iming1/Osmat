@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import { createOsmatServer } from '../src/index.js';
 import {
   extractFrontmatterSkillId,
   loadDiskSkillsFromOsmatHome,
+  loadDiskSkillsFromOsmatHomeAsync,
   parseSkillMarkdownFile,
   removeCustomSkillFromOsmatHome,
   SKILL_ORIGIN_FILE,
@@ -158,5 +159,77 @@ describe('Skill frontmatter ID verification and empty PATCH rejection', () => {
     writeFileSync(flatPath, foldedFlatRaw, 'utf8');
     removeCustomSkillFromOsmatHome(skillsDir, 'invoice-notes');
     expect(existsSync(flatPath)).toBe(false);
+  });
+
+  it('parses frontmatter strictly on --- lines without swallowing body text or matching ---- prefixes', () => {
+    // 1. Empty frontmatter followed by a body containing a horizontal rule
+    const emptyWithHr = '---\n---\n# Deploy Guide\nRun checks first.\n---\nAfter divider.\n';
+    const parsedEmptyHr = parseSkillMarkdownFile(emptyWithHr, 'deploy-guide', '2026-12-26T00:00:00.000Z');
+    expect(parsedEmptyHr).not.toBeNull();
+    expect(parsedEmptyHr?.id).toBe('deploy-guide');
+    expect(parsedEmptyHr?.name).toBe('Deploy Guide');
+    expect(parsedEmptyHr?.content).toBe('# Deploy Guide\nRun checks first.\n---\nAfter divider.');
+
+    // 2. Empty frontmatter at EOF with no body still returns null
+    expect(parseSkillMarkdownFile('---\n---', 'empty-eof', '2026-12-26T00:00:00.000Z')).toBeNull();
+    expect(parseSkillMarkdownFile('---\r\n---\r\n   ', 'empty-crlf', '2026-12-26T00:00:00.000Z')).toBeNull();
+
+    // 3. Lines starting with ---- or extra tokens inside frontmatter do not prematurely close it or leak '-'
+    const withFourDashes = [
+      '---',
+      'name: Release Checklist',
+      '----',
+      '--- not-a-fence',
+      'autoLoad: true',
+      '---',
+      '# Release Checklist',
+      'Verify artifacts before upload.',
+    ].join('\n');
+    const parsedDashes = parseSkillMarkdownFile(withFourDashes, 'release', '2026-12-26T00:00:00.000Z');
+    expect(parsedDashes).not.toBeNull();
+    expect(parsedDashes?.name).toBe('Release Checklist');
+    expect(parsedDashes?.autoLoad).toBe(true);
+    expect(parsedDashes?.content).toBe('# Release Checklist\nVerify artifacts before upload.');
+    expect(parsedDashes?.content.startsWith('-')).toBe(false);
+
+    // 4. UTF-8 BOM + CRLF + trailing spaces on delimiter lines
+    const bomCrlf = '\uFEFF---  \r\nname: Bom Skill\r\nautoLoad: true\r\n---\t\r\n# Bom Skill\r\nBody line.\r\n';
+    const parsedBom = parseSkillMarkdownFile(bomCrlf, 'bom-skill', '2026-12-26T00:00:00.000Z');
+    expect(parsedBom?.name).toBe('Bom Skill');
+    expect(parsedBom?.autoLoad).toBe(true);
+    expect(parsedBom?.content).toBe('# Bom Skill\nBody line.');
+
+    // 5. Unclosed opening --- is treated as body text
+    const unclosed = '---\nname: Unclosed\n# Still Body\nKeep everything.';
+    const parsedUnclosed = parseSkillMarkdownFile(unclosed, 'unclosed-skill', '2026-12-26T00:00:00.000Z');
+    expect(parsedUnclosed?.id).toBe('unclosed-skill');
+    expect(parsedUnclosed?.content).toBe(unclosed);
+  });
+
+  it('strips .md extensions case-insensitively in sync and async loaders and edits .MD skills in place without duplicates', async () => {
+    const home = makeTempDir('osmat-skill-upper-ext-');
+    const skillsDir = join(home, 'skills');
+    mkdirSync(skillsDir, { recursive: true });
+
+    const upperPath = join(skillsDir, 'DEPLOY.MD');
+    const mixedPath = join(skillsDir, 'Release.Md');
+    writeFileSync(upperPath, '# Deploy\nINITIAL_DEPLOY_BODY\n', 'utf8');
+    writeFileSync(mixedPath, '# Release\nINITIAL_RELEASE_BODY\n', 'utf8');
+
+    const syncLoaded = loadDiskSkillsFromOsmatHome(skillsDir);
+    expect(syncLoaded.map((s) => s.id)).toEqual(['deploy', 'release']);
+
+    const asyncLoaded = await loadDiskSkillsFromOsmatHomeAsync(skillsDir);
+    expect(asyncLoaded.map((s) => s.id)).toEqual(['deploy', 'release']);
+
+    const deploySkill = syncLoaded.find((s) => s.id === 'deploy')!;
+    writeCustomSkillToOsmatHome(skillsDir, { ...deploySkill, content: '# Deploy\nUPDATED_DEPLOY_BODY' });
+
+    expect(readdirSync(skillsDir).sort()).toEqual(['DEPLOY.MD', 'Release.Md']);
+    expect(readFileSync(upperPath, 'utf8')).toContain('UPDATED_DEPLOY_BODY');
+
+    removeCustomSkillFromOsmatHome(skillsDir, 'deploy');
+    expect(existsSync(upperPath)).toBe(false);
+    expect(readdirSync(skillsDir)).toEqual(['Release.Md']);
   });
 });

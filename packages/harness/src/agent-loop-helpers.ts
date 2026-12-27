@@ -185,6 +185,7 @@ export function resolveEffectiveLeafId(
 }
 
 export const IMAGE_OMITTED_PLACEHOLDER = '[Image omitted: model does not support image input]';
+export const EMPTY_USER_TURN_PLACEHOLDER = '[Empty user message]';
 
 export function resolveUserTextForWire(content: string, hasImages: boolean, allowImages: boolean): string {
   return !allowImages && hasImages && content.trim().length === 0 ? IMAGE_OMITTED_PLACEHOLDER : content;
@@ -356,12 +357,18 @@ export function messagesFromProjection(
 
     // Preserve guard user nudges as well so Anthropic signed-thinking assistant turns never merge adjacently.
     if (entry.kind === 'user') {
+      const rawContent = entry.content ?? '';
       const hasImages = Boolean(entry.images && entry.images.length > 0);
-      if (!entry.content && !hasImages) continue;
+      if (!hasImages && rawContent.trim().length === 0) {
+        if (!isCountedUserTurnEntry(entry)) continue;
+        flushDanglingToolCalls();
+        seeded.push({ role: 'user', content: EMPTY_USER_TURN_PLACEHOLDER });
+        continue;
+      }
       flushDanglingToolCalls();
       seeded.push({
         role: 'user',
-        content: resolveUserTextForWire(entry.content ?? '', hasImages, allowImages),
+        content: resolveUserTextForWire(rawContent, hasImages, allowImages),
         ...(allowImages && hasImages ? { images: entry.images } : {}),
       });
       continue;
@@ -660,6 +667,7 @@ export function findFirstKeptEntryId(
   let keptUsers = 0;
   let keptAssistants = 0;
   let assistantCut: string | undefined;
+  let assistantCutBeforeUser = false;
   let hasOlderAssistant = false;
   let accumTokens = 0;
   let lastUserCandidate: string | null = null;
@@ -672,9 +680,12 @@ export function findFirstKeptEntryId(
     if (isManualCompactMetaEntry(e) || e.kind === 'compaction') continue;
     accumTokens += estimateCutEntryTokens(e);
     if (isCuttableAssistantEntry(e)) {
-      if (assistantCut) hasOlderAssistant = true;
+      if (assistantCut && (!lastUserCandidate || assistantCutBeforeUser)) hasOlderAssistant = true;
       keptAssistants++;
-      if (!assistantCut && enough(keptAssistants)) assistantCut = e.id;
+      if (!assistantCut && enough(keptAssistants)) {
+        assistantCut = e.id;
+        assistantCutBeforeUser = lastUserCandidate !== null;
+      }
     }
     if (isCountedUserTurnEntry(e)) {
       if (userCutCandidate) return userCutCandidate;
