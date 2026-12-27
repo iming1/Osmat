@@ -85,6 +85,7 @@
 - Windows 工作区根目录使用 8.3 短路径时，文件读写和协作检查统一解析为原生路径，避免把工作区内的普通文件误判为越界。
 - 修复 Codex 接管与释放控制权在请求或轮询期间被后台会话快照刷新时间戳误拒的问题：`codexTakeover` 改为在 HTTP 200 受理、HTTP 202 队列回执到达及 `releasing_control` 轮询收敛后记录 `confirmedAt`，保留复用已连接兄弟绑定时的快照起点时间戳与桌面活跃轮次冲突防线。
 - Windows CI 增加 SQLite、资源释放、MCP 发现与取消、工作区读写和多工作树协作回归。MCP 测试单独等待进程启动，远控测试在网关收到请求后触发取消，Android SSE 游标测试在完整事件帧到达后计数。
+- 修复 Android 独立模式下 `OsmatKeepAliveService` 重启轮换回环令牌后跨会话搜索（`GET /v1/sessions/search`）直接返回 HTTP 401 的问题：`searchProductSessions` 改用 `fetchWithLoopbackTokenRetry` 在 `401 LOOPBACK_TOKEN_REQUIRED` 时刷新令牌并沿用同一超时与取消信号重试一次，并补充 Vitest 回归测试。
 - 加固服务端 AgentHub 网关代理校验、账号切换清理与本机快照回退：切账号或恢复配置备份时同步重置 `AgentHubGatewayClient` 会话态与登录代次，中断旧 SSE 流、清除 Tailnet 冷却并拦截迟到登录；拒绝 200 HTML 认证/拦截页作为健康 JSON 或流响应（Tailnet 仅对 GET 安全回退公网并冷却，非 GET 写入严禁重放，公网返回 `502 AGENTHUB_INVALID_RESPONSE`）；为非 2xx SSE 错误体读取增加有界超时；云端 503 且目录拉取失败时保留经代次校验的本机轻量快照；`GET /v1/agenthub/overview` 同步透传 HTTP 429 的 `statusCode`、`retryAfterMs` 与 `Retry-After` 响应头。
 - 修复 `control_status`（`apps/server/src/control-mcp.ts` 的 `probeDesktop`）在 `listWindows()` 因锁屏（`DESKTOP_LOCKED:`）、会话断开（`DESKTOP_DISCONNECTED:`）、会话状态未知（`DESKTOP_SESSION_UNKNOWN:`）或驱动缺失失败时丢弃具体错误并误报为通用 `unavailable` 的问题，保留结构化 `state` 与原样驱动错误提示，且不改变 `desktopSession()` 超时语义与隔离浏览器独立检测。
 
