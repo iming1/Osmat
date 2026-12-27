@@ -347,26 +347,50 @@ export function useAppNotifications(params: {
     }
   }, [agentHub.allPendingQuestions, onOpenRemoteSession, locale, notifications, agentHubFcmHandled, agentHubRemoteAlreadyHandled]);
 
-  // Reply Completion Notification
+  // Reply Completion & Local Run Error Notification
   const prevRunRef = useRef<{ runId: string; sessionId: string } | null>(null);
   useEffect(() => {
     const curRun = store.streamingRun;
     const prevRun = prevRunRef.current;
     if (prevRun && curRun === null) {
-      if (!store.lastRunAborted && notifications.notifyReplies) {
+      if (!store.lastRunAborted) {
         const finishedSession = store.sessions.find((s) => s.sessionId === prevRun.sessionId);
         if (finishedSession) {
-          const title = finishedSession.title || (locale === 'en' ? 'Reply Ready' : '回复已完成');
           const targetSessionId = prevRun.sessionId;
-          void dispatchOsmatNotification(
-            `Osmat · ${title}`,
-            locale === 'en' ? 'Your task reply has finished.' : '智能体已完成本轮任务回复。',
-            localNotifPrefs,
-            false,
-            onOpenLocalSession ? () => onOpenLocalSession(targetSessionId) : undefined,
-            localAlreadyHandled,
-            { type: 'reply', sessionId: targetSessionId },
-          );
+          const openLocal = onOpenLocalSession ? () => onOpenLocalSession(targetSessionId) : undefined;
+          const expectedId = `${prevRun.runId}_assistant`;
+          const exactEntry = finishedSession.entries?.find((entry) => entry.id === expectedId);
+          const runErrorEntry = exactEntry
+            ? (exactEntry.isError === true ? exactEntry : undefined)
+            : (() => {
+                const last = finishedSession.entries?.at(-1);
+                return last?.kind === 'assistant' && last.isError === true ? last : undefined;
+              })();
+          if (runErrorEntry) {
+            if (notifications.notifyErrors !== false) {
+              const title = finishedSession.title || (locale === 'en' ? 'Run Failed' : '任务执行失败');
+              void dispatchOsmatNotification(
+                locale === 'en' ? `Osmat · Error: ${title}` : `Osmat · 执行失败：${title}`,
+                locale === 'en' ? 'The run ended with an error.' : '本轮任务执行出错，请查看详情。',
+                localNotifPrefs,
+                false,
+                openLocal,
+                localAlreadyHandled,
+                { type: 'error', sessionId: targetSessionId },
+              );
+            }
+          } else if (notifications.notifyReplies) {
+            const title = finishedSession.title || (locale === 'en' ? 'Reply Ready' : '回复已完成');
+            void dispatchOsmatNotification(
+              `Osmat · ${title}`,
+              locale === 'en' ? 'Your task reply has finished.' : '智能体已完成本轮任务回复。',
+              localNotifPrefs,
+              false,
+              openLocal,
+              localAlreadyHandled,
+              { type: 'reply', sessionId: targetSessionId },
+            );
+          }
         }
       }
       prevRunRef.current = null;
@@ -375,5 +399,47 @@ export function useAppNotifications(params: {
     if (curRun) {
       prevRunRef.current = { runId: curRun.runId, sessionId: curRun.sessionId };
     }
-  }, [store.streamingRun, store.lastRunAborted, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, localNotifPrefs, onOpenLocalSession]);
+  }, [store.streamingRun, store.lastRunAborted, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, notifications.notifyErrors, localNotifPrefs, onOpenLocalSession]);
+
+  // Global AgentHub Remote Session Error OS Notifications
+  const liveRemoteSessionsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!agentHub.configured) {
+      liveRemoteSessionsRef.current.clear();
+      return;
+    }
+    if (agentHub.fromCache) return;
+    const prevLive = liveRemoteSessionsRef.current;
+    const nextLive = new Set<string>();
+    const remotePrefs = notifications.agentHubFcmEnabled ? { ...notifications, fcmEnabled: false } : notifications;
+    for (const session of agentHub.sessions) {
+      const key = `ah:${session.runnerId}::${session.hubSessionId}`;
+      const state = (session.executionState ?? '').trim().toLowerCase();
+      const isLive = isRemoteSessionRunning(session) || isLiveWaitingExecutionState(state);
+      if (isLive) {
+        nextLive.add(key);
+        continue;
+      }
+      if ((state === 'failed' || state === 'error') && prevLive.has(key) && notifications.notifyErrors !== false) {
+        triggerTactileFeedback('warning');
+        void dispatchOsmatNotification(
+          locale === 'en'
+            ? `Run Failed · ${session.title || 'Workstation'}`
+            : `任务失败 · ${session.title || '工作站'}`,
+          locale === 'en' ? 'Remote session ended with an error.' : '远端会话执行出错，点击查看详情。',
+          remotePrefs,
+          false,
+          () => onOpenRemoteSession(session.runnerId, session.hubSessionId),
+          agentHubRemoteAlreadyHandled,
+          {
+            type: 'error',
+            sessionId: key,
+            runnerId: session.runnerId,
+            hubSessionId: session.hubSessionId,
+          },
+        );
+      }
+    }
+    liveRemoteSessionsRef.current = nextLive;
+  }, [agentHub.configured, agentHub.fromCache, agentHub.sessions, locale, notifications, agentHubRemoteAlreadyHandled, onOpenRemoteSession]);
 }
