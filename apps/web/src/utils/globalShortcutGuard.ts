@@ -1,4 +1,11 @@
 /** Pure modal guard and shortcut resolver for global App.tsx keydown shortcuts. Author: Tanner */
+import { hasActiveOverlayBack, isTopOverlayNativeDialog } from './overlayBackStack';
+import type { ShortcutPlatform } from '../constants/keyboardShortcuts';
+import {
+  matchesShortcutCombo,
+  resolveShortcutEntry,
+  type ShortcutKeybindingsMap,
+} from './shortcutKeybindings';
 
 export interface ModalShortcutDocLike {
   querySelector(selector: string): Element | null;
@@ -27,6 +34,9 @@ export interface GlobalShortcutKeyEventLike {
 export interface GlobalShortcutContext extends ModalShortcutGuardState {
   dovetEnabled: boolean;
   hasActiveChat: boolean;
+  keybindings?: ShortcutKeybindingsMap;
+  shortcutRecording?: boolean;
+  platform?: ShortcutPlatform;
 }
 
 export type GlobalShortcutAction =
@@ -43,6 +53,7 @@ export const NATIVE_OPEN_DIALOG_SELECTOR = 'dialog[open]';
 export const OTHER_OPEN_DIALOG_SELECTOR = 'dialog[open]:not(.cmdk-dialog), .rd-overlay, .ht-sheet-backdrop';
 export const OTHER_NON_SHORTCUTS_DIALOG_SELECTOR = 'dialog[open]:not(.shortcuts-dialog), .rd-overlay, .ht-sheet-backdrop';
 export const ANY_OPEN_DIALOG_SELECTOR = 'dialog[open], .rd-overlay, .ht-sheet-backdrop';
+export const RECORDING_SHORTCUT_SELECTOR = '[data-shortcut-recording="true"]';
 
 export function isEditableShortcutTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
@@ -90,12 +101,28 @@ export function handleGlobalEscapePrecheck(
   doc: ModalShortcutDocLike | null = getDefaultDocument(),
 ): boolean {
   if (event.defaultPrevented || event.isComposing) return true;
-  if (doc?.querySelector(NATIVE_OPEN_DIALOG_SELECTOR)) return true;
+  if (
+    doc?.querySelector(NATIVE_OPEN_DIALOG_SELECTOR) &&
+    (!hasActiveOverlayBack() || isTopOverlayNativeDialog())
+  ) {
+    return true;
+  }
   if (consumeTopOverlayBack()) {
     event.preventDefault();
     return true;
   }
   return false;
+}
+
+function matchesAction(
+  id: string,
+  event: GlobalShortcutKeyEventLike,
+  keybindings?: ShortcutKeybindingsMap,
+  platform?: ShortcutPlatform,
+): boolean {
+  const entry = resolveShortcutEntry(id, keybindings);
+  if (!entry || !entry.enabled) return false;
+  return entry.bindings.some((combo) => matchesShortcutCombo(event, combo, platform));
 }
 
 export function resolveGlobalShortcutAction(
@@ -104,15 +131,15 @@ export function resolveGlobalShortcutAction(
   doc: ModalShortcutDocLike | null = getDefaultDocument(),
 ): GlobalShortcutAction {
   if (event.defaultPrevented || event.isComposing || event.repeat) return null;
-  const mod = event.ctrlKey || event.metaKey;
-  const key = event.key.toLowerCase();
+  if (context.shortcutRecording || doc?.querySelector(RECORDING_SHORTCUT_SELECTOR)) return null;
   const gate = evaluateModalShortcutGate(context, doc);
+  const { keybindings, platform } = context;
 
-  if (mod && !event.shiftKey && !event.altKey && key === 'k') {
+  if (matchesAction('cmdk-toggle', event, keybindings, platform)) {
     return gate.canToggleCommandPalette ? 'toggle-command-palette' : null;
   }
 
-  if (mod && !event.shiftKey && !event.altKey && (event.key === '/' || event.code === 'Slash')) {
+  if (matchesAction('shortcuts-toggle', event, keybindings, platform)) {
     const hasCoveringModal =
       context.commandPaletteOpen ||
       context.checkpointsModalOpen ||
@@ -129,21 +156,21 @@ export function resolveGlobalShortcutAction(
     return null;
   }
 
-  if (event.altKey && !mod && !isEditableShortcutTarget(event.target)) {
-    if (key === '1' || key === '2' || event.code === 'Digit1' || event.code === 'Digit2') {
+  if (!isEditableShortcutTarget(event.target)) {
+    if (matchesAction('nav-sidebar-search', event, keybindings, platform)) {
       return 'focus-sidebar-search';
     }
-    if ((key === '3' || event.code === 'Digit3') && context.dovetEnabled) {
+    if (context.dovetEnabled && matchesAction('nav-open-dovet', event, keybindings, platform)) {
       return 'open-dovet';
     }
   }
-  if (mod && !event.shiftKey && !event.altKey && key === 'b') {
+  if (matchesAction('panel-left-sidebar', event, keybindings, platform)) {
     return 'toggle-left-sidebar';
   }
-  if (mod && !event.shiftKey && !event.altKey && key === 'i') {
+  if (matchesAction('panel-right-sidebar', event, keybindings, platform)) {
     return 'toggle-right-sidebar';
   }
-  if (mod && !event.altKey && key === 'f' && context.hasActiveChat) {
+  if (context.hasActiveChat && matchesAction('chat-find', event, keybindings, platform)) {
     return 'toggle-find-in-chat';
   }
 

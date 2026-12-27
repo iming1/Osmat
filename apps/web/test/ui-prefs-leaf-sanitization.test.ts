@@ -23,11 +23,15 @@ function createMemoryStorage(initial: Record<string, string> = {}) {
   };
 }
 
-function stubStorage(payload: Record<string, unknown>) {
+function stubStorage(payload: Record<string, unknown>, search = '') {
   const localStorage = createMemoryStorage({
     [UI_PREFS_STORAGE_KEY]: JSON.stringify(payload),
   });
-  vi.stubGlobal('window', { localStorage, addEventListener: vi.fn() });
+  vi.stubGlobal('window', {
+    localStorage,
+    location: { search },
+    addEventListener: vi.fn(),
+  });
   return localStorage;
 }
 
@@ -229,5 +233,64 @@ describe('UI preference leaf sanitization on hydration', () => {
     const invalidPolicy = readStoredUiPrefs();
     expect(invalidPolicy.chat.zoomPct).toBe(100);
     expect(invalidPolicy.chat.contextPolicy).toBeUndefined();
+  });
+
+  it('sanitizes corrupted notification and chat leaves while synchronously honoring ?lang= on hydration', () => {
+    stubStorage(
+      {
+        locale: 'zh',
+        notifications: {
+          notifSchemaVer: CURRENT_NOTIF_SCHEMA_VER,
+          enabled: true,
+          notifyApprovals: 'corrupted',
+          haptics: 123,
+          ntfyServer: { bad: true },
+          ntfyTopic: 'osmat-alerts',
+          extraNotifKey: 'drop',
+        },
+        chat: {
+          chatSchemaVer: CURRENT_CHAT_SCHEMA_VER,
+          runningSend: 42,
+          showToolActivity: 'nope',
+          showTimestamps: true,
+          zoomPct: 999,
+          contextPolicy: { thresholdPct: 'bad', keepRecentTurns: 0 },
+          extraChatKey: 'drop',
+        },
+      },
+      '?lang=en',
+    );
+
+    const hydrated = readStoredUiPrefs();
+    expect(hydrated.locale).toBe('en');
+    expect(hydrated.notifications.notifyApprovals).toBe(DEFAULT_UI_PREFS.notifications.notifyApprovals);
+    expect(hydrated.notifications.haptics).toBe(DEFAULT_UI_PREFS.notifications.haptics);
+    expect(hydrated.notifications.ntfyServer).toBe(DEFAULT_UI_PREFS.notifications.ntfyServer);
+    expect(hydrated.notifications.ntfyTopic).toBe('osmat-alerts');
+    expect('extraNotifKey' in hydrated.notifications).toBe(false);
+    expect(getCachedHapticsEnabled()).toBe(DEFAULT_UI_PREFS.notifications.haptics);
+    expect(hydrated.chat.runningSend).toBe('queue');
+    expect(hydrated.chat.showToolActivity).toBe(DEFAULT_UI_PREFS.chat.showToolActivity);
+    expect(hydrated.chat.showTimestamps).toBe(true);
+    expect(hydrated.chat.zoomPct).toBe(DEFAULT_UI_PREFS.chat.zoomPct);
+    expect(hydrated.chat.contextPolicy).toBeUndefined();
+    expect('extraChatKey' in hydrated.chat).toBe(false);
+
+    const withoutQuery = readStoredUiPrefs({ includeQuery: false });
+    expect(withoutQuery.locale).toBe('zh');
+    expect(withoutQuery.notifications.ntfyTopic).toBe('osmat-alerts');
+    expect(withoutQuery.chat.zoomPct).toBe(DEFAULT_UI_PREFS.chat.zoomPct);
+
+    // Malformed JSON payload in storage still falls back to defaults while honoring ?lang=en
+    const brokenStorage = createMemoryStorage({
+      [UI_PREFS_STORAGE_KEY]: '{"locale":"zh","chat":',
+    });
+    vi.stubGlobal('window', {
+      localStorage: brokenStorage,
+      location: { search: '?lang=en' },
+      addEventListener: vi.fn(),
+    });
+    expect(readStoredUiPrefs().locale).toBe('en');
+    expect(readStoredUiPrefs({ includeQuery: false }).locale).toBe('zh');
   });
 });

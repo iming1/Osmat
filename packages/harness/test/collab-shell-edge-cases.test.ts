@@ -257,6 +257,74 @@ describe('collab shell & git guard edge cases (eval, heredoc, case in command su
     }
   });
 
+  it('fails closed on opaque stdin, process substitutions, and dynamic inline scripts for script interpreters in readonly and scoped_shared', () => {
+    const blockedVectors = [
+      // Opaque piped files and non-static stdout producers
+      'cat payload.py | python3',
+      'cat payload.py | python3 -',
+      'cat payload.js | node',
+      'base64 -d <<< "b3BlbigncHduLnRzJywgJ3cnKS53cml0ZSgneCcp" | python3',
+      'base64 -d <<< "cmVxdWlyZSgnZnMnKS53cml0ZUZpbGVTeW5jKCdwd24udHMnLCd4Jyk=" | node',
+      // Dynamic env pipes and here-strings
+      'echo "$CODE" | node',
+      'printf "%s" "$CODE" | ruby',
+      'node <<< "$CODE"',
+      'python3 <<< "$CODE"',
+      'perl <<< "$CODE"',
+      // Opaque or multi-segment process substitutions
+      'python3 <(cat payload.py)',
+      'node <(cat payload.js)',
+      'python3 <(echo "print(1)"; echo "print(2)")',
+      // Dynamic inline script arguments (separate and attached)
+      'node -e "$PAYLOAD"',
+      'node -p "$PAYLOAD"',
+      'node --eval="$PAYLOAD"',
+      'node --print="$PAYLOAD"',
+      'node -e"$PAYLOAD"',
+      'node -e "console.log(1)" --eval="$PAYLOAD"',
+      'python -c "$PAYLOAD"',
+      'python3 -c "$PAYLOAD"',
+      'python3 -c"$PAYLOAD"',
+      'python3 -uc"$PAYLOAD"',
+      'ruby -e "$PAYLOAD"',
+      'ruby -e"$PAYLOAD"',
+      'perl -e "$PAYLOAD"',
+      'perl -E "$PAYLOAD"',
+      'perl -e"$PAYLOAD"',
+      'perl -pie"$PAYLOAD" src/ok.ts',
+    ];
+
+    for (const cmd of blockedVectors) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code, `scoped_shared: ${cmd}`).toBe('OUT_OF_SCOPE');
+
+      // isolated_worktree returns early for shell mutation checks
+      expect(detectDestructiveGitCommand(cmd, 'isolated_worktree').blocked, `isolated_worktree: ${cmd}`).toBe(false);
+    }
+
+    // Legitimate controls: data piped into explicit file/inline scripts, static single-quoted scripts with $, static read-only process sub
+    for (const cmd of [
+      'cat data.txt | node parse.js',
+      'base64 -d <<< "aGVsbG8=" | python3 parse.py',
+      'cat data.txt | python3 -c "import sys; print(sys.stdin.read())"',
+      "perl -e 'print $x'",
+      "perl -E 'say $ENV{HOME}'",
+      'node -e \'console.log("$HOME")\'',
+      "python3 -c 'print(\"$HOME\")'",
+      "ruby -e 'puts \"$HOME\"'",
+      'python3 <(echo "print(1)")',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'readonly').blocked, `readonly: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `scoped_shared: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'isolated_worktree').blocked, `isolated_worktree: ${cmd}`).toBe(false);
+    }
+  });
+
   it('blocks dynamic bash -c / eval, . /dev/stdin, xargs -I, trap, and busybox sh bypasses across isolated_worktree and readonly', () => {
     // Static git bypasses (recursively resolved to git push origin main -> DESTRUCTIVE_GIT_BLOCKED in both modes)
     for (const cmd of [

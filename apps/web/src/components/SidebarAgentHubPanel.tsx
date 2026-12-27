@@ -16,7 +16,6 @@ import {
   isSidebarScopeHydrating,
   LOCAL_DEVICE,
   partitionConversationsByTab,
-  pickVisibleBatchItems,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
   sidebarEntryKey,
@@ -38,6 +37,7 @@ import {
   createSidebarArchiveController,
   type SidebarArchiveDeps,
 } from '../state/sidebarArchiveController';
+import { useSidebarBatchState } from '../state/useSidebarBatchState';
 import {
   openSidebarConversation,
   openSidebarSubagent,
@@ -257,10 +257,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [activeFiltered],
   );
   const visibleItems = useMemo(() => displayedPool.slice(0, visibleCount), [displayedPool, visibleCount]);
-  const selectedVisibleItems = useMemo(
-    () => batchMode ? pickVisibleBatchItems(model.items.slice(0, visibleCount), batchSelectedKeys) : [],
-    [batchMode, model.items, visibleCount, batchSelectedKeys],
-  );
 
   const deviceOptions = useMemo<CdsSelectOption[]>(() => {
     const opts: CdsSelectOption[] = [];
@@ -312,14 +308,51 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [hub.error, isEn],
   );
 
-  const toggleBatchKey = useCallback((key: string) => {
-    setBatchSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  const archiveLocation = archiveStore.localOnly ? (isEn ? ' on this device' : '（本机）') : '';
+  const archiveDeps: SidebarArchiveDeps = {
+    showArchived,
+    isEn,
+    archiveLocation,
+    activeSessionId: product.activeSessionId,
+    isRemoteArchived: archiveStore.isArchived,
+    archiveOne: archiveStore.archiveOne,
+    unarchiveOne: archiveStore.unarchiveOne,
+    archiveMany: archiveStore.archiveMany,
+    unarchiveMany: archiveStore.unarchiveMany,
+    archiveLocalSession: product.archiveSession,
+    deleteLocalSession: product.deleteSession,
+    selectSession: product.selectSession,
+    pushToast: product.pushToast,
+  };
+  const archiveDepsRef = useRef(archiveDeps);
+  archiveDepsRef.current = archiveDeps;
+
+  const archiveControllerRef = useRef<ReturnType<typeof createSidebarArchiveController> | null>(null);
+  if (!archiveControllerRef.current) {
+    archiveControllerRef.current = createSidebarArchiveController(
+      undoStackRef.current,
+      () => archiveDepsRef.current,
+    );
+  }
+
+  const {
+    batchDeleting,
+    selection: batchSelection,
+    toggleBatchMode,
+    toggleBatchKey,
+    toggleAllVisibleBatch,
+    handleApplyBatchArchive,
+    handleApplyBatchDelete,
+  } = useSidebarBatchState({
+    batchMode,
+    setBatchMode,
+    batchSelectedKeys,
+    setBatchSelectedKeys,
+    poolItems: model.items,
+    visibleCount,
+    archiveControllerRef,
+    scopeResetKey: `${archiveStore.scope}|${hub.endpointKey ?? ''}|${product.gatewayBaseUrl}`,
+  });
 
   const openDeps: SidebarOpenSessionDeps = {
     batchMode,
@@ -351,33 +384,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const handleOpenItem = useCallback((item: Conversation) => {
     openSidebarConversation(item, openDepsRef.current, toggleBatchKey);
   }, [toggleBatchKey]);
-
-  const archiveLocation = archiveStore.localOnly ? (isEn ? ' on this device' : '（本机）') : '';
-  const archiveDeps: SidebarArchiveDeps = {
-    showArchived,
-    isEn,
-    archiveLocation,
-    activeSessionId: product.activeSessionId,
-    isRemoteArchived: archiveStore.isArchived,
-    archiveOne: archiveStore.archiveOne,
-    unarchiveOne: archiveStore.unarchiveOne,
-    archiveMany: archiveStore.archiveMany,
-    unarchiveMany: archiveStore.unarchiveMany,
-    archiveLocalSession: product.archiveSession,
-    deleteLocalSession: product.deleteSession,
-    selectSession: product.selectSession,
-    pushToast: product.pushToast,
-  };
-  const archiveDepsRef = useRef(archiveDeps);
-  archiveDepsRef.current = archiveDeps;
-
-  const archiveControllerRef = useRef<ReturnType<typeof createSidebarArchiveController> | null>(null);
-  if (!archiveControllerRef.current) {
-    archiveControllerRef.current = createSidebarArchiveController(
-      undoStackRef.current,
-      () => archiveDepsRef.current,
-    );
-  }
 
   const handleToggleSingleArchive = useCallback((item: AgentHubSidebarItem) => {
     archiveControllerRef.current?.toggleRemoteArchive(item);
@@ -416,14 +422,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [product.renameSession, product.togglePinSession, product.exportSessionMarkdown, product.exportSession, handleLocalArchiveSession, product.deleteSession],
   );
 
-  const handleApplyBatchArchive = async () => {
-    const picked = selectedVisibleItems;
-    if (picked.length === 0) return;
-    setBatchSelectedKeys(new Set());
-    setBatchMode(false);
-    await archiveControllerRef.current?.applyBatchArchive(picked);
-  };
-
   const searchScope = useMemo(
     () => resolveCrossSessionSearchScope({
       device,
@@ -433,16 +431,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     }),
     [device, localRunner?.id, selectedAgentId, tabPool],
   );
-
-  const handleApplyBatchDelete = async () => {
-    const picked = selectedVisibleItems;
-    if (!picked.some((item) => item.kind === 'local')) return;
-    const result = await archiveControllerRef.current?.applyBatchDelete(picked);
-    if (!result?.aborted) {
-      setBatchSelectedKeys(new Set());
-      setBatchMode(false);
-    }
-  };
 
   const handleSelectSearchHit = useCallback((hit: SessionSearchHit) => {
     if (!searchScope.enabled || !searchScope.allowedSessionIds?.has(hit.sessionId)) return;
@@ -487,11 +475,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (isMobile) product.setDrawerOpen(false);
   }, [hub.selectRemoteSession, isMobile, onOpenRemoteSession, product.setDrawerOpen]);
   const showDeviceTagOnRow = device === 'all' && deviceCount > 1;
-  const allVisibleSelected = visibleItems.length > 0 && selectedVisibleItems.length === visibleItems.length;
-  const toggleAllVisibleBatch = () => {
-    setBatchSelectedKeys(new Set(allVisibleSelected ? [] : visibleItems.map(sidebarEntryKey)));
-  };
-  const localSelectedCount = selectedVisibleItems.filter((item) => item.kind === 'local').length;
 
   return (
     <div className="ah-sb-panel">
@@ -614,13 +597,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           <button
             type="button"
             className={`ah-sb-batch-toggle${batchMode ? ' active' : ''}`}
-            disabled={displayedPool.length === 0 && !batchMode}
+            disabled={batchDeleting || (displayedPool.length === 0 && !batchMode)}
             title={isEn ? 'Batch archive, restore, or delete local sessions' : '批量归档、恢复或删除本地会话'}
-            onClick={() => {
-              triggerTactileFeedback('tick');
-              setBatchMode((prev) => !prev);
-              setBatchSelectedKeys(new Set());
-            }}
+            onClick={toggleBatchMode}
           >
             <IconCheckSquare size={12} />
             <span>{batchMode ? (isEn ? 'Done' : '完成') : (isEn ? 'Batch' : '批量')}</span>
@@ -632,10 +611,12 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             isEn={isEn}
             showArchived={showArchived}
             visibleCount={visibleItems.length}
-            selectedCount={selectedVisibleItems.length}
-            localSelectedCount={localSelectedCount}
-            remoteSelectedCount={selectedVisibleItems.length - localSelectedCount}
-            allVisibleSelected={allVisibleSelected}
+            selectedCount={batchSelection.selectedCount}
+            localSelectedCount={batchSelection.localSelectedCount}
+            remoteSelectedCount={batchSelection.remoteSelectedCount}
+            allVisibleSelected={batchSelection.allVisibleSelected}
+            selectedItems={batchSelection.selectedItems}
+            deleting={batchDeleting}
             onToggleSelectAll={toggleAllVisibleBatch}
             onApplyArchive={() => { void handleApplyBatchArchive(); }}
             onConfirmDelete={handleApplyBatchDelete}

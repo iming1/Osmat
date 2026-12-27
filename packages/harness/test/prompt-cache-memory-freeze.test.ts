@@ -153,9 +153,9 @@ describe('@osmat/harness — Epoch Memory & Runtime Snapshot Pinning in SessionP
     expect(turn2.prompt.configurationHash).toBe(turn1.prompt.configurationHash);
     expect(turn2.prompt.systemBlocks).toEqual(turn1.prompt.systemBlocks);
 
-    // Turn 3: checkout keyword flaps enabledGuards + Android hybrid-auto switches executionPlane -> still cache hit
+    // Turn 3: checkout keyword flaps enabledGuards while keeping executionPlane unchanged -> still cache hit
     const checkoutDecision = makeDecision('omo-guarded', 'Please review the checkout payment flow in repo');
-    checkoutDecision.executionPlane = initialPlane === 'phone-direct-api' ? 'cloud-hub' : 'phone-direct-api';
+    checkoutDecision.executionPlane = initialPlane;
     expect(checkoutDecision.enabledGuards).toContain('financial-checkout-fence');
     const turn3 = cache.getOrCompile(sessionId, {
       model: CLAUDE_MODEL,
@@ -198,6 +198,7 @@ describe('@osmat/harness — Epoch Memory & Runtime Snapshot Pinning in SessionP
     expect(turn4.prompt.cachePrefixPreserved).toBe(true);
 
     // Explicit invalidation (compaction / session reset) starts a new epoch with fresh live runtime snapshot & memory
+    checkoutDecision.executionPlane = initialPlane === 'phone-direct-api' ? 'cloud-hub' : 'phone-direct-api';
     expect(cache.invalidate(sessionId)).toBe(true);
     const turn5 = cache.getOrCompile(sessionId, {
       model: CLAUDE_MODEL,
@@ -250,12 +251,12 @@ describe('@osmat/harness — Epoch Memory & Runtime Snapshot Pinning in SessionP
     decision.enabledGuards.push('financial-checkout-fence');
     decision.executionPlane = 'cloud-hub';
 
-    // Force a mid-epoch recompile via startInstruction: frozen snapshots must stay unaffected by caller mutation
+    // Force a mid-epoch recompile via startInstruction: frozen memory/guards/host probes stay unaffected while executionPlane tracks decision
     const second = cache.getOrCompile('sess-clone', baseParams(1, 'recompile-trigger'));
     expect(second.fromCache).toBe(false);
     expect(second.prompt.systemBlocks[2]).not.toContain('IN_PLACE_MUTATED_FACT');
     expect(second.prompt.systemBlocks[2]).not.toContain('IN_PLACE_MUTATED_USER');
-    expect(second.prompt.systemBlocks[2]).toContain('executionPlane=phone-direct-api');
+    expect(second.prompt.systemBlocks[2]).toContain('executionPlane=cloud-hub');
     expect(second.prompt.systemBlocks[2]).toContain('activeGuards=none');
     expect(second.prompt.systemBlocks[2]).toContain('gitDirtyFiles=0');
 
@@ -314,7 +315,7 @@ describe('@osmat/harness — Epoch Memory & Runtime Snapshot Pinning in SessionP
 
     memoryStore.add('MEMORY.md', 'UNFROZEN_PREVIEW_LEAK');
     const driftedDecision = makeDecision('pi-sovereign', 'checkout payment');
-    driftedDecision.executionPlane = 'cloud-hub';
+    driftedDecision.executionPlane = 'phone-direct-api';
     const driftedParams = {
       model: CLAUDE_MODEL,
       decision: driftedDecision,
@@ -415,7 +416,7 @@ describe('@osmat/harness — Epoch Memory & Runtime Snapshot Pinning in SessionP
     });
 
     const turn2Decision = makeDecision('omo-guarded', 'Review checkout payment code');
-    turn2Decision.executionPlane = 'cloud-hub';
+    turn2Decision.executionPlane = 'phone-direct-api';
     expect(turn2Decision.enabledGuards).toContain('financial-checkout-fence');
 
     const turn2Prompt = cache.getOrCompile(sessionId, {
@@ -654,7 +655,7 @@ describe('@osmat/harness — Epoch Memory & Runtime Snapshot Pinning in SessionP
     });
     expect(preview.fromCache).toBe(false);
     expect(preview.prompt.systemBlocks[2]).toContain('platform=windows');
-    expect(preview.prompt.systemBlocks[2]).toContain('executionPlane=phone-direct-api');
+    expect(preview.prompt.systemBlocks[2]).toContain(`executionPlane=${decision.executionPlane}`);
     expect(preview.prompt.systemBlocks[2]).toContain('gitDirtyFiles=1');
     expect(preview.prompt.systemBlocks[2]).toContain('desktopDriverAvailable=true');
     expect(preview.prompt.systemBlocks[2]).toContain('adbDevicesCount=2');

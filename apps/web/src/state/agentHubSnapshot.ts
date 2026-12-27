@@ -1,4 +1,14 @@
-import { fetchRemoteSessionsSnapshot, retainMissingSessions, type RemoteSessionsSnapshot } from '../lib/agenthubRemoteClient';
+import {
+  fetchRemoteSessionsSnapshot,
+  parseRemoteSessionsSnapshotData,
+  retainMissingSessions,
+  type RemoteSessionsSnapshot,
+} from '../lib/agenthubRemoteClient';
+import {
+  consumeGatewaySessionsPreload,
+  getGatewaySessionsPreloadRateLimit,
+  hasMatchingGatewaySessionsPreload,
+} from '../lib/gatewayBootPreload';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { localPageUrl } from '../utils/externalLinks';
 import { isAndroidLoopbackHostRuntime } from './productAndroidBridge';
@@ -42,12 +52,56 @@ function applyRetainedSnapshot(
   };
 }
 
+function buildPreloadRateLimitSnapshot(
+  current: SessionList,
+  info: { retryAfterMs?: number; errorCode?: string; errorMessage?: string },
+): Snapshot {
+  const base: Snapshot = {
+    configured: true,
+    cursor: 0,
+    runners: [],
+    sessions: [],
+    error: info.errorMessage ?? info.errorCode ?? 'HTTP_429',
+    gateway: {
+      state: 'unavailable',
+      status: 429,
+      error: info.errorCode ?? 'HTTP_429',
+      ...(info.errorMessage ? { message: info.errorMessage } : {}),
+      ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
+    },
+  };
+  const offline = retainMissingSessions(base, current, 'unavailable');
+  return applyRetainedSnapshot(base, offline);
+}
+
 export async function readSessionSnapshots(
   signal: AbortSignal,
   localFirst: boolean,
   current: () => SessionList,
   apply: (snapshot: Snapshot) => void,
+  platformTenantScope?: string,
 ) {
+  // Adopt a single-flight gateway boot preload once when the verified tenant scope matches.
+  if (!localFirst && platformTenantScope) {
+    if (hasMatchingGatewaySessionsPreload(platformTenantScope)) {
+      const preloaded = await consumeGatewaySessionsPreload(platformTenantScope, signal);
+      if (signal.aborted) return;
+      if (preloaded?.ok && preloaded.data) {
+        const parsed = parseRemoteSessionsSnapshotData(preloaded.data);
+        apply(parsed.gateway ? applyRetainedSnapshot(parsed, retainMissingSessions(parsed, current(), parsed.gateway.state)) : parsed);
+        return;
+      }
+      if (preloaded && !preloaded.ok && preloaded.status === 429) {
+        apply(buildPreloadRateLimitSnapshot(current(), preloaded));
+        return;
+      }
+    }
+    const activeRateLimit = getGatewaySessionsPreloadRateLimit(platformTenantScope);
+    if (activeRateLimit) {
+      apply(buildPreloadRateLimitSnapshot(current(), activeRateLimit));
+      return;
+    }
+  }
   // The Hub may be an older version that ignores the local query. Only a marked
   // local response can be applied early, and it must never replace a completed read.
   let finished = false;
@@ -86,6 +140,7 @@ export function createSnapshotRequestRunner(getEpoch: () => number) {
       current: () => SessionList,
       apply: (snapshot: Snapshot) => void,
       onDone?: () => void,
+      platformTenantScope?: string,
     ) {
       active?.abort();
       const request = new AbortController();
@@ -95,7 +150,7 @@ export function createSnapshotRequestRunner(getEpoch: () => number) {
       try {
         await readSessionSnapshots(request.signal, localFirst, current, (snap) => {
           if (isCurrent()) apply(snap);
-        });
+        }, platformTenantScope);
       } finally {
         if (active === request) active = null;
         if (isCurrent()) onDone?.();

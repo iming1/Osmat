@@ -121,7 +121,12 @@ where
     FWake: FnOnce(),
     FRefresh: FnOnce() -> OsmatRunnerStatus,
 {
-    if !try_disarm_watchdog_for_stop(&current.state, stop_requested, watchdog_armed) {
+    if !try_disarm_watchdog_for_stop(
+        &current.state,
+        current.host_not_running && !current.managed_by_osmat,
+        stop_requested,
+        watchdog_armed,
+    ) {
         let msg = "当前运行的是外部独立启动的 Runner，Osmat 不会强行终止非自身托管进程".to_string();
         set_last_error(Some(msg.clone()));
         return RunnerActionOutcome {
@@ -186,4 +191,58 @@ pub(crate) fn apply_runner_launch_env_hygiene(
             cmd.env("NODE_BINARY", node);
         }
     }
+}
+
+pub(crate) enum StartReapResolution {
+    ReadyToSpawn(OsmatRunnerStatus, bool),
+    ShortCircuit(RunnerActionOutcome),
+}
+
+/// Guards automatic start (`clear_stop == false`) from reaping a live managed child or its job
+/// cage, reaps stale managed state when permitted, and re-checks for `external_running` after
+/// re-probing so no duplicate runner is spawned.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_start_reap_or_reuse<C, FProbe, FArmLive, FReuseExt>(
+    clear_stop: bool,
+    child_slot: &Mutex<Option<Child>>,
+    cage_slot: &Mutex<Option<C>>,
+    current: OsmatRunnerStatus,
+    port_conflict: bool,
+    re_probe: FProbe,
+    arm_and_wake_live: FArmLive,
+    reuse_external: FReuseExt,
+) -> StartReapResolution
+where
+    C: ReapableJobCage,
+    FProbe: FnOnce() -> (OsmatRunnerStatus, bool),
+    FArmLive: FnOnce(bool),
+    FReuseExt: FnOnce(OsmatRunnerStatus) -> RunnerActionOutcome,
+{
+    if current.state == "external_running" {
+        return StartReapResolution::ShortCircuit(reuse_external(current));
+    }
+    if !clear_stop
+        && (current.managed_by_osmat
+            || poll_managed_child_or_reap_cage(child_slot, cage_slot).is_some())
+    {
+        arm_and_wake_live(current.binary_found);
+        return StartReapResolution::ShortCircuit(RunnerActionOutcome {
+            ok: true,
+            status: current,
+            message: "检测到 Osmat 托管的 osmat-runner 进程仍在存活，已交由看门狗继续监测"
+                .to_string(),
+            error: None,
+        });
+    }
+    let (current, port_conflict) = reap_stale_runner_before_port_conflict(
+        child_slot,
+        cage_slot,
+        current,
+        port_conflict,
+        re_probe,
+    );
+    if current.state == "external_running" {
+        return StartReapResolution::ShortCircuit(reuse_external(current));
+    }
+    StartReapResolution::ReadyToSpawn(current, port_conflict)
 }

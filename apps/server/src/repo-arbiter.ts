@@ -24,7 +24,7 @@ import {
   normalizeCollabGlob,
   normalizeCollabRelPath,
 } from '@osmat/harness';
-import { openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
+import { closeSqliteWithWalTruncate, openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
 import {
   defaultIsPidAlive,
   ensureCollabSchema,
@@ -41,6 +41,7 @@ import {
   rowToLease,
   rowToLedgerEntry,
   rowToResourceLock,
+  runInImmediateTransaction,
   trimRepoChangeLedger,
   type RepoIdentity,
 } from './repo-arbiter-schema.js';
@@ -143,7 +144,7 @@ export class RepoArbiter {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.db.close(); } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db);
   }
 
   async withRepoPathLock<T>(
@@ -217,12 +218,8 @@ export class RepoArbiter {
   }
 
   acquireLease(input: AcquireLeaseInput): AcquireLeaseOutcome {
-    this.pruneExpired();
     const cleanRunId = input.runId.trim();
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
     const ttlMs = Math.max(10_000, Math.min(input.ttlMs ?? DEFAULT_LEASE_TTL_MS, 24 * 60 * 60 * 1000));
-    const expiresAt = new Date(nowMs + ttlMs).toISOString();
     const scope: WriteScopeSpec = input.writeScope ?? {
       allowGlobs: input.mode === 'readonly' ? [] : ['**'],
     };
@@ -238,77 +235,86 @@ export class RepoArbiter {
 
     const isImplicit = input.mode === 'scoped_shared' && input.implicit === true;
     const targetWorkspacePath = normalizeWorkspacePath(input.workspacePath);
-    if (input.mode === 'scoped_shared' && !input.force && !isImplicit) {
-      const siblingShared = listExplicitScopedSiblingsOnWorkspace(
-        this.listActiveLeasesRaw(input.repoKey),
-        cleanRunId,
-        targetWorkspacePath,
-      );
-      const conflicts = siblingShared.filter((l) => doWriteScopesOverlap(l.writeScope, scope));
-      if (conflicts.length > 0) {
-        return {
-          ok: false,
-          code: 'LEASE_SCOPE_OVERLAP',
-          reason: `Requested writeScope overlaps ${conflicts.length} active shared-tree lease(s): ${conflicts.map((c) => `${c.agentLabel}(${c.taskTitle})`).join(', ')}. Use an isolated worktree slot or claim disjoint paths.`,
-          conflictingLeases: conflicts,
-        };
-      }
-    }
-
-    const existingRow = this.stmt('SELECT created_at FROM write_leases WHERE run_id = ?').get(cleanRunId);
     const leaseId = `lease_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const createdAt = typeof existingRow?.created_at === 'string' ? existingRow.created_at : nowIso;
     const taskTitle = input.taskTitle.trim().slice(0, 140) || 'Osmat Task';
     const intentSummary = (input.intentSummary ?? taskTitle).trim().slice(0, 320);
     const ownerPid = input.ownerPid !== undefined ? input.ownerPid : this.ownerPid;
     const ownerInstanceId = input.ownerInstanceId !== undefined ? input.ownerInstanceId : null;
+    const agentLabel = input.agentLabel.trim() || 'osmat';
+    const scopeJson = JSON.stringify(scope);
 
-    this.stmt(`
-      INSERT INTO write_leases (
-        run_id, lease_id, session_id, repo_key, workspace_path, slot_id, mode, is_implicit,
-        agent_label, task_title, intent_summary, write_scope_json, created_at, updated_at, expires_at,
-        owner_pid, owner_instance_id, heartbeat_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(run_id) DO UPDATE SET
-        lease_id = excluded.lease_id,
-        session_id = excluded.session_id,
-        repo_key = excluded.repo_key,
-        workspace_path = excluded.workspace_path,
-        slot_id = excluded.slot_id,
-        mode = excluded.mode,
-        is_implicit = excluded.is_implicit,
-        agent_label = excluded.agent_label,
-        task_title = excluded.task_title,
-        intent_summary = excluded.intent_summary,
-        write_scope_json = excluded.write_scope_json,
-        updated_at = excluded.updated_at,
-        expires_at = excluded.expires_at,
-        owner_pid = excluded.owner_pid,
-        owner_instance_id = excluded.owner_instance_id,
-        heartbeat_at = excluded.heartbeat_at
-    `).run(
-      cleanRunId,
-      leaseId,
-      input.sessionId ?? null,
-      input.repoKey,
-      input.workspacePath,
-      cleanSlotId ?? null,
-      input.mode,
-      isImplicit ? 1 : 0,
-      input.agentLabel.trim() || 'osmat',
-      taskTitle,
-      intentSummary,
-      JSON.stringify(scope),
-      createdAt,
-      nowIso,
-      expiresAt,
-      ownerPid,
-      ownerInstanceId,
-      nowIso,
-    );
+    return runInImmediateTransaction(this.db, () => {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + ttlMs).toISOString();
+      this.pruneExpired(nowIso);
+      if (input.mode === 'scoped_shared' && !input.force && !isImplicit) {
+        const siblingShared = listExplicitScopedSiblingsOnWorkspace(
+          this.listActiveLeasesRaw(input.repoKey),
+          cleanRunId,
+          targetWorkspacePath,
+        );
+        const conflicts = siblingShared.filter((l) => doWriteScopesOverlap(l.writeScope, scope));
+        if (conflicts.length > 0) {
+          return {
+            ok: false,
+            code: 'LEASE_SCOPE_OVERLAP',
+            reason: `Requested writeScope overlaps ${conflicts.length} active shared-tree lease(s): ${conflicts.map((c) => `${c.agentLabel}(${c.taskTitle})`).join(', ')}. Use an isolated worktree slot or claim disjoint paths.`,
+            conflictingLeases: conflicts,
+          };
+        }
+      }
 
-    const row = this.stmt('SELECT * FROM write_leases WHERE run_id = ?').get(cleanRunId)!;
-    return { ok: true, lease: rowToLease(row) };
+      const existingRow = this.stmt('SELECT created_at FROM write_leases WHERE run_id = ?').get(cleanRunId);
+      const createdAt = typeof existingRow?.created_at === 'string' ? existingRow.created_at : nowIso;
+
+      this.stmt(`
+        INSERT INTO write_leases (
+          run_id, lease_id, session_id, repo_key, workspace_path, slot_id, mode, is_implicit,
+          agent_label, task_title, intent_summary, write_scope_json, created_at, updated_at, expires_at,
+          owner_pid, owner_instance_id, heartbeat_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id) DO UPDATE SET
+          lease_id = excluded.lease_id,
+          session_id = excluded.session_id,
+          repo_key = excluded.repo_key,
+          workspace_path = excluded.workspace_path,
+          slot_id = excluded.slot_id,
+          mode = excluded.mode,
+          is_implicit = excluded.is_implicit,
+          agent_label = excluded.agent_label,
+          task_title = excluded.task_title,
+          intent_summary = excluded.intent_summary,
+          write_scope_json = excluded.write_scope_json,
+          updated_at = excluded.updated_at,
+          expires_at = excluded.expires_at,
+          owner_pid = excluded.owner_pid,
+          owner_instance_id = excluded.owner_instance_id,
+          heartbeat_at = excluded.heartbeat_at
+      `).run(
+        cleanRunId,
+        leaseId,
+        input.sessionId ?? null,
+        input.repoKey,
+        input.workspacePath,
+        cleanSlotId ?? null,
+        input.mode,
+        isImplicit ? 1 : 0,
+        agentLabel,
+        taskTitle,
+        intentSummary,
+        scopeJson,
+        createdAt,
+        nowIso,
+        expiresAt,
+        ownerPid,
+        ownerInstanceId,
+        nowIso,
+      );
+
+      const row = this.stmt('SELECT * FROM write_leases WHERE run_id = ?').get(cleanRunId)!;
+      return { ok: true, lease: rowToLease(row) };
+    });
   }
 
   renewLease(runId: string, expectedLeaseId?: string, ttlMs?: number): CollabWriteLease | null {
@@ -679,56 +685,59 @@ export class RepoArbiter {
     ownerPid?: number | null;
     ownerInstanceId?: string | null;
   }): { ok: boolean; lock?: ResourceLockLease; holder?: ResourceLockLease; code?: 'RESOURCE_LOCKED'; reason?: string } {
-    this.pruneExpired();
     const resName = params.resourceName.trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').slice(0, 64);
     if (!resName) {
       return { ok: false, code: 'RESOURCE_LOCKED', reason: 'resourceName is required.' };
     }
     const lockKey = `${params.repoKey}::${resName}`;
-    const existingRow = this.stmt('SELECT * FROM resource_locks WHERE lock_key = ?').get(lockKey);
-    if (existingRow) {
-      const existing = rowToResourceLock(existingRow);
-      if (existing.holderRunId !== params.holderRunId) {
-        return {
-          ok: false,
-          code: 'RESOURCE_LOCKED',
-          holder: existing,
-          reason: `Resource "${resName}" is currently held by ${existing.holderLabel} (${existing.holderRunId}) until ${existing.expiresAt}.`,
-        };
-      }
-    }
-    const nowMs = Date.now();
     const ttlMs = Math.max(5_000, Math.min(params.ttlMs ?? DEFAULT_RESOURCE_TTL_MS, 60 * 60 * 1000));
-    const acquiredAt = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + ttlMs).toISOString();
     const holderLabel = params.holderLabel?.trim() || params.holderRunId;
     const ownerPid = params.ownerPid !== undefined ? params.ownerPid : this.ownerPid;
-    let ownerInstanceId: string | null = params.ownerInstanceId ?? null;
-    if (params.ownerInstanceId === undefined) {
-      const holderLease = this.stmt('SELECT owner_instance_id FROM write_leases WHERE run_id = ?').get(params.holderRunId);
-      ownerInstanceId = typeof holderLease?.owner_instance_id === 'string' && holderLease.owner_instance_id
-        ? holderLease.owner_instance_id
-        : null;
-    }
-    this.stmt(`
-      INSERT INTO resource_locks (
-        lock_key, repo_key, resource_name, holder_run_id, holder_label, acquired_at, expires_at,
-        owner_pid, owner_instance_id, heartbeat_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(lock_key) DO UPDATE SET
-        holder_run_id = excluded.holder_run_id,
-        holder_label = excluded.holder_label,
-        acquired_at = excluded.acquired_at,
-        expires_at = excluded.expires_at,
-        owner_pid = excluded.owner_pid,
-        owner_instance_id = excluded.owner_instance_id,
-        heartbeat_at = excluded.heartbeat_at
-    `).run(lockKey, params.repoKey, resName, params.holderRunId, holderLabel, acquiredAt, expiresAt, ownerPid, ownerInstanceId, acquiredAt);
-    return {
-      ok: true,
-      lock: { lockKey, repoKey: params.repoKey, resourceName: resName, holderRunId: params.holderRunId, holderLabel, acquiredAt, expiresAt },
-    };
+
+    return runInImmediateTransaction(this.db, () => {
+      const nowMs = Date.now();
+      const acquiredAt = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + ttlMs).toISOString();
+      this.pruneExpired(acquiredAt);
+      const existingRow = this.stmt('SELECT * FROM resource_locks WHERE lock_key = ?').get(lockKey);
+      if (existingRow) {
+        const existing = rowToResourceLock(existingRow);
+        if (existing.holderRunId !== params.holderRunId) {
+          return {
+            ok: false,
+            code: 'RESOURCE_LOCKED',
+            holder: existing,
+            reason: `Resource "${resName}" is currently held by ${existing.holderLabel} (${existing.holderRunId}) until ${existing.expiresAt}.`,
+          };
+        }
+      }
+      let ownerInstanceId: string | null = params.ownerInstanceId ?? null;
+      if (params.ownerInstanceId === undefined) {
+        const holderLease = this.stmt('SELECT owner_instance_id FROM write_leases WHERE run_id = ?').get(params.holderRunId);
+        ownerInstanceId = typeof holderLease?.owner_instance_id === 'string' && holderLease.owner_instance_id
+          ? holderLease.owner_instance_id
+          : null;
+      }
+      this.stmt(`
+        INSERT INTO resource_locks (
+          lock_key, repo_key, resource_name, holder_run_id, holder_label, acquired_at, expires_at,
+          owner_pid, owner_instance_id, heartbeat_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(lock_key) DO UPDATE SET
+          holder_run_id = excluded.holder_run_id,
+          holder_label = excluded.holder_label,
+          acquired_at = excluded.acquired_at,
+          expires_at = excluded.expires_at,
+          owner_pid = excluded.owner_pid,
+          owner_instance_id = excluded.owner_instance_id,
+          heartbeat_at = excluded.heartbeat_at
+      `).run(lockKey, params.repoKey, resName, params.holderRunId, holderLabel, acquiredAt, expiresAt, ownerPid, ownerInstanceId, acquiredAt);
+      return {
+        ok: true,
+        lock: { lockKey, repoKey: params.repoKey, resourceName: resName, holderRunId: params.holderRunId, holderLabel, acquiredAt, expiresAt },
+      };
+    });
   }
 
   renewResourceLock(params: {

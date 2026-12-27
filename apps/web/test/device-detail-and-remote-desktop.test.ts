@@ -673,11 +673,11 @@ describe('Zero-Config Runner-Tunneled Remote Control & Device Detail Sheet', () 
   });
 
   it('backs off static idle polls progressively and reports accurate 0fps HUD when unchanged', () => {
-    expect(computeIdleBackoffMs(1)).toBe(340);
-    expect(computeIdleBackoffMs(2)).toBe(600);
-    expect(computeIdleBackoffMs(3)).toBe(1200);
-    expect(computeIdleBackoffMs(4)).toBe(2000);
-    expect(computeIdleBackoffMs(10)).toBe(2000);
+    expect(computeIdleBackoffMs(1)).toBe(1500);
+    expect(computeIdleBackoffMs(2)).toBe(2500);
+    expect(computeIdleBackoffMs(3)).toBe(3000);
+    expect(computeIdleBackoffMs(4)).toBe(3000);
+    expect(computeIdleBackoffMs(10)).toBe(3000);
 
     let state = pruneAndComputeHudFps([], 1000, true);
     expect(state.fps).toBe(1);
