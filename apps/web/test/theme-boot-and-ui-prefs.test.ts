@@ -517,6 +517,14 @@ describe('theme-boot.js vs applyUiPrefsToDom parity contract', () => {
         },
       },
       {
+        name: 'default wallpaper uses dark ink at the high veil threshold on first paint',
+        theme: 'light',
+        raw: {
+          surfaceStyle: 'acrylic',
+          background: { mode: 'default', glassSchemaVer: 7, glassAlpha: 0.2, veilPct: 35 },
+        },
+      },
+      {
         name: 'pureBlack stays true when background mode is none',
         theme: 'dark',
         raw: {
