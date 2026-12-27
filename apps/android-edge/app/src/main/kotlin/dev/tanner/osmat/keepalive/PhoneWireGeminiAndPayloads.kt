@@ -290,7 +290,10 @@ internal object PhoneWireGeminiAndPayloads {
                     i++
                 }
                 is PhoneDirectWireClient.AgentMessage.Assistant -> {
-                    val validThinking = msg.thinkingBlocks.filter { it.redactedData.isNotEmpty() || it.signature.isNotEmpty() }
+                    val validThinking = msg.thinkingBlocks.filter {
+                        it.reasoningDetail == null && it.reasoningDetailOrigin.isBlank() &&
+                            (it.redactedData.isNotEmpty() || it.signature.isNotEmpty())
+                    }
                     if (msg.toolCalls.isNotEmpty() || validThinking.isNotEmpty()) {
                         val blocks = ArrayList<JsonObject>(validThinking.size + msg.toolCalls.size + 1)
                         for (tb in validThinking) {
@@ -531,6 +534,8 @@ internal object PhoneWireGeminiAndPayloads {
                                     if (allowReasoningContent && (reasoning.isNotEmpty() || requireReasoningContent)) {
                                         put("reasoning_content", reasoning)
                                     }
+                                    val reasoningDetails = PhoneWireOpenRouterReasoning.selectForReplay(msg.thinkingBlocks, req.baseUrl)
+                                    if (reasoningDetails.isNotEmpty()) put("reasoning_details", JsonArray(reasoningDetails))
                                     put("tool_calls", buildJsonArray {
                                         msg.toolCalls.forEach { tc ->
                                             add(buildJsonObject {
@@ -645,7 +650,7 @@ internal object PhoneWireGeminiAndPayloads {
                     val parts = ArrayList<JsonObject>(msg.thinkingBlocks.size + msg.toolCalls.size + 1)
                     val trailingTextSigs = ArrayDeque<String>()
                     msg.thinkingBlocks.forEach { tb ->
-                        if (tb.redactedData.isEmpty() && tb.signature.isNotBlank()) {
+                        if (tb.reasoningDetail == null && tb.redactedData.isEmpty() && tb.signature.isNotBlank()) {
                             if (tb.thinking.isNotEmpty()) {
                                 parts.add(buildJsonObject {
                                     put("thought", true)
