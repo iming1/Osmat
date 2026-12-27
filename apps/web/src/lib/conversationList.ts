@@ -5,7 +5,7 @@ import {
   type AgentHubSidebarItem,
 } from './agenthubSessionTree';
 import { subItemMatchesQuery } from './agenthubSubagentTree';
-import { canonicalPathKey, normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
+import { normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
 
 export const LOCAL_DEVICE = 'local:';
 
@@ -39,7 +39,8 @@ export function groupClusterTasks(items: readonly Conversation[]): (Conversation
       entries.push(item);
       continue;
     }
-    const key = JSON.stringify(['cluster', item.runnerId, canonicalPathKey(normalizedPath)]);
+    const pathKey = /^[A-Za-z]:\//.test(normalizedPath) ? normalizedPath.toLowerCase() : normalizedPath;
+    const key = JSON.stringify(['cluster', item.runnerId, pathKey]);
     const group = groups.get(key);
     if (group) group.members.push(item);
     else {

@@ -176,6 +176,9 @@ describe('Antigravity cluster path folding, location metadata, and search-clear 
       candidates: [
         { ...candidate, provider: 'antigravity', providerSessionId: 'p1', title: 'Cluster: Lint', workspacePath: '/Workspace/Osmat', executionState: 'idle', desktopActive: false },
         { ...candidate, provider: 'antigravity', providerSessionId: 'p2', title: 'Cluster: Docs', workspacePath: '/workspace/osmat', executionState: 'idle', desktopActive: false },
+        { ...candidate, provider: 'antigravity', providerSessionId: 'h1', title: 'Cluster: Home Upper A', workspacePath: '~/Repo', executionState: 'idle', desktopActive: false },
+        { ...candidate, provider: 'antigravity', providerSessionId: 'h2', title: 'Cluster: Home Upper B', workspacePath: '~/Repo/', executionState: 'idle', desktopActive: false },
+        { ...candidate, provider: 'antigravity', providerSessionId: 'h3', title: 'Cluster: Home Lower', workspacePath: '~/repo', executionState: 'idle', desktopActive: false },
       ],
     };
     const winBound = enrichSessionsWithRunners(
@@ -190,9 +193,16 @@ describe('Antigravity cluster path folding, location metadata, and search-clear 
     expect(winCluster!.key).toBe(JSON.stringify(['cluster', 'win-pc', 'd:/workspace/osmat']));
     expect(winCluster!.members.map(m => m.providerSessionId).sort()).toEqual(['w1', 'w2', 'w3']);
 
-    // `./` normalizes to `.` and is not grouped; POSIX `/Workspace/Osmat` vs `/workspace/osmat` stay ungrouped
-    expect(entries.filter(e => e.kind === 'cluster')).toHaveLength(1);
-    expect(entries.filter(e => e.kind !== 'cluster' && e.runnerId === 'mac-pc')).toHaveLength(2);
+    // POSIX `~/Repo` + `~/Repo/` group together with original case, while `~/repo` stays separate
+    const homeCluster = entries.find((e): e is ClusterGroup => e.kind === 'cluster' && e.members[0]?.runnerId === 'mac-pc');
+    expect(homeCluster).toBeDefined();
+    expect(homeCluster!.key).toBe(JSON.stringify(['cluster', 'mac-pc', '~/Repo']));
+    expect(homeCluster!.members.map(m => m.providerSessionId).sort()).toEqual(['h1', 'h2']);
+
+    // `./` normalizes to `.` and is not grouped; POSIX absolute & `~/` paths preserve case sensitivity
+    expect(entries.filter(e => e.kind === 'cluster')).toHaveLength(2);
+    const posixSingles = entries.filter(e => e.kind !== 'cluster' && e.runnerId === 'mac-pc');
+    expect(posixSingles.map(e => e.providerSessionId).sort()).toEqual(['h3', 'p1', 'p2']);
     expect(entries.some(e => e.kind !== 'cluster' && e.providerSessionId === 'dot')).toBe(true);
   });
 
