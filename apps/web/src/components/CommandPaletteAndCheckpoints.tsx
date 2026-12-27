@@ -41,6 +41,7 @@ import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 
 export type PaletteGroupKey = 'remote' | 'pages' | 'actions' | 'sessions' | 'messages' | 'skills';
 export type PaletteCapBucket = 'remoteSessions' | 'localSessions';
+type PaletteMessageSearchState = 'idle' | 'loading' | 'success' | 'error';
 
 export const PALETTE_GROUP_ORDER: readonly PaletteGroupKey[] = ['remote', 'pages', 'actions', 'sessions', 'messages', 'skills'];
 export const MAX_REMOTE_SESSION_RESULTS = 8;
@@ -131,6 +132,9 @@ export function CommandPaletteModal({
   const [query, setQuery] = useState<string>('');
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [messageHits, setMessageHits] = useState<SessionSearchHit[]>([]);
+  const [messageSearchState, setMessageSearchState] = useState<PaletteMessageSearchState>('idle');
+  const [searchRetryNonce, setSearchRetryNonce] = useState<number>(0);
+  const cleanQuery = query.trim();
 
   useNativeModalDialog(dialogRef, store.commandPaletteOpen, () => store.setCommandPaletteOpen(false), {
     resetReturnValue: true,
@@ -139,38 +143,65 @@ export function CommandPaletteModal({
   useEffect(() => {
     if (!store.commandPaletteOpen) {
       setMessageHits([]);
+      setMessageSearchState('idle');
       return;
     }
     setQuery('');
     setActiveIdx(0);
     setMessageHits([]);
+    setMessageSearchState('idle');
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [store.commandPaletteOpen]);
 
   useEffect(() => {
-    const clean = query.trim();
-    if (!store.commandPaletteOpen || clean.length < 2 || !supportsCrossSessionSearch(store.connectionMode)) {
+    if (!store.commandPaletteOpen || cleanQuery.length < 2 || !supportsCrossSessionSearch(store.connectionMode)) {
       setMessageHits([]);
+      setMessageSearchState('idle');
       return;
     }
+    setMessageSearchState('loading');
+    setMessageHits([]);
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => {
       void searchProductSessions({
-        query: clean,
+        query: cleanQuery,
         limit: DEFAULT_SESSION_SEARCH_LIMIT,
         offset: 0,
         connectionMode: store.connectionMode,
         signal: ctrl.signal,
       }).then((res) => {
         if (ctrl.signal.aborted || res.aborted) return;
-        setMessageHits(res.ok ? res.hits : []);
+        if (res.ok) {
+          setMessageHits(res.hits);
+          setMessageSearchState('success');
+        } else {
+          setMessageHits([]);
+          setMessageSearchState('error');
+        }
       });
     }, CMDK_SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [query, store.commandPaletteOpen, store.connectionMode]);
+  }, [cleanQuery, store.commandPaletteOpen, store.connectionMode, searchRetryNonce]);
+
+  const handleQueryChange = (nextQuery: string) => {
+    const nextClean = nextQuery.trim();
+    setQuery(nextQuery);
+    if (nextClean === cleanQuery) return;
+    setMessageHits([]);
+    if (store.commandPaletteOpen && nextClean.length >= 2 && supportsCrossSessionSearch(store.connectionMode)) {
+      setMessageSearchState('loading');
+    } else {
+      setMessageSearchState('idle');
+    }
+  };
+
+  const handleRetryMessageSearch = () => {
+    setMessageSearchState('loading');
+    setSearchRetryNonce((n) => n + 1);
+  };
 
   const resolvedTheme = resolveOsmatTheme(themeMode);
   const isPlatformGateway = store.connectionMode === 'platform-gateway';
@@ -473,7 +504,7 @@ export function CommandPaletteModal({
           aria-label={t.cmdkSearchAria}
           {...combobox.comboboxProps}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => handleQueryChange(e.target.value)}
           onCompositionEnd={(e) => { lastCompEndRef.current = e.timeStamp; }}
           onKeyDown={handleInputKeyDown}
         />
@@ -483,54 +514,81 @@ export function CommandPaletteModal({
       </div>
 
       {filtered.length > 0 ? (
-        <div ref={listRef} id={combobox.listboxId} className="cmdk-list" role="listbox" aria-label={t.cmdkResultsAria}>
-          {groupedFiltered.map((group) => (
-            <div key={group.labelId} role="group" aria-labelledby={group.labelId} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div id={group.labelId} className="cmdk-group-label" role="presentation">{groupLabels[group.key]}</div>
-              {group.items.map(({ item, idx }) => (
-                <button
-                  key={item.id}
-                  id={combobox.getOptionId(idx)}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === safeActiveIdx}
-                  data-cmdk-idx={idx}
-                  className={`cmdk-item${item.snippet ? ' cmdk-item-with-snippet' : ''}`}
-                  data-active={idx === safeActiveIdx ? 'true' : 'false'}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={item.run}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: item.snippet ? 'flex-start' : 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                    {item.group === 'remote' ? <IconMonitor size={14} />
-                    : item.group === 'messages' ? <IconChat size={14} />
-                    : item.group === 'pages' ? (
-                      item.id === 'nav-prompts' ? <IconSpark size={14} /> : item.id === 'nav-devices' ? <IconPhone size={14} /> : <IconChat size={14} />
-                    ) : item.group === 'skills' ? <IconSpark size={14} />
-                    : item.id === 'act-theme' ? (resolvedTheme === 'dark' ? <IconSun size={14} /> : <IconMoon size={14} />)
-                    : item.id === 'act-settings' ? <IconSliders size={14} />
-                    : item.id === 'act-shortcuts' ? <IconKeyboard size={14} />
-                    : item.id === 'act-refresh' ? <IconRefresh size={14} />
-                    : item.id === 'act-export' ? <IconDownload size={14} />
-                    : item.id === 'act-checkpoints' ? <IconLayers size={14} />
-                    : <IconPlus size={14} />}
-                    {item.snippet ? (
-                      <span className="cmdk-item-text-col">
-                        <span className="cmdk-item-title">{item.label}</span>
-                        <span className="cmdk-item-snippet">{highlightMatch(item.snippet, query)}</span>
-                      </span>
-                    ) : (
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
-                    )}
-                  </span>
-                  {item.badge ? <span className="pill tabular">{item.badge}</span> : null}
-                </button>
-              ))}
+        <>
+          <div ref={listRef} id={combobox.listboxId} className="cmdk-list" role="listbox" aria-label={t.cmdkResultsAria}>
+            {groupedFiltered.map((group) => (
+              <div key={group.labelId} role="group" aria-labelledby={group.labelId} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <div id={group.labelId} className="cmdk-group-label" role="presentation">{groupLabels[group.key]}</div>
+                {group.items.map(({ item, idx }) => (
+                  <button
+                    key={item.id}
+                    id={combobox.getOptionId(idx)}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === safeActiveIdx}
+                    data-cmdk-idx={idx}
+                    className={`cmdk-item${item.snippet ? ' cmdk-item-with-snippet' : ''}`}
+                    data-active={idx === safeActiveIdx ? 'true' : 'false'}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={item.run}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: item.snippet ? 'flex-start' : 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                      {item.group === 'remote' ? <IconMonitor size={14} />
+                      : item.group === 'messages' ? <IconChat size={14} />
+                      : item.group === 'pages' ? (
+                        item.id === 'nav-prompts' ? <IconSpark size={14} /> : item.id === 'nav-devices' ? <IconPhone size={14} /> : <IconChat size={14} />
+                      ) : item.group === 'skills' ? <IconSpark size={14} />
+                      : item.id === 'act-theme' ? (resolvedTheme === 'dark' ? <IconSun size={14} /> : <IconMoon size={14} />)
+                      : item.id === 'act-settings' ? <IconSliders size={14} />
+                      : item.id === 'act-shortcuts' ? <IconKeyboard size={14} />
+                      : item.id === 'act-refresh' ? <IconRefresh size={14} />
+                      : item.id === 'act-export' ? <IconDownload size={14} />
+                      : item.id === 'act-checkpoints' ? <IconLayers size={14} />
+                      : <IconPlus size={14} />}
+                      {item.snippet ? (
+                        <span className="cmdk-item-text-col">
+                          <span className="cmdk-item-title">{item.label}</span>
+                          <span className="cmdk-item-snippet">{highlightMatch(item.snippet, query)}</span>
+                        </span>
+                      ) : (
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+                      )}
+                    </span>
+                    {item.badge ? <span className="pill tabular">{item.badge}</span> : null}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          {messageSearchState === 'loading' ? (
+            <div className="cmdk-search-footer" role="status">
+              <span className="remote-session-shimmer-label">{t.cmdkSearchLoading}</span>
             </div>
-          ))}
-        </div>
+          ) : messageSearchState === 'error' ? (
+            <div className="cmdk-search-footer cmdk-search-footer-error" role="status">
+              <span>{t.cmdkSearchError}</span>
+              <button type="button" className="btn btn-compact btn-subtle cmdk-search-retry" onClick={handleRetryMessageSearch}>
+                {t.cmdkSearchRetry}
+              </button>
+            </div>
+          ) : null}
+        </>
       ) : (
         <div className="cmdk-list">
-          <div className="muted-text" role="status" style={{ padding: '24px 14px', textAlign: 'center' }}>{t.cmdkEmptyResult(query)}</div>
+          {messageSearchState === 'loading' ? (
+            <div className="cmdk-search-status" role="status">
+              <span className="remote-session-shimmer-label">{t.cmdkSearchLoading}</span>
+            </div>
+          ) : messageSearchState === 'error' ? (
+            <div className="cmdk-search-status" role="status">
+              <span className="cmdk-search-error-text">{t.cmdkSearchError}</span>
+              <button type="button" className="btn btn-compact btn-subtle cmdk-search-retry" onClick={handleRetryMessageSearch}>
+                {t.cmdkSearchRetry}
+              </button>
+            </div>
+          ) : (
+            <div className="muted-text cmdk-search-status" role="status">{t.cmdkEmptyResult(query)}</div>
+          )}
         </div>
       )}
     </dialog>
