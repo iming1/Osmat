@@ -50,6 +50,7 @@ class ShizukuBatchErrorAndCoordinateTest {
     private fun fakeBackend(
         controller: ShizukuController,
         keyguardLocked: () -> Boolean = { false },
+        displaySizeProvider: () -> Pair<Int, Int> = { 1080 to 2400 },
         xmlProvider: () -> ShizukuBinderManager.ShizukuXmlDumpResult,
         onExec: (List<String>) -> ShizukuBinderManager.ShizukuExecResult,
     ): ShizukuStepExecutor.StepBackend = object : ShizukuStepExecutor.StepBackend {
@@ -73,7 +74,7 @@ class ShizukuBatchErrorAndCoordinateTest {
         override suspend fun exec(argv: List<String>, timeoutMs: Long, idempotent: Boolean) = onExec(argv)
         override suspend fun setClipboardText(text: String) = true
         override fun resolveLaunchComponent(query: String) = "com.taobao.taobao" to "com.taobao.taobao/.TBMainActivity"
-        override fun displaySize(displayId: Int) = 1080 to 2400
+        override fun displaySize(displayId: Int) = displaySizeProvider()
     }
 
     private val taobaoDumpsys = """
@@ -239,5 +240,214 @@ class ShizukuBatchErrorAndCoordinateTest {
             inputCalls,
         )
         assertEquals(2, validRes["steps"]?.jsonArray?.size)
+    }
+
+    @Test
+    fun executeActions_clampsSwipeCoordinatesAndDurationToDisplayBounds() = runTest {
+        val controller = generateArmedController()
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = taobaoDumpsys)
+                } else {
+                    inputCalls.add(argv)
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        for (invalid in listOf("swipe 10 20 30", "swipe 10 abc 30 40")) {
+            val err = executor.executeActions(listOf(invalid))
+            assertEquals(false, err["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("INVALID_ACTION", err["code"]?.jsonPrimitive?.contentOrNull)
+            assertEquals(true, err["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        }
+        assertTrue(inputCalls.isEmpty())
+
+        // Unobserved swipe (cachedScreen == null) succeeds and clamps coordinates to 0..1079 x 0..2399
+        val res = executor.executeActions(
+            listOf(
+                "swipe -50 -20 2000 3000 400",
+                "swipe 1080 2400 0 0 10",
+                "swipe 100 200 300 400 99999",
+                "swipe 100 200 300 400",
+            ),
+        )
+        assertEquals(true, res["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(
+            listOf(
+                listOf("input", "swipe", "0", "0", "1079", "2399", "400"),
+                listOf("input", "swipe", "1079", "2399", "0", "0", "50"),
+                listOf("input", "swipe", "100", "200", "300", "400", "5000"),
+                listOf("input", "swipe", "100", "200", "300", "400", "320"),
+            ),
+            inputCalls,
+        )
+        assertEquals(4, res["steps"]?.jsonArray?.size)
+    }
+
+    @Test
+    fun executeActions_allowsPostMutationCoordinateSwipeInSameBatchAfterCachedScreenCleared() = runTest {
+        val controller = generateArmedController()
+        var topComponent = "com.taobao.taobao/.TBMainActivity"
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 $topComponent t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    if (inputCalls.size == 1) {
+                        // Step 1 navigates to another activity; onMutated clears cachedScreen before step 2.
+                        topComponent = "com.taobao.taobao/.DetailActivity"
+                    }
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val res = executor.executeActions(listOf("tap 200 240", "swipe 100 500 900 500 300"))
+        assertEquals(true, res["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(
+            listOf(
+                listOf("input", "tap", "200", "240"),
+                listOf("input", "swipe", "100", "500", "900", "500", "300"),
+            ),
+            inputCalls,
+        )
+        assertEquals(2, res["steps"]?.jsonArray?.size)
+    }
+
+    @Test
+    fun executeActions_returnsStaleElementWhenDisplayDimensionsChangeBeforeTapCoordinatesOrSwipe() = runTest {
+        val controller = generateArmedController()
+        var currentSize = 1080 to 2400
+        val sameNodeXml = """
+            <hierarchy>
+              <node text="确认" class="android.widget.Button" package="com.example.reader" clickable="true" enabled="true" bounds="[100,200][300,280]" />
+            </hierarchy>
+        """.trimIndent()
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            displaySizeProvider = { currentSize },
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = sameNodeXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.example.reader/.ReaderActivity t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        // 1. Portrait -> Landscape rotation invalidates normalized tap x y
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        currentSize = 2400 to 1080
+        val rotatedTap = executor.executeActions(listOf("tap 0.5 0.5"))
+        assertEquals(false, rotatedTap["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, rotatedTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", rotatedTap["code"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(inputCalls.isEmpty())
+
+        // 2. Height-only resize invalidates pixel tap x y
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        currentSize = 2400 to 900
+        val resizedTap = executor.executeActions(listOf("tap 500 400"))
+        assertEquals(false, resizedTap["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, resizedTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", resizedTap["code"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(inputCalls.isEmpty())
+
+        // 3. Rotation invalidates swipe
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        currentSize = 1080 to 2400
+        val rotatedSwipe = executor.executeActions(listOf("swipe 200 400 800 400 300"))
+        assertEquals(false, rotatedSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, rotatedSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", rotatedSwipe["code"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(inputCalls.isEmpty())
+
+        // 4. Height-only resize invalidates swipe, then re-observing lets tap succeed
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        currentSize = 1080 to 1800
+        val resizedSwipe = executor.executeActions(listOf("swipe 200 400 800 400"))
+        assertEquals(false, resizedSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", resizedSwipe["code"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(inputCalls.isEmpty())
+
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        val okAfterReobserve = executor.executeActions(listOf("tap 0.5 0.5"))
+        assertEquals(true, okAfterReobserve["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(listOf("input", "tap", "540", "900")), inputCalls)
+    }
+
+    @Test
+    fun executeActions_returnsStaleElementWhenForegroundActivityChangesBeforeTapCoordinatesOrSwipe() = runTest {
+        val controller = generateArmedController()
+        var topComponent = "com.example.reader/.ReaderActivity"
+        var currentPkg = "com.example.reader"
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = {
+                ShizukuBinderManager.ShizukuXmlDumpResult(
+                    xml = """<hierarchy><node text="确认" class="android.widget.Button" package="$currentPkg" clickable="true" enabled="true" bounds="[100,200][300,280]" /></hierarchy>""",
+                )
+            },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 $topComponent t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        // Activity changes after observeScreen(): malformed syntax still returns INVALID_ACTION first
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        topComponent = "com.example.reader/.DetailActivity"
+        val invalidTap = executor.executeActions(listOf("tap onlyOneArg"))
+        assertEquals("INVALID_ACTION", invalidTap["code"]?.jsonPrimitive?.contentOrNull)
+        val invalidSwipe = executor.executeActions(listOf("swipe 100 200"))
+        assertEquals("INVALID_ACTION", invalidSwipe["code"]?.jsonPrimitive?.contentOrNull)
+
+        // Valid tap x y fails closed with recoverable STALE_ELEMENT
+        val staleTap = executor.executeActions(listOf("tap 200 240"))
+        assertEquals(false, staleTap["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, staleTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", staleTap["code"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(inputCalls.isEmpty())
+
+        // Foreground package + activity change fails closed for swipe
+        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
+        currentPkg = "com.example.other"
+        topComponent = "com.example.other/.OtherActivity"
+        val staleSwipe = executor.executeActions(listOf("swipe 100 200 500 600 250"))
+        assertEquals(false, staleSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, staleSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("STALE_ELEMENT", staleSwipe["code"]?.jsonPrimitive?.contentOrNull)
+        assertTrue(inputCalls.isEmpty())
     }
 }
