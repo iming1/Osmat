@@ -287,6 +287,7 @@
 - 修复 Web 网关未登录认证页切换浅/深色主题时未同步更新强调色内联 CSS 变量导致链接对比度跌破 WCAG AA 4.5:1 的问题（抽取零依赖 `accentTokens.ts`，在 `theme-boot.js` 与 `applyUiPrefsToDom` 写入 `data-accent`，由 `applyOsmatTheme` 同步更新全部 12 项强调色变量、`data-ultra-glass` 及 Android 叠层外观）；并为 `.osmat-auth-page` 启用纵向滚动与 `.osmat-auth-main` 防压缩布局，解决短视口（如 `390x500`、`844x390`）裁切提交按钮的问题。
 - 修复浏览器在无打开页面或仅停留在认证子路由时后台轮换 PWA Web Push 订阅（`pushsubscriptionchange`）导致客户端 `PLATFORM_PUSH_OWNER_STORAGE_KEY` 停留在旧端点、设置页误显示未开启的问题（`apps/web/public/sw.js`、`apps/web/src/lib/platformPush.ts`）：Service Worker 在 `POST /v1/push/subscriptions` 成功后将轮换交接记录持久化到仅存元数据的同源 Cache Storage（零 `fetch` 拦截），多跳连续轮换自动折叠保留最早 `oldEndpoint`；前端在 `inspectPlatformWebPush` 与 `attachPlatformWebPushSubscriptionSync` 中按严格账号归属与当前活跃订阅校验对账并在对账、过期、启用及登出/401 清理时清除交接记录，补充零标签页单次与多跳轮换、一键关闭、跨账号隔离与登出清理回归测试。
 - 远端会话在队列写入或编辑/重试排队消息期间发生 `A → B → A` 快速切换时，按作用域键复用队列状态并同步忙态与 FIFO 串行写队列，避免丢弃 200 快照、图片缓存记录和超时对账，同时将恢复的草稿与附件直接回填到重新挂载的输入框（跨会话与切换网关保持隔离）。
+- 修复代码块切换"预览/代码"时未暂停贴底跟随导致预览被流式输出顶出视口，以及消息内异步展开 Mermaid 图表导致阅读行下移的问题：为预览按钮标记 `data-code-preview-toggle` 并纳入点击暂停选择器（保留自动换行按钮的实时跟随），同时在 `useOsmatChatViewportStage` 与滚动持久化中增加消息内子块锚点（`blockIndex`）以在原生与远端时间线补偿块级高度增长。
 
 ## [2.11.7] - 2026-12-26
 
