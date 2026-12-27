@@ -86,7 +86,7 @@ interface RegisteredWorktreeInfo {
   prunable: boolean;
 }
 
-function normalizeComparablePath(targetPath: string): string {
+export function normalizeComparablePath(targetPath: string): string {
   const resolved = resolve(targetPath);
   let canonical = resolved;
   try {
