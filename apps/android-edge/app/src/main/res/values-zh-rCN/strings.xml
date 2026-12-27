@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Osmat</string>
+    <string name="work_close">关闭悬浮窗</string>
+    <string name="work_restore">展开悬浮窗</string>
+    <string name="work_collapse">收起</string>
+    <string name="work_remote">工作站任务</string>
+    <string name="work_waiting">等待你确认</string>
+    <string name="work_back">返回</string>
+    <string name="work_move">拖动悬浮窗</string>
+    <string name="work_reply">Osmat · 回复已完成</string>
+    <string name="work_done">任务已完成，点按查看回复</string>
+    <string name="work_failed">任务执行失败，点按查看详情</string>
     <string name="keepalive_channel_name">Osmat 后台连接</string>
     <string name="keepalive_channel_desc">保持本地服务在线，确保熄屏时任务不中断。</string>
     <string name="keepalive_notif_title">Osmat 正在后台待命</string>
