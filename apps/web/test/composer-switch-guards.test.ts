@@ -459,6 +459,71 @@ describe('Composer switch cleanup & nativeCommands guards', () => {
     unmountHarness(h);
   });
 
+  it('preserves RemoteModelList search query across same-catalog options refreshes including during Chinese IME input', () => {
+    installFakeDom();
+    const h = createHarness();
+    const onSelectModel = vi.fn();
+    const onClose = vi.fn();
+    const makeSameCatalog = () => [
+      { id: '', displayName: 'Default', isDefault: true },
+      { id: 'gpt-5.4', displayName: 'GPT-5.4' },
+    ];
+    const renderList = (agentLabel: string, options: ReturnType<typeof makeSameCatalog>) => {
+      const controlEl = RemoteModelControl({
+        agentLabel, selectedModelId: '', effort: '', supportedEfforts: undefined,
+        modelOptions: options, open: true, isEn: false, isMobile: false,
+        composerCardRef: { current: null }, onToggle: vi.fn(), onSelectModel, onSelectEffort: vi.fn(),
+      });
+      const renderChild = (controlEl.props as { children: (back: () => void) => ReactElement<Record<string, unknown>> }).children;
+      const listEl = renderChild(onClose);
+      const ListComponent = listEl.type as (props: Record<string, unknown>) => ReactNode;
+      return ListComponent(listEl.props);
+    };
+
+    const tree1 = runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    const input1 = findElement(tree1, (el) => el.type === 'input');
+    expect(input1).not.toBeNull();
+    (input1!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'gpt-5.4-m' } });
+
+    // Background snapshot poll produces a fresh array reference with identical model IDs -> query must be preserved
+    runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    const treeAfterRefresh = runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    const inputAfterRefresh = findElement(treeAfterRefresh, (el) => el.type === 'input');
+    expect(inputAfterRefresh?.props.value).toBe('gpt-5.4-m');
+
+    // Chinese IME composition active across same-catalog snapshot refresh -> query preserved & Enter suppressed
+    (inputAfterRefresh!.props.onCompositionStart as () => void)();
+    (inputAfterRefresh!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '自定义模型' } });
+    runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    const treeDuringIme = runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    const inputDuringIme = findElement(treeDuringIme, (el) => el.type === 'input');
+    expect(inputDuringIme?.props.value).toBe('自定义模型');
+
+    const preventDefault = vi.fn();
+    (inputDuringIme!.props.onKeyDown as (e: Record<string, unknown>) => void)({
+      key: 'Enter',
+      preventDefault,
+      nativeEvent: { isComposing: true, keyCode: 229 },
+    });
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    // After compositionend, another same-catalog refresh still preserves committed Chinese text
+    (inputDuringIme!.props.onCompositionEnd as (e: { timeStamp: number }) => void)({ timeStamp: 1000 });
+    runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    const treeAfterIme = runHarness(h, () => renderList('Codex', makeSameCatalog()));
+    expect(findElement(treeAfterIme, (el) => el.type === 'input')?.props.value).toBe('自定义模型');
+
+    // Genuine catalog change (new model ID added) still resets query to ''
+    const expandedCatalog = [...makeSameCatalog(), { id: 'gpt-5.4-mini', displayName: 'GPT-5.4 Mini' }];
+    runHarness(h, () => renderList('Codex', expandedCatalog));
+    const treeAfterCatalogChange = runHarness(h, () => renderList('Codex', expandedCatalog));
+    expect(findElement(treeAfterCatalogChange, (el) => el.type === 'input')?.props.value).toBe('');
+
+    unmountHarness(h);
+  });
+
   it('forwards nativeCommands through useComposerAutocompleteController for remote welcome launches', () => {
     installFakeDom();
     const h = createHarness();
