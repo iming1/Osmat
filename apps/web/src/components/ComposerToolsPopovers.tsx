@@ -27,6 +27,11 @@ import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerMode
 import { DetailHelpToggletip } from './DetailHelpTip';
 import { DovetComposerPicker } from './DovetComposerPicker';
 import {
+  COMPOSER_MENTION_PROVIDERS,
+  type MentionProviderId,
+} from '../lib/composerMentionProviders';
+import {
+  IconBranch,
   IconCheck,
   IconChevronRight,
   IconDovet,
@@ -47,6 +52,7 @@ export function ComposerAddMenuPopover({
   store,
   dovetPlugin,
   currentWsLabel,
+  hideWorkspaceFiles,
   onOpenDovetStage,
   onTriggerFileUpload,
   onTriggerPhotoUpload,
@@ -60,6 +66,7 @@ export function ComposerAddMenuPopover({
   store: OsmatProductStore;
   dovetPlugin?: DovetPluginStore;
   currentWsLabel?: string;
+  hideWorkspaceFiles?: boolean;
   onOpenDovetStage?: () => void;
   onTriggerFileUpload: () => void;
   onTriggerPhotoUpload: () => void;
@@ -73,50 +80,134 @@ export function ComposerAddMenuPopover({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const [subView, setSubView] = useState<'overview' | 'files' | 'dovet'>('overview');
-  useEffect(() => {
-    if (subView !== 'overview') return registerOverlayBackHandler(() => setSubView('overview'));
-  }, [subView]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const scopeKey = `${store.activeSession?.sessionId ?? store.activeSessionId ?? ''}\0${store.activeSession?.workspacePath ?? ''}\0${store.selectedWorkspacePath ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const prevScopeKeyRef = useRef(scopeKey);
+  const listReqSeqRef = useRef(0);
+  const attachReqSeqRef = useRef(0);
+  const attachingRef = useRef(false);
+  const [attaching, setAttaching] = useState(false);
   const [files, setFiles] = useState<WorkspaceTreeFileItem[]>([]);
+  const [filesScope, setFilesScope] = useState(scopeKey);
   const [filesLoading, setFilesLoading] = useState(false);
+  const isCurrentFilesScope = filesScope === scopeKey;
+  const effectiveSubView = subView === 'files' && !isCurrentFilesScope ? 'overview' : subView;
+  const visibleFiles = isCurrentFilesScope ? files : [];
+  const visibleFilesLoading = isCurrentFilesScope && filesLoading;
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    listReqSeqRef.current += 1;
+    attachReqSeqRef.current += 1;
+    attachingRef.current = false;
+    setAttaching(false);
+    setFiles([]);
+    setFilesScope(scopeKey);
+    setFilesLoading(false);
+    setSubView((prev) => (prev === 'files' ? 'overview' : prev));
+  }, [scopeKey]);
+  useEffect(() => {
+    if (effectiveSubView !== 'overview') return registerOverlayBackHandler(() => setSubView('overview'));
+  }, [effectiveSubView]);
   const boxStyle = useComposerPopoverStyle({
-    anchorRef, composerCardRef, isMobile, desiredDesktopWidth: subView === 'overview' ? 276 : 348,
+    anchorRef, composerCardRef, isMobile, desiredDesktopWidth: effectiveSubView === 'overview' ? 276 : 348,
   });
   useComposerPopoverFocus({
     open: true,
     ready: Boolean(boxStyle),
     containerRef: popoverRef,
     triggerRef: anchorRef,
-    focusKey: subView,
+    focusKey: effectiveSubView,
     onEscape: () => {
-      if (subView !== 'overview') setSubView('overview');
+      if (effectiveSubView !== 'overview') setSubView('overview');
       else onClose();
     },
   });
 
   const openWorkspaceFiles = () => {
+    const reqSeq = ++listReqSeqRef.current;
+    const reqScope = scopeKeyRef.current;
+    setFilesScope(reqScope);
+    setFiles([]);
     setSubView('files');
     setFilesLoading(true);
     void store
       .listWorkspaceTree('')
-      .then((items) => setFiles(items.filter((f) => !f.isDir).slice(0, 24)))
-      .catch(() => setFiles([]))
-      .finally(() => setFilesLoading(false));
+      .then((items) => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFiles(items.filter((f) => !f.isDir).slice(0, 24));
+      })
+      .catch(() => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFiles([]);
+      })
+      .finally(() => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFilesLoading(false);
+      });
   };
 
-  const attachWorkspaceFile = (filePath: string) => {
-    void store.readWorkspaceFile(filePath).then((res) => {
-      if (res.ok && typeof res.content === 'string') {
-        const snippet = res.content.length > 16_000
-          ? `${res.content.slice(0, 16_000)}\n...(已截断，仅附前 16KB)`
-          : (res.content || `(${filePath}, 0 B)`);
-        store.addQuote(res.path || filePath, snippet);
-        store.pushToast(isEn ? `Added ${filePath} to context` : `已引用 ${filePath} 到上下文`);
-        onClose();
-      } else {
+  const attachWorkspaceFile = (filePath: string, rowScope: string) => {
+    if (attachingRef.current || rowScope !== scopeKeyRef.current) return;
+    const reqSeq = ++attachReqSeqRef.current;
+    const reqScope = scopeKeyRef.current;
+    attachingRef.current = true;
+    setAttaching(true);
+    void store
+      .readWorkspaceFile(filePath)
+      .then((res) => {
+        if (!mountedRef.current || attachReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        if (res.ok && typeof res.content === 'string') {
+          const snippet = res.content.length > 16_000
+            ? `${res.content.slice(0, 16_000)}\n...(已截断，仅附前 16KB)`
+            : (res.content || `(${filePath}, 0 B)`);
+          store.addQuote(res.path || filePath, snippet);
+          store.pushToast(isEn ? `Added ${filePath} to context` : `已引用 ${filePath} 到上下文`);
+          onClose();
+        } else {
+          store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || attachReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
         store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
-      }
-    });
+      })
+      .finally(() => {
+        if (attachReqSeqRef.current !== reqSeq) return;
+        attachingRef.current = false;
+        if (mountedRef.current) setAttaching(false);
+      });
+  };
+
+  const insertMentionToken = (token: string) => {
+    const current = store.composerText ?? '';
+    const sep = current.length > 0 && !/\s$/.test(current) ? ' ' : '';
+    store.setComposerText(`${current}${sep}${token}`);
+    onClose();
+  };
+
+  const renderMentionProviderIcon = (id: MentionProviderId) => {
+    switch (id) {
+      case 'git':
+        return <IconBranch size={14} />;
+      case 'url':
+        return <IconGlobe size={14} />;
+      case 'terminal':
+        return <IconTerminal size={14} />;
+      case 'dir':
+        return <IconFolder size={14} />;
+      case 'file':
+        return <IconFileText size={14} />;
+    }
   };
 
   const enabledSkills = store.skills.filter((s) => s.enabled).length;
@@ -133,7 +224,7 @@ export function ComposerAddMenuPopover({
       aria-label={isEn ? 'Add context' : '添加上下文'}
       style={boxStyle ?? { position: 'fixed', left: 12, right: 12, bottom: 92, visibility: 'hidden' }}
     >
-      {subView === 'dovet' && dovetPlugin ? (
+      {effectiveSubView === 'dovet' && dovetPlugin ? (
         <DovetComposerPicker
           key={dovetPlugin.serviceRevision}
           store={store}
@@ -142,28 +233,46 @@ export function ComposerAddMenuPopover({
           onClose={onClose}
           onOpenDovetStage={onOpenDovetStage}
         />
-      ) : subView === 'files' ? (
-        <div className="composer-ws-browser">
+      ) : effectiveSubView === 'files' && !hideWorkspaceFiles ? (
+        <div key={scopeKey} className="composer-ws-browser">
           <div className="composer-ws-head">
-            <strong>{isEn ? 'Quote Workspace File' : '引用工作区文件'}</strong>
+            <strong>{isEn ? 'Context Mentions' : '上下文引用 (@)'}</strong>
             <button type="button" className="remote-card-mini-copy" onClick={() => setSubView('overview')}>
               <span>{t.backToList}</span>
             </button>
           </div>
-          {filesLoading ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }}>
+            {COMPOSER_MENTION_PROVIDERS.filter((p) => p.id !== 'file' && p.id !== 'dir').map((provider) => (
+              <button
+                key={provider.id}
+                type="button"
+                className="remote-attach-menu-item"
+                onClick={() => insertMentionToken(provider.insertText)}
+              >
+                {renderMentionProviderIcon(provider.id)}
+                <span className="mono" style={{ fontWeight: 600 }}>{isEn ? provider.labelEn : provider.labelZh}</span>
+                <span style={{ flex: 1, color: 'var(--remote-secondary)', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {isEn ? provider.descEn : provider.descZh}
+                </span>
+                <IconChevronRight size={13} />
+              </button>
+            ))}
+          </div>
+          {visibleFilesLoading ? (
             <div className="composer-ctx-empty">{isEn ? 'Loading files…' : '正在读取项目文件…'}</div>
-          ) : files.length === 0 ? (
+          ) : visibleFiles.length === 0 ? (
             <div className="composer-ctx-empty">
               {isEn ? 'Select a workspace folder first or connect local hub.' : '暂无可列出的工作区文件，请先选择项目工作区。'}
             </div>
           ) : (
             <div className="composer-ws-dirs">
-              {files.map((file) => (
+              {visibleFiles.map((file) => (
                 <button
                   key={file.path}
                   type="button"
                   className="composer-ws-dir-row"
-                  onClick={() => attachWorkspaceFile(file.path)}
+                  disabled={attaching}
+                  onClick={() => attachWorkspaceFile(file.path, filesScope)}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.path}</span>
                   <IconChevronRight size={13} />
@@ -219,15 +328,17 @@ export function ComposerAddMenuPopover({
             {currentWsLabel ? <span className="composer-add-hint">{currentWsLabel}</span> : <IconChevronRight size={13} />}
           </button>
 
-          <button
-            type="button"
-            className="remote-attach-menu-item"
-            onClick={openWorkspaceFiles}
-          >
-            <IconFileText size={15} />
-            <span style={{ flex: 1 }}>{isEn ? 'Mentions / Project Files' : '引用项目文件'}</span>
-            <IconChevronRight size={13} />
-          </button>
+          {!hideWorkspaceFiles ? (
+            <button
+              type="button"
+              className="remote-attach-menu-item"
+              onClick={openWorkspaceFiles}
+            >
+              <IconFileText size={15} />
+              <span style={{ flex: 1 }}>{isEn ? 'Context Mentions' : '上下文引用 (@)'}</span>
+              <IconChevronRight size={13} />
+            </button>
+          ) : null}
 
           {dovetPlugin?.config.enabled ? (
             <button

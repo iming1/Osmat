@@ -48,6 +48,7 @@ export interface SendRemotePromptOptions {
     data: string;
   }>;
   replaceOptimisticId?: string;
+  onOptimisticFailed?: () => void;
 }
 
 export interface UseAgentHubActionsParams {
