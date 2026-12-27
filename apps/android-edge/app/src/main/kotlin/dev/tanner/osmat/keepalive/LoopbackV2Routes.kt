@@ -525,6 +525,7 @@ internal class LoopbackV2Routes(
                                 cfClientSecret = body["agentHubCfClientSecret"].strOrNull(),
                                 clearAuth = clearAuth,
                             )
+                            agentHubClient.invalidateActiveTransport(accountSwitch = true)
                         } finally {
                             crossDeviceBridge?.resumeRelayAfterAccountChange()
                         }

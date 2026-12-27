@@ -319,10 +319,14 @@ class AgentHubGatewayClient(
         val existing = inFlightGets.putIfAbsent(flightKey, created)
         if (existing != null) {
             return runCatching { existing.get() }.getOrElse {
-                executeProxyJson(
-                    upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
-                    effectiveReadTimeout, allowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
-                )
+                if (accountGeneration.get() != requestAccountGen || !activeGetConnections.isGenerationCurrent(requestTransportGen)) {
+                    AgentHubHttpCancelSupport.clientAbortedResult()
+                } else {
+                    executeProxyJson(
+                        upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
+                        effectiveReadTimeout, allowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
+                    )
+                }
             }
         }
         return try {
@@ -330,8 +334,7 @@ class AgentHubGatewayClient(
                 upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
                 effectiveReadTimeout, allowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
             )
-            created.complete(result)
-            result
+            if (created.complete(result)) result else created.getNow(AgentHubHttpCancelSupport.clientAbortedResult())
         } catch (t: Throwable) {
             created.completeExceptionally(t)
             throw t
@@ -428,7 +431,11 @@ class AgentHubGatewayClient(
                     lastResult = res
                     continue
                 }
-                return res
+                val fenced = AgentHubHttpCancelSupport.fenceCompletedGetResult(
+                    upperMethod, res, accountGeneration.get(), requestAccountGen, effectiveCancelled, abortedByHook,
+                )
+                if (fenced !== res) shouldDisconnect = true
+                return fenced
             } catch (e: IOException) {
                 shouldDisconnect = true
                 if (AgentHubHttpCancelSupport.isRequestCancelled(effectiveCancelled, abortedByHook)) {
