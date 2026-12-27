@@ -19,6 +19,7 @@ import {
   attachAnthropicUserCacheBreakpoint,
   createAnthropicToolIdNormalizer,
   formatStructuredWireError,
+  hasUnsignedAnthropicToolContinuation,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
@@ -28,6 +29,7 @@ import {
   modelSupportsImageInput,
   requiresOpenAiReasoningContentOnToolTurn,
   resolveModelListUrl,
+  resolveThinkingBudgetTokens,
   resolveWireUserText,
   selectOpenAiReasoningDetailsForReplay,
   supportsAnthropicExtendedThinking,
@@ -286,22 +288,17 @@ export function buildAnthropicMessagesBody(request: WireTurnRequest): Record<str
     request.maxOutputTokens && request.maxOutputTokens > 0
       ? request.maxOutputTokens
       : Math.min(modelMaxOut, 8192);
+  const messages = formatAnthropicMessages(request.messages, modelSupportsImageInput(request.model));
+  let budgetTokens = resolveThinkingBudgetTokens(request.effort, 'anthropic-messages');
   let enableThinking = Boolean(
     request.model.reasoning &&
       request.effort &&
       request.effort !== 'none' &&
-      supportsAnthropicExtendedThinking(request.model.id),
+      budgetTokens > 0 &&
+      request.model.supportedEfforts.includes(request.effort) &&
+      supportsAnthropicExtendedThinking(request.model.id) &&
+      !hasUnsignedAnthropicToolContinuation(messages),
   );
-  let budgetTokens =
-    request.effort === 'minimal'
-      ? 1024
-      : request.effort === 'low'
-        ? 2048
-        : request.effort === 'medium'
-          ? 4096
-          : request.effort === 'xhigh'
-            ? 16384
-            : 8192;
   let safeMaxTokens = Math.min(requestedMax, modelMaxOut);
   if (enableThinking) {
     safeMaxTokens = Math.min(Math.max(safeMaxTokens, budgetTokens + 4096), modelMaxOut);
@@ -317,7 +314,7 @@ export function buildAnthropicMessagesBody(request: WireTurnRequest): Record<str
     stream: true,
     ...(enableThinking ? { thinking: { type: 'enabled', budget_tokens: budgetTokens } } : {}),
     ...(systemBlocks.length > 0 ? { system: systemBlocks } : {}),
-    messages: formatAnthropicMessages(request.messages, modelSupportsImageInput(request.model)),
+    messages,
     ...(tools.length > 0 ? { tools } : {}),
   };
 }
