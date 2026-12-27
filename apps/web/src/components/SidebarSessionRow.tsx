@@ -48,19 +48,22 @@ function taskCounts(items: readonly Pick<AgentHubSidebarItem, 'status'>[], isEn:
   ].filter(Boolean).join(' · ');
 }
 
-export function SidebarClusterRow({ group, selected, expanded, isEn, showDevice, onToggle, renderRow }: {
+export function SidebarClusterRow({ group, selected, expanded, isEn, showDevice, showArchived, onToggle, renderRow }: {
   group: ClusterGroup;
   selected?: AgentHubSidebarItem;
   expanded: boolean;
   isEn: boolean;
   showDevice: boolean;
+  showArchived: boolean;
   onToggle: (key: string, open: boolean) => void;
   renderRow: (member: AgentHubSidebarItem, label: string) => ReactNode;
 }) {
   const first = group.members[0]!;
   const labels = subagentLabels(group.members);
-  const activity = taskCounts(group.members, isEn);
+  const activity = showArchived ? '' : taskCounts(group.members, isEn);
   const location = [showDevice && first.runnerLabel, first.workspaceLeaf].filter(Boolean).join(' · ');
+  const selectedLabel = !expanded && selected ? labels[group.members.indexOf(selected)] : '';
+  const meta = [location, activity, selectedLabel].filter(Boolean).join(' · ');
   return (
     <div className="ah-tree-slot">
       <button type="button" aria-expanded={expanded} onClick={() => onToggle(group.key, !expanded)}
@@ -68,7 +71,7 @@ export function SidebarClusterRow({ group, selected, expanded, isEn, showDevice,
         <span className="ah-tree-lead"><IconSwarm size={16} /></span>
         <span className="ah-tree-copy">
           <span className="ah-tree-title">{isEn ? 'Cluster tasks' : '并行任务 · Cluster'} ({group.members.length})</span>
-          <span className="ah-tree-meta">{activity || (selected ? labels[group.members.indexOf(selected)] : location)}</span>
+          <span className="ah-tree-meta" title={meta || undefined}>{meta}</span>
         </span>
         <IconChevronRight size={15} className="ah-tree-sub-caret" />
       </button>
