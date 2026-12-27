@@ -198,6 +198,185 @@ internal object WebViewRecoveryHelper {
         return !rel.contains('\\') && rel.split('/').none { it == ".." || it == "." }
     }
 
+    enum class PostRestartAction {
+        HOT_SYNC_TOKEN,
+        RELOAD_LOOPBACK,
+        LOAD_FALLBACK,
+    }
+
+    data class PostRestartDecision(
+        val action: PostRestartAction,
+        val target: LiveLoopbackTarget? = null,
+    )
+
+    fun resolvePostRestartDecision(
+        restartedPort: Int,
+        loopbackToken: String?,
+        loadedLoopbackPort: Int,
+        currentUrl: String?,
+        loopbackHost: String = LoopbackControlServer.LOOPBACK_HOST,
+    ): PostRestartDecision {
+        val liveTarget = resolveLiveLoopbackTarget(restartedPort, loopbackToken)
+            ?: return PostRestartDecision(PostRestartAction.LOAD_FALLBACK)
+        return if (shouldHotSyncTokenInsteadOfReload(liveTarget.port, loadedLoopbackPort, currentUrl, loopbackHost)) {
+            PostRestartDecision(PostRestartAction.HOT_SYNC_TOKEN, liveTarget)
+        } else {
+            PostRestartDecision(PostRestartAction.RELOAD_LOOPBACK, liveTarget)
+        }
+    }
+
+    class LoopbackRestartCoordinator {
+        private val inFlight = AtomicBoolean(false)
+
+        val isRestartInFlight: Boolean
+            get() = inFlight.get()
+
+        fun restartIfIdle(
+            startAsync: ((Int) -> Unit) -> Unit,
+            isActive: () -> Boolean,
+            resolveDecision: (Int) -> PostRestartDecision,
+            dispatchOnUi: (() -> Unit) -> Unit,
+            onHotSync: (LiveLoopbackTarget) -> Unit,
+            onReload: (LiveLoopbackTarget) -> Unit,
+            onFallback: () -> Unit,
+        ): Boolean {
+            if (!inFlight.compareAndSet(false, true)) return false
+            var handedOff = false
+            try {
+                startAsync { restartedPort ->
+                    inFlight.set(false)
+                    dispatchOnUi {
+                        if (!isActive()) return@dispatchOnUi
+                        val decision = resolveDecision(restartedPort)
+                        when (decision.action) {
+                            PostRestartAction.HOT_SYNC_TOKEN -> decision.target?.let(onHotSync) ?: onFallback()
+                            PostRestartAction.RELOAD_LOOPBACK -> decision.target?.let(onReload) ?: onFallback()
+                            PostRestartAction.LOAD_FALLBACK -> onFallback()
+                        }
+                    }
+                }
+                handedOff = true
+                return true
+            } finally {
+                if (!handedOff) inFlight.set(false)
+            }
+        }
+
+        fun restartForWebView(
+            service: OsmatKeepAliveService,
+            webView: WebView,
+            isActive: () -> Boolean,
+            loadedPort: () -> Int,
+            dispatchOnUi: (() -> Unit) -> Unit,
+            onReload: (LiveLoopbackTarget) -> Unit,
+            onFallback: () -> Unit,
+            onAfterHotSync: (() -> Unit)? = null,
+            threadName: String = "osmat-loopback-resume",
+        ): Boolean = restartIfIdle(
+            startAsync = { onStarted ->
+                restartLoopbackServerAsync(service, threadName = threadName, onStarted = onStarted)
+            },
+            isActive = isActive,
+            resolveDecision = { restartedPort ->
+                resolvePostRestartDecision(
+                    restartedPort = restartedPort,
+                    loopbackToken = service.loopbackToken,
+                    loadedLoopbackPort = loadedPort(),
+                    currentUrl = webView.url,
+                )
+            },
+            dispatchOnUi = dispatchOnUi,
+            onHotSync = { target ->
+                runCatching { webView.evaluateJavascript(buildSyncLoopbackTokenJs(target.token), null) }
+                onAfterHotSync?.invoke()
+            },
+            onReload = onReload,
+            onFallback = onFallback,
+        )
+    }
+
+    fun handleServiceConnected(
+        coordinator: LoopbackRestartCoordinator,
+        service: OsmatKeepAliveService,
+        webView: WebView?,
+        initialLoadStarted: Boolean,
+        loadedLoopbackPort: Int,
+        isActive: (WebView) -> Boolean,
+        currentLoadedPort: () -> Int,
+        dispatchOnUi: (() -> Unit) -> Unit,
+        onLoadSurface: (port: Int, token: String?) -> Unit,
+        onFallback: (WebView) -> Unit,
+    ) {
+        val port = service.boundPort
+        val token = service.loopbackToken
+        if (initialLoadStarted && webView != null && port <= 0) {
+            coordinator.restartForWebView(
+                service = service,
+                webView = webView,
+                isActive = { isActive(webView) },
+                loadedPort = currentLoadedPort,
+                dispatchOnUi = dispatchOnUi,
+                onReload = { onLoadSurface(it.port, it.token) },
+                onFallback = { onFallback(webView) },
+                threadName = "osmat-loopback-bind",
+            )
+        } else if (initialLoadStarted && webView != null &&
+            shouldHotSyncTokenInsteadOfReload(port, loadedLoopbackPort, webView.url)
+        ) {
+            if (token.isNotBlank()) {
+                webView.post { runCatching { webView.evaluateJavascript(buildSyncLoopbackTokenJs(token), null) } }
+            }
+        } else if (WebViewSecurityPolicy.shouldReloadOnServiceConnected(port, loadedLoopbackPort, webView?.url) || !initialLoadStarted) {
+            onLoadSurface(port, token)
+        }
+    }
+
+    fun handleResume(
+        coordinator: LoopbackRestartCoordinator,
+        webView: WebView,
+        container: ViewGroup?,
+        serviceBound: Boolean,
+        service: OsmatKeepAliveService?,
+        pausedAtMs: Long,
+        initialLoadStarted: Boolean,
+        currentPageFinished: Boolean,
+        isActive: () -> Boolean,
+        isProbeCurrent: () -> Boolean,
+        currentLoadedPort: () -> Int,
+        dispatchOnUi: (() -> Unit) -> Unit,
+        onHealthy: () -> Unit,
+        onNeedsRecovery: () -> Unit,
+        onReload: (LiveLoopbackTarget) -> Unit,
+        onFallback: () -> Unit,
+    ) {
+        resumeWebViewSurface(webView, container)
+        val runProbe = {
+            if (shouldProbeAfterResume(pausedAtMs, initialLoadStarted, currentPageFinished) && isProbeCurrent()) {
+                probeAfterResume(
+                    webView = webView,
+                    backgroundDurationMs = (System.currentTimeMillis() - pausedAtMs).coerceAtLeast(0L),
+                    onHealthy = { if (isProbeCurrent()) onHealthy() },
+                    onNeedsRecovery = { if (isProbeCurrent()) onNeedsRecovery() },
+                )
+            }
+        }
+        if (serviceBound && service != null && service.boundPort == 0) {
+            coordinator.restartForWebView(
+                service = service,
+                webView = webView,
+                isActive = isActive,
+                loadedPort = currentLoadedPort,
+                dispatchOnUi = dispatchOnUi,
+                onReload = onReload,
+                onFallback = onFallback,
+                onAfterHotSync = runProbe,
+                threadName = "osmat-loopback-resume",
+            )
+        } else {
+            runProbe()
+        }
+    }
+
     fun restartLoopbackServerAsync(
         service: OsmatKeepAliveService,
         threadName: String = "osmat-loopback-recover",

@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTO_APPROVE_SETTINGS } from '@osmat/protocol';
 import {
   buildDefaultProductSettings,
@@ -33,6 +33,7 @@ function createTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
@@ -122,5 +123,62 @@ describe('@osmat/server — autoApprove settings persistence', () => {
     } finally {
       store2.close();
     }
+  });
+
+  it('fails closed on non-boolean autoApprove leaves and flags unknown keys in .Osmat/config.json', () => {
+    const homeDir = createTempDir('osmat-home-auto-approve-invalid-');
+    const layout = ensureOsmatHomeLayout(homeDir);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    writeFileSync(
+      layout.configFile,
+      JSON.stringify({
+        autoApprove: {
+          readOnlyFiles: false,
+          workspaceEdits: 'false',
+          safeShellCommands: 0,
+          mcpTools: null,
+          unknownFlag: true,
+        },
+      }),
+      'utf8',
+    );
+
+    const loaded = readOsmatConfigOverrides(layout);
+    expect(loaded?.autoApprove).toEqual({
+      readOnlyFiles: false,
+      workspaceEdits: false,
+      safeShellCommands: false,
+      webAccess: true,
+      mcpTools: false,
+    });
+    expect(layout.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'INVALID_BOOLEAN', field: 'autoApprove.workspaceEdits' }),
+        expect.objectContaining({ code: 'INVALID_BOOLEAN', field: 'autoApprove.safeShellCommands' }),
+        expect.objectContaining({ code: 'INVALID_BOOLEAN', field: 'autoApprove.mcpTools' }),
+        expect.objectContaining({ code: 'UNKNOWN_CONFIG_KEY', field: 'autoApprove.unknownFlag' }),
+      ]),
+    );
+
+    const store = new ProductStore({ dataDir: homeDir });
+    try {
+      expect(store.getPublicSettings().autoApprove).toEqual({
+        readOnlyFiles: false,
+        workspaceEdits: false,
+        safeShellCommands: false,
+        webAccess: true,
+        mcpTools: false,
+      });
+      expect(store.osmatHome?.configDiagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'INVALID_BOOLEAN', field: 'autoApprove.workspaceEdits' }),
+          expect.objectContaining({ code: 'UNKNOWN_CONFIG_KEY', field: 'autoApprove.unknownFlag' }),
+        ]),
+      );
+    } finally {
+      store.close();
+    }
+    expect(warnSpy).toHaveBeenCalled();
   });
 });

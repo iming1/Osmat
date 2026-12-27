@@ -155,8 +155,10 @@ internal object OnDeviceAgentHelpers {
     fun extractScreenshotAttachment(
         rawJson: String,
         toolName: String,
+        allowImages: Boolean = true,
     ): Pair<String, PhoneDirectWireClient.WireImageAttachment?> {
         if (!rawJson.contains("\"screenshotBase64\"")) return rawJson to null
+        if (!allowImages) return stripScreenshotBlobForSse(rawJson) to null
         val parsed = json.parseObjectOrNull(rawJson) ?: return rawJson to null
         val b64Raw = parsed["screenshotBase64"].strOrNull()?.trim().orEmpty()
         if (b64Raw.isEmpty()) return stripScreenshotBlobForSse(rawJson) to null
@@ -513,8 +515,8 @@ internal object OnDeviceAgentHelpers {
     }
 
     fun resolveThinkingBudget(effort: String?, protocol: PhoneDirectWireClient.WireProtocol, modelId: String): Int {
-        val cleanEffort = effort?.trim()?.lowercase(Locale.US).orEmpty()
-        if (cleanEffort.isEmpty() || cleanEffort == "none") return 0
+        val budget = PhoneWireGeminiAndPayloads.resolveThinkingBudgetTokens(effort, protocol)
+        if (budget <= 0) return 0
         val lowerModel = modelId.lowercase(Locale.US)
         val supportsBudget = when (protocol) {
             PhoneDirectWireClient.WireProtocol.MESSAGES ->
@@ -524,29 +526,10 @@ internal object OnDeviceAgentHelpers {
                     lowerModel.contains("opus-4") || lowerModel.contains("opus-5") ||
                     lowerModel.contains("haiku-4") || lowerModel.contains("haiku-5")
             PhoneDirectWireClient.WireProtocol.GEMINI ->
-                lowerModel.contains("gemini-2.5") || lowerModel.contains("gemini-3") ||
-                    lowerModel.contains("gemini-4") || lowerModel.contains("thinking")
+                PhoneWireGeminiAndPayloads.supportsGeminiThinking(modelId)
             else -> false
         }
-        if (!supportsBudget) return 0
-        return if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) {
-            when (cleanEffort) {
-                "minimal" -> 512
-                "low" -> 1024
-                "medium" -> 4096
-                "xhigh" -> 16384
-                "high" -> 8192
-                else -> 0
-            }
-        } else {
-            when (cleanEffort) {
-                "low" -> 2048
-                "medium" -> 4096
-                "xhigh" -> 16384
-                "high" -> 8192
-                else -> 0
-            }
-        }
+        return if (supportsBudget) budget else 0
     }
 
     fun toStoredTodos(todosJson: JsonArray): List<SecureConfigStore.StoredTodoItem> = buildList(todosJson.size) {

@@ -600,4 +600,58 @@ describe('@osmat/plugins', () => {
     expect(nulAndDel.profile.liveApiKey).toBe(DEFAULT_DIY_PROFILE.liveApiKey);
     expect(nulAndDel.diagnostics.map((d) => d.path)).toEqual(['profileName', 'liveApiKey']);
   });
+
+  it('rejects ASCII control characters in selfHostedSiteUrl and liveApiEndpoint while keeping clean URLs valid', () => {
+    const baseProfile = {
+      ...DEFAULT_DIY_PROFILE,
+      selfHostedSiteUrl: 'https://hub.example.com',
+      liveApiEndpoint: 'https://api.example.com/v1',
+    };
+
+    const badUrls = [
+      'https://api.example.com/v1\u0000/inject',
+      'https://api.example.com/v1\u001b[31m',
+      'https://api.example.com/v1\u0007',
+      'https://api.example.com/v1\r\nX-Injected: 1',
+      'https://api.example.com/v1\u007f',
+      '\u0000https://api.example.com/v1',
+    ];
+
+    for (const badUrl of badUrls) {
+      const siteRes = parseAndPruneDiyJsonc(JSON.stringify({ selfHostedSiteUrl: badUrl }), baseProfile);
+      expect(siteRes.profile.selfHostedSiteUrl).toBe(baseProfile.selfHostedSiteUrl);
+      expect(siteRes.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: 'selfHostedSiteUrl', action: 'pruned_invalid_leaf' }),
+        ]),
+      );
+
+      const liveRes = parseAndPruneDiyJsonc(JSON.stringify({ liveApiEndpoint: badUrl }), baseProfile);
+      expect(liveRes.profile.liveApiEndpoint).toBe(baseProfile.liveApiEndpoint);
+      expect(liveRes.diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: 'liveApiEndpoint', action: 'pruned_invalid_leaf' }),
+        ]),
+      );
+    }
+
+    for (const controlOnly of ['\t\n', '\r\n', '\u0000', '\u0007']) {
+      const controlOnlyRes = parseAndPruneDiyJsonc(JSON.stringify({ liveApiEndpoint: controlOnly }), baseProfile);
+      expect(controlOnlyRes.profile.liveApiEndpoint).toBe(baseProfile.liveApiEndpoint);
+      expect(controlOnlyRes.diagnostics).toEqual([
+        expect.objectContaining({ path: 'liveApiEndpoint', action: 'pruned_invalid_leaf' }),
+      ]);
+    }
+
+    const cleanRes = parseAndPruneDiyJsonc(
+      JSON.stringify({
+        selfHostedSiteUrl: 'https://hub.example.com:8443/app',
+        liveApiEndpoint: '',
+      }),
+      baseProfile,
+    );
+    expect(cleanRes.diagnostics).toEqual([]);
+    expect(cleanRes.profile.selfHostedSiteUrl).toBe('https://hub.example.com:8443/app');
+    expect(cleanRes.profile.liveApiEndpoint).toBe('');
+  });
 });
