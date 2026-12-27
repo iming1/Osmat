@@ -580,33 +580,37 @@ describe('Async start interrupt helpers', () => {
   });
 
   it('keeps Stop visible in AgentHubComposerDock after HTTP 202 on existing idle sessions until reconciled or releasing', () => {
-    const renderDock = (session: RemoteSessionInfo, activeItems: AgentHubGlobalStore['activeItems']) => renderToStaticMarkup(
-      createElement(I18nProvider, { locale: 'zh', setLocale: () => {} }, createElement(AgentHubComposerDock, {
-        agentHub: {
+    const renderDock = (session: RemoteSessionInfo, activeItems: AgentHubGlobalStore['activeItems']) => {
+      const lastItem = activeItems.at(-1);
+      const isLastItemOptimisticSent = Boolean(
+        lastItem?.optimisticStatus === 'sent' && (!lastItem.turnId || session.executionState === 'connecting'),
+      );
+      return renderToStaticMarkup(
+        createElement(I18nProvider, { locale: 'zh', setLocale: () => {} }, createElement(AgentHubComposerDock, {
           startingTurn: false,
           controlPhase: 'readonly',
-          activeItems,
-          queue: { items: [], busy: false, attachments: [], setAttachments: () => {}, enqueue: async () => true, remove: async () => true, steer: async () => true },
+          isLastItemOptimisticSent,
+          queue: { items: [], busy: false, attachments: [], setAttachments: () => {}, migrateAttachments: () => {}, enqueue: async () => true, remove: async () => true, steer: async () => true },
           sendSessionCommand: async () => true,
-        } as unknown as AgentHubGlobalStore,
-        session,
-        sessionScopeKey: 'ah:pc::hub',
-        runnerLabel: 'pc',
-        modelOptions: [],
-        codexGoal: false,
-        canSendGoalNow: false,
-        isMobile: false,
-        isEn: false,
-        isRemoteRunning: false,
-        cmdBusy: false,
-        controlPending: false,
-        browserOnline: true,
-        canDeliverNow: true,
-        canSteer: false,
-        syncDrafts: false,
-        onDispatchPayload: async () => true,
-      })),
-    );
+          session,
+          sessionScopeKey: 'ah:pc::hub',
+          runnerLabel: 'pc',
+          modelOptions: [],
+          codexGoal: false,
+          canSendGoalNow: false,
+          isMobile: false,
+          isEn: false,
+          isRemoteRunning: false,
+          cmdBusy: false,
+          controlPending: false,
+          browserOnline: true,
+          canDeliverNow: true,
+          canSteer: false,
+          syncDrafts: false,
+          onDispatchPayload: async () => true,
+        })),
+      );
+    };
     const stopButton = /<button[^>]*class="remote-interrupt-btn"[^>]*>/;
     const after202 = renderDock(baseSession, [{ id: 'opt_1', kind: 'user', text: 'run', optimisticStatus: 'sent' }]);
     expect(after202.match(stopButton)?.[0]).toContain('aria-label="停止"');
