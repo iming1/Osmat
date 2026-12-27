@@ -73,6 +73,8 @@ export interface AgentHubGlobalStore {
   activeItems: MergedRemoteTranscriptItem[];
   activeContext?: RemoteContextUsage | null;
   activePromptSuggestion?: string;
+  hasActivePromptSuggestion?: boolean;
+  dismissPromptSuggestion?: () => void;
   activePlanSteps: PlanStepEntry[];
   activeRetry?: TurnRetry;
   activeNativeCommands?: ReadonlyArray<NativeSlashCommand>;

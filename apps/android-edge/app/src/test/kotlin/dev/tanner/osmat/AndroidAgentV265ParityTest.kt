@@ -269,7 +269,14 @@ class AndroidAgentV265ParityTest {
                 override suspend fun captureScreenshotBytes(displayId: Int) =
                     if (shotCounter.incrementAndGet() == 1) fakePngBytes else fakeJpgBytes
                 override suspend fun exec(argv: List<String>, timeoutMs: Long, idempotent: Boolean) =
-                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "")
+                    if (argv.firstOrNull() == "dumpsys") {
+                        ShizukuBinderManager.ShizukuExecResult(
+                            0,
+                            stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.demo/.MainActivity t10}",
+                        )
+                    } else {
+                        ShizukuBinderManager.ShizukuExecResult(0, stdout = "")
+                    }
                 override suspend fun setClipboardText(text: String) = true
                 override fun resolveLaunchComponent(query: String): Pair<String, String>? = null
                 override fun displaySize(displayId: Int) = 1080 to 2400

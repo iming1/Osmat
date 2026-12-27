@@ -424,6 +424,40 @@ export function selectOpenAiReasoningDetailsForReplay(
   return details.length > 0 ? details : undefined;
 }
 
+/**
+ * Selects native Anthropic `thinking` and `redacted_thinking` blocks eligible
+ * for `/v1/messages` replay, excluding OpenRouter-originated blocks tagged with
+ * `reasoningDetail` or `reasoningDetailOrigin`. When `thinkingBlocks` is
+ * present and non-empty, never falls back to top-level `thinkingSignature` or
+ * `redactedThinking` if all blocks are filtered out.
+ */
+export function selectAnthropicThinkingBlocksForReplay(msg: {
+  thinking?: string;
+  thinkingSignature?: string;
+  redactedThinking?: string;
+  thinkingBlocks?: readonly WireThinkingBlock[];
+}): Array<Record<string, unknown>> {
+  const replayThinkingBlocks: Array<Record<string, unknown>> = [];
+  if (Array.isArray(msg.thinkingBlocks) && msg.thinkingBlocks.length > 0) {
+    for (const tb of msg.thinkingBlocks) {
+      if (tb.reasoningDetail !== undefined || tb.reasoningDetailOrigin !== undefined) continue;
+      if (tb.type === 'thinking' && typeof tb.thinking === 'string' && Boolean(tb.signature)) {
+        replayThinkingBlocks.push({ type: 'thinking', thinking: tb.thinking, signature: tb.signature });
+      } else if (tb.type === 'redacted_thinking' && tb.data) {
+        replayThinkingBlocks.push({ type: 'redacted_thinking', data: tb.data });
+      }
+    }
+    return replayThinkingBlocks;
+  }
+  if (typeof msg.thinking === 'string' && Boolean(msg.thinkingSignature)) {
+    replayThinkingBlocks.push({ type: 'thinking', thinking: msg.thinking, signature: msg.thinkingSignature });
+  }
+  if (msg.redactedThinking) {
+    replayThinkingBlocks.push({ type: 'redacted_thinking', data: msg.redactedThinking });
+  }
+  return replayThinkingBlocks;
+}
+
 export interface FinalizedOpenRouterReasoning {
   thinkingBlocks: WireThinkingBlock[];
   thinkingSignature?: string;
