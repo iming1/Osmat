@@ -519,6 +519,93 @@ export function recordAssistantTurn(params: {
   return assistantEntry;
 }
 
+export function recordInterruptedAssistantTurn(params: {
+  turn: number;
+  resolvedModel: string;
+  streamedText: string;
+  turnRes: Pick<
+    Awaited<ReturnType<LiveAgentLoopOptions['streamTurn']>>,
+    'text' | 'thinking' | 'thinkingSignature' | 'redactedThinking' | 'thinkingBlocks'
+  >;
+  appendEntry: (partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>) => SessionTreeEntry;
+  messages: WireConversationMessage[];
+}): SessionTreeEntry | undefined {
+  const { turn, resolvedModel, streamedText, turnRes, appendEntry, messages } = params;
+  const content = streamedText || turnRes.text || '';
+  const hasThinking = Boolean(
+    turnRes.thinking?.trim() ||
+    turnRes.thinkingSignature ||
+    turnRes.redactedThinking ||
+    (turnRes.thinkingBlocks && turnRes.thinkingBlocks.length > 0),
+  );
+  if (!content.trim() && !hasThinking) return undefined;
+  const optionalFields = {
+    ...(turnRes.thinking ? { thinking: turnRes.thinking } : {}),
+    ...(turnRes.thinkingSignature ? { thinkingSignature: turnRes.thinkingSignature } : {}),
+    ...(turnRes.redactedThinking ? { redactedThinking: turnRes.redactedThinking } : {}),
+    ...(turnRes.thinkingBlocks && turnRes.thinkingBlocks.length > 0 ? { thinkingBlocks: turnRes.thinkingBlocks } : {}),
+  };
+  const entry = appendEntry({
+    kind: 'assistant',
+    title: `Turn #${turn} (interrupted)`,
+    content,
+    ...optionalFields,
+    modelId: resolvedModel,
+  });
+  messages.push({
+    role: 'assistant',
+    content,
+    ...optionalFields,
+  });
+  return entry;
+}
+
+export function createEntryIdAllocator(params: {
+  sessionId: string;
+  runTag: string;
+  entries: readonly SessionTreeEntry[];
+}): { allocateEntryId: () => string; nextCheckpointId: () => string } {
+  const usedEntryIds = new Set(params.entries.map((entry) => entry.id));
+  let seq = 0;
+  let checkpointSeq = 0;
+  return {
+    allocateEntryId: () => {
+      let candidateId: string;
+      do {
+        seq += 1;
+        candidateId = `${params.sessionId}-${params.runTag}-e${String(seq).padStart(2, '0')}`;
+      } while (usedEntryIds.has(candidateId));
+      usedEntryIds.add(candidateId);
+      return candidateId;
+    },
+    nextCheckpointId: () => `${params.sessionId}-${params.runTag}-cp-${String(++checkpointSeq).padStart(2, '0')}`,
+  };
+}
+
+export function buildRunErrorSseEvent(params: {
+  sessionId: string;
+  turn: number;
+  message: string;
+  code?: string;
+  aborted?: boolean;
+  turnsExecuted: number;
+  totalUsage: WireTokenUsage;
+  lastTurnUsage?: WireTokenUsage;
+  hasRecordedUsage: boolean;
+}): Extract<RunStreamSseEvent, { type: 'run_error' }> {
+  const { sessionId, turn, message, code, aborted, turnsExecuted, totalUsage, lastTurnUsage, hasRecordedUsage } = params;
+  const includeUsage = turnsExecuted > 0 || hasRecordedUsage;
+  return {
+    type: 'run_error',
+    sessionId,
+    turn,
+    message,
+    ...(code ? { code } : {}),
+    ...(aborted ? { aborted: true } : {}),
+    ...(includeUsage ? { usage: totalUsage, ...(lastTurnUsage ? { lastTurnUsage } : {}) } : {}),
+  };
+}
+
 export function buildToolEndSseEvent(params: {
   sessionId: string;
   turn: number;
