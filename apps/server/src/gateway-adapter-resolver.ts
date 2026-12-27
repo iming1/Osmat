@@ -9,23 +9,28 @@ import type { GatewayModelAdapter, WireStreamFn } from '@osmat/protocol';
 import { createMagpieGatewayAdapter } from '@osmat/plugins';
 import { hasSameUrlOrigin } from './http-security.js';
 import { isMaskedApiKeyPlaceholder, resolveEffectiveUpstreamBase } from './magpie-model-discovery.js';
-import type { MagpiePluginStore } from './magpie-plugin-store.js';
+import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import { maskSecretKey } from './product-store.js';
 
+export type GatewayAdapterPluginSource = Pick<
+  MagpiePluginAdapter,
+  'getPublicConfig' | 'resolveEffectiveConnection' | 'modelHeaders'
+>;
+
 export function resolveGatewayAdapter(
-  magpiePluginStore?: MagpiePluginStore,
+  magpiePlugin?: GatewayAdapterPluginSource,
   endpointBase?: string,
 ): GatewayModelAdapter | undefined {
-  if (!magpiePluginStore?.getRawConfig().enabled) return undefined;
+  if (!magpiePlugin?.getPublicConfig().enabled) return undefined;
   const normalizedEndpoint = resolveEffectiveUpstreamBase(endpointBase);
-  const connection = magpiePluginStore.resolveEffectiveConnection();
+  const connection = magpiePlugin.resolveEffectiveConnection();
   if (!normalizedEndpoint || !connection.baseUrl || !hasSameUrlOrigin(normalizedEndpoint, connection.baseUrl)) {
     return undefined;
   }
   return createMagpieGatewayAdapter({
     enabled: true,
     matchOrigin: (targetBase: string) => hasSameUrlOrigin(targetBase, connection.baseUrl),
-    resolveBaseHeaders: (targetBase: string) => magpiePluginStore.modelHeaders(targetBase),
+    resolveBaseHeaders: (targetBase: string) => magpiePlugin.modelHeaders(targetBase),
   });
 }
 

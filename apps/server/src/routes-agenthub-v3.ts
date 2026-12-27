@@ -26,7 +26,7 @@ import {
   syntheticRunnerUnavailableResult,
 } from './local-runner-protocol.js';
 import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
-import type { MagpiePluginStore } from './magpie-plugin-store.js';
+import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { ProductStore } from './product-store.js';
 import { readJsonFileSafe } from './product-store-io.js';
 import {
@@ -62,7 +62,7 @@ export interface AgentHubRouteContext {
   crossDeviceBridge?: CrossDeviceBridge;
   productStore: ProductStore;
   store?: OsmatHubStore;
-  magpiePluginStore?: MagpiePluginStore;
+  magpiePlugin?: MagpiePluginAdapter;
   magpieUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -81,7 +81,7 @@ async function resolveLiveOsmatModels(ctx: AgentHubRouteContext): Promise<Array<
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(endpointBase, settings.upstreamBaseUrl),
     );
     const apiKey = sameOriginWithSaved ? settings.upstreamApiKey.trim() : '';
-    const gatewayAdapter = resolveGatewayAdapter(ctx.magpiePluginStore, endpointBase);
+    const gatewayAdapter = resolveGatewayAdapter(ctx.magpiePlugin, endpointBase);
     const discovered = await discoverMagpieModelsReadOnly(ctx.store, baseRaw, apiKey, ctx.fetchImpl, { gatewayAdapter });
     if (!discovered.fallbackUsed && discovered.models.length > 0) {
       return discovered.models.map((m) => ({
