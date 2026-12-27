@@ -74,13 +74,16 @@ afterEach(() => {
 describe('productSseFraming pure helpers', () => {
   it('normalizes split CRLF and standalone CR sequences across chunk boundaries', () => {
     const step1 = normalizeSseChunk('data: {"a":1}\r', false);
-    expect(step1).toEqual({ text: 'data: {"a":1}', pendingCr: true });
+    expect(step1).toEqual({ text: 'data: {"a":1}\n', pendingCr: true });
 
-    const step2 = normalizeSseChunk('\n\r\ndata: {"b":2}\r', step1.pendingCr);
-    expect(step2).toEqual({ text: '\n\ndata: {"b":2}', pendingCr: true });
+    const empty = normalizeSseChunk('', step1.pendingCr);
+    expect(empty).toEqual({ text: '', pendingCr: true });
+
+    const step2 = normalizeSseChunk('\n\r\ndata: {"b":2}\r', empty.pendingCr);
+    expect(step2).toEqual({ text: '\ndata: {"b":2}\n', pendingCr: true });
 
     const step3 = normalizeSseChunk('\rdata: {"c":3}', step2.pendingCr);
-    expect(step3).toEqual({ text: '\n\ndata: {"c":3}', pendingCr: false });
+    expect(step3).toEqual({ text: '\ndata: {"c":3}', pendingCr: false });
   });
 
   it('parses blocks with leading comment lines and ignores comment-only blocks', () => {
@@ -162,6 +165,64 @@ describe('consumeSseResponse framing and comments', () => {
     expect(completed).toBe(true);
     expect(seenIds).toEqual([10, 11]);
     expect(events.map((e) => e.type)).toEqual(['text_delta', 'run_done']);
+  });
+
+  it('dispatches CR-delimited terminal frame before EOF and ignores a subsequent trailing LF', async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      })),
+    );
+
+    const events: NormalizedRunStreamEvent[] = [];
+    const seenIds: number[] = [];
+    const ctrl = new AbortController();
+
+    const attachPromise = attachActiveProductRunStream({
+      eventsUrl: 'http://127.0.0.1:4390/v1/runs/r1/events',
+      sessionId: 's1',
+      modelId: 'gpt-5.4',
+      signal: ctrl.signal,
+      onEvent: (ev) => events.push(ev),
+      onEventId: (seq) => seenIds.push(seq),
+    });
+
+    const waitTick = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
+    await waitTick();
+
+    controller.enqueue(
+      encoder.encode(
+        'id: 11\revent: run_done\rdata: {"type":"run_done","runId":"r1","sessionId":"s1","turnsExecuted":1,"resolvedModel":"gpt-5.4","finalText":"done"}\r',
+      ),
+    );
+    controller.enqueue(encoder.encode('\r'));
+    await waitTick();
+
+    // Must dispatch both callbacks once before EOF while the stream stays open.
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe('run_done');
+    expect(seenIds).toEqual([11]);
+
+    // A subsequent trailing LF (completing a split CRLF) must not duplicate or trigger callbacks again.
+    controller.enqueue(encoder.encode('\n'));
+    await waitTick();
+
+    expect(events).toHaveLength(1);
+    expect(seenIds).toEqual([11]);
+
+    controller.close();
+    const completed = await attachPromise;
+    expect(completed).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(seenIds).toEqual([11]);
   });
 
   it('emits events after leading : keepalive comments while keeping comment-only blocks no-ops', async () => {

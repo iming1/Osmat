@@ -543,11 +543,8 @@ async function consumeSseResponse(
   }
   const tailDecoded = decoder.decode();
   if (tailDecoded) {
-    const normalized = normalizeSseChunk(tailDecoded, pendingCr);
-    pendingCr = normalized.pendingCr;
-    buffer += normalized.text;
+    buffer += normalizeSseChunk(tailDecoded, pendingCr).text;
   }
-  if (pendingCr) buffer += '\n';
   if (buffer) {
     for (const tail of buffer.split('\n\n')) processBlock(tail);
   }

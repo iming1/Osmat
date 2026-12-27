@@ -15,26 +15,23 @@ export interface ParsedSseBlock {
 }
 
 /**
- * Normalizes SSE line endings (`\r\n` and standalone `\r` -> `\n`) across arbitrary chunk boundaries
- * by carrying a trailing `\r` into the next chunk via `pendingCr`.
+ * Normalizes SSE line endings (`\r\n` and standalone `\r` -> `\n`) across arbitrary chunk boundaries.
+ * Emits `\n` immediately upon receiving `\r`, using `pendingCr` solely to skip a leading `\n` in the next non-empty chunk.
  */
 export function normalizeSseChunk(chunk: string, pendingCr: boolean): NormalizedSseChunk {
   if (!chunk) return { text: '', pendingCr };
-  if (!pendingCr && chunk.indexOf('\r') === -1) {
-    return { text: chunk, pendingCr: false };
-  }
-  let prefix = '';
   let rest = chunk;
-  if (pendingCr) {
-    prefix = '\n';
-    if (rest.charCodeAt(0) === 10 /* \n */) {
-      rest = rest.slice(1);
-    }
+  if (pendingCr && rest.charCodeAt(0) === 10 /* \n */) {
+    rest = rest.slice(1);
+    if (!rest) return { text: '', pendingCr: false };
   }
-  const nextPendingCr = rest.length > 0 && rest.charCodeAt(rest.length - 1) === 13 /* \r */;
-  const body = nextPendingCr ? rest.slice(0, -1) : rest;
-  const normalized = body.indexOf('\r') === -1 ? body : body.replace(/\r\n?/g, '\n');
-  return { text: prefix + normalized, pendingCr: nextPendingCr };
+  if (rest.indexOf('\r') === -1) {
+    return { text: rest, pendingCr: false };
+  }
+  return {
+    text: rest.replace(/\r\n?/g, '\n'),
+    pendingCr: rest.charCodeAt(rest.length - 1) === 13 /* \r */,
+  };
 }
 
 /**
