@@ -169,6 +169,15 @@ export function startDictation(language: string, notify: Notify): DictationSessi
     detach();
     notify({ phase: 'error', text: String(reason) });
   };
+  const handleFinishError = (cancel: boolean, error: unknown) => {
+    if (closed || cancel) return;
+    detach();
+    notify(
+      preview
+        ? { phase: 'final', text: preview }
+        : { phase: 'error', text: error instanceof Error ? error.message || 'failed' : String(error || 'failed') },
+    );
+  };
   const finish = (cancel: boolean) => {
     if (closed) return;
     if (cancel) detach();
@@ -183,11 +192,11 @@ export function startDictation(language: string, notify: Notify): DictationSessi
       try {
         android.finishDictation(id, cancel);
       } catch (error) {
-        if (cancel) return;
-        detach();
-        notify(preview ? { phase: 'final', text: preview } : { phase: 'error', text: error instanceof Error ? error.message || 'failed' : String(error || 'failed') });
+        handleFinishError(cancel, error);
       }
-    } else void invokeTauriCommand('osmat_finish_dictation', { id, cancel }).catch(fail);
+    } else {
+      void invokeTauriCommand('osmat_finish_dictation', { id, cancel }).catch(error => handleFinishError(cancel, error));
+    }
   };
   window.addEventListener('osmat-dictation', receive);
   try {
