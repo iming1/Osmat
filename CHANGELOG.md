@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 新增独立真实浏览器 CDP 插件生命周期冒烟脚本 `scripts/smoke-plugin-migration.mjs`（接入 `npm run smoke:plugin-migration`，不改动 `scripts/smoke-viewport.mjs` 及生产 Web/Server 代码）：启动隔离的本地只读 `:3425` 风格 Magpie 模拟服务与已构建的 `@osmat/server` + `@osmat/web/dist`，在 Headless Chrome 中端到端验证禁用态冷启动、经设置页启用并展示真实配额与模型目录（零 `:3430` 请求）、禁用后无白屏/零报错回退 Local Chat、非 Magpie 交互连续性，以及整页刷新后插件禁用态与非 Magpie 偏好持久化。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
