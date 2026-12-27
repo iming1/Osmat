@@ -1,4 +1,12 @@
-import type { ModelDescriptor, ReasoningEffort, WireImageAttachment } from '@osmat/protocol';
+import type {
+  ModelDescriptor,
+  ReasoningEffort,
+  WireImageAttachment,
+  WireProtocol,
+  WireTurnResult,
+} from '@osmat/protocol';
+import { redactSecretsInErrorText } from './http-resilience.js';
+import type { ProtocolParseOutcome } from './wire-sse-parsers.js';
 
 /**
  * Isomorphic SSE frame payload recovery and Anthropic tool ID normalization helpers.
@@ -113,24 +121,111 @@ export function isAnthropicEndpointBase(endpointBase: string): boolean {
   }
 }
 
+const CREDENTIAL_HEADER_KEY_RE =
+  /(?:authorization|api[-_]?key|token|secret|cookie|password|passwd|auth|credential)/i;
+
+export function normalizeWireEndpointBase(endpointBase: string, fallback = ''): string {
+  const normalized = endpointBase
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .replace(/\/v1beta\/models$/i, '/v1beta')
+    .replace(/\/v1\/(?:models|chat\/completions|responses|messages)$/i, '/v1')
+    .replace(/\/openai\/(?:models|chat\/completions)$/i, '/openai')
+    .replace(/\/+$/, '');
+  return normalized || fallback;
+}
+
 export function isGeminiEndpointBase(endpointBase: string): boolean {
-  const clean = endpointBase.trim().toLowerCase().replace(/\/+$/, '');
+  const clean = normalizeWireEndpointBase(endpointBase).toLowerCase();
   if (isOpenAiCompatEndpointBase(clean)) return false;
   return clean.includes('generativelanguage.googleapis.com') || clean.endsWith('/v1beta');
 }
 
 /** Takes the URL as configured: native Gemini uses `/v1beta/models`, bare `/openai` serves `/models`, `/openai/v1` keeps its version. */
 export function resolveModelListUrl(endpointBase: string): string {
-  const base = endpointBase
-    .trim()
-    .replace(/[?#].*$/, '')
-    .replace(/\/+$/, '')
-    .replace(/\/v1beta\/models$/i, '/v1beta')
-    .replace(/\/v1\/(?:models|chat\/completions|responses|messages)$/i, '/v1');
+  const base = normalizeWireEndpointBase(endpointBase);
   if (isGeminiEndpointBase(base)) {
     return `${base.replace(/\/(?:v1beta|v1)$/i, '')}/v1beta/models`;
   }
   return /[^/]\/openai$/i.test(base) ? `${base}/models` : `${base.replace(/\/v1$/i, '')}/v1/models`;
+}
+
+export function collectWireSecretsToRedact(
+  apiKey?: string,
+  extraHeaders?: Record<string, string>,
+): string[] {
+  const secrets: string[] = [];
+  if (apiKey?.trim()) secrets.push(apiKey.trim());
+  if (extraHeaders) {
+    for (const [key, rawVal] of Object.entries(extraHeaders)) {
+      if (!rawVal || !CREDENTIAL_HEADER_KEY_RE.test(key)) continue;
+      const trimmed = rawVal.trim();
+      if (!trimmed) continue;
+      secrets.push(trimmed);
+      const schemeMatch = /^(?:Bearer|Basic|Token)\s+(.+)$/i.exec(trimmed);
+      if (schemeMatch?.[1]) secrets.push(schemeMatch[1].trim());
+    }
+  }
+  return secrets;
+}
+
+export function extractHttpErrorDetail(
+  rawText: string,
+  statusText: string,
+  secretsToRedact?: ReadonlyArray<string | null | undefined>,
+): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return redactSecretsInErrorText(statusText || 'Upstream request failed', secretsToRedact);
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    const errObj = parsed.error as Record<string, unknown> | string | undefined;
+    if (typeof errObj === 'string' && errObj) return redactSecretsInErrorText(errObj, secretsToRedact);
+    if (errObj && typeof errObj === 'object' && typeof errObj.message === 'string') {
+      return redactSecretsInErrorText(errObj.message, secretsToRedact);
+    }
+    if (typeof parsed.message === 'string' && parsed.message) {
+      return redactSecretsInErrorText(parsed.message, secretsToRedact);
+    }
+  } catch {
+    // Use plain text slice below
+  }
+  return redactSecretsInErrorText(trimmed, secretsToRedact).slice(0, 400);
+}
+
+export function buildWireErrorTurnResult(params: {
+  protocol: WireProtocol;
+  resolvedModel: string;
+  resolvedProvider: string;
+  errorMessage: string;
+  ttftMs?: number;
+  partialOutcome?: ProtocolParseOutcome;
+  streamInterrupted?: boolean;
+}): WireTurnResult {
+  const partial = params.partialOutcome;
+  return {
+    ok: false,
+    protocolUsed: params.protocol,
+    stopReason: 'error',
+    text: partial?.text ?? '',
+    thinking: partial?.thinking ?? '',
+    ...(partial?.thinkingSignature ? { thinkingSignature: partial.thinkingSignature } : {}),
+    ...(partial?.redactedThinking ? { redactedThinking: partial.redactedThinking } : {}),
+    ...(partial?.thinkingBlocks ? { thinkingBlocks: partial.thinkingBlocks } : {}),
+    toolCalls: partial?.toolCalls ?? [],
+    resolvedModel: params.resolvedModel,
+    resolvedProvider: params.resolvedProvider,
+    ttftMs: params.ttftMs ?? 0,
+    usage: partial?.usage ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reported: false,
+    },
+    errorMessage: params.errorMessage,
+    ...(params.streamInterrupted ? { streamInterrupted: true } : {}),
+  };
 }
 
 export function supportsOpenAiReasoningContentField(

@@ -131,6 +131,7 @@ describe('Magpie live per-turn header isolation and probe empty-field clearing',
         return okTurnResult(req, `reply-${turnCount}`);
       },
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
     baseUrl = (await srv.start(0, '127.0.0.1')).url;
 
@@ -203,6 +204,7 @@ describe('Magpie live per-turn header isolation and probe empty-field clearing',
       skipAdbProbe: true,
       fetchImpl: createProbeMockFetch(seen),
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
