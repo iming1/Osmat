@@ -578,6 +578,7 @@ export async function handleOsmatProductRoute(
         sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
         return true;
       }
+      const prevWorkspacePath = productStore.getSessionWorkspacePath(sid);
       let updated: ReturnType<ProductStore['updateSession']>;
       try {
         updated = productStore.updateSession(sid, {
@@ -604,8 +605,14 @@ export async function handleOsmatProductRoute(
         }
         throw err;
       }
-      if (!updated) sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
-      else sendJson(res, 200, { ok: true, session: updated });
+      if (!updated) {
+        sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
+      } else {
+        if (clearWorkspace || (validatedWorkspacePath !== undefined && validatedWorkspacePath !== prevWorkspacePath)) {
+          options.sessionCwds.delete(sid);
+        }
+        sendJson(res, 200, { ok: true, session: updated });
+      }
       return true;
     }
     if (method === 'DELETE') {
