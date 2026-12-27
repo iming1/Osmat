@@ -84,6 +84,7 @@ internal class LoopbackV2Routes(
         agentHubClient.invalidateActiveTransport(accountSwitch = true)
         OsmatPushManager.resetAgentHubSyncState()
         OsmatWorkOverlayManager.resetRemoteAccountState()
+        DeepLinkAccountFence.resetForAccountSwitch()
         AgentHubFcmPayloadHandler.resetForAccountSwitch(context)
         OsmatPushManager.unregisterCachedTokenAsync(context, previousHubConfig)
     }

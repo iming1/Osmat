@@ -322,6 +322,7 @@ export async function syncAndroidAgentHubFcmIfEnabled(
 
 interface PendingAgentHubDeepLink {
   hubSessionId: string;
+  accountScopeKey: string;
   baselineSessionKey: string;
   waitForHydration: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -347,6 +348,8 @@ export function useAndroidPushAndDeepLink(params: {
   const pendingDeepLinkRef = useRef<PendingAgentHubDeepLink | null>(null);
   const lastNotifPermStateRef = useRef<string | null>(null);
   const accountScopeKey = buildAgentHubFcmAccountScope(params.agentHubAccountScope);
+  const accountScopeKeyRef = useRef(accountScopeKey);
+  accountScopeKeyRef.current = accountScopeKey;
   const observedSessionKey = params.activeSessionKey ?? params.floatingSessionKey;
 
   const clearPendingDeepLink = () => {
@@ -414,15 +417,22 @@ export function useAndroidPushAndDeepLink(params: {
           h.onOpenRemoteSession(rid, target.hubSessionId);
           return;
         }
+        const currentAccountScopeKey = accountScopeKeyRef.current;
         const timeoutMs = Math.max(0, h.pendingDeepLinkTimeoutMs ?? DEFAULT_PENDING_DEEP_LINK_TIMEOUT_MS);
         const baselineSessionKey = h.activeSessionKey ?? h.floatingSessionKey;
         const timer = setTimeout(() => {
-          if (pendingDeepLinkRef.current?.hubSessionId !== target.hubSessionId) return;
+          const pending = pendingDeepLinkRef.current;
+          if (!pending || pending.hubSessionId !== target.hubSessionId) return;
+          if (pending.accountScopeKey !== accountScopeKeyRef.current) {
+            clearPendingDeepLink();
+            return;
+          }
           pendingDeepLinkRef.current = null;
           handlersRef.current.onOpenAgentHubLobby();
         }, timeoutMs);
         pendingDeepLinkRef.current = {
           hubSessionId: target.hubSessionId,
+          accountScopeKey: currentAccountScopeKey,
           baselineSessionKey,
           waitForHydration: !h.agentHubHydrated,
           timer,
@@ -446,7 +456,15 @@ export function useAndroidPushAndDeepLink(params: {
   useEffect(() => {
     const pending = pendingDeepLinkRef.current;
     if (!pending) return;
-    if (observedSessionKey && observedSessionKey !== pending.baselineSessionKey) {
+    if (pending.accountScopeKey !== accountScopeKey) {
+      clearPendingDeepLink();
+    }
+  }, [accountScopeKey]);
+
+  useEffect(() => {
+    const pending = pendingDeepLinkRef.current;
+    if (!pending) return;
+    if (observedSessionKey !== pending.baselineSessionKey) {
       clearPendingDeepLink();
     }
   }, [observedSessionKey]);
@@ -454,6 +472,10 @@ export function useAndroidPushAndDeepLink(params: {
   useEffect(() => {
     const pending = pendingDeepLinkRef.current;
     if (!pending) return;
+    if (pending.accountScopeKey !== accountScopeKey) {
+      clearPendingDeepLink();
+      return;
+    }
     const match = params.agentHubSessions.find((s) => s.hubSessionId === pending.hubSessionId && Boolean(s.runnerId));
     if (match) {
       clearPendingDeepLink();
@@ -464,5 +486,5 @@ export function useAndroidPushAndDeepLink(params: {
       clearPendingDeepLink();
       handlersRef.current.onOpenAgentHubLobby();
     }
-  }, [params.agentHubSessions, params.agentHubHydrated]);
+  }, [params.agentHubSessions, params.agentHubHydrated, accountScopeKey]);
 }
