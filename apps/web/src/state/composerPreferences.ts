@@ -2,8 +2,9 @@ import {
   isHarnessMode, isModelStrengthProfile, isReasoningEffort, supportedReasoningEffort,
   type HarnessMode, type ModelDescriptor, type ModelStrengthProfile,
 } from '@osmat/protocol';
-import type { OsmatProductStore, ProductEffortLevel } from '../types/product';
+import type { BootstrapRefreshResult, OsmatProductStore, ProductEffortLevel } from '../types/product';
 import { safeGetStorage, safeSetStorage } from '../utils/experienceContinuity';
+import { normalizeProfileBaseUrl } from './modelProviderProfiles';
 
 export const composerKey = (...scope: string[]) => `osmat.composer.${JSON.stringify(scope)}`;
 
@@ -237,4 +238,67 @@ export function applySelectedAgentChange(params: {
   safeSetStorage('local', composerKey('agent'), next.agentId);
   params.restoreComposer(next);
   return next;
+}
+
+function normalizeCatalogSourceBaseUrl(rawUrl: string | undefined): string {
+  const normalized = normalizeProfileBaseUrl(rawUrl);
+  if (normalized) return normalized;
+  return (rawUrl ?? '').trim().replace(/\/+$/, '');
+}
+
+export function resolveInitialCatalogSourceBaseUrl(
+  boot: { models: readonly ModelDescriptor[]; settings: { upstreamBaseUrl?: string } } | null | undefined,
+): string | null {
+  if (!boot || boot.models.length === 0) return null;
+  return normalizeCatalogSourceBaseUrl(boot.settings.upstreamBaseUrl);
+}
+
+export function resolveBootstrapModelCatalog(params: {
+  incomingModels: ModelDescriptor[];
+  priorModels: ModelDescriptor[];
+  discoveryErrorCode?: string;
+  incomingUpstreamBaseUrl?: string;
+  catalogSourceBaseUrl: string | null;
+}): {
+  effectiveModels: ModelDescriptor[];
+  keepPriorCatalog: boolean;
+  nextCatalogSourceBaseUrl: string | null;
+} {
+  const incomingSource = normalizeCatalogSourceBaseUrl(params.incomingUpstreamBaseUrl);
+  const isTransientTimeout =
+    params.incomingModels.length === 0 && params.discoveryErrorCode === 'UPSTREAM_TIMEOUT';
+  const keepPriorCatalog =
+    isTransientTimeout
+    && params.priorModels.length > 0
+    && params.catalogSourceBaseUrl !== null
+    && incomingSource === params.catalogSourceBaseUrl;
+  if (keepPriorCatalog) {
+    return {
+      effectiveModels: params.priorModels,
+      keepPriorCatalog: true,
+      nextCatalogSourceBaseUrl: params.catalogSourceBaseUrl,
+    };
+  }
+  return {
+    effectiveModels: params.incomingModels,
+    keepPriorCatalog: false,
+    nextCatalogSourceBaseUrl: params.incomingModels.length > 0 ? incomingSource : null,
+  };
+}
+
+export function applyPostBootstrapModelSelection(
+  result: BootstrapRefreshResult | void | null | undefined,
+  nextModelId: string,
+  setSelectedModelId: (modelId: string) => void,
+): boolean {
+  const trimmed = nextModelId.trim();
+  if (
+    !trimmed
+    || result?.ok !== true
+    || !result.models.some((item) => item.id === trimmed)
+  ) {
+    return false;
+  }
+  setSelectedModelId(trimmed);
+  return true;
 }

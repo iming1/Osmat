@@ -31,7 +31,7 @@ import {
   normalizeDovetServerUrl,
   sanitizeDovetFileName,
 } from './dovet-guards.js';
-import { describeFetchError, fetchWithIdempotentRetry } from './http-resilience.js';
+import { describeFetchError, fetchWithIdempotentRetry, redactSecretsInErrorText } from './http-resilience.js';
 
 export * from './dovet-guards.js';
 
@@ -98,6 +98,10 @@ export class DovetRelayClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
   }
 
+  private redactErrorText(text: string): string {
+    return redactSecretsInErrorText(text, this.authCode ? [this.authCode] : undefined);
+  }
+
   private ensureServerUrl(): string {
     if (!this.serverUrl) {
       throw new DovetRelayError('DOVET_NOT_CONFIGURED', '尚未配置 Dovet 中转服务地址。', 400);
@@ -158,8 +162,9 @@ export class DovetRelayClient {
       if (callerSignal?.aborted) {
         throw createCallerAbortError(action, callerSignal.reason);
       }
-      const info = describeFetchError(err, timeout);
-      throw new DovetRelayError('DOVET_UNREACHABLE', `${action} 网络连接失败: ${info.detail}`, 502, info.detail, info.code);
+      const info = describeFetchError(err, timeout, this.authCode);
+      const detail = this.redactErrorText(info.detail);
+      throw new DovetRelayError('DOVET_UNREACHABLE', `${action} 网络连接失败: ${detail}`, 502, detail, info.code);
     }
     if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
       await resp.body?.cancel().catch(() => undefined);
@@ -175,7 +180,8 @@ export class DovetRelayClient {
     }
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
-      throw new DovetRelayError('DOVET_UPSTREAM_ERROR', `${action} 失败 (HTTP ${resp.status})`, resp.status, text.slice(0, 240));
+      const safeDetail = this.redactErrorText(text.slice(0, 2048)).slice(0, 240);
+      throw new DovetRelayError('DOVET_UPSTREAM_ERROR', `${action} 失败 (HTTP ${resp.status})`, resp.status, safeDetail);
     }
     return resp;
   }
@@ -217,8 +223,8 @@ export class DovetRelayClient {
       }
     }
     if (typeof parsed.code === 'number' && parsed.code >= 400) {
-      const msg = typeof parsed.msg === 'string' && parsed.msg.trim() ? parsed.msg.trim() : `${action} 被中转拒绝`;
-      throw new DovetRelayError('DOVET_RELAY_REJECTED', msg, parsed.code);
+      const rawMsg = typeof parsed.msg === 'string' && parsed.msg.trim() ? parsed.msg.trim() : `${action} 被中转拒绝`;
+      throw new DovetRelayError('DOVET_RELAY_REJECTED', this.redactErrorText(rawMsg), parsed.code);
     }
     return parsed;
   }
@@ -282,12 +288,13 @@ export class DovetRelayClient {
         ...(!authValid ? { error: 'DOVET_AUTH_FAILED', message: '服务可达，但访问密码无效或未填写。' } : {}),
       };
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
         serverUrl: base,
         latencyMs: Math.max(1, Date.now() - t0),
         error: err instanceof DovetRelayError ? err.code : 'DOVET_PROBE_FAILED',
-        message: err instanceof Error ? err.message : String(err),
+        message: this.redactErrorText(rawMsg),
       };
     }
   }
@@ -545,6 +552,12 @@ export class DovetRelayClient {
       true,
     );
 
+    const rawContentEncoding = resp.headers.get('content-encoding');
+    const hasNonIdentityEncoding = rawContentEncoding !== null
+      && rawContentEncoding.split(',').some((enc) => {
+        const norm = enc.trim().toLowerCase();
+        return norm !== '' && norm !== 'identity';
+      });
     const rawContentLength = resp.headers.get('content-length');
     let contentLength: number | null = null;
     if (rawContentLength !== null && rawContentLength.trim() !== '') {
@@ -553,6 +566,7 @@ export class DovetRelayClient {
         contentLength = parsedLen;
       }
     }
+    const expectedMinBytes = !hasNonIdentityEncoding && contentLength !== null ? contentLength : null;
     if (contentLength !== null && contentLength > DOVET_MAX_FILE_BYTES) {
       await resp.body?.cancel().catch(() => undefined);
       streamAbort.abort();
@@ -565,6 +579,15 @@ export class DovetRelayClient {
       if (arr.byteLength > DOVET_MAX_FILE_BYTES) {
         throw new DovetRelayError('DOVET_FILE_TOO_LARGE', `"${safeName}" 超过 256 MB 安全下载上限。`, 413);
       }
+      if (expectedMinBytes !== null && arr.byteLength < expectedMinBytes) {
+        streamAbort.abort();
+        throw new DovetRelayError(
+          'DOVET_STREAM_TRUNCATED',
+          `下载 Dovet 文件流提前结束 (${arr.byteLength}/${expectedMinBytes} 字节)。`,
+          502,
+          `Premature EOF (${arr.byteLength}/${expectedMinBytes})`,
+        );
+      }
       const bytes = new Uint8Array(arr);
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -575,6 +598,8 @@ export class DovetRelayClient {
       return { stream, contentType, fileName: safeName, contentLength: contentLength ?? bytes.byteLength };
     }
 
+    const authCode = this.authCode;
+    const redactStreamError = (text: string): string => this.redactErrorText(text);
     const reader = resp.body.getReader();
     let totalBytes = 0;
     let closed = false;
@@ -653,14 +678,26 @@ export class DovetRelayClient {
               onCallerAbort();
               return;
             }
-            const info = describeFetchError(err, idleTimeoutMs);
-            failStream(new DovetRelayError('DOVET_UNREACHABLE', `下载 Dovet 文件流中断: ${info.detail}`, 502, info.detail, info.code));
+            const info = describeFetchError(err, idleTimeoutMs, authCode);
+            const detail = redactStreamError(info.detail);
+            failStream(new DovetRelayError('DOVET_UNREACHABLE', `下载 Dovet 文件流中断: ${detail}`, 502, detail, info.code));
             return;
           }
           clearIdleTimer();
           if (closed) return;
 
           if (readResult.done) {
+            if (expectedMinBytes !== null && totalBytes < expectedMinBytes) {
+              failStream(
+                new DovetRelayError(
+                  'DOVET_STREAM_TRUNCATED',
+                  `下载 Dovet 文件流提前结束 (${totalBytes}/${expectedMinBytes} 字节)。`,
+                  502,
+                  `Premature EOF (${totalBytes}/${expectedMinBytes})`,
+                ),
+              );
+              return;
+            }
             closed = true;
             cleanup();
             reader.releaseLock();
