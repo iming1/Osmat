@@ -26,6 +26,7 @@
 ### 修复
 
 - 统一 Android 跨设备客户端（`AndroidCrossDevicePcClient`）的网关错误归一化逻辑：`pc_control` 的 `system_status` 对所有非 2xx 响应返回 `<= 12,000` 字符的合法 JSON（含数值 `status`、`code`、`error` 与截断 `message`，保留 501 `UNSUPPORTED_GATEWAY_FEATURE` 与 404 自定义错误码/默认 `RUNNER_NOT_FOUND`）以在 `/v1/cross-device/invoke` 透传上游状态码；`resolveRemoteControlSession` 回退 `GET /system` 失败时保留 `status`/`code`/`message`；`GET /v1/cross-device/peers` 在网关失败时对齐桌面端补充 `warning` 字段并保持 `ok: true` 与 `pcs`/`phones` 结构，新增对应 JVM 单元测试。
+- 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
