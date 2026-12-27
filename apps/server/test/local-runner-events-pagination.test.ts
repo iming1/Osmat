@@ -91,6 +91,24 @@ describe('translateLocalEventsResponse 256-cap boundary', () => {
       server_cursor: 340,
       has_more: false,
     });
+
+    // Entire 256-event page belongs to another session and omits result.cursor:
+    // cursor & server_cursor still advance to 256 with has_more=true.
+    const otherSessionOnly = translateLocalEventsResponse(
+      { type: 'events', result: { status: 'events', events: makeJournalEvents(256, 'hub_other') } },
+      'runner_cap',
+      0,
+      1000,
+      'hub_target',
+    );
+    expect(otherSessionOnly.body).toMatchObject({
+      ok: true,
+      local_direct: true,
+      events: [],
+      cursor: 256,
+      server_cursor: 256,
+      has_more: true,
+    });
   });
 });
 
@@ -288,5 +306,92 @@ describe('LocalOsmatRunnerDirectClient.fetchLocalEventsFallback pagination', () 
     expect(accumulated).toHaveLength(300);
     expect((accumulated[299]?.payload?.event as Record<string, unknown>)?.kind).toBe('turn/completed');
     expect(seenAfter).toEqual([999, 0, 256]);
+  });
+
+  it('advances cursor across full pages of other-session events and caps empty skips at 8 raw pages', async () => {
+    const seenAfter: number[] = [];
+    let matchAtCursor = 520;
+    let omitTopLevelCursor = true;
+    let snapshotAfterCursor: number | null = null;
+
+    const { client, runnerId } = await startMockRunner((url) => {
+      const after = Number(url.searchParams.get('after') ?? '0');
+      const limit = Math.max(1, Math.min(256, Number(url.searchParams.get('limit') ?? '256')));
+      seenAfter.push(after);
+      if (snapshotAfterCursor !== null && after >= snapshotAfterCursor) {
+        return {
+          status: 200,
+          body: { type: 'events', result: { status: 'snapshot_required', snapshot: { cursor: 600, sessions: [] } } },
+        };
+      }
+      const total = matchAtCursor > 0 ? matchAtCursor : 2560;
+      const end = Math.min(total, after + limit);
+      const events = [];
+      for (let c = after + 1; c <= end; c += 1) {
+        const isTarget = matchAtCursor > 0 && c >= 513;
+        const isLast = isTarget && c === matchAtCursor;
+        events.push({
+          cursor: c,
+          payload: {
+            type: 'event',
+            event: isLast
+              ? { kind: 'turn/completed', hub_session_id: 'hub_target', turn_id: 't_cross' }
+              : { kind: 'item/delta', hub_session_id: isTarget ? 'hub_target' : 'hub_other', delta: `d-${c}` },
+          },
+        });
+      }
+      const result: Record<string, unknown> = { status: 'events', events };
+      if (!omitTopLevelCursor) result.cursor = end;
+      return { status: 200, body: { type: 'events', result } };
+    });
+
+    // 1) Skips 2 full 256-event pages of hub_other (even with result.cursor omitted) and delivers 513..520
+    let accumulated: Array<{ cursor: number; payload: Record<string, unknown> }> = [];
+    const syncRes = await fetchSessionEventsSince({
+      startCursor: 0,
+      pageLimit: 1000,
+      getAccumulated: () => accumulated as never,
+      setAccumulated: (next) => { accumulated = next as never; },
+      requestPage: async (pageAfter) => {
+        const res = await client.fetchLocalEventsFallback(runnerId, pageAfter, 1000, 'hub_target');
+        // Mirror agenthubRemoteClient history_cursor_stalled invariant
+        const evs = (res.body.events as Array<{ cursor: number; payload: Record<string, unknown> }>) ?? [];
+        if (res.body.truncated !== true && res.body.has_more === true && !evs.some((e) => e.cursor > pageAfter)) {
+          throw new Error('history_cursor_stalled');
+        }
+        return { events: evs, truncated: res.body.truncated === true, has_more: res.body.has_more === true } as never;
+      },
+    });
+    expect(seenAfter).toEqual([0, 256, 512]);
+    expect(syncRes.nextHttpCursor).toBe(520);
+    expect(accumulated.map((e) => e.cursor)).toEqual([513, 514, 515, 516, 517, 518, 519, 520]);
+    expect((accumulated[7]?.payload?.event as Record<string, unknown>)?.kind).toBe('turn/completed');
+
+    // 2) 10 consecutive full pages of hub_other -> stops at 8 raw pages (cursor=2048) with has_more=false
+    matchAtCursor = 0;
+    omitTopLevelCursor = false;
+    seenAfter.length = 0;
+    const capped = await client.fetchLocalEventsFallback(runnerId, 0, 1000, 'hub_target');
+    expect(capped.status).toBe(200);
+    expect(seenAfter).toEqual([0, 256, 512, 768, 1024, 1280, 1536, 1792]);
+    expect(capped.body.events).toEqual([]);
+    expect(capped.body.cursor).toBe(2048);
+    expect(capped.body.server_cursor).toBe(2048);
+    expect(capped.body.has_more).toBe(false);
+
+    // 3) snapshot_required encountered after skipping an empty other-session page still propagates cleanly
+    seenAfter.length = 0;
+    snapshotAfterCursor = 256;
+    const snapAfterSkip = await client.fetchLocalEventsFallback(runnerId, 0, 1000, 'hub_target');
+    expect(seenAfter).toEqual([0, 256]);
+    expect(snapAfterSkip.body).toMatchObject({
+      ok: true,
+      truncated: true,
+      snapshot_required: true,
+      events: [],
+      cursor: 600,
+      server_cursor: 600,
+      has_more: false,
+    });
   });
 });

@@ -16,7 +16,7 @@
 
 ### 修复
 
-- 修复桌面本机直连事件补齐（`fetchLocalEventsFallback` / `translateLocalEventsResponse`）在单次积压超过 256 条时截断尾部回复、工具结果与 `turn/completed` 的问题：导出并统一对齐 Runner 日志单页 256 条上限（`LOCAL_RUNNER_EVENTS_MAX_LIMIT = 256`），确保未显式返回 `has_more` 时按实际分页上限继续翻页补齐，同时保留显式 `has_more` 与 `snapshot_required` 语义。
+- 修复桌面本机直连事件补齐（`fetchLocalEventsFallback` / `translateLocalEventsResponse`）在单次积压超过 256 条时截断尾部回复、工具结果与 `turn/completed` 的问题：导出并统一对齐 Runner 日志单页 256 条上限（`LOCAL_RUNNER_EVENTS_MAX_LIMIT = 256`），确保未显式返回 `has_more` 时按实际分页上限继续翻页补齐，并在整页均为其他会话事件时保持游标向前推进与有界跳页（最多 8 页 / 2048 条），避免触发 `history_cursor_stalled` 或死循环，同时保留显式 `has_more` 与 `snapshot_required` 语义。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。

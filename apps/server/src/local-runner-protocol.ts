@@ -405,10 +405,16 @@ export function translateLocalEventsResponse(
   }
   const rawEvents = Array.isArray(unwrapped?.events) ? unwrapped.events : [];
   const mapped = mapLocalFallbackEventFrames(rawEvents, localId, hubSessionId);
-  const cursor =
+  let cursor =
     typeof unwrapped?.cursor === 'number' && Number.isFinite(unwrapped.cursor)
       ? unwrapped.cursor
       : afterCursor;
+  for (const raw of rawEvents) {
+    const rawCursor = asObj(raw)?.cursor;
+    if (typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor > cursor) {
+      cursor = rawCursor;
+    }
+  }
   const effectiveLimit =
     clampedLimit > 0 ? Math.min(LOCAL_RUNNER_EVENTS_MAX_LIMIT, clampedLimit) : 0;
   const hasMore =
