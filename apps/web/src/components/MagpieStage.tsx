@@ -29,6 +29,7 @@ import {
 } from '../lib/magpieStageHelpers';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
+import { isEditableShortcutTarget } from '../utils/globalShortcutGuard';
 import { useAbortableProbe } from '../utils/useAbortableProbe';
 import {
   IconAlertFence,
@@ -43,13 +44,6 @@ import { MagpiePluginSheet } from './MagpiePluginSheet';
 import { MagpieStageQuotasTab, MagpieStageUsageTab } from './MagpieStageTabs';
 import { ModelVendorIcon } from './ModelVendorIcon';
 import { hasActiveOverlayBack } from './Primitives';
-
-function isEditableControl(node: EventTarget | null | undefined): boolean {
-  if (!node || typeof node !== 'object') return false;
-  const el = node as { tagName?: unknown; isContentEditable?: unknown };
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
-}
 
 export interface MagpieStageProps {
   store: OsmatProductStore;
@@ -199,6 +193,23 @@ export function MagpieStage({
     });
   };
 
+  const onBackToChatRef = useRef(onBackToChat);
+  onBackToChatRef.current = onBackToChat;
+
+  useEffect(() => {
+    if (!visible || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (isEditableShortcutTarget(e.target)) return;
+      if (typeof document !== 'undefined' && isEditableShortcutTarget(document.activeElement)) return;
+      if (hasActiveOverlayBack()) return;
+      e.preventDefault();
+      onBackToChatRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener?.('keydown', onKeyDown);
+  }, [visible]);
+
   const handleStageTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
     const nextIdx = resolveRovingTabIndex(e.key, idx, stageTabs.length);
     if (nextIdx === null) return;
@@ -207,23 +218,6 @@ export function MagpieStage({
     selectStageTab(nextTab.id);
     document.getElementById(`${tabsId}-tab-${nextTab.id}`)?.focus();
   };
-
-  const onBackToChatRef = useRef(onBackToChat);
-  onBackToChatRef.current = onBackToChat;
-
-  useEffect(() => {
-    if (!visible || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      if (isEditableControl(event.target) || isEditableControl(activeEl)) return;
-      if (hasActiveOverlayBack()) return;
-      event.preventDefault();
-      onBackToChatRef.current();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [visible]);
 
   const handleTestMcp = async (serverName: string) => {
     await probeMagpieMcpServer({

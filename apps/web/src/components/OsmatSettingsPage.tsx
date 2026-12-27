@@ -204,13 +204,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     return undefined;
   }, [isOpen]);
 
-  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
-
-  useEffect(() => {
-    if (usageView === 'magpie' && (!pluginAvailability.magpieAvailable || !magpiePlugin || !magpieEnabled)) {
-      setUsageView('root');
-    }
-  }, [usageView, pluginAvailability.magpieAvailable, magpiePlugin, magpieEnabled]);
+  const magpieUsageAccessible = pluginAvailability.magpieAvailable && Boolean(magpiePlugin?.config?.enabled);
 
   useEffect(() => {
     if (!externalNavTarget || externalNavTarget.seq <= 0 || externalNavTarget.seq <= lastHandledNavSeqRef.current) return;
@@ -226,13 +220,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      setUsageView(
-        requestedSub === 'local' ||
-          requestedSub === 'workstations' ||
-          (requestedSub === 'magpie' && pluginAvailability.magpieAvailable && magpieEnabled)
-          ? requestedSub
-          : 'root',
-      );
+      setUsageView(requestedSub === 'local' || requestedSub === 'workstations' || (requestedSub === 'magpie' && magpieUsageAccessible) ? requestedSub : 'root');
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -245,7 +233,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, pluginAvailability.magpieAvailable, magpieEnabled]);
+  }, [externalNavTarget, isMobile, magpieUsageAccessible]);
+
+  useEffect(() => {
+    if (usageView === 'magpie' && !magpieUsageAccessible) {
+      setUsageView('root');
+    }
+  }, [usageView, magpieUsageAccessible]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);

@@ -122,6 +122,7 @@ export type { ToolDispatchOutcome } from './production-tools.js';
 export type { UnifiedDiffOptions, UnifiedDiffResult } from './unified-diff.js';
 
 export {
+  MAX_CHECKPOINT_CACHE_CHARS,
   buildHarnessToolSchemas,
   dispatchWorkspaceOrCodemodeTool,
   normalizeWorkspacePath,
