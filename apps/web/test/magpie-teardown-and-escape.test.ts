@@ -366,6 +366,39 @@ describe('SettingsPluginsPanel Magpie telemetry disable teardown', () => {
       );
       expect(collectText(tree)).not.toContain('Magpie 配额与用量看板');
       expect(collectText(tree)).not.toContain('Magpie 云端网关插件');
+
+      // 4. Re-enter telemetry and mark magpieAvailable=false -> exits to root
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: makeMagpieStore({ config: makeMagpieConfig({ enabled: true }) }),
+          magpieAvailable: true,
+          settingsOpen: true,
+          initialSubView: 'magpie-telemetry',
+          initialSubViewSeq: 3,
+        }),
+      );
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: makeMagpieStore({ config: makeMagpieConfig({ enabled: true }) }),
+          magpieAvailable: false,
+          settingsOpen: true,
+          initialSubView: 'magpie-telemetry',
+          initialSubViewSeq: 3,
+        }),
+      );
+      tree = env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: makeMagpieStore({ config: makeMagpieConfig({ enabled: true }) }),
+          magpieAvailable: false,
+          settingsOpen: true,
+          initialSubView: 'magpie-telemetry',
+          initialSubViewSeq: 3,
+        }),
+      );
+      expect(collectText(tree)).not.toContain('Magpie 配额与用量看板');
     } finally {
       env.cleanup();
     }
@@ -420,6 +453,35 @@ describe('OsmatSettingsPage usageView Magpie disable teardown and external nav g
       env.cleanup();
     }
   });
+
+  it('routes disabled Magpie row clicks in SettingsUsagePanel to onOpenMagpieConfig when provided', async () => {
+    const env = await setupHookTestEnv();
+    try {
+      const { SettingsUsagePanel } = await import('../src/components/SettingsUsagePanel');
+      const store = makeProductStore();
+      const onNavigate = vi.fn();
+      const onOpenMagpieConfig = vi.fn();
+
+      const tree = env.renderWithHarness(() =>
+        SettingsUsagePanel({
+          store,
+          magpiePlugin: makeMagpieStore({ config: makeMagpieConfig({ enabled: false }) }),
+          subView: 'root',
+          onNavigate,
+          onOpenMagpieConfig,
+        }),
+      );
+      const magpieRow = collectElements(tree).find(
+        (el) => typeof el.props.onClick === 'function' && String(el.props.title ?? '').includes('Magpie'),
+      );
+      expect(magpieRow).toBeDefined();
+      (magpieRow!.props.onClick as () => void)();
+      expect(onOpenMagpieConfig).toHaveBeenCalledTimes(1);
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      env.cleanup();
+    }
+  });
 });
 
 describe('MagpieStage Escape key exit and overlay/editable guards', () => {
@@ -449,9 +511,10 @@ describe('MagpieStage Escape key exit and overlay/editable guards', () => {
       expect(onBackToChat).toHaveBeenCalledTimes(1);
       expect(escapeEv.preventDefault).toHaveBeenCalledTimes(1);
 
-      // 2. Ignores defaultPrevented and isComposing
+      // 2. Ignores defaultPrevented, isComposing, and legacy IME keyCode === 229
       env.dispatchWindowKeyDown({ key: 'Escape', defaultPrevented: true, isComposing: false, target: null, preventDefault: vi.fn() });
       env.dispatchWindowKeyDown({ key: 'Escape', defaultPrevented: false, isComposing: true, target: null, preventDefault: vi.fn() });
+      env.dispatchWindowKeyDown({ key: 'Escape', defaultPrevented: false, isComposing: false, keyCode: 229, target: null, preventDefault: vi.fn() });
       expect(onBackToChat).toHaveBeenCalledTimes(1);
 
       // 3. Ignores editable targets and focused editable controls
