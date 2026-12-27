@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { sha256Hex } from '@osmat/mobile-bridge';
 import {
   makeClientCmdId,
   requestRemoteV3Json,
@@ -69,7 +70,7 @@ export function hydrateRemoteQueueRetryMap(
 ): void {
   for (const entry of readQueueRetryJournalEntries(endpoint)) {
     if (!target.has(entry.key)) {
-      target.set(entry.key, { body: entry.body, id: entry.id, hydrated: true });
+      target.set(entry.key, { body: entry.digest, id: entry.id, hydrated: true });
     }
   }
 }
@@ -439,7 +440,7 @@ export function enqueueRemoteQueueDraft(
   onOutcome?: (outcome: RemoteEnqueueOutcome) => void,
 ): Promise<{ ok: boolean; id: string }> {
   const command = queueCommand(draft);
-  const body = JSON.stringify(command);
+  const body = sha256Hex(JSON.stringify(command));
   let activeMap = inFlightMap;
   if (!activeMap) {
     activeMap = defaultInFlightEnqueues.get(retryMap);

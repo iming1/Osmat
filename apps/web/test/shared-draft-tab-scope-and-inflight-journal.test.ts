@@ -627,6 +627,7 @@ describe('Persisted in-flight clientCmdId journal and reload reconciliation', ()
       void enqueueRemoteQueueDraft({ prompt }, key, retry1, submit1, () => `cmd-q-${i}`);
       await Promise.resolve();
       expect(firstSentId).toBe(`cmd-q-${i}`);
+      expect(store.get(REMOTE_INFLIGHT_CMD_JOURNAL_KEY)).not.toContain(prompt);
 
       // Tab reloads -> hydrate fresh retryMap from localStorage
       const retry2 = new Map<string, QueueRetryEntry>();
@@ -686,9 +687,10 @@ describe('Persisted in-flight clientCmdId journal and reload reconciliation', ()
   it('reuses persisted direct prompt clientCmdId across reload (N=20) and clears on settlement or tenant reset', () => {
     let freshDirectCmdId = 0;
     for (let i = 0; i < 20; i += 1) {
-      installFakeBrowser();
-      const command = { action: 'send_prompt', text: `direct-${i}`, acquire_control: true };
+      const { store } = installFakeBrowser();
+      const command = { action: 'send_prompt', text: `private-prompt-${i}`, acquire_control: true, attachments: [{ data: 'private-image' }] };
       const id1 = acquireDirectPromptCmdId('runner-1', `hub-d-${i}`, command, () => `direct-cmd-${i}`);
+      expect(store.get(REMOTE_INFLIGHT_CMD_JOURNAL_KEY)).not.toContain('private-');
       // Simulate reload: acquire again for same unsettled command -> must reuse id1
       const id2 = acquireDirectPromptCmdId('runner-1', `hub-d-${i}`, command, () => `fresh-direct-${i}`);
       if (id2 !== id1) freshDirectCmdId += 1;
