@@ -128,9 +128,25 @@ export function ContextHostTelemetryCard({
     online: targetOnline,
     isEn,
     onLocalSnapshot: (snapshot) => {
-      if (snapshot.hostname?.trim()) setLocalHostname(snapshot.hostname.trim());
+      const nextHostname = snapshot.hostname?.trim();
+      if (nextHostname) {
+        setLocalHostname(nextHostname);
+        if (canQueryLocalHost) {
+          remoteDesktop?.setLocalHostname?.(nextHostname);
+        }
+      }
     },
   });
+
+  const syncLocalHostname = remoteDesktop?.setLocalHostname;
+  useEffect(() => {
+    if (!syncLocalHostname) return;
+    if (!canQueryLocalHost) {
+      syncLocalHostname('');
+    } else if (localHostname) {
+      syncLocalHostname(localHostname);
+    }
+  }, [canQueryLocalHost, localHostname, syncLocalHostname]);
 
   useEffect(() => {
     if (!canQueryLocalHost) return;

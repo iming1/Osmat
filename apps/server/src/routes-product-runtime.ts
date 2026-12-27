@@ -211,7 +211,8 @@ export async function handleProductRuntimeRoute(
     if (resolvedWsRoot === null) return true;
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
-    const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
+    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
+    const upstreamBaseUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
     const [model, capabilities, scopedSkills] = await Promise.all([
       resolveModelDescriptor({
         requestedModelId, store, upstreamBaseUrl,
@@ -586,7 +587,7 @@ export async function handleProductRuntimeRoute(
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
-              probeLiveMagpie: !manual && Boolean(options.magpieUrl || body.upstreamBaseUrl || settings.upstreamBaseUrl),
+              probeLiveMagpie: !manual && Boolean(configuredBase),
               extraHeaders: magpieExtraHeaders, fetchImpl: options.fetchImpl,
               onDiscovery: (outcome) => { liveDiscovery = outcome; },
             }),
