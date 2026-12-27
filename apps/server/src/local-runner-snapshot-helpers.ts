@@ -7,14 +7,16 @@
 import type { DesktopRunnerStatus } from './agenthub-runner-sidecar.js';
 import {
   asObj,
+  buildWorkspacePathToIdMap,
   localWorkspaces,
   mergeLocalRunnerHelloCapabilities,
   mergeRunnerWorkspaces,
   normalizeModelsPayload,
   projectLocalRunnerCapabilities,
+  sanitizeCloudWorkspaceLabels,
   unwrapDaemonResult,
 } from './local-runner-merge.js';
-import { LOCAL_UNBOUND_RUNNER_ID } from './local-runner-protocol.js';
+import { detectBindingHostGenerationMismatch, LOCAL_UNBOUND_RUNNER_ID } from './local-runner-protocol.js';
 
 export const LOCAL_SNAPSHOT_TTL_MS = 2_000;
 
@@ -136,6 +138,103 @@ export function selectFreshCachedLightSnapshot(
   return null;
 }
 
+export interface LocalSnapshotPayload {
+  sessions: Array<Record<string, unknown>>;
+  pendingApprovals: Array<Record<string, unknown>>;
+  pendingQuestions: Array<Record<string, unknown>>;
+  cursor: number;
+}
+
+export function extractLocalSnapshotPayload(snapResJson: unknown): LocalSnapshotPayload | null {
+  const snapObj = unwrapDaemonResult(snapResJson) ?? {};
+  if (!Array.isArray(snapObj.sessions)) return null;
+  const sessions = snapObj.sessions.map(asObj).filter((s): s is Record<string, unknown> => Boolean(s));
+  const pendingApprovals = Array.isArray(snapObj.pending_approvals)
+    ? snapObj.pending_approvals.map((a) => asObj(a)).filter((a): a is Record<string, unknown> => Boolean(a))
+    : [];
+  const pendingQuestions = Array.isArray(snapObj.pending_questions)
+    ? snapObj.pending_questions.map((q) => asObj(q)).filter((q): q is Record<string, unknown> => Boolean(q))
+    : [];
+  return {
+    sessions,
+    pendingApprovals,
+    pendingQuestions,
+    cursor: typeof snapObj.cursor === 'number' ? snapObj.cursor : 0,
+  };
+}
+
+export function filterBindingsMatchingHostGeneration(
+  hostGeneration: string,
+  sessions: ReadonlyArray<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const expected = hostGeneration.trim();
+  return sessions.filter((session) => {
+    const raw = session.host_generation;
+    if (typeof raw !== 'string') return true;
+    const gen = raw.trim();
+    return !gen || gen === expected;
+  });
+}
+
+export function buildLocalLightSnapshot(
+  status: VerifiedLocalRunnerStatus,
+  payload: LocalSnapshotPayload,
+  defaultRunnerId: string,
+): LocalRunnerLightSnapshot {
+  return {
+    runnerId: status.deviceId?.trim() || defaultRunnerId,
+    deviceName: status.deviceName?.trim() || '本机 osmat-runner',
+    hostGeneration: status.hostGeneration,
+    port: status.port,
+    sessions: payload.sessions,
+    pendingApprovals: payload.pendingApprovals,
+    pendingQuestions: payload.pendingQuestions,
+    cursor: payload.cursor,
+  };
+}
+
+export async function reconcileLocalSnapshotGenerationMismatch(params: {
+  currentStatus: VerifiedLocalRunnerStatus;
+  payload: LocalSnapshotPayload;
+  getVerifiedStatus: () => Promise<VerifiedLocalRunnerStatus | null>;
+  fetchSnapshot: (port: number) => Promise<{ ok: boolean; json: unknown | null }>;
+  filterOnPersistentMismatch?: boolean;
+}): Promise<{ status: VerifiedLocalRunnerStatus; payload: LocalSnapshotPayload; allowCache: boolean }> {
+  const { currentStatus, payload, getVerifiedStatus, fetchSnapshot, filterOnPersistentMismatch = true } = params;
+  let nextPayload: LocalSnapshotPayload = {
+    sessions: payload.sessions,
+    pendingApprovals: payload.pendingApprovals,
+    pendingQuestions: payload.pendingQuestions,
+    cursor: payload.cursor,
+  };
+  const refreshed = await getVerifiedStatus();
+  if (!refreshed) {
+    return {
+      status: currentStatus,
+      payload: filterOnPersistentMismatch
+        ? { ...nextPayload, sessions: filterBindingsMatchingHostGeneration(currentStatus.hostGeneration, nextPayload.sessions) }
+        : nextPayload,
+      allowCache: false,
+    };
+  }
+  let allowCache = true;
+  if (detectBindingHostGenerationMismatch(refreshed.hostGeneration, nextPayload.sessions)) {
+    const retryRes = await fetchSnapshot(refreshed.port);
+    const retryPayload = retryRes.ok ? extractLocalSnapshotPayload(retryRes.json) : null;
+    if (retryPayload) nextPayload = retryPayload;
+    if (!retryPayload || detectBindingHostGenerationMismatch(refreshed.hostGeneration, nextPayload.sessions)) {
+      allowCache = false;
+      if (filterOnPersistentMismatch) {
+        nextPayload = {
+          ...nextPayload,
+          sessions: filterBindingsMatchingHostGeneration(refreshed.hostGeneration, nextPayload.sessions),
+        };
+      }
+    }
+  }
+  return { status: refreshed, payload: nextPayload, allowCache };
+}
+
 export function parseLocalLiveSnapshot(params: {
   status: VerifiedLocalRunnerStatus;
   statusResJson: unknown;
@@ -147,7 +246,6 @@ export function parseLocalLiveSnapshot(params: {
 }): LocalRunnerLiveSnapshot | null {
   const { status, statusResJson, snapResJson, discoverResOk, discoverResJson, modelsResJson, defaultRunnerId } = params;
   const statusObj = unwrapDaemonResult(statusResJson) ?? {};
-  const snapObj = unwrapDaemonResult(snapResJson) ?? {};
   const discoverObj = unwrapDaemonResult(discoverResJson) ?? {};
 
   const hostGeneration =
@@ -156,14 +254,8 @@ export function parseLocalLiveSnapshot(params: {
       : status.hostGeneration;
   const { workspaces, workspaceLabels } = localWorkspaces(statusObj.workspaces);
 
-  if (!Array.isArray(snapObj.sessions)) return null;
-  const rawSessions = snapObj.sessions.map(asObj).filter((s): s is Record<string, unknown> => Boolean(s));
-  const pendingApprovals = Array.isArray(snapObj.pending_approvals)
-    ? snapObj.pending_approvals.map((a) => asObj(a)).filter((a): a is Record<string, unknown> => Boolean(a))
-    : [];
-  const pendingQuestions = Array.isArray(snapObj.pending_questions)
-    ? snapObj.pending_questions.map((q) => asObj(q)).filter((q): q is Record<string, unknown> => Boolean(q))
-    : [];
+  const payload = extractLocalSnapshotPayload(snapResJson);
+  if (!payload) return null;
   const candidates = discoverResOk && Array.isArray(discoverObj.candidates)
     ? discoverObj.candidates.map(asObj).filter((c): c is Record<string, unknown> => Boolean(c))
     : null;
@@ -180,17 +272,40 @@ export function parseLocalLiveSnapshot(params: {
     remoteConnected: statusObj.remote_connected === true,
     workspaces,
     workspaceLabels,
-    sessions: rawSessions,
-    pendingApprovals,
-    pendingQuestions,
+    sessions: payload.sessions,
+    pendingApprovals: payload.pendingApprovals,
+    pendingQuestions: payload.pendingQuestions,
     candidates,
     discoveryPartial: candidates === null || discoverObj.has_more === true || discoverObj.truncated === true,
     availableAgents,
     codexGoal: discoverResOk && typeof discoverObj.codex_goal === 'boolean' ? discoverObj.codex_goal : undefined,
     codexTurnSteer: discoverResOk && typeof discoverObj.codex_turn_steer === 'boolean' ? discoverObj.codex_turn_steer : undefined,
     models: normalizeModelsPayload(modelsResJson),
-    cursor: typeof snapObj.cursor === 'number' ? snapObj.cursor : 0,
+    cursor: payload.cursor,
   };
+}
+
+export function syncCachedCloudWorkspaceLabels(
+  cache: Map<string, string>,
+  cloudWorkspaces: unknown,
+  cloudLabels?: Record<string, string> | null,
+): Record<string, string> | null {
+  if (Array.isArray(cloudWorkspaces)) {
+    const activeIds = new Set<string>();
+    for (const item of cloudWorkspaces) {
+      if (typeof item !== 'string') continue;
+      const ws = item.trim();
+      if (ws) activeIds.add(ws);
+    }
+    for (const [pathKey, wsId] of cache.entries()) {
+      if (!activeIds.has(wsId)) cache.delete(pathKey);
+    }
+  }
+  const sanitized = sanitizeCloudWorkspaceLabels(cloudWorkspaces, cloudLabels);
+  for (const [pathKey, wsId] of buildWorkspacePathToIdMap(sanitized)) {
+    cache.set(pathKey, wsId);
+  }
+  return sanitized;
 }
 
 export function upsertLocalRunnerEntry(params: {
@@ -198,16 +313,20 @@ export function upsertLocalRunnerEntry(params: {
   live: LocalRunnerLightSnapshot;
   local?: LocalRunnerLiveSnapshot;
   fresh?: LocalRunnerLiveSnapshot;
-}): { prevCloudLabels: Record<string, string> | null } {
+}): { prevCloudLabels: Record<string, string> | null; prevCloudWorkspaces: string[] | null } {
   const { baseRunners, live, local, fresh } = params;
   const existingRunnerIdx = baseRunners.findIndex((r) => String(r.runner_id ?? r.id ?? '') === live.runnerId);
   const localCaps = projectLocalRunnerCapabilities(local?.codexTurnSteer);
   if (existingRunnerIdx >= 0) {
     const prev = baseRunners[existingRunnerIdx]!;
     const prevHello = asObj(prev.hello);
+    const prevCloudWorkspaces = Array.isArray(prevHello?.workspaces)
+      ? prevHello.workspaces.filter((w): w is string => typeof w === 'string')
+      : null;
     const prevLabels = asObj(prevHello?.workspace_labels) as Record<string, string> | null;
+    const prevCloudLabels = sanitizeCloudWorkspaceLabels(prevCloudWorkspaces, prevLabels);
     const mergedWs = local
-      ? mergeRunnerWorkspaces(prevHello?.workspaces, prevLabels, local.workspaces, local.workspaceLabels)
+      ? mergeRunnerWorkspaces(prevHello?.workspaces, prevCloudLabels, local.workspaces, local.workspaceLabels)
       : null;
     baseRunners[existingRunnerIdx] = {
       ...prev,
@@ -225,7 +344,7 @@ export function upsertLocalRunnerEntry(params: {
         ...(local?.availableAgents.length ? { available_agents: local.availableAgents } : {}),
       },
     };
-    return { prevCloudLabels: prevLabels };
+    return { prevCloudLabels, prevCloudWorkspaces };
   }
 
   baseRunners.unshift({
@@ -246,5 +365,5 @@ export function upsertLocalRunnerEntry(params: {
       ...(fresh?.candidates ? { discovery: { candidates: fresh.candidates, has_more: fresh.discoveryPartial } } : {}),
     },
   });
-  return { prevCloudLabels: null };
+  return { prevCloudLabels: null, prevCloudWorkspaces: null };
 }

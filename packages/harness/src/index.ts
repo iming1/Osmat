@@ -4,6 +4,7 @@ export {
   PLUGIN_RELAY_TOOLS,
   analyzeTaskPrompt,
   resolveEffectiveModelTier,
+  resolveEscalatedEffort,
   routeTaskAndModel,
 } from './adaptive-router.js';
 
@@ -152,6 +153,7 @@ export {
   detectDestructiveGitCommand,
   doWriteScopesOverlap,
   evaluateWriteScope,
+  extractStaticShellMutatingTargets,
   formatStaleConflictFeedback,
   formatWorkspaceDecisionsDelta,
   matchesCollabGlob,

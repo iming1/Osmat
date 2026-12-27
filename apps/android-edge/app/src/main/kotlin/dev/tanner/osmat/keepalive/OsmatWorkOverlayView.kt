@@ -80,11 +80,17 @@ internal class OsmatWorkOverlayView(
         clipToOutline = true
     }
 
-    fun setup(buttons: WorkOverlayControls, initialDock: Dock, heightFraction: Float) {
+    fun setup(
+        buttons: WorkOverlayControls,
+        initialDock: Dock,
+        heightFraction: Float,
+        startExpanded: Boolean = false,
+    ) {
         controls = buttons
-        dock = initialDock
-        visualEdge = if (initialDock == Dock.NONE) Dock.RIGHT else initialDock
-        collapseProgress = if (initialDock == Dock.NONE) 0f else 1f
+        val initialState = resolveInitialOverlayState(initialDock, startExpanded)
+        dock = initialState.dock
+        visualEdge = initialState.visualEdge
+        collapseProgress = initialState.collapseProgress
         content.addView(buttons.toolbar)
         addView(content)
         addView(buttons.handle)
@@ -130,7 +136,7 @@ internal class OsmatWorkOverlayView(
         val height = WorkOverlayControls.fitDimension(dp(468), safeBounds.height() - dp(32))
         val x = if (panel.isEmpty) safeBounds.centerX() - width / 2 else panel.left
         handleTop = safeBounds.top + ((safeBounds.height() - handleHeight).coerceAtLeast(0) * heightFraction).roundToInt()
-        val y = if (dock != Dock.NONE) handleTop + handleHeight / 2 - height / 2 else panel.top
+        val y = if (dock != Dock.NONE || panel.isEmpty) handleTop + handleHeight / 2 - height / 2 else panel.top
         panel.set(0, 0, width, height)
         movePanel(x, y)
         if (dock == Dock.NONE) handleTop = panel.centerY() - handleHeight / 2
@@ -419,6 +425,25 @@ internal class OsmatWorkOverlayView(
 
     companion object {
         internal const val TRANSITION_DURATION_MS = 260L
+
+        internal data class InitialOverlayState(
+            val dock: Dock,
+            val visualEdge: Dock,
+            val collapseProgress: Float,
+        )
+
+        internal fun resolveInitialOverlayState(
+            initialDock: Dock,
+            startExpanded: Boolean,
+        ): InitialOverlayState {
+            val preferredEdge = if (initialDock == Dock.NONE) Dock.RIGHT else initialDock
+            val dock = if (startExpanded) Dock.NONE else preferredEdge
+            return InitialOverlayState(
+                dock = dock,
+                visualEdge = preferredEdge,
+                collapseProgress = if (dock == Dock.NONE) 0f else 1f,
+            )
+        }
 
         internal fun clampHandleTop(y: Int, handleHeight: Int, safeTop: Int, safeBottom: Int): Int {
             val maxTop = (safeBottom - handleHeight).coerceAtLeast(safeTop)
