@@ -621,8 +621,8 @@ export function useProductStore(options?: {
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, refreshAgentHub,
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
-    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef, gatewayScopeSeqRef,
+    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
+    deletedSessionIdsRef, sendPromptRef, commandsRef,
   });
 
   const saveGatewayBaseUrl = useCallback(async (url: string) => {

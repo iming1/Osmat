@@ -704,7 +704,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     if (!cur || cur.submitting) return;
     const key = nativeApprovalKey(cur);
     if (!key || submittingApprovalIdsRef.current.has(key)) return;
-    const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const gatewayScope = captureGatewayScopeGuard(gatewayScopeSeqRef);
     submittingApprovalIdsRef.current.add(key);
     const submitting = !approved ? 'decline' : allowInSession ? 'session' : 'allow';
     setPendingApprovals((prev) => markNativeApprovalSubmitting(prev, key, submitting));
@@ -715,14 +715,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         allowInSession,
         { sessionId: cur.sessionId, runId: cur.runId },
       ).catch(() => ({ ok: false, status: 0 }));
-      if (!scopeGuard.isCurrent()) return;
-      const clear = res.ok || res.status === 404 || res.status === 409;
+      if (!gatewayScope.isCurrent()) return;
+      const sessionDeleted = Boolean(cur.sessionId && deletedSessionIdsRef.current.has(cur.sessionId));
+      const clear = sessionDeleted || res.ok || res.status === 404 || res.status === 409;
       if (clear) approvalSnapshotRef.current.settled.set(key, ++approvalSnapshotRef.current.issued);
       setPendingApprovals((prev) => (clear ? removeNativeApprovalById(prev, key) : markNativeApprovalFailed(prev, key)));
     } finally {
-      if (scopeGuard.isCurrent()) submittingApprovalIdsRef.current.delete(key);
+      if (gatewayScope.isCurrent()) submittingApprovalIdsRef.current.delete(key);
     }
-  }, [approvalSnapshotRef, gatewayScopeSeqRef, pendingApproval, pendingApprovals, setPendingApprovals, submittingApprovalIdsRef]);
+  }, [approvalSnapshotRef, deletedSessionIdsRef, gatewayScopeSeqRef, pendingApproval, pendingApprovals, setPendingApprovals, submittingApprovalIdsRef]);
 
   const { regenerateFromEntry, editUserEntryAndRerun, retryLastTurn } = useProductRunBranchActions({
     connectionMode,
