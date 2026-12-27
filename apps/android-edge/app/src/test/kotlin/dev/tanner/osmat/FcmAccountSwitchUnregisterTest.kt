@@ -479,6 +479,149 @@ class FcmAccountSwitchUnregisterTest {
         }
     }
 
+    @Test
+    fun `permission grant with unchanged cached token sends exactly 1 AgentHub register and 1 listener callback while rotation and failure retry still register`() {
+        val cfg = SecureConfigStore.AgentHubGatewayConfig(
+            baseUrl = "https://hub.example.com",
+            token = "tok-acct-1",
+        )
+        val registeredTokens = mutableListOf<String>()
+        val notifiedTokens = mutableListOf<String>()
+        var failFirstAttempt = false
+
+        fun runPermissionGrant(cachedToken: String, refreshedToken: String) {
+            OsmatPushManager.syncAfterPermissionGrantedWithProviders(
+                cachedToken = cachedToken,
+                agentHubSyncEnabled = true,
+                notifyTokenReady = { notifiedTokens.add(it) },
+                syncToAgentHub = { token, force ->
+                    OsmatPushManager.syncTokenToAgentHubNow(
+                        enabled = true,
+                        cfg = cfg,
+                        token = token,
+                        force = force,
+                    ) {
+                        registeredTokens.add(token)
+                        if (failFirstAttempt) {
+                            failFirstAttempt = false
+                            AgentHubGatewayClient.GatewayCallResult(false, 503, """{"ok":false}""")
+                        } else {
+                            AgentHubGatewayClient.GatewayCallResult(true, 200, """{"ok":true}""")
+                        }
+                    }
+                },
+                refreshToken = { forceAgentHubSync, skipListenerIfTokenEquals ->
+                    OsmatPushManager.handleRefreshedToken(
+                        token = refreshedToken,
+                        agentHubSyncEnabled = true,
+                        forceAgentHubSync = forceAgentHubSync,
+                        skipListenerIfTokenEquals = skipListenerIfTokenEquals,
+                        saveTokenAction = {},
+                        notifyTokenReady = { notifiedTokens.add(it) },
+                        syncToAgentHub = { token, force ->
+                            OsmatPushManager.syncTokenToAgentHubNow(
+                                enabled = true,
+                                cfg = cfg,
+                                token = token,
+                                force = force,
+                            ) {
+                                registeredTokens.add(token)
+                                AgentHubGatewayClient.GatewayCallResult(true, 200, """{"ok":true}""")
+                            }
+                        },
+                    )
+                },
+            )
+        }
+
+        // 1. Cached token unchanged across Firebase refresh -> 1 register POST, 1 onTokenReady notification
+        runPermissionGrant(cachedToken = "fcm-cached-1", refreshedToken = "fcm-cached-1")
+        assertEquals(listOf("fcm-cached-1"), registeredTokens)
+        assertEquals(listOf("fcm-cached-1"), notifiedTokens)
+
+        // 2. Cached token rotated during Firebase refresh -> 1 additional register POST + rotated listener notification
+        registeredTokens.clear()
+        notifiedTokens.clear()
+        runPermissionGrant(cachedToken = "fcm-cached-1", refreshedToken = "fcm-rotated-2")
+        assertEquals(listOf("fcm-cached-1", "fcm-rotated-2"), registeredTokens)
+        assertEquals(listOf("fcm-cached-1", "fcm-rotated-2"), notifiedTokens)
+
+        // 3. Transient failure on initial cached sync leaves fingerprint unset -> non-forced refresh retries automatically
+        OsmatPushManager.resetAgentHubSyncState()
+        registeredTokens.clear()
+        notifiedTokens.clear()
+        failFirstAttempt = true
+        runPermissionGrant(cachedToken = "fcm-retry-1", refreshedToken = "fcm-retry-1")
+        assertEquals(listOf("fcm-retry-1", "fcm-retry-1"), registeredTokens)
+        assertEquals(listOf("fcm-retry-1"), notifiedTokens)
+        assertNotNull(OsmatPushManager.lastSyncedAgentHubFingerprintForTest())
+
+        // 4. Cold-start grant with empty cached token keeps forceAgentHubSync = true even if fingerprint was previously synced
+        registeredTokens.clear()
+        notifiedTokens.clear()
+        runPermissionGrant(cachedToken = "", refreshedToken = "fcm-retry-1")
+        assertEquals(listOf("fcm-retry-1"), registeredTokens)
+        assertEquals(listOf("fcm-retry-1"), notifiedTokens)
+    }
+
+    @Test
+    fun `syncTokenToAgentHubNow coalesces identical in-flight fingerprint even when force is true and allows forced resync after completion`() {
+        val cfg = SecureConfigStore.AgentHubGatewayConfig(
+            baseUrl = "https://hub.example.com",
+            token = "tok-force-coalesce",
+        )
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+
+        val firstThread = Thread {
+            OsmatPushManager.syncTokenToAgentHubNow(
+                enabled = true,
+                cfg = cfg,
+                token = "fcm-same-1",
+                force = true,
+            ) {
+                calls.incrementAndGet()
+                entered.countDown()
+                proceed.await(5, TimeUnit.SECONDS)
+                AgentHubGatewayClient.GatewayCallResult(true, 200, """{"ok":true}""")
+            }
+        }
+        firstThread.start()
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+        // Identical (generation, fingerprint) while in-flight is coalesced even with force = true
+        assertFalse(
+            OsmatPushManager.syncTokenToAgentHubNow(
+                enabled = true,
+                cfg = cfg,
+                token = "fcm-same-1",
+                force = true,
+            ) {
+                calls.incrementAndGet()
+                AgentHubGatewayClient.GatewayCallResult(true, 200, """{"ok":true}""")
+            },
+        )
+        assertEquals(1, calls.get())
+
+        proceed.countDown()
+        firstThread.join(2_000L)
+
+        // After completion, a subsequent explicit force = true still executes
+        assertTrue(
+            OsmatPushManager.syncTokenToAgentHubNow(
+                enabled = true,
+                cfg = cfg,
+                token = "fcm-same-1",
+                force = true,
+            ) {
+                calls.incrementAndGet()
+                AgentHubGatewayClient.GatewayCallResult(true, 200, """{"ok":true}""")
+            },
+        )
+        assertEquals(2, calls.get())
+    }
+
     private class TestPrefsContext(
         private val prefs: SharedPreferences,
     ) : ContextWrapper(null) {
