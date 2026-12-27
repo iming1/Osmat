@@ -4,6 +4,7 @@ import { useI18n } from '../i18n/messages';
 import { getDesktopOsmatRunnerStatus, invokeTauriCommand, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { IconChevronDown, IconCopy, IconFileText } from './Icons';
 import { ModalDialog } from './Primitives';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 const LOCATION_SUFFIX_RE = /(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/i;
 const INVALID_PATH_CHARS_RE = /[\x00-\x1f\x7f<>:"|?*]/;
@@ -101,7 +102,9 @@ export function MarkdownFileLink({ path, runnerId, copy, children }: {
         <ModalDialog open titleId={heading} title={en ? 'File path' : '文件路径'} onClose={() => setDetail(null)}>
           <div className="session-link-detail">
             {detail && <span role="status">{detail}</span>}
-            <div dir="ltr">{path}</div>
+            <ScrollableCodeRegion as="div" dir="ltr" aria-label={en ? 'File path' : '文件路径'}>
+              {path}
+            </ScrollableCodeRegion>
           </div>
           <div className="session-link-actions">
             <button type="button" className="btn btn-primary" onClick={async () => {
