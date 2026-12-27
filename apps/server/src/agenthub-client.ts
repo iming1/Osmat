@@ -18,6 +18,8 @@ import {
   buildProxyJsonResponse,
   buildAgentHubHeaders,
   buildLoginErrorResponse,
+  computeTailnetBudgetMs,
+  computeTailnetPhaseTimeoutMs,
   describeGatewayFetchError,
   type ExpectedStreamMediaType,
   extractAgentHubSessionCookie,
@@ -270,13 +272,16 @@ export class AgentHubGatewayClient {
     const callerSignal = request.signal;
     const overallTimeout = AbortSignal.timeout(request.timeoutMs);
     const reqSignal = callerSignal ? AbortSignal.any([callerSignal, overallTimeout]) : overallTimeout;
-    const connectTimeoutMs = Math.min(TAILNET_CONNECT_MS, Math.max(250, Math.floor(request.timeoutMs / 2)));
-    const bodyTimeoutMs = Math.min(TAILNET_BODY_TIMEOUT_MS, Math.max(250, Math.floor(request.timeoutMs / 2)));
+    const tailnetDeadlineMs = isGet ? Date.now() + computeTailnetBudgetMs(request.timeoutMs) : undefined;
     const authFingerprint = this.getStatusSummary().authFingerprint;
     const routes = new Set(this.boundRoutes?.(base, authFingerprint).map(tailnetOrigin));
 
     for (const route of routes) {
       if (!route || route === base) continue;
+      const connectTimeoutMs = tailnetDeadlineMs !== undefined
+        ? computeTailnetPhaseTimeoutMs(TAILNET_CONNECT_MS, tailnetDeadlineMs)
+        : undefined;
+      if (connectTimeoutMs !== undefined && connectTimeoutMs <= 0) break;
       const gate = this.tailnetRoutes.tryAcquire(route, request.method);
       if (!gate.allowed) continue;
       const headers = { ...request.headers };
@@ -285,7 +290,7 @@ export class AgentHubGatewayClient {
       const routeAbort = isGet ? new AbortController() : undefined;
       const routeSignal = routeAbort ? AbortSignal.any([reqSignal, routeAbort.signal]) : reqSignal;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      if (routeAbort) {
+      if (routeAbort && connectTimeoutMs !== undefined) {
         timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway connect timeout', 'TimeoutError')), connectTimeoutMs);
         timer.unref?.();
       }
@@ -306,11 +311,21 @@ export class AgentHubGatewayClient {
             return null;
           }
         }
-        if (routeAbort) {
+        const isAuthError = response.status === 401 || response.status === 403;
+        if (routeAbort && tailnetDeadlineMs !== undefined) {
+          const bodyTimeoutMs = computeTailnetPhaseTimeoutMs(TAILNET_BODY_TIMEOUT_MS, tailnetDeadlineMs);
+          if (bodyTimeoutMs <= 0) {
+            void response.body?.cancel().catch(() => undefined);
+            if (isAuthError) {
+              if (callerSignal?.aborted) throw callerSignal.reason ?? new DOMException('Request aborted', 'AbortError');
+              return { ok: false, status: response.status, contentType, retryAfter: null, text: '' };
+            }
+            routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError'));
+            throw routeAbort.signal.reason;
+          }
           timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError')), bodyTimeoutMs);
           timer.unref?.();
         }
-        const isAuthError = response.status === 401 || response.status === 403;
         try {
           const text = await readResponseTextWithSignal(response, routeSignal);
           if (response.ok && !isValidJsonProxyResponse(response.status, contentType, text)) {
