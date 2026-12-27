@@ -6,10 +6,9 @@
  * Author: Tanner
  */
 import {
-  classifyMagpieModel,
+  parseDiscoveredModelsPayload,
   redactUrlSecretsInMessage,
   resolveModelListUrl,
-  type RawMagpieModel,
 } from '@osmat/plugins';
 import type {
   FcmPushSendResult,
@@ -67,82 +66,8 @@ export function createDeduplicatedToastPusher(
   };
 }
 
-function isChatCapableRawModel(item: {
-  id: string;
-  modalities?: { output?: unknown };
-  architecture?: { output_modalities?: unknown };
-}): boolean {
-  const lower = item.id.toLowerCase();
-  if (
-    lower.includes('embedding') ||
-    lower.includes('rerank') ||
-    lower.includes('whisper') ||
-    lower.includes('moderation') ||
-    lower.startsWith('tts-')
-  ) {
-    return false;
-  }
-  const outMods = item.modalities?.output ?? item.architecture?.output_modalities;
-  if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) return false;
-  return true;
-}
-
-export function extractModelsFromProbePayload(payload: unknown): ModelDescriptor[] {
-  const rawArr = Array.isArray(payload)
-    ? payload
-    : payload && typeof payload === 'object'
-      ? Array.isArray((payload as Record<string, unknown>).models)
-        ? ((payload as Record<string, unknown>).models as unknown[])
-        : Array.isArray((payload as Record<string, unknown>).data)
-          ? ((payload as Record<string, unknown>).data as unknown[])
-          : []
-      : [];
-
-  const out: ModelDescriptor[] = [];
-  for (const item of rawArr) {
-    if (typeof item === 'string') {
-      const id = item.trim();
-      if (id && isChatCapableRawModel({ id })) out.push(classifyMagpieModel({ id }));
-      continue;
-    }
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const rawId =
-      typeof rec.id === 'string' && rec.id.trim()
-        ? rec.id.trim()
-        : typeof rec.model === 'string' && rec.model.trim()
-          ? rec.model.trim()
-          : typeof rec.name === 'string' && rec.name.trim()
-            ? rec.name.trim().replace(/^models\//i, '')
-            : '';
-    if (!rawId) continue;
-    if (
-      !isChatCapableRawModel({
-        id: rawId,
-        modalities: rec.modalities as { output?: unknown } | undefined,
-        architecture: rec.architecture as { output_modalities?: unknown } | undefined,
-      })
-    ) {
-      continue;
-    }
-    if (typeof rec.tier === 'string' && typeof rec.displayName === 'string' && typeof rec.provider === 'string') {
-      out.push(rec as unknown as ModelDescriptor);
-      continue;
-    }
-    out.push(
-      classifyMagpieModel({
-        ...(rec as unknown as RawMagpieModel),
-        id: rawId,
-        display_name:
-          (typeof rec.display_name === 'string' ? rec.display_name : undefined) ??
-          (typeof rec.displayName === 'string' ? rec.displayName : undefined),
-        owned_by:
-          (typeof rec.owned_by === 'string' ? rec.owned_by : undefined) ??
-          (typeof rec.provider === 'string' ? rec.provider : undefined),
-      }),
-    );
-  }
-  return out;
+export function extractModelsFromProbePayload(payload: unknown, baseUrl?: string): ModelDescriptor[] {
+  return parseDiscoveredModelsPayload(payload, { baseUrl });
 }
 
 function extractProbeErrorDetail(
@@ -318,7 +243,7 @@ export async function probeEndpointModels(params: {
   const res = await fetchJsonWithTimeout(resolveModelListUrl(cleanBase), { headers, signal: params.signal }, 8_000);
   if (res.aborted) return { ok: false, models: [], aborted: true };
   if (res.ok) {
-    const list = extractModelsFromProbePayload(res.rawJson ?? res.data);
+    const list = extractModelsFromProbePayload(res.rawJson ?? res.data, cleanBase);
     return {
       ok: list.length > 0,
       models: list,
@@ -365,8 +290,8 @@ export function formatAgentHubSignInMessage(runnerBinding: unknown, isEn: boolea
         : 'Signed in to AgentHub Gateway, but local runner binding failed. Use the rebind button in runner settings.';
     }
     return reason
-      ? `已登录 AgentHub 网关，但本机执行器绑定失败（${reason}），请在下方执行器卡片点击重新绑定`
-      : '已登录 AgentHub 网关，但本机执行器绑定失败，请在下方执行器卡片点击重新绑定';
+      ? `已登录 AgentHub 网关，但本机执行器绑定失败（${reason}），请在执行器设置页点击重新绑定`
+      : '已登录 AgentHub 网关，但本机执行器绑定失败，请在执行器设置页点击重新绑定';
   }
   return isEn ? 'Signed in to AgentHub Gateway' : '已登录 AgentHub 网关';
 }
@@ -396,7 +321,7 @@ export async function signInAgentHubGateway(params: {
   if (getActiveConnectionInfo().mode === 'browser-local') {
     if (isTauriDesktopHost()) {
       const hubStatus = await ensureDesktopLocalHub();
-      if (hubStatus && !hubStatus.healthy && hubStatus.error) {
+      if (hubStatus && (!hubStatus.ok || !hubStatus.healthy) && hubStatus.error) {
         desktopHubError = hubStatus.error;
       }
     }

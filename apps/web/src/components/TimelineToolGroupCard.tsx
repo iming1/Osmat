@@ -14,8 +14,10 @@ import { inferToolCategory, ToolActivityGroup, ToolCodeSection, ToolGlyph, toolP
 import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { formatFriendlyToolLabel } from './AgentHubToolCard';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
-import { highlightFind } from './MarkdownCodeAndBlocks';
+import { highlightFind } from './highlightText';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
+
+export { highlightMatch } from './highlightText';
 
 export { LiveStreamingTurn, MessageActionRow } from './TimelineMessageActions';
 
@@ -62,10 +64,6 @@ export function formatEntryTime(ts?: string | number): string {
   }
   formattedTimeCache.set(ts, formatted);
   return formatted;
-}
-
-export function highlightMatch(text: string, query: string): ReactNode {
-  return highlightFind(text, query, 'hm');
 }
 
 function mergeToolRun(run: SessionTreeEntry[]): MergedToolItem[] {
@@ -434,9 +432,11 @@ function NativeToolRowBody({
           lines={firstDiff.lines}
           patch={firstDiff.patch}
           resetKey={`${item.id}:${firstDiff.filePath}`}
+          filePath={firstDiff.filePath}
           maxInitialLines={240}
           isEn={isEn}
           compact
+          onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
         />
       ) : item.outputText ? (
         <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.outputText} output findQuery={findQuery} />
@@ -634,6 +634,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
       revealToolItemId={revealTarget?.toolItemId}
       describe={describeMergedToolItem}
       renderTool={renderTool}
+      onQuote={onQuote}
     />
   );
 });

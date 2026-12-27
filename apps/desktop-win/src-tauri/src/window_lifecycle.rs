@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const FALLBACK_UNCLOAK_TIMEOUT_MS: u64 = 1200;
 pub const WINDOW_DESTROY_TIMEOUT: Duration = Duration::from_millis(1500);
+pub const WEBVIEW_CREATE_RETRY_DELAY: Duration = Duration::from_millis(120);
+pub const WINDOW_ERROR_NOTIFY_COOLDOWN: Duration = Duration::from_secs(15);
 pub const SINGLE_INSTANCE_ACK_PREFIX: &str = "OSMAT_ACK";
 
 static UI_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
@@ -79,6 +81,11 @@ impl WindowRevealMachine {
 
     pub fn current_generation(&self) -> u64 {
         self.next_generation
+    }
+
+    pub fn can_eval_live_toast(&self) -> bool {
+        matches!(self.state, WindowRevealState::Revealed { .. })
+            && self.pending_release_generation.is_none()
     }
 
     pub fn begin_window_create(&mut self, activate_focus: bool) -> u64 {
@@ -249,6 +256,13 @@ pub fn current_window_generation() -> u64 {
         .current_generation()
 }
 
+pub fn can_eval_live_toast() -> bool {
+    main_window_reveal_machine()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .can_eval_live_toast()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitRequestedAction {
     PreventExit,
@@ -279,6 +293,162 @@ pub fn decide_exit_requested(
     }
 }
 
+/// Runs one initial window build and at most one retry after `retry_delay` within a single
+/// open attempt, so a double failure never locks out subsequent open attempts.
+pub fn try_build_window_with_retry<T, E, F, S>(
+    mut build_once: F,
+    mut sleep_fn: S,
+    retry_delay: Duration,
+) -> Result<T, E>
+where
+    F: FnMut() -> Result<T, E>,
+    S: FnMut(Duration),
+{
+    match build_once() {
+        Ok(win) => Ok(win),
+        Err(_first_err) => {
+            sleep_fn(retry_delay);
+            build_once()
+        }
+    }
+}
+
+/// Cooldown gate that suppresses rapid duplicate desktop error alerts while allowing
+/// immediate notification again after recovery or once the cooldown window elapses.
+#[derive(Debug)]
+pub struct AlertCooldown {
+    cooldown: Duration,
+    last_notified_at: Option<Instant>,
+}
+
+impl AlertCooldown {
+    pub fn new(cooldown: Duration) -> Self {
+        Self {
+            cooldown,
+            last_notified_at: None,
+        }
+    }
+
+    pub fn should_notify_at(&mut self, now: Instant) -> bool {
+        if let Some(last) = self.last_notified_at {
+            if now.saturating_duration_since(last) < self.cooldown {
+                return false;
+            }
+        }
+        self.last_notified_at = Some(now);
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.last_notified_at = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpenTooltip {
+    Default,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpenFeedbackAction {
+    /// A newer open attempt already committed feedback; drop this stale result.
+    IgnoreStale,
+    /// Open succeeded; restore default tray tooltip.
+    RestoreDefaultTooltip,
+    /// Open failed; show error tray tooltip and optionally emit a toast notification.
+    ShowError { notify: bool },
+}
+
+/// Orders concurrent window-open feedback by monotonic attempt sequence so an older
+/// delayed result can never overwrite a newer outcome's tooltip or alert state.
+#[derive(Debug)]
+pub struct WindowOpenFeedbackState {
+    last_applied_seq: u64,
+    cooldown: AlertCooldown,
+}
+
+impl WindowOpenFeedbackState {
+    pub fn new(notify_cooldown: Duration) -> Self {
+        Self {
+            last_applied_seq: 0,
+            cooldown: AlertCooldown::new(notify_cooldown),
+        }
+    }
+
+    pub fn record_outcome(
+        &mut self,
+        attempt_seq: u64,
+        succeeded: bool,
+        now: Instant,
+    ) -> WindowOpenFeedbackAction {
+        if attempt_seq == 0 || attempt_seq <= self.last_applied_seq {
+            return WindowOpenFeedbackAction::IgnoreStale;
+        }
+        self.last_applied_seq = attempt_seq;
+        if succeeded {
+            self.cooldown.reset();
+            WindowOpenFeedbackAction::RestoreDefaultTooltip
+        } else {
+            let notify = self.cooldown.should_notify_at(now);
+            WindowOpenFeedbackAction::ShowError { notify }
+        }
+    }
+}
+
+/// Serializes both success and failure window-open feedback (tray tooltip updates
+/// and rate-limited error notifications) under one lock so an older failure can
+/// never emit a late error toast after a newer success has restored the default
+/// tooltip, without holding `window_create_lock` or blocking the UI thread.
+#[derive(Debug)]
+pub struct WindowOpenFeedbackCoordinator {
+    state: Mutex<WindowOpenFeedbackState>,
+}
+
+impl WindowOpenFeedbackCoordinator {
+    pub fn new(notify_cooldown: Duration) -> Self {
+        Self {
+            state: Mutex::new(WindowOpenFeedbackState::new(notify_cooldown)),
+        }
+    }
+
+    pub fn commit_outcome<E, Q, T, N>(
+        &self,
+        attempt_seq: u64,
+        result: Result<(), E>,
+        now: Instant,
+        is_quit_requested: Q,
+        mut on_tooltip: T,
+        mut on_notify: N,
+    ) where
+        Q: Fn() -> bool,
+        T: FnMut(WindowOpenTooltip),
+        N: FnMut(E),
+    {
+        if is_quit_requested() || attempt_seq == 0 {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if is_quit_requested() {
+            return;
+        }
+        match state.record_outcome(attempt_seq, result.is_ok(), now) {
+            WindowOpenFeedbackAction::IgnoreStale => {}
+            WindowOpenFeedbackAction::RestoreDefaultTooltip => {
+                on_tooltip(WindowOpenTooltip::Default);
+            }
+            WindowOpenFeedbackAction::ShowError { notify } => {
+                on_tooltip(WindowOpenTooltip::Error);
+                if notify && !is_quit_requested() {
+                    if let Err(err) = result {
+                        on_notify(err);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn write_recovery_crash_log(reason: &str) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -287,7 +457,7 @@ pub fn write_recovery_crash_log(reason: &str) {
     let log_dir = env::temp_dir().join("osmat-desktop");
     let _ = fs::create_dir_all(&log_dir);
     let log_path = log_dir.join("crash.log");
-    let entry = format!("[{ts}] RecoveryBudget exhausted (max=1): {reason}\n");
+    let entry = format!("[{ts}] WebView2 open failed after per-attempt retry (max=1): {reason}\n");
     let _ = fs::write(log_path, entry);
 }
 

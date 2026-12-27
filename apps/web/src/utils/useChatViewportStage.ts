@@ -99,8 +99,13 @@ export function useOsmatChatViewportStage({
       const resolved = resolveAnchorChain(host, primaryAnchor, fallbackAnchors.current);
       if (resolved) {
         resolvedFallback = !primaryAnchor || String(resolved.anchor.id) !== String(primaryAnchor.id);
-        const offset = measureCardOffset(host, resolved.card, zoom);
-        const restoredTop = Math.max(0, top + offset - resolved.anchor.offset);
+        const { card, anchor } = resolved;
+        const block = anchor.blockIndex !== undefined && typeof card.querySelectorAll === 'function'
+          ? card.querySelectorAll<HTMLElement>('.remote-md-content > *')[anchor.blockIndex]
+          : undefined;
+        const useBlock = block?.offsetHeight && anchor.blockOffset !== undefined;
+        const offset = measureCardOffset(host, useBlock ? block : card, zoom);
+        const restoredTop = Math.max(0, top + offset - (useBlock ? anchor.blockOffset! : anchor.offset));
         saved = shrinkClamped ? Math.min(restoredTop, Math.max(0, maxTop)) : restoredTop;
       } else if (shrinkClamped && saved > maxTop && host.querySelector('[data-message-id]')) {
         saved = Math.max(0, maxTop);

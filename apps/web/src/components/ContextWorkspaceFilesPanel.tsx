@@ -31,7 +31,8 @@ export function ContextWorkspaceFilesPanel({
   workspaceName?: string;
   refresh?: number;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === 'en';
   const tRef = useRef(t);
   tRef.current = t;
   const storeRef = useRef(store);
@@ -206,12 +207,12 @@ export function ContextWorkspaceFilesPanel({
     <div className="ctx-panel-stack">
       <div className="ctx-path-bar">
         <span className="ctx-path-text" title={remote ? workspaceName : (selectedWorkspacePath || undefined)}>
-          {workspaceName || (isRemote || hasLocalWorkspace ? '当前目录' : '未选择工作区')}
+          {workspaceName || (isRemote || hasLocalWorkspace ? (isEn ? 'Current directory' : '当前目录') : (isEn ? 'No workspace selected' : '未选择工作区'))}
           {subPath ? ` / ${subPath}` : ''}
         </span>
         {subPath || activePreviewPath ? (
           <button type="button" className="remote-card-mini-copy" onClick={goParent}>
-            <span>上一级</span>
+            <span>{isEn ? 'Up' : '上一级'}</span>
           </button>
         ) : null}
       </div>
@@ -231,7 +232,7 @@ export function ContextWorkspaceFilesPanel({
                   onClick={() => void dovetPlugin.deliverFile(preview.path, { workspacePath: store.selectedWorkspacePath || undefined })}
                 >
                   <IconSend size={11} />
-                  <span>发到 Dovet</span>
+                  <span>{isEn ? 'Send to Dovet' : '发到 Dovet'}</span>
                 </button>
               ) : null}
               {preview && !isRemote ? <button
@@ -244,25 +245,25 @@ export function ContextWorkspaceFilesPanel({
               >
                 <span>{t.workspaceFilesQuoteToChat}</span>
               </button> : null}
-              <button type="button" className="remote-search-clear" onClick={closePreview} aria-label="关闭文件预览">
+              <button type="button" className="remote-search-clear" onClick={closePreview} aria-label={isEn ? 'Close file preview' : '关闭文件预览'}>
                 <IconClose size={12} />
               </button>
             </div>
           </div>
           {preview ? (
             <>
-              <ScrollableCodeRegion className="ctx-file-preview" aria-label={`文件预览：${preview.path}`}>{preview.content}</ScrollableCodeRegion>
-              {preview.truncated ? <span className="ctx-muted-meta">文件较大，仅显示开头部分</span> : null}
+              <ScrollableCodeRegion className="ctx-file-preview" aria-label={isEn ? `File preview: ${preview.path}` : `文件预览：${preview.path}`}>{preview.content}</ScrollableCodeRegion>
+              {preview.truncated ? <span className="ctx-muted-meta">{isEn ? 'File is large; showing only the beginning.' : '文件较大，仅显示开头部分'}</span> : null}
             </>
           ) : (
-            <div className="ctx-file-preview ctx-muted-meta" role="status" aria-live="polite">正在读取文件内容…</div>
+            <div className="ctx-file-preview ctx-muted-meta" role="status" aria-live="polite">{isEn ? 'Loading file content…' : '正在读取文件内容…'}</div>
           )}
         </div>
       ) : null}
 
       {error ? (
         <div className="ctx-empty-box" role="alert">
-          <strong>无法读取目录</strong>
+          <strong>{isEn ? 'Unable to read directory' : '无法读取目录'}</strong>
           <p>{error}</p>
           <div className="ctx-review-error-actions">
             <button
@@ -271,7 +272,7 @@ export function ContextWorkspaceFilesPanel({
               disabled={loading}
               onClick={() => setRetryCount((count) => count + 1)}
             >
-              <span>重试</span>
+              <span>{isEn ? 'Retry' : '重试'}</span>
             </button>
           </div>
         </div>
@@ -279,16 +280,20 @@ export function ContextWorkspaceFilesPanel({
 
       {!isRemote && !hasLocalWorkspace ? (
         <div className="ctx-empty-box">
-          <strong>未选择工作区</strong>
-          <p>可在对话输入框下方选择一个项目文件夹。</p>
+          <strong>{isEn ? 'No workspace selected' : '未选择工作区'}</strong>
+          <p>{isEn ? 'Select a project folder below the chat composer.' : '可在对话输入框下方选择一个项目文件夹。'}</p>
         </div>
       ) : loading && files.length === 0 ? (
-        <div className="ctx-muted-meta" style={{ padding: '12px 4px' }} role="status" aria-live="polite">正在读取目录…</div>
+        <div className="ctx-muted-meta" style={{ padding: '12px 4px' }} role="status" aria-live="polite">{isEn ? 'Loading directory…' : '正在读取目录…'}</div>
       ) : files.length === 0 ? (
         error ? null : (
           <div className="ctx-empty-box">
-            <strong>当前目录为空</strong>
-            <p>{isRemote ? '工作站中没有可显示的文件。' : '可在对话输入框下方切换其他项目文件夹。'}</p>
+            <strong>{isEn ? 'Directory is empty' : '当前目录为空'}</strong>
+            <p>
+              {isRemote
+                ? (isEn ? 'No displayable files found on this workstation.' : '工作站中没有可显示的文件。')
+                : (isEn ? 'Switch to another project folder below the chat composer.' : '可在对话输入框下方切换其他项目文件夹。')}
+            </p>
           </div>
         )
       ) : (
@@ -329,7 +334,7 @@ export function ContextWorkspaceFilesPanel({
                   type="button"
                   className="remote-card-mini-copy"
                   style={{ flexShrink: 0 }}
-                  title="直接交付到 Dovet"
+                  title={isEn ? 'Deliver directly to Dovet' : '直接交付到 Dovet'}
                   disabled={dovetPlugin.sending || isStaleDirectoryList}
                   onClick={() => {
                     if (dovetPlugin.sending || isStaleDirectoryList) return;
@@ -342,7 +347,7 @@ export function ContextWorkspaceFilesPanel({
               ) : null}
             </div>
           ))}
-          {truncated ? <span className="ctx-muted-meta">目录较大，仅显示部分文件</span> : null}
+          {truncated ? <span className="ctx-muted-meta">{isEn ? 'Directory is large; showing partial file list.' : '目录较大，仅显示部分文件'}</span> : null}
         </div>
       )}
     </div>

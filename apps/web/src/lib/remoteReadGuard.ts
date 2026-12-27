@@ -16,6 +16,7 @@ export type RemoteReadGuardOutcome =
 export interface RemoteReadGuardCallbacks {
   onAuthError?: (status: 401 | 403) => void;
   onRateLimited?: (retryAfterMs: number) => void;
+  onHeaderlessRateLimited?: () => void;
 }
 
 export function resolveRateLimitRetryAfterMs(
@@ -58,7 +59,14 @@ export function applyRemoteReadGuard(
   if (outcome.kind === 'auth') {
     callbacks?.onAuthError?.(outcome.status);
   } else {
-    callbacks?.onRateLimited?.(outcome.retryAfterMs);
+    const hasExplicitRetryAfter = typeof response?.retryAfterMs === 'number'
+      && Number.isFinite(response.retryAfterMs)
+      && response.retryAfterMs > 0;
+    if (!hasExplicitRetryAfter && callbacks?.onHeaderlessRateLimited) {
+      callbacks.onHeaderlessRateLimited();
+    } else {
+      callbacks?.onRateLimited?.(outcome.retryAfterMs);
+    }
   }
   return outcome;
 }

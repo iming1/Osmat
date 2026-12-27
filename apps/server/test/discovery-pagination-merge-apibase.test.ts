@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOsmatServer } from '../src/index.js';
-import { mergeModelCatalogs } from '../src/local-runner-merge.js';
+import { mergeModelCatalogs } from '../src/local-runner-models.js';
 import { discoverMagpieModelsReadOnly, invalidateMagpieDiscoveryCache } from '../src/routes-v2.js';
 import { OsmatHubStore } from '../src/store.js';
 
