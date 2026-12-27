@@ -32,7 +32,9 @@
 
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
+- 修复远程交接（`ComposerDelegateFolderModal` -> `delegateOsmatToRunner`）在发起前同步清空本地输入框草稿导致启动失败丢字的问题：将 `onPromptDispatched` 经 `delegateOsmatToRunner` 透传至 `launchWorkspaceSession`，待派发受理后再通过 `clearSubmittedComposerText` 按提交时的草稿与会话作用域条件清理（保护在途编辑、跨会话切换与仅上下文交接场景）。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
+- 修复多工作区共享 `BackgroundProcessManager` 时单工作区 6 个后台任务阻塞其他工作区启动的问题（`apps/server/src/bg-process-manager.ts`）：在 `startTask` 先规范化 `workspaceRoot` 并校验 `cwd`，统一按 `running` 或活跃 POSIX 进程组计数，改用每工作区 6 并发上限叠加全局 24 并发安全上限并区分可操作错误文案（全局上限附带当前与其他工作区活跃计数），同时将 `pruneHistory` 调整为每工作区保留 24 条已完成记录与全局 96 条上限，保持跨工作区列表/日志/停止严格隔离。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
 - 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
@@ -61,14 +63,17 @@
 - 修复在线 Runner 下离线 `gatewayHistory` 父会话的合成子代理与未绑定子代理仍误报运行态的问题：在 `agenthubSubagentTree.ts` 将离线 `gatewayHistory` 边界向下传播至侧栏合成子代理与未绑定候选子级（含二级及以上孙节点）及 Swarm 家族未绑定/仅候选子节点，避免父会话被误提升为运行中，同时保留真实在线绑定子会话与待审批徽标，并在 `subagent-family-resolution.test.ts` 补充回归测试。
 - 修复 Windows Tauri 桌面端语音听写停止接口报错时丢弃已捕获预览文本的问题，统一与 Android/浏览器行为一致（有非空预览时落盘为终态文本，无预览且非取消时返回规范化错误，取消报错静默忽略）；在语音听写启动与插入终态文本前重置共享 `imeGuard`，并通过 `onInsert` 同步 `AgentHubComposer` 与 `OsmatRemoteComposer` 的草稿引用、光标位置与自动补全索引。
 - 统一 Android 跨设备客户端（`AndroidCrossDevicePcClient`）的网关错误归一化逻辑：`pc_control` 的 `system_status` 对所有非 2xx 响应返回 `<= 12,000` 字符的合法 JSON（含数值 `status`、`code`、`error` 与截断 `message`，保留 501 `UNSUPPORTED_GATEWAY_FEATURE` 与 404 自定义错误码/默认 `RUNNER_NOT_FOUND`）以在 `/v1/cross-device/invoke` 透传上游状态码；`resolveRemoteControlSession` 回退 `GET /system` 失败时保留 `status`/`code`/`message`；`GET /v1/cross-device/peers` 在网关失败时对齐桌面端补充 `warning` 字段并保持 `ok: true` 与 `pcs`/`phones` 结构，新增对应 JVM 单元测试。
+- 前台唤醒刷新远端快照前先启用游标回退确认（`cursorRegressionRef`），修复后台挂起期间网关重启导致游标滞留旧高水位、重启后 SSE 绑定帧被丢弃的问题，同时保留 5 秒唤醒去重窗口。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
+- 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - 移除代码审查面板 `resolveReviewGitTarget` 对 `hostCapabilities.workspaceRoot` 的兜底，严格保持"无项目"会话的工作区隔离；使用 `isEnRef` 稳定语言切换避免重复拉取 `/v1/workspaces/diff`，手动刷新失败时保留已展示差异并显示带重试按钮的 `role="alert"` 提示条，同时为 Git 差异加载态补齐 `role="status"` 与 `aria-busy` 语义。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
+- 命令面板（Ctrl+K）跨会话历史消息搜索新增加载态与失败重试态：请求防抖及进行中展示"正在检索历史消息…"，HTTP 或网络失败时展示错误提示与重试按钮，仅在零匹配完成后展示空结果提示；已有本地匹配时在列表下方以紧凑状态栏展示而不影响选项索引与无障碍属性。
 - 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
 - 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
@@ -79,11 +84,13 @@
 - Android 独立模式重试、换模型重答和编辑重发时，从问题之前创建新会话分支。原会话保留完整历史，单轮换模型只记录本次回答使用的模型。
 - 工作树槽位路径查找与默认工作区授权统一使用原生 `realpath` 规范化比较，修复符号链接目录或 Windows 短路径下槽位失配、403 `workspace_not_registered` 与 `INVALID_WORKTREE_SLOT` 误报。
 - 运行中追加的消息按 ID 等待 Hub 或 Android 的消费回执。任务结束仍未确认时，消息和附件留在当前页面的暂停队列，可手动发送或取消。
+- 配置备份恢复预览增加单调序号与 `AbortController` 取消保护：切换恢复策略、重新选择文件、取消或卸载组件时中止并丢弃过期干跑响应（不误闪校验失败横幅），仅当预览模式与当前恢复策略一致且无进行中预览时允许确认恢复，执行恢复期间锁定策略切换。
 - AgentHub 登录和退出按请求顺序生效。桌面与 Android 丢弃迟到的登录结果，桌面绑定 Runner 前复核当前登录。
 - Android 独立模式执行 `fold_outputs` 折叠工具输出时保持 `messages[0]` 与 `systemPrompt` 不变：无前置检查点时不再在首部插入合成检查点导致连续两条用户消息，已有超 1,200 字符检查点时原样保留不截断，跳过已折叠的工具结果，并将裁剪后的折叠说明内联写入折叠占位符以保持冷重载回放一致；`handoff_phase` 等完整压缩仍照常刷新系统提示词与检查点摘要。
 - 定时任务和看板先保存再启动，写入失败后可重试。创建定时任务时校验首次执行时间。
 - Android 授予通知权限时去重 AgentHub FCM 注册请求（`OsmatPushManager` 已有缓存令牌时仅首次强制同步，后续 Firebase 刷新按指纹变更或失败重试触发，并合并同代次同指纹的在途强制请求；WebView 在独立模式原生同步已启用时跳过重复强制注册，保留 `server-hub` 强制同步、令牌轮换与切换账号重注册），单次授权注册请求由 3 次降至 1 次。
 - Windows 脚本退出同时检查托管 Runner 和本地 Hub，原生任务运行中或等待审批时返回退出码 2。
+- 修复 Web 网关模式切换工作区时若 `/v1/auth/me` 瞬时失败导致客户端仍停留在旧工作区作用域并污染旧工作区本地缓存、以及正常切换遗留远控浮层与重复触发快照请求的问题（`PlatformAccountPanel.tsx`、`PlatformGatewayShell.tsx`、`OsmatSettingsPage.tsx`）：`handleSwitchWorkspace` 在 `POST /v1/team/workspace` 成功后立即清空租户缓存、提交目标工作区与列表到 `account` 并触发浮层与远端目标清理（`PlatformGatewayShell` 的函数式 `setAccount` 同步调用 `applyAccountScope` 以立即推进 `endpointKey` 并重置连接），移除 `OsmatSettingsPage` 中冗余的同步 `refreshSnapshot` 调用，重试路径继续安全清缓存且仅在 `refreshAccount()` 返回非空账号后弹出切换成功提示，补充回归测试 `apps/web/test/platform-workspace-switch-isolation.test.ts`。
 - Windows 工作区根目录使用 8.3 短路径时，文件读写和协作检查统一解析为原生路径，避免把工作区内的普通文件误判为越界。
 - 修复 Codex 接管与释放控制权在请求或轮询期间被后台会话快照刷新时间戳误拒的问题：`codexTakeover` 改为在 HTTP 200 受理、HTTP 202 队列回执到达及 `releasing_control` 轮询收敛后记录 `confirmedAt`，保留复用已连接兄弟绑定时的快照起点时间戳与桌面活跃轮次冲突防线。
 - Windows CI 增加 SQLite、资源释放、MCP 发现与取消、工作区读写和多工作树协作回归。MCP 测试单独等待进程启动，远控测试在网关收到请求后触发取消，Android SSE 游标测试在完整事件帧到达后计数。
