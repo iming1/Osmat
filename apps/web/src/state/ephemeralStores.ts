@@ -170,15 +170,17 @@ export function buildLiveCompactionEntries(params: {
   compaction?: CompactionPayload;
   edits?: ContextEditPayload[];
   nowMs?: number;
+  seq?: number;
 }): SessionTreeEntry[] {
   const stamp = params.nowMs ?? Date.now();
+  const seqSuffix = params.seq !== undefined ? `_${params.seq}` : '';
   const timestamp = new Date(stamp).toISOString();
   const out: SessionTreeEntry[] = [];
   let cursorParentId = params.parentId;
   if (params.edits && params.edits.length > 0) {
     for (let i = 0; i < params.edits.length; i += 1) {
       const edit = params.edits[i]!;
-      const editId = `${params.runId}_edit_${stamp}_${i}`;
+      const editId = `${params.runId}_edit_${stamp}${seqSuffix}_${i}`;
       out.push({
         id: editId,
         parentId: cursorParentId,
@@ -210,7 +212,7 @@ export function buildLiveCompactionEntries(params: {
       : undefined
   );
   out.push({
-    id: `${params.runId}_compact_${stamp}`,
+    id: `${params.runId}_compact_${stamp}${seqSuffix}`,
     parentId: cursorParentId,
     timestamp,
     kind: 'compaction',
