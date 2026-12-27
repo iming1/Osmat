@@ -11,6 +11,7 @@
 - 本地 MCP 设置新增内置精选目录与引导安装流程（`packages/protocol/src/local-mcp-catalog.ts`、`LocalMcpCatalogDialog.tsx`、`LocalMcpDialogs.tsx`、`SettingsLocalMcpPanel.tsx`）：支持关键词搜索、分类筛选、作用域重复检测、精确命令/URL 预览、必填环境变量/请求头校验与明文保存/执行风险提示，可直接通过既有 `PUT /v1/mcp/local/config` 写入或预填至添加弹窗自定义，保留工作区 `.Osmat/mcp.json` SHA-256 信任授权边界。
 - 为桌面端与 Web 端新增轻量 Web Audio 提醒提示音、免打扰时段与任务失败提醒：新增 `desktopAlertSound.ts` 在首次指针或键盘交互时按需解锁共享 `AudioContext`，支持跨午夜免打扰时段（如 `22:00`–`08:00`）并为 `reply`/`approval`/`error` 合成不同提示音；在 `notificationsBridge.ts` 聚焦与后台场景均播放非 Android 桌面/Web 提示音；在 `useAppNotifications.ts` 为本地失败轮次（`isError && !lastRunAborted`）与实时 AgentHub 会话转入 `failed`/`error` 分发 `type: "error"` 提醒；在 `SettingsNotificationsPanel.tsx` 与 `SettingsDesktopSoundRows.tsx` 暴露 `notifyErrors`、提示音与免打扰时段开关（保持 Android 微信式默认态不变）。
 - 服务端新增 Magpie 插件适配器边界 `apps/server/src/magpie-plugin-adapter.ts`（`MagpiePluginAdapter` 与内置适配器 `createBuiltinMagpiePluginAdapter`），并在 `apps/server/src/index.ts` 组合根向 `routes-product*`、`routes-agenthub-v3`、`routes-v2`、`routes-workspace-dreams`、`routes-config-backup` 与 `local-integrations` 统一注入适配器接口；同步补充三项切换门禁清单（`MAGPIE_CUTOVER_GATE_CHECKLIST`）及可复用的四生命周期状态兼容契约测试套件 `apps/server/test/magpie-plugin-adapter-parity.test.ts`（未安装、旧配置迁移、运行中禁用、重装与 `:3425` 只读/同源凭据隔离守卫），内置 Magpie 实现待上游 A1/A2/A3 与 P2 合并并通过全部门禁后再切换移除。
+- 新增独立真实浏览器 CDP 插件生命周期冒烟脚本 `scripts/smoke-plugin-migration.mjs`（接入 `npm run smoke:plugin-migration`，不改动 `scripts/smoke-viewport.mjs` 及生产 Web/Server 代码）：启动隔离的本地只读 `:3425` 风格 Magpie 模拟服务与已构建的 `@osmat/server` + `@osmat/web/dist`，在 Headless Chrome 中端到端验证禁用态冷启动、经设置页启用并展示真实配额与模型目录（零 `:3430` 请求）、禁用后无白屏/零报错回退 Local Chat、非 Magpie 交互连续性，以及整页刷新后插件禁用态与非 Magpie 偏好持久化。
 
 ### 性能优化
 
@@ -29,7 +30,7 @@
 
 ### 修复
 
-- 禁用 Magpie 插件时自动退出设置中的遥测子页（`magpie-telemetry`）与用量账本子页（`usageView: magpie`），并对外部 `usage/magpie` 跳转按启用状态门控；确认禁用 Magpie / Dovet 时同步重置页面挂载锁存，避免重新启用后在后台意外挂载；为 `MagpieStage` 补齐受叠加层与输入框状态保护的 `Escape` 返回行为，并加固 `.mp-telemetry-host` 与 `.mp-row-between` 的窄屏换行防溢出样式。
+- 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
@@ -49,6 +50,7 @@
 - 修复 Windows Tauri 桌面端语音听写停止接口报错时丢弃已捕获预览文本的问题，统一与 Android/浏览器行为一致（有非空预览时落盘为终态文本，无预览且非取消时返回规范化错误，取消报错静默忽略）；在语音听写启动与插入终态文本前重置共享 `imeGuard`，并通过 `onInsert` 同步 `AgentHubComposer` 与 `OsmatRemoteComposer` 的草稿引用、光标位置与自动补全索引。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
+- 禁用 Magpie 插件时自动退出设置中的遥测子页（`magpie-telemetry`）与用量账本子页（`usageView: magpie`），并对外部 `usage/magpie` 跳转按启用状态门控；确认禁用 Magpie / Dovet 时同步重置页面挂载锁存，避免重新启用后在后台意外挂载；为 `MagpieStage` 补齐受叠加层与输入框状态保护的 `Escape` 返回行为，并加固 `.mp-telemetry-host` 与 `.mp-row-between` 的窄屏换行防溢出样式。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
