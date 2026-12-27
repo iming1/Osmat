@@ -18,6 +18,33 @@ export interface ApprovalSnapshotTracker {
   settled: Map<string, number>;
 }
 
+export function stampApprovalSnapshotFence(
+  tracker: ApprovalSnapshotTracker,
+  targets: {
+    keys?: Iterable<string>;
+    sessionId?: string | null;
+  },
+  fenceId?: number,
+): number | undefined {
+  const cleanSessionId = targets.sessionId?.trim() ?? '';
+  const cleanKeys: string[] = [];
+  if (targets.keys) {
+    for (const rawKey of targets.keys) {
+      const key = rawKey.trim();
+      if (key) cleanKeys.push(key);
+    }
+  }
+  if (!cleanSessionId && cleanKeys.length === 0) return fenceId;
+  const seq = fenceId ?? ++tracker.issued;
+  if (cleanSessionId) {
+    tracker.settled.set(cleanSessionId, Math.max(tracker.settled.get(cleanSessionId) ?? 0, seq));
+  }
+  for (const key of cleanKeys) {
+    tracker.settled.set(key, Math.max(tracker.settled.get(key) ?? 0, seq));
+  }
+  return seq;
+}
+
 export type NativeApprovalTarget =
   | string
   | (Pick<PendingRuntimeApproval, 'id'> & Partial<Pick<PendingRuntimeApproval, 'sessionId' | 'runId' | 'approvalId'>>);

@@ -80,6 +80,7 @@ import {
   computeAcceptedSlashDismissKey,
   computeOpenSlashDraft,
   hasAvailableSlashCommands,
+  REMOTE_MENTION_CAPABILITIES,
   resolveComposerAutocomplete,
   type ComposerAutocompleteItem,
 } from './ComposerSlashAndFileMenu';
@@ -345,7 +346,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         agentId: session.agent,
         codexGoal,
         nativeCommands, customCommands,
-        disableFileMention: true,
+        mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
       }),
     [effectiveCursor, isEn, promptDraft, session.agent, codexGoal, nativeCommands, customCommands],
   );
@@ -547,7 +548,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     session.executionState !== 'releasing_control' &&
     (turnTransition === 'starting' || turnTransition === 'stopping' || (isRemoteRunning && session.controlConnected));
 
-  const hasSlashCommands = hasAvailableSlashCommands({ agentId: session.agent, codexGoal, nativeCommands, customCommands, disableFileMention: true });
+  const hasSlashCommands = hasAvailableSlashCommands({ agentId: session.agent, codexGoal, nativeCommands, customCommands, mentionCapabilities: REMOTE_MENTION_CAPABILITIES });
   const openSlashMenu = () => {
     setOpenPopover(null);
     if (!hasSlashCommands) return;
