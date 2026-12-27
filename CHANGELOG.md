@@ -348,6 +348,7 @@
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
 - `POST /v1/runs/stream` 在写入 SQLite 前按截断预览校验分支和叶子。找不到截断锚点时保留原历史；被裁掉、不存在、空白或非字符串的叶子 ID 返回 400，重启后历史不变。仍支持显式 `null` 和分支父节点优先级。
+- 修复旧平铺格式会话（条目 `parentId` 与会话 `activeLeafId` 未设置）执行第 2 轮及之后用户消息的 Turn Restore 时 `resolveTurnRestoreTarget` 计算 `targetLeafId` 为 `null` 导致清空前序全部历史对话的问题：在 `apps/server/src/turn-restore.ts` 复用 `@osmat/protocol` 的 `resolveBranchParentIdForEntry` 解析前驱条目，并补充旧平铺会话与边界回归测试。
 
 ## [2.11.7] - 2026-12-26
 
