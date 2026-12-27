@@ -6,16 +6,23 @@
  * Author: Tanner
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { normalizeAutoApproveSettings, type AutoApproveSettings, type ExecutionPlane, type HarnessMode } from '@osmat/protocol';
+import {
+  DEFAULT_AUTO_APPROVE_SETTINGS,
+  normalizeAutoApproveSettings,
+  type AutoApproveSettings,
+  type ExecutionPlane,
+  type HarnessMode,
+} from '@osmat/protocol';
 import {
   VALID_MODES,
   VALID_PLANES,
   type ProductSettings,
 } from './product-store-helpers.js';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
+import { isPathInsideRoot } from './workspace-path-guard.js';
 
 export interface OsmatConfigDiagnostic {
   code: string;
@@ -150,6 +157,9 @@ const KNOWN_OSMAT_CONFIG_KEYS = new Set<string>([
   'updatedAt',
 ]);
 
+const AUTO_APPROVE_KEYS = Object.keys(DEFAULT_AUTO_APPROVE_SETTINGS) as Array<keyof AutoApproveSettings>;
+const KNOWN_AUTO_APPROVE_KEYS = new Set<string>(AUTO_APPROVE_KEYS);
+
 function formatConfigDiagnostic(d: OsmatConfigDiagnostic): string {
   return d.field ? `${d.field} (${d.code}): ${d.message}` : `${d.code}: ${d.message}`;
 }
@@ -163,33 +173,38 @@ export function readOsmatMemoryFileSafe(
   filePath: string,
   diagnostics?: OsmatConfigDiagnostic[],
   field?: string,
+  rootDir?: string,
 ): string | null {
   const diagField = field ?? basename(filePath);
+  const recordMemoryWarning = (code: string, message: string): null => {
+    const diagnostic: OsmatConfigDiagnostic = { code, field: diagField, message };
+    diagnostics?.push(diagnostic);
+    console.warn(`[osmat-home] Memory read warning (${filePath}): ${formatConfigDiagnostic(diagnostic)}`);
+    return null;
+  };
   try {
-    const st = statSync(filePath);
-    if (!st.isFile()) {
-      const diagnostic: OsmatConfigDiagnostic = {
-        code: 'MEMORY_PATH_NOT_FILE',
-        field: diagField,
-        message: 'memory path is not a regular file',
-      };
-      diagnostics?.push(diagnostic);
-      console.warn(`[osmat-home] Memory read warning (${filePath}): ${formatConfigDiagnostic(diagnostic)}`);
-      return null;
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink()) {
+      return recordMemoryWarning('MEMORY_PATH_SYMLINK', 'memory path must not be a symbolic link');
     }
-    return readFileSync(filePath, 'utf8');
+    if (!st.isFile()) {
+      return recordMemoryWarning('MEMORY_PATH_NOT_FILE', 'memory path is not a regular file');
+    }
+    let targetToRead = filePath;
+    if (rootDir) {
+      const realRoot = realpathSync.native(rootDir);
+      const realTarget = realpathSync.native(filePath);
+      if (!isPathInsideRoot(realRoot, realTarget)) {
+        return recordMemoryWarning('MEMORY_PATH_OUTSIDE_ROOT', 'memory path resolves outside Osmat home directory');
+      }
+      targetToRead = realTarget;
+    }
+    return readFileSync(targetToRead, 'utf8');
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') return null;
     const reason = code || (err instanceof Error ? err.message : String(err));
-    const diagnostic: OsmatConfigDiagnostic = {
-      code: 'MEMORY_READ_ERROR',
-      field: diagField,
-      message: `failed to read memory file (${reason})`,
-    };
-    diagnostics?.push(diagnostic);
-    console.warn(`[osmat-home] Memory read warning (${filePath}): ${formatConfigDiagnostic(diagnostic)}`);
-    return null;
+    return recordMemoryWarning('MEMORY_READ_ERROR', `failed to read memory file (${reason})`);
   }
 }
 
@@ -336,7 +351,32 @@ export function readOsmatConfigOverrides(layout: OsmatHomeLayout): Partial<Produ
   }
   if (raw.autoApprove !== undefined) {
     if (raw.autoApprove && typeof raw.autoApprove === 'object' && !Array.isArray(raw.autoApprove)) {
-      out.autoApprove = normalizeAutoApproveSettings(raw.autoApprove);
+      const rawAutoApprove = raw.autoApprove as Record<string, unknown>;
+      for (const key of Object.keys(rawAutoApprove)) {
+        if (!KNOWN_AUTO_APPROVE_KEYS.has(key)) {
+          diagnostics.push({
+            code: 'UNKNOWN_CONFIG_KEY',
+            field: `autoApprove.${key}`,
+            message: 'unknown autoApprove key is ignored',
+          });
+        }
+      }
+      const validated: AutoApproveSettings = { ...DEFAULT_AUTO_APPROVE_SETTINGS };
+      for (const key of AUTO_APPROVE_KEYS) {
+        const val = rawAutoApprove[key];
+        if (val === undefined) continue;
+        if (typeof val === 'boolean') {
+          validated[key] = val;
+        } else {
+          validated[key] = false;
+          diagnostics.push({
+            code: 'INVALID_BOOLEAN',
+            field: `autoApprove.${key}`,
+            message: 'must be a boolean',
+          });
+        }
+      }
+      out.autoApprove = validated;
     } else {
       diagnostics.push({ code: 'INVALID_OBJECT', field: 'autoApprove', message: 'must be an object of boolean flags' });
     }
@@ -388,11 +428,11 @@ export function ensureOsmatHomeLayout(
   const legacyMemory = join(layout.rootDir, 'MEMORY.md');
   const legacyUser = join(layout.rootDir, 'USER.md');
   if (!existsSync(layout.memoryFile)) {
-    const seed = readOsmatMemoryFileSafe(legacyMemory, layout.configDiagnostics, 'MEMORY.md') ?? '';
+    const seed = readOsmatMemoryFileSafe(legacyMemory, layout.configDiagnostics, 'MEMORY.md', layout.rootDir) ?? '';
     writeAtomicUtf8Sync(layout.memoryFile, seed, true);
   }
   if (!existsSync(layout.userMemoryFile)) {
-    const seed = readOsmatMemoryFileSafe(legacyUser, layout.configDiagnostics, 'USER.md') ?? '';
+    const seed = readOsmatMemoryFileSafe(legacyUser, layout.configDiagnostics, 'USER.md', layout.rootDir) ?? '';
     writeAtomicUtf8Sync(layout.userMemoryFile, seed, true);
   }
 
