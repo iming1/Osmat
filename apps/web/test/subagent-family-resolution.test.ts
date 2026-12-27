@@ -706,7 +706,7 @@ describe('resolveRemoteSubagentFamily multi-level expansion, running states, cyc
     expect(fencedFamilyFromMid!.subagents.every((m) => !m.isRunning && !m.isWaiting)).toBe(true);
 
     const fencedSidebar = buildAgentHubSidebarModel({
-      runners: [makeRunner('pc-gen2')],
+      runners: [gen2Runner],
       sessions: [histRoot, histMid],
       selectedRunnerId: 'all',
       selectedAgentId: 'all',
@@ -716,9 +716,14 @@ describe('resolveRemoteSubagentFamily multi-level expansion, running states, cyc
     });
     expect(fencedSidebar.activeCount).toBe(0);
     expect(fencedSidebar.items[0]!.status.dotClass).toBe('idle');
-    expect(
-      fencedSidebar.items[0]!.childItems!.find((c) => c.providerSessionId === 'antigravity_mid-grand')?.status.dotClass,
-    ).toBe('idle');
+    const fencedChildren = fencedSidebar.items[0]!.childItems!;
+    expect(fencedChildren.map((c) => c.providerSessionId).sort()).toEqual([
+      'antigravity_cand-child',
+      'antigravity_grand-stale',
+      'antigravity_hist-mid',
+      'antigravity_mid-grand',
+    ]);
+    expect(fencedChildren.every((c) => c.status.dotClass === 'idle')).toBe(true);
 
     // Genuinely online bound child and pending approval badge are preserved under an offline gatewayHistory root
     const liveBoundChild = makeSession({
@@ -755,7 +760,7 @@ describe('resolveRemoteSubagentFamily multi-level expansion, running states, cyc
     expect(mixedFamily!.runningCount).toBe(1);
 
     const mixedSidebar = buildAgentHubSidebarModel({
-      runners: [makeRunner('pc-gen2')],
+      runners: [gen2Runner],
       sessions: [histRoot, histMid, liveBoundChild, approvalBoundChild],
       selectedRunnerId: 'all',
       selectedAgentId: 'all',
@@ -766,14 +771,15 @@ describe('resolveRemoteSubagentFamily multi-level expansion, running states, cyc
     expect(mixedSidebar.activeCount).toBe(1);
     expect(mixedSidebar.items[0]!.status.dotClass).toBe('waiting');
     expect(mixedSidebar.items[0]!.status.badgeLabel).toBe('Approval');
-    expect(
-      mixedSidebar.items[0]!.childItems!.find((c) => c.providerSessionId === 'antigravity_live-child')?.status.dotClass,
-    ).toBe('running');
-    expect(
-      mixedSidebar.items[0]!.childItems!.find((c) => c.providerSessionId === 'antigravity_approval-child')?.status,
-    ).toEqual({ dotClass: 'waiting', badgeLabel: 'Approval', badgeKind: 'waiting' });
-    expect(
-      mixedSidebar.items[0]!.childItems!.find((c) => c.providerSessionId === 'antigravity_mid-grand')?.status.dotClass,
-    ).toBe('idle');
+    const mixedChildren = mixedSidebar.items[0]!.childItems!;
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_live-child')?.status.dotClass).toBe('running');
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_approval-child')?.status).toEqual({
+      dotClass: 'waiting',
+      badgeLabel: 'Approval',
+      badgeKind: 'waiting',
+    });
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_cand-child')?.status.dotClass).toBe('idle');
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_grand-stale')?.status.dotClass).toBe('idle');
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_mid-grand')?.status.dotClass).toBe('idle');
   });
 });

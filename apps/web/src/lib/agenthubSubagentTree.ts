@@ -218,7 +218,10 @@ export function nestSubagentSidebarItems(
   };
 
   // Resolve each item to its root parent (cycle-safe, max 8 hops)
-  const resolvedParentByItemKey = new Map<string, { rootKey: string; depth: number; meta?: RemoteSubagentInfo }>();
+  const resolvedParentByItemKey = new Map<
+    string,
+    { rootKey: string; depth: number; meta?: RemoteSubagentInfo; ancestorOnline: boolean }
+  >();
   const unresolvedParentCanonicalKeys = new Set<string>();
   for (const item of items) {
     const first = findDirectParent(item);
@@ -227,12 +230,16 @@ export function nestSubagentSidebarItems(
     let curr = first.parent;
     let depth = first.meta?.depth ?? 1;
     let cycle = false;
+    let nearestBoundAncestor: RemoteSessionInfo | undefined;
     for (let hop = 0; hop < 8; hop += 1) {
       if (visited.has(curr.key)) {
         cycle = true;
         break;
       }
       visited.add(curr.key);
+      if (!nearestBoundAncestor && curr.boundSession) {
+        nearestBoundAncestor = curr.boundSession;
+      }
       const next = findDirectParent(curr);
       if (!next) break;
       curr = next.parent;
@@ -243,7 +250,10 @@ export function nestSubagentSidebarItems(
       for (const ck of canonicalSubagentLookupKeys(item.runnerId, item.providerSessionId, item.agent)) unresolvedParentCanonicalKeys.add(ck);
       continue;
     }
-    resolvedParentByItemKey.set(item.key, { rootKey: curr.key, depth, meta: first.meta });
+    const ancestorOnline =
+      item.runnerOnline &&
+      !isOfflineGatewayHistory(nearestBoundAncestor ?? curr.boundSession);
+    resolvedParentByItemKey.set(item.key, { rootKey: curr.key, depth, meta: first.meta, ancestorOnline });
   }
 
   // Group nested child items under their root parent, deduplicating against parent.subagents[]
@@ -260,6 +270,10 @@ export function nestSubagentSidebarItems(
     const childKeys = canonicalSubagentLookupKeys(item.runnerId, providerSessionId, item.agent, meta?.id);
     if (childKeys.some((ck) => seen.has(ck))) continue;
     for (const ck of childKeys) seen.add(ck);
+    const status =
+      !item.boundSession && !link.ancestorOnline
+        ? deriveSubagentStatus(item.executionState, false, item.pendingCount, isEn)
+        : item.status;
 
     const subItem: AgentHubSidebarSubItem = {
       key: item.key,
@@ -273,7 +287,7 @@ export function nestSubagentSidebarItems(
       model: item.model ?? meta?.model,
       lastActivityAtMs: Math.max(item.lastActivityAtMs ?? 0, meta?.lastActivityAtMs ?? 0) || undefined,
       executionState: item.executionState,
-      status: item.status,
+      status,
       pendingCount: item.pendingCount,
       canOpen: item.canOpen,
       depth: link.depth,
@@ -308,11 +322,10 @@ export function nestSubagentSidebarItems(
   ) => {
     if (ownerItem.subagents.length === 0) return;
     const rootCanonicals = getRootCanonicals(rootKey);
-    const rootItem = itemByKey.get(rootKey);
-    const ownerOnline =
-      ownerItem.runnerOnline &&
-      !isOfflineGatewayHistory(ownerItem.boundSession) &&
-      !isOfflineGatewayHistory(rootItem?.boundSession);
+    const ownerLink = resolvedParentByItemKey.get(ownerItem.key);
+    const ownerOnline = ownerItem.boundSession
+      ? ownerItem.runnerOnline && !isOfflineGatewayHistory(ownerItem.boundSession)
+      : (ownerLink ? ownerLink.ancestorOnline : ownerItem.runnerOnline);
     for (const sub of ownerItem.subagents) {
       const childKeys = canonicalSubagentLookupKeys(ownerItem.runnerId, sub.providerSessionId, ownerItem.agent, sub.id);
       if (childKeys.some((ck) => seen.has(ck) || rootCanonicals.has(ck) || unresolvedParentCanonicalKeys.has(ck))) continue;
