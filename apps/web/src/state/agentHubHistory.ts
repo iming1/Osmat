@@ -6,13 +6,14 @@ import { isRemoteSessionRunning, sameProviderSessionId } from '../lib/agenthubSe
 import { extractEventTurnId, latestContextUsage } from '@xiaoran7/agenthub-remote-core/fold';
 import { resolveIncrementalContextUsage, toCoreRemoteEvent } from '../lib/remoteFoldLineage';
 import { interruptedTurnIds } from '../lib/remoteFollowUps';
+import { applyRemoteReadGuard, type RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
 import {
   extractSnapshotItemsArray, finalAnswerTurn, hasTranscriptContent, historyFetchWindow, resolveAutoPreviewPlan,
   resolveEffectiveBindingStateAtMs, shouldRejectRegressiveBackgroundSnapshot, type AutoPreviewPlan, type HistoryItem,
 } from './agentHubDiff';
 import { confirmedMessageIndex, hasLoadedSnapshot, missingStreamContent } from './agentHubSnapshotGuard';
 import { cachePreparedTranscript, peekRemoteSession, type CachedRemoteSessionEntry } from './agentHubPreload';
-import { normalizePositiveCursor } from './sessionStateFence';
+import { normalizePositiveCursor, resolveEffectiveBindingCursor } from './sessionStateFence';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
 
 export type HistorySource = () => {
@@ -226,11 +227,14 @@ export async function readRemoteHistory(
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
-  rateLimitOpts?: { localOnly?: boolean; onRateLimited?: (retryAfterMs: number) => void },
+  rateLimitOpts?: { localOnly?: boolean } & RemoteReadGuardCallbacks,
 ) {
   const { runnerId, hubSessionId } = target;
   const localOnly = Boolean(rateLimitOpts?.localOnly);
-  const onRateLimited = rateLimitOpts?.onRateLimited;
+  const guardCallbacks: RemoteReadGuardCallbacks = {
+    onAuthError: rateLimitOpts?.onAuthError,
+    onRateLimited: rateLimitOpts?.onRateLimited,
+  };
   const context = source();
   const session = context.sessions.find(item => item.runnerId === runnerId && item.hubSessionId === hubSessionId);
   let local = context.runners.some(runner => runner.id === runnerId && runner.localDirect);
@@ -256,18 +260,22 @@ export async function readRemoteHistory(
     if (preview || signal.aborted) return preview;
   }
   if (localOnly) return null;
+  let guardedFailure = false;
   const readDetail = async () => {
     const response = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, gateway, backgroundPreload).catch(() => null);
-    if (response?.status === 429 && typeof response.retryAfterMs === 'number' && response.retryAfterMs > 0) {
-      onRateLimited?.(response.retryAfterMs);
+    if (applyRemoteReadGuard(response, guardCallbacks)) {
+      guardedFailure = true;
+      return null;
     }
     return response?.ok ? response.data : null;
   };
   let detail = await readDetail();
+  if (guardedFailure || signal.aborted) return null;
   if (detail?.local_direct) local = true;
   if (gateway && !signal.aborted && (!detail || detail.resume?.transcript === null)) {
     gateway = false;
     detail = await readDetail();
+    if (guardedFailure || signal.aborted) return null;
   }
   if (signal.aborted) return null;
   const visibleItems = gateway ? extractSnapshotItemsArray(cached?.events.findLast(event => extractSnapshotItemsArray(event))) : null;
@@ -287,6 +295,7 @@ export async function readRemoteHistory(
     await new Promise(resolve => setTimeout(resolve, 500));
     if (signal.aborted) return null;
     detail = await readDetail() ?? detail;
+    if (guardedFailure || signal.aborted) return null;
   }
   if (signal.aborted) return null;
   let range = historyFetchWindow(cached, detail);
@@ -318,17 +327,14 @@ export async function readRemoteHistory(
     providerSessionId: detail?.binding?.provider_session_id || session?.providerSessionId,
   });
   let result = await readEvents();
-  if (result.status === 429 && typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
-    onRateLimited?.(result.retryAfterMs);
-  }
+  if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
   if (gateway && !signal.aborted && !hasLoadedHistory(result.data?.events ?? [])) {
     gateway = false;
     detail = await readDetail();
+    if (guardedFailure || signal.aborted) return null;
     range = historyFetchWindow(null, detail);
     result = await readEvents();
-    if (result.status === 429 && typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
-      onRateLimited?.(result.retryAfterMs);
-    }
+    if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
   }
   if (!result.data || signal.aborted) return null;
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);
@@ -435,6 +441,19 @@ export function mergeHistoryWithLiveEvents(
   return missingStreamContent(liveForCheck, lastSnapshot) ? null : merged;
 }
 
+function shouldEmitHistoryBindingUpdate(
+  currentSession: RemoteSessionInfo | undefined,
+  incomingCursor: number | undefined,
+  requestedAt: number,
+): boolean {
+  const curCursor = resolveEffectiveBindingCursor(currentSession);
+  if (curCursor !== undefined && incomingCursor !== undefined) {
+    if (incomingCursor > curCursor) return true;
+    if (incomingCursor < curCursor) return false;
+  }
+  return resolveEffectiveBindingStateAtMs(currentSession) <= requestedAt;
+}
+
 export function reconcileHistoryRefresh(params: {
   result: NonNullable<Awaited<ReturnType<typeof readRemoteHistory>>>;
   cachedHit: CachedRemoteSessionEntry | null;
@@ -447,7 +466,7 @@ export function reconcileHistoryRefresh(params: {
   const { result, cachedHit, liveEvents, isBackground, currentSession, detailRequestedAt, runnerId } = params;
   const detailCursor = normalizePositiveCursor(result.detail?.cursor);
   const bindingUpdate =
-    result.detail?.binding && resolveEffectiveBindingStateAtMs(currentSession) <= detailRequestedAt
+    result.detail?.binding && shouldEmitHistoryBindingUpdate(currentSession, detailCursor, detailRequestedAt)
       ? {
           runnerId,
           binding: result.detail.binding,
@@ -490,7 +509,7 @@ export function resolvePreloadedAdoption(params: {
   const snapshot = cachedHit.bindingSnapshot;
   const snapshotCursor = normalizePositiveCursor(snapshot?.cursor);
   const bindingUpdate =
-    snapshot && resolveEffectiveBindingStateAtMs(currentSession) <= snapshot.requestedAt
+    snapshot && shouldEmitHistoryBindingUpdate(currentSession, snapshotCursor, snapshot.requestedAt)
       ? {
           runnerId: snapshot.runnerId,
           binding: snapshot.binding,

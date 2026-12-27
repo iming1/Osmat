@@ -4,7 +4,8 @@
  * Author: Tanner
  */
 import type { ConnectionRuntimeMode } from '../types/product';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from './productApiClient';
+import { resolveHubApiUrl } from './productApiClient';
+import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 
 export const DEFAULT_SESSION_SEARCH_LIMIT = 20;
 const SEARCH_TIMEOUT_MS = 6_000;
@@ -107,8 +108,7 @@ export async function searchProductSessions(params: {
   }
 
   try {
-    const init = withAndroidLoopbackAuth(url, { method: 'GET', signal: timeoutCtrl.signal });
-    const res = await fetch(url, init);
+    const res = await fetchWithLoopbackTokenRetry(url, { method: 'GET', signal: timeoutCtrl.signal });
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     if (!res.ok || !contentType.includes('application/json')) {
       return { ok: false, query, hits: [], count: 0, offset, limit, status: res.status };

@@ -32,6 +32,7 @@ import {
   resolveLoopbackStreamAuthHeaders,
 } from '../state/productApiClient';
 import { fetchRemoteJson, remoteRequestSignal } from './agenthubRemoteFetch';
+import { fetchRemoteRunnerHelloWithParser } from './remoteReadGuard';
 import {
   formatRemoteErrorCode,
   parseRunnerHelloData,
@@ -59,7 +60,7 @@ import {
   type GatewayState,
   type RemoteGatewayStatus,
 } from '../state/agentHubGatewayFeedback';
-import type { SharedComposer } from './composerPermissions';
+import { isComposerPermission, type SharedComposer } from './composerPermissions';
 
 export * from './agenthubRemoteFold';
 export { fetchRemoteEvents, fetchRemoteEventsPage } from './agenthubRemoteEvents';
@@ -145,7 +146,7 @@ export function parseSharedComposer(value: unknown): SharedComposer | null | und
     revision: raw.revision,
     ...(typeof raw.model === 'string' ? { model: raw.model, custom: raw.custom === true } : {}),
     ...(typeof raw.effort === 'string' ? { effort: raw.effort } : {}),
-    ...(raw.permissionMode === 'auto' || raw.permissionMode === 'bypassPermissions' ? { permissionMode: raw.permissionMode } : {}),
+    ...(isComposerPermission(raw.permissionMode) ? { permissionMode: raw.permissionMode } : {}),
   };
 }
 
@@ -216,22 +217,22 @@ export async function fetchRemoteSessionsSnapshot(
       return { configured: false, cursor: 0, runners: [], sessions: [] };
     }
     return {
-      configured: true,
-      cursor: 0,
-      runners: [],
-      sessions: [],
+      configured: true, cursor: 0, runners: [], sessions: [],
       error: res.errorMessage ?? res.errorCode ?? '无法拉取远端会话',
       gateway: {
-        state: 'unavailable',
-        status: res.status,
-        error: res.errorCode,
-        message: res.errorMessage,
+        state: 'unavailable', status: res.status, error: res.errorCode, message: res.errorMessage,
         authError: res.status === 401 || res.status === 403,
         ...(res.retryAfterMs !== undefined ? { retryAfterMs: res.retryAfterMs } : {}),
       },
     };
   }
-  const raw = res.data;
+  return parseRemoteSessionsSnapshotData(res.data, previous);
+}
+
+export function parseRemoteSessionsSnapshotData(
+  raw: Record<string, unknown>,
+  previous?: SessionList,
+): RemoteSessionsSnapshot & { gateway?: RemoteGatewayStatus } {
   const rawRunners = Array.isArray(raw.runners) ? (raw.runners as Array<Record<string, unknown>>) : [];
   const runners: RemoteRunnerInfo[] = rawRunners
     .filter((r) => typeof r.runner_id === 'string' || typeof r.id === 'string')
@@ -299,16 +300,8 @@ export async function fetchRemoteSessionsSnapshot(
   };
 }
 
-export async function fetchRemoteRunnerHello(runnerId: string, signal?: AbortSignal, localOnly = false) {
-  const res = await fetchRemoteJson<Record<string, unknown>>(
-    `/v3/remote/runners/${encodeURIComponent(runnerId)}/hello` + (localOnly ? '?osmat_local=1' : ''),
-    { signal },
-  );
-  if (!res.ok || !res.data) {
-    return { ok: false as const, status: res.status, runner: null, errorCode: res.errorCode, errorMessage: res.errorMessage };
-  }
-  const runner = parseRemoteRunner(res.data, runnerId);
-  return { ok: true as const, status: res.status, runner };
+export function fetchRemoteRunnerHello(runnerId: string, signal?: AbortSignal, localOnly = false) {
+  return fetchRemoteRunnerHelloWithParser(runnerId, parseRemoteRunner, signal, localOnly);
 }
 
 export async function fetchRemoteSessionDetail(runnerId: string, hubSessionId: string, signal?: AbortSignal, gateway = false, lowPriority = false) {

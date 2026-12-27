@@ -35,8 +35,8 @@ import {
 import {
   applyOriginSafeSettingsPatch, applySessionMetaPatch, assertValidPatchActiveLeafId, buildBranchedSessionInput, buildDefaultProductSettings, buildNewSessionRecord,
   cloneEntry, cloneSession, formatSessionExportMarkdown, loadSqliteBootSnapshot,
-  maskSecretKey, mergeSeedSkills, normalizeProductSettings, searchHotSessionsInMemory, sessionToSummaryRow,
-  stripCheckpointBlobs, summaryRowToSession, toPublicProductSettings,
+  maskSecretKey, mergeSeedSkills, normalizeProductSettings, pruneSessionCheckpoints, searchHotSessionsInMemory, sessionToSummaryRow,
+  stripCheckpointBlobs, summaryRowToSession, syncBranchTodosToSessionAndMeta, toPublicProductSettings,
   type ActiveRunController, type ActiveRunSummary, type CreateSessionInput, type PendingRunApprovalState, type SessionRunSettings,
   type PersistentChatSessionSummary, type ProductSettings, type ProductStoreOptions,
   type PublicProductSettings, type UpdateSessionPatch,
@@ -228,9 +228,10 @@ export class ProductStore {
     if (!current.has(cleanTool)) {
       current.add(cleanTool);
       meta.allowedTools = Array.from(current);
+      meta.updatedAt = new Date().toISOString();
       const hot = this.hotSessions.get(cleanId);
-      if (hot) hot.allowedTools = [...meta.allowedTools];
-      if (this.sqlite) this.sqlite.scheduleUpdateAllowedTools(cleanId, meta.allowedTools);
+      if (hot) Object.assign(hot, { allowedTools: [...meta.allowedTools], updatedAt: meta.updatedAt });
+      if (this.sqlite) this.sqlite.scheduleUpdateAllowedTools(cleanId, meta.allowedTools, meta.updatedAt);
       else this.writer?.markSessionDirty(cleanId);
       this.bumpSessionRevision(cleanId);
     }
@@ -426,11 +427,7 @@ export class ProductStore {
     const { changed, invalidateCache } = applySessionMetaPatch(meta, patch, full);
     if (full && meta.activeLeafId !== prevLeafId) {
       meta.lastPreview = deriveBranchPreview(full.entries, meta.activeLeafId);
-      if (!Array.isArray(patch.todos)) {
-        const projected = resolveBranchTodos(full.entries, meta.activeLeafId, meta.todos);
-        meta.todos = projected;
-        full.todos = projected.map((t) => ({ ...t }));
-      }
+      if (!Array.isArray(patch.todos)) syncBranchTodosToSessionAndMeta(full, meta, meta.todos);
     }
     if (changed) {
       if (invalidateCache) this.promptCache.invalidate(cleanId);
@@ -499,6 +496,8 @@ export class ProductStore {
       const clonedTodos = todos.map((t) => ({ ...t }));
       existing.todos = clonedTodos;
       meta.todos = clonedTodos;
+    } else if (incomingEntries.length > 0) {
+      syncBranchTodosToSessionAndMeta(existing, meta, existing.todos);
     }
     const now = new Date().toISOString();
     existing.updatedAt = now;
@@ -555,11 +554,7 @@ export class ProductStore {
       delete existing.activeLeafId;
       delete meta.activeLeafId;
     }
-    if (hadTodoWrites) {
-      const projected = resolveBranchTodos(existing.entries, existing.activeLeafId, []);
-      existing.todos = projected;
-      meta.todos = projected.map((t) => ({ ...t }));
-    }
+    if (hadTodoWrites) syncBranchTodosToSessionAndMeta(existing, meta, []);
     this.buildEntryIndex(cleanId, existing.entries);
     const now = new Date().toISOString();
     existing.updatedAt = now;
@@ -583,6 +578,8 @@ export class ProductStore {
       this.sessionEntryIndex.delete(cleanId);
       this.sessionEpochs.delete(cleanId);
       this.sessionRevisions.delete(cleanId);
+      const onRemoved = !this.sqlite ? (cpId: string) => this.writer?.markCheckpointDeleted(cpId) : undefined;
+      pruneSessionCheckpoints(this.checkpointsMeta, this.checkpointsMetaById, this.memoryCheckpointBlobs, cleanId, onRemoved);
       this.promptCache.invalidate(cleanId);
       this.bumpRevision();
       if (this.sqlite) this.sqlite.scheduleDeleteSession(cleanId);

@@ -273,6 +273,7 @@ describe('@osmat/server Magpie discovery cache (per-store, positive-only)', () =
       magpieUrl: upstreamBase,
       skipAdbProbe: true,
     });
+    srv.magpieLifecycle.install({ enabled: true });
     const { url: base } = await srv.start(0, '127.0.0.1');
     try {
       const sessionRes = await origFetch(`${base}/v1/sessions`, {
@@ -415,6 +416,8 @@ describe('@osmat/server Magpie discovery cache (per-store, positive-only)', () =
         };
       },
     });
+    srv.productStore.updateSettings({ upstreamBaseUrl: upstreamBase });
+    srv.magpieLifecycle.install();
     const { url } = await srv.start(0, '127.0.0.1');
     try {
       const saveRes = await origFetch(`${url}/v1/plugins/magpie/config`, {
@@ -538,6 +541,7 @@ describe('@osmat/server Magpie discovery cache (per-store, positive-only)', () =
       skipAdbProbe: true,
       autoStartRunner: false,
     });
+    srv.magpieLifecycle.install({ enabled: true });
     const { url: base } = await srv.start(0, '127.0.0.1');
     try {
       // 1) Initial bootstrap populates discovery cache and response ETag

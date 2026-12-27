@@ -198,11 +198,20 @@ export function redactSecretsInValue(
 export function describeFetchError(
   err: unknown,
   timeoutMs?: number,
-  secretToRedact?: string | null,
+  secretToRedact?: string | ReadonlyArray<string | null | undefined> | null,
 ): FetchErrorInfo {
+  const secrets = Array.isArray(secretToRedact)
+    ? secretToRedact
+    : secretToRedact
+      ? [secretToRedact]
+      : undefined;
   const visited = new Set<unknown>();
-  const queue: Array<{ value: unknown; depth: number }> = [{ value: err, depth: 0 }];
+  const queue: Array<{ value: unknown; depth: number; fromAggregate: boolean }> = [
+    { value: err, depth: 0, fromAggregate: false },
+  ];
   let sawTimeoutName = false;
+  let sawAbortName = false;
+  let sawAbortInAggregate = false;
   let code = '';
   let specificMsg = '';
   let rootMsg = '';
@@ -219,23 +228,32 @@ export function describeFetchError(
       cause?: unknown;
       errors?: unknown;
     };
-    if (rec.name === 'TimeoutError' || rec.name === 'AbortError') sawTimeoutName = true;
+    if (rec.name === 'TimeoutError') sawTimeoutName = true;
+    else if (rec.name === 'AbortError') {
+      sawAbortName = true;
+      if (next.fromAggregate) sawAbortInAggregate = true;
+    }
     if (!code && typeof rec.code === 'string' && rec.code) code = rec.code;
     if (typeof rec.message === 'string' && rec.message.trim()) {
-      const m = redactSecretInErrorText(rec.message.trim(), secretToRedact);
+      const m = redactSecretsInErrorText(rec.message.trim(), secrets);
       if (!rootMsg) rootMsg = m;
       if (m.toLowerCase() !== 'fetch failed') specificMsg = m;
     }
     if (next.depth + 1 < 8) {
-      if (rec.cause !== undefined) queue.push({ value: rec.cause, depth: next.depth + 1 });
+      if (rec.cause !== undefined) {
+        queue.push({ value: rec.cause, depth: next.depth + 1, fromAggregate: next.fromAggregate });
+      }
       if (Array.isArray(rec.errors)) {
-        for (const inner of rec.errors) queue.push({ value: inner, depth: next.depth + 1 });
+        for (const inner of rec.errors) {
+          queue.push({ value: inner, depth: next.depth + 1, fromAggregate: true });
+        }
       }
     }
   }
 
   const timedOut =
     sawTimeoutName ||
+    (sawAbortInAggregate && typeof timeoutMs === 'number' && timeoutMs > 0) ||
     code === 'ETIMEDOUT' ||
     code === 'UND_ERR_CONNECT_TIMEOUT' ||
     code === 'UND_ERR_HEADERS_TIMEOUT' ||
@@ -248,6 +266,18 @@ export function describeFetchError(
       detail: `request timed out (${sec})`,
       retryable: true,
       timedOut: true,
+    };
+  }
+
+  if (sawAbortName) {
+    const abortDetail =
+      specificMsg ||
+      (rootMsg && rootMsg.toLowerCase() !== 'fetch failed' ? rootMsg : 'request aborted');
+    return {
+      code: code && code !== 'ABORT_ERR' ? code : 'FETCH_ABORTED',
+      detail: abortDetail.slice(0, 180),
+      retryable: false,
+      timedOut: false,
     };
   }
 

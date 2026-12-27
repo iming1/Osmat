@@ -5,6 +5,7 @@
  */
 import {
   projectActiveBranchEntries,
+  resolveBranchTodos,
   type PersistentChatSession,
   type SessionTreeEntry,
   type TodoChecklistItem,
@@ -327,6 +328,12 @@ export function settleSessionQueue(queues: Record<string, QueuedFollowUpItem[]>,
   return { queues, next: paused ? undefined : next };
 }
 
+function isTimestampNewer(candidate: string | undefined, baseline: string | undefined): boolean {
+  const nextMs = Date.parse(candidate?.trim() ?? '');
+  const baseMs = Date.parse(baseline?.trim() ?? '');
+  return Number.isFinite(nextMs) && Number.isFinite(baseMs) && nextMs > baseMs;
+}
+
 export function mergeLoadedSessionIntoList(
   previous: readonly PersistentChatSession[],
   fresh: PersistentChatSession,
@@ -344,13 +351,28 @@ export function mergeLoadedSessionIntoList(
           resolved = mergeStreamingSessionHistory(fresh, session, live);
           return resolved;
         }
-        if (session.activeLeafId !== before?.activeLeafId && session.entries.length && !isEntriesStale?.(session.entries)) {
-          if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
-            resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
+        if (session.activeLeafId !== before?.activeLeafId) {
+          if (session.entries.length && !isEntriesStale?.(session.entries)) {
+            if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
+              resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
+              return resolved;
+            }
+            resolved = session;
+            return session;
+          }
+          const leafValid = session.activeLeafId !== fresh.activeLeafId && (
+            session.activeLeafId === null ||
+            (Boolean(session.activeLeafId) && fresh.entries.some((entry) => entry.id === session.activeLeafId))
+          );
+          if (leafValid && isTimestampNewer(session.updatedAt, fresh.updatedAt)) {
+            resolved = {
+              ...fresh,
+              activeLeafId: session.activeLeafId,
+              todos: session.todos,
+              updatedAt: session.updatedAt,
+            };
             return resolved;
           }
-          resolved = session;
-          return session;
         }
         return fresh;
       })
@@ -446,6 +468,66 @@ export function pruneCachedSessionEntries(
     return { ...s, entryCount: knownSessionEntryCount(s), entries: [] };
   });
   return changed ? pruned : sessions;
+}
+
+export type LocalSessionPatch = Partial<
+  Pick<
+    PersistentChatSession,
+    | 'title'
+    | 'pinned'
+    | 'archived'
+    | 'workspacePath'
+    | 'workspaceLabel'
+    | 'agentId'
+    | 'strengthProfile'
+    | 'modelId'
+    | 'effort'
+    | 'harnessMode'
+    | 'executionPlane'
+    | 'todos'
+    | 'activeLeafId'
+    | 'allowedTools'
+  >
+>;
+
+/**
+ * Mirrors server-hub `assertValidPatchActiveLeafId` + `applySessionMetaPatch` + branch todo projection
+ * for browser-local `updateProductSession`. Returns `null` when `patch.activeLeafId` is invalid.
+ */
+export function applyLocalSessionPatch(
+  session: PersistentChatSession,
+  patch: LocalSessionPatch,
+  updatedAt = new Date().toISOString(),
+): PersistentChatSession | null {
+  const { activeLeafId: patchActiveLeafId, ...restPatch } = patch;
+  let nextActiveLeafId = session.activeLeafId;
+  if (patchActiveLeafId !== undefined) {
+    if (patchActiveLeafId === null) {
+      nextActiveLeafId = null;
+    } else if (typeof patchActiveLeafId === 'string') {
+      const trimmed = patchActiveLeafId.trim();
+      if (trimmed) {
+        if (!session.entries.some((e) => e.id === trimmed)) return null;
+        nextActiveLeafId = trimmed;
+      } else {
+        nextActiveLeafId = undefined;
+      }
+    } else {
+      nextActiveLeafId = undefined;
+    }
+  }
+  const leafChanged = nextActiveLeafId !== session.activeLeafId;
+  const next: PersistentChatSession = { ...session, ...restPatch, updatedAt };
+  if (patchActiveLeafId !== undefined) {
+    if (nextActiveLeafId !== undefined) next.activeLeafId = nextActiveLeafId;
+    else delete next.activeLeafId;
+  }
+  if (Array.isArray(patch.todos)) {
+    next.todos = patch.todos.map((t) => ({ ...t }));
+  } else if (leafChanged) {
+    next.todos = resolveBranchTodos(session.entries, nextActiveLeafId, session.todos);
+  }
+  return next;
 }
 
 function isPlainSessionObject(value: unknown): value is Record<string, unknown> {
