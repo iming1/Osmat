@@ -27,6 +27,7 @@ import {
   ensureSlotsSchema,
   execGit,
   mapWithConcurrency,
+  normalizeComparablePath,
   parsePorcelainPaths,
   probeSlotChanges,
   reconcileInterruptedMerges,
@@ -176,13 +177,9 @@ export class WorktreeSlotManager {
   }
 
   findSlotByWorktreePath(rawPath: string): WorktreeSlotRecord | null {
-    const target = resolve(rawPath);
-    const norm = process.platform === 'win32' ? target.toLowerCase() : target;
+    const norm = normalizeComparablePath(rawPath);
     const active = this.listSlots(undefined, false);
-    return active.find((s) => {
-      const p = resolve(s.worktreePath);
-      return (process.platform === 'win32' ? p.toLowerCase() : p) === norm;
-    }) ?? null;
+    return active.find((s) => normalizeComparablePath(s.worktreePath) === norm) ?? null;
   }
 
   listSlots(repoKey?: string, includeClosed = false): WorktreeSlotRecord[] {
