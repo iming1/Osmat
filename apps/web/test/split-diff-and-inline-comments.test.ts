@@ -138,6 +138,7 @@ import { SplitDiffTable } from '../src/components/SplitDiffTable';
 import { DiffLineCommentPopover } from '../src/components/DiffLineCommentPopover';
 import { addRemoteSessionQuote } from '../src/components/AgentHubComposerDock';
 import { AgentHubToolCard } from '../src/components/AgentHubToolCard';
+import { MarkdownView } from '../src/components/MarkdownView';
 
 function findElements(
   node: ReactNode,
@@ -275,6 +276,76 @@ describe('diffSplitLayout pure helpers', () => {
     });
     expect(withoutNote.label).toBe('src/auth.ts:L11');
     expect(withoutNote.quoteText).toBe('`-  if (!trimmed) return false;`');
+  });
+
+  it('fences backtick-containing diff lines per CommonMark 6.1 and roundtrips intact via MarkdownView', () => {
+    const templateLine = '+  const msg = `hello ${name}`;';
+    const quotedTemplate = formatDiffLineCommentQuote({
+      filePath: 'src/greet.ts',
+      lineNumber: 5,
+      side: 'new',
+      lineKind: 'add',
+      lineText: templateLine,
+      note: 'Check escaping',
+      isEn: true,
+    });
+    expect(quotedTemplate.quoteText).toBe('``+  const msg = `hello ${name}`;``\nCheck escaping');
+    const htmlTemplate = renderToStaticMarkup(createElement(MarkdownView, { content: quotedTemplate.quoteText }));
+    expect(htmlTemplate).toContain('<code class="md-inline-code">+  const msg = `hello ${name}`;</code>');
+
+    const tripleTickLine = '+  const fence = "```ts";';
+    const quotedTriple = formatDiffLineCommentQuote({
+      filePath: 'src/md.ts',
+      lineNumber: 9,
+      side: 'new',
+      lineKind: 'add',
+      lineText: tripleTickLine,
+      note: '',
+      isEn: true,
+    });
+    expect(quotedTriple.quoteText).toBe('````+  const fence = "```ts";````');
+    const htmlTriple = renderToStaticMarkup(
+      createElement(MarkdownView, { content: `Quote: ${quotedTriple.quoteText}` }),
+    );
+    expect(htmlTriple).toContain('<code class="md-inline-code">+  const fence = &quot;```ts&quot;;</code>');
+
+    const edgeTickLine = '`quoted`';
+    const quotedEdge = formatDiffLineCommentQuote({
+      filePath: 'src/edge.ts',
+      lineNumber: 2,
+      side: 'new',
+      lineKind: 'add',
+      lineText: edgeTickLine,
+      note: '',
+      isEn: true,
+    });
+    expect(quotedEdge.quoteText).toBe('`` `quoted` ``');
+    const htmlEdge = renderToStaticMarkup(createElement(MarkdownView, { content: quotedEdge.quoteText }));
+    expect(htmlEdge).toContain('<code class="md-inline-code">`quoted`</code>');
+  });
+
+  it('decodes Git C-quoted octal UTF-8 paths and falls back safely on invalid UTF-8 or /dev/null', () => {
+    const cjkLines: ParsedDiffLine[] = [
+      { kind: 'meta', text: '--- "a/docs/\\344\\270\\255\\346\\226\\207.md"' },
+      { kind: 'meta', text: '+++ "b/docs/\\344\\270\\255\\346\\226\\207.md"' },
+    ];
+    expect(inferDiffFilePath(cjkLines)).toBe('docs/中文.md');
+
+    const escapedLines: ParsedDiffLine[] = [
+      { kind: 'meta', text: '+++ "b/dir \\"q\\"\\\\sub/file\\tname.ts"\t2026-12-27' },
+    ];
+    expect(inferDiffFilePath(escapedLines)).toBe('dir "q"\\sub/file\tname.ts');
+
+    const invalidUtf8Lines: ParsedDiffLine[] = [
+      { kind: 'meta', text: '+++ "b/bad/\\377\\376.bin"' },
+    ];
+    expect(inferDiffFilePath(invalidUtf8Lines)).toBe('bad/\\377\\376.bin');
+
+    const deletedQuotedNullLines: ParsedDiffLine[] = [
+      { kind: 'meta', text: '--- "a/docs/\\346\\227\\247.md"' },
+      { kind: 'meta', text: '+++ "/dev/null"' },
+    ];
+    expect(inferDiffFilePath(deletedQuotedNullLines)).toBe('docs/旧.md');
   });
 });
 
@@ -460,6 +531,87 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     expect(htmlEn).toContain('Unified');
     expect(htmlEn).toContain('Split');
     expect(htmlEn).toContain('Comment on line L14');
+  });
+
+  it('restores trigger focus on Cancel and Escape in Split mode and preserves old-side ctx targetLabel when switching to Unified', () => {
+    const onCommentLine = vi.fn();
+    const h = createHarness();
+    const render = () =>
+      renderWithHarness(h, () =>
+        ViewerFn({
+          lines: SAMPLE_PARSED.lines,
+          patch: SAMPLE_PARSED.patch,
+          filePath: 'src/auth.ts',
+          isEn: true,
+          defaultMode: 'split',
+          onCommentLine,
+        }),
+      );
+
+    let tree = render();
+    flushEffects(h);
+
+    const SplitFn = (SplitDiffTable as unknown as { type: (props: Record<string, unknown>) => ReactElement }).type;
+    const splitEl = findElements(tree, (el) => el.type === SplitDiffTable)[0]!;
+    const splitTree = SplitFn(splitEl.props);
+
+    // Find old-side trigger for closing context line (oldLine: 13, newLine: 15)
+    const line13Trigger = findElements(
+      splitTree,
+      (el) => el.type === 'button' && el.props['aria-label'] === 'Comment on line L13',
+    )[0]!;
+    expect(line13Trigger).toBeDefined();
+
+    const fakeTrigger = { focus: vi.fn() } as unknown as HTMLButtonElement;
+    (line13Trigger.props.onClick as (e: { currentTarget: HTMLButtonElement }) => void)({
+      currentTarget: fakeTrigger,
+    });
+
+    // Popover opens in Split mode with L13 label
+    tree = render();
+    const splitAfterOpen = SplitFn(findElements(tree, (el) => el.type === SplitDiffTable)[0]!.props);
+    const splitPopover = findElements(splitAfterOpen, (el) => el.type === DiffLineCommentPopover)[0]!;
+    expect(splitPopover.props.targetLabel).toBe('src/auth.ts:L13');
+
+    // Switch from Split to Unified while old-side ctx comment is open -> targetLabel stays L13
+    const unifiedBtn = findElements(tree, (el) => el.type === 'button' && el.props.children === 'Unified')[0]!;
+    (unifiedBtn.props.onClick as () => void)();
+    tree = render();
+    const unifiedPopover = findElements(tree, (el) => el.type === DiffLineCommentPopover)[0]!;
+    expect(unifiedPopover.props.targetLabel).toBe('src/auth.ts:L13');
+
+    // Switch back to Split and close via Cancel -> restores focus to trigger button
+    const splitBtn = findElements(tree, (el) => el.type === 'button' && el.props.children === 'Split')[0]!;
+    (splitBtn.props.onClick as () => void)();
+    tree = render();
+    const splitBeforeClose = SplitFn(findElements(tree, (el) => el.type === SplitDiffTable)[0]!.props);
+    const popoverBeforeClose = findElements(splitBeforeClose, (el) => el.type === DiffLineCommentPopover)[0]!;
+    (popoverBeforeClose.props.onClose as () => void)();
+    expect(fakeTrigger.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    // Re-open in Split mode and close via Escape inside DiffLineCommentPopover -> restores focus
+    const fakeTrigger2 = { focus: vi.fn() } as unknown as HTMLButtonElement;
+    (line13Trigger.props.onClick as (e: { currentTarget: HTMLButtonElement }) => void)({
+      currentTarget: fakeTrigger2,
+    });
+    tree = render();
+    const splitBeforeEsc = SplitFn(findElements(tree, (el) => el.type === SplitDiffTable)[0]!.props);
+    const popoverBeforeEsc = findElements(splitBeforeEsc, (el) => el.type === DiffLineCommentPopover)[0]!;
+    const popHarness = createHarness();
+    const popTree = renderWithHarness(popHarness, () =>
+      DiffLineCommentPopover(popoverBeforeEsc.props as never),
+    );
+    const textarea = findElements(popTree, (el) => el.type === 'textarea')[0]!;
+    (textarea.props.onKeyDown as (e: Record<string, unknown>) => void)({
+      key: 'Escape',
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      nativeEvent: { isComposing: false },
+    });
+    expect(fakeTrigger2.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    unmountHarness(popHarness);
+    unmountHarness(h);
   });
 });
 

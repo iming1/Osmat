@@ -159,7 +159,13 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
     void copyCtrlRef.current?.copy(raw, 'diff');
   };
 
-  const handleOpenComment = (target: DiffLineCommentTarget) => {
+  const handleOpenComment = (
+    target: DiffLineCommentTarget,
+    triggerEl?: HTMLButtonElement | null,
+  ) => {
+    if (triggerEl !== undefined) {
+      lastTriggerRef.current = triggerEl;
+    }
     setActiveComment((prev) =>
       prev && prev.sourceIndex === target.sourceIndex && prev.side === target.side ? null : target,
     );
@@ -257,7 +263,10 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
             const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
             const isSelected = activeComment !== null && activeComment.sourceIndex === idx;
             const targetBase = resolvedFilePath || (isEn ? 'diff' : '代码差异');
-            const targetLabel = lineNumber !== undefined ? `${targetBase}:L${lineNumber}` : targetBase;
+            const displayLineNumber =
+              isSelected && activeComment ? (activeComment.lineNumber ?? lineNumber) : lineNumber;
+            const targetLabel =
+              displayLineNumber !== undefined ? `${targetBase}:L${displayLineNumber}` : targetBase;
 
             const commentTrigger = isCommentable ? (
               <button
@@ -270,14 +279,16 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
                 }
                 aria-expanded={isSelected}
                 onClick={(e) => {
-                  lastTriggerRef.current = e.currentTarget;
-                  handleOpenComment({
-                    sourceIndex: idx,
-                    side,
-                    lineKind: line.kind as 'add' | 'del' | 'ctx',
-                    lineNumber,
-                    lineText: line.text,
-                  });
+                  handleOpenComment(
+                    {
+                      sourceIndex: idx,
+                      side,
+                      lineKind: line.kind as 'add' | 'del' | 'ctx',
+                      lineNumber,
+                      lineText: line.text,
+                    },
+                    e.currentTarget,
+                  );
                 }}
               >
                 <IconPlus size={10} />
