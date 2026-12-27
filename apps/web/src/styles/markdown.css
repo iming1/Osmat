@@ -298,6 +298,7 @@ dialog.osmat-dialog:has(.session-link-detail) {
   border-radius: 10px;
   border: 1px solid var(--remote-line);
   background: var(--remote-card);
+  scroll-padding-block-start: 3rem;
 }
 
 /* Touch readers scroll the conversation vertically, even over long tables. */
