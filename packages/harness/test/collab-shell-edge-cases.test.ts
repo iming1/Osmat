@@ -502,4 +502,68 @@ describe('collab shell & git guard edge cases (eval, heredoc, case in command su
       }
     }
   });
+
+  it('requires shell delimiters for >& fd duplications and enforces guards on >& file targets', () => {
+    // Digit-prefixed, dash-prefixed, and quoted >& targets write to files and must be blocked
+    for (const cmd of [
+      'echo pwned >&0.txt',
+      'echo pwned >&1secret.env',
+      'echo pwned >&0/../out_of_scope.txt',
+      'echo pwned >&-foo.txt',
+      'echo pwned >&"1"',
+      'echo pwned >& 0.txt',
+      'echo pwned 2>&0.txt',
+      'echo pwned 2>&1-foo.txt',
+      'echo ok 2>&1>out.txt',
+    ]) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code === 'OUT_OF_SCOPE' || scoped.code === 'HOTSPOT_PROTECTED', `scoped_shared: ${cmd}`).toBe(true);
+    }
+
+    // In-scope >& file targets are allowed in scoped_shared and isolated_worktree, blocked in readonly
+    for (const cmd of ['echo ok >&src/0.txt', 'echo ok >&src/-foo.txt']) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `in-scope: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'isolated_worktree').blocked, `wt: ${cmd}`).toBe(false);
+    }
+
+    // Trailing >& without a target sets missingRedirTarget and fails closed
+    for (const cmd of ['echo pwned >&', 'echo pwned >&   ', 'echo pwned >&; ls', 'echo pwned 2>&']) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code, `scoped_shared: ${cmd}`).toBe('OUT_OF_SCOPE');
+      expect(scoped.matchedRule, `scoped_shared: ${cmd}`).toBe('scoped_redirect_unparseable');
+    }
+
+    // Valid fd duplications and closes remain allowed in all modes
+    for (const cmd of [
+      'echo ok 2>&1',
+      'echo ok 2>&-',
+      'echo ok 2>&1-',
+      'echo ok 2>&10',
+      'echo ok 2>& 1',
+      'echo ok 2>&\t1',
+      'echo ok 2>& -',
+      'echo ok 2>&1; ls',
+      'echo ok 2>&1|cat',
+      'echo ok >&-',
+    ]) {
+      for (const mode of ['isolated_worktree', 'readonly', 'scoped_shared'] as const) {
+        const res = detectDestructiveGitCommand(cmd, mode, mode === 'scoped_shared' ? srcScope : undefined);
+        expect(res.blocked, `${mode}: ${cmd}`).toBe(false);
+      }
+    }
+  });
 });
