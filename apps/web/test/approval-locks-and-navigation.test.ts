@@ -280,8 +280,9 @@ describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, a
     expect(approvalSnapshotRef.current.settled.has(key)).toBe(true);
   });
 
-  it('discards stale cross-gateway approval responses when gatewayScopeSeqRef increments mid-flight', async () => {
-    let resolveDeferred: ((res: Response) => void) | null = null;
+  it('discards stale cross-gateway approval responses without releasing the new gateway same-ID submission lock', async () => {
+    const deferredResolvers: Array<(res: Response) => void> = [];
+    let approvalPostCount = 0;
     await activateServerHubMode(async (input) => {
       const url = String(input);
       if (url.includes('/v1/product/bootstrap')) {
@@ -291,8 +292,9 @@ describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, a
         });
       }
       if (url.includes('/v1/approvals/')) {
+        approvalPostCount += 1;
         return new Promise<Response>((resolve) => {
-          resolveDeferred = resolve;
+          deferredResolvers.push(resolve);
         });
       }
       return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
@@ -307,28 +309,48 @@ describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, a
       const map = toMap(currentApproval);
       currentApproval = listNativeApprovals(typeof updater === 'function' ? updater(map) : updater)[0] ?? null;
     };
-
-    const api = captureRunActions(currentApproval, setPendingApprovals, {
+    const depsOverrides = {
       approvalSnapshotRef,
       submittingApprovalIdsRef,
       gatewayScopeSeqRef,
-    });
-    const pStale = api.resolvePendingApproval(true, false);
+    };
+
+    // Gateway A starts submitting apr_gw
+    const pOldGateway = captureRunActions(currentApproval, setPendingApprovals, depsOverrides).resolvePendingApproval(true, false);
+    expect(approvalPostCount).toBe(1);
     expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
 
-    // Simulate gateway switch: increment scope seq and replace approval/lock for the new gateway
+    // Switch to Gateway B: increment scope seq, reset client state, and receive a same-ID approval
     gatewayScopeSeqRef.current += 1;
-    currentApproval = makePending({ id: 'apr_gw', approvalId: 'apr_gw', detail: 'new gateway approval' });
     submittingApprovalIdsRef.current.clear();
-    submittingApprovalIdsRef.current.add(key);
+    approvalSnapshotRef.current.settled.clear();
+    currentApproval = makePending({ id: 'apr_gw', approvalId: 'apr_gw', detail: 'new gateway approval' });
 
-    resolveDeferred!(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    await pStale;
+    // Re-submit same approval ID on Gateway B while Gateway A's request is still in flight
+    const newGatewayApi = captureRunActions(currentApproval, setPendingApprovals, depsOverrides);
+    const pNewGateway = newGatewayApi.resolvePendingApproval(true, false);
+    expect(approvalPostCount).toBe(2);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+    expect(currentApproval?.submitting).toBe('allow');
 
-    // Stale response must not clear the new gateway's approval, settled map, or submitting lock
+    // Old Gateway A request completes late: must not clear Gateway B's approval, settled map, or lock
+    deferredResolvers[0]!(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await pOldGateway;
     expect(currentApproval?.detail).toBe('new gateway approval');
+    expect(currentApproval?.submitting).toBe('allow');
     expect(approvalSnapshotRef.current.settled.has(key)).toBe(false);
     expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+
+    // Duplicate click on Gateway B while its request is still in flight remains blocked by the preserved lock
+    await newGatewayApi.resolvePendingApproval(true, false);
+    expect(approvalPostCount).toBe(2);
+
+    // Gateway B request completes: settles approval and releases its own lock
+    deferredResolvers[1]!(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await pNewGateway;
+    expect(currentApproval).toBeNull();
+    expect(approvalSnapshotRef.current.settled.has(key)).toBe(true);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(false);
   });
 
   it('clears pendingApproval inside saveGatewayBaseUrl', async () => {
