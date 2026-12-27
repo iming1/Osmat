@@ -7,6 +7,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentHubMainStage, type AgentHubMainStageProps } from '../src/components/AgentHubMainStage';
+import { AgentHubTurnItem, AgentHubTurnList } from '../src/components/AgentHubTurnList';
 import { I18nProvider } from '../src/i18n/messages';
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import type { MergedRemoteTranscriptItem } from '../src/state/agentHubFsm';
@@ -23,6 +24,10 @@ function collectElements(node: ReactNode, predicate: (el: AnyEl) => boolean, acc
   if (!isValidElement(node)) return acc;
   const el = node as AnyEl;
   if (predicate(el)) acc.push(el);
+  if (el.type === AgentHubTurnList || el.type === AgentHubTurnItem) {
+    const raw = (el.type as unknown as { type: (props: Record<string, unknown>) => ReactNode }).type;
+    collectElements(raw(el.props), predicate, acc);
+  }
   if (el.props && 'children' in el.props) {
     collectElements(el.props.children as ReactNode, predicate, acc);
   }
