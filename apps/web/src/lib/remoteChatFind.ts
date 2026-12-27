@@ -14,10 +14,16 @@ import {
   formatCleanToolHeader,
   isRedactedPathOnly,
 } from '../components/AgentHubToolCard';
-import { formatFindStatusAnnouncement, useActiveFindMark, type TimelineFindBarProps } from '../components/TimelineFindBar';
+import {
+  formatFindStatusAnnouncement,
+  useActiveFindMark,
+  useTimelineFindCacheCleanup,
+  type TimelineFindBarProps,
+} from '../components/TimelineFindBar';
 import type { ToolGroupRevealTarget } from '../components/TimelineToolGroupCard';
 import { toolPreview } from '../components/ToolActivitySummary';
 import {
+  clearMarkdownSegmentsCache,
   countCaseInsensitiveOccurrences,
   countMarkdownOccurrences,
   EMPTY_TIMELINE_FIND_INDEX,
@@ -121,7 +127,7 @@ export function scanRemoteTurnMatches(
       const entryId = toolItems[0]?.id ?? block.key;
       if (thinkingSegments.length > 0) {
         const joinedThinking = thinkingSegments.join('\n\n---\n\n');
-        pushMatches(countMarkdownOccurrences(joinedThinking, query), {
+        pushMatches(countMarkdownOccurrences(joinedThinking, query, `remote:a:${block.key}:thinking`), {
           blockId: block.key,
           blockKind: 'tool_group',
           entryId,
@@ -155,7 +161,7 @@ export function scanRemoteTurnMatches(
     const parsed = splitThinkingContent(raw, false);
     const visibleThinking = showReasoning ? parsed.thinking?.trim() : '';
     if (visibleThinking) {
-      pushMatches(countMarkdownOccurrences(visibleThinking, query), {
+      pushMatches(countMarkdownOccurrences(visibleThinking, query, `remote:i:${block.item.id}:thinking`), {
         blockId: block.key,
         blockKind: 'entry',
         entryId: block.item.id,
@@ -163,7 +169,7 @@ export function scanRemoteTurnMatches(
       });
     }
     if (parsed.cleanText.trim()) {
-      pushMatches(countMarkdownOccurrences(parsed.cleanText, query), {
+      pushMatches(countMarkdownOccurrences(parsed.cleanText, query, `remote:i:${block.item.id}:body`), {
         blockId: block.key,
         blockKind: 'entry',
         entryId: block.item.id,
@@ -372,6 +378,8 @@ export function useRemoteTimelineFind({
     if (findQuery) setRevealToken((tok) => tok + 1);
   }, [findQuery]);
 
+  useTimelineFindCacheCleanup(findInChatOpen, sessionScopeKey);
+
   const prevScopeRef = useRef(sessionScopeKey);
   useEffect(() => {
     if (prevScopeRef.current === sessionScopeKey) return;
@@ -476,6 +484,7 @@ export function useRemoteTimelineFind({
   }, [onFindInChatQueryChange]);
 
   const closeFindInChat = useCallback(() => {
+    clearMarkdownSegmentsCache();
     clearFindQuery();
     onFindInChatOpenChange?.(false);
   }, [clearFindQuery, onFindInChatOpenChange]);

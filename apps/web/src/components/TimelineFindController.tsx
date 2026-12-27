@@ -6,6 +6,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
+  clearMarkdownSegmentsCache,
   EMPTY_TIMELINE_FIND_INDEX,
   scanTimelineBlockMatches,
   stepFindMatchIndex,
@@ -21,6 +22,7 @@ import {
   formatFindStatusAnnouncement,
   TimelineFindBar,
   useActiveFindMark,
+  useTimelineFindCacheCleanup,
 } from './TimelineFindBar';
 import type { TimelineBlock } from './TimelineToolGroupCard';
 
@@ -94,6 +96,8 @@ export const TimelineFindController = memo(function TimelineFindController({
   }, [storeFindQuery]);
 
   const activeMatchKeyRef = useRef('');
+  useTimelineFindCacheCleanup(true, sessionId);
+
   const prevSessionIdRef = useRef(sessionId);
   useEffect(() => {
     if (prevSessionIdRef.current === sessionId) return;
@@ -307,6 +311,7 @@ export const TimelineFindController = memo(function TimelineFindController({
   }, []);
 
   const handleClose = useCallback(() => {
+    clearMarkdownSegmentsCache();
     handleClear();
     onClose();
   }, [handleClear, onClose]);

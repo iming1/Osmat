@@ -13,6 +13,7 @@ import {
 } from '../utils/readingControlFocus';
 import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
 import {
+  clearMarkdownSegmentsCache,
   locateActiveFindMark,
   resolveMatchAnchorMessageId,
   revealCollapsedDetailsAncestors,
@@ -21,6 +22,28 @@ import {
 } from '../utils/timelineFindIndex';
 import { getFindMatchStableKey } from '../utils/timelineFindIncremental';
 import { IconArrowDown, IconArrowUp, IconClose } from './Icons';
+
+export function useTimelineFindCacheCleanup(isOpen: boolean, scopeKey: string): void {
+  const prevScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    clearMarkdownSegmentsCache();
+  }, [scopeKey]);
+
+  const prevOpenRef = useRef(isOpen);
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (wasOpen && !isOpen) {
+      clearMarkdownSegmentsCache();
+    }
+  }, [isOpen]);
+
+  useEffect(() => () => {
+    clearMarkdownSegmentsCache();
+  }, []);
+}
 
 export function useActiveFindMark({
   timelineRef,
