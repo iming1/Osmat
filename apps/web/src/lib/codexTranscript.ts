@@ -6,8 +6,63 @@ const imageWrapper = /^(?:<image name=\[Image #\d+\] path="[^"\r\n]+">\s*<\/imag
 const remoteImage = /^\[附件 ([^\r\n]+?): image\/(?:png|jpe?g|webp|gif) \(已保存至本地临时路径: [^\r\n]+\)\](?:\r?\n|$)/i;
 const attachmentLabel = /^\[附件: ([^\r\n\]]+)\](?= \[附件: |\r?\n|$)/;
 const imageName = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
-const remoteText = /^\[附件 ([^\r\n]+?) \((?:\[local_path_redacted\]|[^\r\n]*[\\/]attachments[\\/][^\r\n]+)\)\]:\r?\n```\r?\n[\s\S]*?\r?\n```(?:\r?\n\r?\n|$)/;
+const remoteTextHeader = /^\[附件 ([^\r\n]+?) \((?:\[local_path_redacted\]|[^\r\n]*[\\/]attachments[\\/][^\r\n]+)\)\]:\r?\n```\r?\n/;
 const remoteFile = /^\[附件 ([^\r\n]+?): (?:已保存至本地临时路径 [^\r\n]+|[\w.+-]+\/[\w.+-]+ \(已保存至本地临时路径: [^\r\n]+\))\](?:\r?\n|$)/;
+const fenceOpen = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
+const fenceClose = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
+
+function outerCloseEnd(text: string, nl: number, nextPos: number): number | null {
+  if (nl === -1) return text.length;
+  if (text[nextPos] === '\n') return nextPos + 1;
+  if (text[nextPos] === '\r' && text[nextPos + 1] === '\n') return nextPos + 2;
+  return null;
+}
+
+function matchRemoteText(request: string): { name: string; length: number } | null {
+  const header = remoteTextHeader.exec(request);
+  if (!header) return null;
+  const name = header[1]!;
+  let pos = header[0].length;
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
+  let fallbackEnd: number | null = null;
+
+  while (pos < request.length) {
+    const nl = request.indexOf('\n', pos);
+    const lineEnd = nl === -1 ? request.length : nl;
+    const rawEnd = lineEnd > pos && request[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
+    const line = request.slice(pos, rawEnd);
+    const nextPos = nl === -1 ? request.length : nl + 1;
+
+    if (!activeFence) {
+      if (line === '```') {
+        const closeEnd = outerCloseEnd(request, nl, nextPos);
+        if (closeEnd !== null) return { name, length: closeEnd };
+      }
+      const open = fenceOpen.exec(line);
+      if (open) {
+        const marker = open[1]!;
+        if (marker[0] === '~' || !open[2]!.includes('`')) {
+          activeFence = { char: marker[0] as '`' | '~', length: marker.length };
+        }
+      }
+    } else {
+      if (line === '```') {
+        const closeEnd = outerCloseEnd(request, nl, nextPos);
+        if (closeEnd !== null) fallbackEnd = closeEnd;
+      }
+      const close = fenceClose.exec(line);
+      const marker = close?.[1];
+      if (marker && marker[0] === activeFence.char && marker.length >= activeFence.length) {
+        activeFence = null;
+      }
+    }
+
+    if (nl === -1) break;
+    pos = nextPos;
+  }
+
+  return fallbackEnd === null ? null : { name, length: fallbackEnd };
+}
 
 export function isCodexInterruptContext(text: string): boolean {
   return /^\s*<turn_aborted>\s*The user interrupted the previous turn on purpose\.[^<]*<\/turn_aborted>\s*$/.test(text);
@@ -69,10 +124,11 @@ export function codexDisplayItem(item: MergedRemoteTranscriptItem): MergedRemote
   while (request.startsWith('[附件')) {
     const image = remoteImage.exec(request);
     const label = attachmentLabel.exec(request);
-    const header = image ?? label ?? remoteText.exec(request) ?? remoteFile.exec(request);
-    if (!header) break;
-    request = request.slice(header[0].length).trimStart();
-    const name = header[1]!;
+    const textMatch = image || label ? null : matchRemoteText(request);
+    const header = image ?? label ?? (textMatch ? null : remoteFile.exec(request));
+    if (!header && !textMatch) break;
+    request = request.slice(textMatch ? textMatch.length : header![0].length).trimStart();
+    const name = textMatch ? textMatch.name : header![1]!;
     if (image || (label && imageName.test(name))) images.push(name);
     else files.push(`[附件: ${name}]`);
   }

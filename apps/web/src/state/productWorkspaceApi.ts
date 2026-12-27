@@ -23,8 +23,18 @@ function formatLocalWorkspaceFilesError(status: number, data: Record<string, unk
   switch (code) {
     case 'workspace_not_registered':
       return '当前工作区未注册或已失效，请重新选择';
+    case 'workspace_missing':
+      return '工作区目录不存在，可能已被移动或删除';
+    case 'path_not_found':
+      return '目标目录不存在，可能已被移动或删除';
+    case 'not_a_directory':
+      return '目标路径不是目录，无法按文件夹浏览';
     case 'forbidden_path':
       return '无权访问该目录';
+    case 'permission_denied':
+      return '没有权限读取该目录';
+    case 'read_failed':
+      return '读取目录失败，请重试';
     default:
       return code ? `读取目录失败（${code}）` : status > 0 ? `读取目录失败 (HTTP ${status})` : '读取目录失败，请重试';
   }

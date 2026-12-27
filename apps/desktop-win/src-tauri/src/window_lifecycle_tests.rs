@@ -298,6 +298,7 @@ fn begin_release_window_rejects_stale_generation_after_reopen() {
         }
     );
 
+    assert_eq!(machine.try_schedule_release(), Some(gen2));
     let closed_gen2 = machine
         .begin_release_window(Some(gen2))
         .expect("release gen2");
@@ -359,4 +360,111 @@ fn restore_alive_after_release_failure_reopens_retry_path_after_timeout() {
         .expect("retry release");
     assert!(retry_closed_gen > failed_gen);
     assert_eq!(machine.state(), WindowRevealState::Closed);
+}
+
+#[test]
+fn reopen_cancels_pending_release_in_revealed_state_and_allows_reschedule() {
+    let mut machine = WindowRevealMachine::new();
+    let gen = machine.begin_window_create(true);
+    assert!(machine.claim_initial_reveal(Some(gen)).is_some());
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+
+    assert_eq!(
+        machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::RevealNow {
+            generation: gen,
+            activate_focus: true,
+        }
+    );
+    assert_eq!(machine.begin_release_window(Some(gen)), None);
+    assert_eq!(
+        machine.state(),
+        WindowRevealState::Revealed { generation: gen }
+    );
+
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+    let closed_gen = machine
+        .begin_release_window(Some(gen))
+        .expect("release after reschedule");
+    assert!(closed_gen > gen);
+    assert_eq!(machine.state(), WindowRevealState::Closed);
+}
+
+#[test]
+fn reopen_cancels_pending_release_in_cloaked_state_and_allows_reschedule() {
+    let mut machine = WindowRevealMachine::new();
+    let gen = machine.begin_window_create(false);
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+
+    assert_eq!(
+        machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::MergedIntoPendingReveal
+    );
+    assert_eq!(machine.begin_release_window(Some(gen)), None);
+    assert_eq!(
+        machine.state(),
+        WindowRevealState::Cloaked {
+            generation: gen,
+            pending_activate_focus: true,
+        }
+    );
+
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+    let closed_gen = machine
+        .begin_release_window(Some(gen))
+        .expect("release after reschedule");
+    assert!(closed_gen > gen);
+    assert_eq!(machine.state(), WindowRevealState::Closed);
+}
+
+#[test]
+fn can_eval_live_toast_requires_revealed_without_pending_release() {
+    let mut machine = WindowRevealMachine::new();
+    // Closed initial state cannot eval live toast scripts.
+    assert!(!machine.can_eval_live_toast());
+
+    // Newly created Cloaked window must rely on mount-time pending target pickup.
+    let gen1 = machine.begin_window_create(true);
+    assert!(!machine.can_eval_live_toast());
+
+    // Once revealed with no pending release, live toast eval is allowed.
+    assert!(machine.claim_initial_reveal(Some(gen1)).is_some());
+    assert!(machine.can_eval_live_toast());
+
+    // Scheduling close-to-tray immediately blocks live toast eval before lock acquisition.
+    assert_eq!(machine.try_schedule_release(), Some(gen1));
+    assert!(!machine.can_eval_live_toast());
+
+    // Entering release teardown transitions to Closed and stays ineligible during flush/destroy.
+    assert!(machine.begin_release_window(Some(gen1)).is_some());
+    assert!(!machine.can_eval_live_toast());
+
+    // Recreating the window starts Cloaked (ineligible) until first-frame reveal completes.
+    let gen2 = machine.begin_window_create(true);
+    assert!(gen2 > gen1);
+    assert!(!machine.can_eval_live_toast());
+    assert!(machine.claim_initial_reveal(Some(gen2)).is_some());
+    assert!(machine.can_eval_live_toast());
+}
+
+#[test]
+fn can_eval_live_toast_recovers_after_release_failure_and_blocks_cloaked_schedule() {
+    let mut machine = WindowRevealMachine::new();
+    let gen1 = machine.begin_window_create(false);
+    assert_eq!(machine.try_schedule_release(), Some(gen1));
+    // Claiming reveal while a release is already pending for gen1 must stay ineligible.
+    assert!(machine.claim_initial_reveal(Some(gen1)).is_some());
+    assert!(!machine.can_eval_live_toast());
+
+    let failed_gen = machine
+        .begin_release_window(Some(gen1))
+        .expect("begin release");
+    assert!(!machine.can_eval_live_toast());
+
+    // If win.destroy() fails/times out and the window stays alive, live eval recovers.
+    machine.restore_alive_after_release_failure();
+    assert!(machine.can_eval_live_toast());
+
+    assert_eq!(machine.try_schedule_release(), Some(failed_gen));
+    assert!(!machine.can_eval_live_toast());
 }

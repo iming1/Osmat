@@ -20,6 +20,7 @@ import {
   localComposerPermission,
 } from '../lib/composerPermissions';
 import { useI18n } from '../i18n/messages';
+import { captureGatewayScopeGuard, type GatewayScopeGuard } from '../state/productGatewaySwitch';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
@@ -46,6 +47,7 @@ export function ComposerAddMenuPopover({
   store,
   dovetPlugin,
   currentWsLabel,
+  hideWorkspaceFiles,
   onOpenDovetStage,
   onTriggerFileUpload,
   onTriggerPhotoUpload,
@@ -59,6 +61,7 @@ export function ComposerAddMenuPopover({
   store: OsmatProductStore;
   dovetPlugin?: DovetPluginStore;
   currentWsLabel?: string;
+  hideWorkspaceFiles?: boolean;
   onOpenDovetStage?: () => void;
   onTriggerFileUpload: () => void;
   onTriggerPhotoUpload: () => void;
@@ -72,50 +75,112 @@ export function ComposerAddMenuPopover({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const [subView, setSubView] = useState<'overview' | 'files' | 'dovet'>('overview');
-  useEffect(() => {
-    if (subView !== 'overview') return registerOverlayBackHandler(() => setSubView('overview'));
-  }, [subView]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const scopeKey = `${store.activeSession?.sessionId ?? store.activeSessionId ?? ''}\0${store.activeSession?.workspacePath ?? ''}\0${store.selectedWorkspacePath ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const prevScopeKeyRef = useRef(scopeKey);
+  const listReqSeqRef = useRef(0);
+  const attachReqSeqRef = useRef(0);
+  const attachingRef = useRef(false);
+  const [attaching, setAttaching] = useState(false);
   const [files, setFiles] = useState<WorkspaceTreeFileItem[]>([]);
+  const [filesScope, setFilesScope] = useState(scopeKey);
   const [filesLoading, setFilesLoading] = useState(false);
+  const isCurrentFilesScope = filesScope === scopeKey;
+  const effectiveSubView = subView === 'files' && !isCurrentFilesScope ? 'overview' : subView;
+  const visibleFiles = isCurrentFilesScope ? files : [];
+  const visibleFilesLoading = isCurrentFilesScope && filesLoading;
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    listReqSeqRef.current += 1;
+    attachReqSeqRef.current += 1;
+    attachingRef.current = false;
+    setAttaching(false);
+    setFiles([]);
+    setFilesScope(scopeKey);
+    setFilesLoading(false);
+    setSubView((prev) => (prev === 'files' ? 'overview' : prev));
+  }, [scopeKey]);
+  useEffect(() => {
+    if (effectiveSubView !== 'overview') return registerOverlayBackHandler(() => setSubView('overview'));
+  }, [effectiveSubView]);
   const boxStyle = useComposerPopoverStyle({
-    anchorRef, composerCardRef, isMobile, desiredDesktopWidth: subView === 'overview' ? 276 : 348,
+    anchorRef, composerCardRef, isMobile, desiredDesktopWidth: effectiveSubView === 'overview' ? 276 : 348,
   });
   useComposerPopoverFocus({
     open: true,
     ready: Boolean(boxStyle),
     containerRef: popoverRef,
     triggerRef: anchorRef,
-    focusKey: subView,
+    focusKey: effectiveSubView,
     onEscape: () => {
-      if (subView !== 'overview') setSubView('overview');
+      if (effectiveSubView !== 'overview') setSubView('overview');
       else onClose();
     },
   });
 
   const openWorkspaceFiles = () => {
+    const reqSeq = ++listReqSeqRef.current;
+    const reqScope = scopeKeyRef.current;
+    setFilesScope(reqScope);
+    setFiles([]);
     setSubView('files');
     setFilesLoading(true);
     void store
       .listWorkspaceTree('')
-      .then((items) => setFiles(items.filter((f) => !f.isDir).slice(0, 24)))
-      .catch(() => setFiles([]))
-      .finally(() => setFilesLoading(false));
+      .then((items) => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFiles(items.filter((f) => !f.isDir).slice(0, 24));
+      })
+      .catch(() => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFiles([]);
+      })
+      .finally(() => {
+        if (!mountedRef.current || listReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        setFilesLoading(false);
+      });
   };
 
-  const attachWorkspaceFile = (filePath: string) => {
-    void store.readWorkspaceFile(filePath).then((res) => {
-      if (res.ok && typeof res.content === 'string') {
-        const snippet = res.content.length > 16_000
-          ? `${res.content.slice(0, 16_000)}\n...(已截断，仅附前 16KB)`
-          : (res.content || `(${filePath}, 0 B)`);
-        store.addQuote(res.path || filePath, snippet);
-        store.pushToast(isEn ? `Added ${filePath} to context` : `已引用 ${filePath} 到上下文`);
-        onClose();
-      } else {
+  const attachWorkspaceFile = (filePath: string, rowScope: string) => {
+    if (attachingRef.current || rowScope !== scopeKeyRef.current) return;
+    const reqSeq = ++attachReqSeqRef.current;
+    const reqScope = scopeKeyRef.current;
+    attachingRef.current = true;
+    setAttaching(true);
+    void store
+      .readWorkspaceFile(filePath)
+      .then((res) => {
+        if (!mountedRef.current || attachReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
+        if (res.ok && typeof res.content === 'string') {
+          const snippet = res.content.length > 16_000
+            ? `${res.content.slice(0, 16_000)}\n...(已截断，仅附前 16KB)`
+            : (res.content || `(${filePath}, 0 B)`);
+          store.addQuote(res.path || filePath, snippet);
+          store.pushToast(isEn ? `Added ${filePath} to context` : `已引用 ${filePath} 到上下文`);
+          onClose();
+        } else {
+          store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || attachReqSeqRef.current !== reqSeq || scopeKeyRef.current !== reqScope) return;
         store.pushToast(isEn ? 'Unable to read workspace file' : '无法读取该工作区文件');
-      }
-    });
+      })
+      .finally(() => {
+        if (attachReqSeqRef.current !== reqSeq) return;
+        attachingRef.current = false;
+        if (mountedRef.current) setAttaching(false);
+      });
   };
 
   const enabledSkills = store.skills.filter((s) => s.enabled).length;
@@ -132,7 +197,7 @@ export function ComposerAddMenuPopover({
       aria-label={isEn ? 'Add context' : '添加上下文'}
       style={boxStyle ?? { position: 'fixed', left: 12, right: 12, bottom: 92, visibility: 'hidden' }}
     >
-      {subView === 'dovet' && dovetPlugin ? (
+      {effectiveSubView === 'dovet' && dovetPlugin ? (
         <DovetComposerPicker
           key={dovetPlugin.serviceRevision}
           store={store}
@@ -141,28 +206,29 @@ export function ComposerAddMenuPopover({
           onClose={onClose}
           onOpenDovetStage={onOpenDovetStage}
         />
-      ) : subView === 'files' ? (
-        <div className="composer-ws-browser">
+      ) : effectiveSubView === 'files' && !hideWorkspaceFiles ? (
+        <div key={scopeKey} className="composer-ws-browser">
           <div className="composer-ws-head">
             <strong>{isEn ? 'Quote Workspace File' : '引用工作区文件'}</strong>
             <button type="button" className="remote-card-mini-copy" onClick={() => setSubView('overview')}>
               <span>{t.backToList}</span>
             </button>
           </div>
-          {filesLoading ? (
+          {visibleFilesLoading ? (
             <div className="composer-ctx-empty">{isEn ? 'Loading files…' : '正在读取项目文件…'}</div>
-          ) : files.length === 0 ? (
+          ) : visibleFiles.length === 0 ? (
             <div className="composer-ctx-empty">
               {isEn ? 'Select a workspace folder first or connect local hub.' : '暂无可列出的工作区文件，请先选择项目工作区。'}
             </div>
           ) : (
             <div className="composer-ws-dirs">
-              {files.map((file) => (
+              {visibleFiles.map((file) => (
                 <button
                   key={file.path}
                   type="button"
                   className="composer-ws-dir-row"
-                  onClick={() => attachWorkspaceFile(file.path)}
+                  disabled={attaching}
+                  onClick={() => attachWorkspaceFile(file.path, filesScope)}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.path}</span>
                   <IconChevronRight size={13} />
@@ -218,15 +284,17 @@ export function ComposerAddMenuPopover({
             {currentWsLabel ? <span className="composer-add-hint">{currentWsLabel}</span> : <IconChevronRight size={13} />}
           </button>
 
-          <button
-            type="button"
-            className="remote-attach-menu-item"
-            onClick={openWorkspaceFiles}
-          >
-            <IconFileText size={15} />
-            <span style={{ flex: 1 }}>{isEn ? 'Mentions / Project Files' : '引用项目文件'}</span>
-            <IconChevronRight size={13} />
-          </button>
+          {!hideWorkspaceFiles ? (
+            <button
+              type="button"
+              className="remote-attach-menu-item"
+              onClick={openWorkspaceFiles}
+            >
+              <IconFileText size={15} />
+              <span style={{ flex: 1 }}>{isEn ? 'Mentions / Project Files' : '引用项目文件'}</span>
+              <IconChevronRight size={13} />
+            </button>
+          ) : null}
 
           {dovetPlugin?.config.enabled ? (
             <button
@@ -293,6 +361,132 @@ function AutoApproveCategoryIcon({ category }: { category: AutoApproveCategory }
   }
 }
 
+interface QueuedAutoApproveSave {
+  snapshot: AutoApproveSettings;
+  scopeGuard: GatewayScopeGuard;
+}
+
+interface AutoApproveSaveCoordinator {
+  persisted: AutoApproveSettings;
+  draft: AutoApproveSettings;
+  activeSave: { scopeGuard: GatewayScopeGuard; runId: number } | null;
+  pendingSave: QueuedAutoApproveSave | null;
+  runSeq: number;
+  listeners: Set<(draft: AutoApproveSettings) => void>;
+}
+
+const autoApproveCoordinators = new WeakMap<
+  OsmatProductStore['updateSettings'],
+  AutoApproveSaveCoordinator
+>();
+
+function getAutoApproveCoordinator(
+  updateSettings: OsmatProductStore['updateSettings'],
+  initialPersisted: AutoApproveSettings,
+): AutoApproveSaveCoordinator {
+  const existing = typeof updateSettings === 'function' ? autoApproveCoordinators.get(updateSettings) : undefined;
+  if (existing) return existing;
+  const coordinator: AutoApproveSaveCoordinator = {
+    persisted: initialPersisted,
+    draft: initialPersisted,
+    activeSave: null,
+    pendingSave: null,
+    runSeq: 0,
+    listeners: new Set(),
+  };
+  if (typeof updateSettings === 'function') {
+    autoApproveCoordinators.set(updateSettings, coordinator);
+  }
+  return coordinator;
+}
+
+function hasCurrentAutoApproveSave(coordinator: AutoApproveSaveCoordinator): boolean {
+  return (
+    Boolean(coordinator.activeSave?.scopeGuard.isCurrent()) ||
+    Boolean(coordinator.pendingSave?.scopeGuard.isCurrent())
+  );
+}
+
+function readAutoApproveDraft(
+  coordinator: AutoApproveSaveCoordinator,
+  persisted: AutoApproveSettings,
+): AutoApproveSettings {
+  return hasCurrentAutoApproveSave(coordinator) ? coordinator.draft : persisted;
+}
+
+function notifyAutoApproveListeners(coordinator: AutoApproveSaveCoordinator): void {
+  const next = coordinator.draft;
+  for (const listener of coordinator.listeners) listener(next);
+}
+
+function dropStaleAutoApproveSaves(coordinator: AutoApproveSaveCoordinator): void {
+  if (coordinator.pendingSave && !coordinator.pendingSave.scopeGuard.isCurrent()) {
+    coordinator.pendingSave = null;
+  }
+  if (coordinator.activeSave && !coordinator.activeSave.scopeGuard.isCurrent()) {
+    coordinator.activeSave = null;
+  }
+}
+
+function syncAutoApprovePersisted(
+  coordinator: AutoApproveSaveCoordinator,
+  nextPersisted: AutoApproveSettings,
+): AutoApproveSettings | null {
+  coordinator.persisted = nextPersisted;
+  dropStaleAutoApproveSaves(coordinator);
+  if (!coordinator.activeSave && !coordinator.pendingSave) {
+    coordinator.draft = nextPersisted;
+    return nextPersisted;
+  }
+  return null;
+}
+
+async function flushAutoApproveSaves(
+  coordinator: AutoApproveSaveCoordinator,
+  updateSettings: OsmatProductStore['updateSettings'],
+): Promise<void> {
+  if (coordinator.activeSave?.scopeGuard.isCurrent()) return;
+  while (coordinator.pendingSave) {
+    const nextSave = coordinator.pendingSave;
+    coordinator.pendingSave = null;
+    if (!nextSave.scopeGuard.isCurrent()) {
+      if (!coordinator.pendingSave && !coordinator.activeSave?.scopeGuard.isCurrent()) {
+        coordinator.draft = coordinator.persisted;
+        notifyAutoApproveListeners(coordinator);
+      }
+      continue;
+    }
+    const runId = ++coordinator.runSeq;
+    coordinator.activeSave = { scopeGuard: nextSave.scopeGuard, runId };
+    let saved = false;
+    try {
+      saved = await updateSettings({ autoApprove: nextSave.snapshot });
+    } catch {
+      saved = false;
+    }
+    if (coordinator.activeSave?.runId !== runId) {
+      return;
+    }
+    coordinator.activeSave = null;
+    if (!nextSave.scopeGuard.isCurrent()) {
+      dropStaleAutoApproveSaves(coordinator);
+      if (!coordinator.pendingSave) {
+        coordinator.draft = coordinator.persisted;
+        notifyAutoApproveListeners(coordinator);
+      }
+      continue;
+    }
+    if (saved) {
+      coordinator.persisted = nextSave.snapshot;
+      continue;
+    }
+    if (!coordinator.pendingSave) {
+      coordinator.draft = coordinator.persisted;
+      notifyAutoApproveListeners(coordinator);
+    }
+  }
+}
+
 export function ComposerPermissionPopover({
   store,
   isMobile,
@@ -311,10 +505,30 @@ export function ComposerPermissionPopover({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const permission = localComposerPermission(store.harnessMode);
   const persistedAutoApprove = normalizeAutoApproveSettings(store.settings?.autoApprove);
-  const [autoApproveDraft, setAutoApproveDraft] = useState<AutoApproveSettings>(persistedAutoApprove);
+  const coordinator = getAutoApproveCoordinator(store.updateSettings, persistedAutoApprove);
+  const [autoApproveDraft, setAutoApproveDraft] = useState<AutoApproveSettings>(() =>
+    readAutoApproveDraft(coordinator, persistedAutoApprove),
+  );
   useEffect(() => {
-    setAutoApproveDraft(normalizeAutoApproveSettings(store.settings?.autoApprove));
+    let active = true;
+    const listener = (nextDraft: AutoApproveSettings) => {
+      if (active) setAutoApproveDraft(nextDraft);
+    };
+    coordinator.listeners.add(listener);
+    return () => {
+      active = false;
+      coordinator.listeners.delete(listener);
+    };
+  }, [coordinator]);
+  useEffect(() => {
+    const nextPersisted = normalizeAutoApproveSettings(store.settings?.autoApprove);
+    const syncedDraft = syncAutoApprovePersisted(coordinator, nextPersisted);
+    if (syncedDraft) {
+      setAutoApproveDraft(syncedDraft);
+    }
   }, [
+    coordinator,
+    store.gatewayBaseUrl,
     store.settings?.autoApprove?.readOnlyFiles,
     store.settings?.autoApprove?.workspaceEdits,
     store.settings?.autoApprove?.safeShellCommands,
@@ -336,12 +550,21 @@ export function ComposerPermissionPopover({
   if (typeof document === 'undefined') return null;
 
   const handleToggleCategory = (category: AutoApproveCategory) => {
+    dropStaleAutoApproveSaves(coordinator);
+    if (!coordinator.activeSave && !coordinator.pendingSave) {
+      coordinator.draft = coordinator.persisted;
+    }
     const next: AutoApproveSettings = {
-      ...autoApproveDraft,
-      [category]: !autoApproveDraft[category],
+      ...coordinator.draft,
+      [category]: !coordinator.draft[category],
     };
-    setAutoApproveDraft(next);
-    void store.updateSettings({ autoApprove: next });
+    coordinator.draft = next;
+    notifyAutoApproveListeners(coordinator);
+    coordinator.pendingSave = {
+      snapshot: next,
+      scopeGuard: captureGatewayScopeGuard(),
+    };
+    void flushAutoApproveSaves(coordinator, store.updateSettings);
   };
 
   return createPortal(

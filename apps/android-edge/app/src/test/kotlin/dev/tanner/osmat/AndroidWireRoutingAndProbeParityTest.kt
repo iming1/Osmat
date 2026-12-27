@@ -387,4 +387,83 @@ class AndroidWireRoutingAndProbeParityTest {
         assertFalse(formatted.contains("test-api-key-9999"))
         assertFalse(formatted.contains("test-cf-secret-8888"))
     }
+
+    @Test
+    fun pastedEndpointUrls_stripQueryFragmentAndSuffixesWhilePreservingProxyPrefixes() {
+        // 1. Gemini pasted :streamGenerateContent and :generateContent with query/fragment
+        val gemStream = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse#top"
+        assertFalse(PhoneWireGeminiAndPayloads.isBareOpenAiBase(gemStream))
+        assertEquals("https://generativelanguage.googleapis.com", PhoneWireGeminiAndPayloads.resolveCleanBase(gemStream))
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+            PhoneWireGeminiAndPayloads.resolveTargetUrl(
+                PhoneWireGeminiAndPayloads.resolveCleanBase(gemStream),
+                WireProtocol.GEMINI,
+                "gemini-2.5-pro",
+                PhoneWireGeminiAndPayloads.isBareOpenAiBase(gemStream),
+            ),
+        )
+
+        val gemProxy = "https://proxy.example.test/gw/v1beta/models/gemini-2.5-flash:generateContent?key=abc"
+        assertEquals("https://proxy.example.test/gw", PhoneWireGeminiAndPayloads.resolveCleanBase(gemProxy))
+        assertEquals(
+            "https://proxy.example.test/gw/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            PhoneWireGeminiAndPayloads.resolveTargetUrl(
+                PhoneWireGeminiAndPayloads.resolveCleanBase(gemProxy),
+                WireProtocol.GEMINI,
+                "gemini-2.5-flash",
+                PhoneWireGeminiAndPayloads.isBareOpenAiBase(gemProxy),
+            ),
+        )
+
+        // 2. Bare /openai and reverse-proxy /proxy/openai with pasted /chat/completions, query, and fragment
+        val proxyBareOpenAi = "https://proxy.example.test/proxy/openai/chat/completions?stream=true#frag"
+        assertTrue(PhoneWireGeminiAndPayloads.isBareOpenAiBase(proxyBareOpenAi))
+        assertEquals("https://proxy.example.test/proxy/openai", PhoneWireGeminiAndPayloads.resolveCleanBase(proxyBareOpenAi))
+        assertEquals(
+            "https://proxy.example.test/proxy/openai/chat/completions",
+            PhoneWireGeminiAndPayloads.resolveTargetUrl(
+                PhoneWireGeminiAndPayloads.resolveCleanBase(proxyBareOpenAi),
+                WireProtocol.CHAT_COMPLETIONS,
+                "gpt-4.1",
+                PhoneWireGeminiAndPayloads.isBareOpenAiBase(proxyBareOpenAi),
+            ),
+        )
+
+        val geminiOpenAiFull = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions/?alt=sse"
+        assertTrue(PhoneWireGeminiAndPayloads.isBareOpenAiBase(geminiOpenAiFull))
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai", PhoneWireGeminiAndPayloads.resolveCleanBase(geminiOpenAiFull))
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            PhoneWireGeminiAndPayloads.resolveTargetUrl(
+                PhoneWireGeminiAndPayloads.resolveCleanBase(geminiOpenAiFull),
+                WireProtocol.CHAT_COMPLETIONS,
+                "gemini-2.5-pro",
+                PhoneWireGeminiAndPayloads.isBareOpenAiBase(geminiOpenAiFull),
+            ),
+        )
+
+        // 3. /v1 endpoints and bare /responses, /messages suffixes with query strings
+        val proxyV1Full = "https://proxy.example.test/proxy/openai/v1/chat/completions?foo=1"
+        assertFalse(PhoneWireGeminiAndPayloads.isBareOpenAiBase(proxyV1Full))
+        assertEquals("https://proxy.example.test/proxy/openai", PhoneWireGeminiAndPayloads.resolveCleanBase(proxyV1Full))
+        assertEquals(
+            "https://proxy.example.test/proxy/openai/v1/chat/completions",
+            PhoneWireGeminiAndPayloads.resolveTargetUrl(
+                PhoneWireGeminiAndPayloads.resolveCleanBase(proxyV1Full),
+                WireProtocol.CHAT_COMPLETIONS,
+                "gpt-4.1",
+                PhoneWireGeminiAndPayloads.isBareOpenAiBase(proxyV1Full),
+            ),
+        )
+
+        assertEquals(
+            "https://api.openai.com",
+            PhoneWireGeminiAndPayloads.resolveCleanBase("https://api.openai.com/responses?stream=true"),
+        )
+        assertEquals(
+            "https://proxy.example.test/anthropic",
+            PhoneWireGeminiAndPayloads.resolveCleanBase("https://proxy.example.test/anthropic/messages/#sec"),
+        )
+    }
 }

@@ -525,6 +525,7 @@ internal class LoopbackV2Routes(
                                 cfClientSecret = body["agentHubCfClientSecret"].strOrNull(),
                                 clearAuth = clearAuth,
                             )
+                            agentHubClient.invalidateActiveTransport(accountSwitch = true)
                         } finally {
                             crossDeviceBridge?.resumeRelayAfterAccountChange()
                         }
@@ -554,7 +555,8 @@ internal class LoopbackV2Routes(
             }
 
             method == "GET" && path == "/v1/agenthub/status" -> {
-                respond(200, agentHubClient.statusJson().toString())
+                val status = agentHubClient.statusProbeResult()
+                respond(200, status.body.toString(), retryAfter = status.retryAfter)
                 return true
             }
 
@@ -594,7 +596,9 @@ internal class LoopbackV2Routes(
                 return true
             }
 
-            crossDeviceBridge?.tryHandleLoopbackRoute(method, path, req.body) { st, payload -> respond(st, payload) } == true -> {
+            crossDeviceBridge?.tryHandleLoopbackRoute(method, path, req.body) { st, payload, retryAfter ->
+                respond(st, payload, retryAfter = retryAfter)
+            } == true -> {
                 return true
             }
 
@@ -619,16 +623,35 @@ internal class LoopbackV2Routes(
                 val parsedQuery = NativeAgentHubKeepAliveStream.parseRelayQuery(forwardQuery)
                 val afterCursor = parsedQuery.afterCursor ?: lastId
                 val canServeFromNativeRelay = parsedQuery.relayAllowed && relay != null && relay.isRunning
-                if (canServeFromNativeRelay &&
-                    relay.serveClientStream(
-                        afterCursor = afterCursor,
-                        clientOutput = output,
-                        loopbackHost = loopbackHost,
-                        boundPort = boundPort,
-                        requestedEpoch = parsedQuery.requestedEpoch,
-                    )
-                ) {
-                    return true
+                if (canServeFromNativeRelay) {
+                    val cooldownSec = relay.activeCooldownRetryAfterSeconds()
+                    if (cooldownSec != null) {
+                        respond(
+                            429,
+                            """{"ok":false,"error":"RATE_LIMITED","code":"RATE_LIMITED","message":"AgentHub stream is cooling down after upstream rate limit."}""",
+                            retryAfter = cooldownSec.toString(),
+                        )
+                        return true
+                    }
+                    if (relay.serveClientStream(
+                            afterCursor = afterCursor,
+                            clientOutput = output,
+                            loopbackHost = loopbackHost,
+                            boundPort = boundPort,
+                            requestedEpoch = parsedQuery.requestedEpoch,
+                        )
+                    ) {
+                        return true
+                    }
+                    val postWaitCooldownSec = relay.activeCooldownRetryAfterSeconds()
+                    if (postWaitCooldownSec != null) {
+                        respond(
+                            429,
+                            """{"ok":false,"error":"RATE_LIMITED","code":"RATE_LIMITED","message":"AgentHub stream is cooling down after upstream rate limit."}""",
+                            retryAfter = postWaitCooldownSec.toString(),
+                        )
+                        return true
+                    }
                 }
                 agentHubClient.proxySseStream(forwardQuery, lastId, output, loopbackHost, boundPort)
                 return true

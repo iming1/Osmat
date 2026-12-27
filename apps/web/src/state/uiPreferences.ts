@@ -9,7 +9,12 @@ import { applyOsmatTheme, type OsmatThemeMode } from '../components/Primitives';
 import type { OsmatLocale } from '../i18n/messages';
 import { setCachedHapticsEnabled } from './notificationsBridge';
 import { triggerTactileFeedback as triggerOsmatHaptic } from '../utils/interactionPhysics';
-import { LEGACY_GATEWAY_LOCALE_KEY, UI_PREFS_STORAGE_KEY, isPlainObject, readStoredLocale } from '../utils/useDocumentMetadata';
+import { LEGACY_GATEWAY_LOCALE_KEY, UI_PREFS_STORAGE_KEY, isPlainObject, readQueryLocale, readStoredLocale } from '../utils/useDocumentMetadata';
+import {
+  sanitizeShortcutKeybindings,
+  syncShortcutKeybindingsSnapshot,
+  type ShortcutKeybindingsMap,
+} from '../utils/shortcutKeybindings';
 import { publicAssetUrl } from '../lib/platformGateway';
 import {
   ACCENT_PALETTES,
@@ -142,6 +147,7 @@ export interface OsmatUiPreferences {
   notifications: OsmatNotificationPrefs;
   chat: OsmatChatUiPrefs;
   crossDevice?: OsmatCrossDevicePrefs;
+  keybindings?: ShortcutKeybindingsMap;
 }
 
 export interface UpdateUiPrefsOptions {
@@ -157,9 +163,6 @@ export type UpdateUiPrefsFn = (
 const PREFS_STORAGE_KEY = UI_PREFS_STORAGE_KEY;
 const THEME_STORAGE_KEY = 'osmat-theme';
 const PREFS_DEBOUNCE_MS = 150;
-const IDB_NAME = 'osmat_media_store_v1';
-const IDB_STORE = 'wallpapers';
-const IDB_KEY = 'custom_backdrop_blob';
 
 let mediaRevisionSeq = 0;
 
@@ -266,6 +269,7 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     allowRemoteDeviceControl: false,
     reuseRunnerForRemoteControl: true,
   },
+  keybindings: {},
 };
 
 export function applySurfaceMaterialChoice(
@@ -316,23 +320,24 @@ export function getCachedHapticsEnabled(): boolean {
   return enabled;
 }
 
-function readFallbackUiPrefs(): OsmatUiPreferences {
+function readFallbackUiPrefs(options?: { includeQuery?: boolean }): OsmatUiPreferences {
   cachedHapticsEnabled = DEFAULT_UI_PREFS.notifications.haptics;
   setCachedHapticsEnabled(DEFAULT_UI_PREFS.notifications.haptics);
-  const fallbackLocale = readStoredLocale();
+  syncShortcutKeybindingsSnapshot(DEFAULT_UI_PREFS.keybindings);
+  const fallbackLocale = readStoredLocale(options);
   return fallbackLocale === DEFAULT_UI_PREFS.locale ? DEFAULT_UI_PREFS : { ...DEFAULT_UI_PREFS, locale: fallbackLocale };
 }
 
-export function readStoredUiPrefs(): OsmatUiPreferences {
+export function readStoredUiPrefs(options?: { includeQuery?: boolean }): OsmatUiPreferences {
   if (typeof window === 'undefined') return DEFAULT_UI_PREFS;
   let parsedRaw: unknown = null;
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     parsedRaw = raw ? JSON.parse(raw) : null;
   } catch {
-    return readFallbackUiPrefs();
+    return readFallbackUiPrefs(options);
   }
-  if (!isPlainObject(parsedRaw)) return readFallbackUiPrefs();
+  if (!isPlainObject(parsedRaw)) return readFallbackUiPrefs(options);
   const parsed = parsedRaw as Partial<OsmatUiPreferences>;
   const rawBg: Partial<OsmatBackgroundPrefs> = isPlainObject(parsed.background) ? parsed.background : {};
     const schemaVer = typeof rawBg.glassSchemaVer === 'number' ? rawBg.glassSchemaVer : 0;
@@ -376,8 +381,11 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       DEFAULT_UI_PREFS.chat,
       CURRENT_CHAT_SCHEMA_VER,
     );
+    const queryLocale = options?.includeQuery !== false ? readQueryLocale() : null;
+    const keybindings = sanitizeShortcutKeybindings(parsed.keybindings);
+    syncShortcutKeybindingsSnapshot(keybindings);
     return {
-      locale: parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(),
+      locale: queryLocale ?? (parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(options)),
       surfaceStyle,
       accent: migratedAccent,
       paletteVer: CURRENT_PALETTE_VER,
@@ -399,12 +407,14 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       notifications,
       chat,
       crossDevice: { ...DEFAULT_UI_PREFS.crossDevice!, ...(isPlainObject(parsed.crossDevice) ? parsed.crossDevice : {}) },
+      keybindings,
     };
 }
 
 function writeStoredUiPrefs(prefs: OsmatUiPreferences): void {
   cachedHapticsEnabled = prefs.notifications.haptics;
   setCachedHapticsEnabled(prefs.notifications.haptics);
+  syncShortcutKeybindingsSnapshot(prefs.keybindings);
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
@@ -480,81 +490,15 @@ export function createUiPrefsPersister(debounceMs: number = PREFS_DEBOUNCE_MS) {
   return { persistImmediate, persistDebounced, flush, cancel, bindLifecycleFlush };
 }
 
-/* IndexedDB Media Blob Storage for Custom Image / Video Wallpapers */
-function openMediaDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
-        req.result.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-export async function saveCustomBackdropBlob(blob: Blob): Promise<void> {
-  const db = await openMediaDb();
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (err?: unknown) => {
-      if (settled) return;
-      settled = true;
-      db.close();
-      if (err !== undefined) reject(err);
-      else resolve();
-    };
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.oncomplete = () => finish();
-    tx.onerror = () => finish(tx.error ?? new Error('IDB transaction error'));
-    tx.onabort = () => finish(tx.error ?? new Error('IDB transaction aborted'));
-    tx.objectStore(IDB_STORE).put(blob, IDB_KEY);
-  });
-}
-
-export async function loadCustomBackdropBlob(): Promise<Blob | null> {
-  try {
-    const db = await openMediaDb();
-    return await new Promise<Blob | null>((resolve) => {
-      let settled = false;
-      const finish = (val: Blob | null) => {
-        if (settled) return;
-        settled = true;
-        db.close();
-        resolve(val);
-      };
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      req.onsuccess = () => finish((req.result as Blob | undefined) ?? null);
-      req.onerror = () => finish(null);
-      tx.onerror = () => finish(null);
-      tx.onabort = () => finish(null);
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function clearCustomBackdropBlob(): Promise<void> {
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        db.close();
-        resolve();
-      };
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.oncomplete = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-      tx.objectStore(IDB_STORE).delete(IDB_KEY);
-    });
-  } catch { /* ignore */ }
-}
+/* IndexedDB Media Blob Storage helpers re-exported from ./backdropMediaStore.ts */
+export {
+  clearCustomBackdropBlob,
+  getBackdropBlobGeneration,
+  loadCustomBackdropBlob,
+  saveCustomBackdropBlob,
+  type SaveBackdropBlobOptions,
+} from './backdropMediaStore';
+import { clearCustomBackdropBlob, loadCustomBackdropBlob } from './backdropMediaStore';
 
 /* Notification, Haptics & Remote Push helpers re-exported from ./notificationsBridge.ts */
 
@@ -609,11 +553,13 @@ export function useUiPreferences(
       const qSurface = params.get('surface');
       const qPreset = params.get('bg') as DynamicPresetId | null;
       const qAlpha = params.get('alpha');
-      if (qLang === 'en' || qLang === 'zh' || qSurface === 'acrylic' || qSurface === 'liquid' || qSurface === 'solid' || qPreset || qAlpha) {
+      const hasLang = qLang === 'en' || qLang === 'zh';
+      const hasStyleQuery = qSurface === 'acrylic' || qSurface === 'liquid' || qSurface === 'solid' || Boolean(qPreset) || Boolean(qAlpha);
+      if (hasStyleQuery) {
         updateUiPrefs((prev) => {
           let next: OsmatUiPreferences = {
             ...prev,
-            ...(qLang === 'en' || qLang === 'zh' ? { locale: qLang } : {}),
+            ...(hasLang ? { locale: qLang } : {}),
           };
           if (qSurface === 'acrylic' || qSurface === 'liquid' || qSurface === 'solid') {
             next = applySurfaceMaterialChoice(next, qSurface);
@@ -629,9 +575,15 @@ export function useUiPreferences(
           }
           return next;
         });
+      } else if (hasLang) {
+        if (latestPrefsRef.current.locale !== qLang) {
+          updateUiPrefs((prev) => ({ ...prev, locale: qLang }));
+        } else if (readStoredLocale({ includeQuery: false }) !== qLang) {
+          persisterRef.current?.persistImmediate(latestPrefsRef.current);
+        }
       }
     } catch { /* ignore */ }
-  }, [updateUiPrefs]);
+  }, []);
 
   useEffect(() => {
     applyOsmatTheme(themeMode);
@@ -653,7 +605,7 @@ export function useUiPreferences(
 
       if (isPrefs) {
         persisterRef.current?.cancel();
-        const synced = readStoredUiPrefs();
+        const synced = readStoredUiPrefs({ includeQuery: false });
         latestPrefsRef.current = synced;
         setPrefs(synced);
       }

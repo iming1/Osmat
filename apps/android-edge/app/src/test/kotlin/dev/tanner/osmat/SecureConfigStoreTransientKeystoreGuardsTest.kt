@@ -258,4 +258,46 @@ class SecureConfigStoreTransientKeystoreGuardsTest {
             storageDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun getGatewayConfig_leavesLegacyCleanupMarkerUnsetAfterTransientReadFailureSoHealthyRetryCleansResidue() {
+        val key = SecureConfigStore.generateJvmTestKey()
+        val backingMap = LinkedHashMap<String, String>()
+        val storageDir = Files.createTempDirectory("osmat-legacy-flag-transient").toFile()
+        try {
+            val seedStore = SecureConfigStore(keyProvider = { key }, keyResetter = null, backingMap = backingMap, storageDir = storageDir)
+            seedStore.putSecret("gateway_api_base_url", "http://127.0.0.1:3425")
+            seedStore.putSecret("gateway_default_model", "anthropic/claude-sonnet-4-5")
+
+            // Call 1 reads gateway_api_base_url inside requireReadable -> transient failure.
+            // Later calls succeed, proving KEY_LEGACY_DEFAULT_CLEANED is not written when readableForLegacyCleanup is false.
+            val calls = AtomicInteger(0)
+            val store = SecureConfigStore(
+                keyProvider = {
+                    if (calls.incrementAndGet() == 1) throw ProviderException("keystore daemon down") else key
+                },
+                keyResetter = null,
+                backingMap = backingMap,
+                storageDir = storageDir,
+            )
+
+            store.getGatewayConfig()
+            assertFalse(
+                "KEY_LEGACY_DEFAULT_CLEANED must remain unset after transient read failure",
+                backingMap.containsKey("legacy_default_cleaned_v23"),
+            )
+            assertTrue(backingMap.containsKey("gateway_api_base_url"))
+            assertTrue(backingMap.containsKey("gateway_default_model"))
+
+            // Subsequent healthy getGatewayConfig cleans up legacy residue and persists the marker.
+            val cleaned = store.getGatewayConfig()
+            assertEquals("", cleaned.apiBaseUrl)
+            assertEquals("", cleaned.defaultModel)
+            assertFalse(backingMap.containsKey("gateway_api_base_url"))
+            assertFalse(backingMap.containsKey("gateway_default_model"))
+            assertEquals("true", store.getSecret("legacy_default_cleaned_v23"))
+        } finally {
+            storageDir.deleteRecursively()
+        }
+    }
 }

@@ -207,4 +207,72 @@ describe('Osmat Product Invariants & Anti-Regression Guardrails', () => {
       else (globalThis as { document?: unknown }).document = origDoc;
     }
   });
+
+  it('keeps AgentHub and native timeline typography scaled via rem and wires data-wrap-code="never" to tool pre blocks', () => {
+    const origDoc = (globalThis as { document?: unknown }).document;
+    try {
+      const vars = new Map<string, string>();
+      const dataset: Record<string, string> = { theme: 'light' };
+      const styleMock = { fontSize: '', setProperty: (k: string, v: string) => { vars.set(k, v); } };
+      (globalThis as { document?: unknown }).document = {
+        documentElement: { lang: 'zh-CN', dataset, style: styleMock },
+      };
+
+      const expectedStops = [
+        ['small', 0.875],
+        ['default', 1],
+        ['large', 1.125],
+        ['largest', 1.25],
+      ] as const;
+      for (const [textSize, ratio] of expectedStops) {
+        applyUiPrefsToDom({ ...DEFAULT_UI_PREFS, textSize });
+        expect(styleMock.fontSize).toBe('');
+        expect(Number(vars.get('--osmat-font-scale'))).toBeCloseTo(ratio, 4);
+      }
+
+      for (const wrapCode of ['always', 'auto', 'never'] as const) {
+        applyUiPrefsToDom({ ...DEFAULT_UI_PREFS, chat: { ...DEFAULT_UI_PREFS.chat, wrapCode } });
+        expect(dataset.wrapCode).toBe(wrapCode);
+      }
+    } finally {
+      if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = origDoc;
+    }
+
+    for (const rel of [
+      'apps/web/src/styles/agenthub-stage.css',
+      'apps/web/src/styles/agenthub-hub.css',
+      'apps/web/src/styles/agenthub-v263.css',
+      'apps/web/src/styles/remote-timeline-composer.css',
+    ]) {
+      const css = readRepoFile(rel);
+      expect(css, `${rel} must not hardcode px font-size`).not.toMatch(/font-size\s*:[^;{}]*\dpx\b/);
+    }
+
+    const cdsTokens = readRepoFile('apps/web/src/styles/cds-tokens.css');
+    const wrapNeverMatch = cdsTokens.match(/:root\[data-wrap-code="never"\][^{]*\{[^}]*\}/s);
+    expect(wrapNeverMatch).not.toBeNull();
+    const wrapNeverBlock = wrapNeverMatch![0];
+    for (const cls of [
+      '.ah-code-pre',
+      '.ah-output-pre',
+      '.remote-code-block',
+      '.remote-tool-output',
+      '.remote-diff-del',
+      '.remote-diff-add',
+    ]) {
+      expect(wrapNeverBlock).toContain(cls);
+    }
+    expect(wrapNeverBlock).toContain('white-space: pre;');
+    expect(wrapNeverBlock).toContain('overflow-wrap: normal;');
+    expect(wrapNeverBlock).toContain('overflow-x: auto;');
+    expect(wrapNeverBlock).not.toContain('!important');
+
+    const agentHubCss = readRepoFile('apps/web/src/styles/agenthub-hub.css');
+    expect(agentHubCss).toMatch(/\.ah-code-pre,\s*\.ah-output-pre\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s);
+
+    const timelineCss = readRepoFile('apps/web/src/styles/remote-timeline-composer.css');
+    expect(timelineCss).toMatch(/\.remote-code-block,\s*\.remote-tool-output\s*\{[^}]*white-space:\s*pre-wrap;\s*overflow-wrap:\s*anywhere;/s);
+    expect(timelineCss).toMatch(/\.remote-diff-del,\s*\.remote-diff-add\s*\{[^}]*white-space:\s*pre-wrap;\s*overflow-wrap:\s*anywhere;/s);
+  });
 });

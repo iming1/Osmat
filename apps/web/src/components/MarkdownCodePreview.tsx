@@ -194,7 +194,13 @@ function isSafeSvgAttribute(rawName: string, rawValue: string): boolean {
   return true;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_TEXT_ONLY_TAGS = new Set(['title', 'desc']);
+const CDATA_MARKER_RE = /<!\[cdata\[/i;
+
 function sanitizeSvgElement(el: Element): boolean {
+  if (el.namespaceURI && el.namespaceURI !== SVG_NS) return false;
+
   const tag = (el.localName || el.tagName || '').toLowerCase();
   if (!ALLOWED_SVG_TAGS.has(tag)) return false;
 
@@ -205,16 +211,23 @@ function sanitizeSvgElement(el: Element): boolean {
     }
   }
 
+  const textOnly = SVG_TEXT_ONLY_TAGS.has(tag);
+  let hasText = false;
   const children = Array.from(el.childNodes);
   for (const child of children) {
     if (child.nodeType === 1) {
-      if (!sanitizeSvgElement(child as Element)) {
+      if (textOnly || !sanitizeSvgElement(child as Element)) {
         el.removeChild(child);
       }
-    } else if (child.nodeType === 8 || child.nodeType === 7) {
+    } else if (child.nodeType === 3) {
+      if ((child.textContent ?? '').trim().length > 0) {
+        hasText = true;
+      }
+    } else {
       el.removeChild(child);
     }
   }
+  if (textOnly && !hasText) return false;
   return true;
 }
 
@@ -241,17 +254,19 @@ export function sanitizeSvgMarkup(
   const root = doc.documentElement;
   if (!root || (root.localName || root.tagName || '').toLowerCase() !== 'svg') return null;
 
-  sanitizeSvgElement(root);
+  if (!sanitizeSvgElement(root)) return null;
 
   const hasContent = Array.from(root.childNodes).some(
     (node) => node.nodeType === 1 || (node.nodeType === 3 && (node.textContent ?? '').trim().length > 0),
   );
   if (!hasContent) return null;
 
-  if (typeof XMLSerializer !== 'undefined') {
-    return new XMLSerializer().serializeToString(root);
-  }
-  return root.outerHTML || null;
+  const serialized =
+    typeof XMLSerializer !== 'undefined'
+      ? new XMLSerializer().serializeToString(root)
+      : root.outerHTML || null;
+  if (!serialized || CDATA_MARKER_RE.test(serialized)) return null;
+  return serialized;
 }
 
 function PreviewErrorFallback({ message, fallbackCode }: { message: string; fallbackCode: ReactNode }) {

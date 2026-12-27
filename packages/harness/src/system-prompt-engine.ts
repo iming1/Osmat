@@ -314,7 +314,7 @@ function snapshotFrozenRuntime(
   if (existing) {
     return {
       ...(existing.platform !== undefined ? { platform: existing.platform } : {}),
-      executionPlane: existing.executionPlane,
+      executionPlane: decision.executionPlane,
       enabledGuards: [...existing.enabledGuards],
       ...(typeof existing.gitDirtyCount === 'number' ? { gitDirtyCount: existing.gitDirtyCount } : {}),
       ...(existing.shizuku ? { shizuku: { ...existing.shizuku } } : {}),
@@ -541,7 +541,7 @@ export function computePromptConfigurationHash(params: CompileSystemPromptParams
   const activeSkillsFingerprint = computeActiveSkillsFingerprint(params.skills);
   const toolSchemasFingerprint = computeToolSchemasFingerprint(params.toolSchemas, params.registeredTools);
   return computeDeterministicPrefixHash(JSON.stringify([
-    model.id, model.provider, decision.resolvedMode, params.strengthProfile ?? 'auto',
+    model.id, model.provider, decision.resolvedMode, decision.executionPlane, params.strengthProfile ?? 'auto',
     decision.hashlineEnabled, decision.selfCompactionEnabled,
     capabilities?.platform, capabilities?.workspaceRoot, capabilities?.gitBranch,
     params.agentsMdContent?.trim(), params.diy?.customSystemPreamble?.trim(), params.startInstruction?.trim(),
