@@ -32,6 +32,7 @@
 ### 修复
 
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
+- 修复 Remote v3 未知结果重试在非 2xx 终态拒绝时遗漏 `errorPayload.receipt` 及 HTTP 400 `turn_changed`/`turn_not_active` 误判导致卡死在 `command_outcome_unknown` 循环的问题；服务端协议转换将 `turn_changed`/`turn_not_active` 统一映射为 HTTP 409 且不触发多余的 Runner 状态缓存失效，同时允许进行中的未知结果重试对账被迟到 SSE 回执翻为 `failed` 的同 `clientCmdId` 乐观消息，避免残留重复失败卡片。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 修复远程交接（`ComposerDelegateFolderModal` -> `delegateOsmatToRunner`）在发起前同步清空本地输入框草稿导致启动失败丢字的问题：将 `onPromptDispatched` 经 `delegateOsmatToRunner` 透传至 `launchWorkspaceSession`，待派发受理后再通过 `clearSubmittedComposerText` 按提交时的草稿与会话作用域条件清理（保护在途编辑、跨会话切换与仅上下文交接场景）。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
