@@ -11,6 +11,7 @@ import { validateAndEnrichReadSessionPage } from './cross-device-session-helpers
 import { asObj, unwrapDaemonResult } from './local-runner-merge.js';
 import {
   extractReceiptsFromRawEvents,
+  PRE_DELIVERY_LOCAL_ERROR_CODES,
   translateLocalEventsResponse,
   translateLocalExecuteResponse,
   type LocalDirectHttpResult,
@@ -528,6 +529,25 @@ export async function systemStatusDirect(params: {
 
   const envelope = asObj(res.json);
   if (envelope?.type === 'error') {
+    const errObj = asObj(envelope.result);
+    const runnerCode = typeof errObj?.code === 'string' ? errObj.code.trim() : '';
+    const runnerMessage =
+      typeof errObj?.message === 'string' && errObj.message.trim()
+        ? errObj.message.trim()
+        : '';
+    if (runnerCode && PRE_DELIVERY_LOCAL_ERROR_CODES.has(runnerCode)) {
+      return {
+        handled: true,
+        status: 503,
+        body: {
+          ok: false,
+          local_direct: true,
+          code: 'LOCAL_RUNNER_UNAVAILABLE',
+          error: runnerCode,
+          message: runnerMessage || `Local osmat-runner is temporarily unavailable (${runnerCode}).`,
+        },
+      };
+    }
     return {
       handled: true,
       status: 501,
@@ -536,7 +556,7 @@ export async function systemStatusDirect(params: {
         local_direct: true,
         code: 'UNSUPPORTED_GATEWAY_FEATURE',
         error: 'UNSUPPORTED_GATEWAY_FEATURE',
-        message: 'Local osmat-runner returned an error for /api/status.',
+        message: runnerMessage || 'Local osmat-runner returned an error for /api/status.',
       },
     };
   }

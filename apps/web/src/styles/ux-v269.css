@@ -657,7 +657,8 @@
 }
 .ah-swarm-member:hover:not(:disabled) { border-color: var(--cds-clay); background: var(--remote-hover); }
 .ah-swarm-member.is-current { border-color: var(--cds-clay); background: var(--cds-clay-soft); cursor: default; }
-.ah-swarm-member.is-killed { opacity: 0.68; }
+.ah-swarm-member.is-killed { background: var(--well-bg); border-style: dashed; }
+.ah-swarm-member.is-killed .ah-swarm-member-name { color: var(--remote-secondary); }
 .ah-swarm-member-top { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
 .ah-swarm-member-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ah-swarm-member-role { margin-left: auto; font-size: 10.5px; color: var(--remote-muted); white-space: nowrap; flex-shrink: 0; }
