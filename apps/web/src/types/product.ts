@@ -227,6 +227,11 @@ export interface OsmatProductStore {
     initialPrompt?: string;
   }) => Promise<string | null>;
   renameSession: (id: string, title: string) => Promise<void>;
+  applySessionPatch?: (
+    id: string,
+    updated: PersistentChatSession,
+    fields?: Partial<Omit<PersistentChatSession, 'sessionId' | 'entries'>>,
+  ) => void;
   togglePinSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;

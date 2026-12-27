@@ -26,6 +26,7 @@ pub const MANAGED_UNRESPONSIVE_LAST_ERROR_MSG: &str =
 pub fn classify_runner_lifecycle_state(
     managed_pid: Option<u32>,
     http_reachable: bool,
+    http_starting: bool,
     http_unauthorized: bool,
     external_pid: Option<u32>,
     port_conflict: bool,
@@ -37,13 +38,44 @@ pub fn classify_runner_lifecycle_state(
         } else {
             "stopped"
         }
-    } else if !port_conflict && (http_reachable || http_unauthorized || external_pid.is_some()) {
+    } else if !port_conflict
+        && (http_reachable || http_starting || http_unauthorized || external_pid.is_some())
+    {
         "external_running"
     } else if binary_found {
         "stopped"
     } else {
         "binary_missing"
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnmanagedProbeDisposition {
+    /// No active external runner was detected (or the port is occupied by a non-runner process);
+    /// the watchdog may proceed with restart/backoff handling.
+    ProceedRestart,
+    /// An unmanaged runner is present in an unauthorized or degraded (`host_not_running`) state;
+    /// defer managed restart and back off idle polling.
+    DeferIdle,
+    /// An active external runner is running or starting (`http_reachable`, `http_starting`, or
+    /// visible runner PID); defer managed restart without increasing idle backoff.
+    ExternalActive,
+}
+
+/// Classifies an unmanaged live probe for both pre-wait and post-wait watchdog checks so an
+/// external runner in `daemon_starting` (`http_starting`) is treated as active external presence
+/// rather than absent.
+pub fn classify_unmanaged_watchdog_probe(live: &LocalRunnerLiveProbe) -> UnmanagedProbeDisposition {
+    if live.port_occupied_by_other {
+        return UnmanagedProbeDisposition::ProceedRestart;
+    }
+    if live.http_unauthorized || live.http_host_not_running {
+        return UnmanagedProbeDisposition::DeferIdle;
+    }
+    if live.http_reachable || live.http_starting || live.running_pid.is_some() {
+        return UnmanagedProbeDisposition::ExternalActive;
+    }
+    UnmanagedProbeDisposition::ProceedRestart
 }
 
 /// Validates preconditions before `takeover_legacy_runner` terminates any legacy process.

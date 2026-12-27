@@ -61,6 +61,7 @@ import {
   planConcurrentReadonlyPrefetch,
   recordAssistantTurn,
   recordInterruptedAssistantTurn,
+  recordOutcomeCheckpoints,
   skipRemainingBatchToolCalls,
   type PostTurnGuardState,
   type PrefetchedToolMap,
@@ -156,7 +157,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     capabilities: options.hostCapabilities ?? { platform: 'browser', workspaceRoot: workspace.rootDir },
     agentsMdContent: options.agentsMdContent, skills: frozenSkills, memory: frozenMemory,
     startInstruction: options.startInstruction, activeToolNames: currentToolNames(), toolSchemas: activeTools,
-    conversationDate: options.conversationDate,
+    registeredTools: [...activeTools, ...deferredToolPool.filter((t) => !toolSchemaMap.has(t.name))], conversationDate: options.conversationDate,
   }, detachOnMiss ? { entries, currentLeafId: lastEntryId } : undefined);
 
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');
@@ -719,11 +720,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
           if (outcome.modifiedPaths) {
             for (const mp of outcome.modifiedPaths) recordModified(mp);
           }
-          if (outcome.checkpoint) {
-            checkpoints.push(outcome.checkpoint);
-            const sseCheckpoint = { ...outcome.checkpoint, beforeContent: '', afterContent: '' };
-            onLoopEvent?.({ type: 'checkpoint_created', sessionId, checkpoint: sseCheckpoint });
-          }
+          recordOutcomeCheckpoints({ sessionId, outcome, checkpoints, onLoopEvent });
           if (outcome.todosUpdated) {
             postTurnGuardState.activeRunTodosUpdated = true;
             todos = outcome.todosUpdated;
