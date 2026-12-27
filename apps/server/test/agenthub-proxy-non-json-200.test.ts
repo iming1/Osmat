@@ -132,6 +132,7 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
   it('allows empty HTTP 204 responses and preserves valid 2xx JSON and non-2xx raw diagnostics', () => {
     const noContent = buildProxyJsonResponse('POST', {
       ok: true,
+      contentType: null,
       status: 204,
       retryAfter: null,
       text: '',
@@ -140,6 +141,7 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
 
     const validQueued = buildProxyJsonResponse('POST', {
       ok: true,
+      contentType: 'application/json',
       status: 202,
       retryAfter: null,
       text: JSON.stringify({ status: 'queued', hub_session_id: 'hub-1' }),
@@ -152,6 +154,7 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
 
     const errHtml = buildProxyJsonResponse('POST', {
       ok: false,
+      contentType: 'text/html',
       status: 502,
       retryAfter: '5',
       text: HTML_INTERSTITIAL,
