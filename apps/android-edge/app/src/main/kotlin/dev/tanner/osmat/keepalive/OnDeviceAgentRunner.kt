@@ -343,25 +343,27 @@ class OnDeviceAgentRunner(
         var latestUserPrompt = params.prompt
         var completedTurns = 0
         var endedOnToolExecution = false
-        var totalInputTokens: Int? = null; var totalOutputTokens: Int? = null
-        var totalCacheReadTokens: Int? = null; var totalCacheWriteTokens: Int? = null
-        var totalCacheInputTokens: Int? = null; var totalInputPromptTokens: Int? = null
-        var lastTurnUsage: PhoneDirectWireClient.AgentTokenUsage? = null
+        val usageAcc = OnDeviceAgentEventSupport.RunUsageAccumulator()
         var lastCallSig: String? = null
         var consecutiveRepeats = 0
         var boulderNudgeSent = false
         var steerSeq = 0
         var assistantSegmentSeq = 0
 
-        fun addOpt(acc: Int?, delta: Int?): Int? = when {
-            delta == null -> acc
-            acc == null -> delta
-            else -> acc + delta
+        fun emitLoopRunError(turn: Int, code: String, message: String, aborted: Boolean = false) {
+            val includeUsage = completedTurns > 0 || usageAcc.hasRecordedUsage
+            OnDeviceAgentEventSupport.emitRunError(
+                emit = emit,
+                runId = params.runId,
+                sessionId = params.sessionId,
+                turn = turn,
+                code = code,
+                message = message,
+                usage = if (includeUsage) usageAcc.totalUsage() else null,
+                lastTurnUsage = if (includeUsage) usageAcc.lastTurnUsage else null,
+                aborted = aborted,
+            )
         }
-
-        fun totalUsage() = PhoneDirectWireClient.AgentTokenUsage(
-            totalInputTokens, totalOutputTokens, totalCacheReadTokens, totalCacheWriteTokens, totalCacheInputTokens, totalInputPromptTokens,
-        )
 
         fun applySteerMessages(turn: Int, msgs: List<PhoneDirectWireClient.AgentMessage.User>) {
             for (message in msgs) {
@@ -417,11 +419,13 @@ class OnDeviceAgentRunner(
                 )
 
                 var turnOutcome = invokeTurn()
+                usageAcc.record(turnOutcome.usage)
                 checkCancelled()
                 if (!turnOutcome.ok && OnDeviceAgentHelpers.isContextOverflowError(turnOutcome.statusCode, turnOutcome.errorMessage)) {
                     val staged = stageCheckpoint("Context limit", 1, overflowRecovery = true)
                     if (OnDeviceCompactionSupport.canCommitStagedCompaction(staged, isWireCancelled)) {
                         turnOutcome = invokeTurn(staged.projected)
+                        usageAcc.record(turnOutcome.usage)
                         checkCancelled()
                         if (turnOutcome.ok && !isWireCancelled()) {
                             commitCheckpoint("overflow-recovery", staged)
@@ -429,19 +433,11 @@ class OnDeviceAgentRunner(
                     }
                 }
 
-                totalInputTokens = addOpt(totalInputTokens, turnOutcome.usage.inputTokens)
-                totalOutputTokens = addOpt(totalOutputTokens, turnOutcome.usage.outputTokens)
-                totalCacheInputTokens = addOpt(totalCacheInputTokens, turnOutcome.usage.cacheInputTokens)
-                totalCacheReadTokens = addOpt(totalCacheReadTokens, turnOutcome.usage.cacheReadTokens)
-                totalCacheWriteTokens = addOpt(totalCacheWriteTokens, turnOutcome.usage.cacheWriteTokens)
-                totalInputPromptTokens = addOpt(totalInputPromptTokens, turnOutcome.usage.totalInputTokens)
-                if (OnDeviceAgentEventSupport.hasUsageMetrics(turnOutcome.usage)) lastTurnUsage = turnOutcome.usage
-
                 if (!turnOutcome.ok) {
                     val errText = turnOutcome.errorMessage ?: "Model wire turn failed."
                     flushPersistedMessages()
-                    OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, turn, "WIRE_TURN_ERROR", errText)
-                    return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errText, totalUsage())
+                    emitLoopRunError(turn, "WIRE_TURN_ERROR", errText)
+                    return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errText, usageAcc.totalUsage())
                 }
 
                 val normalizedCalls = turnOutcome.toolCalls.mapIndexed { idx, tc ->
@@ -549,7 +545,7 @@ class OnDeviceAgentRunner(
                                 call,
                                 estimateTokens(),
                                 contextWindow,
-                                totalUsage(),
+                                usageAcc.totalUsage(),
                                 activeAgentHubAccount = pcAccountBefore,
                             ) {
                                 configStore.getSession(params.sessionId)?.messages.orEmpty() + pendingPersist
@@ -651,18 +647,18 @@ class OnDeviceAgentRunner(
                 val limitMsg = "已达到单次最大执行步数（$completedTurns 步），任务尚未收尾；请发送“继续”接着执行。"
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(role = "assistant", content = limitMsg, timestampMs = System.currentTimeMillis(), entryId = "${params.runId}_limit"))
                 flushPersistedMessages()
-                OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, completedTurns, "MAX_TURNS_EXCEEDED", limitMsg)
-                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString().ifBlank { limitMsg }, currentTodos, limitMsg, totalUsage())
+                emitLoopRunError(completedTurns, "MAX_TURNS_EXCEEDED", limitMsg)
+                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString().ifBlank { limitMsg }, currentTodos, limitMsg, usageAcc.totalUsage())
             }
 
             val finalFlushErr = flushPersistedMessages()
             if (finalFlushErr != null) {
                 val errMsg = finalFlushErr.message?.takeIf { it.isNotBlank() } ?: "Failed to persist session messages."
-                OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, completedTurns, "SESSION_PERSIST_FAILED", errMsg)
-                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errMsg, totalUsage())
+                emitLoopRunError(completedTurns, "SESSION_PERSIST_FAILED", errMsg)
+                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errMsg, usageAcc.totalUsage())
             }
             if (useDreams) dreams.schedule(resolvedModel)
-            val usageObj = totalUsage()
+            val usageObj = usageAcc.totalUsage()
             if (lastTurnText.isNotBlank() && !isWireCancelled()) {
                 val user = latestUserPrompt
                 val assistant = lastTurnText
@@ -678,10 +674,15 @@ class OnDeviceAgentRunner(
                 put("text", lastTurnText); put("todos", currentTodos)
                 put("usage", OnDeviceAgentEventSupport.usageToJson(usageObj))
                 if (completedTurns > 0) {
-                    lastTurnUsage?.let { put("lastTurnUsage", OnDeviceAgentEventSupport.usageToJson(it)) }
+                    usageAcc.lastTurnUsage?.let { put("lastTurnUsage", OnDeviceAgentEventSupport.usageToJson(it)) }
                 }
             })
             AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, usage = usageObj)
+        } catch (e: CancellationException) {
+            flushPersistedMessages(abortOnFenced = false)
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
+            emitLoopRunError(completedTurns, "RUN_ABORTED", msg, aborted = true)
+            throw e
         } finally {
             flushPersistedMessages(abortOnFenced = false)
         }
