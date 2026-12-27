@@ -18,7 +18,7 @@ import type {
   WorktreeSlotDiffPayload,
   WorktreeSlotRecord,
 } from '@osmat/protocol';
-import { openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
+import { closeSqliteWithWalTruncate, openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
 import { resolveCanonicalRepoIdentity, type RepoArbiter } from './repo-arbiter.js';
 import {
   applySlotProbeUpdates,
@@ -109,7 +109,7 @@ export class WorktreeSlotManager {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.db.close(); } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db);
   }
 
   private saveSlot(slot: WorktreeSlotRecord): void {

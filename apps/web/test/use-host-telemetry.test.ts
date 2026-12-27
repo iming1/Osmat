@@ -466,4 +466,135 @@ describe('useHostTelemetry', () => {
     expect(finalState.snapshot?.cpu.usagePct).toBe(45);
     expect(finalState.loading).toBe(false);
   });
+
+  it('formats localized English and Chinese diagnostics without leaking Chinese res.error when isEn is true', async () => {
+    vi.stubGlobal('window', { setTimeout, clearTimeout, location: new URL('http://localhost/') });
+    const hasCjk = (s: string) => /[\u4e00-\u9fff]/.test(s);
+
+    const cases: Array<{
+      name: string;
+      respond: () => Promise<Response>;
+      enMatch: RegExp;
+      zhMatch: RegExp;
+    }> = [
+      {
+        name: '501 unsupported_insights_action',
+        respond: async () => Response.json({ ok: false, error: 'unsupported_insights_action' }, { status: 501 }),
+        enMatch: /does not report hardware telemetry/i,
+        zhMatch: /暂未上报硬件遥测/,
+      },
+      {
+        name: '404 runner_not_found',
+        respond: async () => Response.json({ ok: false, error: 'runner_not_found' }, { status: 404 }),
+        enMatch: /runner was not found/i,
+        zhMatch: /目标工作站执行器不存在或已解绑/,
+      },
+      {
+        name: '404 device_not_found',
+        respond: async () => Response.json({ ok: false, error: 'device_not_found' }, { status: 404 }),
+        enMatch: /workstation was not found/i,
+        zhMatch: /目标工作站不存在或已解绑/,
+      },
+      {
+        name: '503 empty body',
+        respond: async () => new Response('', { status: 503 }),
+        enMatch: /HTTP 503/,
+        zhMatch: /查询失败 \(HTTP 503\)/,
+      },
+      {
+        name: 'network rejection',
+        respond: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+        enMatch: /Network error/i,
+        zhMatch: /网络异常/,
+      },
+    ];
+
+    for (const tc of cases) {
+      vi.stubGlobal('fetch', vi.fn(tc.respond));
+
+      const hEn = createHarness();
+      activeHarnesses.push(hEn);
+      const enOpts: UseHostTelemetryOptions = {
+        enabled: true,
+        deviceKey: `r-en-${tc.name}`,
+        runnerId: `r-en-${tc.name}`,
+        isLocalHost: false,
+        online: true,
+        isEn: true,
+      };
+      runHook(hEn, enOpts);
+      await flush();
+      const enState = runHook(hEn, enOpts);
+      expect(enState.errorMsg, `${tc.name} (en)`).toMatch(tc.enMatch);
+      expect(hasCjk(enState.errorMsg), `${tc.name} (en) must not contain CJK`).toBe(false);
+
+      const hZh = createHarness();
+      activeHarnesses.push(hZh);
+      const zhOpts: UseHostTelemetryOptions = {
+        enabled: true,
+        deviceKey: `r-zh-${tc.name}`,
+        runnerId: `r-zh-${tc.name}`,
+        isLocalHost: false,
+        online: true,
+        isEn: false,
+      };
+      runHook(hZh, zhOpts);
+      await flush();
+      const zhState = runHook(hZh, zhOpts);
+      expect(zhState.errorMsg, `${tc.name} (zh)`).toMatch(tc.zhMatch);
+    }
+  });
+
+  it('prioritizes offline guidance over generic HTTP and network errors on forced retry when workstation is offline', async () => {
+    vi.stubGlobal('window', { setTimeout, clearTimeout, location: new URL('http://localhost/') });
+
+    let mode: 'http503' | 'network' | 'not_found' = 'http503';
+    const fetchMock = vi.fn(async () => {
+      if (mode === 'http503') return Response.json({ ok: false, error: 'runner_offline' }, { status: 503 });
+      if (mode === 'network') throw new TypeError('Failed to fetch');
+      return Response.json({ ok: false, error: 'runner_not_found' }, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const h = createHarness();
+    activeHarnesses.push(h);
+    const opts: UseHostTelemetryOptions = {
+      enabled: true,
+      deviceKey: 'r-offline',
+      runnerId: 'r-offline',
+      isLocalHost: false,
+      online: false,
+      isEn: true,
+      messages: {
+        remoteOffline: 'Custom offline guidance: start Osmat on PC.',
+      },
+    };
+
+    // Initial passive load pauses without fetching.
+    runHook(h, opts);
+    await flush();
+    const paused = runHook(h, opts);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(paused.errorMsg).toContain('Workstation is offline');
+
+    // Forced retry hitting 503 surfaces offline guidance instead of raw error code / Chinese string.
+    await paused.refresh(true);
+    const after503 = runHook(h, opts);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(after503.errorMsg).toBe('Custom offline guidance: start Osmat on PC.');
+
+    // Forced retry hitting network failure also prioritizes offline guidance.
+    mode = 'network';
+    await after503.refresh(true);
+    const afterNet = runHook(h, opts);
+    expect(afterNet.errorMsg).toBe('Custom offline guidance: start Osmat on PC.');
+
+    // Forced retry hitting business 404 still surfaces specific business not-found error.
+    mode = 'not_found';
+    await afterNet.refresh(true);
+    const after404 = runHook(h, opts);
+    expect(after404.errorMsg).toContain('runner was not found');
+  });
 });
