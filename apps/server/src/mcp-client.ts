@@ -165,27 +165,33 @@ function mergeMcpConfigLayer(
   source: LocalMcpConfigSource,
   workspaceRoot?: string,
   allowProjectOverride = false,
+  declaredGlobalNames?: Set<string>,
 ): void {
   const mapRaw = readRawMcpServerEntries(filePath);
   if (!mapRaw) return;
   for (const [rawName, val] of Object.entries(mapRaw)) {
     const name = rawName.trim();
     if (!name || !isPlainRecord(val)) continue;
-    if (source === 'project' && !allowProjectOverride && merged.has(name)) {
+    if (source === 'project' && !allowProjectOverride && (merged.has(name) || declaredGlobalNames?.has(name))) {
       continue;
     }
     if (val.disabled === true || val.enabled === false) {
+      if (source !== 'project') declaredGlobalNames?.add(name);
       merged.delete(name);
       continue;
     }
     const parsed = parseSingleMcpServer(name, val, source, workspaceRoot);
-    if (parsed) merged.set(name, parsed);
+    if (parsed) {
+      if (source !== 'project') declaredGlobalNames?.add(name);
+      merged.set(name, parsed);
+    }
   }
 }
 
 export function loadLocalMcpServers(input?: string | LocalMcpLoadOptions): LocalMcpServerConfig[] {
   const opts: LocalMcpLoadOptions = typeof input === 'string' ? { configPath: input } : (input ?? {});
   const merged = new Map<string, LocalMcpServerConfig>();
+  const declaredGlobalNames = new Set<string>();
 
   const explicitPath = opts.configPath?.trim();
   const envPath = (process.env.OSMAT_MCP_CONFIG ?? '').trim();
@@ -203,7 +209,7 @@ export function loadLocalMcpServers(input?: string | LocalMcpLoadOptions): Local
     baseFile = join(effectiveHomeDir, 'mcp.json');
     baseSource = 'home';
   }
-  if (baseFile) mergeMcpConfigLayer(merged, baseFile, baseSource);
+  if (baseFile) mergeMcpConfigLayer(merged, baseFile, baseSource, undefined, false, declaredGlobalNames);
   const canonicalHomeDir = canonicalizePath(effectiveHomeDir);
   const canonicalBaseFile = baseFile ? canonicalizePath(baseFile) : '';
   const baseFileSignatures = Array.from(merged.values(), (s) => buildMcpServerSignature(s));
@@ -214,7 +220,7 @@ export function loadLocalMcpServers(input?: string | LocalMcpLoadOptions): Local
   const canonicalProjectFile = wsRoot ? canonicalizeWorkspaceMcpConfigPath(wsRoot) : '';
   const hasDistinctProjectFile = Boolean(projectFile && (!canonicalBaseFile || canonicalProjectFile !== canonicalBaseFile));
   if (hasDistinctProjectFile && isProjectMcpApproved(wsRoot, effectiveHomeDir)) {
-    mergeMcpConfigLayer(merged, projectFile, 'project', wsRoot, opts.allowProjectOverride === true);
+    mergeMcpConfigLayer(merged, projectFile, 'project', wsRoot, opts.allowProjectOverride === true, declaredGlobalNames);
   }
 
   const servers = Array.from(merged.values());
