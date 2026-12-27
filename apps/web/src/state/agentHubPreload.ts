@@ -200,10 +200,11 @@ export function setCachedRemoteSessionEvents(
   const bindingSnapshot = options && 'bindingSnapshot' in options
     ? options.bindingSnapshot
     : (options?.preserveHttpCursor ? prev?.bindingSnapshot : undefined);
+  const nextDirect = options?.direct ?? (events.length > 0 && events[0]!.cursor > 0 ? false : prev?.direct);
   if (prev) totalCacheBytes = Math.max(0, totalCacheBytes - (prev.estBytes ?? 0));
   sessionEventCache.delete(key);
   sessionEventCache.set(key, {
-    direct: options?.direct ?? prev?.direct,
+    direct: nextDirect,
     retries,
     promptTitle,
     events,
