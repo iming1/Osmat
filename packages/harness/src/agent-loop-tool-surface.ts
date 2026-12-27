@@ -6,7 +6,10 @@ import type {
   WireToolCall,
   WireToolSchema,
 } from '@osmat/protocol';
-import { evaluateToolApprovalRequirement } from './agent-loop-approval.js';
+import {
+  NON_SESSION_BYPASSABLE_APPROVAL_CODES,
+  evaluateToolApprovalRequirement,
+} from './agent-loop-approval.js';
 import {
   ABORTED_LOOP_MESSAGE,
   resolveEffectiveLeafId,
@@ -284,7 +287,7 @@ export async function enforcePreToolApprovalGate(params: {
     params.emitToolEnd(params.call, 'blocked', true, deniedMsg);
     return 'blocked';
   }
-  if (decisionRes.allowInSession) {
+  if (decisionRes.allowInSession && !NON_SESSION_BYPASSABLE_APPROVAL_CODES.has(approvalReq.code)) {
     params.sessionAllowedTools.add(params.call.name);
     params.options.onAllowToolInSession?.(params.call.name);
   }
