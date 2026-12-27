@@ -11,6 +11,7 @@ import kotlinx.serialization.json.put
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -35,6 +36,7 @@ internal class MobileNodeRelayWorker(
     private val isRemoteControlAllowed: () -> Boolean,
     private val executeCommand: (action: String, params: JsonObject) -> JsonObject,
     private val powerPolicy: MobileNodeRelayPowerPolicy = MobileNodeRelayPowerPolicy(),
+    private val createCommandExecutor: () -> ExecutorService = { defaultCommandExecutor() },
 ) : AutoCloseable {
 
     private val stateLock = Any()
@@ -58,6 +60,8 @@ internal class MobileNodeRelayWorker(
     @Volatile
     private var activeRelayAbortHook: (() -> Unit)? = null
 
+    private val activeResultAbortHooks = ConcurrentHashMap<Any, () -> Unit>()
+
     @Volatile
     private var commandExecutor: ExecutorService? = null
 
@@ -69,14 +73,7 @@ internal class MobileNodeRelayWorker(
             redirectPaused = false
             accountSwitchSuspendCount = 0
         }
-        commandExecutor = ThreadPoolExecutor(
-            1,
-            2,
-            30L,
-            TimeUnit.SECONDS,
-            ArrayBlockingQueue(16),
-            { r -> Thread(r, "osmat-mobile-cmd").apply { isDaemon = true } },
-        ).apply { allowCoreThreadTimeOut(true) }
+        commandExecutor = createCommandExecutor()
         relayThread = Thread({ runMobileNodeLoop() }, "osmat-mobile-node-relay").apply {
             isDaemon = true
             start()
@@ -86,8 +83,13 @@ internal class MobileNodeRelayWorker(
     @Synchronized
     fun stop() {
         if (!relayRunning.compareAndSet(true, false)) return
+        synchronized(stateLock) {
+            resetGeneration += 1L
+            seenCommandIds.clear()
+        }
         runCatching { activeRelayAbortHook?.invoke() }
         activeRelayAbortHook = null
+        abortActiveResultConnections()
         signalWake()
         relayThread?.interrupt()
         relayThread = null
@@ -110,6 +112,7 @@ internal class MobileNodeRelayWorker(
             accountSwitchSuspendCount += 1
         }
         runCatching { activeRelayAbortHook?.invoke() }
+        abortActiveResultConnections()
         signalWake()
         if (relayRunning.get()) {
             relayThread?.interrupt()
@@ -143,6 +146,7 @@ internal class MobileNodeRelayWorker(
             accountSwitchSuspendCount = 0
         }
         runCatching { activeRelayAbortHook?.invoke() }
+        abortActiveResultConnections()
         signalWake()
         if (relayRunning.get()) {
             relayThread?.interrupt()
@@ -186,13 +190,8 @@ internal class MobileNodeRelayWorker(
         }
     }
 
-    private fun isRedirectBlocked(res: AgentHubGatewayClient.GatewayCallResult): Boolean {
-        if (res.status != 502) return false
-        val obj = runCatching { json.parseToJsonElement(res.bodyJson).asJsonObjectOrNull() }.getOrNull() ?: return false
-        val err = obj["error"].asStringOrNull()
-        val code = obj["code"].asStringOrNull()
-        return err == REDIRECT_BLOCKED_CODE || code == REDIRECT_BLOCKED_CODE
-    }
+    private fun isRedirectBlocked(res: AgentHubGatewayClient.GatewayCallResult): Boolean =
+        res.status == 502 && isRedirectBlockedResponse(res)
 
     fun setNetworkAvailable(available: Boolean, networkChanged: Boolean = false) {
         val (abortAndWake, wakeOnly) = synchronized(stateLock) {
@@ -451,8 +450,9 @@ internal class MobileNodeRelayWorker(
         val action = pending["action"].asStringOrNull()?.trim().orEmpty()
         val params = pending["params"].asJsonObjectOrNull() ?: buildJsonObject {}
 
+        val requireRunning = !inline || relayRunning.get()
         val task = Runnable {
-            if (currentResetGeneration() != expectedGeneration) return@Runnable
+            if (isResultPostAborted(expectedGeneration, requireRunning)) return@Runnable
             val outcome = if (action.isEmpty()) {
                 buildJsonObject {
                     put("ok", false)
@@ -468,8 +468,14 @@ internal class MobileNodeRelayWorker(
                     }
                 }
             }
-            if (currentResetGeneration() != expectedGeneration) return@Runnable
-            postCommandResult(encodedNode, commandId, outcome, expectedGeneration)
+            if (isResultPostAborted(expectedGeneration, requireRunning)) return@Runnable
+            postCommandResult(
+                encodedNode = encodedNode,
+                commandId = commandId,
+                outcome = outcome,
+                expectedGeneration = expectedGeneration,
+                requireRunning = requireRunning,
+            )
         }
 
         if (inline) {
@@ -478,18 +484,30 @@ internal class MobileNodeRelayWorker(
         }
         val pool = commandExecutor
         if (pool == null) {
+            if (!relayRunning.get() || currentResetGeneration() != expectedGeneration) return false
             task.run()
             return true
         }
         try {
             pool.execute(task)
         } catch (_: RejectedExecutionException) {
+            if (pool.isShutdown || !relayRunning.get() || currentResetGeneration() != expectedGeneration) {
+                return false
+            }
             val busy = buildJsonObject {
                 put("ok", false)
                 put("code", "COMMAND_QUEUE_FULL")
                 put("message", "Mobile node command queue is full; retry later.")
             }
-            postCommandResult(encodedNode, commandId, busy, expectedGeneration)
+            postCommandResult(
+                encodedNode = encodedNode,
+                commandId = commandId,
+                outcome = busy,
+                expectedGeneration = expectedGeneration,
+                maxAttempts = 1,
+                readTimeoutMs = QUEUE_FULL_RESULT_READ_TIMEOUT_MS,
+                requireRunning = requireRunning,
+            )
         }
         return true
     }
@@ -504,24 +522,92 @@ internal class MobileNodeRelayWorker(
         true
     }
 
+    private fun isResultPostAborted(expectedGeneration: Long, requireRunning: Boolean): Boolean =
+        (requireRunning && !relayRunning.get()) ||
+            synchronized(stateLock) { resetGeneration != expectedGeneration || accountSwitchSuspendCount > 0 }
+
+    private fun abortActiveResultConnections() {
+        val it = activeResultAbortHooks.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (activeResultAbortHooks.remove(entry.key, entry.value)) {
+                runCatching { entry.value.invoke() }
+            }
+        }
+    }
+
+    private fun isRedirectBlockedResponse(res: AgentHubGatewayClient.GatewayCallResult): Boolean {
+        val obj = runCatching { json.parseToJsonElement(res.bodyJson).asJsonObjectOrNull() }.getOrNull() ?: return false
+        return obj["error"].asStringOrNull() == REDIRECT_BLOCKED_CODE ||
+            obj["code"].asStringOrNull() == REDIRECT_BLOCKED_CODE
+    }
+
+    internal fun isRetryableResultPostResponse(res: AgentHubGatewayClient.GatewayCallResult): Boolean {
+        if (res.ok) return false
+        if (isRedirectBlockedResponse(res)) return false
+        return res.status == 0 || res.status == 408 || res.status == 429 || res.status in 500..599
+    }
+
     private fun postCommandResult(
         encodedNode: String,
         commandId: String,
         outcome: JsonObject,
         expectedGeneration: Long,
+        maxAttempts: Int = RESULT_POST_MAX_ATTEMPTS,
+        readTimeoutMs: Int? = null,
+        requireRunning: Boolean = true,
     ) {
-        if (currentResetGeneration() != expectedGeneration) return
+        if (isResultPostAborted(expectedGeneration, requireRunning)) return
         val replyBody = buildJsonObject {
             put("command_id", commandId)
             put("result", outcome)
         }.toString()
-        runCatching {
-            agentHubClient.proxyJson(
-                "POST",
-                "/v3/remote/mobile-nodes/$encodedNode/result",
-                replyBody,
-                isCancelled = { currentResetGeneration() != expectedGeneration },
-            )
+        val path = "/v3/remote/mobile-nodes/$encodedNode/result"
+        val attempts = maxAttempts.coerceAtLeast(1)
+        val isCancelledCheck: () -> Boolean = { isResultPostAborted(expectedGeneration, requireRunning) }
+
+        for (attempt in 0 until attempts) {
+            if (isCancelledCheck()) return
+            val abortToken = Any()
+            val onAbort: ((() -> Unit)?) -> Unit = { hook ->
+                if (hook != null) {
+                    activeResultAbortHooks[abortToken] = hook
+                    if (isCancelledCheck()) {
+                        activeResultAbortHooks.remove(abortToken)?.let { runCatching { it.invoke() } }
+                    }
+                } else {
+                    activeResultAbortHooks.remove(abortToken)
+                }
+            }
+            val result = try {
+                runCatching {
+                    if (readTimeoutMs != null) {
+                        agentHubClient.proxyJson(
+                            method = "POST",
+                            pathWithQuery = path,
+                            requestBody = replyBody,
+                            readTimeoutMs = readTimeoutMs,
+                            isCancelled = isCancelledCheck,
+                            onAbortableConnection = onAbort,
+                        )
+                    } else {
+                        agentHubClient.proxyJson(
+                            method = "POST",
+                            pathWithQuery = path,
+                            requestBody = replyBody,
+                            isCancelled = isCancelledCheck,
+                            onAbortableConnection = onAbort,
+                        )
+                    }
+                }.getOrNull()
+            } finally {
+                activeResultAbortHooks.remove(abortToken)
+            }
+            if (result != null && !isRetryableResultPostResponse(result)) return
+            if (attempt + 1 >= attempts) return
+            if (isCancelledCheck()) return
+            val backoffMs = RESULT_POST_RETRY_BACKOFF_MS[attempt.coerceAtMost(RESULT_POST_RETRY_BACKOFF_MS.lastIndex)]
+            if (!AgentHubHttpCancelSupport.sleepWithCancel(backoffMs, isCancelledCheck)) return
         }
     }
 
@@ -561,6 +647,18 @@ internal class MobileNodeRelayWorker(
         private const val FAST_POLL_SLEEP_MS = 2_000L
         private const val MAX_SEEN_COMMAND_IDS = 128
         private const val REDIRECT_BLOCKED_CODE = "AGENTHUB_REDIRECT_BLOCKED"
+        private const val RESULT_POST_MAX_ATTEMPTS = 3
+        private val RESULT_POST_RETRY_BACKOFF_MS = longArrayOf(250L, 750L)
+        private const val QUEUE_FULL_RESULT_READ_TIMEOUT_MS = 3_000
+
+        private fun defaultCommandExecutor(): ExecutorService = ThreadPoolExecutor(
+            1,
+            2,
+            30L,
+            TimeUnit.SECONDS,
+            ArrayBlockingQueue(16),
+            { r -> Thread(r, "osmat-mobile-cmd").apply { isDaemon = true } },
+        ).apply { allowCoreThreadTimeOut(true) }
 
         internal fun encodeSegment(raw: String): String =
             URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
