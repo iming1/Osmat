@@ -318,31 +318,43 @@ fn reset_epoch_bump_clears_managed_probe_failures() {
 #[test]
 fn classifies_hung_managed_child_as_stopped_while_preserving_external_running() {
     assert_eq!(
-        classify_runner_lifecycle_state(Some(100), true, false, Some(100), false, true),
+        classify_runner_lifecycle_state(Some(100), true, false, false, Some(100), false, true),
         "managed_running"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(Some(100), false, false, Some(100), false, true),
+        classify_runner_lifecycle_state(Some(100), false, false, false, Some(100), false, true),
         "stopped"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(Some(100), false, false, None, false, false),
+        classify_runner_lifecycle_state(Some(100), false, true, false, Some(100), false, true),
         "stopped"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, Some(47524), false, true),
+        classify_runner_lifecycle_state(Some(100), false, false, false, None, false, false),
+        "stopped"
+    );
+    assert_eq!(
+        classify_runner_lifecycle_state(None, false, false, false, Some(47524), false, true),
         "external_running"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, true, false, None, false, true),
+        classify_runner_lifecycle_state(None, true, false, false, None, false, true),
         "external_running"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, None, false, true),
+        classify_runner_lifecycle_state(None, false, true, false, None, false, true),
+        "external_running"
+    );
+    assert_eq!(
+        classify_runner_lifecycle_state(None, false, true, false, None, true, true),
         "stopped"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, None, false, false),
+        classify_runner_lifecycle_state(None, false, false, false, None, false, true),
+        "stopped"
+    );
+    assert_eq!(
+        classify_runner_lifecycle_state(None, false, false, false, None, false, false),
         "binary_missing"
     );
 

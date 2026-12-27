@@ -202,6 +202,29 @@ internal object PcSessionContextSupport {
         }
     }
 
+    fun sanitizeStoredToolResultForAccount(
+        msg: SecureConfigStore.StoredSessionMessage,
+        activeAccount: AgentHubAccountScope?,
+        toolCallNames: Map<String, String> = emptyMap(),
+    ): SanitizedToolResult {
+        if (!SessionStoreSupport.isToolRole(msg.role) || activeAccount == null) {
+            return SanitizedToolResult(msg.content, msg.isError, redacted = false)
+        }
+        val resolvedName = resolveStoredToolName(msg, toolCallNames)
+        if (isContextCheckpointToolName(resolvedName)) {
+            return sanitizeContextCheckpointContentForAccount(msg.content, msg.isError, activeAccount)
+        }
+        if (isToolMessageVisibleForAccount(msg, activeAccount, toolCallNames)) {
+            return SanitizedToolResult(msg.content, msg.isError, redacted = false)
+        }
+        return SanitizedToolResult(
+            content = redactedCrossAccountToolContent(resolvedName),
+            isError = true,
+            redacted = true,
+            fullyRedacted = true,
+        )
+    }
+
     fun visibleToolContentForAccount(
         msg: SecureConfigStore.StoredSessionMessage,
         activeAccount: AgentHubAccountScope?,

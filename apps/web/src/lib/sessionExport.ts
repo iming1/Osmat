@@ -9,7 +9,7 @@ import type {
   SessionTreeEntry,
   TodoChecklistItem,
 } from '@osmat/protocol';
-import { copyTextUniversal } from '../components/MarkdownCodeAndBlocks';
+import { copyTextUniversal } from '../utils/clipboardCopy';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { getSessionActiveBranchEntries, knownSessionEntryCount } from '../state/productSessionTree';
 import { isHydratedEntriesStale } from '../state/sessionPatchMerge';
