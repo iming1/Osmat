@@ -39,11 +39,12 @@ export function SessionExportMenu({
   const [open, setOpen] = useState(false);
 
   const closeMenu = useCallback(() => setOpen(false), []);
-  const { onKeyDown: handleMenuKeyDown, closeAndRestoreFocus } = useMenuPopoverKeyboard({
+  const { closeAndRestoreFocus, menuProps } = useMenuPopoverKeyboard({
     open,
     menuRef: popoverRef,
     triggerRef,
     onClose: closeMenu,
+    ariaLabel: t.exportMenuAria,
   });
 
   useEffect(() => {
@@ -85,10 +86,7 @@ export function SessionExportMenu({
         <div
           ref={popoverRef}
           className="session-menu-popover is-header-export"
-          role="menu"
-          tabIndex={-1}
-          aria-label={t.exportMenuAria}
-          onKeyDown={handleMenuKeyDown}
+          {...menuProps}
         >
           <button
             type="button"
@@ -153,17 +151,17 @@ export function RemoteSessionRowMenu({
   const [open, setOpen] = useState(false);
 
   const closeMenu = useCallback(() => setOpen(false), []);
-  const { onKeyDown: handleMenuKeyDown, closeAndRestoreFocus } = useMenuPopoverKeyboard({
-    open,
-    menuRef: popoverRef,
-    triggerRef,
-    onClose: closeMenu,
-  });
-
   const cleanTitle = title.trim();
   const triggerLabel = isEn
     ? (cleanTitle ? `More actions for ${cleanTitle}` : 'More session actions')
     : (cleanTitle ? `${cleanTitle} 的更多操作` : '更多会话操作');
+  const { closeAndRestoreFocus, menuProps } = useMenuPopoverKeyboard({
+    open,
+    menuRef: popoverRef,
+    triggerRef,
+    onClose: closeMenu,
+    ariaLabel: triggerLabel,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -204,9 +202,7 @@ export function RemoteSessionRowMenu({
         <div
           ref={popoverRef}
           className="session-menu-popover"
-          role="menu"
-          tabIndex={-1}
-          onKeyDown={handleMenuKeyDown}
+          {...menuProps}
           onClick={closeMenu}
         >
           <button
