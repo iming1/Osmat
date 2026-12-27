@@ -602,4 +602,79 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
     expect(writes).toHaveLength(1);
     expect(harness.setStateAfterUnmountCount).toBe(0);
   });
+
+  it('preserves all three disabled toggles across close and reopen on the same gateway', async () => {
+    const firstSave = createDeferred<boolean>();
+    const secondSave = createDeferred<boolean>();
+    const calls: AutoApproveSettings[] = [];
+    let persistedSettings: AutoApproveSettings = { ...allEnabled };
+    let activeStore: OsmatProductStore | null = null;
+
+    const updateSettings = vi.fn(async (patch: { autoApprove?: AutoApproveSettings }) => {
+      const snapshot = { ...patch.autoApprove! };
+      const idx = calls.length;
+      calls.push(snapshot);
+      const ok = idx === 0 ? await firstSave.promise : await secondSave.promise;
+      if (ok) {
+        persistedSettings = snapshot;
+        if (activeStore?.settings) {
+          activeStore.settings = { ...activeStore.settings, autoApprove: snapshot };
+        }
+      }
+      return ok;
+    });
+
+    const first = mountPopover(persistedSettings, updateSettings);
+    activeStore = first.store;
+    let firstTree = first.render();
+
+    findSwitchButton(firstTree, 'webAccess')?.props.onClick?.();
+    findSwitchButton(firstTree, 'mcpTools')?.props.onClick?.();
+    firstTree = first.render();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ ...allEnabled, webAccess: false, mcpTools: true, safeShellCommands: true });
+
+    unmountHarness(first.harness);
+
+    // Reopen before first save receipt arrives; store still has unbackfilled all-enabled settings.
+    expect(persistedSettings).toEqual(allEnabled);
+    const reopened = mountPopover(persistedSettings, updateSettings);
+    activeStore = reopened.store;
+    let reopenedTree = reopened.render();
+    expect(findSwitchButton(reopenedTree, 'webAccess')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(reopenedTree, 'mcpTools')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(reopenedTree, 'safeShellCommands')?.props['aria-checked']).toBe(true);
+
+    findSwitchButton(reopenedTree, 'safeShellCommands')?.props.onClick?.();
+    reopenedTree = reopened.render();
+    expect(findSwitchButton(reopenedTree, 'safeShellCommands')?.props['aria-checked']).toBe(false);
+    expect(calls).toHaveLength(1);
+
+    firstSave.resolve(true);
+    await flushMicrotasks();
+    reopenedTree = reopened.render();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual({
+      ...allEnabled,
+      webAccess: false,
+      mcpTools: false,
+      safeShellCommands: false,
+    });
+
+    secondSave.resolve(true);
+    await flushMicrotasks();
+    reopenedTree = reopened.render();
+
+    expect(persistedSettings).toEqual({
+      ...allEnabled,
+      webAccess: false,
+      mcpTools: false,
+      safeShellCommands: false,
+    });
+    expect(findSwitchButton(reopenedTree, 'webAccess')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(reopenedTree, 'mcpTools')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(reopenedTree, 'safeShellCommands')?.props['aria-checked']).toBe(false);
+    expect(first.harness.setStateAfterUnmountCount).toBe(0);
+  });
 });

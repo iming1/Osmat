@@ -294,6 +294,132 @@ function AutoApproveCategoryIcon({ category }: { category: AutoApproveCategory }
   }
 }
 
+interface QueuedAutoApproveSave {
+  snapshot: AutoApproveSettings;
+  scopeGuard: GatewayScopeGuard;
+}
+
+interface AutoApproveSaveCoordinator {
+  persisted: AutoApproveSettings;
+  draft: AutoApproveSettings;
+  activeSave: { scopeGuard: GatewayScopeGuard; runId: number } | null;
+  pendingSave: QueuedAutoApproveSave | null;
+  runSeq: number;
+  listeners: Set<(draft: AutoApproveSettings) => void>;
+}
+
+const autoApproveCoordinators = new WeakMap<
+  OsmatProductStore['updateSettings'],
+  AutoApproveSaveCoordinator
+>();
+
+function getAutoApproveCoordinator(
+  updateSettings: OsmatProductStore['updateSettings'],
+  initialPersisted: AutoApproveSettings,
+): AutoApproveSaveCoordinator {
+  const existing = typeof updateSettings === 'function' ? autoApproveCoordinators.get(updateSettings) : undefined;
+  if (existing) return existing;
+  const coordinator: AutoApproveSaveCoordinator = {
+    persisted: initialPersisted,
+    draft: initialPersisted,
+    activeSave: null,
+    pendingSave: null,
+    runSeq: 0,
+    listeners: new Set(),
+  };
+  if (typeof updateSettings === 'function') {
+    autoApproveCoordinators.set(updateSettings, coordinator);
+  }
+  return coordinator;
+}
+
+function hasCurrentAutoApproveSave(coordinator: AutoApproveSaveCoordinator): boolean {
+  return (
+    Boolean(coordinator.activeSave?.scopeGuard.isCurrent()) ||
+    Boolean(coordinator.pendingSave?.scopeGuard.isCurrent())
+  );
+}
+
+function readAutoApproveDraft(
+  coordinator: AutoApproveSaveCoordinator,
+  persisted: AutoApproveSettings,
+): AutoApproveSettings {
+  return hasCurrentAutoApproveSave(coordinator) ? coordinator.draft : persisted;
+}
+
+function notifyAutoApproveListeners(coordinator: AutoApproveSaveCoordinator): void {
+  const next = coordinator.draft;
+  for (const listener of coordinator.listeners) listener(next);
+}
+
+function dropStaleAutoApproveSaves(coordinator: AutoApproveSaveCoordinator): void {
+  if (coordinator.pendingSave && !coordinator.pendingSave.scopeGuard.isCurrent()) {
+    coordinator.pendingSave = null;
+  }
+  if (coordinator.activeSave && !coordinator.activeSave.scopeGuard.isCurrent()) {
+    coordinator.activeSave = null;
+  }
+}
+
+function syncAutoApprovePersisted(
+  coordinator: AutoApproveSaveCoordinator,
+  nextPersisted: AutoApproveSettings,
+): AutoApproveSettings | null {
+  coordinator.persisted = nextPersisted;
+  dropStaleAutoApproveSaves(coordinator);
+  if (!coordinator.activeSave && !coordinator.pendingSave) {
+    coordinator.draft = nextPersisted;
+    return nextPersisted;
+  }
+  return null;
+}
+
+async function flushAutoApproveSaves(
+  coordinator: AutoApproveSaveCoordinator,
+  updateSettings: OsmatProductStore['updateSettings'],
+): Promise<void> {
+  if (coordinator.activeSave?.scopeGuard.isCurrent()) return;
+  while (coordinator.pendingSave) {
+    const nextSave = coordinator.pendingSave;
+    coordinator.pendingSave = null;
+    if (!nextSave.scopeGuard.isCurrent()) {
+      if (!coordinator.pendingSave && !coordinator.activeSave?.scopeGuard.isCurrent()) {
+        coordinator.draft = coordinator.persisted;
+        notifyAutoApproveListeners(coordinator);
+      }
+      continue;
+    }
+    const runId = ++coordinator.runSeq;
+    coordinator.activeSave = { scopeGuard: nextSave.scopeGuard, runId };
+    let saved = false;
+    try {
+      saved = await updateSettings({ autoApprove: nextSave.snapshot });
+    } catch {
+      saved = false;
+    }
+    if (coordinator.activeSave?.runId !== runId) {
+      return;
+    }
+    coordinator.activeSave = null;
+    if (!nextSave.scopeGuard.isCurrent()) {
+      dropStaleAutoApproveSaves(coordinator);
+      if (!coordinator.pendingSave) {
+        coordinator.draft = coordinator.persisted;
+        notifyAutoApproveListeners(coordinator);
+      }
+      continue;
+    }
+    if (saved) {
+      coordinator.persisted = nextSave.snapshot;
+      continue;
+    }
+    if (!coordinator.pendingSave) {
+      coordinator.draft = coordinator.persisted;
+      notifyAutoApproveListeners(coordinator);
+    }
+  }
+}
+
 export function ComposerPermissionPopover({
   store,
   isMobile,
@@ -312,33 +438,29 @@ export function ComposerPermissionPopover({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const permission = localComposerPermission(store.harnessMode);
   const persistedAutoApprove = normalizeAutoApproveSettings(store.settings?.autoApprove);
-  const [autoApproveDraft, setAutoApproveDraft] = useState<AutoApproveSettings>(persistedAutoApprove);
-  const mountedRef = useRef(true);
-  const persistedAutoApproveRef = useRef<AutoApproveSettings>(persistedAutoApprove);
-  const autoApproveDraftRef = useRef<AutoApproveSettings>(persistedAutoApprove);
-  const savingRef = useRef(false);
-  const activeSaveScopeGuardRef = useRef<GatewayScopeGuard | null>(null);
-  const pendingSaveRef = useRef<{ snapshot: AutoApproveSettings; scopeGuard: GatewayScopeGuard } | null>(null);
+  const coordinator = getAutoApproveCoordinator(store.updateSettings, persistedAutoApprove);
+  const [autoApproveDraft, setAutoApproveDraft] = useState<AutoApproveSettings>(() =>
+    readAutoApproveDraft(coordinator, persistedAutoApprove),
+  );
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
+    let active = true;
+    const listener = (nextDraft: AutoApproveSettings) => {
+      if (active) setAutoApproveDraft(nextDraft);
     };
-  }, []);
+    coordinator.listeners.add(listener);
+    return () => {
+      active = false;
+      coordinator.listeners.delete(listener);
+    };
+  }, [coordinator]);
   useEffect(() => {
     const nextPersisted = normalizeAutoApproveSettings(store.settings?.autoApprove);
-    persistedAutoApproveRef.current = nextPersisted;
-    if (pendingSaveRef.current && !pendingSaveRef.current.scopeGuard.isCurrent()) {
-      pendingSaveRef.current = null;
-    }
-    const hasCurrentSave =
-      (savingRef.current && Boolean(activeSaveScopeGuardRef.current?.isCurrent())) ||
-      Boolean(pendingSaveRef.current);
-    if (!hasCurrentSave) {
-      autoApproveDraftRef.current = nextPersisted;
-      setAutoApproveDraft(nextPersisted);
+    const syncedDraft = syncAutoApprovePersisted(coordinator, nextPersisted);
+    if (syncedDraft) {
+      setAutoApproveDraft(syncedDraft);
     }
   }, [
+    coordinator,
     store.gatewayBaseUrl,
     store.settings?.autoApprove?.readOnlyFiles,
     store.settings?.autoApprove?.workspaceEdits,
@@ -360,66 +482,22 @@ export function ComposerPermissionPopover({
 
   if (typeof document === 'undefined') return null;
 
-  const flushAutoApproveSaves = async () => {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    try {
-      while (pendingSaveRef.current) {
-        const nextSave = pendingSaveRef.current;
-        pendingSaveRef.current = null;
-        if (!nextSave.scopeGuard.isCurrent()) {
-          if (mountedRef.current) {
-            const persisted = persistedAutoApproveRef.current;
-            autoApproveDraftRef.current = persisted;
-            setAutoApproveDraft(persisted);
-          }
-          continue;
-        }
-        activeSaveScopeGuardRef.current = nextSave.scopeGuard;
-        let saved = false;
-        try {
-          saved = await store.updateSettings({ autoApprove: nextSave.snapshot });
-        } catch {
-          saved = false;
-        } finally {
-          activeSaveScopeGuardRef.current = null;
-        }
-        if (!nextSave.scopeGuard.isCurrent()) {
-          if (!pendingSaveRef.current && mountedRef.current) {
-            const persisted = persistedAutoApproveRef.current;
-            autoApproveDraftRef.current = persisted;
-            setAutoApproveDraft(persisted);
-          }
-          continue;
-        }
-        if (saved) {
-          persistedAutoApproveRef.current = nextSave.snapshot;
-          continue;
-        }
-        if (!pendingSaveRef.current && mountedRef.current) {
-          const rollback = persistedAutoApproveRef.current;
-          autoApproveDraftRef.current = rollback;
-          setAutoApproveDraft(rollback);
-        }
-      }
-    } finally {
-      activeSaveScopeGuardRef.current = null;
-      savingRef.current = false;
-    }
-  };
-
   const handleToggleCategory = (category: AutoApproveCategory) => {
+    dropStaleAutoApproveSaves(coordinator);
+    if (!coordinator.activeSave && !coordinator.pendingSave) {
+      coordinator.draft = coordinator.persisted;
+    }
     const next: AutoApproveSettings = {
-      ...autoApproveDraftRef.current,
-      [category]: !autoApproveDraftRef.current[category],
+      ...coordinator.draft,
+      [category]: !coordinator.draft[category],
     };
-    autoApproveDraftRef.current = next;
-    setAutoApproveDraft(next);
-    pendingSaveRef.current = {
+    coordinator.draft = next;
+    notifyAutoApproveListeners(coordinator);
+    coordinator.pendingSave = {
       snapshot: next,
       scopeGuard: captureGatewayScopeGuard(),
     };
-    void flushAutoApproveSaves();
+    void flushAutoApproveSaves(coordinator, store.updateSettings);
   };
 
   return createPortal(
