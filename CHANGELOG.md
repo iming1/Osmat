@@ -55,6 +55,8 @@
 
 - 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
 
+- 将 Swarm 协同/子代理面板（`AgentHubSwarmPanel` 的 `.ah-swarm-body` 与 `.ah-swarm-board-list`）、文件/远端本地网页弹窗路径与地址框（`MarkdownFileLink`、`RemotePageDialog`，保留 `dir="ltr"`）以及远端/原生审批详情区（`AgentHubApprovalCard`、`ComposerAuxiliaryBars` 的 `.approval-details`）共 7 处受限滚动容器统一迁移至 `ScrollableCodeRegion`（`as="div"`），补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并扩展双语无障碍回归测试。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。
