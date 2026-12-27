@@ -122,6 +122,7 @@
 - Android 独立模式重试、换模型重答和编辑重发时，从问题之前创建新会话分支。原会话保留完整历史，单轮换模型只记录本次回答使用的模型。
 - 修复侧栏批量选择在实时排序刷新后丢失超页已选项及删除确认弹窗计数漂移问题：从完整筛选池 `model.items` 解析批量选中项（保留"全选当前"已勾选的跨页项、清空时彻底清零），打开删除确认弹窗时冻结目标快照与本机/远端计数，删除执行期间锁定 `批量`/`完成` 切换并阻止关闭弹窗，工作区或账号作用域切换时安全清理在途删除状态。
 - 工作树槽位路径查找与默认工作区授权统一使用原生 `realpath` 规范化比较，修复符号链接目录或 Windows 短路径下槽位失配、403 `workspace_not_registered` 与 `INVALID_WORKTREE_SLOT` 误报。
+- 分支提示词缓存在轮次开始时改为写时复制（Copy-on-Write）拆槽：命中缓存直接复用，未命中且当前槽位已存在祖先快照时先分离到新用户节点再编译，避免分叉或 `persistModel: false` 换模型重答覆盖祖先槽位与 `lastPrefixHashes`；同时将 `decision.executionPlane` 纳入提示词配置哈希并在 `snapshotFrozenRuntime` 中刷新执行面，避免切换 `pc-cli-only` 后命中过期的 `workstation-remote` 缓存。
 - 运行中追加的消息按 ID 等待 Hub 或 Android 的消费回执。任务结束仍未确认时，消息和附件留在当前页面的暂停队列，可手动发送或取消。
 - 配置备份恢复预览增加单调序号与 `AbortController` 取消保护：切换恢复策略、重新选择文件、取消或卸载组件时中止并丢弃过期干跑响应（不误闪校验失败横幅），仅当预览模式与当前恢复策略一致且无进行中预览时允许确认恢复，执行恢复期间锁定策略切换。
 - 修复移动端窄屏（`<= 700px`）下 `CommandPaletteModal`、`KeyboardShortcutsModal` 与 `CheckpointsModal` 未全宽贴底且未跟随软键盘可视视口定位的问题：在 `apps/web/src/styles/product-v2.css` 将桌面变体选择器降权为 `dialog.v2-dialog:where(.checkpoints-dialog/.cmdk-dialog/.shortcuts-dialog)`（保持 `(0,1,1)` 权重、零新增 `!important`），移动端 `dialog.v2-dialog` 改用 `calc(0.9 * var(--vvh, calc(100dvh / var(--osmat-css-zoom, 1))))` 限高并以 `margin: auto 0 var(--vv-bottom-inset, 0px)` 对齐 `visualViewport` 底边，同时在 `useMobileGesturesAndViewport.ts` 同步计算 `--vv-bottom-inset` 并监听 `visualViewport.scroll`，覆盖 Chrome Android `resizes-visual` 模式，同步补充回归测试。
