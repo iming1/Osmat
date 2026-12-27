@@ -344,6 +344,31 @@ describe('AgentHub remote-core forward contract', () => {
     expect(endsUnknownSession({ id: '10', event: 'remote', data: '"receipt"' }, 'r1')).toBe(false);
   });
 
+  it('reconciles raw unescaped and JSON-escaped turn/completed or receipt frames without session ID while ignoring other sessions', () => {
+    const rawSessionless = [
+      '{"cursor":11,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn/completed"}}}',
+      '{"cursor":12,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn\\/completed"}}}',
+      '{"cursor":13,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn\\u002fcompleted"}}}',
+      '{"cursor":14,"runner_id":"r1","payload":{"type":"\\u0072eceipt","receipt":{"client_cmd_id":"c5","status":"completed"}}}',
+    ];
+    for (const data of rawSessionless) {
+      const batch = parseDirectSseBatch([{ id: '11', event: 'remote', data }], 'r1', 'hub-1');
+      expect(batch.relevant).toBe(true);
+      expect(batch.needsDetailReconcile).toBe(true);
+    }
+    const rawOtherSession = [
+      '{"cursor":15,"runner_id":"r1","payload":{"type":"event","hub_session_id":"hub-other","event":{"kind":"turn/completed"}}}',
+      '{"cursor":16,"runner_id":"r1","payload":{"type":"event","hub_session_id":"hub-other","event":{"kind":"turn\\/completed"}}}',
+      '{"cursor":17,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn\\u002fcompleted","binding":{"hub_session_id":"hub-other"}}}}',
+      '{"cursor":18,"runner_id":"r1","payload":{"type":"\\u0072eceipt","receipt":{"hub_session_id":"hub-other","client_cmd_id":"c6"}}}',
+    ];
+    for (const data of rawOtherSession) {
+      const batch = parseDirectSseBatch([{ id: '15', event: 'remote', data }], 'r1', 'hub-1');
+      expect(batch.relevant).toBe(false);
+      expect(batch.needsDetailReconcile).toBe(false);
+    }
+  });
+
   it('handles history/snapshot_updated via parseDirectSseBatch, extractReadyRunnerIds, title hot-updates, and v2.8.61 errors', () => {
     const batch = parseDirectSseBatch(
       [

@@ -21,7 +21,13 @@ function hasNonEmptySessionId(value: unknown): boolean {
 }
 
 export function endsUnknownSession(frame: StreamFrame, runnerId: string): boolean {
-  if (!frame.data.includes('"turn/completed"') && !frame.data.includes('"receipt"')) return false;
+  if (
+    !frame.data.includes('\\') &&
+    !frame.data.includes('"turn/completed"') &&
+    !frame.data.includes('"receipt"')
+  ) {
+    return false;
+  }
   try {
     const parsed = JSON.parse(frame.data) as {
       runner_id?: unknown;
