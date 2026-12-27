@@ -13,7 +13,6 @@
 - 新增受控脱敏诊断快照端点 `GET /v1/diagnostics/bundle`（`osmat.diagnostics.v1`，`Cache-Control: no-store`）与系统设置页 `SettingsDiagnosticsCard`（支持一键导出合并客户端信息的 JSON 诊断包与复制纯文本摘要）；内置运行时版本、服务商与本地 MCP 只读健康摘要、桌面 Runner 与宿主驱动诚实可空状态、上限 200 条/512 字符的结构化内存错误环形缓冲区，并对密钥、令牌、Cookie、PEM 私钥、私网 IPv4、Tailscale CGNAT（`100.64.0.0/10`）及本机用户目录前缀执行强制脱敏。
 - 服务端新增 Magpie 插件适配器边界 `apps/server/src/magpie-plugin-adapter.ts`（`MagpiePluginAdapter` 与内置适配器 `createBuiltinMagpiePluginAdapter`），并在 `apps/server/src/index.ts` 组合根向 `routes-product*`、`routes-agenthub-v3`、`routes-v2`、`routes-workspace-dreams`、`routes-config-backup` 与 `local-integrations` 统一注入适配器接口；同步补充三项切换门禁清单（`MAGPIE_CUTOVER_GATE_CHECKLIST`）及可复用的四生命周期状态兼容契约测试套件 `apps/server/test/magpie-plugin-adapter-parity.test.ts`（未安装、旧配置迁移、运行中禁用、重装与 `:3425` 只读/同源凭据隔离守卫），内置 Magpie 实现待上游 A1/A2/A3 与 P2 合并并通过全部门禁后再切换移除。
 - 新增独立真实浏览器 CDP 插件生命周期冒烟脚本 `scripts/smoke-plugin-migration.mjs`（接入 `npm run smoke:plugin-migration`，不改动 `scripts/smoke-viewport.mjs` 及生产 Web/Server 代码）：启动隔离的本地只读 `:3425` 风格 Magpie 模拟服务与已构建的 `@osmat/server` + `@osmat/web/dist`，在 Headless Chrome 中端到端验证禁用态冷启动、经设置页启用并展示真实配额与模型目录（零 `:3430` 请求）、禁用后无白屏/零报错回退 Local Chat、非 Magpie 交互连续性，以及整页刷新后插件禁用态与非 Magpie 偏好持久化。
-- 新增本机会话 USD 费用纯估算器（`usageCost.ts`）与内存级会话累计统计，在输入框上下文浮层与设置页本机用量中以等宽数字诚实展示本轮与当前会话预估费用，未定价或未上报用量的模型不伪造 `$0.00` 而显示 `--` 或省略。
 
 ### 性能优化
 
