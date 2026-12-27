@@ -11,6 +11,7 @@ import {
   projectActiveBranchEntries,
   resolveBranchParentIdForEntry,
   resolveBranchTodos,
+  truncateSessionTreeEntries,
   type SessionTreeEntry,
 } from '../src/index.js';
 
@@ -237,5 +238,55 @@ describe('session-tree legacy flat branch helpers', () => {
     expect(resolveBranchTodos(normalized, 'a2')).toEqual([
       { id: 'old-1', title: 'Old flat task', status: 'in_progress' },
     ]);
+  });
+
+  it('truncateSessionTreeEntries normalizes leading legacy flat prefixes for beforeEntryId and afterEntryId', () => {
+    const mixed: SessionTreeEntry[] = [
+      mk('e0', null, 'user', 'Legacy turn 1'),
+      mk('e1', null, 'assistant', 'Legacy reply 1'),
+      mk('e2', 'e1', 'user', 'Tree-linked turn 2'),
+      mk('e3', 'e2', 'assistant', 'Tree-linked reply 2'),
+    ];
+
+    // beforeEntryId at flat-prefix root removes the entire chain cleanly
+    const beforeRoot = truncateSessionTreeEntries(mixed, { beforeEntryId: 'e0' });
+    expect(beforeRoot).toEqual({ entries: [], activeLeafId: null });
+
+    // afterEntryId at flat-prefix root removes all flat + tree-linked descendants
+    const afterRoot = truncateSessionTreeEntries(mixed, { afterEntryId: 'e0' });
+    expect(afterRoot?.entries.map((e) => e.id)).toEqual(['e0']);
+    expect(afterRoot?.activeLeafId).toBe('e0');
+
+    // beforeEntryId inside flat prefix keeps predecessor and sets activeLeafId to e0
+    const beforeE1 = truncateSessionTreeEntries(mixed, { beforeEntryId: 'e1' });
+    expect(beforeE1?.entries.map((e) => e.id)).toEqual(['e0']);
+    expect(beforeE1?.activeLeafId).toBe('e0');
+    expect(projectActiveBranchEntries(beforeE1!.entries, beforeE1!.activeLeafId).map((e) => e.id)).toEqual(['e0']);
+
+    // Mid-session fork preserves unrelated sibling branch when truncating inside legacy flat prefix
+    const mixedFork: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Turn 1'),
+      mk('a1', null, 'assistant', 'Reply 1'),
+      mk('u2', null, 'user', 'Turn 2 original'),
+      mk('a2', null, 'assistant', 'Reply 2 original'),
+      mk('u2b', 'a1', 'user', 'Turn 2 edited'),
+      mk('a2b', 'u2b', 'assistant', 'Reply 2 edited'),
+    ];
+    const beforeU2 = truncateSessionTreeEntries(mixedFork, { beforeEntryId: 'u2' });
+    expect(beforeU2?.entries.map((e) => e.id)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
+    expect(beforeU2?.activeLeafId).toBe('a1');
+
+    const afterU2 = truncateSessionTreeEntries(mixedFork, { afterEntryId: 'u2' });
+    expect(afterU2?.entries.map((e) => e.id)).toEqual(['u1', 'a1', 'u2', 'u2b', 'a2b']);
+    expect(afterU2?.activeLeafId).toBe('u2');
+
+    // Pure flat sessions and numeric keepCount remain backward compatible
+    const pureFlatBefore = truncateSessionTreeEntries(legacyFlat, { beforeEntryId: 'u2' });
+    expect(pureFlatBefore?.entries.map((e) => e.id)).toEqual(['u1', 'a1']);
+    expect(pureFlatBefore?.activeLeafId).toBe('a1');
+
+    const keepTwo = truncateSessionTreeEntries(mixed, { keepCount: 2 });
+    expect(keepTwo?.entries.map((e) => e.id)).toEqual(['e0', 'e1']);
+    expect(keepTwo?.activeLeafId).toBe('e1');
   });
 });

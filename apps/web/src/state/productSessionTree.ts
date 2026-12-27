@@ -4,6 +4,7 @@
  * Author: Tanner
  */
 import {
+  normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
   type PersistentChatSession,
@@ -104,9 +105,10 @@ export function buildSiblingBranchIndex(
   if (entries.length < 2 || (!entries.some(entry => entry.parentId) && entries.some(entry => entry.kind !== 'user'))) {
     return index;
   }
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const lastChild = new Map<string, string>();
   const groups = new Map<string, string[]>();
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     if (entry.parentId) lastChild.set(entry.parentId, entry.id);
     if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
     const key = `${entry.kind}:${entry.parentId ?? ''}`;
@@ -170,8 +172,9 @@ export function resolveLeafIdContainingEntry(
   if (activeBranch.some((e) => e.id === target)) {
     return { found: true, onActiveBranch: true, targetLeafId: null };
   }
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const lastChild = new Map<string, string>();
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     if (entry.parentId) lastChild.set(entry.parentId, entry.id);
   }
   let current = target;
