@@ -710,6 +710,7 @@ export class ProductStore {
     return {
       ...this.settings,
       sidebarPages: [...this.settings.sidebarPages],
+      ...(this.settings.sessionGroups ? { sessionGroups: this.settings.sessionGroups.map((group) => ({ ...group })) } : {}),
       ...(this.settings.modelProfiles ? { modelProfiles: this.settings.modelProfiles.map((p) => ({ ...p })) } : {}),
       ...(this.settings.promptSnippets ? { promptSnippets: this.settings.promptSnippets.map((s) => ({ ...s, agentIds: [...s.agentIds] })) } : {}),
     };

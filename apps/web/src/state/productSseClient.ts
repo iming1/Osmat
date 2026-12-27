@@ -76,7 +76,7 @@ export const DEFAULT_PRODUCT_SETTINGS: ProductSettingsState = {
   hasUpstreamApiKey: false, upstreamApiKeyMasked: '', modelProfiles: [], activeModelProfileId: '',
   sidebarPages: ['chat', 'terminal', 'prompts', 'devices'],
   smartPcActiveMute: true, fcmEnabled: true, notificationsEnabled: true,
-  autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS }, promptSnippets: [],
+  autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS }, promptSnippets: [], sessionGroups: [],
 };
 
 export type NormalizedRunStreamEvent = (

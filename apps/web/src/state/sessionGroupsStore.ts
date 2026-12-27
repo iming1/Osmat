@@ -1,9 +1,7 @@
 /**
  * Account-scoped client mirror for remote AgentHub session group assignments
  * and per-device collapsed sidebar folder state (`sessionGroupsStore.ts`).
- * Modeled on `archivedSessionsStore.ts`: never alters remote workstation files,
- * never treats business 404 (`session_not_found`/`device_not_found`/`runner_not_found`)
- * as an unsupported gateway, and clears cached tenant state on account/workspace switch or logout.
+ * Never alters remote workstation files. Clears cached tenant state on account/workspace switch or logout.
  * Author: Tanner
  */
 import { useCallback, useEffect, useState } from 'react';
@@ -20,9 +18,6 @@ const LAST_SCOPE_KEY = `${LEGACY_KEY}.scope`;
 const COLLAPSED_GROUPS_KEY = 'osmat.collapsedSessionGroups.v1';
 const MAX_STORED_ASSIGNMENTS = 4000;
 
-const BUSINESS_NOT_FOUND_RE = /(?:^|_)(?:session|device|runner)_not_found$/i;
-const UNSUPPORTED_CODE_RE = /^(?:HTTP_(?:404|405|501)|not_found|route_not_found|method_not_allowed|not_implemented|unsupported|unsupported_endpoint|capability_unsupported)$/i;
-
 export type RemoteGroupAssignments = Readonly<Record<string, string>>;
 
 function readScopedKey(): string {
@@ -36,35 +31,6 @@ function normalizeGatewayOrigin(origin?: string): string {
 
 function deriveScopedSuffix(origin: string, account: string): string {
   return `scope-${computeDeterministicPrefixHash(JSON.stringify([origin, account]))}`;
-}
-
-function extractErrorCodes(error: unknown): { status?: number; codes: string[] } {
-  if (!error || typeof error !== 'object') return { codes: [] };
-  const err = error as { status?: unknown; code?: unknown; message?: unknown; payload?: unknown };
-  const status = typeof err.status === 'number' ? err.status : undefined;
-  const codes: string[] = [];
-  const push = (value: unknown) => {
-    if (typeof value === 'string' && value.trim()) codes.push(value.trim());
-  };
-  push(err.code);
-  push(err.message);
-  if (err.payload && typeof err.payload === 'object') {
-    const payload = err.payload as { code?: unknown; error?: unknown };
-    push(payload.code);
-    push(payload.error);
-  }
-  return { status, codes };
-}
-
-/**
- * Business 404s (`session_not_found`, `device_not_found`, `runner_not_found`) are
- * resource-level misses and must NEVER be treated as an unsupported gateway endpoint.
- */
-export function isUnsupportedGroupGatewayError(error: unknown): boolean {
-  const { status, codes } = extractErrorCodes(error);
-  if (codes.some((code) => BUSINESS_NOT_FOUND_RE.test(code))) return false;
-  if (status === 404 || status === 405 || status === 501) return true;
-  return codes.some((code) => UNSUPPORTED_CODE_RE.test(code));
 }
 
 let storageKey = readScopedKey();
@@ -191,7 +157,8 @@ export function syncRemoteGroupScope(
   const nextOrigin = normalizeGatewayOrigin(gatewayOrigin);
   const nextAccount = accountScope?.trim() ?? '';
   const trimmedScope = explicitScope?.trim() ?? '';
-  const resolvedScope = trimmedScope || (nextOrigin || nextAccount ? deriveScopedSuffix(nextOrigin, nextAccount) : '');
+  const account = nextAccount || trimmedScope;
+  const resolvedScope = nextOrigin || account ? deriveScopedSuffix(nextOrigin, account) : '';
   if (!resolvedScope) {
     disconnectRemoteGroupScope();
     return;

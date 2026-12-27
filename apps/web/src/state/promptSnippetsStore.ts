@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { normalizePromptSnippets, type PromptSnippet } from '@osmat/protocol';
+import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { LS_PRODUCT_KEYS, readLocalJson } from './productAndroidBridge';
 
 type SnippetsListener = (snippets: PromptSnippet[]) => void;
@@ -27,16 +28,12 @@ export function notifyPromptSnippetsChanged(snippets?: readonly PromptSnippet[])
   }
 }
 
-export function usePromptSnippets(override?: readonly PromptSnippet[]): PromptSnippet[] {
-  const [snippets, setSnippets] = useState<PromptSnippet[]>(() =>
-    override ? normalizePromptSnippets(override) : (latestSnippetsCache ?? readSnippetsFromStorage()),
-  );
+registerPlatformTenantCacheResetHook(() => notifyPromptSnippetsChanged([]));
+
+export function usePromptSnippets(): PromptSnippet[] {
+  const [snippets, setSnippets] = useState<PromptSnippet[]>(() => latestSnippetsCache ?? readSnippetsFromStorage());
 
   useEffect(() => {
-    if (override) {
-      setSnippets(normalizePromptSnippets(override));
-      return;
-    }
     setSnippets(latestSnippetsCache ?? readSnippetsFromStorage());
     const onUpdate: SnippetsListener = (next) => setSnippets(next);
     listeners.add(onUpdate);
@@ -52,7 +49,7 @@ export function usePromptSnippets(override?: readonly PromptSnippet[]): PromptSn
       listeners.delete(onUpdate);
       window.removeEventListener('storage', onStorage);
     };
-  }, [override]);
+  }, []);
 
   return snippets;
 }

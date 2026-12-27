@@ -5,7 +5,6 @@ import {
   clearRemoteGroupAssignmentsForGroup,
   getActiveRemoteGroupScope,
   getRemoteSessionGroupId,
-  isUnsupportedGroupGatewayError,
   readCollapsedSessionGroups,
   readRemoteSessionGroupAssignments,
   removeCollapsedSessionGroup,
@@ -72,14 +71,14 @@ describe('sessionGroupsStore', () => {
     expect(getRemoteSessionGroupId(ref, readRemoteSessionGroupAssignments())).toBeNull();
   });
 
-  it('never treats business 404 (session_not_found / device_not_found / runner_not_found) as unsupported gateway', () => {
-    expect(isUnsupportedGroupGatewayError({ status: 404, code: 'session_not_found' })).toBe(false);
-    expect(isUnsupportedGroupGatewayError({ status: 404, payload: { error: 'device_not_found' } })).toBe(false);
-    expect(isUnsupportedGroupGatewayError({ status: 404, payload: { code: 'runner_not_found' } })).toBe(false);
-
-    expect(isUnsupportedGroupGatewayError({ status: 404, code: 'route_not_found' })).toBe(true);
-    expect(isUnsupportedGroupGatewayError({ status: 405 })).toBe(true);
-    expect(isUnsupportedGroupGatewayError({ status: 501 })).toBe(true);
+  it('keeps mappings when a partial snapshot omits archives and isolates matching archive IDs on other gateways', () => {
+    const ref = { runnerId: 'r1', hubSessionId: 'h1' };
+    syncRemoteGroupScope('archive', 'https://a.example.com', 'alice');
+    assignRemoteSessionsToGroup([ref], 'grp_alice');
+    syncRemoteGroupScope(undefined, 'https://a.example.com', 'alice');
+    expect(getRemoteSessionGroupId(ref, readRemoteSessionGroupAssignments())).toBe('grp_alice');
+    syncRemoteGroupScope('archive', 'https://b.example.com', 'alice');
+    expect(getRemoteSessionGroupId(ref, readRemoteSessionGroupAssignments())).toBeNull();
   });
 
   it('persists collapsed folder state per device', () => {

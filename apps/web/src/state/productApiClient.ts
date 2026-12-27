@@ -167,6 +167,11 @@ let bootstrapInFlight: Promise<ProductBootstrapPayload> | null = null;
 let bootstrapInFlightScope = '';
 let bootstrapInFlightEpoch = -1;
 
+function persistProductSettings(settings: ProductSettingsState): void {
+  writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(settings));
+  notifyPromptSnippetsChanged(settings.promptSnippets);
+}
+
 export function fetchProductBootstrap(): Promise<ProductBootstrapPayload> {
   const scope = resolveBootstrapSwrScopeKey();
   const epoch = getBootstrapSwrScopeEpoch();
@@ -195,13 +200,12 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
       setActiveConnectionInfo({ mode: 'platform-gateway', hubOrigin: '', androidOrigin: null });
     }
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const localSnippets =
-      normalizeProductSettings(readLocalJson<Record<string, unknown> | null>(LS_PRODUCT_KEYS.settings, null)).promptSnippets ?? [];
-    if (isScopeCurrent()) notifyPromptSnippetsChanged(localSnippets);
+    const { promptSnippets, sessionGroups } = normalizeProductSettings(null);
+    if (isScopeCurrent()) notifyPromptSnippetsChanged(promptSnippets);
     return buildPlatformGatewayBootstrap({
       serverVersion: clientVersion,
       origin,
-      settings: { ...DEFAULT_PRODUCT_SETTINGS, promptSnippets: localSnippets },
+      settings: { ...DEFAULT_PRODUCT_SETTINGS, promptSnippets, sessionGroups },
       memory: EMPTY_DECLARATIVE_MEMORY,
       hostCapabilities: DEFAULT_HOST_CAPABILITIES,
       agents: DEFAULT_BUILTIN_AGENTS,
@@ -254,8 +258,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
         if (isScopeCurrent()) {
           setActiveConnectionInfo({ mode: 'android-standalone', hubOrigin: origin, androidOrigin: origin });
           clearStandaloneMemoryStorage();
-          writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(settings));
-          notifyPromptSnippetsChanged(settings.promptSnippets);
+          persistProductSettings(settings);
           if (rawList) writeCachedProductBootstrap(androidPayload, requestScope, requestEpoch);
         }
         return androidPayload;
@@ -283,7 +286,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
       const hostCapabilities: ProductHostCapabilities = androidStatus
         ? { ...baseCaps, ...(androidStatus.shizuku ? { shizuku: androidStatus.shizuku as NativeShizukuLiveStatus } : {}), ...(androidStatus.termux ? { termux: androidStatus.termux as NativeTermuxLiveStatus } : {}) }
         : baseCaps;
-      const settings = normalizeProductSettings(res.data.settings as Record<string, unknown>);
+      const settings = normalizeProductSettings({ sessionGroups: [], promptSnippets: [], ...res.data.settings as Record<string, unknown> });
       const discoveryObj = (res.data.magpieDiscovery as { fallbackUsed?: boolean; errorCode?: string } | undefined) ?? {};
       const rawModels = Array.isArray(res.data.models) && !discoveryObj.fallbackUsed
         ? (res.data.models as ModelDescriptor[])
@@ -312,8 +315,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
       if (isScopeCurrent()) {
         setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: origin, androidOrigin: onAndroid ? '' : null });
         clearStandaloneMemoryStorage();
-        writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(settings));
-        notifyPromptSnippetsChanged(settings.promptSnippets);
+        persistProductSettings(settings);
         writeCachedProductBootstrap(hubPayload, requestScope, requestEpoch);
       }
       return hubPayload;
@@ -333,6 +335,7 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
   ]);
   if (isScopeCurrent()) {
     resetActiveConnectionInfo();
+    notifyPromptSnippetsChanged(offlineSettings.promptSnippets);
   }
   return {
     serverVersion: '',
@@ -446,7 +449,7 @@ export async function updateProductSettings(
     const res = await fetchJson(resolveHubApiUrl('/v1/product/settings'), jsonPost('PATCH', serverPayload));
     if (res.ok && res.data?.settings) {
       const synced = normalizeProductSettings(res.data.settings as Record<string, unknown>);
-      if (canPersist()) { writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(synced)); notifyPromptSnippetsChanged(synced.promptSnippets); }
+      if (canPersist()) persistProductSettings(synced);
       return { ok: true, settings: synced };
     }
     return { ok: false, settings: base, error: String(res.data?.message ?? res.data?.error ?? '保存设置失败') };
@@ -466,13 +469,13 @@ export async function updateProductSettings(
         upstreamApiKey: '',
         agentHubToken: '',
       });
-      if (canPersist()) { writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(synced)); notifyPromptSnippetsChanged(synced.promptSnippets); }
+      if (canPersist()) persistProductSettings(synced);
       return { ok: true, settings: synced };
     }
     return { ok: false, settings: base, error: String(res.data?.message ?? res.data?.error ?? '保存手机配置失败') };
   }
 
-  if (canPersist()) { writeLocalJson(LS_PRODUCT_KEYS.settings, sanitizeSettingsForStorage(nextLocal)); notifyPromptSnippetsChanged(nextLocal.promptSnippets); }
+  if (canPersist()) persistProductSettings(nextLocal);
   return { ok: true, settings: nextLocal };
 }
 

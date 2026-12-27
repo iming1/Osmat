@@ -5,12 +5,13 @@
 ## [Unreleased]
 
 ### 新增
-- 新增项目与全局规则管理能力：服务端提供 `/v1/rules`（`GET`/`POST`/`PATCH`/`DELETE`）扫描 `~/.Osmat/rules/*.md`、工作区根目录（`AGENTS.md`/`AGENT.md`/`CLAUDE.md`）与 `.Osmat/rules/*.md`，严格校验已登记工作区路径、原子写盘并与私密记忆（`MEMORY.md`/`USER.md`）隔离；按确定顺序拼装已启用规则并透传 `truncateAgentsMdSmart`（24,000 字符上限）真实字符数与截断状态；Web 端在技能与工具中心新增"规则"标签页，并在输入框上下文浮层新增项目规则快捷开关与截断提示。
+
+- 在"技能与工具 → 规则"管理全局与项目规则，也可从输入框的 "+" 开关规则并查看 24,000 字符截断提示。`/v1/rules` 仅读写全局 `rules/*.md`、已登记工作区的 `AGENTS.md`、`AGENT.md`、`CLAUDE.md` 和 `.Osmat/rules/*.md`；扫描和增删改都拒绝链接目录、链接文件与私密记忆文件。
 
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。
-- 侧栏新增轻量单层自定义会话分组与可折叠文件夹，支持创建、重命名、上下排序与删除分组（删除时成员会话自动移回「未分组」，零数据丢失），并在本机会话菜单、AgentHub 远端会话菜单与批量操作栏同步提供「移入分组」能力，搜索时自动展开命中分组。
-- 新增跨模式客户端同步提示词库与行内变量填充浮层：在「命令」页提供支持搜索、排序与按 Agent 作用域绑定的提示词管理（覆盖 `server-hub`、`android-standalone`、`browser-local` 与 `platform-gateway` 四种运行模式，并保留既有 `.Osmat/commands/*.md` 文件斜杠命令）；在 Osmat 原生与 AgentHub 远端输入框工具栏新增提示词选择器，支持在光标处插入并在发送或插入前填充 `{{var}}` / `${var}` 命名变量（兼容默认回退值、转义花括号及原有 `$ARGUMENTS` 行为）。
+- 侧栏支持单层会话分组、折叠、排序与批量移动。删除分组不会删除对话；移动失败时按实际结果提示。服务端 SQLite v11 持久化本机会话分组，AgentHub 远端会话归属按网关和账号保存在当前设备。刷新托管工作台后恢复本地分组。
+- 在"命令"页管理提示词库。Osmat 与 AgentHub 输入框可在光标处插入模板，发送前填写 `{{var}}` 或 `${var}`，保留原始 `$ARGUMENTS`、远端保留命令与排队选择。切换网关或退出账号时清空输入框的提示词缓存。
 - 本地 MCP 设置新增内置精选目录与引导安装流程（`packages/protocol/src/local-mcp-catalog.ts`、`LocalMcpCatalogDialog.tsx`、`LocalMcpDialogs.tsx`、`SettingsLocalMcpPanel.tsx`）：支持关键词搜索、分类筛选、作用域重复检测、精确命令/URL 预览、必填环境变量/请求头校验与明文保存/执行风险提示，可直接通过既有 `PUT /v1/mcp/local/config` 写入或预填至添加弹窗自定义，保留工作区 `.Osmat/mcp.json` SHA-256 信任授权边界。
 - 输入框新增统一 `@` 上下文引用提供器（`@git`、`@url:`、`@terminal`、`@file:`、`@dir:`），按本机工作区与远端会话能力分级展示（远端会话保留 `@url:` 并隐藏本机工作区提供器），采用项目 SVG 图标与键盘导航；服务端在 `POST /v1/runs/stream` 调度前通过只读 Git diff、SSRF 安全抓取、后台终端日志与工作区路径守卫解析引用，按单条 12,000 字符 / 总计 32,000 字符限额截断，并对被拦截或缺失目标返回确定性未解析提示与轻量通知。
 - 为桌面端与 Web 端新增轻量 Web Audio 提醒提示音、免打扰时段与任务失败提醒：新增 `desktopAlertSound.ts` 在首次指针或键盘交互时按需解锁共享 `AudioContext`，支持跨午夜免打扰时段（如 `22:00`–`08:00`）并为 `reply`/`approval`/`error` 合成不同提示音；在 `notificationsBridge.ts` 聚焦与后台场景均播放非 Android 桌面/Web 提示音；在 `useAppNotifications.ts` 为本地失败轮次（`isError && !lastRunAborted`）与实时 AgentHub 会话转入 `failed`/`error` 分发 `type: "error"` 提醒；在 `SettingsNotificationsPanel.tsx` 与 `SettingsDesktopSoundRows.tsx` 暴露 `notifyErrors`、提示音与免打扰时段开关（保持 Android 微信式默认态不变）。
