@@ -4,8 +4,15 @@
  * Author: Tanner
  */
 import {
+  isPlainRecord,
+  DEFAULT_AUTO_APPROVE_SETTINGS,
   normalizeAutoApproveSettings,
+  REDACTED_SECRET_PLACEHOLDER,
   type AutoApproveSettings,
+  type ConfigBackupValidationIssue,
+  type ConfigRestoreMode,
+  type ConfigRestorePreview,
+  type DomainDiffSummary,
   type ExecutionPlane,
   type HarnessMode,
 } from '@osmat/protocol';
@@ -23,11 +30,19 @@ import {
   VALID_PLANES,
 } from './product-settings-helpers.js';
 
+export {
+  isPlainRecord,
+  REDACTED_SECRET_PLACEHOLDER,
+  type ConfigBackupValidationIssue,
+  type ConfigRestoreMode,
+  type ConfigRestorePreview,
+  type DomainDiffSummary,
+};
+
+const KNOWN_AUTO_APPROVE_KEYS = new Set<string>(Object.keys(DEFAULT_AUTO_APPROVE_SETTINGS));
+
 export const OSMAT_BACKUP_SCHEMA = 'osmat.backup.v1' as const;
 export const OSMAT_BACKUP_SCHEMA_VERSION = 1 as const;
-export const REDACTED_SECRET_PLACEHOLDER = '[REDACTED]' as const;
-
-export type ConfigRestoreMode = 'merge' | 'replace';
 
 export interface ConfigBackupCommandEntry {
   id: string;
@@ -80,47 +95,11 @@ export interface OsmatConfigBackupBundle {
   uiPreferences?: Record<string, unknown>;
 }
 
-export interface ConfigBackupValidationIssue {
-  code: string;
-  path: string;
-  message: string;
-  messageZh: string;
-}
-
-export interface DomainDiffSummary {
-  added: number;
-  updated: number;
-  unchanged: number;
-  removed: number;
-}
-
-export interface ConfigRestorePreview {
-  schemaVersion: number;
-  exportedAt: string;
-  serverVersion: string;
-  secretsIncluded: boolean;
-  mode: ConfigRestoreMode;
-  dryRun: boolean;
-  summary: {
-    settingsChangedFields: string[];
-    modelProfiles: DomainDiffSummary;
-    mcpServers: DomainDiffSummary;
-    commands: DomainDiffSummary;
-    uiPreferencesIncluded: boolean;
-  };
-  redactedFields: string[];
-  warnings: Array<{ code: string; path?: string; message: string; messageZh: string }>;
-}
-
 const ASCII_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 export const SENSITIVE_KEY_RE = /(?:key|token|secret|pass|pwd|auth|cookie|cred|bearer|private|signature|cert|dsn|connection_string|(?:^|[-_])sig(?:$|[-_]))/i;
 const SENSITIVE_VALUE_RE = /^(?:bearer\s+\S+|basic\s+\S+|sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_-]{8,}|xox[baprs]-[a-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})/i;
 const HEADER_FLAG_RE = /^(?:-H|--headers?)$/i;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 export function isRedactedOrEmpty(value: string | undefined, existingSecret?: string): boolean {
   const trimmed = (value ?? '').trim();
@@ -567,13 +546,34 @@ export function validateConfigBackupBundle(
         });
       }
     }
-    if (rawSettings.autoApprove !== undefined && !isPlainRecord(rawSettings.autoApprove)) {
-      issues.push({
-        code: 'INVALID_AUTO_APPROVE',
-        path: 'settings.autoApprove',
-        message: 'settings.autoApprove must be an object.',
-        messageZh: 'settings.autoApprove 必须是对象。',
-      });
+    if (rawSettings.autoApprove !== undefined) {
+      if (!isPlainRecord(rawSettings.autoApprove)) {
+        issues.push({
+          code: 'INVALID_AUTO_APPROVE',
+          path: 'settings.autoApprove',
+          message: 'settings.autoApprove must be an object.',
+          messageZh: 'settings.autoApprove 必须是对象。',
+        });
+      } else {
+        for (const [key, val] of Object.entries(rawSettings.autoApprove)) {
+          const leafPath = `settings.autoApprove.${key}`;
+          if (!KNOWN_AUTO_APPROVE_KEYS.has(key)) {
+            issues.push({
+              code: 'UNKNOWN_AUTO_APPROVE_KEY',
+              path: leafPath,
+              message: `${leafPath} is not a recognized autoApprove key.`,
+              messageZh: `${leafPath} 不是受支持的自动审批配置项。`,
+            });
+          } else if (val !== undefined && typeof val !== 'boolean') {
+            issues.push({
+              code: 'INVALID_BOOLEAN',
+              path: leafPath,
+              message: `${leafPath} must be a boolean.`,
+              messageZh: `${leafPath} 必须是布尔值。`,
+            });
+          }
+        }
+      }
     }
     if (rawSettings.modelProfiles !== undefined) {
       if (!Array.isArray(rawSettings.modelProfiles)) {

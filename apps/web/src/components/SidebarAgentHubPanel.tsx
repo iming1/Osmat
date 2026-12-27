@@ -592,6 +592,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           <button
             type="button"
             className={`ah-sb-batch-toggle${batchMode ? ' active' : ''}`}
+            aria-pressed={batchMode}
             disabled={batchDeleting || (displayedPool.length === 0 && !batchMode)}
             title={isEn ? 'Batch archive, restore, or delete local sessions' : '批量归档、恢复或删除本地会话'}
             onClick={toggleBatchMode}

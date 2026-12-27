@@ -34,6 +34,7 @@ import {
   resolveModelListUrl,
   resolveThinkingBudgetTokens,
   resolveWireUserText,
+  selectAnthropicThinkingBlocksForReplay,
   selectOpenAiReasoningDetailsForReplay,
   supportsAnthropicExtendedThinking,
   supportsOpenAiReasoningContentField,
@@ -177,23 +178,7 @@ function formatAnthropicMessages(
       }
       i += 1;
     } else {
-      const replayThinkingBlocks: Array<Record<string, unknown>> = [];
-      if (Array.isArray(msg.thinkingBlocks) && msg.thinkingBlocks.length > 0) {
-        for (const tb of msg.thinkingBlocks) {
-          if (tb.type === 'thinking' && typeof tb.thinking === 'string' && Boolean(tb.signature)) {
-            replayThinkingBlocks.push({ type: 'thinking', thinking: tb.thinking, signature: tb.signature });
-          } else if (tb.type === 'redacted_thinking' && tb.data) {
-            replayThinkingBlocks.push({ type: 'redacted_thinking', data: tb.data });
-          }
-        }
-      } else {
-        if (typeof msg.thinking === 'string' && Boolean(msg.thinkingSignature)) {
-          replayThinkingBlocks.push({ type: 'thinking', thinking: msg.thinking, signature: msg.thinkingSignature });
-        }
-        if (msg.redactedThinking) {
-          replayThinkingBlocks.push({ type: 'redacted_thinking', data: msg.redactedThinking });
-        }
-      }
+      const replayThinkingBlocks = selectAnthropicThinkingBlocksForReplay(msg);
       if ((msg.toolCalls && msg.toolCalls.length > 0) || replayThinkingBlocks.length > 0) {
         const blocks: Array<Record<string, unknown>> = [...replayThinkingBlocks];
         if (msg.content.length > 0) blocks.push({ type: 'text', text: msg.content });

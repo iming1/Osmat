@@ -4,7 +4,6 @@
  * Author: Tanner
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { SkillCategory, SkillDocument } from '@osmat/protocol';
 import { scanSkillContent } from '@osmat/harness';
@@ -99,19 +98,6 @@ function resolveWithinSkillsRoot(skillsRootReal: string, targetPath: string, rej
   }
 }
 
-async function resolveWithinSkillsRootAsync(skillsRootReal: string, targetPath: string, rejectSymlink = false): Promise<string | null> {
-  try {
-    if (rejectSymlink) {
-      const st = await lstat(targetPath);
-      if (st.isSymbolicLink() || !st.isFile()) return null;
-    }
-    const targetReal = await realpath(targetPath);
-    return isPathInsideRoot(skillsRootReal, targetReal) ? targetReal : null;
-  } catch {
-    return null;
-  }
-}
-
 interface DiskSkillCandidate {
   filePath: string;
   fallbackId: string;
@@ -166,56 +152,14 @@ export function computeDiskSkillsSignature(skillsDir: string, source: 'global' |
   return parts.length > 0 ? parts.join('\n') : 'empty';
 }
 
-async function collectDiskSkillCandidatesAsync(
-  skillsDir: string,
-  source: 'global' | 'project' = 'global',
-): Promise<{ rootReal: string; candidates: DiskSkillCandidate[] } | null> {
-  if (!skillsDir) return null;
-  let rootReal: string;
-  try {
-    rootReal = await realpath(skillsDir);
-  } catch {
-    return null;
-  }
-  const strictProject = source === 'project';
-  const candidates: DiskSkillCandidate[] = [];
-  try {
-    const entries = (await readdir(skillsDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
-    for (const ent of entries) {
-      if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue;
-      if (ent.isFile() && ent.name.toLowerCase().endsWith('.md') && ent.name.toLowerCase() !== 'readme.md') {
-        const filePath = join(skillsDir, ent.name);
-        if (await resolveWithinSkillsRootAsync(rootReal, filePath, strictProject)) {
-          candidates.push({ filePath, fallbackId: ent.name.replace(/\.md$/i, ''), isNested: false });
-        }
-      } else if (ent.isDirectory()) {
-        const nested = join(skillsDir, ent.name, 'SKILL.md');
-        if (await resolveWithinSkillsRootAsync(rootReal, nested, strictProject)) {
-          candidates.push({ filePath: nested, fallbackId: ent.name, isNested: true });
-        }
-      }
-    }
-  } catch { /* ignore */ }
-  return { rootReal, candidates };
-}
-
-/** Async stat-only signature for detecting disk skill additions, edits, and deletions without blocking the event loop. */
-export async function computeDiskSkillsSignatureAsync(skillsDir: string, source: 'global' | 'project' = 'global'): Promise<string> {
-  const collected = await collectDiskSkillCandidatesAsync(skillsDir, source);
-  if (!collected || collected.candidates.length === 0) return 'empty';
-  const strictProject = source === 'project';
-  const parts: string[] = [];
-  for (const cand of collected.candidates) {
-    try {
-      const safePath = await resolveWithinSkillsRootAsync(collected.rootReal, cand.filePath, strictProject);
-      if (!safePath) continue;
-      const st = await stat(safePath);
-      if (!st.isFile() || st.size === 0 || st.size > 256 * 1024) continue;
-      parts.push(`${cand.filePath}|${st.size}|${st.mtimeMs}`);
-    } catch { /* ignore */ }
-  }
-  return parts.length > 0 ? parts.join('\n') : 'empty';
-}
+export {
+  computeDiskSkillsSignatureAsync,
+  loadDiskSkillsFromOsmatHomeAsync,
+  type ComputeDiskSkillsSignatureOptions,
+  type DiskSkillScanEntry,
+  type DiskSkillScanSnapshot,
+  type LoadDiskSkillsAsyncOptions,
+} from './osmat-home-skills-async.js';
 
 function matchesSkillFileId(filePath: string, fallbackId: string, slug: string): boolean {
   try {
@@ -281,33 +225,6 @@ export function loadDiskSkillsFromOsmatHome(
       const st = statSync(safePath);
       if (!st.isFile() || st.size === 0 || st.size > 256 * 1024) continue;
       const parsed = parseSkillMarkdownFile(readFileSync(safePath, 'utf8'), cand.fallbackId, st.mtime.toISOString(), source);
-      if (parsed && !seen.has(parsed.id)) {
-        seen.add(parsed.id);
-        out.push(cand.isNested ? { ...parsed, directory: resolve(dirname(safePath)) } : parsed);
-      }
-    } catch { /* ignore unreadable skill file */ }
-  }
-  return out;
-}
-
-/** Async loader for custom Markdown playbooks from `<skillsDir>/<name>.md` and `<skillsDir>/<name>/SKILL.md`. */
-export async function loadDiskSkillsFromOsmatHomeAsync(
-  skillsDir: string,
-  source: 'global' | 'project' = 'global',
-): Promise<SkillDocument[]> {
-  const collected = await collectDiskSkillCandidatesAsync(skillsDir, source);
-  if (!collected) return [];
-  const strictProject = source === 'project';
-  const out: SkillDocument[] = [];
-  const seen = new Set<string>();
-  for (const cand of collected.candidates) {
-    try {
-      const safePath = await resolveWithinSkillsRootAsync(collected.rootReal, cand.filePath, strictProject);
-      if (!safePath) continue;
-      const st = await stat(safePath);
-      if (!st.isFile() || st.size === 0 || st.size > 256 * 1024) continue;
-      const raw = await readFile(safePath, 'utf8');
-      const parsed = parseSkillMarkdownFile(raw, cand.fallbackId, st.mtime.toISOString(), source);
       if (parsed && !seen.has(parsed.id)) {
         seen.add(parsed.id);
         out.push(cand.isNested ? { ...parsed, directory: resolve(dirname(safePath)) } : parsed);

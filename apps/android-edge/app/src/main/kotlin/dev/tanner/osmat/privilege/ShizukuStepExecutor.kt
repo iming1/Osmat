@@ -312,9 +312,7 @@ class ShizukuStepExecutor(
                         // Only an observation returned to the caller establishes the numbering.
                         val observed = cachedScreen
                         val el = currentScreen.findById(elId)
-                        if (observed == null || observed.displayId != displayId ||
-                            observed.width != currentScreen.width || observed.height != currentScreen.height ||
-                            observed.packageName != currentScreen.packageName || observed.activity != currentScreen.activity ||
+                        if (observed == null || ShizukuActionGuards.hasScreenDrifted(observed, currentScreen, displayId) ||
                             el == null || observed.findById(elId) != el
                         ) {
                             cachedScreen = null
@@ -337,34 +335,23 @@ class ShizukuStepExecutor(
                     }
 
                     else -> {
-                        val parts = arg.split(Regex("\\s+"))
-                        if (parts.size != 2) {
-                            return errorJson("INVALID_ACTION", "Expected `tap #id`, `tap \"text\"`, or `tap x y`: $actionLine", recoverable = true)
+                        val coords = when (val parsed = ShizukuActionGuards.parseTapCoordinates(arg, actionLine, currentScreen.width, currentScreen.height)) {
+                            is ShizukuActionGuards.ParseResult.Invalid -> return errorJson("INVALID_ACTION", parsed.detail, recoverable = true)
+                            is ShizukuActionGuards.ParseResult.Valid -> parsed.value
                         }
-                        val rawX = parts[0].toDoubleOrNull()?.takeIf { it.isFinite() }
-                            ?: return errorJson("INVALID_ACTION", "Invalid X in $actionLine", recoverable = true)
-                        val rawY = parts[1].toDoubleOrNull()?.takeIf { it.isFinite() }
-                            ?: return errorJson("INVALID_ACTION", "Invalid Y in $actionLine", recoverable = true)
-                        val screenW = currentScreen.width
-                        val screenH = currentScreen.height
-                        val px = if ('.' in parts[0] && rawX in 0.0..1.0) (rawX * screenW).roundToInt() else rawX.roundToInt()
-                        val py = if ('.' in parts[1] && rawY in 0.0..1.0) (rawY * screenH).roundToInt() else rawY.roundToInt()
-                        val clampedX = px.coerceIn(0, (screenW - 1).coerceAtLeast(0))
-                        val clampedY = py.coerceIn(0, (screenH - 1).coerceAtLeast(0))
-                        dispatchInput(displayId, listOf("tap", clampedX.toString(), clampedY.toString()), stepIndex, actionLine, stepLogs, onMutated, clampedX, clampedY)
+                        rejectIfObservedScreenDrifted(currentScreen, displayId, actionLine)?.let { return it }
+                        dispatchInput(displayId, listOf("tap", coords.x.toString(), coords.y.toString()), stepIndex, actionLine, stepLogs, onMutated, coords.x, coords.y)
                     }
                 }
             }
 
             lower.startsWith("swipe ") -> {
-                val nums = actionLine.substring(6).trim().split(Regex("\\s+"))
-                if (nums.size !in 4..5) return errorJson("INVALID_ACTION", "Expected `swipe x1 y1 x2 y2 [ms]`: $actionLine", recoverable = true)
-                val x1 = nums[0].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe x1", recoverable = true)
-                val y1 = nums[1].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe y1", recoverable = true)
-                val x2 = nums[2].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe x2", recoverable = true)
-                val y2 = nums[3].toIntOrNull() ?: return errorJson("INVALID_ACTION", "Invalid swipe y2", recoverable = true)
-                val dur = (nums.getOrNull(4)?.toLongOrNull() ?: 320L).coerceIn(50L, 5_000L)
-                dispatchInput(displayId, listOf("swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), dur.toString()), stepIndex, actionLine, stepLogs, onMutated)
+                val swipe = when (val parsed = ShizukuActionGuards.parseSwipeCommand(actionLine.substring(6), actionLine, currentScreen.width, currentScreen.height)) {
+                    is ShizukuActionGuards.ParseResult.Invalid -> return errorJson("INVALID_ACTION", parsed.detail, recoverable = true)
+                    is ShizukuActionGuards.ParseResult.Valid -> parsed.value
+                }
+                rejectIfObservedScreenDrifted(currentScreen, displayId, actionLine)?.let { return it }
+                dispatchInput(displayId, listOf("swipe", swipe.x1.toString(), swipe.y1.toString(), swipe.x2.toString(), swipe.y2.toString(), swipe.durationMs.toString()), stepIndex, actionLine, stepLogs, onMutated)
             }
 
             lower.startsWith("scroll ") -> {
@@ -405,6 +392,17 @@ class ShizukuStepExecutor(
 
             else -> errorJson("INVALID_ACTION", "Unrecognized action syntax: $actionLine", recoverable = true)
         }
+    }
+
+    private fun rejectIfObservedScreenDrifted(
+        currentScreen: ShizukuUiTreeParser.ParsedUiScreen,
+        displayId: Int,
+        actionLine: String,
+    ): JsonObject? {
+        val observed = cachedScreen ?: return null
+        if (!ShizukuActionGuards.hasScreenDrifted(observed, currentScreen, displayId)) return null
+        cachedScreen = null
+        return errorJson("STALE_ELEMENT", "Call observeScreen again before `$actionLine`.", recoverable = true)
     }
 
     private suspend fun <T> withDisplay0OverlayHidden(
@@ -499,7 +497,7 @@ class ShizukuStepExecutor(
                 put("screen", redactedScreen)
             }
         }
-        if (displayId == 0 && parsed.uiTreeNote?.startsWith(NOTE_UI_DUMP_ERROR_PREFIX) == true) {
+        if (ShizukuDisplayInspector.isUnverifiedMainDisplaySurface(displayId, parsed.uiTreeNote)) {
             cachedScreen = null
             lastObservedDisplayId = null
             return@withDisplay0OverlayHidden buildJsonObject {
@@ -508,10 +506,7 @@ class ShizukuStepExecutor(
                 put("armed", controller.isArmed)
                 put("recoverable", true)
                 put("activePackage", parsed.packageName)
-                put(
-                    "detail",
-                    "Main display UI tree dump failed (${parsed.uiTreeNote}); refusing unverified observation.",
-                )
+                put("detail", ShizukuDisplayInspector.unverifiedMainDisplayDetail(parsed.uiTreeNote, "during observation"))
             }
         }
         cachedScreen = parsed
@@ -566,78 +561,34 @@ class ShizukuStepExecutor(
         width: Int,
         height: Int,
     ): ShizukuUiTreeParser.ParsedUiScreen {
-        if (!controller.canDumpUiXml(displayId)) {
-            val visibleComps = queryVisibleComponentsForDisplay(displayId)
-            val topComp = visibleComps.firstOrNull()
-            val visiblePackages = visibleComps.mapTo(LinkedHashSet()) { it.first }
-            val visibleActivities = visibleComps.mapTo(LinkedHashSet()) { it.second }
-            if (topComp != null) {
-                activePackage = topComp.first
-                activeActivity = topComp.second
-            }
-            return ShizukuUiTreeParser.ParsedUiScreen(
-                packageName = topComp?.first ?: activePackage,
-                activity = topComp?.second ?: activeActivity,
-                width = width,
-                height = height,
-                displayId = displayId,
-                mode = modeLabel,
-                elements = emptyList(),
-                totalElements = 0,
-                uiTreeNote = if (topComp != null) "virtual_display_visual_only" else NOTE_VD_TOP_UNKNOWN,
-                allRawPackages = visiblePackages,
-                allRawActivities = visibleActivities,
-            )
-        }
-        val visibleComps = queryVisibleComponentsForDisplay(0)
-        val topComp = visibleComps.firstOrNull()
-        val visiblePackages = visibleComps.mapTo(LinkedHashSet()) { it.first }
-        val visibleActivities = visibleComps.mapTo(LinkedHashSet()) { it.second }
+        val res = backend.exec(listOf("dumpsys", "activity", "activities"), timeoutMs = 4_000L, idempotent = true)
+        val query = ShizukuDisplayInspector.inspectExecResultForDisplay(res, displayId)
+        val topComp = if (query.verified) query.topComponent else null
         if (topComp != null) {
             activePackage = topComp.first
             activeActivity = topComp.second
         }
-        val dump = withDisplay0OverlayHidden(0) { backend.dumpUiXml(0) }
-        if (!dump.ok) {
-            return ShizukuUiTreeParser.ParsedUiScreen(
-                packageName = topComp?.first ?: activePackage,
-                activity = topComp?.second ?: activeActivity,
+        if (!controller.canDumpUiXml(displayId)) {
+            return ShizukuDisplayInspector.buildVirtualDisplayScreen(
+                query = query,
+                displayId = displayId,
+                modeLabel = modeLabel,
                 width = width,
                 height = height,
-                displayId = 0,
-                mode = modeLabel,
-                elements = emptyList(),
-                totalElements = 0,
-                uiTreeNote = "$NOTE_UI_DUMP_ERROR_PREFIX${dump.error ?: "unknown"}",
-                allRawPackages = visiblePackages,
-                allRawActivities = visibleActivities,
+                fallbackPackage = activePackage,
+                fallbackActivity = activeActivity,
             )
         }
-        val parsed = ShizukuUiTreeParser.parse(
-            xml = dump.xml,
+        val dump = withDisplay0OverlayHidden(0) { backend.dumpUiXml(0) }
+        val parsed = ShizukuDisplayInspector.buildMainDisplayScreen(
+            query = query,
+            dump = dump,
+            modeLabel = modeLabel,
             width = width,
             height = height,
-            displayId = 0,
-            mode = modeLabel,
-            fallbackPackage = topComp?.first ?: activePackage,
-            fallbackActivity = topComp?.second ?: activeActivity,
         )
-        if (parsed.packageName.isNotBlank()) activePackage = parsed.packageName
-        return if (topComp != null) {
-            parsed.copy(
-                activity = topComp.second,
-                allRawPackages = parsed.allRawPackages + visiblePackages,
-                allRawActivities = parsed.allRawActivities + visibleActivities,
-            )
-        } else {
-            parsed
-        }
-    }
-
-    private suspend fun queryVisibleComponentsForDisplay(displayId: Int): List<Pair<String, String>> {
-        val res = backend.exec(listOf("dumpsys", "activity", "activities"), timeoutMs = 4_000L, idempotent = true)
-        if (!res.ok || res.stdout.isBlank()) return emptyList()
-        return ShizukuDisplayInspector.parseVisibleComponentsForDisplay(res.stdout, displayId)
+        if (query.verified && parsed.packageName.isNotBlank()) activePackage = parsed.packageName
+        return parsed
     }
 
     private suspend fun resolveComponentOrViaCmd(query: String): Pair<String, String>? {
@@ -688,13 +639,13 @@ class ShizukuStepExecutor(
             }
             return LiveScreenVerification.Blocked(fenceBlockedJson(fence))
         }
-        if (displayId == 0 && screen.uiTreeNote?.startsWith(NOTE_UI_DUMP_ERROR_PREFIX) == true) {
+        if (ShizukuDisplayInspector.isUnverifiedMainDisplaySurface(displayId, screen.uiTreeNote)) {
             cachedScreen = null
             lastObservedDisplayId = null
             return LiveScreenVerification.Blocked(
                 errorJson(
                     "UNVERIFIED_MAIN_DISPLAY_SURFACE",
-                    "Main display UI tree dump failed $stage (${screen.uiTreeNote}); refusing blind actuation.",
+                    ShizukuDisplayInspector.unverifiedMainDisplayDetail(screen.uiTreeNote, stage),
                     recoverable = true,
                 ),
             )
@@ -712,7 +663,7 @@ class ShizukuStepExecutor(
             additionalActivities = screen.allActivities(),
         )
         if (verdict.blocked) return verdict
-        if (screen.displayId > 0 && screen.uiTreeNote == NOTE_VD_TOP_UNKNOWN) {
+        if (screen.displayId > 0 && screen.uiTreeNote == ShizukuDisplayInspector.NOTE_VD_TOP_UNKNOWN) {
             return CashierHardFence.FenceVerdict(
                 blocked = true,
                 reasonCode = "VIRTUAL_DISPLAY_UNVERIFIED_SURFACE",
@@ -758,8 +709,6 @@ class ShizukuStepExecutor(
         const val MODE_MAIN_SCREEN = "main_screen"
         const val MODE_VIRTUAL_DISPLAY = "virtual_display"
         const val REDACTED_FENCE_PREVIEW = "[REDACTED_BY_CASHIER_HARD_FENCE]"
-        private const val NOTE_VD_TOP_UNKNOWN = "virtual_display_top_unknown"
-        private const val NOTE_UI_DUMP_ERROR_PREFIX = "ui_dump_error:"
         private const val KEYCODE_PASTE = 279
 
         private val PACKAGE_REGEX = Regex("^[A-Za-z0-9_.]+$")

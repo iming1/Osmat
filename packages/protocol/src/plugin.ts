@@ -13,17 +13,71 @@ export type PluginCategory =
   | 'mcp-capability'
   | 'artifact-bridge';
 
+export type PluginSettingsFieldType =
+  | 'boolean'
+  | 'text'
+  | 'url'
+  | 'secret'
+  | 'select'
+  | 'number';
+
+export interface PluginSettingsSelectOption {
+  value: string;
+  label: string;
+  labelEn?: string;
+}
+
+export interface PluginSettingsFieldDescriptor {
+  key: string;
+  type: PluginSettingsFieldType;
+  label: string;
+  labelEn?: string;
+  description?: string;
+  descriptionEn?: string;
+  placeholder?: string;
+  placeholderEn?: string;
+  required?: boolean;
+  defaultValue?: boolean | string | number;
+  options?: ReadonlyArray<PluginSettingsSelectOption>;
+  min?: number;
+  max?: number;
+  step?: number;
+  minLength?: number;
+  maxLength?: number;
+  allowHttp?: boolean;
+}
+
+export type PluginSettingsValues = Record<string, boolean | string | number | undefined>;
+
+export type PluginUiSlotKind = 'settings' | 'usage' | 'header' | 'stage';
+
+export interface PluginUiSlotDescriptor {
+  slot: PluginUiSlotKind;
+  id?: string;
+  label: string;
+  labelEn?: string;
+  description?: string;
+  descriptionEn?: string;
+  icon?: string;
+  shortcutHint?: string;
+  requiresEnabled?: boolean;
+  order?: number;
+}
+
 export interface OsmatPluginManifest {
   id: string;
   name: string;
   version: string;
   category: PluginCategory;
+  installed?: boolean;
   enabled: boolean;
   status: 'ready' | 'degraded' | 'disconnected' | 'disabled';
   endpoint?: string;
   description: string;
   capabilities: string[];
   redlineNote?: string;
+  settingsFields?: ReadonlyArray<PluginSettingsFieldDescriptor>;
+  uiSlots?: ReadonlyArray<PluginUiSlotDescriptor>;
 }
 
 export interface MagpieRouteHop {

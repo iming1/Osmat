@@ -76,6 +76,7 @@ class OnDeviceAgentRunner(
         val keepRecentTurns: Int = 2,
         val initialSessionEpoch: Long? = null,
         val persistModel: Boolean = true,
+        val supportsImageInput: Boolean = true,
     )
 
     class AgentRunControl(
@@ -408,6 +409,7 @@ class OnDeviceAgentRunner(
                         systemPrompt = systemPrompt, messages = overrideMessages ?: sanitizeLiveConversation(), tools = contextTools.active.toList(),
                         protocol = resolvedProtocol, sessionId = params.sessionId, extraHeaders = mpExtraHeaders,
                         reasoningEffort = params.effort, thinkingBudgetTokens = thinkingBudget,
+                        supportsImageInput = params.supportsImageInput,
                         isCancelled = isWireCancelled, onAbortableConnection = runControl?.onAbortableConnection,
                     ),
                     onThinkingDelta = { delta ->
@@ -586,7 +588,11 @@ class OnDeviceAgentRunner(
                     }
                     OnDeviceAgentEventSupport.emitToolEnd(emit, params.runId, params.sessionId, turn, call, toolStatus, toolOk, dur, emittedSseOutput)
 
-                    val (cleanedForModel, screenshotAttachment) = OnDeviceAgentHelpers.extractScreenshotAttachment(toolOutputJson, call.name)
+                    val (cleanedForModel, screenshotAttachment) = OnDeviceAgentHelpers.extractScreenshotAttachment(
+                        toolOutputJson,
+                        call.name,
+                        allowImages = params.supportsImageInput,
+                    )
                     if (pcAccountChanged) {
                         remotePcResultAccounts[call.id] = null
                         conversation.add(
