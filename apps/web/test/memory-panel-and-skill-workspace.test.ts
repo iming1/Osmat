@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MemoryMutationResult, SkillDocument } from '@osmat/protocol';
+import type { MemoryMutationResult, SkillDocument, SlashCommandDocument } from '@osmat/protocol';
 import {
   createProductSkill,
   deleteProductSkill,
@@ -348,6 +348,29 @@ describe('productSkillsApi workspacePath forwarding and HTTP 409 error propagati
     expect(resWithSkills.error).toBe('Skill "repo-rule" is project-scoped in .Osmat/skills/.');
     expect(resWithSkills.skills).toHaveLength(1);
   });
+
+  it('returns null from loadSkillForEdit for project-scoped and builtin skills on both cached and fetched paths', async () => {
+    await connectServerHub();
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          skills: [makeSkill('shared', { source: 'project', content: 'Project override body' })],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const signal = new AbortController().signal;
+    expect(await loadSkillForEdit(makeSkill('p1', { source: 'project', content: 'Cached project body' }), signal, '/tmp/ws')).toBeNull();
+    expect(await loadSkillForEdit(makeSkill('b1', { builtin: true, content: 'Cached builtin body' }), signal, '/tmp/ws')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Fetched path: global skill with empty content must reject a same-ID project override returned by the server.
+    expect(await loadSkillForEdit(makeSkill('shared', { source: 'global', content: '' }), signal, '/tmp/ws')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('createProductSkillMutations workspacePath forwarding', () => {
@@ -405,5 +428,271 @@ describe('createProductSkillMutations workspacePath forwarding', () => {
     ]);
     expect(createRes).toEqual({ ok: false, error: 'Project skill collision (409)' });
     expect(toasts).toContain('Project skill collision (409)');
+  });
+});
+
+function createReactHookHarness() {
+  const states: Array<{ value: unknown }> = [];
+  const refs: Array<{ current: unknown }> = [];
+  const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+  const effects: Array<{ deps?: unknown[]; cleanup?: (() => void) | void }> = [];
+  let pendingEffects: Array<() => void> = [];
+  let stateIdx = 0;
+  let refIdx = 0;
+  let memoIdx = 0;
+  let effectIdx = 0;
+
+  const depsChanged = (prev?: unknown[], next?: unknown[]) =>
+    !prev || !next || prev.length !== next.length || next.some((d, i) => !Object.is(d, prev[i]));
+
+  vi.doMock('react', async () => {
+    const actual = await vi.importActual<typeof import('react')>('react');
+    return {
+      ...actual,
+      useId: () => ':test:',
+      useRef: <T,>(init: T) => {
+        const idx = refIdx++;
+        if (!refs[idx]) refs[idx] = { current: init };
+        return refs[idx] as { current: T };
+      },
+      useMemo: <T,>(factory: () => T, deps?: unknown[]) => {
+        const idx = memoIdx++;
+        const prev = memos[idx];
+        if (!prev || depsChanged(prev.deps, deps)) {
+          const value = factory();
+          memos[idx] = { deps, value };
+          return value;
+        }
+        return prev.value as T;
+      },
+      useState: <T,>(init: T | (() => T)) => {
+        const idx = stateIdx++;
+        if (!states[idx]) states[idx] = { value: typeof init === 'function' ? (init as () => T)() : init };
+        return [
+          states[idx]!.value as T,
+          (next: T | ((prev: T) => T)) => {
+            states[idx]!.value = typeof next === 'function' ? (next as (p: T) => T)(states[idx]!.value as T) : next;
+          },
+        ] as const;
+      },
+      useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {
+        const idx = effectIdx++;
+        const prev = effects[idx];
+        if (!prev || depsChanged(prev.deps, deps)) {
+          pendingEffects.push(() => {
+            if (typeof prev?.cleanup === 'function') prev.cleanup();
+            const cleanup = effect();
+            effects[idx] = { deps, cleanup };
+          });
+        }
+      },
+    };
+  });
+
+  return {
+    runRender<T>(fn: () => T): T {
+      stateIdx = 0;
+      refIdx = 0;
+      memoIdx = 0;
+      effectIdx = 0;
+      pendingEffects = [];
+      const tree = fn();
+      const toRun = pendingEffects.slice();
+      pendingEffects = [];
+      for (const effect of toRun) effect();
+      return tree;
+    },
+  };
+}
+
+describe('workspace switch resets skill and command edit state', () => {
+  it('aborts in-flight skill loads and clears edit form, confirmDelete, and errors on workspace switch in PromptSkillsMemoryPage', async () => {
+    vi.resetModules();
+    const harness = createReactHookHarness();
+    let resolveLoad: ((value: SkillDocument | null) => void) | null = null;
+    let capturedSignal: AbortSignal | null = null;
+    const loadSkillForEditMock = vi.fn((_skill: SkillDocument, signal: AbortSignal) => {
+      capturedSignal = signal;
+      return new Promise<SkillDocument | null>((resolve) => {
+        resolveLoad = resolve;
+      });
+    });
+
+    vi.doMock('../src/i18n/messages', () => ({ useI18n: () => ({ locale: 'en' }) }));
+    vi.doMock('../src/state/productApiClient', () => ({
+      loadSkillForEdit: loadSkillForEditMock,
+      updateProductSession: vi.fn(async () => null),
+    }));
+
+    const [{ PromptSkillsMemoryPage }, { InlineConfirmDelete }, { ZeroShiftTabs }] = await Promise.all([
+      import('../src/components/PromptSkillsMemoryPage'),
+      import('../src/components/InlineConfirmDelete'),
+      import('../src/components/Primitives'),
+    ]);
+
+    const skill = makeSkill('global-skill', { name: 'Global Skill', content: '' });
+    const patchSkill = vi.fn(async () => ({ ok: false, error: 'Patch failed' }));
+    const deleteSkill = vi.fn(async () => ({ ok: false, error: 'Delete failed' }));
+    const store = {
+      connectionMode: 'server-hub' as ConnectionRuntimeMode,
+      gatewayBaseUrl: 'http://127.0.0.1:4391',
+      selectedWorkspacePath: '/tmp/ws-a',
+      hostCapabilities: { platform: 'linux', workspaceRoot: '/tmp/ws-a' },
+      selectedModelId: 'gpt-5.4',
+      models: [],
+      skills: [skill],
+      commands: [],
+      compiledPrompt: { registeredTools: [], activeToolNames: [], deferredToolNames: [] },
+      refreshCompiledPrompt: vi.fn(async () => {}),
+      refreshBootstrap: vi.fn(async () => {}),
+      pushToast: vi.fn(),
+      createSkill: vi.fn(async () => ({ ok: true })),
+      toggleSkill: vi.fn(async () => ({ ok: true })),
+      patchSkill,
+      deleteSkill,
+    } as unknown as OsmatProductStore;
+
+    const renderSkillsTab = () => {
+      const root = harness.runRender(() => PromptSkillsMemoryPage({ store, initialTab: 'skills' }));
+      const tabsEl = collectElements(root).find((el) => el.type === ZeroShiftTabs);
+      expect(tabsEl).toBeDefined();
+      return (tabsEl!.props.children as (tab: string) => ReactNode)('skills');
+    };
+
+    // Open skill detail and start an in-flight edit load.
+    let tree = renderSkillsTab();
+    const skillRow = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode).includes('Global Skill'),
+    );
+    expect(skillRow).toBeDefined();
+    (skillRow!.props.onClick as () => void)();
+    tree = renderSkillsTab();
+
+    const editBtn = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode) === 'Edit',
+    );
+    expect(editBtn).toBeDefined();
+    (editBtn!.props.onClick as () => void)();
+    tree = renderSkillsTab();
+    expect(capturedSignal?.aborted).toBe(false);
+    expect(collectElements(tree).some((el) => el.type === 'button' && textContent(el.props.children as ReactNode) === 'Loading…')).toBe(true);
+
+    // Switch workspace while loadSkillForEdit is still in-flight: must abort and not open edit form when resolved later.
+    store.selectedWorkspacePath = '/tmp/ws-b';
+    renderSkillsTab();
+    tree = renderSkillsTab();
+    expect(capturedSignal?.aborted).toBe(true);
+    resolveLoad?.(makeSkill('global-skill', { name: 'Global Skill', content: 'Late body' }));
+    await flushMicrotasks();
+    tree = renderSkillsTab();
+    expect(collectElements(tree).some((el) => el.type === 'form')).toBe(false);
+
+    // Now open edit form, trigger editError + deleteError + confirmDelete, then switch workspace again.
+    loadSkillForEditMock.mockResolvedValueOnce(makeSkill('global-skill', { name: 'Global Skill', content: 'Editable body' }));
+    const editBtn2 = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode) === 'Edit',
+    );
+    (editBtn2!.props.onClick as () => void)();
+    await flushMicrotasks();
+    tree = renderSkillsTab();
+
+    const editForm = collectElements(tree).find((el) => el.type === 'form');
+    expect(editForm).toBeDefined();
+    (editForm!.props.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault: () => {} });
+    await flushMicrotasks();
+    tree = renderSkillsTab();
+    expect(textContent(tree)).toContain('Patch failed');
+
+    const confirmEl = collectElements(tree).find((el) => el.type === InlineConfirmDelete);
+    expect(confirmEl).toBeDefined();
+    await (confirmEl!.props.onConfirm as () => Promise<void>)();
+    await flushMicrotasks();
+    tree = renderSkillsTab();
+    expect(textContent(tree)).toContain('Delete failed');
+
+    const confirmElArmed = collectElements(tree).find((el) => el.type === InlineConfirmDelete);
+    (confirmElArmed!.props.onArm as () => void)();
+    tree = renderSkillsTab();
+    expect(collectElements(tree).find((el) => el.type === InlineConfirmDelete)?.props.confirming).toBe(true);
+
+    // Switch workspace: edit form closes, confirmDelete resets, and both errors clear.
+    store.selectedWorkspacePath = '/tmp/ws-c';
+    renderSkillsTab();
+    tree = renderSkillsTab();
+    expect(collectElements(tree).some((el) => el.type === 'form')).toBe(false);
+    expect(collectElements(tree).find((el) => el.type === InlineConfirmDelete)?.props.confirming).toBe(false);
+    expect(textContent(tree)).not.toContain('Patch failed');
+    expect(textContent(tree)).not.toContain('Delete failed');
+  });
+
+  it('closes active command edit form and clears editError and confirmDelete on workspace switch in CommandsHubTab', async () => {
+    vi.resetModules();
+    const harness = createReactHookHarness();
+    const [{ CommandsHubTab }, { InlineConfirmDelete }] = await Promise.all([
+      import('../src/components/CommandsHubTab'),
+      import('../src/components/InlineConfirmDelete'),
+    ]);
+
+    const cmd: SlashCommandDocument = {
+      id: 'deploy',
+      description: 'Deploy app',
+      body: 'Run deploy script',
+      scope: 'global',
+      filePath: '~/.Osmat/commands/deploy.md',
+    };
+    const store = {
+      connectionMode: 'server-hub' as ConnectionRuntimeMode,
+      gatewayBaseUrl: 'http://127.0.0.1:4391',
+      selectedWorkspacePath: '/tmp/ws-a',
+      commands: [cmd],
+      refreshCommands: vi.fn(async () => {}),
+      createCommand: vi.fn(async () => ({ ok: true })),
+      patchCommand: vi.fn(async () => ({ ok: false, error: 'Command conflict (409)' })),
+      deleteCommand: vi.fn(async () => ({ ok: false, error: 'Delete conflict (409)' })),
+    } as unknown as OsmatProductStore;
+
+    const renderCommands = () => harness.runRender(() => CommandsHubTab({ store, isEn: true }));
+
+    // Select command and open edit form.
+    let tree = renderCommands();
+    const cmdRow = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode).includes('/deploy'),
+    );
+    expect(cmdRow).toBeDefined();
+    (cmdRow!.props.onClick as () => void)();
+    tree = renderCommands();
+
+    const editBtn = collectElements(tree).find(
+      (el) => el.type === 'button' && textContent(el.props.children as ReactNode).includes('Edit'),
+    );
+    expect(editBtn).toBeDefined();
+    (editBtn!.props.onClick as () => void)();
+    tree = renderCommands();
+
+    // Submit failing edit to populate editError, then switch workspace.
+    const editForm = collectElements(tree).find((el) => el.type === 'form');
+    expect(editForm).toBeDefined();
+    (editForm!.props.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault: () => {} });
+    await flushMicrotasks();
+    tree = renderCommands();
+    expect(textContent(tree)).toContain('Command conflict (409)');
+
+    store.selectedWorkspacePath = '/tmp/ws-b';
+    renderCommands();
+    tree = renderCommands();
+    expect(collectElements(tree).some((el) => el.type === 'form')).toBe(false);
+    expect(textContent(tree)).not.toContain('Command conflict (409)');
+
+    // Arm confirmDelete, then switch workspace again.
+    const confirmEl = collectElements(tree).find((el) => el.type === InlineConfirmDelete);
+    expect(confirmEl).toBeDefined();
+    (confirmEl!.props.onArm as () => void)();
+    tree = renderCommands();
+    expect(collectElements(tree).find((el) => el.type === InlineConfirmDelete)?.props.confirming).toBe(true);
+
+    store.selectedWorkspacePath = '/tmp/ws-c';
+    renderCommands();
+    tree = renderCommands();
+    expect(collectElements(tree).find((el) => el.type === InlineConfirmDelete)?.props.confirming).toBe(false);
   });
 });

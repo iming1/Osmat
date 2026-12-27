@@ -85,7 +85,7 @@ class LoopbackControlServer(
     val authToken: String? = null,
     private val onRunWakeAcquire: (() -> Unit)? = null,
     private val onRunWakeRelease: (() -> Unit)? = null,
-    private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?) -> Unit)? = null,
+    private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
     private val onApprovalDismissed: ((approvalId: String) -> Unit)? = null,
 ) : AutoCloseable {
 
@@ -96,7 +96,7 @@ class LoopbackControlServer(
         authToken: String? = null,
         onRunWakeAcquire: (() -> Unit)? = null,
         onRunWakeRelease: (() -> Unit)? = null,
-        onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?) -> Unit)? = null,
+        onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
     ) : this(
         context = context.applicationContext, requestedPort = requestedPort, streamHub = streamHub,
         assetLoader = createCachedAssetLoader(context.applicationContext), authToken = authToken,
