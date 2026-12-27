@@ -34,7 +34,7 @@ import {
 } from './productApiClient';
 import { useCompiledPromptSync } from './useCompiledPromptSync';
 import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRegistry } from './productSseClient';
-import { captureGatewayScopeGuard, resetStateForGatewaySwitch } from './productGatewaySwitch';
+import { captureGatewayScopeGuard, resetStateForGatewaySwitch, subscribeGatewayBaseStorage } from './productGatewaySwitch';
 import { useProductRunActions, type SendPromptOptions } from './productRunActions';
 import { useProductSessionActions } from './useProductSessionActions';
 import {
@@ -606,15 +606,9 @@ export function useProductStore(options?: {
   }, []);
 
   const {
-    liveEntriesRef,
-    promptSuggestion, clearPromptSuggestion,
-    sendPrompt,
-    reattachActiveSessionRun,
-    steerActiveRun,
-    abortRun,
-    resolvePendingApproval,
-    regenerateFromEntry,
-    editUserEntryAndRerun,
+    liveEntriesRef, promptSuggestion, clearPromptSuggestion, sendPrompt,
+    reattachActiveSessionRun, steerActiveRun, abortRun,
+    resolvePendingApproval, regenerateFromEntry, editUserEntryAndRerun,
     retryLastTurn,
   } = useProductRunActions({
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
@@ -629,26 +623,32 @@ export function useProductStore(options?: {
     deletedSessionIdsRef, sendPromptRef, commandsRef,
   });
 
-  const saveGatewayBaseUrl = useCallback(async (url: string) => {
+  const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
     clearPromptSuggestion();
     resetStateForGatewaySwitch({
       runEpochRef, runAbortRef, manualAbortedRef, setLastRunAborted, streamingRunRef, setStreamingRun,
       liveEntriesRef, activeRunSettledRef, queuedBySessionRef, setQueuedBySession, clearAllApprovals,
-      submittingApprovalIdsRef, approvalSnapshotRef,
-      selectSessionAbortRef, selectSessionSeqRef, promptCompileSeqRef, setActiveSessionId, sessionsRef,
-      setSessions, setSessionsUnavailable, settingsRef, setSettings, setWorkspaces, setSelectedWorkspacePathState,
-      workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills, setModels, catalogSourceBaseUrlRef, composerRef,
-      imagesByScopeRef, setImagesByScope, quotesByScopeRef, setQuotesByScope, bootstrappedOnceRef,
-      setSelectedAgentIdState, setSelectedModelIdState, setEffortLevelState, setHarnessModeState,
-      setStrengthProfileState, setExecutionPlaneState,
-      setOsmatHome, setCompiledPrompt, setServerVersion, setHostCapabilities, setMagpieConnected, setAgents,
-      setAndroidStatus, hydratedSessionLruRef, deletedSessionIdsRef, setGatewayBaseUrl,
-    }, url);
+      submittingApprovalIdsRef, approvalSnapshotRef, selectSessionAbortRef, selectSessionSeqRef, promptCompileSeqRef,
+      setActiveSessionId, sessionsRef, setSessions, setSessionsUnavailable, settingsRef, setSettings, setWorkspaces,
+      setSelectedWorkspacePathState, workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills,
+      setModels, catalogSourceBaseUrlRef, composerRef, imagesByScopeRef, setImagesByScope, quotesByScopeRef, setQuotesByScope, bootstrappedOnceRef,
+      setSelectedAgentIdState, setSelectedModelIdState, setEffortLevelState, setHarnessModeState, setStrengthProfileState,
+      setExecutionPlaneState, setOsmatHome, setCompiledPrompt, setServerVersion, setHostCapabilities, setMagpieConnected,
+      setAgents, setAndroidStatus, hydratedSessionLruRef, deletedSessionIdsRef, setGatewayBaseUrl,
+    }, url, { persistStorage });
+  }, [clearAllApprovals, clearPromptSuggestion, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
+  const saveGatewayBaseUrl = useCallback(async (url: string) => {
+    applyGatewaySwitch(url, true);
     await refreshBootstrap();
     const m = getActiveStoreMessages();
     pushToast(url.trim() ? m.toastGatewayUrlSaved : m.toastGatewayUrlReset);
-  }, [clearAllApprovals, clearPromptSuggestion, refreshBootstrap, pushToast, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
+  }, [applyGatewaySwitch, pushToast, refreshBootstrap]);
+  useEffect(() => subscribeGatewayBaseStorage((nextUrl) => {
+    if (nextUrl === gatewayBaseUrl) return;
+    applyGatewaySwitch(nextUrl, false);
+    void refreshBootstrap();
+  }), [applyGatewaySwitch, gatewayBaseUrl, refreshBootstrap]);
 
   const promoteQueuedPromptToSteer = useCallback(async (itemId: string) => {
     const target = Object.values(queuedBySessionRef.current).flat().find((it) => it.id === itemId);
@@ -698,7 +698,7 @@ export function useProductStore(options?: {
 
   const {
     createNewSession,
-    renameSession,
+    renameSession, applySessionPatch,
     togglePinSession,
     archiveSession,
     deleteSession,
@@ -755,7 +755,7 @@ export function useProductStore(options?: {
     refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
-    setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession,
+    setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane,
@@ -781,7 +781,7 @@ export function useProductStore(options?: {
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
-    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession, archiveSession,
+    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
