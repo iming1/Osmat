@@ -67,14 +67,14 @@ describe('desktop stream control path', () => {
     };
   };
 
-  function stubBrowser(onFetch: (method: string, init: RequestInit) => Response | Promise<Response>): void {
+  function stubBrowser(onFetch: (method: string, init: RequestInit, url: string) => Response | Promise<Response>): void {
     const page = { addEventListener: () => undefined, removeEventListener: () => undefined };
     vi.stubGlobal('window', { ...page, setTimeout, clearTimeout, location: new URL('http://localhost/') });
     vi.stubGlobal('document', { ...page, hidden: false });
     vi.stubGlobal('cancelAnimationFrame', () => undefined);
     vi.stubGlobal('VideoDecoder', class {});
     vi.stubGlobal('EncodedVideoChunk', class {});
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => onFetch(init.method ?? 'GET', init));
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => onFetch(init.method ?? 'GET', init, url));
   }
 
   /** Stays open until the connection is aborted. */
@@ -128,17 +128,19 @@ describe('desktop stream control path', () => {
     const abort = new AbortController();
     const posts: Array<{ inputs?: RunnerDesktopInputPayload[] }> = [];
     const windows: number[] = [];
+    const urls: string[] = [];
     const connections: ReadableStreamDefaultController<Uint8Array>[] = [];
     const held: Array<() => void> = [];
-    const state = { holdPosts: false, status: 200 };
-    stubBrowser((method, init) => {
+    const state = { holdPosts: false, status: 200, configStatus: 200 };
+    stubBrowser((method, init, url) => {
       if (method === 'POST') {
         const body = JSON.parse(String(init.body)) as (typeof posts)[number] & { config?: { hwnd: number } };
         if (body.config) windows.push(body.config.hwnd);
         if (body.inputs) posts.push(body);
-        const reply = new Response('{}', { status: body.inputs ? state.status : 200 });
+        const reply = new Response('{}', { status: body.inputs ? state.status : body.config ? state.configStatus : 200 });
         return (body.inputs ?? body.config) && state.holdPosts ? new Promise((resolve) => held.push(() => resolve(reply))) : reply;
       }
+      urls.push(url);
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           connections.push(controller);
@@ -166,7 +168,7 @@ describe('desktop stream control path', () => {
     const meta = (value: object) => wire(0, 0, 0, [...new TextEncoder().encode(JSON.stringify(value))]);
     const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
     return {
-      stream, posts, errors, windows, held, connections, state, settle,
+      stream, posts, errors, windows, urls, held, connections, state, done, settle,
       async open(index: number) {
         await vi.waitFor(() => expect(connections.length).toBe(index + 1), { timeout: 3_000 });
         connections[index]!.enqueue(meta({ type: 'stream', stream_id: `dst_${index}` }));
@@ -175,6 +177,10 @@ describe('desktop stream control path', () => {
       async picture(index: number, hwnd: number) {
         connections[index]!.enqueue(meta({ type: 'config', codec: 'avc1.4d402a', width: 4, height: 2, hwnd }));
         connections[index]!.enqueue(wire(1, 1, 1_000, [1]));
+        await settle();
+      },
+      async sendMeta(index: number, value: object) {
+        connections[index]!.enqueue(meta(value));
         await settle();
       },
       async answer(index: number, id: number, code: string | null) {
@@ -696,5 +702,49 @@ describe('desktop stream control path', () => {
 
     abort.abort();
     expect(await done).toEqual({ kind: 'aborted' });
+  });
+
+  it('resets mediaTimeouts after painting a picture instead of permanently downgrading', async () => {
+    const live = liveStream();
+    await live.open(0);
+    await live.picture(0, 7);
+    await live.sendMeta(0, { type: 'error', code: 'media_connect_timeout' });
+
+    await live.open(1);
+    await live.picture(1, 7);
+    await live.sendMeta(1, { type: 'error', code: 'media_connect_timeout' });
+
+    // Third connection opens and paints instead of downgrading to unsupported.
+    await live.open(2);
+    await live.picture(2, 7);
+    expect(await live.stream.sendInput(click)).toBe(true);
+    await live.stop();
+  });
+
+  it('still falls back to unsupported after consecutive unopened media_connect_timeout attempts', async () => {
+    const live = liveStream();
+    await live.open(0);
+    await live.sendMeta(0, { type: 'error', code: 'media_connect_timeout' });
+    await live.open(1);
+    await live.sendMeta(1, { type: 'error', code: 'media_connect_timeout' });
+    expect(await live.done).toEqual({ kind: 'unsupported', reason: 'media_connect_timeout' });
+  });
+
+  it('reconnects to resync hwnd when updateConfig receives HTTP 400 so inputs are not silently dropped', async () => {
+    const live = liveStream();
+    await live.open(0);
+    await live.picture(0, 7);
+    live.state.configStatus = 400;
+    live.stream.updateConfig({ hwnd: 0 });
+
+    // Rejected config update must abort and reconnect with hwnd=0 in the stream query.
+    await live.open(1);
+    expect(live.urls[1]).toContain('hwnd=0');
+    await live.picture(1, 0);
+
+    expect(await live.stream.sendInput({ kind: 'move', x: 0.4, y: 0.5 })).toBe(true);
+    expect(await live.stream.sendInput({ kind: 'mousedown', x: 0.4, y: 0.5, button: 'left' })).toBe(true);
+    expect(await live.stream.sendInput({ kind: 'key', key: 'Enter', state: 'press' })).toBe(true);
+    await live.stop();
   });
 });
