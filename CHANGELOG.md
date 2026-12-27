@@ -736,7 +736,6 @@
 
 - 加固 `DeclarativeMemoryStore` 边界、脱敏与 Kibitzer 守卫：`DeclarativeMemoryStore` 构造初始化按 `MEMORY_CHAR_LIMIT`（2200）与 `USER_CHAR_LIMIT`（1375）保留最新有效条目并对超长单条安全截断；`SECRET_PATTERNS` 补齐 AWS `AKIA`、Slack `xox*` 与 PEM 私钥（含未闭合/截断块）脱敏并移除索引耦合，`patch()` 汇总两轮规范化的 `redactedCount`/去重 `warnings` 并合并重复条目；`evaluateKibitzerMemoryNudge` 新增 `empty_nudge_text` 拒绝空输入、按 `injectedLinesCount + nudgeOwnLines <= 200` 校验合并行数上限，并补齐英文缩写（`you're`/`you've`/`you'll`/`you'd`/`yourself`）与中文第二人称指令（`你应该`/`你可以`/`你不能`/`你别`/`你最好`）的声明式改写。
 - 多 Agent 协作 Shell 守卫补齐（`collab-shell-guard.ts`、`collab-shell-windows.ts`、`collab-guards.ts`、`repo-arbiter.ts`、`arbiter-workspace-ops.ts`）：移除 `detectDestructiveGitCommand` 对非 `git` 命令的提前放行并新增可选 `writeScope`/`cwd` 参数与准确冲突码（`READONLY_MODE` / `OUT_OF_SCOPE` / `HOTSPOT_PROTECTED` / `DESTRUCTIVE_GIT_BLOCKED`）；`readonly` 与 `scoped_shared` 模式同步覆盖 POSIX 工具与 Windows `powershell`/`pwsh`/`cmd` 嵌套解析、PowerShell 写/删 cmdlet（`Set-Content`/`Out-File`/`Add-Content`/`Clear-Content`/`Remove-Item`/`Copy-Item`/`Move-Item`/`Rename-Item`/`New-Item` 等）及 `[IO.File]::*` 静态写盘拦截（无法解析目标路径时 fail-closed），并由 `RepoArbiter.checkShellCommand` 与各执行入口（`exec_shell`、`bg_process`、`termux_exec`、`/v1/arbiter/shell`）透传相对仓根规范化的 `cwd`。
-
 - 2026-12-23 全天增量记录已无损归档至 [docs/CHANGELOG-2026-12-23.md](docs/CHANGELOG-2026-12-23.md)。
 
 ## [2.10.9] - 2026-12-25
