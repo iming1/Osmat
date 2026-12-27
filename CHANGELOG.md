@@ -212,7 +212,6 @@
 - 修复远控会话解析（`remote_control_info` 与 `POST /v1/remote-control/session`）将本机或离线 `local-osmat-runner` 泄漏至云端网关、在非 `404/405/501` 终态错误或客户端取消后继续回退请求 `/system` 并将错误折叠为 502 的问题；同步将 `getRemoteControlHostInfo()` 未探测缓存态改为 `running: null`，定期上报仅在持有新鲜遥测快照时携带 `host_running`。
 - 修复行内问号帮助提示（`DetailHelpToggletip`）在页面滚动后残留悬浮遮挡吸顶标题栏，以及非锚点回退定位未按 `getActiveCssZoom()` 缩放且将离屏触发器钳制在顶部 14px 的问题：在锚点定位规则补齐 `position-visibility: anchors-visible`，在锚点模式下监听捕获期外部滚动关闭浮层（忽略浮层内部滚动），并在回退定位中按 CSS 缩放归一化坐标、触发器滚出上下视口边距时自动关闭。
 - 修复浏览器在无打开页面或仅停留在认证子路由时后台轮换 PWA Web Push 订阅（`pushsubscriptionchange`）导致客户端 `PLATFORM_PUSH_OWNER_STORAGE_KEY` 停留在旧端点、设置页误显示未开启的问题（`apps/web/public/sw.js`、`apps/web/src/lib/platformPush.ts`）：Service Worker 在 `POST /v1/push/subscriptions` 成功后将轮换交接记录持久化到仅存元数据的同源 Cache Storage（零 `fetch` 拦截），多跳连续轮换自动折叠保留最早 `oldEndpoint`；前端在 `inspectPlatformWebPush` 与 `attachPlatformWebPushSubscriptionSync` 中按严格账号归属与当前活跃订阅校验对账并在对账、过期、启用及登出/401 清理时清除交接记录，补充零标签页单次与多跳轮换、一键关闭、跨账号隔离与登出清理回归测试。
-- 命令面板（Ctrl/Cmd+K）新增"模型与服务商"分组（紧跟操作组、排在会话列表之前，仅非网关的本机会话视角显示，平台网关及远端会话下自动隐藏），支持中英文关键词检索并一键切换模型或已保存的服务商配置；本地输入框模型浮层新增与远端一致的搜索过滤、IME 组合防误触、`ArrowDown`/`Enter` 键盘切换与切换服务商自动清空筛选，并抽离共享的 `selectModelProfile` 逻辑。
 
 ## [2.11.7] - 2026-12-26
 
