@@ -98,6 +98,7 @@ impl WindowRevealMachine {
     }
 
     pub fn on_open_or_focus_existing(&mut self, activate_focus: bool) -> ExistingWindowAction {
+        self.pending_release_generation = None;
         match self.state {
             WindowRevealState::Cloaked {
                 generation,
@@ -166,7 +167,9 @@ impl WindowRevealMachine {
 
     pub fn begin_release_window(&mut self, expected_generation: Option<u64>) -> Option<u64> {
         if let Some(expected) = expected_generation {
-            if self.active_generation() != Some(expected) {
+            if self.active_generation() != Some(expected)
+                || self.pending_release_generation != Some(expected)
+            {
                 return None;
             }
         }

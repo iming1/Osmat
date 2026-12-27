@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
-import type { RunnerDesktopInputPayload } from './remoteDesktopClient';
+import { isBusinessNotFoundCode, type RunnerDesktopInputPayload } from './remoteDesktopClient';
 
 const RECORD_HEADER_BYTES = 13;
 const RECORD_META = 0;
@@ -15,6 +15,7 @@ const MAX_RECORD_BYTES = 4 * 1024 * 1024;
 const OPEN_TIMEOUT_MS = 20_000;
 /** The gateway pings every 5s, so a longer silence means the path is dead. */
 const SILENCE_TIMEOUT_MS = 12_000;
+const TEXT_ACK_TIMEOUT_MS = 10_000;
 const ACK_INTERVAL_MS = 50;
 const STATS_INTERVAL_MS = 500;
 const MAX_DECODE_QUEUE = 8;
@@ -164,6 +165,7 @@ export class DesktopStream {
   private inputs: RunnerDesktopInputPayload[] = [];
   /** Callers waiting on each queued input; a merged input answers all of its sources. */
   private inputWaiters = new Map<RunnerDesktopInputPayload, Array<(delivered: boolean) => void>>();
+  private inputTimers = new Map<RunnerDesktopInputPayload, number>();
   private inputInFlight = false;
   private lastInputId = 0;
   private ackInFlight = false;
@@ -210,7 +212,7 @@ export class DesktopStream {
           return { kind: 'unsupported', reason: code };
         }
         if (code === 'access_revoked' || code === 'device_revoked') return { kind: 'failed', code };
-        if (WINDOW_LOST_CODES.has(code) && this.config.hwnd > 0) {
+        if (WINDOW_LOST_CODES.has(code.toLowerCase()) && this.config.hwnd > 0) {
           this.config = { ...this.config, hwnd: 0 };
           this.opts.onWindowLost();
           continue;
@@ -259,6 +261,11 @@ export class DesktopStream {
 
   private settleInputs(inputs: RunnerDesktopInputPayload[], delivered: boolean): void {
     for (const input of inputs) {
+      const timer = this.inputTimers.get(input);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        this.inputTimers.delete(input);
+      }
       for (const settle of this.inputWaiters.get(input) ?? []) settle(delivered);
       this.inputWaiters.delete(input);
     }
@@ -269,6 +276,17 @@ export class DesktopStream {
     const unanswered = inputs.some((input) => input.id !== undefined && this.inputWaiters.has(input));
     if (!delivered && unanswered && !this.opts.signal.aborted) this.opts.onInputError('input_unconfirmed');
     this.settleInputs(delivered ? inputs.filter((input) => input.id === undefined) : inputs, delivered);
+    if (!delivered) return;
+    for (const input of inputs) {
+      if (input.id === undefined || !this.inputWaiters.has(input)) continue;
+      const timer = window.setTimeout(() => {
+        this.inputTimers.delete(input);
+        if (!this.inputWaiters.has(input)) return;
+        this.settleInputs([input], false);
+        if (!this.opts.signal.aborted) this.opts.onInputError('input_unconfirmed');
+      }, TEXT_ACK_TIMEOUT_MS);
+      this.inputTimers.set(input, timer);
+    }
   }
 
   updateConfig(patch: Partial<DesktopStreamConfig>): void {
@@ -304,8 +322,9 @@ export class DesktopStream {
       const isStream = (res.headers.get('content-type') ?? '').startsWith('application/octet-stream');
       if (!res.ok || !res.body || !isStream) {
         const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-        const code = typeof body?.error === 'string' ? body.error : '';
-        const missingRoute = res.status === 501 || res.ok || (res.status === 404 && code !== 'device_not_found');
+        const code = typeof body?.error === 'string' ? body.error.trim() : '';
+        const business404 = isBusinessNotFoundCode(code) || WINDOW_LOST_CODES.has(code.toLowerCase());
+        const missingRoute = res.status === 501 || res.ok || (res.status === 404 && !business404);
         return missingRoute ? 'desktop_stream_unsupported' : code || `http_${res.status}`;
       }
       const records = new DesktopRecordReader();
@@ -337,6 +356,8 @@ export class DesktopStream {
       this.settleInputs(this.inputs, false);
       this.inputs = [];
       this.settleSent([...this.inputWaiters.keys()], false);
+      for (const timer of this.inputTimers.values()) window.clearTimeout(timer);
+      this.inputTimers.clear();
       this.incomingHwnd = this.shownHwnd = null;
       this.lastSeq = 0;
       this.clockOffsetMs = null;
@@ -381,7 +402,8 @@ export class DesktopStream {
       }
     } else if (meta.type === 'input_result') {
       const input = [...this.inputWaiters.keys()].find((sent) => sent.id === meta.id);
-      if (input) this.settleInputs([input], meta.code === null);
+      if (!input) return null;
+      this.settleInputs([input], meta.code === null);
       if (meta.code !== null) this.opts.onInputError(String(meta.code));
     } else if (meta.type === 'input_error') this.opts.onInputError(String(meta.code));
     else if (meta.type === 'error') return String(meta.code);

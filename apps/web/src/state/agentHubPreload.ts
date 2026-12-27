@@ -517,7 +517,11 @@ type InFlightPreload = { promise: Promise<boolean>; controller: AbortController;
 
 export function createRemotePreloader(
   source: HistorySource,
-  rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & { onRateLimited?: (retryAfterMs: number) => void },
+  rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & {
+    isAuthPaused?: () => boolean;
+    onAuthError?: (status: 401 | 403) => void;
+    onRateLimited?: (retryAfterMs: number) => void;
+  },
 ) {
   const targets = new Map<string, WarmSession>();
   const inFlight = new Map<string, InFlightPreload>();
@@ -526,8 +530,8 @@ export function createRemotePreloader(
   let lastActiveKey = '';
 
   function resolveRateLimitGate(target: ActiveRemoteTarget): { blocked: boolean; localOnly: boolean } {
-    const coolingDown = Boolean(rateLimit?.isCoolingDown());
-    if (!coolingDown) return { blocked: false, localOnly: false };
+    const paused = Boolean(rateLimit?.isAuthPaused?.() || rateLimit?.isCoolingDown());
+    if (!paused) return { blocked: false, localOnly: false };
     const context = source();
     const localOnly = canReadPureLocalHistory(target, context.runners, context.sessions);
     return { blocked: !localOnly, localOnly };
@@ -541,6 +545,7 @@ export function createRemotePreloader(
     const detailRequestedAt = Date.now();
     const result = await readRemoteHistory(target, cached, signal, source, undefined, false, true, reconcileGap, {
       localOnly,
+      onAuthError: rateLimit?.onAuthError,
       onRateLimited: rateLimit?.onRateLimited,
     });
     if (!result || signal.aborted || epoch !== cacheEpoch) return false;
