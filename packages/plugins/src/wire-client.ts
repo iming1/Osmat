@@ -34,6 +34,7 @@ import {
   resolveModelListUrl,
   resolveThinkingBudgetTokens,
   resolveWireUserText,
+  selectOpenAiReasoningDetailsForReplay,
   supportsAnthropicExtendedThinking,
   supportsOpenAiReasoningContentField,
   toAnthropicImageBlocks,
@@ -413,10 +414,16 @@ export function buildOpenAiCompletionsBody(request: WireTurnRequest): Record<str
             ?.map((tb) => (tb.type === 'thinking' ? tb.thinking : ''))
             .filter(Boolean)
             .join('') ?? '');
+        const reasoningDetails = selectOpenAiReasoningDetailsForReplay(
+          msg.thinkingBlocks,
+          request.endpointBase,
+          DEFAULT_ENDPOINT_BASE,
+        );
         messages.push({
           role: 'assistant',
           content: msg.content || null,
           ...(emitReasoningContent && (reasoningContent || requireReasoningContent) ? { reasoning_content: reasoningContent } : {}),
+          ...(reasoningDetails ? { reasoning_details: reasoningDetails } : {}),
           tool_calls: msg.toolCalls.map((tc) => ({
             id: tc.id,
             type: 'function',
@@ -682,6 +689,7 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         onEvent: request.onEvent,
         tools: request.tools,
         onPartialOutcome: (live: ProtocolParseOutcome) => { partialOutcome = live; },
+        endpointBase: request.endpointBase,
       };
       const outcome =
         protocol === 'anthropic-messages'

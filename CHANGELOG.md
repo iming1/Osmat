@@ -93,6 +93,7 @@
 - Android 通知栏审批透传 `sessionId` 与 `runId` 作用域并拒绝空白 `approvalId`，避免并发会话同名工具调用串台；锁屏拦截与解析失败（`scope_mismatch`、`ambiguous_tool_call_id`、`service_unavailable`、`not_found`）改为在 `osmat_alerts_v3` 渠道更新中文反馈提示并按可恢复性保留重试或打开应用入口，仅在审批成功解析后立即清除通知。
 - 修复 Web 端解析内联文本附件时被附件内部 Markdown 代码块提前截断的问题：`codexTranscript.ts` 改用感知嵌套代码围栏（反引号与波浪线）的线性扫描器剥离附件外层包装，避免附件正文泄漏到消息气泡、破坏侧栏首句标题或导致 Codex 接管回放出现重复用户消息。
 - 运行中追加消息在轮次刚结束收到显式 4xx 拒绝时，轮询补接先等待进行中的 steer 请求完成，并按条目 ID 与 runId 匹配恢复到普通待发队列；5xx 或网络异常等不确定结果仍保留暂停态避免盲重放。
+- Web 网关无 `Retry-After` 头的 HTTP 429 改用有界指数退避（5s 起步、保留已有更长冷却、成功或切换鉴权后清零）；SSE 401/403 同步暂停 store `authGuardRef` 并驱动 `gatewayPhase` 进入 `auth_required`；唤醒控制器合并冷却窗内多事件突发为单次唤醒（仅非强制唤醒后收到更强 `forceRevive` 时补发）并监听 `pageshow`（`persisted === true`），收紧唤醒窗口内直连重连的重复同步；`server-hub` 已配置远端网关时按 `gatewayPhase` 展示降级状态，`offline_cached` 无错误文案时显示中英文离线缓存提示条。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复通用 Diff 解析器对空 `SEARCH`/`REPLACE` 块丢弃或跨块串台、以及 Claude Code `structuredPatch` 真实行号被合成补丁覆盖的问题：在 `unifiedDiffHunkHelpers.ts` 抽离按行状态机 `extractSearchReplacePairs`（支持纯新增、纯删除、LF/CRLF 多块及未闭合标记隔离），并在 `universalDiffParser.ts` 解析有效 `structuredPatch` 后直接返回，保留缺失或无效时的 `edits`/`old_string` 回退。
 - 修复 Android 回环令牌轮换后远端拉取、唤醒摘要同步与受保护 SSE 连接误触发登录失效或返回空摘要的问题：统一经 `fetchWithLoopbackTokenRetry` 强制刷新一次回环令牌并重试，令牌未变或为空时立即按 401 失败，流重试后仍 401 时按刷新后的鉴权签名进入退避。
@@ -138,6 +139,7 @@
 - 修复远端 Osmat 会话在 Runner 未上报 `models.agents.osmat` 时丢失可选模型与推理强度选项的问题：在 `AgentHubGlobalStore` 与 `useAgentHubStore` 暴露可选 `fallbackOsmatModels`，并在 `AgentHubMainStage` 调用 `resolveRemoteAgentModelOptions` 时透传，补充回归单测。
 - 修复 Windows 桌面端关闭到托盘后立即重新打开时，后台排队释放线程仍销毁刚恢复窗口的竞态：在 `WindowRevealMachine::on_open_or_focus_existing` 中清除 `pending_release_generation`，并在 `begin_release_window(Some(expected))` 中同时校验待释放代次（保留 `None` 无条件退出清理语义）。
 - 修复在线 Runner 下离线 `gatewayHistory` 父会话的合成子代理与未绑定子代理仍误报运行态的问题：在 `agenthubSubagentTree.ts` 将离线 `gatewayHistory` 边界向下传播至侧栏合成子代理与未绑定候选子级（含二级及以上孙节点）及 Swarm 家族未绑定/仅候选子节点，避免父会话被误提升为运行中，同时保留真实在线绑定子会话与待审批徽标，并在 `subagent-family-resolution.test.ts` 补充回归测试。
+- 修复 OpenAI Responses `response.failed`/`error` 丢弃已计费用量、模型与错误码的问题，统一在 SSE 与 HTTP 错误提取中保留结构化 `error.code`/`error.type`（保持密钥脱敏），将 HTTP `529` 与 `overloaded`/`overloaded_error` 归类为 `rate_limit`，并支持 OpenRouter `reasoning_details` 流式累积与多轮工具调用回放（含经 OpenRouter 路由的 `gemini-*` 模型，排除官方 OpenAI、Azure 与原生 Gemini 端点）。
 - 远端历史读取（`readRemoteHistory`）、工作站能力探测（`hydrateRunnersHello`）与后台预加载（`createRemotePreloader`）统一接入 `AuthPauseGuard` 与 `RateLimitCooldownTracker`：云网关返回 HTTP 401/403 时立即中止并暂停云端轮询，不再静默回退到本机直连；遇到带 `Retry-After` 或无头的 HTTP 429 时记录有界冷却窗口并跳过后续事件拉取与 `/hello` 尾随重试，同时保持纯本机直连会话的只读可用性与命令单次写入语义不变。
 - 修复 Windows Tauri 桌面端语音听写停止接口报错时丢弃已捕获预览文本的问题，统一与 Android/浏览器行为一致（有非空预览时落盘为终态文本，无预览且非取消时返回规范化错误，取消报错静默忽略）；在语音听写启动与插入终态文本前重置共享 `imeGuard`，并通过 `onInsert` 同步 `AgentHubComposer` 与 `OsmatRemoteComposer` 的草稿引用、光标位置与自动补全索引。
 - 修复 Android 直连模型客户端四处边界缺陷：SSE 流中途断连或取消及 OpenAI Responses `response.failed`/`error` 保留已产生的部分正文、思考块、已完成工具调用与 Token 用量（仍抑制未完成工具并在首帧前保留自动重试）；Gemini 工具 schema 清洗保留 `properties` 内名为 `default`/`additionalProperties`/`$schema` 的参数名；规范化粘贴的端点 URL（去除查询参数、片段与重复端点后缀并保留反代前缀及裸 `/openai`）；扩展 `extraHeaders` 敏感凭据头与 `Bearer`/`Basic` 令牌脱敏。
@@ -149,6 +151,7 @@
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 修复平台设备面板撤销工作站后未清理当前匹配的远端活跃会话目标与远控浮层、手动点击刷新设备列表未同步刷新远端快照，以及英文界面连接占位会话标题硬编码中文的问题（`PlatformDevicesAndAuditPanels.tsx`、`platformDeviceHelpers.ts`、`agentHubDiff.ts`、`useAgentHubStore.ts`）：在 `PlatformDevicesPanel` 保留卸载守卫（`mountedRef`）与最新 ref 读取，确认撤销成功后按 `device_id` 精确清理匹配的 `activeTarget`、`detailTarget` 与 `activeDesktopTarget`（保留非匹配目标、已卸载面板守卫及失败撤销状态，维持离线目标保留语义）；将刷新设备按钮统一接入 `handleRefreshDevices` 同步调用 `loadDevices()` 与 `agentHub.refreshSnapshot({ silent: true, forceHello: true })`；为 `buildConnectingSessionPlaceholder` 增加可选 `isEn` 参数并在 `useAgentHubStore` 透传 `params.isEn`，同步补充行为回归单测。
 - 右侧工作区文件面板刷新或切换子目录时保持文件列表挂载并标记 `aria-busy` 与柔和加载态，切目录加载期间禁用旧行打开与交付操作以防误交付同名文件，同目录刷新失败时在重试提示下方保留当前条目，切换工作区或远端会话时自动重置子目录路径并清空旧条目。
+- 修复 Android 悬浮窗展开时打开外部链接不自动收起且缺少 `FLAG_ACTIVITY_NEW_TASK`、以及悬浮窗发起文件选择在完成/取消或息屏切应用放弃后状态残留的问题：暴露 `FloatingSessionWindow.collapse()` 并新增 `OverlayExternalLinkHandoff` 统一收口 `OsmatAndroidBridge.openExternalLink` 与 `MainActivity.shouldOverrideUrlLoading`（在 UI 线程先收起悬浮窗再以 `FLAG_ACTIVITY_NEW_TASK` 启动外部应用或选择器）；在 `FloatingFileChooserCoordinator` 与 `OsmatWorkOverlayManager` 中新增息屏、`closeSessionWindow()`、`detachActivity()` 放弃重置钩子与前后台陈旧 `fileChooserHidden` 对账，支持悬浮窗发起选文件完成后退回后台自动恢复悬浮窗，保持 `ValueCallback` 严格仅回调一次（不改变语音听写前台策略），并补充 Android JVM 回归单测。
 - 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 远端归档同步仅在同一网关与作用域的有效版本为 `revision === 0`（首次迁移）时将本机旧版归档键入队上传；当服务端已有权威版本（`revision > 0`，含同一作用域已接受更高版本后收到迟到的 `revision === 0` 快照）时仅清理当前工作站对应的旧版键并保留无关工作站键，避免旧端重连复活已在桌面端恢复的会话。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
@@ -296,6 +299,7 @@
 - 远端会话在队列写入或编辑/重试排队消息期间发生 `A → B → A` 快速切换时，按作用域键复用队列状态并同步忙态与 FIFO 串行写队列，避免丢弃 200 快照、图片缓存记录和超时对账，同时将恢复的草稿与附件直接回填到重新挂载的输入框（跨会话与切换网关保持隔离）。
 - 修复代码块切换"预览/代码"时未暂停贴底跟随导致预览被流式输出顶出视口，以及消息内异步展开 Mermaid 图表导致阅读行下移的问题：为预览按钮标记 `data-code-preview-toggle` 并纳入点击暂停选择器（保留自动换行按钮的实时跟随），同时在 `useOsmatChatViewportStage` 与滚动持久化中增加消息内子块锚点（`blockIndex`）以在原生与远端时间线补偿块级高度增长。
 - 为 `UnifiedDiffViewer` 新增响应式单栏/双栏（Unified / Split）差异切换与行内引用评论浮层（`diffSplitLayout.ts`、`SplitDiffTable.tsx`、`DiffLineCommentPopover.tsx`、`diff-viewer-split.css`）：桌面宽屏（视口 `>= 768px` 且容器 `>= 640px`）支持双栏并排对比，窄屏自动回退单栏并保留桌面偏好；点击任意变更或上下文行可在行内锚定浮层填写批注并按 `<filePath>:L<lineNumber>` 结构化引用至输入框，统一覆盖 Osmat 原生与 AgentHub 远端全部 5 处差异视图（右侧 Review、工具卡片、活动汇总与检查点弹窗）。
+- 修复 `WorktreeSlotManager.createSlot` 并发创建工作树竞态与建后失败泄漏孤儿目录/分支的问题：抽离 `apps/server/src/worktree-create-helpers.ts`，将工作树创建、端口偏移分配、落库与租约获取按仓库经 `runQueuedPerRepo` 串行化，改为仅在 `git worktree add` 报陈旧/已注册元数据错误时执行 `git worktree prune` 并重试一次，且在后续配置、落库或领租抛错时自动删除已写入槽位记录并最佳努力回滚目录与 `osmat/slot/*` 分支（不掩盖原始错误，保持 `onRegisterSlotWorkspace` 最佳努力语义不变），补充并发与失败注入回归测试。
 
 ## [2.11.7] - 2026-12-26
 
