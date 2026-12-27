@@ -392,6 +392,12 @@ dialog.osmat-dialog::backdrop { background: rgba(10, 15, 13, 0.44); backdrop-fil
   font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer;
 }
 .helptip-trigger:hover { border-color: var(--cds-clay); color: var(--cds-clay-ink); }
+@media (pointer: coarse) {
+  .helptip-trigger { position: relative; }
+  .helptip-trigger::after {
+    content: ""; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
+  }
+}
 .helptip-popover {
   position: absolute; top: calc(100% + 7px); left: 50%; transform: translateX(-50%); z-index: 120;
   width: max-content; max-width: min(296px, calc(76vw / var(--osmat-css-zoom, 1))); padding: 11px 14px; border-radius: 12px;
