@@ -133,14 +133,16 @@ export function normalizeProductSettings(base: ProductSettings, patch: Partial<P
   };
 }
 
-export function buildDefaultProductSettings(magpieUrl?: string): {
+export function buildDefaultProductSettings(magpieUrl?: string, seedMagpieUrlDefault = true): {
   defaultSettings: ProductSettings;
   defaultUpstreamBaseUrl: string;
   defaultAgentHubBaseUrl: string;
 } {
-  const defaultUpstreamBaseUrl = stripCredentialCrLf(
-    magpieUrl || process.env.MAGPIE_BASE_URL || process.env.OSMAT_MAGPIE_URL || '',
-  );
+  const defaultUpstreamBaseUrl = seedMagpieUrlDefault
+    ? stripCredentialCrLf(
+        magpieUrl || process.env.MAGPIE_BASE_URL || process.env.OSMAT_MAGPIE_URL || '',
+      )
+    : '';
   const defaultAgentHubBaseUrl = stripCredentialCrLf(
     process.env.OSMAT_AGENTHUB_URL || process.env.AGENTHUB_URL || '',
   );
