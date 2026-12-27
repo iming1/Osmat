@@ -50,6 +50,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       autoStartRunner: false,
       fetchImpl: mockFetch,
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -116,6 +117,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       autoStartRunner: false,
       fetchImpl: mockFetch,
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -228,6 +230,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       autoStartRunner: false,
       fetchImpl: mockFetch,
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -369,6 +372,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       autoStartRunner: false,
       fetchImpl: mockFetch,
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 

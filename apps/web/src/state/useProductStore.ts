@@ -319,6 +319,7 @@ export function useProductStore(options?: {
     const requestEpoch = getBootstrapSwrScopeEpoch();
     const startSkillsSeq = skillsSyncSeqRef.current;
     const startConnectionMode = connectionModeRef.current;
+    const beforeSessionIds = new Set(sessionsRef.current.map((s) => s.sessionId));
     const isCurrentBootstrap = () =>
       seq === bootstrapSeqRef.current
       && resolveBootstrapSwrScopeKey() === requestScope
@@ -337,6 +338,7 @@ export function useProductStore(options?: {
         preserveEntriesSessionId: currentActiveId || undefined,
         streamingSessionId: streamingRunRef.current?.sessionId,
         deletedSessionIds: deletedSessionIdsRef.current,
+        knownSessionIdsBeforeFetch: beforeSessionIds,
       }));
     }
     setMemory(boot.memory);
@@ -622,7 +624,7 @@ export function useProductStore(options?: {
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, refreshAgentHub,
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
-    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, activeRunSettledRef,
+    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
     deletedSessionIdsRef, sendPromptRef, commandsRef,
   });
 

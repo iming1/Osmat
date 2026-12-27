@@ -1,5 +1,6 @@
 package dev.tanner.osmat.dovet
 
+import dev.tanner.osmat.agenthub.AgentHubHttpCancelSupport
 import dev.tanner.osmat.keepalive.HttpOriginGuard
 import dev.tanner.osmat.keepalive.LoopbackHttpSupport
 import dev.tanner.osmat.keepalive.arrOrNull
@@ -197,30 +198,26 @@ class DovetGatewayClient(
             }
         }
 
-        val payload = buildJsonObject {
-            put("ok", authValid)
-            put("serverUrl", targetBase)
-            put("baseUrl", targetBase)
-            put("latencyMs", latencyMs)
-            put("authRequired", authRequired)
-            put("authValid", authValid)
-            put("protocolVersion", protoVer)
-            put("capabilities", caps)
-            put("configSource", cfg.configSource())
-            roomsCount?.let { put("roomsCount", it) }
-            if (!authValid) {
-                put("error", "DOVET_AUTH_FAILED")
-                put("message", "访问密码错误或未填写。")
-            }
-        }.toString()
+        val payload = DovetHttpTransport.buildProbeSuccessPayload(
+            targetBase, latencyMs, authRequired, authValid, protoVer, caps, cfg.configSource(), roomsCount,
+        )
         return CallResult(authValid, if (authValid) 200 else 401, payload)
     }
 
-    fun listRooms(): CallResult {
+    fun listRooms(
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
+    ): CallResult {
         val cfg = getConfig()
         if (!cfg.enabled) return disabledError()
         val base = resolveValidatedBaseUrl(cfg.effectiveServerUrl()).getOrElse { return urlErrorResult(it) }
-        val resp = httpRequest("GET", "$base/rooms", headers = buildHeaders(cfg.authCode, cfg.senderId, cfg.senderName))
+        val resp = httpRequest(
+            "GET",
+            "$base/rooms",
+            headers = buildHeaders(cfg.authCode, cfg.senderId, cfg.senderName),
+            isCancelled = isCancelled,
+            onAbortableConnection = onAbortableConnection,
+        )
         val (envObj, envErr) = parseEnvelope(resp, "读取 Dovet 对象列表失败")
         if (envErr != null) return envErr
         val rooms = envObj?.get("result").objOrNull()?.get("rooms").arrOrNull() ?: JsonArray(emptyList())
@@ -305,6 +302,8 @@ class DovetGatewayClient(
         includeRooms: Boolean = false,
         beforeId: Int? = null,
         afterId: Int? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): CallResult {
         val cfg = getConfig()
         if (!cfg.enabled) return errorResult(409, "DOVET_PLUGIN_DISABLED", "Dovet 插件未启用。")
@@ -322,6 +321,8 @@ class DovetGatewayClient(
             "GET",
             "$base/messages?$qs",
             headers = buildHeaders(cfg.authCode, cfg.senderId, cfg.senderName),
+            isCancelled = isCancelled,
+            onAbortableConnection = onAbortableConnection,
         )
         val (envObj, envErr) = parseEnvelope(resp, "读取 Dovet 消息列表失败")
         if (envErr != null) return envErr
@@ -329,41 +330,15 @@ class DovetGatewayClient(
         val rawItems = resultObj?.get("items").arrOrNull() ?: JsonArray(emptyList())
         val hasMore = resultObj?.get("hasMore").boolOrNull() ?: false
         val total = resultObj?.get("total").intOrNull() ?: rawItems.size
-
-        val enriched = buildJsonArray {
-            for (el in rawItems) {
-                val obj = el as? JsonObject ?: continue
-                add(
-                    buildJsonObject {
-                        for ((k, v) in obj) put(k, v)
-                        val type = obj["type"].strOrNull()
-                        val content = obj["content"].strOrNull()
-                        val existingText = obj["text"].strOrNull()
-                        if (type == "text") {
-                            val decoded = existingText ?: content?.let(DovetGuards::decodeHtmlText).orEmpty()
-                            put("text", decoded)
-                            put("plainText", decoded)
-                        }
-                        if ("room" !in obj) put("room", targetRoom)
-                        val cache = obj["cache"].strOrNull()?.trim()
-                        val name = obj["name"].strOrNull()
-                        if (type == "file" && !cache.isNullOrBlank()) {
-                            val safeName = DovetGuards.sanitizeFileName(name ?: "$cache.bin")
-                            val encName = URLEncoder.encode(safeName, StandardCharsets.UTF_8.name()).replace("+", "%20")
-                            val resolvedUrl = if (DovetGuards.CACHE_UUID_RE.matches(cache)) {
-                                "/v1/plugins/dovet/file/${cache.lowercase()}/$encName"
-                            } else {
-                                val encCache = URLEncoder.encode(cache, StandardCharsets.UTF_8.name()).replace("+", "%20")
-                                "$base/file/$encCache/$encName"
-                            }
-                            put("fileUrl", resolvedUrl)
-                        }
-                    },
-                )
-            }
-        }
+        val enriched = DovetHttpTransport.enrichInboxItems(rawItems, targetRoom, base)
         val roomsEl = if (includeRooms) {
-            val r = httpRequest("GET", "$base/rooms", headers = buildHeaders(cfg.authCode, cfg.senderId, cfg.senderName))
+            val r = httpRequest(
+                "GET",
+                "$base/rooms",
+                headers = buildHeaders(cfg.authCode, cfg.senderId, cfg.senderName),
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
+            )
             val (rObj, rErr) = parseEnvelope(r, "rooms")
             if (rErr == null) rObj?.get("result").objOrNull()?.get("rooms") else null
         } else {
@@ -439,6 +414,8 @@ class DovetGatewayClient(
         senderNameOverride: String? = null,
         allowSidecar: Boolean = false,
         clientMessageId: String? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): CallResult {
         val cfg = getConfig()
         if (!cfg.enabled) return errorResult(409, "DOVET_PLUGIN_DISABLED", "Dovet 插件未启用。")
@@ -487,6 +464,8 @@ class DovetGatewayClient(
                     "POST", DovetGuards.withRoom(baseUrl, "/text", targetRoom),
                     headers = buildHeaders(cfg.authCode, cfg.senderId, senderName, "text/plain; charset=utf-8", textMetaJson),
                     bodyBytes = cleanText.toByteArray(StandardCharsets.UTF_8),
+                    isCancelled = isCancelled,
+                    onAbortableConnection = onAbortableConnection,
                 )
                 val (envObj, envErr) = parseEnvelope(resp, "发送文本到 Dovet 失败")
                 if (envErr != null) {
@@ -523,10 +502,15 @@ class DovetGatewayClient(
             val (st, body) = DovetHttpTransport.uploadChunkedStream(
                 json, baseUrl, cfg.authCode, targetRoom, cfg.senderId, senderName, fileMetaJson, safeName, file.length(),
                 extraTextMsgId = committedTextMsgId,
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
             ) { consumer ->
                 val buf = ByteArray(CHUNK_SIZE_BYTES)
                 file.inputStream().use { input ->
                     while (true) {
+                        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+                            return@uploadChunkedStream 499 to DovetHttpTransport.errorBody("DOVET_ABORTED", "上传 Dovet 文件已取消 (DOVET_ABORTED)")
+                        }
                         val read = input.read(buf)
                         if (read <= 0) break
                         val err = consumer(if (read == buf.size) buf else buf.copyOf(read))
@@ -554,6 +538,8 @@ class DovetGatewayClient(
         messageId: Int,
         room: String? = null,
         destPath: String? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): CallResult {
         val cfg = getConfig()
         if (!cfg.enabled) return disabledError()
@@ -566,7 +552,14 @@ class DovetGatewayClient(
 
         val base = resolveValidatedBaseUrl(cfg.effectiveServerUrl()).getOrElse { return urlErrorResult(it) }
         val beforeCursor = if (messageId < Int.MAX_VALUE) messageId + 1 else null
-        val listRes = listMessages(targetRoom, limit = 50, includeRooms = false, beforeId = beforeCursor)
+        val listRes = listMessages(
+            targetRoom,
+            limit = 50,
+            includeRooms = false,
+            beforeId = beforeCursor,
+            isCancelled = isCancelled,
+            onAbortableConnection = onAbortableConnection,
+        )
         if (!listRes.ok) return listRes
         val items = json.parseObjectOrNull(listRes.bodyJson)?.get("items").arrOrNull()
             ?: JsonArray(emptyList())
@@ -598,6 +591,8 @@ class DovetGatewayClient(
                 headers = buildHeaders(cfg.authCode, cfg.senderId, cfg.senderName),
                 maxBytes = MAX_FILE_BYTES,
                 previewLimitBytes = wantPreview,
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
             ) { _, _ ->
                 FileOutputStream(tmp).also { fos = it }
             }
@@ -606,6 +601,9 @@ class DovetGatewayClient(
         }
         if (!dl.ok) {
             runCatching { tmp.delete() }
+            if (dl.status == 499 || dl.errorMessage == "DOVET_ABORTED") {
+                return errorResult(499, "DOVET_ABORTED", "从 Dovet 下载文件已取消。")
+            }
             if (dl.status == 413) return errorResult(413, "DOVET_FILE_TOO_LARGE", "下载文件超过 256 MB 限制。")
             return mapUpstreamError(DovetHttpTransport.RawHttpResp(false, dl.status, "", dl.errorMessage), "从 Dovet 下载文件失败")
         }
@@ -629,20 +627,15 @@ class DovetGatewayClient(
         } else {
             null
         }
-        val payload = buildJsonObject {
-            put("ok", true)
-            put("room", targetRoom)
-            put("messageId", messageId)
-            put("fileName", safeName)
-            put("relativePath", relSaved)
-            put("savedPath", relSaved)
-            put("bytesWritten", dl.bytesWritten)
-            put("mimeHint", DovetGuards.mimeHintForName(safeName))
-            if (textPreview != null) {
-                put("textPreview", textPreview)
-                put("textTruncated", dl.bytesWritten > MAX_TEXT_PREVIEW_BYTES.toLong())
-            }
-        }.toString()
+        val payload = DovetHttpTransport.buildPullSuccessPayload(
+            targetRoom = targetRoom,
+            messageId = messageId,
+            safeName = safeName,
+            relSaved = relSaved,
+            bytesWritten = dl.bytesWritten,
+            textPreview = textPreview,
+            maxPreviewBytes = MAX_TEXT_PREVIEW_BYTES,
+        )
         return CallResult(true, 200, payload)
     }
 
@@ -743,7 +736,10 @@ class DovetGatewayClient(
         urlStr: String,
         headers: Map<String, String> = emptyMap(),
         bodyBytes: ByteArray? = null,
-    ): DovetHttpTransport.RawHttpResp = DovetHttpTransport.requestText(method, urlStr, headers, bodyBytes)
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
+    ): DovetHttpTransport.RawHttpResp =
+        DovetHttpTransport.requestText(method, urlStr, headers, bodyBytes, isCancelled, onAbortableConnection)
 
     private fun buildHeaders(
         authCode: String,

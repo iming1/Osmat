@@ -345,4 +345,49 @@ describe('Runtime callback fencing and replay buffer eviction', () => {
     expect(gapJson.oldestRetainedSeq).toBe(2);
     expect(gapJson.latestSeq).toBe(1025);
   });
+
+  it('serves HTTP 200 SSE for after=1023 when a late text_delta at seq 1024 is outside the eviction prefix', async () => {
+    const dataDir = makeTempDir('osmat-replay-prefix-data-');
+    const workspaceDir = makeTempDir('osmat-replay-prefix-ws-');
+    const server = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    activeServers.push(server);
+    const { url } = await server.start(0, '127.0.0.1');
+
+    const ctrl = server.productStore.registerRun('run_starve_http', 'sess_starve_http');
+    for (let i = 1; i <= 1023; i += 1) {
+      server.productStore.pushRunEvent(ctrl.runId, {
+        type: 'turn_start',
+        sessionId: 'sess_starve_http',
+        turn: i,
+        maxTurns: 2000,
+      }, ctrl);
+    }
+    server.productStore.pushRunEvent(ctrl.runId, {
+      type: 'text_delta',
+      sessionId: 'sess_starve_http',
+      turn: 1023,
+      delta: 'late-delta-1024',
+    }, ctrl);
+    server.productStore.pushRunEvent(ctrl.runId, {
+      type: 'turn_start',
+      sessionId: 'sess_starve_http',
+      turn: 1024,
+      maxTurns: 2000,
+    }, ctrl);
+    server.productStore.finishRun(ctrl.runId, ctrl);
+
+    const res = await fetch(`${url}/v1/runs/${ctrl.runId}/events?after=1023`);
+    expect(res.status).toBe(200);
+    const sseBody = await res.text();
+    expect(sseBody).toContain('id: 1024');
+    expect(sseBody).toContain('"delta":"late-delta-1024"');
+    expect(sseBody).toContain('id: 1025');
+    expect(sseBody).toContain('"type":"turn_start"');
+  });
 });

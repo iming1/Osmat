@@ -13,15 +13,18 @@ import type {
 } from '@osmat/protocol';
 import { estimateTextTokens, isReasoningEffort, projectActiveBranchEntries } from '@osmat/protocol';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
+import type { AgentHubRunnerSidecarManager } from './agenthub-runner-sidecar.js';
 import type { CollabRuntime } from './routes-collab.js';
 import type { CrossDeviceBridge } from './cross-device-bridge.js';
 import type { DesktopNativeBridge } from './desktop-bridge.js';
+import type { DiagnosticsErrorRingBuffer } from './diagnostics-bundle.js';
 import { JsonResponseCache } from './http-perf.js';
 import { handleAutomationRoute, type AutomationServices } from './routes-automation.js';
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
@@ -31,11 +34,18 @@ import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
 import { handleProductRulesRoute } from './routes-rules.js';
-import { openOsmatHomeInExplorer, resolveDefaultOsmatHomeDir, serializeOsmatHomeMetadata } from './osmat-home.js';
+import {
+  openOsmatHomeInExplorer,
+  resolveDefaultOsmatHomeDir,
+  serializeOsmatHomeMetadata,
+  validateConfigBaseUrl,
+  type OsmatConfigDiagnostic,
+} from './osmat-home.js';
 import { connectLocalIntegration, discoverLocalIntegrations } from './local-integrations.js';
 import { getOrCreateWorkspaceOps, handleProductRuntimeRoute, probeHostCapabilities } from './routes-product-runtime.js';
 import { handleLocalMcpRoute } from './routes-local-mcp.js';
 import { handleConfigBackupRoute } from './routes-config-backup.js';
+import { handleDiagnosticsRoute } from './routes-diagnostics.js';
 import { handleNotificationsRoute } from './routes-notifications.js';
 import {
   discoverMagpieModelsReadOnly,
@@ -55,9 +65,12 @@ export interface OsmatProductRouteOptions extends AutomationServices {
   productStore: ProductStore;
   workspace: NodeWorkspaceOperations;
   desktopBridge: DesktopNativeBridge;
+  runnerSidecar?: AgentHubRunnerSidecarManager;
+  diagnosticsErrors?: DiagnosticsErrorRingBuffer;
   workspaceBrowser?: RegisteredWorkspaceBrowser;
   collabRuntime?: CollabRuntime;
   magpiePlugin?: MagpiePluginAdapter;
+  magpieLifecycle?: MagpiePluginLifecycleHost;
   dovetPluginStore?: DovetPluginStore;
   crossDeviceBridge?: CrossDeviceBridge;
   fcmPush?: FcmPushService;
@@ -145,7 +158,8 @@ export async function handleOsmatProductRoute(
 
   if (method === 'GET' && pathname === '/v1/product/bootstrap') {
     const settings = productStore.getSettings();
-    const effectiveMagpieUrl = settings.upstreamBaseUrl || options.magpieUrl;
+    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
+    const effectiveMagpieUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
     const effectiveApiKey =
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(effectiveMagpieUrl, settings.upstreamBaseUrl)
         ? settings.upstreamApiKey
@@ -159,6 +173,7 @@ export async function handleOsmatProductRoute(
         useCache: !forceRefresh,
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
+        skipEnvFallback: !allowFallbackMagpie,
         extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
@@ -242,18 +257,29 @@ export async function handleOsmatProductRoute(
       return true;
     }
     const mode = body.mode === 'import-provider' ? 'import-provider' : 'proxy';
+    const enableMagpiePlugin = typeof body.enableMagpiePlugin === 'boolean' ? body.enableMagpiePlugin : true;
+    if (rawTarget === 'magpie' && enableMagpiePlugin && options.magpieLifecycle && !options.magpieLifecycle.isInstalled()) {
+      options.magpieLifecycle.install({ enabled: false });
+    }
+    const capturedMagpiePlugin = options.magpiePlugin;
     const outcome = await connectLocalIntegration({
       target: rawTarget,
       mode,
       providerAppType: typeof body.providerAppType === 'string' ? body.providerAppType.trim() : undefined,
       providerId: typeof body.providerId === 'string' ? body.providerId.trim() : undefined,
-      enableMagpiePlugin: typeof body.enableMagpiePlugin === 'boolean' ? body.enableMagpiePlugin : true,
+      enableMagpiePlugin,
       store,
       productStore,
-      magpiePlugin: options.magpiePlugin,
+      magpiePlugin: capturedMagpiePlugin,
+      getCurrentMagpiePlugin: options.magpieLifecycle
+        ? () => options.magpieLifecycle!.getAdapterIfInstalled()
+        : undefined,
       discoveryOptions: { fetchImpl: options.fetchImpl },
     });
-    if (outcome.ok) options.magpiePlugin?.invalidateDashboardCache();
+    if (outcome.ok) {
+      options.magpieLifecycle?.syncStateFromStore();
+      options.magpiePlugin?.invalidateDashboardCache();
+    }
     sendJson(res, outcome.ok ? 200 : 400, { ...outcome, settings: productStore.getPublicSettings() });
     return true;
   }
@@ -302,6 +328,41 @@ export async function handleOsmatProductRoute(
       rawHubCfSecret && !isMaskedApiKeyPlaceholder(rawHubCfSecret, maskSecretKey(current.agentHubCfClientSecret))
         ? rawHubCfSecret
         : '';
+    const urlDiagnostics: OsmatConfigDiagnostic[] = [];
+    if (body.upstreamBaseUrl !== undefined) {
+      validateConfigBaseUrl('upstreamBaseUrl', body.upstreamBaseUrl, urlDiagnostics);
+    }
+    if (body.apiBaseUrl !== undefined) {
+      validateConfigBaseUrl('apiBaseUrl', body.apiBaseUrl, urlDiagnostics);
+    }
+    if (body.agentHubBaseUrl !== undefined) {
+      validateConfigBaseUrl('agentHubBaseUrl', body.agentHubBaseUrl, urlDiagnostics);
+    }
+    if (Array.isArray(body.modelProfiles)) {
+      body.modelProfiles.forEach((item, idx) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+        const rawBaseUrl = (item as Record<string, unknown>).baseUrl;
+        if (rawBaseUrl !== undefined) {
+          validateConfigBaseUrl(`modelProfiles[${idx}].baseUrl`, rawBaseUrl, urlDiagnostics);
+        }
+      });
+    }
+    if (urlDiagnostics.length > 0) {
+      const first = urlDiagnostics[0]!;
+      const field = first.field ?? 'baseUrl';
+      const message =
+        first.code === 'FORBIDDEN_CONTROL_PLANE_PORT'
+          ? `${field}：端口 3430 为 Magpie 控制面保留端口，禁止配置`
+          : `${field}：URL 校验失败（${first.message}）`;
+      sendJson(res, 400, {
+        ok: false,
+        error: first.code,
+        code: first.code,
+        field,
+        message,
+      });
+      return true;
+    }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
     if ((profilesPatch.modelProfiles?.length ?? 0) > MAX_PROFILES) {
       sendJson(res, 400, {
@@ -616,6 +677,7 @@ export async function handleOsmatProductRoute(
 
   if (await handleAutomationRoute(req, res, pathname, method, options)) return true;
   if (await handleConfigBackupRoute(req, res, reqUrl, store, options)) return true;
+  if (await handleDiagnosticsRoute(req, res, reqUrl, store, options)) return true;
   if (await handleLocalMcpRoute(req, res, reqUrl, options)) return true;
   if (await handleSkillSourcesRoute(req, res, reqUrl, productStore)) return true;
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;

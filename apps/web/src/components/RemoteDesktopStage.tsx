@@ -21,7 +21,7 @@ import {
 } from '../lib/remoteDesktopClient';
 import {
   coalesceStageWheelInput,
-  computeIdleBackoffMs,
+  computeCaptureLoopDelay,
   drawJpegBase64ToCanvas,
   formatRunnerRemoteBadge,
   isLatestRequest,
@@ -37,7 +37,7 @@ import type { ActiveDeviceDetailTarget } from '../state/useRemoteDesktopStore';
 import { registerOverlayBackHandler } from './Primitives';
 import { useRemoteLandscape } from './useRemoteLandscape';
 import { RemoteDesktopCanvasSurface, type RemoteDesktopSurfaceHandle } from './RemoteDesktopCanvasSurface';
-import { RemoteDesktopMobileDock, RemoteDesktopStatusCard, RemoteDesktopTopbar, RemoteDesktopWindowsDrawer } from './RemoteDesktopStageChrome';
+import { RemoteDesktopMobileDock, RemoteDesktopStageBanners, RemoteDesktopStatusCard, RemoteDesktopTopbar, RemoteDesktopWindowsDrawer } from './RemoteDesktopStageChrome';
 
 export interface RemoteDesktopStageProps {
   target: ActiveDeviceDetailTarget;
@@ -97,6 +97,7 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
   const mountedRef = useRef(true);
   const onToastRef = useRef(onToast);
   const idleStreakRef = useRef(0);
+  const inputAckSeqRef = useRef(0);
   const frameTimestampsRef = useRef<number[]>([]);
   const wakeTimerRef = useRef<number | null>(null);
   const wakeResolverRef = useRef<(() => void) | null>(null);
@@ -395,6 +396,7 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
         const started = performance.now();
         const capturedWindow = activeHwndRef.current;
         const requestEpoch = frameEpochRef.current;
+        const inputAckAtStart = inputAckSeqRef.current;
         const reqCtrl = new AbortController();
         captureAbortRef.current = reqCtrl;
         let frameRes;
@@ -507,17 +509,17 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
 
         syncHudFps(performance.now(), didDraw);
 
-        // Fast cadence while screen is actively changing; progressive backoff when idle.
-        let nextDelayMs: number;
-        if (frame.unchanged && !decodeFailed) {
-          idleStreakRef.current += 1;
-          nextDelayMs = computeIdleBackoffMs(idleStreakRef.current);
-        } else {
-          idleStreakRef.current = 0;
-          nextDelayMs = decodeFailed ? 60 : Math.max(60, Math.min(220, Math.round(elapsed * 0.45)));
-        }
-        if (typeof document !== 'undefined' && document.hidden) continue;
-        await sleepInterruptible(nextDelayMs);
+        // Fast cadence while screen is actively changing; skip idle backoff if input was applied mid-capture.
+        const { nextIdleStreak, delayMs } = computeCaptureLoopDelay(
+          Boolean(frame.unchanged),
+          decodeFailed,
+          elapsed,
+          idleStreakRef.current,
+          inputAckSeqRef.current !== inputAckAtStart,
+        );
+        idleStreakRef.current = nextIdleStreak;
+        if (delayMs <= 0 || (typeof document !== 'undefined' && document.hidden)) continue;
+        await sleepInterruptible(delayMs);
       }
     };
 
@@ -605,6 +607,7 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
         }
         if (overlayRef.current) {
           if (activeInput.kind !== 'move') setInputError('');
+          inputAckSeqRef.current += 1;
           idleStreakRef.current = 0;
           wakeCaptureLoop();
         }
@@ -736,11 +739,12 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
           />
         ) : (
           <>
-            {inputError ? (
-              <button type="button" className="rd-input-error" onClick={() => setInputError('')} aria-live="polite">
-                {inputError}
-              </button>
-            ) : null}
+            <RemoteDesktopStageBanners
+              inputError={inputError}
+              reconnecting={reconnecting}
+              isEn={isEn}
+              onDismissInputError={() => setInputError('')}
+            />
             {windowsDrawerOpen ? (
               <RemoteDesktopWindowsDrawer
                 windows={windows}
@@ -750,11 +754,6 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
                 onSelectFullScreen={handleSelectFullScreen}
                 onSelectWindow={(win) => void handleSelectWindow(win)}
               />
-            ) : null}
-            {reconnecting ? (
-              <div className="rd-input-error" role="status">
-                {isEn ? 'Connection lost, reconnecting…' : '连接中断，正在自动重连…'}
-              </div>
             ) : null}
             <RemoteDesktopCanvasSurface
               streaming={streaming}
