@@ -450,3 +450,15 @@ export function platformAccountErrorMessage(error: unknown, isEn = false): strin
   };
   return (isEn ? en[error.code] : zh[error.code]) ?? (isEn ? `Request failed (${error.code})` : `操作失败（${error.code}）`);
 }
+
+const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function validateGatewayEmail(raw: string, isEn: boolean, forgot = false): string {
+  const clean = raw.trim();
+  if (!clean) {
+    if (forgot) return isEn ? 'Enter your account email.' : '请输入账号邮箱';
+    return isEn ? 'Enter your email address.' : '请输入邮箱地址';
+  }
+  if (!BASIC_EMAIL_RE.test(clean)) return isEn ? 'Enter a valid email address.' : '请输入有效的邮箱地址';
+  return '';
+}
