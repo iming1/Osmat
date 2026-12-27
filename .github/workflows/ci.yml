@@ -217,7 +217,15 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          AGENTHUB_PLUGINS_DIR: ${{ runner.temp }}\agenthub-test-plugins
+          AGENTHUB_PLUGIN_REGISTRY_URL: ''
+          AGENTHUB_ALLOWED_PLUGIN_REGISTRIES: ''
+          AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY: ''
+          AGENTHUB_ALLOW_NATIVE_PLUGINS: ''
+          RUST_TEST_THREADS: '1'
         run: |
+          New-Item -ItemType Directory -Force -Path $env:AGENTHUB_PLUGINS_DIR | Out-Null
+          $env:NODE_BINARY = (Get-Command node).Source
           $log = Join-Path $env:RUNNER_TEMP 'test-rust.log'
           npm run test:rust 2>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
