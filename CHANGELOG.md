@@ -36,6 +36,7 @@
 
 ### 修复
 
+- 将配置备份/恢复共享线协议类型（`REDACTED_SECRET_PLACEHOLDER`、`ConfigRestoreMode`、`ConfigBackupValidationIssue`、`DomainDiffSummary`、`ConfigRestorePreview`）统一上移至零依赖的 `@osmat/protocol`，服务端（`config-backup-validation.ts`）与 Web 端（`SettingsBackupCard.tsx`）复用同一契约与 `isPlainRecord` 守卫，移除重复定义并保留服务端既有导出面。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
 - 加固协作 Git 命令策略校验（`packages/harness/src/collab-git-parser.ts`）：在 `hasMainBranchTarget` 中归一化 `refs/heads/` 前缀并新增 `git fetch` `src:dst` 引用规范目标检测以拦截改写 `main`/`master`；扩展 `hasGitAddAll` 覆盖 `-u`/`--update`、含 `u` 组合短参数与 `:/`/`:(top)` 根路径规范；新增变更型 `git symbolic-ref` 检测，并在 `readonly`、`scoped_shared` 与 `isolated_worktree` 三种模式下补齐 `update-ref`（含 `--stdin`）、变更型 `symbolic-ref`、`scoped_shared` 分支变更与 `isolated_worktree` `fetch` 改写主分支的拦截，同时保留只读查询、显式单文件 `git add` 与常规分支内 `git fetch`，补充回归单测。
 - 修复 Android 端 OpenRouter 网关（`openrouter.ai` 与 `*.openrouter.ai`）按模型族误路由至 Gemini `/v1beta`、Anthropic `/v1/messages` 或 OpenAI `/v1/responses` 且丢弃 `delta.reasoning_details` 的问题：在 `PhoneDirectWireClient` 协议解析中识别 OpenRouter 主机统一走 `CHAT_COMPLETIONS`（保留显式非默认协议覆写并拒绝仿冒域名），新增 `PhoneWireOpenRouterReasoning` 按 origin 归属累积 `reasoning.summary`/`reasoning.text`/`reasoning.encrypted`（不与 `delta.reasoning`/`reasoning_content` 重复计数），并在同源 OpenRouter 助手工具轮次中回放 `reasoning_details`（含 `google/gemini-*`）同时隔离 Anthropic 与原生 Gemini 负载。
@@ -110,6 +111,7 @@
 - 运行中追加消息在轮次刚结束收到显式 4xx 拒绝时，轮询补接先等待进行中的 steer 请求完成，并按条目 ID 与 runId 匹配恢复到普通待发队列；5xx 或网络异常等不确定结果仍保留暂停态避免盲重放。
 - Web 网关无 `Retry-After` 头的 HTTP 429 改用有界指数退避（5s 起步、保留已有更长冷却、成功或切换鉴权后清零）；SSE 401/403 同步暂停 store `authGuardRef` 并驱动 `gatewayPhase` 进入 `auth_required`；唤醒控制器合并冷却窗内多事件突发为单次唤醒（仅非强制唤醒后收到更强 `forceRevive` 时补发）并监听 `pageshow`（`persisted === true`），收紧唤醒窗口内直连重连的重复同步；`server-hub` 已配置远端网关时按 `gatewayPhase` 展示降级状态，`offline_cached` 无错误文案时显示中英文离线缓存提示条。
 - 对齐 Node 与 Android 云端代理转发 `POST /v3/remote/runners/:id/commands` 的默认超时至 30 秒（与本机直连一致），保持 `POST` 零重试与显式超时覆盖语义，避免 20–30 秒慢响应被误中断为 502 与 `indeterminate`。
+- 抽离模型服务商配置共享纯逻辑至 `@osmat/protocol`（`packages/protocol/src/model-provider-profile.ts`），统一导出预设 ID 集合、上限常量、Fail-Closed origin 校验、URL 预设推断与默认命名，消除 `@osmat/server` 与 `@osmat/web` 重复定义并补充协议单测。
 - 输入框模型提示词建议（`ComposerPromptSuggestion`）在 Osmat 原生与 AgentHub 远端双轨统一受 `prefs.chat.suggestedReplies` 开关控制，关闭时不渲染且原生端跳过无用请求；开启时为建议条补充独立关闭按钮（`IconClose` 与中英文 `aria-label`），按当前轮次持久化关闭并在有模型建议的轮次自动隐藏时间线启发式建议行（关闭后不回弹，新一轮完成后自动恢复）。
 - 修复后台断连、重连中止或运行报错时误发「回复已完成」：用 `lastRunOutcome` 区分完成、中止、断连与失败，保留独立的错误提醒。将中止时的审批清理与快照隔离收回审批模块，避免旧快照恢复已取消的审批。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
