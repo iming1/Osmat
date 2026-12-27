@@ -15,7 +15,7 @@ import {
 } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
-  PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, ToolApprovalDecision, WireUserMessage,
+  PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, TodoChecklistItem, ToolApprovalDecision, WireUserMessage,
 } from '@osmat/protocol';
 import { getBuiltinSkills } from '@osmat/harness';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSummaryRow } from './product-sqlite.js';
@@ -420,6 +420,16 @@ export function assertValidPatchActiveLeafId(
   if (!entries.some((e) => e.id === trimmed)) {
     throw new InvalidActiveLeafIdError(trimmed);
   }
+}
+
+export function syncBranchTodosToSessionAndMeta(
+  full: PersistentChatSession,
+  meta: SessionSummaryRow,
+  fallbackTodos: readonly TodoChecklistItem[] = full.todos,
+): void {
+  const projected = resolveBranchTodos(full.entries, meta.activeLeafId, fallbackTodos);
+  meta.todos = projected;
+  full.todos = projected.map((t) => ({ ...t }));
 }
 
 export function applySessionMetaPatch(
