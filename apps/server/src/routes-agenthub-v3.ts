@@ -19,7 +19,8 @@ import type { DesktopSystemTelemetryService } from './desktop-system-telemetry.j
 import { rejectUntrustedOrigin } from './http-security.js';
 import { isRemoteWorkspaceId, type LocalOsmatRunnerDirectClient } from './local-runner-direct.js';
 import { tryHandleLocalRunnerFsRoute } from './local-runner-fs.js';
-import { buildGatewayDegradationMeta, listOsmatSessionCandidates, withLocalClaudeEfforts } from './local-runner-merge.js';
+import { buildGatewayDegradationMeta, listOsmatSessionCandidates } from './local-runner-merge.js';
+import { withLocalClaudeEfforts } from './local-runner-models.js';
 import {
   isSyntheticLocalRunnerId,
   normalizeCommandReceiptResponse,

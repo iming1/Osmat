@@ -83,10 +83,9 @@ export function MagpieStage({
   const {
     telemetryVersion,
     canRefresh,
-    hasHealthySnapshot,
     errorMessage,
+    healthStatus,
     isConnected,
-    hasErrorState,
     unreadCards,
     activeQuotaCards,
     issueCards,
@@ -108,6 +107,7 @@ export function MagpieStage({
     [
       config,
       dashboard,
+      magpiePlugin.statusline,
       loadingDashboard,
       win,
       magpiePlugin.telemetryVersion,
@@ -245,18 +245,22 @@ export function MagpieStage({
                     <h2 id="osmat-stage-heading" tabIndex={-1}>
                       {isEn ? 'Magpie Cloud Gateway' : 'Magpie 网关控制台'}
                     </h2>
-                    <span className={`pill ${isConnected ? 'pill-ok' : config.enabled ? 'pill-warn' : 'pill-muted'}`}>
+                    <span className={`pill ${isConnected ? 'pill-ok' : healthStatus === 'disabled' ? 'pill-muted' : 'pill-warn'}`}>
                       <span className={`remote-status-dot ${isConnected ? 'online' : ''}`} />
                       <span>
-                        {!config.enabled
+                        {healthStatus === 'disabled'
                           ? (isEn ? 'Disabled' : '未启用')
-                          : !canRefresh
+                          : healthStatus === 'unconfigured'
                             ? m.mpUnconfiguredStatus
-                            : isConnected
+                            : healthStatus === 'connected'
                               ? (isEn ? 'Connected' : '已连通')
-                              : hasErrorState
-                                ? (hasHealthySnapshot ? m.mpStaleData : m.mpSyncFailed)
-                                : (isEn ? 'Pending sync' : '待同步')}
+                              : healthStatus === 'degraded'
+                                ? m.mpDegradedStatus
+                                : healthStatus === 'stale'
+                                  ? m.mpStaleData
+                                  : healthStatus === 'sync_failed'
+                                    ? m.mpSyncFailed
+                                    : (isEn ? 'Pending sync' : '待同步')}
                       </span>
                     </span>
                     {dashboard?.hello?.version ? (
@@ -536,7 +540,7 @@ export function MagpieStage({
             <div className="mp-pane">
               <div className="mp-card">
                 <div className="mp-card-head">
-                  <strong>{m.mpAvailableModelsTitle(canRefresh && !modelsError ? displayModels.length : '--')}</strong>
+                  <strong>{m.mpAvailableModelsTitle(canRefresh && !modelsError && !loadingModels ? displayModels.length : '--')}</strong>
                   <div className="mp-model-search">
                     <IconSearch size={13} />
                     <input

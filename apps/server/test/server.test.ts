@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -307,6 +308,7 @@ describe('@osmat/server integration', () => {
     });
     expect(createRes.status).toBe(503);
     const created = (await createRes.json()) as { runId: string };
+    hub.store.getRun(created.runId)!.status = 'running';
 
     const parkRes = await fetch(`${baseUrl}/v1/runs/${created.runId}/park`, {
       method: 'POST',
@@ -512,7 +514,9 @@ describe('@osmat/server integration', () => {
           }),
         });
         expect(res.status).toBe(503);
-        return (await res.json()) as { runId: string };
+        const created = (await res.json()) as { runId: string };
+        srv!.store.getRun(created.runId)!.status = 'running';
+        return created;
       };
 
       const run1 = await createRun('guard-run-1');
@@ -634,6 +638,151 @@ describe('@osmat/server integration', () => {
       });
       expect(expiredReparkRes.status).toBe(409);
       expect(((await expiredReparkRes.json()) as { error: string }).error).toBe('park_already_terminal');
+    } finally {
+      if (srv) await srv.shutdown();
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prevents concurrent chunked double-resume, blocks late park on terminal runs, checks key mismatches, and enforces TTL across restart', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'osmat-park-atomic-data-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'osmat-park-atomic-ws-'));
+    let srv: OsmatServerHandle | null = null;
+    const postJson = async (url: string, body: Record<string, unknown>) => {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    const sendChunkedSignal = (urlStr: string, payload: Record<string, unknown>, delayMs: number) =>
+      new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+        const url = new URL(urlStr);
+        const raw = JSON.stringify(payload);
+        const mid = Math.max(1, Math.floor(raw.length / 2));
+        const req = httpRequest(
+          {
+            hostname: url.hostname,
+            port: url.port,
+            path: url.pathname + url.search,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.write(raw.slice(0, mid));
+        setTimeout(() => req.end(raw.slice(mid)), delayMs);
+      });
+
+    try {
+      srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true });
+      let started = await srv.start(0, '127.0.0.1');
+
+      // 1) Concurrent chunked duplicate wake signals resume once; mismatched keys (same & different length) are rejected
+      const parkRace = (await postJson(`${started.url}/v1/runs/run-atomic-race/park`, {
+        sessionId: 'sess-atomic', reason: 'strongbox_biometric', checkpointStep: 1, replaySafety: 'unsafe',
+      })).body as { parkId: string; wakeSignalKey: string };
+
+      const sameLenWrongKey = `${parkRace.wakeSignalKey.slice(0, -1)}${parkRace.wakeSignalKey.endsWith('1') ? '2' : '1'}`;
+      for (const badKey of [sameLenWrongKey, `${parkRace.wakeSignalKey}:extra`]) {
+        const mismatch = await postJson(`${started.url}/v1/parks/${parkRace.parkId}/signal`, { wakeSignalKey: badKey, signalPayload: 'forged' });
+        expect(mismatch.status).toBe(409);
+        expect(mismatch.body.error).toBe('signal_key_mismatch');
+      }
+      expect(srv.store.getParkedRun(parkRace.parkId)?.status).toBe('parked');
+
+      const seqBeforeRace = srv.store.getEventsAfter(0).length;
+      const [sigA, sigB] = await Promise.all([
+        sendChunkedSignal(`${started.url}/v1/parks/${parkRace.parkId}/signal`, { wakeSignalKey: parkRace.wakeSignalKey, signalPayload: 'sig-a' }, 25),
+        sendChunkedSignal(`${started.url}/v1/parks/${parkRace.parkId}/signal`, { wakeSignalKey: parkRace.wakeSignalKey, signalPayload: 'sig-b' }, 25),
+      ]);
+      expect([sigA.status, sigB.status].sort((a, b) => a - b)).toEqual([200, 409]);
+      expect((sigA.status === 409 ? sigA : sigB).body.error).toBe('already_resumed');
+      expect(srv.store.getEventsAfter(seqBeforeRace).filter((e) => e.type === 'run.resumed')).toHaveLength(1);
+
+      // 2) Late park on failed/completed runs returns 409 run_already_terminal and store.saveParkedRun preserves terminal status
+      const failedRun = (await postJson(`${started.url}/v1/runs`, {
+        sessionId: 'sess-term', modelId: 'anthropic/claude-opus-4-6', prompt: 'terminal run',
+      })).body as { runId: string };
+      expect(srv.store.getRun(failedRun.runId)?.status).toBe('failed');
+      const lateFailed = await postJson(`${started.url}/v1/runs/${failedRun.runId}/park`, {
+        reason: 'cashier_handoff', checkpointStep: 5, replaySafety: 'unsafe',
+      });
+      expect(lateFailed.status).toBe(409);
+      expect(lateFailed.body.error).toBe('run_already_terminal');
+      expect(srv.store.getRun(failedRun.runId)?.status).toBe('failed');
+
+      srv.store.getRun(failedRun.runId)!.status = 'completed';
+      const lateCompleted = await postJson(`${started.url}/v1/runs/${failedRun.runId}/park`, {
+        reason: 'cashier_handoff', checkpointStep: 6, replaySafety: 'unsafe',
+      });
+      expect(lateCompleted.status).toBe(409);
+      expect(lateCompleted.body.error).toBe('run_already_terminal');
+      srv.store.saveParkedRun({
+        parkId: `park-${failedRun.runId}-s9`, runId: failedRun.runId, sessionId: 'sess-term',
+        wakeSignalKey: 'sig:direct', reason: 'cashier_handoff', checkpointStep: 9,
+        replaySafety: 'unsafe', activeMemoryBytes: 0, status: 'parked', parkedAt: new Date().toISOString(),
+      });
+      expect(srv.store.getRun(failedRun.runId)?.status).toBe('completed');
+
+      // 3) Invalid ttlMs rejected with 400; valid ttlMs expires across restart and emits run.expired once
+      const badTtl = await postJson(`${started.url}/v1/runs/run-bad-ttl/park`, {
+        sessionId: 'sess-ttl', reason: 'desktop_owner_confirm', checkpointStep: 1, ttlMs: -5,
+      });
+      expect(badTtl.status).toBe(400);
+      expect(badTtl.body.error).toBe('invalid_ttl');
+
+      const ttlRun = (await postJson(`${started.url}/v1/runs`, {
+        sessionId: 'sess-ttl', modelId: 'anthropic/claude-opus-4-6', prompt: 'ttl run',
+      })).body as { runId: string };
+      srv.store.getRun(ttlRun.runId)!.status = 'running';
+      const ttlPark = (await postJson(`${started.url}/v1/runs/${ttlRun.runId}/park`, {
+        reason: 'desktop_owner_confirm', checkpointStep: 1, replaySafety: 'unsafe', ttlMs: 30,
+      })).body as { parkId: string; wakeSignalKey: string; expiresAt?: string };
+      expect(ttlPark.expiresAt).toBeTruthy();
+
+      const noTtlPark = (await postJson(`${started.url}/v1/runs/run-no-ttl/park`, {
+        sessionId: 'sess-ttl', reason: 'desktop_owner_confirm', checkpointStep: 1, replaySafety: 'safe',
+      })).body as { parkId: string; wakeSignalKey: string; expiresAt?: string };
+      expect(noTtlPark.expiresAt).toBeUndefined();
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await srv.shutdown();
+      srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true });
+      started = await srv.start(0, '127.0.0.1');
+
+      const seqAfterRestart = srv.store.getEventsAfter(0).length;
+      const expired1 = await postJson(`${started.url}/v1/parks/${ttlPark.parkId}/signal`, {
+        wakeSignalKey: ttlPark.wakeSignalKey, signalPayload: 'late-1',
+      });
+      expect(expired1.status).toBe(410);
+      expect(expired1.body.error).toBe('park_expired');
+      expect(srv.store.getParkedRun(ttlPark.parkId)?.status).toBe('expired');
+      expect(srv.store.getRun(ttlRun.runId)?.status).toBe('failed');
+      expect(srv.store.getEventsAfter(seqAfterRestart).filter((e) => e.type === 'run.expired')).toHaveLength(1);
+
+      const expired2 = await postJson(`${started.url}/v1/parks/${ttlPark.parkId}/signal`, {
+        wakeSignalKey: ttlPark.wakeSignalKey, signalPayload: 'late-2',
+      });
+      expect(expired2.status).toBe(410);
+      expect(srv.store.getEventsAfter(seqAfterRestart).filter((e) => e.type === 'run.expired')).toHaveLength(1);
+
+      const legacyRes = await postJson(`${started.url}/v1/parks/${noTtlPark.parkId}/signal`, {
+        wakeSignalKey: noTtlPark.wakeSignalKey, signalPayload: 'ok-after-restart',
+      });
+      expect(legacyRes.status).toBe(200);
     } finally {
       if (srv) await srv.shutdown();
       rmSync(dataDir, { recursive: true, force: true });

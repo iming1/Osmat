@@ -208,15 +208,20 @@ export async function handleMagpiePluginRoute(
       : rawProbeKey && !isMaskedApiKeyPlaceholder(rawProbeKey)
         ? rawProbeKey
         : (sameOrigin ? eff.apiKey : '');
-    const targetCfId = typeof body.cfClientId === 'string' && body.cfClientId.trim()
+    const targetCfId = typeof body.cfClientId === 'string'
       ? body.cfClientId.trim()
       : (sameOrigin ? eff.cfClientId : '');
-    const rawProbeCfSecret = typeof body.cfClientSecret === 'string' ? body.cfClientSecret.trim() : '';
-    const targetCfSecret = body.clearCfSecret === true
+    const rawProbeCfSecret = typeof body.cfClientSecret === 'string' ? body.cfClientSecret.trim() : undefined;
+    const resolvedCfSecret = body.clearCfSecret === true
       ? ''
-      : rawProbeCfSecret && !isMaskedApiKeyPlaceholder(rawProbeCfSecret)
-        ? rawProbeCfSecret
-        : (sameOrigin ? eff.cfClientSecret : '');
+      : rawProbeCfSecret === undefined
+        ? (body.cfClientSecret === undefined && sameOrigin ? eff.cfClientSecret : '')
+        : !rawProbeCfSecret
+          ? ''
+          : isMaskedApiKeyPlaceholder(rawProbeCfSecret)
+            ? (sameOrigin ? eff.cfClientSecret : '')
+            : rawProbeCfSecret;
+    const targetCfSecret = targetCfId ? resolvedCfSecret : '';
 
     try {
       const client = new MagpieCloudClient({
