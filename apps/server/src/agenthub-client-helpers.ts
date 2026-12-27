@@ -46,7 +46,7 @@ export function isValidJsonProxyResponse(
   text: string,
 ): boolean {
   if (isHtmlContentType(contentType)) return false;
-  if (status === 204 || text.trim() === '') return true;
+  if (status === 204) return true;
   try {
     JSON.parse(text);
     return true;
@@ -133,6 +133,21 @@ export function tailnetOrigin(value: string): string | null {
   return tailnet ? url.origin : null;
 }
 
+export function computeTailnetBudgetMs(timeoutMs: number): number {
+  const reserveMs = Math.min(1_000, Math.floor(timeoutMs * 0.4));
+  return Math.max(250, timeoutMs - reserveMs);
+}
+
+export function computeTailnetPhaseTimeoutMs(
+  phaseCapMs: number,
+  tailnetDeadlineMs: number,
+  nowMs = Date.now(),
+): number {
+  const remainingMs = Math.floor(tailnetDeadlineMs - nowMs);
+  if (remainingMs <= 0 || phaseCapMs <= 0) return 0;
+  return Math.min(phaseCapMs, remainingMs);
+}
+
 export function validateAgentHubBaseUrl(rawUrl: string): { ok: true; baseUrl: string; isHttps: boolean } | { ok: false; code: string; message: string } {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return { ok: false, code: 'AGENTHUB_NOT_CONFIGURED', message: 'AgentHub Gateway URL is not configured. Set agentHubBaseUrl in Osmat settings.' };
@@ -205,6 +220,62 @@ export function parseJsonObject(rawText: string, fallbackSlice = 1024): Record<s
   } catch {
     return { raw: rawText.slice(0, fallbackSlice) };
   }
+}
+
+export function buildProxyJsonResponse(method: string, response: BufferedRemoteResponse): AgentHubProxyResponse {
+  const retryAfterMeta = parseRetryAfterMeta(response.retryAfter);
+  if (!response.ok) {
+    const parsed = parseJsonObject(response.text, 1024);
+    return {
+      ok: false,
+      status: response.status,
+      code: typeof parsed.error === 'string' ? parsed.error : `HTTP_${response.status}`,
+      ...retryAfterMeta,
+      body: { ok: false, ...parsed },
+    };
+  }
+
+  const trimmed = response.text.trim();
+  if (response.status === 204 && !trimmed && !isHtmlContentType(response.contentType)) {
+    return { ok: true, status: 204, ...retryAfterMeta, body: { ok: true } };
+  }
+
+  let val: unknown;
+  let validJson = false;
+  if (trimmed && !isHtmlContentType(response.contentType)) {
+    try {
+      val = JSON.parse(trimmed) as unknown;
+      validJson = true;
+    } catch {
+      validJson = false;
+    }
+  }
+
+  if (!validJson) {
+    const reason = !trimmed
+      ? 'Upstream returned an empty HTTP 2xx response.'
+      : 'Upstream returned a non-JSON HTTP 2xx response.';
+    if (method.toUpperCase() !== 'GET') {
+      return {
+        ...failProxyResponse(502, 'command_outcome_unknown', reason, { indeterminate: true }),
+        ...retryAfterMeta,
+      };
+    }
+    return {
+      ...failProxyResponse(502, 'AGENTHUB_INVALID_RESPONSE', reason),
+      ...retryAfterMeta,
+    };
+  }
+
+  const parsed = val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : { data: val };
+  return {
+    ok: true,
+    status: response.status,
+    ...retryAfterMeta,
+    body: { ok: true, ...parsed },
+  };
 }
 
 export async function readResponseTextWithSignal(response: Response, signal: AbortSignal): Promise<string> {

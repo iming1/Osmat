@@ -4,7 +4,7 @@
  * `TimelineFindBar`, `useActiveFindMark`, stepping, disclosure expansion, and occurrence counting.
  * Author: Tanner
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useCallback, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import type { ConversationItem } from './agenthubRemoteFold';
 import { splitThinkingContent } from './agenthubRemoteFold';
 import type { TurnRenderBlock } from './agenthubTurnBlocks';
@@ -14,23 +14,21 @@ import {
   formatCleanToolHeader,
   isRedactedPathOnly,
 } from '../components/AgentHubToolCard';
-import {
-  formatFindStatusAnnouncement,
-  useActiveFindMark,
-  useTimelineFindCacheCleanup,
-  type TimelineFindBarProps,
-} from '../components/TimelineFindBar';
+import { useTimelineFindController } from '../components/TimelineFindBar';
 import type { ToolGroupRevealTarget } from '../components/TimelineToolGroupCard';
 import { toolPreview } from '../components/ToolActivitySummary';
 import {
-  clearMarkdownSegmentsCache,
   countCaseInsensitiveOccurrences,
   countMarkdownOccurrences,
+  createFindMatchSlice,
+  createTimelineFindAccumulator,
   EMPTY_TIMELINE_FIND_INDEX,
-  stepFindMatchIndex,
+  type FindMatchTemplate,
   type TimelineFindIndex,
-  type TimelineFindMatch,
 } from '../utils/timelineFindIndex';
+import type { IncrementalFindIndexCache } from '../utils/timelineFindIncremental';
+
+type FindTurn = { blocks: ReadonlyArray<TurnRenderBlock> };
 
 export interface RemoteChatFindOptions {
   showReasoning?: boolean;
@@ -70,130 +68,93 @@ function collectRemoteToolOccurrenceCount(item: ConversationItem, query: string)
   return count;
 }
 
+export function scanRemoteTurnMatches(
+  blocks: ReadonlyArray<TurnRenderBlock>,
+  query: string,
+  options: RemoteChatFindOptions = {},
+): readonly FindMatchTemplate[] {
+  const showReasoning = options.showReasoning === true;
+  const showToolActivity = options.showToolActivity !== false;
+  const { slice, pushMatches } = createFindMatchSlice();
+
+  for (const block of blocks) {
+    if (block.kind === 'system') {
+      pushMatches(countCaseInsensitiveOccurrences(block.text, query), {
+        blockId: block.id,
+        blockKind: 'entry',
+        entryId: block.id,
+        inThinking: false,
+      });
+      continue;
+    }
+
+    if (block.kind === 'activity') {
+      const thinkingSegments: string[] = [];
+      const toolItems: ConversationItem[] = [];
+      for (const entry of block.entries) {
+        if (entry.type === 'thinking') {
+          if (!showReasoning) continue;
+          const clean = entry.text.trim();
+          if (clean) thinkingSegments.push(clean);
+        } else if (showToolActivity) {
+          toolItems.push(entry.item);
+        }
+      }
+      if (thinkingSegments.length > 0) {
+        const joinedThinking = thinkingSegments.join('\n\n---\n\n');
+        pushMatches(countMarkdownOccurrences(joinedThinking, query, `remote:a:${block.key}:thinking`), {
+          blockId: block.key,
+          blockKind: 'tool_group',
+          entryId: toolItems[0]?.id ?? block.key,
+          inThinking: true,
+        });
+      }
+      for (const item of toolItems) {
+        pushMatches(collectRemoteToolOccurrenceCount(item, query), {
+          blockId: block.key,
+          blockKind: 'tool_group',
+          entryId: item.id,
+          toolItemId: item.id,
+          inThinking: false,
+        });
+      }
+      continue;
+    }
+
+    const raw = block.answerText !== undefined ? block.answerText : block.item.text;
+    const meta = { blockId: block.key, blockKind: 'entry' as const, entryId: block.item.id };
+    if (block.item.kind === 'user') {
+      if (raw.trim()) pushMatches(countCaseInsensitiveOccurrences(raw, query), { ...meta, inThinking: false });
+      continue;
+    }
+    const parsed = splitThinkingContent(raw, false);
+    const visibleThinking = showReasoning ? parsed.thinking?.trim() : '';
+    if (visibleThinking) {
+      pushMatches(countMarkdownOccurrences(visibleThinking, query, `remote:i:${block.item.id}:thinking`), {
+        ...meta, inThinking: true,
+      });
+    }
+    if (parsed.cleanText.trim()) {
+      pushMatches(countMarkdownOccurrences(parsed.cleanText, query, `remote:i:${block.item.id}:body`), {
+        ...meta, inThinking: false,
+      });
+    }
+  }
+  return slice;
+}
+
 export function buildRemoteTimelineFindIndex(
-  turns: ReadonlyArray<{ blocks: ReadonlyArray<TurnRenderBlock> }>,
+  turns: ReadonlyArray<FindTurn>,
   rawQuery: string,
   options: RemoteChatFindOptions = {},
 ): TimelineFindIndex {
   const query = rawQuery.trim();
   if (!query) return EMPTY_TIMELINE_FIND_INDEX;
-
-  const showReasoning = options.showReasoning === true;
-  const showToolActivity = options.showToolActivity !== false;
-  const matches: TimelineFindMatch[] = [];
-  const matchingBlockIds = new Set<string>();
-  const matchingToolItemIds = new Set<string>();
-
-  const pushMatches = (
-    count: number,
-    meta: Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>,
-  ) => {
-    if (count <= 0) return;
-    matchingBlockIds.add(meta.blockId);
-    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
-    for (let i = 0; i < count; i += 1) {
-      matches.push({
-        ...meta,
-        occurrenceIndex: matches.length,
-        localOccurrenceIndex: i,
-      });
-    }
-  };
-
-  for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
-    const turn = turns[turnIndex];
-    if (!turn) continue;
-    for (const block of turn.blocks) {
-      if (block.kind === 'system') {
-        pushMatches(countCaseInsensitiveOccurrences(block.text, query), {
-          blockId: block.id,
-          blockIndex: turnIndex,
-          blockKind: 'entry',
-          entryId: block.id,
-          inThinking: false,
-        });
-        continue;
-      }
-
-      if (block.kind === 'activity') {
-        const thinkingSegments: string[] = [];
-        const toolItems: ConversationItem[] = [];
-        for (const entry of block.entries) {
-          if (entry.type === 'thinking') {
-            if (!showReasoning) continue;
-            const clean = entry.text.trim();
-            if (clean) thinkingSegments.push(clean);
-          } else if (showToolActivity) {
-            toolItems.push(entry.item);
-          }
-        }
-        const entryId = toolItems[0]?.id ?? block.key;
-        if (thinkingSegments.length > 0) {
-          const joinedThinking = thinkingSegments.join('\n\n---\n\n');
-          pushMatches(countMarkdownOccurrences(joinedThinking, query, `remote:a:${block.key}:thinking`), {
-            blockId: block.key,
-            blockIndex: turnIndex,
-            blockKind: 'tool_group',
-            entryId,
-            inThinking: true,
-          });
-        }
-        for (const item of toolItems) {
-          pushMatches(collectRemoteToolOccurrenceCount(item, query), {
-            blockId: block.key,
-            blockIndex: turnIndex,
-            blockKind: 'tool_group',
-            entryId: item.id,
-            toolItemId: item.id,
-            inThinking: false,
-          });
-        }
-        continue;
-      }
-
-      const raw = block.answerText !== undefined ? block.answerText : block.item.text;
-      if (block.item.kind === 'user') {
-        if (!raw.trim()) continue;
-        pushMatches(countCaseInsensitiveOccurrences(raw, query), {
-          blockId: block.key,
-          blockIndex: turnIndex,
-          blockKind: 'entry',
-          entryId: block.item.id,
-          inThinking: false,
-        });
-        continue;
-      }
-
-      const parsed = splitThinkingContent(raw, false);
-      const visibleThinking = showReasoning ? parsed.thinking?.trim() : '';
-      if (visibleThinking) {
-        pushMatches(countMarkdownOccurrences(visibleThinking, query, `remote:i:${block.item.id}:thinking`), {
-          blockId: block.key,
-          blockIndex: turnIndex,
-          blockKind: 'entry',
-          entryId: block.item.id,
-          inThinking: true,
-        });
-      }
-      if (parsed.cleanText.trim()) {
-        pushMatches(countMarkdownOccurrences(parsed.cleanText, query, `remote:i:${block.item.id}:body`), {
-          blockId: block.key,
-          blockIndex: turnIndex,
-          blockKind: 'entry',
-          entryId: block.item.id,
-          inThinking: false,
-        });
-      }
-    }
+  const accumulator = createTimelineFindAccumulator(query);
+  for (const [turnIndex, turn] of turns.entries()) {
+    accumulator.pushSlice(scanRemoteTurnMatches(turn.blocks, query, options), turnIndex);
   }
-
-  return {
-    query,
-    matches,
-    totalCount: matches.length,
-    matchingBlockIds,
-    matchingToolItemIds,
-  };
+  return accumulator.build();
 }
 
 export function useRemoteTimelineFind({
@@ -215,7 +176,7 @@ export function useRemoteTimelineFind({
   onFindInChatOpenChange,
   onFindInChatQueryChange,
 }: {
-  turns: ReadonlyArray<{ blocks: ReadonlyArray<TurnRenderBlock> }>;
+  turns: ReadonlyArray<FindTurn>;
   findInChatOpen: boolean;
   findInChatQuery: string;
   showReasoning: boolean;
@@ -238,136 +199,64 @@ export function useRemoteTimelineFind({
   onFindInChatOpenChange?: (open: boolean) => void;
   onFindInChatQueryChange?: (query: string) => void;
 }) {
-  const [localFindQuery, setLocalFindQuery] = useState(findInChatQuery);
-  const [debouncedFindQuery, setDebouncedFindQuery] = useState(() => (findInChatOpen ? findInChatQuery.trim() : ''));
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
-  const [revealToken, setRevealToken] = useState(() => (findInChatOpen && findInChatQuery.trim() ? 1 : 0));
-
-  useEffect(() => {
-    setLocalFindQuery(findInChatQuery);
-  }, [findInChatQuery]);
-
-  const rawFindQuery = findInChatOpen ? localFindQuery.trim() : '';
-  useEffect(() => {
-    if (!rawFindQuery) {
-      setDebouncedFindQuery('');
-      return;
-    }
-    if (rawFindQuery === debouncedFindQuery) return;
-    const timer = globalThis.setTimeout(() => setDebouncedFindQuery(rawFindQuery), 120);
-    return () => globalThis.clearTimeout(timer);
-  }, [rawFindQuery, debouncedFindQuery]);
-
-  const findQuery = findInChatOpen ? debouncedFindQuery : '';
-  const findIndex = useMemo(
-    () => buildRemoteTimelineFindIndex(turns, findQuery, { showReasoning, showToolActivity }),
-    [turns, findQuery, showReasoning, showToolActivity],
+  const optionsKey = `${Number(showReasoning)}${Number(showToolActivity)}`;
+  const buildIndex = useCallback(
+    (units: readonly FindTurn[], query: string, cache: IncrementalFindIndexCache<object>) =>
+      cache.build(units, query, optionsKey, (turn) => turn.blocks, (turn, text) =>
+        scanRemoteTurnMatches(turn.blocks, text, { showReasoning, showToolActivity })),
+    [optionsKey, showReasoning, showToolActivity],
   );
 
-  const prevFindQueryRef = useRef(findQuery);
-  useEffect(() => {
-    if (prevFindQueryRef.current === findQuery) return;
-    prevFindQueryRef.current = findQuery;
-    setActiveMatchIndex(0);
-    if (findQuery) setRevealToken((tok) => tok + 1);
-  }, [findQuery]);
-
-  useTimelineFindCacheCleanup(findInChatOpen, sessionScopeKey);
-
-  const prevScopeRef = useRef(sessionScopeKey);
-  useEffect(() => {
-    if (prevScopeRef.current === sessionScopeKey) return;
-    prevScopeRef.current = sessionScopeKey;
-    setLocalFindQuery('');
-    setDebouncedFindQuery('');
-    setActiveMatchIndex(0);
-    setRevealToken(0);
-  }, [sessionScopeKey]);
-
-  const clampedMatchIndex = findIndex.totalCount > 0 ? Math.min(activeMatchIndex, findIndex.totalCount - 1) : 0;
-  const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;
-
-  useEffect(() => {
-    if (!activeFindMatch || activeFindMatch.blockIndex >= hiddenEarlierCount) return;
-    const targetStart = Math.max(0, activeFindMatch.blockIndex - 2);
-    viewportStage.keepHistoryPosition(targetStart);
-    setWindowLimit(turns.length - targetStart);
-  }, [activeFindMatch, hiddenEarlierCount, turns.length, viewportStage.keepHistoryPosition, setWindowLimit]);
-
-  useActiveFindMark({
-    timelineRef: stageInnerRef,
-    activeFindMatch,
-    findQuery,
-    hiddenEarlierCount,
-    revealToken,
-    getScrollContainer: getScrollHost,
-    jumpToMessage: viewportStage.jumpToMessage,
-    keepAnchorPosition: viewportStage.keepAnchorPosition,
-    notifyStreamingFrame: viewportStage.notifyStreamingFrame,
-  });
-
-  const handleQueryChange = useCallback(
-    (next: string) => {
-      setLocalFindQuery(next);
-      onFindInChatQueryChange?.(next);
+  const handleExpandHistoryForMatch = useCallback(
+    (targetStart: number) => {
+      viewportStage.keepHistoryPosition(targetStart);
+      setWindowLimit(turns.length - targetStart);
     },
-    [onFindInChatQueryChange],
+    [viewportStage.keepHistoryPosition, setWindowLimit, turns.length],
   );
 
-  const stepFindMatch = useCallback(
-    (delta: 1 | -1) => {
-      if (findIndex.totalCount <= 0) return;
-      setActiveMatchIndex((cur) => stepFindMatchIndex(cur, findIndex.totalCount, delta));
-      setRevealToken((tok) => tok + 1);
-    },
-    [findIndex.totalCount],
-  );
-
-  const clearFindQuery = useCallback(() => {
-    setLocalFindQuery('');
-    setDebouncedFindQuery('');
-    setActiveMatchIndex(0);
-    setRevealToken(0);
-    onFindInChatQueryChange?.('');
-  }, [onFindInChatQueryChange]);
-
-  const closeFindInChat = useCallback(() => {
-    clearMarkdownSegmentsCache();
-    clearFindQuery();
+  const handleClose = useCallback(() => {
     onFindInChatOpenChange?.(false);
-  }, [clearFindQuery, onFindInChatOpenChange]);
+  }, [onFindInChatOpenChange]);
 
-  const findStatusAnnouncement = formatFindStatusAnnouncement(findQuery, findIndex.totalCount, locale);
-  const [announcedFindStatus, setAnnouncedFindStatus] = useState(findStatusAnnouncement);
-  useEffect(() => {
-    if (!findStatusAnnouncement) {
-      setAnnouncedFindStatus('');
-      return;
-    }
-    const timer = globalThis.setTimeout(() => setAnnouncedFindStatus(findStatusAnnouncement), 250);
-    return () => globalThis.clearTimeout(timer);
-  }, [findStatusAnnouncement]);
-
-  const findBarProps: TimelineFindBarProps = {
-    query: localFindQuery,
-    activeQuery: findQuery,
-    currentIndex: clampedMatchIndex,
-    totalCount: findIndex.totalCount,
+  const {
+    findQuery,
+    findIndex,
+    activeFindMatch,
+    revealToken,
+    announcedFindStatus,
+    findBarProps,
+  } = useTimelineFindController({
+    isOpen: findInChatOpen,
+    externalQuery: findInChatQuery,
+    scopeKey: sessionScopeKey,
     locale,
     findLabel,
     clearLabel,
     closeLabel,
-    fallbackFocusRef: stageInnerRef,
-    onQueryChange: handleQueryChange,
-    onStep: stepFindMatch,
-    onClear: clearFindQuery,
-    onClose: closeFindInChat,
-  };
+    timelineRef: stageInnerRef,
+    hiddenEarlierCount,
+    getScrollContainer: getScrollHost,
+    jumpToMessage: viewportStage.jumpToMessage,
+    keepAnchorPosition: viewportStage.keepAnchorPosition,
+    notifyStreamingFrame: viewportStage.notifyStreamingFrame,
+    units: turns,
+    optionsKey,
+    buildIndex,
+    onExpandHistoryForMatch: handleExpandHistoryForMatch,
+    onExternalQueryChange: onFindInChatQueryChange,
+    onClose: handleClose,
+  });
 
   const getActivityRevealTarget = useCallback(
     (blockKey: string): ToolGroupRevealTarget | undefined =>
       activeFindMatch && activeFindMatch.blockId === blockKey && revealToken > 0
-        ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking }
+        ? {
+            token: revealToken,
+            toolItemId: activeFindMatch.toolItemId,
+            inThinking: activeFindMatch.inThinking,
+            localOccurrenceIndex: activeFindMatch.localOccurrenceIndex,
+          }
         : undefined,
     [activeFindMatch, revealToken],
   );
