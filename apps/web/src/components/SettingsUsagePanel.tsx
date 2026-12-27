@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/messages';
 import { formatCompactTokens } from '../lib/agenthubRemoteClient';
 import { formatOptionalUsd } from '../lib/usageCost';
 import { getLocalUsageAggregate } from '../state/ephemeralStores';
+import { deriveMagpieHealthStatus } from '../lib/magpieStageHelpers';
 import { knownSessionEntryCount } from '../state/productSessionTree';
 import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -45,30 +46,23 @@ function getMagpieRowBadge(
   isEn: boolean,
   m: ReturnType<typeof useI18n>['m'],
 ): { value: string; badgeTone: 'ok' | 'warn' | 'muted' } {
-  const { config, dashboard, statusline, dashboardError, statuslineError } = magpiePlugin;
-  if (!config.enabled) {
-    return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
+  const health = deriveMagpieHealthStatus(magpiePlugin);
+  switch (health) {
+    case 'disabled':
+      return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
+    case 'unconfigured':
+      return { value: m.mpUnconfiguredStatus, badgeTone: 'warn' };
+    case 'sync_failed':
+      return { value: m.mpSyncFailed, badgeTone: 'warn' };
+    case 'stale':
+      return { value: m.mpStaleData, badgeTone: 'warn' };
+    case 'degraded':
+      return { value: m.mpDegradedStatus, badgeTone: 'warn' };
+    case 'connected':
+      return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
+    case 'pending':
+      return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
   }
-  if (!config.effectiveBaseUrl) {
-    return { value: isEn ? 'Unconfigured' : '未配置', badgeTone: 'warn' };
-  }
-  const hasHealthySnapshot = Boolean(dashboard?.ok || statusline?.ok);
-  const hasError = Boolean(
-    dashboardError ||
-    statuslineError ||
-    (dashboard && !dashboard.ok) ||
-    (statusline && !statusline.ok),
-  );
-  if (hasError) {
-    return {
-      value: hasHealthySnapshot ? m.mpStaleData : m.mpSyncFailed,
-      badgeTone: 'warn',
-    };
-  }
-  if (hasHealthySnapshot) {
-    return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
-  }
-  return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
 }
 
 export function SettingsUsagePanel({
@@ -95,6 +89,11 @@ export function SettingsUsagePanel({
   const localSessions = store.sessions.filter((s) => !s.archived);
   const localEntriesCount = localSessions.reduce((acc, s) => acc + knownSessionEntryCount(s), 0);
   const agentHubConnected = Boolean(agentHub?.configured && store.settings.hasAgentHubAuth);
+  const hasRemoteSnapshot = Boolean(
+    agentHub &&
+    (agentHub.lastSyncedAt !== null || agentHub.fromCache || runners.length > 0 || remoteSessionsCount > 0),
+  );
+  const remoteCountsKnown = agentHubConnected && hasRemoteSnapshot;
 
   if (subView === 'workstations') {
     return (
@@ -120,7 +119,7 @@ export function SettingsUsagePanel({
           <SettingsSection title={isEn ? 'Multi-Workstation Analytics' : '多机工作站真实用量'}>
             <div className="settings-inline-pad">
               <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <AgentHubInsightsPanel key={agentHub?.endpointKey ?? 'none'} runners={runners} onToast={store.pushToast} />
+                <AgentHubInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={runners} onToast={store.pushToast} />
               </Suspense>
             </div>
           </SettingsSection>
@@ -206,11 +205,11 @@ export function SettingsUsagePanel({
           <div className="settings-usage-metrics">
             <div className="settings-usage-card">
               <span className="settings-usage-card-label">{isEn ? 'Online Workstations' : '在线工作站'}</span>
-              <span className="settings-usage-card-val">{onlineRunners} / {runners.length}</span>
+              <span className="settings-usage-card-val">{remoteCountsKnown ? `${onlineRunners} / ${runners.length}` : '--'}</span>
             </div>
             <div className="settings-usage-card">
               <span className="settings-usage-card-label">{isEn ? 'AgentHub Sessions' : '工作站会话'}</span>
-              <span className="settings-usage-card-val">{remoteSessionsCount}</span>
+              <span className="settings-usage-card-val">{remoteCountsKnown ? remoteSessionsCount : '--'}</span>
             </div>
             <div className="settings-usage-card">
               <span className="settings-usage-card-label">{isEn ? 'Local Sessions' : '本机会话'}</span>
@@ -225,7 +224,11 @@ export function SettingsUsagePanel({
           icon={<IconBarChart size={15} />}
           title={isEn ? 'Multi-PC Workstation Usage' : '工作站 Token 与费用统计'}
           detail={isEn ? 'Token burn, estimated cost, heatmap, cache hit rate & MCP/Skills' : '查看各工作站 Token 消耗、预估费用、活跃热力图与能力快照'}
-          value={agentHubConnected ? (isEn ? `${onlineRunners} online` : `${onlineRunners} 台在线`) : (isEn ? 'Sign In' : '待登录')}
+          value={
+            agentHubConnected
+              ? (remoteCountsKnown ? (isEn ? `${onlineRunners} online` : `${onlineRunners} 台在线`) : '--')
+              : (isEn ? 'Sign In' : '待登录')
+          }
           badgeTone={agentHubConnected ? 'ok' : 'muted'}
           onClick={() => onNavigate('workstations')}
         />

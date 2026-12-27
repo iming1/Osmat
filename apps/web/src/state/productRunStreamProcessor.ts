@@ -19,8 +19,9 @@ import {
 import { appendLiveEntry } from './productSessionTree';
 import { rekeySessionEntryId } from './productRunReconciliation';
 import {
-  removeNativeApprovalByResolvedEvent, upsertNativeApproval,
-  type NativeApprovalMap,
+  matchesApprovalResolvedEvent, nativeApprovalKey, removeNativeApprovalByResolvedEvent,
+  stampApprovalSnapshotFence, upsertNativeApproval,
+  type ApprovalSnapshotTracker, type NativeApprovalMap,
 } from './nativeApprovalStore';
 import type { NormalizedRunStreamEvent } from './productSseClient';
 import { summarizeToolArgs } from './useProductStoreAux';
@@ -108,7 +109,7 @@ function canMergeCompiledPromptMetadata(
   const origin = compiledPromptOrigins.get(prev);
   if (!origin || origin.sessionId !== current.sessionId) return false;
   if (!isToolCatalogCompatible(prev, next)) return false;
-  if (origin.source === 'run') return origin.runId === current.runId;
+  if (origin.source === 'run' && origin.runId === current.runId) return true;
   return Boolean(
     current.scopeKey &&
     origin.scopeKey === current.scopeKey &&
@@ -164,6 +165,7 @@ export interface StreamEventProcessorDeps {
   setCheckpoints: Dispatch<SetStateAction<FileCheckpointRecord[]>>;
   setCompiledPrompt: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
   setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>;
+  approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotTracker>;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
   onSteerApplied?: (sessionId: string, runId: string, ids: string[]) => void;
   onOpenModelSettings?: () => void;
@@ -188,7 +190,7 @@ export function createRunStreamEventProcessor(
   const {
     activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
     deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
-    setCheckpoints, setCompiledPrompt, setPendingApprovals, pushToast, onOpenModelSettings, getLocale,
+    setCheckpoints, setCompiledPrompt, setPendingApprovals, approvalSnapshotRef, pushToast, onOpenModelSettings, getLocale,
   } = deps;
 
   let effectiveRunId = ctx.initialRunId;
@@ -495,12 +497,32 @@ export function createRunStreamEventProcessor(
       };
       setPendingApprovals((prev) => upsertNativeApproval(prev, nextApproval));
     } else if (ev.type === 'approval_resolved') {
-      setPendingApprovals((prev) =>
-        removeNativeApprovalByResolvedEvent(prev, { ...ev, sessionId: ctx.sid, runId: effectiveRunId }),
-      );
+      const resolvedEvent = { ...ev, sessionId: ctx.sid, runId: effectiveRunId };
+      const tracker = approvalSnapshotRef?.current;
+      const eventKeys = [
+        ev.approvalId ? nativeApprovalKey({ sessionId: ctx.sid, runId: effectiveRunId, id: ev.approvalId }) : '',
+        ev.toolCallId ? nativeApprovalKey({ sessionId: ctx.sid, runId: effectiveRunId, id: ev.toolCallId }) : '',
+      ].filter(Boolean);
+      const fenceId = tracker ? stampApprovalSnapshotFence(tracker, { keys: eventKeys }) : undefined;
+      setPendingApprovals((prev) => {
+        if (tracker) {
+          const matchedKeys: string[] = [];
+          for (const [key, item] of Object.entries(prev)) {
+            if (matchesApprovalResolvedEvent(item, resolvedEvent)) matchedKeys.push(key);
+          }
+          if (matchedKeys.length > 0) {
+            stampApprovalSnapshotFence(tracker, { keys: matchedKeys }, fenceId);
+          }
+        }
+        return removeNativeApprovalByResolvedEvent(prev, resolvedEvent);
+      });
     } else if (ev.type === 'steer_applied') {
       if (ev.steerIds?.length) deps.onSteerApplied?.(ctx.sid, effectiveRunId, ev.steerIds);
       pushToast(getActiveStoreMessages(getLocale).toastSteerApplied);
+    } else if (ev.type === 'mention_warning') {
+      if (Array.isArray(ev.notices) && ev.notices.length > 0) {
+        pushToast(ev.notices.slice(0, 2).join(' · '));
+      }
     } else if (ev.type === 'dag_update') {
       updateRun((p) => ({ ...p, liveDagNodes: ev.nodes }));
     } else if (ev.type === 'run_done') {

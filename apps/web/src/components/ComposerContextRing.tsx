@@ -5,6 +5,7 @@
  * - Click opens a portaled stacked-bar breakdown chart with real session, prompt, memory & attachment token metrics.
  * Author: Tanner
  */
+import { estimateEntryPayloadTokens } from '@osmat/harness';
 import type { ContextEditPayload, SessionTreeEntry, WireTokenUsage } from '@osmat/protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -157,13 +158,15 @@ function computeBaseSessionContext(store: OsmatProductStore): BaseSessionContext
     }
   }
 
-  const estimateEntry = (entry: SessionTreeEntry): number =>
-    typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0
-      ? entry.tokenEstimate
-      : estimateTextTokens(entry.content) +
-        estimateTextTokens(entry.thinking) +
-        (entry.toolInput ? estimateTextTokens(JSON.stringify(entry.toolInput)) : 0) +
-        (entry.kind !== 'assistant' ? (entry.images?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE : 0);
+  const estimateEntry = (entry: SessionTreeEntry): number => {
+    const stamped = typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0 ? entry.tokenEstimate : 0;
+    const hasAssistantPayload =
+      entry.kind === 'assistant' &&
+      Boolean(entry.thinkingBlocks?.length || entry.thinkingSignature || entry.redactedThinking || entry.toolCalls?.length);
+    if (stamped > 0 && !hasAssistantPayload) return stamped;
+    const payloadTokens = estimateEntryPayloadTokens(entry);
+    return stamped > 0 ? Math.max(stamped, payloadTokens) : payloadTokens;
+  };
 
   const estimateActiveEntry = (
     entry: SessionTreeEntry,

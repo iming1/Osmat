@@ -499,8 +499,8 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       lightCursor: journalMax,
     });
     expect(requestedAfters).toEqual([0, 200, 400, 600, 800, 1000, 1200, 1680]);
-    expect(buffer.get('cmd-new-1710')?.status).toBe('accepted');
-    expect(buffer.get('cmd-old-missing')?.status).toBe('indeterminate');
+    expect(buffer.get('runner-1', 'cmd-new-1710')?.status).toBe('accepted');
+    expect(buffer.get('runner-1', 'cmd-old-missing')?.status).toBe('indeterminate');
 
     // Round 2: resumes from cursor 1400 instead of restarting at 0, finishes at 1750 in 2 pages
     requestedAfters.length = 0;
@@ -513,7 +513,7 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       lightCursor: journalMax,
     });
     expect(requestedAfters).toEqual([1400, 1600]);
-    expect(buffer.get('cmd-old-missing')?.status).toBe('indeterminate');
+    expect(buffer.get('runner-1', 'cmd-old-missing')?.status).toBe('indeterminate');
 
     // Round 3: stays at tail cursor 1750 (1 page) instead of repeating 0..1400
     requestedAfters.length = 0;
@@ -526,7 +526,7 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       lightCursor: journalMax,
     });
     expect(requestedAfters).toEqual([1750]);
-    expect(buffer.get('cmd-old-missing')?.status).toBe('indeterminate');
+    expect(buffer.get('runner-1', 'cmd-old-missing')?.status).toBe('indeterminate');
   });
 
   it('resumes across rounds to reconcile a newer command whose receipt is more than one page past its anchor', async () => {
@@ -590,7 +590,7 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       lightCursor: journalMax,
     });
     expect(requestedAfters).toHaveLength(8);
-    expect(buffer.get('cmd-new-1950')?.status).toBe('indeterminate');
+    expect(buffer.get('runner-1', 'cmd-new-1950')?.status).toBe('indeterminate');
 
     // Round 2: resumes from 1400 -> 1400, 1600, 1800 -> reaches 1950 and converges cmd-new-1950
     requestedAfters.length = 0;
@@ -603,8 +603,8 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       lightCursor: journalMax,
     });
     expect(requestedAfters).toEqual([1400, 1600, 1800]);
-    expect(buffer.get('cmd-new-1950')?.status).toBe('accepted');
-    expect(buffer.get('cmd-old-none')?.status).toBe('indeterminate');
+    expect(buffer.get('runner-1', 'cmd-new-1950')?.status).toBe('accepted');
+    expect(buffer.get('runner-1', 'cmd-old-none')?.status).toBe('indeterminate');
   });
 
   it('reconciles newer timed-out command via direct client without replaying the older unknown command', async () => {
@@ -745,7 +745,7 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
       pageLimit: 500,
     });
     expect(requestedQueries).toEqual(['?after=0&limit=256', '?after=256&limit=256']);
-    expect(buf.get('cmd-past-256')).toMatchObject({ status: 'accepted' });
+    expect(buf.get('runner-1', 'cmd-past-256')).toMatchObject({ status: 'accepted' });
 
     // Case 2: direct client default (limit=200) also paginates past 256 raw events with has_more omitted
     const directQueries: string[] = [];

@@ -581,7 +581,7 @@ describe('5. ComposerAddMenuPopover directory-only roots & remote workspace labe
     expect(extractText(folderBtn)).toContain('Workstation · RemoteApp');
 
     // Open workspace files on a directory-only root -> shows empty state
-    const filesBtn = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!;
+    const filesBtn = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!;
     (filesBtn.props.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     tree = render();
@@ -598,7 +598,7 @@ describe('5. ComposerAddMenuPopover directory-only roots & remote workspace labe
       { path: 'README.md', isDir: false },
       { path: 'package.json', isDir: false },
     ];
-    const filesBtn2 = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!;
+    const filesBtn2 = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Context Mentions'))[0]!;
     (filesBtn2.props.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     tree = render();

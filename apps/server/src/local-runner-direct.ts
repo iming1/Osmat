@@ -123,6 +123,7 @@ export class LocalOsmatRunnerDirectClient {
     (this.runnerSidecar as { invalidateStatusCache?: () => void }).invalidateStatusCache?.();
     this.invalidateSnapshotCaches();
     this.lastKnownCursor = null;
+    this.receiptBuffer.clear();
     this.replyDeltaCache.clear();
   }
 
@@ -401,10 +402,9 @@ export class LocalOsmatRunnerDirectClient {
       command: cmdPayload.command,
       anchorCursor,
       buffer: this.receiptBuffer,
+      onInvalidateRunnerStatus: () => this.invalidateRunnerStatusCache(),
     });
-    if (translated.invalidateRunnerStatus) {
-      this.invalidateRunnerStatusCache();
-    } else if (translated.invalidateSnapshots) {
+    if (!translated.invalidateRunnerStatus && translated.invalidateSnapshots) {
       this.invalidateSnapshotCaches();
     }
     return translated.result;

@@ -488,3 +488,102 @@ it('uses the first valid summary alias while retaining explicit zeros', () => {
       .toMatchObject({ requests: null, totalTokens: null });
   }
 });
+
+it('derives totalTokens from summed normalized byProvider buckets when top-level total_tokens is absent', () => {
+  const nowMs = Date.parse('2026-12-25T12:00:00Z');
+  const recentIso = '2026-12-25T10:00:00Z';
+
+  // 1. Anthropic warm-cache traffic in series (previously 4,500 vs byProvider 7,500)
+  const anthropicSeries = summarizeUsageWindowFromSeries(
+    {
+      series: [
+        {
+          time: recentIso,
+          calls: 1,
+          input: 4000,
+          output: 500,
+          cache_read: 3000,
+          cache_write: 0,
+          by: {
+            provider: {
+              anthropic: { calls: 1, input: 4000, output: 500, cache_read: 3000, cache_write: 0 },
+            },
+          },
+        },
+      ],
+    },
+    '24h',
+    nowMs,
+  );
+  const anthropicProviderSum = (anthropicSeries?.byProvider ?? []).reduce((sum, b) => sum + (b.totalTokens ?? 0), 0);
+  expect(anthropicProviderSum).toBe(7500);
+  expect(anthropicSeries?.totalTokens).toBe(7500);
+  expect((anthropicSeries?.totalTokens ?? 0) - anthropicProviderSum).toBe(0);
+
+  // 2. Mixed OpenAI + Anthropic traffic in series (previously 8,800 vs byProvider sum 5,800)
+  const mixedSeries = summarizeUsageWindowFromSeries(
+    {
+      series: [
+        {
+          time: recentIso,
+          calls: 2,
+          input: 4200,
+          output: 700,
+          cache_read: 3800,
+          cache_write: 100,
+          by: {
+            provider: {
+              openai: { calls: 1, input: 4000, output: 500, cache_read: 3000, cache_write: 0 },
+              anthropic: { calls: 1, input: 200, output: 200, cache_read: 800, cache_write: 100 },
+            },
+          },
+        },
+      ],
+    },
+    '7d',
+    nowMs,
+  );
+  const mixedProviderSum = (mixedSeries?.byProvider ?? []).reduce((sum, b) => sum + (b.totalTokens ?? 0), 0);
+  expect(mixedProviderSum).toBe(5800);
+  expect(mixedSeries?.totalTokens).toBe(5800);
+  expect((mixedSeries?.totalTokens ?? 0) - mixedProviderSum).toBe(0);
+
+  // 3. Top-level normalizeUsageSummary (30d/all) derives totalTokens from by_provider when total_tokens is absent
+  const anthropicSummary = normalizeUsageSummary(
+    {
+      totals: { requests: 1, input_tokens: 4000, output_tokens: 500, cache_read_tokens: 3000, cache_write_tokens: 0 },
+      by_provider: {
+        anthropic: { requests: 1, input_tokens: 4000, output_tokens: 500, cache_read_tokens: 3000, cache_write_tokens: 0 },
+      },
+    },
+    '30d',
+    nowMs,
+  );
+  expect(anthropicSummary.totalTokens).toBe(7500);
+
+  const mixedSummary = normalizeUsageSummary(
+    {
+      totals: { requests: 2, input_tokens: 4200, output_tokens: 700, cache_read_tokens: 3800, cache_write_tokens: 100 },
+      by_provider: {
+        openai: { requests: 1, input_tokens: 4000, output_tokens: 500, cache_read_tokens: 3000, cache_write_tokens: 0 },
+        anthropic: { requests: 1, input_tokens: 200, output_tokens: 200, cache_read_tokens: 800, cache_write_tokens: 100 },
+      },
+    },
+    'all',
+    nowMs,
+  );
+  expect(mixedSummary.totalTokens).toBe(5800);
+
+  // 4. Explicit top-level total_tokens still takes precedence when present
+  const explicitSummary = normalizeUsageSummary(
+    {
+      totals: { requests: 1, input_tokens: 4000, output_tokens: 500, cache_read_tokens: 3000, total_tokens: 9999 },
+      by_provider: {
+        anthropic: { requests: 1, input_tokens: 4000, output_tokens: 500, cache_read_tokens: 3000 },
+      },
+    },
+    '30d',
+    nowMs,
+  );
+  expect(explicitSummary.totalTokens).toBe(9999);
+});

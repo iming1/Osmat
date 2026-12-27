@@ -10,6 +10,11 @@ import type { OsmatLocale } from '../i18n/messages';
 import { setCachedHapticsEnabled } from './notificationsBridge';
 import { triggerTactileFeedback as triggerOsmatHaptic } from '../utils/interactionPhysics';
 import { LEGACY_GATEWAY_LOCALE_KEY, UI_PREFS_STORAGE_KEY, isPlainObject, readQueryLocale, readStoredLocale } from '../utils/useDocumentMetadata';
+import {
+  sanitizeShortcutKeybindings,
+  syncShortcutKeybindingsSnapshot,
+  type ShortcutKeybindingsMap,
+} from '../utils/shortcutKeybindings';
 import { publicAssetUrl } from '../lib/platformGateway';
 import {
   ACCENT_PALETTES,
@@ -45,8 +50,9 @@ export {
 } from './notificationsBridge';
 export { triggerOsmatHaptic };
 
+import type { AccentPresetId } from '../utils/accentTokens';
 export type SurfaceMaterialStyle = 'solid' | 'acrylic' | 'liquid';
-export type AccentPresetId = 'osmanthus' | 'forest' | 'teal' | 'blue' | 'violet' | 'amber' | 'rose';
+export type { AccentPresetId };
 export type TextScaleStop = 'small' | 'default' | 'large' | 'largest';
 export type RunningSendMode = 'steer' | 'queue';
 export type BackgroundMode = 'default' | 'none' | 'preset' | 'diy' | 'media';
@@ -142,6 +148,7 @@ export interface OsmatUiPreferences {
   notifications: OsmatNotificationPrefs;
   chat: OsmatChatUiPrefs;
   crossDevice?: OsmatCrossDevicePrefs;
+  keybindings?: ShortcutKeybindingsMap;
 }
 
 export interface UpdateUiPrefsOptions {
@@ -263,6 +270,7 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     allowRemoteDeviceControl: false,
     reuseRunnerForRemoteControl: true,
   },
+  keybindings: {},
 };
 
 export function applySurfaceMaterialChoice(
@@ -316,6 +324,7 @@ export function getCachedHapticsEnabled(): boolean {
 function readFallbackUiPrefs(options?: { includeQuery?: boolean }): OsmatUiPreferences {
   cachedHapticsEnabled = DEFAULT_UI_PREFS.notifications.haptics;
   setCachedHapticsEnabled(DEFAULT_UI_PREFS.notifications.haptics);
+  syncShortcutKeybindingsSnapshot(DEFAULT_UI_PREFS.keybindings);
   const fallbackLocale = readStoredLocale(options);
   return fallbackLocale === DEFAULT_UI_PREFS.locale ? DEFAULT_UI_PREFS : { ...DEFAULT_UI_PREFS, locale: fallbackLocale };
 }
@@ -374,6 +383,8 @@ export function readStoredUiPrefs(options?: { includeQuery?: boolean }): OsmatUi
       CURRENT_CHAT_SCHEMA_VER,
     );
     const queryLocale = options?.includeQuery !== false ? readQueryLocale() : null;
+    const keybindings = sanitizeShortcutKeybindings(parsed.keybindings);
+    syncShortcutKeybindingsSnapshot(keybindings);
     return {
       locale: queryLocale ?? (parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(options)),
       surfaceStyle,
@@ -397,12 +408,14 @@ export function readStoredUiPrefs(options?: { includeQuery?: boolean }): OsmatUi
       notifications,
       chat,
       crossDevice: { ...DEFAULT_UI_PREFS.crossDevice!, ...(isPlainObject(parsed.crossDevice) ? parsed.crossDevice : {}) },
+      keybindings,
     };
 }
 
 function writeStoredUiPrefs(prefs: OsmatUiPreferences): void {
   cachedHapticsEnabled = prefs.notifications.haptics;
   setCachedHapticsEnabled(prefs.notifications.haptics);
+  syncShortcutKeybindingsSnapshot(prefs.keybindings);
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));

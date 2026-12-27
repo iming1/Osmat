@@ -211,22 +211,22 @@ export async function fetchRemoteSessionsSnapshot(
       return { configured: false, cursor: 0, runners: [], sessions: [] };
     }
     return {
-      configured: true,
-      cursor: 0,
-      runners: [],
-      sessions: [],
+      configured: true, cursor: 0, runners: [], sessions: [],
       error: res.errorMessage ?? res.errorCode ?? '无法拉取远端会话',
       gateway: {
-        state: 'unavailable',
-        status: res.status,
-        error: res.errorCode,
-        message: res.errorMessage,
+        state: 'unavailable', status: res.status, error: res.errorCode, message: res.errorMessage,
         authError: res.status === 401 || res.status === 403,
         ...(res.retryAfterMs !== undefined ? { retryAfterMs: res.retryAfterMs } : {}),
       },
     };
   }
-  const raw = res.data;
+  return parseRemoteSessionsSnapshotData(res.data, previous);
+}
+
+export function parseRemoteSessionsSnapshotData(
+  raw: Record<string, unknown>,
+  previous?: SessionList,
+): RemoteSessionsSnapshot & { gateway?: RemoteGatewayStatus } {
   const rawRunners = Array.isArray(raw.runners) ? (raw.runners as Array<Record<string, unknown>>) : [];
   const runners: RemoteRunnerInfo[] = rawRunners
     .filter((r) => typeof r.runner_id === 'string' || typeof r.id === 'string')
