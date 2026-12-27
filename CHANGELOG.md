@@ -43,6 +43,7 @@
 - 修复 Web 端从 Hub 模式切至 `browser-local` 或 `platform-gateway` 后可选插件仍持有卸载前 Magpie/Dovet 句柄并继续发起受阻请求的问题：`useDeferredOptionalPlugins` 在 `shouldMountPluginRuntimes` 为 `false` 时立即回退休眠桩并在副作用中清空在线句柄，`DeferredPluginRuntimes` 卸载时调用 `onStoreChange(null)`；同时将休眠桩的 `configLoaded` 与在线 Store 对齐为仅 `platform-gateway` 为 `true`，避免冷启动 `browser-local` 阶段误清空已持久化的 Magpie/Dovet 舞台，并在受阻模式下诚实返回不可用而不触发运行时激活。
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
 - 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
+- 为远控推流文本输入（`DesktopStream`）补齐单条 10 秒确认超时（`TEXT_ACK_TIMEOUT_MS`）：在保活 `ping` 维持连接但缺失 `input_result` 时自动以 `false` 结束等待并上报 `input_unconfirmed`（不中断实时视频流，同时解锁移动端输入并保留草稿），在正常回执、`cancelInputs`、失败 POST 与断连/中止时统一清理计时器并忽略迟到的 `input_result`。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - Worktree 槽位复制 `.env`、`.env.local` 或 `.worktreeinclude` 文件前先通过 `git check-ignore --no-index` 校验（未忽略或校验失败时跳过复制），并在变更探测与 `commitAndMerge` 自动暂存时排除 `slot.copiedIncludes`，防止本地敏感配置被带入 Git 历史。
 - 修复远程桌面在 H.264 断连且存在未确认文本输入时，重连提示与可点击输入错误横幅在顶部重叠并拦截点击的问题：抽离 `RemoteDesktopStageBanners` 并以 `.rd-stage-banners` 纵向排布，空态不挂载且保留画布两侧点击穿透。
