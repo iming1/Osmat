@@ -267,9 +267,14 @@
   text-decoration: none;
 }
 
-.osmat-auth-link-btn:hover {
+.osmat-auth-link-btn:hover:not(:disabled) {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.osmat-auth-link-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .osmat-auth-link-btn:focus-visible {
