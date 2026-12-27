@@ -9,7 +9,6 @@ import { LazyStageSlot } from './components/LazyStageSlot';
 import { OsmatRemoteComposer } from './components/OsmatRemoteComposer';
 import { OsmatRemoteHeader } from './components/OsmatRemoteHeader';
 import { OsmatRemoteSidebar } from './components/OsmatRemoteSidebar';
-import { OsmatRemoteTimeline } from './components/OsmatRemoteTimeline';
 import { OsmatWelcome } from './components/OsmatWelcome';
 import { ProductToastViewport } from './components/ProductToastViewport';
 import { SettingsLoadingShell } from './components/SettingsLoadingShell';
@@ -73,6 +72,7 @@ const CommandPaletteModal = lazy(() => preloadCommandPalette().then((m) => ({ de
 const CheckpointsModal = lazy(() => preloadCommandPalette().then((m) => ({ default: m.CheckpointsModal })));
 const KeyboardShortcutsModal = lazy(() => preloadKeyboardShortcuts().then((m) => ({ default: m.KeyboardShortcutsModal })));
 const OsmatSettingsPage = lazy(() => preloadSettingsPage().then((m) => ({ default: m.OsmatSettingsPage })));
+const OsmatRemoteTimeline = lazy(() => import('./components/OsmatRemoteTimeline').then((m) => ({ default: m.OsmatRemoteTimeline })));
 
 export function resolveEffectiveDesktopZoom(
   hostPlatform: string | undefined,
@@ -140,7 +140,9 @@ export function App() {
   const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, {
     magpieEnabled: magpiePlugin.config.enabled, dovetEnabled: dovetPlugin.config.enabled,
   });
-  useDisabledPluginStageReset({ primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin });
+  const { dovetStageMounted, magpieStageMounted, markStageMounted } = useDisabledPluginStageReset({
+    primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin,
+  });
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia(MOBILE_LAYOUT_QUERY).matches,
@@ -153,8 +155,6 @@ export function App() {
     (window.location.origin === 'null' || window.location.pathname.startsWith('/a/'));
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [settingsWarmed, setSettingsWarmed] = useState<boolean>(isSettingsChunkReady);
-  const [dovetStageMounted, setDovetStageMounted] = useState<boolean>(() => initialStage.stage === 'dovet');
-  const [magpieStageMounted, setMagpieStageMounted] = useState<boolean>(() => initialStage.stage === 'magpie');
   const headerLatchRef = useRef(createHysteresisLatch(12, 4, false));
 
   const setLocale = useCallback(
@@ -198,11 +198,6 @@ export function App() {
     switchPrimaryStage('magpie');
     store.setSettingsOpen(false);
   }, [agentHub, magpiePlugin.sheetOpen, magpiePlugin.setSheetOpen, store.setSettingsOpen]);
-
-  useEffect(() => {
-    if (primaryStage === 'dovet') setDovetStageMounted(true);
-    if (primaryStage === 'magpie') setMagpieStageMounted(true);
-  }, [primaryStage]);
 
   useEffect(() => {
     writePersistedStageState({
@@ -249,15 +244,14 @@ export function App() {
         stageTrail.current = stageTrail.current.filter(entry => entry.stage !== nextStage);
         stageTrail.current.push({ stage: primaryStage, plugin: store.settingsOpen ? nextStage : undefined });
       }
-      if (nextStage === 'dovet') setDovetStageMounted(true);
-      if (nextStage === 'magpie') setMagpieStageMounted(true);
+      markStageMounted(nextStage);
       setPrimaryStage(nextStage);
       if (opts?.clearRemote && nextStage === 'local') {
         agentHub.clearRemoteTarget();
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, remoteDesktop.dismissAllOverlays, store, primaryStage],
+    [agentHub, isMobile, markStageMounted, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(
@@ -451,6 +445,7 @@ export function App() {
     hasActiveChat,
     shortcutsModalOpen,
     setShortcutsModalOpen,
+    keybindings: prefs.keybindings,
   });
 
   useTauriDesktopLifecycle(
@@ -600,7 +595,7 @@ export function App() {
                       store={store}
                       dovetPlugin={dovetPlugin}
                       isMobile={isMobile}
-                      onOpenSettings={() => store.setSettingsOpen(true)}
+                      onOpenSettings={() => openSettingsAt('plugins', 'dovet')}
                       onBringToChat={handleBringDovetToChat}
                     />
                   </LazyStageSlot>
@@ -654,7 +649,9 @@ export function App() {
                         }
                       />
                     ) : (
-                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      <LazyStageSlot scope="local-timeline" locale={prefs.locale} fallbackVariant="stage" resetKey={store.activeSession.sessionId}>
+                        <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      </LazyStageSlot>
                     )}
                   </div>
                 </div>
@@ -725,7 +722,7 @@ export function App() {
 
       {shortcutsModalOpen ? (
         <LazyStageSlot scope="keyboard-shortcuts" locale={prefs.locale} fallbackVariant="modal" onDismiss={() => setShortcutsModalOpen(false)}>
-          <KeyboardShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} dovetEnabled={dovetPlugin.config.enabled} hasActiveChat={hasActiveChat} />
+          <KeyboardShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} dovetEnabled={dovetPlugin.config.enabled} hasActiveChat={hasActiveChat} keybindings={prefs.keybindings} onChangeKeybindings={(next) => updateUiPrefs((p) => ({ ...p, keybindings: next }))} />
         </LazyStageSlot>
       ) : null}
 

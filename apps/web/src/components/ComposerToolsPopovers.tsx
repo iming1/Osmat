@@ -27,6 +27,11 @@ import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerMode
 import { DetailHelpToggletip } from './DetailHelpTip';
 import { DovetComposerPicker } from './DovetComposerPicker';
 import {
+  COMPOSER_MENTION_PROVIDERS,
+  type MentionProviderId,
+} from '../lib/composerMentionProviders';
+import {
+  IconBranch,
   IconCheck,
   IconChevronRight,
   IconDovet,
@@ -183,6 +188,28 @@ export function ComposerAddMenuPopover({
       });
   };
 
+  const insertMentionToken = (token: string) => {
+    const current = store.composerText ?? '';
+    const sep = current.length > 0 && !/\s$/.test(current) ? ' ' : '';
+    store.setComposerText(`${current}${sep}${token}`);
+    onClose();
+  };
+
+  const renderMentionProviderIcon = (id: MentionProviderId) => {
+    switch (id) {
+      case 'git':
+        return <IconBranch size={14} />;
+      case 'url':
+        return <IconGlobe size={14} />;
+      case 'terminal':
+        return <IconTerminal size={14} />;
+      case 'dir':
+        return <IconFolder size={14} />;
+      case 'file':
+        return <IconFileText size={14} />;
+    }
+  };
+
   const enabledSkills = store.skills.filter((s) => s.enabled).length;
 
   if (typeof document === 'undefined') return null;
@@ -209,10 +236,27 @@ export function ComposerAddMenuPopover({
       ) : effectiveSubView === 'files' && !hideWorkspaceFiles ? (
         <div key={scopeKey} className="composer-ws-browser">
           <div className="composer-ws-head">
-            <strong>{isEn ? 'Quote Workspace File' : '引用工作区文件'}</strong>
+            <strong>{isEn ? 'Context Mentions' : '上下文引用 (@)'}</strong>
             <button type="button" className="remote-card-mini-copy" onClick={() => setSubView('overview')}>
               <span>{t.backToList}</span>
             </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }}>
+            {COMPOSER_MENTION_PROVIDERS.filter((p) => p.id !== 'file' && p.id !== 'dir').map((provider) => (
+              <button
+                key={provider.id}
+                type="button"
+                className="remote-attach-menu-item"
+                onClick={() => insertMentionToken(provider.insertText)}
+              >
+                {renderMentionProviderIcon(provider.id)}
+                <span className="mono" style={{ fontWeight: 600 }}>{isEn ? provider.labelEn : provider.labelZh}</span>
+                <span style={{ flex: 1, color: 'var(--remote-secondary)', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {isEn ? provider.descEn : provider.descZh}
+                </span>
+                <IconChevronRight size={13} />
+              </button>
+            ))}
           </div>
           {visibleFilesLoading ? (
             <div className="composer-ctx-empty">{isEn ? 'Loading files…' : '正在读取项目文件…'}</div>
@@ -291,7 +335,7 @@ export function ComposerAddMenuPopover({
               onClick={openWorkspaceFiles}
             >
               <IconFileText size={15} />
-              <span style={{ flex: 1 }}>{isEn ? 'Mentions / Project Files' : '引用项目文件'}</span>
+              <span style={{ flex: 1 }}>{isEn ? 'Context Mentions' : '上下文引用 (@)'}</span>
               <IconChevronRight size={13} />
             </button>
           ) : null}

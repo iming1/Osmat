@@ -7,6 +7,10 @@
 import { Suspense, lazy } from 'react';
 import '../i18n/registerMagpieMessages';
 import { useI18n } from '../i18n/messages';
+import { formatCompactTokens } from '../lib/agenthubRemoteClient';
+import { formatOptionalUsd } from '../lib/usageCost';
+import { getLocalUsageAggregate } from '../state/ephemeralStores';
+import { deriveMagpieHealthStatus } from '../lib/magpieStageHelpers';
 import { knownSessionEntryCount } from '../state/productSessionTree';
 import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -42,30 +46,23 @@ function getMagpieRowBadge(
   isEn: boolean,
   m: ReturnType<typeof useI18n>['m'],
 ): { value: string; badgeTone: 'ok' | 'warn' | 'muted' } {
-  const { config, dashboard, statusline, dashboardError, statuslineError } = magpiePlugin;
-  if (!config.enabled) {
-    return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
+  const health = deriveMagpieHealthStatus(magpiePlugin);
+  switch (health) {
+    case 'disabled':
+      return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
+    case 'unconfigured':
+      return { value: m.mpUnconfiguredStatus, badgeTone: 'warn' };
+    case 'sync_failed':
+      return { value: m.mpSyncFailed, badgeTone: 'warn' };
+    case 'stale':
+      return { value: m.mpStaleData, badgeTone: 'warn' };
+    case 'degraded':
+      return { value: m.mpDegradedStatus, badgeTone: 'warn' };
+    case 'connected':
+      return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
+    case 'pending':
+      return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
   }
-  if (!config.effectiveBaseUrl) {
-    return { value: isEn ? 'Unconfigured' : '未配置', badgeTone: 'warn' };
-  }
-  const hasHealthySnapshot = Boolean(dashboard?.ok || statusline?.ok);
-  const hasError = Boolean(
-    dashboardError ||
-    statuslineError ||
-    (dashboard && !dashboard.ok) ||
-    (statusline && !statusline.ok),
-  );
-  if (hasError) {
-    return {
-      value: hasHealthySnapshot ? m.mpStaleData : m.mpSyncFailed,
-      badgeTone: 'warn',
-    };
-  }
-  if (hasHealthySnapshot) {
-    return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
-  }
-  return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
 }
 
 export function SettingsUsagePanel({
@@ -164,6 +161,11 @@ export function SettingsUsagePanel({
   if (subView === 'local') {
     const archivedCount = store.sessions.filter((s) => s.archived).length;
     const totalCheckpoints = store.checkpoints.length;
+    const localUsage = getLocalUsageAggregate();
+    const localTokensValue = localUsage.totalTokens > 0 ? formatCompactTokens(localUsage.totalTokens) : '--';
+    const localCostValue = localUsage.totalCostUsd !== null
+      ? `${formatOptionalUsd(localUsage.totalCostUsd)}${localUsage.hasUnpricedRuns ? (isEn ? ' (partial)' : '（部分）') : ''}`
+      : '--';
     return (
       <div className="settings-pane-stack">
         <SettingsSection title={isEn ? 'Local Workspace Summary' : '本机会话与上下文概览'}>
@@ -176,6 +178,16 @@ export function SettingsUsagePanel({
           <SettingsInfoRow title={isEn ? 'Saved Checkpoints' : '已保存检查点'} value={String(totalCheckpoints)} />
           <SettingsDivider />
           <SettingsInfoRow title={isEn ? 'Available Models' : '可用模型数'} value={String(store.models.length)} />
+          <SettingsDivider />
+          <SettingsInfoRow
+            title={isEn ? 'Current Session Tokens (In-Memory)' : '本次会话 Token（内存统计）'}
+            value={localTokensValue}
+          />
+          <SettingsDivider />
+          <SettingsInfoRow
+            title={isEn ? 'Current Session Est. Spend (In-Memory)' : '本次会话预估费用（内存统计）'}
+            value={localCostValue}
+          />
         </SettingsSection>
       </div>
     );

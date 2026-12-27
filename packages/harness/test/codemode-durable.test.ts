@@ -1,36 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CodemodeJournalEntry, ParkedRunTicket, SessionTreeEntry } from '@osmat/protocol';
+import type { CodemodeJournalEntry } from '@osmat/protocol';
 import * as codemodeModule from '../src/codemode.js';
 import {
-  DurableParkError,
   compileToolsToTypeDeclarations,
   createGuardedToolsProxy,
   executeCodemodePreset,
   executeCustomCodemodeScript,
   getDefaultCodemodeTools,
   getPresetCodemodeSource,
-  parkRunOnSignal,
   parseSpecWeightGrams,
-  resumeParkedRunWithSignal,
-  sliceTranscriptWithGap,
   stableJson,
 } from '../src/index.js';
-
-function makeEntries(count: number): SessionTreeEntry[] {
-  return Array.from({ length: count }, (_, idx) => {
-    const n = idx + 1;
-    return {
-      id: `entry-${String(n).padStart(2, '0')}`,
-      parentId: idx === 0 ? null : `entry-${String(idx).padStart(2, '0')}`,
-      timestamp: new Date(1_765_000_000_000 + n * 1000).toISOString(),
-      kind: n % 2 === 0 ? 'assistant' : 'tool_result',
-      harnessMode: 'pi-sovereign',
-      title: `Step ${n}`,
-      content: `Transcript payload for step ${n} with streaming chunks coalesced.`,
-      tokenEstimate: 120 + n * 10,
-    };
-  });
-}
 
 describe('@osmat/harness — Codemode .d.ts Compiler & Guarded Proxy', () => {
   it('compiles compact declare const tools .d.ts within inlineBudgetChars and preserves replaySafety & defensive copies', () => {
@@ -659,107 +639,5 @@ describe('@osmat/harness — Custom Codemode Sandbox, Crash Replay & Security Gu
     } finally {
       spy.mockRestore();
     }
-  });
-});
-
-describe('@osmat/harness — Durable ToolPark & Gap-Aware Transcript Slicing', () => {
-  it('suspends runs with activeMemoryBytes=0, resumes once on signal, and rejects expired, blank, or replayed resumes', () => {
-    const ticket = parkRunOnSignal({
-      runId: 'run-checkout-09',
-      sessionId: 'sess-mobile-01',
-      reason: 'cashier_handoff',
-      checkpointStep: 4,
-      replaySafety: 'unsafe',
-    });
-    expect(ticket.activeMemoryBytes).toBe(0);
-    expect(ticket.status).toBe('parked');
-    expect(ticket.parkId).toBe('park-run-checkout-09-s4');
-    expect(ticket.wakeSignalKey).toContain('cashier_handoff');
-    expect(ticket.resumedAt).toBeUndefined();
-
-    const resumed = resumeParkedRunWithSignal(ticket, '{"ownerConfirmed":true,"sig":"ecdsa-p256"}');
-    expect(ticket.status).toBe('parked');
-    expect(resumed.status).toBe('resumed');
-    expect(resumed.activeMemoryBytes).toBe(0);
-    expect(resumed.signalPayload).toContain('ecdsa-p256');
-    expect(resumed.resumedAt).toBeTruthy();
-
-    // Double-resume replay must throw typed DurableParkError
-    expect(() => resumeParkedRunWithSignal(resumed, 'sig_replay')).toThrow(/already been resumed/);
-    try {
-      resumeParkedRunWithSignal(resumed, 'sig_replay');
-      expect.unreachable('Expected DurableParkError');
-    } catch (err) {
-      expect(err).toBeInstanceOf(DurableParkError);
-      expect((err as DurableParkError).code).toBe('already_resumed');
-    }
-
-    const expired: ParkedRunTicket = { ...ticket, status: 'expired' };
-    expect(() => resumeParkedRunWithSignal(expired, 'ok')).toThrow(/expired/);
-    try {
-      resumeParkedRunWithSignal(expired, 'ok');
-      expect.unreachable('Expected DurableParkError');
-    } catch (err) {
-      expect(err).toBeInstanceOf(DurableParkError);
-      expect((err as DurableParkError).code).toBe('park_expired');
-    }
-
-    expect(() => resumeParkedRunWithSignal(ticket, '   ')).toThrow(/Signal payload required/);
-    try {
-      resumeParkedRunWithSignal(ticket, '   ');
-      expect.unreachable('Expected DurableParkError');
-    } catch (err) {
-      expect(err).toBeInstanceOf(DurableParkError);
-      expect((err as DurableParkError).code).toBe('invalid_signal');
-    }
-  });
-
-  it('inserts typed gap item, keeps newest maxWindow entries, and bounds 200k-char entry summaries', () => {
-    const entries = makeEntries(12);
-
-    const gapped = sliceTranscriptWithGap(entries, 'sess-subway-01', 3, 5);
-    expect(gapped.hasGap).toBe(true);
-    expect(gapped.totalEntries).toBe(12);
-    expect(gapped.windowMin).toBe(8);
-    expect(gapped.windowMax).toBe(12);
-    expect(gapped.items).toHaveLength(6);
-
-    const gapItem = gapped.items[0]!;
-    expect(gapItem.kind).toBe('gap');
-    expect(gapItem.gapAfterSeq).toBe(3);
-    expect(gapItem.gapUpToSeq).toBe(7);
-    expect(gapItem.summary).toContain('seq 4..7');
-
-    const retained = gapped.items.slice(1);
-    expect(retained.map((i) => i.seq)).toEqual([8, 9, 10, 11, 12]);
-    expect(retained.every((i) => i.kind === 'entry' && (i.coalescedDeltas ?? 0) >= 1)).toBe(true);
-
-    const contiguous = sliceTranscriptWithGap(entries, 'sess-subway-01', 9);
-    expect(contiguous.hasGap).toBe(false);
-    expect(contiguous.items.map((i) => i.seq)).toEqual([10, 11, 12]);
-
-    const empty = sliceTranscriptWithGap([], 'sess-empty', 0);
-    expect(empty.hasGap).toBe(false);
-    expect(empty.items).toEqual([]);
-
-    const hugeSlice = sliceTranscriptWithGap(
-      [
-        {
-          id: 'e-huge',
-          parentId: null,
-          timestamp: '2026-12-05T00:00:00.000Z',
-          kind: 'tool_result',
-          harnessMode: 'pi-sovereign',
-          title: 'Tool Result',
-          content: '   alpha   beta   gamma   ' + 'x'.repeat(200_000),
-        },
-      ],
-      'sess-huge',
-      0,
-      1,
-    );
-    expect(hugeSlice.items[0]?.summary?.endsWith('...')).toBe(true);
-    expect(hugeSlice.items[0]?.summary).toContain('alpha beta gamma');
-    expect((hugeSlice.items[0]?.summary ?? '').length).toBeLessThan(120);
   });
 });

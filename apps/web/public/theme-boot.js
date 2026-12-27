@@ -156,6 +156,7 @@
     var rootStyle = root.style;
 
     root.lang = bootLocale === "en" ? "en" : "zh-CN";
+    root.dataset.accent = accentId;
     root.dataset.surface = surfaceStyle;
     root.dataset.glassActive = surfaceStyle !== "solid" ? "true" : "false";
     root.dataset.pureBlack = pureBlack && bgMode === "none" ? "true" : "false";

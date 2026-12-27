@@ -563,8 +563,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -575,4 +578,20 @@
 .session-allowed-tool-remove:hover {
   background: var(--remote-hover);
   color: var(--remote-ink);
+}
+.session-allowed-tool-remove:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: 1px;
+  color: var(--remote-ink);
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .session-allowed-tool-chip {
+    padding: 0 2px 0 10px;
+  }
+  .session-allowed-tool-remove {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
