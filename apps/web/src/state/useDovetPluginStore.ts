@@ -446,8 +446,9 @@ export function useDovetPluginStore(params: {
           }
         }
       },
-      onError: () => {
-        setStreamState('reconnecting');
+      onError: ({ closed }) => {
+        if (streamStopped || revision !== serviceRevision.current) return;
+        setStreamState(closed ? 'error' : 'reconnecting');
       },
     });
 

@@ -20,7 +20,7 @@ import {
   normalizeDovetChannel,
   normalizeDovetMessage,
   normalizeDovetRoom,
-  redactUrlSecretsInMessage,
+  redactSecretsInErrorText,
 } from '@osmat/plugins';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import {
@@ -78,30 +78,42 @@ export interface DovetPluginRouteContext {
   onConfigChanged?: () => void;
 }
 
-function sendDovetError(res: ServerResponse, err: unknown): void {
+function getLiveDovetSecrets(store: DovetPluginStore): string[] {
+  const raw = store.getRawConfig();
+  const eff = store.resolveEffectiveConnection();
+  return [eff.authCode, raw.authCode].filter((s): s is string => Boolean(s && s.trim()));
+}
+
+function sendDovetError(res: ServerResponse, err: unknown, secrets?: ReadonlyArray<string | null | undefined>): void {
   if (err instanceof HttpPayloadError) {
-    sendJson(res, err.statusCode, { ok: false, code: err.errorCode, error: err.errorCode, message: err.message });
+    sendJson(res, err.statusCode, {
+      ok: false,
+      code: err.errorCode,
+      error: err.errorCode,
+      message: redactSecretsInErrorText(err.message, secrets),
+    });
     return;
   }
   if (err instanceof DovetRelayError) {
     const status = err.status >= 400 && err.status <= 599 ? err.status : 400;
+    const safeDetail = err.detail ? redactSecretsInErrorText(err.detail, secrets) : undefined;
     sendJson(res, status, {
       ok: false,
       code: err.code,
       error: err.code,
       ...(err.causeCode ? { causeCode: err.causeCode } : {}),
-      message: err.message,
-      ...(err.detail ? { detail: err.detail } : {}),
+      message: redactSecretsInErrorText(err.message, secrets),
+      ...(safeDetail ? { detail: safeDetail } : {}),
     });
     return;
   }
-  const info = describeFetchError(err);
+  const info = describeFetchError(err, undefined, secrets?.[0]);
   sendJson(res, 500, {
     ok: false,
     code: 'DOVET_INTERNAL_ERROR',
     error: 'DOVET_INTERNAL_ERROR',
     causeCode: info.code,
-    message: info.detail,
+    message: redactSecretsInErrorText(info.detail, secrets),
   });
 }
 
@@ -329,7 +341,11 @@ function attachDovetLiveSseBridge(
       ws.addEventListener('error', () => { /* close event handles reconnect */ });
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
-      writeSseEvent(res, { type: 'status', state: 'error', message: redactUrlSecretsInMessage(raw) });
+      writeSseEvent(res, {
+        type: 'status',
+        state: 'error',
+        message: redactSecretsInErrorText(raw, getLiveDovetSecrets(ctx.dovetPluginStore)),
+      });
     }
   };
 
@@ -716,7 +732,7 @@ export async function handleDovetPluginRoute(
     }
   } catch (err) {
     if (res.writableEnded || res.destroyed || res.headersSent) return true;
-    sendDovetError(res, err);
+    sendDovetError(res, err, getLiveDovetSecrets(ctx.dovetPluginStore));
     return true;
   }
 

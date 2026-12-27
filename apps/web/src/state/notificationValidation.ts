@@ -266,3 +266,54 @@ export function resolveMasterNotificationChecked(opts: {
   if (opts.inTauriDesktop || opts.effectivePermState === 'granted') return true;
   return !opts.isAndroidBridge && (opts.effectivePermState === 'unsupported' || opts.effectivePermState === 'blocked');
 }
+
+export function resolveMasterNotificationDetail(opts: {
+  inTauriDesktop: boolean;
+  showMobileOnly: boolean;
+  effectivePermState: 'granted' | 'prompt' | 'blocked' | 'unsupported';
+  masterNotifChecked: boolean;
+  isEn: boolean;
+}): string {
+  const { inTauriDesktop, showMobileOnly, effectivePermState, masterNotifChecked, isEn } = opts;
+  if (inTauriDesktop) {
+    return masterNotifChecked
+      ? (isEn
+          ? 'Desktop alerts are active for approvals and background task completions.'
+          : '桌面提醒已开启，等待确认或后台任务完成时自动提示。')
+      : (isEn
+          ? 'Desktop alerts are paused. Turn on to resume reminders.'
+          : '桌面提醒已暂停，打开后恢复等待审批与任务完成提醒。');
+  }
+  if (showMobileOnly) {
+    if (effectivePermState === 'granted') {
+      return masterNotifChecked
+        ? (isEn
+            ? 'Notification permission granted — transient heads-up alerts will appear on replies & approvals.'
+            : '已获得系统通知权限，收到回复或审批时将像微信一样弹出提醒（不常驻通知栏）。')
+        : (isEn
+            ? 'System notifications are paused. Turn on to resume heads-up alerts.'
+            : '系统通知已暂停，打开开关后立即恢复弹窗提醒。');
+    }
+    if (effectivePermState === 'prompt') {
+      return isEn
+        ? 'Enabling notifications requires system permission — toggling on will request it immediately.'
+        : '开启通知需要先授予系统通知权限，打开开关将立即弹出系统授权。';
+    }
+    if (effectivePermState === 'blocked') {
+      return isEn
+        ? 'System notification permission is disabled. Open system settings to re-enable it.'
+        : '系统通知权限当前已关闭，请前往系统通知设置允许后即可开启。';
+    }
+    return isEn
+      ? 'This environment does not expose system notifications; use Firebase or ntfy remote push below.'
+      : '当前环境不支持系统通知接口，可使用下方 Firebase 或 ntfy 远程推送。';
+  }
+  if (effectivePermState === 'granted') {
+    return masterNotifChecked
+      ? (isEn ? 'Browser notifications are active when this tab is in the background.' : '浏览器通知已允许，标签页切至后台时自动提醒。')
+      : (isEn ? 'Browser notifications are paused.' : '浏览器通知已暂停，打开后恢复后台提醒。');
+  }
+  return isEn
+    ? 'Enable browser notifications for background tabs, or rely on the in-app banner below.'
+    : '网页版开启后台弹窗需浏览器站点授权；即使未开启，下方应用内横幅仍可正常工作。';
+}

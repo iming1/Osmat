@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
-import type { RunnerDesktopInputPayload } from './remoteDesktopClient';
+import { isBusinessNotFoundCode, type RunnerDesktopInputPayload } from './remoteDesktopClient';
 
 const RECORD_HEADER_BYTES = 13;
 const RECORD_META = 0;
@@ -210,7 +210,7 @@ export class DesktopStream {
           return { kind: 'unsupported', reason: code };
         }
         if (code === 'access_revoked' || code === 'device_revoked') return { kind: 'failed', code };
-        if (WINDOW_LOST_CODES.has(code) && this.config.hwnd > 0) {
+        if (WINDOW_LOST_CODES.has(code.toLowerCase()) && this.config.hwnd > 0) {
           this.config = { ...this.config, hwnd: 0 };
           this.opts.onWindowLost();
           continue;
@@ -304,8 +304,9 @@ export class DesktopStream {
       const isStream = (res.headers.get('content-type') ?? '').startsWith('application/octet-stream');
       if (!res.ok || !res.body || !isStream) {
         const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-        const code = typeof body?.error === 'string' ? body.error : '';
-        const missingRoute = res.status === 501 || res.ok || (res.status === 404 && code !== 'device_not_found');
+        const code = typeof body?.error === 'string' ? body.error.trim() : '';
+        const business404 = isBusinessNotFoundCode(code) || WINDOW_LOST_CODES.has(code.toLowerCase());
+        const missingRoute = res.status === 501 || res.ok || (res.status === 404 && !business404);
         return missingRoute ? 'desktop_stream_unsupported' : code || `http_${res.status}`;
       }
       const records = new DesktopRecordReader();
