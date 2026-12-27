@@ -151,60 +151,75 @@ class ApprovalNotificationIsolationTest {
     }
 
     @Test
-    fun `ApprovalActionReceiver emits failed and cancels stale card when resumed is false, keeping card only on lockscreen block`() {
+    fun `ApprovalActionReceiver posts typed feedback without dismissing on block or failure and cancels only on found`() {
         val events = mutableListOf<Pair<String, String>>()
         val cancelled = mutableListOf<Int>()
+        val feedbacks = mutableListOf<ApprovalActionReceiver.InlineFeedback>()
 
-        // Lockscreen approval block preserves the notification so user can unlock and retry
+        // Lockscreen approval block preserves the notification and posts unlock guidance
         val blockedOk = ApprovalActionReceiver.handleInlineDecision(
             action = ApprovalActionReceiver.ACTION_APPROVE,
             approvalId = "appr-locked",
             notifId = 300_111,
             keyguardLocked = true,
-            resolve = { _, _, _, _ -> error("must not resolve while locked") },
+            resolve = { _, _, _, _, _, _ -> error("must not resolve while locked") },
             publish = { evt, payload -> events.add(evt to payload) },
             cancelNotification = { cancelled.add(it) },
+            postFeedback = { feedbacks.add(it) },
+            sessionId = "sess-locked",
+            runId = "run-locked",
             nowMs = 500L,
         )
         assertFalse(blockedOk)
         assertEquals("approval.blocked", events.single().first)
         assertTrue(cancelled.isEmpty(), "Lockscreen block must keep notification visible for retry after unlock")
+        assertEquals(ApprovalActionReceiver.FeedbackKind.LOCKSCREEN_UNLOCK_REQUIRED, feedbacks.single().kind)
 
-        // Stale/expired inline approval emits approval.failed AND cancels notification so no zombie card remains
+        // Stale/expired inline approval emits typed approval.failed and posts feedback without silent cancel
         events.clear()
+        feedbacks.clear()
         val failedOk = ApprovalActionReceiver.handleInlineDecision(
             action = ApprovalActionReceiver.ACTION_APPROVE,
             approvalId = "appr-missing",
             notifId = 300_123,
             keyguardLocked = false,
-            resolve = { _, _, _, _ -> false },
+            resolve = { _, _, _, _, _, _ -> AndroidRunRegistry.ResolveApprovalResult(found = false) },
             publish = { evt, payload -> events.add(evt to payload) },
             cancelNotification = { cancelled.add(it) },
+            postFeedback = { feedbacks.add(it) },
             nowMs = 1_000L,
         )
         assertFalse(failedOk)
         assertEquals(1, events.size)
         assertEquals("approval.failed", events.single().first)
         assertTrue(events.single().second.contains("\"resumed\":false"))
-        assertTrue(events.single().second.contains("\"APPROVAL_NOT_RESOLVED\""))
-        assertEquals(listOf(300_123), cancelled, "Expired inline approval must dismiss stale notification card")
+        assertTrue(events.single().second.contains("\"APPROVAL_NOT_FOUND\""))
+        assertTrue(cancelled.isEmpty(), "Resolution failure must post typed feedback instead of silently canceling")
+        assertEquals(ApprovalActionReceiver.FeedbackKind.NOT_FOUND, feedbacks.single().kind)
 
         events.clear()
         cancelled.clear()
+        feedbacks.clear()
         val resolvedOk = ApprovalActionReceiver.handleInlineDecision(
             action = ApprovalActionReceiver.ACTION_APPROVE,
             approvalId = "appr-live",
             notifId = 300_456,
             keyguardLocked = false,
-            resolve = { _, _, _, _ -> true },
+            resolve = { id, _, _, _, sid, rid ->
+                AndroidRunRegistry.ResolveApprovalResult(found = true, approvalId = id, sessionId = sid, runId = rid)
+            },
             publish = { evt, payload -> events.add(evt to payload) },
             cancelNotification = { cancelled.add(it) },
+            postFeedback = { feedbacks.add(it) },
+            sessionId = "sess-live",
+            runId = "run-live",
             nowMs = 2_000L,
         )
         assertTrue(resolvedOk)
         assertEquals("approval.resolved", events.single().first)
         assertTrue(events.single().second.contains("\"resumed\":true"))
         assertEquals(listOf(300_456), cancelled)
+        assertTrue(feedbacks.isEmpty())
     }
 
     @Test

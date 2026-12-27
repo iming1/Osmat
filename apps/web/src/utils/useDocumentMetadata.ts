@@ -34,8 +34,21 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function readStoredLocale(): DocumentLocale {
+export function readQueryLocale(): DocumentLocale | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const q = new URLSearchParams(window.location?.search ?? '').get('lang');
+    if (q === 'en' || q === 'zh') return q;
+  } catch { /* ignore */ }
+  return null;
+}
+
+export function readStoredLocale(options?: { includeQuery?: boolean }): DocumentLocale {
   if (typeof window === 'undefined') return 'zh';
+  if (options?.includeQuery !== false) {
+    const queryLocale = readQueryLocale();
+    if (queryLocale) return queryLocale;
+  }
   for (const key of [UI_PREFS_STORAGE_KEY, LEGACY_GATEWAY_LOCALE_KEY]) {
     try {
       const raw = window.localStorage.getItem(key);
