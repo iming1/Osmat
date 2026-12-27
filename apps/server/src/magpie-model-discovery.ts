@@ -137,8 +137,10 @@ export function isMaskedApiKeyPlaceholder(rawKey: string | undefined, savedMaske
 }
 
 function resolveConfiguredUpstreamUrl(configuredMagpieUrl?: string): string {
+  if (typeof configuredMagpieUrl === 'string') {
+    return configuredMagpieUrl.trim();
+  }
   return (
-    configuredMagpieUrl?.trim() ||
     process.env.OSMAT_MAGPIE_URL?.trim() ||
     process.env.MAGPIE_BASE_URL?.trim() ||
     process.env.MAGPIE_URL?.trim() ||

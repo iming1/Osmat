@@ -740,13 +740,19 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
   );
 
   const delegateOsmatToRunner = useCallback(
-    async (runner: RemoteRunnerInfo, workspacePath: string, label: string, handoffPrompt: string) => {
+    async (
+      runner: RemoteRunnerInfo,
+      workspacePath: string,
+      label: string,
+      handoffPrompt: string,
+      opts?: Pick<LaunchWorkspaceOptions, 'onPromptDispatched'>,
+    ) => {
       const cleanPrompt = handoffPrompt.trim();
       const hubId = await launchWorkspaceSession(
         runner,
         workspacePath,
         label,
-        { initialPrompt: cleanPrompt },
+        { initialPrompt: cleanPrompt, onPromptDispatched: opts?.onPromptDispatched },
       );
       return Boolean(hubId);
     },

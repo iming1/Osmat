@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { SkillDocument } from '@osmat/protocol';
 import { parseSkillMarkdownFile } from './osmat-home.js';
 
@@ -94,7 +94,7 @@ async function scanDiskSkillEntriesAsync(skillsDir: string): Promise<DiskSkillSc
   for (const ent of dirEntries) {
     if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue;
     if (ent.isFile() && ent.name.toLowerCase().endsWith('.md') && ent.name.toLowerCase() !== 'readme.md') {
-      rawCandidates.push({ filePath: join(skillsDir, ent.name), fallbackId: basename(ent.name, '.md'), isNested: false });
+      rawCandidates.push({ filePath: join(skillsDir, ent.name), fallbackId: ent.name.replace(/\.md$/i, ''), isNested: false });
     } else if (ent.isDirectory()) {
       rawCandidates.push({ filePath: join(skillsDir, ent.name, 'SKILL.md'), fallbackId: ent.name, isNested: true });
     }
