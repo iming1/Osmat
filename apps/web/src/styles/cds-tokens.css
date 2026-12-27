@@ -109,6 +109,8 @@
   --remote-composer-border: rgba(148, 163, 184, 0.36);
 
   --remote-blue: #b8591e;
+  --info-ink: #1d4ed8;
+  --violet-ink: #6d28d9;
   --remote-green: #1b6e49;
   --remote-amber: #9a4506;
   --remote-red: #b82d37;
@@ -218,6 +220,8 @@
   --remote-composer-border: rgba(148, 163, 184, 0.24);
 
   --remote-blue: #e08b52;
+  --info-ink: #93c5fd;
+  --violet-ink: #c4b5fd;
   --remote-green: #6ee7a8;
   --remote-amber: #fbbf24;
   --remote-red: #ff8c91;

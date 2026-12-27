@@ -17,6 +17,7 @@ import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiCl
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { IconChevronRight, IconSwarm } from './Icons';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export interface SwarmMemberInfo {
   name: string;
@@ -74,7 +75,10 @@ function phaseLabel(member: SwarmMemberInfo, isEn: boolean): string {
 }
 
 export interface AgentHubSwarmPanelProps {
-  agentHub: AgentHubGlobalStore;
+  runners: AgentHubGlobalStore['runners'];
+  sessions: AgentHubGlobalStore['sessions'];
+  selectRemoteSession: AgentHubGlobalStore['selectRemoteSession'];
+  resumeCandidate: AgentHubGlobalStore['resumeCandidate'];
   session: RemoteSessionInfo;
   runner: RemoteRunnerInfo | null;
   isRemoteRunning: boolean;
@@ -82,7 +86,10 @@ export interface AgentHubSwarmPanelProps {
 }
 
 export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
-  agentHub,
+  runners,
+  sessions,
+  selectRemoteSession,
+  resumeCandidate,
   session,
   runner,
   isRemoteRunning,
@@ -149,18 +156,18 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
       if (!normTarget || normTarget === currentNormId) return;
       triggerTactileFeedback('tick');
       if (explicitHubSessionId) {
-        agentHub.selectRemoteSession(session.runnerId, explicitHubSessionId);
+        selectRemoteSession(session.runnerId, explicitHubSessionId);
         return;
       }
       const targetKeys = new Set(canonicalSubagentLookupKeys(session.runnerId, targetConversationId, session.agent));
-      const existing = agentHub.sessions.find(
+      const existing = sessions.find(
         (s) =>
           s.runnerId === session.runnerId &&
           (stripAgentPrefix(s.providerSessionId) === normTarget ||
             canonicalSubagentLookupKeys(s.runnerId, s.providerSessionId, s.agent).some((k) => targetKeys.has(k))),
       );
       if (existing) {
-        agentHub.selectRemoteSession(existing.runnerId, existing.hubSessionId);
+        selectRemoteSession(existing.runnerId, existing.hubSessionId);
         return;
       }
       if (!runner) return;
@@ -179,20 +186,20 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
             provider: session.agent || 'antigravity',
             resumable: true,
           } satisfies RemoteDiscoveryCandidate);
-        const hubId = await agentHub.resumeCandidate(runner, cand);
+        const hubId = await resumeCandidate(runner, cand);
         if (hubId) {
-          agentHub.selectRemoteSession(runner.id, hubId);
+          selectRemoteSession(runner.id, hubId);
         }
       } finally {
         setOpeningId(null);
       }
     },
-    [agentHub, currentNormId, runner, session.agent, session.runnerId, session.workspacePath],
+    [currentNormId, resumeCandidate, runner, selectRemoteSession, session.agent, session.runnerId, session.workspacePath, sessions],
   );
 
   const family = useMemo(
-    () => resolveRemoteSubagentFamily(agentHub.runners, agentHub.sessions, session),
-    [agentHub.runners, agentHub.sessions, session],
+    () => resolveRemoteSubagentFamily(runners, sessions, session),
+    [runners, sessions, session],
   );
   if (!swarm && !family) return null;
 
@@ -240,7 +247,11 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
         </div>
 
         {expanded ? (
-          <div className="ah-swarm-body">
+          <ScrollableCodeRegion
+            as="div"
+            className="ah-swarm-body"
+            aria-label={isEn ? 'Swarm details' : 'Swarm 协同详情'}
+          >
             {swarm.goalTitle || swarm.goalLine ? (
               <div className="ah-swarm-goal">
                 {swarm.goalTitle ? <strong>{swarm.goalTitle}</strong> : null}
@@ -289,7 +300,11 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
                 <summary>
                   <span>{isEn ? `Shared Message Board (${swarm.totalBoardCount})` : `共享任务板 (${swarm.totalBoardCount} 条动态)`}</span>
                 </summary>
-                <div className="ah-swarm-board-list">
+                <ScrollableCodeRegion
+                  as="div"
+                  className="ah-swarm-board-list"
+                  aria-label={isEn ? 'Shared message board' : '共享任务板'}
+                >
                   {recentBoard.map((entry) => (
                     <div key={`${entry.seq}-${entry.agent}`} className="ah-swarm-board-item">
                       <div className="ah-swarm-board-meta">
@@ -299,10 +314,10 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
                       <p className="ah-swarm-board-text">{entry.text}</p>
                     </div>
                   ))}
-                </div>
+                </ScrollableCodeRegion>
               </details>
             ) : null}
-          </div>
+          </ScrollableCodeRegion>
         ) : null}
       </section>
     );
@@ -353,7 +368,11 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
         ) : null}
       </div>
       {expanded ? (
-        <div className="ah-swarm-body">
+        <ScrollableCodeRegion
+          as="div"
+          className="ah-swarm-body"
+          aria-label={isEn ? 'Subagent list' : '子代理列表'}
+        >
           <div className="ah-swarm-members">
             {activeFamily.subagents.map((sub, index) => {
               const normCid = stripAgentPrefix(sub.providerSessionId);
@@ -390,7 +409,7 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
               );
             })}
           </div>
-        </div>
+        </ScrollableCodeRegion>
       ) : null}
     </section>
   );
