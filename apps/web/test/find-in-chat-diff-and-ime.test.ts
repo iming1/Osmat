@@ -5,6 +5,21 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+
+const directRenderBox = vi.hoisted(() => ({ active: false }));
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useRef<T>(init: T) {
+      return directRenderBox.active ? { current: init } : actual.useRef(init);
+    },
+    useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+      if (!directRenderBox.active) actual.useEffect(fn, deps);
+    },
+  };
+});
+
 import type { SessionTreeEntry } from '@osmat/protocol';
 import { I18nProvider } from '../src/i18n/messages';
 import { buildTimelineBlocks, ToolGroupCard } from '../src/components/TimelineToolGroupCard';
@@ -102,27 +117,37 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
       props: {
         children: {
           props: {
+            onKeyDown?: (e: Record<string, unknown>) => void;
             children: Array<{ props?: { onKeyDown?: (e: Record<string, unknown>) => void } }>;
           };
         };
       };
     };
     const renderFindBar = (TimelineFindBar as unknown as { type: (p: TimelineFindBarProps) => FindBarTree }).type;
-    const tree = renderFindBar({
-      query: '测试',
-      activeQuery: '测试',
-      currentIndex: 0,
-      totalCount: 2,
-      locale: 'zh',
-      findLabel: '查找',
-      clearLabel: '清空',
-      closeLabel: '关闭',
-      onQueryChange: vi.fn(),
-      onStep,
-      onClear: vi.fn(),
-      onClose,
-    });
+    directRenderBox.active = true;
+    const tree = (() => {
+      try {
+        return renderFindBar({
+          query: '测试',
+          activeQuery: '测试',
+          currentIndex: 0,
+          totalCount: 2,
+          locale: 'zh',
+          findLabel: '查找',
+          clearLabel: '清空',
+          closeLabel: '关闭',
+          onQueryChange: vi.fn(),
+          onStep,
+          onClear: vi.fn(),
+          onClose,
+        });
+      } finally {
+        directRenderBox.active = false;
+      }
+    })();
+    const barOnKeyDown = tree.props.children.props.onKeyDown;
     const onKeyDown = tree.props.children.props.children[0]?.props?.onKeyDown;
+    expect(typeof barOnKeyDown).toBe('function');
     expect(typeof onKeyDown).toBe('function');
 
     const composingCases = [
@@ -135,6 +160,7 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
       const preventDefault = vi.fn();
       const stopPropagation = vi.fn();
       onKeyDown?.({ ...ev, preventDefault, stopPropagation });
+      barOnKeyDown?.({ ...ev, preventDefault, stopPropagation });
       expect(preventDefault).not.toHaveBeenCalled();
       expect(stopPropagation).not.toHaveBeenCalled();
     }
@@ -151,7 +177,7 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
 
     const preventEsc = vi.fn();
     const stopEsc = vi.fn();
-    onKeyDown?.({ key: 'Escape', preventDefault: preventEsc, stopPropagation: stopEsc });
+    barOnKeyDown?.({ key: 'Escape', preventDefault: preventEsc, stopPropagation: stopEsc });
     expect(preventEsc).toHaveBeenCalledTimes(1);
     expect(stopEsc).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
