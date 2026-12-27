@@ -316,9 +316,9 @@ describe('AgentHubComposerDock in-flight submit sync and re-entrancy lock', () =
     const submitPromise = v1Ready.submit({ prompt: 'Deploy v2 to staging' });
     expect(dispatched).toHaveLength(1);
 
-    // Switch away (unmount Dock A1 -> flushes draft to localStorage; quotes remain in remoteQuotesByScope)
+    // Switch away (unmount Dock A1 -> localStorage stays cleared while submit is in-flight; in-memory draft & quotes remain)
     unmountHarness(dockA1);
-    expect(readSessionDraft(scopeKey)).toBe('Deploy v2 to staging');
+    expect(readSessionDraft(scopeKey)).toBe('');
 
     // Switch back (mount fresh Dock A2 -> restores draft & quotes)
     const dockA2 = createHarness();

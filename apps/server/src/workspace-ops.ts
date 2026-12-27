@@ -715,6 +715,7 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
       const stderrDecoder = params.onOutputDelta ? new StringDecoder('utf8') : null;
       let timedOut = false;
       let treeKilled = false;
+      let terminating = false;
       let settled = false;
 
       child.stdout?.on('data', (c: Buffer) => {
@@ -759,24 +760,31 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
       };
 
       const terminateTree = (isTimeout: boolean) => {
-        if (settled || treeKilled) return;
+        if (settled || terminating) return;
         if (isTimeout) timedOut = true;
-        treeKilled = true;
-        void killProcessTreeSafe(child.pid ?? null, child).then(() => {
+        terminating = true;
+        const exitCode = isTimeout ? 124 : 130;
+        const reason = isTimeout ? `Shell command timed out after ${timeoutMs}ms` : 'Aborted';
+        const complete = (killedTree: boolean, message: string) => {
+          treeKilled = killedTree;
           child.stdout?.destroy();
           child.stderr?.destroy();
-          finish(isTimeout ? 124 : 130, isTimeout ? `Shell command timed out after ${timeoutMs}ms` : 'Aborted');
-        }, (err: Error) => {
-          treeKilled = false;
-          finish(1, err.message);
-        });
+          finish(exitCode, message);
+        };
+        void killProcessTreeSafe(child.pid ?? null, child).then(
+          () => complete(true, reason),
+          (err: unknown) => {
+            const msg = errMsg(err);
+            complete(false, msg ? `${reason}: ${msg}` : reason);
+          },
+        );
       };
 
       const onAbort = () => terminateTree(false);
       const timer = setTimeout(() => terminateTree(true), timeoutMs);
       timer.unref();
       child.once('error', (e) => finish(1, e.message));
-      child.once('close', (code) => { if (!treeKilled) finish(code ?? 1); });
+      child.once('close', (code) => { if (!terminating) finish(code ?? 1); });
       if (params.signal?.aborted) { terminateTree(false); return; }
       params.signal?.addEventListener('abort', onAbort, { once: true });
     });
