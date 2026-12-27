@@ -293,53 +293,6 @@ describe('Disabled plugin stage fallback, reset, and OsmatRemoteHeader guards', 
       .toEqual([{ stage: 'local' }]);
   });
 
-  it('resets magpie and dovet mount latches only on confirmed disablement, preserving latches during cold boot', () => {
-    const h = createHarness();
-    harnessBox.current = h;
-    let stage: PrimaryStageId = 'local';
-    const setPrimaryStage = vi.fn((next: PrimaryStageId) => { stage = next; });
-    const stageTrail = { current: [] as StageTrailEntry[] };
-    const onResetMagpieMount = vi.fn();
-    const onResetDovetMount = vi.fn();
-
-    const renderReset = (magpieEnabled: boolean, magpieConfigLoaded: boolean, dovetEnabled: boolean, dovetConfigLoaded: boolean) => {
-      h.stateIdx = 0;
-      h.refIdx = 0;
-      h.effectIdx = 0;
-      useDisabledPluginStageReset({
-        primaryStage: stage,
-        setPrimaryStage,
-        stageTrail,
-        magpiePlugin: { config: { enabled: magpieEnabled }, configLoaded: magpieConfigLoaded },
-        dovetPlugin: { config: { enabled: dovetEnabled }, configLoaded: dovetConfigLoaded },
-        onResetMagpieMount,
-        onResetDovetMount,
-      });
-      flushEffects(h);
-    };
-
-    // Cold boot before configLoaded: neither mount latch should be reset
-    renderReset(false, false, false, false);
-    expect(onResetMagpieMount).not.toHaveBeenCalled();
-    expect(onResetDovetMount).not.toHaveBeenCalled();
-
-    // Config loads with both plugins enabled: still no resets
-    renderReset(true, true, true, true);
-    expect(onResetMagpieMount).not.toHaveBeenCalled();
-    expect(onResetDovetMount).not.toHaveBeenCalled();
-
-    // Disabling Magpie resets only Magpie mount latch
-    renderReset(false, true, true, true);
-    expect(onResetMagpieMount).toHaveBeenCalledTimes(1);
-    expect(onResetDovetMount).not.toHaveBeenCalled();
-
-    // Re-enabling Magpie does not fire reset; disabling Dovet resets only Dovet mount latch
-    onResetMagpieMount.mockClear();
-    renderReset(true, true, false, true);
-    expect(onResetMagpieMount).not.toHaveBeenCalled();
-    expect(onResetDovetMount).toHaveBeenCalledTimes(1);
-  });
-
   it('guards inMagpie and inDovet in OsmatRemoteHeader so disabled plugins render Local Chat session & Find action', () => {
     const store = {
       activeSession: { sessionId: 'sess-local', title: '本地研发对话' },

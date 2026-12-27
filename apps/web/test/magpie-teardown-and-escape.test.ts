@@ -483,6 +483,56 @@ describe('MagpieStage Escape key exit and overlay/editable guards', () => {
   });
 });
 
+describe('useDisabledPluginStageReset mount latch teardown', () => {
+  it('resets magpie and dovet mount latches only on confirmed disablement, preserving latches during cold boot', async () => {
+    const env = await setupHookTestEnv();
+    try {
+      const { useDisabledPluginStageReset } = await import('../src/utils/pluginStageGuard');
+      let stage: 'local' | 'dovet' | 'magpie' = 'local';
+      const setPrimaryStage = vi.fn((next: 'local' | 'dovet' | 'magpie') => { stage = next; });
+      const stageTrail = { current: [] as Array<{ stage: 'local' | 'dovet' | 'magpie' }> };
+      const onResetMagpieMount = vi.fn();
+      const onResetDovetMount = vi.fn();
+
+      const renderReset = (magpieEnabled: boolean, magpieConfigLoaded: boolean, dovetEnabled: boolean, dovetConfigLoaded: boolean) =>
+        env.renderWithHarness(() =>
+          useDisabledPluginStageReset({
+            primaryStage: stage,
+            setPrimaryStage,
+            stageTrail,
+            magpiePlugin: { config: { enabled: magpieEnabled }, configLoaded: magpieConfigLoaded },
+            dovetPlugin: { config: { enabled: dovetEnabled }, configLoaded: dovetConfigLoaded },
+            onResetMagpieMount,
+            onResetDovetMount,
+          }),
+        );
+
+      // Cold boot before configLoaded: neither mount latch should be reset
+      renderReset(false, false, false, false);
+      expect(onResetMagpieMount).not.toHaveBeenCalled();
+      expect(onResetDovetMount).not.toHaveBeenCalled();
+
+      // Config loads with both plugins enabled: still no resets
+      renderReset(true, true, true, true);
+      expect(onResetMagpieMount).not.toHaveBeenCalled();
+      expect(onResetDovetMount).not.toHaveBeenCalled();
+
+      // Disabling Magpie resets only Magpie mount latch
+      renderReset(false, true, true, true);
+      expect(onResetMagpieMount).toHaveBeenCalledTimes(1);
+      expect(onResetDovetMount).not.toHaveBeenCalled();
+
+      // Re-enabling Magpie does not fire reset; disabling Dovet resets only Dovet mount latch
+      onResetMagpieMount.mockClear();
+      renderReset(true, true, false, true);
+      expect(onResetMagpieMount).not.toHaveBeenCalled();
+      expect(onResetDovetMount).toHaveBeenCalledTimes(1);
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
 describe('magpie-plugin.css narrow wrapping rules', () => {
   const css = readFileSync(resolve(process.cwd(), 'apps/web/src/styles/magpie-plugin.css'), 'utf8');
 
