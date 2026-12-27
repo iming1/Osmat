@@ -21,9 +21,8 @@ import { handleAutomationRoute, type AutomationServices } from './routes-automat
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
+import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
-import type { MagpiePluginStore } from './magpie-plugin-store.js';
-import { invalidateMagpieDashboardCache } from './routes-magpie-plugin.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
@@ -58,7 +57,7 @@ export interface OsmatProductRouteOptions extends AutomationServices {
   desktopBridge: DesktopNativeBridge;
   workspaceBrowser?: RegisteredWorkspaceBrowser;
   collabRuntime?: CollabRuntime;
-  magpiePluginStore?: MagpiePluginStore;
+  magpiePlugin?: MagpiePluginAdapter;
   magpieLifecycle?: MagpiePluginLifecycleHost;
   dovetPluginStore?: DovetPluginStore;
   crossDeviceBridge?: CrossDeviceBridge;
@@ -163,7 +162,7 @@ export async function handleOsmatProductRoute(
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
         skipEnvFallback: !allowFallbackMagpie,
-        extraHeaders: options.magpiePluginStore?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
+        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),
@@ -224,7 +223,7 @@ export async function handleOsmatProductRoute(
     const discovered = await discoverLocalIntegrations({
       fetchImpl: options.fetchImpl,
       productStore,
-      magpiePluginStore: options.magpiePluginStore,
+      magpiePlugin: options.magpiePlugin,
     });
     sendJson(res, 200, discovered);
     return true;
@@ -242,7 +241,7 @@ export async function handleOsmatProductRoute(
     if (rawTarget === 'magpie' && enableMagpiePlugin && options.magpieLifecycle && !options.magpieLifecycle.isInstalled()) {
       options.magpieLifecycle.install({ enabled: false });
     }
-    const capturedMagpieStore = options.magpiePluginStore;
+    const capturedMagpiePlugin = options.magpiePlugin;
     const outcome = await connectLocalIntegration({
       target: rawTarget,
       mode,
@@ -251,15 +250,15 @@ export async function handleOsmatProductRoute(
       enableMagpiePlugin,
       store,
       productStore,
-      magpiePluginStore: capturedMagpieStore,
-      getCurrentMagpiePluginStore: options.magpieLifecycle
-        ? () => options.magpieLifecycle!.getStoreIfInstalled()
+      magpiePlugin: capturedMagpiePlugin,
+      getCurrentMagpiePlugin: options.magpieLifecycle
+        ? () => options.magpieLifecycle!.getAdapterIfInstalled()
         : undefined,
       discoveryOptions: { fetchImpl: options.fetchImpl },
     });
     if (outcome.ok) {
       options.magpieLifecycle?.syncStateFromStore();
-      invalidateMagpieDashboardCache(options.magpiePluginStore);
+      options.magpiePlugin?.invalidateDashboardCache();
     }
     sendJson(res, outcome.ok ? 200 : 400, { ...outcome, settings: productStore.getPublicSettings() });
     return true;
@@ -354,7 +353,7 @@ export async function handleOsmatProductRoute(
       options.onAgentHubAccountChanged?.();
     }
     invalidateMagpieDiscoveryCache(store, { preserveStale: true });
-    invalidateMagpieDashboardCache(options.magpiePluginStore);
+    options.magpiePlugin?.invalidateDashboardCache();
     sendJson(res, 200, { ok: true, settings: productStore.getPublicSettings() });
     return true;
   }

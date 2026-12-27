@@ -18,7 +18,7 @@ import type {
   LocalIntegrationsDiscoveryResult,
 } from '@osmat/protocol';
 import { validateMagpieEndpoint } from '@osmat/plugins';
-import type { MagpiePluginStore } from './magpie-plugin-store.js';
+import type { MagpiePluginConfigPort } from './magpie-plugin-adapter.js';
 import { createProxyAwareServerFetch } from './outbound-http.js';
 import type { ProductStore } from './product-store.js';
 import { discoverMagpieModelsReadOnly, hasSameUrlOrigin, invalidateMagpieDiscoveryCache } from './routes-v2.js';
@@ -30,7 +30,7 @@ export interface LocalIntegrationDiscoveryOptions {
   platform?: NodeJS.Platform;
   fetchImpl?: typeof fetch;
   productStore?: ProductStore;
-  magpiePluginStore?: MagpiePluginStore;
+  magpiePlugin?: MagpiePluginConfigPort;
 }
 
 interface ParsedCcsProvider {
@@ -304,7 +304,7 @@ export async function discoverLocalIntegrations(
   const fetchImpl = options.fetchImpl ?? fetch;
 
   const currentUpstream = options.productStore?.getSettings().upstreamBaseUrl?.trim() ?? '';
-  const magpiePluginCfg = options.magpiePluginStore?.getPublicConfig();
+  const magpiePluginCfg = options.magpiePlugin?.getPublicConfig();
 
   // 1. Detect local Magpie (`:3425` read-only gateway — never `:3430`)
   const magpieCfgDir = env.XDG_CONFIG_HOME
@@ -433,8 +433,8 @@ export async function connectLocalIntegration(params: {
   enableMagpiePlugin?: boolean;
   store: OsmatHubStore;
   productStore: ProductStore;
-  magpiePluginStore?: MagpiePluginStore;
-  getCurrentMagpiePluginStore?: () => MagpiePluginStore | undefined;
+  magpiePlugin?: MagpiePluginConfigPort;
+  getCurrentMagpiePlugin?: () => MagpiePluginConfigPort | undefined;
   discoveryOptions?: LocalIntegrationDiscoveryOptions;
 }): Promise<LocalIntegrationConnectResult> {
   const opts = params.discoveryOptions ?? {};
@@ -447,7 +447,7 @@ export async function connectLocalIntegration(params: {
     const discovered = await discoverLocalIntegrations({
       ...opts,
       productStore: params.productStore,
-      magpiePluginStore: params.magpiePluginStore,
+      magpiePlugin: params.magpiePlugin,
     });
     const magpie = discovered.items.find((i) => i.id === 'magpie');
     const endpointUrl = magpie?.endpointUrl || 'http://127.0.0.1:3425';
@@ -469,12 +469,12 @@ export async function connectLocalIntegration(params: {
     invalidateMagpieDiscoveryCache(params.store);
 
     let magpiePluginEnabled = false;
-    if (params.enableMagpiePlugin !== false && params.magpiePluginStore) {
-      const currentStore = params.getCurrentMagpiePluginStore
-        ? params.getCurrentMagpiePluginStore()
-        : params.magpiePluginStore;
-      if (currentStore === params.magpiePluginStore) {
-        params.magpiePluginStore.updateConfig({
+    if (params.enableMagpiePlugin !== false && params.magpiePlugin) {
+      const currentPlugin = params.getCurrentMagpiePlugin
+        ? params.getCurrentMagpiePlugin()
+        : params.magpiePlugin;
+      if (currentPlugin === params.magpiePlugin) {
+        params.magpiePlugin.updateConfig({
           enabled: true,
           reusePrimaryEndpoint: true,
           baseUrl: '',
