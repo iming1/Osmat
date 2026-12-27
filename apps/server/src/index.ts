@@ -329,7 +329,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
     streamTurnOverride: options.streamTurnOverride,
     fetchImpl: options.fetchImpl,
     onAgentHubAccountChanged: () => {
-      agentHubClient.resetSessionState(true);
+      agentHubClient.resetForAccountChange();
       localRunnerDirect.invalidateAccountCaches();
       runnerSidecar.invalidateStatusCache();
     },

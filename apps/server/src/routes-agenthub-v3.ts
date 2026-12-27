@@ -29,6 +29,7 @@ import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { ProductStore } from './product-store.js';
 import { readJsonFileSafe } from './product-store-io.js';
 import {
+  buildAgentHubOverviewPayload,
   extractRemoteV3RunnerId,
   handleCrossDeviceRoute,
   handleDesktopSystemStatusRoute,
@@ -421,26 +422,12 @@ export async function handleEmbeddedAgentHubRoute(
           : Promise.resolve(null),
       ]);
       if (!res.writableEnded && !res.destroyed && !signal.aborted) {
-        sendJson(res, 200, {
-          ok: true,
-          configured: status.configured,
-          connected: Boolean(remoteSnap?.ok),
-          agentHubBaseUrl: status.baseUrl,
-          hasAuth: status.hasAuth,
-          ...(!status.configured
-            ? { code: 'AGENTHUB_NOT_CONFIGURED' }
-            : remoteSnap && !remoteSnap.ok
-              ? {
-                  code: remoteSnap.code,
-                  ...(typeof remoteSnap.body.causeCode === 'string' ? { causeCode: remoteSnap.body.causeCode } : {}),
-                  ...(typeof remoteSnap.body.message === 'string' ? { message: remoteSnap.body.message } : {}),
-                }
-              : {}),
-          runners: remoteSnap?.ok && Array.isArray(remoteSnap.body.runners) ? remoteSnap.body.runners : [],
-          sessions: remoteSnap?.ok && Array.isArray(remoteSnap.body.sessions) ? remoteSnap.body.sessions : [],
-          runner,
-          workspaces,
-        });
+        sendJson(
+          res,
+          200,
+          buildAgentHubOverviewPayload({ status, remoteSnap, runner, workspaces }),
+          remoteSnap ? mergeProxyHeaders(remoteSnap) : undefined,
+        );
       }
       return true;
     });
