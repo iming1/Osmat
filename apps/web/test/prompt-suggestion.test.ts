@@ -2,7 +2,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import type { PersistentChatSession } from '@osmat/protocol';
+import { AgentHubMainStage } from '../src/components/AgentHubMainStage';
 import { ComposerPromptSuggestion } from '../src/components/ComposerToolbar';
+import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
+import { I18nProvider } from '../src/i18n/messages';
+import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import {
   hasNativePromptSuggestion,
   latestRemotePromptSuggestion,
@@ -11,6 +15,10 @@ import {
   resolveRemotePromptSuggestionState,
   resolveVisibleComposerPromptSuggestion,
 } from '../src/lib/promptSuggestion';
+import type { MergedRemoteTranscriptItem } from '../src/state/agentHubFsm';
+import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
+import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
+import type { OsmatProductStore } from '../src/types/product';
 
 function frame(cursor: number, kind: string, params: object, hubSessionId = 'hub') {
   return { cursor, runner_id: 'runner', payload: { type: 'event', event: {
@@ -132,4 +140,159 @@ it('renders sibling accept and dismiss buttons with localized aria-labels and no
     onAccept: () => {},
     onDismiss: () => {},
   }))).toBe('');
+});
+
+it('wires remote prompt suggestion deduplication into AgentHubTurnList and does not resurrect after dismissal during streaming', () => {
+  const items: MergedRemoteTranscriptItem[] = [
+    { id: 'u1', kind: 'user', text: 'First question' },
+    { id: 'a1', kind: 'assistant', text: 'First answer.' },
+    { id: 'u2', kind: 'user', text: 'Run tests' },
+    { id: 'a2', kind: 'assistant', text: '```ts\nexport const ok = true;\n```' },
+  ];
+  const session: RemoteSessionInfo = {
+    runnerId: 'r1',
+    hubSessionId: 'hub',
+    title: 'Prompt Suggestion Test',
+    agent: 'codex',
+    workspacePath: '/demo/workspace',
+    executionState: 'idle',
+    controlConnected: true,
+    hostGeneration: 'g1',
+    online: true,
+  };
+  const makeHub = (overrides: Partial<AgentHubGlobalStore> = {}): AgentHubGlobalStore => ({
+    configured: true,
+    browserOnline: true,
+    streamState: 'connected',
+    controlPhase: 'controlled',
+    cmdBusy: false,
+    loadingHistory: false,
+    hasPendingOptimisticPrompt: false,
+    activeRunner: { id: 'r1', deviceName: 'demo-pc', online: true, hostGeneration: 'g1' },
+    activeItems: items,
+    activePlanSteps: [],
+    activePendingApprovals: [],
+    activePendingQuestions: [],
+    queue: { items: [], attachments: [], setAttachments: () => {} },
+    resolvingIds: new Set<string>(),
+    pendingCountForSession: () => 0,
+    runners: [{ id: 'r1', deviceName: 'demo-pc', online: true, hostGeneration: 'g1' }],
+    sessions: [],
+    refreshActiveHistory: async () => {},
+    sendOptimisticPrompt: async () => true,
+    sendSessionCommand: async () => true,
+    resolveApproval: async () => true,
+    answerQuestion: async () => true,
+    retryOptimisticPrompt: async () => true,
+    dismissOptimisticPrompt: () => {},
+    dismissPromptSuggestion: () => {},
+    ...overrides,
+  } as unknown as AgentHubGlobalStore);
+  const renderStage = (hub: AgentHubGlobalStore, nextSession: RemoteSessionInfo = session) =>
+    renderToStaticMarkup(createElement(
+      I18nProvider,
+      { locale: 'en', setLocale: () => {} },
+      createElement(AgentHubMainStage, {
+        agentHub: hub,
+        stageVisible: true,
+        session: nextSession,
+        isMobile: false,
+        chatPrefs: { ...DEFAULT_UI_PREFS.chat, suggestedReplies: true },
+      }),
+    ));
+
+  // Active model suggestion hides timeline followups and renders composer suggestion + dismiss button.
+  const activeHtml = renderStage(makeHub({
+    activePromptSuggestion: 'Run build',
+    hasActivePromptSuggestion: true,
+  }));
+  expect(activeHtml).toContain('composer-prompt-suggestion-wrap');
+  expect(activeHtml).toContain('aria-label="Dismiss suggested prompt"');
+  expect(activeHtml).not.toContain('timeline-followup-row');
+
+  // After dismissal (and even if trailing events arrive for the same turn), neither suggestion nor followups resurrect.
+  const dismissed = new Set<string>(['r1:hub:first']);
+  const trailingUpdate = frame(4, 'turn/promptSuggestion/updated', { turnId: 'first', text: 'Run build again' });
+  const afterTrailing = resolveRemotePromptSuggestionState(
+    latestRemotePromptSuggestion([begin, finish, suggested, trailingUpdate], 'hub'),
+    { runnerId: 'r1', hubSessionId: 'hub' },
+    dismissed,
+  );
+  expect(afterTrailing).toEqual({ key: 'r1:hub:first', text: undefined, hasModelSuggestion: true });
+  const dismissedHtml = renderStage(makeHub({
+    activePromptSuggestion: afterTrailing.text,
+    hasActivePromptSuggestion: afterTrailing.hasModelSuggestion,
+  }));
+  expect(dismissedHtml).not.toContain('composer-prompt-suggestion-wrap');
+  expect(dismissedHtml).not.toContain('timeline-followup-row');
+
+  // Streaming deltas on a subsequent turn also keep both suppressed.
+  const streamingHtml = renderStage(
+    makeHub({
+      activeItems: [...items, { id: 'u3', kind: 'user', text: 'Next' }, { id: 'a3', kind: 'assistant', text: 'Streaming...' }],
+      activePromptSuggestion: afterTrailing.text,
+      hasActivePromptSuggestion: afterTrailing.hasModelSuggestion,
+    }),
+    { ...session, executionState: 'running', currentTurnId: 'second' },
+  );
+  expect(streamingHtml).not.toContain('composer-prompt-suggestion-wrap');
+  expect(streamingHtml).not.toContain('timeline-followup-row');
+});
+
+it('wires native prompt suggestion deduplication into OsmatHistoricalTurns and stays suppressed after dismissal during streaming', () => {
+  const session: PersistentChatSession = {
+    sessionId: 's1',
+    title: 'Native Test',
+    createdAt: '2026-12-26T09:00:00.000Z',
+    updatedAt: '2026-12-26T09:01:00.000Z',
+    activeLeafId: 'a1',
+    entries: [
+      { id: 'u1', kind: 'user', content: 'Fix bug', timestamp: '2026-12-26T09:00:00.000Z', parentId: null },
+      { id: 'a1', kind: 'assistant', content: '```ts\nexport const ok = true;\n```', timestamp: '2026-12-26T09:01:00.000Z', parentId: 'u1' },
+    ],
+  } as unknown as PersistentChatSession;
+  const renderTimeline = (overrides: Partial<OsmatProductStore>) =>
+    renderToStaticMarkup(createElement(
+      I18nProvider,
+      { locale: 'en', setLocale: () => {} },
+      createElement(OsmatRemoteTimeline, {
+        store: {
+          activeSession: session,
+          models: [{ id: 'm1', displayName: 'Model 1' }],
+          streamingRun: null,
+          sessionHistory: 'ready',
+          findInChatOpen: false,
+          findInChatQuery: '',
+          setFindInChatOpen: () => {},
+          addQuote: () => {},
+          sendPrompt: async () => {},
+          selectSession: () => {},
+          ...overrides,
+        } as unknown as OsmatProductStore,
+        isMobile: false,
+        chatPrefs: { ...DEFAULT_UI_PREFS.chat, suggestedReplies: true },
+      }),
+    ));
+
+  // No model suggestion -> heuristic followups render in OsmatHistoricalTurns.
+  expect(renderTimeline({ promptSuggestion: undefined })).toContain('timeline-followup-row');
+
+  // Dismissed model suggestion on active leaf -> followups stay suppressed.
+  const dismissedSuggestion = { sessionId: 's1', sourceEntryId: 'a1', text: 'Run tests', dismissed: true };
+  expect(renderTimeline({ promptSuggestion: dismissedSuggestion })).not.toContain('timeline-followup-row');
+
+  // Streaming run delta while dismissed -> followups still do not resurrect.
+  expect(renderTimeline({
+    promptSuggestion: dismissedSuggestion,
+    streamingRun: {
+      runId: 'run-2',
+      sessionId: 's1',
+      submittedEntryId: 'u2',
+      assistantText: 'Streaming token...',
+      thinkingText: '',
+      activeTools: [],
+      todos: [],
+      startedAtMs: Date.now(),
+    } as unknown as OsmatProductStore['streamingRun'],
+  })).not.toContain('timeline-followup-row');
 });
