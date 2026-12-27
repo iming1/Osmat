@@ -312,13 +312,15 @@ export class AgentHubGatewayClient {
           }
         }
         const isAuthError = response.status === 401 || response.status === 403;
+        const retryAfter = isAuthError ? null : response.headers.get('retry-after');
+        const keepStatus = isAuthError || response.status === 429;
         if (routeAbort && tailnetDeadlineMs !== undefined) {
           const bodyTimeoutMs = computeTailnetPhaseTimeoutMs(TAILNET_BODY_TIMEOUT_MS, tailnetDeadlineMs);
           if (bodyTimeoutMs <= 0) {
             void response.body?.cancel().catch(() => undefined);
-            if (isAuthError) {
+            if (keepStatus) {
               if (callerSignal?.aborted) throw callerSignal.reason ?? new DOMException('Request aborted', 'AbortError');
-              return { ok: false, status: response.status, contentType, retryAfter: null, text: '' };
+              return { ok: false, status: response.status, contentType, retryAfter, text: '' };
             }
             routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError'));
             throw routeAbort.signal.reason;
@@ -331,16 +333,16 @@ export class AgentHubGatewayClient {
           if (response.ok && !isValidJsonProxyResponse(response.status, contentType, text)) {
             this.tailnetRoutes.markCooldown(route, epoch);
             if (isGet) return null;
-            return { ok: response.ok, status: response.status, contentType, retryAfter: response.headers.get('retry-after'), text };
+            return { ok: response.ok, status: response.status, contentType, retryAfter, text };
           }
           if (!isRetryableGatewayStatus) {
             this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
           }
-          return { ok: response.ok, status: response.status, contentType, retryAfter: isAuthError ? null : response.headers.get('retry-after'), text };
+          return { ok: response.ok, status: response.status, contentType, retryAfter, text };
         } catch (err) {
           void response.body?.cancel().catch(() => undefined);
-          if (isAuthError && !callerSignal?.aborted) {
-            return { ok: false, status: response.status, contentType, retryAfter: null, text: '' };
+          if (keepStatus && !callerSignal?.aborted) {
+            return { ok: false, status: response.status, contentType, retryAfter, text: '' };
           }
           throw err;
         }

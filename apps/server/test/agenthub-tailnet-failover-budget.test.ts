@@ -197,10 +197,10 @@ describe('AgentHub Tailnet failover budget (timeoutMs=2500, maxRetries=0)', () =
     }
   }, 10_000);
 
-  it('preserves 401/403 non-bypass even when headers arrive right as tailnetDeadlineMs expires', async () => {
+  it('preserves 401/403 and 429 when headers arrive as the Tailnet deadline expires', async () => {
     const store = initStore();
     let publicHits = 0;
-    let authStatus: 401 | 403 = 401;
+    let status = 401;
     let fakeNow = 1_700_000_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
 
@@ -215,22 +215,25 @@ describe('AgentHub Tailnet failover budget (timeoutMs=2500, maxRetries=0)', () =
         // Advance clock to exact tailnetDeadlineMs (computeTailnetBudgetMs(2500) === 1500)
         fakeNow += 1_500;
         return new Response(JSON.stringify({ error: 'unauthorized' }), {
-          status: authStatus,
-          headers: { 'Content-Type': 'application/json' },
+          status,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '45' },
         });
       },
       () => [tailnetPrimary],
     );
 
-    authStatus = 401;
+    status = 401;
     const res401 = await client.proxyJson('GET', '/v3/remote/sessions', undefined, { timeoutMs: 2_500, maxRetries: 0 });
     expect(res401.ok).toBe(false);
     expect(res401.status).toBe(401);
 
-    authStatus = 403;
+    status = 403;
     const res403 = await client.proxyJson('GET', '/v3/remote/sessions', undefined, { timeoutMs: 2_500, maxRetries: 0 });
     expect(res403.ok).toBe(false);
     expect(res403.status).toBe(403);
+    status = 429;
+    const limited = await client.proxyJson('GET', '/v3/remote/sessions', undefined, { timeoutMs: 2_500, maxRetries: 0 });
+    expect(limited).toMatchObject({ ok: false, status: 429, retryAfter: '45' });
     expect(publicHits).toBe(0);
   });
 
