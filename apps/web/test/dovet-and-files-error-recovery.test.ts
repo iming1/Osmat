@@ -643,12 +643,12 @@ describe('ContextWorkspaceFilesPanel inline error recovery', () => {
     const alerts = collectElements(tree, (el) => el.props.role === 'alert');
     expect(alerts).toHaveLength(1);
     const alertText = collectText(alerts[0]);
-    expect(alertText).toContain('无法读取目录');
+    expect(alertText).toContain('Unable to read directory');
     expect(alertText).toContain('Permission denied');
 
     const retryBtn = collectElements(alerts[0], (el) => el.type === 'button')[0];
     expect(retryBtn).toBeDefined();
-    expect(collectText(retryBtn)).toContain('重试');
+    expect(collectText(retryBtn)).toContain('Retry');
     expect(retryBtn.props.disabled).toBe(false);
 
     // Click Retry -> triggers second fetch and recovers
