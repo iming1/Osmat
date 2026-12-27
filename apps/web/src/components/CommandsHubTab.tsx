@@ -61,8 +61,10 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
   }, [store.refreshCommands, store.selectedWorkspacePath, store.connectionMode]);
 
   useEffect(() => {
+    setEditing(false);
+    setEditError('');
     setConfirmDelete(false);
-  }, [selectedId, store.connectionMode, store.gatewayBaseUrl]);
+  }, [selectedId, store.connectionMode, store.gatewayBaseUrl, store.selectedWorkspacePath]);
 
   const selectedCommand = useMemo(
     () => (selectedId ? commands.find((cmd) => cmd.id === selectedId) ?? null : null),
