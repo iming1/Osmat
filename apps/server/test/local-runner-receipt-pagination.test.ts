@@ -686,4 +686,108 @@ describe('cursor-anchored paginated receipt reconciliation with tail fallback', 
     expect(byId.get('cmd-e2e-new')).toMatchObject({ status: 'accepted' });
     expect(byId.get('cmd-e2e-old')).toMatchObject({ status: 'indeterminate' });
   });
+
+  it('paginates past 256 raw cross-session events when Runner clamps limit to 256 and omits has_more', async () => {
+    const journalMax = 300;
+    const receiptCursor = 280;
+    const jsonRes = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    const makeRunnerEvents = (after: number, rawLimit: number) => {
+      // Mirrors vendor/agenthub RemoteJournal::events_after: limit.clamp(1, 256) and no has_more.
+      const clamped = Math.max(1, Math.min(256, rawLimit));
+      const end = Math.min(journalMax, after + clamped);
+      const events = Array.from({ length: Math.max(0, end - after) }, (_, idx) => {
+        const cursor = after + idx + 1;
+        return cursor === receiptCursor
+          ? {
+              cursor,
+              payload: {
+                type: 'receipt',
+                receipt: {
+                  client_cmd_id: 'cmd-past-256',
+                  hub_session_id: 'hub-target',
+                  status: 'accepted',
+                  result: { turn_id: 't-280' },
+                },
+              },
+            }
+          : { cursor, payload: { type: 'event', event: { hub_session_id: 'hub-other-noisy', kind: 'delta' } } };
+      });
+      return { type: 'events', result: { cursor: events.length ? end : after, events } };
+    };
+
+    // Case 1: reconcilePendingLocalReceipts clamps pageLimit > 256 to 256 and advances past 256 raw events
+    const requestedQueries: string[] = [];
+    const buf = new LocalCommandReceiptBuffer();
+    buf.record({
+      client_cmd_id: 'cmd-past-256',
+      hub_session_id: 'hub-target',
+      runner_id: 'runner-1',
+      status: 'indeterminate',
+      anchor_cursor: 5,
+    });
+    const req: LocalApiRequester = async (_port, _method, path) => {
+      const u = new URL(`http://127.0.0.1${path}`);
+      requestedQueries.push(u.search);
+      return {
+        ok: true,
+        status: 200,
+        json: makeRunnerEvents(Number(u.searchParams.get('after') ?? '0'), Number(u.searchParams.get('limit') ?? '200')),
+      };
+    };
+    await reconcilePendingLocalReceipts({
+      requestLocalApi: req,
+      receiptBuffer: buf,
+      port: 4200,
+      runnerId: 'runner-1',
+      hubSessionId: 'hub-target',
+      lightCursor: journalMax,
+      pageLimit: 500,
+    });
+    expect(requestedQueries).toEqual(['?after=0&limit=256', '?after=256&limit=256']);
+    expect(buf.get('cmd-past-256')).toMatchObject({ status: 'accepted' });
+
+    // Case 2: direct client default (limit=200) also paginates past 256 raw events with has_more omitted
+    const directQueries: string[] = [];
+    let snapCursor = 5;
+    const client = makeDirectClient(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/') return new Response('<html></html>', { status: 200, headers: { 'X-AgentHub-Csrf': CSRF_TOKEN } });
+      if (u.pathname === '/api/execute') return jsonRes({ error: 'command_timeout' }, 504);
+      if (u.pathname === '/api/snapshot') {
+        return jsonRes({
+          type: 'snapshot',
+          result: {
+            cursor: snapCursor,
+            sessions: [{ hub_session_id: 'hub-target', agent: 'codex', execution_state: 'idle' }],
+            pending_approvals: [],
+            pending_questions: [],
+          },
+        });
+      }
+      if (u.pathname === '/api/events') {
+        directQueries.push(u.search);
+        return jsonRes(makeRunnerEvents(Number(u.searchParams.get('after') ?? '0'), Number(u.searchParams.get('limit') ?? '200')));
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-target');
+    await client.executeCommandDirect('runner-local-1', {
+      client_cmd_id: 'cmd-past-256',
+      hub_session_id: 'hub-target',
+      command: { action: 'send_prompt', text: 'past-256' },
+    });
+    snapCursor = journalMax;
+    directQueries.length = 0;
+    const detail = await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-target');
+    expect(detail.status).toBe(200);
+    expect(directQueries).toEqual(['?after=0&limit=200', '?after=200&limit=200']);
+    const commands = detail.body.commands as Array<{ receipt: Record<string, unknown> }>;
+    expect(commands[0]?.receipt).toEqual({
+      client_cmd_id: 'cmd-past-256',
+      status: 'accepted',
+      result: { turn_id: 't-280' },
+    });
+  });
 });
