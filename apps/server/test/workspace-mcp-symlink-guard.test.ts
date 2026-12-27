@@ -482,8 +482,9 @@ describe('workspace MCP symlink containment guard', () => {
       expect(getLocalMcpPoolStats().stdioCount).toBe(0);
       expect(readSpawnCount(spawnLog)).toBe(spawnsBeforeEdit);
 
-      // 5. Save updated config & warm, then delete .Osmat/mcp.json -> reload evicts pooled process via canonical scopeKey
+      // 5. Save updated config, re-approve & warm, then delete .Osmat/mcp.json -> reload evicts pooled process via canonical scopeKey
       expect((await saveLocalMcpConfigAndReload('workspace', validConfig, { osmatHomeDir: homeA, workspaceRoot: linkWs })).ok).toBe(true);
+      expect((await trustWorkspaceLocalMcpConfig(true, { osmatHomeDir: homeA, workspaceRoot: linkWs })).ok).toBe(true);
       const runtime3 = buildLocalMcpToolsRuntime({ osmatHomeDir: homeA, workspaceRoot: realWs });
       expect((await runtime3!.execute({ name: 'local_mcp', input: { server: 'wsTool', action: 'call_tool', tool: 'echo_pid' } }))?.ok).toBe(true);
       expect(getLocalMcpPoolStats().stdioCount).toBe(1);
