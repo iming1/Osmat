@@ -7,8 +7,8 @@
 export const MODAL_MESSAGES_ZH = {
   // Command Palette (Ctrl+K)
   cmdkTitle: '全局命令面板',
-  cmdkPlaceholder: '跳转页面、检索会话、启停技能或执行操作…',
-  cmdkSearchAria: '搜索命令、页面、会话或技能',
+  cmdkPlaceholder: '跳转页面、切换模型、检索会话、启停技能或执行操作…',
+  cmdkSearchAria: '搜索命令、模型、页面、会话或技能',
   cmdkCloseAria: '关闭命令面板',
   cmdkResultsAria: '命令结果列表',
   cmdkEmptyResult: (query: string) => `未找到与 "${query}" 匹配的命令或会话`,
@@ -20,6 +20,7 @@ export const MODAL_MESSAGES_ZH = {
   cmdkGroupWorkstation: '工作站',
   cmdkGroupPages: '页面',
   cmdkGroupActions: '操作',
+  cmdkGroupModels: '模型与服务商',
   cmdkGroupSessions: '会话',
   cmdkGroupMessages: '消息匹配',
   cmdkGroupSkills: '技能',
@@ -55,6 +56,10 @@ export const MODAL_MESSAGES_ZH = {
   cmdkBadgePinned: '已置顶',
   cmdkBadgeEnabled: '已启用',
   cmdkBadgeDisabled: '已停用',
+  cmdkBadgeCurrent: '当前',
+  cmdkBadgeProvider: '服务商',
+  cmdkSwitchModelLabel: (name: string) => `切换模型：${name}`,
+  cmdkSwitchProfileLabel: (name: string) => `切换服务商：${name}`,
   cmdkToggleSkillLabel: (enabled: boolean, name: string) =>
     `${enabled ? '停用技能' : '启用技能'}：${name}`,
 
@@ -97,8 +102,8 @@ export const MODAL_MESSAGES_ZH = {
 export const MODAL_MESSAGES_EN = {
   // Command Palette (Ctrl+K)
   cmdkTitle: 'Command Palette',
-  cmdkPlaceholder: 'Jump to a page, search sessions, toggle skills, or run actions…',
-  cmdkSearchAria: 'Search commands, pages, sessions, or skills',
+  cmdkPlaceholder: 'Jump to a page, switch models, search sessions, toggle skills, or run actions…',
+  cmdkSearchAria: 'Search commands, models, pages, sessions, or skills',
   cmdkCloseAria: 'Close command palette',
   cmdkResultsAria: 'Command results',
   cmdkEmptyResult: (query: string) => `No commands or sessions matching "${query}"`,
@@ -110,6 +115,7 @@ export const MODAL_MESSAGES_EN = {
   cmdkGroupWorkstation: 'Workstations',
   cmdkGroupPages: 'Pages',
   cmdkGroupActions: 'Actions',
+  cmdkGroupModels: 'Models & Providers',
   cmdkGroupSessions: 'Sessions',
   cmdkGroupMessages: 'Message matches',
   cmdkGroupSkills: 'Skills',
@@ -145,6 +151,10 @@ export const MODAL_MESSAGES_EN = {
   cmdkBadgePinned: 'Pinned',
   cmdkBadgeEnabled: 'Enabled',
   cmdkBadgeDisabled: 'Disabled',
+  cmdkBadgeCurrent: 'Current',
+  cmdkBadgeProvider: 'Provider',
+  cmdkSwitchModelLabel: (name: string) => `Switch model: ${name}`,
+  cmdkSwitchProfileLabel: (name: string) => `Switch provider: ${name}`,
   cmdkToggleSkillLabel: (enabled: boolean, name: string) =>
     `${enabled ? 'Disable skill' : 'Enable skill'}: ${name}`,
 

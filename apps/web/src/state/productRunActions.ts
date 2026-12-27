@@ -8,6 +8,7 @@ import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { firstPromptTitle } from '../lib/codexTranscript';
 import { formatQuotedPrompt, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
 import { readPromptSuggestionText, type NativePromptSuggestion } from '../lib/promptSuggestion';
+import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
@@ -64,6 +65,11 @@ export interface SteerActiveRunOptions {
   onAccepted?: () => void;
 }
 
+export interface ReattachActiveSessionRunOptions {
+  prefetchedRuns?: readonly ActiveRunDescriptor[];
+  approvalsAlreadyReconciled?: boolean;
+}
+
 export interface ProductRunActionsDeps {
   connectionMode: ConnectionRuntimeMode;
   settings: ProductSettingsState;
@@ -115,6 +121,7 @@ export interface ProductRunActionsDeps {
     (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
   >;
   commandsRef?: MutableRefObject<ReadonlyArray<{ id: string; body: string }>>;
+  suggestedReplies?: boolean;
 }
 
 export function useProductRunActions(deps: ProductRunActionsDeps) {
@@ -135,12 +142,17 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     setPendingApprovals((prev) => removeNativeApprovalBySession(prev, sessionId));
   }, [setPendingApprovals]);
 
+  const suggestedRepliesRef = useRef(Boolean(deps.suggestedReplies));
+  suggestedRepliesRef.current = Boolean(deps.suggestedReplies);
   const [promptSuggestion, setPromptSuggestion] = useState<NativePromptSuggestion>();
-  const clearPromptSuggestion = useCallback(() => setPromptSuggestion(undefined), []);
+  const clearPromptSuggestion = useCallback(() => {
+    setPromptSuggestion((prev) => (prev ? { ...prev, dismissed: true } : undefined));
+  }, []);
   const fetchPromptSuggestion = useCallback((sessionId: string, runId: string, epoch: number, base?: string) => {
+    if (!suggestedRepliesRef.current) return;
     const path = `/v1/runs/${encodeURIComponent(runId)}/prompt-suggestion?sessionId=${encodeURIComponent(sessionId)}`;
     void fetchProductJson(base ? `${base}${path}` : resolveHubApiUrl(path), { cache: 'no-store' }, 6_500).then(({ ok, data }) => {
-      if (!ok || runEpochRef.current !== epoch || deletedSessionIdsRef.current.has(sessionId)) return;
+      if (!ok || !suggestedRepliesRef.current || runEpochRef.current !== epoch || deletedSessionIdsRef.current.has(sessionId)) return;
       const suggestion = data?.suggestion as { sourceEntryId?: unknown; text?: unknown } | null | undefined;
       const text = readPromptSuggestionText(suggestion?.text);
       if (text && typeof suggestion?.sourceEntryId === 'string') {
@@ -170,7 +182,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
           activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
           deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
           setCheckpoints, setCompiledPrompt, setPendingApprovals, approvalSnapshotRef, pushToast, onOpenModelSettings,
-          resolveModelPrice: (modelId) => models.find((m) => m.id === modelId)?.price,
+          resolveModelPrice: (modelId) => resolveModelPriceFromCatalog(models, modelId),
           onSteerApplied: (sid, runId, ids) => {
             for (const item of queuedBySessionRef.current[sid] ?? []) {
               if (item.steerRunId === runId && ids.includes(item.id)) removeQueuedPrompt(item.id);
@@ -489,7 +501,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
   ]);
 
-  const reattachActiveSessionRun = useCallback(async (sessionId: string): Promise<boolean> => {
+  const reattachActiveSessionRun = useCallback(async (
+    sessionId: string,
+    opts?: ReattachActiveSessionRunOptions,
+  ): Promise<boolean> => {
     const cleanId = sessionId.trim();
     if (!cleanId || (connectionMode !== 'server-hub' && connectionMode !== 'android-standalone')) return false;
     if (deletedSessionIdsRef.current.has(cleanId)) return false;
@@ -497,20 +512,28 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const anotherRunBusy = Boolean(streamingRunRef.current || startingRunRef.current);
     const entryEpoch = runEpochRef.current;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
+    const prefetchedRuns = opts?.prefetchedRuns;
+    const skipApprovalReconcile = Boolean(prefetchedRuns && opts?.approvalsAlreadyReconciled);
     const snapshots = approvalSnapshotRef.current;
-    const snapshotId = ++snapshots.issued;
-    let activeRuns: ActiveRunDescriptor[];
-    try {
-      activeRuns = await fetchActiveProductRuns(base, cleanId, true);
-    } catch {
-      return false;
+    const snapshotId = skipApprovalReconcile ? 0 : ++snapshots.issued;
+    let activeRuns: readonly ActiveRunDescriptor[];
+    if (prefetchedRuns) {
+      activeRuns = prefetchedRuns;
+    } else {
+      try {
+        activeRuns = await fetchActiveProductRuns(base, cleanId, true);
+      } catch {
+        return false;
+      }
+      if (runEpochRef.current !== entryEpoch || deletedSessionIdsRef.current.has(cleanId)) return false;
     }
-    if (runEpochRef.current !== entryEpoch || deletedSessionIdsRef.current.has(cleanId)) return false;
-    if (snapshotId < (snapshots.settled.get(cleanId) ?? 0)) return false;
-    snapshots.settled.set(cleanId, snapshotId);
+    if (!skipApprovalReconcile) {
+      if (snapshotId < (snapshots.settled.get(cleanId) ?? 0)) return false;
+      snapshots.settled.set(cleanId, snapshotId);
+    }
     const live = activeRuns.find((r) => r.sessionId === cleanId && !r.finished);
     if (!live) {
-      clearSessionApproval(cleanId);
+      if (!skipApprovalReconcile) clearSessionApproval(cleanId);
       if (promoting.current) await promoting.current;
       if (
         runEpochRef.current !== entryEpoch
@@ -524,15 +547,17 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       }
       return false;
     }
-    if (live.pendingApproval) {
-      const nextApproval = toPendingRuntimeApproval(live.runId, cleanId, live.pendingApproval);
-      const approvalKey = nativeApprovalKey(nextApproval);
-      if (approvalKey && snapshotId >= (snapshots.settled.get(approvalKey) ?? 0)) {
-        snapshots.settled.set(approvalKey, snapshotId);
-        setPendingApprovals((prev) => replaceRunPendingApproval(prev, live.runId, nextApproval));
+    if (!skipApprovalReconcile) {
+      if (live.pendingApproval) {
+        const nextApproval = toPendingRuntimeApproval(live.runId, cleanId, live.pendingApproval);
+        const approvalKey = nativeApprovalKey(nextApproval);
+        if (approvalKey && snapshotId >= (snapshots.settled.get(approvalKey) ?? 0)) {
+          snapshots.settled.set(approvalKey, snapshotId);
+          setPendingApprovals((prev) => replaceRunPendingApproval(prev, live.runId, nextApproval));
+        }
+      } else {
+        clearRunApproval([live.runId], cleanId);
       }
-    } else {
-      clearRunApproval([live.runId], cleanId);
     }
     if (anotherRunBusy || streamingRunRef.current || startingRunRef.current) return false;
     if (activeSessionIdRef.current !== cleanId) return false;

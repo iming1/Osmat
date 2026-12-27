@@ -19,10 +19,12 @@ import dev.tanner.osmat.shizuku.IShizukuShellService
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedInputStream
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -113,10 +115,18 @@ class ShizukuShellUserService internal constructor(
         }
 
         return try {
-            val run = runBoundedProcess(cmd, boundedTimeout, MAX_STREAM_BYTES, MAX_ERR_BYTES)
-            val stdout = run.stdout.toString(Charsets.UTF_8).take(MAX_TEXT_CHARS)
-            val stderr = run.stderr.toString(Charsets.UTF_8).take(MAX_ERR_TEXT_CHARS)
-            encodeExecJson(run.exitCode, stdout, stderr, run.timedOut)
+            val stdoutLineFilter: ((String) -> Boolean)? = if (isActivityActivitiesDumpsys(binary, args)) {
+                ShizukuDisplayInspector::isActivityDumpRelevantLine
+            } else {
+                null
+            }
+            val run = runBoundedProcess(cmd, boundedTimeout, MAX_STREAM_BYTES, MAX_ERR_BYTES, stdoutLineFilter)
+            encodeExecResult(
+                exitCode = run.exitCode,
+                stdout = DrainedStream(run.stdout, run.stdoutTruncated),
+                stderr = run.stderr,
+                timedOut = run.timedOut,
+            )
         } catch (e: Exception) {
             encodeExecJson(-1, "", "${e::class.java.simpleName}: ${e.message.orEmpty()}", false)
         }
@@ -273,6 +283,7 @@ class ShizukuShellUserService internal constructor(
         val stdout: ByteArray,
         val stderr: ByteArray,
         val timedOut: Boolean,
+        val stdoutTruncated: Boolean = false,
     )
 
     private fun runBoundedProcess(
@@ -280,23 +291,27 @@ class ShizukuShellUserService internal constructor(
         timeoutMs: Long,
         maxOutBytes: Int,
         maxErrBytes: Int,
+        stdoutLineFilter: ((String) -> Boolean)? = null,
     ): BoundedProcessOutput {
         val proc = ProcessBuilder(cmd).start()
         activeProcesses.add(proc)
         return try {
             runCatching { proc.outputStream.close() }
-            val outFuture = drainBoundedAsync(proc.inputStream, maxOutBytes)
-            val errFuture = drainBoundedAsync(proc.errorStream, maxErrBytes)
+            val outFuture = drainBoundedAsync(proc.inputStream, maxOutBytes, stdoutLineFilter)
+            val errFuture = drainBoundedAsync(proc.errorStream, maxErrBytes, null)
             val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 proc.destroyForcibly()
             }
             val exitCode = if (!finished) -1 else runCatching { proc.exitValue() }.getOrDefault(-1)
+            val outResult = runCatching { outFuture.get(500, TimeUnit.MILLISECONDS) }.getOrNull()
+            val errResult = runCatching { errFuture.get(500, TimeUnit.MILLISECONDS) }.getOrNull()
             BoundedProcessOutput(
                 exitCode = exitCode,
-                stdout = runCatching { outFuture.get(500, TimeUnit.MILLISECONDS) }.getOrDefault(ByteArray(0)),
-                stderr = runCatching { errFuture.get(500, TimeUnit.MILLISECONDS) }.getOrDefault(ByteArray(0)),
+                stdout = outResult?.bytes ?: ByteArray(0),
+                stderr = errResult?.bytes ?: ByteArray(0),
                 timedOut = !finished,
+                stdoutTruncated = outResult?.truncated ?: true,
             )
         } finally {
             activeProcesses.remove(proc)
@@ -304,22 +319,13 @@ class ShizukuShellUserService internal constructor(
         }
     }
 
-    private fun drainBoundedAsync(stream: InputStream, maxBytes: Int): Future<ByteArray> =
-        ioPool.submit<ByteArray> {
-            val out = ByteArrayOutputStream(4096)
-            val buf = ByteArray(8192)
-            runCatching {
-                stream.use { input ->
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        val allowed = (maxBytes - out.size()).coerceAtLeast(0)
-                        if (allowed > 0) out.write(buf, 0, minOf(read, allowed))
-                    }
-                }
-            }
-            out.toByteArray()
-        }
+    private fun drainBoundedAsync(
+        stream: InputStream,
+        maxBytes: Int,
+        lineFilter: ((String) -> Boolean)?,
+    ): Future<DrainedStream> = ioPool.submit<DrainedStream> {
+        drainStreamBounded(stream, maxBytes, lineFilter)
+    }
 
     private fun resolveSystemBin(bareName: String): String {
         val candidate = "$SYSTEM_BIN_PREFIX$bareName"
@@ -328,14 +334,6 @@ class ShizukuShellUserService internal constructor(
 
     private fun errBytes(reason: String): ByteArray =
         "ERR:${reason.trim().ifBlank { "UNKNOWN" }}".toByteArray(Charsets.UTF_8)
-
-    private fun encodeExecJson(exitCode: Int, stdout: String, stderr: String, timedOut: Boolean): String =
-        buildJsonObject {
-            put("exitCode", exitCode)
-            put("stdout", stdout)
-            put("stderr", stderr)
-            put("timedOut", timedOut)
-        }.toString()
 
     companion object {
         const val OSMAT_PACKAGE_NAME = "dev.tanner.osmat"
@@ -352,9 +350,9 @@ class ShizukuShellUserService internal constructor(
         private const val SCREENCAP_TIMEOUT_MS = 12_000L
         private const val UI_DUMP_TIMEOUT_MS = 10_000L
         private const val IDLE_RETRY_DELAY_MS = 250L
-        private const val MAX_STREAM_BYTES = 256 * 1024
+        internal const val MAX_STREAM_BYTES = 256 * 1024
         private const val MAX_ERR_BYTES = 32 * 1024
-        private const val MAX_TEXT_CHARS = 96_000
+        internal const val MAX_TEXT_CHARS = 96_000
         private const val MAX_ERR_TEXT_CHARS = 16_000
         private const val MAX_SCREENCAP_RAW_BYTES = 24 * 1024 * 1024
         private const val MAX_RAW_XML_BYTES = 4L * 1024 * 1024
@@ -391,14 +389,95 @@ class ShizukuShellUserService internal constructor(
         private val DUMPSYS_NO_ARG_FLAGS: Set<String> = setOf("--proto", "--pid", "--thread", "-l", "--help")
         private val DUMPSYS_SERVICE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_.:/-]*$""")
 
-        internal fun extractDumpsysService(tokens: List<String>): String? {
+        internal data class DrainedStream(
+            val bytes: ByteArray,
+            val truncated: Boolean,
+        )
+
+        internal fun drainStreamBounded(
+            stream: InputStream,
+            maxBytes: Int,
+            lineFilter: ((String) -> Boolean)? = null,
+        ): DrainedStream {
+            val out = ByteArrayOutputStream(4096)
+            var truncated = false
+            runCatching {
+                if (lineFilter == null) {
+                    val buf = ByteArray(8192)
+                    stream.use { input ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            val allowed = (maxBytes - out.size()).coerceAtLeast(0)
+                            if (allowed > 0) out.write(buf, 0, minOf(read, allowed))
+                            if (read > allowed) truncated = true
+                        }
+                    }
+                } else {
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 8192).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (truncated || !lineFilter(line)) continue
+                            val lineBytes = (line + "\n").toByteArray(Charsets.UTF_8)
+                            val allowed = (maxBytes - out.size()).coerceAtLeast(0)
+                            if (allowed > 0) out.write(lineBytes, 0, minOf(lineBytes.size, allowed))
+                            if (lineBytes.size > allowed) truncated = true
+                        }
+                    }
+                }
+            }.onFailure {
+                truncated = true
+            }
+            return DrainedStream(out.toByteArray(), truncated)
+        }
+
+        internal fun encodeExecJson(
+            exitCode: Int,
+            stdout: String,
+            stderr: String,
+            timedOut: Boolean,
+            stdoutTruncated: Boolean = false,
+        ): String = buildJsonObject {
+            put("exitCode", exitCode)
+            put("stdout", stdout)
+            put("stderr", stderr)
+            put("timedOut", timedOut)
+            put("stdoutTruncated", stdoutTruncated)
+        }.toString()
+
+        internal fun encodeExecResult(
+            exitCode: Int,
+            stdout: DrainedStream,
+            stderr: ByteArray = ByteArray(0),
+            timedOut: Boolean = false,
+        ): String {
+            val rawStdout = stdout.bytes.toString(Charsets.UTF_8)
+            val truncated = stdout.truncated || rawStdout.length > MAX_TEXT_CHARS
+            val boundedStdout = if (rawStdout.length > MAX_TEXT_CHARS) rawStdout.take(MAX_TEXT_CHARS) else rawStdout
+            val boundedStderr = stderr.toString(Charsets.UTF_8).take(MAX_ERR_TEXT_CHARS)
+            return encodeExecJson(exitCode, boundedStdout, boundedStderr, timedOut, truncated)
+        }
+
+        internal fun isActivityActivitiesDumpsys(binary: String, args: List<String>): Boolean {
+            if (binary != "dumpsys") return false
+            val serviceEntry = extractDumpsysServiceWithIndex(args) ?: return false
+            return serviceEntry.first == "activity" &&
+                args.getOrNull(serviceEntry.second + 1)?.equals("activities", ignoreCase = true) == true
+        }
+
+        internal fun extractDumpsysService(tokens: List<String>): String? =
+            extractDumpsysServiceWithIndex(tokens)?.first
+
+        private fun extractDumpsysServiceWithIndex(tokens: List<String>): Pair<String, Int>? {
             var i = 1
             while (i < tokens.size) {
                 val tok = tokens[i]
                 when {
                     tok == "--" -> {
                         val candidate = tokens.getOrNull(i + 1) ?: return null
-                        return candidate.takeIf { DUMPSYS_SERVICE_NAME_REGEX.matches(it) }?.lowercase(Locale.US)
+                        val svc = candidate.takeIf { DUMPSYS_SERVICE_NAME_REGEX.matches(it) }?.lowercase(Locale.US)
+                            ?: return null
+                        return svc to (i + 1)
                     }
                     tok in DUMPSYS_TWO_TOKEN_FLAGS -> {
                         if (i + 1 >= tokens.size) return null
@@ -411,7 +490,11 @@ class ShizukuShellUserService internal constructor(
                             tok.length > 2 &&
                             tok.substring(2).all { it.isDigit() }) -> i += 1
                     tok.startsWith("-") -> return null
-                    else -> return tok.takeIf { DUMPSYS_SERVICE_NAME_REGEX.matches(it) }?.lowercase(Locale.US)
+                    else -> {
+                        val svc = tok.takeIf { DUMPSYS_SERVICE_NAME_REGEX.matches(it) }?.lowercase(Locale.US)
+                            ?: return null
+                        return svc to i
+                    }
                 }
             }
             return null

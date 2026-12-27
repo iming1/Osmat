@@ -4,6 +4,7 @@
  * Author: Tanner
  */
 import {
+  DEFAULT_AUTO_APPROVE_SETTINGS,
   normalizeAutoApproveSettings,
   type AutoApproveSettings,
   type ExecutionPlane,
@@ -11,6 +12,7 @@ import {
 } from '@osmat/protocol';
 import { validateSlashCommandSlug } from '@osmat/harness';
 import { validateLocalMcpJsonText } from './local-mcp-management.js';
+import { validateBackupUiPreferences } from './config-backup-ui-prefs.js';
 import { isMaskedApiKeyPlaceholder } from './magpie-model-discovery.js';
 import { MAX_PROFILES, type StoredModelProviderProfile } from './model-provider-profiles.js';
 import { validateConfigBaseUrl, type OsmatConfigDiagnostic } from './osmat-home.js';
@@ -21,6 +23,8 @@ import {
   VALID_MODES,
   VALID_PLANES,
 } from './product-settings-helpers.js';
+
+const KNOWN_AUTO_APPROVE_KEYS = new Set<string>(Object.keys(DEFAULT_AUTO_APPROVE_SETTINGS));
 
 export const OSMAT_BACKUP_SCHEMA = 'osmat.backup.v1' as const;
 export const OSMAT_BACKUP_SCHEMA_VERSION = 1 as const;
@@ -566,13 +570,34 @@ export function validateConfigBackupBundle(
         });
       }
     }
-    if (rawSettings.autoApprove !== undefined && !isPlainRecord(rawSettings.autoApprove)) {
-      issues.push({
-        code: 'INVALID_AUTO_APPROVE',
-        path: 'settings.autoApprove',
-        message: 'settings.autoApprove must be an object.',
-        messageZh: 'settings.autoApprove 必须是对象。',
-      });
+    if (rawSettings.autoApprove !== undefined) {
+      if (!isPlainRecord(rawSettings.autoApprove)) {
+        issues.push({
+          code: 'INVALID_AUTO_APPROVE',
+          path: 'settings.autoApprove',
+          message: 'settings.autoApprove must be an object.',
+          messageZh: 'settings.autoApprove 必须是对象。',
+        });
+      } else {
+        for (const [key, val] of Object.entries(rawSettings.autoApprove)) {
+          const leafPath = `settings.autoApprove.${key}`;
+          if (!KNOWN_AUTO_APPROVE_KEYS.has(key)) {
+            issues.push({
+              code: 'UNKNOWN_AUTO_APPROVE_KEY',
+              path: leafPath,
+              message: `${leafPath} is not a recognized autoApprove key.`,
+              messageZh: `${leafPath} 不是受支持的自动审批配置项。`,
+            });
+          } else if (val !== undefined && typeof val !== 'boolean') {
+            issues.push({
+              code: 'INVALID_BOOLEAN',
+              path: leafPath,
+              message: `${leafPath} must be a boolean.`,
+              messageZh: `${leafPath} 必须是布尔值。`,
+            });
+          }
+        }
+      }
     }
     if (rawSettings.modelProfiles !== undefined) {
       if (!Array.isArray(rawSettings.modelProfiles)) {
@@ -665,18 +690,7 @@ export function validateConfigBackupBundle(
     }
   }
 
-  let uiPreferences: Record<string, unknown> | undefined;
-  if (raw.uiPreferences !== undefined) {
-    if (!isPlainRecord(raw.uiPreferences)) {
-      issues.push({ code: 'INVALID_UI_PREFERENCES', path: 'uiPreferences', message: '"uiPreferences" must be a JSON object when provided.', messageZh: '"uiPreferences" 必须是 JSON 对象。' });
-    } else {
-      const notif = raw.uiPreferences.notifications;
-      if (isPlainRecord(notif) && typeof notif.ntfyServer === 'string' && notif.ntfyServer.trim()) {
-        pushUrlDiagnostics('uiPreferences.notifications.ntfyServer', notif.ntfyServer, issues);
-      }
-      uiPreferences = raw.uiPreferences;
-    }
-  }
+  const uiPreferences = validateBackupUiPreferences(raw.uiPreferences, issues, pushUrlDiagnostics);
 
   if (issues.length > 0) return { ok: false, issues };
 
