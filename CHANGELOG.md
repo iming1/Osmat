@@ -271,6 +271,7 @@
 - Windows 桌面端 `--quit` 收到宿主 `OSMAT_ACK <pid>` 后有限等待宿主进程退出（最多 8 秒，超时返回退出码 2，兼容无 PID 的旧版应答），避免升级或重启时与异步收尾竞争；本机 Hub 令牌不匹配时标记 `healthy: false`，登录与连接检测在 `!ok || !healthy` 时透传真实诊断错误。
 - 统一 `thinkingBlocks`、思维签名、加密思考与 `toolCalls` 载荷的条目 token 估算，并在压缩切分点选择中按当前协议计费；兼容旧会话被低估的历史助手条目，同时同步修复 Web 上下文环的预览估算。
 - 修复 Windows 桌面端关闭到托盘释放 WebView2 期间点击系统通知时，通知点击脚本直接注入即将销毁窗口导致待跳转目标被提前清空的问题：新增 `WindowRevealMachine::can_eval_live_toast`，将通知脚本投递收口至 `window_create_lock()` 保护下的 `open_or_focus_main_window_with_script` 与后台 `wake_workbench_and_hub_with_script`，仅在窗口处于非释放态 `Revealed` 时实时执行 `win.eval`，释放中或重建窗口保留待跳转目标由新窗口挂载后消费。
+- 修复 Web 网关未登录认证页切换浅/深色主题时未同步更新强调色内联 CSS 变量导致链接对比度跌破 WCAG AA 4.5:1 的问题（抽取零依赖 `accentTokens.ts`，在 `theme-boot.js` 与 `applyUiPrefsToDom` 写入 `data-accent`，由 `applyOsmatTheme` 同步更新全部 12 项强调色变量、`data-ultra-glass` 及 Android 叠层外观）；并为 `.osmat-auth-page` 启用纵向滚动与 `.osmat-auth-main` 防压缩布局，解决短视口（如 `390x500`、`844x390`）裁切提交按钮的问题。
 - 修复浏览器在无打开页面或仅停留在认证子路由时后台轮换 PWA Web Push 订阅（`pushsubscriptionchange`）导致客户端 `PLATFORM_PUSH_OWNER_STORAGE_KEY` 停留在旧端点、设置页误显示未开启的问题（`apps/web/public/sw.js`、`apps/web/src/lib/platformPush.ts`）：Service Worker 在 `POST /v1/push/subscriptions` 成功后将轮换交接记录持久化到仅存元数据的同源 Cache Storage（零 `fetch` 拦截），多跳连续轮换自动折叠保留最早 `oldEndpoint`；前端在 `inspectPlatformWebPush` 与 `attachPlatformWebPushSubscriptionSync` 中按严格账号归属与当前活跃订阅校验对账并在对账、过期、启用及登出/401 清理时清除交接记录，补充零标签页单次与多跳轮换、一键关闭、跨账号隔离与登出清理回归测试。
 
 ## [2.11.7] - 2026-12-26
