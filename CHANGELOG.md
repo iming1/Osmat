@@ -60,6 +60,7 @@
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
 - 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
+- 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
 - 会话绑定的工作区失效后，Hub 在运行、提示词预览和终端执行前返回 403。定时任务历史保留拒绝原因。分支重试先核对父消息，保留从根节点重试的能力。
 - Android 独立模式重试、换模型重答和编辑重发时，从问题之前创建新会话分支。原会话保留完整历史，单轮换模型只记录本次回答使用的模型。
