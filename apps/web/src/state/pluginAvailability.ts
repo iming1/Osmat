@@ -87,8 +87,10 @@ export function writeOptionalPluginActivationHint(hint: OptionalPluginActivation
   }
 }
 
-export function hasPersistedOptionalPluginHint(hint: OptionalPluginActivationHint): boolean {
-  return hint.magpie === true || hint.dovet === true;
+export function hasPersistedOptionalPluginHint(
+  hint: OptionalPluginActivationHint | null | undefined,
+): boolean {
+  return hint?.magpie === true || hint?.dovet === true;
 }
 
 function isSinglePluginAvailable(

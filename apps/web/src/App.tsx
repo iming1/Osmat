@@ -132,6 +132,7 @@ export function App() {
     connectionMode: store.connectionMode,
     settingsOpen: store.settingsOpen,
     settingsCategory,
+    hostOptionalPlugins: store.hostCapabilities.optionalPlugins,
     refreshCompiledPrompt: store.refreshCompiledPrompt,
     prefsRef,
   });

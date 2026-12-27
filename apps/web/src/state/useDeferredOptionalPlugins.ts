@@ -27,6 +27,7 @@ export function useDeferredOptionalPlugins({
   connectionMode,
   settingsOpen,
   settingsCategory,
+  hostOptionalPlugins,
   refreshCompiledPrompt,
   prefsRef,
 }: {
@@ -35,6 +36,7 @@ export function useDeferredOptionalPlugins({
   connectionMode: string;
   settingsOpen: boolean;
   settingsCategory?: string | null;
+  hostOptionalPlugins?: OptionalPluginActivationHint | null;
   refreshCompiledPrompt: (force?: boolean) => Promise<void> | void;
   prefsRef: RefObject<OsmatUiPreferences>;
 }) {
@@ -42,7 +44,8 @@ export function useDeferredOptionalPlugins({
     () =>
       initialStage === 'dovet' ||
       initialStage === 'magpie' ||
-      hasPersistedOptionalPluginHint(readOptionalPluginActivationHint()),
+      hasPersistedOptionalPluginHint(readOptionalPluginActivationHint()) ||
+      hasPersistedOptionalPluginHint(hostOptionalPlugins),
   );
   const activateRuntime = useCallback(() => setRuntimeRequested(true), []);
   const [liveMagpiePlugin, setLiveMagpiePlugin] = useState<MagpiePluginStore | null>(null);
@@ -60,15 +63,17 @@ export function useDeferredOptionalPlugins({
   const canLoadOptionalPlugins = isOptionalPluginHostSupported(connectionMode);
   const settingsPluginTrigger = isSettingsPluginTrigger(settingsOpen, settingsCategory);
   const stagePluginTrigger = primaryStage === 'dovet' || primaryStage === 'magpie';
+  const hostPluginTrigger = hasPersistedOptionalPluginHint(hostOptionalPlugins);
   const shouldMountPluginRuntimes =
-    canLoadOptionalPlugins && (runtimeRequested || stagePluginTrigger || settingsPluginTrigger);
+    canLoadOptionalPlugins &&
+    (runtimeRequested || stagePluginTrigger || settingsPluginTrigger || hostPluginTrigger);
 
   useEffect(() => {
     if (!canLoadOptionalPlugins || runtimeRequested) return;
-    if (stagePluginTrigger || settingsPluginTrigger) {
+    if (stagePluginTrigger || settingsPluginTrigger || hostPluginTrigger) {
       setRuntimeRequested(true);
     }
-  }, [canLoadOptionalPlugins, runtimeRequested, stagePluginTrigger, settingsPluginTrigger]);
+  }, [canLoadOptionalPlugins, runtimeRequested, stagePluginTrigger, settingsPluginTrigger, hostPluginTrigger]);
 
   useEffect(() => {
     if (!canLoadOptionalPlugins) return;
