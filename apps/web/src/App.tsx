@@ -698,6 +698,7 @@ export function App() {
               agentHub={agentHub}
               isMobile={isMobile}
               themeMode={themeMode}
+              keybindings={prefs.keybindings}
               onSwitchStage={switchPrimaryStage}
               onOpenAgentHubSidebar={openAgentHubSidebar}
               onOpenSettingsUsage={() => openSettingsAt('usage')}
