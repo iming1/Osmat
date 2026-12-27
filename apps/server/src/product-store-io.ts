@@ -390,24 +390,34 @@ export async function waitForWrites(tasks: readonly Promise<void>[]): Promise<vo
   if (failed?.status === 'rejected') throw failed.reason;
 }
 
+const WARN_THROTTLE_MS = 5_000;
+
 export class ProductStoreAsyncWriter {
   private readonly dirtySessionIds = new Set<string>();
   private readonly deletedSessionIds = new Set<string>();
   private readonly dirtyCheckpointBlobs = new Set<string>();
   private readonly deletedCheckpointBlobs = new Set<string>();
   private readonly writtenCheckpointBlobs = new Set<string>();
+  private readonly retryBaseMs: number;
+  private readonly retryMaxMs: number;
   private dirtyCheckpointsMeta = false;
   private dirtySettings = false;
   private dirtySkills = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private drainPromise: Promise<void> | null = null;
   private dirsEnsured = false;
+  private consecutiveFailures = 0;
+  private lastWarnAt = 0;
 
   constructor(
     private readonly dataDir: string | null,
     private readonly providers: ProductStorePersistProviders,
     private readonly debounceMs = 30,
-  ) {}
+  ) {
+    this.retryBaseMs = Math.max(1, Math.max(this.debounceMs, 200));
+    this.retryMaxMs = Math.max(this.retryBaseMs, 10_000);
+  }
 
   markSessionDirty(sessionId: string): void {
     if (!this.dataDir) return;
@@ -455,10 +465,8 @@ export class ProductStoreAsyncWriter {
   }
 
   async flush(): Promise<void> {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.clearDebounceTimer();
+    this.clearRetryTimer();
     while (this.drainPromise !== null || this.hasPending()) {
       await this.startDrain();
     }
@@ -477,12 +485,62 @@ export class ProductStoreAsyncWriter {
   }
 
   private schedule(): void {
-    if (!this.dataDir || this.timer !== null) return;
+    if (!this.dataDir || this.timer !== null || this.retryTimer !== null) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.startDrain().catch(() => undefined);
+      this.triggerBackgroundDrain();
     }, this.debounceMs);
     this.timer.unref?.();
+  }
+
+  private triggerBackgroundDrain(): void {
+    if (this.drainPromise !== null || this.retryTimer !== null) return;
+    this.startDrain().catch((err) => {
+      this.handleDrainFailure(err);
+    });
+  }
+
+  private handleDrainFailure(err: unknown): void {
+    this.consecutiveFailures += 1;
+    const delayMs = Math.min(
+      this.retryMaxMs,
+      this.retryBaseMs * 2 ** Math.min(this.consecutiveFailures - 1, 10),
+    );
+    const now = Date.now();
+    if (now - this.lastWarnAt >= WARN_THROTTLE_MS) {
+      this.lastWarnAt = now;
+      const detail = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[osmat] Product store async write failed (attempt ${this.consecutiveFailures}, retrying in ${delayMs}ms): ${detail}`,
+      );
+    }
+    if (this.hasPending()) {
+      this.armRetry(delayMs);
+    }
+  }
+
+  private armRetry(delayMs: number): void {
+    if (this.retryTimer !== null) return;
+    this.clearDebounceTimer();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.triggerBackgroundDrain();
+    }, delayMs);
+    this.retryTimer.unref?.();
+  }
+
+  private clearDebounceTimer(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
   }
 
   private startDrain(): Promise<void> {
@@ -618,6 +676,9 @@ export class ProductStoreAsyncWriter {
 
         await waitForWrites(tasks);
       } catch (err) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+          this.dirsEnsured = false;
+        }
         for (const sid of batchDirtySessions) {
           if (!this.deletedSessionIds.has(sid)) this.dirtySessionIds.add(sid);
         }
@@ -638,5 +699,7 @@ export class ProductStoreAsyncWriter {
         throw err;
       }
     }
+    this.consecutiveFailures = 0;
+    this.clearRetryTimer();
   }
 }

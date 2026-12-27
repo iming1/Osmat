@@ -12,6 +12,7 @@ import {
   type TextScaleStop,
   type UpdateUiPrefsFn,
 } from '../state/uiPreferences';
+import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import { IconArrowLeft, IconMonitor, IconMoon, IconSpark, IconSun } from './Icons';
 import {
   SegmentedControl,
@@ -63,6 +64,7 @@ export function SettingsAppearanceSection({
   const accentGroupId = useId().replace(/:/g, '');
   const [subView, setSubView] = useState<'root' | 'background'>('root');
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => resolveOsmatTheme(themeMode));
+  const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen });
 
   useEffect(() => {
     if (!settingsOpen && subView !== 'root') setSubView('root');
@@ -86,7 +88,7 @@ export function SettingsAppearanceSection({
 
   if (subView === 'background') {
     return (
-      <div id="sec-appearance" className="settings-pane-stack">
+      <div id="sec-appearance" ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
             <IconArrowLeft size={14} />
@@ -140,7 +142,7 @@ export function SettingsAppearanceSection({
   };
 
   return (
-    <div id="sec-appearance" className="settings-pane-stack">
+    <div id="sec-appearance" ref={containerRef} className="settings-pane-stack">
       <SettingsSection title={t.secAppearance}>
         <SettingsFieldRow title={t.rowLanguage} detail={t.rowLanguageDetail}>
           <SegmentedControl<OsmatLocale>
@@ -244,7 +246,7 @@ export function SettingsAppearanceSection({
           title={t.bgSheetTitle}
           detail={t.rowBackgroundDetail}
           value={bgValueSummary}
-          onClick={() => setSubView('background')}
+          onClick={() => { captureOpener(); setSubView('background'); }}
         />
       </SettingsSection>
     </div>

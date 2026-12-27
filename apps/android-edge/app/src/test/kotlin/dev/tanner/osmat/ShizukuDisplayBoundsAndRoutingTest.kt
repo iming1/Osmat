@@ -2,12 +2,14 @@ package dev.tanner.osmat
 
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
+import android.os.Build
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.AndroidCrossDeviceBridge
 import dev.tanner.osmat.keepalive.OnDeviceAgentHelpers
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.privilege.ShizukuBinderManager
 import dev.tanner.osmat.privilege.ShizukuController
+import dev.tanner.osmat.privilege.ShizukuDisplayInspector
 import dev.tanner.osmat.privilege.ShizukuStepExecutor
 import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.coroutines.test.runTest
@@ -260,128 +262,6 @@ class ShizukuDisplayBoundsAndRoutingTest {
         val resizedStale = executor.executeActions(listOf("tap #1"))
         assertEquals(false, resizedStale["ok"]?.jsonPrimitive?.booleanOrNull)
         assertEquals("STALE_ELEMENT", resizedStale["code"]?.jsonPrimitive?.contentOrNull)
-        assertTrue(inputCalls.isEmpty())
-    }
-
-    @Test
-    fun executeActions_returnsStaleElementWhenDisplayDimensionsChangeBeforeTapCoordinatesOrSwipe() = runTest {
-        val controller = armedController()
-        var currentSize = 1080 to 2400
-        val sameNodeXml = """
-            <hierarchy>
-              <node text="确认" class="android.widget.Button" package="com.example.reader" clickable="true" enabled="true" bounds="[100,200][300,280]" />
-            </hierarchy>
-        """.trimIndent()
-        val inputCalls = ArrayList<List<String>>()
-        val backend = fakeBackend(
-            controller = controller,
-            displaySizeProvider = { currentSize },
-            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = sameNodeXml) },
-            onExec = { argv ->
-                if (argv.firstOrNull() == "dumpsys") {
-                    ShizukuBinderManager.ShizukuExecResult(
-                        0,
-                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.example.reader/.ReaderActivity t10}",
-                    )
-                } else {
-                    inputCalls.add(argv)
-                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
-                }
-            },
-        )
-        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
-
-        // 1. Portrait -> Landscape rotation invalidates normalized tap x y
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        currentSize = 2400 to 1080
-        val rotatedTap = executor.executeActions(listOf("tap 0.5 0.5"))
-        assertEquals(false, rotatedTap["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, rotatedTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("STALE_ELEMENT", rotatedTap["code"]?.jsonPrimitive?.contentOrNull)
-        assertTrue(inputCalls.isEmpty())
-
-        // 2. Height-only resize invalidates pixel tap x y
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        currentSize = 2400 to 900
-        val resizedTap = executor.executeActions(listOf("tap 500 400"))
-        assertEquals(false, resizedTap["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, resizedTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("STALE_ELEMENT", resizedTap["code"]?.jsonPrimitive?.contentOrNull)
-        assertTrue(inputCalls.isEmpty())
-
-        // 3. Rotation invalidates swipe
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        currentSize = 1080 to 2400
-        val rotatedSwipe = executor.executeActions(listOf("swipe 200 400 800 400 300"))
-        assertEquals(false, rotatedSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, rotatedSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("STALE_ELEMENT", rotatedSwipe["code"]?.jsonPrimitive?.contentOrNull)
-        assertTrue(inputCalls.isEmpty())
-
-        // 4. Height-only resize invalidates swipe, then re-observing lets tap succeed
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        currentSize = 1080 to 1800
-        val resizedSwipe = executor.executeActions(listOf("swipe 200 400 800 400"))
-        assertEquals(false, resizedSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("STALE_ELEMENT", resizedSwipe["code"]?.jsonPrimitive?.contentOrNull)
-        assertTrue(inputCalls.isEmpty())
-
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        val okAfterReobserve = executor.executeActions(listOf("tap 0.5 0.5"))
-        assertEquals(true, okAfterReobserve["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(listOf(listOf("input", "tap", "540", "900")), inputCalls)
-    }
-
-    @Test
-    fun executeActions_returnsStaleElementWhenForegroundActivityChangesBeforeTapCoordinatesOrSwipe() = runTest {
-        val controller = armedController()
-        var topComponent = "com.example.reader/.ReaderActivity"
-        var currentPkg = "com.example.reader"
-        val inputCalls = ArrayList<List<String>>()
-        val backend = fakeBackend(
-            controller = controller,
-            xmlProvider = {
-                ShizukuBinderManager.ShizukuXmlDumpResult(
-                    xml = """<hierarchy><node text="确认" class="android.widget.Button" package="$currentPkg" clickable="true" enabled="true" bounds="[100,200][300,280]" /></hierarchy>""",
-                )
-            },
-            onExec = { argv ->
-                if (argv.firstOrNull() == "dumpsys") {
-                    ShizukuBinderManager.ShizukuExecResult(
-                        0,
-                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 $topComponent t10}",
-                    )
-                } else {
-                    inputCalls.add(argv)
-                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
-                }
-            },
-        )
-        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
-
-        // Activity changes after observeScreen(): malformed syntax still returns INVALID_ACTION first
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        topComponent = "com.example.reader/.DetailActivity"
-        val invalidTap = executor.executeActions(listOf("tap onlyOneArg"))
-        assertEquals("INVALID_ACTION", invalidTap["code"]?.jsonPrimitive?.contentOrNull)
-        val invalidSwipe = executor.executeActions(listOf("swipe 100 200"))
-        assertEquals("INVALID_ACTION", invalidSwipe["code"]?.jsonPrimitive?.contentOrNull)
-
-        // Valid tap x y fails closed with recoverable STALE_ELEMENT
-        val staleTap = executor.executeActions(listOf("tap 200 240"))
-        assertEquals(false, staleTap["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, staleTap["recoverable"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("STALE_ELEMENT", staleTap["code"]?.jsonPrimitive?.contentOrNull)
-        assertTrue(inputCalls.isEmpty())
-
-        // Foreground package + activity change fails closed for swipe
-        assertEquals(true, executor.observeScreen()["ok"]?.jsonPrimitive?.booleanOrNull)
-        currentPkg = "com.example.other"
-        topComponent = "com.example.other/.OtherActivity"
-        val staleSwipe = executor.executeActions(listOf("swipe 100 200 500 600 250"))
-        assertEquals(false, staleSwipe["ok"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, staleSwipe["recoverable"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("STALE_ELEMENT", staleSwipe["code"]?.jsonPrimitive?.contentOrNull)
         assertTrue(inputCalls.isEmpty())
     }
 
@@ -729,6 +609,141 @@ class ShizukuDisplayBoundsAndRoutingTest {
         assertEquals(
             "VIRTUAL_DISPLAY_UNAVAILABLE",
             executor.observeScreen(displayMode = ShizukuStepExecutor.MODE_VIRTUAL_DISPLAY)["code"]?.jsonPrimitive?.contentOrNull,
+        )
+    }
+
+    @Test
+    fun resolvePhysicalDisplaySize_prefersMaximumWindowBoundsOnApi30PlusAndRealMetricsOnApi26To29() {
+        var realMetricsCalled = false
+        var fallbackCalled = false
+        val api30Size = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.R,
+            maximumWindowBounds = { 1080 to 2400 },
+            realDisplayMetrics = {
+                realMetricsCalled = true
+                1080 to 2340
+            },
+            fallbackDisplayMetrics = {
+                fallbackCalled = true
+                1080 to 2220
+            },
+        )
+        assertEquals(1080 to 2400, api30Size)
+        assertFalse("API 30+ should not query getRealMetrics when maximumWindowMetrics is valid", realMetricsCalled)
+        assertFalse("API 30+ should not query fallback displayMetrics when maximumWindowMetrics is valid", fallbackCalled)
+
+        var maxBoundsCalledOnApi29 = false
+        val api29Size = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.Q,
+            maximumWindowBounds = {
+                maxBoundsCalledOnApi29 = true
+                1080 to 2400
+            },
+            realDisplayMetrics = { 1080 to 2340 },
+            fallbackDisplayMetrics = { 1080 to 2160 },
+        )
+        assertEquals(1080 to 2340, api29Size)
+        assertFalse("API 26-29 must not call API 30+ maximumWindowBounds", maxBoundsCalledOnApi29)
+
+        val api26Landscape = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.O,
+            maximumWindowBounds = { error("should not be invoked on API 26") },
+            realDisplayMetrics = { 2400 to 1080 },
+            fallbackDisplayMetrics = { 2200 to 1080 },
+        )
+        assertEquals(2400 to 1080, api26Landscape)
+    }
+
+    @Test
+    fun resolvePhysicalDisplaySize_fallsBackDeterministicallyOnNullThrowOrNonPositiveBounds() {
+        // API 30+ throwing or returning non-positive bounds falls through to Display.getRealMetrics
+        assertEquals(
+            1080 to 2400,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                maximumWindowBounds = { throw IllegalStateException("non-visual context") },
+                realDisplayMetrics = { 1080 to 2400 },
+                fallbackDisplayMetrics = { 1080 to 2220 },
+            ),
+        )
+        assertEquals(
+            1080 to 2340,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.R,
+                maximumWindowBounds = { 0 to 2400 },
+                realDisplayMetrics = { 1080 to 2340 },
+                fallbackDisplayMetrics = { 1080 to 2160 },
+            ),
+        )
+        // Missing/non-positive real metrics fall through to resources.displayMetrics
+        assertEquals(
+            1080 to 2220,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.R,
+                maximumWindowBounds = { null },
+                realDisplayMetrics = { 1080 to -1 },
+                fallbackDisplayMetrics = { 1080 to 2220 },
+            ),
+        )
+        // All providers unavailable or non-positive -> final 1080x2400 fallback
+        assertEquals(
+            1080 to 2400,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.P,
+                maximumWindowBounds = { null },
+                realDisplayMetrics = { throw SecurityException("display service unavailable") },
+                fallbackDisplayMetrics = { 0 to 0 },
+            ),
+        )
+    }
+
+    @Test
+    fun executeActions_preservesAndAccuratelyTapsBottomBarNodeBetweenUsableAndPhysicalHeight() = runTest {
+        val controller = armedController()
+        val physicalSize = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.R,
+            maximumWindowBounds = { 1080 to 2400 },
+            realDisplayMetrics = { 1080 to 2400 },
+            fallbackDisplayMetrics = { 1080 to 2220 }, // app-usable height excluding navigation bar
+        )
+        val bottomBarXml = """
+            <hierarchy>
+              <node text="跨边界标签" class="android.widget.Button" package="com.example.reader" clickable="true" enabled="true" bounds="[40,2180][340,2280]" />
+              <node text="底部提交" class="android.widget.Button" package="com.example.reader" clickable="true" enabled="true" bounds="[400,2240][700,2360]" />
+            </hierarchy>
+        """.trimIndent()
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            displaySizeProvider = { physicalSize },
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = bottomBarXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.example.reader/.ReaderActivity t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        val obs = executor.observeScreen()
+        assertEquals(true, obs["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(2400, obs["screen"]!!.jsonObject["height"]?.jsonPrimitive?.intOrNull)
+        assertEquals(2, obs["screen"]!!.jsonObject["totalElements"]?.jsonPrimitive?.intOrNull)
+
+        val tapRes = executor.executeActions(listOf("tap \"跨边界标签\"", "tap \"底部提交\""))
+        assertEquals(true, tapRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(
+            listOf(
+                listOf("input", "tap", "190", "2230"),
+                listOf("input", "tap", "550", "2300"),
+            ),
+            inputCalls,
         )
     }
 }

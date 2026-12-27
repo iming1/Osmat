@@ -396,9 +396,17 @@ export function useRemotePromptQueue(
 ) {
   const path = active ? remoteQueuePath(active) : '';
   const key = path && JSON.stringify([endpoint, path]);
-  const scope = useMemo<RemoteQueueScope>(() => ({ key, revision: undefined, loading: false, writing: false }), [key]);
-  const [saved, setSaved] = useState<{ key: string; items: RemoteQueueEntry[] }>({ key: '', items: [] });
-  const [mutating, setMutating] = useState<RemoteQueueScope | null>(null);
+  const scopesByKey = useRef(new Map<string, RemoteQueueScope>());
+  const scope = useMemo<RemoteQueueScope>(() => {
+    if (!key) return { key: '', revision: undefined, loading: false, writing: false };
+    const existing = scopesByKey.current.get(key);
+    if (existing) return existing;
+    const created: RemoteQueueScope = { key, revision: undefined, loading: false, writing: false };
+    scopesByKey.current.set(key, created);
+    return created;
+  }, [key]);
+  const [saved, setSaved] = useState<Record<string, RemoteQueueEntry[]>>({});
+  const [, setMutatingVersion] = useState(0);
   const retry = useRef(new Map<string, { body: string; id: string }>());
   const inFlightEnqueue = useRef(new Map<string, Promise<{ ok: boolean; id: string }>>());
   const [files, setFiles] = useState<Record<string, Attachments>>({});
@@ -414,7 +422,9 @@ export function useRemotePromptQueue(
     setFiles({});
     retry.current.clear();
     inFlightEnqueue.current.clear();
-    setSaved({ key: '', items: [] });
+    scopesByKey.current.clear();
+    if (current.current.key) scopesByKey.current.set(current.current.key, current.current);
+    setSaved({});
   }, [endpoint]);
   const setAttachments = useCallback((action: SetStateAction<Attachments>, targetOverride?: Target) => {
     if (endpointRef.current !== endpoint) return;
@@ -435,15 +445,19 @@ export function useRemotePromptQueue(
   const migrateAttachments = useCallback((fromTarget: Target, toTarget: Target) => {
     setFiles(previous => migrateStagedAttachmentsMap(previous, endpoint, fromTarget, toTarget));
   }, [endpoint]);
-  const request = useCallback((body: RemoteQueueActionBody, onBeforeDispatch?: () => void) => executeRemoteQueueRequest(path, scope, body, {
-    isCurrentScope: () => current.current === scope,
-    onSnapshot: (items) => setSaved({ key, items }),
-    onMutatingChange: (writing) => setMutating(previous => writing ? scope : previous === scope ? null : previous),
-    onBeforeDispatch,
-    toast,
-    isEn: isEnRef.current,
-  }), [key, path, scope, toast]);
-  const items = saved.key === key ? saved.items : EMPTY_ITEMS;
+  const request = useCallback((body: RemoteQueueActionBody, onBeforeDispatch?: () => void) => {
+    const isCurrentScope = () =>
+      current.current === scope && current.current.key === scope.key && endpointRef.current === endpoint;
+    return executeRemoteQueueRequest(path, scope, body, {
+      isCurrentScope,
+      onSnapshot: (items) => setSaved(previous => (endpointRef.current === endpoint ? { ...previous, [key]: items } : previous)),
+      onMutatingChange: () => setMutatingVersion(v => v + 1),
+      onBeforeDispatch,
+      toast: (message) => { if (isCurrentScope()) toast(message); },
+      isEn: isEnRef.current,
+    });
+  }, [endpoint, key, path, scope, toast]);
+  const items = key ? (saved[key] ?? EMPTY_ITEMS) : EMPTY_ITEMS;
   const idle = active && canStartQueuedTurn(active, prompts);
   const online = Boolean(active?.online);
   useEffect(() => {
@@ -466,14 +480,16 @@ export function useRemotePromptQueue(
     const { ok, id } = await enqueueRemoteQueueDraft(draft, key, retry.current, request, makeClientCmdId, inFlightEnqueue.current);
     if (ok) {
       const cur = activeRef.current;
-      if (cur && current.current === scope) rememberSentImages(cur.runnerId, cur.hubSessionId, id, draft.attachments);
+      if (cur && current.current === scope && current.current.key === scope.key && endpointRef.current === endpoint) {
+        rememberSentImages(cur.runnerId, cur.hubSessionId, id, draft.attachments);
+      }
     }
     return ok;
-  }, [key, request, scope]);
+  }, [endpoint, key, request, scope]);
   const remove = useCallback((id: string) => request({ action: 'remove', id }), [request]);
   const steer = useCallback((id: string, turn: string) => request({ action: 'steer', id, turn }), [request]);
   const attachments = files[key] ?? EMPTY_ATTACHMENTS;
-  const busy = mutating === scope;
+  const busy = (scope.pendingWrites ?? 0) > 0;
   return useMemo(
     () => ({ items, enqueue, busy, attachments, setAttachments, migrateAttachments, remove, steer }),
     [items, enqueue, busy, attachments, setAttachments, migrateAttachments, remove, steer],

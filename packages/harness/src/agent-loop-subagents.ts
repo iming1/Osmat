@@ -70,6 +70,7 @@ export interface DelegatedSubagentRunParams {
   call: WireToolCall;
   parentOptions: LiveAgentLoopOptions;
   parentHostHandlers: ExtendedHostToolHandlers;
+  parentTurnId?: string;
   sessionAllowedTools: Set<string>;
   subagentDepth: number;
   maxTurns: number;
@@ -108,7 +109,11 @@ export async function runIsolatedDelegatedSubagent(
   const sanitizedCallSuffix = call.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'c0';
   const childSessionId = `${parentOptions.sessionId}-sub-${subagentRunSeq.toString(36)}-${sanitizedCallSuffix}`;
   const isolatedHandlers = buildIsolatedSubagentHostHandlers(parentHostHandlers);
-  const parentCheckpoint = (checkpoint: FileCheckpointRecord) => ({ ...checkpoint, sessionId: parentOptions.sessionId });
+  const parentCheckpoint = (checkpoint: FileCheckpointRecord) => ({
+    ...checkpoint,
+    sessionId: parentOptions.sessionId,
+    ...(params.parentTurnId ? { turnId: params.parentTurnId } : {}),
+  });
   isolatedHandlers.onCheckpointCreated = (checkpoint) => {
     const remapped = parentCheckpoint(checkpoint);
     parentHostHandlers.onCheckpointCreated?.(remapped);
@@ -124,6 +129,7 @@ export async function runIsolatedDelegatedSubagent(
       images: undefined,
       sessionId: childSessionId,
       runId: undefined,
+      turnId: params.parentTurnId,
       priorEntries: [],
       activeLeafId: null,
       initialTodos: [],
@@ -217,6 +223,7 @@ export interface LiveOmoDagPreludeResult {
   activeModel: ModelDescriptor;
   escalated: boolean;
   totalUsage: LiveAgentLoopResult['totalUsage'];
+  aborted?: boolean;
 }
 
 /**
@@ -312,9 +319,16 @@ export async function executeLiveOmoDagPrelude(params: {
   );
 
   if (options.signal?.aborted) {
-    dag = finalizeDagNodes(dag, 'failed');
+    dag = finalizeDagNodes(dag, 'aborted');
     emitDag(dag);
-    return null;
+    return {
+      nodes: dag,
+      contextBrief: '',
+      activeModel: options.model,
+      escalated: false,
+      totalUsage,
+      aborted: true,
+    };
   }
 
   let escalated = false;
@@ -351,6 +365,10 @@ export async function executeLiveOmoDagPrelude(params: {
     );
   }
 
+  const wave1Summary = wave1Results
+    .map((r) => `[${r.nodeId} (${r.modelUsed}, ${r.ok ? 'ok' : 'failed'})]: ${r.report.slice(0, 500)}`)
+    .join('\n\n');
+
   if (escalationTarget && deepNode) {
     const frontierModel = resolveModelForDagCategory(escalationTarget, options.model, available, effectiveEndpoint);
     activeModel = frontierModel;
@@ -360,14 +378,19 @@ export async function executeLiveOmoDagPrelude(params: {
       kind: 'mode_handoff',
       title: `DAG Escalation (ESCALATE: ${escalationTarget})`,
       dagSnapshot: cloneDagNodes(dag),
-      content: `Wave 1 detected complexity boundary -> escalated to ${escalationTarget} (${frontierModel.id}): ${escalationReason}`,
+      content: [
+        `Escalated to ${escalationTarget} (${frontierModel.id}): ${escalationReason}`,
+        wave1Summary,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     });
   } else {
     appendEntry({
       kind: 'mode_handoff',
       title: 'DAG Wave 1 Completed (explore + quick)',
       dagSnapshot: cloneDagNodes(dag),
-      content: wave1Results.map((r) => `[${r.nodeId} (${r.modelUsed}, ${r.ok ? 'ok' : 'failed'})]: ${r.report.slice(0, 500)}`).join('\n\n'),
+      content: wave1Summary,
     });
   }
 
@@ -442,7 +465,7 @@ export async function runOmoDagPreludeForLoop(params: {
   messages: Array<{ role: string; content: string }>;
   appendEntry: (partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>) => SessionTreeEntry;
   runLoop: (opts: LiveAgentLoopOptions) => Promise<LiveAgentLoopResult>;
-}): Promise<{ nodes: DagNodeState[]; activeModel: ModelDescriptor; modelChanged: boolean } | null> {
+}): Promise<{ nodes: DagNodeState[]; activeModel: ModelDescriptor; modelChanged: boolean; wirePromptContent?: string } | null> {
   const dagPrelude = await executeLiveOmoDagPrelude({
     options: params.options,
     parentHostHandlers: params.parentHostHandlers,
@@ -453,16 +476,20 @@ export async function runOmoDagPreludeForLoop(params: {
   });
   if (!dagPrelude) return null;
   accumulateUsage(params.totalUsage, dagPrelude.totalUsage);
+  if (dagPrelude.aborted) return null;
+  let wirePromptContent: string | undefined;
   if (dagPrelude.contextBrief) {
     const lastMsg = params.messages[params.messages.length - 1];
     if (lastMsg && lastMsg.role === 'user') {
       lastMsg.content = `${lastMsg.content}\n\n${dagPrelude.contextBrief}`;
+      wirePromptContent = lastMsg.content;
     }
   }
   return {
     nodes: dagPrelude.nodes,
     activeModel: dagPrelude.activeModel,
     modelChanged: dagPrelude.activeModel.id !== params.activeModel.id,
+    wirePromptContent,
   };
 }
 
@@ -473,6 +500,7 @@ export async function executeDelegatedSubagentForLoop(params: {
   consumedSubagentIndices: Set<number>;
   parentOptions: LiveAgentLoopOptions;
   parentHostHandlers: ExtendedHostToolHandlers;
+  parentTurnId?: string;
   sessionAllowedTools: Set<string>;
   subagentDepth: number;
   maxTurns: number;
@@ -495,6 +523,7 @@ export async function executeDelegatedSubagentForLoop(params: {
           call,
           parentOptions: params.parentOptions,
           parentHostHandlers: params.parentHostHandlers,
+          parentTurnId: params.parentTurnId,
           sessionAllowedTools: params.sessionAllowedTools,
           subagentDepth: params.subagentDepth,
           maxTurns: params.maxTurns,

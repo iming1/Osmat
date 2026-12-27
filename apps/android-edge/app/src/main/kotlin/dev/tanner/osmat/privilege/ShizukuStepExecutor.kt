@@ -405,6 +405,16 @@ class ShizukuStepExecutor(
         return errorJson("STALE_ELEMENT", "Call observeScreen again before `$actionLine`.", recoverable = true)
     }
 
+    private suspend fun <T> withDisplay0OverlayHidden(
+        displayId: Int,
+        enabled: Boolean = true,
+        block: suspend () -> T,
+    ): T = if (enabled && displayId == 0 && context != null) {
+        OsmatWorkOverlayManager.runWithOverlayHidden(block)
+    } else {
+        block()
+    }
+
     private suspend fun dispatchInput(
         displayId: Int,
         subArgs: List<String>,
@@ -426,11 +436,7 @@ class ShizukuStepExecutor(
         }
         val firstCmd = subArgs.firstOrNull()?.lowercase(Locale.ROOT).orEmpty()
         val isPointerActuation = firstCmd == "tap" || firstCmd == "swipe" || firstCmd == "draganddrop" || firstCmd == "motionevent"
-        val res = if (displayId == 0 && context != null && isPointerActuation) {
-            OsmatWorkOverlayManager.runWithOverlayHidden {
-                backend.exec(argv, timeoutMs = 10_000L, idempotent = false)
-            }
-        } else {
+        val res = withDisplay0OverlayHidden(displayId, enabled = isPointerActuation) {
             backend.exec(argv, timeoutMs = 10_000L, idempotent = false)
         }
         onMutated()
@@ -450,7 +456,7 @@ class ShizukuStepExecutor(
         displayId: Int,
         modeLabel: String,
         includeScreenshot: Boolean,
-    ): JsonObject {
+    ): JsonObject = withDisplay0OverlayHidden(displayId, enabled = includeScreenshot) {
         val (w, h) = backend.displaySize(displayId)
         val parsed = captureParsedTree(displayId, modeLabel, w, h)
         val fence = evaluateFence(parsed)
@@ -476,7 +482,7 @@ class ShizukuStepExecutor(
                 put("textPreview", REDACTED_FENCE_PREVIEW)
                 put("redacted", true)
             }
-            return buildJsonObject {
+            return@withDisplay0OverlayHidden buildJsonObject {
                 put("ok", false)
                 put("code", "CASHIER_HARD_FENCE_BLOCKED")
                 put("armed", controller.isArmed)
@@ -494,7 +500,7 @@ class ShizukuStepExecutor(
         if (displayId == 0 && parsed.uiTreeNote?.startsWith(NOTE_UI_DUMP_ERROR_PREFIX) == true) {
             cachedScreen = null
             lastObservedDisplayId = null
-            return buildJsonObject {
+            return@withDisplay0OverlayHidden buildJsonObject {
                 put("ok", false)
                 put("code", "UNVERIFIED_MAIN_DISPLAY_SURFACE")
                 put("armed", controller.isArmed)
@@ -521,10 +527,8 @@ class ShizukuStepExecutor(
             }
             val bytes = if (vdBytes.isNotEmpty()) {
                 vdBytes
-            } else if (displayId == 0 && context != null) {
-                OsmatWorkOverlayManager.runWithOverlayHidden { backend.captureScreenshotBytes(displayId) }
             } else {
-                backend.captureScreenshotBytes(displayId)
+                withDisplay0OverlayHidden(displayId) { backend.captureScreenshotBytes(displayId) }
             }
             if (bytes.isNotEmpty()) {
                 val sha = sha256Hex(bytes)
@@ -538,7 +542,7 @@ class ShizukuStepExecutor(
             }
         }
 
-        return buildJsonObject {
+        buildJsonObject {
             put("ok", true)
             put("code", "OK")
             put("armed", controller.isArmed)
@@ -591,7 +595,7 @@ class ShizukuStepExecutor(
             activePackage = topComp.first
             activeActivity = topComp.second
         }
-        val dump = backend.dumpUiXml(0)
+        val dump = withDisplay0OverlayHidden(0) { backend.dumpUiXml(0) }
         if (!dump.ok) {
             return ShizukuUiTreeParser.ParsedUiScreen(
                 packageName = topComp?.first ?: activePackage,

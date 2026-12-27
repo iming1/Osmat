@@ -16,6 +16,7 @@ import {
 import type { OsmatProductStore } from '../types/product';
 import { formatLocalizedConnectionLabel } from '../utils/copyLabels';
 import { ensureDesktopLocalHub, isTauriDesktopHost } from '../utils/tauriHostBridge';
+import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import {
   IconAlertFence,
   IconArrowLeft,
@@ -25,6 +26,7 @@ import {
   IconSpark,
 } from './Icons';
 import { LocalIntegrationsSettingsCard } from './LocalIntegrationPromptDialog';
+import { createBoundedAbort, raceWithAbortSignal } from './runnerSidecarHelpers';
 import { SettingsModelConfigSubView } from './SettingsModelConfigSubView';
 import {
   SettingsDivider,
@@ -64,6 +66,7 @@ export function SettingsConnectionPanel({
   const isEn = locale === 'en';
 
   const [subView, setSubView] = useState<ConnSubView>(initialSubView ?? 'root');
+  const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen });
   const [gatewayDraft, setGatewayDraft] = useState<string>(store.gatewayBaseUrl);
   const [gatewayDirty, setGatewayDirty] = useState<boolean>(false);
   const [agentHubUrlDraft, setAgentHubUrlDraft] = useState<string>(store.settings.agentHubBaseUrl || '');
@@ -78,6 +81,7 @@ export function SettingsConnectionPanel({
   const prevOpenRef = useRef<boolean>(settingsOpen);
   const busyRef = useRef<boolean>(false);
   const checkingConnRef = useRef<boolean>(false);
+  const gatewayDraftRevRef = useRef<number>(0);
   const storeRef = useRef<OsmatProductStore>(store);
   storeRef.current = store;
   const pushUniqueToastRef = useRef<((msg: string) => boolean) | null>(null);
@@ -100,6 +104,7 @@ export function SettingsConnectionPanel({
     }
     if (!justOpened) return;
     setSubView('root');
+    gatewayDraftRevRef.current += 1;
     setGatewayDraft(store.gatewayBaseUrl);
     setGatewayDirty(false);
     setAgentHubUrlDraft(store.settings.agentHubBaseUrl || '');
@@ -195,12 +200,34 @@ export function SettingsConnectionPanel({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const bound = createBoundedAbort(10_000);
     try {
       const logoutUrl = resolveHubApiUrl('/v1/agenthub/logout');
-      await fetch(logoutUrl, withAndroidLoopbackAuth(logoutUrl, { method: 'POST' }));
+      const res = await fetch(
+        logoutUrl,
+        withAndroidLoopbackAuth(logoutUrl, { method: 'POST', signal: bound.ctrl.signal }),
+      );
+      const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
+        if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;
+        return null;
+      })) as { message?: string; error?: string } | null;
+      if (!res.ok) {
+        const detail =
+          (typeof data?.message === 'string' && data.message.trim()) ||
+          (typeof data?.error === 'string' && data.error.trim()) ||
+          `HTTP ${res.status}`;
+        pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
+        return;
+      }
       pushUniqueToast(isEn ? 'Signed out from AgentHub' : '已退出 AgentHub 登录');
       await store.refreshBootstrap();
+    } catch {
+      const detail = bound.isTimedOut()
+        ? (isEn ? 'request timed out' : '请求超时')
+        : (isEn ? 'network error' : '网络异常');
+      pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
     } finally {
+      bound.cleanup();
       busyRef.current = false;
       setBusy(false);
     }
@@ -211,9 +238,35 @@ export function SettingsConnectionPanel({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const startRev = gatewayDraftRevRef.current;
     try {
       await store.saveGatewayBaseUrl(gatewayDraft);
-      setGatewayDirty(false);
+      if (gatewayDraftRevRef.current === startRev) {
+        setGatewayDirty(false);
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleResetGateway = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    const startRev = gatewayDraftRevRef.current;
+    try {
+      await store.saveGatewayBaseUrl('');
+      if (gatewayDraftRevRef.current === startRev) {
+        setGatewayDraft('');
+        setGatewayDirty(false);
+      }
+    } catch {
+      pushUniqueToast(
+        isEn
+          ? 'Failed to reset local hub URL. Please try again.'
+          : '恢复自动连接失败，请重试',
+      );
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -228,7 +281,7 @@ export function SettingsConnectionPanel({
       let hubErr = '';
       if (isTauriDesktopHost() && store.connectionMode === 'browser-local') {
         const res = await ensureDesktopLocalHub();
-        if (res && !res.healthy && res.error) hubErr = res.error;
+        if (res && (!res.ok || !res.healthy) && res.error) hubErr = res.error;
       }
       await store.refreshBootstrap();
       pushUniqueToast(
@@ -246,23 +299,25 @@ export function SettingsConnectionPanel({
 
   if (subView === 'model') {
     return (
-      <SettingsModelConfigSubView
-        store={store}
-        settingsOpen={settingsOpen}
-        isEn={isEn}
-        baseId={baseId}
-        busy={busy}
-        busyRef={busyRef}
-        setBusy={setBusy}
-        pushUniqueToast={pushUniqueToast}
-        onBack={() => setSubView('root')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsModelConfigSubView
+          store={store}
+          settingsOpen={settingsOpen}
+          isEn={isEn}
+          baseId={baseId}
+          busy={busy}
+          busyRef={busyRef}
+          setBusy={setBusy}
+          pushUniqueToast={pushUniqueToast}
+          onBack={() => setSubView('root')}
+        />
+      </div>
     );
   }
 
   if (subView === 'agenthub') {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
             <IconArrowLeft size={14} />
@@ -394,7 +449,7 @@ export function SettingsConnectionPanel({
                 {isEn ? 'Sign In' : '账号登录'}
               </button>
               {store.settings.hasAgentHubAuth ? (
-                <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => void handleAgentHubLogout()}>
+                <button type="button" className="btn btn-subtle" disabled={busy} onClick={handleAgentHubLogout}>
                   {isEn ? 'Sign Out' : '退出登录'}
                 </button>
               ) : null}
@@ -410,7 +465,7 @@ export function SettingsConnectionPanel({
 
   if (subView === 'gateway') {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
             <IconArrowLeft size={14} />
@@ -433,6 +488,7 @@ export function SettingsConnectionPanel({
                   spellCheck={false}
                   value={gatewayDraft}
                   onChange={(e) => {
+                    gatewayDraftRevRef.current += 1;
                     setGatewayDraft(e.target.value);
                     setGatewayDirty(true);
                   }}
@@ -450,11 +506,8 @@ export function SettingsConnectionPanel({
                 <button
                   type="button"
                   className="btn btn-subtle"
-                  onClick={() => {
-                    setGatewayDraft('');
-                    setGatewayDirty(false);
-                    void store.saveGatewayBaseUrl('');
-                  }}
+                  disabled={busy}
+                  onClick={() => void handleResetGateway()}
                 >
                   {isEn ? 'Auto Discover' : '恢复自动连接'}
                 </button>
@@ -474,7 +527,7 @@ export function SettingsConnectionPanel({
   const gatewayHost = formatHostSummary(store.gatewayBaseUrl);
 
   return (
-    <div className="settings-pane-stack">
+    <div ref={containerRef} className="settings-pane-stack">
       <SettingsSection title={isEn ? 'Connection Health' : '服务连接状态'}>
         <div className="settings-inline-pad">
           <div className="settings-status-banner">
@@ -515,7 +568,7 @@ export function SettingsConnectionPanel({
                 : (isEn ? 'Not Set' : '未配置')
           }
           badgeTone={store.models.length > 0 ? 'ok' : 'muted'}
-          onClick={() => setSubView('model')}
+          onClick={() => { captureOpener(); setSubView('model'); }}
         />
         <SettingsDivider />
         <SettingsNavRow
@@ -530,7 +583,7 @@ export function SettingsConnectionPanel({
               : (isEn ? 'Not Set' : '未配置')
           }
           badgeTone={store.settings.hasAgentHubAuth ? 'ok' : 'muted'}
-          onClick={() => setSubView('agenthub')}
+          onClick={() => { captureOpener(); setSubView('agenthub'); }}
         />
         <SettingsDivider />
         <SettingsNavRow
@@ -538,7 +591,7 @@ export function SettingsConnectionPanel({
           title={isEn ? 'Local Hub Control Plane' : '本机控制面地址'}
           detail={gatewayHost || (isEn ? 'Automatic local discovery' : '自动发现本机或移动端服务')}
           value={gatewayHost ? (isEn ? 'Custom' : '已自定义') : (isEn ? 'Auto' : '自动发现')}
-          onClick={() => setSubView('gateway')}
+          onClick={() => { captureOpener(); setSubView('gateway'); }}
         />
       </SettingsSection>
     </div>

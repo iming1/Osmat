@@ -6,6 +6,7 @@ import {
   runEndToEndSkillClosedLoop,
   scrubSkillForSharing,
   sealSkillShareBundle,
+  sha256Hex,
   verifySealedSkillShareEnvelope,
 } from '../src/index.js';
 
@@ -186,9 +187,140 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
     expect(danglingScheme.sanitizedNotes).toBe('auth=[REDACTED_SECRET]\n保留下一行');
   });
 
+  it('redacts Authorization/X-Authorization/Proxy-Authorization headers, JSON auth keys, standalone schemes, and multi-pair Cookies with single findings', () => {
+    const basicB64 = 'dXNlcjpwYXNzMTIz+abc/def==';
+    const shortBearer = 'tok_9876';
+    const base64Bearer = 'YWJjZGVm+123/456==';
+    const shortToken = 'tok_short_987';
+    const longJwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyIn0.sig123';
+
+    const headerCases: Array<{ label: string; rawNotes: string; secret: string; expectedFindings: number }> = [
+      { label: 'Authorization Basic', rawNotes: `Authorization: Basic ${basicB64}`, secret: basicB64, expectedFindings: 1 },
+      { label: 'Authorization Token', rawNotes: `Authorization: Token ${shortToken}`, secret: shortToken, expectedFindings: 1 },
+      { label: 'Authorization short Bearer', rawNotes: `Authorization: Bearer ${shortBearer}`, secret: shortBearer, expectedFindings: 1 },
+      { label: 'Authorization Base64 Bearer', rawNotes: `Authorization: Bearer ${base64Bearer}`, secret: base64Bearer, expectedFindings: 1 },
+      { label: 'Authorization JWT Bearer emits single finding', rawNotes: `Authorization: Bearer ${longJwt}`, secret: longJwt, expectedFindings: 1 },
+      { label: 'X-Authorization Bearer', rawNotes: `X-Authorization: Bearer ${base64Bearer}`, secret: base64Bearer, expectedFindings: 1 },
+      { label: 'Proxy-Authorization Basic', rawNotes: `Proxy-Authorization: Basic ${basicB64}`, secret: basicB64, expectedFindings: 1 },
+      { label: 'JSON authorization key', rawNotes: `{"authorization": "Bearer ${shortBearer}"}`, secret: shortBearer, expectedFindings: 1 },
+      { label: 'JSON x_authorization key', rawNotes: `{"x_authorization": "Token ${shortToken}"}`, secret: shortToken, expectedFindings: 1 },
+      { label: 'JSON proxy_authorization key', rawNotes: `{"proxy_authorization": "Basic ${basicB64}"}`, secret: basicB64, expectedFindings: 1 },
+      { label: 'standalone short Bearer', rawNotes: `凭据 Bearer ${shortBearer} 结束`, secret: shortBearer, expectedFindings: 1 },
+      { label: 'standalone Base64 Bearer', rawNotes: `凭据 Bearer ${base64Bearer} 结束`, secret: base64Bearer, expectedFindings: 1 },
+      { label: 'standalone Basic Base64', rawNotes: `凭据 Basic ${basicB64} 结束`, secret: basicB64, expectedFindings: 1 },
+      { label: 'standalone Token credential', rawNotes: `凭据 Token ${shortToken} 结束`, secret: shortToken, expectedFindings: 1 },
+    ];
+
+    for (const tc of headerCases) {
+      const bundle = scrubSkillForSharing({
+        skillName: tc.label,
+        appPackage: 'com.demo.shop',
+        entryTexts: ['首页'],
+        rawNotes: tc.rawNotes,
+      });
+      expect(bundle.sanitizedNotes, tc.label).toContain('[REDACTED_SECRET]');
+      expect(bundle.sanitizedNotes, tc.label).not.toContain(tc.secret);
+      expect(JSON.stringify(bundle), tc.label).not.toContain(tc.secret);
+      expect(bundle.findings, tc.label).toHaveLength(tc.expectedFindings);
+      expect(bundle.findings.every((f) => f.originalSnippet === ''), tc.label).toBe(true);
+    }
+
+    const multiCookie = scrubSkillForSharing({
+      skillName: 'multi-pair cookie check',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: 'Cookie: a=1; sid=super_secret_sid_999; csrftoken=csrf_val_77 保留中文备注\n下一行正常内容',
+    });
+    expect(multiCookie.sanitizedNotes).toBe('Cookie=[REDACTED_SECRET] 保留中文备注\n下一行正常内容');
+    expect(multiCookie.sanitizedNotes).not.toContain('super_secret_sid_999');
+    expect(multiCookie.sanitizedNotes).not.toContain('csrf_val_77');
+    expect(multiCookie.findings).toHaveLength(1);
+
+    for (const quotedCase of [
+      {
+        label: 'first-pair quoted cookie',
+        rawNotes: 'Cookie: a="cookie_val_one_111"; sid=cookie_val_two_222; csrftoken=cookie_val_three_333 保留中文备注\n下一行正常内容',
+      },
+      {
+        label: 'middle-pair quoted cookie',
+        rawNotes: 'Cookie: a=cookie_val_one_111; sid="cookie_val_two_222"; csrftoken=cookie_val_three_333 保留中文备注\n下一行正常内容',
+      },
+    ]) {
+      const quotedCookie = scrubSkillForSharing({
+        skillName: quotedCase.label,
+        appPackage: 'com.demo.shop',
+        entryTexts: ['首页'],
+        rawNotes: quotedCase.rawNotes,
+      });
+      expect(quotedCookie.sanitizedNotes, quotedCase.label).toBe('Cookie=[REDACTED_SECRET] 保留中文备注\n下一行正常内容');
+      for (const placeholder of ['cookie_val_one_111', 'cookie_val_two_222', 'cookie_val_three_333']) {
+        expect(quotedCookie.sanitizedNotes, quotedCase.label).not.toContain(placeholder);
+        expect(JSON.stringify(quotedCookie), quotedCase.label).not.toContain(placeholder);
+      }
+      expect(quotedCookie.findings, quotedCase.label).toHaveLength(1);
+    }
+
+    const setCookie = scrubSkillForSharing({
+      skillName: 'set-cookie multi-pair check',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: 'Set-Cookie: sid=top_secret_sid_888; Path=/; HttpOnly; Secure\n保留第二行',
+    });
+    expect(setCookie.sanitizedNotes).toBe('Set-Cookie=[REDACTED_SECRET]; HttpOnly; Secure\n保留第二行');
+    expect(setCookie.sanitizedNotes).not.toContain('top_secret_sid_888');
+    expect(setCookie.findings).toHaveLength(1);
+
+    const jsonCookie = scrubSkillForSharing({
+      skillName: 'json cookie check',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: '{"cookie": "a=\\"json_val_1\\"; sid=json_secret_sid_123", "note": "保留备注"}',
+    });
+    expect(jsonCookie.sanitizedNotes).not.toContain('json_val_1');
+    expect(jsonCookie.sanitizedNotes).not.toContain('json_secret_sid_123');
+    expect(jsonCookie.sanitizedNotes).toContain('"note": "保留备注"');
+    expect(jsonCookie.findings).toHaveLength(1);
+  });
+
+  it('preserves benign Basic/Token prose, trailing remarks, and runs in linear time on crafted inputs', () => {
+    const benignNotes = 'Basic setup and Basic setup. Check Token count and Token count. Basic configuration 保留中文备注\nBearer\n保留下一行';
+    const benign = scrubSkillForSharing({
+      skillName: 'benign prose check',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: benignNotes,
+    });
+    expect(benign.sanitizedNotes).toBe(benignNotes);
+    expect(benign.findings).toHaveLength(0);
+
+    const crafted = [
+      `Cookie: ${'k=v; '.repeat(3000)}tail_note`,
+      `Cookie: ${'k="v"; '.repeat(3000)}quoted_tail_note`,
+      `${'Cookie:'.repeat(3000)} no_equals`,
+      `${'Basic aaaaaaaaaaaaaaa '.repeat(2000)}`,
+      `${'Token bbbbbbbbbbbbbbb '.repeat(2000)}`,
+      `Authorization: Bearer ${'A'.repeat(20000)}`,
+    ].join('\n');
+
+    const t0 = performance.now();
+    const res = scrubSkillForSharing({
+      skillName: 'ReDoS linear check',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: crafted,
+    });
+    const elapsed = performance.now() - t0;
+    expect(elapsed).toBeLessThan(100);
+    expect(res.sanitizedNotes).toContain('tail_note');
+    expect(res.sanitizedNotes).toContain('quoted_tail_note');
+    expect(res.sanitizedNotes).not.toContain('A'.repeat(20000));
+  });
+
   it('seals deterministic HMAC-SHA256 NIP-44 envelope and rejects wrong salt, MAC tamper, or runnable mutation', () => {
     const closedLoop = runEndToEndSkillClosedLoop({ maskPrivatePackage: true });
     const { exportEnvelope } = closedLoop;
+    expect(exportEnvelope).toBeDefined();
+    if (!exportEnvelope) throw new Error('expected exportEnvelope to be defined');
     expect(exportEnvelope.cipherSuite).toBe('osmat-nip44-sim-hmac-sha256-v1');
     expect(exportEnvelope.sealedEnvelope).toMatch(
       /^osmat\.nip44\.v1\.[0-9a-f]{24}\.[A-Za-z0-9+/=]+\.[0-9a-f]{64}$/,
@@ -229,6 +361,60 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
       bundle: { ...customSealed.bundle, sanitizedNotes: 'injected unauthenticated note' },
     };
     expect(verifySealedSkillShareEnvelope(tamperedNotes, 'owner-salt-2026')).toBe(false);
+  });
+
+  it('refuses to seal or verify high-risk bundles and omits exportEnvelope in closed-loop high-risk runs', () => {
+    const highRiskBundle = scrubSkillForSharing({
+      skillName: '高危凭据技能',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: '-----BEGIN EC PRIVATE KEY-----\nsecret-material\n-----END EC PRIVATE KEY-----',
+    });
+    expect(highRiskBundle.blockedHighRisk).toBe(true);
+    expect(() => sealSkillShareBundle(highRiskBundle, 'owner-salt-2026')).toThrow(/blockedHighRisk/i);
+
+    const lowRiskBundle = scrubSkillForSharing({
+      skillName: '常规比价技能',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: '无敏感备注',
+    });
+    for (const invalidFlag of [undefined, null, 0, 'false'] as const) {
+      const malformedBundle = { ...lowRiskBundle, blockedHighRisk: invalidFlag as never };
+      expect(() => sealSkillShareBundle(malformedBundle, 'owner-salt-2026')).toThrow(/blockedHighRisk/i);
+    }
+
+    const salt = 'owner-salt-2026';
+    const forgeSignedEnvelope = (bundle: typeof lowRiskBundle) => {
+      const canonicalJson = JSON.stringify(bundle);
+      const payloadSha256 = sha256Hex(canonicalJson);
+      const nonceHex = sha256Hex(`osmat:nip44:nonce:${salt}:${payloadSha256}`).slice(0, 24);
+      const base64Payload = Buffer.from(canonicalJson, 'utf8').toString('base64');
+      const ipad = sha256Hex(`osmat:hmac:ipad:${salt}`);
+      const opad = sha256Hex(`osmat:hmac:opad:${salt}`);
+      const macHex = sha256Hex(`${opad}|${sha256Hex(`${ipad}|osmat.nip44.v1.${nonceHex}.${base64Payload}.${payloadSha256}`)}`);
+      return {
+        bundle,
+        cipherSuite: 'osmat-nip44-sim-hmac-sha256-v1' as const,
+        sealedEnvelope: `osmat.nip44.v1.${nonceHex}.${base64Payload}.${macHex}`,
+        payloadSha256,
+      };
+    };
+
+    expect(verifySealedSkillShareEnvelope(forgeSignedEnvelope(lowRiskBundle), salt)).toBe(true);
+    expect(verifySealedSkillShareEnvelope(forgeSignedEnvelope(highRiskBundle), salt)).toBe(false);
+    for (const invalidFlag of [undefined, null, 0, 'false'] as const) {
+      const forged = forgeSignedEnvelope({ ...lowRiskBundle, blockedHighRisk: invalidFlag as never });
+      expect(verifySealedSkillShareEnvelope(forged, salt)).toBe(false);
+    }
+
+    const blockedClosedLoop = runEndToEndSkillClosedLoop({
+      rawNotes: '支付密码：123456 -----BEGIN RSA PRIVATE KEY-----',
+    });
+    expect(blockedClosedLoop.ok).toBe(false);
+    expect(blockedClosedLoop.exportEnvelope).toBeUndefined();
+    expect(blockedClosedLoop.inducedSkill).toBeDefined();
+    expect(blockedClosedLoop.replay.ok).toBe(true);
   });
 });
 

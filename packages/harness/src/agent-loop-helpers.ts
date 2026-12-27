@@ -12,7 +12,11 @@ import {
   type WireToolSchema,
   type WireUserMessage,
 } from '@osmat/protocol';
-import { ESTIMATED_TOKENS_PER_IMAGE, estimateEntryTokens, projectSessionBranch } from './pi-sovereign.js';
+import {
+  ESTIMATED_TOKENS_PER_IMAGE,
+  estimateEntryPayloadTokens,
+  projectSessionBranch,
+} from './pi-sovereign.js';
 
 export {
   CATASTROPHIC_SHELL_RE,
@@ -185,6 +189,7 @@ export function resolveEffectiveLeafId(
 }
 
 export const IMAGE_OMITTED_PLACEHOLDER = '[Image omitted: model does not support image input]';
+export const EMPTY_USER_TURN_PLACEHOLDER = '[Empty user message]';
 
 export function resolveUserTextForWire(content: string, hasImages: boolean, allowImages: boolean): string {
   return !allowImages && hasImages && content.trim().length === 0 ? IMAGE_OMITTED_PLACEHOLDER : content;
@@ -356,12 +361,18 @@ export function messagesFromProjection(
 
     // Preserve guard user nudges as well so Anthropic signed-thinking assistant turns never merge adjacently.
     if (entry.kind === 'user') {
+      const rawContent = entry.content ?? '';
       const hasImages = Boolean(entry.images && entry.images.length > 0);
-      if (!entry.content && !hasImages) continue;
+      if (!hasImages && rawContent.trim().length === 0) {
+        if (!isCountedUserTurnEntry(entry)) continue;
+        flushDanglingToolCalls();
+        seeded.push({ role: 'user', content: EMPTY_USER_TURN_PLACEHOLDER });
+        continue;
+      }
       flushDanglingToolCalls();
       seeded.push({
         role: 'user',
-        content: resolveUserTextForWire(entry.content ?? '', hasImages, allowImages),
+        content: resolveUserTextForWire(rawContent, hasImages, allowImages),
         ...(allowImages && hasImages ? { images: entry.images } : {}),
       });
       continue;
@@ -445,9 +456,7 @@ export function validateToolCallArguments(call: WireToolCall, schema?: WireToolS
   }
   const props = (schema.inputSchema.properties ?? {}) as Record<string, { type?: string; enum?: unknown[] }>;
   const required = schema.inputSchema.required ?? [];
-  const isMultiHunkEdit = call.name === 'edit_file' && Array.isArray(input.edits) && input.edits.length > 0;
   for (const key of required) {
-    if (isMultiHunkEdit && (key === 'oldText' || key === 'newText')) continue;
     const val = input[key];
     if (val === undefined || val === null) {
       return `Missing required argument "${key}" for tool "${call.name}".`;
@@ -497,6 +506,7 @@ export function validateToolCallArguments(call: WireToolCall, schema?: WireToolS
     }
   }
   if (call.name === 'edit_file') {
+    const isMultiHunkEdit = Array.isArray(input.edits) && input.edits.length > 0;
     const hasStartAnchor = typeof input.startAnchor === 'string' && input.startAnchor.trim().length > 0;
     const hasEndAnchor = typeof input.endAnchor === 'string' && input.endAnchor.trim().length > 0;
     if (hasEndAnchor && !hasStartAnchor) {
@@ -511,8 +521,13 @@ export function validateToolCallArguments(call: WireToolCall, schema?: WireToolS
           return 'Tool "edit_file" edits[] entries must each have string "oldText" and "newText".';
         }
       }
-    } else if (typeof input.oldText !== 'string' && !hasStartAnchor) {
-      return 'Tool "edit_file" requires "oldText", "startAnchor", or a non-empty "edits" array.';
+    } else {
+      if (typeof input.oldText !== 'string' && !hasStartAnchor) {
+        return 'Tool "edit_file" requires "oldText", "startAnchor", or a non-empty "edits" array.';
+      }
+      if (typeof input.newText !== 'string') {
+        return 'Missing required argument "newText" for tool "edit_file".';
+      }
     }
   }
   return null;
@@ -607,10 +622,26 @@ export function isCuttableAssistantEntry(entry: SessionTreeEntry): boolean {
   return entry.kind === 'assistant' && entry.toolStatus !== 'failed' && Boolean(entry.content || entry.toolCalls?.length);
 }
 
-function estimateCutEntryTokens(entry: SessionTreeEntry): number {
-  return typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0
-    ? entry.tokenEstimate
-    : estimateEntryTokens(entry);
+function hasAssistantThinkingOrToolPayload(entry: SessionTreeEntry): boolean {
+  return (
+    entry.kind === 'assistant' &&
+    Boolean(
+      entry.thinkingBlocks?.length ||
+      entry.thinkingSignature ||
+      entry.redactedThinking ||
+      entry.toolCalls?.length,
+    )
+  );
+}
+
+function estimateCutEntryTokens(entry: SessionTreeEntry, protocol?: WireProtocol): number {
+  const stamped = typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0 ? entry.tokenEstimate : 0;
+  if (hasAssistantThinkingOrToolPayload(entry)) {
+    const payloadTokens = estimateEntryPayloadTokens(entry, protocol);
+    if (protocol) return payloadTokens;
+    return Math.max(stamped, payloadTokens);
+  }
+  return stamped > 0 ? stamped : estimateEntryPayloadTokens(entry, protocol);
 }
 
 /**
@@ -623,6 +654,7 @@ export function findAssistantCutEntryId(
   keepExchanges = 4,
   keepRecentTokens?: number,
   activeLeafId?: string | null,
+  protocol?: WireProtocol,
 ): string | null {
   const scopedEntries = scopeEntriesForCut(entries, activeLeafId);
   if (scopedEntries.length === 0) return null;
@@ -635,7 +667,7 @@ export function findAssistantCutEntryId(
   for (let i = scopedEntries.length - 1; i >= 0; i -= 1) {
     const e = scopedEntries[i]!;
     if (isManualCompactMetaEntry(e) || e.kind === 'compaction') continue;
-    accumTokens += estimateCutEntryTokens(e);
+    accumTokens += estimateCutEntryTokens(e, protocol);
     if (isCuttableAssistantEntry(e)) {
       if (assistantCut) return assistantCut;
       keptAssistants += 1;
@@ -654,12 +686,14 @@ export function findFirstKeptEntryId(
   keepExchanges = 4,
   keepRecentTokens?: number,
   activeLeafId?: string | null,
+  protocol?: WireProtocol,
 ): string | null {
   const scopedEntries = scopeEntriesForCut(entries, activeLeafId);
   if (scopedEntries.length === 0) return null;
   let keptUsers = 0;
   let keptAssistants = 0;
   let assistantCut: string | undefined;
+  let assistantCutBeforeUser = false;
   let hasOlderAssistant = false;
   let accumTokens = 0;
   let lastUserCandidate: string | null = null;
@@ -670,11 +704,14 @@ export function findFirstKeptEntryId(
   for (let i = scopedEntries.length - 1; i >= 0; i -= 1) {
     const e = scopedEntries[i]!;
     if (isManualCompactMetaEntry(e) || e.kind === 'compaction') continue;
-    accumTokens += estimateCutEntryTokens(e);
+    accumTokens += estimateCutEntryTokens(e, protocol);
     if (isCuttableAssistantEntry(e)) {
-      if (assistantCut) hasOlderAssistant = true;
+      if (assistantCut && (!lastUserCandidate || assistantCutBeforeUser)) hasOlderAssistant = true;
       keptAssistants++;
-      if (!assistantCut && enough(keptAssistants)) assistantCut = e.id;
+      if (!assistantCut && enough(keptAssistants)) {
+        assistantCut = e.id;
+        assistantCutBeforeUser = lastUserCandidate !== null;
+      }
     }
     if (isCountedUserTurnEntry(e)) {
       if (userCutCandidate) return userCutCandidate;

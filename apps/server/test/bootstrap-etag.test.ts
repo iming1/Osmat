@@ -74,6 +74,7 @@ describe('GET /v1/product/bootstrap ETag invalidation', () => {
       skipAdbProbe: true,
       fetchImpl,
     });
+    srv.magpieLifecycle.install({ enabled: true });
     activeServers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -405,5 +406,61 @@ describe('GET /v1/product/bootstrap ETag invalidation', () => {
     } finally {
       store.close();
     }
+  });
+
+  it('includes hostCapabilities.optionalPlugins in bootstrap and invalidates ETag when Dovet enabled state changes', async () => {
+    const workspaceDir = await makeDir('osmat-etag-plugins-ws-');
+    const dataDir = await makeDir('osmat-etag-plugins-data-');
+    // Pre-seed a legacy dovet-plugin.json with enabled: true (simulating upgraded server-hub user)
+    await writeFile(
+      join(dataDir, 'dovet-plugin.json'),
+      JSON.stringify({ enabled: true, serverUrl: '', authCode: '', defaultRoom: 'osmat' }),
+      'utf8',
+    );
+
+    const fetchImpl: typeof fetch = async () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    const srv = createOsmatServer({
+      port: 0,
+      workspaceDir,
+      dataDir,
+      magpieUrl: 'http://127.0.0.1:4401',
+      skipAdbProbe: true,
+      fetchImpl,
+    });
+    activeServers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    const res1 = await fetch(`${url}/v1/product/bootstrap?summary=1&fast=1`);
+    expect(res1.status).toBe(200);
+    const etag1 = res1.headers.get('etag');
+    expect(etag1).toBeTruthy();
+    const body1 = (await res1.json()) as BootstrapPayload & {
+      hostCapabilities: { optionalPlugins?: { magpie: boolean; dovet: boolean } };
+    };
+    expect(body1.hostCapabilities.optionalPlugins).toEqual({ magpie: false, dovet: true });
+
+    // Disable Dovet via plugin config route -> bootstrap ETag must invalidate (no stale 304)
+    const patchRes = await fetch(`${url}/v1/plugins/dovet/config`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const res2 = await fetch(`${url}/v1/product/bootstrap?summary=1&fast=1`, {
+      headers: { 'If-None-Match': etag1! },
+    });
+    expect(res2.status).toBe(200);
+    const etag2 = res2.headers.get('etag');
+    expect(etag2).not.toBe(etag1);
+    const body2 = (await res2.json()) as BootstrapPayload & {
+      hostCapabilities: { optionalPlugins?: { magpie: boolean; dovet: boolean } };
+    };
+    expect(body2.hostCapabilities.optionalPlugins).toEqual({ magpie: false, dovet: false });
   });
 });

@@ -10,7 +10,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n/messages';
 import {
   prepareTestPushNotification,
+  resolveMasterNotificationChecked,
+  resolveMasterNotificationDetail,
   resolveNotificationChannelStatus,
+  resolveNotificationEnableOutcome,
   resolveNtfyInvalidUrlToast,
   resolveNtfySaveToast,
   resolveTestPushToast,
@@ -31,6 +34,7 @@ import {
 } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext, isTauriDesktopHost } from '../utils/tauriHostBridge';
+import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import {
   IconAlertFence,
   IconBell,
@@ -46,6 +50,7 @@ import {
   SettingsSwitchRow,
   registerOverlayBackHandler,
 } from './Primitives';
+import { SettingsDesktopSoundRows } from './SettingsDesktopSoundRows';
 import { SettingsFcmPushPanel } from './SettingsFcmPushPanel';
 import { SettingsKeepAliveSubPanel } from './SettingsKeepAliveSubPanel';
 import { SettingsNtfySubPanel } from './SettingsNtfySubPanel';
@@ -69,6 +74,7 @@ export function SettingsNotificationsPanel({
   const showMobileOnly = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
   const inTauriDesktop = !showMobileOnly && isTauriDesktopHost();
   const [subView, setSubView] = useState<'main' | 'keepalive' | 'ntfy' | 'fcm'>('main');
+  const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'main', settingsOpen });
   const [ntfyServerDraft, setNtfyServerDraft] = useState<string>(prefs.notifications.ntfyServer);
   const [ntfyTopicDraft, setNtfyTopicDraft] = useState<string>(prefs.notifications.ntfyTopic);
   const [ntfyTokenDraft, setNtfyTokenDraft] = useState<string>(prefs.notifications.ntfyToken);
@@ -77,7 +83,7 @@ export function SettingsNotificationsPanel({
   const busyRef = useRef<boolean>(false);
   const [permState, setPermState] = useState<NotificationPermissionState>(() => readNotificationPermissionState());
   const [batteryIgnored, setBatteryIgnored] = useState<boolean | null>(() => readBatteryOptimizationIgnored());
-  const pendingEnableFieldRef = useRef<'master' | 'notifyApprovals' | 'notifyReplies' | null>(null);
+  const pendingEnableFieldRef = useRef<'master' | 'notifyApprovals' | 'notifyReplies' | 'notifyErrors' | null>(null);
   const readHeadsUpReady = (): boolean => {
     if (typeof window === 'undefined') return true;
     const bridge = (window as unknown as { OsmatAndroidBridge?: { isAlertChannelHeadsUpReady?: () => boolean } }).OsmatAndroidBridge;
@@ -124,6 +130,7 @@ export function SettingsNotificationsPanel({
             enabled: true,
             ...(pending === 'notifyApprovals' ? { notifyApprovals: true } : {}),
             ...(pending === 'notifyReplies' ? { notifyReplies: true } : {}),
+            ...(pending === 'notifyErrors' ? { notifyErrors: true } : {}),
           },
         }));
         syncNativeAlertsEnabled(true);
@@ -203,34 +210,29 @@ export function SettingsNotificationsPanel({
     const res = await requestNotificationPermissionAction();
     const fresh = readNotificationPermissionState();
     setPermState(fresh);
-    if (res === 'granted' || fresh === 'granted') {
-      pendingEnableFieldRef.current = null;
+    const outcome = resolveNotificationEnableOutcome({
+      res,
+      fresh,
+      showMobileOnly,
+      isAndroidBridge,
+      isEn,
+      kind: 'master',
+    });
+    if (outcome.action === 'pending') {
+      pendingEnableFieldRef.current = 'master';
+      return;
+    }
+    pendingEnableFieldRef.current = null;
+    if (outcome.action === 'enable') {
       updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, enabled: true } }));
       syncNativeAlertsEnabled(true);
       if (store.connectionMode === 'server-hub') {
         void store.updateSettings({ notificationsEnabled: true });
       }
-      store.pushToast(isEn ? 'Notifications enabled' : '已开启通知');
+      if (outcome.toast) store.pushToast(outcome.toast);
       return;
     }
-    if (res === 'pending') {
-      pendingEnableFieldRef.current = 'master';
-      return;
-    }
-    pendingEnableFieldRef.current = null;
-    if (res === 'blocked') {
-      store.pushToast(
-        showMobileOnly
-          ? (isEn ? 'Notifications are blocked — allow Osmat in system settings' : '系统通知权限已关闭，请前往手机应用设置开启')
-          : (isEn ? 'Browser notifications are blocked — allow this site in your browser address bar' : '浏览器站点通知已禁用，可在地址栏权限设置中开启'),
-      );
-      return;
-    }
-    store.pushToast(
-      isEn
-        ? 'Browser notifications are unavailable here; in-app banners and ntfy push remain active'
-        : '当前环境不支持浏览器弹窗，应用内横幅与远程推送仍可正常使用',
-    );
+    store.pushToast(outcome.toast);
   };
 
   const handleOpenPermissionAction = () => {
@@ -242,7 +244,7 @@ export function SettingsNotificationsPanel({
     void handleToggleMasterNotifications(true);
   };
 
-  const handleSubNotifToggle = async (field: 'notifyApprovals' | 'notifyReplies', on: boolean) => {
+  const handleSubNotifToggle = async (field: 'notifyApprovals' | 'notifyReplies' | 'notifyErrors', on: boolean) => {
     if (!on) {
       updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, [field]: false } }));
       return;
@@ -258,21 +260,29 @@ export function SettingsNotificationsPanel({
     const res = await requestNotificationPermissionAction();
     const fresh = readNotificationPermissionState();
     setPermState(fresh);
-    if (res === 'granted' || fresh === 'granted') {
+    const outcome = resolveNotificationEnableOutcome({
+      res,
+      fresh,
+      showMobileOnly,
+      isAndroidBridge,
+      isEn,
+      kind: 'sub',
+    });
+    if (outcome.action === 'pending') {
+      pendingEnableFieldRef.current = field;
+      return;
+    }
+    pendingEnableFieldRef.current = null;
+    if (outcome.action === 'enable') {
       updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, enabled: true, [field]: true } }));
       syncNativeAlertsEnabled(true);
       if (store.connectionMode === 'server-hub') {
         void store.updateSettings({ notificationsEnabled: true });
       }
-    } else if (res === 'pending') {
-      pendingEnableFieldRef.current = field;
-    } else {
-      store.pushToast(
-        showMobileOnly
-          ? (isEn ? 'Allow system notification permission first' : '开启提醒前需要先授予系统通知权限')
-          : (isEn ? 'Allow browser notifications first or enable in-app banner below' : '请先允许浏览器通知，或仅使用下方应用内横幅提醒'),
-      );
+      if (outcome.toast) store.pushToast(outcome.toast);
+      return;
     }
+    store.pushToast(outcome.toast);
   };
 
   const resetNtfyDrafts = () => {
@@ -281,6 +291,8 @@ export function SettingsNotificationsPanel({
     setNtfyTokenDraft(prefs.notifications.ntfyToken);
     setNtfyDirty(false);
   };
+  const resetNtfyDraftsRef = useRef(resetNtfyDrafts);
+  resetNtfyDraftsRef.current = resetNtfyDrafts;
 
   useEffect(() => {
     const justOpened = settingsOpen && !prevOpenRef.current;
@@ -297,10 +309,10 @@ export function SettingsNotificationsPanel({
   useEffect(() => {
     if (!settingsOpen || subView === 'main') return;
     return registerOverlayBackHandler(() => {
-      if (subView === 'ntfy') resetNtfyDrafts();
+      if (subView === 'ntfy') resetNtfyDraftsRef.current();
       setSubView('main');
     });
-  }, [settingsOpen, subView, prefs.notifications.ntfyServer, prefs.notifications.ntfyTopic, prefs.notifications.ntfyToken]);
+  }, [settingsOpen, subView]);
 
   const handleSaveNtfy = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -408,30 +420,35 @@ export function SettingsNotificationsPanel({
 
   if (subView === 'keepalive' && showMobileOnly) {
     return (
-      <SettingsKeepAliveSubPanel
-        store={store}
-        persistentKeepAlive={persistentKeepAlive}
-        onTogglePersistentKeepAlive={handleTogglePersistentKeepAlive}
-        batteryIgnored={batteryIgnored}
-        onBack={() => setSubView('main')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsKeepAliveSubPanel
+          store={store}
+          persistentKeepAlive={persistentKeepAlive}
+          onTogglePersistentKeepAlive={handleTogglePersistentKeepAlive}
+          batteryIgnored={batteryIgnored}
+          onBack={() => setSubView('main')}
+        />
+      </div>
     );
   }
 
   if (subView === 'fcm' && showMobileOnly) {
     return (
-      <SettingsFcmPushPanel
-        store={store}
-        prefs={prefs}
-        updateUiPrefs={updateUiPrefs}
-        onBack={() => setSubView('main')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsFcmPushPanel
+          store={store}
+          prefs={prefs}
+          updateUiPrefs={updateUiPrefs}
+          onBack={() => setSubView('main')}
+        />
+      </div>
     );
   }
 
   if (subView === 'ntfy') {
     return (
-      <SettingsNtfySubPanel
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsNtfySubPanel
         baseId={baseId}
         ntfyEnabled={prefs.notifications.ntfyEnabled}
         ntfyServerDraft={ntfyServerDraft}
@@ -475,6 +492,7 @@ export function SettingsNotificationsPanel({
         onSave={handleSaveNtfy}
         onSendTest={() => void handleSendTestPush('ntfy')}
       />
+      </div>
     );
   }
 
@@ -485,50 +503,27 @@ export function SettingsNotificationsPanel({
   );
   const { masterEnabled, ntfyConfigured, ntfyActive, fcmConfigured, fcmActive } = channelStatus;
   const effectivePermState: NotificationPermissionState = inTauriDesktop ? 'granted' : permState;
-  const masterNotifChecked = masterEnabled && (inTauriDesktop || effectivePermState === 'granted');
+  const masterNotifChecked = resolveMasterNotificationChecked({
+    masterEnabled,
+    inTauriDesktop,
+    effectivePermState,
+    isAndroidBridge,
+  });
 
-  const masterNotifDetail = inTauriDesktop
-    ? (masterNotifChecked
-        ? (isEn
-            ? 'Desktop alerts are active for approvals and background task completions.'
-            : '桌面提醒已开启，等待确认或后台任务完成时自动提示。')
-        : (isEn
-            ? 'Desktop alerts are paused. Turn on to resume reminders.'
-            : '桌面提醒已暂停，打开后恢复等待审批与任务完成提醒。'))
-    : showMobileOnly
-      ? (effectivePermState === 'granted'
-          ? (masterNotifChecked
-              ? (isEn
-                  ? 'Notification permission granted — transient heads-up alerts will appear on replies & approvals.'
-                  : '已获得系统通知权限，收到回复或审批时将像微信一样弹出提醒（不常驻通知栏）。')
-              : (isEn
-                  ? 'System notifications are paused. Turn on to resume heads-up alerts.'
-                  : '系统通知已暂停，打开开关后立即恢复弹窗提醒。'))
-          : effectivePermState === 'prompt'
-            ? (isEn
-                ? 'Enabling notifications requires system permission — toggling on will request it immediately.'
-                : '开启通知需要先授予系统通知权限，打开开关将立即弹出系统授权。')
-            : effectivePermState === 'blocked'
-              ? (isEn
-                  ? 'System notification permission is disabled. Open system settings to re-enable it.'
-                  : '系统通知权限当前已关闭，请前往系统通知设置允许后即可开启。')
-              : (isEn
-                  ? 'This environment does not expose system notifications; use Firebase or ntfy remote push below.'
-                  : '当前环境不支持系统通知接口，可使用下方 Firebase 或 ntfy 远程推送。'))
-      : (effectivePermState === 'granted'
-          ? (masterNotifChecked
-              ? (isEn ? 'Browser notifications are active when this tab is in the background.' : '浏览器通知已允许，标签页切至后台时自动提醒。')
-              : (isEn ? 'Browser notifications are paused.' : '浏览器通知已暂停，打开后恢复后台提醒。'))
-          : (isEn
-              ? 'Enable browser notifications for background tabs, or rely on the in-app banner below.'
-              : '网页版开启后台弹窗需浏览器站点授权；即使未开启，下方应用内横幅仍可正常工作。'));
+  const masterNotifDetail = resolveMasterNotificationDetail({
+    inTauriDesktop,
+    showMobileOnly,
+    effectivePermState,
+    masterNotifChecked,
+    isEn,
+  });
 
   const replyDetail = showMobileOnly
     ? t.rowNotifyReplyDetail
     : (isEn ? 'Notify when a reply finishes while the window is in the background' : '窗口切至后台期间，任务完成时立即提醒');
 
   return (
-    <div className="settings-pane-stack">
+    <div ref={containerRef} className="settings-pane-stack">
       <SettingsSection title={inTauriDesktop ? (isEn ? 'Desktop Alerts' : '桌面提醒') : t.secNotifications}>
         <SettingsSwitchRow
           icon={<IconBell size={15} />}
@@ -615,11 +610,22 @@ export function SettingsNotificationsPanel({
         <SettingsDivider />
         <SettingsSwitchRow
           icon={<IconAlertFence size={15} />}
+          title={isEn ? 'Task Error Alerts' : '任务失败提醒'}
+          detail={isEn ? 'Alert when a local or remote run fails unexpectedly' : '本地或远端任务执行出错时立即提醒'}
+          checked={masterNotifChecked && prefs.notifications.notifyErrors !== false}
+          onChange={(on) => void handleSubNotifToggle('notifyErrors', on)}
+        />
+        <SettingsDivider />
+        <SettingsSwitchRow
+          icon={<IconAlertFence size={15} />}
           title={t.rowNotifyBanner}
           detail={t.rowNotifyBannerDetail}
           checked={prefs.notifications.inAppBanner}
           onChange={(on) => updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, inAppBanner: on } }))}
         />
+        {!showMobileOnly ? (
+          <SettingsDesktopSoundRows baseId={baseId} prefs={prefs} updateUiPrefs={updateUiPrefs} isEn={isEn} />
+        ) : null}
         {showMobileOnly ? (
           <>
             <SettingsDivider />
@@ -691,7 +697,7 @@ export function SettingsNotificationsPanel({
                 : (batteryIgnored === true ? (isEn ? 'Push Ready' : '不常驻 · 已放行') : (isEn ? 'Push-only' : '不常驻（推荐）'))
             }
             badgeTone="ok"
-            onClick={() => setSubView('keepalive')}
+            onClick={() => { captureOpener(); setSubView('keepalive'); }}
           />
         </SettingsSection>
       ) : null}
@@ -741,7 +747,7 @@ export function SettingsNotificationsPanel({
                   : (fcmConfigured && !masterEnabled ? (isEn ? 'Paused' : '已暂停') : (isEn ? 'Off' : '已关闭'))
               }
               badgeTone={fcmActive ? 'ok' : 'muted'}
-              onClick={() => setSubView('fcm')}
+              onClick={() => { captureOpener(); setSubView('fcm'); }}
             />
             <SettingsDivider />
           </>
@@ -760,7 +766,7 @@ export function SettingsNotificationsPanel({
               : (ntfyConfigured && !masterEnabled ? (isEn ? 'Paused' : '已暂停') : (isEn ? 'Off' : '未开启'))
           }
           badgeTone={ntfyActive ? 'ok' : 'muted'}
-          onClick={() => setSubView('ntfy')}
+          onClick={() => { captureOpener(); setSubView('ntfy'); }}
         />
       </SettingsSection>
     </div>

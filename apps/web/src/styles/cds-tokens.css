@@ -388,6 +388,18 @@ body {
 .scrollable-code-region:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: -2px; }
 
 code, pre, .mono { font-family: var(--font-mono); }
+:root[data-wrap-code="never"] :is(
+  .ah-code-pre,
+  .ah-output-pre,
+  .remote-code-block,
+  .remote-tool-output,
+  .remote-diff-del,
+  .remote-diff-add
+) {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
 strong, b { font-weight: 600; }
 .tabular { font-variant-numeric: tabular-nums lining-nums; }
 .visually-hidden:where(:not(:focus-within, :active)) {
@@ -467,6 +479,19 @@ strong, b { font-weight: 600; }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes osmat-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes osmat-skeleton-sweep { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+
+.osmat-skeleton-card {
+  border-radius: 16px;
+  border: 1px solid var(--remote-line);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  contain: paint;
+  background-image: linear-gradient(90deg, var(--cds-surface-1) 0%, var(--cds-surface-1) 36%, color-mix(in oklab, var(--cds-clay) 8%, var(--remote-surface)) 50%, var(--cds-surface-1) 64%, var(--cds-surface-1) 100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .osmat-skeleton-card { animation: osmat-skeleton-sweep 1.8s ease-in-out infinite; }
+}
 
 /* Unified progressive-enhancement <details> disclosure (relying on :root interpolate-size: allow-keywords) */
 details:is(.remote-tool, .md-details, .ah-diff-file-item, .workspace-disclosure, .compaction-checkpoint)::details-content {

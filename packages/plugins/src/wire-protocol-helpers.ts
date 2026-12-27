@@ -1,4 +1,13 @@
-import type { ModelDescriptor, WireImageAttachment } from '@osmat/protocol';
+import type {
+  ModelDescriptor,
+  ReasoningEffort,
+  WireImageAttachment,
+  WireProtocol,
+  WireThinkingBlock,
+  WireTurnResult,
+} from '@osmat/protocol';
+import { redactSecretsInErrorText } from './http-resilience.js';
+import type { ProtocolParseOutcome } from './wire-sse-parsers.js';
 
 /**
  * Isomorphic SSE frame payload recovery and Anthropic tool ID normalization helpers.
@@ -113,24 +122,112 @@ export function isAnthropicEndpointBase(endpointBase: string): boolean {
   }
 }
 
+const CREDENTIAL_HEADER_KEY_RE =
+  /(?:authorization|api[-_]?key|token|secret|cookie|password|passwd|auth|credential)/i;
+
+export function normalizeWireEndpointBase(endpointBase: string, fallback = ''): string {
+  const normalized = endpointBase
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .replace(/\/v1beta\/models$/i, '/v1beta')
+    .replace(/\/v1\/(?:models|chat\/completions|responses|messages)$/i, '/v1')
+    .replace(/\/openai\/(?:models|chat\/completions)$/i, '/openai')
+    .replace(/\/+$/, '');
+  return normalized || fallback;
+}
+
 export function isGeminiEndpointBase(endpointBase: string): boolean {
-  const clean = endpointBase.trim().toLowerCase().replace(/\/+$/, '');
+  const clean = normalizeWireEndpointBase(endpointBase).toLowerCase();
   if (isOpenAiCompatEndpointBase(clean)) return false;
   return clean.includes('generativelanguage.googleapis.com') || clean.endsWith('/v1beta');
 }
 
 /** Takes the URL as configured: native Gemini uses `/v1beta/models`, bare `/openai` serves `/models`, `/openai/v1` keeps its version. */
 export function resolveModelListUrl(endpointBase: string): string {
-  const base = endpointBase
-    .trim()
-    .replace(/[?#].*$/, '')
-    .replace(/\/+$/, '')
-    .replace(/\/v1beta\/models$/i, '/v1beta')
-    .replace(/\/v1\/(?:models|chat\/completions|responses|messages)$/i, '/v1');
+  const base = normalizeWireEndpointBase(endpointBase);
   if (isGeminiEndpointBase(base)) {
     return `${base.replace(/\/(?:v1beta|v1)$/i, '')}/v1beta/models`;
   }
   return /[^/]\/openai$/i.test(base) ? `${base}/models` : `${base.replace(/\/v1$/i, '')}/v1/models`;
+}
+
+export function collectWireSecretsToRedact(
+  apiKey?: string,
+  extraHeaders?: Record<string, string>,
+): string[] {
+  const secrets: string[] = [];
+  if (apiKey?.trim()) secrets.push(apiKey.trim());
+  if (extraHeaders) {
+    for (const [key, rawVal] of Object.entries(extraHeaders)) {
+      if (!rawVal || !CREDENTIAL_HEADER_KEY_RE.test(key)) continue;
+      const trimmed = rawVal.trim();
+      if (!trimmed) continue;
+      secrets.push(trimmed);
+      const schemeMatch = /^(?:Bearer|Basic|Token)\s+(.+)$/i.exec(trimmed);
+      if (schemeMatch?.[1]) secrets.push(schemeMatch[1].trim());
+    }
+  }
+  return secrets;
+}
+
+export function extractHttpErrorDetail(
+  rawText: string,
+  statusText: string,
+  secretsToRedact?: ReadonlyArray<string | null | undefined>,
+): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return redactSecretsInErrorText(statusText || 'Upstream request failed', secretsToRedact);
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    const errObj = parsed.error as Record<string, unknown> | string | undefined;
+    if (typeof errObj === 'string' && errObj) return redactSecretsInErrorText(errObj, secretsToRedact);
+    if (errObj && typeof errObj === 'object' && !Array.isArray(errObj)) {
+      const formatted = formatStructuredWireError(errObj);
+      if (formatted) return redactSecretsInErrorText(formatted, secretsToRedact);
+    }
+    if (typeof parsed.message === 'string' && parsed.message) {
+      return redactSecretsInErrorText(formatStructuredWireError(parsed), secretsToRedact);
+    }
+  } catch {
+    // Use plain text slice below
+  }
+  return redactSecretsInErrorText(trimmed, secretsToRedact).slice(0, 400);
+}
+
+export function buildWireErrorTurnResult(params: {
+  protocol: WireProtocol;
+  resolvedModel: string;
+  resolvedProvider: string;
+  errorMessage: string;
+  ttftMs?: number;
+  partialOutcome?: ProtocolParseOutcome;
+  streamInterrupted?: boolean;
+}): WireTurnResult {
+  const partial = params.partialOutcome;
+  return {
+    ok: false,
+    protocolUsed: params.protocol,
+    stopReason: 'error',
+    text: partial?.text ?? '',
+    thinking: partial?.thinking ?? '',
+    ...(partial?.thinkingSignature ? { thinkingSignature: partial.thinkingSignature } : {}),
+    ...(partial?.redactedThinking ? { redactedThinking: partial.redactedThinking } : {}),
+    ...(partial?.thinkingBlocks ? { thinkingBlocks: partial.thinkingBlocks } : {}),
+    toolCalls: partial?.toolCalls ?? [],
+    resolvedModel: params.resolvedModel,
+    resolvedProvider: params.resolvedProvider,
+    ttftMs: params.ttftMs ?? 0,
+    usage: partial?.usage ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reported: false,
+    },
+    errorMessage: params.errorMessage,
+    ...(params.streamInterrupted ? { streamInterrupted: true } : {}),
+  };
 }
 
 export function supportsOpenAiReasoningContentField(
@@ -249,4 +346,278 @@ export function attachAnthropicUserCacheBreakpoint(blocks: Array<Record<string, 
     return true;
   }
   return false;
+}
+
+function readWireErrorToken(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+/**
+ * Combines structured provider `error.code` or `error.type` with `error.message`
+ * without duplicating codes already present in the message text.
+ */
+export function formatStructuredWireError(
+  errorObj: Record<string, unknown> | undefined,
+  fallbackMessage?: string,
+): string {
+  const rawMessage = typeof errorObj?.message === 'string' && errorObj.message.trim().length > 0
+    ? errorObj.message.trim()
+    : (fallbackMessage ?? '').trim();
+  const tag = readWireErrorToken(errorObj?.code) || readWireErrorToken(errorObj?.type);
+  if (!tag) return rawMessage;
+  if (!rawMessage) return tag;
+  if (rawMessage.toLowerCase().includes(tag.toLowerCase())) return rawMessage;
+  return `${tag}: ${rawMessage}`;
+}
+
+function normalizeWireGatewayOrigin(
+  endpointBase: string | undefined,
+  defaultEndpointBase = '',
+): string | undefined {
+  const raw = (endpointBase ?? '').trim() || defaultEndpointBase.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.origin || parsed.origin === 'null') return undefined;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveSupportedReasoningDetailsOrigin(
+  endpointBase: string,
+  defaultEndpointBase: string,
+): string | undefined {
+  if (isOpenAiCompatEndpointBase(endpointBase) || isGeminiEndpointBase(endpointBase)) return undefined;
+  const origin = normalizeWireGatewayOrigin(endpointBase, defaultEndpointBase);
+  if (!origin) return undefined;
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) {
+      return origin;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function selectOpenAiReasoningDetailsForReplay(
+  thinkingBlocks: readonly WireThinkingBlock[] | undefined,
+  endpointBase: string,
+  defaultEndpointBase: string,
+): Array<Record<string, unknown>> | undefined {
+  if (!thinkingBlocks || thinkingBlocks.length === 0) return undefined;
+  const targetOrigin = resolveSupportedReasoningDetailsOrigin(endpointBase, defaultEndpointBase);
+  if (!targetOrigin) return undefined;
+  const details: Array<Record<string, unknown>> = [];
+  for (const block of thinkingBlocks) {
+    if (!block.reasoningDetail) continue;
+    const sourceOrigin = normalizeWireGatewayOrigin(block.reasoningDetailOrigin);
+    if (!sourceOrigin || sourceOrigin !== targetOrigin) continue;
+    details.push({ ...block.reasoningDetail });
+  }
+  return details.length > 0 ? details : undefined;
+}
+
+export interface FinalizedOpenRouterReasoning {
+  thinkingBlocks: WireThinkingBlock[];
+  thinkingSignature?: string;
+  redactedThinking?: string;
+}
+
+export interface OpenRouterReasoningDetailsAccumulator {
+  push(items: readonly unknown[]): string;
+  finalize(): FinalizedOpenRouterReasoning | undefined;
+}
+
+/**
+ * Accumulates OpenRouter `delta.reasoning_details` (`reasoning.summary`,
+ * `reasoning.text`, `reasoning.encrypted`) across SSE chunks into ordered
+ * `WireThinkingBlock` entries while returning incremental visible thinking text.
+ */
+export function createOpenRouterReasoningDetailsAccumulator(
+  sourceEndpointBase?: string,
+): OpenRouterReasoningDetailsAccumulator {
+  const sourceOrigin = normalizeWireGatewayOrigin(sourceEndpointBase);
+  interface Slot {
+    index: number;
+    seq: number;
+    type: string;
+    id?: string;
+    detail: Record<string, unknown>;
+  }
+  const slots = new Map<string, Slot>();
+  let nextSeq = 0;
+
+  return {
+    push(items: readonly unknown[]): string {
+      let deltaText = '';
+      for (const rawItem of items) {
+        const item = asPlainObject(rawItem);
+        const type = typeof item?.type === 'string' ? item.type.trim() : '';
+        if (!item || !type) continue;
+        if (type !== 'reasoning.summary' && type !== 'reasoning.text' && type !== 'reasoning.encrypted') {
+          continue;
+        }
+        const index = typeof item.index === 'number' && Number.isFinite(item.index) ? item.index : undefined;
+        const id = typeof item.id === 'string' && item.id.length > 0 ? item.id : undefined;
+
+        let slot: Slot | undefined;
+        if (id) {
+          slot = slots.get(`${type}:id:${id}`);
+        }
+        if (!slot && index !== undefined) {
+          const byIdx = slots.get(`${type}:idx:${index}`);
+          if (byIdx && (!id || !byIdx.id || byIdx.id === id)) slot = byIdx;
+        }
+        if (!slot && index === undefined && !id && type !== 'reasoning.encrypted') {
+          slot = slots.get(`${type}:idx:0`);
+        }
+
+        if (!slot) {
+          const seq = nextSeq++;
+          const slotIndex = index ?? (type === 'reasoning.encrypted' ? seq : 0);
+          const key = id
+            ? `${type}:id:${id}`
+            : index !== undefined || type !== 'reasoning.encrypted'
+              ? `${type}:idx:${slotIndex}`
+              : `${type}:seq:${seq}`;
+          slot = { index: slotIndex, seq, type, id, detail: { type } };
+          slots.set(key, slot);
+          if (id && index !== undefined && !slots.has(`${type}:idx:${index}`)) {
+            slots.set(`${type}:idx:${index}`, slot);
+          }
+        } else if (id && !slot.id) {
+          slot.id = id;
+          slots.set(`${type}:id:${id}`, slot);
+        }
+
+        for (const [k, v] of Object.entries(item)) {
+          if (k === 'text' || k === 'summary' || k === 'data' || k === 'signature') continue;
+          if (v !== undefined && v !== null) slot.detail[k] = v;
+        }
+
+        if (type === 'reasoning.text') {
+          if (typeof item.text === 'string' && item.text.length > 0) {
+            slot.detail.text = (typeof slot.detail.text === 'string' ? slot.detail.text : '') + item.text;
+            deltaText += item.text;
+          }
+          if (typeof item.signature === 'string' && item.signature.length > 0) {
+            const prev = typeof slot.detail.signature === 'string' ? slot.detail.signature : '';
+            if (prev !== item.signature) slot.detail.signature = prev + item.signature;
+          }
+        } else if (type === 'reasoning.summary') {
+          if (typeof item.summary === 'string' && item.summary.length > 0) {
+            slot.detail.summary = (typeof slot.detail.summary === 'string' ? slot.detail.summary : '') + item.summary;
+            deltaText += item.summary;
+          }
+        } else if (type === 'reasoning.encrypted') {
+          if (typeof item.data === 'string' && item.data.length > 0) {
+            const prev = typeof slot.detail.data === 'string' ? slot.detail.data : '';
+            if (prev !== item.data) slot.detail.data = prev + item.data;
+          }
+        }
+      }
+      return deltaText;
+    },
+
+    finalize(): FinalizedOpenRouterReasoning | undefined {
+      if (slots.size === 0) return undefined;
+      const unique = Array.from(new Set(slots.values())).sort((a, b) => (a.index - b.index) || (a.seq - b.seq));
+      const thinkingBlocks: WireThinkingBlock[] = [];
+      let thinkingSignature: string | undefined;
+      let redactedThinking: string | undefined;
+      const originField = sourceOrigin ? { reasoningDetailOrigin: sourceOrigin } : {};
+
+      for (const slot of unique) {
+        const detail = { ...slot.detail };
+        if (slot.type === 'reasoning.encrypted') {
+          const data = typeof detail.data === 'string' ? detail.data : '';
+          if (data) redactedThinking = data;
+          thinkingBlocks.push({ type: 'redacted_thinking', data, reasoningDetail: detail, ...originField });
+        } else if (slot.type === 'reasoning.text') {
+          const thinking = typeof detail.text === 'string' ? detail.text : '';
+          const signature = typeof detail.signature === 'string' && detail.signature.length > 0
+            ? detail.signature
+            : undefined;
+          if (signature && !thinkingSignature) thinkingSignature = signature;
+          thinkingBlocks.push({
+            type: 'thinking',
+            thinking,
+            ...(signature ? { signature } : {}),
+            reasoningDetail: detail,
+            ...originField,
+          });
+        } else {
+          const thinking = typeof detail.summary === 'string' ? detail.summary : '';
+          thinkingBlocks.push({ type: 'thinking', thinking, reasoningDetail: detail, ...originField });
+        }
+      }
+
+      return {
+        thinkingBlocks,
+        ...(thinkingSignature ? { thinkingSignature } : {}),
+        ...(redactedThinking ? { redactedThinking } : {}),
+      };
+    },
+  };
+}
+
+export type ThinkingBudgetProtocol = 'anthropic-messages' | 'gemini-generate-content';
+
+/**
+ * Maps `ReasoningEffort` monotonically to a thinking token budget for Anthropic
+ * and Gemini wire requests, preserving tiers above `xhigh` (`16384`) at `32768`.
+ */
+export function resolveThinkingBudgetTokens(
+  effort: ReasoningEffort | undefined,
+  protocol: ThinkingBudgetProtocol,
+): number {
+  switch (effort) {
+    case 'minimal':
+      return protocol === 'gemini-generate-content' ? 512 : 1024;
+    case 'low':
+      return protocol === 'gemini-generate-content' ? 1024 : 2048;
+    case 'medium':
+      return 4096;
+    case 'high':
+      return 8192;
+    case 'xhigh':
+      return 16384;
+    case 'max':
+    case 'ultra':
+    case 'persistent':
+      return 32768;
+    case 'none':
+    case undefined:
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Returns `true` when the formatted Anthropic `messages` list ends with a `user`
+ * message containing a `tool_result` block whose immediately preceding `assistant`
+ * message does not start with a `thinking` or `redacted_thinking` block.
+ * Fresh `user` turns without `tool_result` blocks return `false` so extended
+ * thinking remains enabled after older unsigned turns.
+ */
+export function hasUnsignedAnthropicToolContinuation(
+  messages: ReadonlyArray<Record<string, unknown>>,
+): boolean {
+  if (messages.length < 2) return false;
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user' || !Array.isArray(last.content)) return false;
+  const hasToolResult = last.content.some((block) => asPlainObject(block)?.type === 'tool_result');
+  if (!hasToolResult) return false;
+  const prev = messages[messages.length - 2];
+  if (!prev || prev.role !== 'assistant') return false;
+  if (!Array.isArray(prev.content) || prev.content.length === 0) return true;
+  const firstType = asPlainObject(prev.content[0])?.type;
+  return firstType !== 'thinking' && firstType !== 'redacted_thinking';
 }

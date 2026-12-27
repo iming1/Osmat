@@ -93,6 +93,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
+      - name: Set up Node.js 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+
       - name: Set up JDK 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -109,11 +115,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Run Android JVM unit tests
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build workspace packages and web assets
+        run: npm run build:packages && npm --workspace @osmat/web run build
+
+      - name: Run Android JVM tests, assemble arm64Debug APK, and lint
         working-directory: apps/android-edge
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:testArm64DebugUnitTest --no-daemon
+          ./gradlew :app:testArm64DebugUnitTest :app:assembleArm64Debug :app:lintArm64Debug --no-daemon
+
+      - name: Upload Android lint reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-lint-reports
+          path: apps/android-edge/app/build/reports/lint-results-arm64Debug.*
+          if-no-files-found: ignore
+          retention-days: 7
 
   test-desktop-rust:
     name: Test Desktop Rust (Windows)
@@ -196,7 +217,15 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          AGENTHUB_PLUGINS_DIR: ${{ runner.temp }}\agenthub-test-plugins
+          AGENTHUB_PLUGIN_REGISTRY_URL: ''
+          AGENTHUB_ALLOWED_PLUGIN_REGISTRIES: ''
+          AGENTHUB_ALLOW_INSECURE_PLUGIN_REGISTRY: ''
+          AGENTHUB_ALLOW_NATIVE_PLUGINS: ''
+          RUST_TEST_THREADS: '1'
         run: |
+          New-Item -ItemType Directory -Force -Path $env:AGENTHUB_PLUGINS_DIR | Out-Null
+          $env:NODE_BINARY = (Get-Command node).Source
           $log = Join-Path $env:RUNNER_TEMP 'test-rust.log'
           npm run test:rust 2>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE

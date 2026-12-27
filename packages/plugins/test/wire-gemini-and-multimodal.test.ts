@@ -593,7 +593,7 @@ describe('@osmat/plugins Gemini thoughtSignature, multimodal batching & Anthropi
       endpointBase: 'https://api.anthropic.com',
       apiKey: 'k',
       sessionId: 's_anth_empty',
-      model: { ...CLAUDE_MODEL, maxOutputTokens: 16_384 },
+      model: { ...CLAUDE_MODEL, maxOutputTokens: 16_384, supportedEfforts: ['minimal', 'low', 'medium', 'high'] },
       effort: 'minimal',
       systemBlocks: [],
       tools: [],

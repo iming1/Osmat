@@ -4,8 +4,9 @@
 use crate::desktop_actions::{
     desktop_notification_click_script, store_pending_notification_target, DesktopNotificationTarget,
 };
-use crate::open_or_focus_main_window;
-use crate::tray_and_selftest::wake_workbench_and_hub;
+use crate::tray_and_selftest::{
+    open_or_focus_main_window_with_feedback, wake_workbench_and_hub_with_script,
+};
 use serde::Deserialize;
 use std::env;
 use std::ffi::c_void;
@@ -14,7 +15,7 @@ use std::sync::mpsc;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use windows::core::{implement, IUnknown, Interface, Ref, BOOL, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CLASS_E_NOAGGREGATION, E_POINTER};
 use windows::Win32::System::Com::{
@@ -244,22 +245,28 @@ pub(crate) fn spawn_initial_workbench_open(app: AppHandle, toast_activated: bool
         if !toast_activated
             || !cold_start_signal().wait_until_handled(COLD_START_ACTIVATION_TIMEOUT)
         {
-            let _ = open_or_focus_main_window(&app, true);
+            open_or_focus_main_window_with_feedback(&app, true, None);
         }
     });
 }
 
+fn resolve_toast_activation(
+    invoked_args: Option<&str>,
+) -> Option<(DesktopNotificationTarget, Option<String>)> {
+    let target = invoked_args.and_then(decode_launch_payload)?;
+    let script = desktop_notification_click_script(&target);
+    Some((target, script))
+}
+
 fn dispatch_toast_activation(app: &AppHandle, invoked_args: Option<&str>) {
     cold_start_signal().mark_activated();
-    if let Some(target) = invoked_args.and_then(decode_launch_payload) {
-        store_pending_notification_target(target.clone());
-        if let Some(win) = app.get_webview_window("main") {
-            if let Some(script) = desktop_notification_click_script(&target) {
-                let _ = win.eval(&script);
-            }
-        }
-    }
-    wake_workbench_and_hub(app.clone());
+    let eval_script = if let Some((target, script)) = resolve_toast_activation(invoked_args) {
+        store_pending_notification_target(target);
+        script
+    } else {
+        None
+    };
+    wake_workbench_and_hub_with_script(app.clone(), eval_script);
 }
 
 #[implement(INotificationActivationCallback)]
@@ -567,5 +574,38 @@ mod tests {
         let cancelled_signal = ColdStartActivationSignal::new();
         cancelled_signal.cancel();
         assert!(cancelled_signal.wait_until_handled(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn resolve_toast_activation_and_lifecycle_gate_preserve_target_across_teardown() {
+        use crate::window_lifecycle::WindowRevealMachine;
+
+        assert_eq!(resolve_toast_activation(None), None);
+        assert_eq!(resolve_toast_activation(Some("not-json")), None);
+
+        let payload = r#"{"sessionId":"ah:r1::s1","runnerId":"r1","questionId":"q-7"}"#;
+        let (target, script) =
+            resolve_toast_activation(Some(payload)).expect("valid toast payload");
+        assert_eq!(target.session_id.as_deref(), Some("ah:r1::s1"));
+        assert_eq!(target.runner_id.as_deref(), Some("r1"));
+        assert_eq!(target.question_id.as_deref(), Some("q-7"));
+        assert!(script
+            .as_deref()
+            .is_some_and(|s| s.contains("osmat-desktop-notification-click")));
+
+        // During close-to-tray teardown or newly recreated Cloaked window, live eval is suppressed
+        // so the stored target remains available for the replacement window to consume on mount.
+        let mut machine = WindowRevealMachine::new();
+        let gen1 = machine.begin_window_create(true);
+        assert!(machine.claim_initial_reveal(Some(gen1)).is_some());
+        assert!(machine.can_eval_live_toast());
+        assert_eq!(machine.try_schedule_release(), Some(gen1));
+        assert!(!machine.can_eval_live_toast());
+        assert!(machine.begin_release_window(Some(gen1)).is_some());
+        assert!(!machine.can_eval_live_toast());
+        let gen2 = machine.begin_window_create(true);
+        assert!(!machine.can_eval_live_toast());
+        assert!(machine.claim_initial_reveal(Some(gen2)).is_some());
+        assert!(machine.can_eval_live_toast());
     }
 }
