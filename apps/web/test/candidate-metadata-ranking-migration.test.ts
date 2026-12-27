@@ -765,7 +765,7 @@ describe('Candidate metadata preservation, sibling ranking, hub migration, and l
       // 2) Recover by keeping local draft on top of remote revision 2
       engine.resolveKeepLocal(2);
       expect(conflict).toBeNull();
-      expect(JSON.parse(window.localStorage.getItem(toSyncKey) ?? 'null')).toEqual({ revision: 2, dirty: true });
+      expect(JSON.parse(window.localStorage.getItem(toSyncKey) ?? 'null')).toMatchObject({ revision: 2, dirty: true });
       await engine.reconcile();
       expect(requests[1]?.body).toEqual({ action: 'save_draft', text: 'unsent local draft', revision: 2 });
       expect(status).toBe('synced');

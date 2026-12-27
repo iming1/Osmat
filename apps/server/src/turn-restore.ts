@@ -16,7 +16,7 @@ import type {
   TurnRestoreMode,
   TurnRestoreResponse,
 } from '@osmat/protocol';
-import { projectActiveBranchEntries } from '@osmat/protocol';
+import { projectActiveBranchEntries, resolveBranchParentIdForEntry } from '@osmat/protocol';
 import type { PersistedCheckpointRecord } from './product-store-io.js';
 import { getOrCreateWorkspaceOps } from './routes-product-runtime.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
@@ -62,7 +62,7 @@ export function resolveTurnRestoreTarget(
   if (branchIdx !== -1) {
     const targetEntry = activeBranch[branchIdx]!;
     const isUserTurn = targetEntry.kind === 'user';
-    const targetLeafId = isUserTurn ? (targetEntry.parentId ?? null) : targetEntry.id;
+    const targetLeafId = isUserTurn ? resolveBranchParentIdForEntry(session.entries, targetEntry.id, session.activeLeafId) : targetEntry.id;
     const startIdx = isUserTurn ? branchIdx : branchIdx + 1;
     const affectedEntryIds = new Set<string>();
     for (let i = startIdx; i < activeBranch.length; i += 1) {
@@ -74,7 +74,7 @@ export function resolveTurnRestoreTarget(
   const targetEntry = session.entries.find((e) => e.id === cleanTurnId);
   if (!targetEntry) return null;
   const isUserTurn = targetEntry.kind === 'user';
-  const targetLeafId = isUserTurn ? (targetEntry.parentId ?? null) : targetEntry.id;
+  const targetLeafId = isUserTurn ? resolveBranchParentIdForEntry(session.entries, targetEntry.id, session.activeLeafId) : targetEntry.id;
   const affectedEntryIds = new Set<string>();
   if (isUserTurn) affectedEntryIds.add(targetEntry.id);
   const childrenByParent = new Map<string, string[]>();
