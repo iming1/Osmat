@@ -8,6 +8,7 @@ import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState
 import type { MagpieSessionRouteResponse } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { buildSiblingBranchIndex, getSessionActiveBranchEntries, type BranchSiblingInfo } from '../state/productSessionTree';
+import { buildCachedNativeTurns, createNativeTurnCache, type NativeTurnCache } from '../lib/nativeTurnCache';
 import { hasNativePromptSuggestion } from '../lib/promptSuggestion';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -15,7 +16,6 @@ import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { countChatFindMatches } from '../utils/chatFindMatch';
 import { EMPTY_NATIVE_WINDOW_PIN, resolveStableHistoryStart, type NativeWindowPinState } from '../utils/chatViewportAnchors';
-import { groupVisibleIntoTurns } from '../utils/chatViewportStage';
 import { readHistoryStart } from '../utils/experienceContinuity';
 import { useBranchPagerFocusRestore } from '../utils/readingControlFocus';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
@@ -126,18 +126,37 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     return next;
   }, [entries, isStreamingSession, mergeAdjacentTools]);
   const modelById = useMemo(() => new Map(store.models.map((m) => [m.id, m])), [store.models]);
+  const prevVisibleToolGroupsRef = useRef<Map<string, Extract<TimelineBlock, { kind: 'tool_group' }>>>(new Map());
   const visibleBlocks = useMemo(() => {
-    return blocks.flatMap((b): TimelineBlock[] => {
-      if (b.kind !== 'tool_group') return [b];
+    const prevGroups = prevVisibleToolGroupsRef.current;
+    const nextGroups = new Map<string, Extract<TimelineBlock, { kind: 'tool_group' }>>();
+    const next: TimelineBlock[] = [];
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i]!;
+      if (b.kind !== 'tool_group') {
+        next.push(b);
+        continue;
+      }
       const nextItems = showToolActivity || b.items.length === 0 ? b.items : EMPTY_TOOL_ITEMS;
       const nextThinking = showReasoning || !b.thinkingSegments || b.thinkingSegments.length === 0
         ? b.thinkingSegments
         : EMPTY_THINKING_SEGMENTS;
       const hasThinking = Boolean(nextThinking && nextThinking.length > 0);
-      if (nextItems.length === 0 && !hasThinking) return [];
-      if (nextItems === b.items && nextThinking === b.thinkingSegments) return [b];
-      return [{ ...b, items: nextItems, thinkingSegments: nextThinking }];
-    });
+      if (nextItems.length === 0 && !hasThinking) continue;
+      if (nextItems === b.items && nextThinking === b.thinkingSegments) {
+        next.push(b);
+        nextGroups.set(b.id, b);
+        continue;
+      }
+      const prev = prevGroups.get(b.id);
+      const filtered = prev && prev.items === nextItems && prev.thinkingSegments === nextThinking
+        ? prev
+        : { ...b, items: nextItems, thinkingSegments: nextThinking };
+      next.push(filtered);
+      nextGroups.set(b.id, filtered);
+    }
+    prevVisibleToolGroupsRef.current = nextGroups;
+    return next;
   }, [blocks, showReasoning, showToolActivity]);
 
   const rawFindQuery = store.findInChatOpen ? store.findInChatQuery.trim() : '';
@@ -202,8 +221,12 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   });
   windowPinRef.current = resolvedHistoryWindow.nextPinState;
   const hiddenEarlierCount = resolvedHistoryWindow.hiddenEarlierCount;
-  const { turns } = useMemo(
-    () => groupVisibleIntoTurns(visibleBlocks, hiddenEarlierCount, (block) => block.kind === 'entry' && block.entry.kind === 'user'),
+  const nativeTurnCacheRef = useRef<NativeTurnCache | null>(null);
+  if (!nativeTurnCacheRef.current) {
+    nativeTurnCacheRef.current = createNativeTurnCache();
+  }
+  const turns = useMemo(
+    () => buildCachedNativeTurns(nativeTurnCacheRef.current!, visibleBlocks, hiddenEarlierCount),
     [visibleBlocks, hiddenEarlierCount],
   );
 

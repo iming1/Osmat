@@ -102,7 +102,7 @@ export function buildSiblingBranchIndex(
 ): Map<string, BranchSiblingInfo> {
   const index = new Map<string, BranchSiblingInfo>();
   if (entries.length < 2 || (!entries.some(entry => entry.parentId) && entries.some(entry => entry.kind !== 'user'))) {
-    return index;
+    return previousIndex instanceof Map && previousIndex.size === 0 ? previousIndex : index;
   }
   const lastChild = new Map<string, string>();
   const groups = new Map<string, string[]>();
@@ -140,6 +140,16 @@ export function buildSiblingBranchIndex(
       const prevInfo = previousIndex?.get(entryId);
       index.set(entryId, prevInfo && sameBranchSiblingInfo(prevInfo, nextInfo) ? prevInfo : nextInfo);
     });
+  }
+  if (previousIndex instanceof Map && previousIndex.size === index.size) {
+    let unchanged = true;
+    for (const [entryId, info] of index) {
+      if (previousIndex.get(entryId) !== info) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return previousIndex;
   }
   return index;
 }
