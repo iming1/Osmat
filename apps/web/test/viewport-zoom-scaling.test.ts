@@ -25,12 +25,13 @@ import {
 import { useMobileGesturesAndViewport } from '../src/utils/useMobileGesturesAndViewport';
 import type { OsmatProductStore } from '../src/types/product';
 
-function createDomHarness(initialVvHeight = 844) {
+function createDomHarness(initialVvHeight = 844, initialLayoutHeight?: number) {
   const winListeners = new Map<string, Set<EventListener>>();
   const vvListeners = new Map<string, Set<EventListener>>();
   const cssVars = new Map<string, string>();
   const dispatchedZoomEvents: Array<{ zoom?: number }> = [];
   let vvHeight = initialVvHeight;
+  let vvOffsetTop = 0;
 
   const style = {
     zoom: '',
@@ -50,6 +51,12 @@ function createDomHarness(initialVvHeight = 844) {
     set height(next: number) {
       vvHeight = next;
     },
+    get offsetTop() {
+      return vvOffsetTop;
+    },
+    set offsetTop(next: number) {
+      vvOffsetTop = next;
+    },
     addEventListener: vi.fn((type: string, fn: EventListener) => {
       if (!vvListeners.has(type)) vvListeners.set(type, new Set());
       vvListeners.get(type)!.add(fn);
@@ -65,6 +72,7 @@ function createDomHarness(initialVvHeight = 844) {
 
   const win: Record<string, unknown> = {
     innerWidth: 390,
+    ...(initialLayoutHeight !== undefined ? { innerHeight: initialLayoutHeight } : {}),
     visualViewport,
     addEventListener: vi.fn((type: string, fn: EventListener) => {
       if (!winListeners.has(type)) winListeners.set(type, new Set());
@@ -478,5 +486,64 @@ describe('CSS zoom viewport height (--vvh) and --osmat-css-zoom scaling', () => 
     } finally {
       mo.restore();
     }
+  });
+
+  it('tracks --vv-bottom-inset independently across layout and visual viewport changes (resizes-visual, scroll pan, resizes-content, zoom)', async () => {
+    const { win, doc, cssVars, visualViewport, vvListeners } = createDomHarness(844, 844);
+    (globalThis as { window?: unknown }).window = win;
+    (globalThis as { document?: unknown }).document = doc;
+
+    useMobileGesturesAndViewport(dummyStore, true);
+    // Baseline (keyboard closed): layout=844, visual=844, offsetTop=0 -> inset omitted (0px fallback)
+    expect(cssVars.get('--vvh')).toBe('844px');
+    expect(cssVars.has('--vv-bottom-inset')).toBe(false);
+
+    // Chrome Android default `resizes-visual`: layout stays 844 while visual shrinks to 420 (offsetTop=0)
+    // Bottom sheet with max-height=0.9*420=378px and margin-bottom=424px docks at y=420 (flush above keyboard)
+    visualViewport.height = 420;
+    visualViewport.offsetTop = 0;
+    visualViewport.dispatchEvent(new Event('resize'));
+    expect(cssVars.get('--vvh')).toBe('420px');
+    expect(cssVars.get('--vv-bottom-inset')).toBe('424px');
+
+    // Visual viewport pans down (`offsetTop: 0 -> 100`) via `visualViewport.scroll` while layout stays 844
+    // Visual bottom is now 100 + 420 = 520, so bottom inset shrinks to 844 - 520 = 324px
+    visualViewport.offsetTop = 100;
+    visualViewport.dispatchEvent(new Event('scroll'));
+    expect(cssVars.get('--vvh')).toBe('420px');
+    expect(cssVars.get('--vv-bottom-inset')).toBe('324px');
+
+    // CSS zoom (125%) scales both --vvh and --vv-bottom-inset consistently
+    await syncDesktopWindowZoom(1.25);
+    expect(cssVars.get('--vvh')).toBe(`${Math.round(420 / 1.25)}px`);
+    expect(cssVars.get('--vv-bottom-inset')).toBe(`${Math.round(324 / 1.25)}px`);
+    await syncDesktopWindowZoom(1);
+
+    // `resizes-content` mode: layout viewport also shrinks to 420 with offsetTop=0 -> inset clears to 0
+    win.innerHeight = 420;
+    visualViewport.offsetTop = 0;
+    (win.dispatchEvent as (e: Event) => boolean)(new Event('resize'));
+    expect(cssVars.get('--vvh')).toBe('420px');
+    expect(cssVars.has('--vv-bottom-inset')).toBe(false);
+
+    // Keyboard dismisses back to full 844x844
+    win.innerHeight = 844;
+    visualViewport.height = 844;
+    visualViewport.offsetTop = 0;
+    visualViewport.dispatchEvent(new Event('resize'));
+    expect(cssVars.get('--vvh')).toBe('844px');
+    expect(cssVars.has('--vv-bottom-inset')).toBe(false);
+
+    // Unmount removes visualViewport scroll/resize listeners and clears both variables
+    visualViewport.height = 420;
+    visualViewport.dispatchEvent(new Event('resize'));
+    expect(cssVars.get('--vv-bottom-inset')).toBe('424px');
+    while (effectCleanups.length > 0) {
+      effectCleanups.pop()?.();
+    }
+    expect(vvListeners.get('resize')?.size ?? 0).toBe(0);
+    expect(vvListeners.get('scroll')?.size ?? 0).toBe(0);
+    expect(cssVars.has('--vvh')).toBe(false);
+    expect(cssVars.has('--vv-bottom-inset')).toBe(false);
   });
 });

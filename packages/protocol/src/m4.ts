@@ -59,7 +59,7 @@ export interface SkillPipelineClosedLoopResult {
   ok: boolean;
   inducedSkill: InducedMobileSkill;
   replay: CrossResolutionReplayReport;
-  exportEnvelope: SealedSkillShareEnvelope;
+  exportEnvelope?: SealedSkillShareEnvelope;
 }
 
 export interface ClosedLoopRequestInput {
