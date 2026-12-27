@@ -239,6 +239,7 @@
 
 - 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
 - 修复欢迎页经 `openedEarly` 发起首条远端会话且首次派发失败时，`newHubId` 与 `local:welcome` 同时残留消息草稿、引用和图片附件的问题：在 `useAgentHubActions` 的 `openedEarly` 分支完成乐观提示词插入与目标会话打开后立即触发一次 `onPromptDispatched` 清理欢迎页输入并避免成功路径重复调用，非 `openedEarly` 分支保持仅在派发成功后清理。
+- QuickJS `codemode` 的 `write_file`/`edit_file` 统一回传已落库检查点并经 Harness 循环推送脱敏 `checkpoint_created` SSE 事件，公开 `/v1/codemode/run-custom` 响应移除内部 `checkpoints` 快照字段，同时对齐直连工具的 8 MiB 体积上限与非 `ENOENT` 预读保护，避免回滚误删已有文件。
 - 修复本机 Runner 合并云端会话与发现候选时的字段优先级：更新的候选显式返回 `subagents: []` 时清除旧云端子代理列表（省略字段仍保留兜底），远程会话合并按新鲜度与非 `[附件...]` 占位偏好选择 `binding.title`。
 - 切往远端会话时同步取消在途本地跨会话搜索跳转，并在 `jumpToMessage` 拦截 `content-visibility: hidden` 隐藏态下的 0 尺寸节点，避免后台分支错切、锁死 `scrollTop = 0` 及返回后高亮目标残留（#949）。
 - 修复原生输入框图片缩略图条（`ComposerImageTray`）与图片预览灯箱（`RemoteMessageImages`）在删除前序附件时丢失稳定标识的问题：透传附件 `id` 与 `name` 以保持缩略图 React `key` 稳定，灯箱按图片 `id` 锚定当前预览项（删除当前预览图时干净关闭，无 `id` 的历史消息图片保留边界下标回退）。
