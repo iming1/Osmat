@@ -329,6 +329,7 @@ class AndroidRunRegistry(
                                 put("sessionId", entry.sessionId)
                                 put("turn", 0)
                                 put("code", "RUN_ABORTED")
+                                put("aborted", true)
                                 put("message", msg)
                                 put("error", msg)
                             }.toString(),
