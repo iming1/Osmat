@@ -17,19 +17,27 @@ internal object OnDeviceCompactionSupport {
     private const val FOLD_TOOL_RESULT_CHAR_THRESHOLD = 240
     private const val FAILED_TOOL_FOLD_HEAD_CHARS = 120
     private const val FAILED_TOOL_FOLD_TAIL_CHARS = 120
+    private const val FOLD_FOCUS_MAX_CHARS = 140
+    private const val FOLDED_TOOL_RESULT_PREFIX = "[Folded "
     private const val CHECKPOINT_HEADER = "[Context Checkpoint Summary]\n"
     const val PC_SESSION_CHECKPOINT_LINE_PREFIX = "pc_control read_session: "
 
     private fun formatFoldedToolResult(
         msg: PhoneDirectWireClient.AgentMessage.ToolResult,
         allowFailed: Boolean,
+        foldOnly: Boolean,
+        foldFocusNote: String,
     ): String? {
         val hasImages = msg.images.isNotEmpty()
         val raw = msg.content
-        if (!hasImages && raw.startsWith("[Folded ")) return null
+        if (!hasImages && raw.startsWith(FOLDED_TOOL_RESULT_PREFIX)) return null
         if (!msg.isError) {
             if (!hasImages && raw.length <= FOLD_TOOL_RESULT_CHAR_THRESHOLD) return null
-            return "[Folded ${msg.toolName}, ${raw.length} chars]"
+            return if (foldOnly && foldFocusNote.isNotEmpty()) {
+                "[Folded ${msg.toolName}, ${raw.length} chars: $foldFocusNote]"
+            } else {
+                "[Folded ${msg.toolName}, ${raw.length} chars]"
+            }
         }
         if (!allowFailed) return null
         if (raw.length > FAILED_TOOL_FOLD_HEAD_CHARS + FAILED_TOOL_FOLD_TAIL_CHARS) {
@@ -82,15 +90,19 @@ internal object OnDeviceCompactionSupport {
         overflowRecovery: Boolean = false,
     ): StagedCompaction {
         val tokensBefore = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, messages, protocol)
-        val previous = (messages.firstOrNull() as? PhoneDirectWireClient.AgentMessage.User)?.checkpointSummary
-        val history = if (previous == null) messages else messages.drop(1)
+        val foldOnly = !aggressive
+        val trimmedFocus = focus.trim()
+        val foldFocusNote = trimmedFocus.take(FOLD_FOCUS_MAX_CHARS)
+        val priorCheckpoint = (messages.firstOrNull() as? PhoneDirectWireClient.AgentMessage.User)
+            ?.takeIf { it.checkpointSummary != null }
+        val previous = priorCheckpoint?.checkpointSummary
+        val history = if (priorCheckpoint == null) messages else messages.drop(1)
         val users = history.indices.filter { history[it] is PhoneDirectWireClient.AgentMessage.User }
         val assistants = history.indices.filter { history[it] is PhoneDirectWireClient.AgentMessage.Assistant }
         val latest = assistants.lastOrNull()
         val lastBatch = latest?.let { history[it] as PhoneDirectWireClient.AgentMessage.Assistant }
         val protectedStart = assistants.getOrNull(assistants.size - preserveRecentTurns) ?: 0
         val userCut = users.getOrNull(users.size - preserveRecentTurns)
-
         // A steer can follow tool results that have not reached the model yet.
         fun resolveCut(requestedCut: Int): Int =
             if (latest != null && latest < requestedCut && !lastBatch?.toolCalls.isNullOrEmpty()) {
@@ -101,10 +113,10 @@ internal object OnDeviceCompactionSupport {
 
         fun stageForCut(requestedCut: Int, foldAllKeptToolResults: Boolean): StagedCompaction {
             val cut = resolveCut(requestedCut)
-            val summary = if (replay) {
-                focus.ifBlank { if (cut > 0) "Earlier turns compacted." else "" }
-            } else {
-                buildString {
+            val summary = when {
+                foldOnly -> trimmedFocus
+                replay -> focus.ifBlank { if (cut > 0) "Earlier turns compacted." else "" }
+                else -> buildString {
                     previous?.takeLast(1200)?.let { appendLine(it) }
                     history.take(cut).mapNotNull {
                         when (it) {
@@ -119,7 +131,9 @@ internal object OnDeviceCompactionSupport {
                 }.trim().ifBlank { if (cut > 0) "Earlier turns compacted." else "" }
             }
             val projected = ArrayList<PhoneDirectWireClient.AgentMessage>()
-            if (summary.isNotBlank()) {
+            if (foldOnly) {
+                if (priorCheckpoint != null) projected.add(priorCheckpoint)
+            } else if (summary.isNotBlank()) {
                 val content = buildString {
                     append(CHECKPOINT_HEADER)
                     context?.initialRequest?.takeIf { it.isNotBlank() }?.let { appendLine("Initial request: $it") }
@@ -134,7 +148,12 @@ internal object OnDeviceCompactionSupport {
             for (i in cut until history.size) {
                 val msg = history[i]
                 val folded = if (i < foldLimit && msg is PhoneDirectWireClient.AgentMessage.ToolResult) {
-                    formatFoldedToolResult(msg, allowFailed = foldAllKeptToolResults)
+                    formatFoldedToolResult(
+                        msg = msg,
+                        allowFailed = foldAllKeptToolResults,
+                        foldOnly = foldOnly,
+                        foldFocusNote = foldFocusNote,
+                    )
                 } else {
                     null
                 }
@@ -152,14 +171,14 @@ internal object OnDeviceCompactionSupport {
                 tokensAfter = tokensAfter,
                 summary = summary,
                 keepRecentTurns = preserveRecentTurns,
-                foldOnly = !aggressive,
+                foldOnly = foldOnly,
                 foldedCount = foldedCount,
                 checkpointContext = context,
             )
         }
 
         val primaryRequestedCut = when {
-            !aggressive -> 0
+            foldOnly -> 0
             userCut != null && userCut > 0 -> userCut
             assistants.size > preserveRecentTurns -> protectedStart
             else -> 0
