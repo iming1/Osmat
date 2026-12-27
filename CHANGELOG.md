@@ -31,6 +31,7 @@
 
 ### 修复
 
+- Android 后台 WebView 渲染进程被系统回收重建时，重建前先快照悬浮窗存在与展开状态，并在重新加载回环工作台后、执行后台暂停判定前按原停靠边与高度恢复悬浮把手或展开面板，避免悬浮入口消失及展开态会话加载中断。
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
 - 修复 Remote v3 未知结果重试在非 2xx 终态拒绝时遗漏 `errorPayload.receipt` 及 HTTP 400 `turn_changed`/`turn_not_active` 误判导致卡死在 `command_outcome_unknown` 循环的问题；服务端协议转换将 `turn_changed`/`turn_not_active` 统一映射为 HTTP 409 且不触发多余的 Runner 状态缓存失效，同时允许进行中的未知结果重试对账被迟到 SSE 回执翻为 `failed` 的同 `clientCmdId` 乐观消息，避免残留重复失败卡片。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
