@@ -247,8 +247,35 @@ export function clearMatchingSessionDraft(scopeKey: string, submittedText?: stri
 
 type ApprovalDispatchOutcome = 'confirmed' | 'pending' | 'already_resolved' | false;
 
+type ApprovalDispatchResult = Pick<
+  Awaited<ReturnType<typeof dispatchRemoteCommand>>,
+  'ok' | 'data' | 'errorCode'
+> & {
+  errorPayload?: Record<string, unknown> | null;
+};
+
+const pendingApprovalCmdIds = new WeakMap<Map<string, string>, Map<string, string>>();
+
 function approvalDecisionKey(key: string, approved: boolean): string {
   return `${key}:${approved ? 'allow' : 'decline'}`;
+}
+
+function recordPendingApprovalCmdId(cmdIds: Map<string, string>, decisionKey: string, clientCmdId: string): void {
+  let pending = pendingApprovalCmdIds.get(cmdIds);
+  if (!pending) {
+    pending = new Map<string, string>();
+    pendingApprovalCmdIds.set(cmdIds, pending);
+  }
+  pending.set(decisionKey, clientCmdId);
+}
+
+function hasTerminalApprovalReceipt(res: ApprovalDispatchResult, activeCmdId?: string): boolean {
+  const receipt = extractRemoteCommandReceipt(res);
+  const status = receipt?.status?.trim().toLowerCase();
+  return (
+    (status === 'rejected' || status === 'failed') &&
+    (!receipt?.client_cmd_id || !activeCmdId || receipt.client_cmd_id === activeCmdId)
+  );
 }
 
 export function getOrCreateApprovalCmdId(
@@ -260,18 +287,26 @@ export function getOrCreateApprovalCmdId(
   const decisionKey = approvalDecisionKey(key, approved);
   const existing = cmdIds.get(decisionKey);
   if (existing) return existing;
+  pendingApprovalCmdIds.get(cmdIds)?.delete(decisionKey);
   const created = createId();
   cmdIds.set(decisionKey, created);
   return created;
 }
 
 function clearApprovalCmdIds(cmdIds: Map<string, string>, key: string, approved?: boolean): void {
+  const pending = pendingApprovalCmdIds.get(cmdIds);
   if (approved === undefined) {
-    cmdIds.delete(approvalDecisionKey(key, true));
-    cmdIds.delete(approvalDecisionKey(key, false));
+    const allowKey = approvalDecisionKey(key, true);
+    const declineKey = approvalDecisionKey(key, false);
+    cmdIds.delete(allowKey);
+    cmdIds.delete(declineKey);
+    pending?.delete(allowKey);
+    pending?.delete(declineKey);
     return;
   }
-  cmdIds.delete(approvalDecisionKey(key, approved));
+  const decisionKey = approvalDecisionKey(key, approved);
+  cmdIds.delete(decisionKey);
+  pending?.delete(decisionKey);
 }
 
 interface ApprovalSettlement {
@@ -282,9 +317,7 @@ interface ApprovalSettlement {
   toast?: string;
 }
 
-function classifyApprovalDispatchResult(
-  res: Pick<Awaited<ReturnType<typeof dispatchRemoteCommand>>, 'ok' | 'data' | 'errorCode'>,
-): ApprovalDispatchOutcome {
+function classifyApprovalDispatchResult(res: ApprovalDispatchResult): ApprovalDispatchOutcome {
   if (res.errorCode === 'approval_not_pending') return 'already_resolved';
   if (res.ok) return res.data?.receipt?.status === 'accepted' ? 'confirmed' : 'pending';
   if (isUnknownOutcomeError(res.errorCode)) return 'pending';
@@ -295,10 +328,13 @@ export function settleApprovalDispatch(
   cmdIds: Map<string, string>,
   key: string,
   approved: boolean,
-  res: Pick<Awaited<ReturnType<typeof dispatchRemoteCommand>>, 'ok' | 'data' | 'errorCode'>,
+  res: ApprovalDispatchResult,
 ): ApprovalSettlement {
+  const decisionKey = approvalDecisionKey(key, approved);
+  const activeCmdId = cmdIds.get(decisionKey);
   const outcome = classifyApprovalDispatchResult(res);
   if (outcome === 'pending') {
+    if (activeCmdId) recordPendingApprovalCmdId(cmdIds, decisionKey, activeCmdId);
     return { outcome, succeeded: false, tactile: 'tick', removeApproval: false };
   }
   if (outcome === 'already_resolved') {
@@ -309,7 +345,10 @@ export function settleApprovalDispatch(
     clearApprovalCmdIds(cmdIds, key);
     return { outcome, succeeded: true, tactile: approved ? 'confirm' : 'light', removeApproval: true };
   }
-  clearApprovalCmdIds(cmdIds, key, approved);
+  const hasPendingAttempt = Boolean(activeCmdId && pendingApprovalCmdIds.get(cmdIds)?.get(decisionKey) === activeCmdId);
+  if (!hasPendingAttempt || hasTerminalApprovalReceipt(res, activeCmdId)) {
+    clearApprovalCmdIds(cmdIds, key, approved);
+  }
   return { outcome: false, succeeded: false, tactile: 'reject', removeApproval: false };
 }
 
