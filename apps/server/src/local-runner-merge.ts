@@ -354,7 +354,7 @@ function mergeCandidateRecord(
   const maxTs = Math.max(prevTs, itemTs);
   const preferredSubs = incomingStale ? prev.subagents : item.subagents;
   const fallbackSubs = incomingStale ? item.subagents : prev.subagents;
-  const subagents = Array.isArray(preferredSubs) && preferredSubs.length > 0
+  const subagents = Array.isArray(preferredSubs)
     ? preferredSubs
     : Array.isArray(fallbackSubs) && fallbackSubs.length > 0
       ? fallbackSubs
@@ -364,7 +364,7 @@ function mergeCandidateRecord(
     ...(maxTs > 0 ? { last_activity_at_ms: maxTs } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(wsPath ? { workspace_path: wsPath } : {}),
-    ...(subagents ? { subagents } : {}),
+    ...(subagents !== undefined ? { subagents } : {}),
   };
 }
 
@@ -687,6 +687,9 @@ export function mergeDedupedRemoteSessions(
       const resolvedExecState = effectiveIncomingStale
         ? (prev.execution_state ?? prevBinding.execution_state ?? binding.execution_state)
         : (binding.execution_state ?? prev.execution_state);
+      const resolvedTitle = effectiveIncomingStale
+        ? pickPreferredCandidateTitle(prevBinding, binding)
+        : pickPreferredCandidateTitle(binding, prevBinding);
       const clearStaleTurnId =
         !effectiveIncomingStale &&
         binding.current_turn_id === undefined &&
@@ -725,7 +728,7 @@ export function mergeDedupedRemoteSessions(
               ? { current_turn_id: null }
               : {}),
           ...(maxActivityMs > 0 ? { last_activity_at_ms: maxActivityMs } : {}),
-          ...(prevBinding.title ? { title: prevBinding.title } : {}),
+          ...(resolvedTitle !== undefined ? { title: resolvedTitle } : {}),
           ...(safeWsPath ? { workspace_path: safeWsPath } : {}),
         },
       });
