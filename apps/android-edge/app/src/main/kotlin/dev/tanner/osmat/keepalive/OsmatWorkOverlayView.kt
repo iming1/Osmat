@@ -119,8 +119,12 @@ internal class OsmatWorkOverlayView(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
             )
             displayBounds.set(window.bounds)
-            safeBounds.set(window.bounds)
-            safeBounds.inset(bars.left, bars.top, bars.right, bars.bottom)
+            safeBounds.set(
+                window.bounds.left + bars.left,
+                window.bounds.top + bars.top,
+                window.bounds.right - bars.right,
+                window.bounds.bottom - bars.bottom,
+            )
         }
         val width = WorkOverlayControls.fitDimension(dp(312), safeBounds.width() - dp(32))
         val height = WorkOverlayControls.fitDimension(dp(468), safeBounds.height() - dp(32))
