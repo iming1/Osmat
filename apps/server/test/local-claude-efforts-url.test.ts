@@ -4,7 +4,7 @@
  * Author: Tanner
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { withLocalClaudeEfforts } from '../src/local-runner-merge.js';
+import { withLocalClaudeEfforts } from '../src/local-runner-models.js';
 import { normalizeUpstreamBaseUrl, resolveEffectiveUpstreamBase } from '../src/magpie-model-discovery.js';
 
 describe('local Claude Code efforts /v1 URL normalization', () => {

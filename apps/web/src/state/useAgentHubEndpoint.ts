@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { computeDeterministicPrefixHash } from '@osmat/harness/prefix-hash';
 import { clearAgentHubInsightsCache } from '../lib/agenthubInsightsCache';
 import { usePlatformGateway } from '../lib/platformGateway';
+import { resolvePlatformTenantScope } from '../lib/platformAccountScope';
 import { getStoredGatewayBaseUrl } from './productApiClient';
 import { subscribeGatewayBaseStorage } from './productGatewaySwitch';
 import {
@@ -172,7 +173,8 @@ export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpoi
     if ((liveStoredGateway || storedGateway) && hub !== computeGatewayHubHash(liveStoredGateway)) return;
     writeCachedAgentHubSnapshot({ ...snapshot, endpoint: { hub, account: stableAccount } });
   }, [hub, stableAccount, storedGateway]);
-  return { initial, endpointKey: String(revision), draftScope, writeCache };
+  const platformTenantScope = gateway.enabled ? resolvePlatformTenantScope(gateway.account) : '';
+  return { initial, endpointKey: String(revision), draftScope, writeCache, platformTenantScope };
 }
 
 export function resetRemoteConnectionCaches(): void {

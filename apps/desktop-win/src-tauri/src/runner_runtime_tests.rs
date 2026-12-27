@@ -101,23 +101,27 @@ fn refuses_runner_start_when_app_shutdown_flag_is_set() {
         "shutdown flag must remain irreversible"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, Some(47524), false, true),
+        classify_runner_lifecycle_state(None, false, false, false, Some(47524), false, true),
         "external_running"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(Some(100), true, false, Some(100), false, true),
+        classify_runner_lifecycle_state(None, false, true, false, None, false, true),
+        "external_running"
+    );
+    assert_eq!(
+        classify_runner_lifecycle_state(Some(100), true, false, false, Some(100), false, true),
         "managed_running"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(Some(100), false, false, Some(100), false, true),
+        classify_runner_lifecycle_state(Some(100), false, false, false, Some(100), false, true),
         "stopped"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, None, false, true),
+        classify_runner_lifecycle_state(None, false, false, false, None, false, true),
         "stopped"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, None, false, false),
+        classify_runner_lifecycle_state(None, false, false, false, None, false, false),
         "binary_missing"
     );
     assert!(should_arm_runner_watchdog(true, true, true));
@@ -274,7 +278,7 @@ fn reaps_orphaned_job_cage_before_port_conflict_and_reprobes_status() {
     }));
 
     let mut reprobed = false;
-    let (status, conflict) = reap_stale_runner_before_port_conflict(
+    let (status, conflict) = runner_process_hygiene::reap_stale_runner_before_port_conflict(
         &child_slot,
         &cage_slot,
         stub_runner_status("stopped", true),
@@ -484,4 +488,136 @@ fn launch_env_hygiene_strips_agent_platform_identity_and_handles_empty_node_bina
         "non-empty inherited NODE_BINARY must be preserved"
     );
     assert!(envs_explicit.contains(&(OsStr::new("AGENT_PLATFORM_IDENTITY"), None)));
+}
+
+#[test]
+fn auto_start_preserves_live_managed_child_and_cage_while_manual_start_reaps_hung_child() {
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/d", "/c", "ping", "-n", "6", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let child = cmd.spawn().expect("spawn live child");
+    let pid = child.id();
+
+    let terminated = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let dropped = std::sync::Arc::new(AtomicBool::new(false));
+    let child_slot = Mutex::new(Some(child));
+    let cage_slot = Mutex::new(Some(SpyJobCage {
+        terminated_codes: terminated.clone(),
+        dropped: dropped.clone(),
+    }));
+
+    let mut live_status = stub_runner_status("stopped", false);
+    live_status.managed_by_osmat = true;
+    live_status.pid = Some(pid);
+
+    let mut armed_binary_found = None;
+    let auto_res = resolve_start_reap_or_reuse(
+        false,
+        &child_slot,
+        &cage_slot,
+        live_status.clone(),
+        false,
+        || panic!("auto-start with live managed child must not reap or re-probe"),
+        |binary_found| armed_binary_found = Some(binary_found),
+        |_| panic!("live managed child must not take external reuse branch"),
+    );
+    match auto_res {
+        StartReapResolution::ShortCircuit(outcome) => {
+            assert!(outcome.ok);
+            assert!(outcome.error.is_none());
+            assert!(outcome.status.managed_by_osmat);
+        }
+        StartReapResolution::ReadyToSpawn(_, _) => {
+            panic!("auto-start must short-circuit when managed child is alive")
+        }
+    }
+    assert_eq!(armed_binary_found, Some(true));
+    assert!(
+        child_slot.lock().unwrap().is_some(),
+        "live managed child must not be reaped by auto-start"
+    );
+    assert!(
+        cage_slot.lock().unwrap().is_some(),
+        "FloorJobCage must remain intact during auto-start"
+    );
+    assert!(terminated.lock().unwrap().is_empty());
+    assert!(!dropped.load(Ordering::SeqCst));
+
+    // Explicit manual start (`clear_stop == true`) still reaps a confirmed hung managed child.
+    let mut manual_reprobed = false;
+    let manual_res = resolve_start_reap_or_reuse(
+        true,
+        &child_slot,
+        &cage_slot,
+        live_status,
+        false,
+        || {
+            manual_reprobed = true;
+            (stub_runner_status("stopped", false), false)
+        },
+        |_| panic!("manual start should reap hung child instead of deferring"),
+        |_| panic!("re-probed status is stopped, not external_running"),
+    );
+    match manual_res {
+        StartReapResolution::ReadyToSpawn(status, conflict) => {
+            assert_eq!(status.state, "stopped");
+            assert!(!conflict);
+        }
+        StartReapResolution::ShortCircuit(_) => {
+            panic!("manual start should proceed to spawn after reaping hung child")
+        }
+    }
+    assert!(manual_reprobed);
+    assert!(child_slot.lock().unwrap().is_none());
+    assert!(cage_slot.lock().unwrap().is_none());
+    assert_eq!(*terminated.lock().unwrap(), vec![1]);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn post_reap_external_running_reuses_readonly_instead_of_spawning_duplicate() {
+    let terminated = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let dropped = std::sync::Arc::new(AtomicBool::new(false));
+    let child_slot: Mutex<Option<Child>> = Mutex::new(None);
+    let cage_slot = Mutex::new(Some(SpyJobCage {
+        terminated_codes: terminated.clone(),
+        dropped: dropped.clone(),
+    }));
+
+    let mut reused_state = None;
+    let res = resolve_start_reap_or_reuse(
+        false,
+        &child_slot,
+        &cage_slot,
+        stub_runner_status("stopped", true),
+        true,
+        || (stub_runner_status("external_running", false), false),
+        |_| panic!("no live managed child should exist here"),
+        |ext| {
+            reused_state = Some(ext.state.clone());
+            RunnerActionOutcome {
+                ok: true,
+                status: ext,
+                message: "reused external".to_string(),
+                error: None,
+            }
+        },
+    );
+    match res {
+        StartReapResolution::ShortCircuit(outcome) => {
+            assert!(outcome.ok);
+            assert_eq!(outcome.status.state, "external_running");
+            assert!(outcome.error.is_none());
+        }
+        StartReapResolution::ReadyToSpawn(_, _) => {
+            panic!("post-reap external_running must return read-only reuse, not spawn")
+        }
+    }
+    assert_eq!(reused_state.as_deref(), Some("external_running"));
+    assert!(cage_slot.lock().unwrap().is_none());
+    assert_eq!(*terminated.lock().unwrap(), vec![1]);
+    assert!(dropped.load(Ordering::SeqCst));
 }

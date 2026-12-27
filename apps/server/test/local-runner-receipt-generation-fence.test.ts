@@ -424,7 +424,6 @@ describe('LocalOsmatRunnerDirectClient noteLocalCursor generation fencing', () =
 
     // 5. Advance gen-2 cursor to 1700 via clean snapshot and send cmd_new (accepted at 1710).
     lightCursor = 1700;
-    client.invalidateRunnerStatusCache();
     await client.enrichRemoteSessionsResponse(200, cloudBody, false);
     await client.executeCommandDirect(runnerId, {
       hub_session_id: hubId,
