@@ -536,6 +536,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           setControlPhase(p => transitionControlFsm(p, { type: 'CMD_FAIL', action: 'prompt', fallbackControlled: Boolean(current?.controlConnected) }));
         }
         onToastRef.current(errMsg);
+        opts.onOptimisticFailed?.();
         return false;
       } finally {
         if (connEpoch === activeConnectionEpochRef.current) sendingPromptSessionsRef.current.delete(sessionLockKey);
