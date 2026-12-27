@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复本地 MCP 发现指纹与 Codex TOML 解析问题：将规范化后的 `env`/`headers` SHA-256 摘要与 `disabled` 状态纳入 `stdio`/`http` 去重指纹，保留多账号与多租户配置且不暴露凭据明文；将 Codex `config.toml` 解析拆分至 `apps/server/src/local-mcp-codex-toml.ts`，支持多行字符串数组与单行内联表（`env`、`http_headers` 映射为 `headers`），并对未闭合数组或非法内联表标记 `skippedMalformed: true`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
