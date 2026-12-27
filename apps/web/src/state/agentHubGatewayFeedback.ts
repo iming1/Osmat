@@ -59,7 +59,12 @@ export function retainMissingSessions(current: SessionList, previous: SessionLis
       if (state === 'pending') fresh.gatewayHistory ||= old.gatewayHistory;
     }
   }
-  return { runners, sessions, cursor: previous.cursor };
+  return {
+    runners,
+    sessions,
+    cursor: previous.cursor,
+    snapshotCursor: state === 'partial' ? current.cursor : 0,
+  };
 }
 
 export function parseSnapshotGateway(raw: Record<string, unknown>): RemoteGatewayStatus | undefined {
