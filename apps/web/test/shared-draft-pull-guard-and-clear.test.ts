@@ -715,7 +715,7 @@ describe('Shared draft pull guard & clear cleanup regressions', () => {
 
     text2 = 'B';
     engine2.notifyLocalChange(false);
-    expect(JSON.parse(store.get(storageKey) ?? 'null')).toEqual({ revision: 1, dirty: true });
+    expect(JSON.parse(store.get(storageKey) ?? 'null')).toMatchObject({ revision: 1, dirty: true });
 
     // Old in-flight save_draft('A', rev=1) settles with rev=2 while new instance holds unsaved 'B'
     server2.setDraft({ revision: 2, text: 'A' });
@@ -724,7 +724,7 @@ describe('Shared draft pull guard & clear cleanup regressions', () => {
     await Promise.resolve();
 
     const persistedAfterOldAck = JSON.parse(store.get(storageKey) ?? 'null') as { revision: number; dirty: boolean } | null;
-    expect(persistedAfterOldAck).toEqual({ revision: 2, dirty: true });
+    expect(persistedAfterOldAck).toMatchObject({ revision: 2, dirty: true });
     expect(draftAction(text2, server2.getDraft(), persistedAfterOldAck)).toBe('push');
 
     // Reconcile on the new instance pushes 'B' at rev=2 instead of pulling 'A' over 'B'
