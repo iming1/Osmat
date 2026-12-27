@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type {
   ExecutionPlane,
   HardwareApprovalRequest,
@@ -12,6 +12,12 @@ import type {
   SessionTreeEntry,
   TaskProfile,
 } from '@osmat/protocol';
+import {
+  DurableParkError,
+  resumeParkedRunWithSignal,
+  type DurableParkErrorCode,
+  type ParkClockInput,
+} from '@osmat/harness';
 import { DEFAULT_DIY_PROFILE, cloneDiyProfile, validateAndPruneDiyProfile } from '@osmat/plugins';
 import type { OsmatDiskPersistence, PersistedHubSnapshot } from './persistence.js';
 
@@ -63,6 +69,15 @@ export interface OsmatHubEvent {
   /** Pre-serialized SSE wire frame cached on demand to avoid N redundant JSON.stringify calls across subscribers. */
   sseFrame?: string;
 }
+
+export type SignalParkedRunResult =
+  | { ok: true; ticket: ParkedRunTicket }
+  | {
+      ok: false;
+      statusCode: 400 | 404 | 409 | 410;
+      error: 'not_found' | 'missing_signal_key' | 'signal_key_mismatch' | DurableParkErrorCode;
+      message: string;
+    };
 
 const MAX_EVENT_LOG = 256;
 const MAX_STORED_RUNS = 256;
@@ -352,13 +367,68 @@ export class OsmatHubStore {
         : ticket.status === 'resumed'
           ? { runStatus: 'completed' as const, eventType: 'run.resumed' }
           : { runStatus: 'failed' as const, eventType: 'run.expired' };
-    if (run) {
+    if (run && run.status !== 'completed' && run.status !== 'failed') {
       run.status = transition.runStatus;
       run.updatedAt = ticket.resumedAt ?? ticket.parkedAt;
     }
     this.persistence?.scheduleSave();
     this.publishEvent(transition.eventType, ticket);
     return ticket;
+  }
+
+  signalParkedRun(
+    parkId: string,
+    wakeSignalKey: string,
+    signalPayload: string,
+    now?: ParkClockInput,
+  ): SignalParkedRunResult {
+    const existingTicket = this.parksById.get(parkId);
+    if (!existingTicket) {
+      return {
+        ok: false,
+        statusCode: 404,
+        error: 'not_found',
+        message: `Parked ticket ${parkId} not found.`,
+      };
+    }
+    const trimmedKey = wakeSignalKey.trim();
+    if (!trimmedKey) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'missing_signal_key',
+        message: 'Non-empty wakeSignalKey is required to resume parked run.',
+      };
+    }
+    const expectedBuf = Buffer.from(existingTicket.wakeSignalKey, 'utf8');
+    const candidateBuf = Buffer.from(trimmedKey, 'utf8');
+    if (expectedBuf.length !== candidateBuf.length || !timingSafeEqual(expectedBuf, candidateBuf)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'signal_key_mismatch',
+        message: 'Provided wakeSignalKey does not match parked ticket.',
+      };
+    }
+    try {
+      const resumed = resumeParkedRunWithSignal(existingTicket, signalPayload.trim(), now);
+      const saved = this.saveParkedRun(resumed);
+      return { ok: true, ticket: saved };
+    } catch (err) {
+      if (err instanceof DurableParkError) {
+        if (err.code === 'park_expired' && existingTicket.status === 'parked') {
+          this.saveParkedRun({ ...existingTicket, status: 'expired' });
+        }
+        const statusCode = err.code === 'invalid_signal' ? 400 : err.code === 'already_resumed' ? 409 : 410;
+        return {
+          ok: false,
+          statusCode,
+          error: err.code,
+          message: err.message,
+        };
+      }
+      throw err;
+    }
   }
 
   getParkedRun(parkId: string): ParkedRunTicket | undefined {

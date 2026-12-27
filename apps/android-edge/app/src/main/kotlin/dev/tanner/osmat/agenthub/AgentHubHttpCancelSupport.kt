@@ -73,6 +73,26 @@ internal object AgentHubHttpCancelSupport {
     }
 
     /**
+     * Discards a completed `GET` result if the account generation or cancellation/transport state
+     * changed while the response body was being read. Non-idempotent writes (`POST`/`PUT`/`DELETE`)
+     * stay write-once and are never converted to `499 CLIENT_ABORTED`.
+     */
+    fun fenceCompletedGetResult(
+        upperMethod: String,
+        result: AgentHubGatewayClient.GatewayCallResult,
+        currentAccountGen: Long,
+        requestAccountGen: Long,
+        effectiveCancelled: (() -> Boolean)?,
+        abortedByHook: AtomicBoolean,
+    ): AgentHubGatewayClient.GatewayCallResult {
+        if (upperMethod != "GET") return result
+        if (currentAccountGen != requestAccountGen || isRequestCancelled(effectiveCancelled, abortedByHook)) {
+            return clientAbortedResult()
+        }
+        return result
+    }
+
+    /**
      * Registers `{ runCatching { conn.disconnect() } }` right after `openConnection` and
      * immediately re-checks [isCancelled]. Returns `false` if already cancelled (after disconnecting).
      */

@@ -35,7 +35,7 @@ import {
 import {
   applyOriginSafeSettingsPatch, applySessionMetaPatch, assertValidPatchActiveLeafId, buildBranchedSessionInput, buildDefaultProductSettings, buildNewSessionRecord,
   cloneEntry, cloneSession, formatSessionExportMarkdown, loadSqliteBootSnapshot,
-  maskSecretKey, mergeSeedSkills, normalizeProductSettings, searchHotSessionsInMemory, sessionToSummaryRow,
+  maskSecretKey, mergeSeedSkills, normalizeProductSettings, pruneSessionCheckpoints, searchHotSessionsInMemory, sessionToSummaryRow,
   stripCheckpointBlobs, summaryRowToSession, syncBranchTodosToSessionAndMeta, toPublicProductSettings,
   type ActiveRunController, type ActiveRunSummary, type CreateSessionInput, type PendingRunApprovalState, type SessionRunSettings,
   type PersistentChatSessionSummary, type ProductSettings, type ProductStoreOptions,
@@ -228,9 +228,10 @@ export class ProductStore {
     if (!current.has(cleanTool)) {
       current.add(cleanTool);
       meta.allowedTools = Array.from(current);
+      meta.updatedAt = new Date().toISOString();
       const hot = this.hotSessions.get(cleanId);
-      if (hot) hot.allowedTools = [...meta.allowedTools];
-      if (this.sqlite) this.sqlite.scheduleUpdateAllowedTools(cleanId, meta.allowedTools);
+      if (hot) Object.assign(hot, { allowedTools: [...meta.allowedTools], updatedAt: meta.updatedAt });
+      if (this.sqlite) this.sqlite.scheduleUpdateAllowedTools(cleanId, meta.allowedTools, meta.updatedAt);
       else this.writer?.markSessionDirty(cleanId);
       this.bumpSessionRevision(cleanId);
     }
@@ -577,6 +578,8 @@ export class ProductStore {
       this.sessionEntryIndex.delete(cleanId);
       this.sessionEpochs.delete(cleanId);
       this.sessionRevisions.delete(cleanId);
+      const onRemoved = !this.sqlite ? (cpId: string) => this.writer?.markCheckpointDeleted(cpId) : undefined;
+      pruneSessionCheckpoints(this.checkpointsMeta, this.checkpointsMetaById, this.memoryCheckpointBlobs, cleanId, onRemoved);
       this.promptCache.invalidate(cleanId);
       this.bumpRevision();
       if (this.sqlite) this.sqlite.scheduleDeleteSession(cleanId);

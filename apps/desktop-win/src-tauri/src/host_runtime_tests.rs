@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+static HUB_STOP_FLAG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn make_temp_test_dir(label: &str) -> PathBuf {
     let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -281,9 +282,31 @@ fn hub_readiness_probe_rejects_outdated_and_unversioned_hubs() {
 }
 
 #[test]
+fn hub_token_mismatch_status_reports_unhealthy_with_diagnostic_error() {
+    let _stop_flag_guard = HUB_STOP_FLAG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev_stop = HUB_STOP_REQUESTED.swap(true, Ordering::SeqCst);
+    let status = hub_token_mismatch_status(
+        Some("node.exe".to_string()),
+        Some("hub/osmat-hub.mjs".to_string()),
+    );
+    HUB_STOP_REQUESTED.store(prev_stop, Ordering::SeqCst);
+
+    assert!(!status.ok);
+    assert!(!status.healthy);
+    assert_eq!(status.port, LOCAL_HUB_PORT);
+    assert_eq!(status.api_token, None);
+    assert_eq!(status.error.as_deref(), Some(HUB_TOKEN_MISMATCH_ERROR));
+}
+
+#[test]
 fn stop_managed_hub_child_does_not_deadlock_during_in_progress_node_probe() {
     use std::sync::mpsc;
 
+    let _stop_flag_guard = HUB_STOP_FLAG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     HUB_STOP_REQUESTED.store(false, Ordering::SeqCst);
     let dir = make_temp_test_dir("stop-during-probe");
     let hung_shim = dir.join("hung-node.cmd");
@@ -339,5 +362,36 @@ fn stop_managed_hub_child_does_not_deadlock_during_in_progress_node_probe() {
     );
 
     HUB_STOP_REQUESTED.store(false, Ordering::SeqCst);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remove_runtime_file_if_pid_matches_only_deletes_matching_pid() {
+    let dir = make_temp_test_dir("reap-runtime-cleanup");
+    let runtime_path = dir.join("local-hub-runtime.json");
+
+    // Different PID is preserved.
+    fs::write(
+        &runtime_path,
+        r#"{"url":"http://127.0.0.1:4390","pid":9001,"token":"live"}"#,
+    )
+    .expect("write other pid");
+    remove_runtime_file_if_pid_matches(&dir, 9002);
+    assert!(runtime_path.exists());
+
+    // Malformed JSON or missing PID is preserved.
+    fs::write(&runtime_path, "{not-json").expect("write malformed");
+    remove_runtime_file_if_pid_matches(&dir, 9002);
+    assert!(runtime_path.exists());
+
+    // Matching PID (including BOM-prefixed JSON) is removed.
+    fs::write(
+        &runtime_path,
+        "\u{feff}{\"url\":\"http://127.0.0.1:4390\",\"pid\":9002,\"token\":\"reaped\"}",
+    )
+    .expect("write matching pid");
+    remove_runtime_file_if_pid_matches(&dir, 9002);
+    assert!(!runtime_path.exists());
+
     let _ = fs::remove_dir_all(&dir);
 }
