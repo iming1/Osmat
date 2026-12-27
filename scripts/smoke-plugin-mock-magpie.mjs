@@ -118,3 +118,81 @@ export function startMockMagpieServer() {
     });
   });
 }
+
+export function createGuardedServerFetch(allowedOrigin, baseFetch = fetch) {
+  const targetOrigin = new URL(allowedOrigin).origin;
+  const requests = [];
+
+  const fetchImpl = async (input, init) => {
+    const rawUrl = typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : String(input?.url || '');
+    const method = String(
+      init?.method ?? (typeof input === 'object' && input && 'method' in input ? input.method : 'GET'),
+    ).toUpperCase();
+    let origin = '';
+    let port = '';
+    let pathname = '';
+    try {
+      const parsed = new URL(rawUrl);
+      origin = parsed.origin;
+      port = parsed.port;
+      pathname = parsed.pathname;
+    } catch {
+      // Invalid URL will be rejected below.
+    }
+    const allowed = origin === targetOrigin;
+    requests.push({ method, url: rawUrl, origin, port, pathname, allowed, blocked: !allowed });
+    if (!allowed) {
+      throw new Error(`Blocked server outbound fetch to non-test target: ${rawUrl}`);
+    }
+    return baseFetch(input, init);
+  };
+
+  return {
+    fetchImpl,
+    requests,
+    getAllowedRequests: () => requests.filter((r) => r.allowed),
+    getBlockedRequests: () => requests.filter((r) => r.blocked),
+    getPort3430Requests: () => requests
+      .filter((r) => r.port === '3430' || /:3430\b/.test(r.url))
+      .map((r) => `${r.method} ${r.url}`),
+  };
+}
+
+export async function assertGuardedServerFetch(allowedOrigin) {
+  let underlyingCalls = 0;
+  const spyFetch = async () => {
+    underlyingCalls += 1;
+    throw new Error('Underlying fetch must not be invoked for blocked targets');
+  };
+  const guard = createGuardedServerFetch(allowedOrigin, spyFetch);
+  const blockedUrls = [
+    'http://127.0.0.1:3430/api/status',
+    'http://127.0.0.1:3426/v1/models',
+  ];
+  for (const target of blockedUrls) {
+    let rejected = false;
+    try {
+      await guard.fetchImpl(target, { method: 'GET' });
+    } catch {
+      rejected = true;
+    }
+    if (!rejected) {
+      throw new Error(`Guarded server fetch failed to reject non-test target: ${target}`);
+    }
+  }
+  if (underlyingCalls !== 0) {
+    throw new Error(`Guarded server fetch invoked underlying fetch ${underlyingCalls} time(s) for blocked targets`);
+  }
+  const blocked = guard.getBlockedRequests().map((r) => r.url);
+  if (blocked.length !== blockedUrls.length || !blockedUrls.every((u) => blocked.includes(u))) {
+    throw new Error(`Guarded server fetch did not record all blocked targets: ${JSON.stringify(blocked)}`);
+  }
+  const port3430 = guard.getPort3430Requests();
+  if (port3430.length !== 1 || !port3430[0].includes(':3430')) {
+    throw new Error(`Guarded server fetch failed to flag synthetic :3430 request: ${JSON.stringify(port3430)}`);
+  }
+}

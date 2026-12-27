@@ -7,7 +7,8 @@
  *      overflow, Local Chat composer reachable, Magpie stage and header trigger absent.
  *   2. Enable & configure Magpie via live Settings UI pointing at the isolated read-only mock
  *      server, open the Magpie telemetry stage, assert real rendered quota cards and model
- *      catalog data appear, and assert zero `:3430` requests across browser and server traffic.
+ *      catalog data appear, and enforce zero `:3430` requests across both browser CDP traffic
+ *      and server outbound `fetchImpl` (via an injected target-restricted fetch guard).
  *   3. Disable Magpie, assert clean fallback to Local Chat without blank screens or console
  *      errors, perform non-Magpie UI interaction & settings update, reload the page, and
  *      verify both non-Magpie settings and disabled plugin state persist after reload.
@@ -29,6 +30,8 @@ import {
   MOCK_MODEL_PRIMARY,
   MOCK_MODEL_SECONDARY,
   MOCK_QUOTA_LABEL,
+  assertGuardedServerFetch,
+  createGuardedServerFetch,
   startMockMagpieServer,
 } from './smoke-plugin-mock-magpie.mjs';
 
@@ -326,7 +329,7 @@ async function captureShot(cdp, sessionId, filename) {
   writeFileSync(join(screenshotsDir, filename), Buffer.from(shot.data, 'base64'));
 }
 
-async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, failures) {
+async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, serverFetchGuard, failures) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const startEventLen = cdp.events.length;
@@ -526,7 +529,19 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, failures) {
     if (nonReadOnlyMockCalls.length > 0) {
       failures.push(`[Phase 2] Unexpected non-GET request to read-only Magpie mock: ${JSON.stringify(nonReadOnlyMockCalls)}`);
     }
-    console.log(`[OK] Phase 2: Magpie enabled & rendered real quotas + models (mock requests=${mockMagpie.requests.length}, zero :3430)`);
+    const serverAllowedCalls = serverFetchGuard.getAllowedRequests();
+    if (serverAllowedCalls.length === 0) {
+      failures.push('[Phase 2] Expected injected server fetchImpl guard to observe outbound requests to mock Magpie.');
+    }
+    const serverNonGetAllowed = serverAllowedCalls.filter((r) => r.method !== 'GET');
+    if (serverNonGetAllowed.length > 0) {
+      failures.push(`[Phase 2] Unexpected non-GET server fetch to mock Magpie: ${JSON.stringify(serverNonGetAllowed)}`);
+    }
+    const phase2Browser3430 = collectPort3430Requests(cdp, startEventLen);
+    const phase2Server3430 = serverFetchGuard.getPort3430Requests();
+    console.log(
+      `[OK] Phase 2: Magpie enabled & rendered real quotas + models (mock requests=${mockMagpie.requests.length}, server guarded=${serverAllowedCalls.length}, browser/server :3430=${phase2Browser3430.length}/${phase2Server3430.length})`,
+    );
 
     // Phase 3: Disable Magpie -> clean fallback -> non-Magpie interaction & settings -> full reload persistence
     const phase3Disable = await cdp.eval(sessionId, `(async () => {
@@ -651,9 +666,13 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, failures) {
     await captureShot(cdp, sessionId, '04-disabled-after-reload.png');
     console.log('[OK] Phase 3: Magpie disabled cleanly, non-Magpie settings & disabled state persisted across reload');
 
-    const port3430Hits = collectPort3430Requests(cdp, startEventLen);
-    if (port3430Hits.length > 0) {
-      failures.push(`[Security] Forbidden :3430 control-plane request(s) detected: ${port3430Hits.join(', ')}`);
+    const browserPort3430Hits = collectPort3430Requests(cdp, startEventLen);
+    if (browserPort3430Hits.length > 0) {
+      failures.push(`[Security] Forbidden browser :3430 control-plane request(s) detected: ${browserPort3430Hits.join(', ')}`);
+    }
+    const serverPort3430Hits = serverFetchGuard.getPort3430Requests();
+    if (serverPort3430Hits.length > 0) {
+      failures.push(`[Security] Forbidden server :3430 control-plane request(s) detected: ${serverPort3430Hits.join(', ')}`);
     }
     const runtimeErrors = collectRuntimeErrors(cdp, startEventLen);
     if (runtimeErrors.length > 0) {
@@ -684,33 +703,39 @@ async function main() {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(workspaceDir, { recursive: true });
 
-  const mockMagpie = await startMockMagpieServer();
-  const { createOsmatServer } = await import(pathToFileURL(serverEntry).href);
-  const server = createOsmatServer({
-    port: 0,
-    staticDir,
-    dataDir,
-    workspaceDir,
-    autoStartRunner: false,
-    skipAdbProbe: true,
-  });
-
-  const { url } = await server.start(0, '127.0.0.1');
+  let mockMagpie = null;
+  let server = null;
   const profile = prepareSafeProfileDir(browserBin);
   let child = null;
   let cdp = null;
   const failures = [];
 
   try {
+    mockMagpie = await startMockMagpieServer();
+    await assertGuardedServerFetch(mockMagpie.url);
+    console.log('[OK] Pre-check: Server fetchImpl guard records and blocks synthetic :3430 / non-test targets without dialing.');
+    const serverFetchGuard = createGuardedServerFetch(mockMagpie.url);
+    const { createOsmatServer } = await import(pathToFileURL(serverEntry).href);
+    server = createOsmatServer({
+      port: 0,
+      staticDir,
+      dataDir,
+      workspaceDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+      fetchImpl: serverFetchGuard.fetchImpl,
+    });
+
+    const { url } = await server.start(0, '127.0.0.1');
     const launched = await launchChromeCdp(browserBin, profile.dir);
     child = launched.child;
     cdp = launched.cdp;
-    await runLifecycleSmoke(cdp, url, mockMagpie, failures);
+    await runLifecycleSmoke(cdp, url, mockMagpie, serverFetchGuard, failures);
   } finally {
     if (cdp) cdp.close();
     await stopChildProcess(child);
-    await server.shutdown().catch(() => {});
-    await mockMagpie.close().catch(() => {});
+    if (server) await server.shutdown().catch(() => {});
+    if (mockMagpie) await mockMagpie.close().catch(() => {});
     if (profile.temporary) rmSync(profile.dir, { recursive: true, force: true });
     rmSync(tempRoot, { recursive: true, force: true });
   }
