@@ -30,7 +30,7 @@ import {
   type DraftScopeIdentity,
 } from '../state/useSharedDraft';
 import { migrateScrollPosition, migrateSessionDraft, readSessionDraft } from '../utils/experienceContinuity';
-import { migrateRemoteSessionQuotes } from '../components/AgentHubComposerDock';
+import { migrateRemoteSessionQuotes, readRemoteSessionQuotes } from '../components/AgentHubComposerDock';
 
 export function createOptimisticCandidateSession(
   runner: RemoteRunnerInfo,
@@ -154,11 +154,12 @@ export function migrateRemoteHubIdentityState(params: {
   const fromDraftKey = resolveRemoteHubDraftKey(runnerId, fromHubSessionId, draftScope);
   const toDraftKey = resolveRemoteHubDraftKey(runnerId, toHubSessionId, draftScope);
   const hasTargetDraft = Boolean(readSessionDraft(toDraftKey));
-  migrateSessionDraft(fromDraftKey, toDraftKey);
-  if (!hasTargetDraft) {
+  const hasTargetQuotes = readRemoteSessionQuotes(toDraftKey).length > 0;
+  if (!hasTargetDraft && !hasTargetQuotes) {
+    migrateSessionDraft(fromDraftKey, toDraftKey);
     migrateSharedDraftSyncState(runnerId, fromHubSessionId, toHubSessionId, draftScope);
+    migrateQuotes(fromDraftKey, toDraftKey);
   }
-  migrateQuotes(fromDraftKey, toDraftKey);
   migrateRemoteSessionPreference(runnerId, fromHubSessionId, toHubSessionId, draftScope);
   const fromAnchorToken = `::${fromHubSessionId}::`;
   const toAnchorToken = `::${toHubSessionId}::`;

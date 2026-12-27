@@ -383,17 +383,18 @@ describe('hub identity handoff continuity (anchors, debounced drafts, quotes)', 
     expect(readRemoteSessionQuotes(toKey).map((q) => q.text)).toEqual(['existing target quote']);
     expect(readRemoteSessionQuotes(fromKey).map((q) => q.text)).toEqual(['source quote']);
 
-    // Custom migrateQuotes hook in migrateRemoteHubIdentityState receives resolved draft keys
+    // Custom migrateQuotes hook in migrateRemoteHubIdentityState receives resolved draft keys when target is empty
     const customMigrateQuotes = vi.fn();
-    writeSessionDraft(toKey, 'keep target draft');
+    const emptyFromKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-q-custom-src' }, SCOPE);
+    const emptyToKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-q-custom-dst' }, SCOPE);
     migrateRemoteHubIdentityState({
       runnerId: 'pc-1',
-      fromHubSessionId: 'hub-q-src',
-      toHubSessionId: 'hub-q-dst',
+      fromHubSessionId: 'hub-q-custom-src',
+      toHubSessionId: 'hub-q-custom-dst',
       draftScope: SCOPE,
       migrateQuotes: customMigrateQuotes,
     });
-    expect(customMigrateQuotes).toHaveBeenCalledWith(fromKey, toKey);
+    expect(customMigrateQuotes).toHaveBeenCalledWith(emptyFromKey, emptyToKey);
 
     // Enforce MAX_REMOTE_QUOTE_SCOPES (24) on migration
     clearPlatformTenantCaches();
@@ -408,5 +409,80 @@ describe('hub identity handoff continuity (anchors, debounced drafts, quotes)', 
     clearPlatformTenantCaches();
     expect(readRemoteSessionQuotes('scope-migrated')).toEqual([]);
     expect(readRemoteSessionQuotes('scope-0')).toEqual([]);
+  });
+
+  it('keeps draft text and quotes paired across handoff for target-draft-only, target-quotes-only, and empty-target cases', () => {
+    // 1. Target has only draft text B (no quotes): source draft A + quote A must stay paired on source
+    const fromDraftOnly = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-pair-src-1' }, SCOPE);
+    const toDraftOnly = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-pair-dst-1' }, SCOPE);
+    writeSessionDraft(fromDraftOnly, 'draft A');
+    writeRemoteSessionQuotes(fromDraftOnly, [{ id: 'qa-1', label: 'A', text: 'quote A' }]);
+    writeSessionDraft(toDraftOnly, 'draft B');
+    const skippedMigrateQuotes1 = vi.fn();
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-pair-src-1',
+        toHubSessionId: 'hub-pair-dst-1',
+        draftScope: SCOPE,
+        migrateQuotes: skippedMigrateQuotes1,
+      }),
+    ).toBe(true);
+    expect(skippedMigrateQuotes1).not.toHaveBeenCalled();
+    expect(readSessionDraft(fromDraftOnly)).toBe('draft A');
+    expect(readRemoteSessionQuotes(fromDraftOnly).map((q) => q.text)).toEqual(['quote A']);
+    expect(readSessionDraft(toDraftOnly)).toBe('draft B');
+    expect(readRemoteSessionQuotes(toDraftOnly)).toEqual([]);
+
+    // Also verify with default migrateRemoteSessionQuotes
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-pair-src-1',
+        toHubSessionId: 'hub-pair-dst-1',
+        draftScope: SCOPE,
+      }),
+    ).toBe(true);
+    expect(readSessionDraft(fromDraftOnly)).toBe('draft A');
+    expect(readRemoteSessionQuotes(fromDraftOnly).map((q) => q.text)).toEqual(['quote A']);
+    expect(readSessionDraft(toDraftOnly)).toBe('draft B');
+    expect(readRemoteSessionQuotes(toDraftOnly)).toEqual([]);
+
+    // 2. Target has only quote B (no draft text): source draft A + quote A must stay paired on source
+    const fromQuoteOnly = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-pair-src-2' }, SCOPE);
+    const toQuoteOnly = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-pair-dst-2' }, SCOPE);
+    writeSessionDraft(fromQuoteOnly, 'draft A');
+    writeRemoteSessionQuotes(fromQuoteOnly, [{ id: 'qa-2', label: 'A', text: 'quote A' }]);
+    writeRemoteSessionQuotes(toQuoteOnly, [{ id: 'qb-2', label: 'B', text: 'quote B' }]);
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-pair-src-2',
+        toHubSessionId: 'hub-pair-dst-2',
+        draftScope: SCOPE,
+      }),
+    ).toBe(true);
+    expect(readSessionDraft(fromQuoteOnly)).toBe('draft A');
+    expect(readRemoteSessionQuotes(fromQuoteOnly).map((q) => q.text)).toEqual(['quote A']);
+    expect(readSessionDraft(toQuoteOnly)).toBe('');
+    expect(readRemoteSessionQuotes(toQuoteOnly).map((q) => q.text)).toEqual(['quote B']);
+
+    // 3. Target is completely empty (no draft, no quotes): source draft A + quote A migrate together as a pair
+    const fromEmpty = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-pair-src-3' }, SCOPE);
+    const toEmpty = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-pair-dst-3' }, SCOPE);
+    writeSessionDraft(fromEmpty, 'draft A');
+    writeRemoteSessionQuotes(fromEmpty, [{ id: 'qa-3', label: 'A', text: 'quote A' }]);
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-pair-src-3',
+        toHubSessionId: 'hub-pair-dst-3',
+        draftScope: SCOPE,
+      }),
+    ).toBe(true);
+    expect(readSessionDraft(fromEmpty)).toBe('');
+    expect(readRemoteSessionQuotes(fromEmpty)).toEqual([]);
+    expect(readSessionDraft(toEmpty)).toBe('draft A');
+    expect(readRemoteSessionQuotes(toEmpty).map((q) => q.text)).toEqual(['quote A']);
   });
 });
