@@ -24,7 +24,7 @@ import {
 } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
 import { useComposerText } from '../state/ephemeralStores';
-import { getNativeApprovalsList, nativeApprovalKey, selectSessionNativeApproval } from '../state/nativeApprovalStore';
+import { countSessionNativeApprovals, getNativeApprovalsList, nativeApprovalKey, selectSessionNativeApproval, useReviewedNativeApprovalKey } from '../state/nativeApprovalStore';
 import { triggerOsmatHaptic, type RunningSendMode } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -301,13 +301,13 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
   useTextareaAutoResize(textareaRef, composerText, stageVisible && !collapsed);
 
-  const visibleApproval = selectSessionNativeApproval(
-    getNativeApprovalsList(store),
-    store.activeSession?.sessionId,
-    store.pendingApproval,
-  );
+  const nativeApprovals = getNativeApprovalsList(store);
+  const reviewedApprovalKey = useReviewedNativeApprovalKey();
+  const visibleApproval = selectSessionNativeApproval(nativeApprovals, store.activeSession?.sessionId, store.pendingApproval, reviewedApprovalKey);
+  const visibleApprovalKey = visibleApproval ? nativeApprovalKey(visibleApproval) : '';
+  const visibleApprovalQueueCount = visibleApproval ? countSessionNativeApprovals(nativeApprovals, store.activeSession?.sessionId, store.pendingApproval) : 0;
   useInterventionFocusHandoff({
-    activeKeys: visibleApproval ? [visibleApproval.id] : [],
+    activeKeys: visibleApprovalKey ? [visibleApprovalKey] : [],
     getContainer: () => (typeof document !== 'undefined' ? document.getElementById('osmat-approval-banner')?.parentElement ?? null : null),
     getFallbackTarget: () => textareaRef.current ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.remote-composer-folded') : null),
   });
@@ -349,7 +349,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   if (collapsed) {
     return (
       <>
-        <ComposerApprovalBanner approval={visibleApproval} onResolve={(ok, allow) => void store.resolvePendingApproval(ok, allow, visibleApproval ? nativeApprovalKey(visibleApproval) : undefined)} />
+        <ComposerApprovalBanner key={visibleApprovalKey || 'none'} approval={visibleApproval} queueCount={visibleApprovalQueueCount} onResolve={(ok, allow) => void store.resolvePendingApproval(ok, allow, visibleApprovalKey || undefined)} />
         <div className="composer-folded-row">
           <ComposerFoldedPill
             onExpand={() => {
@@ -486,7 +486,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
   return (
     <>
-      <ComposerApprovalBanner approval={visibleApproval} onResolve={(ok, allow) => void store.resolvePendingApproval(ok, allow, visibleApproval ? nativeApprovalKey(visibleApproval) : undefined)} />
+      <ComposerApprovalBanner key={visibleApprovalKey || 'none'} approval={visibleApproval} queueCount={visibleApprovalQueueCount} onResolve={(ok, allow) => void store.resolvePendingApproval(ok, allow, visibleApprovalKey || undefined)} />
       <ComposerQuotesTray quotes={store.quotes} onRemove={store.removeQuote} />
       <ComposerQueuedBar
         queuedPrompt={store.queuedPrompt}
@@ -700,12 +700,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
               {openMenu === 'add' ? (
                 <ComposerAddMenuPopover
                   store={store} dovetPlugin={dovetPlugin} currentWsLabel={activeRemoteLaunch ? workspaceLabel : currentWsLabel}
+                  hideWorkspaceFiles={Boolean(activeRemoteLaunch)}
                   onOpenDovetStage={onOpenDovetStage} onTriggerFileUpload={() => fileInputRef.current?.click()}
                   onTriggerPhotoUpload={() => photoInputRef.current?.click()}
                   onStop={isCurrentSessionRunning && canSendIdle ? () => void store.abortRun() : undefined}
-                  onOpenWorkspacePicker={() => {
-                    setOpenMenu('workspace');
-                  }}
+                  onOpenWorkspacePicker={() => setOpenMenu('workspace')}
                   isMobile={isMobile} anchorRef={addWrapRef} composerCardRef={formRef}
                   onClose={() => setOpenMenu(null)}
                 />

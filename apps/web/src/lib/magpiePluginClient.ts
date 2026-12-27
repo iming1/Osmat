@@ -281,13 +281,31 @@ export async function fetchMagpiePluginConfig(options?: MagpieRequestOptions): P
   return res.ok && res.data?.config ? res.data.config : null;
 }
 
-export async function updateMagpiePluginConfig(patch: MagpiePluginConfigPatch): Promise<PublicMagpiePluginConfig | null> {
-  const res = await fetchMagpieJson<{ ok: boolean; config?: PublicMagpiePluginConfig }>('/v1/plugins/magpie/config', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
-  return res.ok && res.data?.config ? res.data.config : null;
+export interface MagpieConfigUpdateOutcome {
+  ok: boolean;
+  config: PublicMagpiePluginConfig | null;
+  error?: string;
+  message?: string;
+}
+
+export async function updateMagpiePluginConfig(patch: MagpiePluginConfigPatch): Promise<MagpieConfigUpdateOutcome> {
+  const res = await fetchMagpieJson<{ ok: boolean; config?: PublicMagpiePluginConfig; error?: string; message?: string }>(
+    '/v1/plugins/magpie/config',
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+  );
+  if (res.ok && res.data?.config) {
+    return { ok: true, config: res.data.config };
+  }
+  return {
+    ok: false,
+    config: null,
+    error: res.error ?? res.data?.error,
+    message: res.message ?? res.data?.message,
+  };
 }
 
 export async function probeMagpiePlugin(

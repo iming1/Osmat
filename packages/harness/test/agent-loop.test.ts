@@ -204,7 +204,7 @@ describe('@osmat/harness — buildHarnessToolSchemas & runAdaptiveAgentLoop', ()
     const decision = routeTaskAndModel(FRONTIER_MODEL, analyzeTaskPrompt(prompt, 'desktop'), diy, 'pi-sovereign');
     const schemas = buildHarnessToolSchemas(decision);
     expect(schemas.map((s) => s.name)).toContain('context_checkpoint');
-    expect(schemas.find((s) => s.name === 'edit_file')?.inputSchema.required).toEqual(['path', 'oldText', 'newText']);
+    expect(schemas.find((s) => s.name === 'edit_file')?.inputSchema.required).toEqual(['path']);
 
     const { workspace, files } = createMemoryWorkspace();
     const streamedDeltas: Array<{ kind: string; text: string; turn: number }> = [];

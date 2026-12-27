@@ -94,6 +94,7 @@ export interface GatewaySwitchResetDeps {
   setMemory: Dispatch<SetStateAction<DeclarativeMemoryState>>;
   setSkills: Dispatch<SetStateAction<SkillDocument[]>>;
   setModels: Dispatch<SetStateAction<ModelDescriptor[]>>;
+  catalogSourceBaseUrlRef?: MutableRefObject<string | null>;
   composerRef: MutableRefObject<{
     agentId: string;
     modelId: string;
@@ -183,6 +184,7 @@ export function resetStateForGatewaySwitch(deps: GatewaySwitchResetDeps, url: st
   deps.setStrengthProfileState('auto');
   deps.setExecutionPlaneState(DEFAULT_PRODUCT_SETTINGS.defaultExecutionPlane);
   deps.setModels([]);
+  if (deps.catalogSourceBaseUrlRef) deps.catalogSourceBaseUrlRef.current = null;
   deps.setOsmatHome(null);
   deps.setCompiledPrompt(null);
   deps.setServerVersion('');

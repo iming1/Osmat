@@ -99,18 +99,26 @@ export function OsmatContextSidebar({
   const [visitedTabs, setVisitedTabs] = useState<ReadonlyArray<RightSidebarTabId>>([]);
   const [hostModalOpen, setHostModalOpen] = useState<boolean>(false);
   const [filesRefresh, setFilesRefresh] = useState(0);
+  const [collabRefresh, setCollabRefresh] = useState(0);
   const isPlatformGateway = store.connectionMode === 'platform-gateway';
   const showMobileOnly = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
   const rightWidth = clampRightSidebarWidth(store.rightSidebarWidth ?? RIGHT_SIDEBAR_DEFAULT_WIDTH);
+  const activeRemoteSession = agentHub?.activeSession ?? null;
+  const canUseLocalHubPanels = store.connectionMode === 'server-hub' && !activeRemoteSession;
+  const tab: RightSidebarTabId =
+    (store.rightSidebarTab === 'collab' && !canUseLocalHubPanels) ||
+    (isPlatformGateway && (store.rightSidebarTab === 'prompts' || store.rightSidebarTab === 'devices'))
+      ? 'overview'
+      : store.rightSidebarTab;
 
   useEffect(() => {
     if (!store.rightSidebarOpen) return;
-    const current = store.rightSidebarTab;
+    const current = tab;
     if (current !== 'overview') {
       void preloadContextPanel(current);
       setVisitedTabs((prev) => (prev.includes(current) ? prev : [...prev, current]));
     }
-  }, [store.rightSidebarOpen, store.rightSidebarTab]);
+  }, [store.rightSidebarOpen, tab]);
 
   const { dragBind } = useBottomSheetPhysics({
     open: store.rightSidebarOpen && isMobile,
@@ -120,13 +128,8 @@ export function OsmatContextSidebar({
     dismissThresholdPx: 68,
   });
 
-  const tab: RightSidebarTabId =
-    isPlatformGateway && (store.rightSidebarTab === 'collab' || store.rightSidebarTab === 'prompts' || store.rightSidebarTab === 'devices')
-      ? 'overview'
-      : store.rightSidebarTab;
   const needsReviewDiffs = store.rightSidebarOpen && (tab === 'overview' || tab === 'review');
 
-  const activeRemoteSession = agentHub?.activeSession ?? null;
   const hasActiveRemote = Boolean(activeRemoteSession);
   const activeRemoteItems = agentHub?.activeItems;
   const remoteSessionDiffs = useMemo<readonly ParsedDiffStats[]>(
@@ -261,6 +264,10 @@ export function OsmatContextSidebar({
                     setFilesRefresh(value => value + 1);
                     return;
                   }
+                  if (tab === 'collab') {
+                    setCollabRefresh(value => value + 1);
+                    return;
+                  }
                   void store.refreshAgentHub(true);
                   void store.refreshCompiledPrompt(false);
                 }}
@@ -283,7 +290,7 @@ export function OsmatContextSidebar({
           {tab === 'overview' ? (
             <>
               <nav className="ctx-nav-menu" aria-label={t.auxTitle}>
-                {!isPlatformGateway ? (
+                {canUseLocalHubPanels ? (
                   <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('collab'))} onClick={() => store.setRightSidebarTab('collab')}>
                     <span className="ctx-nav-left">
                       <span className="ctx-nav-tile"><IconTopology size={15} /></span>
@@ -295,7 +302,7 @@ export function OsmatContextSidebar({
                   </button>
                 ) : null}
 
-                {store.connectionMode === 'server-hub' && !activeRemoteSession ? (
+                {canUseLocalHubPanels ? (
                   <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('team'))} onClick={() => store.setRightSidebarTab('team')}>
                     <span className="ctx-nav-left">
                       <span className="ctx-nav-tile"><IconSwarm size={15} /></span>
@@ -307,7 +314,7 @@ export function OsmatContextSidebar({
                   </button>
                 ) : null}
 
-                {store.connectionMode === 'server-hub' && !activeRemoteSession ? (
+                {canUseLocalHubPanels ? (
                   <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('board'))} onClick={() => store.setRightSidebarTab('board')}>
                     <span className="ctx-nav-left">
                       <span className="ctx-nav-tile"><IconCheckSquare size={15} /></span>
@@ -423,7 +430,7 @@ export function OsmatContextSidebar({
                 inert={!active || undefined}
               >
                 <Suspense fallback={<ContextPanelSkeleton />}>
-                  {mountedTab === 'collab' ? <ContextCollabPanel store={store} /> : null}
+                  {mountedTab === 'collab' ? <ContextCollabPanel store={store} active={active} refresh={collabRefresh} /> : null}
                   {mountedTab === 'team' ? <ContextTeamPanel store={store} active={active} /> : null}
                   {mountedTab === 'board' ? <ContextBoardPanel store={store} active={active} /> : null}
                   {mountedTab === 'review' ? (

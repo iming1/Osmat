@@ -52,9 +52,9 @@ dialog.v2-dialog[open] {
   display: flex;
   flex-direction: column;
 }
-dialog.v2-dialog.checkpoints-dialog { width: min(780px, calc(100vw / var(--osmat-css-zoom, 1) - 28px)); }
-dialog.v2-dialog.cmdk-dialog { width: min(600px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(540px, calc(82dvh / var(--osmat-css-zoom, 1))); margin: calc(9dvh / var(--osmat-css-zoom, 1)) auto auto; }
-dialog.v2-dialog.shortcuts-dialog { width: min(620px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(600px, calc(84dvh / var(--osmat-css-zoom, 1))); margin: calc(8dvh / var(--osmat-css-zoom, 1)) auto auto; }
+dialog.v2-dialog:where(.checkpoints-dialog) { width: min(780px, calc(100vw / var(--osmat-css-zoom, 1) - 28px)); }
+dialog.v2-dialog:where(.cmdk-dialog) { width: min(600px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(540px, calc(82dvh / var(--osmat-css-zoom, 1))); margin: calc(9dvh / var(--osmat-css-zoom, 1)) auto auto; }
+dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(600px, calc(84dvh / var(--osmat-css-zoom, 1))); margin: calc(8dvh / var(--osmat-css-zoom, 1)) auto auto; }
 
 /* W3 Shared Subpage Chrome, Zero-Shift Tablist, Terminal Wells & Cards */
 .product-subpage { flex: 1 1 0%; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 24px 28px 44px; }
@@ -590,5 +590,5 @@ dialog.local-int-dialog::backdrop {
   .product-subpage { padding: 14px 14px 28px; }
   .capability-grid-3, .welcome-grid-4 { grid-template-columns: 1fr; }
   .session-more-btn { opacity: 1; }
-  dialog.v2-dialog { width: 100%; max-width: 100%; max-height: calc(90dvh / var(--osmat-css-zoom, 1)); margin: auto 0 0; border-radius: 20px 20px 0 0; }
+  dialog.v2-dialog { width: 100%; max-width: 100%; max-height: calc(0.9 * var(--vvh, calc(100dvh / var(--osmat-css-zoom, 1)))); margin: auto 0 var(--vv-bottom-inset, 0px); border-radius: 20px 20px 0 0; }
 }

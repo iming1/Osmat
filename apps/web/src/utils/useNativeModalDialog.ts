@@ -24,12 +24,29 @@ export function useNativeModalDialog(
   onCloseRef.current = onClose;
   const resetReturnValueRef = useRef(Boolean(options?.resetReturnValue));
   resetReturnValueRef.current = Boolean(options?.resetReturnValue);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  const restoreFocus = () => {
+    const restore = prevFocusRef.current;
+    prevFocusRef.current = null;
+    if (restore?.isConnected && typeof restore.focus === 'function') {
+      restore.focus({ preventScroll: true });
+    }
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open) {
       if (!dialog.open) {
+        if (
+          typeof document !== 'undefined' &&
+          typeof HTMLElement !== 'undefined' &&
+          document.activeElement instanceof HTMLElement &&
+          !dialog.contains?.(document.activeElement)
+        ) {
+          prevFocusRef.current = document.activeElement;
+        }
         if (typeof dialog.showModal === 'function') {
           try {
             dialog.showModal();
@@ -40,14 +57,21 @@ export function useNativeModalDialog(
           dialog.setAttribute?.('open', '');
         }
       }
-    } else if (dialog.open) {
-      if (typeof dialog.close === 'function') {
-        dialog.close();
-      } else {
-        dialog.removeAttribute?.('open');
+    } else {
+      if (dialog.open) {
+        if (typeof dialog.close === 'function') {
+          dialog.close();
+        } else {
+          dialog.removeAttribute?.('open');
+        }
       }
+      restoreFocus();
     }
   }, [dialogRef, open]);
+
+  useEffect(() => () => {
+    restoreFocus();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -59,7 +83,7 @@ export function useNativeModalDialog(
         if (dialog?.open) dialog.removeAttribute?.('open');
         onCloseRef.current();
       }
-    });
+    }, 'native-dialog');
   }, [dialogRef, open]);
 
   useEffect(() => {

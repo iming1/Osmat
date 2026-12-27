@@ -24,7 +24,9 @@ import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import {
   consumeTopOverlayBack,
   hasActiveOverlayBack,
+  isTopOverlayNativeDialog,
   registerOverlayBackHandler,
+  type OverlayBackKind,
 } from '../utils/overlayBackStack';
 import {
   applyOsmatTheme,
@@ -45,7 +47,13 @@ const triggerControlHaptic = (kind: 'tick' | 'confirm' = 'tick'): void => trigge
 /* ==========================================================================
    0. Global Overlay Back-Stack (re-exported from utils/overlayBackStack)
    ========================================================================== */
-export { consumeTopOverlayBack, hasActiveOverlayBack, registerOverlayBackHandler };
+export {
+  consumeTopOverlayBack,
+  hasActiveOverlayBack,
+  isTopOverlayNativeDialog,
+  registerOverlayBackHandler,
+  type OverlayBackKind,
+};
 
 /* ==========================================================================
    1. Hermes-Twin `SegmentedControl<T>` (Recessed Pill Track + Raised Thumb)
@@ -189,6 +197,26 @@ export interface BottomSheetProps {
   children: ReactNode;
 }
 
+const SHEET_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getSheetFocusableElements(panel: HTMLElement): HTMLElement[] {
+  if (typeof panel.querySelectorAll !== 'function') return [];
+  const nodes = panel.querySelectorAll(SHEET_FOCUSABLE_SELECTOR);
+  const result: HTMLElement[] = [];
+  for (const node of nodes) {
+    if (
+      typeof HTMLElement !== 'undefined' &&
+      node instanceof HTMLElement &&
+      !node.hasAttribute?.('hidden') &&
+      node.getAttribute?.('aria-hidden') !== 'true'
+    ) {
+      result.push(node);
+    }
+  }
+  return result;
+}
+
 export function BottomSheet({
   open,
   onClose,
@@ -201,12 +229,14 @@ export function BottomSheet({
   const { t } = useI18n();
   const titleId = useId().replace(/:/g, '');
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
   const backdropPointerDownRef = useRef<boolean>(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   const isMobileSheetViewport =
     typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
     (window.matchMedia('(max-width: 700px)').matches || window.matchMedia('(pointer: coarse)').matches);
 
   const { dragBind } = useBottomSheetPhysics({
@@ -220,6 +250,67 @@ export function BottomSheet({
     if (!open) return;
     return registerOverlayBackHandler(() => onCloseRef.current());
   }, [open]);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const active = document.activeElement;
+    prevFocusRef.current =
+      typeof HTMLElement !== 'undefined' && active instanceof HTMLElement ? active : null;
+
+    const focusSheet = () => {
+      const panel = panelRef.current;
+      if (!panel || !panel.isConnected) return;
+      const currentActive = document.activeElement;
+      if (currentActive !== panel && panel.contains?.(currentActive as Node | null)) return;
+      const target = getSheetFocusableElements(panel)[0] ?? panel;
+      target.focus?.({ preventScroll: true });
+    };
+
+    let rafId: number | null = null;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        focusSheet();
+      });
+    } else {
+      focusSheet();
+    }
+
+    return () => {
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      const restore = prevFocusRef.current;
+      prevFocusRef.current = null;
+      if (restore?.isConnected && typeof restore.focus === 'function') {
+        restore.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
+  const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab') return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const focusables = getSheetFocusableElements(panel);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      panel.focus?.({ preventScroll: true });
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (e.shiftKey) {
+      if (active === first || active === panel || !panel.contains?.(active as Node | null)) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      }
+    } else if (active === last || !panel.contains?.(active as Node | null)) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  };
 
   if (!open || typeof document === 'undefined') return null;
 
@@ -240,6 +331,7 @@ export function BottomSheet({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        onKeyDown={handlePanelKeyDown}
         className={`ht-sheet-panel${panelClassName ? ` ${panelClassName}` : ''}`}
       >
         <div className="ht-sheet-drag-zone" {...dragBind}>
