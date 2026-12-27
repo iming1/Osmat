@@ -9,6 +9,12 @@ function exitOverlayFullscreen(overlay: HTMLDivElement | null): void {
   }
 }
 
+function unlockOrientation(orientation: LockableOrientation | undefined): void {
+  try {
+    orientation?.unlock?.();
+  } catch { /* ignore */ }
+}
+
 export function useRemoteLandscape(
   mobileControls: boolean,
   overlayRef: RefObject<HTMLDivElement | null>,
@@ -47,14 +53,14 @@ export function useRemoteLandscape(
     const initSeq = ++opSeqRef.current;
     let disposed = false;
     void orientation?.lock?.('landscape').then(() => {
-      if (disposed || !mountedRef.current || initSeq !== opSeqRef.current) orientation?.unlock?.();
+      if (disposed || !mountedRef.current || initSeq !== opSeqRef.current) unlockOrientation(orientation);
       else setLandscape(true);
     }).catch(() => {
       if (!disposed && mountedRef.current && initSeq === opSeqRef.current) setLandscape(false);
     });
     const onFullscreenChange = () => {
       if (!landscapeRef.current || document.fullscreenElement === overlayRef.current) return;
-      orientation?.unlock?.();
+      unlockOrientation(orientation);
       setLandscape(false);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -62,7 +68,7 @@ export function useRemoteLandscape(
       disposed = true;
       opSeqRef.current += 1;
       document.removeEventListener('fullscreenchange', onFullscreenChange);
-      orientation?.unlock?.();
+      unlockOrientation(orientation);
       exitOverlayFullscreen(overlay);
     };
   }, [mobileControls, orientationBridge, overlayRef]);
@@ -78,12 +84,12 @@ export function useRemoteLandscape(
     const overlay = overlayRef.current;
     const rollbackIfStale = () => {
       if (mountedRef.current && seq === opSeqRef.current) return false;
-      orientation?.unlock?.();
+      unlockOrientation(orientation);
       exitOverlayFullscreen(overlay);
       return true;
     };
     if (landscape) {
-      orientation?.unlock?.();
+      unlockOrientation(orientation);
       if (overlay && document.fullscreenElement === overlay) {
         try {
           await document.exitFullscreen?.();

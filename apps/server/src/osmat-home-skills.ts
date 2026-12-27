@@ -317,27 +317,31 @@ export async function loadDiskSkillsFromOsmatHomeAsync(
   return out;
 }
 
+export function formatSkillMarkdown(skill: SkillDocument): string {
+  const slug = sanitizeSkillSlug(skill.id);
+  return [
+    '---',
+    `id: ${slug}`,
+    `name: ${skill.name.replace(/\r?\n/g, ' ')}`,
+    `category: ${skill.category}`,
+    `summary: ${skill.summary.replace(/\r?\n/g, ' ')}`,
+    `autoLoad: ${skill.autoLoad ? 'true' : 'false'}`,
+    `enabled: ${skill.enabled ? 'true' : 'false'}`,
+    ...(skill.requiresTools.length > 0 ? [`requiresTools: ${skill.requiresTools.join(',')}`] : []),
+    '---',
+    '',
+    skill.content.replace(/\r\n/g, '\n').trimEnd(),
+    '',
+  ].join('\n');
+}
+
 export function writeCustomSkillToOsmatHome(skillsDir: string, skill: SkillDocument): void {
   if (!skillsDir || skill.builtin || skill.source === 'project') return;
   try {
     mkdirSync(skillsDir, { recursive: true });
     const slug = sanitizeSkillSlug(skill.id);
-    const fm = [
-      '---',
-      `id: ${slug}`,
-      `name: ${skill.name.replace(/\r?\n/g, ' ')}`,
-      `category: ${skill.category}`,
-      `summary: ${skill.summary.replace(/\r?\n/g, ' ')}`,
-      `autoLoad: ${skill.autoLoad ? 'true' : 'false'}`,
-      `enabled: ${skill.enabled ? 'true' : 'false'}`,
-      ...(skill.requiresTools.length > 0 ? [`requiresTools: ${skill.requiresTools.join(',')}`] : []),
-      '---',
-      '',
-      skill.content.replace(/\r\n/g, '\n').trimEnd(),
-      '',
-    ].join('\n');
     const existingTarget = resolveExistingSkillFilePath(skillsDir, skill.id);
-    writeAtomicUtf8Sync(existingTarget ?? allocateSkillFilePath(skillsDir, slug), fm, false);
+    writeAtomicUtf8Sync(existingTarget ?? allocateSkillFilePath(skillsDir, slug), formatSkillMarkdown(skill), false);
   } catch { /* non-fatal disk mirror */ }
 }
 
