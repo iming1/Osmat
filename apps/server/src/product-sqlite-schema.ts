@@ -31,10 +31,12 @@ import {
   type SessionSearchHit,
   type SessionSearchPlan,
 } from './product-sqlite-search.js';
+import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
   buildFtsMatchQuery,
   buildSessionSearchPlan,
+  closeSqliteWithWalTruncate,
   escapeLikePattern,
   extractEntryContent,
   extractRawSnippet,
@@ -541,6 +543,7 @@ export function quarantineCorruptSqliteFiles(
       fsOps.renameSync(dbPath, backupPath);
       moved.push({ from: dbPath, to: backupPath });
     }
+    clearCleanSqliteClose(dbPath);
     return { backupPath, quarantinedFiles: moved.map((item) => item.to) };
   } catch (err) {
     rollbackMoved();
@@ -600,16 +603,7 @@ export function openSqliteWithCorruptRecovery(
         chmodSync(dbPath, 0o600);
       } catch { /* ignore on platforms without POSIX chmod */ }
       init(db);
-      const checkRow = db.prepare('PRAGMA quick_check(1)').get();
-      if (checkRow && typeof checkRow === 'object') {
-        const result = Object.values(checkRow)[0];
-        if (result !== 'ok') {
-          throw Object.assign(
-            new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
-            { errcode: 11 },
-          );
-        }
-      }
+      runStartupQuickCheckIfNeeded(db, dbPath);
       return db;
     } catch (err) {
       if (attempt === 0 && isCorruptSqliteError(err)) {
@@ -630,15 +624,6 @@ export function openSqliteWithCorruptRecovery(
     }
   }
   throw new Error(`[${label}] Failed to open SQLite database "${dbPath}"`);
-}
-
-export function closeSqliteWithWalTruncate(db: SqliteDatabaseLike): void {
-  try {
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-  } catch { /* ignore */ }
-  try {
-    db.close();
-  } catch { /* ignore */ }
 }
 
 export const LEGACY_JSON_SKIPPED = 'skipped';
