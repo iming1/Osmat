@@ -664,7 +664,7 @@ describe('Cross-tab appearance sync, pre-paint media fallback & media retry reco
   it('clears failedMediaSrc in DynamicBackdrop when mediaRevision increments for the same external URL', () => {
     const dataset: Record<string, string> = { theme: 'dark' };
     vi.stubGlobal('window', {
-      matchMedia: () => ({ matches: false }),
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
     });
     stubDocument(dataset);
 
@@ -720,7 +720,7 @@ describe('Cross-tab appearance sync, pre-paint media fallback & media retry reco
 
   it('bumps mediaRevision and clears failedMediaSrc in SettingsBackgroundSheet when re-applying the same external URL', async () => {
     vi.stubGlobal('window', {
-      matchMedia: () => ({ matches: false }),
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
     });
     vi.stubGlobal('document', {
       documentElement: { dataset: { theme: 'light' } },

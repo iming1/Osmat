@@ -41,10 +41,23 @@ function createSandboxSecurityError(message: string): Error {
   return err;
 }
 
+type SandboxLockViolationListener = (err: Error) => void;
 let activeSandboxLockDepth = 0;
 let savedCtorDescriptors: Array<{ proto: object; desc: PropertyDescriptor | undefined }> = [];
+const sandboxLockViolationListeners = new Set<SandboxLockViolationListener>();
 
-function enterSandboxIntrinsicLock(): void {
+function notifySandboxLockViolation(err: Error): void {
+  for (const listener of sandboxLockViolationListeners) {
+    try {
+      listener(err);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function enterSandboxIntrinsicLock(onViolation?: SandboxLockViolationListener): void {
+  if (onViolation) sandboxLockViolationListeners.add(onViolation);
   activeSandboxLockDepth += 1;
   if (activeSandboxLockDepth > 1) return;
   const protos = [Function.prototype, AsyncFunctionProto, GeneratorFunctionProto, AsyncGeneratorFunctionProto];
@@ -56,10 +69,14 @@ function enterSandboxIntrinsicLock(): void {
     configurable: true,
     enumerable: false,
     get() {
-      throw createSandboxSecurityError('Dynamic Function constructor escape rejected by Osmat Codemode sandbox.');
+      const err = createSandboxSecurityError('Dynamic Function constructor escape rejected by Osmat Codemode sandbox.');
+      notifySandboxLockViolation(err);
+      throw err;
     },
     set() {
-      throw createSandboxSecurityError('Cannot mutate Function constructor inside Osmat Codemode sandbox.');
+      const err = createSandboxSecurityError('Cannot mutate Function constructor inside Osmat Codemode sandbox.');
+      notifySandboxLockViolation(err);
+      throw err;
     },
   };
   for (const proto of protos) {
@@ -67,7 +84,8 @@ function enterSandboxIntrinsicLock(): void {
   }
 }
 
-function exitSandboxIntrinsicLock(): void {
+function exitSandboxIntrinsicLock(onViolation?: SandboxLockViolationListener): void {
+  if (onViolation) sandboxLockViolationListeners.delete(onViolation);
   if (activeSandboxLockDepth <= 0) return;
   activeSandboxLockDepth -= 1;
   if (activeSandboxLockDepth > 0) return;
@@ -228,7 +246,30 @@ export function createAsyncGuardedToolsProxy(params: {
       }
     },
     normalizeArgs: (rawArgs) => (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}),
-    wrapInvoker: (invoke) => async (rawArgs?: Record<string, unknown>): Promise<unknown> => invoke(rawArgs)
+    wrapInvoker: (invoke) => (rawArgs?: Record<string, unknown>): Promise<unknown> => {
+      let rawResult: unknown;
+      try {
+        rawResult = invoke(rawArgs);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      if (isDisposed?.()) {
+        Promise.resolve(rawResult).catch(() => {});
+        return new Promise<unknown>(() => {});
+      }
+      return new Promise<unknown>((resolve, reject) => {
+        Promise.resolve(rawResult).then(
+          (value) => {
+            if (isDisposed?.()) return;
+            resolve(value);
+          },
+          (err) => {
+            if (isDisposed?.()) return;
+            reject(err);
+          }
+        );
+      });
+    }
   });
 }
 
@@ -329,35 +370,51 @@ export async function executeCustomCodemodeScript(
   const runLockedWithTimeout = async (
     proxy: Record<string, (args?: Record<string, unknown>) => Promise<unknown>>,
     con: Record<string, (...args: unknown[]) => void>,
-    onTimeout: () => void
+    markDisposed: () => void
   ): Promise<unknown> => {
-    enterSandboxIntrinsicLock();
+    const lockViolations: Error[] = [];
+    const onViolation: SandboxLockViolationListener = (err) => {
+      if (lockViolations.length === 0) lockViolations.push(err);
+    };
+    enterSandboxIntrinsicLock(onViolation);
     let lockReleased = false;
     const releaseLock = (): void => {
       if (lockReleased) return;
       lockReleased = true;
-      exitSandboxIntrinsicLock();
+      exitSandboxIntrinsicLock(onViolation);
     };
+    let result: unknown;
+    let runError: unknown;
+    let hasRunError = false;
     try {
-      return await runWithTimeout(
+      result = await runWithTimeout(
         async () => {
-          try {
-            const rawOut = await runner.call(undefined, proxy, con, parseSpecWeightGrams, ...UNDEFINED_SHADOW_ARGS);
-            // Force eager serialization inside the lock so user-crafted thenables/getters cannot execute after lock exit.
-            if (rawOut !== null && (typeof rawOut === 'object' || typeof rawOut === 'function')) {
-              return JSON.parse(JSON.stringify(rawOut)) as unknown;
-            }
-            return rawOut;
-          } finally {
-            releaseLock();
+          const rawOut = await runner.call(undefined, proxy, con, parseSpecWeightGrams, ...UNDEFINED_SHADOW_ARGS);
+          // Force eager serialization inside the lock so user-crafted thenables/getters cannot execute after lock exit.
+          if (rawOut !== null && (typeof rawOut === 'object' || typeof rawOut === 'function')) {
+            return JSON.parse(JSON.stringify(rawOut)) as unknown;
           }
+          return rawOut;
         },
         timeoutMs,
-        onTimeout
+        markDisposed
       );
+    } catch (err) {
+      runError = err;
+      hasRunError = true;
     } finally {
-      releaseLock();
+      markDisposed();
+      try {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+      } finally {
+        releaseLock();
+      }
     }
+    if (hasRunError) throw runError;
+    if (lockViolations[0]) throw lockViolations[0];
+    return result;
   };
 
   const specs = getDefaultCodemodeTools();

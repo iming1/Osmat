@@ -7,6 +7,7 @@ import type {
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
   SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
@@ -19,6 +20,12 @@ export type RightSidebarTabId = 'overview' | 'collab' | 'team' | 'board' | 'revi
 export type SessionFilterKind = 'all' | 'pinned' | 'archived';
 export type ConnectionRuntimeMode = 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
 export type ProductEffortLevel = ReasoningEffort | '';
+
+export interface UseProductStoreOptions {
+  onOpenModelSettings?: () => void;
+  initialLocalSessionId?: string | null;
+  suggestedReplies?: boolean;
+}
 
 export type ShizukuControlAction =
   | 'request-permission' | 'open-app' | 'open-wireless-adb' | 'self-check'
@@ -227,6 +234,11 @@ export interface OsmatProductStore {
     initialPrompt?: string;
   }) => Promise<string | null>;
   renameSession: (id: string, title: string) => Promise<void>;
+  applySessionPatch?: (
+    id: string,
+    updated: PersistentChatSession,
+    fields?: Partial<Omit<PersistentChatSession, 'sessionId' | 'entries'>>,
+  ) => void;
   togglePinSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
@@ -295,6 +307,18 @@ export interface OsmatProductStore {
   // Checkpoints
   checkpoints: FileCheckpointRecord[];
   rollbackCheckpoint: (checkpointId: string) => Promise<void>;
+  previewTurnRestore?: (
+    sessionId: string,
+    turnId: string,
+    mode?: TurnRestoreMode,
+    signal?: AbortSignal,
+  ) => Promise<TurnRestoreResponse>;
+  restoreTurn?: (
+    sessionId: string,
+    turnId: string,
+    mode: TurnRestoreMode,
+    previewToken?: string,
+  ) => Promise<TurnRestoreResponse>;
 
   // Prompt, Skills & Memory
   settings: ProductSettingsState;

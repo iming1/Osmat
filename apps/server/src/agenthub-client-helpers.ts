@@ -24,8 +24,94 @@ export interface GatewayFetchErrorInfo {
 export interface BufferedRemoteResponse {
   ok: boolean;
   status: number;
+  contentType: string | null;
   retryAfter: string | null;
   text: string;
+}
+
+export type ExpectedStreamMediaType = 'text/event-stream' | 'application/octet-stream';
+
+export function parseMediaType(contentType: string | null | undefined): string {
+  return (contentType ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+}
+
+export function isHtmlContentType(contentType: string | null | undefined): boolean {
+  const mediaType = parseMediaType(contentType);
+  return mediaType === 'text/html' || mediaType === 'application/xhtml+xml';
+}
+
+export function isValidJsonProxyResponse(
+  status: number,
+  contentType: string | null | undefined,
+  text: string,
+): boolean {
+  if (isHtmlContentType(contentType)) return false;
+  if (status === 204 || text.trim() === '') return true;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isExpectedStreamContentType(
+  contentType: string | null | undefined,
+  expectedMediaType: ExpectedStreamMediaType,
+): boolean {
+  return parseMediaType(contentType) === expectedMediaType;
+}
+
+export function isInvalidTailnetStreamResponse(
+  contentType: string | null | undefined,
+  expectedMediaType: ExpectedStreamMediaType,
+): boolean {
+  return expectedMediaType === 'application/octet-stream'
+    ? isHtmlContentType(contentType)
+    : !isExpectedStreamContentType(contentType, expectedMediaType);
+}
+
+export function buildAgentHubHeaders(
+  cfg: { isHttps: boolean; token: string; cookie: string; cfClientId: string; cfClientSecret: string },
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const headers: Record<string, string> = { Accept: 'application/json', ...extra };
+  if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+  else if (cfg.cookie && (!cfg.cookie.startsWith('__Host-') || cfg.isHttps)) headers.Cookie = cfg.cookie;
+  if (cfg.isHttps && cfg.cfClientId && cfg.cfClientSecret) {
+    headers['CF-Access-Client-Id'] = cfg.cfClientId;
+    headers['CF-Access-Client-Secret'] = cfg.cfClientSecret;
+  }
+  return headers;
+}
+
+export function extractSetCookieHeaders(headers: Headers): string[] {
+  const withGetSetCookie = headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof withGetSetCookie.getSetCookie === 'function') return withGetSetCookie.getSetCookie();
+  const single = headers.get('set-cookie');
+  return single ? [single] : [];
+}
+
+export function buildLoginErrorResponse(
+  status: number,
+  retryAfterHeader: string | null,
+  parsed: Record<string, unknown>,
+): AgentHubProxyResponse {
+  const rawErr =
+    (typeof parsed.message === 'string' && parsed.message.trim()) ||
+    (typeof parsed.error === 'string' && parsed.error.trim()) ||
+    (status === 401
+      ? '邮箱或密码不正确，请检查后重试。'
+      : status === 400
+        ? '邮箱或密码格式无效，请检查后重试。'
+        : `AgentHub 登录失败 (HTTP ${status})`);
+  return {
+    ok: false,
+    status,
+    code: typeof parsed.error === 'string' ? parsed.error : `HTTP_${status}`,
+    ...parseRetryAfterMeta(retryAfterHeader),
+    body: { ok: false, ...parsed, message: rawErr },
+  };
 }
 
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
@@ -122,27 +208,37 @@ export function parseJsonObject(rawText: string, fallbackSlice = 1024): Record<s
 }
 
 export async function readResponseTextWithSignal(response: Response, signal: AbortSignal): Promise<string> {
+  const abortError = (): Error =>
+    signal.reason instanceof Error ? signal.reason : new DOMException('Request aborted', 'AbortError');
   if (signal.aborted) {
     void response.body?.cancel().catch(() => undefined);
-    throw signal.reason instanceof Error ? signal.reason : new DOMException('Request aborted', 'AbortError');
+    throw abortError();
   }
-  return new Promise<string>((resolve, reject) => {
-    const onAbort = (): void => {
-      void response.body?.cancel().catch(() => undefined);
-      reject(signal.reason instanceof Error ? signal.reason : new DOMException('Request aborted', 'AbortError'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    response.text().then(
-      (text) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(text);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
+  const body = response.body;
+  if (!body) return response.text();
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw abortError();
+      if (done) break;
+      if (value) text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } catch (err) {
+    if (signal.aborted) throw abortError();
+    throw err;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
 }
 
 export async function readFirstStreamChunkWithSignal(
@@ -230,6 +326,41 @@ export function readErrorCode(text: string): string {
   }
 }
 
+export async function readBoundedErrorBody(
+  response: Response,
+  signal: AbortSignal,
+  timeoutMs = 2_000,
+): Promise<string> {
+  const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  try {
+    return await readResponseTextWithSignal(response, boundedSignal);
+  } catch {
+    void response.body?.cancel().catch(() => undefined);
+    return '';
+  }
+}
+
+export async function writeStreamChunkWithBackpressure(
+  res: ServerResponse,
+  chunk: Uint8Array,
+  signal: AbortSignal,
+): Promise<void> {
+  if (chunk.byteLength > 0 && !res.write(chunk) && !signal.aborted && !res.writableEnded) {
+    await new Promise<void>((resolveDrain) => {
+      const onDone = (): void => {
+        res.off('drain', onDone);
+        res.off('close', onDone);
+        signal.removeEventListener('abort', onDone);
+        resolveDrain();
+      };
+      res.once('drain', onDone);
+      res.once('close', onDone);
+      signal.addEventListener('abort', onDone, { once: true });
+      if (signal.aborted || res.writableEnded) onDone();
+    });
+  }
+}
+
 export function writeSseJsonError(
   res: ServerResponse,
   status: number,
@@ -274,6 +405,44 @@ export function resolveProxyGetCoalescePolicy(
       /^\/v3\/remote\/runners\/[^/]+\/hello$/i.test(safePath) ||
       (isSystemPath && !isForcedSystem));
   return { isSystemPath, isCoalescablePath };
+}
+
+export function resolveProxyJsonPolicy(params: {
+  method: string;
+  safePath: string;
+  querySuffix: string;
+  cfg: { baseUrl: string; token: string; cookie: string; cfClientId: string };
+  options: { timeoutMs?: number; maxRetries?: number; retryBaseDelayMs?: number };
+  hasActiveTailnetProbe: boolean;
+  defaults: { requestTimeoutMs: number; systemTimeoutMs: number; largePayloadTimeoutMs: number; maxRetries: number; retryBaseDelayMs: number };
+}): { timeoutMs: number; maxRetries: number; baseDelayMs: number; canCoalesce: boolean; sharedKey: string; fallbackReadKey?: string } {
+  const { method, safePath, querySuffix, cfg, options, hasActiveTailnetProbe, defaults } = params;
+  const { isSystemPath, isCoalescablePath } = resolveProxyGetCoalescePolicy(method, safePath, querySuffix);
+  const defaultTimeout = isSystemPath
+    ? defaults.systemTimeoutMs
+    : (/\/(?:hello|events)$|\/usage\//i.test(safePath) ? defaults.largePayloadTimeoutMs : defaults.requestTimeoutMs);
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+      ? Math.max(1_000, Math.min(60_000, Math.round(options.timeoutMs)))
+      : defaultTimeout;
+  const defaultMaxRetries = isSystemPath ? 0 : defaults.maxRetries;
+  const maxRetries = method === 'GET' ? Math.max(0, Math.min(3, Math.floor(options.maxRetries ?? defaultMaxRetries))) : 0;
+  const baseDelayMs =
+    typeof options.retryBaseDelayMs === 'number' && Number.isFinite(options.retryBaseDelayMs)
+      ? Math.max(0, Math.min(5_000, Math.round(options.retryBaseDelayMs)))
+      : defaults.retryBaseDelayMs;
+  const canCoalesce = isCoalescablePath && !hasActiveTailnetProbe;
+  const baseKey = canCoalesce
+    ? `${cfg.baseUrl}\0${cfg.token}\0${cfg.cookie}\0${cfg.cfClientId}\0${safePath}${querySuffix}`
+    : '';
+  const isDefaultPolicy =
+    timeoutMs === defaultTimeout &&
+    maxRetries === defaultMaxRetries &&
+    (maxRetries === 0 || baseDelayMs === defaults.retryBaseDelayMs);
+  const policyKey = `${timeoutMs}\0${maxRetries}\0${maxRetries > 0 ? baseDelayMs : 0}`;
+  const sharedKey = !baseKey ? '' : isDefaultPolicy ? baseKey : `${baseKey}\0${policyKey}`;
+  const fallbackReadKey = !baseKey || isDefaultPolicy ? undefined : baseKey;
+  return { timeoutMs, maxRetries, baseDelayMs, canCoalesce, sharedKey, fallbackReadKey };
 }
 
 export async function awaitSharedInFlightGet(

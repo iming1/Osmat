@@ -219,7 +219,12 @@ vi.mock('../src/lib/remoteDesktopStream', async () => {
 
 import { RemoteDesktopCanvasSurface, type RemoteDesktopSurfaceHandle } from '../src/components/RemoteDesktopCanvasSurface';
 import { RemoteDesktopStage } from '../src/components/RemoteDesktopStage';
-import { RemoteDesktopMobileDock, type RemoteDesktopMobileDockProps } from '../src/components/RemoteDesktopStageChrome';
+import {
+  RemoteDesktopMobileDock,
+  RemoteDesktopStageBanners,
+  type RemoteDesktopMobileDockProps,
+  type RemoteDesktopStageBannersProps,
+} from '../src/components/RemoteDesktopStageChrome';
 import type { RunnerDesktopInputPayload } from '../src/lib/remoteDesktopClient';
 
 function renderWithHooks<T>(inst: HookInstance, renderFn: () => T): T {
@@ -547,8 +552,12 @@ describe('Remote Desktop IME composition reset & touch flush cancellation', () =
     };
 
     const renderStage = () => renderWithHooks(stageInst, () => RemoteDesktopStage(stageProps));
-    const findErrorBanner = (tree: ReactNode) =>
-      findElement(tree, (el) => el.type === 'button' && el.props?.className === 'rd-input-error');
+    const findErrorBanner = (tree: ReactNode) => {
+      const bannersEl = findElement(tree, (el) => el.type === RemoteDesktopStageBanners);
+      if (!bannersEl) return null;
+      const rendered = RemoteDesktopStageBanners(bannersEl.props as unknown as RemoteDesktopStageBannersProps);
+      return findElement(rendered, (el) => el.type === 'button' && el.props?.className === 'rd-input-error');
+    };
 
     let stageTree = renderStage();
     const overlayRef = (stageTree as ReactElement<{ ref?: { current: unknown } }>).props.ref;

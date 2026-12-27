@@ -29,6 +29,37 @@ export interface WorkspaceGitDiffPayload {
   truncatedFiles?: number;
 }
 
+function formatWorkspaceGitDiffError(
+  status: number,
+  data: WorkspaceGitDiffPayload | null,
+  isEn: boolean,
+): string {
+  const msg = typeof data?.message === 'string' && data.message.trim() ? data.message.trim() : '';
+  if (msg) return msg;
+  switch (data?.error) {
+    case 'git_status_truncated':
+      return isEn
+        ? 'Git status output was too large to load. Narrow the workspace or reduce untracked files and retry.'
+        : 'Git 状态输出过大，无法完整读取，请缩小工作区范围或清理未跟踪文件后重试';
+    case 'git_status_failed':
+      return isEn
+        ? 'Failed to read Git repository status. Check the repository state and retry.'
+        : '读取 Git 仓库状态失败，请检查仓库状态后重试';
+    case 'workspace_missing':
+      return isEn
+        ? 'The workspace directory does not exist.'
+        : '工作区目录不存在，可能已被移动或删除';
+    case 'workspace_not_registered':
+      return isEn
+        ? 'The workspace is not registered. Please select it again.'
+        : '当前工作区未注册或已失效，请重新选择';
+    default:
+      return data?.error || (status > 0
+        ? (isEn ? `Failed to load Git diff (HTTP ${status})` : `读取 Git 变更失败（HTTP ${status}）`)
+        : (isEn ? 'Invalid Git diff response' : 'Git 变更返回格式异常'));
+  }
+}
+
 export async function fetchWorkspaceGitDiff(
   workspacePath: string,
   signal: AbortSignal,
@@ -43,13 +74,13 @@ export async function fetchWorkspaceGitDiff(
     if (!res.ok) {
       return {
         ok: false,
-        error: data?.message || data?.error || (isEn ? `Failed to load Git diff (HTTP ${res.status})` : `读取 Git 变更失败（HTTP ${res.status}）`),
+        error: formatWorkspaceGitDiffError(res.status, data, isEn),
       };
     }
     if (!data || !data.ok) {
       return {
         ok: false,
-        error: data?.message || data?.error || (isEn ? 'Invalid Git diff response' : 'Git 变更返回格式异常'),
+        error: formatWorkspaceGitDiffError(0, data, isEn),
       };
     }
     return { ok: true, data };

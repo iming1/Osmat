@@ -13,6 +13,7 @@ import type { WireToolSchema } from '@osmat/protocol';
 import type { AgentHubGatewayClient } from './agenthub-client.js';
 import { isBlockedOpenuuRelayHost, type DesktopSystemTelemetryService } from './desktop-system-telemetry.js';
 import type { LocalOsmatRunnerDirectClient } from './local-runner-direct.js';
+import { isSyntheticLocalRunnerId } from './local-runner-protocol.js';
 import {
   asObject,
   executePcControlAction,
@@ -23,6 +24,7 @@ import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
 
 const LOCAL_FALLBACK_CLOUD_TIMEOUT_MS = 2_500;
+const REMOTE_CONTROL_FALLBACK_STATUSES = new Set([404, 405, 501]);
 
 export interface CrossDeviceConfig {
   enablePcControlTools: boolean;
@@ -50,6 +52,8 @@ export interface RemoteControlSessionPlan {
   publicRelayUrl: string;
   hostRunning: boolean;
   requiresPin: boolean;
+  code?: string;
+  status?: number;
   message?: string;
 }
 
@@ -289,21 +293,53 @@ export class CrossDeviceBridge {
   }): Promise<RemoteControlSessionPlan> {
     const runnerId = (params.runnerId ?? '').trim();
     const deviceName = params.deviceName?.trim() || runnerId || 'Workstation';
-    if (!params.isLocalHost && !this.config.reuseRunnerForRemoteControl) {
-      return {
-        ok: false,
-        source: 'manual',
-        runnerId,
-        deviceName,
-        deviceCode: '',
-        tailnetCoordUrl: '',
-        tailnetRelayUrl: '',
-        publicCoordUrl: '',
-        publicRelayUrl: '',
-        hostRunning: false,
-        requiresPin: true,
-        message: '已在设置中关闭远程操控复用 osmat-runner 通道，请使用手动远控路由配置。',
-      };
+    const emptyPlan = (overrides?: Partial<RemoteControlSessionPlan>): RemoteControlSessionPlan => ({
+      ok: false,
+      source: 'manual',
+      runnerId,
+      deviceName,
+      deviceCode: '',
+      tailnetCoordUrl: '',
+      tailnetRelayUrl: '',
+      publicCoordUrl: '',
+      publicRelayUrl: '',
+      hostRunning: false,
+      requiresPin: true,
+      ...overrides,
+    });
+    const abortedPlan = (): RemoteControlSessionPlan =>
+      emptyPlan({ code: 'CLIENT_ABORTED', status: 499, message: 'Client disconnected.' });
+    const proxyErrorPlan = (
+      res: { status: number; code?: string; body: Record<string, unknown> },
+    ): RemoteControlSessionPlan => {
+      const code =
+        (typeof res.body.code === 'string' && res.body.code.trim()) ||
+        (typeof res.body.error === 'string' && res.body.error.trim()) ||
+        res.code ||
+        `HTTP_${res.status}`;
+      const message =
+        (typeof res.body.message === 'string' && res.body.message.trim()) ||
+        '无法从目标工作站获取远程操控信息。';
+      return emptyPlan({ code, status: res.status, message });
+    };
+
+    if (params.signal?.aborted) return abortedPlan();
+
+    const matchedLocal = Boolean(
+      !params.isLocalHost &&
+      runnerId &&
+      this.localRunnerDirect &&
+      typeof this.localRunnerDirect.matchesLocalRunnerId === 'function' &&
+      (await this.localRunnerDirect.matchesLocalRunnerId(runnerId)),
+    );
+    if (params.signal?.aborted) return abortedPlan();
+    const isLocalTarget = Boolean(params.isLocalHost || matchedLocal);
+
+    if (!isLocalTarget && runnerId && isSyntheticLocalRunnerId(runnerId)) {
+      return emptyPlan({ code: 'runner_offline', status: 503, message: 'Local osmat-runner is offline.' });
+    }
+    if (!isLocalTarget && !this.config.reuseRunnerForRemoteControl) {
+      return emptyPlan({ message: '已在设置中关闭远程操控复用 osmat-runner 通道，请使用手动远控路由配置。' });
     }
 
     let deviceCode = '';
@@ -327,19 +363,25 @@ export class CrossDeviceBridge {
       }
     };
 
-    if (params.isLocalHost && this.systemTelemetry) {
-      const snap = await this.systemTelemetry.getSnapshot(true);
-      const rc = snap.remoteDesktop?.openuu;
-      if (rc) {
-        source = 'local-telemetry';
-        hostRunning = Boolean(rc.running);
-        if (rc.deviceCode) deviceCode = rc.deviceCode.replace(/[^0-9]/g, '').slice(0, 9);
-        ingestGenericEndpoint(rc.coordUrl, rc.relayUrl);
+    if (isLocalTarget) {
+      if (this.systemTelemetry) {
+        const snap = await this.systemTelemetry.getSnapshot(true);
+        if (params.signal?.aborted) return abortedPlan();
+        const rc = snap.remoteDesktop?.openuu;
+        if (rc) {
+          source = 'local-telemetry';
+          hostRunning = Boolean(rc.running);
+          if (rc.deviceCode) deviceCode = rc.deviceCode.replace(/[^0-9]/g, '').slice(0, 9);
+          ingestGenericEndpoint(rc.coordUrl, rc.relayUrl);
+        }
       }
     } else if (runnerId) {
       const encoded = encodeURIComponent(runnerId);
       const proxyOpts = params.signal ? { signal: params.signal } : {};
       const rcRes = await this.agentHubClient.proxyJson('POST', `/v3/remote/runners/${encoded}/remote-control/session`, {}, proxyOpts);
+      if (params.signal?.aborted || rcRes.status === 499 || rcRes.code === 'CLIENT_ABORTED') {
+        return abortedPlan();
+      }
       if (rcRes.ok) {
         source = 'osmat-runner';
         const b = rcRes.body;
@@ -351,8 +393,11 @@ export class CrossDeviceBridge {
         publicRelayUrl = sanitizeRemoteControlUrl(b.public_relay_url ?? b.publicRelayUrl, 'relay', 'public').normalized;
         ingestGenericEndpoint(b.coord_url ?? b.coordUrl, b.relay_url ?? b.relayUrl);
         hostRunning = b.host_running !== false;
-      } else {
+      } else if (REMOTE_CONTROL_FALLBACK_STATUSES.has(rcRes.status)) {
         const sysRes = await this.agentHubClient.proxyJson('GET', `/v3/remote/runners/${encoded}/system`, undefined, proxyOpts);
+        if (params.signal?.aborted || sysRes.status === 499 || sysRes.code === 'CLIENT_ABORTED') {
+          return abortedPlan();
+        }
         if (sysRes.ok) {
           const snap = (asObject(sysRes.body.system) ?? asObject(sysRes.body.snapshot) ?? sysRes.body) as Record<string, unknown>;
           const rd = asObject(asObject(snap.remoteDesktop)?.openuu);
@@ -362,7 +407,11 @@ export class CrossDeviceBridge {
             if (typeof rd.deviceCode === 'string') deviceCode = rd.deviceCode.replace(/[^0-9]/g, '').slice(0, 9);
             ingestGenericEndpoint(rd.coordUrl, rd.relayUrl);
           }
+        } else {
+          return proxyErrorPlan(sysRes);
         }
+      } else {
+        return proxyErrorPlan(rcRes);
       }
     }
 
@@ -415,7 +464,7 @@ export class CrossDeviceBridge {
         tailnet_relay_url: relay.isTailnet ? relay.normalized : '',
         public_coord_url: !coord.isTailnet ? coord.normalized : '',
         public_relay_url: !relay.isTailnet ? relay.normalized : '',
-        host_running: Boolean(rc.running),
+        ...(typeof rc.running === 'boolean' ? { host_running: rc.running } : {}),
       },
     );
     return res.ok;

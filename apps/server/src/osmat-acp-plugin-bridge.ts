@@ -11,7 +11,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildAcpBridgeRedactionSnippet } from './acp-memory-redaction.js';
-import { buildAcpBridgeHistoryFilterSnippet, buildAcpBridgePromptSnippet } from './acp-session-helpers.js';
+import {
+  buildAcpBridgeHistoryFilterSnippet,
+  buildAcpBridgeHubDiscoverySnippet,
+  buildAcpBridgePromptSnippet,
+} from './acp-session-helpers.js';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
 
@@ -146,50 +150,7 @@ function bumpCancelGeneration(sid) {
   return next;
 }
 
-function sameOrigin(a, b) {
-  if (!a || !b) return false;
-  try {
-    return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-function readHubEndpoint() {
-  const envUrl = (process.env.OSMAT_LOCAL_HUB_URL || '').trim().replace(/\\/+$/, '');
-  const envToken = (process.env.OSMAT_LOCAL_HUB_TOKEN || '').trim();
-  if (envUrl && envToken) return { url: envUrl, token: envToken };
-  const osmatDataDir = (process.env.OSMAT_DATA_DIR || '').trim();
-  const osmatHome = (process.env.OSMAT_HOME || '').trim();
-  const hasExplicitHome = Boolean(osmatDataDir || osmatHome);
-  const candidates = (hasExplicitHome
-    ? [
-        osmatDataDir ? join(osmatDataDir, 'local-hub-runtime.json') : '',
-        osmatHome ? join(osmatHome, 'local-hub-runtime.json') : '',
-      ]
-    : [
-        DEFAULT_DATA_DIR ? join(DEFAULT_DATA_DIR, 'local-hub-runtime.json') : '',
-        join(homedir(), '.Osmat', 'local-hub-runtime.json'),
-      ]
-  ).filter(Boolean);
-  for (const file of candidates) {
-    try {
-      if (!existsSync(file)) continue;
-      const parsed = JSON.parse(readFileSync(file, 'utf8'));
-      const url = typeof parsed?.url === 'string' && parsed.url.trim() ? parsed.url.trim().replace(/\\/+$/, '') : '';
-      const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
-      if (!url) continue;
-      if (envUrl) {
-        if (sameOrigin(envUrl, url)) return { url: envUrl, token: envToken || token };
-        continue;
-      }
-      return { url, token: envToken || token };
-    } catch { /* ignore */ }
-  }
-  if (envUrl) return { url: envUrl, token: envToken };
-  if (hasExplicitHome) return { url: '', token: '' };
-  return { url: 'http://127.0.0.1:4390', token: envToken };
-}
+${buildAcpBridgeHubDiscoverySnippet()}
 
 async function hubFetch(path, init = {}, timeoutMs = 4000) {
   const { url, token } = readHubEndpoint();
@@ -448,6 +409,8 @@ async function handleRequest(req) {
     const runState = { ac, requestedRunId, runId: '', cancelled: false, denialFailed: false, abortedRunIds: new Set(), abortInFlight: new Map(), headerAbortTimer: null };
     activeRuns.set(sid, runState);
     const toolNamesByCallId = new Map();
+    const taintedToolCalls = new Set();
+    const taintedToolTargets = new Map();
     const pushUpdate = (sessionUpdate, extra) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: wireSid, update: { sessionUpdate, ...extra } } });
     try {
       const r = await hubFetch('/v1/runs/stream', {
@@ -501,10 +464,18 @@ async function handleRequest(req) {
           const text = typeof payload?.delta === 'string' ? payload.delta : typeof payload?.text === 'string' ? payload.text : '';
           if (text) pushUpdate('agent_thought_chunk', { content: { type: 'text', text } });
         } else if (evType === 'tool_start' || evType === 'tool_end') {
-          const toolCallId = payload.toolCallId || payload.callId || payload.id || 'tool';
+          const rawCallId = payload.toolCallId || payload.callId || payload.id;
+          const callKey = typeof rawCallId === 'string' ? rawCallId.trim() : '';
+          const toolCallId = callKey || 'tool';
           if (evType === 'tool_start') {
             if (typeof payload.toolName === 'string' && payload.toolName.trim()) {
               toolNamesByCallId.set(toolCallId, payload.toolName.trim());
+            }
+            const toolInput = payload.input !== undefined ? payload.input : payload.toolInput;
+            const target = findReferencedMemoryTarget(toolInput);
+            if (callKey && (isMemoryToolName(payload.toolName) || target)) {
+              taintedToolCalls.add(callKey);
+              if (target) taintedToolTargets.set(callKey, target);
             }
             pushUpdate('tool_call', { toolCallId, title: payload.toolName || 'tool', status: 'in_progress' });
           } else {
@@ -512,8 +483,16 @@ async function handleRequest(req) {
               ? payload.toolName.trim()
               : (toolNamesByCallId.get(toolCallId) || '');
             toolNamesByCallId.delete(toolCallId);
+            const wasTainted = Boolean(callKey && taintedToolCalls.has(callKey));
+            const hintedTarget = callKey ? taintedToolTargets.get(callKey) : undefined;
+            if (callKey) {
+              taintedToolCalls.delete(callKey);
+              taintedToolTargets.delete(callKey);
+            }
             const rawText = String(payload.outputPreview || payload.preview || payload.output || '');
-            const text = formatToolContentForAcp(resolvedToolName, rawText);
+            const text = wasTainted
+              ? formatTaintedToolContentForAcp(resolvedToolName, rawText, hintedTarget)
+              : formatToolContentForAcp(resolvedToolName, rawText);
             pushUpdate('tool_call_update', {
               toolCallId, status: payload.isError || payload.ok === false ? 'failed' : 'completed',
               content: [{ type: 'content', content: { type: 'text', text } }],
@@ -607,6 +586,9 @@ async function handleRequest(req) {
         sendErr(id, -32000, err instanceof Error ? err.message : String(err));
       }
     } finally {
+      toolNamesByCallId.clear();
+      taintedToolCalls.clear();
+      taintedToolTargets.clear();
       if (runState.headerAbortTimer) { clearTimeout(runState.headerAbortTimer); runState.headerAbortTimer = null; }
       if (activeRuns.get(sid) === runState) activeRuns.delete(sid);
     }

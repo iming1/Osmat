@@ -7,7 +7,6 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import type {
   CollabDispatchMode,
   RepoCollabOverview,
@@ -25,6 +24,7 @@ import { stopBackgroundProcessesForWorkspace } from './bg-process-manager.js';
 import { checkUnreadGitDirtyGuard, probeArbiterFile } from './arbiter-workspace-ops.js';
 import { ArbiterWorkspaceOps, RepoArbiter, resolveCanonicalRepoIdentity } from './repo-arbiter.js';
 import { readJsonBody, sendJson } from './routes-v2.js';
+import { normalizeComparablePath } from './worktree-git-helpers.js';
 import { WorktreeSlotManager } from './worktree-slot-manager.js';
 import type { RegisteredWorkspaceBrowser } from './workspace-browser.js';
 import type { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -150,10 +150,9 @@ export class CollabRuntime {
       const reg = this.workspaceBrowser.resolveRegisteredWorkspacePath(clean);
       if (reg) return reg;
     }
-    const abs = resolve(clean);
-    const normAbs = process.platform === 'win32' ? abs.toLowerCase() : abs;
-    const normDef = process.platform === 'win32' ? resolve(this.defaultWorkspace.rootDir).toLowerCase() : resolve(this.defaultWorkspace.rootDir);
-    if (normAbs === normDef) return this.defaultWorkspace.rootDir;
+    if (normalizeComparablePath(clean) === normalizeComparablePath(this.defaultWorkspace.rootDir)) {
+      return this.defaultWorkspace.rootDir;
+    }
     return null;
   }
 

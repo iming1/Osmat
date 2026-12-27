@@ -27,6 +27,44 @@ function hasNonEmptyParentId(entry: SessionTreeEntry): boolean {
 }
 
 /**
+ * Returns the exclusive end index of the leading legacy flat prefix, or `0` if none exists.
+ * A leading legacy flat prefix is a run of `>= 2` consecutive entries with unset `parentId`
+ * containing at least one non-`user` entry, stopping before any `user` entry at `idx > 0`
+ * that is already referenced as a parent by a tree-linked entry (an existing independent
+ * root branch).
+ */
+function findLegacyFlatPrefixLength(entries: readonly SessionTreeEntry[]): number {
+  let flatRunLen = 0;
+  while (flatRunLen < entries.length && !hasNonEmptyParentId(entries[flatRunLen]!)) {
+    flatRunLen += 1;
+  }
+  if (flatRunLen < 2) return 0;
+
+  if (flatRunLen < entries.length) {
+    const referencedParentIds = new Set<string>();
+    for (let i = flatRunLen; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      if (hasNonEmptyParentId(entry)) {
+        referencedParentIds.add(entry.parentId!.trim());
+      }
+    }
+    for (let i = 1; i < flatRunLen; i += 1) {
+      const entry = entries[i]!;
+      if (entry.kind === 'user' && referencedParentIds.has(entry.id)) {
+        flatRunLen = i;
+        break;
+      }
+    }
+  }
+
+  if (flatRunLen < 2) return 0;
+  for (let i = 0; i < flatRunLen; i += 1) {
+    if (entries[i]!.kind !== 'user') return flatRunLen;
+  }
+  return 0;
+}
+
+/**
  * Pure active-branch projection shared across protocol consumers:
  * - Returns `[]` when `entries` is empty or `activeLeafId === null` (explicit root).
  * - Preserves legacy flat sessions (`!hasTreeLinks && activeLeafId === undefined`) as a shallow copy.
@@ -67,18 +105,60 @@ export function projectActiveBranchEntries(
 
   const head = chain[0];
   if (head && !hasNonEmptyParentId(head)) {
-    const headIdx = entries.findIndex((e) => e.id === head.id);
-    if (headIdx > 0) {
-      const prefix = entries.slice(0, headIdx);
-      const isFlatPrefix =
-        prefix.every((e) => !hasNonEmptyParentId(e)) &&
-        (head.kind !== 'user' || prefix.some((e) => e.kind !== 'user'));
-      if (isFlatPrefix) {
-        return [...prefix, ...chain];
+    const legacyFlatPrefixLen = findLegacyFlatPrefixLength(entries);
+    if (legacyFlatPrefixLen > 0) {
+      const headIdx = entries.findIndex((e) => e.id === head.id);
+      if (headIdx > 0 && headIdx < legacyFlatPrefixLen) {
+        return [...entries.slice(0, headIdx), ...chain];
       }
     }
   }
   return chain;
+}
+
+/**
+ * Resolves the effective `branchParentId` for forking before `targetEntryId`.
+ * Returns the entry's own `parentId` when non-empty; for legacy flat entries with unset
+ * `parentId`, projects the active branch and returns the immediately preceding entry ID
+ * (or `null` when at index 0 or not on the active branch).
+ */
+export function resolveBranchParentIdForEntry(
+  entries: readonly SessionTreeEntry[],
+  targetEntryId: string,
+  activeLeafId?: string | null,
+): string | null {
+  const targetId = targetEntryId.trim();
+  if (!targetId || entries.length === 0) return null;
+  const target = entries.find((e) => e.id === targetId);
+  if (!target) return null;
+  if (hasNonEmptyParentId(target)) return target.parentId!.trim();
+  const branch = projectActiveBranchEntries(entries, activeLeafId);
+  const branchIdx = branch.findIndex((e) => e.id === targetId);
+  return branchIdx > 0 ? branch[branchIdx - 1]!.id : null;
+}
+
+/**
+ * Materializes linear `parentId` links for a leading legacy flat prefix (stopping before any
+ * existing independent `user` root branch). Keeps `entries[0].parentId` as `null`, links each
+ * flat entry `i > 0` in the prefix to `entries[i - 1].id`, and returns the original array
+ * reference unchanged when no legacy flat prefix exists.
+ */
+export function normalizeLegacyFlatEntryParents(entries: SessionTreeEntry[]): SessionTreeEntry[];
+export function normalizeLegacyFlatEntryParents(entries: readonly SessionTreeEntry[]): readonly SessionTreeEntry[];
+export function normalizeLegacyFlatEntryParents(
+  entries: readonly SessionTreeEntry[],
+): readonly SessionTreeEntry[] {
+  const legacyFlatPrefixLen = findLegacyFlatPrefixLength(entries);
+  if (legacyFlatPrefixLen < 2) return entries;
+
+  const next = entries.slice();
+  if (next[0]!.parentId !== null) {
+    next[0] = { ...next[0]!, parentId: null };
+  }
+  for (let i = 1; i < legacyFlatPrefixLen; i += 1) {
+    next[i] = { ...next[i]!, parentId: next[i - 1]!.id };
+  }
+  return next;
 }
 
 /**

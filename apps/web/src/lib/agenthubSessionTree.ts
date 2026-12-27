@@ -179,11 +179,19 @@ export interface CandidateConnectPlan {
   command?: Record<string, unknown>;
 }
 
+export function hostGenerationRank(
+  runnerGen: string | undefined,
+  sessionGen: string | undefined,
+): number {
+  const r = (runnerGen ?? '').trim();
+  const s = (sessionGen ?? '').trim();
+  if (!r || !s) return 1;
+  return s === r ? 2 : 0;
+}
+
 function scoreExistingCandidateSibling(runner: RemoteRunnerInfo, session: RemoteSessionInfo): [number, number, number, number, number] {
-  const runnerGen = runner.hostGeneration.trim();
-  const sessGen = session.hostGeneration.trim();
-  const staleGen = Boolean(runnerGen && sessGen && sessGen !== runnerGen);
-  const genRank = !runnerGen ? 1 : sessGen === runnerGen ? 2 : !sessGen ? 1 : 0;
+  const genRank = hostGenerationRank(runner.hostGeneration, session.hostGeneration);
+  const staleGen = genRank === 0;
   const activeControlRank = !staleGen && session.controlConnected ? 1 : 0;
   const onlineRank = !staleGen && session.online ? 1 : 0;
   const state = session.executionState.trim().toLowerCase();
@@ -249,7 +257,7 @@ export function resolveCandidateConnectPlan(params: {
       (runner.codexSessionControl === true && codexId) ||
       candidate.resumable === false ||
       candidate.desktopActive ||
-      isLiveRunningExecutionState(candidate.executionState),
+      isAnyLiveExecutionState(candidate.executionState),
   );
   const mode: 'preview' | 'resume' = preferPreview ? 'preview' : 'resume';
   const hubSessionId = codexId ? candidate.providerSessionId.trim() : makeFallbackHubId();
@@ -493,7 +501,7 @@ export function enrichSessionsWithRunners(
       resolvedState = isAnyLiveExecutionState(candState) ? candState : 'running';
     }
     const resolvedDesktopActive = !runnerOffline && !controlConnected &&
-      (isLiveRunningExecutionState(resolvedState) || (!staleBinding && !candExplicitlySettled && rawState === 'unknown' && sess.desktopActive === true));
+      (isAnyLiveExecutionState(resolvedState) || (!staleBinding && !candExplicitlySettled && rawState === 'unknown' && sess.desktopActive === true));
 
     const resolvedAgent =
       (!sess.agent || sess.agent === 'agent' || sess.agent === 'unknown') && cand?.provider
@@ -586,6 +594,11 @@ export function buildAgentHubSidebarModel(params: {
   }
 
   const isBetterBoundItem = (candidateItem: AgentHubSidebarItem, existingItem: AgentHubSidebarItem): boolean => {
+    const runnerGen = runnerById.get(candidateItem.runnerId)?.hostGeneration;
+    const genDiff =
+      hostGenerationRank(runnerGen, candidateItem.boundSession?.hostGeneration) -
+      hostGenerationRank(runnerGen, existingItem.boundSession?.hostGeneration);
+    if (genDiff !== 0) return genDiff > 0;
     const priDiff = statusPriority(candidateItem) - statusPriority(existingItem);
     if (priDiff !== 0) return priDiff > 0;
     if (candidateItem.controlConnected !== existingItem.controlConnected) return candidateItem.controlConnected;
@@ -602,9 +615,6 @@ export function buildAgentHubSidebarModel(params: {
     const normPid = sess.providerSessionId?.trim().toLowerCase() ?? '';
     const providerKey = normPid ? `${sess.runnerId}/${normPid}` : '';
     const hubKey = `${sess.runnerId}::${sess.hubSessionId}`;
-    if (providerKey) {
-      boundProviderKeys.add(providerKey);
-    }
     const pendingCount = pendingCountForSession(sess.runnerId, sess.hubSessionId);
     // The desktop journal lists bindings by ID and has no archive flag or activity timestamp.
     // Wait for the first local catalog before sorting untitled, idle bindings into the sidebar.
@@ -612,6 +622,9 @@ export function buildAgentHubSidebarModel(params: {
         !pendingCount && !sess.desktopActive && !isAnyLiveExecutionState(sess.executionState)) continue;
     if (archivedProviders.has(providerKey) && !pendingCount && !sess.desktopActive &&
         !isAnyLiveExecutionState(sess.executionState) && !sess.currentTurnId) continue;
+    if (providerKey) {
+      boundProviderKeys.add(providerKey);
+    }
     const normalizedAgent = normalizeAgentProviderId(sess.agent);
     const status = deriveAgentHubSessionStatus({
       executionState: sess.executionState,
@@ -685,7 +698,7 @@ export function buildAgentHubSidebarModel(params: {
       const wsLeaf = workspaceLeafLabel(cand.workspacePath, runner.workspaceLabels);
       const fallback = `${wsLeaf} · ${cand.providerSessionId.slice(-6)}`;
       const normalizedAgent = normalizeAgentProviderId(cand.provider);
-      const desktopRunning = Boolean(cand.desktopActive || isLiveRunningExecutionState(cand.executionState));
+      const desktopRunning = Boolean(cand.desktopActive || isAnyLiveExecutionState(cand.executionState));
       const status = deriveAgentHubSessionStatus({
         executionState: cand.executionState,
         controlConnected: false,

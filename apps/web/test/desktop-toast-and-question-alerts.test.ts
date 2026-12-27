@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
 vi.mock('react', () => ({
   createContext: (def: unknown) => ({ _def: def }),
   useContext: (ctx: { _def?: unknown }) => ctx._def,
+  useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
   useRef: (init: unknown) => {
     if (!harness.refs[harness.refIdx]) harness.refs[harness.refIdx] = { current: init };
     return harness.refs[harness.refIdx++];

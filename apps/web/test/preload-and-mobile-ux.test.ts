@@ -40,7 +40,7 @@ import {
 import type { OsmatProductStore } from '../src/types/product';
 import { isMobilePlatformContext } from '../src/utils/tauriHostBridge';
 import { isInteractiveDragExemptTarget } from '../src/utils/useBottomSheetPhysics';
-import { attachMobileEdgeSwipeListeners } from '../src/utils/useMobileGesturesAndViewport';
+import { attachMobileEdgeSwipeListeners, handleOsmatAndroidBack } from '../src/utils/useMobileGesturesAndViewport';
 import {
   intentPreloadHandlers,
   isSettingsChunkReady,
@@ -690,6 +690,38 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     } finally {
       detach();
     }
+  });
+
+  it('dismisses overlay right sidebar on Android Back in compact overlay and mobile modes while keeping desktop docked sidebar open', () => {
+    const store = {
+      commandPaletteOpen: false,
+      checkpointsModalOpen: false,
+      settingsOpen: false,
+      findInChatOpen: false,
+      drawerOpen: false,
+      rightSidebarOpen: true,
+      rightSidebarTab: 'files' as 'overview' | 'files',
+      setRightSidebarTab(tab: 'overview' | 'files') { this.rightSidebarTab = tab; },
+      setRightSidebarOpen(open: boolean) { this.rightSidebarOpen = open; },
+      setDrawerOpen(open: boolean) { this.drawerOpen = open; },
+    };
+    const asStore = store as unknown as OsmatProductStore;
+
+    // Compact overlay (701px-1120px): sub-tab steps back to overview first, second Back closes overlay
+    expect(handleOsmatAndroidBack(asStore, false, true)).toBe(true);
+    expect(store.rightSidebarTab).toBe('overview');
+    expect(store.rightSidebarOpen).toBe(true);
+    expect(handleOsmatAndroidBack(asStore, false, true)).toBe(true);
+    expect(store.rightSidebarOpen).toBe(false);
+
+    // Wide desktop (>1120px): docked right sidebar stays open on overview
+    store.rightSidebarOpen = true;
+    expect(handleOsmatAndroidBack(asStore, false, false)).toBe(false);
+    expect(store.rightSidebarOpen).toBe(true);
+
+    // Mobile (<=700px): closes overlay right sidebar on overview
+    expect(handleOsmatAndroidBack(asStore, true, false)).toBe(true);
+    expect(store.rightSidebarOpen).toBe(false);
   });
 
   it('renders mobile vs desktop pure-black copy in SettingsAppearanceSection according to isMobile', () => {

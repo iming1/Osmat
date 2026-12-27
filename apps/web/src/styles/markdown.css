@@ -394,9 +394,9 @@ dialog.osmat-dialog:has(.session-link-detail) {
 }
 
 .md-alert-note {
-  border-left-color: #3b82f6;
+  border-left-color: var(--info-ink);
 }
-.md-alert-note .md-alert-title { color: #3b82f6; }
+.md-alert-note .md-alert-title { color: var(--info-ink); }
 
 .md-alert-tip {
   border-left-color: var(--remote-green);
@@ -404,19 +404,19 @@ dialog.osmat-dialog:has(.session-link-detail) {
 .md-alert-tip .md-alert-title { color: var(--remote-green); }
 
 .md-alert-important {
-  border-left-color: #8b5cf6;
+  border-left-color: var(--violet-ink);
 }
-.md-alert-important .md-alert-title { color: #8b5cf6; }
+.md-alert-important .md-alert-title { color: var(--violet-ink); }
 
 .md-alert-warning {
-  border-left-color: #d97706;
+  border-left-color: var(--warn-ink);
 }
-.md-alert-warning .md-alert-title { color: #d97706; }
+.md-alert-warning .md-alert-title { color: var(--warn-ink); }
 
 .md-alert-caution {
-  border-left-color: #dc2626;
+  border-left-color: var(--danger-ink);
 }
-.md-alert-caution .md-alert-title { color: #dc2626; }
+.md-alert-caution .md-alert-title { color: var(--danger-ink); }
 
 /* LaTeX Math Formulas (Lazy-loaded KaTeX) */
 .md-math-block-wrap {

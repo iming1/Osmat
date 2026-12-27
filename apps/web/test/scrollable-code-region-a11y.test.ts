@@ -29,15 +29,26 @@ vi.mock('react', async (importOriginal) => {
   };
 });
 
+vi.mock('react-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-dom')>();
+  return {
+    ...actual,
+    createPortal: (node: unknown) => node,
+  };
+});
+
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider, type OsmatLocale } from '../src/i18n/messages';
 import { ScrollableCodeRegion } from '../src/components/ScrollableCodeRegion';
 import { FencedCodeBlock, MarkdownBlockItem } from '../src/components/MarkdownCodeAndBlocks';
 import { MarkdownCodePreview } from '../src/components/MarkdownCodePreview';
+import { MarkdownFileLink } from '../src/components/MarkdownFileLink';
+import { RemotePageDialog } from '../src/components/RemotePageDialog';
 import { CommandsHubTab } from '../src/components/CommandsHubTab';
 import { UnifiedDiffViewer } from '../src/components/UnifiedDiffViewer';
 import { AgentHubApprovalCard } from '../src/components/AgentHubApprovalCard';
+import { AgentHubSwarmPanel, type SwarmSnapshot } from '../src/components/AgentHubSwarmPanel';
 import { ComposerApprovalBanner } from '../src/components/ComposerAuxiliaryBars';
 import { ToolCodeSection } from '../src/components/ToolActivitySummary';
 import { CheckpointsModal } from '../src/components/CommandPaletteAndCheckpoints';
@@ -48,7 +59,7 @@ import { MagpieTelemetrySheet } from '../src/components/MagpieTelemetrySheet';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { MagpiePluginStore } from '../src/state/useMagpiePluginStore';
 import type { OsmatProductStore, PendingRuntimeApproval } from '../src/types/product';
-import type { RemotePendingApproval, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
+import type { RemotePendingApproval, RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 
 function renderWithLocale(locale: OsmatLocale, element: ReactElement): string {
   return renderToStaticMarkup(
@@ -175,17 +186,19 @@ describe('ScrollableCodeRegion viewer migrations', () => {
     const enHtml = renderToStaticMarkup(
       createElement(AgentHubApprovalCard, { approval, session, agentHub, isEn: true }),
     );
+    expect(enHtml).toContain('<div class="scrollable-code-region approval-details" role="region" tabindex="0" aria-label="Approval details">');
     expect(enHtml).toContain('<pre class="scrollable-code-region ah-code-pre mono" role="region" tabindex="0" aria-label="Command preview">');
     expect(enHtml).toContain('<pre class="scrollable-code-region ah-output-pre mono" role="region" tabindex="0" aria-label="Change diff preview">');
 
     const zhHtml = renderToStaticMarkup(
       createElement(AgentHubApprovalCard, { approval, session, agentHub, isEn: false }),
     );
+    expect(zhHtml).toContain('<div class="scrollable-code-region approval-details" role="region" tabindex="0" aria-label="审批详情">');
     expect(zhHtml).toContain('aria-label="命令预览"');
     expect(zhHtml).toContain('aria-label="修改差异预览"');
   });
 
-  it('renders ComposerApprovalBanner command preview through ScrollableCodeRegion', () => {
+  it('renders ComposerApprovalBanner details and command preview through ScrollableCodeRegion', () => {
     const approval: PendingRuntimeApproval = {
       requestId: 'req-1',
       sessionId: 'sess-1',
@@ -199,12 +212,14 @@ describe('ScrollableCodeRegion viewer migrations', () => {
       'en',
       createElement(ComposerApprovalBanner, { approval, onResolve: () => {} }),
     );
+    expect(enHtml).toContain('<div class="scrollable-code-region approval-details" role="region" tabindex="0" aria-label="Approval details">');
     expect(enHtml).toContain('<pre class="scrollable-code-region ah-code-pre mono" role="region" tabindex="0" aria-label="Approval command preview">');
 
     const zhHtml = renderWithLocale(
       'zh',
       createElement(ComposerApprovalBanner, { approval, onResolve: () => {} }),
     );
+    expect(zhHtml).toContain('<div class="scrollable-code-region approval-details" role="region" tabindex="0" aria-label="审批详情">');
     expect(zhHtml).toContain('aria-label="待审批命令预览"');
   });
 
@@ -467,6 +482,181 @@ describe('ScrollableCodeRegion viewer migrations', () => {
       createElement(MarkdownBlockItem, { block: mathBlock, findQuery: '', blockKey: 'math-zh', isStreaming: false }),
     );
     expect(zhHtml).toContain('<div class="scrollable-code-region md-math-block-wrap" role="region" tabindex="0" aria-label="数学公式">');
+  });
+
+  it('renders AgentHubSwarmPanel swarm body, shared board, and subagent list through ScrollableCodeRegion in en and zh', () => {
+    const swarm: SwarmSnapshot = {
+      swarmId: 'swarm-1',
+      coordinatorConversationId: 'antigravity_coord-1',
+      title: 'Release Audit',
+      backend: 'antigravity',
+      createdAt: '2026-12-26T00:00:00Z',
+      goalTitle: 'Audit accessibility',
+      goalLine: 'Verify keyboard scrolling across bounded containers.',
+      members: [
+        {
+          name: 'coord',
+          conversationId: 'antigravity_coord-1',
+          role: 'coordinator',
+          desiredState: 'running',
+          phase: 'RUNNING',
+          wakeMode: 'auto',
+          model: 'claude-sonnet',
+          killed: false,
+        },
+      ],
+      threads: [],
+      board: [{ seq: 1, agent: 'coord', text: 'Started keyboard audit', time: '2026-12-26T00:01:00Z', kind: 'note' }],
+      totalBoardCount: 1,
+      activeCount: 1,
+    };
+    const swarmSession = {
+      runnerId: 'r-1',
+      hubSessionId: 'hub-coord',
+      providerSessionId: 'antigravity_coord-1',
+      workspacePath: '/workspace/demo',
+      agent: 'antigravity',
+      online: true,
+    } as RemoteSessionInfo;
+    const subagentRunner = {
+      id: 'r-1',
+      name: 'Workstation',
+      online: true,
+      localDirect: true,
+      candidates: [
+        {
+          providerSessionId: 'codex_parent-1',
+          workspacePath: '/workspace/demo',
+          title: 'Parent Task',
+          provider: 'codex',
+          resumable: true,
+          subagents: [
+            {
+              id: 'sub-1',
+              providerSessionId: 'codex_sub-1',
+              title: 'Worker Alpha',
+              kind: 'research',
+              executionState: 'running',
+            },
+          ],
+        },
+      ],
+    } as unknown as RemoteRunnerInfo;
+    const subagentSession = {
+      runnerId: 'r-1',
+      hubSessionId: 'hub-parent',
+      providerSessionId: 'codex_parent-1',
+      workspacePath: '/workspace/demo',
+      agent: 'codex',
+      online: true,
+    } as RemoteSessionInfo;
+    const swarmBaseProps = {
+      runners: [subagentRunner],
+      sessions: [subagentSession],
+      selectRemoteSession: vi.fn() as unknown as AgentHubGlobalStore['selectRemoteSession'],
+      resumeCandidate: vi.fn() as unknown as AgentHubGlobalStore['resumeCandidate'],
+      runner: subagentRunner,
+      isRemoteRunning: true,
+    };
+
+    // useState order in AgentHubSwarmPanel: 0: swarm, 1: expanded, 2: openingId
+    const swarmEn = renderWithStateOverrides(
+      { 0: swarm, 1: true },
+      () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
+        ...swarmBaseProps,
+        session: swarmSession,
+        isEn: true,
+      })),
+    );
+    expect(swarmEn).toContain('<div class="scrollable-code-region ah-swarm-body" role="region" tabindex="0" aria-label="Swarm details">');
+    expect(swarmEn).toContain('<div class="scrollable-code-region ah-swarm-board-list" role="region" tabindex="0" aria-label="Shared message board">');
+
+    const swarmZh = renderWithStateOverrides(
+      { 0: swarm, 1: true },
+      () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
+        ...swarmBaseProps,
+        session: swarmSession,
+        isEn: false,
+      })),
+    );
+    expect(swarmZh).toContain('<div class="scrollable-code-region ah-swarm-body" role="region" tabindex="0" aria-label="Swarm 协同详情">');
+    expect(swarmZh).toContain('<div class="scrollable-code-region ah-swarm-board-list" role="region" tabindex="0" aria-label="共享任务板">');
+
+    const subagentsEn = renderWithStateOverrides(
+      { 1: true },
+      () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
+        ...swarmBaseProps,
+        session: subagentSession,
+        isEn: true,
+      })),
+    );
+    expect(subagentsEn).toContain('<div class="scrollable-code-region ah-swarm-body" role="region" tabindex="0" aria-label="Subagent list">');
+
+    const subagentsZh = renderWithStateOverrides(
+      { 1: true },
+      () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
+        ...swarmBaseProps,
+        session: subagentSession,
+        isEn: false,
+      })),
+    );
+    expect(subagentsZh).toContain('<div class="scrollable-code-region ah-swarm-body" role="region" tabindex="0" aria-label="子代理列表">');
+  });
+
+  it('renders MarkdownFileLink and RemotePageDialog path/URL boxes through ScrollableCodeRegion with dir="ltr" in en and zh', () => {
+    vi.stubGlobal('document', { body: {} });
+    try {
+      const samplePath = 'C:\\Users\\example\\docs\\report.md';
+      // useState order in MarkdownFileLink: 0: detail, 1: copied
+      const fileEn = renderWithStateOverrides(
+        { 0: 'File on the session computer' },
+        () => renderWithLocale('en', createElement(MarkdownFileLink, {
+          path: samplePath,
+          runnerId: 'r-1',
+          copy: async () => true,
+          children: 'report.md',
+        })),
+      );
+      expect(fileEn).toContain('<div dir="ltr" class="scrollable-code-region" role="region" tabindex="0" aria-label="File path">C:\\Users\\example\\docs\\report.md</div>');
+
+      const fileZh = renderWithStateOverrides(
+        { 0: '文件位于会话电脑上' },
+        () => renderWithLocale('zh', createElement(MarkdownFileLink, {
+          path: samplePath,
+          runnerId: 'r-1',
+          copy: async () => true,
+          children: 'report.md',
+        })),
+      );
+      expect(fileZh).toContain('<div dir="ltr" class="scrollable-code-region" role="region" tabindex="0" aria-label="文件路径">C:\\Users\\example\\docs\\report.md</div>');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const sampleUrl = 'http://127.0.0.1:4173/preview';
+    const remoteEn = renderWithLocale(
+      'en',
+      createElement(RemotePageDialog, {
+        url: sampleUrl,
+        runnerId: 'r-1',
+        deviceName: 'Workstation',
+        online: true,
+        onClose: () => {},
+      }),
+    );
+    expect(remoteEn).toContain('<div dir="ltr" class="scrollable-code-region" role="region" tabindex="0" aria-label="Local page URL">http://127.0.0.1:4173/preview</div>');
+
+    const remoteZh = renderWithLocale(
+      'zh',
+      createElement(RemotePageDialog, {
+        url: sampleUrl,
+        runnerId: 'r-1',
+        deviceName: 'Workstation',
+        online: true,
+        onClose: () => {},
+      }),
+    );
+    expect(remoteZh).toContain('<div dir="ltr" class="scrollable-code-region" role="region" tabindex="0" aria-label="本地网页地址">http://127.0.0.1:4173/preview</div>');
   });
 });
 

@@ -339,19 +339,27 @@ export const OSMAT_WINDOW_DPI_EVENT = 'osmat-window-dpi-changed';
 
 /* Shared singleton maximized-state subscriber so multiple headers never fire duplicate resize IPCs */
 let cachedMaximized = false;
+let maximizedStateSeq = 0;
 const maximizedListeners = new Set<(val: boolean) => void>();
 let maximizedResizeBound = false;
 let maximizedDebounceTimer: number | null = null;
 
-export function broadcastDesktopMaximized(next: boolean): void {
+function commitDesktopMaximized(next: boolean): void {
   if (cachedMaximized === next) return;
   cachedMaximized = next;
   for (const fn of maximizedListeners) fn(next);
 }
 
+export function broadcastDesktopMaximized(next: boolean): void {
+  maximizedStateSeq += 1;
+  commitDesktopMaximized(next);
+}
+
 function pollDesktopMaximized(): void {
+  const seq = ++maximizedStateSeq;
   void isDesktopWindowMaximized().then((val) => {
-    broadcastDesktopMaximized(val);
+    if (seq !== maximizedStateSeq || maximizedListeners.size === 0) return;
+    commitDesktopMaximized(val);
   });
 }
 
@@ -393,6 +401,7 @@ export function useDesktopWindowMaximized(inTauriHost: boolean): [boolean, (next
       maximizedListeners.delete(listener);
       if (maximizedListeners.size === 0 && maximizedResizeBound) {
         maximizedResizeBound = false;
+        maximizedStateSeq += 1;
         window.removeEventListener('resize', handleSharedMaximizedResize);
         window.removeEventListener(OSMAT_WINDOW_MAXIMIZED_EVENT, handleHostMaximizedEvent);
         if (maximizedDebounceTimer !== null) {
@@ -529,13 +538,8 @@ export function useTauriDesktopLifecycle(layoutKey?: string): void {
         bindDprMediaListener();
         forceResync();
       };
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', onDprChange, { once: true });
-        removeDprListener = () => mql.removeEventListener('change', onDprChange);
-      } else if (typeof mql.addListener === 'function') {
-        mql.addListener(onDprChange);
-        removeDprListener = () => mql.removeListener(onDprChange);
-      }
+      mql.addEventListener('change', onDprChange, { once: true });
+      removeDprListener = () => mql.removeEventListener('change', onDprChange);
     };
 
     const resizeObserver = new ResizeObserver(scheduleSync);

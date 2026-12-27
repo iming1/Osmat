@@ -100,9 +100,20 @@ describe('normal local runner listing after a full catalog failure', () => {
     expect(await fixture(true, 'gen-1', undefined, true).run()).toEqual({ status: 200, body: cloud });
   });
 
-  it.each([401, 429, 503])('preserves the existing Cloud error response after full failure (%i)', async status => {
+  it.each([401, 429, 503])('falls back to the verified light snapshot with gateway degradation metadata on Cloud %i and preserves errors when light fails', async status => {
     const body = { ok: false, error: 'cloud_unavailable' };
-    expect(await fixture().run(false, status, body)).toEqual({ status, body });
+    const degraded = await fixture().run(false, status, body);
+    expect(degraded.status).toBe(200);
+    expect(degraded.body).toMatchObject({
+      ok: true,
+      local_direct: true,
+      gateway_unavailable: true,
+      gateway_status: status,
+      gateway_error: 'cloud_unavailable',
+      gateway_auth_error: status === 401,
+      sessions: [expect.objectContaining({ runner_id: localId, hub_session_id: 'local-hub' })],
+    });
+    expect(await fixture(false).run(false, status, body)).toEqual({ status, body });
   });
 
   it.each(['live', 'catalog'] as const)('does not weaken explicit %s mode', async mode => {
