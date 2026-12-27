@@ -32,6 +32,7 @@
 
 ### 修复
 
+- 修复断线未知结果重试对账（`executeUnknownOutcomeRetry` -> `createUnknownOutcomeRetryCallbacks`）丢失 `detail.data.cursor` 导致游标围栏拦截已完成会话 `running -> idle` 降级的问题：在 `onReconciled` 中透传 `status` 与 `cursor` 至 `applyBindingUpdates`，使较新游标绑定正常收敛至 `idle` 并推进 `bindingCursor`，同时保持旧游标或无游标被动降级继续受 `sessionStateFence` 拦截保护。
 - Android 后台 WebView 渲染进程被系统回收重建时，重建前先快照悬浮窗存在与展开状态，并在重新加载回环工作台后、执行后台暂停判定前按原停靠边与高度恢复悬浮把手或展开面板，避免悬浮入口消失及展开态会话加载中断。
 - 修复本地 MCP 发现指纹与 Codex TOML 解析问题：将规范化后的 `env`/`headers` SHA-256 摘要与 `disabled` 状态纳入 `stdio`/`http` 去重指纹，保留多账号与多租户配置且不暴露凭据明文；将 Codex `config.toml` 解析拆分至 `apps/server/src/local-mcp-codex-toml.ts`，支持多行字符串数组与单行内联表（`env`、`http_headers` 映射为 `headers`），并对未闭合数组或非法内联表标记 `skippedMalformed: true`。
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
