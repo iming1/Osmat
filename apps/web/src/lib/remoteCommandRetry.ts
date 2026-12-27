@@ -22,7 +22,9 @@ import {
   buildSendPromptCommand,
   canApplyTurnStart,
   canInterruptAfterStart,
+  canReconcileActiveRetryPrompt,
   canReconcileOptimisticPrompt,
+  extractRemoteCommandReceipt,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
   isTerminalTurnMismatchResult,
@@ -41,7 +43,9 @@ export {
   buildSendPromptCommand,
   canApplyTurnStart,
   canInterruptAfterStart,
+  canReconcileActiveRetryPrompt,
   canReconcileOptimisticPrompt,
+  extractRemoteCommandReceipt,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
   isTerminalTurnMismatchResult,
@@ -387,7 +391,7 @@ export async function executeUnknownOutcomeRetry(
     if (decision.action === 'reconcile') {
       setOptimisticPrompts((prev) =>
         prev.map((item) =>
-          item.id === prompt.id && canReconcileOptimisticPrompt(item, activeClientCmdId)
+          item.id === prompt.id && canReconcileActiveRetryPrompt(item, activeClientCmdId)
             ? {
                 ...item,
                 status: 'sent',
@@ -454,7 +458,7 @@ export async function executeUnknownOutcomeRetry(
     const result = await dispatchCommand(prompt.runnerId, prompt.hubSessionId, hostGeneration, command, activeClientCmdId);
     if (!isConnectionCurrent()) return 'resent_failed';
     const turnId = result.data?.receipt?.result?.turn?.id;
-    const receipt = result.data?.receipt;
+    const receipt = extractRemoteCommandReceipt(result);
     const receiptStatus = receipt?.status?.trim().toLowerCase();
     const hasTerminalReceipt =
       (receiptStatus === 'failed' || receiptStatus === 'rejected') &&
@@ -465,7 +469,7 @@ export async function executeUnknownOutcomeRetry(
       (unreconciledPriorAttempt && !hasTerminalReceipt && !hasTerminalTurnMismatch);
     setOptimisticPrompts((prev) =>
       prev.map((item) => {
-        if (item.id !== prompt.id || !canReconcileOptimisticPrompt(item, activeClientCmdId)) return item;
+        if (item.id !== prompt.id || !canReconcileActiveRetryPrompt(item, activeClientCmdId)) return item;
         const steerFields = refreshedSteer ? { expectedTurnId: undefined, acquireControl: true } : {};
         if (result.ok) {
           return {
@@ -508,7 +512,7 @@ export async function executeUnknownOutcomeRetry(
     if (!isConnectionCurrent()) return 'resent_failed';
     setOptimisticPrompts((prev) =>
       prev.map((item) =>
-        item.id === prompt.id && canReconcileOptimisticPrompt(item, activeClientCmdId)
+        item.id === prompt.id && canReconcileActiveRetryPrompt(item, activeClientCmdId)
           ? {
               ...item,
               clientCmdId: activeClientCmdId,

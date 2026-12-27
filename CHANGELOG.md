@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Remote v3 未知结果重试在非 2xx 终态拒绝时遗漏 `errorPayload.receipt` 及 HTTP 400 `turn_changed`/`turn_not_active` 误判导致卡死在 `command_outcome_unknown` 循环的问题；服务端协议转换将 `turn_changed`/`turn_not_active` 统一映射为 HTTP 409 且不触发多余的 Runner 状态缓存失效，同时允许进行中的未知结果重试对账被迟到 SSE 回执翻为 `failed` 的同 `clientCmdId` 乐观消息，避免残留重复失败卡片。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
