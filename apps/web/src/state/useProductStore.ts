@@ -318,6 +318,7 @@ export function useProductStore(options?: {
     const requestEpoch = getBootstrapSwrScopeEpoch();
     const startSkillsSeq = skillsSyncSeqRef.current;
     const startConnectionMode = connectionModeRef.current;
+    const beforeSessionIds = new Set(sessionsRef.current.map((s) => s.sessionId));
     const isCurrentBootstrap = () =>
       seq === bootstrapSeqRef.current
       && resolveBootstrapSwrScopeKey() === requestScope
@@ -336,6 +337,7 @@ export function useProductStore(options?: {
         preserveEntriesSessionId: currentActiveId || undefined,
         streamingSessionId: streamingRunRef.current?.sessionId,
         deletedSessionIds: deletedSessionIdsRef.current,
+        knownSessionIdsBeforeFetch: beforeSessionIds,
       }));
     }
     setMemory(boot.memory);

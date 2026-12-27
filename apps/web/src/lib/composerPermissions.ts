@@ -26,6 +26,10 @@ export const COMPOSER_PERMISSIONS = [
 
 export type ComposerPermission = typeof COMPOSER_PERMISSIONS[number]['id'];
 
+export function isComposerPermission(value: unknown): value is ComposerPermission {
+  return typeof value === 'string' && COMPOSER_PERMISSIONS.some(item => item.id === value);
+}
+
 export interface AutoApproveCategoryItem {
   key: AutoApproveCategory;
   zh: string;
