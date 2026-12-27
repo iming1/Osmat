@@ -35,6 +35,7 @@ export interface RunnerHelloHydrationDeps {
   shouldSkipRemote: () => boolean;
   onAuthError?: (status: 401 | 403) => void;
   onRateLimited?: (retryAfterMs: number) => void;
+  onHeaderlessRateLimited?: () => void;
   setRunners: Dispatch<SetStateAction<RemoteRunnerInfo[]>>;
   setGlobalApprovals: Dispatch<SetStateAction<Record<string, GlobalRemoteApproval>>>;
   setGlobalQuestions: Dispatch<SetStateAction<Record<string, GlobalRemoteQuestion>>>;
@@ -65,7 +66,7 @@ export function hydrateRunnersHello(
 ): void {
   const {
     helloEpochRef, helloTrackerRef, timersRef, runnersRef, sessionsRef,
-    globalCursorRef, fromCacheRef, shouldSkipRemote, onAuthError, onRateLimited,
+    globalCursorRef, fromCacheRef, shouldSkipRemote, onAuthError, onRateLimited, onHeaderlessRateLimited,
     setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
   } = deps;
   if (!localOnly && shouldSkipRemote()) return;
@@ -85,7 +86,7 @@ export function hydrateRunnersHello(
     const helloStartCursor = globalCursorRef.current;
     void fetchRemoteRunnerHello(id, AbortSignal.timeout(15_000), localOnly).catch(() => null).then(res => {
       if (epoch !== helloEpochRef.current) return;
-      if (!localOnly && applyRemoteReadGuard(res, { onAuthError, onRateLimited })) {
+      if (!localOnly && applyRemoteReadGuard(res, { onAuthError, onRateLimited, onHeaderlessRateLimited })) {
         helloTrackerRef.current.finishAttempt(id, attempt.token, false, Date.now());
         timersRef.current.cancel?.(`hello-trailing:${id}`);
         for (const r of runnersRef.current) timersRef.current.cancel?.(`hello-trailing:${r.id}`);

@@ -253,6 +253,7 @@ export function createGuardedStreamFetch(
   let rateLimitAuthSig: string | null = null;
   let rateLimitBackoffAttempt = 0;
   let lastAttemptAt = 0;
+  let resetGen = 0;
 
   const guardedFetch = (async (input, init) => {
     const sig = authHeaderSignature(init?.headers);
@@ -327,11 +328,15 @@ export function createGuardedStreamFetch(
     const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const reqInit: RequestInit = { ...init, credentials: init?.credentials ?? 'same-origin', signal: mergedSignal };
     let effectiveSig = sig;
+    const attemptGen = resetGen;
     try {
       const res = await fetchWithLoopbackTokenRetry(requestUrl, reqInit, (_targetUrl, attemptInit) => {
         effectiveSig = authHeaderSignature(attemptInit.headers);
         return baseFetch(input, attemptInit);
       });
+      if (attemptGen !== resetGen || init?.signal?.aborted) {
+        return res;
+      }
       if (res.status === 401 || res.status === 403) {
         blockedAuthSig = effectiveSig;
         blockedAuthUntilMs = Date.now() + AUTH_RETRY_WAIT_MS;
@@ -373,6 +378,7 @@ export function createGuardedStreamFetch(
   }) as GuardedStreamFetch;
 
   guardedFetch.resetAuthBlock = () => {
+    resetGen += 1;
     blockedAuthSig = null;
     blockedAuthUntilMs = 0;
     rateLimitUntilMs = 0;

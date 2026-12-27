@@ -128,6 +128,7 @@ export function resolveRateLimitedPollDelayMs(
 export interface BoundRateLimitCooldown {
   isCoolingDown: () => boolean;
   onRateLimited: (retryAfterMs?: number) => number | null;
+  onHeaderlessRateLimited: () => number | null;
 }
 
 export function bindRateLimitCooldown(
@@ -140,5 +141,6 @@ export function bindRateLimitCooldown(
       typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
         ? tracker.record(endpointKey, retryAfterMs)
         : tracker.recordFallback(endpointKey),
+    onHeaderlessRateLimited: () => tracker.recordFallback(endpointKey),
   };
 }
