@@ -39,8 +39,11 @@
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 修复桌面本机直连事件补齐（`fetchLocalEventsFallback` / `translateLocalEventsResponse`）在单次积压超过 256 条时截断尾部回复、工具结果与 `turn/completed` 的问题：导出并统一对齐 Runner 日志单页 256 条上限（`LOCAL_RUNNER_EVENTS_MAX_LIMIT = 256`），确保未显式返回 `has_more` 时按实际分页上限继续翻页补齐，并在整页均为其他会话事件时保持游标向前推进与有界跳页（最多 8 页 / 2048 条），避免触发 `history_cursor_stalled` 或死循环，同时保留显式 `has_more` 与 `snapshot_required` 语义。
 - 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
+- 修复 Android 特殊用途前台服务（`OsmatKeepAliveService`）触发系统 `onTimeout` 时未先降级前台态、未清理常驻通知且仅调用带 `startId` 的 `stopSelf(startId)` 的问题：超时后按序停止原生保活流、重置状态锁存器、释放唤醒锁、调用 `ServiceCompat.stopForeground(..., STOP_FOREGROUND_REMOVE)` 降级前台、取消常驻通知并无条件 `stopSelf()`，避免 `MainActivity` 绑定期间触发 `ForegroundServiceDidNotStopInTimeException`。
 - Android CI（`test-android-jvm`）在执行 Gradle 前先安装 Node 24 并构建 `apps/web/dist` 前端产物，将校验范围扩展为 `:app:testArm64DebugUnitTest`、`:app:assembleArm64Debug` 与 `:app:lintArm64Debug`（覆盖 `verifyWebWorkbenchAssetsFresh` 与资源同步），失败时自动上传 `android-lint-reports` 诊断报告，同步修复暴露的 Android Lint 问题（Android 11 `Rect.inset` 兼容、`OsmatWorkOverlayManager` `@AnyThread` 线程约束标注、`values-zh-rCN` 缺失的 `work_*` 字符串）并更新 `AGENTS.md` 本地复现说明。
+- Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
+- 修复远端轮次计时锚点（`resolveAnchoredRemoteTurnStart`）：连续 `turn-1` 切换 `turn-2` 时直接锚定当前时间不再复用上一轮旧活动时间；首次观测到等待审批/输入状态的会话按近期活动时间预置起点，恢复执行时保留真实耗时；允许空 `turnKey` 经短时空闲抖动后过渡到有值 `turnKey` 时延续起点，同时保持有值到空值的重置约束。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
@@ -51,10 +54,13 @@
 - 修复 Windows Tauri 桌面端语音听写停止接口报错时丢弃已捕获预览文本的问题，统一与 Android/浏览器行为一致（有非空预览时落盘为终态文本，无预览且非取消时返回规范化错误，取消报错静默忽略）；在语音听写启动与插入终态文本前重置共享 `imeGuard`，并通过 `onInsert` 同步 `AgentHubComposer` 与 `OsmatRemoteComposer` 的草稿引用、光标位置与自动补全索引。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
+- 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
+- 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
+- 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
 - 修复 Android 端事件流与移动端中继在退避等待前复用过期 `wakeSeq` 导致 `429 Retry-After` 与指数退避被中途唤醒跳过的问题；`GET /v3/remote/stream` 在原生流冷却期内直接返回 `429` 与 `Retry-After`，不再回退直连上游。同步补齐 `POST /v1/config` 切账号对在途登录的 `loginSequence` 围栏、GET 合并键的传输/账号代次隔离，以及跨设备路由的原始 HTTP 状态码与 `Retry-After` 透传（`/v3/remote/sessions` 非 2xx 时短路 `/v3/remote/mobile-nodes`）。
 - 会话绑定的工作区失效后，Hub 在运行、提示词预览和终端执行前返回 403。定时任务历史保留拒绝原因。分支重试先核对父消息，保留从根节点重试的能力。
@@ -72,11 +78,14 @@
 - 修复旧版扁平会话（所有消息 `parentId` 为 `null`）在编辑重发、重新生成与重试时丢失前文上下文并合并分支的问题：客户端通过 `resolveBranchParentIdForEntry` 推导有效父节点，`POST /v1/runs/stream` 仅在首次分支写入时按需物化前导扁平消息的线性 `parentId` 链路，`projectActiveBranchEntries` 收紧根节点 `user` 子树投影以避免拼回旧扁平前缀，保留兄弟分支切换与只读旧会话兼容。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
+- 网关短暂不可用后通过 SSE 收到已有会话的绑定更新时，按当前 Runner 在线状态同步恢复会话的 `online` 标记，使重连后的活跃历史会话立即恢复侧栏运行状态与历史补拉，同时继续保持离线 Runner 判定与游标/代次围栏。
 - 清理 Web 与 Server 中 5 个零调用方死导出及 1 处级联未使用导入（移除 `productRunStreamProcessor.ts` 中的 `isMissingModelRunError`、`productRunDisconnectReconciler.ts` 中的 `BACKGROUND_RUN_DISCONNECT_TOAST` 及 `STORE_TOAST_MESSAGES_ZH` 导入、`i18n/messages.ts` 中的 `isCoreLocaleLoaded`，以及 `product-sqlite-search.ts` 中模块加载时预构建但未被使用的 `SQL_SEARCH_SESSIONS_FTS_LIKE` 和 `SQL_SEARCH_SESSIONS_LIKE`）。
 - 修复本地 MCP 全局禁用优先级被工作区配置绕过的问题：`mergeMcpConfigLayer` 记录全部全局声明服务名（含 `disabled: true` / `enabled: false` 与 `OSMAT_MCP_CONFIG`），在默认 `allowProjectOverride: false` 下阻止已信任工作区的同名服务静默复活；`collectConfigErrorsAndDisabled` 同步支持 `allowProjectOverride`，在显式开启覆写时于授权前将冲突工作区服务展示为 `unapproved`，使授权前后状态一致。
 - 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
 - 统一 Markdown 告警块、Dovet 状态与发送者标签及已结束 Swarm 成员卡的颜色语义令牌（新增 `--info-ink` 与 `--violet-ink`，移除 `.ah-swarm-member.is-killed` 的整卡透明度衰减），修复浅/深色主题下 WCAG 2.2 AA（>= 4.5:1）对比度不足问题并补充令牌对比度回归测试。
+- 修复远控桌面流（`DesktopStream`）切窗或重建 `VideoDecoder` 时旧解码器延迟 `output`/`error` 回调导致旧帧串台、提前解锁 `sendInput` 及误关新解码器的问题，为解码器回调补齐代次与实例校验并增加回归单测。
 - 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
+- 修复快照守卫（`apps/web/src/state/agentHubSnapshotGuard.ts`）将空输出 `running` 工具快照误判为已确认而清空实时流式 `outputDelta` 输出的问题：区分已完成工具（保留网关裁剪 `output: ""` 合法放行）与仍在运行且本地已累积非空流式输出的工具，在 SSE（`mergeStreamFrames`）与 HTTP/本机直连（`reconcileHistoryRefresh`）恢复路径均保留完整实时工具输出，补充回归测试 `apps/web/test/remote-history-tool-recovery.test.ts`。
 - 移除 Web 端 `DynamicBackdrop`、`SettingsBackgroundSheet` 与 `tauriHostBridge` 中已废弃的 `MediaQueryList.addListener` / `removeListener` 兼容分支及冗余能力判断，统一直接调用 `addEventListener` / `removeEventListener`（保留外层 `window.matchMedia` 守卫），并补齐 `appearance-cross-tab-sync.test.ts` 中两处 `matchMedia` 桩方法。
 - 将 Swarm 协同/子代理面板（`AgentHubSwarmPanel` 的 `.ah-swarm-body` 与 `.ah-swarm-board-list`）、文件/远端本地网页弹窗路径与地址框（`MarkdownFileLink`、`RemotePageDialog`，保留 `dir="ltr"`）以及远端/原生审批详情区（`AgentHubApprovalCard`、`ComposerAuxiliaryBars` 的 `.approval-details`）共 7 处受限滚动容器统一迁移至 `ScrollableCodeRegion`（`as="div"`），补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并扩展双语无障碍回归测试。
 - 移除可选插件运行时首屏 120ms 无条件预启定时器，改为仅在兼容宿主下由显式触发（打开设置 "插件"/"用量" 页、进入 Magpie/Dovet 舞台、调用 `activateRuntime` 或读取本地已启用提示）按需挂载；并按显式可用性标志门控设置/用量面板中的 Magpie、Dovet 入口、摘要与搜索关键词。
@@ -87,6 +96,7 @@
 
 - 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
 - 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
+- 修复行内问号帮助提示（`DetailHelpToggletip`）在页面滚动后残留悬浮遮挡吸顶标题栏，以及非锚点回退定位未按 `getActiveCssZoom()` 缩放且将离屏触发器钳制在顶部 14px 的问题：在锚点定位规则补齐 `position-visibility: anchors-visible`，在锚点模式下监听捕获期外部滚动关闭浮层（忽略浮层内部滚动），并在回退定位中按 CSS 缩放归一化坐标、触发器滚出上下视口边距时自动关闭。
 
 ## [2.11.7] - 2026-12-26
 
