@@ -39,6 +39,7 @@ export interface ExtractedRawEventReceipt {
 }
 
 export const LOCAL_UNBOUND_RUNNER_ID = 'local-osmat-runner';
+export const LOCAL_RUNNER_EVENTS_MAX_LIMIT = 256;
 
 const PRE_DELIVERY_LOCAL_ERROR_CODES = new Set([
   'daemon_starting',
@@ -406,10 +407,12 @@ export function translateLocalEventsResponse(
     typeof unwrapped?.cursor === 'number' && Number.isFinite(unwrapped.cursor)
       ? unwrapped.cursor
       : afterCursor;
+  const effectiveLimit =
+    clampedLimit > 0 ? Math.min(LOCAL_RUNNER_EVENTS_MAX_LIMIT, clampedLimit) : 0;
   const hasMore =
     typeof unwrapped?.has_more === 'boolean'
       ? unwrapped.has_more
-      : clampedLimit > 0 && rawEvents.length >= clampedLimit;
+      : effectiveLimit > 0 && rawEvents.length >= effectiveLimit;
   return {
     handled: true,
     status: 200,

@@ -31,6 +31,7 @@ import {
 import {
   detectBindingHostGenerationMismatch,
   isLocalBindingTurnActive,
+  LOCAL_RUNNER_EVENTS_MAX_LIMIT,
   LOCAL_UNBOUND_RUNNER_ID,
   translateLocalEventsResponse,
   type LocalDirectHttpResult,
@@ -586,7 +587,7 @@ export class LocalOsmatRunnerDirectClient {
     const status = await this.getVerifiedLocalRunnerStatus();
     if (!status) return { handled: false, status: 503, body: {} };
     if (signal?.aborted) return clientAbortedHttpResult(true);
-    const clampedLimit = Math.max(1, Math.min(500, limit));
+    const clampedLimit = Math.max(1, Math.min(LOCAL_RUNNER_EVENTS_MAX_LIMIT, limit));
     const res = await this.requestLocalApi(
       status.port,
       'GET',
