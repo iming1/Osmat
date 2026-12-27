@@ -192,6 +192,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     return undefined;
   }, [isOpen]);
 
+  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
+
   useEffect(() => {
     if (!externalNavTarget || externalNavTarget.seq <= 0 || externalNavTarget.seq <= lastHandledNavSeqRef.current) return;
     lastHandledNavSeqRef.current = externalNavTarget.seq;
@@ -206,7 +208,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      setUsageView(requestedSub === 'local' || requestedSub === 'workstations' || (requestedSub === 'magpie' && magpiePlugin) ? requestedSub : 'root');
+      setUsageView(requestedSub === 'local' || requestedSub === 'workstations' || (requestedSub === 'magpie' && magpieEnabled) ? requestedSub : 'root');
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -219,7 +221,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, Boolean(magpiePlugin)]);
+  }, [externalNavTarget, isMobile, magpieEnabled]);
+
+  useEffect(() => {
+    if (usageView === 'magpie' && !magpieEnabled) {
+      setUsageView('root');
+    }
+  }, [usageView, magpieEnabled]);
 
   useEffect(() => {
     const prev = prevLayoutRef.current;

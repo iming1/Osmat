@@ -65,13 +65,25 @@ export function useDisabledPluginStageReset(params: {
   stageTrail: MutableRefObject<StageTrailEntry[]>;
   magpiePlugin: PluginStageResetState;
   dovetPlugin: PluginStageResetState;
+  onResetMagpieMount?: () => void;
+  onResetDovetMount?: () => void;
 }): void {
-  const { primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin } = params;
+  const {
+    primaryStage,
+    setPrimaryStage,
+    stageTrail,
+    magpiePlugin,
+    dovetPlugin,
+    onResetMagpieMount,
+    onResetDovetMount,
+  } = params;
   const magpieEnabled = magpiePlugin.config.enabled;
   const magpieConfigLoaded = Boolean(magpiePlugin.configLoaded);
   const dovetEnabled = dovetPlugin.config.enabled;
   const dovetConfigLoaded = Boolean(dovetPlugin.configLoaded);
   const prevRef = useRef({ magpie: magpieEnabled, dovet: dovetEnabled });
+  const resetCallbacksRef = useRef({ onResetMagpieMount, onResetDovetMount });
+  resetCallbacksRef.current = { onResetMagpieMount, onResetDovetMount };
 
   useEffect(() => {
     const prev = prevRef.current;
@@ -82,6 +94,8 @@ export function useDisabledPluginStageReset(params: {
     prevRef.current = { magpie: magpieEnabled, dovet: dovetEnabled };
     if (!confirmed.magpieConfirmedDisabled && !confirmed.dovetConfirmedDisabled) return;
     stageTrail.current = pruneDisabledPluginStageTrail(stageTrail.current, confirmed);
+    if (confirmed.magpieConfirmedDisabled) resetCallbacksRef.current.onResetMagpieMount?.();
+    if (confirmed.dovetConfirmedDisabled) resetCallbacksRef.current.onResetDovetMount?.();
     if (shouldResetDisabledPluginStage(primaryStage, confirmed)) {
       setPrimaryStage('local');
     }

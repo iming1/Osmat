@@ -134,10 +134,16 @@ export function App() {
     prefsRef,
   });
   const remoteDesktop = useRemoteDesktopStore();
+  const [dovetStageMounted, setDovetStageMounted] = useState<boolean>(() => initialStage.stage === 'dovet');
+  const [magpieStageMounted, setMagpieStageMounted] = useState<boolean>(() => initialStage.stage === 'magpie');
   const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, {
     magpieEnabled: magpiePlugin.config.enabled, dovetEnabled: dovetPlugin.config.enabled,
   });
-  useDisabledPluginStageReset({ primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin });
+  useDisabledPluginStageReset({
+    primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin,
+    onResetMagpieMount: () => setMagpieStageMounted(false),
+    onResetDovetMount: () => setDovetStageMounted(false),
+  });
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia(MOBILE_LAYOUT_QUERY).matches,
@@ -151,8 +157,6 @@ export function App() {
   const [composerFolded, setComposerFolded] = useState<boolean>(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [settingsWarmed, setSettingsWarmed] = useState<boolean>(isSettingsChunkReady);
-  const [dovetStageMounted, setDovetStageMounted] = useState<boolean>(() => initialStage.stage === 'dovet');
-  const [magpieStageMounted, setMagpieStageMounted] = useState<boolean>(() => initialStage.stage === 'magpie');
   const lastScrollTopRef = useRef<number>(0);
   const headerLatchRef = useRef(createHysteresisLatch(12, 4, false));
 
