@@ -118,6 +118,7 @@
 - 对齐 Node 与 Android 云端代理转发 `POST /v3/remote/runners/:id/commands` 的默认超时至 30 秒（与本机直连一致），保持 `POST` 零重试与显式超时覆盖语义，避免 20–30 秒慢响应被误中断为 502 与 `indeterminate`。
 - 输入框模型提示词建议（`ComposerPromptSuggestion`）在 Osmat 原生与 AgentHub 远端双轨统一受 `prefs.chat.suggestedReplies` 开关控制，关闭时不渲染且原生端跳过无用请求；开启时为建议条补充独立关闭按钮（`IconClose` 与中英文 `aria-label`），按当前轮次持久化关闭并在有模型建议的轮次自动隐藏时间线启发式建议行（关闭后不回弹，新一轮完成后自动恢复）。
 - 修复后台断连、重连中止或运行报错时误发「回复已完成」：用 `lastRunOutcome` 区分完成、中止、断连与失败，保留独立的错误提醒。将中止时的审批清理与快照隔离收回审批模块，避免旧快照恢复已取消的审批。
+- Android Shizuku 控屏执行器在已观测屏幕发生旋转、尺寸变化或前台切换时，对 `tap x y` 与 `swipe` 同样按共享漂移校验返回可恢复的 `STALE_ELEMENT`（保留未观测或同批变更后的坐标操作，且先校验语法返回 `INVALID_ACTION`），并将 `swipe` 坐标钳制到当前显示边界内。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复通用 Diff 解析器对空 `SEARCH`/`REPLACE` 块丢弃或跨块串台、以及 Claude Code `structuredPatch` 真实行号被合成补丁覆盖的问题：在 `unifiedDiffHunkHelpers.ts` 抽离按行状态机 `extractSearchReplacePairs`（支持纯新增、纯删除、LF/CRLF 多块及未闭合标记隔离），并在 `universalDiffParser.ts` 解析有效 `structuredPatch` 后直接返回，保留缺失或无效时的 `edits`/`old_string` 回退。
 - 修复 Android 回环令牌轮换后远端拉取、唤醒摘要同步与受保护 SSE 连接误触发登录失效或返回空摘要的问题：统一经 `fetchWithLoopbackTokenRetry` 强制刷新一次回环令牌并重试，令牌未变或为空时立即按 401 失败，流重试后仍 401 时按刷新后的鉴权签名进入退避。
