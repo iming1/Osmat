@@ -621,30 +621,34 @@ describe('useBusyKeys, PlatformDevicesPanel & PlatformAccountPanel concurrency a
     const makeHub = (runnerId: string | null) => {
       const clearRemoteTarget = vi.fn();
       const refreshSnapshot = vi.fn(async () => undefined);
-      return {
+      const hub = {
+        activeTarget: runnerId ? { runnerId, hubSessionId: 'hub-1' } : null,
         clearRemoteTarget,
         refreshSnapshot,
-        hub: {
-          activeTarget: runnerId ? { runnerId, hubSessionId: 'hub-1' } : null,
-          clearRemoteTarget,
-          refreshSnapshot,
-        } as unknown as AgentHubGlobalStore,
-      };
+      } as unknown as AgentHubGlobalStore;
+      return { clearRemoteTarget, refreshSnapshot, hub };
     };
 
     const makeDesktop = (detailTarget: ActiveDeviceDetailTarget | null, activeDesktopTarget: ActiveDeviceDetailTarget | null) => {
       const closeDeviceDetail = vi.fn();
       const closeRemoteDesktop = vi.fn();
-      return {
-        closeDeviceDetail,
-        closeRemoteDesktop,
-        desktop: {
-          detailTarget,
-          activeDesktopTarget,
-          closeDeviceDetail,
-          closeRemoteDesktop,
-        } as unknown as RemoteDesktopStore,
-      };
+      const desktop = { detailTarget, activeDesktopTarget, closeDeviceDetail, closeRemoteDesktop } as unknown as RemoteDesktopStore;
+      return { closeDeviceDetail, closeRemoteDesktop, desktop };
+    };
+
+    const makeTarget = (deviceKey: string, deviceName: string, runnerId?: string, runningTaskCount = 0): ActiveDeviceDetailTarget => ({
+      deviceKey,
+      ...(runnerId ? { runnerId } : {}),
+      deviceName,
+      online: true,
+      runningTaskCount,
+    });
+
+    const clickRevokeConfirm = (renderFn: () => ReactNode) => {
+      let t = renderFn();
+      findButtons(t).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
+      t = renderFn();
+      findButtons(t).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
     };
 
     // Case 1: Matching activeTarget + detailTarget (by deviceKey) + activeDesktopTarget (by runnerId) are all cleared on confirmed revoke.
@@ -652,22 +656,16 @@ describe('useBusyKeys, PlatformDevicesPanel & PlatformAccountPanel concurrency a
     activeHarnesses.push(h1);
     const { store: store1 } = makeStore();
     let currentHub = makeHub('dev-1');
-    let currentDesktop = makeDesktop(
-      { deviceKey: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
-      { deviceKey: 'local-key', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 1 },
-    );
+    let currentDesktop = makeDesktop(makeTarget('dev-1', 'Workstation A'), makeTarget('local-key', 'Workstation A', 'dev-1', 1));
     mocks.revokePlatformDevice.mockResolvedValueOnce(undefined);
     const render1 = () => {
-      const tree = renderWithHarness(h1, () => PlatformDevicesPanel({ store: store1, agentHub: currentHub.hub, remoteDesktop: currentDesktop.desktop }));
+      const t = renderWithHarness(h1, () => PlatformDevicesPanel({ store: store1, agentHub: currentHub.hub, remoteDesktop: currentDesktop.desktop }));
       flushEffects(h1);
-      return tree;
+      return t;
     };
     render1();
     await flushMicrotasks();
-    let tree = render1();
-    findButtons(tree).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
-    tree = render1();
-    findButtons(tree).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
+    clickRevokeConfirm(render1);
     await flushMicrotasks();
 
     expect(currentHub.clearRemoteTarget).toHaveBeenCalledTimes(1);
@@ -680,20 +678,11 @@ describe('useBusyKeys, PlatformDevicesPanel & PlatformAccountPanel concurrency a
     mocks.revokePlatformDevice.mockImplementationOnce(() => revokeInFlight.promise);
     const hubStart = makeHub('dev-1');
     const hubSwitched = makeHub('dev-2');
-    const desktopStart = makeDesktop(
-      { deviceKey: 'dev-1', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
-      { deviceKey: 'dev-2', runnerId: 'dev-2', deviceName: 'Workstation B', online: true, runningTaskCount: 0 },
-    );
-    const desktopSwitched = makeDesktop(
-      { deviceKey: 'dev-2', runnerId: 'dev-2', deviceName: 'Workstation B', online: true, runningTaskCount: 0 },
-      { deviceKey: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
-    );
+    const desktopStart = makeDesktop(makeTarget('dev-1', 'Workstation A', 'dev-1'), makeTarget('dev-2', 'Workstation B', 'dev-2'));
+    const desktopSwitched = makeDesktop(makeTarget('dev-2', 'Workstation B', 'dev-2'), makeTarget('dev-1', 'Workstation A'));
     currentHub = hubStart;
     currentDesktop = desktopStart;
-    tree = render1();
-    findButtons(tree).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
-    tree = render1();
-    findButtons(tree).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
+    clickRevokeConfirm(render1);
 
     // User switches active target & overlays while dev-1 revocation is in flight.
     currentHub = hubSwitched;
@@ -714,10 +703,7 @@ describe('useBusyKeys, PlatformDevicesPanel & PlatformAccountPanel concurrency a
     const hErr = createHookHarness();
     activeHarnesses.push(hErr);
     const hubErr = makeHub('dev-1');
-    const desktopErr = makeDesktop(
-      { deviceKey: 'dev-1', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
-      { deviceKey: 'dev-1', runnerId: 'dev-1', deviceName: 'Workstation A', online: true, runningTaskCount: 0 },
-    );
+    const desktopErr = makeDesktop(makeTarget('dev-1', 'Workstation A', 'dev-1'), makeTarget('dev-1', 'Workstation A', 'dev-1'));
     mocks.revokePlatformDevice.mockRejectedValueOnce(new Error('revoke failed'));
     const renderErr = () => {
       const t = renderWithHarness(hErr, () => PlatformDevicesPanel({ store: storeErr, agentHub: hubErr.hub, remoteDesktop: desktopErr.desktop }));
@@ -726,16 +712,44 @@ describe('useBusyKeys, PlatformDevicesPanel & PlatformAccountPanel concurrency a
     };
     renderErr();
     await flushMicrotasks();
-    tree = renderErr();
-    findButtons(tree).filter((b) => extractText(b) === 'Revoke')[0].props.onClick?.();
-    tree = renderErr();
-    findButtons(tree).find((b) => extractText(b) === 'Revoke device')!.props.onClick?.();
+    clickRevokeConfirm(renderErr);
     await flushMicrotasks();
 
     expect(hubErr.clearRemoteTarget).not.toHaveBeenCalled();
     expect(desktopErr.closeDeviceDetail).not.toHaveBeenCalled();
     expect(desktopErr.closeRemoteDesktop).not.toHaveBeenCalled();
     expect(pushErrToast).toHaveBeenCalled();
+
+    // Case 4: Unmounted panel skips post-revoke target/overlay cleanup, toast, and loadDevices (both resolve & reject) while still triggering background snapshot refresh on resolve.
+    for (const outcome of ['resolve', 'reject'] as const) {
+      const { store: storeU, pushToast: pushUToast } = makeStore();
+      const hU = createHookHarness();
+      activeHarnesses.push(hU);
+      const hubU = makeHub('dev-1');
+      const desktopU = makeDesktop(makeTarget('dev-1', 'Workstation A', 'dev-1'), makeTarget('dev-1', 'Workstation A', 'dev-1'));
+      const pending = deferred<void>();
+      mocks.revokePlatformDevice.mockImplementationOnce(() => pending.promise);
+      const renderU = () => {
+        const t = renderWithHarness(hU, () => PlatformDevicesPanel({ store: storeU, agentHub: hubU.hub, remoteDesktop: desktopU.desktop }));
+        flushEffects(hU);
+        return t;
+      };
+      renderU();
+      await flushMicrotasks();
+      const fetchBefore = mocks.fetchPlatformDevices.mock.calls.length;
+      clickRevokeConfirm(renderU);
+      unmountHarness(hU);
+      if (outcome === 'resolve') pending.resolve();
+      else pending.reject(new Error('late unmount error'));
+      await flushMicrotasks();
+
+      expect(hubU.clearRemoteTarget).not.toHaveBeenCalled();
+      expect(desktopU.closeDeviceDetail).not.toHaveBeenCalled();
+      expect(desktopU.closeRemoteDesktop).not.toHaveBeenCalled();
+      expect(pushUToast).not.toHaveBeenCalled();
+      expect(mocks.fetchPlatformDevices.mock.calls.length).toBe(fetchBefore);
+      expect(hubU.refreshSnapshot).toHaveBeenCalledTimes(outcome === 'resolve' ? 1 : 0);
+    }
   });
 
   it('PlatformDevicesPanel Refresh devices button refreshes both /v1/devices and agentHub snapshot', async () => {

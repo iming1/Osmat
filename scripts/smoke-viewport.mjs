@@ -146,41 +146,50 @@ async function launchChromeCdp(browserBin, profileDir) {
     '--disable-sync',
     '--mute-audio',
     ...(process.platform === 'linux' && Boolean(process.env.CI)
-      ? ['--no-sandbox', '--disable-dev-shm-usage']
+      ? ['--no-sandbox', '--disable-dev-shm-usage', '--password-store=basic', '--disable-crash-reporter']
       : []),
     `--user-data-dir=${profileDir}`,
     '--remote-debugging-port=0',
     'about:blank',
   ];
+  const launchTimeoutMs = process.env.CI ? 45_000 : 15_000;
   const child = spawn(
     browserBin,
     chromeArgs,
     { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
-  const wsUrl = await new Promise((res, rej) => {
-    let stderrBuf = '';
-    const timer = setTimeout(() => rej(new Error(`Chrome failed to expose DevTools WS within 15s.\n${stderrBuf}`)), 15_000);
-    child.stderr.on('data', (chunk) => {
-      stderrBuf += chunk.toString('utf8');
-      const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
-      if (m) {
+  try {
+    const wsUrl = await new Promise((res, rej) => {
+      let stderrBuf = '';
+      const timer = setTimeout(
+        () => rej(new Error(`Chrome failed to expose DevTools WS within ${launchTimeoutMs / 1000}s.\n${stderrBuf}`)),
+        launchTimeoutMs,
+      );
+      child.stderr.on('data', (chunk) => {
+        stderrBuf += chunk.toString('utf8');
+        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
+        if (m) {
+          clearTimeout(timer);
+          res(m[1]);
+        }
+      });
+      child.once('exit', (code) => {
         clearTimeout(timer);
-        res(m[1]);
-      }
+        rej(new Error(`Chrome exited prematurely with code ${code}.\n${stderrBuf}`));
+      });
     });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      rej(new Error(`Chrome exited prematurely with code ${code}.\n${stderrBuf}`));
-    });
-  });
 
-  const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => {
-    ws.addEventListener('open', res, { once: true });
-    ws.addEventListener('error', (e) => rej(new Error(`CDP WebSocket error: ${e.message || 'failed'}`)), { once: true });
-  });
-  return { child, cdp: new CdpClient(ws) };
+    const ws = new WebSocket(wsUrl);
+    await new Promise((res, rej) => {
+      ws.addEventListener('open', res, { once: true });
+      ws.addEventListener('error', (e) => rej(new Error(`CDP WebSocket error: ${e.message || 'failed'}`)), { once: true });
+    });
+    return { child, cdp: new CdpClient(ws) };
+  } catch (err) {
+    killTree(child.pid);
+    throw err;
+  }
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));

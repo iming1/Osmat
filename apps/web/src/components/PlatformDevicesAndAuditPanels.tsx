@@ -11,6 +11,13 @@ import {
   formatPlatformAuditMetadata,
 } from '../lib/platformAuditFormat';
 import {
+  clearRevokedWorkstationState,
+  evaluateBindingDeadline,
+  evaluateBindingExpiry,
+  formatLocalClockTime,
+  type BindingExpiryState,
+} from '../lib/platformDeviceHelpers';
+import {
   createPlatformDeviceBinding,
   fetchPlatformAudit,
   fetchPlatformDevices,
@@ -56,41 +63,12 @@ import {
   SettingsSwitchRow,
 } from './Primitives';
 
-export interface BindingExpiryState {
-  expired: boolean;
-  remainingMs: number | null;
-}
-
-export function evaluateBindingExpiry(expiresAt: string, nowMs = Date.now()): BindingExpiryState {
-  const expiresMs = Date.parse(expiresAt);
-  if (!Number.isFinite(expiresMs)) {
-    return { expired: false, remainingMs: null };
-  }
-  const remainingMs = Math.max(0, expiresMs - nowMs);
-  return { expired: remainingMs <= 0, remainingMs };
-}
-
-export function evaluateBindingDeadline(
-  deadlineMonoMs: number | null,
-  nowMonoMs = performance.now(),
-): BindingExpiryState {
-  if (deadlineMonoMs === null || !Number.isFinite(deadlineMonoMs) || !Number.isFinite(nowMonoMs)) {
-    return { expired: false, remainingMs: null };
-  }
-  const remainingMs = Math.max(0, deadlineMonoMs - nowMonoMs);
-  return { expired: remainingMs <= 0, remainingMs };
-}
+export { evaluateBindingDeadline, evaluateBindingExpiry, type BindingExpiryState };
 
 interface ActiveDeviceBinding {
   binding_code: string;
   deadlineMonoMs: number | null;
   displayExpiresAt: string;
-}
-
-function formatLocalClockTime(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function PlatformDevicesPanel({
@@ -185,6 +163,7 @@ export function PlatformDevicesPanel({
     await runWithBusyKey('bind', async () => {
       try {
         const nextBinding = await createPlatformDeviceBinding();
+        if (!mountedRef.current) return;
         const receivedMonoMs = performance.now();
         const receivedWallMs = Date.now();
         setNowMonoMs(receivedMonoMs);
@@ -196,7 +175,8 @@ export function PlatformDevicesPanel({
             : nextBinding.expires_at,
         });
       } catch (err) {
-        store.pushToast(platformAccountErrorMessage(err, isEn));
+        if (!mountedRef.current) return;
+        storeRef.current.pushToast(platformAccountErrorMessage(err, isEn));
       }
     });
   };
@@ -230,22 +210,13 @@ export function PlatformDevicesPanel({
       try {
         await revokePlatformDevice(target.device_id);
         const currentHub = agentHubRef.current;
-        if (currentHub?.activeTarget?.runnerId === target.device_id) {
-          currentHub.clearRemoteTarget();
-        }
-        const currentDesktop = remoteDesktopRef.current;
-        const matchesRevoked = (overlayTarget: { runnerId?: string; deviceKey: string } | null | undefined) =>
-          Boolean(overlayTarget && (overlayTarget.runnerId === target.device_id || overlayTarget.deviceKey === target.device_id));
-        if (matchesRevoked(currentDesktop?.detailTarget)) {
-          currentDesktop?.closeDeviceDetail();
-        }
-        if (matchesRevoked(currentDesktop?.activeDesktopTarget)) {
-          currentDesktop?.closeRemoteDesktop();
-        }
+        void currentHub?.refreshSnapshot({ silent: true, forceHello: true });
+        if (!mountedRef.current) return;
+        clearRevokedWorkstationState(target.device_id, currentHub, remoteDesktopRef.current);
         storeRef.current.pushToast(isEn ? 'Device revoked' : '设备已撤销');
         void loadDevices();
-        void currentHub?.refreshSnapshot({ silent: true, forceHello: true });
       } catch (err) {
+        if (!mountedRef.current) return;
         storeRef.current.pushToast(platformAccountErrorMessage(err, isEn));
       }
     });
@@ -631,24 +602,30 @@ export function PlatformSystemAuditPanel({
   const [auditError, setAuditError] = useState('');
   const [failedBefore, setFailedBefore] = useState<string | undefined>(undefined);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
   const reqIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const loadAudit = useCallback(async (targetScope: PlatformAuditScope, before?: string) => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
-      const page = await fetchPlatformAudit(targetScope, before);
-      if (reqId !== reqIdRef.current) return;
+      const page = await fetchPlatformAudit(targetScope, before, ctrl.signal);
+      if (!mountedRef.current || ctrl.signal.aborted || reqId !== reqIdRef.current) return;
       setEvents((prev) => (before ? [...prev, ...page.events] : page.events));
       setNextBefore(page.next_before);
       setAuditError('');
       setFailedBefore(undefined);
     } catch (err) {
-      if (reqId !== reqIdRef.current) return;
+      if (!mountedRef.current || ctrl.signal.aborted || reqId !== reqIdRef.current) return;
       setAuditError(platformAccountErrorMessage(err, isEn));
       setFailedBefore(before);
     } finally {
-      if (reqId === reqIdRef.current) {
+      if (abortRef.current === ctrl) abortRef.current = null;
+      if (mountedRef.current && reqId === reqIdRef.current) {
         setLoading(false);
       }
     }
@@ -656,6 +633,7 @@ export function PlatformSystemAuditPanel({
 
   const handleScopeChange = (next: PlatformAuditScope) => {
     if (next === scope) return;
+    abortRef.current?.abort();
     reqIdRef.current += 1;
     setScope(next);
     setEvents([]);
@@ -670,7 +648,12 @@ export function PlatformSystemAuditPanel({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadAudit(scope);
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
   }, [loadAudit, scope]);
 
   return (
