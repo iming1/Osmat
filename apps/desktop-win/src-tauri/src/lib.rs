@@ -40,7 +40,7 @@ use tray_and_selftest::{parse_launch_options, setup_tray_icon, spawn_self_test_r
 use win32_shell::{
     allow_host_set_foreground, clear_caption_hit_rects, force_reveal_and_focus_hwnd_raw,
     get_zoom_factor, install_window_shell_hooks_raw, sanitize_zoom_factor, set_caption_hit_rects,
-    set_zoom_factor, CssRect,
+    set_zoom_factor, show_cloaked_hwnd_no_activate_raw, CssRect,
 };
 use window_events::{
     emit_window_zoom_event, handle_main_window_metric_event, notify_maximized_state_if_changed,
@@ -234,6 +234,27 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
         if !window_state::apply_saved_window_placement(app, &win, saved, gen) {
             let _ = win.center();
         }
+    }
+
+    if cloak_verified {
+        let pump_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let current_gen = window_lifecycle::current_window_generation();
+            if current_gen != gen {
+                return;
+            }
+            if let Some(hwnd) = pump_handle
+                .get_webview_window("main")
+                .and_then(|live_win| live_win.hwnd().ok())
+            {
+                let _ = show_cloaked_hwnd_no_activate_raw(
+                    hwnd.0 as usize,
+                    cloak_verified,
+                    gen,
+                    current_gen,
+                );
+            }
+        });
     }
 
     let fallback_handle = app.clone();

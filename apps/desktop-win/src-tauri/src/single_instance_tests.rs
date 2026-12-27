@@ -421,6 +421,94 @@ fn busy_quit_preserves_listener_and_callback_until_idle() {
 }
 
 #[test]
+fn quit_once_waits_for_acknowledged_host_pid_and_preserves_legacy_ack() {
+    let token = generate_instance_token();
+
+    // 1. OSMAT_ACK <pid> invokes bounded waiter and propagates its true/false outcome.
+    for expected_exit in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+        let port = listener.local_addr().expect("local_addr").port();
+        let expected_tok = token.clone();
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            assert_eq!(
+                parse_authenticated_ipc_line(&line, &expected_tok),
+                Some("QUIT")
+            );
+            let _ = stream.write_all(b"OSMAT_ACK 4242\n");
+            let _ = stream.flush();
+        });
+
+        let mut waited: Option<(u32, Duration)> = None;
+        let ok = send_quit_once_to_port_with_waiter(
+            port,
+            &token,
+            QUIT_EXIT_WAIT_TIMEOUT,
+            |pid, timeout| {
+                waited = Some((pid, timeout));
+                expected_exit
+            },
+        );
+        let _ = srv.join();
+        assert_eq!(ok, expected_exit);
+        assert_eq!(waited, Some((4242, QUIT_EXIT_WAIT_TIMEOUT)));
+    }
+
+    // 2. Legacy OSMAT_ACK without PID returns true immediately without invoking waiter.
+    let legacy_listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let legacy_port = legacy_listener.local_addr().expect("local_addr").port();
+    let legacy_srv = thread::spawn(move || {
+        let (mut stream, _) = legacy_listener.accept().expect("accept");
+        let mut line = String::new();
+        let _ = BufReader::new(&stream).read_line(&mut line);
+        let _ = stream.write_all(b"OSMAT_ACK\n");
+        let _ = stream.flush();
+    });
+
+    let mut legacy_waiter_called = false;
+    let legacy_ok =
+        send_quit_once_to_port_with_waiter(legacy_port, &token, QUIT_EXIT_WAIT_TIMEOUT, |_, _| {
+            legacy_waiter_called = true;
+            false
+        });
+    let _ = legacy_srv.join();
+    assert!(legacy_ok);
+    assert!(!legacy_waiter_called);
+}
+
+#[cfg(windows)]
+#[test]
+fn wait_for_process_exit_handles_live_exiting_and_nonexistent_pids() {
+    use std::process::{Command, Stdio};
+
+    // Live process does not exit within a short timeout -> returns false (WAIT_TIMEOUT).
+    assert!(!wait_for_process_exit(
+        std::process::id(),
+        Duration::from_millis(30)
+    ));
+
+    // Short-lived child exits within timeout -> returns true (WAIT_OBJECT_0).
+    let mut child = Command::new("cmd.exe")
+        .args(["/C", "exit", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn short-lived cmd.exe");
+    let child_pid = child.id();
+    assert!(wait_for_process_exit(child_pid, Duration::from_secs(3)));
+    let _ = child.wait();
+
+    // Non-existent / invalid PID (ERROR_INVALID_PARAMETER) -> treated as already exited.
+    assert!(wait_for_process_exit(
+        u32::MAX - 1,
+        Duration::from_millis(50)
+    ));
+}
+
+#[test]
 fn begin_shutdown_returns_immediately_stops_acks_and_allows_deferred_shutdown() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
     let port = listener.local_addr().expect("local_addr").port();
