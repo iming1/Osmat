@@ -486,8 +486,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             <PlatformAccountPanel
               store={store}
               onWorkspaceSwitched={() => {
+                remoteDesktop?.dismissAllOverlays();
                 agentHub?.clearRemoteTarget();
-                void agentHub?.refreshSnapshot({ forceHello: true });
               }}
             />
           );
