@@ -48,7 +48,11 @@ internal object MagpieModelProbeSupport {
         return path.endsWith("/openai")
     }
 
-    fun resolveModelProbeSpec(rawBaseUrl: String, apiKey: String): ModelProbeSpec {
+    fun resolveModelProbeSpec(
+        rawBaseUrl: String,
+        apiKey: String,
+        includeMagpieHeaders: Boolean = false,
+    ): ModelProbeSpec {
         val trimmedKey = apiKey.trim()
         if (isNativeGeminiProbeEndpoint(rawBaseUrl)) {
             val headers = LinkedHashMap<String, String>().apply {
@@ -62,8 +66,10 @@ internal object MagpieModelProbeSupport {
         }
         val path = if (isBareOpenAiProbeEndpoint(rawBaseUrl)) "/models" else "/v1/models"
         val headers = LinkedHashMap<String, String>().apply {
-            put("X-Magpie-Prices", "1")
-            put("X-Magpie-Drawers", "1")
+            if (includeMagpieHeaders) {
+                put("X-Magpie-Prices", "1")
+                put("X-Magpie-Drawers", "1")
+            }
             if (trimmedKey.isNotEmpty()) {
                 put("x-api-key", trimmedKey)
                 put("anthropic-version", "2023-06-01")

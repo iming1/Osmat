@@ -32,6 +32,7 @@ export async function probeDirectModels(
     androidOrigin: string | null;
     fetchJson: DirectProbeJsonFetcher;
     resolveHubApiUrl: (path: string) => string;
+    includeMagpieHeaders?: boolean;
   },
 ): Promise<ModelDescriptor[]> {
   if (deps.androidOrigin !== null) {
@@ -44,7 +45,11 @@ export async function probeDirectModels(
   }
   const base = settings.upstreamBaseUrl.trim();
   if (!base) return [];
-  const headers = buildDirectModelProbeHeaders(base, settings.upstreamApiKey, true);
+  const headers = buildDirectModelProbeHeaders(
+    base,
+    settings.upstreamApiKey,
+    Boolean(deps.includeMagpieHeaders),
+  );
   const res = await deps.fetchJson(resolveModelListUrl(base), { headers }, 3_500);
   if (res.ok && res.data) {
     return parseDiscoveredModelsPayload(res.data, { baseUrl: base });

@@ -36,7 +36,6 @@ object OsmatWorkOverlayManager {
 
     private const val PREFS_NAME = "osmat_overlay_prefs"
     private const val KEY_ENABLED = "work_overlay_enabled"
-    private const val MAX_STEPS = 8
 
     enum class RunPhase { RUNNING, APPROVAL, COMPLETED, FAILED }
 
@@ -60,6 +59,9 @@ object OsmatWorkOverlayManager {
     private val mainHandler: Handler? by lazy { runCatching { Looper.getMainLooper()?.let(::Handler) }.getOrNull() }
     private val stealthHideDepth = AtomicInteger(0)
     @Volatile private var fileChooserHidden = false
+    @Volatile private var restoreExpandedOnNextBackground = false
+    @Volatile private var fileChooserActiveCheck: (() -> Boolean)? = null
+    @Volatile private var fileChooserAbandonHook: (() -> Unit)? = null
     private var appContext: Context? = null
     private var activity = WeakReference<MainActivity>(null)
     @Volatile private var sessionWindow: FloatingSessionWindow? = null
@@ -255,7 +257,13 @@ object OsmatWorkOverlayManager {
         closeOverlay: () -> Unit = ::closeSessionWindow,
         pauseStoppedWebView: () -> Unit = { activity.get()?.pauseWebViewIfStopped() },
         notifyRemote: (Boolean) -> Unit = remote::onScreenInteractiveChanged,
+        abandonFileChooser: () -> Unit = ::abandonActiveFileChooser,
     ) {
+        if (!interactive) {
+            fileChooserHidden = false
+            restoreExpandedOnNextBackground = false
+            abandonFileChooser()
+        }
         if (shouldCloseSessionWindowOnScreenChange(interactive, hasOverlay())) {
             closeOverlay()
             pauseStoppedWebView()
@@ -291,13 +299,78 @@ object OsmatWorkOverlayManager {
         appContext?.let { ctx -> runCatching { ctx.unregisterReceiver(receiver) } }
     }
 
-    internal fun attachActivity(owner: MainActivity) {
+    internal fun createFileChooserCoordinator(owner: MainActivity): FloatingFileChooserCoordinator =
+        FloatingFileChooserCoordinator(
+            setOverlayHidden = ::setFileChooserHidden,
+            isFloatingSessionActive = {
+                showingSession && !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            },
+            onRestoreFloatingOverlay = {
+                if (runCatching { owner.moveTaskToBack(true) }.getOrDefault(false)) {
+                    requestRestoreExpandedOnNextBackground()
+                }
+            },
+        )
+
+    internal fun registerFileChooserHook(
+        isActive: () -> Boolean,
+        onAbandon: () -> Unit,
+    ) {
+        fileChooserActiveCheck = isActive
+        fileChooserAbandonHook = onAbandon
+    }
+
+    internal fun clearFileChooserHook() {
+        fileChooserActiveCheck = null
+        fileChooserAbandonHook = null
+    }
+
+    internal fun isFileChooserActiveNow(): Boolean =
+        runCatching { fileChooserActiveCheck?.invoke() == true }.getOrDefault(false)
+
+    internal fun abandonActiveFileChooser() {
+        fileChooserAbandonHook?.let { hook -> runCatching { hook() } }
+    }
+
+    internal fun requestRestoreExpandedOnNextBackground() {
+        restoreExpandedOnNextBackground = true
+    }
+
+    internal fun consumeRestoreExpandedOnNextBackground(): Boolean {
+        val pending = restoreExpandedOnNextBackground
+        restoreExpandedOnNextBackground = false
+        return pending
+    }
+
+    internal fun reconcileFileChooserHidden(
+        inForeground: Boolean,
+        isPickerActive: () -> Boolean = ::isFileChooserActiveNow,
+    ): Boolean {
+        if (fileChooserHidden && (inForeground || !isPickerActive())) {
+            fileChooserHidden = false
+            return true
+        }
+        return false
+    }
+
+    internal fun attachActivity(
+        owner: MainActivity,
+        fileChooser: FloatingFileChooserCoordinator? = null,
+    ) {
         activity = WeakReference(owner)
+        if (fileChooser != null) {
+            registerFileChooserHook(
+                isActive = { fileChooser.isActive },
+                onAbandon = fileChooser::onAbandoned,
+            )
+        }
     }
 
     internal fun detachActivity(owner: MainActivity) {
         if (activity.get() !== owner) return
+        restoreExpandedOnNextBackground = false
         closeSessionWindow()
+        clearFileChooserHook()
         activity.clear()
     }
 
@@ -350,6 +423,14 @@ object OsmatWorkOverlayManager {
         return openSessionWindow(owner, sessionKey.orEmpty(), startExpanded = expand)
     }
 
+    internal fun resolveStartExpanded(
+        requestedStartExpanded: Boolean,
+        consumePendingRestore: () -> Boolean = ::consumeRestoreExpandedOnNextBackground,
+    ): Boolean {
+        val pendingRestore = consumePendingRestore()
+        return requestedStartExpanded || pendingRestore
+    }
+
     private fun openSessionWindow() {
         val owner = activity.get() ?: return
         openSessionWindow(owner, owner.floatingSessionKey, startExpanded = false)
@@ -388,9 +469,10 @@ object OsmatWorkOverlayManager {
             onClose = ::closeSessionWindow,
         )
         sessionWindow = window
-        showingSession = startExpanded
+        val expandOnShow = resolveStartExpanded(startExpanded)
+        showingSession = expandOnShow
         try {
-            window.show(isOverlayHiddenNow(), startExpanded = startExpanded)
+            window.show(isOverlayHiddenNow(), startExpanded = expandOnShow)
             updateHandle()
             return true
         } catch (error: RuntimeException) {
@@ -398,6 +480,10 @@ object OsmatWorkOverlayManager {
             closeSessionWindow()
             return false
         }
+    }
+
+    internal fun collapseSessionWindow() {
+        sessionWindow?.collapse()
     }
 
     internal fun setFileChooserHidden(hidden: Boolean) {
@@ -414,11 +500,15 @@ object OsmatWorkOverlayManager {
     internal fun isOverlayHiddenNow(): Boolean = stealthHideDepth.get() > 0 || fileChooserHidden
 
     internal fun closeSessionWindow() {
-        val window = sessionWindow ?: return
+        val window = sessionWindow
         sessionWindow = null
         showingSession = false
-        lastHandleHeight = window.heightFraction
-        window.close()
+        fileChooserHidden = false
+        abandonActiveFileChooser()
+        if (window != null) {
+            lastHandleHeight = window.heightFraction
+            window.close()
+        }
     }
 
     internal fun onSessionChanged(owner: MainActivity) {
@@ -457,7 +547,10 @@ object OsmatWorkOverlayManager {
         val ctx = context.applicationContext
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (!enabled) mainHandler?.post { closeSessionWindow() }
+        if (!enabled) {
+            restoreExpandedOnNextBackground = false
+            mainHandler?.post { closeSessionWindow() }
+        }
     }
 
     fun requestOverlayPermission(context: Context): Boolean = runCatching {
@@ -480,7 +573,9 @@ object OsmatWorkOverlayManager {
         unregisterScreenStateReceiver()
         localRuns.clear()
         remote.bind(null)
+        restoreExpandedOnNextBackground = false
         closeSessionWindow()
+        clearFileChooserHook()
     }
 
     internal fun resetRemoteAccountState() {
@@ -491,6 +586,7 @@ object OsmatWorkOverlayManager {
 
     fun onAppForegroundChanged(context: Context, inForeground: Boolean) {
         appContext = context.applicationContext
+        reconcileFileChooserHidden(inForeground)
         if (inForeground) closeSessionWindow() else openSessionWindow()
         remote.setBackground(!inForeground)
     }
@@ -629,72 +725,9 @@ object OsmatWorkOverlayManager {
         cur: OverlaySnapshot,
         event: String,
         payload: JsonObject?,
-    ): OverlaySnapshot {
-        val steps = cur.steps.toMutableList()
-        val next = when (event) {
-            "run_start" -> cur.copy(phase = RunPhase.RUNNING, statusLabel = "正在思考")
-            "tool_start" -> {
-                val toolName = payload?.get("toolName")?.jsonPrimitive?.contentOrNull
-                    ?: payload?.get("name")?.jsonPrimitive?.contentOrNull
-                    ?: "tool"
-                val callId = payload?.get("toolCallId")?.jsonPrimitive?.contentOrNull ?: "t_${steps.size}"
-                val friendly = humanizeOverlayTool(toolName)
-                if (steps.none { it.id == callId }) {
-                    steps.add(OverlayStep(callId, friendly, "running"))
-                    while (steps.size > MAX_STEPS) steps.removeAt(0)
-                }
-                cur.copy(phase = RunPhase.RUNNING, statusLabel = friendly, steps = steps)
-            }
-            "tool_end" -> {
-                val callId = payload?.get("toolCallId")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val status = payload?.get("status")?.jsonPrimitive?.contentOrNull ?: "completed"
-                val idx = steps.indexOfLast { it.id == callId }
-                if (idx >= 0) steps[idx] = steps[idx].copy(status = status)
-                val active = steps.lastOrNull { it.status == "running" }
-                cur.copy(steps = steps, statusLabel = active?.label.orEmpty())
-            }
-            "text_delta" -> cur.copy(phase = RunPhase.RUNNING,
-                statusLabel = steps.lastOrNull { it.status == "running" }?.label.orEmpty())
-            "approval_needed" -> {
-                val toolName = payload?.get("toolName")?.jsonPrimitive?.contentOrNull ?: "操作"
-                cur.copy(phase = RunPhase.APPROVAL, statusLabel = "需确认 · ${humanizeOverlayTool(toolName)}",
-                    approval = WorkApproval.local(payload),
-                    sessionId = cur.sessionId ?: payload?.get("sessionId")?.jsonPrimitive?.contentOrNull)
-            }
-            "approval_resolved" -> {
-                val resolved = payload?.get("approvalId")?.jsonPrimitive?.contentOrNull
-                if (resolved != null && cur.approval?.id != resolved) cur else cur.copy(
-                    phase = RunPhase.RUNNING, statusLabel = "继续执行中",
-                    approval = null,
-                )
-            }
-            "run_done" -> cur.copy(phase = RunPhase.COMPLETED, statusLabel = "已完成")
-            "run_error" -> {
-                val code = payload?.get("code")?.jsonPrimitive?.contentOrNull.orEmpty()
-                cur.copy(phase = RunPhase.FAILED, statusLabel = if (code == "RUN_ABORTED") "已停止" else "执行异常")
-            }
-            else -> cur
-        }
-        return if (cur.approval != null && next.phase == RunPhase.RUNNING && next.approval != null) {
-            next.copy(phase = RunPhase.APPROVAL, statusLabel = cur.statusLabel)
-        } else next
-    }
+    ): OverlaySnapshot = WorkOverlayStateSupport.reduceLocalEvent(cur, event, payload)
 
-    internal fun humanizeOverlayTool(raw: String): String = when (raw.trim().lowercase()) {
-        "phone_screen_observe" -> "观察手机屏幕"
-        "phone_act" -> "操作手机界面"
-        "phone_launch_app" -> "打开手机应用"
-        "phone_assist_read" -> "读取屏幕文字"
-        "android_notifications_read" -> "查看手机通知"
-        "media_control" -> "控制媒体播放"
-        "termux_exec", "bash", "run_command" -> "执行终端命令"
-        "web_search" -> "检索网页信息"
-        "web_fetch" -> "读取网页内容"
-        "read_file" -> "读取文件"
-        "write_file", "edit_file" -> "修改文件"
-        "dovet_deliver" -> "Dovet 传输"
-        else -> raw.trim().ifEmpty { "执行工具" }
-    }
+    internal fun humanizeOverlayTool(raw: String): String = WorkOverlayStateSupport.humanizeOverlayTool(raw)
 
     internal fun clampOverlayPosition(
         x: Int,
