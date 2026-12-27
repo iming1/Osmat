@@ -26,11 +26,14 @@
 ### 修复
 
 - 加固 Android 本地回环生命周期、前台恢复探针、主文档 HTTP 404/5xx 回退与 Gradle 打包资产门禁：将 `LoopbackControlServer` 套接字生命周期抽离至 `LoopbackSocketLifecycle`，在 `acceptLoop` 退出时于 `finally` 统一关闭套接字并清零 `boundPort` 以支持自动重绑；区分首屏加载发起与 `onPageFinished` 完成状态并在 `WebViewRecoveryHelper` 恢复探针中保留 `document.readyState === 'loading'` 文档，避免权限弹窗返回时误毁首屏 WebView；补齐 `onReceivedHttpError` 对回环主文档 `>= 400` 响应的本地重试页回退（忽略非主文档及 `/v1/*`、`/v3/*` API 响应）；扩展 `apps/android-edge/app/build.gradle.kts` 的 `isPackagingBuild` 覆盖 `package*`、`publish*`、`build` 与 `:build` 任务（不误触发单元测试任务）。
+- 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
+- 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
 - 修复 `OsmatAcpServer.dispose()` 误清理同进程全局后台任务与 MCP 连接池的问题：为每个 ACP 实例分配独立的 `BackgroundProcessManager` 与 `mcpOwnerId`，关闭时仅停止当前实例名下的后台任务并按引用计数释放无剩余引用的 MCP 服务，保留多实例热连接复用及 HTTP Hub 整进程退出清理逻辑。
+- 修复远端 Osmat 会话在 Runner 未上报 `models.agents.osmat` 时丢失可选模型与推理强度选项的问题：在 `AgentHubGlobalStore` 与 `useAgentHubStore` 暴露可选 `fallbackOsmatModels`，并在 `AgentHubMainStage` 调用 `resolveRemoteAgentModelOptions` 时透传，补充回归单测。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
