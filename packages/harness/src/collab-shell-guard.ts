@@ -18,6 +18,11 @@ import {
   SHELL_INTERPRETERS,
 } from './collab-shell-stdin.js';
 import {
+  collectPositionalArgs,
+  normalizeShellRelPath,
+  resolveCopyMoveTargets,
+} from './collab-shell-targets.js';
+import {
   applyCwdTarget,
   foldCwdTargets,
   inspectFindPredicates,
@@ -81,37 +86,6 @@ function isSafeNullTarget(raw: string): boolean {
   return SAFE_NULL_DEVICES.has(raw.trim().toLowerCase());
 }
 
-function collectPositional(
-  args: ShellToken[],
-  valueFlags: ReadonlySet<string>,
-): { pos: ShellToken[]; targetDir?: ShellToken; flags: Set<string> } {
-  const pos: ShellToken[] = [];
-  const flags = new Set<string>();
-  let targetDir: ShellToken | undefined;
-  let endOpts = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = args[i]!;
-    const v = tok.value;
-    if (!endOpts && v === '--') {
-      endOpts = true;
-      continue;
-    }
-    if (!endOpts && v.startsWith('-') && v.length > 1) {
-      flags.add(v);
-      if (v.startsWith('--target-directory=')) {
-        targetDir = { ...tok, value: v.slice('--target-directory='.length) };
-      } else if ((v === '-t' || v === '--target-directory') && i + 1 < args.length) {
-        targetDir = args[++i]!;
-      } else if (valueFlags.has(v) && i + 1 < args.length) {
-        i += 1;
-      }
-      continue;
-    }
-    pos.push(tok);
-  }
-  return { pos, targetDir, flags };
-}
-
 function inspectCommandMutation(
   cmd: string,
   args: ShellToken[],
@@ -126,10 +100,14 @@ function inspectCommandMutation(
     const sub = parsed.subcommand;
     if (sub !== 'mv' && sub !== 'rm') return NO_MUTATION;
     if (parsed.cwdOverrideInvalid) return makeMutation(`git_${sub}`, [], `git -C/--work-tree cannot be safely verified for git ${sub}.`);
-    const { pos } = collectPositional(parsed.subcommandArgs, new Set());
-    if (sub === 'mv' && pos.length < 2) return makeMutation('git_mv', [], 'git mv requires source and destination paths.');
-    if (pos.length === 0) return makeMutation(`git_${sub}`, [], `git ${sub} has no parseable target paths.`);
-    return makeMutation(`git_${sub}`, pos, undefined, parsed.cwdOverrides);
+    const { pos } = collectPositionalArgs(parsed.subcommandArgs, new Set());
+    if (sub === 'mv') {
+      const { valid, targets } = resolveCopyMoveTargets({ pos, includeSources: true });
+      if (!valid) return makeMutation('git_mv', [], 'git mv requires source and destination paths.');
+      return makeMutation('git_mv', targets, undefined, parsed.cwdOverrides);
+    }
+    if (pos.length === 0) return makeMutation('git_rm', [], 'git rm has no parseable target paths.');
+    return makeMutation('git_rm', pos, undefined, parsed.cwdOverrides);
   }
 
   if (cmd === 'eval') {
@@ -184,11 +162,16 @@ function inspectCommandMutation(
 
   if (cmd === 'python' || cmd === 'python3') {
     for (let i = 0; i < args.length; i += 1) {
-      const v = args[i]!.value;
+      const tok = args[i]!;
+      const v = tok.value;
       if (v === '--' || v === '-' || !v.startsWith('-')) break;
       const match = matchInlineScriptFlag(cmd, v);
       if (match) {
-        const code = match.attachedCode !== undefined ? match.attachedCode : i + 1 < args.length ? args[i + 1]!.value : undefined;
+        const codeTok = match.attachedCode !== undefined ? tok : args[i + 1];
+        const code = match.attachedCode !== undefined ? match.attachedCode : codeTok?.value;
+        if (codeTok?.dynamic) {
+          return makeMutation('inline_script_write', [], `Inline ${cmd} script uses dynamic expansion.`);
+        }
         if (code !== undefined && PYTHON_WRITE_RE.test(code)) {
           return makeMutation('inline_script_write', [], `Inline ${cmd} script performs file mutation.`);
         }
@@ -203,11 +186,16 @@ function inspectCommandMutation(
   if (cmd === 'node' || cmd === 'ruby') {
     const re = cmd === 'node' ? NODE_WRITE_RE : PERL_RUBY_WRITE_RE;
     for (let i = 0; i < args.length; i += 1) {
-      const v = args[i]!.value;
+      const tok = args[i]!;
+      const v = tok.value;
       if (v === '--') break;
       const match = matchInlineScriptFlag(cmd, v);
       if (!match) continue;
-      const code = match.attachedCode !== undefined ? match.attachedCode : i + 1 < args.length ? args[++i]!.value : undefined;
+      const codeTok = match.attachedCode !== undefined ? tok : i + 1 < args.length ? args[++i]! : undefined;
+      const code = match.attachedCode !== undefined ? match.attachedCode : codeTok?.value;
+      if (codeTok?.dynamic) {
+        return makeMutation('inline_script_write', [], `Inline ${cmd} script uses dynamic expansion.`);
+      }
       if (code !== undefined && re.test(code)) {
         return makeMutation('inline_script_write', [], `Inline ${cmd} script performs file mutation.`);
       }
@@ -249,6 +237,7 @@ function inspectCommandMutation(
   if (cmd === 'perl') {
     let inPlace = false;
     let inlineWrite = false;
+    let inlineDynamic = false;
     const pos: ShellToken[] = [];
     let endOpts = false;
     for (let i = 0; i < args.length; i += 1) {
@@ -262,7 +251,9 @@ function inspectCommandMutation(
         const match = matchInlineScriptFlag('perl', v);
         if (match) {
           if (match.perlInPlace) inPlace = true;
-          const code = match.attachedCode !== undefined ? match.attachedCode : i + 1 < args.length ? args[++i]!.value : undefined;
+          const codeTok = match.attachedCode !== undefined ? tok : i + 1 < args.length ? args[++i]! : undefined;
+          const code = match.attachedCode !== undefined ? match.attachedCode : codeTok?.value;
+          if (codeTok?.dynamic) inlineDynamic = true;
           if (code !== undefined && PERL_RUBY_WRITE_RE.test(code)) inlineWrite = true;
         } else if (v === '-i' || /^-[aclnpstTuUwW]*i/.test(v)) {
           inPlace = true;
@@ -271,39 +262,39 @@ function inspectCommandMutation(
       }
       pos.push(tok);
     }
-    if (!inPlace && !inlineWrite) return NO_MUTATION;
+    if (!inPlace && !inlineWrite && !inlineDynamic) return NO_MUTATION;
+    if (inlineDynamic) return makeMutation('inline_script_write', [], 'Inline perl script uses dynamic expansion.');
     if (inlineWrite) return makeMutation('inline_script_write', [], 'Inline perl script performs file mutation.');
     return makeMutation('perl_in_place', pos, pos.length === 0 || viaXargs ? 'perl -i has dynamic or missing target files.' : undefined);
   }
 
   if (cmd === 'tee') {
-    const { pos } = collectPositional(args, new Set(['--output-error']));
+    const { pos } = collectPositionalArgs(args, new Set(['--output-error']));
     const targets = pos.filter((t) => t.value !== '-' && !isSafeNullTarget(t.value));
     if (targets.length === 0 && pos.length > 0 && !viaXargs) return NO_MUTATION;
     return makeMutation('shell_tee', targets, targets.length === 0 || viaXargs ? 'tee has no static target file.' : undefined);
   }
 
   if (cmd in POSITIONAL_MUTATORS) {
-    const { pos } = collectPositional(args, POSITIONAL_MUTATORS[cmd]!);
+    const { pos } = collectPositionalArgs(args, POSITIONAL_MUTATORS[cmd]!);
     return makeMutation(`shell_${cmd}`, pos, pos.length === 0 || viaXargs ? `${cmd} has dynamic or missing target paths.` : undefined);
   }
 
   if (cmd === 'mv') {
-    const { pos, targetDir } = collectPositional(args, new Set(['-S', '--suffix']));
-    const targets = targetDir ? [...pos, targetDir] : pos;
-    const valid = targetDir ? pos.length >= 1 : pos.length >= 2;
+    const { pos, targetDir, flags } = collectPositionalArgs(args, new Set(['-S', '--suffix']));
+    const { valid, targets } = resolveCopyMoveTargets({ pos, targetDir, flags, includeSources: true });
     return makeMutation('shell_mv', targets, !valid || viaXargs ? 'mv has dynamic or incomplete source/destination paths.' : undefined);
   }
 
   if (cmd === 'cp' || cmd === 'ln') {
     const valueFlags = cmd === 'cp' ? new Set(['-S', '--suffix', '--preserve', '--no-preserve']) : new Set(['-S', '--suffix']);
-    const { pos, targetDir } = collectPositional(args, valueFlags);
-    const dests = targetDir ? [targetDir] : pos.length >= 2 ? [pos[pos.length - 1]!] : [];
-    return makeMutation(`shell_${cmd}`, dests, dests.length === 0 || viaXargs ? `${cmd} has dynamic or incomplete destination path.` : undefined);
+    const { pos, targetDir, flags } = collectPositionalArgs(args, valueFlags);
+    const { targets } = resolveCopyMoveTargets({ pos, targetDir, flags, includeSources: false });
+    return makeMutation(`shell_${cmd}`, targets, targets.length === 0 || viaXargs ? `${cmd} has dynamic or incomplete destination path.` : undefined);
   }
 
   if (cmd === 'chmod' || cmd === 'chown') {
-    const { pos, flags } = collectPositional(args, new Set(['--reference']));
+    const { pos, flags } = collectPositionalArgs(args, new Set(['--reference']));
     const hasRef = [...flags].some((f) => f === '--reference' || f.startsWith('--reference='));
     const targets = hasRef ? pos : pos.slice(1);
     return makeMutation(`shell_${cmd}`, targets, targets.length === 0 || viaXargs ? `${cmd} has dynamic or missing target paths.` : undefined);
@@ -318,8 +309,10 @@ function inspectCommandMutation(
   }
 
   if (cmd === 'install') {
-    const { pos, targetDir, flags } = collectPositional(args, new Set(['-m', '-o', '-g', '-S', '--mode', '--owner', '--group', '--suffix']));
-    const targets = flags.has('-d') || flags.has('--directory') ? pos : targetDir ? [targetDir] : pos.length >= 2 ? [pos[pos.length - 1]!] : [];
+    const { pos, targetDir, flags } = collectPositionalArgs(args, new Set(['-m', '-o', '-g', '-S', '--mode', '--owner', '--group', '--suffix']));
+    const targets = flags.has('-d') || flags.has('--directory')
+      ? pos
+      : resolveCopyMoveTargets({ pos, targetDir, flags, includeSources: false }).targets;
     return makeMutation('shell_install', targets, targets.length === 0 || viaXargs ? 'install has dynamic or missing target path.' : undefined);
   }
 
@@ -352,8 +345,10 @@ function validateScopedTargets(
   cwdInvalid: boolean,
   writeScope: WriteScopeSpec,
   evaluateScope: ScopeEvaluator,
+  collectOnly = false,
 ): ShellGuardResult {
   if (cwdInvalid) {
+    if (collectOnly) return { blocked: false };
     return {
       blocked: true,
       code: 'OUT_OF_SCOPE',
@@ -363,6 +358,7 @@ function validateScopedTargets(
   }
   for (const tok of targets) {
     if (tok.dynamic || tok.hasGlob || !tok.value.trim() || (!tok.quoted && isWindowsEnvDynamic(tok.value))) {
+      if (collectOnly) continue;
       return {
         blocked: true,
         code: 'OUT_OF_SCOPE',
@@ -372,7 +368,7 @@ function validateScopedTargets(
     }
     const resolved = joinRelativePrefix(cwdPrefix, tok.value);
     const scopeCheck = evaluateScope(resolved, writeScope);
-    if (!scopeCheck.allowed) {
+    if (!scopeCheck.allowed && !collectOnly) {
       return {
         blocked: true,
         code: scopeCheck.code ?? 'OUT_OF_SCOPE',
@@ -390,9 +386,10 @@ function evaluateMutationInspection(
   writeScope: WriteScopeSpec | undefined,
   evaluateScope: ScopeEvaluator,
   segCwd: CwdState,
+  collectOnly = false,
 ): ShellGuardResult {
   if (!inspection.mutating) return { blocked: false };
-  if (mode === 'readonly') {
+  if (mode === 'readonly' && !collectOnly) {
     return {
       blocked: true,
       code: 'READONLY_MODE',
@@ -402,6 +399,7 @@ function evaluateMutationInspection(
   }
   if (mode === 'scoped_shared' && writeScope) {
     if (inspection.unparseable) {
+      if (collectOnly) return { blocked: false };
       return {
         blocked: true,
         code: 'OUT_OF_SCOPE',
@@ -421,6 +419,7 @@ function evaluateMutationInspection(
       effectiveCwd.invalid,
       writeScope,
       evaluateScope,
+      collectOnly,
     );
   }
   return { blocked: false };
@@ -514,8 +513,34 @@ export function detectShellMutationGuard(
   depth = 0,
   initialCwd?: string,
 ): ShellGuardResult {
-  if (mode === 'isolated_worktree') return { blocked: false };
+  return runShellMutationGuard(command, mode, writeScope, evaluateScope, depth, initialCwd, false);
+}
+
+export function extractStaticShellMutatingTargets(command: string, initialCwd?: string): string[] {
+  const clean = (command ?? '').trim();
+  if (!clean) return [];
+  const collected = new Set<string>();
+  const collector: ScopeEvaluator = (relPath) => {
+    const norm = normalizeShellRelPath(relPath);
+    if (norm) collected.add(norm);
+    return { allowed: true };
+  };
+  runShellMutationGuard(clean, 'scoped_shared', { allowGlobs: ['**'], allowHotspots: true }, collector, 0, initialCwd, true);
+  return [...collected];
+}
+
+function runShellMutationGuard(
+  command: string,
+  mode: CollabDispatchMode,
+  writeScope: WriteScopeSpec | undefined,
+  evaluateScope: ScopeEvaluator,
+  depth: number,
+  initialCwd: string | undefined,
+  collectOnly: boolean,
+): ShellGuardResult {
+  if (mode === 'isolated_worktree' && !collectOnly) return { blocked: false };
   if (depth > MAX_NESTED_DEPTH) {
+    if (collectOnly) return { blocked: false };
     return {
       blocked: true,
       code: mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE',
@@ -526,6 +551,7 @@ export function detectShellMutationGuard(
 
   const { segments, unclosedQuote } = tokenizeSegments(command);
   if (unclosedQuote && (mode === 'readonly' || writeScope)) {
+    if (collectOnly) return { blocked: false };
     return {
       blocked: true,
       code: mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE',
@@ -587,18 +613,19 @@ export function detectShellMutationGuard(
       cwdConditional = false;
     }
     for (const sub of seg.nestedCommands) {
-      const nested = detectShellMutationGuard(
+      const nested = runShellMutationGuard(
         sub,
         mode,
         writeScope,
         evaluateScope,
         depth + 1,
         cwdState.invalid ? '..' : cwdState.prefix,
+        collectOnly,
       );
       if (nested.blocked) return nested;
     }
 
-    if (seg.missingRedirTarget) {
+    if (seg.missingRedirTarget && !collectOnly) {
       if (mode === 'readonly') {
         return {
           blocked: true,
@@ -619,7 +646,7 @@ export function detectShellMutationGuard(
 
     for (const redir of seg.redirections) {
       if (isSafeNullTarget(redir.value) && (!redir.dynamic || redir.value.trim().toLowerCase() === '$null')) continue;
-      if (mode === 'readonly') {
+      if (mode === 'readonly' && !collectOnly) {
         return {
           blocked: true,
           code: 'READONLY_MODE',
@@ -628,12 +655,12 @@ export function detectShellMutationGuard(
         };
       }
       if (writeScope) {
-        const res = validateScopedTargets('shell_redirect', [redir], cwdState.prefix, cwdState.invalid, writeScope, evaluateScope);
+        const res = validateScopedTargets('shell_redirect', [redir], cwdState.prefix, cwdState.invalid, writeScope, evaluateScope, collectOnly);
         if (res.blocked) return res;
       }
     }
 
-    if (hasDotNetFileMutation(seg.tokens)) {
+    if (hasDotNetFileMutation(seg.tokens) && !collectOnly) {
       if (mode === 'readonly') {
         return {
           blocked: true,
@@ -690,13 +717,14 @@ export function detectShellMutationGuard(
       ? (inspectScriptInterpreterStdin(seg, segments[segIdx - 1], unwrapped.cmd, unwrapped.args) ?? baseInspection)
       : baseInspection;
     if (inspection.nestedScript !== undefined) {
-      const nested = detectShellMutationGuard(
+      const nested = runShellMutationGuard(
         inspection.nestedScript,
         mode,
         writeScope,
         evaluateScope,
         depth + 1,
         segCwd.invalid ? '..' : segCwd.prefix,
+        collectOnly,
       );
       if (nested.blocked) return nested;
       if (!inspection.mutating) continue;
@@ -710,17 +738,18 @@ export function detectShellMutationGuard(
       inspection.nestedScript !== undefined,
     );
     for (const script of stdinScripts.scripts) {
-      const nested = detectShellMutationGuard(
+      const nested = runShellMutationGuard(
         script,
         mode,
         writeScope,
         evaluateScope,
         depth + 1,
         segCwd.invalid ? '..' : segCwd.prefix,
+        collectOnly,
       );
       if (nested.blocked) return nested;
     }
-    if (stdinScripts.opaque) {
+    if (stdinScripts.opaque && !collectOnly) {
       return {
         blocked: true,
         code: mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE',
@@ -733,13 +762,15 @@ export function detectShellMutationGuard(
       const findExecRes = inspectFindExecShellMutation(unwrapped.args, mode, writeScope, evaluateScope, depth, segCwd, {
         maxDepth: MAX_NESTED_DEPTH,
         inspectCommandMutation,
-        evaluateMutationInspection,
-        detectShellMutationGuard,
+        evaluateMutationInspection: (insp, m, ws, evalScope, cwd) =>
+          evaluateMutationInspection(insp, m, ws, evalScope, cwd, collectOnly),
+        detectShellMutationGuard: (cmdStr, m, ws, evalScope, d, initCwd) =>
+          runShellMutationGuard(cmdStr, m, ws, evalScope, d, initCwd, collectOnly),
       });
-      if (findExecRes.blocked) return findExecRes;
+      if (findExecRes.blocked && !collectOnly) return findExecRes;
     }
 
-    const res = evaluateMutationInspection(inspection, mode, writeScope, evaluateScope, segCwd);
+    const res = evaluateMutationInspection(inspection, mode, writeScope, evaluateScope, segCwd, collectOnly);
     if (res.blocked) return res;
   }
 
