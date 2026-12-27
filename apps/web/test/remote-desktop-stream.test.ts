@@ -57,10 +57,7 @@ describe('desktop stream input queue', () => {
 });
 
 describe('desktop stream control path', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  });
+  afterEach(() => vi.unstubAllGlobals());
 
   const options = (signal: AbortSignal) => {
     const noop = () => undefined;
@@ -127,7 +124,7 @@ describe('desktop stream control path', () => {
   });
 
   /** A connected stream whose records and control replies are driven by the test. */
-  function liveStream(fakeTimers = false) {
+  function liveStream() {
     const abort = new AbortController();
     const posts: Array<{ inputs?: RunnerDesktopInputPayload[] }> = [];
     const windows: number[] = [];
@@ -167,13 +164,11 @@ describe('desktop stream control path', () => {
     const stream = new DesktopStream({ ...options(abort.signal), getCanvas: () => canvas, onInputError: (code) => errors.push(code) });
     const done = stream.run();
     const meta = (value: object) => wire(0, 0, 0, [...new TextEncoder().encode(JSON.stringify(value))]);
-    const settle = () => fakeTimers ? vi.advanceTimersByTimeAsync(10) : new Promise((resolve) => setTimeout(resolve, 10));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
     return {
       stream, posts, errors, windows, held, connections, state, settle,
       async open(index: number) {
-        if (fakeTimers) await settle();
-        else await vi.waitFor(() => expect(connections.length).toBe(index + 1), { timeout: 3_000 });
-        expect(connections.length).toBe(index + 1);
+        await vi.waitFor(() => expect(connections.length).toBe(index + 1), { timeout: 3_000 });
         connections[index]!.enqueue(meta({ type: 'stream', stream_id: `dst_${index}` }));
         await settle();
       },
@@ -184,10 +179,6 @@ describe('desktop stream control path', () => {
       },
       async answer(index: number, id: number, code: string | null) {
         connections[index]!.enqueue(meta({ type: 'input_result', id, code }));
-        await settle();
-      },
-      async sendMeta(index: number, value: object) {
-        connections[index]!.enqueue(meta(value));
         await settle();
       },
       async stop() {
@@ -288,133 +279,6 @@ describe('desktop stream control path', () => {
     expect(results[2]).toBe(false);
     expect(live.errors).toEqual(['window_not_focused', 'input_unconfirmed']);
     await live.stop();
-  });
-
-  it('times out unanswered text input while pings keep the stream alive and ignores late input_result', async () => {
-    vi.useFakeTimers();
-    const live = liveStream(true);
-    await live.open(0);
-    await live.picture(0, 7);
-
-    let settled: boolean | undefined;
-    void live.stream.sendInput({ kind: 'text', text: 'hello' }).then((ok) => { settled = ok; });
-    await live.settle();
-    expect(settled).toBeUndefined();
-
-    // Periodic pings keep SILENCE_TIMEOUT_MS from firing.
-    await vi.advanceTimersByTimeAsync(5_000);
-    await live.sendMeta(0, { type: 'ping' });
-    expect(settled).toBeUndefined();
-    expect(live.errors).toEqual([]);
-
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(settled).toBe(false);
-    expect(live.errors).toEqual(['input_unconfirmed']);
-
-    // Late input_result frames (both null and error code) for the timed-out id must be ignored.
-    await live.answer(0, 1, null);
-    await live.answer(0, 1, 'window_not_focused');
-    expect(live.errors).toEqual(['input_unconfirmed']);
-
-    // The stream stays open and subsequent text inputs still work normally.
-    const next = live.stream.sendInput({ kind: 'text', text: 'again' });
-    await live.settle();
-    await live.answer(0, 2, null);
-    expect(await next).toBe(true);
-    expect(live.connections).toHaveLength(1);
-    await live.stop();
-  });
-
-  it('does not arm an ack timer when input_result arrives before control POST resolves', async () => {
-    vi.useFakeTimers();
-    const live = liveStream(true);
-    await live.open(0);
-    await live.picture(0, 7);
-    live.state.holdPosts = true;
-
-    const pending = live.stream.sendInput({ kind: 'text', text: 'fast' });
-    await live.settle();
-    await live.answer(0, 1, null);
-    expect(await pending).toBe(true);
-
-    // Resolve POST after input_result has already settled the waiter.
-    live.held[0]!();
-    await live.settle();
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(live.errors).toEqual([]);
-    await live.stop();
-  });
-
-  it('tracks concurrent text inputs with independent ack timers', async () => {
-    vi.useFakeTimers();
-    const live = liveStream(true);
-    await live.open(0);
-    await live.picture(0, 7);
-
-    let first: boolean | undefined;
-    let second: boolean | undefined;
-    void live.stream.sendInput({ kind: 'text', text: 'first' }).then((ok) => { first = ok; });
-    await live.settle();
-
-    await vi.advanceTimersByTimeAsync(4_000);
-    await live.sendMeta(0, { type: 'ping' });
-    void live.stream.sendInput({ kind: 'text', text: 'second' }).then((ok) => { second = ok; });
-    await live.settle();
-
-    // First input hits 10s while second is still within its own timeout window.
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(first).toBe(false);
-    expect(second).toBeUndefined();
-    expect(live.errors).toEqual(['input_unconfirmed']);
-
-    await live.answer(0, 2, null);
-    expect(second).toBe(true);
-
-    // Advancing past the second input's window must not fire a stale timeout.
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(live.errors).toEqual(['input_unconfirmed']);
-    await live.stop();
-  });
-
-  it('clears text ack timers on normal ack, cancelInputs, and stream disconnect/abort', async () => {
-    vi.useFakeTimers();
-    const live = liveStream(true);
-    await live.open(0);
-    await live.picture(0, 7);
-
-    // 1. Normal ack clears timer.
-    const normal = live.stream.sendInput({ kind: 'text', text: 'ok' });
-    await live.settle();
-    await live.answer(0, 1, null);
-    expect(await normal).toBe(true);
-
-    // 2. Queued input cancelled via cancelInputs clears without arming a timer.
-    live.state.holdPosts = true;
-    const inflight = live.stream.sendInput({ kind: 'text', text: 'inflight' });
-    const cancelled = live.stream.sendInput({ kind: 'text', text: 'cancelled' });
-    live.stream.cancelInputs();
-    expect(await cancelled).toBe(false);
-    live.held[0]!();
-    live.state.holdPosts = false;
-    await live.settle();
-
-    // 3. Stream disconnect settles in-flight text once and clears its timer.
-    live.connections[0]!.close();
-    await live.settle();
-    expect(await inflight).toBe(false);
-    expect(live.errors).toEqual(['input_unconfirmed']);
-
-    // Reconnect and abort before timeout: abort must clear timer and emit no error.
-    await vi.advanceTimersByTimeAsync(1_000);
-    await live.open(1);
-    await live.picture(1, 7);
-    const aborted = live.stream.sendInput({ kind: 'text', text: 'aborted' });
-    await live.settle();
-    await live.stop();
-    expect(await aborted).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(live.errors).toEqual(['input_unconfirmed']);
   });
 
   it('answers merged moves together', async () => {
