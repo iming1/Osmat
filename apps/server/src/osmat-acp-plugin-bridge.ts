@@ -169,8 +169,14 @@ async function hubFetch(path, init = {}, timeoutMs = 4000) {
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 const sendRes = (id, result) => send({ jsonrpc: '2.0', id, result });
 const sendErr = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
-const stripPrefix = (sid) => (typeof sid === 'string' && sid.startsWith('osmat_') ? sid.slice(6) : String(sid || ''));
-const addPrefix = (sid) => (typeof sid === 'string' && sid.startsWith('osmat_') ? sid : 'osmat_' + String(sid || ''));
+const stripPrefix = (sid) => {
+  const s = typeof sid === 'string' ? sid.trim() : String(sid || '').trim();
+  return s.startsWith('osmat_') ? s.slice(6) : s;
+};
+const addPrefix = (sid) => {
+  const s = typeof sid === 'string' ? sid.trim() : String(sid || '').trim();
+  return s.startsWith('osmat_') ? s : 'osmat_' + s;
+};
 
 ${buildAcpBridgeRedactionSnippet()}
 
@@ -272,6 +278,7 @@ async function registerSessionWorkspace(cwd) {
 ${buildAcpBridgePromptSnippet()}
 
 async function handleRequest(req) {
+  const hasId = Object.prototype.hasOwnProperty.call(req, 'id') && req.id !== undefined;
   const id = req.id ?? null;
   const method = req.method;
   const params = req.params && typeof req.params === 'object' ? req.params : {};
@@ -371,7 +378,7 @@ async function handleRequest(req) {
     if (rec) {
       await cancelActiveRun(sid, rec);
     }
-    if (req.id !== undefined) sendRes(id, { cancelled: true, stopReason: 'cancelled', sessionId: addPrefix(sid) });
+    if (hasId) sendRes(id, { cancelled: true, stopReason: 'cancelled', sessionId: addPrefix(sid) });
     return;
   }
   if (method === 'session/prompt') {
@@ -412,6 +419,18 @@ async function handleRequest(req) {
     const taintedToolCalls = new Set();
     const taintedToolTargets = new Map();
     const pushUpdate = (sessionUpdate, extra) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: wireSid, update: { sessionUpdate, ...extra } } });
+    const closeOpenTools = (reason) => {
+      for (const toolCallId of toolNamesByCallId.keys()) {
+        pushUpdate('tool_call_update', {
+          toolCallId,
+          status: 'failed',
+          content: [{ type: 'content', content: { type: 'text', text: reason } }],
+        });
+      }
+      toolNamesByCallId.clear();
+      taintedToolCalls.clear();
+      taintedToolTargets.clear();
+    };
     try {
       const r = await hubFetch('/v1/runs/stream', {
         method: 'POST',
@@ -468,16 +487,17 @@ async function handleRequest(req) {
           const callKey = typeof rawCallId === 'string' ? rawCallId.trim() : '';
           const toolCallId = callKey || 'tool';
           if (evType === 'tool_start') {
-            if (typeof payload.toolName === 'string' && payload.toolName.trim()) {
-              toolNamesByCallId.set(toolCallId, payload.toolName.trim());
-            }
+            const toolTitle = typeof payload.toolName === 'string' && payload.toolName.trim()
+              ? payload.toolName.trim()
+              : 'tool';
+            toolNamesByCallId.set(toolCallId, toolTitle);
             const toolInput = payload.input !== undefined ? payload.input : payload.toolInput;
             const taint = inspectMemoryToolCallTaint(payload.toolName, toolInput);
             if (callKey && taint.tainted) {
               taintedToolCalls.add(callKey);
               if (taint.target) taintedToolTargets.set(callKey, taint.target);
             }
-            pushUpdate('tool_call', { toolCallId, title: payload.toolName || 'tool', status: 'in_progress' });
+            pushUpdate('tool_call', { toolCallId, title: toolTitle, status: 'in_progress' });
           } else {
             const resolvedToolName = (typeof payload.toolName === 'string' && payload.toolName.trim())
               ? payload.toolName.trim()
@@ -564,8 +584,10 @@ async function handleRequest(req) {
         }
       }
       if (!runState.denialFailed && (ac.signal.aborted || runState.cancelled || abortedExternally)) {
+        closeOpenTools('Tool cancelled');
         sendRes(id, { stopReason: 'cancelled', sessionId: addPrefix(sid) });
       } else if (!runDone) {
+        closeOpenTools('Tool interrupted: stream ended before run_done');
         sendErr(id, -32000, 'Osmat stream ended before run_done');
       } else {
         sendRes(id, { stopReason: 'end_turn', sessionId: addPrefix(sid) });
@@ -581,20 +603,21 @@ async function handleRequest(req) {
       }
     } catch (err) {
       if (!runState.denialFailed && (ac.signal.aborted || runState.cancelled)) {
+        closeOpenTools('Tool cancelled');
         sendRes(id, { stopReason: 'cancelled', sessionId: addPrefix(sid) });
       } else {
-        sendErr(id, -32000, err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        closeOpenTools('Tool failed: ' + msg);
+        sendErr(id, -32000, msg);
       }
     } finally {
-      toolNamesByCallId.clear();
-      taintedToolCalls.clear();
-      taintedToolTargets.clear();
+      closeOpenTools('Tool closed on turn exit');
       if (runState.headerAbortTimer) { clearTimeout(runState.headerAbortTimer); runState.headerAbortTimer = null; }
       if (activeRuns.get(sid) === runState) activeRuns.delete(sid);
     }
     return;
   }
-  sendErr(id, -32601, 'Method not found: ' + method);
+  if (hasId) sendErr(id, -32601, 'Method not found: ' + method);
 }
 
 let shuttingDown = false;
@@ -631,23 +654,29 @@ rl.on('line', (line) => {
   if (!trimmed) return;
   let parsed = null;
   try { parsed = JSON.parse(trimmed); } catch { sendErr(null, -32700, 'Parse error'); return; }
-  if (parsed?.method === 'session/cancel') { void handleRequest(parsed).catch(() => {}); return; }
-  if (parsed?.method === 'session/prompt') {
-    const sid = stripPrefix(parsed?.params?.sessionId || parsed?.params?.session_id || '');
+  const isPlainObj = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+  const hasId = isPlainObj && Object.prototype.hasOwnProperty.call(parsed, 'id') && parsed.id !== undefined;
+  if (!isPlainObj || typeof parsed.method !== 'string') {
+    sendErr(hasId ? parsed.id : null, -32600, 'Invalid Request');
+    return;
+  }
+  if (parsed.method === 'session/cancel') { void handleRequest(parsed).catch(() => {}); return; }
+  if (parsed.method === 'session/prompt') {
+    const sid = stripPrefix(parsed.params?.sessionId || parsed.params?.session_id || '');
     parsed._cancelGen = cancelGenerations.get(sid) || 0;
     const queueKey = sid || '__global__';
     const prev = sessionChains.get(queueKey) || Promise.resolve();
     const next = prev
       .catch(() => {})
       .then(() => handleRequest(parsed))
-      .catch((err) => sendErr(parsed?.id ?? null, -32603, err instanceof Error ? err.message : String(err)));
+      .catch((err) => { if (hasId) sendErr(parsed.id ?? null, -32603, err instanceof Error ? err.message : String(err)); });
     sessionChains.set(queueKey, next);
     void next.finally(() => {
       if (sessionChains.get(queueKey) === next) sessionChains.delete(queueKey);
     });
     return;
   }
-  void handleRequest(parsed).catch((err) => sendErr(parsed?.id ?? null, -32603, err instanceof Error ? err.message : String(err)));
+  void handleRequest(parsed).catch((err) => { if (hasId) sendErr(parsed.id ?? null, -32603, err instanceof Error ? err.message : String(err)); });
 });
 rl.on('close', () => { void abortAllActiveRuns(); });
 process.on('SIGINT', () => { void abortAllActiveRuns(130); });
