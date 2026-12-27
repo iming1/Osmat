@@ -5,7 +5,7 @@ import { useDesktopPreviews } from './desktopPreviewActivity';
 import { syncControlPhaseForSession } from '../lib/codexControlView';
 import { nativeSessionId } from '../lib/conversationList';
 import type { OsmatProductStore } from '../types/product';
-import { latestRemotePromptSuggestion } from '../lib/promptSuggestion';
+import { latestRemotePromptSuggestion, resolveRemotePromptSuggestionState } from '../lib/promptSuggestion';
 import {
   requestRemoteV3Json, mergeTranscriptEvents, resetRemoteStreamAuthBlocks, reviveRemoteStreams,
   type RemoteCommandRecord, type RemoteEventEnvelope, type RemoteRunnerInfo, type RemoteSessionInfo,
@@ -642,10 +642,24 @@ export function useAgentHubStore(params: {
     () => resolveActiveContextUsage(activeSession, activeRunner, activeTarget, historyVisible, activeEvents),
     [activeEvents, activeRunner, activeSession, activeTarget, historyVisible],
   );
-  const activePromptSuggestion = useMemo(
+  const [dismissedPromptSuggestions, setDismissedPromptSuggestions] = useState<ReadonlySet<string>>(() => new Set());
+  const latestPromptSuggestion = useMemo(
     () => activeTarget && historyVisible ? latestRemotePromptSuggestion(activeEvents, activeTarget.hubSessionId) : undefined,
     [activeEvents, activeTarget, historyVisible],
   );
+  const { key: activePromptSuggestionKey, text: activePromptSuggestion, hasModelSuggestion: hasActivePromptSuggestion } = useMemo(
+    () => resolveRemotePromptSuggestionState(latestPromptSuggestion, activeTarget, dismissedPromptSuggestions),
+    [activeTarget, dismissedPromptSuggestions, latestPromptSuggestion],
+  );
+  const dismissPromptSuggestion = useCallback(() => {
+    if (!activePromptSuggestionKey) return;
+    setDismissedPromptSuggestions((prev) => {
+      if (prev.has(activePromptSuggestionKey)) return prev;
+      const next = new Set(prev);
+      next.add(activePromptSuggestionKey);
+      return next;
+    });
+  }, [activePromptSuggestionKey]);
   const activeFolded = useMemo(
     () => resolveActiveFoldedTranscript(activeTarget, historyVisible, activeSession, activeEvents, activeCommands),
     [activeCommands, activeEvents, activeSession?.currentTurnId, activeTarget, historyVisible],
@@ -725,7 +739,7 @@ export function useAgentHubStore(params: {
     queue, endpointKey, draftScope, fallbackOsmatModels: params.fallbackOsmatModels,
     configured, loading, hydratingRunnerIds, error, streamState, browserOnline: network.online, gatewayPhase, controlPhase,
     lastSyncedAt, fromCache, verifiedLocalRunnerId, snapshotPartial, runners: titledRunners, onlineRunners, sessions: hydratedSessions, activeTarget, activeSession, activeRunner,
-    activeItems, activeContext, activePromptSuggestion, activePlanSteps: activeFolded.planSteps, activeRetry: activeFolded.retry,
+    activeItems, activeContext, activePromptSuggestion, hasActivePromptSuggestion, dismissPromptSuggestion, activePlanSteps: activeFolded.planSteps, activeRetry: activeFolded.retry,
     activePendingApprovals, activeNativeCommands: activeFolded.nativeCommands,
     activePendingQuestions: allPendingQuestions.filter(q => q.runnerId === activeTarget?.runnerId && q.hubSessionId === activeTarget.hubSessionId),
     loadingHistory, historyFailed: !switching && historyState === 'failed',
@@ -739,7 +753,7 @@ export function useAgentHubStore(params: {
     dismissOptimisticPrompt: actions.dismissOptimisticPrompt, resolveApproval: actions.resolveApproval,
     answerQuestion: actions.answerQuestion, delegateOsmatToRunner: actions.delegateOsmatToRunner, pushToast,
   }), [
-    queue, endpointKey, draftScope, params.fallbackOsmatModels, actions, activeContext, activePromptSuggestion, activeFolded, activeItems, activePendingApprovals, activeRunner, activeSession, activeTarget,
+    queue, endpointKey, draftScope, params.fallbackOsmatModels, actions, activeContext, activePromptSuggestion, hasActivePromptSuggestion, dismissPromptSuggestion, activeFolded, activeItems, activePendingApprovals, activeRunner, activeSession, activeTarget,
     allPendingApprovals, titledRunners, allPendingQuestions, clearRemoteTarget, configured, controlPhase, error, fromCache, verifiedLocalRunnerId, snapshotPartial, gatewayPhase,
     hasPendingOptimisticPrompt, hydratedSessions, hydratingRunnerIds, lastSyncedAt, loading, loadingHistory, historyState, historyError, network.online, onlineRunners, switching,
     pendingCountForSession, pushToast, refreshActiveHistory, refreshSnapshot, selectRemoteSession, warmRemoteSession, streamState,
