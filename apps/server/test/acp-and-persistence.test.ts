@@ -225,9 +225,10 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
       models: Array<{ id: string; tier: string }>;
     };
     expect(observedMethod).toBe('GET');
-    expect(observedHeaders.authorization).toBe('Bearer magpie-osmat');
+    expect(observedHeaders.authorization).toBeUndefined();
     expect(observedHeaders['user-agent']).toBe(`osmat/${SERVER_VERSION}`);
     expect(observedHeaders['x-magpie-prices']).toBe('1');
+    expect(observedHeaders['x-magpie-drawers']).toBe('1');
     expect(liveBody.connected).toBe(true);
     expect(liveBody.fallbackUsed).toBe(false);
     expect(liveBody.endpoint).toBe(`${mockBase}/v1/models`);
@@ -329,7 +330,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     const modelsResult = modelsMsg?.result as {
       models: Array<{ id: string; name: string; display_name: string; context_window: number }>;
     };
-    expect(modelsResult.models).toHaveLength(6);
+    expect(modelsResult.models).toHaveLength(5);
     expect(modelsResult.models[0]).toMatchObject({
       id: 'anthropic/claude-opus-4-6',
       display_name: 'Claude Opus 4.6',

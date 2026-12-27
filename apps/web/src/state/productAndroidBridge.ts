@@ -4,7 +4,7 @@
  * `android-standalone` feature parity without affecting desktop `server-hub` or `browser-local` flows.
  * Author: Tanner
  */
-import { classifyMagpieModel, type RawMagpieModel } from '@osmat/plugins';
+import { classifyModel, type RawModelMetadata } from '@osmat/plugins';
 import { isHarnessMode, isModelStrengthProfile, isReasoningEffort, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
   DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane, FileCheckpointRecord,
@@ -641,14 +641,14 @@ export function truncateAndroidSessionOverlay(
 
 export function parseAndroidProbedModels(data: Record<string, unknown> | null): ModelDescriptor[] {
   const rawList = Array.isArray(data?.data)
-    ? (data.data as RawMagpieModel[])
+    ? (data.data as RawModelMetadata[])
     : Array.isArray(data?.models)
-      ? (data.models as Array<RawMagpieModel & { displayName?: string; provider?: string }>)
+      ? (data.models as Array<RawModelMetadata & { displayName?: string; provider?: string }>)
       : [];
   return rawList
     .filter((m) => m && typeof m.id === 'string' && m.id.trim())
     .map((m) =>
-      classifyMagpieModel({
+      classifyModel({
         ...m,
         id: m.id,
         display_name: m.display_name ?? (m as { displayName?: string }).displayName,

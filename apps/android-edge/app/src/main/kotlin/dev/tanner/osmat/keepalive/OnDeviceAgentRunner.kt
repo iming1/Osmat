@@ -49,7 +49,13 @@ class OnDeviceAgentRunner(
     runsActive: () -> Boolean = { false },
 ) {
 
-    internal val dreams = AndroidDreams(configStore, wireClient, posixShell.workspaceRoot, runsActive, ::resolveMagpieHeadersAndMcp)
+    internal val dreams = AndroidDreams(
+        configStore,
+        wireClient,
+        posixShell.workspaceRoot,
+        runsActive,
+        headers = { url, hdrs -> resolveMagpieHeadersAndMcp(url, hdrs) },
+    )
 
     data class AgentRunParams(
         val runId: String,
@@ -311,7 +317,7 @@ class OnDeviceAgentRunner(
             return@withContext AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, 0, reply, currentTodos)
         }
         val mpExtraHeaders = LinkedHashMap<String, String>()
-        val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders)
+        val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders, params.sessionId)
         val registeredTools = OnDeviceToolCatalog.buildRegisteredToolSpecs(
             configStore = configStore,
             magpieClient = magpieClient,
@@ -735,12 +741,17 @@ class OnDeviceAgentRunner(
         return Triple(status, ok, rawOut)
     }
 
-    private fun resolveMagpieHeadersAndMcp(resolvedBaseUrl: String, targetHeaders: MutableMap<String, String>): List<String> {
+    private fun resolveMagpieHeadersAndMcp(
+        resolvedBaseUrl: String,
+        targetHeaders: MutableMap<String, String>,
+        sessionId: String? = null,
+    ): List<String> {
         val mpCfg = configStore.getMagpiePluginConfig()
         val client = magpieClient ?: return emptyList()
         if (!mpCfg.enabled) return emptyList()
         val effMp = client.resolveEffectiveConnection()
         if (effMp.baseUrl.isNotBlank() && HttpOriginGuard.isSameOrigin(resolvedBaseUrl, effMp.baseUrl)) {
+            if (!sessionId.isNullOrBlank()) targetHeaders["X-Magpie-Session"] = sessionId.trim()
             if (effMp.pinnedAccount.isNotBlank()) targetHeaders["X-Magpie-Account"] = effMp.pinnedAccount
             if (resolvedBaseUrl.startsWith("https://", ignoreCase = true) && effMp.cfClientId.isNotBlank() && effMp.cfClientSecret.isNotBlank()) {
                 targetHeaders["CF-Access-Client-Id"] = effMp.cfClientId

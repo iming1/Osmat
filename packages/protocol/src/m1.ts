@@ -1,3 +1,4 @@
+import type { GatewayModelAdapter } from './gateway-adapter.js';
 import type { HarnessDecision, SessionTreeEntry } from './harness.js';
 import type { ModelDescriptor, ReasoningEffort, WireProtocol } from './model.js';
 import type { OsmatDiyProfile } from './plugin.js';
@@ -210,6 +211,7 @@ export interface WireTurnRequest {
   tools: WireToolSchema[];
   maxOutputTokens?: number;
   extraHeaders?: Record<string, string>;
+  gatewayAdapter?: GatewayModelAdapter;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   onEvent?: (event: WireStreamEvent) => void;
