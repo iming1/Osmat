@@ -12,7 +12,9 @@ import { useStreamingDeltaForSession } from '../state/ephemeralStores';
 import type { BranchSiblingInfo } from '../state/productSessionTree';
 import type { ActiveStreamingRun } from '../types/product';
 import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
+import { isElementFocused, recordPendingBranchPagerFocus } from '../utils/readingControlFocus';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
+import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
 import {
   IconArrowDown,
   IconBranch,
@@ -29,7 +31,7 @@ import {
 import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { LiveTurnProgress } from './LiveTurnProgress';
 import { MarkdownView } from './MarkdownView';
-import { ThinkingBlock } from './TimelineToolGroupCard';
+import { formatEntryTime, ThinkingBlock } from './TimelineToolGroupCard';
 
 function mapLiveTodosToPlanSteps(todos: ReadonlyArray<TodoChecklistItem>): PlanStepEntry[] {
   return todos.map((it) => ({ step: it.title, status: normalizePlanStepStatus(it.status) }));
@@ -66,9 +68,9 @@ export interface RetryModelOption {
 }
 
 export function MessageMoreMenu({
-  isEn, align, buttonClass, timestampLabel, modelLabel, quote, quoteLabel, edit, editDisabled, branch, branchDisabled, branchLabel, retry, retryDisabled, retryModels, onRetryWithModel, children,
+  isEn, align, buttonClass, timestamp, timestampLabel, modelLabel, quote, quoteLabel, edit, editDisabled, branch, branchDisabled, branchLabel, retry, retryDisabled, retryModels, onRetryWithModel, children,
 }: {
-  isEn: boolean; align: 'start' | 'end'; buttonClass: string; timestampLabel?: string; modelLabel?: string;
+  isEn: boolean; align: 'start' | 'end'; buttonClass: string; timestamp?: string | number; timestampLabel?: string; modelLabel?: string;
   quote?: () => void; quoteLabel?: string;
   edit?: () => void; editDisabled?: boolean;
   branch?: () => void; branchDisabled?: boolean; branchLabel?: string;
@@ -82,6 +84,7 @@ export function MessageMoreMenu({
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const canRetryWithModel = Boolean(onRetryWithModel && retryModels && retryModels.length >= 2);
+  const resolvedTimestampLabel = anchor ? (timestampLabel || (timestamp ? formatEntryTime(timestamp) : '')) : '';
   useEffect(() => {
     if (!anchor) {
       setShowModelPicker(false);
@@ -93,10 +96,11 @@ export function MessageMoreMenu({
       if (!menu.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) close();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        close();
-        button.current?.focus();
-      }
+      if (event.key !== 'Escape' || isImeComposingEvent(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      button.current?.focus({ preventScroll: true });
     };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('scroll', outside, true);
@@ -118,14 +122,21 @@ export function MessageMoreMenu({
       </button>
       {anchor && createPortal(
         <div ref={menu} className="msg-more-menu" role="group" aria-label={isEn ? 'Message actions' : '消息操作'}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || isImeComposingEvent(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setAnchor(null);
+            button.current?.focus({ preventScroll: true });
+          }}
           onBlur={event => {
             const next = event.relatedTarget;
             if (next !== button.current && !(next instanceof Node && event.currentTarget.contains(next))) setAnchor(null);
           }}
           style={messageMenuStyle(anchor, align)}>
-          {timestampLabel || modelLabel ? (
+          {resolvedTimestampLabel || modelLabel ? (
             <div className="msg-more-meta">
-              {timestampLabel ? <span className="tabular">{timestampLabel}</span> : null}
+              {resolvedTimestampLabel ? <span className="tabular">{resolvedTimestampLabel}</span> : null}
               {modelLabel ? <span>{modelLabel}</span> : null}
             </div>
           ) : null}
@@ -212,6 +223,7 @@ interface MessageActionRowProps {
   onSwitchBranch?: (leafId: string, forkEntryId?: string, targetEntryId?: string) => void;
   align?: 'start' | 'end';
   compact?: boolean;
+  timestamp?: string | number;
   timestampLabel?: string;
   modelLabel?: string;
   retryDisabled?: boolean;
@@ -242,6 +254,7 @@ function areMessageActionRowPropsEqual(prev: MessageActionRowProps, next: Messag
     prev.onSwitchBranch === next.onSwitchBranch &&
     prev.align === next.align &&
     prev.compact === next.compact &&
+    prev.timestamp === next.timestamp &&
     prev.timestampLabel === next.timestampLabel &&
     prev.modelLabel === next.modelLabel &&
     prev.retryDisabled === next.retryDisabled &&
@@ -254,7 +267,7 @@ function areMessageActionRowPropsEqual(prev: MessageActionRowProps, next: Messag
 export const MessageActionRow = memo(function MessageActionRow({
   content, quoteLabel, entryId, onQuote, onBranchEntry,
   onSendToDovet: _onSendToDovet, onRegenerate, onEditResend, onRetry, onRetryEntry, retryModels, onRetryWithModel,
-  branchSiblingInfo, onSwitchBranch, align = 'start', timestampLabel, modelLabel, retryDisabled = false, compact = false,
+  branchSiblingInfo, onSwitchBranch, align = 'start', timestamp, timestampLabel, modelLabel, retryDisabled = false, compact = false,
   isEn: isEnProp, copyAriaLabel,
 }: MessageActionRowProps) {
   const { locale, t } = useI18n();
@@ -304,7 +317,7 @@ export const MessageActionRow = memo(function MessageActionRow({
     if (!onRetryWithModel) return undefined;
     return (modelId: string) => onRetryWithModel(entryId, modelId);
   }, [onRetryWithModel, entryId]);
-  const hasMeta = Boolean(timestampLabel || modelLabel);
+  const hasMeta = Boolean(timestampLabel || timestamp || modelLabel);
   const showMoreMenu = Boolean(
     retryHandler || (retryWithModelHandler && retryModels && retryModels.length >= 2) || branchHandler || (compact && editHandler) || hasMeta || compact,
   );
@@ -318,11 +331,15 @@ export const MessageActionRow = memo(function MessageActionRow({
           <button
             type="button"
             className="msg-action-btn is-icon-only"
+            data-branch-dir="prev"
             disabled={!branchSiblingInfo.prevLeafId}
             aria-label={isEn ? 'Previous branch' : '上一个分支'}
-            onClick={() => {
+            onClick={(event) => {
               if (branchSiblingInfo.prevLeafId) {
                 const targetEntryId = branchSiblingInfo.siblings[branchSiblingInfo.index - 1]?.entryId;
+                if (targetEntryId && isElementFocused(event?.currentTarget)) {
+                  recordPendingBranchPagerFocus({ targetEntryId, direction: 'prev' });
+                }
                 onSwitchBranch(branchSiblingInfo.prevLeafId, entryId, targetEntryId);
               }
             }}
@@ -335,11 +352,15 @@ export const MessageActionRow = memo(function MessageActionRow({
           <button
             type="button"
             className="msg-action-btn is-icon-only"
+            data-branch-dir="next"
             disabled={!branchSiblingInfo.nextLeafId}
             aria-label={isEn ? 'Next branch' : '下一个分支'}
-            onClick={() => {
+            onClick={(event) => {
               if (branchSiblingInfo.nextLeafId) {
                 const targetEntryId = branchSiblingInfo.siblings[branchSiblingInfo.index + 1]?.entryId;
+                if (targetEntryId && isElementFocused(event?.currentTarget)) {
+                  recordPendingBranchPagerFocus({ targetEntryId, direction: 'next' });
+                }
                 onSwitchBranch(branchSiblingInfo.nextLeafId, entryId, targetEntryId);
               }
             }}
@@ -393,6 +414,7 @@ export const MessageActionRow = memo(function MessageActionRow({
           isEn={isEn}
           align={align}
           buttonClass="msg-action-btn is-icon-only"
+          timestamp={timestamp}
           timestampLabel={timestampLabel}
           modelLabel={modelLabel}
           quote={compact ? quoteHandler : undefined}
