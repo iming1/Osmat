@@ -21,6 +21,13 @@ import {
   saveCustomBackdropBlob,
   type OsmatUiPreferences,
 } from '../src/state/uiPreferences';
+import {
+  createMemoryIndexedDb,
+  createMockOpenReq,
+  flushMicrotasks,
+  type MockDb,
+  type MockOpenReq,
+} from './helpers/backdropIdbMock';
 
 type AnyEl = ReactElement<Record<string, unknown>>;
 
@@ -48,158 +55,6 @@ function makeMediaPrefs(): OsmatUiPreferences {
       hasStoredBlob: true,
       mediaExternalUrl: '',
     },
-  };
-}
-
-interface MockOpenReq {
-  result: MockDb;
-  error: Error | null;
-  onsuccess: (() => void) | null;
-  onerror: (() => void) | null;
-  onblocked: (() => void) | null;
-  onupgradeneeded: (() => void) | null;
-}
-
-interface MockDb {
-  objectStoreNames: { contains: () => boolean };
-  onversionchange: (() => void) | null;
-  close: ReturnType<typeof vi.fn>;
-  transaction: () => unknown;
-}
-
-function createMemoryIndexedDb(options?: {
-  initialBlob?: Blob;
-  deferPut?: (
-    blob: Blob,
-    commit: () => void,
-    controls: { beginCommit: () => void },
-  ) => void;
-}) {
-  let storedBlob: Blob | undefined = options?.initialBlob;
-  let putCount = 0;
-  let abortCount = 0;
-  let abortThrowCount = 0;
-  let deleteCount = 0;
-  let closeCount = 0;
-
-  const indexedDB = {
-    open: () => {
-      const db: MockDb = {
-        objectStoreNames: { contains: () => true },
-        onversionchange: null,
-        close: vi.fn(() => { closeCount += 1; }),
-        transaction: () => {
-          let state: 'active' | 'committing' | 'finished' = 'active';
-          const tx: {
-            error: Error | null;
-            oncomplete: (() => void) | null;
-            onerror: (() => void) | null;
-            onabort: (() => void) | null;
-            abort: () => void;
-            objectStore: () => Record<string, (...args: unknown[]) => Record<string, unknown>>;
-          } = {
-            error: null,
-            oncomplete: null,
-            onerror: null,
-            onabort: null,
-            abort: () => {
-              if (state !== 'active') {
-                abortThrowCount += 1;
-                const err = new Error('Transaction is already committing or finished');
-                err.name = 'InvalidStateError';
-                throw err;
-              }
-              state = 'finished';
-              abortCount += 1;
-              queueMicrotask(() => tx.onabort?.());
-            },
-            objectStore: () => ({
-              put: (value: unknown) => {
-                putCount += 1;
-                const beginCommit = () => {
-                  if (state !== 'active') return;
-                  state = 'committing';
-                  storedBlob = value as Blob;
-                };
-                const commit = () => {
-                  if (state === 'finished') return;
-                  if (state === 'active') {
-                    storedBlob = value as Blob;
-                  }
-                  state = 'finished';
-                  queueMicrotask(() => tx.oncomplete?.());
-                };
-                if (options?.deferPut) {
-                  options.deferPut(value as Blob, commit, { beginCommit });
-                } else {
-                  commit();
-                }
-                return {};
-              },
-              get: () => {
-                const req: { result: Blob | undefined; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
-                  result: storedBlob,
-                  onsuccess: null,
-                  onerror: null,
-                };
-                queueMicrotask(() => req.onsuccess?.());
-                return req;
-              },
-              delete: () => {
-                deleteCount += 1;
-                state = 'finished';
-                storedBlob = undefined;
-                queueMicrotask(() => tx.oncomplete?.());
-                return {};
-              },
-            }),
-          };
-          return tx;
-        },
-      };
-      const req: MockOpenReq = {
-        result: db,
-        error: null,
-        onsuccess: null,
-        onerror: null,
-        onblocked: null,
-        onupgradeneeded: null,
-      };
-      queueMicrotask(() => req.onsuccess?.());
-      return req;
-    },
-  };
-
-  return {
-    indexedDB,
-    getStoredBlob: () => storedBlob,
-    getPutCount: () => putCount,
-    getAbortCount: () => abortCount,
-    getAbortThrowCount: () => abortThrowCount,
-    getDeleteCount: () => deleteCount,
-    getCloseCount: () => closeCount,
-  };
-}
-
-async function flushMicrotasks(rounds = 8) {
-  for (let i = 0; i < rounds; i += 1) {
-    await Promise.resolve();
-  }
-}
-
-function createMockOpenReq(transaction: () => unknown): MockOpenReq {
-  return {
-    result: {
-      objectStoreNames: { contains: () => true },
-      onversionchange: null,
-      close: vi.fn(),
-      transaction,
-    },
-    error: null,
-    onsuccess: null,
-    onerror: null,
-    onblocked: null,
-    onupgradeneeded: null,
   };
 }
 
@@ -387,52 +242,67 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     vi.unstubAllGlobals();
   });
 
-  function mountSheetHandlers(options?: { inline?: boolean; initialPrefs?: OsmatUiPreferences }) {
-    class InstantImage {
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      set src(v: string) {
-        if (!v) return;
-        queueMicrotask(() => this.onload?.());
+  function mountSheetHandlers(options?: {
+    inline?: boolean;
+    initialPrefs?: OsmatUiPreferences;
+    prefsStore?: { current: OsmatUiPreferences };
+    initialUrlDraft?: string;
+    revokedUrls?: string[];
+    skipGlobalStubs?: boolean;
+  }) {
+    const revokedUrls = options?.revokedUrls ?? [];
+    if (!options?.skipGlobalStubs) {
+      class InstantImage {
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(v: string) {
+          if (!v) return;
+          queueMicrotask(() => this.onload?.());
+        }
       }
-    }
-    vi.stubGlobal('Image', InstantImage);
-    vi.stubGlobal('document', {
-      createElement: (tag: string) => {
-        if (tag !== 'video') return {};
-        const video = {
-          preload: '',
-          muted: false,
-          playsInline: false,
-          onloadedmetadata: null as (() => void) | null,
-          onloadeddata: null as (() => void) | null,
-          oncanplay: null as (() => void) | null,
-          onerror: null as (() => void) | null,
-          _src: '',
-          get src() { return this._src; },
-          set src(v: string) {
-            this._src = v;
-            if (v) queueMicrotask(() => this.onloadedmetadata?.());
-          },
-          removeAttribute: () => { video._src = ''; },
-          load: () => {},
-        };
-        return video;
-      },
-    });
+      vi.stubGlobal('Image', InstantImage);
+      vi.stubGlobal('document', {
+        createElement: (tag: string) => {
+          if (tag !== 'video') return {};
+          const video = {
+            preload: '',
+            muted: false,
+            playsInline: false,
+            onloadedmetadata: null as (() => void) | null,
+            onloadeddata: null as (() => void) | null,
+            oncanplay: null as (() => void) | null,
+            onerror: null as (() => void) | null,
+            _src: '',
+            get src() { return this._src; },
+            set src(v: string) {
+              this._src = v;
+              if (v) queueMicrotask(() => this.onloadedmetadata?.());
+            },
+            removeAttribute: () => { video._src = ''; },
+            load: () => {},
+          };
+          return video;
+        },
+      });
 
-    let urlSeq = 0;
-    const revokedUrls: string[] = [];
-    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test-${++urlSeq}`);
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
-      revokedUrls.push(url);
-    });
+      let urlSeq = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test-${++urlSeq}`);
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+        revokedUrls.push(url);
+      });
+    }
 
     const toasts: string[] = [];
     const appliedObjectUrls: string[] = [];
-    let currentPrefs = options?.initialPrefs ?? makeMediaPrefs();
+    const prefsStore = options?.prefsStore ?? { current: options?.initialPrefs ?? makeMediaPrefs() };
+    const renderPrefs: OsmatUiPreferences = options?.initialUrlDraft !== undefined
+      ? {
+          ...prefsStore.current,
+          background: { ...prefsStore.current.background, mediaExternalUrl: options.initialUrlDraft },
+        }
+      : prefsStore.current;
     const updateUiPrefs = vi.fn((updater: (prev: OsmatUiPreferences) => OsmatUiPreferences) => {
-      currentPrefs = updater(currentPrefs);
+      prefsStore.current = updater(prefsStore.current);
     });
     const onClose = vi.fn();
 
@@ -443,7 +313,7 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
         inline: options?.inline ?? true,
         resolvedTheme: 'dark',
         onClose,
-        prefs: currentPrefs,
+        prefs: renderPrefs,
         updateUiPrefs,
         customMediaObjectUrl: 'blob:existing',
         setCustomMediaObjectUrl: (url) => { appliedObjectUrls.push(url); },
@@ -461,14 +331,19 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
       sheetTree,
       (el) => el.type === 'button' && el.props.className === 'btn btn-subtle btn-compact',
     )[0]!;
+    const applyUrlButton = collectElements(
+      sheetTree,
+      (el) => el.type === 'button' && el.props.className === 'btn btn-compact btn-subtle',
+    )[0]!;
     const modeControl = collectElements(
       sheetTree,
-      (el) => el.type === SegmentedControl && el.props.value === currentPrefs.background.mode,
+      (el) => el.type === SegmentedControl && el.props.value === renderPrefs.background.mode,
     )[0]!;
     const bottomSheet = collectElements(sheetTree, (el) => el.type === BottomSheet)[0];
 
     expect(fileInput).toBeDefined();
     expect(clearButton).toBeDefined();
+    expect(applyUrlButton).toBeDefined();
     expect(modeControl).toBeDefined();
 
     const triggerFileUpload = (name: string, mimeType = 'image/png') => {
@@ -479,6 +354,7 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     };
 
     const triggerClear = () => (clearButton.props.onClick as () => void)();
+    const triggerApplyUrl = () => (applyUrlButton.props.onClick as () => void)();
     const triggerModeChange = (mode: OsmatUiPreferences['background']['mode']) =>
       (modeControl.props.onChange as (nextMode: OsmatUiPreferences['background']['mode']) => void)(mode);
     const triggerClose = () => {
@@ -489,9 +365,10 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     return {
       triggerFileUpload,
       triggerClear,
+      triggerApplyUrl,
       triggerModeChange,
       triggerClose,
-      getPrefs: () => currentPrefs,
+      getPrefs: () => prefsStore.current,
       onClose,
       toasts,
       revokedUrls,
@@ -503,21 +380,9 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
   it('settles and toasts on blocked IndexedDB open without applying prefs', async () => {
     vi.stubGlobal('indexedDB', {
       open: () => {
-        const req: MockOpenReq = {
-          result: {
-            objectStoreNames: { contains: () => true },
-            onversionchange: null,
-            close: vi.fn(),
-            transaction: () => {
-              throw new Error('unused');
-            },
-          },
-          error: null,
-          onsuccess: null,
-          onerror: null,
-          onblocked: null,
-          onupgradeneeded: null,
-        };
+        const req = createMockOpenReq(() => {
+          throw new Error('unused');
+        });
         queueMicrotask(() => req.onblocked?.());
         return req;
       },
@@ -762,6 +627,56 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     expect(getPrefs().background.mode).toBe('none');
     expect(getPrefs().background.mediaKind).toBeNull();
     expect(getPrefs().background.hasStoredBlob).toBe(false);
+    expect(await loadCustomBackdropBlob()).toBeNull();
+  });
+
+  it('does not overwrite external URL applied in a reopened sheet when an old unmounted committing upload settles late', async () => {
+    let fireOldComplete: (() => void) | null = null;
+    const memIdb = createMemoryIndexedDb({
+      deferPut: (_blob, commit, { beginCommit }) => {
+        beginCommit();
+        fireOldComplete = commit;
+      },
+    });
+    vi.stubGlobal('indexedDB', memIdb.indexedDB);
+
+    const sharedPrefs = { current: makeMediaPrefs() };
+    const revokedUrls: string[] = [];
+    const instanceA = mountSheetHandlers({ inline: false, prefsStore: sharedPrefs, revokedUrls });
+
+    // Instance A uploads a video that enters committing state before the sheet is closed/unmounted
+    instanceA.triggerFileUpload('stale-video.mp4', 'video/mp4');
+    await flushMicrotasks(12);
+    expect(fireOldComplete).not.toBeNull();
+
+    instanceA.triggerClose();
+    await flushMicrotasks(12);
+    expect(memIdb.getAbortThrowCount()).toBe(1);
+
+    // Reopen as an independent instance B sharing the same preferences & IDB store, then apply an external image URL
+    const externalUrl = 'https://example.com/fresh-wallpaper.png';
+    const instanceB = mountSheetHandlers({
+      inline: false,
+      prefsStore: sharedPrefs,
+      initialUrlDraft: externalUrl,
+      revokedUrls,
+      skipGlobalStubs: true,
+    });
+    instanceB.triggerApplyUrl();
+    await flushMicrotasks(16);
+    expect(memIdb.getDeleteCount()).toBe(1);
+    expect(sharedPrefs.current.background.mediaExternalUrl).toBe(externalUrl);
+    expect(sharedPrefs.current.background.hasStoredBlob).toBe(false);
+
+    // Late oncomplete from unmounted instance A must NOT clobber instance B's external URL or re-enable hasStoredBlob
+    fireOldComplete!();
+    await flushMicrotasks(16);
+
+    expect(revokedUrls).toEqual(['blob:test-1']);
+    expect(sharedPrefs.current.background.mode).toBe('media');
+    expect(sharedPrefs.current.background.mediaKind).toBe('image');
+    expect(sharedPrefs.current.background.hasStoredBlob).toBe(false);
+    expect(sharedPrefs.current.background.mediaExternalUrl).toBe(externalUrl);
     expect(await loadCustomBackdropBlob()).toBeNull();
   });
 });

@@ -10,6 +10,13 @@ const IDB_STORE = 'wallpapers';
 const IDB_KEY = 'custom_backdrop_blob';
 const IDB_OPEN_TIMEOUT_MS = 4000;
 
+let backdropBlobGeneration = 0;
+
+/** Returns the current monotonic mutation generation of the shared IndexedDB backdrop blob store. */
+export function getBackdropBlobGeneration(): number {
+  return backdropBlobGeneration;
+}
+
 export interface SaveBackdropBlobOptions {
   /** Aborts a pending open or active write transaction so a cancelled upload never overwrites committed media. */
   signal?: AbortSignal;
@@ -80,6 +87,7 @@ export async function saveCustomBackdropBlob(
   if (signal?.aborted) {
     throw createAbortError();
   }
+  backdropBlobGeneration += 1;
   const db = await openMediaDb(signal);
   if (signal?.aborted) {
     if (typeof db.close === 'function') db.close();
@@ -152,6 +160,7 @@ export async function loadCustomBackdropBlob(): Promise<Blob | null> {
 }
 
 export async function clearCustomBackdropBlob(): Promise<void> {
+  backdropBlobGeneration += 1;
   try {
     const db = await openMediaDb();
     await new Promise<void>((resolve) => {

@@ -483,6 +483,7 @@ export function createUiPrefsPersister(debounceMs: number = PREFS_DEBOUNCE_MS) {
 /* IndexedDB Media Blob Storage helpers re-exported from ./backdropMediaStore.ts */
 export {
   clearCustomBackdropBlob,
+  getBackdropBlobGeneration,
   loadCustomBackdropBlob,
   saveCustomBackdropBlob,
   type SaveBackdropBlobOptions,
