@@ -452,9 +452,7 @@ export function validateToolCallArguments(call: WireToolCall, schema?: WireToolS
   }
   const props = (schema.inputSchema.properties ?? {}) as Record<string, { type?: string; enum?: unknown[] }>;
   const required = schema.inputSchema.required ?? [];
-  const isMultiHunkEdit = call.name === 'edit_file' && Array.isArray(input.edits) && input.edits.length > 0;
   for (const key of required) {
-    if (isMultiHunkEdit && (key === 'oldText' || key === 'newText')) continue;
     const val = input[key];
     if (val === undefined || val === null) {
       return `Missing required argument "${key}" for tool "${call.name}".`;
@@ -504,6 +502,7 @@ export function validateToolCallArguments(call: WireToolCall, schema?: WireToolS
     }
   }
   if (call.name === 'edit_file') {
+    const isMultiHunkEdit = Array.isArray(input.edits) && input.edits.length > 0;
     const hasStartAnchor = typeof input.startAnchor === 'string' && input.startAnchor.trim().length > 0;
     const hasEndAnchor = typeof input.endAnchor === 'string' && input.endAnchor.trim().length > 0;
     if (hasEndAnchor && !hasStartAnchor) {
@@ -518,8 +517,13 @@ export function validateToolCallArguments(call: WireToolCall, schema?: WireToolS
           return 'Tool "edit_file" edits[] entries must each have string "oldText" and "newText".';
         }
       }
-    } else if (typeof input.oldText !== 'string' && !hasStartAnchor) {
-      return 'Tool "edit_file" requires "oldText", "startAnchor", or a non-empty "edits" array.';
+    } else {
+      if (typeof input.oldText !== 'string' && !hasStartAnchor) {
+        return 'Tool "edit_file" requires "oldText", "startAnchor", or a non-empty "edits" array.';
+      }
+      if (typeof input.newText !== 'string') {
+        return 'Missing required argument "newText" for tool "edit_file".';
+      }
     }
   }
   return null;

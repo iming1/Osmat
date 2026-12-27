@@ -32,6 +32,7 @@ import {
   resolveLoopbackStreamAuthHeaders,
 } from '../state/productApiClient';
 import { fetchRemoteJson, remoteRequestSignal } from './agenthubRemoteFetch';
+import { fetchRemoteRunnerHelloWithParser } from './remoteReadGuard';
 import {
   formatRemoteErrorCode,
   parseRunnerHelloData,
@@ -299,16 +300,8 @@ export async function fetchRemoteSessionsSnapshot(
   };
 }
 
-export async function fetchRemoteRunnerHello(runnerId: string, signal?: AbortSignal, localOnly = false) {
-  const res = await fetchRemoteJson<Record<string, unknown>>(
-    `/v3/remote/runners/${encodeURIComponent(runnerId)}/hello` + (localOnly ? '?osmat_local=1' : ''),
-    { signal },
-  );
-  if (!res.ok || !res.data) {
-    return { ok: false as const, status: res.status, runner: null, errorCode: res.errorCode, errorMessage: res.errorMessage };
-  }
-  const runner = parseRemoteRunner(res.data, runnerId);
-  return { ok: true as const, status: res.status, runner };
+export function fetchRemoteRunnerHello(runnerId: string, signal?: AbortSignal, localOnly = false) {
+  return fetchRemoteRunnerHelloWithParser(runnerId, parseRemoteRunner, signal, localOnly);
 }
 
 export async function fetchRemoteSessionDetail(runnerId: string, hubSessionId: string, signal?: AbortSignal, gateway = false, lowPriority = false) {
