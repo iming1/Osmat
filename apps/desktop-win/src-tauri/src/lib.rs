@@ -16,6 +16,7 @@ pub(crate) mod tray_and_selftest;
 pub mod win32_shell;
 mod window_events;
 pub mod window_lifecycle;
+mod window_reveal_state;
 pub mod window_state;
 pub mod window_theme;
 
@@ -122,6 +123,9 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
             if let Ok(hwnd) = live_win.hwnd() {
                 force_reveal_and_focus_hwnd_raw(hwnd.0 as usize, plan.focus);
             }
+        }
+        if !plan.focus && !plan.maximize {
+            window_state::mark_pending_restore_maximized_deferred();
         }
         if plan.focus {
             let _ = live_win.set_focus();
@@ -404,6 +408,7 @@ fn osmat_window_is_maximized(app: AppHandle) -> bool {
 #[tauri::command]
 fn osmat_window_toggle_maximize(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
+        window_state::consume_deferred_restore_maximized_on_user_interaction();
         let maximized = win.is_maximized().unwrap_or(false);
         let toggle_res = if maximized {
             win.unmaximize()
@@ -420,6 +425,7 @@ fn osmat_window_toggle_maximize(app: AppHandle) -> bool {
 #[tauri::command]
 fn osmat_window_start_dragging(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
+        window_state::consume_deferred_restore_maximized_on_user_interaction();
         return win.start_dragging().is_ok();
     }
     false
@@ -524,6 +530,9 @@ pub fn run_desktop_host() {
                             *new_inner_size,
                         );
                         handle_main_window_metric_event(window, event);
+                    }
+                    WindowEvent::Focused(true) => {
+                        window_state::consume_deferred_restore_maximized_on_user_interaction();
                     }
                     WindowEvent::Destroyed => {
                         reset_emitted_maximized_state();
