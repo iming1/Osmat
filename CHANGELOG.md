@@ -84,6 +84,7 @@
 - 定时任务和看板先保存再启动，写入失败后可重试。创建定时任务时校验首次执行时间。
 - Android 授予通知权限时去重 AgentHub FCM 注册请求（`OsmatPushManager` 已有缓存令牌时仅首次强制同步，后续 Firebase 刷新按指纹变更或失败重试触发，并合并同代次同指纹的在途强制请求；WebView 在独立模式原生同步已启用时跳过重复强制注册，保留 `server-hub` 强制同步、令牌轮换与切换账号重注册），单次授权注册请求由 3 次降至 1 次。
 - Windows 脚本退出同时检查托管 Runner 和本地 Hub，原生任务运行中或等待审批时返回退出码 2。
+- 修复 Web 网关模式切换工作区时若 `/v1/auth/me` 瞬时失败导致客户端仍停留在旧工作区作用域并污染旧工作区本地缓存、以及正常切换遗留远控浮层与重复触发快照请求的问题（`PlatformAccountPanel.tsx`、`PlatformGatewayShell.tsx`、`OsmatSettingsPage.tsx`）：`handleSwitchWorkspace` 在 `POST /v1/team/workspace` 成功后立即清空租户缓存、提交目标工作区与列表到 `account` 并触发浮层与远端目标清理（`PlatformGatewayShell` 的函数式 `setAccount` 同步调用 `applyAccountScope` 以立即推进 `endpointKey` 并重置连接），移除 `OsmatSettingsPage` 中冗余的同步 `refreshSnapshot` 调用，重试路径继续安全清缓存且仅在 `refreshAccount()` 返回非空账号后弹出切换成功提示，补充回归测试 `apps/web/test/platform-workspace-switch-isolation.test.ts`。
 - Windows 工作区根目录使用 8.3 短路径时，文件读写和协作检查统一解析为原生路径，避免把工作区内的普通文件误判为越界。
 - 修复 Codex 接管与释放控制权在请求或轮询期间被后台会话快照刷新时间戳误拒的问题：`codexTakeover` 改为在 HTTP 200 受理、HTTP 202 队列回执到达及 `releasing_control` 轮询收敛后记录 `confirmedAt`，保留复用已连接兄弟绑定时的快照起点时间戳与桌面活跃轮次冲突防线。
 - Windows CI 增加 SQLite、资源释放、MCP 发现与取消、工作区读写和多工作树协作回归。MCP 测试单独等待进程启动，远控测试在网关收到请求后触发取消，Android SSE 游标测试在完整事件帧到达后计数。
