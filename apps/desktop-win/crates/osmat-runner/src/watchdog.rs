@@ -245,14 +245,16 @@ where
 }
 
 /// Disarms the watchdog and records a user stop request unless the active runner
-/// is an externally started process (`external_running`), which must stay protected
+/// is an externally started process (`external_running`) or an unresponsive external
+/// runner (`host_not_running && !managed_by_osmat`), which must stay protected
 /// without losing future automatic takeover once it exits.
 pub fn try_disarm_watchdog_for_stop(
     state: &str,
+    external_host_not_running: bool,
     stop_requested: &AtomicBool,
     watchdog_armed: &AtomicBool,
 ) -> bool {
-    if state == "external_running" {
+    if state == "external_running" || external_host_not_running {
         return false;
     }
     stop_requested.store(true, Ordering::SeqCst);

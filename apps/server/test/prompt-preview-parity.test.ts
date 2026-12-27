@@ -296,6 +296,7 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
       fetchImpl: mockFetch,
       streamTurnOverride,
     });
+    server.productStore.updateSettings({ upstreamBaseUrl: 'https://openrouter.example.com/v1' });
     const { url } = await server.start(0, '127.0.0.1');
 
     // 1. /v1/prompt/compile probes live discovery when upstream is configured
