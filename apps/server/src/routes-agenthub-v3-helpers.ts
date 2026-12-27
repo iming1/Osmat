@@ -4,6 +4,7 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AgentHubProxyResponse } from './agenthub-client.js';
 import { DEFAULT_CROSS_DEVICE_CONFIG } from './cross-device-bridge.js';
 import { crossDeviceToolErrorStatus } from './cross-device-session-helpers.js';
 import { isSyntheticLocalRunnerId, syntheticRunnerUnavailableResult } from './local-runner-protocol.js';
@@ -34,6 +35,37 @@ export function mergeProxyHeaders(
 ): Record<string, string> | undefined {
   if (!proxied.retryAfter) return extraHeaders;
   return { ...(extraHeaders ?? {}), 'Retry-After': proxied.retryAfter };
+}
+
+export function buildAgentHubOverviewPayload(params: {
+  status: { configured: boolean; baseUrl: string; hasAuth: boolean };
+  remoteSnap: AgentHubProxyResponse | null;
+  runner: unknown;
+  workspaces: unknown;
+}): Record<string, unknown> {
+  const { status, remoteSnap, runner, workspaces } = params;
+  return {
+    ok: true,
+    configured: status.configured,
+    connected: Boolean(remoteSnap?.ok),
+    agentHubBaseUrl: status.baseUrl,
+    hasAuth: status.hasAuth,
+    ...(remoteSnap ? { statusCode: remoteSnap.status } : {}),
+    ...(!status.configured
+      ? { code: 'AGENTHUB_NOT_CONFIGURED' }
+      : remoteSnap && !remoteSnap.ok
+        ? {
+            ...(remoteSnap.code ? { code: remoteSnap.code } : {}),
+            ...(remoteSnap.retryAfterMs !== undefined ? { retryAfterMs: remoteSnap.retryAfterMs } : {}),
+            ...(typeof remoteSnap.body.causeCode === 'string' ? { causeCode: remoteSnap.body.causeCode } : {}),
+            ...(typeof remoteSnap.body.message === 'string' ? { message: remoteSnap.body.message } : {}),
+          }
+        : {}),
+    runners: remoteSnap?.ok && Array.isArray(remoteSnap.body.runners) ? remoteSnap.body.runners : [],
+    sessions: remoteSnap?.ok && Array.isArray(remoteSnap.body.sessions) ? remoteSnap.body.sessions : [],
+    runner,
+    workspaces,
+  };
 }
 
 export function createClientAbort(res: ServerResponse): { signal: AbortSignal; cleanup: () => void } {
@@ -154,7 +186,8 @@ export async function handleCrossDeviceRoute(
         isLocalHost: body.isLocalHost === true,
         signal,
       });
-      if (!res.writableEnded && !res.destroyed && !signal.aborted) sendJson(res, 200, plan);
+      const httpStatus = !plan.ok && typeof plan.status === 'number' && plan.status >= 400 ? plan.status : 200;
+      if (!res.writableEnded && !res.destroyed && !signal.aborted) sendJson(res, httpStatus, plan);
       return true;
     });
   }

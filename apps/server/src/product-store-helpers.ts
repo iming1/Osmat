@@ -8,13 +8,14 @@ import { basename, resolve } from 'node:path';
 import {
   deriveBranchPreview,
   isReasoningEffort,
+  normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
   resolveEffectiveSessionLeafId,
 } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
-  PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, ToolApprovalDecision, WireUserMessage,
+  PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, TodoChecklistItem, ToolApprovalDecision, WireUserMessage,
 } from '@osmat/protocol';
 import { getBuiltinSkills } from '@osmat/harness';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSummaryRow } from './product-sqlite.js';
@@ -215,6 +216,32 @@ export function sliceEntriesUpToBranch(entries: SessionTreeEntry[], entryId?: st
   return projectActiveBranchEntries(entries, targetId).map(cloneEntry);
 }
 
+/**
+ * Lazily materializes linear `parentId` links on a session's leading legacy flat prefix
+ * before appending a branched turn, persisting only changed entries in place and keeping
+ * `activeLeafId` intact.
+ */
+export function materializeLegacyFlatSessionParents(
+  productStore: {
+    appendSessionEntries: (id: string, incomingEntries: SessionTreeEntry[]) => PersistentChatSession | undefined;
+    updateSession: (id: string, patch: UpdateSessionPatch) => PersistentChatSession | undefined;
+  },
+  session: PersistentChatSession,
+): PersistentChatSession {
+  const normalized = normalizeLegacyFlatEntryParents(session.entries);
+  if (normalized === session.entries) return session;
+  const changed = normalized.filter((entry, idx) => entry !== session.entries[idx]);
+  if (changed.length === 0) return session;
+  const prevActiveLeafId = session.activeLeafId;
+  const updated = productStore.appendSessionEntries(session.sessionId, changed) ?? { ...session, entries: normalized };
+  if (prevActiveLeafId !== updated.activeLeafId) {
+    return productStore.updateSession(session.sessionId, {
+      activeLeafId: prevActiveLeafId === undefined ? '' : prevActiveLeafId,
+    }) ?? updated;
+  }
+  return updated;
+}
+
 export function buildBranchedSessionInput(
   source: PersistentChatSession,
   entryId?: string,
@@ -393,6 +420,16 @@ export function assertValidPatchActiveLeafId(
   if (!entries.some((e) => e.id === trimmed)) {
     throw new InvalidActiveLeafIdError(trimmed);
   }
+}
+
+export function syncBranchTodosToSessionAndMeta(
+  full: PersistentChatSession,
+  meta: SessionSummaryRow,
+  fallbackTodos: readonly TodoChecklistItem[] = full.todos,
+): void {
+  const projected = resolveBranchTodos(full.entries, meta.activeLeafId, fallbackTodos);
+  meta.todos = projected;
+  full.todos = projected.map((t) => ({ ...t }));
 }
 
 export function applySessionMetaPatch(

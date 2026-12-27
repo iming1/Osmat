@@ -106,8 +106,9 @@ export function SettingsBackupCard({
   const { locale } = useI18n();
   const isEn = locale === 'en';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewSeqRef = useRef(0);
-  const previewAbortRef = useRef<AbortController | null>(null);
+  const dryRunSeqRef = useRef(0);
+  const dryRunAbortRef = useRef<AbortController | null>(null);
+  const restoreModeRef = useRef<RestoreMode>('merge');
   const mountedRef = useRef(true);
 
   const [includeSecrets, setIncludeSecrets] = useState(false);
@@ -120,23 +121,24 @@ export function SettingsBackupCard({
   const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
 
+  const invalidateDryRunPreview = (resetPreviewing = true): number => {
+    const nextSeq = dryRunSeqRef.current + 1;
+    dryRunSeqRef.current = nextSeq;
+    dryRunAbortRef.current?.abort();
+    dryRunAbortRef.current = null;
+    if (resetPreviewing) {
+      setPreviewing(false);
+    }
+    return nextSeq;
+  };
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      previewSeqRef.current += 1;
-      previewAbortRef.current?.abort();
-      previewAbortRef.current = null;
+      invalidateDryRunPreview(false);
     };
   }, []);
-
-  const abortPendingPreview = (): number => {
-    const nextSeq = ++previewSeqRef.current;
-    previewAbortRef.current?.abort();
-    previewAbortRef.current = null;
-    return nextSeq;
-  };
-
   const handleExport = async () => {
     if (exporting) return;
     setExporting(true);
@@ -176,15 +178,11 @@ export function SettingsBackupCard({
     }
   };
 
-  const runDryRunPreview = async (bundle: Record<string, unknown>, mode: RestoreMode, boundSeq?: number) => {
-    if (!mountedRef.current || (boundSeq !== undefined && boundSeq !== previewSeqRef.current)) {
-      return;
-    }
-    previewAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    previewAbortRef.current = ctrl;
-    const seq = boundSeq ?? ++previewSeqRef.current;
-
+  const runDryRunPreview = async (bundle: Record<string, unknown>, mode: RestoreMode) => {
+    if (!mountedRef.current) return;
+    const seq = invalidateDryRunPreview(false);
+    const controller = new AbortController();
+    dryRunAbortRef.current = controller;
     setPreviewing(true);
     setIssues([]);
     setPreview(null);
@@ -195,13 +193,11 @@ export function SettingsBackupCard({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ bundle, dryRun: true, mode }),
-          signal: ctrl.signal,
+          signal: controller.signal,
         },
         10_000,
       );
-      if (!mountedRef.current || seq !== previewSeqRef.current || ctrl.signal.aborted) {
-        return;
-      }
+      if (!mountedRef.current || dryRunSeqRef.current !== seq || controller.signal.aborted) return;
       if (!res.ok || !res.data?.ok) {
         const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as BackupValidationIssue[]) : [];
         if (rawIssues.length > 0) {
@@ -218,10 +214,10 @@ export function SettingsBackupCard({
       }
       setPreview(res.data.preview as BackupRestorePreview);
     } finally {
-      if (previewAbortRef.current === ctrl) {
-        previewAbortRef.current = null;
+      if (dryRunAbortRef.current === controller) {
+        dryRunAbortRef.current = null;
       }
-      if (mountedRef.current && seq === previewSeqRef.current) {
+      if (mountedRef.current && dryRunSeqRef.current === seq && !controller.signal.aborted) {
         setPreviewing(false);
       }
     }
@@ -231,8 +227,7 @@ export function SettingsBackupCard({
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    const seq = abortPendingPreview();
-    setPreviewing(false);
+    const token = invalidateDryRunPreview();
     setSelectedFileName(file.name);
     setIssues([]);
     setPreview(null);
@@ -251,10 +246,10 @@ export function SettingsBackupCard({
     let parsed: unknown;
     try {
       const text = await file.text();
-      if (!mountedRef.current || seq !== previewSeqRef.current) return;
+      if (!mountedRef.current || dryRunSeqRef.current !== token) return;
       parsed = JSON.parse(text);
     } catch {
-      if (!mountedRef.current || seq !== previewSeqRef.current) return;
+      if (!mountedRef.current || dryRunSeqRef.current !== token) return;
       setIssues([{
         code: 'INVALID_JSON',
         path: '$',
@@ -275,11 +270,12 @@ export function SettingsBackupCard({
     }
 
     setPendingBundle(parsed);
-    await runDryRunPreview(parsed, restoreMode, seq);
+    await runDryRunPreview(parsed, restoreModeRef.current);
   };
 
   const handleModeChange = (nextMode: RestoreMode) => {
-    if (previewing || applying) return;
+    if (applying || nextMode === restoreModeRef.current) return;
+    restoreModeRef.current = nextMode;
     setRestoreMode(nextMode);
     if (pendingBundle) {
       void runDryRunPreview(pendingBundle, nextMode);
@@ -287,8 +283,7 @@ export function SettingsBackupCard({
   };
 
   const handleCancelRestore = () => {
-    abortPendingPreview();
-    setPreviewing(false);
+    invalidateDryRunPreview();
     setSelectedFileName('');
     setPendingBundle(null);
     setPreview(null);
@@ -296,7 +291,7 @@ export function SettingsBackupCard({
   };
 
   const handleConfirmRestore = async () => {
-    if (!pendingBundle || !preview || preview.mode !== restoreMode || previewing || applying) return;
+    if (!pendingBundle || !preview || previewing || applying || preview.mode !== restoreMode) return;
     setApplying(true);
     setIssues([]);
     try {
@@ -433,7 +428,7 @@ export function SettingsBackupCard({
         <SegmentedControl<RestoreMode>
           ariaLabel={isEn ? 'Restore Mode' : '恢复策略'}
           compact
-          disabled={previewing || applying}
+          disabled={applying}
           value={restoreMode}
           onChange={handleModeChange}
           options={[
@@ -526,7 +521,7 @@ export function SettingsBackupCard({
             <button
               type="button"
               className="btn btn-primary btn-compact"
-              disabled={applying || previewing || preview.mode !== restoreMode}
+              disabled={previewing || applying || !pendingBundle || !preview || preview.mode !== restoreMode}
               onClick={() => { void handleConfirmRestore(); }}
             >
               {applying

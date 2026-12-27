@@ -432,3 +432,328 @@ describe('OsmatSettingsPage searchOrigin scoping & mobile focus handoff', () => 
     }
   });
 });
+
+async function mountSimpleHookHarness() {
+  vi.resetModules();
+  const refs: Array<{ current: unknown }> = [];
+  const states: Array<{ value: unknown }> = [];
+  const callbacks: Array<{ deps?: unknown[]; value: unknown }> = [];
+  const effects: Array<{ deps?: unknown[]; cleanup?: (() => void) | void }> = [];
+  let pendingEffects: Array<() => void> = [];
+  let refIdx = 0;
+  let stateIdx = 0;
+  let cbIdx = 0;
+  let effectIdx = 0;
+  let idIdx = 0;
+  let rafId = 0;
+  const rafQueue = new Map<number, () => void>();
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const origHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+
+  class FakeHTMLElement {
+    id = '';
+    isConnected = true;
+    attrs = new Map<string, string>();
+    children: FakeHTMLElement[] = [];
+    style: Record<string, string> = {};
+    classList = { add: vi.fn(), remove: vi.fn() };
+    focus = vi.fn(() => {
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = this;
+    });
+    getAttribute(name: string): string | null { return this.attrs.get(name) ?? null; }
+    hasAttribute(name: string): boolean { return this.attrs.has(name); }
+    contains(target: unknown): boolean { return target === this || this.children.some((c) => c.contains(target)); }
+    querySelector(selector: string): FakeHTMLElement | null {
+      if (selector === '.settings-sub-back-bar button') {
+        return this.children.find((c) => c.attrs.get('data-role') === 'sub-back-btn') ?? null;
+      }
+      return null;
+    }
+    querySelectorAll(): FakeHTMLElement[] {
+      return this.children.filter((c) => !c.hasAttribute('hidden') && c.getAttribute('aria-hidden') !== 'true');
+    }
+  }
+
+  (globalThis as Record<string, unknown>).HTMLElement = FakeHTMLElement;
+  const bodyEl = new FakeHTMLElement();
+  (globalThis as Record<string, unknown>).window = {
+    matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    requestAnimationFrame: (cb: () => void) => { const id = ++rafId; rafQueue.set(id, cb); return id; },
+    cancelAnimationFrame: (id: number) => { rafQueue.delete(id); },
+  };
+  (globalThis as Record<string, unknown>).document = {
+    body: bodyEl,
+    activeElement: bodyEl,
+    getElementById: () => null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+
+  vi.doMock('react-dom', async () => {
+    const actual = await vi.importActual<typeof import('react-dom')>('react-dom');
+    return { ...actual, createPortal: (children: ReactNode) => children };
+  });
+
+  vi.doMock('react', async () => {
+    const actual = await vi.importActual<typeof import('react')>('react');
+    const depsChanged = (prev?: unknown[], next?: unknown[]) =>
+      !prev || !next || prev.length !== next.length || next.some((d, i) => !Object.is(d, prev[i]));
+    return {
+      ...actual,
+      useId: () => `:focus-test-${idIdx++}:`,
+      useRef: <T,>(init: T) => {
+        const idx = refIdx++;
+        if (!refs[idx]) refs[idx] = { current: init };
+        return refs[idx];
+      },
+      useState: <T,>(init: T | (() => T)) => {
+        const idx = stateIdx++;
+        if (!states[idx]) states[idx] = { value: typeof init === 'function' ? (init as () => T)() : init };
+        return [
+          states[idx]!.value as T,
+          (next: T | ((prev: T) => T)) => {
+            states[idx]!.value = typeof next === 'function' ? (next as (p: T) => T)(states[idx]!.value as T) : next;
+          },
+        ] as const;
+      },
+      useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]) => {
+        const idx = cbIdx++;
+        const prev = callbacks[idx];
+        if (!prev || depsChanged(prev.deps, deps)) callbacks[idx] = { deps, value: fn };
+        return callbacks[idx]!.value as T;
+      },
+      useEffect: (fn: () => (() => void) | void, deps?: unknown[]) => {
+        const idx = effectIdx++;
+        const prev = effects[idx];
+        if (!prev || depsChanged(prev.deps, deps)) {
+          pendingEffects.push(() => {
+            prev?.cleanup?.();
+            effects[idx] = { deps, cleanup: fn() };
+          });
+        }
+      },
+    };
+  });
+
+  vi.doMock('../src/i18n/messages', () => ({
+    useI18n: () => ({ locale: 'zh' as OsmatLocale, t: MESSAGES.zh, setLocale: vi.fn() }),
+  }));
+
+  const runRender = <T,>(fn: () => T): T => {
+    refIdx = 0; stateIdx = 0; cbIdx = 0; effectIdx = 0; idIdx = 0;
+    pendingEffects = [];
+    const result = fn();
+    for (const run of pendingEffects) run();
+    return result;
+  };
+  const flushRaf = () => {
+    const cbs = [...rafQueue.values()];
+    rafQueue.clear();
+    for (const cb of cbs) cb();
+  };
+  const cleanup = () => {
+    for (const eff of effects) eff?.cleanup?.();
+    rafQueue.clear();
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = origWindow;
+    if (origDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = origDocument;
+    if (origHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    else (globalThis as { HTMLElement?: unknown }).HTMLElement = origHTMLElement;
+    vi.doUnmock('react');
+    vi.doUnmock('react-dom');
+    vi.doUnmock('../src/i18n/messages');
+  };
+
+  return { FakeHTMLElement, bodyEl, runRender, flushRaf, cleanup };
+}
+
+describe('Inline sub-view focus, BottomSheet focus trap, native dialog restore & overlay stack', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('useSettingsSubViewFocus moves focus into sub-view on enter and restores remounted opener on return', async () => {
+    const h = await mountSimpleHookHarness();
+    try {
+      const { useSettingsSubViewFocus } = await import('../src/utils/useSettingsSubViewFocus');
+      const rootContainer = new h.FakeHTMLElement();
+      const opener1 = new h.FakeHTMLElement();
+      opener1.attrs.set('aria-label', '背景与材质');
+      rootContainer.children.push(opener1);
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = opener1;
+
+      let subView: 'root' | 'background' = 'root';
+      let hook = h.runRender(() => useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen: true }));
+      hook.containerRef.current = rootContainer as unknown as HTMLDivElement;
+
+      hook.captureOpener();
+      opener1.isConnected = false;
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = h.bodyEl;
+
+      const subContainer = new h.FakeHTMLElement();
+      const backBtn = new h.FakeHTMLElement();
+      backBtn.attrs.set('data-role', 'sub-back-btn');
+      subContainer.children.push(backBtn);
+
+      subView = 'background';
+      hook = h.runRender(() => useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen: true }));
+      hook.containerRef.current = subContainer as unknown as HTMLDivElement;
+      h.flushRaf();
+      expect(backBtn.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+      const remountedRoot = new h.FakeHTMLElement();
+      const remountedOpener = new h.FakeHTMLElement();
+      remountedOpener.attrs.set('aria-label', '背景与材质');
+      remountedRoot.children.push(remountedOpener);
+
+      subView = 'root';
+      hook = h.runRender(() => useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen: true }));
+      hook.containerRef.current = remountedRoot as unknown as HTMLDivElement;
+      h.flushRaf();
+      expect(remountedOpener.focus).toHaveBeenCalledWith({ preventScroll: true });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('BottomSheet focuses first focusable on open, traps Tab/Shift+Tab, and restores opener focus on close', async () => {
+    const h = await mountSimpleHookHarness();
+    try {
+      const { BottomSheet } = await import('../src/components/Primitives');
+      const triggerBtn = new h.FakeHTMLElement();
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = triggerBtn;
+
+      const panelEl = new h.FakeHTMLElement();
+      const firstBtn = new h.FakeHTMLElement();
+      const lastBtn = new h.FakeHTMLElement();
+      panelEl.children.push(firstBtn, lastBtn);
+
+      let tree = h.runRender(() => BottomSheet({ open: true, onClose: vi.fn(), title: 'Sheet', children: null }));
+      const panelNode = collectElements(tree).find((el) => el.props.role === 'dialog');
+      expect(panelNode).toBeDefined();
+      (panelNode!.props.ref as { current: unknown }).current = panelEl;
+      h.flushRaf();
+      expect(firstBtn.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+      const shiftTabEvent = { key: 'Tab', shiftKey: true, preventDefault: vi.fn() };
+      (panelNode!.props.onKeyDown as (e: unknown) => void)(shiftTabEvent);
+      expect(shiftTabEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(lastBtn.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+      const tabEvent = { key: 'Tab', shiftKey: false, preventDefault: vi.fn() };
+      (panelNode!.props.onKeyDown as (e: unknown) => void)(tabEvent);
+      expect(tabEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(firstBtn.focus).toHaveBeenCalledTimes(2);
+
+      tree = h.runRender(() => BottomSheet({ open: false, onClose: vi.fn(), title: 'Sheet', children: null }));
+      expect(tree).toBeNull();
+      expect(triggerBtn.focus).toHaveBeenCalledWith({ preventScroll: true });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('useNativeModalDialog restores focus to previously active element on unmount (Ctrl+K toggle)', async () => {
+    const h = await mountSimpleHookHarness();
+    try {
+      const { useNativeModalDialog } = await import('../src/utils/useNativeModalDialog');
+      const opener = new h.FakeHTMLElement();
+      (globalThis.document as unknown as { activeElement: unknown }).activeElement = opener;
+      const dialog = {
+        open: false,
+        returnValue: '',
+        contains: () => false,
+        showModal: vi.fn(function (this: { open: boolean }) { this.open = true; }),
+        close: vi.fn(function (this: { open: boolean }) { this.open = false; }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      h.runRender(() => useNativeModalDialog({ current: dialog as unknown as HTMLDialogElement }, true, vi.fn()));
+      expect(dialog.showModal).toHaveBeenCalledTimes(1);
+      h.cleanup();
+      expect(opener.focus).toHaveBeenCalledWith({ preventScroll: true });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('SettingsNotificationsPanel preserves overlayBackStack order when ntfy preferences change', async () => {
+    const h = await mountSimpleHookHarness();
+    try {
+      const { SettingsNotificationsPanel } = await import('../src/components/SettingsNotificationsPanel');
+      const { SettingsNavRow, consumeTopOverlayBack, registerOverlayBackHandler } = await import('../src/components/Primitives');
+      let prefs = {
+        ...DEFAULT_UI_PREFS,
+        notifications: { ...DEFAULT_UI_PREFS.notifications, ntfyServer: 'https://ntfy.sh', ntfyTopic: 'topic-a', ntfyToken: 'tok-1' },
+      };
+      const store = {
+        settingsOpen: true,
+        setSettingsOpen: vi.fn(),
+        connectionMode: 'server-hub',
+        hostCapabilities: { platform: 'desktop' },
+        settings: { smartPcActiveMute: true },
+        updateSettings: vi.fn(async () => true),
+        pushToast: vi.fn(),
+      } as unknown as OsmatProductStore;
+      const render = () => h.runRender(() => SettingsNotificationsPanel({
+        store,
+        prefs,
+        updateUiPrefs: (fn) => { prefs = fn(prefs); },
+        settingsOpen: true,
+        isMobile: false,
+      }));
+
+      let tree = render();
+      (collectElements(tree).filter((el) => el.type === SettingsNavRow).at(-1)!.props.onClick as () => void)();
+      tree = render();
+
+      const childOverlayClose = vi.fn();
+      const unregChild = registerOverlayBackHandler(childOverlayClose);
+      prefs = { ...prefs, notifications: { ...prefs.notifications, ntfyTopic: 'topic-b', ntfyToken: 'tok-2' } };
+      render();
+
+      expect(consumeTopOverlayBack()).toBe(true);
+      expect(childOverlayClose).toHaveBeenCalledTimes(1);
+      unregChild();
+
+      expect(consumeTopOverlayBack()).toBe(true);
+      tree = render();
+      expect(collectElements(tree).some((el) => el.type === SettingsNavRow)).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('handleGlobalEscapePrecheck dismisses BottomSheet stacked above native <dialog> before deferring to <dialog>', async () => {
+    const { consumeTopOverlayBack, isTopOverlayNativeDialog, registerOverlayBackHandler } = await import('../src/utils/overlayBackStack');
+    const { NATIVE_OPEN_DIALOG_SELECTOR, handleGlobalEscapePrecheck } = await import('../src/utils/globalShortcutGuard');
+    const fakeDialog = {} as Element;
+    const docWithOpenDialog = {
+      querySelector: (selector: string) => (selector === NATIVE_OPEN_DIALOG_SELECTOR ? fakeDialog : null),
+    };
+    const closeDialog = vi.fn();
+    const closeSheet = vi.fn();
+    const unregDialog = registerOverlayBackHandler(closeDialog, 'native-dialog');
+    const unregSheet = registerOverlayBackHandler(closeSheet, 'overlay');
+    try {
+      expect(isTopOverlayNativeDialog()).toBe(false);
+      const esc1 = { defaultPrevented: false, isComposing: false, preventDefault: vi.fn() };
+      expect(handleGlobalEscapePrecheck(esc1, consumeTopOverlayBack, docWithOpenDialog)).toBe(true);
+      expect(closeSheet).toHaveBeenCalledTimes(1);
+      expect(closeDialog).not.toHaveBeenCalled();
+      expect(esc1.preventDefault).toHaveBeenCalledTimes(1);
+
+      unregSheet();
+      expect(isTopOverlayNativeDialog()).toBe(true);
+      const esc2 = { defaultPrevented: false, isComposing: false, preventDefault: vi.fn() };
+      expect(handleGlobalEscapePrecheck(esc2, consumeTopOverlayBack, docWithOpenDialog)).toBe(true);
+      expect(closeDialog).not.toHaveBeenCalled();
+      expect(esc2.preventDefault).not.toHaveBeenCalled();
+    } finally {
+      unregSheet();
+      unregDialog();
+    }
+  });
+});

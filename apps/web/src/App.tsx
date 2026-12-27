@@ -177,7 +177,7 @@ export function App() {
     agentHub.clearRemoteTarget();
     store.openWelcome();
     return true;
-  });
+  }, isCompactOverlay);
   useEffect(() => bindExternalLinks(() => store.pushToast(
     prefs.locale === 'en' ? 'Could not open this link.' : '无法打开此链接，请检查默认应用',
   )), [prefs.locale, store.pushToast]);
@@ -244,6 +244,7 @@ export function App() {
   const switchPrimaryStage = useCallback(
     (nextStage: PrimaryStageId, opts?: { clearRemote?: boolean }) => {
       triggerTactileFeedback('tick');
+      remoteDesktop.dismissAllOverlays();
       if (nextStage === 'local' && !opts?.clearRemote && backStage()) return;
       if (nextStage === 'local') stageTrail.current = [];
       else if (nextStage !== primaryStage) {
@@ -258,11 +259,12 @@ export function App() {
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, store, primaryStage],
+    [agentHub, isMobile, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(
     (runnerId: string, hubSessionId: string) => {
+      store.clearSearchJumpTarget?.();
       store.setSettingsOpen(false);
       remoteDesktop.dismissAllOverlays();
       stageTrail.current = [];
@@ -543,7 +545,8 @@ export function App() {
         data-right-docked={rightDocked ? 'true' : undefined}
         data-settings-open={store.settingsOpen ? 'true' : undefined}
         data-stage={showRemoteSession ? 'agenthub' : showMagpieStage ? 'magpie' : showDovetStage ? 'dovet' : 'local'}
-        inert={store.settingsOpen || undefined}
+        inert={(store.settingsOpen || Boolean(remoteDesktop.activeDesktopTarget)) || undefined}
+        aria-hidden={remoteDesktop.activeDesktopTarget ? true : undefined}
       >
         <OsmatRemoteSidebar
           store={store}
@@ -592,7 +595,7 @@ export function App() {
                       stageVisible={showRemoteSession && !store.settingsOpen}
                       agentHub={agentHub} session={agentHub.activeSession}
                       onOpenDesktop={remoteDesktop.openRemoteDesktop}
-                      isMobile={isMobile} chatPrefs={prefs.chat} onScroll={handleChatScroll}
+                      isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onScroll={handleChatScroll}
                       findInChatOpen={store.findInChatOpen} findInChatQuery={store.findInChatQuery}
                       onFindInChatOpenChange={store.setFindInChatOpen} onFindInChatQueryChange={store.setFindInChatQuery}
                     />
@@ -666,7 +669,7 @@ export function App() {
                         }
                       />
                     ) : (
-                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
                     )}
                   </div>
                 </div>
