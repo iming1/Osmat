@@ -10,12 +10,13 @@ import type {
   WorkspaceOperations,
 } from '@osmat/protocol';
 import { analyzeTaskPrompt, routeTaskAndModel, runAdaptiveAgentLoop } from '../src/index.js';
-import { canCommitStagedCompaction, prepareCheckpoint } from '../src/agent-context.js';
+import { canCommitStagedCompaction, commitStagedCompaction, prepareCheckpoint } from '../src/agent-context.js';
 import {
   findAssistantCutEntryId,
   findFirstKeptEntryId,
   isCuttableAssistantEntry,
   messagesFromProjection,
+  seedPriorMessages,
 } from '../src/agent-loop-helpers.js';
 import { estimateEntryTokens, projectBranchEntries } from '../src/pi-sovereign.js';
 
@@ -445,5 +446,164 @@ describe('@osmat/harness — autonomous cut selection, projection filtering, and
     expect(staged.projected[0]).toEqual({ role: 'user', content: 'Inspect files' });
     const unreadMsg = staged.projected.find((m) => m.role === 'tool_result' && m.toolCallId === 'k1');
     expect(unreadMsg?.content).toContain('UNREAD_OUTPUT');
+  });
+
+  it('scopes intra-turn assistant cut detection to entries after the latest user turn after an assistant-cut checkpoint', () => {
+    const shot = { mediaType: 'image/png' as const, dataBase64: 'iVBORw0KGgo=', name: 'ui-bug.png' };
+    const postAssistantCut: SessionTreeEntry[] = [
+      mk('cp1', null, 'compaction', 'Goal: triage dialog clipping', {
+        compaction: {
+          trigger: 'overflow-recovery', goal: 'triage dialog clipping', constraints: [],
+          done: ['Audited layout'], inProgress: [], keyDecisions: [], nextSteps: [],
+          readFiles: [], modifiedFiles: [], tokensBefore: 6000, tokensAfter: 900, firstKeptEntryId: 'a2',
+        },
+      }),
+      mk('a2', 'cp1', 'assistant', 'Previous assistant analysis ' + 'detail '.repeat(450)),
+      mk('u2', 'a2', 'user', 'Check the attached screenshot of the clipped dialog', { images: [shot] }),
+      mk('a3', 'u2', 'assistant', 'Confirmed the clipped border in ui-bug.png.'),
+    ];
+    expect(findFirstKeptEntryId(postAssistantCut, 1, undefined, 'a3')).toBe('u2');
+
+    // With 2 assistant batches after u2: keepExchanges=2 keeps u2, keepExchanges=1 still cuts intra-turn at a3_2.
+    const twoBatchesAfterUser: SessionTreeEntry[] = [
+      postAssistantCut[0]!,
+      postAssistantCut[1]!,
+      postAssistantCut[2]!,
+      mk('a3_1', 'u2', 'assistant', 'Inspecting styles', { toolCalls: [call('k3_1', 'read_file', { path: 'dialog.css' })] }),
+      mk('t3_1', 'a3_1', 'tool_result', 'dialog.css body', { toolCallId: 'k3_1', toolName: 'read_file' }),
+      mk('a3_2', 't3_1', 'assistant', 'Found the overflow rule.'),
+    ];
+    expect(findFirstKeptEntryId(twoBatchesAfterUser, 2, undefined, 'a3_2')).toBe('u2');
+    expect(findFirstKeptEntryId(twoBatchesAfterUser, 1, undefined, 'a3_2')).toBe('a3_2');
+
+    // Assistant-only histories still cut at the latest assistant batch.
+    const assistantOnly: SessionTreeEntry[] = [
+      mk('cp1', null, 'compaction', 'Goal: continue', {
+        compaction: {
+          trigger: 'threshold', goal: 'continue', constraints: [], done: [], inProgress: [],
+          keyDecisions: [], nextSteps: [], readFiles: [], modifiedFiles: [],
+          tokensBefore: 4000, tokensAfter: 600, firstKeptEntryId: 'a1',
+        },
+      }),
+      mk('a1', 'cp1', 'assistant', 'Batch 1'),
+      mk('a2', 'a1', 'assistant', 'Batch 2'),
+      mk('a3', 'a2', 'assistant', 'Batch 3'),
+    ];
+    expect(findFirstKeptEntryId(assistantOnly, 1, undefined, 'a3')).toBe('a3');
+
+    // prepareCheckpoint + commitStagedCompaction + seedPriorMessages preserve u2 and its image while evicting a2.
+    const activeMsgs = messagesFromProjection(projectBranchEntries(postAssistantCut).activeEntries);
+    const staged = prepareCheckpoint({
+      request: { trigger: 'manual', summary: '', goal: 'triage dialog clipping', keepRecentTurns: 1 },
+      entries: postAssistantCut,
+      leaf: 'a3',
+      messages: activeMsgs,
+      system: ['sys'],
+      protocol: 'anthropic-messages',
+      currentPromptId: 'u2',
+      currentPrompt: 'Check the attached screenshot of the clipped dialog',
+      readFiles: new Set(),
+      modifiedFiles: [],
+      todos: [],
+      constraints: [],
+    });
+    expect(staged.compaction.firstKeptEntryId).toBe('u2');
+    expect(staged.compaction.tokensAfter).toBeLessThan(staged.compaction.tokensBefore);
+    expect(canCommitStagedCompaction(staged)).toBe(true);
+    expect(staged.projected).toMatchObject([
+      { role: 'user', content: expect.stringContaining('[Context Checkpoint Summary]') },
+      { role: 'user', content: 'Check the attached screenshot of the clipped dialog', images: [shot] },
+      { role: 'assistant', content: 'Confirmed the clipped border in ui-bug.png.' },
+    ]);
+
+    const committedEntries = [...postAssistantCut];
+    let seq = 0;
+    const committed = commitStagedCompaction({
+      staged,
+      sessionId: 'post-assistant-cut-reload',
+      messages: [...activeMsgs],
+      appendEntry: (partial) => {
+        const entry: SessionTreeEntry = {
+          ...partial,
+          id: `c_${++seq}`,
+          parentId: committedEntries.at(-1)?.id ?? null,
+          timestamp: '2026-12-25T00:01:00Z',
+          harnessMode: 'pi-sovereign',
+        };
+        committedEntries.push(entry);
+        return entry;
+      },
+      onCommitted: () => {},
+    });
+    expect(committed?.firstKeptEntryId).toBe('u2');
+    expect(seedPriorMessages(committedEntries)).toEqual(staged.projected);
+  });
+
+  it('preserves active user turn and attached images across consecutive /compact runs and cold-start reload', async () => {
+    const shot = { mediaType: 'image/png' as const, dataBase64: 'iVBORw0KGgo=', name: 'next-phase.png' };
+    const diy = makeDiy();
+    const workspace = makeWorkspace();
+    const priorEntries = buildSixStepAutonomousEntries('prior-compaction');
+
+    // First /compact cuts the 6-step autonomous run at assistant batch a6.
+    const compact1 = await runAdaptiveAgentLoop({
+      sessionId: 'consecutive-compact',
+      prompt: '/compact',
+      model: TEST_MODEL,
+      decision: routeTaskAndModel(TEST_MODEL, analyzeTaskPrompt('/compact'), diy, 'pi-sovereign'),
+      workspace,
+      diy,
+      streamTurn: makeScriptedStream([]).streamTurn,
+      priorEntries,
+      activeLeafId: priorEntries.at(-1)!.id,
+      contextPolicy: { keepRecentTurns: 1 },
+    });
+    expect(compact1.ok).toBe(true);
+    const cp1 = compact1.entries.findLast((e) => e.kind === 'compaction' && e.compaction?.trigger === 'manual');
+    expect(cp1?.compaction?.firstKeptEntryId).toBe('a6');
+
+    // Follow-up user turn with attached image after the assistant-cut checkpoint.
+    const followUpPrompt = 'Verify the layout fix in next-phase.png';
+    const followUp = await runAdaptiveAgentLoop({
+      sessionId: 'consecutive-compact',
+      prompt: followUpPrompt,
+      images: [shot],
+      model: TEST_MODEL,
+      decision: routeTaskAndModel(TEST_MODEL, analyzeTaskPrompt(followUpPrompt), diy, 'pi-sovereign'),
+      workspace,
+      diy,
+      streamTurn: makeScriptedStream([() => ({ text: 'Layout in next-phase.png looks aligned.' })]).streamTurn,
+      priorEntries: compact1.entries,
+      activeLeafId: compact1.entries.at(-1)!.id,
+      contextPolicy: { keepRecentTurns: 1 },
+    });
+    expect(followUp.ok).toBe(true);
+    const followUpUser = followUp.entries.findLast((e) => e.kind === 'user' && e.content === followUpPrompt);
+    expect(followUpUser?.images).toEqual([shot]);
+
+    // Second /compact with keepRecentTurns=1 must evict leftover a6/t6 and keep the active user turn + image.
+    const compact2 = await runAdaptiveAgentLoop({
+      sessionId: 'consecutive-compact',
+      prompt: '/compact',
+      model: TEST_MODEL,
+      decision: routeTaskAndModel(TEST_MODEL, analyzeTaskPrompt('/compact'), diy, 'pi-sovereign'),
+      workspace,
+      diy,
+      streamTurn: makeScriptedStream([]).streamTurn,
+      priorEntries: followUp.entries,
+      activeLeafId: followUp.entries.at(-1)!.id,
+      contextPolicy: { keepRecentTurns: 1 },
+    });
+    expect(compact2.ok).toBe(true);
+    const cp2 = compact2.entries.findLast((e) => e.kind === 'compaction' && e.compaction?.trigger === 'manual');
+    expect(cp2?.compaction?.firstKeptEntryId).toBe(followUpUser!.id);
+    expect(cp2!.compaction!.tokensAfter).toBeLessThan(cp2!.compaction!.tokensBefore);
+
+    const reloaded = seedPriorMessages(compact2.entries);
+    expect(reloaded).toMatchObject([
+      { role: 'user', content: expect.stringContaining('[Context Checkpoint Summary]') },
+      { role: 'user', content: followUpPrompt, images: [shot] },
+      { role: 'assistant', content: 'Layout in next-phase.png looks aligned.' },
+    ]);
   });
 });

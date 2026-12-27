@@ -21,6 +21,7 @@ import {
   requestPlatformPasswordReset,
   scrubUrlHashToken,
   setupPlatformAdmin,
+  validateGatewayEmail,
   type PlatformAccountView,
 } from '../lib/platformGateway';
 import { clearPlatformTenantCaches } from '../lib/platformCacheReset';
@@ -47,20 +48,13 @@ import {
 } from '../utils/useDocumentMetadata';
 
 export {
-  VerifyEmailView, applyFetchedPlatformAccount, performPlatformSignOut, recheckPlatformAuthSession, resolvePlatformTenantScope,
+  VerifyEmailView,
+  applyFetchedPlatformAccount,
+  performPlatformSignOut,
+  recheckPlatformAuthSession,
+  resolvePlatformTenantScope,
+  validateGatewayEmail,
 };
-
-const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-export function validateGatewayEmail(raw: string, isEn: boolean, forgot = false): string {
-  const clean = raw.trim();
-  if (!clean) {
-    if (forgot) return isEn ? 'Enter your account email.' : '请输入账号邮箱';
-    return isEn ? 'Enter your email address.' : '请输入邮箱地址';
-  }
-  if (!BASIC_EMAIL_RE.test(clean)) return isEn ? 'Enter a valid email address.' : '请输入有效的邮箱地址';
-  return '';
-}
 
 export function ResetPasswordView({
   locale,
@@ -237,11 +231,19 @@ export function AccountGateView({
   const pwRef = useRef<HTMLInputElement | null>(null);
   const statusReqIdRef = useRef(0);
   const statusInFlightRef = useRef(false);
+  const submitReqIdRef = useRef(0);
   const mountedRef = useRef(true);
 
+  const isCurrentSubmit = (reqId: number) => mountedRef.current && submitReqIdRef.current === reqId;
   const clearError = () => {
     setError('');
     setErrorField(null);
+  };
+  const switchMode = (nextMode: 'signin' | 'forgot') => {
+    submitReqIdRef.current += 1;
+    setMode(nextMode);
+    clearError();
+    setResetSent('');
   };
   const loginEmailInvalid = mode === 'signin' && Boolean(error) && (errorField === 'email' || errorField === 'form');
   const loginPwInvalid = mode === 'signin' && Boolean(error) && (errorField === 'password' || errorField === 'form');
@@ -289,6 +291,7 @@ export function AccountGateView({
     return () => {
       mountedRef.current = false;
       statusReqIdRef.current += 1;
+      submitReqIdRef.current += 1;
       statusInFlightRef.current = false;
     };
   }, [loadAuthStatus]);
@@ -318,6 +321,7 @@ export function AccountGateView({
       pwRef.current?.focus();
       return;
     }
+    const reqId = ++submitReqIdRef.current;
     setBusy(true);
     try {
       const acc = needsSetup
@@ -327,15 +331,17 @@ export function AccountGateView({
             ...(displayName.trim() ? { display_name: displayName.trim() } : {}),
           })
         : await loginPlatformAccount({ email: cleanEmail, password });
+      if (!isCurrentSubmit(reqId)) return;
       onAuthenticated(acc);
     } catch (err) {
+      if (!isCurrentSubmit(reqId)) return;
       if (needsSetup && err instanceof PlatformAccountError && err.code === 'admin_already_exists') {
         setNeedsSetup(false);
       }
       setError(platformAccountErrorMessage(err, isEn));
       setErrorField('form');
     } finally {
-      setBusy(false);
+      if (isCurrentSubmit(reqId)) setBusy(false);
     }
   };
 
@@ -351,15 +357,18 @@ export function AccountGateView({
       emailRef.current?.focus();
       return;
     }
+    const reqId = ++submitReqIdRef.current;
     setBusy(true);
     try {
       await requestPlatformPasswordReset(email.trim());
+      if (!isCurrentSubmit(reqId)) return;
       setResetSent(isEn ? 'If this email exists, a reset link has been sent.' : '若该邮箱已注册，重置邮件已发送，请查收收件箱。');
     } catch (err) {
+      if (!isCurrentSubmit(reqId)) return;
       setError(platformAccountErrorMessage(err, isEn));
       setErrorField('email');
     } finally {
-      setBusy(false);
+      if (isCurrentSubmit(reqId)) setBusy(false);
     }
   };
 
@@ -436,7 +445,8 @@ export function AccountGateView({
                 <button
                   type="button"
                   className="osmat-auth-link-btn"
-                  onClick={() => { setMode('signin'); clearError(); setResetSent(''); }}
+                  disabled={busy}
+                  onClick={() => switchMode('signin')}
                 >
                   {isEn ? 'Back to sign in' : '返回登录'}
                 </button>
@@ -489,7 +499,8 @@ export function AccountGateView({
                     <button
                       type="button"
                       className="osmat-auth-link-btn"
-                      onClick={() => { setMode('forgot'); clearError(); setResetSent(''); }}
+                      disabled={busy}
+                      onClick={() => switchMode('forgot')}
                     >
                       {isEn ? 'Forgot password?' : '忘记密码？'}
                     </button>
@@ -690,7 +701,11 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
         next: PlatformAccountView | null | ((prev: PlatformAccountView | null) => PlatformAccountView | null),
       ) => {
         if (typeof next === 'function') {
-          setAccount((prev) => next(prev ?? null));
+          setAccount((prev) => {
+            const resolved = next(prev ?? null);
+            applyAccountScope(resolved);
+            return resolved;
+          });
           return;
         }
         applyAccountScope(next);
