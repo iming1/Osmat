@@ -470,7 +470,9 @@ export interface AgentHubComposerProps {
   onQueueIndexChange?: (index: number) => void;
   canSendGoalNow?: boolean;
   promptDraft: string;
+  suggestedReplies?: boolean;
   promptSuggestion?: string;
+  onDismissPromptSuggestion?: () => void;
   queuedPrompt: string;
   queuedAttachmentCount?: number;
   attachments: RemoteAttachmentPayload[];

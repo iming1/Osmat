@@ -221,18 +221,28 @@ export function ComposerPermissionButton({ mode, isEn, open, onClick, buttonRef,
   );
 }
 
-export function ComposerPromptSuggestion({ text, isEn, onAccept }: {
+export function ComposerPromptSuggestion({ text, isEn, onAccept, onDismiss }: {
   text?: string;
   isEn: boolean;
   onAccept: (text: string) => void;
+  onDismiss?: () => void;
 }) {
   if (!text) return null;
+  const dismissLabel = isEn ? 'Dismiss suggested prompt' : '关闭建议提示词';
   return (
-    <button type="button" className="composer-prompt-suggestion"
-      aria-label={`${isEn ? 'Use suggested prompt' : '填入建议提示词'}: ${text}`}
-      title={text} onClick={() => onAccept(text)}>
-      <span>{text}</span>
-    </button>
+    <div className="composer-prompt-suggestion-wrap">
+      <button type="button" className="composer-prompt-suggestion"
+        aria-label={`${isEn ? 'Use suggested prompt' : '填入建议提示词'}: ${text}`}
+        title={text} onClick={() => onAccept(text)}>
+        <span>{text}</span>
+      </button>
+      {onDismiss ? (
+        <button type="button" className="composer-prompt-suggestion-dismiss"
+          aria-label={dismissLabel} title={dismissLabel} onClick={onDismiss}>
+          <IconClose size={14} />
+        </button>
+      ) : null}
+    </div>
   );
 }
 

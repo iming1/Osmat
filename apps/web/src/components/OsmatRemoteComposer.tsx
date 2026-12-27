@@ -53,7 +53,7 @@ import { ComposerRemoteLaunchPermissionControl, RemoteModelControl } from './Com
 import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import { useComposerPromptControl } from './ComposerPromptToolbarControl';
-import { nativePromptSuggestion } from '../lib/promptSuggestion';
+import { nativePromptSuggestion, resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from './ComposerToolsPopovers';
 import { ComposerSlashAndFileMenu, LOCAL_MENTION_CAPABILITIES, REMOTE_MENTION_CAPABILITIES, useComposerAutocompleteController } from './ComposerSlashAndFileMenu';
 import { ComposerWorkspaceMenu } from './ComposerWorkspaceMenu';
@@ -77,13 +77,14 @@ export interface OsmatRemoteComposerProps {
   stageVisible?: boolean;
   folded?: boolean;
   runningSend?: RunningSendMode;
+  suggestedReplies?: boolean;
   onExpandFolded?: () => void;
   initialRemoteLaunchTarget?: RemoteLaunchTarget | null;
 }
 
 export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   store, agentHub, magpiePlugin, dovetPlugin, onOpenDovetStage, onOpenGatewaySettings, onOpenRemoteSession, isMobile,
-  stageVisible = true, folded = false, runningSend, onExpandFolded, initialRemoteLaunchTarget = null,
+  stageVisible = true, folded = false, runningSend, suggestedReplies = false, onExpandFolded, initialRemoteLaunchTarget = null,
 }: OsmatRemoteComposerProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -654,8 +655,9 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
             listboxId={acCombobox.listboxId}
             getOptionId={acCombobox.getOptionId}
           />
-          <ComposerInput suggestion={stageVisible && !activeRemoteLaunch && !composerText && !canSendIdle && !store.queuedPrompts?.length && !isCurrentSessionRunning && !voice.active &&
-              <ComposerPromptSuggestion text={nativePromptSuggestion(store.activeSession, store.promptSuggestion)} isEn={isEn} onAccept={text => { store.setComposerText(text); textareaRef.current?.focus(); }} />}
+          <ComposerInput suggestion={<ComposerPromptSuggestion
+              text={resolveVisibleComposerPromptSuggestion({ suggestedReplies, stageVisible, blocked: Boolean(activeRemoteLaunch || composerText || canSendIdle || store.queuedPrompts?.length || isCurrentSessionRunning || voice.active), text: nativePromptSuggestion(store.activeSession, store.promptSuggestion) })}
+              isEn={isEn} onAccept={text => { store.setComposerText(text); textareaRef.current?.focus(); }} onDismiss={store.clearPromptSuggestion} />}
             attachments={attachedImages.length > 0 && <ComposerImageTray images={attachedImages} onRemove={id => store.removeImageAttachment?.(id)} />}
             context={!activeRemoteLaunch && <ComposerContextRing
               store={store} composerDraft={composerText} open={openMenu === 'context'}

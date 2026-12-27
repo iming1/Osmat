@@ -484,4 +484,8 @@ export {
   sanitizeSkillSlug,
   syncCustomSkillsWithOsmatHome,
   writeCustomSkillToOsmatHome,
+  type ComputeDiskSkillsSignatureOptions,
+  type DiskSkillScanEntry,
+  type DiskSkillScanSnapshot,
+  type LoadDiskSkillsAsyncOptions,
 } from './osmat-home-skills.js';
