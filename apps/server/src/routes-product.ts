@@ -486,16 +486,22 @@ export async function handleOsmatProductRoute(
   if (branchMatch) {
     const sid = decodeURIComponent(branchMatch[1]!);
     const body = await readJsonBody(req);
-    const entryId = typeof body.entryId === 'string' && body.entryId.trim() ? body.entryId.trim() : undefined;
+    const rawBeforeEntry = body.beforeEntryId;
+    const beforeEntryId = typeof rawBeforeEntry === 'string' ? rawBeforeEntry.trim() : undefined;
+    if (rawBeforeEntry !== undefined && !beforeEntryId) {
+      sendJson(res, 400, { ok: false, error: 'invalid_entry_id', message: 'beforeEntryId must be a non-empty string.' });
+      return true;
+    }
+    const entryId = !beforeEntryId && typeof body.entryId === 'string' && body.entryId.trim() ? body.entryId.trim() : undefined;
     const newTitle =
       typeof body.newTitle === 'string' && body.newTitle.trim()
         ? body.newTitle.trim()
         : typeof body.title === 'string' && body.title.trim()
           ? body.title.trim()
           : undefined;
-    const branched = productStore.branchSession(sid, entryId, newTitle);
+    const branched = productStore.branchSession(sid, entryId, newTitle, beforeEntryId ? { beforeEntryId } : undefined);
     if (!branched) {
-      sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" or entry "${entryId ?? ''}" not found.` });
+      sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" or entry "${beforeEntryId ?? entryId ?? ''}" not found.` });
       return true;
     }
     sendJson(res, 200, { ok: true, session: branched });

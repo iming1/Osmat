@@ -28,7 +28,7 @@ import {
   getActiveConnectionInfo, resolveHubApiUrl,
   sortSessionsList, updateProductSession,
 } from './productApiClient';
-import { runGuardedBranchFromEntry } from './productBranchSwitcher';
+import { runGuardedBranchFromEntry, runGuardedSessionFork, type ForkSessionOptions } from './productBranchSwitcher';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
 import { applyConfirmedSessionPatch } from './sessionPatchMerge';
 import { abortActiveProductRun } from './productSseClient';
@@ -239,6 +239,15 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     });
   }, [sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef, setSessions, setActiveSessionId, setActivePageState, pushToast]);
 
+  const forkSession = useCallback(async (opts: ForkSessionOptions): Promise<PersistentChatSession | null> => {
+    return runGuardedSessionFork({
+      ...opts,
+      allowInactiveActivation: true,
+      sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
+      setSessions, setActiveSessionId, setActivePageState, pushToast,
+    });
+  }, [sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef, setSessions, setActiveSessionId, setActivePageState, pushToast]);
+
   const exportSessionMarkdown = useCallback(async (sessionId: string) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const out = await exportProductSessionMarkdown(sessionId, sessionsRef.current.find((s) => s.sessionId === sessionId));
@@ -295,6 +304,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     archiveSession,
     deleteSession,
     branchFromEntry,
+    forkSession,
     exportSessionMarkdown,
     exportSession,
   };

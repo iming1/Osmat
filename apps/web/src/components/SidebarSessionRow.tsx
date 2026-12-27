@@ -32,6 +32,7 @@ export interface SidebarSessionRowProps {
   onExportRemote?: (item: AgentHubSidebarItem, action: SessionExportAction) => void | Promise<unknown>;
   onStartRename: (sessionId: string) => void;
   onCloseRename: () => void;
+  onForkSession?: (sessionId: string) => void;
 }
 
 function taskCounts(items: readonly Pick<AgentHubSidebarItem, 'status'>[], isEn: boolean) {
@@ -103,6 +104,7 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
   onExportRemote,
   onStartRename,
   onCloseRename,
+  onForkSession,
 }: SidebarSessionRowProps) {
   const { status, pendingCount } = item.kind === 'local' || batchMode ? item : item.ownActivity ?? item;
   const isRunning = !showArchived && !reconnecting && status.dotClass === 'running';
@@ -186,7 +188,12 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
               </span>
             ) : null}
             {item.kind === 'local' ? (
-              <LocalSessionActions session={item.session} store={localActions} onRename={() => onStartRename(item.session.sessionId)} />
+              <LocalSessionActions
+                session={item.session}
+                store={localActions}
+                onRename={() => onStartRename(item.session.sessionId)}
+                onFork={onForkSession ? () => onForkSession(item.session.sessionId) : undefined}
+              />
             ) : (
               <RemoteSessionRowMenu
                 title={item.title}

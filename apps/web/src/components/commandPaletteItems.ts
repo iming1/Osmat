@@ -6,6 +6,7 @@
 import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import type { MessageCatalog } from '../i18n/messages';
 import { getAgentBrandMeta } from '../lib/agenthubSessionTree';
+import { buildExportPaletteEntries } from '../lib/commandPaletteExportEntries';
 import { buildModelPaletteEntries } from '../lib/commandPaletteModelEntries';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import { selectModelProfile } from '../state/modelProviderProfiles';
@@ -104,6 +105,7 @@ export interface BuildCommandPaletteItemsParams {
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
   onToggleQuickTheme: () => void;
   onOpenShortcuts?: () => void;
+  onOpenForkDialog?: (sessionId: string) => void;
 }
 
 export function buildCommandPaletteItems({
@@ -125,6 +127,7 @@ export function buildCommandPaletteItems({
   onOpenRemoteSession,
   onToggleQuickTheme,
   onOpenShortcuts,
+  onOpenForkDialog,
 }: BuildCommandPaletteItemsParams): PaletteEntry[] {
   const list: PaletteEntry[] = [
     ...(onOpenSettingsUsage
@@ -290,6 +293,27 @@ export function buildCommandPaletteItems({
   }
 
   const activeRemote = agentHub?.activeSession ?? null;
+  if (localChatId && !activeRemote && !isPlatformGateway) {
+    if (onOpenForkDialog) {
+      list.push({
+        id: 'act-fork',
+        group: 'actions',
+        label: t.cmdkForkCurrentSession,
+        keywords: 'fork branch split duplicate session turn 分支 复制 派生 会话 轮次',
+        run: () => { onClose(); onOpenForkDialog(localChatId); },
+      });
+    }
+    if (!store.streamingRun) {
+      list.push({
+        id: 'act-compact-context',
+        group: 'actions',
+        label: t.cmdkCompactContext,
+        badge: '/compact',
+        keywords: 'compact context compress summarize checkpoint 压缩 上下文 精简 摘要 /compact',
+        run: () => { onClose(); void store.sendPrompt('/compact'); },
+      });
+    }
+  }
   if (localChatId || activeRemote) {
     const runExport = (action: SessionExportAction) => {
       onClose();
@@ -316,29 +340,18 @@ export function buildCommandPaletteItems({
         });
       }
     };
-    list.push(
-      {
-        id: 'act-export',
-        group: 'actions',
-        label: t.cmdkExportMarkdown,
-        keywords: 'export markdown md 导出',
-        run: () => runExport('markdown'),
+    list.push(...buildExportPaletteEntries({
+      canExport: true,
+      labels: {
+        exportMarkdown: t.cmdkExportMarkdown,
+        exportJson: t.cmdkExportJson,
+        copyMarkdown: t.cmdkCopyMarkdown,
+        exportHtml: t.cmdkExportHtml,
+        exportPrintPdf: t.cmdkExportPrintPdf,
+        exportPng: t.cmdkExportPng,
       },
-      {
-        id: 'act-export-json',
-        group: 'actions',
-        label: t.cmdkExportJson,
-        keywords: 'export json backup archive 导出 备份',
-        run: () => runExport('json'),
-      },
-      {
-        id: 'act-export-copy',
-        group: 'actions',
-        label: t.cmdkCopyMarkdown,
-        keywords: 'copy markdown clipboard export 复制 剪贴板 导出',
-        run: () => runExport('copy-markdown'),
-      },
-    );
+      onExport: runExport,
+    }));
   }
 
   list.push(

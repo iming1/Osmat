@@ -10,9 +10,12 @@
 
 ### 新增
 
+- 命令面板按实际快捷键显示徽章，导出、会话分支和压缩共用同一入口。远端不提供本地分支与压缩；无效分支位置返回 400，避免意外复制完整会话。
+
 - 消息操作栏新增客户端 Web Speech 朗读开关（`apps/web/src/utils/speechPlayback.ts`、`apps/web/src/components/Icons.tsx`、`apps/web/src/components/TimelineMessageActions.tsx`）：通过 `isSpeechPlaybackSupported` 与 `normalizeReadableText` 诚实探测浏览器朗读能力并剥离 Markdown 标题、链接地址、强调符与代码块，复用 `dictationLanguage` 解析 BCP-47 语言标签，使用单调代次守卫过期结束/错误事件并在 `pagehide`、`beforeunload` 及消息行卸载时自动停止朗读，通过共享 `MessageActionRow` 同步覆盖 Osmat 原生轮次与 AgentHub 远端消息卡片（含移动端紧凑菜单）。
 - 为本地 Osmat 与远端 AgentHub 会话及单条消息新增独立 HTML、打印 / 另存为 PDF 与原生 Canvas 2D PNG 长图导出（`apps/web/src/lib/sessionVisualExport.ts`、`apps/web/src/lib/sessionExport.ts`、`apps/web/src/lib/commandPaletteExportEntries.ts`、`SessionExportMenu.tsx`、`LocalSessionActions.tsx`、`TimelineMessageActions.tsx`）：独立 HTML 对全部用户、助手、思考与工具文本执行 HTML 转义并内嵌 `@media print` 样式；打印通过隐藏 iframe 触发；PNG 长图固定 `1080px` 宽度并设 `10800px` 高度上限，超长时绘制明确截断提示而非空白图；在无打印或 Canvas 能力环境中诚实返回 `{ ok: false }` 并提示失败原因，补充单测覆盖。
 - 本地上下文占用浮层新增一键手动压缩按钮（`立即压缩` / `Compact now`）与当前自动压缩阈值展示（读取 `parseContextPolicy(readStoredUiPrefs().chat.contextPolicy)` 并在非零时按实际阈值触发接近上限提示，替换原硬编码 75% 提示；流式生成中或空白会话禁用，远端工作站浮层与平台网关模式不展示）；命令面板（`Ctrl+K`）在本地空闲会话的"操作"分组同步新增"压缩当前会话上下文 (/compact)"命令并复用既有 `/compact` 流程。
+- 新增独立懒加载会话分支弹窗 `SessionForkDialog` 与多入口分支流程（`apps/web/src/components/SessionForkDialog.tsx`、`apps/web/src/state/sessionForkHelpers.ts`、`apps/web/src/state/productBranchSwitcher.ts`、`apps/server/src/routes-product.ts`、`apps/server/src/product-store-helpers.ts`）：基于原生 `<dialog>`、`useNativeModalDialog` 与 `useComboboxAria` 展示"完整会话"及活跃分支下按时间倒序排列的历史用户轮次（含时间戳、关键词筛选与规范化 `(分支)`/`(fork)` 标题）；服务端 `POST /v1/sessions/:id/branch` 与客户端三端模式（`server-hub`、`android-standalone`、`browser-local`）统一支持可选 `beforeEntryId`、`entryId` 与 `newTitle`，支持从侧边栏非活跃本地会话按需加载历史并在按轮次前分支后自动切换子会话并恢复原提示词到输入框；在侧边栏本地会话菜单、命令面板（`Ctrl+K`）与 `/fork` 内置斜杠命令三个入口开放（严格限定本地会话，不对 AgentHub 远端会话伪造分支），补充服务端与前端单测。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。

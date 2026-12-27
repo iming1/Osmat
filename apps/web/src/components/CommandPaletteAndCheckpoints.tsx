@@ -23,7 +23,7 @@ import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { isImeComposingEvent, useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
 import {
-  IconCpu, IconKeyboard,
+  IconBranch, IconCpu, IconKeyboard,
   IconChat, IconClose, IconCompress, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
   IconPlus, IconRefresh, IconSliders, IconSpark, IconSun,
 } from './Icons';
@@ -71,6 +71,7 @@ export function CommandPaletteModal({
   onOpenRemoteSession,
   onToggleQuickTheme,
   onOpenShortcuts,
+  onOpenForkDialog,
 }: {
   store: OsmatProductStore;
   localChatId?: string;
@@ -86,6 +87,7 @@ export function CommandPaletteModal({
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
   onToggleQuickTheme: () => void;
   onOpenShortcuts?: () => void;
+  onOpenForkDialog?: (sessionId: string) => void;
 }) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -206,6 +208,7 @@ export function CommandPaletteModal({
         onOpenRemoteSession,
         onToggleQuickTheme,
         onOpenShortcuts,
+        onOpenForkDialog,
       }),
     [
       store,
@@ -224,6 +227,7 @@ export function CommandPaletteModal({
       onOpenRemoteSession,
       onToggleQuickTheme,
       onOpenShortcuts,
+      onOpenForkDialog,
       onSwitchStage,
     ],
   );
@@ -359,6 +363,7 @@ export function CommandPaletteModal({
                       : item.id === 'act-refresh' ? <IconRefresh size={14} />
                       : item.id === 'act-export' ? <IconDownload size={14} />
                       : item.id === 'act-checkpoints' ? <IconLayers size={14} />
+                      : item.id === 'act-fork' ? <IconBranch size={14} />
                       : item.id === 'act-compact-context' ? <IconCompress size={14} />
                       : <IconPlus size={14} />}
                       {item.snippet ? (

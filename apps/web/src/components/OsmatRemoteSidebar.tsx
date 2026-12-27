@@ -26,13 +26,14 @@ export interface OsmatRemoteSidebarProps {
   primaryStage?: PrimaryStageId;
   onSwitchStage?: (next: PrimaryStageId, opts?: { clearRemote?: boolean }) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onForkSession?: (sessionId: string) => void;
   isMobile: boolean;
 }
 
 const clampWidth = (width: number) => Math.max(248, Math.min(400, Math.round(width)));
 
 export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
-  store, agentHub, primaryStage = 'local', onSwitchStage, onOpenRemoteSession, isMobile,
+  store, agentHub, primaryStage = 'local', onSwitchStage, onOpenRemoteSession, onForkSession, isMobile,
 }: OsmatRemoteSidebarProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -231,6 +232,7 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
           onOpenLocalSession={openLocal}
           onOpenLocalSessionEntry={openLocalEntry}
           onOpenRemoteSession={onOpenRemoteSession}
+          onForkSession={onForkSession}
         />
         <div className="remote-sidebar-footer">
           <div className="sidebar-footer-row">

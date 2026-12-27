@@ -62,7 +62,7 @@ export function SessionRenameInput({ store, session, onClose }: SessionProps & {
   );
 }
 
-export function LocalSessionActions({ session, store, onRename }: SessionProps & { onRename: () => void }) {
+export function LocalSessionActions({ session, store, onRename, onFork }: SessionProps & { onRename: () => void; onFork?: () => void }) {
   const { locale, t } = useI18n();
   const menu = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -108,6 +108,12 @@ export function LocalSessionActions({ session, store, onRename }: SessionProps &
             onClick={event => { event?.stopPropagation?.(); closeMenu(); onRename(); }}>
             {t.rename}
           </button>
+          {onFork ? (
+            <button type="button" role="menuitem" className="session-menu-item"
+              onClick={event => { event?.stopPropagation?.(); closeMenu(); onFork(); }}>
+              {t.forkSession}
+            </button>
+          ) : null}
           <button type="button" role="menuitem" className="session-menu-item"
             onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.togglePinSession(id); }}>
             {session.pinned ? t.unpinChat : t.pinChat}
