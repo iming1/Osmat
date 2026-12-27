@@ -314,8 +314,10 @@ internal object MagpiePayloadNormalizer {
         server: String,
         res: MagpieCloudGatewayClient.GatewayCallResult,
         expectedId: String? = null,
+        secretsToRedact: List<String> = emptyList(),
     ): MagpieCloudGatewayClient.GatewayCallResult {
         if (!res.ok) {
+            val safeErr = MagpieErrorRedactionSupport.redactText(res.errorCode ?: "HTTP_${res.status}", secretsToRedact)
             return MagpieCloudGatewayClient.GatewayCallResult(
                 ok = false,
                 status = res.status,
@@ -323,9 +325,9 @@ internal object MagpiePayloadNormalizer {
                     put("ok", false)
                     put("server", server)
                     put("tools", JsonArray(emptyList()))
-                    put("error", res.errorCode ?: "HTTP_${res.status}")
+                    put("error", safeErr)
                 }.toString(),
-                errorCode = res.errorCode,
+                errorCode = res.errorCode?.let { MagpieErrorRedactionSupport.redactText(it, secretsToRedact) },
             )
         }
         val rpcObj = parseMcpRpcEnvelope(json, res.rawText.ifBlank { res.bodyJson }, expectedId)
@@ -345,7 +347,10 @@ internal object MagpiePayloadNormalizer {
         }
         val errEl = rpcObj["error"]
         if (errEl != null && errEl !is JsonNull) {
-            val errMsg = extractMcpRpcError(errEl, "MCP tools/list error")
+            val errMsg = MagpieErrorRedactionSupport.redactText(
+                extractMcpRpcError(errEl, "MCP tools/list error"),
+                secretsToRedact,
+            )
             return MagpieCloudGatewayClient.GatewayCallResult(
                 ok = false,
                 status = 502,
@@ -375,6 +380,7 @@ internal object MagpiePayloadNormalizer {
         tool: String,
         rpcObj: JsonObject?,
         fallbackBody: String,
+        secretsToRedact: List<String> = emptyList(),
     ): MagpieCloudGatewayClient.GatewayCallResult {
         if (rpcObj == null || (!rpcObj.containsKey("result") && !rpcObj.containsKey("error"))) {
             return MagpieCloudGatewayClient.GatewayCallResult(
@@ -394,7 +400,10 @@ internal object MagpiePayloadNormalizer {
         }
         val errEl = rpcObj["error"]
         if (errEl != null && errEl !is JsonNull) {
-            val errMsg = extractMcpRpcError(errEl, "MCP error")
+            val errMsg = MagpieErrorRedactionSupport.redactText(
+                extractMcpRpcError(errEl, "MCP error"),
+                secretsToRedact,
+            )
             return MagpieCloudGatewayClient.GatewayCallResult(
                 ok = false,
                 status = 502,
@@ -417,7 +426,8 @@ internal object MagpiePayloadNormalizer {
             .orEmpty()
         val contentText = joined.ifEmpty { resultEl?.toString() ?: fallbackBody }
         if (resultObj?.get("isError").boolOrNull() == true) {
-            val errorText = contentText.ifEmpty { "MCP tool returned isError=true" }
+            val safeContent = MagpieErrorRedactionSupport.redactText(contentText, secretsToRedact)
+            val errorText = safeContent.ifEmpty { "MCP tool returned isError=true" }
             return MagpieCloudGatewayClient.GatewayCallResult(
                 ok = false,
                 status = 502,
@@ -425,7 +435,7 @@ internal object MagpiePayloadNormalizer {
                     put("ok", false)
                     put("server", server)
                     put("tool", tool)
-                    put("contentText", contentText)
+                    put("contentText", safeContent)
                     put("error", errorText)
                 }.toString(),
                 errorCode = "MCP_TOOL_ERROR",
