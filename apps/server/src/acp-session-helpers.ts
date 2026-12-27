@@ -572,19 +572,23 @@ export function attachAcpStdioServer(
       ? options.shutdownTimeoutMs
       : DEFAULT_ACP_SHUTDOWN_TIMEOUT_MS;
   let rlClosed = false;
+  let outputClosed = false;
   let disposePromise: Promise<void> | null = null;
   let exitScheduled = false;
   let signalsRegistered = false;
+  let streamErrorsRegistered = false;
 
-  const writeLine = (outLine: string): void => {
-    if (output.writable) output.write(`${outLine}\n`);
-  };
-
-  const unregisterSignals = (): void => {
-    if (!signalsRegistered) return;
-    signalsRegistered = false;
-    process.off('SIGINT', onSigInt);
-    process.off('SIGTERM', onSigTerm);
+  const unregisterListeners = (): void => {
+    if (signalsRegistered) {
+      signalsRegistered = false;
+      process.off('SIGINT', onSigInt);
+      process.off('SIGTERM', onSigTerm);
+    }
+    if (streamErrorsRegistered) {
+      streamErrorsRegistered = false;
+      output.off('error', onStreamError);
+      input.off('error', onStreamError);
+    }
   };
 
   const shutdown = (exitCode?: number): void => {
@@ -603,7 +607,7 @@ export function attachAcpStdioServer(
         disposePromise = Promise.resolve();
       }
       void disposePromise.finally(() => {
-        if (!exitScheduled) unregisterSignals();
+        if (!exitScheduled) unregisterListeners();
       });
     }
     if (typeof exitCode === 'number' && !exitScheduled) {
@@ -613,11 +617,25 @@ export function attachAcpStdioServer(
         if (exited) return;
         exited = true;
         clearTimeout(timer);
-        unregisterSignals();
+        unregisterListeners();
         exitFn(exitCode);
       };
       const timer = setTimeout(finishExit, timeoutMs);
       void disposePromise.finally(finishExit);
+    }
+  };
+
+  const onStreamError = (): void => {
+    outputClosed = true;
+    shutdown(options?.registerSignals ? 0 : undefined);
+  };
+
+  const writeLine = (outLine: string): void => {
+    if (outputClosed || !output.writable) return;
+    try {
+      output.write(`${outLine}\n`);
+    } catch {
+      onStreamError();
     }
   };
 
@@ -629,6 +647,9 @@ export function attachAcpStdioServer(
     process.on('SIGINT', onSigInt);
     process.on('SIGTERM', onSigTerm);
   }
+  streamErrorsRegistered = true;
+  output.on('error', onStreamError);
+  input.on('error', onStreamError);
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
