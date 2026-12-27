@@ -49,7 +49,7 @@ const AUTH_RE =
   /(?:\b(?:http|status(?:\s*code)?|error)\s*[:=#]?\s*(?:401|403)\b|\b(?:401|403)\s+(?:unauthorized|forbidden|authentication|permission|invalid)\b|(?:invalid|missing|expired|incorrect|revoked|unauthorized|bad)\s+(?:api[\s_-]?key|auth(?:entication|orization)?|token|credentials?)|authentication_error|permission_error|invalid_api_key|\bunauthorized\b|\bforbidden\b|access\s+denied|api[\s_-]?key\s+(?:is\s+)?(?:invalid|missing|required|expired|incorrect))/i;
 
 const RATE_LIMIT_RE =
-  /(?:\b(?:http|status(?:\s*code)?|error)\s*[:=#]?\s*429\b|\b429\b|rate[\s_-]?limit|too many requests|quota[\s_-]?exceeded|insufficient_quota|exceeded.*quota|overloaded_error|throttl)/i;
+  /(?:\b(?:http|status(?:\s*code)?|error)\s*[:=#]?\s*(?:429|529)\b|\b(?:429|529)\b|rate[\s_-]?limit|too many requests|quota[\s_-]?exceeded|insufficient_quota|exceeded.*quota|overloaded_error|\boverloaded\b|throttl)/i;
 
 const CONTEXT_LIMIT_RE =
   /(?:\b(?:http|status(?:\s*code)?|error)\s*[:=#]?\s*413\b|context_length_exceeded|prompt is too long|maximum context length|too many tokens|exceeds.*context window|input.*too long|request_too_large|max_tokens.*exceeded|token limit|payload too large)/i;
@@ -78,7 +78,7 @@ export function classifyRunError(input: RunErrorClassificationInput): RunErrorCo
 
   if (NO_MODEL_RE.test(message)) return 'no_model';
   if (status === 401 || status === 403 || AUTH_RE.test(message)) return 'auth';
-  if (status === 429 || RATE_LIMIT_RE.test(message)) return 'rate_limit';
+  if (status === 429 || status === 529 || RATE_LIMIT_RE.test(message)) return 'rate_limit';
   if (status === 413 || CONTEXT_LIMIT_RE.test(message)) return 'context_limit';
   if (
     status === 408 ||

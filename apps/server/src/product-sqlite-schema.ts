@@ -197,6 +197,8 @@ export function rowToCheckpointMeta(row: Record<string, unknown>): FileCheckpoin
     checkpointId: String(row.checkpoint_id),
     sessionId: String(row.session_id),
     ...(typeof row.workspace_path === 'string' && row.workspace_path ? { workspacePath: row.workspace_path } : {}),
+    ...(typeof row.turn_id === 'string' && row.turn_id ? { turnId: row.turn_id } : {}),
+    ...(typeof row.entry_id === 'string' && row.entry_id ? { entryId: row.entry_id } : {}),
     filePath: String(row.file_path),
     existedBefore: Number(row.existed_before) === 1,
     ...(row.exists_after != null ? { existsAfter: Number(row.exists_after) === 1 } : {}),
@@ -266,6 +268,8 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     checkpoint_id TEXT NOT NULL UNIQUE,
     session_id TEXT NOT NULL,
     workspace_path TEXT,
+    turn_id TEXT,
+    entry_id TEXT,
     file_path TEXT NOT NULL,
     existed_before INTEGER NOT NULL DEFAULT 0,
     exists_after INTEGER,
@@ -311,7 +315,7 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
   }
 }
 
-const PRODUCT_SQLITE_SCHEMA_VERSION = 9;
+const PRODUCT_SQLITE_SCHEMA_VERSION = 10;
 
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
@@ -334,9 +338,13 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     }
 
     db.exec(PRODUCT_SQLITE_CORE_DDL_SQL);
-    if (!db.prepare('PRAGMA table_info(checkpoints)').all().some((column) => column.name === 'exists_after')) {
-      db.exec('ALTER TABLE checkpoints ADD COLUMN exists_after INTEGER');
-    }
+    const checkpointColumns = new Set(
+      db.prepare('PRAGMA table_info(checkpoints)').all().map((column) => String(column.name)),
+    );
+    if (!checkpointColumns.has('exists_after')) db.exec('ALTER TABLE checkpoints ADD COLUMN exists_after INTEGER');
+    if (!checkpointColumns.has('turn_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN turn_id TEXT');
+    if (!checkpointColumns.has('entry_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN entry_id TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn ON checkpoints (session_id, turn_id, seq DESC);');
     const sessionColumns = new Set(
       db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)),
     );

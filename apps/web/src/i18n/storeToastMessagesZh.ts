@@ -40,6 +40,7 @@ export const STORE_TOAST_MESSAGES_ZH = {
 
   // Store bootstrap, gateway URL, checkpoints & settings
   toastBootstrapFallbackLocal: '初始化连接失败，已切换到本地模式',
+  toastLocalStorageQuotaExceeded: '浏览器本地存储空间已满，当前对话暂存于内存，请导出或删除旧对话以释放空间',
   toastGatewayUrlSaved: '已保存服务地址并重新连接',
   toastGatewayUrlReset: '已恢复默认本机自动连接',
   toastRollbackFailed: '回滚失败',

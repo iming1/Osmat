@@ -13,12 +13,18 @@ import android.webkit.ValueCallback
  */
 internal class FloatingFileChooserCoordinator(
     private val setOverlayHidden: (Boolean) -> Unit,
+    private val isFloatingSessionActive: () -> Boolean = { false },
+    private val onRestoreFloatingOverlay: () -> Unit = {},
 ) {
     private var pendingCallback: ((Array<Uri>?) -> Unit)? = null
     private var overlayHeld: Boolean = false
+    private var startedFromFloating: Boolean = false
 
     val isActive: Boolean
         get() = pendingCallback != null
+
+    internal val wasStartedFromFloating: Boolean
+        get() = startedFromFloating
 
     fun start(
         filePathCallback: ValueCallback<Array<Uri>>?,
@@ -41,6 +47,7 @@ internal class FloatingFileChooserCoordinator(
             runCatching { previous(null) }
         }
         pendingCallback = deliver
+        startedFromFloating = isFloatingSessionActive()
         if (!overlayHeld) {
             overlayHeld = true
             setOverlayHidden(true)
@@ -49,7 +56,7 @@ internal class FloatingFileChooserCoordinator(
             launchPicker()
             true
         } catch (_: Throwable) {
-            settle(null)
+            settle(null, allowFloatingRestore = false)
             true
         }
     }
@@ -60,31 +67,40 @@ internal class FloatingFileChooserCoordinator(
         } else {
             null
         }
-        settle(uris)
+        settle(uris, allowFloatingRestore = true)
     }
 
     internal fun onResultUris(resultOk: Boolean, uris: List<Uri>) {
         val payload = if (resultOk && uris.isNotEmpty()) uris.toTypedArray() else null
-        settle(payload)
+        settle(payload, allowFloatingRestore = true)
     }
 
     fun onActivityResumed() {
-        if (isActive) settle(null)
+        if (isActive) settle(null, allowFloatingRestore = false)
+    }
+
+    fun onAbandoned() {
+        settle(null, allowFloatingRestore = false)
     }
 
     fun onDestroy() {
-        settle(null)
+        settle(null, allowFloatingRestore = false)
     }
 
-    private fun settle(uris: Array<Uri>?) {
+    private fun settle(uris: Array<Uri>?, allowFloatingRestore: Boolean = false) {
         val callback = pendingCallback
+        val shouldRestoreFloating = allowFloatingRestore && startedFromFloating
         pendingCallback = null
+        startedFromFloating = false
         if (overlayHeld) {
             overlayHeld = false
             setOverlayHidden(false)
         }
         if (callback != null) {
             runCatching { callback(uris) }
+        }
+        if (shouldRestoreFloating) {
+            runCatching { onRestoreFloatingOverlay() }
         }
     }
 

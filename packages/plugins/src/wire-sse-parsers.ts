@@ -1,5 +1,9 @@
 import type { WireStopReason, WireStreamEvent, WireThinkingBlock, WireTokenUsage, WireToolCall } from '@osmat/protocol';
-import { forEachJsonSsePayload } from './wire-protocol-helpers.js';
+import {
+  createOpenRouterReasoningDetailsAccumulator,
+  forEachJsonSsePayload,
+  formatStructuredWireError,
+} from './wire-protocol-helpers.js';
 
 /**
  * Pure Web-standard (`ReadableStream` + `TextDecoder`) SSE frame reader and
@@ -14,6 +18,7 @@ export interface SseParserContext {
   onEvent?: (event: WireStreamEvent) => void;
   tools?: readonly { name: string }[];
   onPartialOutcome?: (outcome: ProtocolParseOutcome) => void;
+  endpointBase?: string;
 }
 export interface ProtocolParseOutcome {
   text: string;
@@ -374,7 +379,9 @@ export async function parseAnthropicMessagesSse(
         } else if (ev === 'message_stop') {
           sawTerminalStop = true;
         } else if (ev === 'error') {
-          col.state.streamError = nonEmptyStr(asRecord(payload.error)?.message) || nonEmptyStr(payload.message, 'Anthropic SSE stream error');
+          col.state.streamError =
+            formatStructuredWireError(asRecord(payload.error), nonEmptyStr(payload.message)) ||
+            'Anthropic SSE stream error';
         }
       });
     }, signal, idleTimeoutMs);
@@ -584,7 +591,7 @@ export async function parseOpenAiResponsesSse(
       } else {
         col.setStop(status === 'incomplete' ? 'length' : col.state.toolCalls.length > 0 ? 'tool_use' : 'end_turn');
       }
-    } else if (ev === 'response.cancelled') {
+    } else if (ev === 'response.cancelled' || ev === 'response.failed' || ev === 'error') {
       sawResponseTerminal = true;
       pendingItems.clear();
       const resp = asRecord(payload.response) ?? payload;
@@ -595,14 +602,13 @@ export async function parseOpenAiResponsesSse(
         col.updateUsage(u.input_tokens, u.output_tokens, details?.cached_tokens, details?.cache_write_tokens);
       }
       const errObj = asRecord(resp.error) ?? asRecord(payload.error);
-      col.state.streamError = nonEmptyStr(errObj?.message) || nonEmptyStr(payload.message, 'OpenAI Responses stream cancelled');
+      const fallback = ev === 'response.cancelled' ? 'OpenAI Responses stream cancelled' : 'OpenAI Responses SSE error';
+      col.state.streamError = formatStructuredWireError(errObj, nonEmptyStr(payload.message)) || fallback;
+      if (ev !== 'response.cancelled') col.setStop('error');
     } else if (ev === 'response.created' || ev === 'response.in_progress') {
       sawResponseLifecycleStart = true;
       const model = asRecord(payload.response)?.model;
       if (nonEmptyStr(model)) col.state.payloadModel = String(model);
-    } else if (ev === 'response.failed' || ev === 'error') {
-      const errObj = asRecord(asRecord(payload.response)?.error) ?? asRecord(payload.error);
-      col.state.streamError = nonEmptyStr(errObj?.message) || nonEmptyStr(payload.message, 'OpenAI Responses SSE error');
     }
     });
   }, signal, idleTimeoutMs);
@@ -626,6 +632,7 @@ export async function parseOpenAiCompletionsSse(
   idleTimeoutMs?: number,
 ): Promise<ProtocolParseOutcome> {
   const col = createTurnCollector(ctx);
+  const reasoningDetails = createOpenRouterReasoningDetailsAccumulator(ctx.endpointBase);
   const accumulators = new Map<number, { id: string; name: string; argChunks: string[]; emitted: boolean }>();
   const byId = new Map<string, number>();
   const byIndex = new Map<number, number>();
@@ -651,15 +658,16 @@ export async function parseOpenAiCompletionsSse(
     }
   };
 
-  await consumeSseStream(stream, (frame) => {
-    forEachJsonSsePayload(
-      frame.data,
-      (payload) => {
-        sawAnyFrame = true;
+  try {
+    await consumeSseStream(stream, (frame) => {
+      forEachJsonSsePayload(
+        frame.data,
+        (payload) => {
+          sawAnyFrame = true;
     if (payload.error !== undefined && payload.error !== null) {
       const errObj = asRecord(payload.error);
       col.state.streamError =
-        nonEmptyStr(errObj?.message) || nonEmptyStr(payload.error, 'Chat completions stream error');
+        formatStructuredWireError(errObj, nonEmptyStr(payload.error)) || 'Chat completions stream error';
       return;
     }
     if (nonEmptyStr(payload.model)) col.state.payloadModel = String(payload.model);
@@ -668,7 +676,11 @@ export async function parseOpenAiCompletionsSse(
     if (choice) sawAnyChoice = true;
     const delta = asRecord(choice?.delta);
     if (delta) {
-      col.addThinking(nonEmptyStr(delta.reasoning_content) || delta.reasoning);
+      const plainThinking = nonEmptyStr(delta.reasoning_content) || nonEmptyStr(delta.reasoning);
+      const detailThinking = Array.isArray(delta.reasoning_details)
+        ? reasoningDetails.push(delta.reasoning_details)
+        : '';
+      col.addThinking(plainThinking || detailThinking);
       col.addText(delta.content);
       col.addText(delta.refusal);
       if (Array.isArray(delta.tool_calls)) {
@@ -754,7 +766,14 @@ export async function parseOpenAiCompletionsSse(
       },
     );
   }, signal, idleTimeoutMs);
-
+  } finally {
+    const finalizedReasoning = reasoningDetails.finalize();
+    if (finalizedReasoning) {
+      col.state.thinkingBlocks = finalizedReasoning.thinkingBlocks;
+      if (finalizedReasoning.thinkingSignature) col.state.thinkingSignature = finalizedReasoning.thinkingSignature;
+      if (finalizedReasoning.redactedThinking) col.state.redactedThinking = finalizedReasoning.redactedThinking;
+    }
+  }
   if (!col.state.streamError && !sawAnyFrame) {
     col.state.streamError = 'Unexpected EOF: Chat Completions SSE stream closed with no events';
   } else if (!col.state.streamError && sawAnyChoice && !sawFinishOrDone) {
