@@ -66,7 +66,7 @@ describe('SkillInstaller', () => {
     expect(skill).toMatchObject({ enabled: true, autoLoad: false, directory: join(store.skillsDir!, 'report') });
     expect(readFileSync(join(skill.directory!, 'scripts/run.sh'), 'utf8')).toBe('echo ok\n');
     expect(existsSync(join(skill.directory!, 'link'))).toBe(false);
-    expect(installer.origins()).toMatchObject([{ id: 'report', repo: REPO, commit: head }]);
+    expect(await installer.origins()).toMatchObject([{ id: 'report', repo: REPO, commit: head }]);
   });
 
   it('reads only top-level frontmatter keys, and ignores this machine\'s Git filters, template and submodule settings', async () => {
@@ -154,7 +154,7 @@ describe('SkillInstaller', () => {
     await installer.install(REPO, commit(), ['skills/report']);
     expect(store.deleteSkill('report').ok).toBe(true);
     expect(existsSync(join(store.skillsDir!, 'report'))).toBe(false);
-    expect(installer.origins()).toEqual([]);
+    expect(await installer.origins()).toEqual([]);
   });
 
   it('follows a skill folder that is renamed without other changes', async () => {
@@ -332,5 +332,71 @@ describe('SkillInstaller', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('keeps the event loop responsive during multi-skill preview and install while preserving order and duplicate-ID detection', async () => {
+    const skillCount = 32;
+    const expectedPaths: string[] = [];
+    for (let i = 0; i < skillCount; i++) {
+      const slug = `batch-${String(i).padStart(2, '0')}`;
+      expectedPaths.push(`skills/${slug}`);
+      write(`skills/${slug}/SKILL.md`, `---\nid: ${slug}\nname: Batch ${i}\nsummary: Summary ${i}\n---\n# Batch ${i}\nBody ${i}\n`);
+      for (let f = 0; f < 4; f++) {
+        write(`skills/${slug}/docs/note-${f}.md`, `Line ${i}-${f}\n`.repeat(30));
+      }
+    }
+    // Duplicate ID in a later sorted folder must deterministically report the duplicate on the later folder.
+    write('skills/zzz-dup/SKILL.md', '---\nid: batch-00\nname: Dup\n---\n# Dup\n');
+    const head = commit();
+
+    const measureTimerDrift = async <T>(work: () => Promise<T>): Promise<{ result: T; ticks: number; maxGapMs: number }> => {
+      let ticks = 0;
+      let last = performance.now();
+      let maxGapMs = 0;
+      const timer = setInterval(() => {
+        const now = performance.now();
+        ticks += 1;
+        maxGapMs = Math.max(maxGapMs, now - last);
+        last = now;
+      }, 5);
+      try {
+        const result = await work();
+        maxGapMs = Math.max(maxGapMs, performance.now() - last);
+        return { result, ticks, maxGapMs };
+      } finally {
+        clearInterval(timer);
+      }
+    };
+
+    const previewRun = await measureTimerDrift(() => installer.preview(REPO));
+    expect(previewRun.ticks).toBeGreaterThanOrEqual(2);
+    expect(previewRun.maxGapMs).toBeLessThan(150);
+
+    const paths = previewRun.result.skills.map((skill) => skill.path);
+    expect(paths).toEqual([...paths].sort((a, b) => (a < b ? -1 : 1)));
+    const firstBatch = previewRun.result.skills.find((skill) => skill.path === 'skills/batch-00');
+    const dupBatch = previewRun.result.skills.find((skill) => skill.path === 'skills/zzz-dup');
+    expect(firstBatch?.problem).toBeUndefined();
+    expect(dupBatch?.problem).toContain('同名');
+
+    const installRun = await measureTimerDrift(() => installer.install(REPO, head, expectedPaths));
+    expect(installRun.result).toHaveLength(skillCount);
+    expect(installRun.ticks).toBeGreaterThanOrEqual(2);
+    expect(installRun.maxGapMs).toBeLessThan(150);
+    expect((await installer.origins()).length).toBe(skillCount);
+  });
+
+  it('rejects concurrent preview/install calls cleanly with the busy error without racing on mkdtemp', async () => {
+    const head = commit();
+    const first = installer.preview(REPO);
+    const second = installer.install(REPO, head, ['skills/report']);
+    const [firstResult, secondResult] = await Promise.allSettled([first, second]);
+    expect(firstResult.status).toBe('fulfilled');
+    expect(secondResult.status).toBe('rejected');
+    expect((secondResult as PromiseRejectedResult).reason).toBeInstanceOf(SkillInstallError);
+    expect(((secondResult as PromiseRejectedResult).reason as Error).message).toContain('正在处理另一个仓库');
+
+    // Lock must be released after completion so subsequent operations succeed.
+    expect(await installer.install(REPO, head, ['skills/report'])).toEqual(['report']);
   });
 });
