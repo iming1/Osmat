@@ -219,7 +219,7 @@ export async function handleProductRuntimeRoute(
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
     const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
-    const gatewayAdapter = resolveGatewayAdapter(options.magpiePluginStore);
+    const gatewayAdapter = resolveGatewayAdapter(options.magpiePluginStore, upstreamBaseUrl);
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl,
       upstreamApiKey: settings.upstreamApiKey,
@@ -563,7 +563,7 @@ export async function handleProductRuntimeRoute(
         rawExplicitKey: rawRunKey,
       });
 
-      const gatewayAdapter = resolveGatewayAdapter(options.magpiePluginStore);
+      const gatewayAdapter = resolveGatewayAdapter(options.magpiePluginStore, endpointBase);
       const manual = parseManualCompactSlashCommand(effectivePrompt);
       // Setup can await model discovery before the first turn starts.
       runCtrl.steerClosed = maxTurns === 1 || Boolean(manual);

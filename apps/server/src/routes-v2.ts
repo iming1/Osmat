@@ -114,7 +114,7 @@ export async function handleOsmatV2Route(
     const saved = options?.productStore?.getSettings();
     const effectiveUrl = saved?.upstreamBaseUrl || options?.magpieUrl;
     const allowCache = reqUrl.searchParams.get('cached') === '1';
-    const gatewayAdapter = resolveGatewayAdapter(options?.magpiePluginStore);
+    const gatewayAdapter = resolveGatewayAdapter(options?.magpiePluginStore, effectiveUrl);
     const discovery = await discoverMagpieModelsReadOnly(store, effectiveUrl, saved?.upstreamApiKey, options?.fetchImpl, {
       useCache: allowCache,
       gatewayAdapter,

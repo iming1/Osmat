@@ -14,15 +14,18 @@ import { maskSecretKey } from './product-store.js';
 
 export function resolveGatewayAdapter(
   magpiePluginStore?: MagpiePluginStore,
+  endpointBase?: string,
 ): GatewayModelAdapter | undefined {
   if (!magpiePluginStore?.getRawConfig().enabled) return undefined;
+  const normalizedEndpoint = resolveEffectiveUpstreamBase(endpointBase);
+  const connection = magpiePluginStore.resolveEffectiveConnection();
+  if (!normalizedEndpoint || !connection.baseUrl || !hasSameUrlOrigin(normalizedEndpoint, connection.baseUrl)) {
+    return undefined;
+  }
   return createMagpieGatewayAdapter({
     enabled: true,
-    matchOrigin: (endpointBase: string) => {
-      const connection = magpiePluginStore.resolveEffectiveConnection();
-      return Boolean(connection.baseUrl && hasSameUrlOrigin(endpointBase, connection.baseUrl));
-    },
-    resolveBaseHeaders: (endpointBase: string) => magpiePluginStore.modelHeaders(endpointBase),
+    matchOrigin: (targetBase: string) => hasSameUrlOrigin(targetBase, connection.baseUrl),
+    resolveBaseHeaders: (targetBase: string) => magpiePluginStore.modelHeaders(targetBase),
   });
 }
 
@@ -58,8 +61,12 @@ export function attachGatewayAdapterToStreamTurn(
 ): WireStreamFn {
   if (!gatewayAdapter) return baseStreamTurn;
   return (wireReq) => {
+    const targetEndpoint = wireReq.endpointBase || endpointBase || '';
+    if (endpointBase && targetEndpoint && !hasSameUrlOrigin(targetEndpoint, endpointBase)) {
+      return baseStreamTurn(wireReq);
+    }
     const extraHeaders = gatewayAdapter.buildRequestHeaders?.({
-      endpointBase: wireReq.endpointBase || endpointBase || '',
+      endpointBase: targetEndpoint,
       purpose: 'wire',
       protocol: wireReq.protocolOverride ?? wireReq.model.preferredWireApi,
       sessionId: wireReq.sessionId,

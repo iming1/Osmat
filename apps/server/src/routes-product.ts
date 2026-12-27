@@ -160,7 +160,7 @@ export async function handleOsmatProductRoute(
         useCache: !forceRefresh,
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
-        gatewayAdapter: resolveGatewayAdapter(options.magpiePluginStore),
+        gatewayAdapter: resolveGatewayAdapter(options.magpiePluginStore, effectiveMagpieUrl),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),

@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveGatewayAdapter } from '../src/gateway-adapter-resolver.js';
+import { classifyModel, streamWireModelTurn } from '@osmat/plugins';
+import {
+  attachGatewayAdapterToStreamTurn,
+  resolveGatewayAdapter,
+} from '../src/gateway-adapter-resolver.js';
 import { discoverMagpieModelsReadOnly } from '../src/magpie-model-discovery.js';
 import { MagpiePluginStore } from '../src/magpie-plugin-store.js';
 import { ProductStore } from '../src/product-store.js';
@@ -131,7 +135,10 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
       'https://api.openai.com/v1',
       '',
       fetchStub,
-      { useCache: false, gatewayAdapter: resolveGatewayAdapter(magpiePluginStore) },
+      {
+        useCache: false,
+        gatewayAdapter: resolveGatewayAdapter(magpiePluginStore, 'https://api.openai.com/v1'),
+      },
     );
     expect(neutralRes.connected).toBe(true);
     expect(neutralRes.models[0]?.price).toBeUndefined();
@@ -149,32 +156,141 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
       reusePrimaryEndpoint: true,
       pinnedAccount: 'acct-main',
     });
-    const adapter = resolveGatewayAdapter(magpiePluginStore);
+    const sameOriginAdapter = resolveGatewayAdapter(magpiePluginStore, 'https://magpie.example.com/v1');
+    expect(sameOriginAdapter).toBeDefined();
     const magpieRes = await discoverMagpieModelsReadOnly(
       hubStore,
       'https://magpie.example.com/v1',
       'sk-magpie-live',
       fetchStub,
-      { useCache: false, gatewayAdapter: adapter },
+      { useCache: false, gatewayAdapter: sameOriginAdapter },
     );
     expect(magpieRes.connected).toBe(true);
     expect(magpieRes.models[0]?.price).toEqual({ input: 5, output: 25 });
+    expect(magpieRes.models[0]?.tierReasons).toContain('price:frontier-premium');
     expect(seenRequests[1]?.headers.Authorization).toBe('Bearer sk-magpie-live');
     expect(seenRequests[1]?.headers['X-Magpie-Prices']).toBe('1');
     expect(seenRequests[1]?.headers['X-Magpie-Drawers']).toBe('1');
     expect(seenRequests[1]?.headers['X-Magpie-Account']).toBe('acct-main');
 
-    // 3. Enabled Magpie adapter targeting mismatched origin -> zero Magpie headers
-    await discoverMagpieModelsReadOnly(
+    // 3. Enabled Magpie plugin targeting mismatched origin -> no adapter, zero Magpie headers, no magpie_price enrichment
+    const crossOriginAdapter = resolveGatewayAdapter(magpiePluginStore, 'https://api.openai.com/v1');
+    expect(crossOriginAdapter).toBeUndefined();
+    const crossOriginRes = await discoverMagpieModelsReadOnly(
       hubStore,
       'https://api.openai.com/v1',
       '',
       fetchStub,
-      { useCache: false, gatewayAdapter: adapter },
+      { useCache: false, gatewayAdapter: crossOriginAdapter },
     );
+    expect(crossOriginRes.connected).toBe(true);
+    expect(crossOriginRes.models[0]?.price).toBeUndefined();
+    expect(crossOriginRes.models[0]?.tier).toBe(neutralRes.models[0]?.tier);
+    expect(crossOriginRes.models[0]?.tierScore).toBe(neutralRes.models[0]?.tierScore);
+    expect(crossOriginRes.models[0]?.tierReasons.some((r) => r.startsWith('price:'))).toBe(false);
     expect(seenRequests[2]?.headers.Authorization).toBeUndefined();
     expect(seenRequests[2]?.headers['X-Magpie-Prices']).toBeUndefined();
     expect(seenRequests[2]?.headers['X-Magpie-Drawers']).toBeUndefined();
     expect(seenRequests[2]?.headers['X-Magpie-Account']).toBeUndefined();
+  });
+
+  it('ignores Magpie-specific response route headers on cross-origin streams while preserving same-origin behavior', async () => {
+    const { productStore, magpiePluginStore } = createStores();
+    productStore.updateSettings({
+      upstreamBaseUrl: 'https://magpie.example.com/v1',
+      upstreamApiKey: 'sk-magpie-live',
+    });
+    magpiePluginStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-main',
+    });
+
+    const model = classifyModel({
+      id: 'openai/gpt-4.1',
+      owned_by: 'openai',
+      native_endpoints: ['/v1/chat/completions'],
+    });
+    const sseBody =
+      'data: {"model":"gpt-4.1-2026","choices":[{"delta":{"content":"ok"}}]}\n\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+      'data: [DONE]\n\n';
+
+    const seenHeaders: Array<Record<string, string>> = [];
+    const fetchStub: typeof fetch = async (_url, init) => {
+      seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(sseBody, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'X-Model': 'ordinary',
+          'X-Magpie-Model': 'routed',
+          'X-Magpie-Provider': 'magpie-override',
+        },
+      });
+    };
+
+    const baseStream = (wireReq: Parameters<typeof streamWireModelTurn>[0]) =>
+      streamWireModelTurn({ ...wireReq, fetchImpl: fetchStub });
+
+    // 1. Same-origin stream -> attaches adapter, sends Magpie headers, adopts X-Magpie-Model/Provider
+    const sameOriginEndpoint = 'https://magpie.example.com/v1';
+    const sameOriginStream = attachGatewayAdapterToStreamTurn(
+      baseStream,
+      resolveGatewayAdapter(magpiePluginStore, sameOriginEndpoint),
+      sameOriginEndpoint,
+    );
+    const sameOriginResult = await sameOriginStream({
+      endpointBase: sameOriginEndpoint,
+      apiKey: 'sk-magpie-live',
+      sessionId: 'sess-same',
+      model,
+      systemBlocks: [],
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    });
+    expect(sameOriginResult.ok).toBe(true);
+    expect(sameOriginResult.resolvedModel).toBe('routed');
+    expect(sameOriginResult.resolvedProvider).toBe('magpie-override');
+    expect(seenHeaders[0]?.['X-Magpie-Session']).toBe('sess-same');
+    expect(seenHeaders[0]?.['X-Magpie-Account']).toBe('acct-main');
+
+    // 2. Cross-origin stream -> no adapter attached, omits Magpie headers, uses X-Model and neutral provider
+    const crossOriginEndpoint = 'https://api.openai.com/v1';
+    const crossOriginStream = attachGatewayAdapterToStreamTurn(
+      baseStream,
+      resolveGatewayAdapter(magpiePluginStore, crossOriginEndpoint),
+      crossOriginEndpoint,
+    );
+    const crossOriginResult = await crossOriginStream({
+      endpointBase: crossOriginEndpoint,
+      apiKey: 'sk-openai-live',
+      sessionId: 'sess-cross',
+      model,
+      systemBlocks: [],
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    });
+    expect(crossOriginResult.ok).toBe(true);
+    expect(crossOriginResult.resolvedModel).toBe('ordinary');
+    expect(crossOriginResult.resolvedProvider).toBe('openai');
+    expect(seenHeaders[1]?.['X-Magpie-Session']).toBeUndefined();
+    expect(seenHeaders[1]?.['X-Magpie-Account']).toBeUndefined();
+
+    // 3. Even if a same-origin adapter wrapper receives a cross-origin wireReq, it must not attach the adapter
+    const mismatchedTargetResult = await sameOriginStream({
+      endpointBase: crossOriginEndpoint,
+      apiKey: 'sk-openai-live',
+      sessionId: 'sess-mismatch',
+      model,
+      systemBlocks: [],
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    });
+    expect(mismatchedTargetResult.ok).toBe(true);
+    expect(mismatchedTargetResult.resolvedModel).toBe('ordinary');
+    expect(mismatchedTargetResult.resolvedProvider).toBe('openai');
+    expect(seenHeaders[2]?.['X-Magpie-Session']).toBeUndefined();
+    expect(seenHeaders[2]?.['X-Magpie-Account']).toBeUndefined();
   });
 });
