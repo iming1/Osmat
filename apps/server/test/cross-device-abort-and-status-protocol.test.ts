@@ -228,13 +228,14 @@ describe('cross-device abort propagation, 404/501 split, and HTTP 499 translatio
     expect(sys501).toMatchObject({ ok: false, code: 'UNSUPPORTED_GATEWAY_FEATURE', status: 501 });
   });
 
-  it('preserves upstream 400/401/403/404/429/499/501/503/504 statuses and maps 501/404 codes in crossDeviceToolErrorStatus', () => {
+  it('preserves upstream 400/401/403/404/409/429/499/501/503/504 statuses and maps 501/404 codes in crossDeviceToolErrorStatus', () => {
     expect(crossDeviceToolErrorStatus({ ok: false, code: 'UNSUPPORTED_GATEWAY_FEATURE' })).toBe(501);
     expect(crossDeviceToolErrorStatus({ ok: false, code: 'RUNNER_NOT_FOUND' })).toBe(404);
     expect(crossDeviceToolErrorStatus({ ok: false, code: 'MOBILE_NODE_NOT_FOUND' })).toBe(404);
-    for (const status of [400, 401, 403, 404, 429, 499, 501, 503, 504]) {
+    for (const status of [400, 401, 403, 404, 409, 429, 499, 501, 503, 504]) {
       expect(crossDeviceToolErrorStatus({ ok: false, code: `HTTP_${status}`, status })).toBe(status);
     }
+    expect(crossDeviceToolErrorStatus({ ok: false, code: 'host_generation_mismatch', status: 409 })).toBe(409);
     expect(crossDeviceToolErrorStatus({ ok: false, code: 'HTTP_500', status: 500 })).toBe(502);
     expect(crossDeviceToolErrorStatus({ ok: false, code: 'UNKNOWN_FAILURE' })).toBe(502);
   });

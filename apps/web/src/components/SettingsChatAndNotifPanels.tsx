@@ -12,6 +12,7 @@ import type { OsmatUiPreferences, RunningSendMode } from '../state/uiPreferences
 import { useDraftEndpointCapability } from '../state/useSharedDraft';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
+import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import {
   IconArrowLeft,
   IconCopy,
@@ -61,6 +62,7 @@ export function SettingsChatPanel({
   const isPlatformGateway = store.connectionMode === 'platform-gateway';
   const showMobileOnly = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
   const [subView, setSubView] = useState<ChatSubView>('main');
+  const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'main', settingsOpen });
   const [openingDir, setOpeningDir] = useState<boolean>(false);
   const [instructionDraft, setInstructionDraft] = useState<string>(store.settings.startInstruction || '');
   const [savingInstruction, setSavingInstruction] = useState<boolean>(false);
@@ -108,7 +110,7 @@ export function SettingsChatPanel({
 
   if (subView === 'skills') {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('main')}>
             <IconArrowLeft size={14} />
@@ -127,7 +129,7 @@ export function SettingsChatPanel({
 
   if (subView === 'osmat-home') {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('main')}>
             <IconArrowLeft size={14} />
@@ -223,7 +225,7 @@ export function SettingsChatPanel({
 
   if (subView === 'display') {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('main')}>
             <IconArrowLeft size={14} />
@@ -273,7 +275,7 @@ export function SettingsChatPanel({
   ].filter(Boolean).length;
 
   return (
-    <div className="settings-pane-stack">
+    <div ref={containerRef} className="settings-pane-stack">
       <SettingsSection title={isEn ? 'Thinking & Tool Activity' : '思考过程与工具调用'}>
         <SettingsSwitchRow
           title={t.rowShowReasoning}
@@ -381,7 +383,7 @@ export function SettingsChatPanel({
                 ? (isEn ? 'Manage skills, tools and workspace memory' : '管理技能、工具范围、工作区记忆和自动梦游')
                 : (isEn ? 'Manage skills and inspect their registered tool descriptions' : '管理可用技能，点击可查看对应工具与描述')}
               value={isEn ? `${enabledSkills} enabled` : `${enabledSkills} 项启用`}
-              onClick={() => setSubView('skills')}
+              onClick={() => { captureOpener(); setSubView('skills'); }}
             />
             <SettingsDivider />
             <SettingsNavRow
@@ -389,7 +391,7 @@ export function SettingsChatPanel({
               title={isEn ? '.Osmat Config & Private Memory' : '.Osmat 本地配置与记忆'}
               detail={isEn ? 'Standard local config file and file-only private agent memory' : '标准配置文件与本地私密记忆目录（仅文件查看）'}
               value=".Osmat"
-              onClick={() => setSubView('osmat-home')}
+              onClick={() => { captureOpener(); setSubView('osmat-home'); }}
             />
             <SettingsDivider />
           </>
@@ -399,7 +401,7 @@ export function SettingsChatPanel({
           title={isEn ? 'Reading & Formatting' : '时间戳与排版偏好'}
           detail={isEn ? 'Message timestamps, code block wrapping and follow-up suggestions' : '消息时间戳、代码块自动换行与推荐追问'}
           value={`${readingEnabledCount}/3`}
-          onClick={() => setSubView('display')}
+          onClick={() => { captureOpener(); setSubView('display'); }}
         />
         {onOpenShortcuts ? (
           <>
