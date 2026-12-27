@@ -2,7 +2,7 @@
  * Osmat v2.0.0 Real-Time SSE Run Streamer & Standalone Browser Fallback (`productSseClient.ts`).
  * Author: Tanner
  */
-import { DEFAULT_DIY_PROFILE, classifyMagpieModel } from '@osmat/plugins';
+import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { readStoredUiPrefs } from './uiPreferences';
 import {
@@ -319,7 +319,7 @@ export async function compileStandalonePrompt(params: {
   } = await loadHarness();
   if (!localPromptCache) localPromptCache = new CacheCtor();
   const effectiveModelId = params.modelId.trim() || params.models[0]?.id || 'default';
-  const model = params.models.find((m) => m.id === effectiveModelId) ?? classifyMagpieModel({ id: effectiveModelId });
+  const model = params.models.find((m) => m.id === effectiveModelId) ?? classifyModel({ id: effectiveModelId });
   const diy = { ...DEFAULT_DIY_PROFILE, defaultExecutionPlane: params.executionPlane };
   const surface = params.hostCapabilities.platform === 'android' ? 'android' : 'desktop';
   const effectiveMode: HarnessMode =

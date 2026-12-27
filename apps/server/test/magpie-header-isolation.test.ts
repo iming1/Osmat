@@ -183,6 +183,7 @@ describe('Magpie live per-turn header isolation and probe empty-field clearing',
       'X-Magpie-Account': 'acct-alpha',
       'CF-Access-Client-Id': 'cf-client-id-live',
       'CF-Access-Client-Secret': 'cf-client-secret-live',
+      'X-Magpie-Session': expect.any(String),
     });
 
     for (const later of [turns[1]!, suggests[0]!]) {

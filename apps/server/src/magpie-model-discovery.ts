@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
-import type { MagpieDiscoveryResult, ModelDescriptor, WireProtocol } from '@osmat/protocol';
+import type { GatewayModelAdapter, MagpieDiscoveryResult, ModelDescriptor, WireProtocol } from '@osmat/protocol';
 import {
   MagpieCloudError,
   backfillModelDescriptorFromBuiltin,
   buildModelProbeHeaders,
-  classifyMagpieModel,
+  classifyModel,
   extractRawModelsPayload,
   findBuiltinModelMatch,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
@@ -246,6 +246,7 @@ export async function discoverMagpieModelsReadOnly(
     allowStale?: boolean;
     timeoutMs?: number;
     extraHeaders?: Record<string, string>;
+    gatewayAdapter?: GatewayModelAdapter;
     omitDefaultPlaceholderKey?: boolean;
     skipEnvFallback?: boolean;
   },
@@ -284,29 +285,39 @@ export async function discoverMagpieModelsReadOnly(
   const isGeminiNative = isGeminiEndpointBase(magpieBase);
   const isAnthropicNative = isAnthropicEndpointBase(magpieBase);
   const explicitKey = (configuredApiKey ?? '').replace(/[\r\n]+/g, '').trim();
-  const bearerKey = explicitKey || (cacheOptions?.omitDefaultPlaceholderKey ? '' : 'magpie-osmat');
   const isDefaultFetch = fetchImpl === undefined || fetchImpl === fetch;
   const useCache = cacheOptions?.useCache !== false && isDefaultFetch;
   const allowStale = Boolean(cacheOptions?.allowStale);
   const timeoutMs = cacheOptions?.timeoutMs ?? 3_500;
-  const keyDigest = createHash('sha256').update(isGeminiNative ? explicitKey : bearerKey).digest('hex').slice(0, 16);
-  const headersDigest = digestExtraHeaders(cacheOptions?.extraHeaders);
-  const cacheKey = `${endpoint}|${keyDigest}|${headersDigest}|${JSON.stringify(diyProfile.tierOverrides)}`;
+  const adapterHeaders = cacheOptions?.gatewayAdapter?.buildRequestHeaders?.({
+    endpointBase: magpieBase,
+    purpose: 'discovery',
+    isGeminiNative,
+  });
+  const mergedExtraHeaders =
+    adapterHeaders || cacheOptions?.extraHeaders
+      ? { ...(adapterHeaders ?? {}), ...(cacheOptions?.extraHeaders ?? {}) }
+      : undefined;
+  const keyDigest = createHash('sha256').update(explicitKey).digest('hex').slice(0, 16);
+  const headersDigest = digestExtraHeaders(mergedExtraHeaders);
+  const adapterId = cacheOptions?.gatewayAdapter?.id ?? '';
+  const cacheKey = `${endpoint}|${keyDigest}|${headersDigest}|${adapterId}|${JSON.stringify(diyProfile.tierOverrides)}`;
 
   const runProbe = async (probeTimeoutMs = timeoutMs): Promise<MagpieDiscoveryOutcome> => {
     try {
-      const headers = buildModelProbeHeaders({
-        baseUrl: magpieBase,
-        apiKey: explicitKey,
-        bearerFallback: cacheOptions?.omitDefaultPlaceholderKey ? '' : 'magpie-osmat',
-        includeMagpieHeaders: true,
-        userAgent: `osmat/${SERVER_VERSION}`,
-        extraHeaders: cacheOptions?.extraHeaders,
-      });
+      const buildPageHeaders = (): Record<string, string> =>
+        buildModelProbeHeaders({
+          baseUrl: magpieBase,
+          apiKey: explicitKey,
+          gatewayAdapter: cacheOptions?.gatewayAdapter,
+          userAgent: `osmat/${SERVER_VERSION}`,
+          extraHeaders: cacheOptions?.extraHeaders,
+        });
       const effectiveFetch = createProxyAwareServerFetch(fetchImpl);
       const deadline = Date.now() + probeTimeoutMs;
       const seenCursors = new Set<string>();
       const seenModelIds = new Set<string>();
+      const defaultCatalog = getDefaultModelCatalog(diyProfile.tierOverrides);
       const models: ModelDescriptor[] = [];
       let pageToken: string | undefined;
       let afterId: string | undefined;
@@ -319,7 +330,7 @@ export async function discoverMagpieModelsReadOnly(
         }
         const pageUrl = buildDiscoveryPageUrl(endpoint, { isGeminiNative, isAnthropicNative, pageToken, afterId });
         const response = await effectiveFetch(pageUrl, {
-          headers,
+          headers: buildPageHeaders(),
           redirect: 'manual',
           signal: AbortSignal.timeout(Math.max(1, remainingMs)),
         });
@@ -393,6 +404,8 @@ export async function discoverMagpieModelsReadOnly(
         const pageModels = parseDiscoveredModelsPayload(rawList, {
           isGeminiEndpoint: isGeminiNative,
           tierOverrides: diyProfile.tierOverrides,
+          builtinCatalog: defaultCatalog,
+          gatewayAdapter: cacheOptions?.gatewayAdapter,
           preservePreclassified: false,
         });
         for (const model of pageModels) {
@@ -537,11 +550,12 @@ export async function resolveModelDescriptor(params: {
   upstreamApiKey: string;
   probeLiveMagpie: boolean;
   extraHeaders?: Record<string, string>;
+  gatewayAdapter?: GatewayModelAdapter;
   fetchImpl?: typeof fetch;
   onDiscovery?: (outcome: MagpieDiscoveryOutcome) => void;
 }): Promise<ModelDescriptor> {
   const diy = params.store.getDiyProfile();
-  const builtin = findBuiltinModelMatch(getBuiltinModelCatalog(diy.tierOverrides), params.requestedModelId);
+  const builtin = findBuiltinModelMatch(getDefaultModelCatalog(diy.tierOverrides), params.requestedModelId);
   let discovered: MagpieDiscoveryOutcome | null = null;
   if (params.probeLiveMagpie) {
     discovered = await discoverMagpieModelsReadOnly(
@@ -549,7 +563,12 @@ export async function resolveModelDescriptor(params: {
       params.upstreamBaseUrl,
       params.upstreamApiKey,
       params.fetchImpl,
-      params.extraHeaders ? { extraHeaders: params.extraHeaders } : undefined,
+      params.extraHeaders || params.gatewayAdapter
+        ? {
+            ...(params.extraHeaders ? { extraHeaders: params.extraHeaders } : {}),
+            ...(params.gatewayAdapter ? { gatewayAdapter: params.gatewayAdapter } : {}),
+          }
+        : undefined,
     );
     if (discovered.invalidEndpoint) {
       throw new MagpieCloudError(
@@ -571,6 +590,7 @@ export async function resolveModelDescriptor(params: {
       preferredWireApi: resolveFallbackWireApi(builtin, resolveEffectiveUpstreamBase(params.upstreamBaseUrl), discovered),
     };
   }
-  return classifyMagpieModel({ id: params.requestedModelId }, diy.tierOverrides[params.requestedModelId]);
+  const base = classifyModel({ id: params.requestedModelId }, diy.tierOverrides[params.requestedModelId]);
+  return params.gatewayAdapter?.enrichModelDescriptor?.(base) ?? base;
 }
 

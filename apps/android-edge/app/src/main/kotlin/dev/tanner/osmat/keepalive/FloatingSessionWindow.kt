@@ -3,6 +3,7 @@ package dev.tanner.osmat.keepalive
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -116,6 +117,14 @@ internal class FloatingSessionWindow(
         parent.removeView(browser)
         root.content.addView(browser, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         owner.pushSafeAreaInsetsToWebView()
+    }
+
+    fun collapse() {
+        val runCollapse = {
+            if (root.isAttachedToWindow && expanded) root.collapse()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) runCollapse()
+        else owner.runOnUiThread(runCollapse)
     }
 
     private fun updateFocusFlags() {
