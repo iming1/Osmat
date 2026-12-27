@@ -189,7 +189,7 @@ export function App() {
     agentHub.clearRemoteTarget();
     store.openWelcome();
     return true;
-  });
+  }, isCompactOverlay);
   useEffect(() => bindExternalLinks(() => store.pushToast(
     prefs.locale === 'en' ? 'Could not open this link.' : '无法打开此链接，请检查默认应用',
   )), [prefs.locale, store.pushToast]);
