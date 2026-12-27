@@ -585,7 +585,7 @@ export async function handleProductRuntimeRoute(
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
-              probeLiveMagpie: !manual && Boolean(options.magpieUrl || body.upstreamBaseUrl || settings.upstreamBaseUrl),
+              probeLiveMagpie: !manual && Boolean(configuredBase),
               extraHeaders: magpieExtraHeaders, fetchImpl: options.fetchImpl,
             }),
         probeHostCapabilities(options, effectiveWsRoot),
