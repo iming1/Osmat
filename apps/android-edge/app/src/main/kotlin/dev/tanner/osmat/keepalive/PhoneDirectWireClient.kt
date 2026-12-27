@@ -601,26 +601,7 @@ open class PhoneDirectWireClient(
                             }
                         }
                     }
-                    val u = payload["usage"].objOrNull()
-                    if (u != null) {
-                        val promptDetails = u["prompt_tokens_details"].objOrNull()
-                        val hits = promptDetails?.get("cached_tokens").intOrNull()
-                            ?: u["prompt_cache_hit_tokens"].intOrNull()
-                        val writes = promptDetails?.get("cache_write_tokens").intOrNull()
-                            ?: u["cache_write_tokens"].intOrNull()
-                            ?: u["prompt_cache_write_tokens"].intOrNull()
-                        val miss = u["prompt_cache_miss_tokens"].intOrNull()
-                        val resolvedPrompt = u["prompt_tokens"].intOrNull() ?: when {
-                            hits != null && miss != null -> hits + miss
-                            miss != null -> miss
-                            hits != null -> hits
-                            else -> null
-                        }
-                        resolvedPrompt?.let { st.inTokens = it }
-                        u["completion_tokens"].intOrNull()?.let { st.outTokens = it }
-                        hits?.let { st.cacheReadTokens = it }
-                        writes?.let { st.cacheWriteTokens = it }
-                    }
+                    PhoneWireSseProcessors.recordChatUsage(st, payload)
                 }
 
                 WireProtocol.GEMINI -> PhoneWireSseProcessors.processGeminiPayload(st, payload)

@@ -131,6 +131,24 @@ internal object PhoneWireSseProcessors {
         return "{}"
     }
 
+    fun recordChatUsage(state: SseParseState, payload: JsonObject) {
+        val usage = payload["usage"].objOrNull() ?: return
+        val details = usage["prompt_tokens_details"].objOrNull()
+        val hits = details?.get("cached_tokens").intOrNull() ?: usage["prompt_cache_hit_tokens"].intOrNull()
+        val misses = usage["prompt_cache_miss_tokens"].intOrNull()
+        val writes = details?.get("cache_write_tokens").intOrNull()
+            ?: usage["cache_write_tokens"].intOrNull()
+            ?: usage["prompt_cache_write_tokens"].intOrNull()
+        val input = usage["prompt_tokens"].intOrNull() ?: when {
+            hits != null && misses != null -> hits + misses
+            else -> misses ?: hits
+        }
+        input?.let { state.inTokens = it }
+        usage["completion_tokens"].intOrNull()?.let { state.outTokens = it }
+        hits?.let { state.cacheReadTokens = it }
+        writes?.let { state.cacheWriteTokens = it }
+    }
+
     private fun recordResponsesUsage(st: SseParseState, resp: JsonObject) {
         val u = resp["usage"].objOrNull() ?: return
         u["input_tokens"].intOrNull()?.let { st.inTokens = it }
