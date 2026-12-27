@@ -237,23 +237,68 @@ internal object OsmatPushManager {
         refreshTokenAsync(appCtx)
     }
 
+    internal fun syncAfterPermissionGrantedWithProviders(
+        cachedToken: String,
+        agentHubSyncEnabled: Boolean,
+        notifyTokenReady: (String) -> Unit,
+        syncToAgentHub: (token: String, force: Boolean) -> Unit,
+        refreshToken: (forceAgentHubSync: Boolean, skipListenerIfTokenEquals: String?) -> Unit,
+    ) {
+        val cached = cachedToken.trim()
+        val hasCached = cached.isNotEmpty()
+        if (hasCached) {
+            runCatching { notifyTokenReady(cached) }
+            if (agentHubSyncEnabled) {
+                syncToAgentHub(cached, true)
+            }
+        }
+        refreshToken(!hasCached, cached.ifEmpty { null })
+    }
+
+    internal fun handleRefreshedToken(
+        token: String,
+        agentHubSyncEnabled: Boolean,
+        forceAgentHubSync: Boolean,
+        skipListenerIfTokenEquals: String? = null,
+        saveTokenAction: (String) -> Unit,
+        notifyTokenReady: (String) -> Unit,
+        syncToAgentHub: (token: String, force: Boolean) -> Unit,
+    ) {
+        val clean = token.trim()
+        if (clean.isEmpty()) return
+        saveTokenAction(clean)
+        if (clean != skipListenerIfTokenEquals) {
+            runCatching { notifyTokenReady(clean) }
+        }
+        if (agentHubSyncEnabled) {
+            syncToAgentHub(clean, forceAgentHubSync)
+        }
+    }
+
     fun syncAfterPermissionGrantedAsync(context: Context) {
         val appCtx = context.applicationContext
         runCatching { OsmatNotificationHelper.ensureAlertChannel(appCtx) }
-        val cached = getCachedToken(appCtx)
-        if (cached.isNotEmpty()) {
-            runCatching { onTokenReadyListener?.invoke(cached) }
-            if (isAgentHubFcmSyncEnabled(appCtx)) {
-                syncTokenToAgentHubAsync(appCtx, cached, force = true)
-            }
-        }
-        if (!ensureFirebaseReady(appCtx)) return
-        refreshTokenAsync(appCtx, forceAgentHubSync = true)
+        syncAfterPermissionGrantedWithProviders(
+            cachedToken = getCachedToken(appCtx),
+            agentHubSyncEnabled = isAgentHubFcmSyncEnabled(appCtx),
+            notifyTokenReady = { token -> onTokenReadyListener?.invoke(token) },
+            syncToAgentHub = { token, force -> syncTokenToAgentHubAsync(appCtx, token, force = force) },
+            refreshToken = { forceAgentHubSync, skipListenerIfTokenEquals ->
+                if (ensureFirebaseReady(appCtx)) {
+                    refreshTokenAsync(
+                        context = appCtx,
+                        forceAgentHubSync = forceAgentHubSync,
+                        skipListenerIfTokenEquals = skipListenerIfTokenEquals,
+                    )
+                }
+            },
+        )
     }
 
     fun refreshTokenAsync(
         context: Context,
         forceAgentHubSync: Boolean = false,
+        skipListenerIfTokenEquals: String? = null,
         onComplete: ((String?) -> Unit)? = null,
     ): Boolean {
         val appCtx = context.applicationContext
@@ -270,11 +315,15 @@ internal object OsmatPushManager {
                 }
                 val token = task.result?.trim().orEmpty()
                 if (token.isNotEmpty()) {
-                    saveToken(appCtx, token)
-                    runCatching { onTokenReadyListener?.invoke(token) }
-                    if (isAgentHubFcmSyncEnabled(appCtx)) {
-                        syncTokenToAgentHubAsync(appCtx, token, force = forceAgentHubSync)
-                    }
+                    handleRefreshedToken(
+                        token = token,
+                        agentHubSyncEnabled = isAgentHubFcmSyncEnabled(appCtx),
+                        forceAgentHubSync = forceAgentHubSync,
+                        skipListenerIfTokenEquals = skipListenerIfTokenEquals,
+                        saveTokenAction = { saveToken(appCtx, it) },
+                        notifyTokenReady = { onTokenReadyListener?.invoke(it) },
+                        syncToAgentHub = { tok, force -> syncTokenToAgentHubAsync(appCtx, tok, force = force) },
+                    )
                     onComplete?.invoke(token)
                 } else {
                     onComplete?.invoke(null)
@@ -316,8 +365,7 @@ internal object OsmatPushManager {
                 lastSyncedFingerprint = lastSyncedAgentHubFingerprint,
                 force = force,
             ) ?: return false
-            if (!force &&
-                agentHubSyncInFlightAttemptSeq != 0L &&
+            if (agentHubSyncInFlightAttemptSeq != 0L &&
                 agentHubSyncInFlightGeneration == generation &&
                 agentHubSyncInFlightFingerprint == nextFp
             ) {
