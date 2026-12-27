@@ -293,8 +293,32 @@ export function buildTimelineBlocks(
     const block = blocks[i];
     if (block?.kind !== 'tool_group') continue;
     const prev = prevToolGroups.get(block.id);
-    if (prev && sameToolGroupBlock(prev, block)) {
+    if (!prev) continue;
+    if (sameToolGroupBlock(prev, block)) {
       blocks[i] = prev;
+      continue;
+    }
+    const prevItemsById = new Map<string, MergedToolItem>();
+    for (let j = 0; j < prev.items.length; j += 1) {
+      const prevItem = prev.items[j]!;
+      prevItemsById.set(prevItem.id, prevItem);
+    }
+    let allSameItems = block.items.length === prev.items.length;
+    for (let j = 0; j < block.items.length; j += 1) {
+      const nextItem = block.items[j]!;
+      const prevItem = prevItemsById.get(nextItem.id);
+      if (prevItem && sameMergedToolItem(prevItem, nextItem)) {
+        block.items[j] = prevItem;
+      }
+      if (allSameItems && block.items[j] !== prev.items[j]) {
+        allSameItems = false;
+      }
+    }
+    if (allSameItems) {
+      block.items = prev.items;
+    }
+    if (prev.thinkingSegments && sameStringArray(prev.thinkingSegments, block.thinkingSegments)) {
+      block.thinkingSegments = prev.thinkingSegments;
     }
   }
   return blocks;
@@ -406,7 +430,14 @@ function NativeToolRowBody({
       {typeof shell === 'string' && <ToolCodeSection label={isEn ? 'Command' : '命令'} text={shell} findQuery={findQuery} />}
       {inputJson && !firstDiff && <ToolCodeSection label={isEn ? 'Parameters' : '参数'} text={inputJson} findQuery={findQuery} />}
       {firstDiff ? (
-        <UnifiedDiffViewer lines={firstDiff.lines} patch={firstDiff.patch} maxInitialLines={240} isEn={isEn} compact />
+        <UnifiedDiffViewer
+          lines={firstDiff.lines}
+          patch={firstDiff.patch}
+          resetKey={`${item.id}:${firstDiff.filePath}`}
+          maxInitialLines={240}
+          isEn={isEn}
+          compact
+        />
       ) : item.outputText ? (
         <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.outputText} output findQuery={findQuery} />
       ) : null}

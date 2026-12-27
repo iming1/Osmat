@@ -1,4 +1,5 @@
 /** Pure modal guard and shortcut resolver for global App.tsx keydown shortcuts. Author: Tanner */
+import { hasActiveOverlayBack, isTopOverlayNativeDialog } from './overlayBackStack';
 
 export interface ModalShortcutDocLike {
   querySelector(selector: string): Element | null;
@@ -90,7 +91,12 @@ export function handleGlobalEscapePrecheck(
   doc: ModalShortcutDocLike | null = getDefaultDocument(),
 ): boolean {
   if (event.defaultPrevented || event.isComposing) return true;
-  if (doc?.querySelector(NATIVE_OPEN_DIALOG_SELECTOR)) return true;
+  if (
+    doc?.querySelector(NATIVE_OPEN_DIALOG_SELECTOR) &&
+    (!hasActiveOverlayBack() || isTopOverlayNativeDialog())
+  ) {
+    return true;
+  }
   if (consumeTopOverlayBack()) {
     event.preventDefault();
     return true;

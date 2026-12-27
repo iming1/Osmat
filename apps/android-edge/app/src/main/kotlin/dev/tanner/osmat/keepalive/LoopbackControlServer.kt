@@ -31,7 +31,6 @@ import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Collections
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -86,7 +85,7 @@ class LoopbackControlServer(
     val authToken: String? = null,
     private val onRunWakeAcquire: (() -> Unit)? = null,
     private val onRunWakeRelease: (() -> Unit)? = null,
-    private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?) -> Unit)? = null,
+    private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
     private val onApprovalDismissed: ((approvalId: String) -> Unit)? = null,
 ) : AutoCloseable {
 
@@ -97,7 +96,7 @@ class LoopbackControlServer(
         authToken: String? = null,
         onRunWakeAcquire: (() -> Unit)? = null,
         onRunWakeRelease: (() -> Unit)? = null,
-        onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?) -> Unit)? = null,
+        onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
     ) : this(
         context = context.applicationContext, requestedPort = requestedPort, streamHub = streamHub,
         assetLoader = createCachedAssetLoader(context.applicationContext), authToken = authToken,
@@ -462,7 +461,15 @@ class LoopbackControlServer(
 
             req.method == "GET" && req.path == "/v1/events" -> {
                 sock.soTimeout = 0
-                handleSseStream(req, safeHeaders, output)
+                LoopbackEventsSseHandler.handle(
+                    req = req,
+                    headers = safeHeaders,
+                    output = output,
+                    streamHub = streamHub,
+                    running = running,
+                    loopbackHost = LOOPBACK_HOST,
+                    boundPort = boundPort,
+                )
                 return false
             }
 
@@ -530,81 +537,6 @@ class LoopbackControlServer(
 
     private fun headerValue(headers: Map<String, String>, targetName: String): String? =
         headers.entries.firstOrNull { it.key.equals(targetName, ignoreCase = true) }?.value
-
-    private fun handleSseStream(
-        req: LoopbackHttpCodec.ParsedHttpRequest,
-        headers: Map<String, String>,
-        output: OutputStream,
-    ) {
-        val afterRaw = req.query["after"]
-            ?: headers.entries.firstOrNull { it.key.equals("last-event-id", ignoreCase = true) }?.value
-        val afterSeq = afterRaw?.toLongOrNull() ?: 0L
-        val replayOnly = req.query["replayOnly"] == "1" || req.query["once"] == "1"
-
-        val headerText = buildString {
-            append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: text/event-stream; charset=utf-8\r\n")
-            append("Cache-Control: no-cache, no-transform\r\n")
-            append("Connection: keep-alive\r\n")
-            append("X-Osmat-Auth-Mode: cookie-free-bearer\r\n")
-            append("Access-Control-Allow-Origin: http://$LOOPBACK_HOST:$boundPort\r\n\r\n")
-            append(": connected after=").append(afterSeq).append("\n\n")
-        }
-        streamHub.acquireUpstream()
-        try {
-            // Decouple producer threads from slow/frozen WebView sockets via a bounded per-client queue.
-            val pendingFrames = ArrayBlockingQueue<StreamFrame>(128)
-            val unsubscribe = if (replayOnly) {
-                null
-            } else {
-                streamHub.subscribe { frame ->
-                    if (!pendingFrames.offer(frame)) {
-                        pendingFrames.poll()
-                        pendingFrames.offer(frame)
-                    }
-                }
-            }
-            try {
-                output.write(headerText.toByteArray(StandardCharsets.UTF_8))
-                val replay = streamHub.replayAfter(afterSeq)
-                var lastSentSeq = replay.effectiveAfterSeq
-                for (missed in replay.frames) {
-                    output.write(missed.sseWireBytes)
-                    if (missed.seq > lastSentSeq) lastSentSeq = missed.seq
-                }
-                output.flush()
-                if (replayOnly) return
-
-                while (running.get()) {
-                    val first = pendingFrames.poll(15, TimeUnit.SECONDS)
-                    if (first == null) {
-                        output.write(SSE_HEARTBEAT_BYTES)
-                        output.flush()
-                        continue
-                    }
-                    if (first.seq > lastSentSeq) {
-                        output.write(first.sseWireBytes)
-                        lastSentSeq = first.seq
-                    }
-                    // Drain any coalesced burst frames in a single flush.
-                    while (true) {
-                        val next = pendingFrames.poll() ?: break
-                        if (next.seq > lastSentSeq) {
-                            output.write(next.sseWireBytes)
-                            lastSentSeq = next.seq
-                        }
-                    }
-                    output.flush()
-                }
-            } catch (_: Exception) {
-                // Client closed stream
-            } finally {
-                unsubscribe?.invoke()
-            }
-        } finally {
-            streamHub.releaseUpstream()
-        }
-    }
 
     private fun handleRunSubmission(
         req: LoopbackHttpCodec.ParsedHttpRequest,
@@ -766,7 +698,6 @@ class LoopbackControlServer(
         private const val MAX_KEEPALIVE_REQUESTS = 100
         private const val KEEPALIVE_IDLE_TIMEOUT_MS = 12_000
         private const val MAX_ASSET_CACHE_BYTES = 4 * 1024 * 1024
-        private val SSE_HEARTBEAT_BYTES = ": heartbeat\n\n".toByteArray(StandardCharsets.UTF_8)
 
         private fun createCachedAssetLoader(appContext: Context): (String) -> ByteArray? {
             val lock = Any()

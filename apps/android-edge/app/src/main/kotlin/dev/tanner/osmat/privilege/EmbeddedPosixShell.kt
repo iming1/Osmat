@@ -143,10 +143,10 @@ class EmbeddedPosixShell(
         val bootstrap = termuxBootstrap
         val embeddedStatus = if (bootstrap != null && (normalizedEngine == ENGINE_EMBEDDED_TERMUX || normalizedEngine == ENGINE_POSIX)) {
             val current = bootstrap.status()
-            when {
-                current.ready || current.state == EmbeddedTermuxBootstrap.STATE_INSTALLING -> current
-                bootstrap.hasBundledArchive() -> bootstrap.ensureInstalledAsync()
-                else -> current
+            if (current.state == EmbeddedTermuxBootstrap.STATE_NOT_EXTRACTED) {
+                bootstrap.ensureInstalledAsync()
+            } else {
+                current
             }
         } else null
         if (normalizedEngine == ENGINE_EMBEDDED_TERMUX && embeddedStatus?.ready != true) {
