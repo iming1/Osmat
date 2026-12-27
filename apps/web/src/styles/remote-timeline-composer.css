@@ -212,16 +212,6 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
   display: flex; gap: var(--composer-gap); min-width: 0; min-height: var(--composer-control);
 }
 .remote-composer-input-wrapper { align-items: flex-start; }
-.composer-prompt-suggestion {
-  align-self: flex-start; max-width: 100%; min-height: 44px; padding: 8px 12px;
-  border: 1px solid var(--remote-line-strong); border-radius: 12px;
-  background: var(--remote-hover); color: var(--remote-ink);
-  font: inherit; font-size: 0.875rem; text-align: start; cursor: pointer;
-}
-.composer-prompt-suggestion span {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  overflow: hidden; overflow-wrap: anywhere;
-}
 .remote-composer-card textarea {
   display: block; field-sizing: content; flex: 1; min-width: 0; min-height: var(--composer-control); max-height: 168px;
   overflow-y: auto; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--remote-ink);

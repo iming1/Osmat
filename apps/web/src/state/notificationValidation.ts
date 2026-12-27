@@ -10,7 +10,10 @@ export type NtfyUrlValidationResult =
   | { ok: true; normalizedUrl: string }
   | { ok: false; error: 'INVALID_NTFY_URL' | 'INVALID_NTFY_URL_SCHEME' };
 
-export function validateNtfyServerUrl(raw: string): NtfyUrlValidationResult {
+export function validateNtfyServerUrl(raw: unknown): NtfyUrlValidationResult {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'INVALID_NTFY_URL' };
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: true, normalizedUrl: DEFAULT_NTFY_SERVER };

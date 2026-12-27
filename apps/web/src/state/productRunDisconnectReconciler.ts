@@ -4,7 +4,7 @@
  */
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { PersistentChatSession } from '@osmat/protocol';
-import type { ActiveStreamingRun, ConnectionRuntimeMode, PendingRuntimeApproval } from '../types/product';
+import type { ActiveStreamingRun, ConnectionRuntimeMode, LastRunOutcome, PendingRuntimeApproval } from '../types/product';
 import { setStreamingDeltaSnapshot } from './ephemeralStores';
 import { fetchProductSession, sortSessionsList } from './productApiClient';
 import {
@@ -28,6 +28,7 @@ export interface ReconcileDetachedRunParams {
   deletedSessionIdsRef: MutableRefObject<Set<string>>;
   signal: AbortSignal;
   sawTerminal: boolean;
+  sawRunError?: boolean;
   streamError?: unknown;
   processor: {
     cancelPendingDelta: () => void;
@@ -38,6 +39,7 @@ export interface ReconcileDetachedRunParams {
   runAbortRef: MutableRefObject<AbortController | null>;
   setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
   setLastRunAborted?: Dispatch<SetStateAction<boolean>>;
+  setLastRunOutcome?: Dispatch<SetStateAction<LastRunOutcome | undefined>>;
   approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotFence>;
   upsertApproval: (approval: PendingRuntimeApproval) => void;
   clearRunApproval: (runIds: string[], sessionId?: string) => void;
@@ -109,8 +111,8 @@ export async function reconcileDetachedRunDisconnect(
 ): Promise<ReconcileDetachedRunResult> {
   const {
     connectionMode, baseUrl, resolveBaseUrl, sessionId, runIds, myEpoch, runEpochRef,
-    manualAbortedRef, deletedSessionIdsRef, signal, sawTerminal, streamError,
-    processor, streamingRunRef, runAbortRef, setStreamingRun, setLastRunAborted,
+    manualAbortedRef, deletedSessionIdsRef, signal, sawTerminal, sawRunError, streamError,
+    processor, streamingRunRef, runAbortRef, setStreamingRun, setLastRunAborted, setLastRunOutcome,
     approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
   } = params;
   const isRemoteMode = connectionMode === 'server-hub' || connectionMode === 'android-standalone';
@@ -149,7 +151,17 @@ export async function reconcileDetachedRunDisconnect(
   }
 
   if (myEpoch === runEpochRef.current) {
+    const outcome: LastRunOutcome = abortedAfterProbe
+      ? 'aborted'
+      : keepActiveState
+        ? 'detached'
+        : sawRunError || streamError != null
+          ? 'error'
+          : sawTerminal
+            ? 'completed'
+            : 'detached';
     setLastRunAborted?.(abortedAfterProbe);
+    setLastRunOutcome?.(outcome);
     streamingRunRef.current = null;
     runAbortRef.current = null;
     setStreamingDeltaSnapshot(null);

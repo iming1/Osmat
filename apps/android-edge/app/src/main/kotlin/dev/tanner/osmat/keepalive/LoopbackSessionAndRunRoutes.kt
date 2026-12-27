@@ -569,6 +569,7 @@ internal class LoopbackSessionAndRunRoutes(
             wireProtocol = wireProtocol,
             modelId = modelId,
             persistModel = body["persistModel"].boolOrNull() != false,
+            supportsImageInput = body["supportsImageInput"].boolOrNull() != false,
             maxTurns = maxTurns,
             images = images,
             harnessMode = harnessMode,

@@ -27,6 +27,24 @@ internal object ShizukuDisplayInspector {
         "mFocusedApp=",
     )
 
+    internal const val NOTE_VD_TOP_UNKNOWN = "virtual_display_top_unknown"
+    internal const val NOTE_UI_DUMP_ERROR_PREFIX = "ui_dump_error:"
+    internal const val NOTE_ACTIVITY_DUMP_UNVERIFIED_PREFIX = "activity_dump_unverified:"
+
+    internal data class DisplayComponentQueryResult(
+        val components: List<Pair<String, String>>,
+        val unverifiedReason: String? = null,
+    ) {
+        val verified: Boolean get() = unverifiedReason == null && components.isNotEmpty()
+        val topComponent: Pair<String, String>? get() = components.firstOrNull()
+        val packages: Set<String> get() = components.mapTo(LinkedHashSet()) { it.first }
+        val activities: Set<String> get() = components.mapTo(LinkedHashSet()) { it.second }
+    }
+
+    fun isActivityDumpRelevantLine(line: String): Boolean =
+        DISPLAY_HEADER_REGEX.containsMatchIn(line) ||
+            RESUMED_LINE_MARKERS.any { marker -> line.contains(marker) }
+
     fun parseVisibleComponentsForDisplay(dumpsysOutput: String, targetDisplayId: Int): List<Pair<String, String>> {
         if (dumpsysOutput.isBlank() || targetDisplayId < 0) return emptyList()
         var currentDisplayId: Int? = null
@@ -86,6 +104,114 @@ internal object ShizukuDisplayInspector {
 
     fun parseTopComponentForDisplay(dumpsysOutput: String, targetDisplayId: Int): Pair<String, String>? =
         parseVisibleComponentsForDisplay(dumpsysOutput, targetDisplayId).firstOrNull()
+
+    fun inspectExecResultForDisplay(
+        res: ShizukuBinderManager.ShizukuExecResult,
+        displayId: Int,
+    ): DisplayComponentQueryResult {
+        if (!res.ok) {
+            val reason = res.binderError ?: if (res.timedOut) "timeout" else "exit_${res.exitCode}"
+            return DisplayComponentQueryResult(emptyList(), "dumpsys_failed:$reason")
+        }
+        val components = if (res.stdout.isBlank()) {
+            emptyList()
+        } else {
+            parseVisibleComponentsForDisplay(res.stdout, displayId)
+        }
+        if (res.stdoutTruncated) {
+            return DisplayComponentQueryResult(components, "dumpsys_truncated")
+        }
+        if (res.stdout.isBlank()) {
+            return DisplayComponentQueryResult(emptyList(), "dumpsys_empty")
+        }
+        if (components.isEmpty()) {
+            return DisplayComponentQueryResult(emptyList(), "no_visible_components")
+        }
+        return DisplayComponentQueryResult(components)
+    }
+
+    fun buildVirtualDisplayScreen(
+        query: DisplayComponentQueryResult,
+        displayId: Int,
+        modeLabel: String,
+        width: Int,
+        height: Int,
+        fallbackPackage: String,
+        fallbackActivity: String,
+    ): ShizukuUiTreeParser.ParsedUiScreen {
+        val topComp = query.topComponent
+        return ShizukuUiTreeParser.ParsedUiScreen(
+            packageName = topComp?.first ?: fallbackPackage,
+            activity = topComp?.second ?: fallbackActivity,
+            width = width,
+            height = height,
+            displayId = displayId,
+            mode = modeLabel,
+            elements = emptyList(),
+            totalElements = 0,
+            uiTreeNote = if (query.verified) "virtual_display_visual_only" else NOTE_VD_TOP_UNKNOWN,
+            allRawPackages = query.packages,
+            allRawActivities = query.activities,
+        )
+    }
+
+    fun buildMainDisplayScreen(
+        query: DisplayComponentQueryResult,
+        dump: ShizukuBinderManager.ShizukuXmlDumpResult,
+        modeLabel: String,
+        width: Int,
+        height: Int,
+    ): ShizukuUiTreeParser.ParsedUiScreen {
+        val topComp = query.topComponent
+        if (!dump.ok) {
+            return ShizukuUiTreeParser.ParsedUiScreen(
+                packageName = topComp?.first.orEmpty(),
+                activity = topComp?.second.orEmpty(),
+                width = width,
+                height = height,
+                displayId = 0,
+                mode = modeLabel,
+                elements = emptyList(),
+                totalElements = 0,
+                uiTreeNote = "$NOTE_UI_DUMP_ERROR_PREFIX${dump.error ?: "unknown"}",
+                allRawPackages = query.packages,
+                allRawActivities = query.activities,
+            )
+        }
+        val parsed = ShizukuUiTreeParser.parse(
+            xml = dump.xml,
+            width = width,
+            height = height,
+            displayId = 0,
+            mode = modeLabel,
+            fallbackPackage = topComp?.first.orEmpty(),
+            fallbackActivity = topComp?.second.orEmpty(),
+        )
+        val unverifiedNote = if (!query.verified) {
+            "$NOTE_ACTIVITY_DUMP_UNVERIFIED_PREFIX${query.unverifiedReason ?: "unknown"}"
+        } else {
+            parsed.uiTreeNote
+        }
+        return parsed.copy(
+            activity = topComp?.second ?: parsed.activity,
+            uiTreeNote = unverifiedNote,
+            allRawPackages = parsed.allRawPackages + query.packages,
+            allRawActivities = parsed.allRawActivities + query.activities,
+        )
+    }
+
+    fun isUnverifiedMainDisplaySurface(displayId: Int, uiTreeNote: String?): Boolean =
+        displayId == 0 && (
+            uiTreeNote?.startsWith(NOTE_UI_DUMP_ERROR_PREFIX) == true ||
+                uiTreeNote?.startsWith(NOTE_ACTIVITY_DUMP_UNVERIFIED_PREFIX) == true
+            )
+
+    fun unverifiedMainDisplayDetail(uiTreeNote: String?, contextLabel: String): String =
+        if (uiTreeNote?.startsWith(NOTE_ACTIVITY_DUMP_UNVERIFIED_PREFIX) == true) {
+            "Main display activity inspection failed $contextLabel ($uiTreeNote); refusing unverified surface."
+        } else {
+            "Main display UI tree dump failed $contextLabel ($uiTreeNote); refusing unverified surface."
+        }
 }
 
 internal class BinderStepBackend(

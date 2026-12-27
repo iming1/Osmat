@@ -603,6 +603,139 @@ class LoopbackRecoveryFallbackTest {
         )
     }
 
+    @Test
+    fun postRestartDecisionSelectsHotSyncReloadOrFallback() {
+        // Same port + healthy loopback URL + non-blank token -> hot-sync token without reload
+        val hotSync = WebViewRecoveryHelper.resolvePostRestartDecision(
+            restartedPort = 4391,
+            loopbackToken = "  tok_same_port  ",
+            loadedLoopbackPort = 4391,
+            currentUrl = "http://127.0.0.1:4391/index.html?osmat_token=old",
+        )
+        assertEquals(WebViewRecoveryHelper.PostRestartAction.HOT_SYNC_TOKEN, hotSync.action)
+        assertEquals(4391, hotSync.target?.port)
+        assertEquals("tok_same_port", hotSync.target?.token)
+
+        // Ephemeral port change -> reload onto new authenticated loopback origin
+        val ephemeralReload = WebViewRecoveryHelper.resolvePostRestartDecision(
+            restartedPort = 45123,
+            loopbackToken = "tok_ephemeral",
+            loadedLoopbackPort = 4391,
+            currentUrl = "http://127.0.0.1:4391/index.html",
+        )
+        assertEquals(WebViewRecoveryHelper.PostRestartAction.RELOAD_LOOPBACK, ephemeralReload.action)
+        assertEquals(45123, ephemeralReload.target?.port)
+        assertEquals("tok_ephemeral", ephemeralReload.target?.token)
+
+        // Same port but currently on fallback/unhealthy URL -> reload onto live loopback
+        val fallbackReload = WebViewRecoveryHelper.resolvePostRestartDecision(
+            restartedPort = 4391,
+            loopbackToken = "tok_recover",
+            loadedLoopbackPort = 4391,
+            currentUrl = WebViewRecoveryHelper.FALLBACK_BASE_URL,
+        )
+        assertEquals(WebViewRecoveryHelper.PostRestartAction.RELOAD_LOOPBACK, fallbackReload.action)
+        assertEquals(4391, fallbackReload.target?.port)
+
+        // Failed restart (port <= 0) or blank token -> render asset fallback
+        val failedRestart = WebViewRecoveryHelper.resolvePostRestartDecision(
+            restartedPort = 0,
+            loopbackToken = "tok_recover",
+            loadedLoopbackPort = 4391,
+            currentUrl = "http://127.0.0.1:4391/index.html",
+        )
+        assertEquals(WebViewRecoveryHelper.PostRestartAction.LOAD_FALLBACK, failedRestart.action)
+        assertNull(failedRestart.target)
+
+        val blankToken = WebViewRecoveryHelper.resolvePostRestartDecision(
+            restartedPort = 4391,
+            loopbackToken = "   ",
+            loadedLoopbackPort = 4391,
+            currentUrl = "http://127.0.0.1:4391/index.html",
+        )
+        assertEquals(WebViewRecoveryHelper.PostRestartAction.LOAD_FALLBACK, blankToken.action)
+        assertNull(blankToken.target)
+    }
+
+    @Test
+    fun loopbackRestartCoordinatorDeduplicatesInFlightRestartsAndGuardsInactiveHost() {
+        val coordinator = WebViewRecoveryHelper.LoopbackRestartCoordinator()
+        val starts = AtomicInteger(0)
+        var pendingCompletion: ((Int) -> Unit)? = null
+        val syncedTokens = mutableListOf<String>()
+        val reloadedPorts = mutableListOf<Int>()
+        val fallbackCount = AtomicInteger(0)
+
+        // First trigger starts async restart; concurrent trigger while in-flight is deduplicated
+        val firstStarted = coordinator.restartIfIdle(
+            startAsync = { done ->
+                starts.incrementAndGet()
+                pendingCompletion = done
+            },
+            isActive = { true },
+            resolveDecision = { port ->
+                WebViewRecoveryHelper.resolvePostRestartDecision(
+                    restartedPort = port,
+                    loopbackToken = "tok_hot",
+                    loadedLoopbackPort = 4391,
+                    currentUrl = "http://127.0.0.1:4391/index.html",
+                )
+            },
+            dispatchOnUi = { it() },
+            onHotSync = { syncedTokens.add(it.token) },
+            onReload = { reloadedPorts.add(it.port) },
+            onFallback = { fallbackCount.incrementAndGet() },
+        )
+        assertTrue(firstStarted)
+        assertTrue(coordinator.isRestartInFlight)
+
+        val duplicateStarted = coordinator.restartIfIdle(
+            startAsync = { starts.incrementAndGet() },
+            isActive = { true },
+            resolveDecision = { WebViewRecoveryHelper.PostRestartDecision(WebViewRecoveryHelper.PostRestartAction.LOAD_FALLBACK) },
+            dispatchOnUi = { it() },
+            onHotSync = {},
+            onReload = {},
+            onFallback = { fallbackCount.incrementAndGet() },
+        )
+        assertFalse("Concurrent restart while in-flight must be ignored", duplicateStarted)
+        assertEquals(1, starts.get())
+
+        // Complete first restart on same port -> releases guard and hot-syncs token
+        pendingCompletion!!.invoke(4391)
+        assertFalse(coordinator.isRestartInFlight)
+        assertEquals(listOf("tok_hot"), syncedTokens)
+        assertTrue(reloadedPorts.isEmpty())
+        assertEquals(0, fallbackCount.get())
+
+        // Subsequent restart after completion is allowed; inactive/stale WebView suppresses UI dispatch
+        val secondStarted = coordinator.restartIfIdle(
+            startAsync = { done ->
+                starts.incrementAndGet()
+                done(45123)
+            },
+            isActive = { false },
+            resolveDecision = { port ->
+                WebViewRecoveryHelper.resolvePostRestartDecision(
+                    restartedPort = port,
+                    loopbackToken = "tok_stale",
+                    loadedLoopbackPort = 4391,
+                    currentUrl = "http://127.0.0.1:4391/index.html",
+                )
+            },
+            dispatchOnUi = { it() },
+            onHotSync = { syncedTokens.add(it.token) },
+            onReload = { reloadedPorts.add(it.port) },
+            onFallback = { fallbackCount.incrementAndGet() },
+        )
+        assertTrue(secondStarted)
+        assertFalse(coordinator.isRestartInFlight)
+        assertEquals(2, starts.get())
+        assertEquals(listOf("tok_hot"), syncedTokens)
+        assertTrue(reloadedPorts.isEmpty())
+        assertEquals(0, fallbackCount.get())
+    }
+
     private fun fetchHealthStatus(port: Int): Int {
         Socket(LoopbackControlServer.LOOPBACK_HOST, port).use { socket ->
             socket.soTimeout = 3_000
