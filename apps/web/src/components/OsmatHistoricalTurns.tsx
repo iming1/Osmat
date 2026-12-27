@@ -68,6 +68,7 @@ export interface OsmatHistoricalTurnsProps {
   onOpenModelSettings?: () => void;
   onSwitchBranch?: (leafId: string, forkEntryId?: string, targetEntryId?: string) => void;
   onBranchEntry?: (entryId: string) => void;
+  onRestoreEntry?: (entryId: string) => void;
   onStartEditEntry?: (entryId: string, content: string) => void;
   onUserRetryEntry?: (entryId: string, content: string) => void;
   onAssistantRegenerateEntry?: (entryId: string) => void;
@@ -106,6 +107,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
   onOpenModelSettings,
   onSwitchBranch,
   onBranchEntry,
+  onRestoreEntry,
   onStartEditEntry,
   onUserRetryEntry,
   onAssistantRegenerateEntry,
@@ -238,6 +240,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
               onSwitchBranch={onSwitchBranch}
               onEditResend={onStartEditEntry}
               onBranchEntry={onBranchEntry}
+              onRestoreEntry={onRestoreEntry}
               onRetryEntry={text.trim() ? onUserRetryEntry : undefined}
             />
           ) : null}
@@ -364,6 +367,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
                 branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
                 onSwitchBranch={onSwitchBranch}
                 onBranchEntry={onBranchEntry}
+                onRestoreEntry={onRestoreEntry}
                 onRetryEntry={onAssistantRegenerateEntry}
                 retryModels={models}
                 onRetryWithModel={onAssistantRegenerateWithModel}

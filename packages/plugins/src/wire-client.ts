@@ -34,10 +34,15 @@ import {
   resolveModelListUrl,
   resolveThinkingBudgetTokens,
   resolveWireUserText,
+  selectOpenAiReasoningDetailsForReplay,
   supportsAnthropicExtendedThinking,
   supportsOpenAiReasoningContentField,
   toAnthropicImageBlocks,
 } from './wire-protocol-helpers.js';
+import {
+  buildWireRequestHeaders as buildWireHeadersBase,
+  resolveWireResponseRoute,
+} from './wire-headers.js';
 import {
   describeFetchError,
   type FetchErrorInfo,
@@ -57,7 +62,6 @@ import {
  */
 
 const DEFAULT_ENDPOINT_BASE = 'http://127.0.0.1:3425';
-const DEFAULT_CALLER_KEY = 'magpie-osmat';
 const OSMAT_WIRE_USER_AGENT = 'osmat/2.11.7';
 const RETRYABLE_WIRE_STATUS = new Set([429, 502, 503, 504, 520, 522, 524, 529]);
 const WIRE_MAX_RETRIES = 2;
@@ -94,35 +98,10 @@ export function resolveWireEndpointUrl(endpointBase: string, protocol: WireProto
 
 export { resolveModelListUrl };
 
-export function buildWireRequestHeaders(params: {
-  apiKey: string;
-  sessionId: string;
-  protocol: WireProtocol;
-  extraHeaders?: Record<string, string>;
-}): Record<string, string> {
-  const key = params.apiKey || DEFAULT_CALLER_KEY;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-    'Accept-Encoding': 'identity',
-    'User-Agent': OSMAT_WIRE_USER_AGENT,
-    'X-Magpie-Session': params.sessionId,
-  };
-  if (params.protocol === 'gemini-generate-content') {
-    headers['x-goog-api-key'] = key;
-  } else {
-    headers.Authorization = `Bearer ${key}`;
-  }
-  if (params.protocol === 'anthropic-messages') {
-    headers['anthropic-version'] = '2023-06-01';
-    headers['x-api-key'] = key;
-  }
-  if (params.extraHeaders) {
-    for (const [k, v] of Object.entries(params.extraHeaders)) {
-      if (v) headers[k] = v;
-    }
-  }
-  return headers;
+export function buildWireRequestHeaders(
+  params: Omit<Parameters<typeof buildWireHeadersBase>[0], 'userAgent'>,
+): Record<string, string> {
+  return buildWireHeadersBase({ ...params, userAgent: OSMAT_WIRE_USER_AGENT });
 }
 
 function toAnthropicBlocks(content: string | Array<Record<string, unknown>>): Array<Record<string, unknown>> {
@@ -435,10 +414,16 @@ export function buildOpenAiCompletionsBody(request: WireTurnRequest): Record<str
             ?.map((tb) => (tb.type === 'thinking' ? tb.thinking : ''))
             .filter(Boolean)
             .join('') ?? '');
+        const reasoningDetails = selectOpenAiReasoningDetailsForReplay(
+          msg.thinkingBlocks,
+          request.endpointBase,
+          DEFAULT_ENDPOINT_BASE,
+        );
         messages.push({
           role: 'assistant',
           content: msg.content || null,
           ...(emitReasoningContent && (reasoningContent || requireReasoningContent) ? { reasoning_content: reasoningContent } : {}),
+          ...(reasoningDetails ? { reasoning_details: reasoningDetails } : {}),
           tool_calls: msg.toolCalls.map((tc) => ({
             id: tc.id,
             type: 'function',
@@ -562,16 +547,10 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
           ? 'gemini-generate-content'
           : request.model.preferredWireApi);
   const url = resolveWireEndpointUrl(request.endpointBase, protocol, request.model.id);
-  const headers = buildWireRequestHeaders({
-    apiKey: request.apiKey,
-    sessionId: request.sessionId,
-    protocol,
-    extraHeaders: request.extraHeaders,
-  });
   const body = buildWireRequestBody(request, protocol);
   const bodyJson = JSON.stringify(body);
   const fetchFn = request.fetchImpl ?? fetch;
-  const secretsToRedact = collectWireSecretsToRedact(request.apiKey, request.extraHeaders);
+  let secretsToRedact = collectWireSecretsToRedact(request.apiKey, request.extraHeaders);
 
   const startedAt = nowMs();
   let firstDeltaMs: number | undefined;
@@ -594,6 +573,16 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
           errorMessage: msg,
         });
       }
+
+      const headers = buildWireRequestHeaders({
+        apiKey: request.apiKey,
+        sessionId: request.sessionId,
+        protocol,
+        endpointBase: request.endpointBase,
+        extraHeaders: request.extraHeaders,
+        gatewayAdapter: request.gatewayAdapter,
+      });
+      secretsToRedact = collectWireSecretsToRedact(request.apiKey, headers);
 
       const headerCtrl = new AbortController();
       const headerTimer = setTimeout(() => {
@@ -618,8 +607,13 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         clearTimeout(headerTimer);
       }
 
-      headerModel = res.headers.get('x-magpie-model') || res.headers.get('x-model');
-      resolvedProvider = res.headers.get('x-magpie-provider') || request.model.provider;
+      const route = resolveWireResponseRoute(
+        res.headers,
+        request.model.provider,
+        request.gatewayAdapter,
+      );
+      headerModel = route.headerModel;
+      resolvedProvider = route.resolvedProvider;
 
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel().catch(() => undefined);
@@ -695,6 +689,7 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         onEvent: request.onEvent,
         tools: request.tools,
         onPartialOutcome: (live: ProtocolParseOutcome) => { partialOutcome = live; },
+        endpointBase: request.endpointBase,
       };
       const outcome =
         protocol === 'anthropic-messages'

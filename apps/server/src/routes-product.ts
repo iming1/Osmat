@@ -23,6 +23,7 @@ import { handleAutomationRoute, type AutomationServices } from './routes-automat
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
@@ -56,6 +57,7 @@ import {
   sendJson,
 } from './routes-v2.js';
 import { handleSkillSourcesRoute } from './routes-skill-sources.js';
+import { handleTurnRestoreRoute } from './turn-restore.js';
 import type { OsmatHubStore } from './store.js';
 import type { RegisteredWorkspaceBrowser } from './workspace-browser.js';
 import { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -173,7 +175,7 @@ export async function handleOsmatProductRoute(
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
         skipEnvFallback: !allowFallbackMagpie,
-        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
+        gatewayAdapter: resolveGatewayAdapter(options.magpiePlugin, effectiveMagpieUrl, options.magpieLifecycle),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),
@@ -519,21 +521,26 @@ export async function handleOsmatProductRoute(
       const activeBranchOnly = reqUrl.searchParams.get('branch') === 'active';
       const limitParam = reqUrl.searchParams.get('limit');
       const offsetParam = reqUrl.searchParams.get('offset');
-      if (limitParam !== null) {
-        const limit = Number.parseInt(limitParam, 10) || 100;
-        const offset = Number.parseInt(offsetParam ?? '0', 10) || 0;
-        const page = productStore.getSessionPage(sid, { offset, limit, activeBranchOnly });
-        if (!page) sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
-        else sendJson(res, 200, { ok: true, session: page.session, totalEntries: page.totalEntries, offset, limit });
-        return true;
-      }
       const sRev = productStore.getSessionRevision(sid);
       if (sRev === undefined) {
         sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
         return true;
       }
-      const cacheKey = activeBranchOnly ? `sess:${sid}:active` : `sess:${sid}`;
       const { cache, bootNonce } = getProductResponseCache(productStore);
+      if (limitParam !== null) {
+        const limitRaw = Number.parseInt(limitParam, 10);
+        const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 100;
+        const offsetRaw = Number.parseInt(offsetParam ?? '0', 10);
+        const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
+        const cacheKey = `sess:${sid}:${activeBranchOnly ? 'active' : 'all'}:p:${offset}:${limit}`;
+        const etag = `W/"${activeBranchOnly ? 'sipa' : 'sip'}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}-${offset}-${limit}"`;
+        cache.send(req, res, cacheKey, etag, () => {
+          const page = productStore.getSessionPage(sid, { offset, limit, activeBranchOnly })!;
+          return { ok: true, session: page.session, totalEntries: page.totalEntries, offset, limit };
+        });
+        return true;
+      }
+      const cacheKey = activeBranchOnly ? `sess:${sid}:active` : `sess:${sid}`;
       const etag = `W/"${activeBranchOnly ? 'sia' : 'si'}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}"`;
       cache.send(req, res, cacheKey, etag, () => {
         const session = productStore.getSession(sid)!;
@@ -588,10 +595,21 @@ export async function handleOsmatProductRoute(
       options.sessionCwds.delete(sid);
       const { cache: respCache } = getProductResponseCache(productStore);
       respCache.delete(`sess:${sid}`);
-      respCache.delete(`sess:${sid}:active`);
+      respCache.deletePrefix(`sess:${sid}:`);
       sendJson(res, 200, { ok: true, deleted, sessionId: sid });
       return true;
     }
+  }
+
+  const turnRestoreMatch = method === 'POST' ? /^\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/restore$/.exec(pathname) : null;
+  if (turnRestoreMatch) {
+    const sid = decodeURIComponent(turnRestoreMatch[1]!);
+    const turnId = decodeURIComponent(turnRestoreMatch[2]!);
+    return handleTurnRestoreRoute(req, res, sid, turnId, store, options, (id) => {
+      const { cache: respCache } = getProductResponseCache(productStore);
+      respCache.delete(`sess:${id}`);
+      respCache.delete(`sess:${id}:active`);
+    });
   }
 
   if (method === 'GET' && pathname === '/v1/checkpoints') {

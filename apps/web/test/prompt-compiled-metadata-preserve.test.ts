@@ -249,7 +249,7 @@ describe('productRunStreamProcessor — prompt_compiled metadata preservation & 
     expect(afterRun2?.registeredTools).toBeUndefined();
     expect(afterRun2?.deferredToolNames).toBeUndefined();
 
-    // Even a subsequent run in the SAME session (run-a-2) must not blindly inherit run-a-1's catalog.
+    // A subsequent run in the SAME session (run-a-2) preserves catalog metadata when scopeKey and stablePrefixHash match.
     const runPrevSameSession = store.startRunProcessor({
       session: makeSession('sess-desktop'),
       runId: 'run-a-prev',
@@ -262,7 +262,7 @@ describe('productRunStreamProcessor — prompt_compiled metadata preservation & 
         stablePrefixHash: 'hash-catalog-a',
         activeToolNames: ['read_file'],
         registeredTools: catalogA,
-        deferredToolNames: ['desktop_inspect'],
+        deferredToolNames: ['desktop_inspect', 'local_mcp'],
       }),
     });
     expect(store.getCompiledPrompt()?.registeredTools).toEqual(catalogA);
@@ -274,14 +274,66 @@ describe('productRunStreamProcessor — prompt_compiled metadata preservation & 
     });
     const run3Lean = makeBasePrompt({
       stablePrefixHash: 'hash-catalog-a',
-      activeToolNames: ['read_file'],
+      activeToolNames: ['read_file', 'local_mcp'],
     });
     run3.handleEvent({
       type: 'prompt_compiled',
       runId: 'run-a-2',
       prompt: run3Lean,
     });
-    expect(store.getCompiledPrompt()).toBe(run3Lean);
+    expect(store.getCompiledPrompt()?.registeredTools).toEqual(catalogA);
+    expect(store.getCompiledPrompt()?.deferredToolNames).toEqual(['desktop_inspect']);
+
+    // If stablePrefixHash changes on Turn 3, stale metadata from Turn 2 must be dropped.
+    const run4 = store.startRunProcessor({
+      session: makeSession('sess-desktop'),
+      runId: 'run-a-3',
+      scope: scopeA,
+    });
+    const run4PrefixChanged = makeBasePrompt({
+      stablePrefixHash: 'hash-catalog-a-v2',
+      activeToolNames: ['read_file'],
+    });
+    run4.handleEvent({
+      type: 'prompt_compiled',
+      runId: 'run-a-3',
+      prompt: run4PrefixChanged,
+    });
+    expect(store.getCompiledPrompt()).toBe(run4PrefixChanged);
+    expect(store.getCompiledPrompt()?.registeredTools).toBeUndefined();
+    expect(store.getCompiledPrompt()?.deferredToolNames).toBeUndefined();
+
+    // If scopeKey changes on a subsequent run in the same session, metadata must also be dropped.
+    const run5Seed = store.startRunProcessor({
+      session: makeSession('sess-desktop'),
+      runId: 'run-a-4',
+      scope: scopeA,
+    });
+    run5Seed.handleEvent({
+      type: 'prompt_compiled',
+      runId: 'run-a-4',
+      prompt: makeBasePrompt({
+        stablePrefixHash: 'hash-catalog-a',
+        activeToolNames: ['read_file'],
+        registeredTools: catalogA,
+        deferredToolNames: ['desktop_inspect'],
+      }),
+    });
+    const run5ScopeChanged = store.startRunProcessor({
+      session: makeSession('sess-desktop', { harnessMode: 'omo-guarded' }),
+      runId: 'run-a-5',
+      scope: { ...scopeA, harnessMode: 'omo-guarded', strengthProfile: 'weak-omo' },
+    });
+    const run5Lean = makeBasePrompt({
+      stablePrefixHash: 'hash-catalog-a',
+      activeToolNames: ['read_file'],
+    });
+    run5ScopeChanged.handleEvent({
+      type: 'prompt_compiled',
+      runId: 'run-a-5',
+      prompt: run5Lean,
+    });
+    expect(store.getCompiledPrompt()).toBe(run5Lean);
     expect(store.getCompiledPrompt()?.registeredTools).toBeUndefined();
     expect(store.getCompiledPrompt()?.deferredToolNames).toBeUndefined();
   });

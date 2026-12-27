@@ -29,6 +29,7 @@ import {
 } from '../lib/magpieStageHelpers';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
+import { isEditableShortcutTarget } from '../utils/globalShortcutGuard';
 import { useAbortableProbe } from '../utils/useAbortableProbe';
 import {
   IconAlertFence,
@@ -42,6 +43,7 @@ import { MagpieMcpServerList } from './MagpieMcpServerList';
 import { MagpiePluginSheet } from './MagpiePluginSheet';
 import { MagpieStageQuotasTab, MagpieStageUsageTab } from './MagpieStageTabs';
 import { ModelVendorIcon } from './ModelVendorIcon';
+import { hasActiveOverlayBack } from './Primitives';
 
 export interface MagpieStageProps {
   store: OsmatProductStore;
@@ -81,10 +83,9 @@ export function MagpieStage({
   const {
     telemetryVersion,
     canRefresh,
-    hasHealthySnapshot,
     errorMessage,
+    healthStatus,
     isConnected,
-    hasErrorState,
     unreadCards,
     activeQuotaCards,
     issueCards,
@@ -106,6 +107,7 @@ export function MagpieStage({
     [
       config,
       dashboard,
+      magpiePlugin.statusline,
       loadingDashboard,
       win,
       magpiePlugin.telemetryVersion,
@@ -191,6 +193,23 @@ export function MagpieStage({
     });
   };
 
+  const onBackToChatRef = useRef(onBackToChat);
+  onBackToChatRef.current = onBackToChat;
+
+  useEffect(() => {
+    if (!visible || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (isEditableShortcutTarget(e.target)) return;
+      if (typeof document !== 'undefined' && isEditableShortcutTarget(document.activeElement)) return;
+      if (hasActiveOverlayBack()) return;
+      e.preventDefault();
+      onBackToChatRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener?.('keydown', onKeyDown);
+  }, [visible]);
+
   const handleStageTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
     const nextIdx = resolveRovingTabIndex(e.key, idx, stageTabs.length);
     if (nextIdx === null) return;
@@ -226,18 +245,22 @@ export function MagpieStage({
                     <h2 id="osmat-stage-heading" tabIndex={-1}>
                       {isEn ? 'Magpie Cloud Gateway' : 'Magpie 网关控制台'}
                     </h2>
-                    <span className={`pill ${isConnected ? 'pill-ok' : config.enabled ? 'pill-warn' : 'pill-muted'}`}>
+                    <span className={`pill ${isConnected ? 'pill-ok' : healthStatus === 'disabled' ? 'pill-muted' : 'pill-warn'}`}>
                       <span className={`remote-status-dot ${isConnected ? 'online' : ''}`} />
                       <span>
-                        {!config.enabled
+                        {healthStatus === 'disabled'
                           ? (isEn ? 'Disabled' : '未启用')
-                          : !canRefresh
+                          : healthStatus === 'unconfigured'
                             ? m.mpUnconfiguredStatus
-                            : isConnected
+                            : healthStatus === 'connected'
                               ? (isEn ? 'Connected' : '已连通')
-                              : hasErrorState
-                                ? (hasHealthySnapshot ? m.mpStaleData : m.mpSyncFailed)
-                                : (isEn ? 'Pending sync' : '待同步')}
+                              : healthStatus === 'degraded'
+                                ? m.mpDegradedStatus
+                                : healthStatus === 'stale'
+                                  ? m.mpStaleData
+                                  : healthStatus === 'sync_failed'
+                                    ? m.mpSyncFailed
+                                    : (isEn ? 'Pending sync' : '待同步')}
                       </span>
                     </span>
                     {dashboard?.hello?.version ? (
@@ -517,7 +540,7 @@ export function MagpieStage({
             <div className="mp-pane">
               <div className="mp-card">
                 <div className="mp-card-head">
-                  <strong>{m.mpAvailableModelsTitle(canRefresh && !modelsError ? displayModels.length : '--')}</strong>
+                  <strong>{m.mpAvailableModelsTitle(canRefresh && !modelsError && !loadingModels ? displayModels.length : '--')}</strong>
                   <div className="mp-model-search">
                     <IconSearch size={13} />
                     <input

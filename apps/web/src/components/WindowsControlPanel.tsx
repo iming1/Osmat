@@ -4,6 +4,7 @@ import { useI18n, type OsmatMessageBundle } from '../i18n/messages';
 import { probeDesktopControl } from '../utils/desktopDriverClient';
 import { invokeTauriCommand, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { IconRefresh } from './Icons';
+import { createBoundedAbort, raceWithAbortSignal, RUNNER_ACTION_TIMEOUT_MS } from './runnerSidecarHelpers';
 
 type CliState = 'absent' | 'ready' | 'disabled' | 'external' | 'outdated' | 'incomplete';
 type ControlBusyAction = 'probe' | 'enable' | 'repair' | 'remove' | null;
@@ -53,20 +54,29 @@ export function WindowsControlPanel({ target }: {
   const busy = busyAction !== null;
   const mountedRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
+  const manageSeqRef = useRef(0);
 
   async function manage(action: 'status' | 'enable' | 'repair' | 'remove', signal?: AbortSignal) {
+    const seq = ++manageSeqRef.current;
+    const bound = createBoundedAbort(RUNNER_ACTION_TIMEOUT_MS, signal);
     try {
       setError('');
-      const nextCli = await invokeTauriCommand<CliState>('osmat_codex_control', { action });
-      if (!mountedRef.current || signal?.aborted) return;
+      const nextCli = await raceWithAbortSignal(
+        invokeTauriCommand<CliState>('osmat_codex_control', { action }),
+        bound.ctrl.signal,
+      );
+      if (!mountedRef.current || bound.ctrl.signal.aborted || seq !== manageSeqRef.current) return;
       setCli(nextCli);
       if (action !== 'status') {
         setReport(undefined);
         setChanged(true);
       }
     } catch (err) {
-      if (!mountedRef.current || signal?.aborted) return;
-      setError(String(err));
+      if (!mountedRef.current || seq !== manageSeqRef.current) return;
+      if (bound.ctrl.signal.aborted && !bound.isTimedOut()) return;
+      setError(bound.isTimedOut() ? (isEn ? 'Control command timed out. Please retry.' : '控制命令超时，请稍后重试') : String(err));
+    } finally {
+      bound.cleanup();
     }
   }
 
@@ -77,6 +87,7 @@ export function WindowsControlPanel({ target }: {
     if (native) void manage('status', ctrl.signal);
     return () => {
       mountedRef.current = false;
+      manageSeqRef.current += 1;
       ctrl.abort();
     };
   }, [native]);

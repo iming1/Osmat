@@ -423,7 +423,11 @@ export function DeviceDetailSheet({
             <span className="dev-detail-sec-label">{isEn ? 'System & Version' : '系统与版本'}</span>
             <div className="dev-sys-list">
               <div className="dev-sys-row">
-                <strong>{activeSnapshot?.version.component === 'agenthub-runner' ? 'osmat-runner 版本' : 'Osmat 版本'}</strong>
+                <strong>
+                  {activeSnapshot?.version.component === 'agenthub-runner'
+                    ? (isEn ? 'osmat-runner version' : 'osmat-runner 版本')
+                    : (isEn ? 'Osmat version' : 'Osmat 版本')}
+                </strong>
                 <span className="dev-sys-val">
                   {activeSnapshot?.version.upToDate === true ? (
                     <span className="dev-sys-ok-icon" aria-hidden="true"><IconCheck size={14} /></span>

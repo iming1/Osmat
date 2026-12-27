@@ -1,5 +1,7 @@
 export * from './http-resilience.js';
+export * from './model-catalog.js';
 export * from './magpie-plugin.js';
+export * from './model-discovery-pipeline.js';
 export {
   normalizeBucketList,
   normalizeConcurrencyPayload,
@@ -28,4 +30,5 @@ export {
   normalizeWireEndpointBase,
   resolveThinkingBudgetTokens,
 } from './wire-protocol-helpers.js';
+export { resolveWireResponseRoute } from './wire-headers.js';
 export * from './wire-client.js';

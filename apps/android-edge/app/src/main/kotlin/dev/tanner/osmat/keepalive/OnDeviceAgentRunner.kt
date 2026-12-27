@@ -13,7 +13,6 @@ import dev.tanner.osmat.security.PcSessionContextSupport
 import dev.tanner.osmat.security.PcSessionContextSupport.AgentHubAccountScope
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionAppendResult
-import dev.tanner.osmat.security.SessionTruncateResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,7 +49,13 @@ class OnDeviceAgentRunner(
     runsActive: () -> Boolean = { false },
 ) {
 
-    internal val dreams = AndroidDreams(configStore, wireClient, posixShell.workspaceRoot, runsActive, ::resolveMagpieHeadersAndMcp)
+    internal val dreams = AndroidDreams(
+        configStore,
+        wireClient,
+        posixShell.workspaceRoot,
+        runsActive,
+        headers = { url, hdrs -> resolveMagpieHeadersAndMcp(url, hdrs) },
+    )
 
     data class AgentRunParams(
         val runId: String,
@@ -140,9 +145,7 @@ class OnDeviceAgentRunner(
             resolvedModel,
         )
         val boundedTurns = params.maxTurns.coerceIn(1, MAX_ALLOWED_TURNS)
-        val resolvedMode = when (params.harnessMode.trim().lowercase()) {
-            "omo-guarded" -> "omo-guarded"; "omo-dag" -> "omo-dag"; else -> "pi-sovereign"
-        }
+        val resolvedMode = OnDeviceToolCatalog.resolveHarnessMode(params.harnessMode)
 
         val emit: (String, JsonObject) -> Unit = { event, payloadObj ->
             val serialized = payloadObj.toString()
@@ -174,19 +177,9 @@ class OnDeviceAgentRunner(
         if (configStore.getSessionEpoch(params.sessionId) != sessionEpoch) {
             throw CancellationException("Session mutated before run started.")
         }
-        if (!params.truncateBeforeEntryId.isNullOrBlank()) {
-            val trunc = runCatching {
-                configStore.truncateSessionWithEpoch(
-                    sessionId = params.sessionId,
-                    beforeEntryId = params.truncateBeforeEntryId,
-                    expectedEpoch = sessionEpoch,
-                )
-            }.getOrNull()
-            when (trunc) {
-                is SessionTruncateResult.Truncated -> sessionEpoch = trunc.newEpoch
-                is SessionTruncateResult.Fenced -> throw CancellationException("Session mutated before run started.")
-                is SessionTruncateResult.NotFound, null -> Unit
-            }
+        when (val trunc = OnDeviceAgentHelpers.truncateSessionBeforeRun(configStore, params, resolvedModel, sessionEpoch, emit)) {
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Proceed -> sessionEpoch = trunc.sessionEpoch
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Failed -> return@withContext trunc.summary
         }
 
         val existingSession = configStore.getSession(params.sessionId)
@@ -325,14 +318,20 @@ class OnDeviceAgentRunner(
             return@withContext AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, 0, reply, currentTodos)
         }
         val mpExtraHeaders = LinkedHashMap<String, String>()
-        val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders)
-        val dovetEnabled = dovetClient?.getConfig()?.let { it.enabled && it.enableAgentTools } == true
-        val contextTools = OnDeviceContextTools(
-            OnDeviceAgentHelpers.buildToolSpecs(enabledMcpServers, dovetEnabled) + (crossDeviceBridge?.buildPcControlToolSpecs() ?: emptyList()),
-            minimal = resolvedMode == "pi-sovereign", keepRecentTurns = params.keepRecentTurns,
+        val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders, params.sessionId)
+        val registeredTools = OnDeviceToolCatalog.buildRegisteredToolSpecs(
+            configStore = configStore,
+            magpieClient = magpieClient,
+            dovetClient = dovetClient,
+            crossDeviceBridge = crossDeviceBridge,
+            enabledMagpieMcpServersOverride = enabledMcpServers,
         )
-        contextTools.restoreTools(
-            sessionContext(existingSession?.messages.orEmpty(), activeAccount = activeAgentHubAccount()).tools,
+        val contextTools = OnDeviceToolCatalog.buildContextTools(
+            registeredTools = registeredTools,
+            harnessMode = resolvedMode,
+            keepRecentTurns = params.keepRecentTurns,
+            sessionMessages = existingSession?.messages.orEmpty(),
+            activeAccount = activeAgentHubAccount(),
         )
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4
@@ -345,25 +344,27 @@ class OnDeviceAgentRunner(
         var latestUserPrompt = params.prompt
         var completedTurns = 0
         var endedOnToolExecution = false
-        var totalInputTokens: Int? = null; var totalOutputTokens: Int? = null
-        var totalCacheReadTokens: Int? = null; var totalCacheWriteTokens: Int? = null
-        var totalCacheInputTokens: Int? = null; var totalInputPromptTokens: Int? = null
-        var lastTurnUsage: PhoneDirectWireClient.AgentTokenUsage? = null
+        val usageAcc = OnDeviceAgentEventSupport.RunUsageAccumulator()
         var lastCallSig: String? = null
         var consecutiveRepeats = 0
         var boulderNudgeSent = false
         var steerSeq = 0
         var assistantSegmentSeq = 0
 
-        fun addOpt(acc: Int?, delta: Int?): Int? = when {
-            delta == null -> acc
-            acc == null -> delta
-            else -> acc + delta
+        fun emitLoopRunError(turn: Int, code: String, message: String, aborted: Boolean = false) {
+            val includeUsage = completedTurns > 0 || usageAcc.hasRecordedUsage
+            OnDeviceAgentEventSupport.emitRunError(
+                emit = emit,
+                runId = params.runId,
+                sessionId = params.sessionId,
+                turn = turn,
+                code = code,
+                message = message,
+                usage = if (includeUsage) usageAcc.totalUsage() else null,
+                lastTurnUsage = if (includeUsage) usageAcc.lastTurnUsage else null,
+                aborted = aborted,
+            )
         }
-
-        fun totalUsage() = PhoneDirectWireClient.AgentTokenUsage(
-            totalInputTokens, totalOutputTokens, totalCacheReadTokens, totalCacheWriteTokens, totalCacheInputTokens, totalInputPromptTokens,
-        )
 
         fun applySteerMessages(turn: Int, msgs: List<PhoneDirectWireClient.AgentMessage.User>) {
             for (message in msgs) {
@@ -420,11 +421,13 @@ class OnDeviceAgentRunner(
                 )
 
                 var turnOutcome = invokeTurn()
+                usageAcc.record(turnOutcome.usage)
                 checkCancelled()
                 if (!turnOutcome.ok && OnDeviceAgentHelpers.isContextOverflowError(turnOutcome.statusCode, turnOutcome.errorMessage)) {
                     val staged = stageCheckpoint("Context limit", 1, overflowRecovery = true)
                     if (OnDeviceCompactionSupport.canCommitStagedCompaction(staged, isWireCancelled)) {
                         turnOutcome = invokeTurn(staged.projected)
+                        usageAcc.record(turnOutcome.usage)
                         checkCancelled()
                         if (turnOutcome.ok && !isWireCancelled()) {
                             commitCheckpoint("overflow-recovery", staged)
@@ -432,19 +435,11 @@ class OnDeviceAgentRunner(
                     }
                 }
 
-                totalInputTokens = addOpt(totalInputTokens, turnOutcome.usage.inputTokens)
-                totalOutputTokens = addOpt(totalOutputTokens, turnOutcome.usage.outputTokens)
-                totalCacheInputTokens = addOpt(totalCacheInputTokens, turnOutcome.usage.cacheInputTokens)
-                totalCacheReadTokens = addOpt(totalCacheReadTokens, turnOutcome.usage.cacheReadTokens)
-                totalCacheWriteTokens = addOpt(totalCacheWriteTokens, turnOutcome.usage.cacheWriteTokens)
-                totalInputPromptTokens = addOpt(totalInputPromptTokens, turnOutcome.usage.totalInputTokens)
-                if (OnDeviceAgentEventSupport.hasUsageMetrics(turnOutcome.usage)) lastTurnUsage = turnOutcome.usage
-
                 if (!turnOutcome.ok) {
                     val errText = turnOutcome.errorMessage ?: "Model wire turn failed."
                     flushPersistedMessages()
-                    OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, turn, "WIRE_TURN_ERROR", errText)
-                    return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errText, totalUsage())
+                    emitLoopRunError(turn, "WIRE_TURN_ERROR", errText)
+                    return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errText, usageAcc.totalUsage())
                 }
 
                 val normalizedCalls = turnOutcome.toolCalls.mapIndexed { idx, tc ->
@@ -552,7 +547,7 @@ class OnDeviceAgentRunner(
                                 call,
                                 estimateTokens(),
                                 contextWindow,
-                                totalUsage(),
+                                usageAcc.totalUsage(),
                                 activeAgentHubAccount = pcAccountBefore,
                             ) {
                                 configStore.getSession(params.sessionId)?.messages.orEmpty() + pendingPersist
@@ -658,18 +653,18 @@ class OnDeviceAgentRunner(
                 val limitMsg = "已达到单次最大执行步数（$completedTurns 步），任务尚未收尾；请发送“继续”接着执行。"
                 pendingPersist.add(SecureConfigStore.StoredSessionMessage(role = "assistant", content = limitMsg, timestampMs = System.currentTimeMillis(), entryId = "${params.runId}_limit"))
                 flushPersistedMessages()
-                OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, completedTurns, "MAX_TURNS_EXCEEDED", limitMsg)
-                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString().ifBlank { limitMsg }, currentTodos, limitMsg, totalUsage())
+                emitLoopRunError(completedTurns, "MAX_TURNS_EXCEEDED", limitMsg)
+                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString().ifBlank { limitMsg }, currentTodos, limitMsg, usageAcc.totalUsage())
             }
 
             val finalFlushErr = flushPersistedMessages()
             if (finalFlushErr != null) {
                 val errMsg = finalFlushErr.message?.takeIf { it.isNotBlank() } ?: "Failed to persist session messages."
-                OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, completedTurns, "SESSION_PERSIST_FAILED", errMsg)
-                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errMsg, totalUsage())
+                emitLoopRunError(completedTurns, "SESSION_PERSIST_FAILED", errMsg)
+                return@withContext AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, errMsg, usageAcc.totalUsage())
             }
             if (useDreams) dreams.schedule(resolvedModel)
-            val usageObj = totalUsage()
+            val usageObj = usageAcc.totalUsage()
             if (lastTurnText.isNotBlank() && !isWireCancelled()) {
                 val user = latestUserPrompt
                 val assistant = lastTurnText
@@ -685,10 +680,15 @@ class OnDeviceAgentRunner(
                 put("text", lastTurnText); put("todos", currentTodos)
                 put("usage", OnDeviceAgentEventSupport.usageToJson(usageObj))
                 if (completedTurns > 0) {
-                    lastTurnUsage?.let { put("lastTurnUsage", OnDeviceAgentEventSupport.usageToJson(it)) }
+                    usageAcc.lastTurnUsage?.let { put("lastTurnUsage", OnDeviceAgentEventSupport.usageToJson(it)) }
                 }
             })
             AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, completedTurns, fullAssistantReply.toString(), currentTodos, usage = usageObj)
+        } catch (e: CancellationException) {
+            flushPersistedMessages(abortOnFenced = false)
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
+            emitLoopRunError(completedTurns, "RUN_ABORTED", msg, aborted = true)
+            throw e
         } finally {
             flushPersistedMessages(abortOnFenced = false)
         }
@@ -748,12 +748,17 @@ class OnDeviceAgentRunner(
         return Triple(status, ok, rawOut)
     }
 
-    private fun resolveMagpieHeadersAndMcp(resolvedBaseUrl: String, targetHeaders: MutableMap<String, String>): List<String> {
+    private fun resolveMagpieHeadersAndMcp(
+        resolvedBaseUrl: String,
+        targetHeaders: MutableMap<String, String>,
+        sessionId: String? = null,
+    ): List<String> {
         val mpCfg = configStore.getMagpiePluginConfig()
         val client = magpieClient ?: return emptyList()
         if (!mpCfg.enabled) return emptyList()
         val effMp = client.resolveEffectiveConnection()
         if (effMp.baseUrl.isNotBlank() && HttpOriginGuard.isSameOrigin(resolvedBaseUrl, effMp.baseUrl)) {
+            if (!sessionId.isNullOrBlank()) targetHeaders["X-Magpie-Session"] = sessionId.trim()
             if (effMp.pinnedAccount.isNotBlank()) targetHeaders["X-Magpie-Account"] = effMp.pinnedAccount
             if (resolvedBaseUrl.startsWith("https://", ignoreCase = true) && effMp.cfClientId.isNotBlank() && effMp.cfClientSecret.isNotBlank()) {
                 targetHeaders["CF-Access-Client-Id"] = effMp.cfClientId

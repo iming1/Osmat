@@ -13,7 +13,7 @@ import {
 } from './agentHubDiff';
 import { confirmedMessageIndex, hasLoadedSnapshot, missingStreamContent } from './agentHubSnapshotGuard';
 import { cachePreparedTranscript, peekRemoteSession, type CachedRemoteSessionEntry } from './agentHubPreload';
-import { normalizePositiveCursor } from './sessionStateFence';
+import { normalizePositiveCursor, resolveEffectiveBindingCursor } from './sessionStateFence';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
 
 export type HistorySource = () => {
@@ -234,6 +234,7 @@ export async function readRemoteHistory(
   const guardCallbacks: RemoteReadGuardCallbacks = {
     onAuthError: rateLimitOpts?.onAuthError,
     onRateLimited: rateLimitOpts?.onRateLimited,
+    onHeaderlessRateLimited: rateLimitOpts?.onHeaderlessRateLimited,
   };
   const context = source();
   const session = context.sessions.find(item => item.runnerId === runnerId && item.hubSessionId === hubSessionId);
@@ -263,6 +264,7 @@ export async function readRemoteHistory(
   let guardedFailure = false;
   const readDetail = async () => {
     const response = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, gateway, backgroundPreload).catch(() => null);
+    if (signal.aborted) return null;
     if (applyRemoteReadGuard(response, guardCallbacks)) {
       guardedFailure = true;
       return null;
@@ -327,14 +329,14 @@ export async function readRemoteHistory(
     providerSessionId: detail?.binding?.provider_session_id || session?.providerSessionId,
   });
   let result = await readEvents();
-  if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
+  if (signal.aborted || applyRemoteReadGuard(result, guardCallbacks)) return null;
   if (gateway && !signal.aborted && !hasLoadedHistory(result.data?.events ?? [])) {
     gateway = false;
     detail = await readDetail();
     if (guardedFailure || signal.aborted) return null;
     range = historyFetchWindow(null, detail);
     result = await readEvents();
-    if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
+    if (signal.aborted || applyRemoteReadGuard(result, guardCallbacks)) return null;
   }
   if (!result.data || signal.aborted) return null;
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);
@@ -441,6 +443,19 @@ export function mergeHistoryWithLiveEvents(
   return missingStreamContent(liveForCheck, lastSnapshot) ? null : merged;
 }
 
+function shouldEmitHistoryBindingUpdate(
+  currentSession: RemoteSessionInfo | undefined,
+  incomingCursor: number | undefined,
+  requestedAt: number,
+): boolean {
+  const curCursor = resolveEffectiveBindingCursor(currentSession);
+  if (curCursor !== undefined && incomingCursor !== undefined) {
+    if (incomingCursor > curCursor) return true;
+    if (incomingCursor < curCursor) return false;
+  }
+  return resolveEffectiveBindingStateAtMs(currentSession) <= requestedAt;
+}
+
 export function reconcileHistoryRefresh(params: {
   result: NonNullable<Awaited<ReturnType<typeof readRemoteHistory>>>;
   cachedHit: CachedRemoteSessionEntry | null;
@@ -453,7 +468,7 @@ export function reconcileHistoryRefresh(params: {
   const { result, cachedHit, liveEvents, isBackground, currentSession, detailRequestedAt, runnerId } = params;
   const detailCursor = normalizePositiveCursor(result.detail?.cursor);
   const bindingUpdate =
-    result.detail?.binding && resolveEffectiveBindingStateAtMs(currentSession) <= detailRequestedAt
+    result.detail?.binding && shouldEmitHistoryBindingUpdate(currentSession, detailCursor, detailRequestedAt)
       ? {
           runnerId,
           binding: result.detail.binding,
@@ -496,7 +511,7 @@ export function resolvePreloadedAdoption(params: {
   const snapshot = cachedHit.bindingSnapshot;
   const snapshotCursor = normalizePositiveCursor(snapshot?.cursor);
   const bindingUpdate =
-    snapshot && resolveEffectiveBindingStateAtMs(currentSession) <= snapshot.requestedAt
+    snapshot && shouldEmitHistoryBindingUpdate(currentSession, snapshotCursor, snapshot.requestedAt)
       ? {
           runnerId: snapshot.runnerId,
           binding: snapshot.binding,

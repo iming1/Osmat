@@ -27,6 +27,7 @@ import {
   IconMoreHorizontal,
   IconQuote,
   IconRefresh,
+  IconRestore,
 } from './Icons';
 import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { LiveTurnProgress } from './LiveTurnProgress';
@@ -68,12 +69,13 @@ export interface RetryModelOption {
 }
 
 export function MessageMoreMenu({
-  isEn, align, buttonClass, timestamp, timestampLabel, modelLabel, quote, quoteLabel, edit, editDisabled, branch, branchDisabled, branchLabel, retry, retryDisabled, retryModels, onRetryWithModel, children,
+  isEn, align, buttonClass, timestamp, timestampLabel, modelLabel, quote, quoteLabel, edit, editDisabled, branch, branchDisabled, branchLabel, restore, restoreDisabled, restoreLabel, retry, retryDisabled, retryModels, onRetryWithModel, children,
 }: {
   isEn: boolean; align: 'start' | 'end'; buttonClass: string; timestamp?: string | number; timestampLabel?: string; modelLabel?: string;
   quote?: () => void; quoteLabel?: string;
   edit?: () => void; editDisabled?: boolean;
   branch?: () => void; branchDisabled?: boolean; branchLabel?: string;
+  restore?: () => void; restoreDisabled?: boolean; restoreLabel?: string;
   retry?: () => void; retryDisabled?: boolean;
   retryModels?: ReadonlyArray<RetryModelOption>;
   onRetryWithModel?: (modelId: string) => void;
@@ -156,6 +158,11 @@ export function MessageMoreMenu({
               <IconBranch size={13} /><span>{branchLabel ?? (isEn ? 'Branch here' : '从此处分支')}</span>
             </button>
           ) : null}
+          {restore ? (
+            <button type="button" className="msg-more-item" disabled={restoreDisabled} onClick={() => { setAnchor(null); restore(); }}>
+              <IconRestore size={13} /><span>{restoreLabel ?? (isEn ? 'Restore' : '恢复到此步')}</span>
+            </button>
+          ) : null}
           {retry ? (
             <button type="button" className="msg-more-item" disabled={retryDisabled} onClick={() => { setAnchor(null); retry(); }}>
               <IconRefresh size={13} /><span>{isEn ? 'Retry' : '重试'}</span>
@@ -212,6 +219,7 @@ interface MessageActionRowProps {
   entryId: string;
   onQuote?: (label: string, text: string) => void;
   onBranchEntry?: (entryId: string) => void;
+  onRestoreEntry?: (entryId: string) => void;
   onSendToDovet?: () => Promise<boolean>;
   onRegenerate?: () => void;
   onEditResend?: (entryId: string, content: string) => void;
@@ -244,6 +252,7 @@ function areMessageActionRowPropsEqual(prev: MessageActionRowProps, next: Messag
     prev.entryId === next.entryId &&
     prev.onQuote === next.onQuote &&
     prev.onBranchEntry === next.onBranchEntry &&
+    prev.onRestoreEntry === next.onRestoreEntry &&
     prev.onSendToDovet === next.onSendToDovet &&
     prev.onRegenerate === next.onRegenerate &&
     prev.onEditResend === next.onEditResend &&
@@ -265,7 +274,7 @@ function areMessageActionRowPropsEqual(prev: MessageActionRowProps, next: Messag
 }
 
 export const MessageActionRow = memo(function MessageActionRow({
-  content, quoteLabel, entryId, onQuote, onBranchEntry,
+  content, quoteLabel, entryId, onQuote, onBranchEntry, onRestoreEntry,
   onSendToDovet: _onSendToDovet, onRegenerate, onEditResend, onRetry, onRetryEntry, retryModels, onRetryWithModel,
   branchSiblingInfo, onSwitchBranch, align = 'start', timestamp, timestampLabel, modelLabel, retryDisabled = false, compact = false,
   isEn: isEnProp, copyAriaLabel,
@@ -309,6 +318,12 @@ export const MessageActionRow = memo(function MessageActionRow({
       if (!branchDisabled) onBranchEntry(entryId);
     };
   }, [onBranchEntry, branchDisabled, entryId]);
+  const restoreHandler = useMemo(() => {
+    if (!onRestoreEntry) return undefined;
+    return () => {
+      if (!retryDisabled) onRestoreEntry(entryId);
+    };
+  }, [onRestoreEntry, retryDisabled, entryId]);
   const retryHandler = useMemo(() => {
     if (onRetryEntry) return () => onRetryEntry(entryId, content);
     return onRetry ?? onRegenerate;
@@ -319,7 +334,7 @@ export const MessageActionRow = memo(function MessageActionRow({
   }, [onRetryWithModel, entryId]);
   const hasMeta = Boolean(timestampLabel || timestamp || modelLabel);
   const showMoreMenu = Boolean(
-    retryHandler || (retryWithModelHandler && retryModels && retryModels.length >= 2) || branchHandler || (compact && editHandler) || hasMeta || compact,
+    retryHandler || (retryWithModelHandler && retryModels && retryModels.length >= 2) || branchHandler || restoreHandler || (compact && editHandler) || hasMeta || compact,
   );
   const actions = (
     <>
@@ -424,6 +439,8 @@ export const MessageActionRow = memo(function MessageActionRow({
           branch={branchHandler}
           branchDisabled={branchDisabled}
           branchLabel={branchBtnText}
+          restore={restoreHandler}
+          restoreDisabled={retryDisabled}
           retry={retryHandler}
           retryDisabled={retryDisabled}
           retryModels={retryModels}

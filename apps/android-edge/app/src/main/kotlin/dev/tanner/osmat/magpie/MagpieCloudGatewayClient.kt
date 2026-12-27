@@ -193,7 +193,11 @@ class MagpieCloudGatewayClient(
             }.toString()
             return GatewayCallResult(false, if (explicitProbe) 400 else 200, errBody, errorCode = "invalid_api_url")
         }
-        val probeSpec = MagpieModelProbeSupport.resolveModelProbeSpec(conn.baseUrl, effectiveKey)
+        val probeSpec = MagpieModelProbeSupport.resolveModelProbeSpec(
+            conn.baseUrl,
+            effectiveKey,
+            includeMagpieHeaders = plugin.enabled && sameOriginWithPlugin,
+        )
         val endpointUrl = "${validated.baseUrl}${probeSpec.path}"
         val res = executeRaw(validated, conn, "GET", probeSpec.path, null, probeSpec.extraHeaders, 8_000, probeSpec.omitBearerAuth)
         if (!res.ok) {

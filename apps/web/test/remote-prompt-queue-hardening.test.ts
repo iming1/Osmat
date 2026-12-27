@@ -293,7 +293,7 @@ describe('Remote prompt queue hardening (N=20 behavioral probes)', () => {
     cleanupHarness(qh);
   });
 
-  it('clears mutating state by RemoteQueueScope identity across A->B->A session switches', async () => {
+  it('preserves busy state and FIFO write serialization per scope key across A->B->A session switches', async () => {
     stubBrowserEnv();
     const sessionA = makeSession('hub-a');
     const sessionB = makeSession('hub-b');
@@ -305,32 +305,33 @@ describe('Remote prompt queue hardening (N=20 behavioral probes)', () => {
     })));
 
     const qh = createHarness();
-    // 1. Start write on session A (scopeA1)
+    // 1. Start write on session A
     let qA1 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
     const p1 = qA1.remove('q-old');
     await vi.waitFor(() => expect(resolvers).toHaveLength(1));
     qA1 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
     expect(qA1.busy).toBe(true);
 
-    // 2. Switch to session B (scopeB)
+    // 2. Switch to session B -> stays idle while session A writes
     const qB = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionB, [], () => {}));
     expect(qB.busy).toBe(false);
 
-    // 3. Switch back to session A (scopeA2 — new scope object with same key) and start a new write
+    // 3. Switch back to session A -> reuses same scope (still busy) and serializes second write behind first
     let qA2 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
-    expect(qA2.busy).toBe(false);
+    expect(qA2.busy).toBe(true);
     const p2 = qA2.remove('q-new');
+    expect(resolvers).toHaveLength(1);
+    qA2 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
+    expect(qA2.busy).toBe(true);
+
+    // 4. Earlier write finishes -> dispatches second write and must NOT clear busy while second write is pending
+    resolvers[0]!();
+    await p1;
     await vi.waitFor(() => expect(resolvers).toHaveLength(2));
     qA2 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
     expect(qA2.busy).toBe(true);
 
-    // 4. Stale write from scopeA1 finishes -> must NOT clear scopeA2's busy flag
-    resolvers[0]!();
-    await p1;
-    qA2 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
-    expect(qA2.busy).toBe(true);
-
-    // 5. Active write from scopeA2 finishes -> clears busy flag
+    // 5. Second write finishes -> clears busy flag
     resolvers[1]!();
     await p2;
     qA2 = runHarness(qh, () => useRemotePromptQueue('ep-aba', false, sessionA, [], () => {}));
