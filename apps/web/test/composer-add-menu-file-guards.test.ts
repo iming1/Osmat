@@ -274,6 +274,35 @@ function createAddMenuStore(overrides: Partial<OsmatProductStore> = {}): OsmatPr
   } as unknown as OsmatProductStore;
 }
 
+function mountAddMenu(
+  getStore: () => OsmatProductStore,
+  opts: { onClose?: () => void; hideWorkspaceFiles?: boolean } = {},
+) {
+  const { makeEl } = setupFakeDom();
+  const h = createHookHarness();
+  const anchorRef = { current: makeEl('div') as unknown as HTMLElement };
+  const composerCardRef = { current: makeEl('div') as unknown as HTMLElement };
+  const onClose = opts.onClose ?? vi.fn();
+  const render = () => {
+    const tree = renderWithHarness(h, () =>
+      ComposerAddMenuPopover({
+        store: getStore(),
+        hideWorkspaceFiles: opts.hideWorkspaceFiles,
+        onTriggerFileUpload: () => {},
+        onTriggerPhotoUpload: () => {},
+        onOpenWorkspacePicker: () => {},
+        isMobile: false,
+        anchorRef,
+        composerCardRef,
+        onClose,
+      }),
+    );
+    flushEffects(h);
+    return tree;
+  };
+  return { h, render, onClose, unmount: () => unmountHarness(h) };
+}
+
 afterEach(() => {
   activeHarness = null;
   mockLocale = 'en';
@@ -282,42 +311,24 @@ afterEach(() => {
 
 describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote gating', () => {
   it('ignores readWorkspaceFile resolution and rejection after popover unmounts', async () => {
-    const { makeEl } = setupFakeDom();
     const readRes = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
     const onClose = vi.fn();
     const store = createAddMenuStore({
       readWorkspaceFile: vi.fn(() => readRes.promise),
     });
+    const m1 = mountAddMenu(() => store, { onClose });
 
-    const h = createHookHarness();
-    const render = () => {
-      const tree = renderWithHarness(h, () =>
-        ComposerAddMenuPopover({
-          store,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h);
-      return tree;
-    };
-
-    let tree = render();
+    let tree = m1.render();
     const filesBtn = findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!;
     (filesBtn.props.onClick as () => void)();
     await flushMicrotasks();
-    tree = render();
+    tree = m1.render();
 
     const row = findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!;
     (row.props.onClick as () => void)();
 
     // Unmount before readWorkspaceFile resolves
-    unmountHarness(h);
+    m1.unmount();
     readRes.resolve({ ok: true, path: 'README.md', content: 'stale content', truncated: false });
     await flushMicrotasks();
 
@@ -330,30 +341,14 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     const store2 = createAddMenuStore({
       readWorkspaceFile: vi.fn(() => readRej.promise),
     });
-    const h2 = createHookHarness();
-    const render2 = () => {
-      const t2 = renderWithHarness(h2, () =>
-        ComposerAddMenuPopover({
-          store: store2,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h2);
-      return t2;
-    };
-    let tree2 = render2();
+    const m2 = mountAddMenu(() => store2, { onClose });
+    let tree2 = m2.render();
     (findElements(tree2, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
-    tree2 = render2();
+    tree2 = m2.render();
     (findElements(tree2, (el) => el.props.className === 'composer-ws-dir-row')[0]!.props.onClick as () => void)();
 
-    unmountHarness(h2);
+    m2.unmount();
     readRej.reject(new Error('network abort'));
     await flushMicrotasks();
 
@@ -361,37 +356,18 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(store2.pushToast).not.toHaveBeenCalled();
   });
 
-  it('discards stale readWorkspaceFile and listWorkspaceTree results after session/workspace switch', async () => {
-    const { makeEl } = setupFakeDom();
-    const listPending = deferred<Array<{ path: string; isDir: boolean }>>();
+  it('discards stale readWorkspaceFile and resets file view when workspace switches before or after list resolves', async () => {
     const readPending = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
     const onClose = vi.fn();
     let store = createAddMenuStore({
       readWorkspaceFile: vi.fn(() => readPending.promise),
     });
+    const m1 = mountAddMenu(() => store, { onClose });
 
-    const h = createHookHarness();
-    const render = () => {
-      const tree = renderWithHarness(h, () =>
-        ComposerAddMenuPopover({
-          store,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h);
-      return tree;
-    };
-
-    let tree = render();
+    let tree = m1.render();
     (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
-    tree = render();
+    tree = m1.render();
     (findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!.props.onClick as () => void)();
 
     // Switch active session before read finishes
@@ -401,7 +377,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
       activeSession: { sessionId: 'sess-b', workspacePath: '/repo-b' },
       selectedWorkspacePath: '/repo-b',
     } as OsmatProductStore;
-    render();
+    m1.render();
 
     readPending.resolve({ ok: true, path: 'README.md', content: 'from sess-a', truncated: false });
     await flushMicrotasks();
@@ -409,42 +385,106 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(store.addQuote).not.toHaveBeenCalled();
     expect(store.pushToast).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    unmountHarness(h);
+    m1.unmount();
 
-    // Also verify listWorkspaceTree ignores stale response when workspace switches mid-flight
-    let listStore = createAddMenuStore({
-      listWorkspaceTree: vi.fn(() => listPending.promise),
+    // Order 1: switch workspace BEFORE A's list resolves (same sess-a) -> exits loading, ignores late A, allows C
+    const listA = deferred<Array<{ path: string; isDir: boolean }>>();
+    const listC = deferred<Array<{ path: string; isDir: boolean }>>();
+    const onCloseBefore = vi.fn();
+    let beforeStore = createAddMenuStore({
+      listWorkspaceTree: vi.fn(() => (beforeStore.selectedWorkspacePath === '/repo-a' ? listA.promise : listC.promise)),
+      readWorkspaceFile: vi.fn(async (p: string) => ({ ok: true, path: p, content: `content:${beforeStore.selectedWorkspacePath}:${p}`, truncated: false })),
     });
-    const h2 = createHookHarness();
-    const renderList = () => {
-      const t = renderWithHarness(h2, () =>
-        ComposerAddMenuPopover({
-          store: listStore,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h2);
-      return t;
-    };
-    let listTree = renderList();
+    const m2 = mountAddMenu(() => beforeStore, { onClose: onCloseBefore });
+    let listTree = m2.render();
     (findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
-    listStore = { ...listStore, activeSession: { sessionId: 'sess-a', workspacePath: '/repo-c' }, selectedWorkspacePath: '/repo-c' } as OsmatProductStore;
-    renderList();
-    listPending.resolve([{ path: 'old-repo-file.ts', isDir: false }]);
-    await flushMicrotasks();
-    listTree = renderList();
+    listTree = m2.render();
+    expect(extractText(listTree)).toContain('Loading files');
+
+    // Switch workspace to /repo-c while keeping sess-a before listA resolves
+    beforeStore = {
+      ...beforeStore,
+      activeSession: { sessionId: 'sess-a', workspacePath: '/repo-c' },
+      selectedWorkspacePath: '/repo-c',
+    } as OsmatProductStore;
+    listTree = m2.render();
     expect(findElements(listTree, (el) => el.props.className === 'composer-ws-dir-row')).toHaveLength(0);
-    unmountHarness(h2);
+    expect(extractText(listTree)).not.toContain('Loading files');
+    expect(findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))).toHaveLength(1);
+
+    // Late resolution from /repo-a must be discarded and must not leave loading stuck
+    listA.resolve([{ path: 'old-repo-file.ts', isDir: false }]);
+    await flushMicrotasks();
+    listTree = m2.render();
+    expect(findElements(listTree, (el) => el.props.className === 'composer-ws-dir-row')).toHaveLength(0);
+    expect(extractText(listTree)).not.toContain('Loading files');
+
+    // User can continue operating in /repo-c
+    (findElements(listTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    listC.resolve([{ path: 'fresh-c.ts', isDir: false }]);
+    await flushMicrotasks();
+    listTree = m2.render();
+    const freshRows = findElements(listTree, (el) => el.props.className === 'composer-ws-dir-row');
+    expect(freshRows.map(extractText)).toEqual(['fresh-c.ts']);
+    (freshRows[0]!.props.onClick as () => void)();
+    await flushMicrotasks();
+    expect(beforeStore.readWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(beforeStore.addQuote).toHaveBeenCalledWith('fresh-c.ts', 'content:/repo-c:fresh-c.ts');
+    expect(onCloseBefore).toHaveBeenCalledTimes(1);
+    m2.unmount();
+
+    // Order 2: switch workspace AFTER A's list resolves (same sess-a) -> drops old rows, blocks stale click, allows C
+    const onCloseAfter = vi.fn();
+    let afterStore = createAddMenuStore({
+      listWorkspaceTree: vi.fn(async () =>
+        afterStore.selectedWorkspacePath === '/repo-a'
+          ? [{ path: 'same-name.ts', isDir: false }]
+          : [{ path: 'c-only.ts', isDir: false }],
+      ),
+      readWorkspaceFile: vi.fn(async (p: string) => ({ ok: true, path: p, content: `content:${afterStore.selectedWorkspacePath}:${p}`, truncated: false })),
+    });
+    const m3 = mountAddMenu(() => afterStore, { onClose: onCloseAfter });
+    let afterTree = m3.render();
+    (findElements(afterTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    await flushMicrotasks();
+    afterTree = m3.render();
+    const staleRowA = findElements(afterTree, (el) => el.props.className === 'composer-ws-dir-row')[0]!;
+    expect(extractText(staleRowA)).toBe('same-name.ts');
+
+    // Keep sess-a, switch both activeSession.workspacePath and selectedWorkspacePath to /repo-c
+    afterStore = {
+      ...afterStore,
+      activeSession: { sessionId: 'sess-a', workspacePath: '/repo-c' },
+      selectedWorkspacePath: '/repo-c',
+    } as OsmatProductStore;
+    afterTree = m3.render();
+
+    // Old row from A must no longer be rendered, and even invoking its cached click handler must not read from C
+    expect(findElements(afterTree, (el) => el.props.className === 'composer-ws-dir-row')).toHaveLength(0);
+    expect(extractText(afterTree)).not.toContain('same-name.ts');
+    expect(extractText(afterTree)).not.toContain('Loading files');
+    (staleRowA.props.onClick as () => void)();
+    await flushMicrotasks();
+    expect(afterStore.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(afterStore.addQuote).not.toHaveBeenCalled();
+    expect(onCloseAfter).not.toHaveBeenCalled();
+
+    // User can reopen files in /repo-c and quote a file from C's list
+    (findElements(afterTree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
+    await flushMicrotasks();
+    afterTree = m3.render();
+    const cRows = findElements(afterTree, (el) => el.props.className === 'composer-ws-dir-row');
+    expect(cRows.map(extractText)).toEqual(['c-only.ts']);
+    (cRows[0]!.props.onClick as () => void)();
+    await flushMicrotasks();
+    expect(afterStore.readWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(afterStore.readWorkspaceFile).toHaveBeenCalledWith('c-only.ts');
+    expect(afterStore.addQuote).toHaveBeenCalledWith('c-only.ts', 'content:/repo-c:c-only.ts');
+    expect(onCloseAfter).toHaveBeenCalledTimes(1);
+    m3.unmount();
   });
 
   it('discards out-of-order listWorkspaceTree response when a newer request starts', async () => {
-    const { makeEl } = setupFakeDom();
     const req1 = deferred<Array<{ path: string; isDir: boolean }>>();
     const req2 = deferred<Array<{ path: string; isDir: boolean }>>();
     let callCount = 0;
@@ -454,50 +494,32 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
         return callCount === 1 ? req1.promise : req2.promise;
       }),
     });
+    const m = mountAddMenu(() => store);
 
-    const h = createHookHarness();
-    const render = () => {
-      const tree = renderWithHarness(h, () =>
-        ComposerAddMenuPopover({
-          store,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose: () => {},
-        }),
-      );
-      flushEffects(h);
-      return tree;
-    };
-
-    let tree = render();
+    let tree = m.render();
     // Start request #1 (slow)
     (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
-    tree = render();
+    tree = m.render();
     // Go back and start request #2 (fast)
     (findElements(tree, (el) => el.props.className === 'remote-card-mini-copy')[0]!.props.onClick as () => void)();
-    tree = render();
+    tree = m.render();
     (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
-    tree = render();
+    tree = m.render();
 
     req2.resolve([{ path: 'fresh.ts', isDir: false }]);
     await flushMicrotasks();
-    tree = render();
+    tree = m.render();
     expect(findElements(tree, (el) => el.props.className === 'composer-ws-dir-row').map(extractText)).toEqual(['fresh.ts']);
 
     // Request #1 resolves late — must NOT overwrite fresh.ts
     req1.resolve([{ path: 'stale.ts', isDir: false }]);
     await flushMicrotasks();
-    tree = render();
+    tree = m.render();
     expect(findElements(tree, (el) => el.props.className === 'composer-ws-dir-row').map(extractText)).toEqual(['fresh.ts']);
-    unmountHarness(h);
+    m.unmount();
   });
 
   it('deduplicates rapid double-clicks on the same file and allows retry after failure', async () => {
-    const { makeEl } = setupFakeDom();
     const firstRead = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
     const secondRead = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
     let reads = 0;
@@ -508,29 +530,12 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
         return reads === 1 ? firstRead.promise : secondRead.promise;
       }),
     });
+    const m = mountAddMenu(() => store, { onClose });
 
-    const h = createHookHarness();
-    const render = () => {
-      const tree = renderWithHarness(h, () =>
-        ComposerAddMenuPopover({
-          store,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h);
-      return tree;
-    };
-
-    let tree = render();
+    let tree = m.render();
     (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
-    tree = render();
+    tree = m.render();
 
     const row = findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!;
     // Rapid double-click within same tick
@@ -539,7 +544,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(store.readWorkspaceFile).toHaveBeenCalledTimes(1);
 
     // Button is marked disabled while in-flight
-    tree = render();
+    tree = m.render();
     const rowInFlight = findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!;
     expect(rowInFlight.props.disabled).toBe(true);
 
@@ -551,7 +556,7 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(onClose).not.toHaveBeenCalled();
 
     // Retry succeeds
-    tree = render();
+    tree = m.render();
     const rowRetry = findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!;
     expect(rowRetry.props.disabled).toBe(false);
     (rowRetry.props.onClick as () => void)();
@@ -562,11 +567,10 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(store.addQuote).toHaveBeenCalledTimes(1);
     expect(store.addQuote).toHaveBeenCalledWith('README.md', 'retried ok');
     expect(onClose).toHaveBeenCalledTimes(1);
-    unmountHarness(h);
+    m.unmount();
   });
 
   it('locks all file rows across alternating A -> B -> A clicks while pending and allows retry after failure', async () => {
-    const { makeEl } = setupFakeDom();
     const firstReadA = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
     const retryReadA = deferred<{ ok: boolean; path: string; content: string; truncated: boolean }>();
     let reads = 0;
@@ -581,52 +585,35 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
         return reads === 1 ? firstReadA.promise : retryReadA.promise;
       }),
     });
+    const m = mountAddMenu(() => store, { onClose });
 
-    const h = createHookHarness();
-    const render = () => {
-      const tree = renderWithHarness(h, () =>
-        ComposerAddMenuPopover({
-          store,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h);
-      return tree;
-    };
-
-    let tree = render();
+    let tree = m.render();
     (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
-    tree = render();
+    tree = m.render();
 
     const getRows = () => findElements(tree, (el) => el.props.className === 'composer-ws-dir-row');
 
     // Click A -> re-render
     (getRows()[0]!.props.onClick as () => void)();
-    tree = render();
+    tree = m.render();
     expect(getRows().map((r) => r.props.disabled)).toEqual([true, true]);
 
     // Click B while A is pending -> re-render (must be blocked synchronously)
     (getRows()[1]!.props.onClick as () => void)();
-    tree = render();
+    tree = m.render();
     expect(getRows().map((r) => r.props.disabled)).toEqual([true, true]);
 
     // Click A again while A is still pending -> re-render (must NOT trigger duplicate read of A)
     (getRows()[0]!.props.onClick as () => void)();
-    tree = render();
+    tree = m.render();
     expect(store.readWorkspaceFile).toHaveBeenCalledTimes(1);
     expect(store.readWorkspaceFile).toHaveBeenCalledWith('alpha.ts');
 
     // Fail A -> unlocks all rows so A can be retried
     firstReadA.reject(new Error('read failed'));
     await flushMicrotasks();
-    tree = render();
+    tree = m.render();
     expect(store.pushToast).toHaveBeenCalledWith('Unable to read workspace file');
     expect(getRows().map((r) => r.props.disabled)).toEqual([false, false]);
 
@@ -638,73 +625,41 @@ describe('ComposerAddMenuPopover async lifecycle, dedup, error handling & remote
     expect(store.addQuote).toHaveBeenCalledTimes(1);
     expect(store.addQuote).toHaveBeenCalledWith('alpha.ts', 'alpha ok');
     expect(onClose).toHaveBeenCalledTimes(1);
-    unmountHarness(h);
+    m.unmount();
   });
 
   it('shows Chinese error toast when readWorkspaceFile rejects in zh locale', async () => {
     mockLocale = 'zh';
-    const { makeEl } = setupFakeDom();
     const onClose = vi.fn();
     const store = createAddMenuStore({
       readWorkspaceFile: vi.fn(async () => {
         throw new Error('EACCES');
       }),
     });
+    const m = mountAddMenu(() => store, { onClose });
 
-    const h = createHookHarness();
-    const render = () => {
-      const tree = renderWithHarness(h, () =>
-        ComposerAddMenuPopover({
-          store,
-          onTriggerFileUpload: () => {},
-          onTriggerPhotoUpload: () => {},
-          onOpenWorkspacePicker: () => {},
-          isMobile: false,
-          anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-          composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-          onClose,
-        }),
-      );
-      flushEffects(h);
-      return tree;
-    };
-
-    let tree = render();
+    let tree = m.render();
     (findElements(tree, (el) => el.type === 'button' && extractText(el).includes('引用项目文件'))[0]!.props.onClick as () => void)();
     await flushMicrotasks();
-    tree = render();
+    tree = m.render();
     (findElements(tree, (el) => el.props.className === 'composer-ws-dir-row')[0]!.props.onClick as () => void)();
     await flushMicrotasks();
 
     expect(store.pushToast).toHaveBeenCalledWith('无法读取该工作区文件');
     expect(store.addQuote).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    unmountHarness(h);
+    m.unmount();
   });
 
   it('hides Mentions / Project Files when hideWorkspaceFiles=true and gates it from OsmatRemoteComposer on remote launch', () => {
-    const { makeEl } = setupFakeDom();
     const store = createAddMenuStore();
-    const h = createHookHarness();
-    const tree = renderWithHarness(h, () =>
-      ComposerAddMenuPopover({
-        store,
-        hideWorkspaceFiles: true,
-        onTriggerFileUpload: () => {},
-        onTriggerPhotoUpload: () => {},
-        onOpenWorkspacePicker: () => {},
-        isMobile: false,
-        anchorRef: { current: makeEl('div') as unknown as HTMLElement },
-        composerCardRef: { current: makeEl('div') as unknown as HTMLElement },
-        onClose: () => {},
-      }),
-    );
-    flushEffects(h);
+    const m = mountAddMenu(() => store, { hideWorkspaceFiles: true });
+    const tree = m.render();
 
     expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Mentions / Project Files'))).toHaveLength(0);
     expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Folder'))).toHaveLength(1);
     expect(findElements(tree, (el) => el.type === 'button' && extractText(el).includes('Files'))).toHaveLength(1);
-    unmountHarness(h);
+    m.unmount();
 
     // Verify OsmatRemoteComposer passes hideWorkspaceFiles={true} on activeRemoteLaunch and false on local session
     const RawComposer = (OsmatRemoteComposer as unknown as { type: (p: Record<string, unknown>) => ReactElement }).type;
