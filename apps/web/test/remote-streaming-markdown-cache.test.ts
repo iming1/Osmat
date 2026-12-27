@@ -69,6 +69,7 @@ vi.mock('react', async (importOriginal) => {
 
 import { AgentHubMainStage, type AgentHubMainStageProps } from '../src/components/AgentHubMainStage';
 import { AgentHubMessageCard } from '../src/components/AgentHubMessageCard';
+import { AgentHubTurnItem, AgentHubTurnList } from '../src/components/AgentHubTurnList';
 import { LiveTurnProgress } from '../src/components/LiveTurnProgress';
 import { FencedCodeBlock } from '../src/components/MarkdownCodeAndBlocks';
 import { MarkdownView } from '../src/components/MarkdownView';
@@ -102,6 +103,10 @@ function collectElements(node: ReactNode, predicate: (el: AnyEl) => boolean, acc
   if (!isValidElement(node)) return acc;
   const el = node as AnyEl;
   if (predicate(el)) acc.push(el);
+  if (el.type === AgentHubTurnList || el.type === AgentHubTurnItem) {
+    const raw = (el.type as unknown as { type: (props: Record<string, unknown>) => ReactNode }).type;
+    collectElements(raw(el.props), predicate, acc);
+  }
   if (el.props && 'children' in el.props) {
     collectElements(el.props.children as ReactNode, predicate, acc);
   }
