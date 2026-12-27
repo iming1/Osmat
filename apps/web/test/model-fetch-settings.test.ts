@@ -767,4 +767,31 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
       storeModels,
     })).toEqual(probed);
   });
+
+  it('surfaces desktop local hub error in signInAgentHubGateway when ok is false', async () => {
+    mockWindow({ androidBridge: false });
+    const tokenMismatch = 'Existing local hub on :4390 rejected this desktop session token (possible orphaned hub).';
+    (globalThis as { window: Record<string, unknown> }).window.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async (cmd: string) =>
+        cmd === 'osmat_ensure_local_hub'
+          ? { ok: false, healthy: true, port: 4390, error: tokenMismatch }
+          : null,
+      ),
+    };
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error('local hub offline / CORS blocked');
+    }) as typeof fetch;
+
+    const boot = await fetchProductBootstrap();
+    expect(boot.connectionMode).toBe('browser-local');
+
+    const res = await signInAgentHubGateway({
+      baseUrl: 'https://platform.example.com',
+      email: 'u@example.com',
+      password: 'pw',
+      isEn: true,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain(tokenMismatch);
+  });
 });

@@ -13,7 +13,7 @@ import {
 } from './agentHubDiff';
 import { confirmedMessageIndex, hasLoadedSnapshot, missingStreamContent } from './agentHubSnapshotGuard';
 import { cachePreparedTranscript, peekRemoteSession, type CachedRemoteSessionEntry } from './agentHubPreload';
-import { normalizePositiveCursor } from './sessionStateFence';
+import { normalizePositiveCursor, resolveEffectiveBindingCursor } from './sessionStateFence';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
 
 export type HistorySource = () => {
@@ -441,6 +441,19 @@ export function mergeHistoryWithLiveEvents(
   return missingStreamContent(liveForCheck, lastSnapshot) ? null : merged;
 }
 
+function shouldEmitHistoryBindingUpdate(
+  currentSession: RemoteSessionInfo | undefined,
+  incomingCursor: number | undefined,
+  requestedAt: number,
+): boolean {
+  const curCursor = resolveEffectiveBindingCursor(currentSession);
+  if (curCursor !== undefined && incomingCursor !== undefined) {
+    if (incomingCursor > curCursor) return true;
+    if (incomingCursor < curCursor) return false;
+  }
+  return resolveEffectiveBindingStateAtMs(currentSession) <= requestedAt;
+}
+
 export function reconcileHistoryRefresh(params: {
   result: NonNullable<Awaited<ReturnType<typeof readRemoteHistory>>>;
   cachedHit: CachedRemoteSessionEntry | null;
@@ -453,7 +466,7 @@ export function reconcileHistoryRefresh(params: {
   const { result, cachedHit, liveEvents, isBackground, currentSession, detailRequestedAt, runnerId } = params;
   const detailCursor = normalizePositiveCursor(result.detail?.cursor);
   const bindingUpdate =
-    result.detail?.binding && resolveEffectiveBindingStateAtMs(currentSession) <= detailRequestedAt
+    result.detail?.binding && shouldEmitHistoryBindingUpdate(currentSession, detailCursor, detailRequestedAt)
       ? {
           runnerId,
           binding: result.detail.binding,
@@ -496,7 +509,7 @@ export function resolvePreloadedAdoption(params: {
   const snapshot = cachedHit.bindingSnapshot;
   const snapshotCursor = normalizePositiveCursor(snapshot?.cursor);
   const bindingUpdate =
-    snapshot && resolveEffectiveBindingStateAtMs(currentSession) <= snapshot.requestedAt
+    snapshot && shouldEmitHistoryBindingUpdate(currentSession, snapshotCursor, snapshot.requestedAt)
       ? {
           runnerId: snapshot.runnerId,
           binding: snapshot.binding,

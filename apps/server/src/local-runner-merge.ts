@@ -15,6 +15,7 @@ import {
   remoteSessionPriorityScore,
   shouldReplaceDedupedBaseSession,
 } from './local-runner-session-dedup.js';
+import { normalizeUpstreamBaseUrl } from './magpie-model-discovery.js';
 import type { ProductStore } from './product-store.js';
 
 export const REMOTE_WORKSPACE_ID_RE = /^ws-[A-Za-z0-9_-]{1,24}-[0-9a-f]{16}$/u;
@@ -264,8 +265,10 @@ export function withLocalClaudeEfforts(
   const env = asObj(settings?.env);
   const capabilities = env?.CLAUDE_CODE_MODEL_CAPABILITIES;
   const base = env?.ANTHROPIC_BASE_URL;
-  if (!Array.isArray(entries) || typeof capabilities !== 'string' || typeof base !== 'string'
-    || !upstreamBase || base.trim().replace(/\/+$/, '') !== upstreamBase) return body;
+  const normalizedBase = typeof base === 'string' ? normalizeUpstreamBaseUrl(base) : '';
+  const normalizedUpstream = normalizeUpstreamBaseUrl(upstreamBase);
+  if (!Array.isArray(entries) || typeof capabilities !== 'string'
+    || !normalizedBase || !normalizedUpstream || normalizedBase !== normalizedUpstream) return body;
 
   const flagsById = new Map<string, Set<string>>();
   for (const entry of capabilities.split(';')) {

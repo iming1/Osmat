@@ -700,12 +700,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
               {openMenu === 'add' ? (
                 <ComposerAddMenuPopover
                   store={store} dovetPlugin={dovetPlugin} currentWsLabel={activeRemoteLaunch ? workspaceLabel : currentWsLabel}
+                  hideWorkspaceFiles={Boolean(activeRemoteLaunch)}
                   onOpenDovetStage={onOpenDovetStage} onTriggerFileUpload={() => fileInputRef.current?.click()}
                   onTriggerPhotoUpload={() => photoInputRef.current?.click()}
                   onStop={isCurrentSessionRunning && canSendIdle ? () => void store.abortRun() : undefined}
-                  onOpenWorkspacePicker={() => {
-                    setOpenMenu('workspace');
-                  }}
+                  onOpenWorkspacePicker={() => setOpenMenu('workspace')}
                   isMobile={isMobile} anchorRef={addWrapRef} composerCardRef={formRef}
                   onClose={() => setOpenMenu(null)}
                 />

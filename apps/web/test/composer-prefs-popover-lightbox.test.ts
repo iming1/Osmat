@@ -152,232 +152,22 @@ vi.mock('../src/i18n/messages', async (importOriginal) => {
 });
 
 import { AgentHubComposerPopover } from '../src/components/ComposerRemoteControls';
+import { ComposerImageTray } from '../src/components/ComposerAuxiliaryBars';
 import { ComposerAddMenuPopover } from '../src/components/ComposerToolsPopovers';
 import { ComposerWorkspaceMenu } from '../src/components/ComposerWorkspaceMenu';
 import { OsmatRemoteComposer } from '../src/components/OsmatRemoteComposer';
-import { RemoteMessageImages } from '../src/components/RemoteMessageImages';
+import { RemoteMessageImages, type RemoteMessageImagesProps } from '../src/components/RemoteMessageImages';
 import { localComposerDefaults, readLocalMode, rememberLocalMode } from '../src/state/composerPreferences';
-import type { OsmatProductStore } from '../src/types/product';
+import type { ComposerImageAttachment, OsmatProductStore } from '../src/types/product';
 import { consumeTopOverlayBack, hasActiveOverlayBack } from '../src/utils/overlayBackStack';
-
-class FakeElement {
-  tagName: string;
-  props: Record<string, unknown>;
-  children: FakeElement[] = [];
-  parentElement: FakeElement | null = null;
-  disabled: boolean;
-  hidden: boolean;
-  open = false;
-  returnValue = '';
-  tabIndex: number;
-  isConnected = true;
-  listeners = new Map<string, Set<(event: unknown) => void>>();
-  private onFocusCb?: (el: FakeElement) => void;
-
-  constructor(tagName: string, props: Record<string, unknown> = {}, onFocusCb?: (el: FakeElement) => void) {
-    this.tagName = tagName.toUpperCase();
-    this.props = props;
-    this.disabled = Boolean(props.disabled);
-    this.hidden = Boolean(props.hidden);
-    this.tabIndex = typeof props.tabIndex === 'number'
-      ? props.tabIndex
-      : (this.tagName === 'BUTTON' || this.tagName === 'INPUT' ? 0 : -1);
-    this.onFocusCb = onFocusCb;
-  }
-
-  hasAttribute(name: string): boolean {
-    if (name === 'tabindex') return this.props.tabIndex !== undefined;
-    return this.props[name] !== undefined;
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.props[name] = value;
-    if (name === 'open') this.open = true;
-  }
-
-  removeAttribute(name: string): void {
-    delete this.props[name];
-    if (name === 'open') this.open = false;
-  }
-
-  showModal(): void {
-    this.open = true;
-  }
-
-  close(): void {
-    if (!this.open) return;
-    this.open = false;
-    this.dispatch('close', {});
-  }
-
-  append(...nodes: FakeElement[]): this {
-    for (const node of nodes) {
-      node.parentElement = this;
-      this.children.push(node);
-    }
-    return this;
-  }
-
-  focus(): void {
-    if (!this.disabled) this.onFocusCb?.(this);
-  }
-
-  contains(node: unknown): boolean {
-    return node === this || this.children.some((child) => child.contains(node));
-  }
-
-  getBoundingClientRect() {
-    return { left: 100, top: 600, width: 120, height: 32, right: 220, bottom: 632 };
-  }
-
-  closest() { return null; }
-
-  addEventListener(type: string, fn: (event: unknown) => void) {
-    (this.listeners.get(type) ?? this.listeners.set(type, new Set()).get(type)!).add(fn);
-  }
-
-  removeEventListener(type: string, fn: (event: unknown) => void) {
-    this.listeners.get(type)?.delete(fn);
-  }
-
-  dispatch(type: string, event: Record<string, unknown>) {
-    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
-  }
-
-  private matchesSimple(sel: string): boolean {
-    const s = sel.trim();
-    if (s === 'input[type="search"]:not(:disabled)') return this.tagName === 'INPUT' && this.props.type === 'search' && !this.disabled;
-    if (s === 'input[type="range"]:not(:disabled)') return this.tagName === 'INPUT' && this.props.type === 'range' && !this.disabled;
-    if (s === 'button:not(:disabled)') return this.tagName === 'BUTTON' && !this.disabled;
-    const ariaMatch = s.match(/^button\[(aria-\w+)="true"\]:not\(:disabled\)$/);
-    return Boolean(ariaMatch && this.tagName === 'BUTTON' && !this.disabled && String(this.props[ariaMatch[1]!]) === 'true');
-  }
-
-  querySelectorAll(selector: string): FakeElement[] {
-    const parts = selector.split(',').map((part) => part.trim());
-    const matches: FakeElement[] = [];
-    const walk = (node: FakeElement) => {
-      for (const child of node.children) {
-        if (parts.some((part) => child.matchesSimple(part))) matches.push(child);
-        walk(child);
-      }
-    };
-    walk(this);
-    return matches;
-  }
-
-  querySelector(selector: string): FakeElement | null {
-    return this.querySelectorAll(selector)[0] ?? null;
-  }
-}
-
-function setupFakeDom() {
-  const docListeners = new Map<string, Set<(event: unknown) => void>>();
-  const winListeners = new Map<string, Set<(event: unknown) => void>>();
-  const storageMap = new Map<string, string>();
-  const storage = {
-    getItem: (k: string) => storageMap.get(k) ?? null,
-    setItem: (k: string, v: string) => { storageMap.set(k, v); },
-    removeItem: (k: string) => { storageMap.delete(k); },
-  };
-  let activeElement: FakeElement | null = null;
-  const setActive = (el: FakeElement | null) => { activeElement = el; };
-  const makeEl = (tag: string, props?: Record<string, unknown>) => new FakeElement(tag, props, setActive);
-
-  vi.stubGlobal('HTMLElement', FakeElement);
-  vi.stubGlobal('document', {
-    body: makeEl('body'),
-    documentElement: { style: {} },
-    get activeElement() { return activeElement; },
-    addEventListener: (t: string, fn: (e: unknown) => void) => (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn),
-    removeEventListener: (t: string, fn: (e: unknown) => void) => docListeners.get(t)?.delete(fn),
-    querySelector: () => null,
-  });
-  vi.stubGlobal('window', {
-    innerWidth: 1280,
-    innerHeight: 800,
-    localStorage: storage,
-    sessionStorage: storage,
-    getComputedStyle: () => ({ getPropertyValue: () => '0' }),
-    visualViewport: { width: 1280, height: 800, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {} },
-    matchMedia: () => ({ matches: true }),
-    requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
-    cancelAnimationFrame: () => {},
-    addEventListener: (t: string, fn: (e: unknown) => void) => (winListeners.get(t) ?? winListeners.set(t, new Set()).get(t)!).add(fn),
-    removeEventListener: (t: string, fn: (e: unknown) => void) => winListeners.get(t)?.delete(fn),
-  });
-
-  return { makeEl, getActive: () => activeElement, setActive, storageMap };
-}
-
-function findElements(
-  node: unknown,
-  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
-): ReactElement<Record<string, unknown>>[] {
-  const results: ReactElement<Record<string, unknown>>[] = [];
-  const walk = (cur: unknown) => {
-    if (!cur || typeof cur !== 'object') return;
-    if (Array.isArray(cur)) { for (const item of cur) walk(item); return; }
-    const el = cur as ReactElement<Record<string, unknown>>;
-    if ('type' in el && 'props' in el) {
-      if (predicate(el)) results.push(el);
-      if (el.props && 'children' in el.props) walk(el.props.children);
-    }
-  };
-  walk(node);
-  return results;
-}
-
-function extractText(node: unknown): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (!node || typeof node !== 'object') return '';
-  if (Array.isArray(node)) return node.map(extractText).join('');
-  const el = node as ReactElement<{ children?: unknown }>;
-  return extractText(el.props?.children);
-}
-
-function buildFakeTree(
-  node: unknown,
-  makeEl: (tag: string, props?: Record<string, unknown>) => FakeElement,
-): FakeElement | null {
-  if (!node || typeof node !== 'object') return null;
-  if (Array.isArray(node)) {
-    const wrapper = makeEl('div');
-    for (const child of node) {
-      const built = buildFakeTree(child, makeEl);
-      if (built) wrapper.append(built);
-    }
-    return wrapper;
-  }
-  const el = node as ReactElement<Record<string, unknown>> & { ref?: { current: unknown } };
-  if (typeof el.type === 'string') {
-    const props = el.props ?? {};
-    const fake = makeEl(el.type, props);
-    const refObj = (props.ref ?? el.ref) as { current: unknown } | undefined;
-    if (refObj && typeof refObj === 'object' && 'current' in refObj) refObj.current = fake;
-    const appendChild = (c: unknown) => {
-      if (Array.isArray(c)) { for (const nested of c) appendChild(nested); return; }
-      const built = buildFakeTree(c, makeEl);
-      if (built) fake.append(built);
-    };
-    if (props.children) appendChild(props.children);
-    return fake;
-  }
-  if ((typeof el.type === 'function' || typeof el.type === 'symbol') && el.props) {
-    return buildFakeTree(el.props.children, makeEl);
-  }
-  return null;
-}
-
-function findListeningContainer(node: FakeElement | null): FakeElement | null {
-  if (!node) return null;
-  if (node.listeners.has('keydown')) return node;
-  for (const child of node.children) {
-    const found = findListeningContainer(child);
-    if (found) return found;
-  }
-  return null;
-}
+import {
+  buildFakeTree,
+  extractText,
+  type FakeElement,
+  findElements,
+  findListeningContainer,
+  setupFakeDom,
+} from './helpers/composerLightboxDomHarness';
 
 afterEach(() => {
   activeHarness = null;
@@ -555,15 +345,21 @@ describe('3. ComposerWorkspaceMenu dialog semantics, search focus, and Escape st
   });
 });
 
-describe('4. RemoteMessageImages lightbox reset, clamping, arrow navigation, and Android Back', () => {
+describe('4. RemoteMessageImages lightbox reset, clamping, stable IDs, arrow navigation, and Android Back', () => {
   const RawImages = (RemoteMessageImages as unknown as { type: (p: Record<string, unknown>) => ReactElement | null }).type;
 
-  const makeImg = (id: string) => ({ id, media_type: 'image/png' as const, data: `DATA_${id}` });
+  const makeLegacyImg = (tag: string) => ({ media_type: 'image/png' as const, data: `DATA_${tag}` });
+  const makeImg = (id: string, data = `DATA_${id}`, name = `${id}.png`) => ({
+    id,
+    name,
+    media_type: 'image/png' as const,
+    data,
+  });
 
-  it('clamps activeIndex when shrinking, navigates with ArrowLeft/ArrowRight, closes on Android Back, and resets when cleared', () => {
+  function mountRemoteImagesHarness(initialImages: NonNullable<RemoteMessageImagesProps['images']>) {
     const { makeEl } = setupFakeDom();
     const h = createHookHarness();
-    let images = [makeImg('1'), makeImg('2'), makeImg('3')];
+    let images = initialImages;
     let dialogNode: FakeElement | null = null;
 
     const render = () => {
@@ -588,20 +384,31 @@ describe('4. RemoteMessageImages lightbox reset, clamping, arrow navigation, and
       return tree;
     };
 
+    return {
+      render,
+      setImages: (next: NonNullable<RemoteMessageImagesProps['images']>) => { images = next; },
+      getDialog: () => dialogNode,
+      unmount: () => unmountHarness(h),
+    };
+  }
+
+  it('clamps activeIndex for legacy images without id, navigates with ArrowLeft/ArrowRight, closes on Android Back, and resets when cleared', () => {
+    const runner = mountRemoteImagesHarness([makeLegacyImg('1'), makeLegacyImg('2'), makeLegacyImg('3')]);
+
     // Open lightbox on 3rd image (index 2)
-    let tree = render();
+    let tree = runner.render();
     const thumbs = findElements(tree, (el) => el.type === 'button' && el.props.className === 'ah-msg-image-btn');
     expect(thumbs).toHaveLength(3);
     (thumbs[2]!.props.onClick as () => void)();
-    tree = render();
-    expect(dialogNode?.open).toBe(true);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(true);
     let lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
     expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_3');
 
-    // Shrink images to 2 items -> activeIndex clamps to 1 (DATA_2)
-    images = [makeImg('1'), makeImg('2')];
-    tree = render();
-    expect(dialogNode?.open).toBe(true);
+    // Shrink legacy images to 2 items -> activeIndex clamps to 1 (DATA_2)
+    runner.setImages([makeLegacyImg('1'), makeLegacyImg('2')]);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(true);
     lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
     expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_2');
 
@@ -610,7 +417,7 @@ describe('4. RemoteMessageImages lightbox reset, clamping, arrow navigation, and
     const preventRight = vi.fn();
     (dialogEl.props.onKeyDown as (e: Record<string, unknown>) => void)({ key: 'ArrowRight', preventDefault: preventRight });
     expect(preventRight).toHaveBeenCalledTimes(1);
-    tree = render();
+    tree = runner.render();
     lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
     expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_1');
 
@@ -618,33 +425,113 @@ describe('4. RemoteMessageImages lightbox reset, clamping, arrow navigation, and
     const preventLeft = vi.fn();
     (dialogEl.props.onKeyDown as (e: Record<string, unknown>) => void)({ key: 'ArrowLeft', preventDefault: preventLeft });
     expect(preventLeft).toHaveBeenCalledTimes(1);
-    tree = render();
+    tree = runner.render();
     lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
     expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_2');
 
     // Android Back closes dialog via useNativeModalDialog overlay back stack
     expect(hasActiveOverlayBack()).toBe(true);
     expect(consumeTopOverlayBack()).toBe(true);
-    expect(dialogNode?.open).toBe(false);
-    tree = render();
+    expect(runner.getDialog()?.open).toBe(false);
+    tree = runner.render();
     expect(findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')).toHaveLength(0);
 
     // Re-open on index 0, clear images to [], then add a new image -> lightbox must NOT reopen
     const thumbs2 = findElements(tree, (el) => el.type === 'button' && el.props.className === 'ah-msg-image-btn');
     (thumbs2[0]!.props.onClick as () => void)();
-    tree = render();
-    expect(dialogNode?.open).toBe(true);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(true);
 
-    images = [];
-    tree = render();
+    runner.setImages([]);
+    tree = runner.render();
     expect(tree).toBeNull();
     expect(hasActiveOverlayBack()).toBe(false);
 
-    images = [makeImg('4')];
-    tree = render();
-    expect(dialogNode?.open).toBe(false);
+    runner.setImages([makeLegacyImg('4')]);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(false);
     expect(findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')).toHaveLength(0);
-    unmountHarness(h);
+    runner.unmount();
+  });
+
+  it('forwards id and name from ComposerImageTray and preserves subsequent thumbnail keys when removing index 0', () => {
+    const hTray = createHookHarness();
+    const hImages = createHookHarness();
+    const onRemove = vi.fn();
+    const initialAttachments: ComposerImageAttachment[] = [
+      { id: 'att-a', name: 'first.png', mediaType: 'image/png', dataBase64: 'SAME_PAYLOAD', sizeBytes: 12 },
+      { id: 'att-b', name: 'second.png', mediaType: 'image/png', dataBase64: 'SAME_PAYLOAD', sizeBytes: 12 },
+      { id: 'att-c', name: 'third.png', mediaType: 'image/png', dataBase64: 'DATA_C', sizeBytes: 6 },
+    ];
+
+    const trayBefore = renderWithHarness(hTray, () => ComposerImageTray({ images: initialAttachments, onRemove }));
+    expect(trayBefore.type).toBe(RemoteMessageImages);
+    const previewsBefore = (trayBefore.props as RemoteMessageImagesProps).images!;
+    expect(previewsBefore).toEqual([
+      { id: 'att-a', name: 'first.png', media_type: 'image/png', data: 'SAME_PAYLOAD' },
+      { id: 'att-b', name: 'second.png', media_type: 'image/png', data: 'SAME_PAYLOAD' },
+      { id: 'att-c', name: 'third.png', media_type: 'image/png', data: 'DATA_C' },
+    ]);
+
+    const imagesBefore = renderWithHarness(hImages, () =>
+      RawImages({ images: previewsBefore, align: 'composer', isEn: true, onRemove: (idx: number) => onRemove(initialAttachments[idx]!.id) }),
+    );
+    const wrappersBefore = findElements(imagesBefore, (el) => el.type === 'div' && el.props.className === 'composer-image-thumbnail');
+    expect(wrappersBefore.map((el) => el.key)).toEqual(['att-a', 'att-b', 'att-c']);
+
+    const remainingAttachments = initialAttachments.slice(1);
+    const trayAfter = renderWithHarness(hTray, () => ComposerImageTray({ images: remainingAttachments, onRemove }));
+    const previewsAfter = (trayAfter.props as RemoteMessageImagesProps).images!;
+    const imagesAfter = renderWithHarness(hImages, () =>
+      RawImages({ images: previewsAfter, align: 'composer', isEn: true, onRemove: (idx: number) => onRemove(remainingAttachments[idx]!.id) }),
+    );
+    const wrappersAfter = findElements(imagesAfter, (el) => el.type === 'div' && el.props.className === 'composer-image-thumbnail');
+    expect(wrappersAfter.map((el) => el.key)).toEqual(['att-b', 'att-c']);
+
+    unmountHarness(hTray);
+    unmountHarness(hImages);
+  });
+
+  it('keeps open lightbox anchored to the same photo when an earlier image is removed and closes cleanly when the active photo is removed', () => {
+    const runner = mountRemoteImagesHarness([makeImg('img-a'), makeImg('img-b'), makeImg('img-c')]);
+
+    // Open lightbox on 2nd image (img-b)
+    let tree = runner.render();
+    const thumbs = findElements(tree, (el) => el.type === 'button' && el.props.className === 'ah-msg-image-btn');
+    (thumbs[1]!.props.onClick as () => void)();
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(true);
+    let lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
+    expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_img-b');
+
+    // Remove earlier image (img-a) -> lightbox stays on img-b instead of jumping to img-c
+    runner.setImages([makeImg('img-b'), makeImg('img-c')]);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(true);
+    lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
+    expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_img-b');
+
+    // ArrowRight from img-b (now index 0) moves to img-c (index 1)
+    const dialogEl = findElements(tree, (el) => el.type === 'dialog')[0]!;
+    (dialogEl.props.onKeyDown as (e: Record<string, unknown>) => void)({ key: 'ArrowRight', preventDefault: vi.fn() });
+    tree = runner.render();
+    lightboxImg = findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')[0]!;
+    expect(lightboxImg.props.src).toBe('data:image/png;base64,DATA_img-c');
+
+    // Remove currently previewed photo (img-c) -> lightbox closes cleanly
+    runner.setImages([makeImg('img-b')]);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(false);
+    expect(hasActiveOverlayBack()).toBe(false);
+    expect(findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')).toHaveLength(0);
+
+    // Adding a new image afterward does not reopen the closed lightbox
+    runner.setImages([makeImg('img-b'), makeImg('img-c')]);
+    tree = runner.render();
+    expect(runner.getDialog()?.open).toBe(false);
+    expect(findElements(tree, (el) => el.type === 'img' && el.props.className === 'ah-image-lightbox-img')).toHaveLength(0);
+
+    runner.unmount();
   });
 });
 

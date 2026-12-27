@@ -514,4 +514,93 @@ describe('ntfy URL validation, test alert gating, badge gating, and server-hub F
     expect(prefs.notifications.fcmEnabled).toBe(false);
     expect(updateSettings).toHaveBeenCalledWith({ fcmEnabled: false });
   });
+
+  it('recovers master & sub-toggles under unsupported (HTTP LAN) and blocked browser states and resumes stubbed ntfy dispatch', async () => {
+    const origNotification = (globalThis as unknown as { Notification?: unknown }).Notification;
+    const fetchSpy = vi.fn(async () => ({ ok: true, status: 200 }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    try {
+      for (const mode of ['unsupported', 'blocked'] as const) {
+        resetHooks();
+        const notifCtorSpy = vi.fn();
+        if (mode === 'unsupported') {
+          delete (globalThis as unknown as { Notification?: unknown }).Notification;
+          stubWindowAndDocument();
+        } else {
+          const fakeNotif = Object.assign(notifCtorSpy, {
+            permission: 'denied',
+            requestPermission: vi.fn(async () => 'denied'),
+          });
+          (globalThis as unknown as { Notification?: unknown }).Notification = fakeNotif;
+          stubWindowAndDocument({ Notification: fakeNotif });
+        }
+
+        let prefs: OsmatUiPreferences = {
+          ...DEFAULT_UI_PREFS,
+          notifications: {
+            ...DEFAULT_UI_PREFS.notifications,
+            enabled: true,
+            notifyApprovals: false,
+            fcmEnabled: false,
+            ntfyEnabled: true,
+            ntfyServer: 'http://127.0.0.1:9123',
+            ntfyTopic: 'lan-alerts',
+          },
+        };
+        const { store, toasts, updateSettings } = makeFakeStore({
+          connectionMode: 'server-hub',
+          hostCapabilities: { platform: 'windows' } as OsmatProductStore['hostCapabilities'],
+        });
+        const updateUiPrefs = (fn: (prev: OsmatUiPreferences) => OsmatUiPreferences) => {
+          prefs = fn(prefs);
+        };
+        const render = () => {
+          hookCursor = 0;
+          return SettingsNotificationsPanel({ store, prefs, updateUiPrefs, settingsOpen: true, isMobile: false });
+        };
+
+        // Initially enabled -> master switch reflects masterEnabled=true
+        let tree = render();
+        let switches = findElements(tree, (el) => el.type === SettingsSwitchRow);
+        expect(switches[0]!.props.checked).toBe(true);
+
+        // Turn master OFF -> prefs.enabled=false, server synced, switch reflects false
+        await (switches[0]!.props.onChange as (on: boolean) => Promise<void>)(false);
+        expect(prefs.notifications.enabled).toBe(false);
+        expect(updateSettings).toHaveBeenLastCalledWith({ notificationsEnabled: false });
+        tree = render();
+        switches = findElements(tree, (el) => el.type === SettingsSwitchRow);
+        expect(switches[0]!.props.checked).toBe(false);
+
+        // Turn master back ON -> recovers enabled=true, syncs notificationsEnabled=true, shows accurate toast
+        await (switches[0]!.props.onChange as (on: boolean) => Promise<void>)(true);
+        expect(prefs.notifications.enabled).toBe(true);
+        expect(updateSettings).toHaveBeenLastCalledWith({ notificationsEnabled: true });
+        expect(toasts.at(-1)).toContain('远程推送已开启');
+        tree = render();
+        switches = findElements(tree, (el) => el.type === SettingsSwitchRow);
+        expect(switches[0]!.props.checked).toBe(true);
+
+        // Sub-toggle also recovers enabled=true & sets field=true
+        prefs = { ...prefs, notifications: { ...prefs.notifications, enabled: false, notifyApprovals: false } };
+        tree = render();
+        switches = findElements(tree, (el) => el.type === SettingsSwitchRow);
+        await (switches[1]!.props.onChange as (on: boolean) => Promise<void>)(true);
+        expect(prefs.notifications.enabled).toBe(true);
+        expect(prefs.notifications.notifyApprovals).toBe(true);
+        expect(updateSettings).toHaveBeenLastCalledWith({ notificationsEnabled: true });
+
+        // Local-stub ntfy dispatch resumes when enabled=true while browser Notification stays gated
+        fetchSpy.mockClear();
+        const res = await dispatchOsmatNotification('Reply', 'Done', prefs.notifications, false);
+        expect(res.localShown).toBe(false);
+        expect(res.ntfySent).toBe(true);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(notifCtorSpy).not.toHaveBeenCalled();
+      }
+    } finally {
+      (globalThis as unknown as { Notification?: unknown }).Notification = origNotification;
+    }
+  });
 });

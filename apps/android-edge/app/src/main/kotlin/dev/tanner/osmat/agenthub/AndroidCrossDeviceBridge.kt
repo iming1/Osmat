@@ -229,20 +229,30 @@ class AndroidCrossDeviceBridge(
         path: String,
         bodyText: String,
         respond: (Int, String) -> Unit,
+    ): Boolean = tryHandleLoopbackRoute(method, path, bodyText) { status, payload, _ ->
+        respond(status, payload)
+    }
+
+    fun tryHandleLoopbackRoute(
+        method: String,
+        path: String,
+        bodyText: String,
+        respond: (Int, String, String?) -> Unit,
     ): Boolean {
         if (method == "GET" && path == "/v1/cross-device/config") {
-            respond(200, buildJsonObject { put("ok", true); put("config", getConfig().toJsonObject()) }.toString())
+            respond(200, buildJsonObject { put("ok", true); put("config", getConfig().toJsonObject()) }.toString(), null)
             return true
         }
         if (method == "PUT" && path == "/v1/cross-device/config") {
             val obj = runCatching { json.parseToJsonElement(bodyText).asJsonObjectOrNull() }.getOrNull()
                 ?: buildJsonObject {}
             val saved = updateConfig(obj)
-            respond(200, buildJsonObject { put("ok", true); put("config", saved.toJsonObject()) }.toString())
+            respond(200, buildJsonObject { put("ok", true); put("config", saved.toJsonObject()) }.toString(), null)
             return true
         }
         if (method == "GET" && path == "/v1/cross-device/peers") {
-            respond(200, pcClient.buildPeersResponseJson())
+            val peersRes = pcClient.buildPeersResponseJson()
+            respond(peersRes.status, peersRes.bodyJson, peersRes.retryAfter)
             return true
         }
         if (method == "POST" && path == "/v1/cross-device/invoke") {
@@ -254,26 +264,27 @@ class AndroidCrossDeviceBridge(
                 ?: buildJsonObject {}
             val runnerId = obj["runnerId"].asStringOrNull().orEmpty()
             val deviceName = obj["deviceName"].asStringOrNull().orEmpty()
-            respond(200, resolveRemoteControlSession(runnerId, deviceName).toString())
+            val outcome = pcClient.resolveRemoteControlSessionOutcome(runnerId, deviceName)
+            respond(outcome.status, outcome.payload.toString(), outcome.retryAfter)
             return true
         }
         return false
     }
 
-    private fun handleLoopbackInvoke(bodyText: String, respond: (Int, String) -> Unit) {
+    private fun handleLoopbackInvoke(bodyText: String, respond: (Int, String, String?) -> Unit) {
         val obj = runCatching {
             if (bodyText.isBlank()) null else json.parseToJsonElement(bodyText).asJsonObjectOrNull()
         }.getOrNull() ?: run {
-            respond(400, """{"ok":false,"code":"INVALID_JSON","error":"INVALID_JSON","message":"Request body must be a JSON object."}""")
+            respond(400, """{"ok":false,"code":"INVALID_JSON","error":"INVALID_JSON","message":"Request body must be a JSON object."}""", null)
             return
         }
         val toolName = (obj["tool"] ?: obj["name"]).asStringOrNull()?.trim().orEmpty()
         if (toolName.isEmpty()) {
-            respond(400, """{"ok":false,"code":"TOOL_REQUIRED","error":"TOOL_REQUIRED","message":"tool name is required."}""")
+            respond(400, """{"ok":false,"code":"TOOL_REQUIRED","error":"TOOL_REQUIRED","message":"tool name is required."}""", null)
             return
         }
         if (toolName != "pc_list_devices" && toolName != "pc_control") {
-            respond(400, """{"ok":false,"code":"UNSUPPORTED_TOOL","error":"UNSUPPORTED_TOOL","message":"Unsupported cross-device tool: $toolName"}""")
+            respond(400, """{"ok":false,"code":"UNSUPPORTED_TOOL","error":"UNSUPPORTED_TOOL","message":"Unsupported cross-device tool: $toolName"}""", null)
             return
         }
         val rawInput = obj["input"]
@@ -281,56 +292,61 @@ class AndroidCrossDeviceBridge(
             rawInput == null || rawInput is JsonNull -> buildJsonObject {}
             rawInput is JsonObject -> rawInput
             else -> {
-                respond(400, """{"ok":false,"code":"INVALID_INPUT","error":"INVALID_INPUT","message":"input must be a JSON object."}""")
+                respond(400, """{"ok":false,"code":"INVALID_INPUT","error":"INVALID_INPUT","message":"input must be a JSON object."}""", null)
                 return
             }
         }
         if (!getConfig().enablePcControlTools) {
-            respond(403, """{"ok":false,"code":"CROSS_DEVICE_TOOL_DISABLED","message":"PC control tools are disabled in Settings."}""")
+            respond(403, """{"ok":false,"code":"CROSS_DEVICE_TOOL_DISABLED","message":"PC control tools are disabled in Settings."}""", null)
             return
         }
-        val (ok, payload) = executePcTool(toolName, inputObj)
+        val execRes = pcClient.executePcToolResult(toolName, inputObj)
             ?: run {
-                respond(400, """{"ok":false,"code":"UNSUPPORTED_TOOL","message":"Unsupported tool: $toolName"}""")
+                respond(400, """{"ok":false,"code":"UNSUPPORTED_TOOL","message":"Unsupported tool: $toolName"}""", null)
                 return
             }
-        val status = if (ok) {
+        val status = if (execRes.ok) {
             200
         } else {
-            val parsedErr = runCatching {
-                json.parseToJsonElement(payload).asJsonObjectOrNull()
-            }.getOrNull()
-            val statusPrim = parsedErr?.get("status") as? JsonPrimitive
-            val upstreamStatus = if (statusPrim != null && !statusPrim.isString) {
-                statusPrim.content.toIntOrNull()
+            val directStatus = execRes.httpStatus?.takeIf { it in 400..599 }
+            if (directStatus != null) {
+                directStatus
             } else {
-                null
-            }
-            val errCode = parsedErr?.get("code").asStringOrNull()
-            if (upstreamStatus != null && upstreamStatus in 400..599) {
-                upstreamStatus
-            } else {
-                when (errCode) {
-                    "CROSS_DEVICE_TOOL_DISABLED" -> 403
-                    "MISSING_RUNNER_ID",
-                    "PROMPT_REQUIRED",
-                    "HUB_SESSION_ID_REQUIRED",
-                    "INVALID_SESSION_CURSOR",
-                    "UNSUPPORTED_ACTION",
-                    "INVALID_WORKSPACE",
-                    "INVALID_WORKSPACE_ID",
-                    -> 400
-                    "RUNNER_OFFLINE",
-                    "RUNNER_NOT_FOUND",
-                    "NO_ONLINE_PHONE_NODE",
-                    -> 404
-                    "CLIENT_ABORTED" -> 499
-                    "UNSUPPORTED_GATEWAY_FEATURE" -> 501
-                    else -> 502
+                val parsedErr = runCatching {
+                    json.parseToJsonElement(execRes.bodyJson).asJsonObjectOrNull()
+                }.getOrNull()
+                val statusPrim = parsedErr?.get("status") as? JsonPrimitive
+                val upstreamStatus = if (statusPrim != null && !statusPrim.isString) {
+                    statusPrim.content.toIntOrNull()
+                } else {
+                    null
+                }
+                val errCode = parsedErr?.get("code").asStringOrNull()
+                if (upstreamStatus != null && upstreamStatus in 400..599) {
+                    upstreamStatus
+                } else {
+                    when (errCode) {
+                        "CROSS_DEVICE_TOOL_DISABLED" -> 403
+                        "MISSING_RUNNER_ID",
+                        "PROMPT_REQUIRED",
+                        "HUB_SESSION_ID_REQUIRED",
+                        "INVALID_SESSION_CURSOR",
+                        "UNSUPPORTED_ACTION",
+                        "INVALID_WORKSPACE",
+                        "INVALID_WORKSPACE_ID",
+                        -> 400
+                        "RUNNER_OFFLINE",
+                        "RUNNER_NOT_FOUND",
+                        "NO_ONLINE_PHONE_NODE",
+                        -> 404
+                        "CLIENT_ABORTED" -> 499
+                        "UNSUPPORTED_GATEWAY_FEATURE" -> 501
+                        else -> 502
+                    }
                 }
             }
         }
-        respond(status, payload)
+        respond(status, execRes.bodyJson, execRes.retryAfter)
     }
 
     fun startMobileNodeRelay() = relayWorker.start()

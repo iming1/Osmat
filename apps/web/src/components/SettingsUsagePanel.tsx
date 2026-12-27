@@ -7,6 +7,9 @@
 import { Suspense, lazy } from 'react';
 import '../i18n/registerMagpieMessages';
 import { useI18n } from '../i18n/messages';
+import { formatCompactTokens } from '../lib/agenthubRemoteClient';
+import { formatOptionalUsd } from '../lib/usageCost';
+import { getLocalUsageAggregate } from '../state/ephemeralStores';
 import { knownSessionEntryCount } from '../state/productSessionTree';
 import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -164,6 +167,11 @@ export function SettingsUsagePanel({
   if (subView === 'local') {
     const archivedCount = store.sessions.filter((s) => s.archived).length;
     const totalCheckpoints = store.checkpoints.length;
+    const localUsage = getLocalUsageAggregate();
+    const localTokensValue = localUsage.totalTokens > 0 ? formatCompactTokens(localUsage.totalTokens) : '--';
+    const localCostValue = localUsage.totalCostUsd !== null
+      ? `${formatOptionalUsd(localUsage.totalCostUsd)}${localUsage.hasUnpricedRuns ? (isEn ? ' (partial)' : '（部分）') : ''}`
+      : '--';
     return (
       <div className="settings-pane-stack">
         <SettingsSection title={isEn ? 'Local Workspace Summary' : '本机会话与上下文概览'}>
@@ -176,6 +184,16 @@ export function SettingsUsagePanel({
           <SettingsInfoRow title={isEn ? 'Saved Checkpoints' : '已保存检查点'} value={String(totalCheckpoints)} />
           <SettingsDivider />
           <SettingsInfoRow title={isEn ? 'Available Models' : '可用模型数'} value={String(store.models.length)} />
+          <SettingsDivider />
+          <SettingsInfoRow
+            title={isEn ? 'Current Session Tokens (In-Memory)' : '本次会话 Token（内存统计）'}
+            value={localTokensValue}
+          />
+          <SettingsDivider />
+          <SettingsInfoRow
+            title={isEn ? 'Current Session Est. Spend (In-Memory)' : '本次会话预估费用（内存统计）'}
+            value={localCostValue}
+          />
         </SettingsSection>
       </div>
     );
