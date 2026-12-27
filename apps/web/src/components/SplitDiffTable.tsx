@@ -19,7 +19,7 @@ export interface SplitDiffTableProps {
   isEn: boolean;
   canComment: boolean;
   activeComment: DiffLineCommentTarget | null;
-  onOpenComment: (target: DiffLineCommentTarget, triggerEl?: HTMLButtonElement | null) => void;
+  onOpenComment: (target: DiffLineCommentTarget) => void;
   onSubmitComment: (note: string) => void;
   onCloseComment: () => void;
 }
@@ -74,17 +74,14 @@ export const SplitDiffTable = memo(function SplitDiffTable({
                 className={`ah-diff-comment-trigger${isSelected ? ' is-active' : ''}`}
                 aria-label={commentButtonLabel(cell, isEn)}
                 aria-expanded={isSelected}
-                onClick={(e) =>
-                  onOpenComment(
-                    {
-                      sourceIndex: cell.sourceIndex,
-                      side,
-                      lineKind: kind,
-                      lineNumber: cell.lineNumber,
-                      lineText: cell.line.text,
-                    },
-                    e.currentTarget,
-                  )
+                onClick={() =>
+                  onOpenComment({
+                    sourceIndex: cell.sourceIndex,
+                    side,
+                    lineKind: kind,
+                    lineNumber: cell.lineNumber,
+                    lineText: cell.line.text,
+                  })
                 }
               >
                 <IconPlus size={10} />

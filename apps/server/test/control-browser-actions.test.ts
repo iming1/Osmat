@@ -120,6 +120,51 @@ it('does not invite a second click when an upload button opens no file chooser',
   await expect(upload(async () => { throw timeout; })).rejects.toMatchObject({ code: 'ACTION_TIMEOUT', actionDispatched: false });
 });
 
+it('treats performing click action timeouts as indeterminate receipts for click and upload', async () => {
+  const performingClickTimeout = Object.assign(new Error([
+    'locator.click: Timeout 5000ms exceeded.',
+    'Call log:',
+    '  - waiting for locator(\'aria-ref=e3\')',
+    '  - locator resolved to <button id="slow-submit">提交</button>',
+    '  - attempting click action',
+    '  - waiting for element to be visible, enabled and stable',
+    '  - element is visible, enabled and stable',
+    '  - scrolling into view if needed',
+    '  - done scrolling',
+    '  - performing click action',
+  ].join('\n')), { name: 'TimeoutError' });
+  const expected = { ...DO_NOT_REPLAY, name: 'ControlBrowserError', retryAction: 'snapshot' };
+  const mockedClick = withPage({ getByRef: () => ({ click: async () => { throw performingClickTimeout; } }) });
+  await expect(mockedClick.run({ action: 'click', tabId: 1, ref: 'e3' })).rejects.toMatchObject(expected);
+
+  const file = join(dir, 'performing-upload.txt');
+  writeFileSync(file, 'ok');
+  const mockedUpload = withPage({
+    waitForEvent: () => new Promise(() => undefined),
+    getByRef: () => ({ evaluate: async () => false, click: async () => { throw performingClickTimeout; } }),
+  });
+  await expect(mockedUpload.upload({ tabId: 1, ref: 'e3', files: [file] })).rejects.toMatchObject(expected);
+});
+
+it('keeps pre-dispatch click timeouts replayable when performing click action was never logged', async () => {
+  const preDispatchLogs = [
+    ['locator.click: Timeout 5000ms exceeded.', 'Call log:', '  - waiting for locator(\'aria-ref=e4\')', '  - element is not enabled', '  - retrying click action'],
+    ['locator.click: Timeout 5000ms exceeded.', 'Call log:', '  - waiting for locator(\'aria-ref=e5\')', '  - <div>遮罩</div> intercepts pointer events', '  - retrying click action'],
+    ['locator.click: Timeout 5000ms exceeded.', 'Call log:', '  - waiting for locator(\'aria-ref=e99\')'],
+  ];
+  for (const lines of preDispatchLogs) {
+    const err = Object.assign(new Error(lines.join('\n')), { name: 'TimeoutError' });
+    const mocked = withPage({ getByRef: () => ({ click: async () => { throw err; } }) });
+    await expect(mocked.run({ action: 'click', tabId: 1, ref: 'e4' })).rejects.toMatchObject({
+      name: 'ControlBrowserError',
+      code: 'ACTION_TIMEOUT',
+      actionDispatched: false,
+      doNotReplay: false,
+      retryAction: 'snapshot',
+    });
+  }
+});
+
 describe.runIf(hasBrowser)('in a real browser', () => {
   let url = '';
   let page: Record<string, unknown>;

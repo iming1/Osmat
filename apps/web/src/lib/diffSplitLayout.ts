@@ -7,6 +7,7 @@
  * Author: Tanner
  */
 import type { ParsedDiffLine } from './universalDiffParser';
+import { extractDiffHeaderPath } from './unifiedDiffHunkHelpers';
 
 export type DiffViewMode = 'unified' | 'split';
 
@@ -132,54 +133,6 @@ export function buildSplitDiffRows(lines: ReadonlyArray<ParsedDiffLine>): SplitD
   return rows;
 }
 
-const GIT_SIMPLE_ESCAPES: Record<string, number> = {
-  '"': 0x22,
-  '\\': 0x5c,
-  a: 0x07,
-  b: 0x08,
-  f: 0x0c,
-  n: 0x0a,
-  r: 0x0d,
-  t: 0x09,
-  v: 0x0b,
-};
-
-function decodeGitQuotedPath(raw: string): string {
-  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) {
-    return raw;
-  }
-  const inner = raw.slice(1, -1);
-  const bytes: number[] = [];
-  const encoder = new TextEncoder();
-
-  for (let i = 0; i < inner.length; i += 1) {
-    const ch = inner[i]!;
-    if (ch === '\\' && i + 1 < inner.length) {
-      const next = inner[i + 1]!;
-      if (i + 3 < inner.length && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
-        bytes.push(parseInt(inner.slice(i + 1, i + 4), 8) & 0xff);
-        i += 3;
-        continue;
-      }
-      const simple = GIT_SIMPLE_ESCAPES[next];
-      if (simple !== undefined) {
-        bytes.push(simple);
-        i += 1;
-        continue;
-      }
-    }
-    for (const byte of encoder.encode(ch)) {
-      bytes.push(byte);
-    }
-  }
-
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
-  } catch {
-    return inner;
-  }
-}
-
 function fenceMarkdownInlineCode(text: string): string {
   let maxRun = 0;
   let currentRun = 0;
@@ -208,16 +161,12 @@ export function inferDiffFilePath(
   if (trimmed) return trimmed;
   let oldCandidate = '';
   for (const line of lines) {
-    if (line.kind !== 'meta') continue;
-    if (line.text.startsWith('+++ ')) {
-      const rawPath = line.text.slice(4).split('\t')[0]?.trim() ?? '';
-      const candidate = decodeGitQuotedPath(rawPath).replace(/^[ab]\//, '');
-      if (candidate && candidate !== '/dev/null' && candidate !== 'dev/null') return candidate;
-    } else if (line.text.startsWith('--- ')) {
-      const rawPath = line.text.slice(4).split('\t')[0]?.trim() ?? '';
-      const candidate = decodeGitQuotedPath(rawPath).replace(/^[ab]\//, '');
-      if (candidate && candidate !== '/dev/null' && candidate !== 'dev/null') oldCandidate = candidate;
-    }
+    if (line.kind !== 'meta' || !/^(?:\+\+\+|---) /.test(line.text)) continue;
+    const path = extractDiffHeaderPath(line.text);
+    if (!path || path === '/dev/null' || path === 'dev/null') continue;
+    const candidate = path.replace(/^[ab]\//, '');
+    if (line.text.startsWith('+++ ')) return candidate;
+    oldCandidate = candidate;
   }
   return oldCandidate || undefined;
 }

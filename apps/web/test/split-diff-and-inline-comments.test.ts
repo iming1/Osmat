@@ -576,16 +576,18 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     const splitTree = SplitFn(splitEl.props);
 
     // Find old-side trigger for closing context line (oldLine: 13, newLine: 15)
+    const oldCells = findElements(splitTree, (el) =>
+      el.type === 'td' && String(el.props.className).includes('ah-diff-split-ln is-ctx is-old'));
     const line13Trigger = findElements(
-      splitTree,
+      oldCells,
       (el) => el.type === 'button' && el.props['aria-label'] === 'Comment on line L13',
     )[0]!;
     expect(line13Trigger).toBeDefined();
 
-    const fakeTrigger = { focus: vi.fn() } as unknown as HTMLButtonElement;
-    (line13Trigger.props.onClick as (e: { currentTarget: HTMLButtonElement }) => void)({
-      currentTarget: fakeTrigger,
-    });
+    const currentTrigger = { focus: vi.fn() };
+    const querySelector = vi.fn(() => currentTrigger);
+    (tree.props as { ref: { current: unknown } }).ref.current = { querySelector };
+    (line13Trigger.props.onClick as () => void)();
 
     // Popover opens in Split mode with L13 label
     tree = render();
@@ -609,13 +611,13 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     const splitBeforeClose = SplitFn(findElements(tree, (el) => el.type === SplitDiffTable)[0]!.props);
     const popoverBeforeClose = findElements(splitBeforeClose, (el) => el.type === DiffLineCommentPopover)[0]!;
     (popoverBeforeClose.props.onClose as () => void)();
-    expect(fakeTrigger.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(querySelector).toHaveBeenCalledWith('.ah-diff-comment-trigger[aria-expanded="true"]');
+    expect(currentTrigger.focus).toHaveBeenCalledWith({ preventScroll: true });
 
     // Re-open in Split mode and close via Escape inside DiffLineCommentPopover -> restores focus
-    const fakeTrigger2 = { focus: vi.fn() } as unknown as HTMLButtonElement;
-    (line13Trigger.props.onClick as (e: { currentTarget: HTMLButtonElement }) => void)({
-      currentTarget: fakeTrigger2,
-    });
+    const remountedTrigger = { focus: vi.fn() };
+    querySelector.mockReturnValue(remountedTrigger);
+    (line13Trigger.props.onClick as () => void)();
     tree = render();
     const splitBeforeEsc = SplitFn(findElements(tree, (el) => el.type === SplitDiffTable)[0]!.props);
     const popoverBeforeEsc = findElements(splitBeforeEsc, (el) => el.type === DiffLineCommentPopover)[0]!;
@@ -630,7 +632,7 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
       stopPropagation: vi.fn(),
       nativeEvent: { isComposing: false },
     });
-    expect(fakeTrigger2.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(remountedTrigger.focus).toHaveBeenCalledWith({ preventScroll: true });
 
     unmountHarness(popHarness);
     unmountHarness(h);

@@ -93,7 +93,6 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
   const [activeComment, setActiveComment] = useState<DiffLineCommentTarget | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const copyCtrlRef = useRef<ReturnType<typeof createCopyFeedbackController> | null>(null);
-  const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const ctrl = createCopyFeedbackController(setCopied);
@@ -159,21 +158,16 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
     void copyCtrlRef.current?.copy(raw, 'diff');
   };
 
-  const handleOpenComment = (
-    target: DiffLineCommentTarget,
-    triggerEl?: HTMLButtonElement | null,
-  ) => {
-    if (triggerEl !== undefined) {
-      lastTriggerRef.current = triggerEl;
-    }
+  const handleOpenComment = (target: DiffLineCommentTarget) => {
     setActiveComment((prev) =>
       prev && prev.sourceIndex === target.sourceIndex && prev.side === target.side ? null : target,
     );
   };
 
   const handleCloseComment = () => {
+    wrapRef.current?.querySelector<HTMLButtonElement>('.ah-diff-comment-trigger[aria-expanded="true"]')
+      ?.focus({ preventScroll: true });
     setActiveComment(null);
-    lastTriggerRef.current?.focus({ preventScroll: true });
   };
 
   const handleSubmitComment = (note: string) => {
@@ -259,14 +253,11 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
         ) : (
           visibleLines.map((line, idx) => {
             const isCommentable = canComment && (line.kind === 'add' || line.kind === 'del' || line.kind === 'ctx');
-            const lineNumber = resolveUnifiedLineNumber(line);
-            const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
             const isSelected = activeComment !== null && activeComment.sourceIndex === idx;
+            const lineNumber = isSelected ? activeComment.lineNumber : resolveUnifiedLineNumber(line);
+            const side = isSelected ? activeComment.side : line.kind === 'del' ? 'old' : 'new';
             const targetBase = resolvedFilePath || (isEn ? 'diff' : '代码差异');
-            const displayLineNumber =
-              isSelected && activeComment ? (activeComment.lineNumber ?? lineNumber) : lineNumber;
-            const targetLabel =
-              displayLineNumber !== undefined ? `${targetBase}:L${displayLineNumber}` : targetBase;
+            const targetLabel = lineNumber !== undefined ? `${targetBase}:L${lineNumber}` : targetBase;
 
             const commentTrigger = isCommentable ? (
               <button
@@ -278,17 +269,14 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
                     : (isEn ? 'Comment on this line' : '评论此行')
                 }
                 aria-expanded={isSelected}
-                onClick={(e) => {
-                  handleOpenComment(
-                    {
-                      sourceIndex: idx,
-                      side,
-                      lineKind: line.kind as 'add' | 'del' | 'ctx',
-                      lineNumber,
-                      lineText: line.text,
-                    },
-                    e.currentTarget,
-                  );
+                onClick={() => {
+                  handleOpenComment({
+                    sourceIndex: idx,
+                    side,
+                    lineKind: line.kind as 'add' | 'del' | 'ctx',
+                    lineNumber,
+                    lineText: line.text,
+                  });
                 }}
               >
                 <IconPlus size={10} />
