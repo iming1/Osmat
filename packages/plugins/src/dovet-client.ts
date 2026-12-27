@@ -552,6 +552,12 @@ export class DovetRelayClient {
       true,
     );
 
+    const rawContentEncoding = resp.headers.get('content-encoding');
+    const hasNonIdentityEncoding = rawContentEncoding !== null
+      && rawContentEncoding.split(',').some((enc) => {
+        const norm = enc.trim().toLowerCase();
+        return norm !== '' && norm !== 'identity';
+      });
     const rawContentLength = resp.headers.get('content-length');
     let contentLength: number | null = null;
     if (rawContentLength !== null && rawContentLength.trim() !== '') {
@@ -560,6 +566,7 @@ export class DovetRelayClient {
         contentLength = parsedLen;
       }
     }
+    const expectedMinBytes = !hasNonIdentityEncoding && contentLength !== null ? contentLength : null;
     if (contentLength !== null && contentLength > DOVET_MAX_FILE_BYTES) {
       await resp.body?.cancel().catch(() => undefined);
       streamAbort.abort();
@@ -571,6 +578,15 @@ export class DovetRelayClient {
       const arr = await resp.arrayBuffer();
       if (arr.byteLength > DOVET_MAX_FILE_BYTES) {
         throw new DovetRelayError('DOVET_FILE_TOO_LARGE', `"${safeName}" 超过 256 MB 安全下载上限。`, 413);
+      }
+      if (expectedMinBytes !== null && arr.byteLength < expectedMinBytes) {
+        streamAbort.abort();
+        throw new DovetRelayError(
+          'DOVET_STREAM_TRUNCATED',
+          `下载 Dovet 文件流提前结束 (${arr.byteLength}/${expectedMinBytes} 字节)。`,
+          502,
+          `Premature EOF (${arr.byteLength}/${expectedMinBytes})`,
+        );
       }
       const bytes = new Uint8Array(arr);
       const stream = new ReadableStream<Uint8Array>({
@@ -671,6 +687,17 @@ export class DovetRelayClient {
           if (closed) return;
 
           if (readResult.done) {
+            if (expectedMinBytes !== null && totalBytes < expectedMinBytes) {
+              failStream(
+                new DovetRelayError(
+                  'DOVET_STREAM_TRUNCATED',
+                  `下载 Dovet 文件流提前结束 (${totalBytes}/${expectedMinBytes} 字节)。`,
+                  502,
+                  `Premature EOF (${totalBytes}/${expectedMinBytes})`,
+                ),
+              );
+              return;
+            }
             closed = true;
             cleanup();
             reader.releaseLock();
