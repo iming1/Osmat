@@ -220,10 +220,20 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   const submitting = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const sessionScopeKey = `${session.runnerId}\0${session.hubSessionId}\0${session.agent ?? ''}`;
+  const promptDraftRef = useRef<string>(promptDraft);
+  promptDraftRef.current = promptDraft;
+  const [cursorIndex, setCursorIndex] = useState<number>(promptDraft.length);
+  const [slashIndex, setSlashIndex] = useState<number>(0);
   const imeGuard = useImeCompositionGuard({ scopeKey: stageVisible ? sessionScopeKey : null });
   const voice = useComposerVoice(
     stageVisible ? JSON.stringify([session.runnerId, session.hubSessionId, session.agent]) : null,
     textareaRef, locale, onPromptDraftChange, onToast, imeGuard,
+    (value, cursor) => {
+      promptDraftRef.current = value;
+      setSlashIndex(0);
+      onPromptDraftChange(value);
+      setCursorIndex(cursor);
+    },
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -240,8 +250,6 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   }, [sessionScopeKey]);
   const attachmentsRef = useRef<RemoteAttachmentPayload[]>(attachments);
   attachmentsRef.current = attachments;
-  const promptDraftRef = useRef<string>(promptDraft);
-  promptDraftRef.current = promptDraft;
   const intakeQueueRef = useRef<SerializedAttachmentQueue | null>(null);
   if (!intakeQueueRef.current) intakeQueueRef.current = createSerializedAttachmentQueue();
   const canSend = Boolean(promptDraft.trim() || attachments.length > 0 || hasQuotes);
@@ -310,8 +318,6 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   const removeAttachmentById = (attachmentId: string) => {
     syncRemoveRemoteAttachmentById(attachmentsRef, setAttachments, attachmentId);
   };
-  const [cursorIndex, setCursorIndex] = useState<number>(promptDraft.length);
-  const [slashIndex, setSlashIndex] = useState<number>(0);
   const [dismissedSlashKey, setDismissedSlashKey] = useState<string | null>(null);
   const prevSessionScopeRef = useRef<string>(sessionScopeKey);
   useEffect(() => {
