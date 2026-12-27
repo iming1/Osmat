@@ -391,6 +391,17 @@ export function mergeRestoredUiPrefs(
     notifSchemaVer: pickOptionalFinite(rawNotif.notifSchemaVer, base.notifications.notifSchemaVer),
     notifyApprovals: pickBool(rawNotif.notifyApprovals, base.notifications.notifyApprovals),
     notifyReplies: pickBool(rawNotif.notifyReplies, base.notifications.notifyReplies),
+    notifyErrors: pickOptionalBool(rawNotif.notifyErrors, base.notifications.notifyErrors),
+    soundEnabled: pickOptionalBool(rawNotif.soundEnabled, base.notifications.soundEnabled),
+    quietHoursEnabled: pickOptionalBool(rawNotif.quietHoursEnabled, base.notifications.quietHoursEnabled),
+    quietHoursStart:
+      typeof rawNotif.quietHoursStart === 'string' && rawNotif.quietHoursStart.trim() !== ''
+        ? rawNotif.quietHoursStart.trim()
+        : base.notifications.quietHoursStart,
+    quietHoursEnd:
+      typeof rawNotif.quietHoursEnd === 'string' && rawNotif.quietHoursEnd.trim() !== ''
+        ? rawNotif.quietHoursEnd.trim()
+        : base.notifications.quietHoursEnd,
     inAppBanner: pickBool(rawNotif.inAppBanner, base.notifications.inAppBanner),
     haptics: pickBool(rawNotif.haptics, base.notifications.haptics),
     fcmEnabled: pickBool(rawNotif.fcmEnabled, base.notifications.fcmEnabled),

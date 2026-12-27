@@ -219,6 +219,9 @@ export function validateBackupUiPreferences(
         'enabled',
         'notifyApprovals',
         'notifyReplies',
+        'notifyErrors',
+        'soundEnabled',
+        'quietHoursEnabled',
         'inAppBanner',
         'haptics',
         'fcmEnabled',
@@ -228,6 +231,8 @@ export function validateBackupUiPreferences(
       ] as const) {
         checkBoolean(notif[boolKey], `uiPreferences.notifications.${boolKey}`, issues);
       }
+      checkString(notif.quietHoursStart, 'uiPreferences.notifications.quietHoursStart', issues);
+      checkString(notif.quietHoursEnd, 'uiPreferences.notifications.quietHoursEnd', issues);
       checkFiniteNumber(notif.notifSchemaVer, 'uiPreferences.notifications.notifSchemaVer', issues);
       if (notif.ntfyServer !== undefined) {
         validateBaseUrl('uiPreferences.notifications.ntfyServer', notif.ntfyServer, issues);
