@@ -440,16 +440,12 @@ describe('Subagent session tree nesting & swarm navigation', () => {
     expect(family!.subagents.map(member => member.title)).toEqual(['Worker Alpha', 'Worker Beta']);
     expect(family!.activeSubagentId).toBe('antigravity_w1');
 
-    const stubHub = {
-      runners: [runner],
-      sessions: [workerSession],
-      selectRemoteSession: () => {},
-      resumeCandidate: async () => undefined,
-    } as unknown as AgentHubGlobalStore;
-
     const html = renderToStaticMarkup(
       createElement(AgentHubSwarmPanel, {
-        agentHub: stubHub,
+        runners: [runner],
+        sessions: [workerSession],
+        selectRemoteSession: () => {},
+        resumeCandidate: async () => undefined,
         session: workerSession,
         runner,
         isRemoteRunning: true,
