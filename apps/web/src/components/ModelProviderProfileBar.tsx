@@ -11,6 +11,7 @@ import {
   type ModelProviderPresetId,
 } from '../constants/modelProviderPresets';
 import { MAX_MODEL_PROFILES, type ModelProviderProfile } from '../state/modelProviderProfiles';
+import { handleRovingSelectionKeyDown, resolveRovingTabIndex } from '../utils/useAccessibleOverlay';
 import { IconCheck, IconCopy, IconPlus, IconTrash } from './Icons';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
@@ -59,6 +60,11 @@ export function ModelProviderProfileBar({
     ? (isEn ? `Maximum ${MAX_MODEL_PROFILES} profiles reached` : `已达 ${MAX_MODEL_PROFILES} 个配置上限`)
     : undefined;
 
+  const profileRovingStates = profiles.map((profile) => ({
+    active: !isNewDraft && profile.id === editingProfileId,
+    disabled: busy,
+  }));
+
   return (
     <div className="model-profile-bar">
       <div className="settings-form-field">
@@ -102,8 +108,15 @@ export function ModelProviderProfileBar({
         </div>
 
         {profiles.length > 0 ? (
-          <div className="model-profile-list" role="listbox" aria-label={isEn ? 'Saved provider profiles' : '已保存的服务商配置'}>
-            {profiles.map((profile) => {
+          <div
+            className="model-profile-list"
+            role="listbox"
+            aria-label={isEn ? 'Saved provider profiles' : '已保存的服务商配置'}
+            onKeyDown={(event) => {
+              handleRovingSelectionKeyDown(event, { mode: 'listbox', disabled: busy });
+            }}
+          >
+            {profiles.map((profile, idx) => {
               const isSelected = !isNewDraft && profile.id === editingProfileId;
               const isActive = profile.id === activeProfileId;
               const host = formatCompactHost(profile.baseUrl);
@@ -113,6 +126,7 @@ export function ModelProviderProfileBar({
                   key={profile.id}
                   type="button"
                   role="option"
+                  tabIndex={resolveRovingTabIndex(profileRovingStates, idx)}
                   aria-selected={isSelected}
                   disabled={busy}
                   className={`model-profile-item${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
