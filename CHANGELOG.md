@@ -242,6 +242,7 @@
 - 切往远端会话时同步取消在途本地跨会话搜索跳转，并在 `jumpToMessage` 拦截 `content-visibility: hidden` 隐藏态下的 0 尺寸节点，避免后台分支错切、锁死 `scrollTop = 0` 及返回后高亮目标残留（#949）。
 - 修复原生输入框图片缩略图条（`ComposerImageTray`）与图片预览灯箱（`RemoteMessageImages`）在删除前序附件时丢失稳定标识的问题：透传附件 `id` 与 `name` 以保持缩略图 React `key` 稳定，灯箱按图片 `id` 锚定当前预览项（删除当前预览图时干净关闭，无 `id` 的历史消息图片保留边界下标回退）。
 - 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
+- 修正 CC Switch 本机代理发现与配置导入时的路由选择，优先使用已启用的代理。
 - 修复远控会话解析（`remote_control_info` 与 `POST /v1/remote-control/session`）将本机或离线 `local-osmat-runner` 泄漏至云端网关、在非 `404/405/501` 终态错误或客户端取消后继续回退请求 `/system` 并将错误折叠为 502 的问题；同步将 `getRemoteControlHostInfo()` 未探测缓存态改为 `running: null`，定期上报仅在持有新鲜遥测快照时携带 `host_running`。
 - 修复行内问号帮助提示（`DetailHelpToggletip`）在页面滚动后残留悬浮遮挡吸顶标题栏，以及非锚点回退定位未按 `getActiveCssZoom()` 缩放且将离屏触发器钳制在顶部 14px 的问题：在锚点定位规则补齐 `position-visibility: anchors-visible`，在锚点模式下监听捕获期外部滚动关闭浮层（忽略浮层内部滚动），并在回退定位中按 CSS 缩放归一化坐标、触发器滚出上下视口边距时自动关闭。
 - 修复浏览器在无打开页面或仅停留在认证子路由时后台轮换 PWA Web Push 订阅（`pushsubscriptionchange`）导致客户端 `PLATFORM_PUSH_OWNER_STORAGE_KEY` 停留在旧端点、设置页误显示未开启的问题（`apps/web/public/sw.js`、`apps/web/src/lib/platformPush.ts`）：Service Worker 在 `POST /v1/push/subscriptions` 成功后将轮换交接记录持久化到仅存元数据的同源 Cache Storage（零 `fetch` 拦截），多跳连续轮换自动折叠保留最早 `oldEndpoint`；前端在 `inspectPlatformWebPush` 与 `attachPlatformWebPushSubscriptionSync` 中按严格账号归属与当前活跃订阅校验对账并在对账、过期、启用及登出/401 清理时清除交接记录，补充零标签页单次与多跳轮换、一键关闭、跨账号隔离与登出清理回归测试。
