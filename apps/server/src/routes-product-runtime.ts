@@ -21,7 +21,10 @@ import {
 import { validateMagpieEndpoint } from '@osmat/plugins';
 import { listConnectedAdbDevicesFast } from './android-apk-inspector.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
-import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError, materializeLegacyFlatSessionParents } from './product-store-helpers.js';
+import {
+  assertValidPatchActiveLeafId, createRunCheckpointHandler, InvalidActiveLeafIdError,
+  isRunAuthoritativeForSession, materializeLegacyFlatSessionParents,
+} from './product-store-helpers.js';
 import {
   createDetachedRunEventSink,
   dispatchRunOutcomeFcmPush,
@@ -604,15 +607,16 @@ export async function handleProductRuntimeRoute(
       const scopedSkills = await waitSetup(resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot));
 
       const isRunStillAuthoritative = (): boolean =>
-        productStore.getSessionEpoch(session!.sessionId) === runEpoch &&
-        productStore.getActiveRun(session!.sessionId) === runCtrl;
+        isRunAuthoritativeForSession(productStore, session!.sessionId, runEpoch, runCtrl);
 
       const hostHandlers = createServerHostToolHandlers({
         workspace: effectiveWorkspace, desktopBridge, sessionId: session.sessionId, sessionCwds: options.sessionCwds,
         skipAdbProbe: options.skipAdbProbe, adbBinPath: options.adbBinPath, adbRunner: options.adbRunner,
         signal: runCtrl.abortController.signal, fetchImpl: options.fetchImpl,
         shellError: collabPrep?.shellError,
-        onCheckpointCreated: (cp) => { cp.checkpointId = productStore.addCheckpoint({ ...cp, workspacePath: effectiveWsRoot }).checkpointId; },
+        onCheckpointCreated: createRunCheckpointHandler({
+          store: productStore, sessionId: session.sessionId, runEpoch, runCtrl, workspacePath: effectiveWsRoot,
+        }),
         onTodoUpdate: (todos) => {
           if (isRunStillAuthoritative()) productStore.updateSessionTodosFast(session!.sessionId, todos, runEpoch);
         },
@@ -738,8 +742,7 @@ export async function handleProductRuntimeRoute(
       const runSignal = runCtrl.abortController.signal;
       const stillAuth =
         !runSignal.aborted &&
-        productStore.getSessionEpoch(session.sessionId) === runEpoch &&
-        productStore.getActiveRun(session.sessionId) === runCtrl;
+        isRunAuthoritativeForSession(productStore, session.sessionId, runEpoch, runCtrl);
       if (stillAuth && streamedPersistCount === 0) {
         productStore.appendSessionEntriesFast(
           session.sessionId,
