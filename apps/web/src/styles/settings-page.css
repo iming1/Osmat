@@ -595,3 +595,144 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Typed generation parameter controls (Model Settings + Composer More Preferences) */
+.gen-params-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.gen-params-card.is-settings {
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--remote-line);
+  background: color-mix(in oklab, var(--remote-ink) 2.5%, var(--remote-surface));
+}
+.gen-params-card.is-composer {
+  gap: 8px;
+}
+.gen-params-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.gen-params-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--remote-secondary);
+  letter-spacing: 0.01em;
+}
+.gen-params-reset {
+  border: none;
+  background: transparent;
+  color: var(--remote-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.gen-params-reset:hover:not(:disabled) {
+  color: var(--remote-ink);
+  background: color-mix(in oklab, var(--remote-ink) 7%, transparent);
+}
+.gen-params-lock-note {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--remote-line);
+  background: color-mix(in oklab, var(--remote-ink) 4%, var(--remote-surface));
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--remote-secondary);
+}
+.gen-params-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.gen-params-row.is-locked {
+  opacity: 0.65;
+}
+.gen-params-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.gen-params-label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.gen-params-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--remote-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gen-params-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.gen-params-value {
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--remote-secondary);
+}
+.gen-params-slider-wrap {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+.gen-params-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--remote-accent, #2563eb);
+  cursor: pointer;
+}
+.gen-params-range:disabled {
+  cursor: not-allowed;
+}
+.gen-params-number-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gen-params-number-input {
+  width: 100%;
+  max-width: 140px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-surface);
+  color: var(--remote-ink);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.gen-params-number-input:focus {
+  outline: 2px solid color-mix(in oklab, var(--remote-accent, #2563eb) 35%, transparent);
+  outline-offset: 0;
+}
+.gen-params-cap-hint {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--remote-secondary);
+  white-space: nowrap;
+}
+

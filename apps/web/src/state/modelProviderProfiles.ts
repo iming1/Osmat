@@ -12,6 +12,8 @@ import {
   extractValidProfileOrigin,
   hasSameProfileOrigin,
   inferPresetIdFromBaseUrl,
+  normalizeGenerationParams,
+  type ModelGenerationParams,
   type ModelProviderPresetId,
 } from '@osmat/protocol';
 import {
@@ -35,6 +37,7 @@ export interface ModelProviderProfile {
   hasApiKey: boolean;
   apiKeyMasked: string;
   defaultModelId: string;
+  generationParams?: ModelGenerationParams;
   updatedAt?: string;
 }
 
@@ -47,6 +50,7 @@ export interface ModelProviderProfilePatch {
   clearApiKey?: boolean;
   copyKeyFromProfileId?: string;
   defaultModelId: string;
+  generationParams?: ModelGenerationParams | null;
 }
 
 /** Drops `user:pass@` from an endpoint: profile URLs are returned and cached in clear text. */
@@ -177,6 +181,7 @@ export function normalizeModelProviderProfiles(params: {
             : '')
       : '';
     const defaultModelId = typeof rec.defaultModelId === 'string' ? rec.defaultModelId.trim() : '';
+    const generationParams = normalizeGenerationParams(rec.generationParams);
     const updatedAt = typeof rec.updatedAt === 'string' && rec.updatedAt.trim() ? rec.updatedAt.trim() : undefined;
     list.push({
       id,
@@ -187,6 +192,7 @@ export function normalizeModelProviderProfiles(params: {
       hasApiKey,
       apiKeyMasked,
       defaultModelId,
+      ...(generationParams ? { generationParams } : {}),
       ...(updatedAt ? { updatedAt } : {}),
     });
   }
@@ -308,6 +314,7 @@ export function duplicateModelProfile(
             : '')
       : '',
     defaultModelId: source.defaultModelId,
+    ...(source.generationParams ? { generationParams: { ...source.generationParams } } : {}),
     updatedAt: new Date().toISOString(),
   };
   return { profiles: [...profiles, duplicated], duplicated };
@@ -341,6 +348,7 @@ export function toProfilePatches(
       presetId: p.presetId,
       baseUrl: cleanBaseUrl(p.baseUrl),
       defaultModelId: p.defaultModelId.trim(),
+      generationParams: normalizeGenerationParams(p.generationParams) ?? null,
       ...(ov?.clearApiKey
         ? { clearApiKey: true }
         : ov?.apiKey
@@ -389,6 +397,9 @@ export function mergeLocalProfilesPatch(
           : apiKey
             ? maskLocalApiKey(apiKey)
             : (canReusePrev ? prev?.apiKeyMasked ?? '' : '') || (canCopySrc ? copySrc?.apiKeyMasked ?? '' : '');
+        const generationParams = Object.prototype.hasOwnProperty.call(item, 'generationParams')
+          ? normalizeGenerationParams(item.generationParams)
+          : normalizeGenerationParams(prev?.generationParams);
         return {
           id: item.id,
           name: item.name.trim() || prev?.name || 'Provider',
@@ -398,6 +409,7 @@ export function mergeLocalProfilesPatch(
           hasApiKey,
           apiKeyMasked,
           defaultModelId: item.defaultModelId.trim(),
+          ...(generationParams ? { generationParams } : {}),
           updatedAt: new Date().toISOString(),
         };
       })

@@ -13,6 +13,7 @@ import type {
   SkillDocument,
   TodoChecklistItem,
 } from '@osmat/protocol';
+import { decodeGenerationParamsJson } from './generation-params-helpers.js';
 import {
   loadPersistedCheckpoints, loadPersistedSessions, readJsonFileStrict,
   validateJsonArray, validatePlainJsonObject,
@@ -77,6 +78,7 @@ export interface SessionSummaryRow {
   agentId: string;
   strengthProfile: PersistentChatSession['strengthProfile'];
   effort?: PersistentChatSession['effort'];
+  generationParams?: PersistentChatSession['generationParams'];
   modelId: string;
   harnessMode: PersistentChatSession['harnessMode'];
   executionPlane: PersistentChatSession['executionPlane'];
@@ -167,6 +169,7 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
       allowedTools = [];
     }
   }
+  const generationParams = decodeGenerationParamsJson(row.generation_params_json);
   return {
     sessionId: String(row.session_id),
     title: String(row.title ?? '新建对话'),
@@ -177,6 +180,7 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
     agentId: String(row.agent_id ?? 'osmat'),
     strengthProfile: (row.strength_profile as PersistentChatSession['strengthProfile']) || 'auto',
     effort: (row.effort as PersistentChatSession['effort']) || '',
+    ...(generationParams ? { generationParams } : {}),
     modelId: String(row.model_id ?? ''),
     harnessMode: (row.harness_mode as PersistentChatSession['harnessMode']) || 'auto',
     executionPlane: (row.execution_plane as PersistentChatSession['executionPlane']) || 'hybrid-auto',
@@ -235,6 +239,7 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     agent_id TEXT NOT NULL DEFAULT 'osmat',
     strength_profile TEXT NOT NULL DEFAULT 'auto',
     effort TEXT NOT NULL DEFAULT '',
+    generation_params_json TEXT,
     model_id TEXT NOT NULL DEFAULT '',
     harness_mode TEXT NOT NULL DEFAULT 'auto',
     execution_plane TEXT NOT NULL DEFAULT 'hybrid-auto',
@@ -315,7 +320,7 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
   }
 }
 
-const PRODUCT_SQLITE_SCHEMA_VERSION = 10;
+const PRODUCT_SQLITE_SCHEMA_VERSION = 11;
 
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
@@ -348,15 +353,10 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     const sessionColumns = new Set(
       db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)),
     );
-    if (!sessionColumns.has('effort')) {
-      db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
-    }
-    if (!sessionColumns.has('active_leaf_id')) {
-      db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
-    }
-    if (!sessionColumns.has('allowed_tools_json')) {
-      db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
-    }
+    if (!sessionColumns.has('effort')) db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
+    if (!sessionColumns.has('generation_params_json')) db.exec('ALTER TABLE sessions ADD COLUMN generation_params_json TEXT');
+    if (!sessionColumns.has('active_leaf_id')) db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
+    if (!sessionColumns.has('allowed_tools_json')) db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
 
     const legacy = db.prepare("SELECT v FROM kv_store WHERE k = 'session_ext_map'").get();
     if (legacy) {

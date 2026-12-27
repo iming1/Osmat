@@ -12,7 +12,7 @@ import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
-  ModelStrengthProfile, PersistentChatSession, ProductHostCapabilities,
+  ModelGenerationParams, ModelStrengthProfile, PersistentChatSession, ProductHostCapabilities,
   ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
@@ -82,6 +82,7 @@ export interface ProductRunActionsDeps {
   harnessMode: HarnessMode;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
+  generationParams?: ModelGenerationParams;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
   clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
@@ -129,7 +130,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
   const {
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
@@ -277,7 +278,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         const created = await createProductSession({
           title: autoTitle, workspacePath: selectedWorkspacePath || undefined,
           agentId: selectedAgentId || 'osmat', strengthProfile,
-          modelId: selectedModelId, effort: effortLevel, harnessMode, executionPlane,
+          modelId: selectedModelId, effort: effortLevel, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
         });
         if (runEpochRef.current !== entryEpoch) return false;
         if (!created) {
@@ -438,6 +439,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: runModelId, ...(opts?.persistModel !== undefined ? { persistModel: opts.persistModel } : {}),
         agentId: runAgentId, workspacePath: runWsPath, strengthProfile: runProfile,
         harnessMode: runHarness, permissionPolicy, executionPlane: runPlane, effort: runEffort,
+        ...(targetSession?.generationParams ?? generationParams ? { generationParams: targetSession?.generationParams ?? generationParams } : {}),
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
@@ -495,7 +497,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath,
-    selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel, generationParams,
     connectionMode, settings, hostCapabilities, models, setActiveSessionId, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, clearRunApproval, upsertApproval,
     refreshAgentHub, refreshBootstrap, createStreamEventProcessor, activeSessionIdRef, sessionsRef,

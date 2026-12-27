@@ -503,7 +503,7 @@ export async function fetchProductSession(sessionId: string, signal?: AbortSigna
 
 export async function createProductSession(opts?: {
   sessionId?: string; title?: string; workspacePath?: string; workspaceLabel?: string; agentId?: string;
-  effort?: PersistentChatSession['effort'];
+  effort?: PersistentChatSession['effort']; generationParams?: PersistentChatSession['generationParams'];
   strengthProfile?: ModelStrengthProfile; modelId?: string; harnessMode?: HarnessMode; executionPlane?: ExecutionPlane;
   allowedTools?: string[]; activeLeafId?: string | null; parentSessionId?: string; branchedFromEntryId?: string;
 }): Promise<PersistentChatSession | null> {
@@ -518,11 +518,13 @@ export async function createProductSession(opts?: {
   const agentId = opts?.agentId?.trim() || 'osmat';
   const strengthProfile = opts?.strengthProfile ?? 'auto';
   const effort = opts?.effort ?? '';
+  const generationParams = opts?.generationParams;
 
   const mode = getActiveConnectionInfo().mode;
   if (mode === 'server-hub') {
     const res = await fetchJson(resolveHubApiUrl('/v1/sessions'), jsonPost('POST', {
-      sessionId, title, workspacePath, agentId, strengthProfile, modelId, effort, harnessMode, executionPlane,
+      sessionId, title, workspacePath, agentId, strengthProfile, modelId, effort,
+      ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
     }));
     return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
@@ -547,7 +549,7 @@ export async function createProductSession(opts?: {
   const created: PersistentChatSession = {
     sessionId, title, pinned: false, archived: false, workspaceLabel: wsLabel,
     ...(workspacePath ? { workspacePath } : {}), agentId, strengthProfile,
-    modelId, effort, harnessMode, executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
+    modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
     ...(opts?.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
     ...(opts?.branchedFromEntryId ? { branchedFromEntryId: opts.branchedFromEntryId } : {}),
     ...(opts?.activeLeafId !== undefined ? { activeLeafId: opts.activeLeafId } : {}),
@@ -634,7 +636,7 @@ export async function branchProductSession(
   const created = await createProductSession({
     title: `${src.title} (分支)`,
     modelId: src.modelId,
-    effort: src.effort,
+    effort: src.effort, ...(src.generationParams ? { generationParams: src.generationParams } : {}),
     harnessMode: src.harnessMode,
     executionPlane: src.executionPlane,
     ...(src.workspacePath ? { workspacePath: src.workspacePath } : {}),

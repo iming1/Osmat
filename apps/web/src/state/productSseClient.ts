@@ -14,7 +14,7 @@ import type {
 } from '@osmat/harness';
 import type {
   CompactionPayload, CompiledSystemPrompt, ContextEditPayload, DagNodeState, DeclarativeMemoryState, ExecutionPlane, FileCheckpointRecord,
-  HarnessMode, MemoryMutationResult, MemoryTargetFile, ModelDescriptor, ModelStrengthProfile,
+  HarnessMode, MemoryMutationResult, MemoryTargetFile, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile,
   PermissionPolicy, PersistentChatSession, ProductHostCapabilities, RunStreamSseEvent, SessionTreeEntry,
   SkillCategory, SkillDocument, TodoChecklistItem, TodoChecklistStatus, WireImageAttachment, WireTokenUsage,
 } from '@osmat/protocol';
@@ -89,7 +89,7 @@ export interface StreamProductRunParams {
   prompt: string; images?: WireImageAttachment[]; modelId: string; persistModel?: boolean; agentId?: string; workspacePath?: string;
   strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy;
   truncateBeforeEntryId?: string; branchParentId?: string | null; executionPlane: ExecutionPlane;
-  effort: ProductEffortLevel; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
+  effort: ProductEffortLevel; generationParams?: ModelGenerationParams; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; signal: AbortSignal; onEvent: (event: NormalizedRunStreamEvent) => void;
   onReplayGap?: OnReplayGapCallback; idleTimeoutMs?: number;
 }
@@ -579,6 +579,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
       enableApprovals: true,
       suggestNextPrompt: params.agentId === 'osmat' || !params.agentId,
       harnessMode: params.harnessMode, executionPlane: params.executionPlane, effort: params.effort ?? '',
+      ...(params.generationParams ? { generationParams: params.generationParams } : {}),
       upstreamBaseUrl: params.settings.upstreamBaseUrl, apiBaseUrl: params.settings.upstreamBaseUrl,
       ...(params.settings.upstreamApiKey ? { upstreamApiKey: params.settings.upstreamApiKey, apiKey: params.settings.upstreamApiKey } : {}),
     }),

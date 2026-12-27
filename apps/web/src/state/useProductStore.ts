@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord,
-  HarnessMode, ModelDescriptor, ModelStrengthProfile,
+  HarnessMode, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile,
   PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
@@ -111,6 +111,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const [harnessMode, setHarnessModeState] = useState<HarnessMode>(initialComposer?.harnessMode ?? DEFAULT_PRODUCT_SETTINGS.defaultHarnessMode);
   const [executionPlane, setExecutionPlaneState] = useState<ExecutionPlane>(DEFAULT_PRODUCT_SETTINGS.defaultExecutionPlane);
   const [effortLevel, setEffortLevelState] = useState<ProductEffortLevel>(initialComposer?.effort ?? '');
+  const [draftGenerationParams, setDraftGenerationParams] = useState<ModelGenerationParams | undefined>(undefined);
   const restoreComposer = useCallback((next: ReturnType<typeof localComposerDefaults>) => {
     setSelectedAgentIdState(next.agentId);
     setSelectedModelIdState(next.modelId);
@@ -272,12 +273,12 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     return resolvedSession;
   }, []);
 
-  const syncActiveSessionConfig = useCallback((patch: Partial<Pick<PersistentChatSession, 'modelId' | 'effort' | 'agentId' | 'strengthProfile' | 'harnessMode' | 'executionPlane'>>) => {
+  const syncActiveSessionConfig = useCallback((patch: Partial<Pick<PersistentChatSession, 'modelId' | 'effort' | 'agentId' | 'strengthProfile' | 'harnessMode' | 'executionPlane'>> & { generationParams?: ModelGenerationParams | null }) => {
     const sid = activeSessionIdRef.current;
     if (!sid) return;
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const token = sessionPatchSeqRef.current.next(sid);
-    setSessions((prev) => prev.map((s) => (s.sessionId === sid ? { ...s, ...patch } : s)));
+    setSessions((prev) => prev.map((s) => (s.sessionId === sid ? { ...s, ...patch, generationParams: 'generationParams' in patch ? (patch.generationParams ?? undefined) : s.generationParams } : s)));
     void updateProductSession(sid, patch)
       .then((updated) => {
         if (!updated || !scopeGuard.isCurrent() || !sessionPatchSeqRef.current.isCurrent(sid, token)) return;
@@ -517,6 +518,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     const defaults = localComposerDefaults({ agents, models, workspaces, hostCapabilities, settings });
     restoreComposer(defaults);
     setExecutionPlaneState(settings.defaultExecutionPlane);
+    setDraftGenerationParams(undefined);
     setSelectedWorkspacePathState(defaults.workspacePath);
     workspaceExplicitlyClearedRef.current = !defaults.workspacePath;
     if (defaults.workspacePath) setTerminalCwd(defaults.workspacePath);
@@ -531,6 +533,11 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     }
   }, [agents, models, workspaces, hostCapabilities, settings, restoreComposer, setActiveSessionId, setDrawerOpen]);
 
+  const generationParams = activeSession ? activeSession.generationParams : draftGenerationParams;
+  const setGenerationParams = useCallback((next: ModelGenerationParams | undefined) => {
+    if (!activeSessionIdRef.current) setDraftGenerationParams(next);
+    else syncActiveSessionConfig({ generationParams: next ?? null });
+  }, [syncActiveSessionConfig]);
   const setEffortLevel = useCallback((effort: ProductEffortLevel) => {
     composerRef.current.effort = effort;
     setEffortLevelState(effort);
@@ -610,7 +617,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     regenerateFromEntry, editUserEntryAndRerun, retryLastTurn,
   } = useProductRunActions({
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
@@ -753,7 +760,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane,
-    effortLevel, setEffortLevel,
+    effortLevel, setEffortLevel, generationParams, setGenerationParams,
     get composerText() { return getComposerText(); },
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
@@ -778,7 +785,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
-    setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
+    setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel, generationParams, setGenerationParams,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
     streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,

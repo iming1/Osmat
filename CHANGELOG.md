@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 为模型服务商配置与输入框高级偏好新增类型化生成参数控制（`temperature`、`topP`、`maxOutputTokens`）：在 `@osmat/protocol` 新增 `ModelGenerationParams` 与边界校验/归一化函数，在 `@osmat/plugins` 新增同构线缆构建助手 `wire-generation-params.ts`（覆盖 Anthropic Messages、OpenAI Responses、OpenAI Chat Completions 与 Gemini 四协议，关闭开关时省略字段，在 Anthropic 扩展思考或 OpenAI 推理模型激活时自动省略采样参数并按模型上限与思考预算夹紧 `maxOutputTokens`）；在服务端与 SQLite v11 / JSON 存储持久化服务商配置默认与会话级覆盖（优先级：会话覆盖 > 当前服务商配置默认 > 省略沿用服务商默认，越界输入返回 HTTP 400）；在 Web 端新增可复用 `GenerationParamsFields` 控件并挂载至模型接口配置页与输入框"更多偏好"浮层；同步扩展 Android 直连线缆客户端请求结构体与四协议载荷构造。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。
