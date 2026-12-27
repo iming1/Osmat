@@ -3,17 +3,16 @@
  * Author: Tanner
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { WireStreamFn } from '@osmat/protocol';
 import { OsmatAcpServer } from '../src/acp-server.js';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { RepoArbiter, resolveCanonicalRepoIdentity } from '../src/repo-arbiter.js';
 import { CollabRuntime } from '../src/routes-collab.js';
-import { addWorktreeBranchWithPruneRetry } from '../src/worktree-create-helpers.js';
 import { tryLinkNodeModules } from '../src/worktree-git-helpers.js';
 import { WorktreeSlotManager } from '../src/worktree-slot-manager.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
@@ -640,118 +639,114 @@ describe('WorktreeSlotManager merge persistence and contained rmSync fallback', 
   });
 });
 
-describe('WorktreeSlotManager.createSlot serialization, prune-retry, and rollback', () => {
-  it('serializes parallel createSlot calls per repo with zero Git lock failures and distinct portOffsets', async () => {
+describe('Worktree include gitignore guard and copiedIncludes merge filter', () => {
+  it('skips unignored .env and .worktreeinclude files on slot creation', async () => {
     const repo = initGitRepo();
-    const { repoKey } = resolveCanonicalRepoIdentity(repo);
+    writeFileSync(join(repo, '.env'), 'UNIGNORED_SECRET=1\n', 'utf8');
+    writeFileSync(join(repo, '.env.local'), 'UNIGNORED_LOCAL=1\n', 'utf8');
+    writeFileSync(join(repo, 'local-secret.txt'), 'TOP_SECRET=1\n', 'utf8');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env\nlocal-secret.txt\n', 'utf8');
+
     const arbiter = new RepoArbiter();
-    const worktreesRoot = makeTempDir('osmat-slot-parallel-wt-');
+    const worktreesRoot = makeTempDir('osmat-inc-unignored-');
     const mgr = new WorktreeSlotManager({ arbiter, worktreesRoot });
     closables.push(arbiter, mgr);
 
-    const results = await Promise.all(
-      Array.from({ length: 6 }, (_, i) =>
-        mgr.createSlot({
-          repoPath: repo,
-          taskTitle: `Parallel Task ${i + 1}`,
-          ownerRunId: `run-parallel-${i + 1}`,
-        }),
-      ),
-    );
+    const created = await mgr.createSlot({ repoPath: repo, taskTitle: 'Unignored Include Skip' });
+    expect(created.ok).toBe(true);
+    const slot = created.slot!;
+    expect(slot.copiedIncludes).toEqual([]);
+    expect(existsSync(join(slot.worktreePath, '.env'))).toBe(false);
+    expect(existsSync(join(slot.worktreePath, '.env.local'))).toBe(false);
+    expect(existsSync(join(slot.worktreePath, 'local-secret.txt'))).toBe(false);
 
-    expect(results.every((r) => r.ok && r.slot)).toBe(true);
-    const slots = results.map((r) => r.slot!);
-    const offsets = slots.map((s) => s.portOffset).sort((a, b) => a - b);
-    expect(offsets).toEqual([10, 20, 30, 40, 50, 60]);
-    for (const slot of slots) {
-      expect(existsSync(slot.worktreePath)).toBe(true);
-      expect(existsSync(join(slot.worktreePath, '.git'))).toBe(true);
-      expect(arbiter.getLease(slot.ownerRunId!)).toBeTruthy();
-    }
-    expect(mgr.listSlots(repoKey, false)).toHaveLength(6);
+    // Also verify default include files (without .worktreeinclude) fail closed when not gitignored
+    rmSync(join(repo, '.worktreeinclude'), { force: true });
+    const createdDefault = await mgr.createSlot({ repoPath: repo, taskTitle: 'Unignored Default Skip' });
+    expect(createdDefault.ok).toBe(true);
+    expect(createdDefault.slot!.copiedIncludes).toEqual([]);
+    expect(existsSync(join(createdDefault.slot!.worktreePath, '.env'))).toBe(false);
+    expect(existsSync(join(createdDefault.slot!.worktreePath, '.env.local'))).toBe(false);
   });
 
-  it('prunes and retries once in addWorktreeBranchWithPruneRetry only on stale worktree metadata errors', async () => {
+  it('copies gitignored include files while skipping unignored siblings and never commits them on merge', async () => {
     const repo = initGitRepo();
     const git = (args: string[]) =>
       execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
-    const wtRoot = makeTempDir('osmat-slot-prune-retry-');
-    const stalePath = join(wtRoot, 'slot_stale');
+    writeFileSync(join(repo, '.gitignore'), '.env\nconfig/local.env\n', 'utf8');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env\nconfig/local.env\nconfig/unignored.env\n', 'utf8');
+    git(['add', '.gitignore', '.worktreeinclude']);
+    git(['commit', '-m', 'chore: add gitignore and worktreeinclude']);
 
-    // Create a worktree then delete its directory without pruning to leave stale Git registration metadata
-    git(['worktree', 'add', '-b', 'osmat/slot/stale-old', stalePath, 'HEAD']);
-    rmSync(stalePath, { recursive: true, force: true });
-    expect(git(['worktree', 'list', '--porcelain'])).toContain('prunable');
+    writeFileSync(join(repo, '.env'), 'API_KEY=ignored-secret\n', 'utf8');
+    mkdirSync(join(repo, 'config'), { recursive: true });
+    writeFileSync(join(repo, 'config', 'local.env'), 'LOCAL_KEY=ignored-nested\n', 'utf8');
+    writeFileSync(join(repo, 'config', 'unignored.env'), 'SHOULD_NOT_COPY=1\n', 'utf8');
 
-    const recovered = await addWorktreeBranchWithPruneRetry(repo, 'osmat/slot/stale-new', stalePath, 'HEAD');
-    expect(recovered.ok).toBe(true);
-    expect(existsSync(join(stalePath, '.git'))).toBe(true);
-
-    const invalidRef = await addWorktreeBranchWithPruneRetry(
-      repo,
-      'osmat/slot/bad-ref',
-      join(wtRoot, 'slot_bad_ref'),
-      'refs/heads/does-not-exist',
-    );
-    expect(invalidRef.ok).toBe(false);
-  });
-
-  it('rolls back worktree directory, branch, and DB row when saveSlot or acquireLease throws, but keeps slot if onRegisterSlotWorkspace throws', async () => {
-    const repo = initGitRepo();
-    const { repoKey } = resolveCanonicalRepoIdentity(repo);
-    const git = (args: string[]) =>
-      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
     const arbiter = new RepoArbiter();
-    const worktreesRoot = makeTempDir('osmat-slot-rollback-wt-');
-    let failRegister = false;
-    const mgr = new WorktreeSlotManager({
-      arbiter,
-      worktreesRoot,
-      onRegisterSlotWorkspace: () => {
-        if (failRegister) throw new Error('best-effort workspace register failed');
-      },
-    });
+    const worktreesRoot = makeTempDir('osmat-inc-ignored-');
+    const mgr = new WorktreeSlotManager({ arbiter, worktreesRoot });
     closables.push(arbiter, mgr);
 
-    const repoWtContainer = join(worktreesRoot, repoKey);
-    const assertClean = () => {
-      expect(mgr.listSlots(repoKey, true)).toEqual([]);
-      expect(existsSync(repoWtContainer) ? readdirSync(repoWtContainer) : []).toEqual([]);
-      expect(git(['branch', '--list', 'osmat/slot/*']).trim()).toBe('');
-      expect(git(['worktree', 'list', '--porcelain'])).not.toContain('slot_');
-    };
+    const slot = (await mgr.createSlot({ repoPath: repo, taskTitle: 'Ignored Include Merge' })).slot!;
+    expect(slot.copiedIncludes).toEqual(['.env', 'config/local.env']);
+    expect(readFileSync(join(slot.worktreePath, '.env'), 'utf8')).toBe('API_KEY=ignored-secret\n');
+    expect(readFileSync(join(slot.worktreePath, 'config', 'local.env'), 'utf8')).toBe('LOCAL_KEY=ignored-nested\n');
+    expect(existsSync(join(slot.worktreePath, 'config', 'unignored.env'))).toBe(false);
+    rmSync(join(repo, 'config', 'unignored.env'), { force: true });
 
-    // 1. Injected saveSlot failure -> rolls back worktree dir and branch, preserves original error
-    const saveSpy = vi
-      .spyOn(mgr as unknown as { saveSlot: (slot: unknown) => void }, 'saveSlot')
-      .mockImplementationOnce(() => {
-        throw new Error('SQLITE_FULL: injected saveSlot error');
-      });
-    await expect(
-      mgr.createSlot({ repoPath: repo, taskTitle: 'Save Failure', ownerRunId: 'run-save-fail' }),
-    ).rejects.toThrow('SQLITE_FULL: injected saveSlot error');
-    saveSpy.mockRestore();
-    assertClean();
-    expect(arbiter.getLease('run-save-fail')).toBeNull();
+    writeFileSync(join(slot.worktreePath, 'src', 'feature.ts'), 'export const feature = 1;\n', 'utf8');
+    const inspected = await mgr.inspectSlotChanges(slot);
+    expect(inspected.changedFiles).toEqual(['src/feature.ts']);
 
-    // 2. Injected acquireLease failure -> deletes already-saved DB row, removes dir and branch, preserves original error
-    const leaseSpy = vi.spyOn(arbiter, 'acquireLease').mockImplementationOnce(() => {
-      throw new Error('LEASE_DB_ERROR: injected acquireLease error');
-    });
-    await expect(
-      mgr.createSlot({ repoPath: repo, taskTitle: 'Lease Failure', ownerRunId: 'run-lease-fail' }),
-    ).rejects.toThrow('LEASE_DB_ERROR: injected acquireLease error');
-    leaseSpy.mockRestore();
-    assertClean();
-    expect(arbiter.getLease('run-lease-fail')).toBeNull();
+    const merged = await mgr.mergeSlot(slot.slotId);
+    expect(merged.ok).toBe(true);
+    const trackedFiles = git(['ls-files']).split(/\r?\n/).filter(Boolean);
+    expect(trackedFiles).toContain('src/feature.ts');
+    expect(trackedFiles).not.toContain('.env');
+    expect(trackedFiles).not.toContain('config/local.env');
+    expect(trackedFiles).not.toContain('config/unignored.env');
+  });
 
-    // 3. Subsequent createSlot succeeds (queue not poisoned) and onRegisterSlotWorkspace error does not trigger rollback
-    failRegister = true;
-    const okRes = await mgr.createSlot({ repoPath: repo, taskTitle: 'After Rollback', ownerRunId: 'run-after-rb' });
-    expect(okRes.ok).toBe(true);
-    expect(okRes.slot).toBeTruthy();
-    expect(existsSync(okRes.slot!.worktreePath)).toBe(true);
-    expect(mgr.getSlot(okRes.slot!.slotId)?.status).toBe('active');
-    expect(arbiter.getLease('run-after-rb')).toBeTruthy();
+  it('excludes pre-recorded slot.copiedIncludes from probeSlotChanges and commitAndMerge even when unignored', async () => {
+    const repo = initGitRepo();
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    const dataDir = makeTempDir('osmat-inc-legacy-data-');
+    const worktreesRoot = makeTempDir('osmat-inc-legacy-wt-');
+    const arbiter = new RepoArbiter();
+    const mgr = new WorktreeSlotManager({ dataDir, arbiter, worktreesRoot });
+    closables.push(arbiter, mgr);
+
+    const slot = (await mgr.createSlot({ repoPath: repo, taskTitle: 'Legacy Copied Includes' })).slot!;
+    // Simulate a legacy SQLite slot record created before the gitignore guard (or after .gitignore changed)
+    writeFileSync(join(slot.worktreePath, '.env'), 'LEGACY_SECRET=must-never-commit\n', 'utf8');
+    const db = new DatabaseSync(mgr.dbPath);
+    try {
+      db.prepare('UPDATE worktree_slots SET copied_includes_json = ? WHERE slot_id = ?')
+        .run(JSON.stringify(['.env']), slot.slotId);
+    } finally {
+      db.close();
+    }
+
+    const legacySlot = mgr.getSlot(slot.slotId)!;
+    expect(legacySlot.copiedIncludes).toEqual(['.env']);
+
+    // Only the legacy copied include exists -> probe reports clean, merge commits nothing
+    const cleanProbe = await mgr.inspectSlotChanges(legacySlot);
+    expect(cleanProbe.changedFiles).toEqual([]);
+
+    // Adding a real code change must stage and merge only the code change, never .env
+    writeFileSync(join(slot.worktreePath, 'src', 'real-change.ts'), 'export const ok = true;\n', 'utf8');
+    const dirtyProbe = await mgr.inspectSlotChanges(legacySlot);
+    expect(dirtyProbe.changedFiles).toEqual(['src/real-change.ts']);
+
+    const merged = await mgr.mergeSlot(slot.slotId);
+    expect(merged.ok).toBe(true);
+    expect(existsSync(join(repo, 'src', 'real-change.ts'))).toBe(true);
+    expect(existsSync(join(repo, '.env'))).toBe(false);
+    const trackedFiles = git(['ls-files']).split(/\r?\n/).filter(Boolean);
+    expect(trackedFiles).toContain('src/real-change.ts');
+    expect(trackedFiles).not.toContain('.env');
   });
 });

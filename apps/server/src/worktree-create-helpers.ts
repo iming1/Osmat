@@ -7,13 +7,13 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WorktreeSlotRecord } from '@osmat/protocol';
 import {
-  copyWorktreeIncludes,
   execGit,
   removeWorktreeDirectory,
   sanitizeBranchSlug,
   tryLinkNodeModules,
   type GitExecResult,
 } from './worktree-git-helpers.js';
+import { copyGitIgnoredWorktreeIncludes } from './worktree-include-guard.js';
 
 export interface CreateWorktreeSlotInput {
   repoPath: string;
@@ -105,14 +105,14 @@ export async function prepareWorktreeSlotTarget(
   return { baseBranch, slotId, taskTitle, intentSummary, branchName, worktreePath };
 }
 
-export function buildCreatedWorktreeSlotRecord(
+export async function buildCreatedWorktreeSlotRecord(
   repoRoot: string,
   repoKey: string,
   target: PreparedWorktreeSlotTarget,
   input: CreateWorktreeSlotInput,
   portOffset: number,
-): WorktreeSlotRecord {
-  const copiedIncludes = copyWorktreeIncludes(repoRoot, target.worktreePath);
+): Promise<WorktreeSlotRecord> {
+  const copiedIncludes = await copyGitIgnoredWorktreeIncludes(repoRoot, target.worktreePath);
   const linkedNodeModules =
     input.linkNodeModules === false ? false : tryLinkNodeModules(repoRoot, target.worktreePath);
   const nowIso = new Date().toISOString();

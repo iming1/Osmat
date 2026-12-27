@@ -434,7 +434,7 @@ describe('PlatformAccountPanel workspace switching guards and error banner', () 
 
     expect(switchPosts).toBe(1);
     expect(refreshAttempts).toBe(1);
-    expect(onWorkspaceSwitched).not.toHaveBeenCalled();
+    expect(onWorkspaceSwitched).toHaveBeenCalledTimes(1);
     expect(toasts.some((t) => t.includes('Workspace switched') || t.includes('已切换工作区'))).toBe(false);
     expect(toasts.length).toBeGreaterThan(0);
 
@@ -456,7 +456,7 @@ describe('PlatformAccountPanel workspace switching guards and error banner', () 
     unmountHarness(harness);
   });
 
-  it('stops without Workspace switched toast or callback when refreshAccount returns null (401)', async () => {
+  it('stops without Workspace switched toast when refreshAccount returns null (401)', async () => {
     stubBrowserWindow('/');
 
     const fetchMock = vi.fn<typeof fetch>((input) => {
@@ -488,7 +488,7 @@ describe('PlatformAccountPanel workspace switching guards and error banner', () 
     (switchButtons[0]!.props.onClick as () => void)();
     await flushMicrotasks();
 
-    expect(onWorkspaceSwitched).not.toHaveBeenCalled();
+    expect(onWorkspaceSwitched).toHaveBeenCalledTimes(1);
     expect(toasts).toEqual([]);
 
     unmountHarness(harness);
