@@ -46,7 +46,7 @@ import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from
 import { resolvePreviewPrompt } from './prompt-preview.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
-import { resolveModelDescriptor } from './magpie-model-discovery.js';
+import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
 import { discoverMagpieModelsReadOnly, hasSameUrlOrigin, isMaskedApiKeyPlaceholder, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import type { OsmatHubStore } from './store.js';
 import { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -212,18 +212,21 @@ export async function handleProductRuntimeRoute(
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
     const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
-    const model = await resolveModelDescriptor({
-      requestedModelId, store, upstreamBaseUrl,
-      upstreamApiKey: settings.upstreamApiKey,
-      probeLiveMagpie: Boolean(upstreamBaseUrl),
-      extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(upstreamBaseUrl)),
-      fetchImpl: options.fetchImpl,
-    });
+    const [model, capabilities, scopedSkills] = await Promise.all([
+      resolveModelDescriptor({
+        requestedModelId, store, upstreamBaseUrl,
+        upstreamApiKey: settings.upstreamApiKey,
+        probeLiveMagpie: Boolean(upstreamBaseUrl),
+        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(upstreamBaseUrl)),
+        fetchImpl: options.fetchImpl,
+      }),
+      probeHostCapabilities(options, previewRoot),
+      resolveWorkspaceSkillsAsync(productStore, previewRoot),
+    ]);
     const diy = { ...store.getDiyProfile(), defaultExecutionPlane: executionPlane };
     const samplePrompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt.trim() : 'Inspect workspace and verify changes.';
     const surface = executionPlane === 'phone-direct-api' ? 'android' : 'desktop';
     const decision = routeTaskAndModel(model, analyzeTaskPrompt(samplePrompt, surface), diy, harnessMode);
-    const capabilities = await probeHostCapabilities(options, previewRoot);
     const useTieredTools = body.tiered !== undefined ? body.tiered !== false : body.tieredTools !== false;
     const adbConnected = (capabilities.adbDevicesCount ?? 0) > 0;
     const effectiveActiveLeafId = Object.prototype.hasOwnProperty.call(body, 'activeLeafId')
@@ -244,7 +247,7 @@ export async function handleProductRuntimeRoute(
 
     const compileParams = {
       model, decision, diy, strengthProfile, capabilities, agentsMdContent,
-      skills: (await resolveWorkspaceSkillsAsync(productStore, previewRoot)).skills,
+      skills: scopedSkills.skills,
       memory: own.memoryStore.getState(),
       startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, conversationDate: conversationDate(existingSession?.createdAt),
     };
@@ -561,9 +564,10 @@ export async function handleProductRuntimeRoute(
       runCtrl.steerClosed = maxTurns === 1 || Boolean(manual);
       let effectiveModelId = requestedModelId;
       let preDiscoveredModel: ModelDescriptor | undefined;
+      let liveDiscovery: MagpieDiscoveryOutcome | null = null;
       if (!manual && !effectiveModelId) {
-        const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }));
-        preDiscoveredModel = discovered.models[0];
+        liveDiscovery = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }));
+        preDiscoveredModel = liveDiscovery.models[0];
         effectiveModelId = preDiscoveredModel?.id ?? '';
       }
       if (!manual && !effectiveModelId) {
@@ -577,15 +581,17 @@ export async function handleProductRuntimeRoute(
         return true;
       }
 
-      const [model, hostCapabilities] = await waitSetup(Promise.all([
+      const [model, hostCapabilities, scopedSkills] = await waitSetup(Promise.all([
         preDiscoveredModel
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
               probeLiveMagpie: !manual && Boolean(options.magpieUrl || body.upstreamBaseUrl || settings.upstreamBaseUrl),
               extraHeaders: magpieExtraHeaders, fetchImpl: options.fetchImpl,
+              onDiscovery: (outcome) => { liveDiscovery = outcome; },
             }),
         probeHostCapabilities(options, effectiveWsRoot),
+        resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot),
       ]));
 
       const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
@@ -598,8 +604,6 @@ export async function handleProductRuntimeRoute(
       }
       // Always provide mtime-cached AGENTS.md so mid-run compaction never loses project rules & breaks upstream KV-Cache!
       const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot);
-      // Resolve layered builtin + global + project skills without persisting project skills globally
-      const scopedSkills = await waitSetup(resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot));
 
       const isRunStillAuthoritative = (): boolean =>
         productStore.getSessionEpoch(session!.sessionId) === runEpoch &&
@@ -643,7 +647,8 @@ export async function handleProductRuntimeRoute(
         (effectivePermissionPolicy === 'strict' || effectivePermissionPolicy === 'auto' || body.enableApprovals === true);
       let availableModels: ModelDescriptor[] | undefined;
       if (!manual && decision.resolvedMode === 'omo-dag') {
-        const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }).catch(() => null));
+        const discovered = liveDiscovery
+          ?? await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }).catch(() => null));
         availableModels = discovered && discovered.models.length > 0 ? discovered.models : [model];
       }
       if (runSignal.aborted) {

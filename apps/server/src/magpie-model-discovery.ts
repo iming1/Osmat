@@ -573,6 +573,7 @@ export async function resolveModelDescriptor(params: {
   probeLiveMagpie: boolean;
   extraHeaders?: Record<string, string>;
   fetchImpl?: typeof fetch;
+  onDiscovery?: (outcome: MagpieDiscoveryOutcome) => void;
 }): Promise<ModelDescriptor> {
   const diy = params.store.getDiyProfile();
   const builtin = findBuiltinModelMatch(getBuiltinModelCatalog(diy.tierOverrides), params.requestedModelId);
@@ -592,6 +593,7 @@ export async function resolveModelDescriptor(params: {
         discovered.note || 'Invalid Magpie Gateway URL.',
       );
     }
+    params.onDiscovery?.(discovered);
     const liveHit = discovered.models.find((m) => m.id === params.requestedModelId);
     if (liveHit) {
       return builtin ? backfillModelDescriptorFromBuiltin(liveHit, builtin) : liveHit;

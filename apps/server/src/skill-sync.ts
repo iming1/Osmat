@@ -19,6 +19,7 @@ import {
   removeCustomSkillFromOsmatHome,
   syncCustomSkillsWithOsmatHome,
   writeCustomSkillToOsmatHome,
+  type DiskSkillScanSnapshot,
 } from './osmat-home.js';
 import type { ProductStore } from './product-store.js';
 
@@ -152,7 +153,12 @@ export class DiskSkillSynchronizer {
     const skillsDir = this.skillsDir;
     const startGeneration = this.mutationGeneration;
     const task = (async (): Promise<boolean> => {
-      const signature = await computeDiskSkillsSignatureAsync(skillsDir);
+      let snapshot: DiskSkillScanSnapshot | null = null;
+      const signature = await computeDiskSkillsSignatureAsync(skillsDir, {
+        onSnapshot: (scanned) => {
+          snapshot = scanned;
+        },
+      });
       if (this.mutationGeneration !== startGeneration) {
         return false;
       }
@@ -161,7 +167,7 @@ export class DiskSkillSynchronizer {
         this.lastSyncAt = checkedAt;
         return false;
       }
-      const diskSkills = await loadDiskSkillsFromOsmatHomeAsync(skillsDir, 'global');
+      const diskSkills = await loadDiskSkillsFromOsmatHomeAsync(skillsDir, 'global', { snapshot });
       if (this.mutationGeneration !== startGeneration) {
         return false;
       }
@@ -303,7 +309,12 @@ async function loadCachedProjectSkillsAsync(
     if (await sameRealPathAsync(globalSkillsDir, projectSkillsDir)) {
       return [];
     }
-    const signature = await computeDiskSkillsSignatureAsync(projectSkillsDir);
+    let snapshot: DiskSkillScanSnapshot | null = null;
+    const signature = await computeDiskSkillsSignatureAsync(projectSkillsDir, {
+      onSnapshot: (scanned) => {
+        snapshot = scanned;
+      },
+    });
     const prev = projectSkillCache.get(projectSkillsDir);
     if (!forceRefresh && prev && prev.signature === signature) {
       setProjectSkillCache(projectSkillsDir, { ...prev, lastCheckedAt: Date.now() });
@@ -311,7 +322,7 @@ async function loadCachedProjectSkillsAsync(
     }
     const skills = signature === 'empty'
       ? []
-      : await loadDiskSkillsFromOsmatHomeAsync(projectSkillsDir, 'project');
+      : await loadDiskSkillsFromOsmatHomeAsync(projectSkillsDir, 'project', { snapshot });
     setProjectSkillCache(projectSkillsDir, {
       signature,
       lastCheckedAt: Date.now(),
