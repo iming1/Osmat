@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_SHELL_DIR_EXPANSION_FILES } from '../src/arbiter-shell-helpers.js';
 import { ArbiterWorkspaceOps } from '../src/arbiter-workspace-ops.js';
 import { RepoArbiter, resolveCanonicalRepoIdentity } from '../src/repo-arbiter.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
@@ -231,5 +232,246 @@ describe('shell directory-target expansion and Intent-CAS enforcement', () => {
     expect(ro.exitCode).toBe(0);
     expect(checkWriteSpy).not.toHaveBeenCalled();
     expect(recordSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['mv directory with sibling lease', 'mv src src_renamed'],
+    ['git mv directory with sibling lease', 'git mv src src_renamed'],
+    ['rm -rf directory with sibling lease', 'rm -rf src'],
+  ] as const)('%s is blocked with LEASE_SCOPE_OVERLAP and exitCode 126', async (_label, command) => {
+    const env = createTempGitWorkspace();
+    const claim = env.arbiter.acquireLease({
+      runId: 'run-sibling-claim',
+      sessionId: 'sess-sibling',
+      repoKey: env.repoKey,
+      workspacePath: env.workspaceDir,
+      mode: 'scoped_shared',
+      agentLabel: 'worker-a',
+      taskTitle: 'Own src/claimed.ts',
+      intentSummary: 'Modify src/claimed.ts exclusively',
+      writeScope: { allowGlobs: ['src/claimed.ts'] },
+    });
+    expect(claim.ok).toBe(true);
+
+    const ordinary = makeOrdinaryOps(env, 'run-ordinary', 'sess-ordinary');
+    const res = await ordinary.execShell({ command });
+
+    expect(res.ok).toBe(false);
+    expect(res.exitCode).toBe(126);
+    expect(res.stderr).toContain('BLOCKED (LEASE_SCOPE_OVERLAP)');
+    expect(existsSync(join(env.workspaceDir, 'src', 'claimed.ts'))).toBe(true);
+    expect(existsSync(join(env.workspaceDir, 'src_renamed'))).toBe(false);
+  });
+
+  it.each([
+    ['mv directory with sibling Intent-CAS', 'mv src src_renamed'],
+    ['git mv directory with sibling Intent-CAS', 'git mv src src_renamed'],
+    ['rm -rf directory with sibling Intent-CAS', 'rm -rf src'],
+  ] as const)('%s is blocked with STALE_READ_CONFLICT and exitCode 126', async (_label, command) => {
+    const env = createTempGitWorkspace();
+    const sessionA = makeOrdinaryOps(env, 'run-a', 'sess-a');
+    const sessionB = makeOrdinaryOps(env, 'run-b', 'sess-b');
+
+    expect((await sessionB.readFile({ path: 'src/shared.ts' })).ok).toBe(true);
+    const readA = await sessionA.readFile({ path: 'src/shared.ts' });
+    expect(readA.ok).toBe(true);
+    const writeA = await sessionA.writeFile({
+      path: 'src/shared.ts',
+      content: 'export const shared = "from-session-a";\n',
+      readToken: readA.readToken,
+    });
+    expect(writeA.ok).toBe(true);
+
+    const res = await sessionB.execShell({ command });
+    expect(res.ok).toBe(false);
+    expect(res.exitCode).toBe(126);
+    expect(res.stderr).toContain('BLOCKED (STALE_READ_CONFLICT)');
+    expect(readFileSync(join(env.workspaceDir, 'src', 'shared.ts'), 'utf8')).toBe(
+      'export const shared = "from-session-a";\n',
+    );
+  });
+
+  it.each([
+    ['mv directory over uncommitted local Git edit', 'mv src src_renamed'],
+    ['git mv directory over uncommitted local Git edit', 'git mv src src_renamed'],
+    ['rm -rf directory over uncommitted local Git edit', 'rm -rf src'],
+  ] as const)('%s is blocked with STALE_READ_CONFLICT and exitCode 126', async (_label, command) => {
+    const env = createTempGitWorkspace();
+    writeFileSync(join(env.workspaceDir, 'src', 'shared.ts'), 'export const shared = "local-user-edit";\n');
+
+    const ordinary = makeOrdinaryOps(env, 'run-b', 'sess-b');
+    const res = await ordinary.execShell({ command });
+
+    expect(res.ok).toBe(false);
+    expect(res.exitCode).toBe(126);
+    expect(res.stderr).toContain('BLOCKED (STALE_READ_CONFLICT)');
+    expect(readFileSync(join(env.workspaceDir, 'src', 'shared.ts'), 'utf8')).toBe(
+      'export const shared = "local-user-edit";\n',
+    );
+  });
+
+  it('fails closed when a shell directory target exceeds the bounded file cap', async () => {
+    const env = createTempGitWorkspace();
+    const bulkDir = join(env.workspaceDir, 'bulk');
+    mkdirSync(bulkDir, { recursive: true });
+    for (let i = 0; i <= MAX_SHELL_DIR_EXPANSION_FILES; i += 1) {
+      writeFileSync(join(bulkDir, `f-${i}.txt`), `file-${i}\n`);
+    }
+
+    const ordinary = makeOrdinaryOps(env, 'run-bulk', 'sess-bulk');
+    const res = await ordinary.execShell({ command: 'rm -rf bulk' });
+
+    expect(res.ok).toBe(false);
+    expect(res.exitCode).toBe(126);
+    expect(res.stderr).toContain('BLOCKED (SHELL_DIR_TARGET_TOO_LARGE)');
+    expect(existsSync(join(bulkDir, 'f-0.txt'))).toBe(true);
+  });
+
+  it('fails closed when a shell directory target contains a symlink escaping the workspace', async () => {
+    const env = createTempGitWorkspace();
+    const outsideDir = mkdtempSync(join(tmpdir(), 'osmat-outside-'));
+    tempDirs.push(outsideDir);
+    writeFileSync(join(outsideDir, 'secret.txt'), 'outside\n');
+    symlinkSync(join(outsideDir, 'secret.txt'), join(env.workspaceDir, 'src', 'escape-link.txt'));
+
+    const ordinary = makeOrdinaryOps(env, 'run-symlink', 'sess-symlink');
+    const res = await ordinary.execShell({ command: 'rm -rf src' });
+
+    expect(res.ok).toBe(false);
+    expect(res.exitCode).toBe(126);
+    expect(res.stderr).toContain('BLOCKED (WORKSPACE_BOUNDARY_VIOLATION)');
+    expect(existsSync(join(env.workspaceDir, 'src', 'shared.ts'))).toBe(true);
+  });
+
+  it('records DELETED ledger entries for expanded descendants after allowed directory rm -rf and mv', async () => {
+    const env = createTempGitWorkspace();
+    const sessionA = makeOrdinaryOps(env, 'run-a', 'sess-a');
+
+    expect((await sessionA.readFile({ path: 'src/claimed.ts' })).ok).toBe(true);
+    expect((await sessionA.readFile({ path: 'src/shared.ts' })).ok).toBe(true);
+    expect((await sessionA.readFile({ path: 'src/temp.ts' })).ok).toBe(true);
+
+    const mvRes = await sessionA.execShell({ command: 'mv src src_renamed' });
+    expect(mvRes.ok).toBe(true);
+    expect(mvRes.exitCode).toBe(0);
+    expect(existsSync(join(env.workspaceDir, 'src_renamed', 'shared.ts'))).toBe(true);
+
+    for (const rel of ['src/claimed.ts', 'src/shared.ts', 'src/temp.ts']) {
+      const entries = env.arbiter.listRecentChanges(env.repoKey, rel, 5, env.workspaceDir);
+      expect(entries[0]?.nextHash).toBe('DELETED');
+    }
+
+    expect((await sessionA.readFile({ path: 'src_renamed/shared.ts' })).ok).toBe(true);
+    const rmRes = await sessionA.execShell({ command: 'rm -rf src_renamed' });
+    expect(rmRes.ok).toBe(true);
+    expect(rmRes.exitCode).toBe(0);
+
+    const rmEntries = env.arbiter.listRecentChanges(env.repoKey, 'src_renamed/shared.ts', 5, env.workspaceDir);
+    expect(rmEntries[0]?.nextHash).toBe('DELETED');
+  });
+
+  it('serializes concurrent writeFile + execShell and execShell + execShell on the same file with zero silent overwrites', async () => {
+    const env = createTempGitWorkspace();
+    const sessionA = makeOrdinaryOps(env, 'run-a', 'sess-a');
+    const sessionB = makeOrdinaryOps(env, 'run-b', 'sess-b');
+
+    const readA = await sessionA.readFile({ path: 'src/shared.ts' });
+    expect(readA.ok).toBe(true);
+    expect((await sessionB.readFile({ path: 'src/shared.ts' })).ok).toBe(true);
+
+    const [wfRes, shRes] = await Promise.all([
+      sessionA.writeFile({
+        path: 'src/shared.ts',
+        content: 'export const shared = "from-writeFile";\n',
+        readToken: readA.readToken,
+      }),
+      sessionB.execShell({
+        command: 'sleep 0.02 && printf \'export const shared = "from-shell";\\n\' > src/shared.ts',
+      }),
+    ]);
+
+    expect(wfRes.ok !== shRes.ok).toBe(true);
+    if (!wfRes.ok) {
+      expect(wfRes.error).toContain('STALE_READ_CONFLICT');
+    } else {
+      expect(shRes.exitCode).toBe(126);
+      expect(shRes.stderr).toContain('BLOCKED (STALE_READ_CONFLICT)');
+    }
+
+    const sessionC = makeOrdinaryOps(env, 'run-c', 'sess-c');
+    const sessionD = makeOrdinaryOps(env, 'run-d', 'sess-d');
+    expect((await sessionC.readFile({ path: 'src/temp.ts' })).ok).toBe(true);
+    expect((await sessionD.readFile({ path: 'src/temp.ts' })).ok).toBe(true);
+
+    const [shC, shD] = await Promise.all([
+      sessionC.execShell({ command: 'sleep 0.02 && echo "c" > src/temp.ts' }),
+      sessionD.execShell({ command: 'sleep 0.02 && echo "d" > src/temp.ts' }),
+    ]);
+
+    expect(shC.ok !== shD.ok).toBe(true);
+    const failed = shC.ok ? shD : shC;
+    expect(failed.exitCode).toBe(126);
+    expect(failed.stderr).toContain('BLOCKED (STALE_READ_CONFLICT)');
+  });
+
+  it('allows concurrent non-overlapping shell writes in parallel without cross-path blocking or deadlock', async () => {
+    const env = createTempGitWorkspace();
+    const sessionA = makeOrdinaryOps(env, 'run-a', 'sess-a');
+    const sessionB = makeOrdinaryOps(env, 'run-b', 'sess-b');
+
+    expect((await sessionA.readFile({ path: 'src/shared.ts' })).ok).toBe(true);
+    expect((await sessionB.readFile({ path: 'src/temp.ts' })).ok).toBe(true);
+
+    let active = 0;
+    let maxActive = 0;
+    const origExec = env.inner.execShell.bind(env.inner);
+    vi.spyOn(env.inner, 'execShell').mockImplementation(async (p) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise((r) => setTimeout(r, 40));
+        return await origExec(p);
+      } finally {
+        active -= 1;
+      }
+    });
+
+    const [resA, resB] = await Promise.all([
+      sessionA.execShell({ command: 'echo "a" > src/shared.ts' }),
+      sessionB.execShell({ command: 'echo "b" > src/temp.ts' }),
+    ]);
+
+    expect(resA.ok).toBe(true);
+    expect(resB.ok).toBe(true);
+    expect(maxActive).toBe(2);
+  });
+
+  it('preserves legitimate cp file existing_dir/ and mkdir -p workflows', async () => {
+    const env = createTempGitWorkspace();
+    const sibling = env.arbiter.acquireLease({
+      runId: 'run-sibling',
+      sessionId: 'sess-sibling',
+      repoKey: env.repoKey,
+      workspacePath: env.workspaceDir,
+      mode: 'scoped_shared',
+      agentLabel: 'worker-a',
+      taskTitle: 'Own src/claimed.ts',
+      intentSummary: 'Own src/claimed.ts',
+      writeScope: { allowGlobs: ['src/claimed.ts'] },
+    });
+    expect(sibling.ok).toBe(true);
+
+    writeFileSync(join(env.workspaceDir, 'tmp', 'fresh.ts'), 'export const fresh = true;\n');
+    const ordinary = makeOrdinaryOps(env, 'run-ordinary', 'sess-ordinary');
+
+    const cpRes = await ordinary.execShell({ command: 'cp tmp/fresh.ts src/' });
+    expect(cpRes.ok).toBe(true);
+    expect(cpRes.exitCode).toBe(0);
+    expect(readFileSync(join(env.workspaceDir, 'src', 'fresh.ts'), 'utf8')).toBe('export const fresh = true;\n');
+
+    const mkdirRes = await ordinary.execShell({ command: 'mkdir -p src/nested/newdir' });
+    expect(mkdirRes.ok).toBe(true);
+    expect(mkdirRes.exitCode).toBe(0);
+    expect(existsSync(join(env.workspaceDir, 'src', 'nested', 'newdir'))).toBe(true);
   });
 });
