@@ -26,6 +26,7 @@
 ### 修复
 
 - Web 网关无 `Retry-After` 头的 HTTP 429 改用有界指数退避（5s 起步、保留已有更长冷却、成功或切换鉴权后清零）；SSE 401/403 同步暂停 store `authGuardRef` 并驱动 `gatewayPhase` 进入 `auth_required`；唤醒控制器合并冷却窗内多事件突发为单次唤醒（仅非强制唤醒后收到更强 `forceRevive` 时补发）并监听 `pageshow`（`persisted === true`），收紧唤醒窗口内直连重连的重复同步；`server-hub` 已配置远端网关时按 `gatewayPhase` 展示降级状态，`offline_cached` 无错误文案时显示中英文离线缓存提示条。
+- 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
