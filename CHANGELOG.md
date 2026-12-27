@@ -109,6 +109,7 @@
 - 为 `RepoArbiter` 的资源锁（`acquireResourceLock`）和写入租约（`acquireLease`）获取流程加上 SQLite `BEGIN IMMEDIATE` 事务序列化，防止多进程共享 `osmat-collab.db` 并发竞态时互相覆盖有效锁或写入重叠租约。
 - 收到跨端审批完成事件或本地中止运行时推进审批快照围栏，避免旧快照恢复已处理的审批。
 - 修复 `.Osmat` 技能与诊断边界问题：技能 frontmatter 改为按严格 `---` 分隔行解析（正确处理空 frontmatter 与正文分隔线、`----` 行、BOM/CRLF 及未闭合分隔符）；同步/异步技能扫描统一忽略大小写剥离 `.md` 后缀，避免 `.MD`/`.Md` 文件生成 `-md` ID 并在编辑时重复落盘；`config.json` 校验与写回仅刷新配置诊断，保留 `MEMORY_PATH_NOT_FILE` 等记忆告警。
+- 修复 Magpie 并发刷新配额与状态徽章不一致问题（`useMagpiePluginStore.ts`、`magpieStageHelpers.ts`、`SettingsUsagePanel.tsx`、`OsmatRemoteHeader.tsx`、`MagpieStage.tsx`、`MagpieTelemetrySheet.tsx`、`App.tsx`）：将 `refreshQuotas` 与 `dashboardAbortRef`/`dashboardGenRef` 解耦并引入单调配额序号，慢速 `refreshDashboard` 合并更新后的配额而不覆盖或制造空白健康壳，局部配额刷新不再推进全量 `probedAt` 或掩盖 `dashboardError`；新增纯函数 `deriveMagpieHealthStatus` 统一收口顶栏、设置页、控制台与抽屉的 7 种健康态，部分接口降级或快照失败时不再展示绿色已连通标识；`MagpieStage` 加载模型目录期间标题显示 `(--)`，并将 `DovetStage` 设置入口直达 `openSettingsAt('plugins', 'dovet')`。
 - Windows 桌面退出时在 UI 线程仅原子标记单实例 IPC 停止响应 `OSMAT_ACK`，将回环唤醒与 `accept_thread.join()` 移至后台清理线程执行，避免退出路径阻塞 Win32 UI 线程，同时保留 IPC `QUIT` 释放端口后不误探测重绑端口的保护。
 - 快捷键弹窗支持自定义快捷键录制、单项启用/停用开关、按键冲突实时提示、单项重置与全部恢复默认；全局快捷键守卫、模型与思考强度按钮（`ComposerModelControl`）及设置页快捷键入口同步按自定义映射动态解析，录制期间暂停全局快捷键并支持按 `Esc` 取消录制而不关闭弹窗。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
