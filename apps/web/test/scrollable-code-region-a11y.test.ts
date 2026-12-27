@@ -550,21 +550,21 @@ describe('ScrollableCodeRegion viewer migrations', () => {
       agent: 'codex',
       online: true,
     } as RemoteSessionInfo;
-    const agentHub = {
+    const swarmBaseProps = {
       runners: [subagentRunner],
       sessions: [subagentSession],
-      selectRemoteSession: vi.fn(),
-      resumeCandidate: vi.fn(),
-    } as unknown as AgentHubGlobalStore;
+      selectRemoteSession: vi.fn() as unknown as AgentHubGlobalStore['selectRemoteSession'],
+      resumeCandidate: vi.fn() as unknown as AgentHubGlobalStore['resumeCandidate'],
+      runner: subagentRunner,
+      isRemoteRunning: true,
+    };
 
     // useState order in AgentHubSwarmPanel: 0: swarm, 1: expanded, 2: openingId
     const swarmEn = renderWithStateOverrides(
       { 0: swarm, 1: true },
       () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
-        agentHub,
+        ...swarmBaseProps,
         session: swarmSession,
-        runner: subagentRunner,
-        isRemoteRunning: true,
         isEn: true,
       })),
     );
@@ -574,10 +574,8 @@ describe('ScrollableCodeRegion viewer migrations', () => {
     const swarmZh = renderWithStateOverrides(
       { 0: swarm, 1: true },
       () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
-        agentHub,
+        ...swarmBaseProps,
         session: swarmSession,
-        runner: subagentRunner,
-        isRemoteRunning: true,
         isEn: false,
       })),
     );
@@ -587,10 +585,8 @@ describe('ScrollableCodeRegion viewer migrations', () => {
     const subagentsEn = renderWithStateOverrides(
       { 1: true },
       () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
-        agentHub,
+        ...swarmBaseProps,
         session: subagentSession,
-        runner: subagentRunner,
-        isRemoteRunning: true,
         isEn: true,
       })),
     );
@@ -599,10 +595,8 @@ describe('ScrollableCodeRegion viewer migrations', () => {
     const subagentsZh = renderWithStateOverrides(
       { 1: true },
       () => renderToStaticMarkup(createElement(AgentHubSwarmPanel, {
-        agentHub,
+        ...swarmBaseProps,
         session: subagentSession,
-        runner: subagentRunner,
-        isRemoteRunning: true,
         isEn: false,
       })),
     );
