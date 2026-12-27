@@ -13,7 +13,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import { bindRateLimitCooldown, createRateLimitCooldownTracker } from '../src/lib/rateLimitCooldown';
-import { clearCachedRemoteSessionEvents, createRemotePreloader, peekRemoteSession } from '../src/state/agentHubPreload';
+import { HUB_TOKEN_READY_EVENT } from '../src/lib/remoteStreamGuard';
+import {
+  clearCachedRemoteSessionEvents, createRemotePreloader, peekRemoteSession, setCachedRemoteSessionEvents,
+} from '../src/state/agentHubPreload';
 
 type Cleanup = (() => void) | void;
 interface EffectSlot {
@@ -282,6 +285,7 @@ function makeSseFrame(runnerId: string, hubSessionId: string, cursor: number, ki
 }
 
 function setupBrowserGlobals() {
+  const listeners = new Map<string, Set<() => void>>();
   vi.stubGlobal('window', {
     location: {
       href: 'https://osmat.example.test/',
@@ -295,9 +299,18 @@ function setupBrowserGlobals() {
     clearInterval: globalThis.clearInterval.bind(globalThis),
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => true,
+    addEventListener: (type: string, fn: () => void) => {
+      const set = listeners.get(type) ?? new Set<() => void>();
+      set.add(fn);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type: string, fn: () => void) => {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent: (event: Event | { type: string }) => {
+      for (const fn of [...(listeners.get(event.type) ?? [])]) fn();
+      return true;
+    },
   });
   vi.stubGlobal('document', {
     hidden: false,
@@ -628,6 +641,98 @@ describe('Remote preloader HTTP 429 cooldown gating', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(hubBHistoryCalls).toBe(callsAfterWarm429);
 
+    mounted.unmount();
+  });
+
+  it.each([
+    { label: 'HTTP 401 auth pause', status: 401 as const },
+    { label: 'HTTP 403 auth pause', status: 403 as const },
+    { label: 'headerless HTTP 429 cooldown', status: 429 as const },
+  ])('blocks follow-up background history detail GET when in-flight preload triggers $label', async ({ status }) => {
+    vi.useFakeTimers();
+    setupBrowserGlobals();
+
+    const cloudSession = makeSession('cloud-1', 'chat-wait', { activity: 200 });
+    let detailCalls = 0;
+    let releasePreloadDetail: ((res: Response) => void) | null = null;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'https://osmat.example.test');
+      if (url.pathname === '/v3/remote/sessions') {
+        return Response.json({
+          ok: true,
+          cursor: 10,
+          runners: [{ runner_id: 'cloud-1', online: true, has_full_discovery: true }],
+          sessions: [{
+            runner_id: 'cloud-1',
+            hub_session_id: 'chat-wait',
+            provider_session_id: 'native-chat-wait',
+            agent: 'codex',
+            online: true,
+            execution_state: 'idle',
+            last_activity_at_ms: 200,
+          }],
+        });
+      }
+      if (url.pathname.startsWith('/v3/remote/sessions/') && !url.pathname.endsWith('/queue')) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            releasePreloadDetail = resolve;
+          });
+        }
+        return Response.json(makeDetail(cloudSession, 20));
+      }
+      if (url.pathname === '/v3/remote/events') {
+        return Response.json({
+          ok: true,
+          events: [makeSnapshot('cloud-1', 'chat-wait', 20, 'recovered-after-guard')],
+          has_more: false,
+        });
+      }
+      return Response.json({ ok: true });
+    }));
+
+    const mounted = reactHarness.mount(() => useAgentHubStore({
+      agentHubBaseUrl: 'https://hub-wait.example.test',
+      hasAgentHubAuth: true,
+      agentHubAuthFingerprint: `fp-wait-${status}`,
+      onToast: () => {},
+    }));
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(detailCalls).toBe(1);
+    expect(releasePreloadDetail).not.toBeNull();
+
+    setCachedRemoteSessionEvents('cloud-1', 'chat-wait', [makeSnapshot('cloud-1', 'chat-wait', 10, 'cached-snapshot')], 10);
+    mounted.get().selectRemoteSession('cloud-1', 'chat-wait');
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(mounted.get().activeItems.some((item) => item.text === 'cached-snapshot')).toBe(true);
+    expect(detailCalls).toBe(1);
+
+    releasePreloadDetail!(Response.json(
+      { ok: false, error: status === 429 ? 'rate_limited' : 'unauthorized' },
+      { status },
+    ));
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(detailCalls).toBe(1);
+    expect(mounted.get().activeItems.some((item) => item.text === 'cached-snapshot')).toBe(true);
+    expect(mounted.get().loadingHistory).toBe(false);
+    expect(mounted.get().historyFailed).toBe(false);
+
+    if (status === 429) {
+      await vi.advanceTimersByTimeAsync(5_100);
+      await mounted.get().refreshActiveHistory(false, { background: true });
+      await vi.advanceTimersByTimeAsync(20);
+    } else {
+      window.dispatchEvent({ type: HUB_TOKEN_READY_EVENT } as Event);
+      await vi.advanceTimersByTimeAsync(50);
+    }
+
+    expect(detailCalls).toBe(2);
+    expect(mounted.get().activeItems.some((item) => item.text === 'recovered-after-guard')).toBe(true);
     mounted.unmount();
   });
 });
