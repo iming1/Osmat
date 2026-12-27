@@ -318,4 +318,138 @@ describe('local-runner readback pagination & runner-scoped receipt buffer', () =
     });
     expect(res.body).not.toHaveProperty('status', 'accepted');
   });
+
+  it('isolates different runners sharing the same hubSessionId across listForSession, hasPendingIndeterminate, and cross-page readback', async () => {
+    const sharedHub = 'hub-same-session';
+    const cmdId = 'cmd-shared-cross-page';
+    const totalEvents = 205;
+    const receiptBuffer = new LocalCommandReceiptBuffer();
+
+    // Runner A already has a buffered accepted receipt for cmdId and an indeterminate command in the same hubSessionId
+    receiptBuffer.record({
+      client_cmd_id: cmdId,
+      hub_session_id: sharedHub,
+      runner_id: 'runner-a',
+      status: 'accepted',
+    });
+    receiptBuffer.record({
+      client_cmd_id: 'cmd-pending-a',
+      hub_session_id: sharedHub,
+      runner_id: 'runner-a',
+      status: 'indeterminate',
+    });
+
+    expect(receiptBuffer.hasPendingIndeterminate('runner-a', sharedHub)).toBe(true);
+    expect(receiptBuffer.hasPendingIndeterminate('runner-b', sharedHub)).toBe(false);
+    expect(receiptBuffer.listForSession('runner-a', sharedHub)).toHaveLength(2);
+    expect(receiptBuffer.listForSession('runner-b', sharedHub)).toHaveLength(0);
+
+    // Runner B shares the same hubSessionId; its receipt for cmdId sits at cursor 205 (page 2),
+    // and the daemon omits `has_more` just like vendor/agenthub RemoteJournal::events_after.
+    const requestRunnerBApi = async (_port: number, _method: 'GET' | 'POST', path: string) => {
+      if (path.startsWith('/api/snapshot')) {
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            type: 'snapshot',
+            result: {
+              cursor: totalEvents,
+              sessions: [{ hub_session_id: sharedHub, execution_state: 'running' }],
+            },
+          },
+        };
+      }
+      const url = new URL(`http://127.0.0.1${path}`);
+      const after = Number(url.searchParams.get('after') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '200');
+      const events: Array<{ cursor: number; payload: Record<string, unknown> }> = [];
+      for (let cur = after + 1; cur <= Math.min(after + limit, totalEvents); cur += 1) {
+        if (cur === totalEvents) {
+          events.push({
+            cursor: cur,
+            payload: {
+              type: 'receipt',
+              hub_session_id: sharedHub,
+              receipt: {
+                client_cmd_id: cmdId,
+                hub_session_id: sharedHub,
+                status: 'rejected',
+                code: 'busy',
+              },
+            },
+          });
+        } else {
+          events.push({
+            cursor: cur,
+            payload: {
+              type: 'event',
+              event: { kind: 'reply', hub_session_id: sharedHub, text: `b-reply-${cur}` },
+            },
+          });
+        }
+      }
+      const lastCursor = events.at(-1)?.cursor ?? after;
+      return {
+        ok: true,
+        status: 200,
+        json: {
+          type: 'events',
+          result: {
+            events,
+            cursor: lastCursor,
+          },
+        },
+      };
+    };
+
+    // Page 1 for runner-b must NOT leak runner-a's buffered `accepted` receipt; it must paginate with `pending`
+    const page1 = await readSessionDirect({
+      requestLocalApi: requestRunnerBApi,
+      receiptBuffer,
+      port: 4200,
+      runnerId: 'runner-b',
+      hubSessionId: sharedHub,
+      after: 0,
+      commandId: cmdId,
+    });
+    expect(page1.status).toBe(200);
+    expect(page1.body).toMatchObject({
+      runnerId: 'runner-b',
+      hubSessionId: sharedHub,
+      cursor: 200,
+      has_more: true,
+      commandId: cmdId,
+      status: 'pending',
+    });
+
+    // Page 2 for runner-b reconciles cursor 205 (`rejected` / `busy`) without clobbering runner-a
+    const page2 = await readSessionDirect({
+      requestLocalApi: requestRunnerBApi,
+      receiptBuffer,
+      port: 4200,
+      runnerId: 'runner-b',
+      hubSessionId: sharedHub,
+      after: page1.body.cursor as number,
+      commandId: cmdId,
+    });
+    expect(page2.status).toBe(200);
+    expect(page2.body).toMatchObject({
+      runnerId: 'runner-b',
+      hubSessionId: sharedHub,
+      cursor: 205,
+      has_more: false,
+      commandId: cmdId,
+      status: 'rejected',
+      code: 'busy',
+    });
+
+    // Runner A's buffered receipts remain intact and isolated from Runner B
+    expect(receiptBuffer.get('runner-a', cmdId)?.status).toBe('accepted');
+    expect(receiptBuffer.get('runner-b', cmdId)?.status).toBe('rejected');
+    expect(receiptBuffer.listForSession('runner-a', sharedHub)).toHaveLength(2);
+    expect(receiptBuffer.listForSession('runner-b', sharedHub)).toHaveLength(1);
+    expect(receiptBuffer.hasPendingIndeterminate('runner-a', sharedHub)).toBe(true);
+    expect(receiptBuffer.hasPendingIndeterminate('runner-b', sharedHub)).toBe(false);
+  });
 });
