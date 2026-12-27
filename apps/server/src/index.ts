@@ -265,6 +265,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
     dataDir: options.dataDir,
     workspaceRoot: workspace.rootDir,
     magpieUrl: initialMagpieInstalled ? options.magpieUrl : undefined,
+    seedMagpieUrlDefault: initialMagpieInstalled,
   });
   const desktopBridge = new DesktopNativeBridge({ driverBinPath: options.winDriverBin });
   const workspaceBrowser = new RegisteredWorkspaceBrowser({
