@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 服务端新增 Magpie 插件适配器边界 `apps/server/src/magpie-plugin-adapter.ts`（`MagpiePluginAdapter` 与内置适配器 `createBuiltinMagpiePluginAdapter`），并在 `apps/server/src/index.ts` 组合根向 `routes-product*`、`routes-agenthub-v3`、`routes-v2`、`routes-workspace-dreams`、`routes-config-backup` 与 `local-integrations` 统一注入适配器接口；同步补充三项切换门禁清单（`MAGPIE_CUTOVER_GATE_CHECKLIST`）及可复用的四生命周期状态兼容契约测试套件 `apps/server/test/magpie-plugin-adapter-parity.test.ts`（未安装、旧配置迁移、运行中禁用、重装与 `:3425` 只读/同源凭据隔离守卫），内置 Magpie 实现待上游 A1/A2/A3 与 P2 合并并通过全部门禁后再切换移除。
+
 ### 修复
 
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
