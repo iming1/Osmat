@@ -684,17 +684,10 @@ export function useProductStore(options?: {
   );
 
   useEffect(() => registerWakeFreshnessListeners({
-    connectionMode,
-    bootstrapped,
-    skipPeriodicReattach: connectionMode === 'server-hub',
-    sessionsRef,
-    activeSessionIdRef,
-    streamingRunRef,
-    startingRunRef,
-    deletedSessionIdsRef,
-    setSessions,
+    connectionMode, bootstrapped, skipPeriodicReattach: connectionMode === 'server-hub',
+    sessionsRef, activeSessionIdRef, streamingRunRef, startingRunRef, deletedSessionIdsRef,
+    setSessions, loadHistory,
     reattachActiveSessionRun: (sid) => reattachActiveSessionRunRef.current(sid),
-    loadHistory,
   }), [bootstrapped, connectionMode, loadHistory]);
 
   const {
