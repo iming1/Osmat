@@ -480,6 +480,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
         }
         if (await handleMagpiePluginRoute(req, res, reqUrl, {
           magpiePluginStore: activeMagpieStore,
+          getCurrentStore: () => magpieLifecycle.getStoreIfInstalled(),
           fetchImpl: options.fetchImpl,
           onConfigChanged: () => {
             magpieLifecycle.syncStateFromStore();

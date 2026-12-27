@@ -9,6 +9,7 @@
  * Author: Tanner
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -549,5 +550,190 @@ describe('@osmat/server optional Magpie plugin lifecycle invariants', () => {
 
     const modelsAfterReinstall = await fetch(`${url}/v1/plugins/magpie/models`);
     expect(modelsAfterReinstall.status).toBe(200);
+  });
+
+  function startTwoChunkConfigPatch(
+    srv: OsmatServerHandle,
+    url: string,
+    firstChunk: string,
+  ): {
+    receivedFirstChunk: Promise<void>;
+    finish: (secondChunk: string) => Promise<{ status: number; body: Record<string, unknown> }>;
+  } {
+    const receivedFirstChunk = new Promise<void>((resolve) => {
+      const onReq = (req: IncomingMessage) => {
+        if (req.method === 'PATCH' && req.url === '/v1/plugins/magpie/config') {
+          srv.off('request', onReq);
+          setImmediate(() => resolve());
+        }
+      };
+      srv.on('request', onReq);
+    });
+
+    const target = new URL('/v1/plugins/magpie/config', url);
+    let resolveResponse!: (value: { status: number; body: Record<string, unknown> }) => void;
+    let rejectResponse!: (err: unknown) => void;
+    const responsePromise = new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+      resolveResponse = resolve;
+      rejectResponse = reject;
+    });
+
+    const clientReq = httpRequest(
+      target,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Transfer-Encoding': 'chunked',
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          resolveResponse({
+            status: res.statusCode ?? 0,
+            body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
+          });
+        });
+        res.on('error', rejectResponse);
+      },
+    );
+    clientReq.on('error', rejectResponse);
+    clientReq.write(firstChunk);
+
+    return {
+      receivedFirstChunk,
+      finish: (secondChunk: string) => {
+        clientReq.end(secondChunk);
+        return responsePromise;
+      },
+    };
+  }
+
+  it('6. rejects in-flight PATCH /config after uninstall without resurrecting magpie-plugin.json', async () => {
+    const dataDir = makeDir('osmat-mp-opt6-data-');
+    const wsDir = makeDir('osmat-mp-opt6-ws-');
+    const configPath = join(dataDir, 'magpie-plugin.json');
+
+    const srv = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir: wsDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    servers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    expect(
+      (
+        await fetch(`${url}/v1/plugins/magpie/lifecycle/install`, {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const inflight = startTwoChunkConfigPatch(srv, url, '{"pinnedAccount":');
+    await inflight.receivedFirstChunk;
+
+    const uninstallRes = await fetch(`${url}/v1/plugins/magpie/lifecycle/uninstall`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: '{}',
+    });
+    expect(uninstallRes.status).toBe(200);
+    expect(existsSync(configPath)).toBe(false);
+
+    const patchResult = await inflight.finish('"stale-marker-after-uninstall"}');
+    expect(patchResult.status).toBe(404);
+    expect(patchResult.body.ok).toBe(false);
+    expect(patchResult.body.code).toBe('MAGPIE_PLUGIN_NOT_INSTALLED');
+    expect(srv.magpieLifecycle.getState()).toBe('not_installed');
+    expect(existsSync(configPath)).toBe(false);
+
+    // Reinstalling later must start clean without the stale marker
+    const reinstallRes = await fetch(`${url}/v1/plugins/magpie/lifecycle/install`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(reinstallRes.status).toBe(200);
+    const reinstallJson = (await reinstallRes.json()) as { config: { pinnedAccount: string } };
+    expect(reinstallJson.config.pinnedAccount).toBe('');
+  });
+
+  it('7. rejects in-flight PATCH /config with 409 after uninstall + reinstall without overwriting new config', async () => {
+    const dataDir = makeDir('osmat-mp-opt7-data-');
+    const wsDir = makeDir('osmat-mp-opt7-ws-');
+    const configPath = join(dataDir, 'magpie-plugin.json');
+
+    const srv = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir: wsDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    servers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    expect(
+      (
+        await fetch(`${url}/v1/plugins/magpie/lifecycle/install`, {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const inflight = startTwoChunkConfigPatch(srv, url, '{"pinnedAccount":');
+    await inflight.receivedFirstChunk;
+
+    // Uninstall, reinstall, and write fresh config on a second connection
+    expect(
+      (
+        await fetch(`${url}/v1/plugins/magpie/lifecycle/uninstall`, {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: '{}',
+        })
+      ).status,
+    ).toBe(200);
+    expect(existsSync(configPath)).toBe(false);
+
+    expect(
+      (
+        await fetch(`${url}/v1/plugins/magpie/lifecycle/install`, {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const freshPatchRes = await fetch(`${url}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ pinnedAccount: 'fresh-reinstalled-account' }),
+    });
+    expect(freshPatchRes.status).toBe(200);
+
+    // Completing the stale in-flight PATCH must fail with 409 and preserve fresh config
+    const stalePatchResult = await inflight.finish('"stale-marker-before-reinstall"}');
+    expect(stalePatchResult.status).toBe(409);
+    expect(stalePatchResult.body.ok).toBe(false);
+    expect(stalePatchResult.body.code).toBe('MAGPIE_PLUGIN_INSTANCE_STALE');
+
+    const cfgAfter = (await (await fetch(`${url}/v1/plugins/magpie/config`)).json()) as {
+      config: { pinnedAccount: string };
+    };
+    expect(cfgAfter.config.pinnedAccount).toBe('fresh-reinstalled-account');
+    const persisted = JSON.parse(readFileSync(configPath, 'utf8')) as { pinnedAccount?: string };
+    expect(persisted.pinnedAccount).toBe('fresh-reinstalled-account');
   });
 });
