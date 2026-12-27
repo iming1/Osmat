@@ -21,6 +21,7 @@ import type {
 import { mergeMonotonicEvents } from '@xiaoran7/agenthub-remote-core/transport';
 import { readRemoteTimestamp, withHistoryIds } from './remoteHistoryIds';
 import { interruptedTurnIds } from './remoteFollowUps';
+import { clearRemoteTranscriptStabilityCache } from './remoteTranscriptStability';
 import type {
   RemoteDiscoveryCandidate,
   RemoteEventEnvelope,
@@ -610,4 +611,5 @@ export function stabilizeLiveProgressItems<
 export function clearRemoteFoldLineageCache(): void {
   sessionFoldCaches.clear();
   contextUsageCaches.clear();
+  clearRemoteTranscriptStabilityCache();
 }

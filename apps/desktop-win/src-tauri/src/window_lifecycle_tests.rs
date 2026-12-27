@@ -298,6 +298,7 @@ fn begin_release_window_rejects_stale_generation_after_reopen() {
         }
     );
 
+    assert_eq!(machine.try_schedule_release(), Some(gen2));
     let closed_gen2 = machine
         .begin_release_window(Some(gen2))
         .expect("release gen2");
@@ -358,5 +359,60 @@ fn restore_alive_after_release_failure_reopens_retry_path_after_timeout() {
         .begin_release_window(Some(failed_gen))
         .expect("retry release");
     assert!(retry_closed_gen > failed_gen);
+    assert_eq!(machine.state(), WindowRevealState::Closed);
+}
+
+#[test]
+fn reopen_cancels_pending_release_in_revealed_state_and_allows_reschedule() {
+    let mut machine = WindowRevealMachine::new();
+    let gen = machine.begin_window_create(true);
+    assert!(machine.claim_initial_reveal(Some(gen)).is_some());
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+
+    assert_eq!(
+        machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::RevealNow {
+            generation: gen,
+            activate_focus: true,
+        }
+    );
+    assert_eq!(machine.begin_release_window(Some(gen)), None);
+    assert_eq!(
+        machine.state(),
+        WindowRevealState::Revealed { generation: gen }
+    );
+
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+    let closed_gen = machine
+        .begin_release_window(Some(gen))
+        .expect("release after reschedule");
+    assert!(closed_gen > gen);
+    assert_eq!(machine.state(), WindowRevealState::Closed);
+}
+
+#[test]
+fn reopen_cancels_pending_release_in_cloaked_state_and_allows_reschedule() {
+    let mut machine = WindowRevealMachine::new();
+    let gen = machine.begin_window_create(false);
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+
+    assert_eq!(
+        machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::MergedIntoPendingReveal
+    );
+    assert_eq!(machine.begin_release_window(Some(gen)), None);
+    assert_eq!(
+        machine.state(),
+        WindowRevealState::Cloaked {
+            generation: gen,
+            pending_activate_focus: true,
+        }
+    );
+
+    assert_eq!(machine.try_schedule_release(), Some(gen));
+    let closed_gen = machine
+        .begin_release_window(Some(gen))
+        .expect("release after reschedule");
+    assert!(closed_gen > gen);
     assert_eq!(machine.state(), WindowRevealState::Closed);
 }

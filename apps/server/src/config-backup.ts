@@ -7,31 +7,31 @@
  * - Validates entire bundle before any disk/store write and persists files atomically via `writeAtomicUtf8Sync`.
  * Author: Tanner
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { normalizeAutoApproveSettings } from '@osmat/protocol';
-import { serializeSlashCommandMarkdown } from '@osmat/harness';
 import { loadDiskSlashCommandsAsync } from './command-sync.js';
 import {
   readLocalMcpConfigFile,
   resolveGlobalMcpConfigPath,
   validateLocalMcpJsonText,
 } from './local-mcp-management.js';
-import {
-  extractValidProfileOrigin,
-  MAX_PROFILES,
-  type ModelProviderProfilePatch,
-} from './model-provider-profiles.js';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
-import { extractNormalizedOrigin, type ProductSettings } from './product-settings-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
 import type { ProductStore } from './product-store.js';
 import {
-  isPlainRecord,
-  isRedactedOrEmpty,
+  buildSettingsRestorePlan,
+  buildSettingsRollbackPatch,
   isSameMcpHttpTarget,
   isSameMcpStdioTarget,
   mergeMcpSecretMap,
+  restoreCommandSnapshots,
+  snapshotCommandsForRestore,
+  writeGlobalCommandsAtomic,
+  type SettingsRestorePatch,
+} from './config-backup-restore-helpers.js';
+import {
+  isPlainRecord,
   OSMAT_BACKUP_SCHEMA,
   OSMAT_BACKUP_SCHEMA_VERSION,
   REDACTED_SECRET_PLACEHOLDER,
@@ -43,6 +43,7 @@ import {
   validateConfigBackupBundle,
   type ConfigBackupCommandEntry,
   type ConfigBackupMcpServerEntry,
+  type ConfigBackupSettingsPayload,
   type ConfigBackupValidationIssue,
   type ConfigRestoreMode,
   type ConfigRestorePreview,
@@ -158,7 +159,7 @@ export async function buildConfigBackupBundle(
 
 interface ComputedRestorePlan {
   preview: ConfigRestorePreview;
-  settingsPatch: Partial<ProductSettings> & { modelProfilePatches: ModelProviderProfilePatch[] };
+  settingsPatch: SettingsRestorePatch;
   nextMcpServers: Record<string, ConfigBackupMcpServerEntry>;
   commandsToWrite: ConfigBackupCommandEntry[];
   commandIdsToRemove: string[];
@@ -167,241 +168,31 @@ interface ComputedRestorePlan {
 async function computeRestorePlan(
   ctx: ConfigBackupContext,
   bundle: OsmatConfigBackupBundle,
+  providedSettingsKeys: ReadonlySet<keyof ConfigBackupSettingsPayload>,
   mode: ConfigRestoreMode,
   dryRun: boolean,
 ): Promise<{ ok: true; plan: ComputedRestorePlan } | { ok: false; issues: ConfigBackupValidationIssue[] }> {
   const current = ctx.productStore.getSettings();
-  const existingProfiles = current.modelProfiles ?? [];
-  const existingById = new Map(existingProfiles.map((p) => [p.id, p]));
-  const incomingProfiles = bundle.settings.modelProfiles;
-
   const redactedFields: string[] = [];
   const warnings: ConfigRestorePreview['warnings'] = [];
   const reconfigureIssues: ConfigBackupValidationIssue[] = [];
 
-  const resolvedUpstreamUrl = resolveRedactedUrl(bundle.settings.upstreamBaseUrl, current.upstreamBaseUrl, mode);
-  if (resolvedUpstreamUrl.hadRedacted) redactedFields.push('settings.upstreamBaseUrl');
-  if (!resolvedUpstreamUrl.ok) {
-    reconfigureIssues.push({
-      code: 'REDACTED_URL_REQUIRES_RECONFIGURE',
-      path: 'settings.upstreamBaseUrl',
-      message: 'settings.upstreamBaseUrl contains redacted credential(s) that cannot be safely matched to the local target; reconfigure this URL or import a backup with credentials.',
-      messageZh: 'settings.upstreamBaseUrl 包含已脱敏凭据且无法安全匹配本机目标，请重新配置或导入含凭据的备份。',
-    });
-  }
-  const nextUpstreamBaseUrl = resolvedUpstreamUrl.ok ? resolvedUpstreamUrl.value : bundle.settings.upstreamBaseUrl;
-
-  if (bundle.settings.upstreamApiKey === REDACTED_SECRET_PLACEHOLDER) redactedFields.push('settings.upstreamApiKey');
-
-  const resolvedHubUrl = resolveRedactedUrl(bundle.settings.agentHubBaseUrl, current.agentHubBaseUrl, mode);
-  if (resolvedHubUrl.hadRedacted) redactedFields.push('settings.agentHubBaseUrl');
-  if (!resolvedHubUrl.ok) {
-    reconfigureIssues.push({
-      code: 'REDACTED_URL_REQUIRES_RECONFIGURE',
-      path: 'settings.agentHubBaseUrl',
-      message: 'settings.agentHubBaseUrl contains redacted credential(s) that cannot be safely matched to the local target; reconfigure this URL or import a backup with credentials.',
-      messageZh: 'settings.agentHubBaseUrl 包含已脱敏凭据且无法安全匹配本机目标，请重新配置或导入含凭据的备份。',
-    });
-  }
-  const nextAgentHubBaseUrl = resolvedHubUrl.ok ? resolvedHubUrl.value : bundle.settings.agentHubBaseUrl;
-
-  if (bundle.settings.agentHubToken === REDACTED_SECRET_PLACEHOLDER) redactedFields.push('settings.agentHubToken');
-  if (bundle.settings.agentHubCookie === REDACTED_SECRET_PLACEHOLDER) redactedFields.push('settings.agentHubCookie');
-  if (bundle.settings.agentHubCfClientSecret === REDACTED_SECRET_PLACEHOLDER) redactedFields.push('settings.agentHubCfClientSecret');
+  const settingsPlan = buildSettingsRestorePlan({
+    current,
+    bundle,
+    providedSettingsKeys,
+    mode,
+    redactedFields,
+    warnings,
+    reconfigureIssues,
+  });
+  if (!settingsPlan.ok) return settingsPlan;
+  const { settingsPatch, settingsChangedFields, modelProfilesSummary } = settingsPlan.result;
 
   const uiNotif = isPlainRecord(bundle.uiPreferences?.notifications) ? bundle.uiPreferences.notifications : null;
   if (uiNotif && uiNotif.ntfyToken === REDACTED_SECRET_PLACEHOLDER) {
     redactedFields.push('uiPreferences.notifications.ntfyToken');
   }
-
-  const profilePatches: ModelProviderProfilePatch[] = [];
-  let profAdded = 0;
-  let profUpdated = 0;
-  let profUnchanged = 0;
-  let profRemoved = 0;
-
-  if (mode === 'merge') {
-    for (const prev of existingProfiles) {
-      if (!incomingProfiles.some((p) => p.id === prev.id)) {
-        profilePatches.push({
-          id: prev.id,
-          name: prev.name,
-          presetId: prev.presetId,
-          baseUrl: prev.baseUrl,
-          defaultModelId: prev.defaultModelId,
-          ...(prev.updatedAt ? { updatedAt: prev.updatedAt } : {}),
-        });
-        profUnchanged += 1;
-      }
-    }
-  } else {
-    for (const prev of existingProfiles) {
-      if (!incomingProfiles.some((p) => p.id === prev.id)) profRemoved += 1;
-    }
-  }
-
-  incomingProfiles.forEach((inc, idx) => {
-    const prev = existingById.get(inc.id);
-    const resolvedBaseUrl = resolveRedactedUrl(inc.baseUrl, prev?.baseUrl, mode);
-    if (resolvedBaseUrl.hadRedacted) redactedFields.push(`settings.modelProfiles[${idx}].baseUrl`);
-    if (!resolvedBaseUrl.ok) {
-      reconfigureIssues.push({
-        code: 'REDACTED_URL_REQUIRES_RECONFIGURE',
-        path: `settings.modelProfiles[${idx}].baseUrl`,
-        message: `Model profile "${inc.name || inc.id}" baseUrl contains redacted credential(s) that cannot be safely matched to the local target; reconfigure it or import a backup with credentials.`,
-        messageZh: `模型配置 "${inc.name || inc.id}" 的 baseUrl 包含已脱敏凭据且无法安全匹配本机目标，请重新配置或导入含凭据的备份。`,
-      });
-    }
-    const nextBaseUrl = resolvedBaseUrl.ok ? resolvedBaseUrl.value : inc.baseUrl;
-    const redacted = inc.apiKey === REDACTED_SECRET_PLACEHOLDER;
-    if (redacted) redactedFields.push(`settings.modelProfiles[${idx}].apiKey`);
-
-    const hasExplicitNewKey = !isRedactedOrEmpty(inc.apiKey, prev?.apiKey);
-    if (prev) {
-      const sameNonSecret =
-        prev.name === inc.name &&
-        prev.presetId === inc.presetId &&
-        prev.baseUrl === nextBaseUrl &&
-        prev.defaultModelId === inc.defaultModelId &&
-        (!hasExplicitNewKey || prev.apiKey === inc.apiKey);
-      if (sameNonSecret && (mode === 'merge' || hasExplicitNewKey || !prev.apiKey)) profUnchanged += 1;
-      else profUpdated += 1;
-    } else {
-      profAdded += 1;
-    }
-
-    if (mode === 'replace') {
-      if (redacted) {
-        warnings.push({
-          code: 'REDACTED_PROFILE_KEY_CLEARED',
-          path: `settings.modelProfiles[${idx}].apiKey`,
-          message: `Profile "${inc.name || inc.id}" has a redacted API key and will be restored without a key in replace mode.`,
-          messageZh: `替换模式下，配置 "${inc.name || inc.id}" 的已脱敏 API Key 将被清空，恢复后需重新填写。`,
-        });
-      }
-      profilePatches.push({
-        id: inc.id,
-        name: inc.name,
-        presetId: inc.presetId,
-        baseUrl: nextBaseUrl,
-        defaultModelId: inc.defaultModelId,
-        ...(hasExplicitNewKey ? { apiKey: inc.apiKey } : { clearApiKey: true }),
-        ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
-      });
-    } else {
-      if (redacted && !prev?.apiKey) {
-        warnings.push({
-          code: 'REDACTED_PROFILE_KEY_MISSING',
-          path: `settings.modelProfiles[${idx}].apiKey`,
-          message: `Profile "${inc.name || inc.id}" has a redacted API key with no local key to preserve.`,
-          messageZh: `配置 "${inc.name || inc.id}" 的 API Key 已脱敏且本地无既有密钥，恢复后需手动填写。`,
-        });
-      } else if (redacted && prev?.apiKey && extractValidProfileOrigin(prev.baseUrl) !== extractValidProfileOrigin(nextBaseUrl)) {
-        warnings.push({
-          code: 'PROFILE_ORIGIN_CHANGED_KEY_CLEARED',
-          path: `settings.modelProfiles[${idx}].apiKey`,
-          message: `Profile "${inc.name || inc.id}" changed origin; existing API key will not be reused.`,
-          messageZh: `配置 "${inc.name || inc.id}" 的地址源站已变更，既有 API Key 不会被复用。`,
-        });
-      }
-      profilePatches.push({
-        id: inc.id,
-        name: inc.name,
-        presetId: inc.presetId,
-        baseUrl: nextBaseUrl,
-        defaultModelId: inc.defaultModelId,
-        ...(hasExplicitNewKey ? { apiKey: inc.apiKey } : {}),
-        ...(inc.updatedAt ? { updatedAt: inc.updatedAt } : {}),
-      });
-    }
-  });
-
-  if (profilePatches.length > MAX_PROFILES) {
-    return {
-      ok: false,
-      issues: [{
-        code: 'TOO_MANY_MODEL_PROFILES',
-        path: 'settings.modelProfiles',
-        message: `Merging results in ${profilePatches.length} model profiles, exceeding the limit of ${MAX_PROFILES}.`,
-        messageZh: `合并后模型服务商配置数量将达到 ${profilePatches.length} 个，超出上限 ${MAX_PROFILES} 个。`,
-      }],
-    };
-  }
-
-  const sameHubOrigin =
-    Boolean(extractNormalizedOrigin(current.agentHubBaseUrl)) &&
-    extractNormalizedOrigin(current.agentHubBaseUrl) === extractNormalizedOrigin(nextAgentHubBaseUrl);
-  const explicitHubToken = !isRedactedOrEmpty(bundle.settings.agentHubToken, current.agentHubToken) ? bundle.settings.agentHubToken : '';
-  const explicitHubCookie = !isRedactedOrEmpty(bundle.settings.agentHubCookie) ? bundle.settings.agentHubCookie : '';
-  const explicitHubCfSecret = !isRedactedOrEmpty(bundle.settings.agentHubCfClientSecret, current.agentHubCfClientSecret) ? bundle.settings.agentHubCfClientSecret : '';
-
-  let nextHubToken: string;
-  let nextHubCookie: string;
-  let nextHubCfSecret: string;
-  if (mode === 'replace') {
-    nextHubToken = explicitHubToken;
-    nextHubCookie = explicitHubToken ? '' : explicitHubCookie;
-    nextHubCfSecret = explicitHubCfSecret;
-  } else {
-    if (explicitHubToken) {
-      nextHubToken = explicitHubToken;
-      nextHubCookie = '';
-    } else if (explicitHubCookie) {
-      nextHubToken = '';
-      nextHubCookie = explicitHubCookie;
-    } else {
-      nextHubToken = sameHubOrigin ? current.agentHubToken : '';
-      nextHubCookie = sameHubOrigin ? current.agentHubCookie : '';
-    }
-    nextHubCfSecret = explicitHubCfSecret || (sameHubOrigin ? current.agentHubCfClientSecret : '');
-  }
-
-  const nextActiveId =
-    bundle.settings.activeModelProfileId && profilePatches.some((p) => p.id === bundle.settings.activeModelProfileId)
-      ? bundle.settings.activeModelProfileId
-      : (mode === 'merge' && current.activeModelProfileId && profilePatches.some((p) => p.id === current.activeModelProfileId))
-        ? current.activeModelProfileId
-        : (profilePatches[0]?.id ?? '');
-
-  const settingsPatch: Partial<ProductSettings> & { modelProfilePatches: ModelProviderProfilePatch[] } = {
-    startInstruction: bundle.settings.startInstruction,
-    defaultModelId: bundle.settings.defaultModelId,
-    defaultHarnessMode: bundle.settings.defaultHarnessMode,
-    defaultExecutionPlane: bundle.settings.defaultExecutionPlane,
-    upstreamBaseUrl: nextUpstreamBaseUrl,
-    modelProfilePatches: profilePatches,
-    activeModelProfileId: nextActiveId,
-    agentHubBaseUrl: nextAgentHubBaseUrl,
-    agentHubToken: nextHubToken,
-    agentHubCookie: nextHubCookie,
-    agentHubCfClientId: bundle.settings.agentHubCfClientId,
-    agentHubCfClientSecret: nextHubCfSecret,
-    sidebarPages: [...bundle.settings.sidebarPages],
-    smartPcActiveMute: bundle.settings.smartPcActiveMute,
-    fcmEnabled: bundle.settings.fcmEnabled,
-    notificationsEnabled: bundle.settings.notificationsEnabled,
-    autoApprove: normalizeAutoApproveSettings(bundle.settings.autoApprove),
-  };
-
-  const settingsChangedFields: string[] = [];
-  const scalarChecks: Array<[string, unknown, unknown]> = [
-    ['startInstruction', current.startInstruction, bundle.settings.startInstruction],
-    ['defaultModelId', current.defaultModelId, bundle.settings.defaultModelId],
-    ['defaultHarnessMode', current.defaultHarnessMode, bundle.settings.defaultHarnessMode],
-    ['defaultExecutionPlane', current.defaultExecutionPlane, bundle.settings.defaultExecutionPlane],
-    ['upstreamBaseUrl', current.upstreamBaseUrl, nextUpstreamBaseUrl],
-    ['activeModelProfileId', current.activeModelProfileId ?? '', nextActiveId],
-    ['agentHubBaseUrl', current.agentHubBaseUrl, nextAgentHubBaseUrl],
-    ['agentHubCfClientId', current.agentHubCfClientId, bundle.settings.agentHubCfClientId],
-    ['smartPcActiveMute', current.smartPcActiveMute, bundle.settings.smartPcActiveMute],
-    ['fcmEnabled', current.fcmEnabled, bundle.settings.fcmEnabled],
-    ['notificationsEnabled', current.notificationsEnabled, bundle.settings.notificationsEnabled],
-  ];
-  for (const [key, prevVal, nextVal] of scalarChecks) {
-    if (prevVal !== nextVal) settingsChangedFields.push(key);
-  }
-  if (JSON.stringify(current.sidebarPages) !== JSON.stringify(bundle.settings.sidebarPages)) settingsChangedFields.push('sidebarPages');
-  if (JSON.stringify(normalizeAutoApproveSettings(current.autoApprove)) !== JSON.stringify(bundle.settings.autoApprove)) settingsChangedFields.push('autoApprove');
 
   const homeDir = resolveHomeDir(ctx);
   const existingMcp = readGlobalMcpServersMap(homeDir);
@@ -545,7 +336,7 @@ async function computeRestorePlan(
         dryRun,
         summary: {
           settingsChangedFields,
-          modelProfiles: { added: profAdded, updated: profUpdated, unchanged: profUnchanged, removed: profRemoved },
+          modelProfiles: modelProfilesSummary,
           mcpServers: { added: mcpAdded, updated: mcpUpdated, unchanged: mcpUnchanged, removed: mcpRemoved },
           commands: { added: cmdAdded, updated: cmdUpdated, unchanged: cmdUnchanged, removed: cmdRemoved },
           uiPreferencesIncluded: Boolean(bundle.uiPreferences),
@@ -561,124 +352,6 @@ async function computeRestorePlan(
   };
 }
 
-function isSubpath(rootReal: string, candidate: string): boolean {
-  const rel = relative(rootReal, candidate);
-  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
-}
-
-interface CommandFileSnapshot {
-  filePath: string;
-  existed: boolean;
-  content?: string;
-}
-
-function buildSettingsRollbackPatch(
-  prev: ProductSettings,
-): Partial<ProductSettings> & { modelProfilePatches?: ModelProviderProfilePatch[] } {
-  const prevProfiles = prev.modelProfiles ?? [];
-  return {
-    startInstruction: prev.startInstruction,
-    defaultModelId: prev.defaultModelId,
-    defaultHarnessMode: prev.defaultHarnessMode,
-    defaultExecutionPlane: prev.defaultExecutionPlane,
-    upstreamBaseUrl: prev.upstreamBaseUrl,
-    upstreamApiKey: prev.upstreamApiKey,
-    ...(prevProfiles.length > 0 || (!prev.upstreamBaseUrl && !prev.upstreamApiKey && !prev.defaultModelId)
-      ? {
-          modelProfilePatches: prevProfiles.map((p) => ({
-            id: p.id,
-            name: p.name,
-            presetId: p.presetId,
-            baseUrl: p.baseUrl,
-            defaultModelId: p.defaultModelId,
-            ...(p.apiKey ? { apiKey: p.apiKey } : { clearApiKey: true }),
-            ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
-          })),
-        }
-      : {}),
-    activeModelProfileId: prev.activeModelProfileId ?? '',
-    agentHubBaseUrl: prev.agentHubBaseUrl,
-    agentHubToken: prev.agentHubToken,
-    agentHubCookie: prev.agentHubCookie,
-    agentHubCfClientId: prev.agentHubCfClientId,
-    agentHubCfClientSecret: prev.agentHubCfClientSecret,
-    sidebarPages: [...prev.sidebarPages],
-    smartPcActiveMute: prev.smartPcActiveMute,
-    fcmEnabled: prev.fcmEnabled,
-    notificationsEnabled: prev.notificationsEnabled,
-    autoApprove: normalizeAutoApproveSettings(prev.autoApprove),
-  };
-}
-
-function snapshotCommandsForRestore(
-  commandsDir: string,
-  commandsToWrite: readonly ConfigBackupCommandEntry[],
-  commandIdsToRemove: readonly string[],
-): CommandFileSnapshot[] {
-  const ids = new Set<string>();
-  for (const cmd of commandsToWrite) ids.add(cmd.id);
-  for (const id of commandIdsToRemove) ids.add(id);
-  const snapshots: CommandFileSnapshot[] = [];
-  for (const id of ids) {
-    const filePath = resolve(commandsDir, `${id}.md`);
-    if (existsSync(filePath)) {
-      try {
-        const stat = lstatSync(filePath);
-        if (stat.isFile()) {
-          snapshots.push({ filePath, existed: true, content: readFileSync(filePath, 'utf8') });
-          continue;
-        }
-      } catch { /* fall through */ }
-    }
-    snapshots.push({ filePath, existed: false });
-  }
-  return snapshots;
-}
-
-function restoreCommandSnapshots(snapshots: readonly CommandFileSnapshot[], commandsDir: string, commandsDirExisted: boolean): void {
-  for (const snap of snapshots) {
-    try {
-      if (snap.existed && snap.content !== undefined) {
-        mkdirSync(dirname(snap.filePath), { recursive: true });
-        writeAtomicUtf8Sync(snap.filePath, snap.content, false);
-      } else if (existsSync(snap.filePath) && lstatSync(snap.filePath).isFile()) {
-        rmSync(snap.filePath, { force: true });
-      }
-    } catch { /* best-effort rollback */ }
-  }
-  if (!commandsDirExisted && existsSync(commandsDir)) {
-    try {
-      if (readdirSync(commandsDir).length === 0) rmSync(commandsDir, { recursive: true, force: true });
-    } catch { /* ignore */ }
-  }
-}
-
-function writeGlobalCommandsAtomic(
-  commandsDir: string,
-  commandsToWrite: readonly ConfigBackupCommandEntry[],
-  commandIdsToRemove: readonly string[],
-  writeFile: (filePath: string, content: string, restrictMode?: boolean) => void = writeAtomicUtf8Sync,
-): void {
-  if (commandsToWrite.length === 0 && commandIdsToRemove.length === 0) return;
-  mkdirSync(commandsDir, { recursive: true });
-  const rootReal = realpathSync(commandsDir);
-  for (const cmd of commandsToWrite) {
-    const filePath = resolve(rootReal, `${cmd.id}.md`);
-    if (!isSubpath(rootReal, filePath)) continue;
-    writeFile(filePath, serializeSlashCommandMarkdown({ description: cmd.description, body: cmd.body }), false);
-  }
-  if (commandIdsToRemove.length > 0) {
-    const removeSet = new Set(commandIdsToRemove);
-    for (const ent of readdirSync(commandsDir, { withFileTypes: true })) {
-      if (ent.name.startsWith('.') || ent.isSymbolicLink() || !ent.isFile()) continue;
-      if (!ent.name.toLowerCase().endsWith('.md') || ent.name.toLowerCase() === 'readme.md') continue;
-      if (!removeSet.has(ent.name.slice(0, -3))) continue;
-      const filePath = join(commandsDir, ent.name);
-      if (isSubpath(rootReal, realpathSync(filePath))) rmSync(filePath, { force: true });
-    }
-  }
-}
-
 export async function previewOrApplyConfigRestore(
   ctx: ConfigBackupContext,
   rawBundle: unknown,
@@ -690,7 +363,13 @@ export async function previewOrApplyConfigRestore(
   const validated = validateConfigBackupBundle(rawBundle);
   if (!validated.ok) return validated;
 
-  const planned = await computeRestorePlan(ctx, validated.bundle, options.mode, options.dryRun);
+  const planned = await computeRestorePlan(
+    ctx,
+    validated.bundle,
+    validated.providedSettingsKeys,
+    options.mode,
+    options.dryRun,
+  );
   if (!planned.ok) return planned;
 
   if (options.dryRun) {
