@@ -384,6 +384,15 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
   flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 14px 16px 12px; border-bottom: 1px solid var(--remote-line);
 }
+.shortcuts-header-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.shortcuts-reset-all-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--remote-line-strong, var(--remote-line));
+  background: var(--remote-surface); color: var(--remote-ink);
+  font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.shortcuts-reset-all-btn:hover { background: var(--cds-alpha-1); border-color: var(--cds-clay); }
+.shortcuts-reset-all-btn:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: 2px; }
 .shortcuts-title-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .shortcuts-title-wrap h2 { margin: 0; font-size: 15.5px; font-weight: 600; color: var(--remote-ink); letter-spacing: -0.01em; }
 .shortcuts-title-icon { color: var(--remote-secondary); flex-shrink: 0; }
@@ -400,11 +409,44 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
 }
 .shortcuts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .shortcuts-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  display: flex; flex-direction: column; gap: 6px;
   min-height: 36px; padding: 6px 8px; border-radius: 9px;
 }
+.shortcuts-row-main {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; width: 100%;
+}
 .shortcuts-row:hover { background: var(--cds-alpha-1); }
+.shortcuts-row.is-disabled .shortcuts-label { color: var(--remote-muted); }
+.shortcuts-row.is-disabled .shortcut-kbd { opacity: 0.58; }
 .shortcuts-label { font-size: 13.5px; font-weight: 400; color: var(--remote-ink); line-height: 1.4; min-width: 0; flex: 1 1 180px; }
+.shortcuts-controls { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.shortcuts-record-btn {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 2px 6px;
+  border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--remote-ink); cursor: pointer;
+}
+.shortcuts-record-btn:hover { background: var(--remote-surface); border-color: var(--remote-line-strong, var(--remote-line)); }
+.shortcuts-record-btn:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: 2px; }
+.shortcuts-record-btn.is-recording {
+  padding: 3px 10px; border-color: var(--cds-clay);
+  background: color-mix(in oklab, var(--cds-clay-soft) 72%, var(--remote-surface));
+  color: var(--cds-clay-ink);
+}
+.shortcuts-recording-prompt { font-size: 12px; font-weight: 500; line-height: 1.35; }
+.shortcuts-reset-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+  border-radius: 7px; border: 1px solid var(--remote-line); background: var(--remote-surface);
+  color: var(--remote-secondary); cursor: pointer;
+}
+.shortcuts-reset-btn:hover { color: var(--remote-ink); border-color: var(--remote-line-strong, var(--remote-line)); }
+.shortcuts-reset-btn:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: 2px; }
+.shortcuts-switch { flex-shrink: 0; }
+.shortcuts-inline-alert {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  background: color-mix(in oklab, var(--danger-tint) 65%, var(--remote-surface));
+  color: var(--danger-ink); font-size: 12px; font-weight: 500; line-height: 1.4;
+}
+.shortcuts-alert-icon { flex-shrink: 0; }
 .shortcuts-keys { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .shortcuts-combo, .shortcuts-token-wrap { display: inline-flex; align-items: center; gap: 4px; }
 .shortcut-kbd {
