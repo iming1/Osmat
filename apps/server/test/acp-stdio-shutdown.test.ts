@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_DIY_PROFILE } from '@osmat/plugins';
 import { OsmatAcpServer } from '../src/acp-server.js';
 import { attachAcpStdioServer, type AcpStdioHandler } from '../src/acp-session-helpers.js';
-import { sharedBgProcessManager, stopAllBackgroundProcesses } from '../src/bg-process-manager.js';
-import { disposeLocalMcpPool, invokeLocalMcpServer, type LocalMcpServerConfig } from '../src/mcp-client.js';
+import { stopAllBackgroundProcesses } from '../src/bg-process-manager.js';
+import { disposeLocalMcpPool } from '../src/mcp-client.js';
 
 const tempDirs: string[] = [];
 const spawnedPids = new Set<number>();
@@ -66,7 +66,9 @@ function writeStdioMcpScript(dir: string, filename = 'mcp-hold.mjs'): string {
   writeFileSync(
     scriptPath,
     [
+      "import { writeFileSync } from 'node:fs';",
       "import { createInterface } from 'node:readline';",
+      'const pidFile = process.argv[2];',
       'const rl = createInterface({ input: process.stdin });',
       "rl.on('line', (line) => {",
       '  if (!line.trim()) return;',
@@ -74,7 +76,8 @@ function writeStdioMcpScript(dir: string, filename = 'mcp-hold.mjs'): string {
       "  if (msg.method === 'initialize') {",
       "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} } } }) + '\\n');",
       "  } else if (msg.method === 'tools/call') {",
-      "    const payload = { pid: process.pid };",
+      "    if (pidFile) writeFileSync(pidFile, String(process.pid), 'utf8');",
+      '    const payload = { pid: process.pid };',
       "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } }) + '\\n');",
       '  }',
       '});',
@@ -101,6 +104,9 @@ async function waitForPidFile(pidFile: string, timeoutMs = 5_000): Promise<numbe
 interface ActiveAcpWorkload {
   acp: OsmatAcpServer;
   projDir: string;
+  bgPidFile: string;
+  mcpPidFile: string;
+  shellPidFile: string;
   bgPid: number;
   mcpPid: number;
   shellPid: number;
@@ -119,40 +125,64 @@ async function startActiveAcpWorkload(mode: 'direct' | 'stdio'): Promise<ActiveA
   const holdScript = writeHoldScript(root);
   const mcpScript = writeStdioMcpScript(root);
   const bgPidFile = join(root, 'bg.pid');
+  const mcpPidFile = join(root, 'mcp.pid');
   const shellPidFile = join(root, 'shell.pid');
 
-  // 1) Start a real background task in sharedBgProcessManager
-  const bgRes = sharedBgProcessManager.startTask({
-    workspaceRoot: projDir,
-    command: buildHoldCommand(holdScript, bgPidFile),
-    label: 'acp-shutdown-bg',
-  });
-  expect(bgRes.ok).toBe(true);
-  const bgPid = await waitForPidFile(bgPidFile);
-  spawnedPids.add(bgPid);
-  if (bgRes.task?.pid) spawnedPids.add(bgRes.task.pid);
+  // Configure a home stdio MCP server owned by this OsmatAcpServer instance.
+  writeFileSync(
+    join(homeDir, 'mcp.json'),
+    JSON.stringify({
+      mcpServers: {
+        'acp-shutdown-mcp': {
+          command: process.execPath,
+          args: [mcpScript, mcpPidFile],
+        },
+      },
+    }),
+    'utf8',
+  );
 
-  // 2) Warm a real pooled stdio MCP server
-  const mcpCfg: LocalMcpServerConfig = {
-    name: 'acp-shutdown-mcp',
-    transport: 'stdio',
-    command: process.execPath,
-    args: [mcpScript],
-  };
-  const mcpRes = await invokeLocalMcpServer(mcpCfg, 'tools/call', { name: 'probe', arguments: {} });
-  expect(mcpRes.ok).toBe(true);
-  const mcpText = (mcpRes.result as { content?: { text?: string }[] } | undefined)?.content?.[0]?.text ?? '{}';
-  const mcpPid = (JSON.parse(mcpText) as { pid: number }).pid;
-  expect(mcpPid).toBeGreaterThan(0);
-  spawnedPids.add(mcpPid);
-
-  // 3) Launch an active shell via OsmatAcpServer session/prompt -> exec_shell
+  // Launch bg_process, local_mcp, and blocking exec_shell through OsmatAcpServer session/prompt.
   let turnCount = 0;
   const acp = new OsmatAcpServer(DEFAULT_DIY_PROFILE, {
     dataDir: homeDir,
     streamTurn: async () => {
       turnCount += 1;
       if (turnCount === 1) {
+        return {
+          ok: true,
+          protocolUsed: 'openai-responses',
+          stopReason: 'tool_use',
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'tc-bg-hold',
+              name: 'bg_process',
+              input: {
+                action: 'start',
+                command: buildHoldCommand(holdScript, bgPidFile),
+                label: 'acp-shutdown-bg',
+              },
+            },
+            {
+              id: 'tc-mcp-hold',
+              name: 'local_mcp',
+              input: {
+                server: 'acp-shutdown-mcp',
+                action: 'call_tool',
+                tool: 'probe',
+                arguments: {},
+              },
+            },
+          ],
+          resolvedModel: 'anthropic/claude-opus-4-6',
+          resolvedProvider: 'anthropic',
+          ttftMs: 1,
+          usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        };
+      }
+      if (turnCount === 2) {
         return {
           ok: true,
           protocolUsed: 'openai-responses',
@@ -195,30 +225,35 @@ async function startActiveAcpWorkload(mode: 'direct' | 'stdio'): Promise<ActiveA
     );
     const sid = (JSON.parse(newRes[0]!) as { result: { sessionId: string } }).result.sessionId;
     const promptPromise = acp.handleRpcLine(
-      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: sid, prompt: 'run shell' } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: sid, prompt: 'run workload' } }),
     );
-    const shellPid = await waitForPidFile(shellPidFile);
+    const [bgPid, mcpPid, shellPid] = await Promise.all([
+      waitForPidFile(bgPidFile),
+      waitForPidFile(mcpPidFile),
+      waitForPidFile(shellPidFile),
+    ]);
+    spawnedPids.add(bgPid);
+    spawnedPids.add(mcpPid);
     spawnedPids.add(shellPid);
     expect(isPidAlive(bgPid)).toBe(true);
     expect(isPidAlive(mcpPid)).toBe(true);
     expect(isPidAlive(shellPid)).toBe(true);
-    return { acp, projDir, bgPid, mcpPid, shellPid, promptPromise };
+    return { acp, projDir, bgPidFile, mcpPidFile, shellPidFile, bgPid, mcpPid, shellPid, promptPromise };
   }
 
   const input = new PassThrough();
   const output = new PassThrough();
-  return { acp, projDir, bgPid, mcpPid, shellPid: 0, input, output };
+  return { acp, projDir, bgPidFile, mcpPidFile, shellPidFile, bgPid: 0, mcpPid: 0, shellPid: 0, input, output };
 }
 
-async function startStdioPromptShell(
-  input: PassThrough,
-  output: PassThrough,
-  projDir: string,
-  shellPidFile: string,
-): Promise<number> {
+async function startStdioPromptWorkload(
+  workload: ActiveAcpWorkload,
+): Promise<{ bgPid: number; mcpPid: number; shellPid: number }> {
+  const input = workload.input!;
+  const output = workload.output!;
   const outChunks: string[] = [];
   output.on('data', (c: Buffer) => outChunks.push(c.toString('utf8')));
-  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: projDir } })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: workload.projDir } })}\n`);
   const deadline = Date.now() + 5_000;
   let sid = '';
   while (Date.now() < deadline && !sid) {
@@ -227,10 +262,16 @@ async function startStdioPromptShell(
     if (!sid) await new Promise((r) => setTimeout(r, 20));
   }
   expect(sid).toBeTruthy();
-  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: sid, prompt: 'run shell' } })}\n`);
-  const shellPid = await waitForPidFile(shellPidFile);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: sid, prompt: 'run workload' } })}\n`);
+  const [bgPid, mcpPid, shellPid] = await Promise.all([
+    waitForPidFile(workload.bgPidFile),
+    waitForPidFile(workload.mcpPidFile),
+    waitForPidFile(workload.shellPidFile),
+  ]);
+  spawnedPids.add(bgPid);
+  spawnedPids.add(mcpPid);
   spawnedPids.add(shellPid);
-  return shellPid;
+  return { bgPid, mcpPid, shellPid };
 }
 
 afterEach(async () => {
@@ -261,20 +302,19 @@ describe('ACP async disposal and bounded stdio shutdown', () => {
 
   it('reaps bg process, stdio MCP server, and active interactive shell on stdin EOF', async () => {
     const workload = await startActiveAcpWorkload('stdio');
-    const shellPidFile = join(workload.projDir, '..', 'shell.pid');
     const rl = attachAcpStdioServer(workload.acp, workload.input!, workload.output!);
     try {
-      const shellPid = await startStdioPromptShell(workload.input!, workload.output!, workload.projDir, shellPidFile);
-      expect(isPidAlive(workload.bgPid)).toBe(true);
-      expect(isPidAlive(workload.mcpPid)).toBe(true);
+      const { bgPid, mcpPid, shellPid } = await startStdioPromptWorkload(workload);
+      expect(isPidAlive(bgPid)).toBe(true);
+      expect(isPidAlive(mcpPid)).toBe(true);
       expect(isPidAlive(shellPid)).toBe(true);
 
       workload.input!.end();
-      await expect.poll(() => isPidAlive(workload.bgPid), { timeout: 4_000 }).toBe(false);
-      await expect.poll(() => isPidAlive(workload.mcpPid), { timeout: 4_000 }).toBe(false);
+      await expect.poll(() => isPidAlive(bgPid), { timeout: 4_000 }).toBe(false);
+      await expect.poll(() => isPidAlive(mcpPid), { timeout: 4_000 }).toBe(false);
       await expect.poll(() => isPidAlive(shellPid), { timeout: 4_000 }).toBe(false);
-      assertPidExited(workload.bgPid);
-      assertPidExited(workload.mcpPid);
+      assertPidExited(bgPid);
+      assertPidExited(mcpPid);
       assertPidExited(shellPid);
     } finally {
       rl.close();
@@ -286,12 +326,13 @@ describe('ACP async disposal and bounded stdio shutdown', () => {
     { signal: 'SIGINT' as const, expectedCode: 130 },
   ])('awaits full child-tree disposal before calling exit($expectedCode) on $signal', async ({ signal, expectedCode }) => {
     const workload = await startActiveAcpWorkload('stdio');
-    const shellPidFile = join(workload.projDir, '..', 'shell.pid');
     const exitCodes: number[] = [];
     let exitedBeforeResolve: { bg: boolean; mcp: boolean; shell: boolean } | null = null;
     let resolveExit!: () => void;
     const exitCalled = new Promise<void>((r) => { resolveExit = r; });
 
+    let bgPid = 0;
+    let mcpPid = 0;
     let shellPid = 0;
     const rl = attachAcpStdioServer(workload.acp, workload.input!, workload.output!, {
       registerSignals: true,
@@ -299,17 +340,17 @@ describe('ACP async disposal and bounded stdio shutdown', () => {
       exit: (code) => {
         exitCodes.push(code);
         exitedBeforeResolve = {
-          bg: !isPidAlive(workload.bgPid),
-          mcp: !isPidAlive(workload.mcpPid),
+          bg: !isPidAlive(bgPid),
+          mcp: !isPidAlive(mcpPid),
           shell: !isPidAlive(shellPid),
         };
         resolveExit();
       },
     });
     try {
-      shellPid = await startStdioPromptShell(workload.input!, workload.output!, workload.projDir, shellPidFile);
-      expect(isPidAlive(workload.bgPid)).toBe(true);
-      expect(isPidAlive(workload.mcpPid)).toBe(true);
+      ({ bgPid, mcpPid, shellPid } = await startStdioPromptWorkload(workload));
+      expect(isPidAlive(bgPid)).toBe(true);
+      expect(isPidAlive(mcpPid)).toBe(true);
       expect(isPidAlive(shellPid)).toBe(true);
 
       process.emit(signal);
@@ -317,8 +358,8 @@ describe('ACP async disposal and bounded stdio shutdown', () => {
 
       expect(exitCodes).toEqual([expectedCode]);
       expect(exitedBeforeResolve).toEqual({ bg: true, mcp: true, shell: true });
-      assertPidExited(workload.bgPid);
-      assertPidExited(workload.mcpPid);
+      assertPidExited(bgPid);
+      assertPidExited(mcpPid);
       assertPidExited(shellPid);
     } finally {
       rl.close();
