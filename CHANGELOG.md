@@ -29,12 +29,15 @@
 
 ### 修复
 
+- 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
 - 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
+- Android CI（`test-android-jvm`）在执行 Gradle 前先安装 Node 24 并构建 `apps/web/dist` 前端产物，将校验范围扩展为 `:app:testArm64DebugUnitTest`、`:app:assembleArm64Debug` 与 `:app:lintArm64Debug`（覆盖 `verifyWebWorkbenchAssetsFresh` 与资源同步），失败时自动上传 `android-lint-reports` 诊断报告，同步修复暴露的 Android Lint 问题（Android 11 `Rect.inset` 兼容、`OsmatWorkOverlayManager` `@AnyThread` 线程约束标注、`values-zh-rCN` 缺失的 `work_*` 字符串）并更新 `AGENTS.md` 本地复现说明。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
@@ -62,6 +65,7 @@
 - 加固服务端 AgentHub 网关代理校验、账号切换清理与本机快照回退：切账号或恢复配置备份时同步重置 `AgentHubGatewayClient` 会话态与登录代次，中断旧 SSE 流、清除 Tailnet 冷却并拦截迟到登录；拒绝 200 HTML 认证/拦截页作为健康 JSON 或流响应（Tailnet 仅对 GET 安全回退公网并冷却，非 GET 写入严禁重放，公网返回 `502 AGENTHUB_INVALID_RESPONSE`）；为非 2xx SSE 错误体读取增加有界超时；云端 503 且目录拉取失败时保留经代次校验的本机轻量快照；`GET /v1/agenthub/overview` 同步透传 HTTP 429 的 `statusCode`、`retryAfterMs` 与 `Retry-After` 响应头。
 
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
+- 修复旧版扁平会话（所有消息 `parentId` 为 `null`）在编辑重发、重新生成与重试时丢失前文上下文并合并分支的问题：客户端通过 `resolveBranchParentIdForEntry` 推导有效父节点，`POST /v1/runs/stream` 仅在首次分支写入时按需物化前导扁平消息的线性 `parentId` 链路，`projectActiveBranchEntries` 收紧根节点 `user` 子树投影以避免拼回旧扁平前缀，保留兄弟分支切换与只读旧会话兼容。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 - 清理 Web 与 Server 中 5 个零调用方死导出及 1 处级联未使用导入（移除 `productRunStreamProcessor.ts` 中的 `isMissingModelRunError`、`productRunDisconnectReconciler.ts` 中的 `BACKGROUND_RUN_DISCONNECT_TOAST` 及 `STORE_TOAST_MESSAGES_ZH` 导入、`i18n/messages.ts` 中的 `isCoreLocaleLoaded`，以及 `product-sqlite-search.ts` 中模块加载时预构建但未被使用的 `SQL_SEARCH_SESSIONS_FTS_LIKE` 和 `SQL_SEARCH_SESSIONS_LIKE`）。
