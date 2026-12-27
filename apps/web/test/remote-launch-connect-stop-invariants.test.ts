@@ -601,6 +601,28 @@ describe('Turn-start ownership fencing in canInterruptAfterStart and sendSession
     expect(canInterruptAfterStart(turn2Session, 'gen-1', 1000, { ok: false, status: 503, errorCode: 'runner_offline', outcome: 'not_delivered', data: null })).toBe(false);
     expect(canInterruptAfterStart(turn2Session, 'gen-1', 1000, { ok: false, status: 200, errorCode: 'command_rejected', outcome: 'failed', data: { receipt: { status: 'failed' } } })).toBe(false);
 
+    // Non-2xx response with terminal receipt inside errorPayload.receipt (#1247) -> rejected
+    expect(canInterruptAfterStart(turn2Session, 'gen-1', 1000, {
+      ok: false,
+      status: 500,
+      errorCode: 'command_rejected',
+      data: null,
+      errorPayload: { receipt: { status: 'rejected' } },
+    })).toBe(false);
+
+    // Non-2xx candidate connect retry with terminal receipt inside errorPayload.receipt (#1247) -> clears pendingMap
+    expect(shouldPreservePendingCandidateConnect({
+      hasUnreconciledPending: true,
+      activeCmdId: 'cand-cmd-1',
+      result: {
+        ok: false,
+        status: 409,
+        errorCode: 'command_rejected',
+        data: null,
+        errorPayload: { receipt: { status: 'rejected', client_cmd_id: 'cand-cmd-1' } },
+      },
+    })).toBe(false);
+
     // 202 without turnId or indeterminate 504 superseded by a newer start command -> rejected
     const http202 = { ok: true, status: 202, data: null };
     const timeout504 = { ok: false, status: 504, errorCode: 'command_outcome_unknown', outcome: 'indeterminate', data: null };

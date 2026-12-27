@@ -83,12 +83,12 @@ type ExtractedRemoteCommandReceipt = NonNullable<RemoteCommandRecord['receipt']>
 };
 
 export function extractRemoteCommandReceipt(result: {
-  data?: { receipt?: ExtractedRemoteCommandReceipt } | null;
+  data?: { receipt?: Partial<ExtractedRemoteCommandReceipt> } | null;
   errorPayload?: Record<string, unknown> | null;
 } | null | undefined): ExtractedRemoteCommandReceipt | undefined {
   if (!result) return undefined;
   if (result.data?.receipt && typeof result.data.receipt === 'object') {
-    return result.data.receipt;
+    return result.data.receipt as ExtractedRemoteCommandReceipt;
   }
   const raw = result.errorPayload?.receipt;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -145,11 +145,12 @@ function isIndeterminateStartResult(started: {
   errorCode?: string;
   outcome?: string;
   data: { receipt?: { status?: string } } | null;
+  errorPayload?: Record<string, unknown> | null;
 }): boolean {
   if (started.ok) return false;
   if (started.outcome === 'indeterminate' || isUnknownOutcomeError(started.errorCode)) return true;
   if (started.outcome === 'failed' || started.outcome === 'not_delivered') return false;
-  const receiptStatus = started.data?.receipt?.status?.trim().toLowerCase();
+  const receiptStatus = extractRemoteCommandReceipt(started)?.status?.trim().toLowerCase();
   if (receiptStatus === 'failed' || receiptStatus === 'rejected') return false;
   return (
     started.status === 0 ||
@@ -193,6 +194,7 @@ export function canInterruptAfterStart(
     errorCode?: string;
     outcome?: string;
     data: { receipt?: { status?: string; result?: { turn?: { id?: string } } } } | null;
+    errorPayload?: Record<string, unknown> | null;
   },
   ownership?: InterruptStartOwnership,
 ): boolean {

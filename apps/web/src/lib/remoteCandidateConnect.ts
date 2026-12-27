@@ -16,6 +16,7 @@ import {
 } from './agenthubRemoteClient';
 import { resolveCandidateConnectPlan, resolveWireWorkspaceId } from './agenthubSessionTree';
 import {
+  extractRemoteCommandReceipt,
   isBrowserOffline,
   isUnknownOutcomeError,
   resolveRemoteCommandRetryStatus,
@@ -306,11 +307,12 @@ export function shouldPreservePendingCandidateConnect(params: {
         client_cmd_id?: string;
       };
     } | null;
+    errorPayload?: Record<string, unknown> | null;
   };
 }): boolean {
   const { hasUnreconciledPending, activeCmdId, result } = params;
   if (!hasUnreconciledPending || result.ok) return false;
-  const receipt = result.data?.receipt;
+  const receipt = extractRemoteCommandReceipt(result);
   const receiptStatus = receipt?.status?.trim().toLowerCase();
   const hasTerminalReceiptForActiveCmd =
     (receiptStatus === 'failed' || receiptStatus === 'rejected') &&
