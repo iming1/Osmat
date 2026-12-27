@@ -6,6 +6,7 @@
  * Author: Tanner
  */
 import { isTauriDesktopHost, notifyDesktopNative } from '../utils/tauriHostBridge';
+import { playDesktopAlertSound } from './desktopAlertSound';
 import { validateNtfyServerUrl } from './notificationValidation';
 import { sendFcmPushNotification } from './productConfigActions';
 
@@ -13,6 +14,11 @@ export interface OsmatNotificationDispatchPrefs {
   enabled?: boolean;
   notifyApprovals: boolean;
   notifyReplies: boolean;
+  notifyErrors?: boolean;
+  soundEnabled?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
   inAppBanner: boolean;
   haptics: boolean;
   fcmEnabled: boolean;
@@ -252,6 +258,15 @@ export async function dispatchOsmatNotification(
     }
   } else if (!nativeAlreadyHandlesAlert && focused) {
     bridge?.playAlertSound?.();
+  }
+
+  if (
+    !hasAndroidBridge &&
+    !nativeAlreadyHandlesAlert &&
+    typeof window !== 'undefined' &&
+    notifPrefs.soundEnabled !== false
+  ) {
+    playDesktopAlertSound(meta?.type ?? 'alert', notifPrefs);
   }
 
   if (notifPrefs.ntfyEnabled && notifPrefs.ntfyTopic.trim()) {
