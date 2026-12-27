@@ -110,20 +110,26 @@ export function normalizeRawMagpieModel(item: unknown): RawMagpieModel | null {
   };
 }
 
+function normalizeEndpointList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((ep): ep is string => typeof ep === 'string' && ep.trim().length > 0);
+}
+
 function resolveWireProtocol(
-  endpoints: string[] | undefined,
+  endpoints: unknown,
   provider: string,
   lowerId: string,
   hasNativeGeminiMetadata = false,
 ): WireProtocol {
   const lowerProvider = provider.toLowerCase();
   const isGoogleGemini = lowerProvider === 'google' || lowerProvider === 'gemini' || lowerId.includes('gemini');
-  if (endpoints && endpoints.length > 0) {
-    if (endpoints.some((ep) => ep.includes('/v1/messages'))) return 'anthropic-messages';
-    if (endpoints.some((ep) => ep.includes('/v1/responses'))) return 'openai-responses';
-    if (isGoogleGemini && endpoints.some((ep) => ep.includes('/v1beta'))) return 'gemini-generate-content';
-    if (endpoints.some((ep) => ep.includes('/v1/chat/completions'))) return 'openai-completions';
-    if (endpoints.some((ep) => ep.includes('/v1beta'))) return 'gemini-generate-content';
+  const validEndpoints = normalizeEndpointList(endpoints);
+  if (validEndpoints.length > 0) {
+    if (validEndpoints.some((ep) => ep.includes('/v1/messages'))) return 'anthropic-messages';
+    if (validEndpoints.some((ep) => ep.includes('/v1/responses'))) return 'openai-responses';
+    if (isGoogleGemini && validEndpoints.some((ep) => ep.includes('/v1beta'))) return 'gemini-generate-content';
+    if (validEndpoints.some((ep) => ep.includes('/v1/chat/completions'))) return 'openai-completions';
+    if (validEndpoints.some((ep) => ep.includes('/v1beta'))) return 'gemini-generate-content';
     return 'openai-completions';
   }
   return hasNativeGeminiMetadata ? 'gemini-generate-content' : 'openai-completions';
@@ -158,11 +164,12 @@ export function classifyMagpieModel(
 ): ModelDescriptor {
   const lowerId = raw.id.toLowerCase();
   const idTokens = tokenizeSlug(lowerId);
-  const slugSource = `${raw.id} ${raw.display_name ?? ''}`.toLowerCase();
+  const displayName = typeof raw.display_name === 'string' && raw.display_name.trim() ? raw.display_name : undefined;
+  const slugSource = `${raw.id} ${displayName ?? ''}`.toLowerCase();
   const tokens = tokenizeSlug(slugSource);
   const isVirtualGroup = lowerId.startsWith('group/');
   const provider =
-    raw.owned_by?.trim() ||
+    (typeof raw.owned_by === 'string' ? raw.owned_by.trim() : '') ||
     (raw.id.includes('/') ? (raw.id.split('/')[0] ?? 'unknown') : 'unknown');
 
   let score = 50;
@@ -289,7 +296,8 @@ export function classifyMagpieModel(
   }
 
   // Signal 5: Native wire protocol endpoint fidelity
-  const rawEndpoints = raw.native_endpoints ?? raw.endpoints;
+  const nativeEndpoints = normalizeEndpointList(raw.native_endpoints);
+  const rawEndpoints = nativeEndpoints.length > 0 ? nativeEndpoints : normalizeEndpointList(raw.endpoints);
   const hasNativeGeminiMetadata = Boolean(
     (Array.isArray(raw.supportedGenerationMethods) &&
       raw.supportedGenerationMethods.some((m) => typeof m === 'string' && /generateContent/i.test(m))) ||
@@ -348,7 +356,7 @@ export function classifyMagpieModel(
 
   return {
     id: raw.id,
-    displayName: raw.display_name ?? raw.id,
+    displayName: displayName ?? raw.id,
     provider,
     tier: finalTier,
     tierScore: clampedScore,

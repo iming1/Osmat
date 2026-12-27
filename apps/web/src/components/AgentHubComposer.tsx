@@ -63,6 +63,7 @@ import {
   type RemoteAttachmentSizeStatus,
 } from '../lib/agentHubAttachmentIntake';
 import {
+  canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
@@ -143,7 +144,7 @@ export interface AgentHubComposerProps {
   hasQuotes?: boolean;
   setAttachments: Dispatch<SetStateAction<RemoteAttachmentPayload[]>>;
   onPromptDraftChange: (next: string) => void;
-  onSubmitPrompt: (payload: AgentHubComposerSubmitPayload, queue?: boolean) => Promise<void>;
+  onSubmitPrompt: (payload: AgentHubComposerSubmitPayload, queue?: boolean, wasSlashCommand?: boolean) => Promise<void>;
   onToggleControl?: (takeControl: boolean) => void;
   onInterrupt: () => void;
   onRetryQueued?: () => void;
@@ -282,7 +283,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     [codexGoal, nativeCommands],
   );
   const isGoalDraft = Boolean(codexGoal && isCodexGoalCommand(promptDraft));
-  const allowSteer = canSteer && !promptDraft.trimStart().startsWith('/');
+  const allowSteer = canSteerRemoteDraft({ canSteer, prompt: promptDraft, isGoal: isGoalDraft });
   const queueDefault = runningSendIntent(runningSend) === 'queue';
   const willSendNow = canDeliverNow || (canSendGoalNow && isGoalDraft) || (allowSteer && !queueDefault);
   const writeBlocked = desktopOccupied || controlPending || (!willSendNow && !canEnqueuePrompt);
@@ -445,6 +446,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     }
     const text = promptDraft.trim();
     if (!text && attachments.length === 0 && !hasQuotes) return;
+    const wasSlashCommand = text.startsWith('/');
     const prompt = text
       ? expandSlashCommandPrompt(text, customCommands ?? [], reservedSlashCommandIds).text
       : (hasQuotes ? '' : (isEn ? 'Inspect the attached file(s).' : '请查看附件内容。'));
@@ -477,13 +479,17 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     imeGuard.reset();
     submitting.current = true;
     setOpenPopover(null);
-    void onSubmitPrompt({
+    const submitPayload: AgentHubComposerSubmitPayload = {
       prompt,
       model: resolvedModel,
       permissionMode,
       effort: resolvedEffort,
       attachments: wireAttachments,
-    }, queueIntent).finally(() => { submitting.current = false; });
+    };
+    void (wasSlashCommand
+      ? onSubmitPrompt(submitPayload, queueIntent, true)
+      : onSubmitPrompt(submitPayload, queueIntent)
+    ).finally(() => { submitting.current = false; });
   };
 
   const handleFormSubmit = (e: FormEvent<HTMLFormElement>) => {
