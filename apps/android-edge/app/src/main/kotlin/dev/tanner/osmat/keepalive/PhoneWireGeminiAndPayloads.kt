@@ -15,6 +15,7 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import javax.net.ssl.SSLException
 
 /**
@@ -135,17 +136,28 @@ internal object PhoneWireGeminiAndPayloads {
         PhoneDirectWireClient.WireProtocol.GEMINI -> buildGeminiPayload(request)
     }
 
+    internal fun resolveThinkingBudgetTokens(
+        effort: String?,
+        protocol: PhoneDirectWireClient.WireProtocol,
+    ): Int {
+        if (protocol != PhoneDirectWireClient.WireProtocol.MESSAGES &&
+            protocol != PhoneDirectWireClient.WireProtocol.GEMINI
+        ) return 0
+        return when (effort?.trim()?.lowercase(Locale.US).orEmpty()) {
+            "minimal" -> if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) 512 else 1024
+            "low" -> if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) 1024 else 2048
+            "medium" -> 4096
+            "high" -> 8192
+            "xhigh" -> 16384
+            "max", "ultra", "persistent" -> 32768
+            else -> 0
+        }
+    }
+
     private fun resolveAnthropicThinkingBudget(req: PhoneDirectWireClient.AgentWireRequest): Int {
         if (req.thinkingBudgetTokens > 0) return req.thinkingBudgetTokens.coerceAtLeast(1024)
-        val eff = req.reasoningEffort?.trim()?.lowercase().orEmpty()
-        if (eff.isEmpty() || eff == "none" || !ANTHROPIC_THINKING_MODEL_REGEX.containsMatchIn(req.modelId)) return 0
-        return when (eff) {
-            "minimal" -> 1024
-            "low" -> 2048
-            "medium" -> 4096
-            "xhigh" -> 16384
-            else -> 8192
-        }
+        if (!ANTHROPIC_THINKING_MODEL_REGEX.containsMatchIn(req.modelId)) return 0
+        return resolveThinkingBudgetTokens(req.reasoningEffort, PhoneDirectWireClient.WireProtocol.MESSAGES)
     }
 
     private fun openAiEffort(req: PhoneDirectWireClient.AgentWireRequest): String? {
@@ -193,6 +205,18 @@ internal object PhoneWireGeminiAndPayloads {
     }
 
     private class AnthropicTurn(val role: String, var textOnly: String?, val blocks: MutableList<JsonObject>)
+
+    private fun hasUnsignedAnthropicToolContinuation(turns: List<AnthropicTurn>): Boolean {
+        if (turns.size < 2) return false
+        val last = turns[turns.lastIndex]
+        if (last.role != "user" || last.textOnly != null) return false
+        if (last.blocks.none { it["type"].strOrNull() == "tool_result" }) return false
+        val prev = turns[turns.lastIndex - 1]
+        if (prev.role != "assistant") return false
+        if (prev.textOnly != null || prev.blocks.isEmpty()) return true
+        val firstType = prev.blocks[0]["type"].strOrNull()
+        return firstType != "thinking" && firstType != "redacted_thinking"
+    }
 
     private fun createAnthropicToolIdNormalizer(
         messages: List<PhoneDirectWireClient.AgentMessage>,
@@ -242,7 +266,6 @@ internal object PhoneWireGeminiAndPayloads {
 
     private fun buildAnthropicPayload(req: PhoneDirectWireClient.AgentWireRequest): String {
         val budgetTokens = resolveAnthropicThinkingBudget(req)
-        val safeMaxTokens = if (budgetTokens > 0) maxOf(req.maxOutputTokens, budgetTokens + 4096) else req.maxOutputTokens
         val normalizeToolId = createAnthropicToolIdNormalizer(req.messages)
 
         val turns = ArrayList<AnthropicTurn>(req.messages.size)
@@ -331,11 +354,13 @@ internal object PhoneWireGeminiAndPayloads {
             val last = tail.blocks.lastOrNull() ?: return@let
             tail.blocks[tail.blocks.lastIndex] = JsonObject(last + ("cache_control" to buildJsonObject { put("type", "ephemeral") }))
         }
+        val enableThinking = budgetTokens > 0 && !hasUnsignedAnthropicToolContinuation(turns)
+        val safeMaxTokens = if (enableThinking) maxOf(req.maxOutputTokens, budgetTokens + 4096) else req.maxOutputTokens
         return buildJsonObject {
             put("model", req.modelId)
             put("max_tokens", safeMaxTokens)
             put("stream", true)
-            if (budgetTokens > 0) put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", budgetTokens) })
+            if (enableThinking) put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", budgetTokens) })
             if (req.systemPrompt.isNotBlank()) {
                 put("system", buildJsonArray {
                     add(buildJsonObject {
@@ -668,11 +693,10 @@ internal object PhoneWireGeminiAndPayloads {
             }
         }
 
-        val eff = req.reasoningEffort?.trim()?.lowercase().orEmpty()
         val thinkingBudget = when {
             req.thinkingBudgetTokens > 0 -> req.thinkingBudgetTokens
-            eff.isNotEmpty() && eff != "none" && supportsGeminiThinking(req.modelId) ->
-                when (eff) { "minimal" -> 512; "low" -> 1024; "medium" -> 4096; "xhigh" -> 16384; else -> 8192 }
+            supportsGeminiThinking(req.modelId) ->
+                resolveThinkingBudgetTokens(req.reasoningEffort, PhoneDirectWireClient.WireProtocol.GEMINI)
             else -> 0
         }
 
