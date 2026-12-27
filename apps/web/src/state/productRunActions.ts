@@ -2,7 +2,7 @@
  * Osmat v2.6.8 — Product Run Lifecycle, Multi-Turn Streaming, Detached Re-Attach & Retry/Edit Actions (`productRunActions.ts`).
  * Author: Tanner
  */
-import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { hasTodoWriteEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { firstPromptTitle } from '../lib/codexTranscript';
@@ -11,14 +11,10 @@ import { readPromptSuggestionText, type NativePromptSuggestion } from '../lib/pr
 import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
-  CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
-  ModelStrengthProfile, PersistentChatSession, ProductHostCapabilities,
-  ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment,
+  PersistentChatSession, ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
-  PendingRuntimeApproval, ProductEffortLevel, ProductSettingsState, QueuedFollowUpItem,
-  QuotedSnippet,
+  ActiveStreamingRun, PendingRuntimeApproval, QueuedFollowUpItem,
 } from '../types/product';
 import { resolveRunModelAndEffort } from './composerPreferences';
 import { clearSessionRunUsage, getComposerText, setComposerTextValue, setStreamingDeltaSnapshot } from './ephemeralStores';
@@ -45,7 +41,7 @@ import {
   findNativeApprovalById, markNativeApprovalFailed, markNativeApprovalSubmitting, nativeApprovalKey,
   removeNativeApprovalById, removeNativeApprovalByRun, removeNativeApprovalBySession,
   replaceRunPendingApproval, stampApprovalSnapshotFence, toPendingRuntimeApproval,
-  type ApprovalSnapshotTracker, type NativeApprovalMap,
+  type ApprovalSnapshotTracker,
 } from './nativeApprovalStore';
 import {
   reconcileDetachedRunDisconnect, resyncSessionSnapshotOnReplayGap,
@@ -55,74 +51,19 @@ import {
   type SendPromptOptions,
 } from './productRunBranchActions';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
+import type {
+  ProductRunActionsDeps,
+  ReattachActiveSessionRunOptions,
+  SteerActiveRunOptions,
+} from './productRunActionTypes';
 
 export { tagCompiledPromptPreview };
-export type { SendPromptOptions };
-
-export interface SteerActiveRunOptions {
-  queuedId?: string;
-  targetSessionId?: string;
-  onAccepted?: () => void;
-}
-
-export interface ReattachActiveSessionRunOptions {
-  prefetchedRuns?: readonly ActiveRunDescriptor[];
-  approvalsAlreadyReconciled?: boolean;
-}
-
-export interface ProductRunActionsDeps {
-  connectionMode: ConnectionRuntimeMode;
-  settings: ProductSettingsState;
-  hostCapabilities: ProductHostCapabilities;
-  models: ModelDescriptor[];
-  selectedWorkspacePath: string;
-  selectedAgentId: string;
-  strengthProfile: ModelStrengthProfile;
-  selectedModelId: string;
-  harnessMode: HarnessMode;
-  executionPlane: ExecutionPlane;
-  effortLevel: ProductEffortLevel;
-  quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
-  imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
-  clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
-  clearImageAttachments: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
-  pendingApproval: PendingRuntimeApproval | null;
-  pendingApprovals: PendingRuntimeApproval[];
-  setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>;
-  approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotTracker>;
-  submittingApprovalIdsRef?: MutableRefObject<Set<string>>;
-  setActivePageState: Dispatch<SetStateAction<MainPageId>>;
-  setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
-  setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
-  setLastRunAborted: Dispatch<SetStateAction<boolean>>;
-  setQueuedBySession: Dispatch<SetStateAction<Record<string, QueuedFollowUpItem[]>>>;
-  setCheckpoints: Dispatch<SetStateAction<FileCheckpointRecord[]>>;
-  setCompiledPrompt: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
-  setActiveSessionId: (id: string) => void;
-  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[]) => void;
-  removeQueuedPrompt: (id: string) => void;
-  pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
-  onOpenModelSettings?: () => void;
-  refreshAgentHub: (force?: boolean) => Promise<void>;
-  refreshBootstrap: () => Promise<unknown>;
-  activeSessionIdRef: MutableRefObject<string>;
-  promptCompileSeqRef?: MutableRefObject<number>;
-  sessionsRef: MutableRefObject<PersistentChatSession[]>;
-  streamingRunRef: MutableRefObject<ActiveStreamingRun | null>;
-  queuedBySessionRef: MutableRefObject<Record<string, QueuedFollowUpItem[]>>;
-  runAbortRef: MutableRefObject<AbortController | null>;
-  manualAbortedRef: MutableRefObject<boolean>;
-  startingRunRef: MutableRefObject<boolean>;
-  runEpochRef: MutableRefObject<number>;
-  gatewayScopeSeqRef?: MutableRefObject<number>;
-  activeRunSettledRef: MutableRefObject<Promise<void> | null>;
-  deletedSessionIdsRef: MutableRefObject<Set<string>>;
-  sendPromptRef: MutableRefObject<
-    (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
-  >;
-  commandsRef?: MutableRefObject<ReadonlyArray<{ id: string; body: string }>>;
-  suggestedReplies?: boolean;
-}
+export type {
+  ProductRunActionsDeps,
+  ReattachActiveSessionRunOptions,
+  SendPromptOptions,
+  SteerActiveRunOptions,
+};
 
 export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
