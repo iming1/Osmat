@@ -105,7 +105,7 @@ export function buildRemoteTimelineFindIndex(
         const entryId = toolItems[0]?.id ?? block.key;
         if (thinkingSegments.length > 0) {
           const joinedThinking = thinkingSegments.join('\n\n---\n\n');
-          pushMatches(countMarkdownOccurrences(joinedThinking, query), {
+          pushMatches(countMarkdownOccurrences(joinedThinking, query, `remote:a:${block.key}:thinking`), {
             blockId: block.key,
             blockIndex: turnIndex,
             blockKind: 'tool_group',
@@ -142,7 +142,7 @@ export function buildRemoteTimelineFindIndex(
       const parsed = splitThinkingContent(raw, false);
       const visibleThinking = showReasoning ? parsed.thinking?.trim() : '';
       if (visibleThinking) {
-        pushMatches(countMarkdownOccurrences(visibleThinking, query), {
+        pushMatches(countMarkdownOccurrences(visibleThinking, query, `remote:i:${block.item.id}:thinking`), {
           blockId: block.key,
           blockIndex: turnIndex,
           blockKind: 'entry',
@@ -151,7 +151,7 @@ export function buildRemoteTimelineFindIndex(
         });
       }
       if (parsed.cleanText.trim()) {
-        pushMatches(countMarkdownOccurrences(parsed.cleanText, query), {
+        pushMatches(countMarkdownOccurrences(parsed.cleanText, query, `remote:i:${block.item.id}:body`), {
           blockId: block.key,
           blockIndex: turnIndex,
           blockKind: 'entry',
