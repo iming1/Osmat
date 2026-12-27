@@ -175,11 +175,24 @@ export function useAgentHubStore(params: {
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
 
+  const pauseAuth = useCallback(() => {
+    authGuardRef.current.setPaused(true);
+    if (pendingHistoryRetryRef.current.key) {
+      timersRef.current.cancel(`pending-hist:${pendingHistoryRetryRef.current.key}`);
+    }
+  }, []);
+  const recordRateLimit = useCallback((retryAfterMs?: number) => {
+    bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
+  }, [endpointKey]);
   const historySource = useCallback(() => ({
     sessions: sessionsRef.current, runners: runnersRef.current, alreadyPreviewed: autoPreviewedKeysRef.current,
     streamConnected: streamStateRef.current === 'connected',
   }), []);
-  const preloader = useMemo(() => createRemotePreloader(historySource, bindRateLimitCooldown(rateLimitRef.current, endpointKey)), [endpointKey, historySource]);
+  const preloader = useMemo(() => createRemotePreloader(historySource, {
+    ...bindRateLimitCooldown(rateLimitRef.current, endpointKey),
+    isAuthPaused: () => authGuardRef.current.isPaused(),
+    onAuthError: pauseAuth,
+  }), [endpointKey, historySource, pauseAuth]);
   useEffect(() => preloader.clear, [preloader, endpointKey]);
 
   const resetConnection = useCallback(() => {
@@ -231,9 +244,11 @@ export function useAgentHubStore(params: {
       helloEpochRef, helloTrackerRef, timersRef, runnersRef, sessionsRef,
       globalCursorRef, fromCacheRef,
       shouldSkipRemote: () => authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey),
+      onAuthError: pauseAuth,
+      onRateLimited: recordRateLimit,
       setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
     });
-  }, [endpointKey, writeCache]);
+  }, [endpointKey, pauseAuth, recordRateLimit, writeCache]);
 
   const refreshSnapshot = useCallback(async (opts?: { silent?: boolean; forceHello?: boolean }) => {
     const scope = draftScopeRef.current;
@@ -343,7 +358,7 @@ export function useAgentHubStore(params: {
   const refreshActiveHistory = useCallback(async (forceFull = false, opts?: { background?: boolean; preferLocal?: boolean; reconcileGap?: boolean }) => {
     const target = activeTargetRef.current;
     if (!target) return;
-    const { blocked, localOnly } = resolveBackgroundHistoryGate({
+    const resolveHistoryGate = () => resolveBackgroundHistoryGate({
       background: opts?.background,
       forceFull,
       authPaused: authGuardRef.current.isPaused(),
@@ -352,7 +367,7 @@ export function useAgentHubStore(params: {
       runners: runnersRef.current,
       sessions: sessionsRef.current,
     });
-    if (blocked) return;
+    if (resolveHistoryGate().blocked) return;
     if (opts?.background && historyRequest.current) {
       pendingRefresh.current = { background: true, preferLocal: opts.preferLocal || pendingRefresh.current?.preferLocal, reconcileGap: opts.reconcileGap || pendingRefresh.current?.reconcileGap };
       return;
@@ -379,7 +394,7 @@ export function useAgentHubStore(params: {
     let failureReason = '';
     try {
       if (!forceFull && !opts?.reconcileGap && await preloader.waitInFlight(target, request.signal)) {
-        if (request.signal.aborted || activeTargetRef.current !== target) return;
+        if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
         cachedHit = getCachedRemoteSessionEvents(target.runnerId, target.hubSessionId);
         const adopted = resolvePreloadedAdoption({ cachedHit, currentSession: sessionsRef.current.find((s) => s.runnerId === target.runnerId && s.hubSessionId === target.hubSessionId) });
         if (adopted) {
@@ -391,6 +406,12 @@ export function useAgentHubStore(params: {
           return;
         }
       }
+      if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
+      const { blocked, localOnly } = resolveHistoryGate();
+      if (blocked) {
+        if (hasLoadedHistory(activeEventsRef.current)) outcome = 'ready';
+        return;
+      }
       let partialPageDisplayed = false;
       const result = await readRemoteHistory(target, forceFull ? null : cachedHit, request.signal, historySource, (events, cursor) => {
         if (activeTargetRef.current !== target || !hasLoadedHistory(events)) return;
@@ -398,17 +419,18 @@ export function useAgentHubStore(params: {
         if (hasLoadedHistory(activeEventsRef.current)) return;
         const partial = mergeTranscriptEvents(events, activeEventsRef.current, cursor);
         commitActiveEvents(partial, targetKey);
-        setCachedRemoteSessionEvents(target.runnerId, target.hubSessionId, partial, cursor, { preserveHttpCursor: true });
+        setCachedRemoteSessionEvents(target.runnerId, target.hubSessionId, partial, cursor, {
+          preserveHttpCursor: true,
+          ...(partial[0] && partial[0].cursor > 0 ? { direct: false } : {}),
+        });
         setHistoryState('ready');
         outcome = 'ready';
       }, opts?.preferLocal, false, opts?.reconcileGap, {
         localOnly,
-        onRateLimited: (retryAfterMs?: number) =>
-          typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
-            ? rateLimitRef.current.record(endpointKey, retryAfterMs)
-            : rateLimitRef.current.recordFallback(endpointKey),
+        onAuthError: pauseAuth,
+        onRateLimited: recordRateLimit,
       });
-      if (request.signal.aborted || activeTargetRef.current !== target) return;
+      if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
       const applyRetry = (decision: HistoryRetryDecision) => {
         if (localOnly || authGuardRef.current.isPaused()) return;
         const onRetry = () => {
@@ -461,7 +483,7 @@ export function useAgentHubStore(params: {
         }
       }
     }
-  }, [applyBindings, commitActiveEvents, endpointKey, historySource, preloader, refreshSnapshot]);
+  }, [applyBindings, commitActiveEvents, endpointKey, historySource, pauseAuth, preloader, recordRateLimit, refreshSnapshot]);
 
   const prevEndpointKeyRef = useRef(initial.changed ? null : endpointKey);
   useEffect(() => {

@@ -226,10 +226,15 @@ export async function readRemoteHistory(
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
-  rateLimitOpts?: { localOnly?: boolean; onRateLimited?: (retryAfterMs?: number) => void },
+  rateLimitOpts?: {
+    localOnly?: boolean;
+    onAuthError?: (status: 401 | 403) => void;
+    onRateLimited?: (retryAfterMs?: number) => void;
+  },
 ) {
   const { runnerId, hubSessionId } = target;
   const localOnly = Boolean(rateLimitOpts?.localOnly);
+  const onAuthError = rateLimitOpts?.onAuthError;
   const onRateLimited = rateLimitOpts?.onRateLimited;
   const context = source();
   const session = context.sessions.find(item => item.runnerId === runnerId && item.hubSessionId === hubSessionId);
@@ -256,18 +261,33 @@ export async function readRemoteHistory(
     if (preview || signal.aborted) return preview;
   }
   if (localOnly) return null;
+  let guardedFailure = false;
+  const handleReadGuard = (res: { status?: number; retryAfterMs?: number } | null | undefined): boolean => {
+    if (!res) return false;
+    if (res.status === 401 || res.status === 403) {
+      onAuthError?.(res.status);
+      guardedFailure = true;
+      return true;
+    }
+    if (res.status === 429) {
+      onRateLimited?.(res.retryAfterMs);
+      guardedFailure = true;
+      return true;
+    }
+    return false;
+  };
   const readDetail = async () => {
     const response = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, gateway, backgroundPreload).catch(() => null);
-    if (response?.status === 429) {
-      onRateLimited?.(response.retryAfterMs);
-    }
+    if (handleReadGuard(response)) return null;
     return response?.ok ? response.data : null;
   };
   let detail = await readDetail();
+  if (guardedFailure || signal.aborted) return null;
   if (detail?.local_direct) local = true;
   if (gateway && !signal.aborted && (!detail || detail.resume?.transcript === null)) {
     gateway = false;
     detail = await readDetail();
+    if (guardedFailure || signal.aborted) return null;
   }
   if (signal.aborted) return null;
   const visibleItems = gateway ? extractSnapshotItemsArray(cached?.events.findLast(event => extractSnapshotItemsArray(event))) : null;
@@ -287,6 +307,7 @@ export async function readRemoteHistory(
     await new Promise(resolve => setTimeout(resolve, 500));
     if (signal.aborted) return null;
     detail = await readDetail() ?? detail;
+    if (guardedFailure || signal.aborted) return null;
   }
   if (signal.aborted) return null;
   let range = historyFetchWindow(cached, detail);
@@ -318,17 +339,14 @@ export async function readRemoteHistory(
     providerSessionId: detail?.binding?.provider_session_id || session?.providerSessionId,
   });
   let result = await readEvents();
-  if (result.status === 429) {
-    onRateLimited?.(result.retryAfterMs);
-  }
+  if (handleReadGuard(result) || signal.aborted) return null;
   if (gateway && !signal.aborted && !hasLoadedHistory(result.data?.events ?? [])) {
     gateway = false;
     detail = await readDetail();
+    if (guardedFailure || signal.aborted) return null;
     range = historyFetchWindow(null, detail);
     result = await readEvents();
-    if (result.status === 429) {
-      onRateLimited?.(result.retryAfterMs);
-    }
+    if (handleReadGuard(result) || signal.aborted) return null;
   }
   if (!result.data || signal.aborted) return null;
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);

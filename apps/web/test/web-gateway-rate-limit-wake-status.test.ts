@@ -31,6 +31,9 @@ import { parseSnapshotGateway, resolveGatewaySnapshotFeedback } from '../src/sta
 import { startAgentHubStreamSync, WAKE_RESYNC_GATE_WINDOW_MS } from '../src/state/agentHubStreamSync';
 import { createAgentHubWakeController, type WakeExecutionContext } from '../src/state/agentHubWake';
 import { createTimerBag } from '../src/state/ephemeralStores';
+import { createRunnerHelloTracker } from '../src/state/agentHubHelloTracker';
+import { readRemoteHistory } from '../src/state/agentHubHistory';
+import { hydrateRunnersHello, type RunnerHelloHydrationDeps } from '../src/state/agentHubRunnerHello';
 import { extractSidebarAgentHubSlice, extractSidebarProductSlice } from '../src/state/sidebarStoreSlice';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { OsmatProductStore } from '../src/types/product';
@@ -575,5 +578,175 @@ describe('Area 4: server-hub degraded status accuracy and offline_cached bilingu
         expect(CJK_RE.test(html)).toBe(false);
       }
     }
+  });
+});
+
+describe('5. No duplicate fetches during HTTP 429 / 401 / 403 across history, /hello, and SSE', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('aborts readRemoteHistory immediately on gateway 429/401/403 without local fallback or duplicate readEvents', async () => {
+    const requestedUrls: string[] = [];
+    let detailStatus: number = 429;
+    let detailRetryAfter: string | null = '15';
+    let eventsStatus: number = 200;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/v3/remote/sessions/')) {
+        if (detailStatus !== 200) {
+          const headers = new Headers({ 'content-type': 'application/json' });
+          if (detailRetryAfter) headers.set('retry-after', detailRetryAfter);
+          return new Response(JSON.stringify({ error: `http_${detailStatus}` }), { status: detailStatus, headers });
+        }
+        return Response.json({
+          provider: 'codex',
+          cursor: 10,
+          replay_epoch: 'ep-1',
+          binding: { hub_session_id: 'h1', provider_session_id: 'prov-1', host_generation: 'g1' },
+          commands: [],
+        });
+      }
+      if (url.includes('/v3/remote/events')) {
+        return new Response(JSON.stringify({ error: `http_${eventsStatus}` }), {
+          status: eventsStatus,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json({ ok: true });
+    }));
+
+    const source = () => ({
+      runners: [{
+        id: 'r1', online: true, localDirect: true, hostGeneration: 'g1', workspaces: ['/w'],
+        workspaceLabels: { '/w': 'w' }, remoteFsSupported: true, codexTurnSteer: false,
+        candidates: [], pendingApprovals: [], pendingQuestions: [], hasFullDiscovery: true,
+      }],
+      sessions: [{
+        hubSessionId: 'h1', runnerId: 'r1', title: 'S1', agent: 'codex', workspacePath: '/w',
+        executionState: 'idle', controlConnected: true, hostGeneration: 'g1', online: true,
+        gatewayHistory: true, providerSessionId: 'prov-1',
+      }],
+      alreadyPreviewed: new Set<string>(),
+      streamConnected: true,
+    });
+    const freshCache = {
+      events: [{ cursor: 1, runner_id: 'r1', payload: { event: { kind: 'history/snapshot', raw: { params: { items: [{ role: 'user', text: 'hi' }] } } } } }],
+      commands: [],
+      cursor: 1,
+      cursorMeta: { cursor: 1, lastPolledGlobalCursor: 0 },
+      fetchedAt: Date.now(),
+      direct: false,
+    };
+
+    // Headered 429 on detail -> 1 request only, no fallback detail or events call
+    const onRateLimited = vi.fn();
+    const onAuthError = vi.fn();
+    const res429 = await readRemoteHistory(
+      { runnerId: 'r1', hubSessionId: 'h1' }, freshCache, new AbortController().signal, source,
+      undefined, false, false, false, { onRateLimited, onAuthError },
+    );
+    expect(res429).toBeNull();
+    expect(requestedUrls).toHaveLength(1);
+    expect(onRateLimited).toHaveBeenCalledWith(15_000);
+    expect(onAuthError).not.toHaveBeenCalled();
+
+    // Headerless 429 on detail -> 1 request only
+    requestedUrls.length = 0;
+    onRateLimited.mockClear();
+    detailRetryAfter = null;
+    const res429NoHeader = await readRemoteHistory(
+      { runnerId: 'r1', hubSessionId: 'h1' }, freshCache, new AbortController().signal, source,
+      undefined, false, false, false, { onRateLimited, onAuthError },
+    );
+    expect(res429NoHeader).toBeNull();
+    expect(requestedUrls).toHaveLength(1);
+    expect(onRateLimited).toHaveBeenCalledWith(undefined);
+
+    // 401 on detail -> 1 request only, triggers onAuthError
+    requestedUrls.length = 0;
+    detailStatus = 401;
+    const res401 = await readRemoteHistory(
+      { runnerId: 'r1', hubSessionId: 'h1' }, freshCache, new AbortController().signal, source,
+      undefined, false, false, false, { onRateLimited, onAuthError },
+    );
+    expect(res401).toBeNull();
+    expect(requestedUrls).toHaveLength(1);
+    expect(onAuthError).toHaveBeenCalledWith(401);
+
+    // 429 on readEvents -> stops immediately after detail + events (2 requests, no gateway=false retry)
+    requestedUrls.length = 0;
+    onRateLimited.mockClear();
+    detailStatus = 200;
+    eventsStatus = 429;
+    const resEvents429 = await readRemoteHistory(
+      { runnerId: 'r1', hubSessionId: 'h1' }, freshCache, new AbortController().signal, source,
+      undefined, false, false, false, { onRateLimited, onAuthError },
+    );
+    expect(resEvents429).toBeNull();
+    expect(requestedUrls).toHaveLength(2);
+    expect(onRateLimited).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards hydrateRunnersHello and SSE createGuardedStreamFetch on 429/401 to prevent duplicate fetches', async () => {
+    let helloCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      helloCalls += 1;
+      return new Response(JSON.stringify({ error: 'rate_limited' }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '30' },
+      });
+    }));
+
+    const tracker = createRateLimitCooldownTracker();
+    const authGuard = createAuthPauseGuard();
+    const timers = createTimerBag();
+    const deps: RunnerHelloHydrationDeps = {
+      helloEpochRef: { current: 1 },
+      helloTrackerRef: { current: createRunnerHelloTracker(1_500, 20_000) },
+      timersRef: { current: timers },
+      runnersRef: {
+        current: [{
+          id: 'r-cloud', online: true, hostGeneration: 'g1', workspaces: [], workspaceLabels: {},
+          remoteFsSupported: true, codexTurnSteer: false, candidates: [], pendingApprovals: [],
+          pendingQuestions: [], hasFullDiscovery: true,
+        }],
+      },
+      sessionsRef: { current: [] },
+      globalCursorRef: { current: 0 },
+      fromCacheRef: { current: false },
+      shouldSkipRemote: () => authGuard.isPaused() || tracker.isCoolingDown('ep-1'),
+      onAuthError: () => authGuard.setPaused(true),
+      onRateLimited: (ms) => { bindRateLimitCooldown(tracker, 'ep-1').onRateLimited(ms); },
+      setRunners: vi.fn(),
+      setGlobalApprovals: vi.fn(),
+      setGlobalQuestions: vi.fn(),
+      writeCache: vi.fn(),
+    };
+
+    hydrateRunnersHello(['r-cloud'], false, false, deps);
+    hydrateRunnersHello(['r-cloud'], false, false, deps);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(tracker.isCoolingDown('ep-1')).toBe(true);
+    expect(tracker.getRemainingMs('ep-1')).toBeGreaterThan(25_000);
+    for (let i = 0; i < 5; i += 1) hydrateRunnersHello(['r-cloud'], true, false, deps);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(helloCalls).toBe(1);
+    timers.clearAll();
+
+    // SSE 429 notifies onRateLimited -> marks store tracker cooling down
+    const sseTracker = createRateLimitCooldownTracker();
+    const bound = bindRateLimitCooldown(sseTracker, 'ep-sse');
+    const guarded = createGuardedStreamFetch(
+      vi.fn(async () => new Response('too many requests', { status: 429, headers: { 'retry-after': '20' } })),
+      { onRateLimited: (ms) => { bound.onRateLimited(ms); } },
+    );
+    const sseRes = await guarded('https://hub.example/v3/remote/stream');
+    expect(sseRes.status).toBe(429);
+    expect(sseTracker.isCoolingDown('ep-sse')).toBe(true);
+    expect(sseTracker.getRemainingMs('ep-sse')).toBeGreaterThan(15_000);
   });
 });

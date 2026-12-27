@@ -84,13 +84,15 @@ export function subscribeRemoteStream(
   onFrames?: (frames: readonly StreamFrame[]) => void,
   getFloorCursor?: () => number,
   onAuthStatus?: (paused: boolean) => void,
+  onRateLimited?: (retryAfterMs?: number) => void,
 ): () => void {
   const fullStreamUrl = resolveHubApiUrl('/v3/remote/stream');
   const streamSuffix = '/v3/remote/stream';
   const gatewayBase = fullStreamUrl.endsWith(streamSuffix)
     ? fullStreamUrl.slice(0, -streamSuffix.length)
     : '';
-  const guardedFetch = createGuardedStreamFetch(undefined, onAuthStatus ? { onAuthStatus } : undefined);
+  const streamGuardOpts = onAuthStatus || onRateLimited ? { onAuthStatus, onRateLimited } : undefined;
+  const guardedFetch = createGuardedStreamFetch(undefined, streamGuardOpts);
   activeStreamGuards.add(guardedFetch);
   const unsub = followContentStream({
     gatewayBase,

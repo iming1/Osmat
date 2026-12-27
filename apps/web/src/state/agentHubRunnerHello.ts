@@ -26,12 +26,14 @@ import { pruneQuestionDraftsForRunners } from './questionDraftStore';
 export interface RunnerHelloHydrationDeps {
   helloEpochRef: MutableRefObject<number>;
   helloTrackerRef: MutableRefObject<RunnerHelloTracker>;
-  timersRef: MutableRefObject<{ schedule(key: string, fn: () => void, delayMs: number): void }>;
+  timersRef: MutableRefObject<{ schedule(key: string, fn: () => void, delayMs: number): void; cancel?(key: string): void }>;
   runnersRef: MutableRefObject<RemoteRunnerInfo[]>;
   sessionsRef: MutableRefObject<RemoteSessionInfo[]>;
   globalCursorRef: MutableRefObject<number>;
   fromCacheRef: MutableRefObject<boolean>;
   shouldSkipRemote: () => boolean;
+  onAuthError?: (status: 401 | 403) => void;
+  onRateLimited?: (retryAfterMs?: number) => void;
   setRunners: Dispatch<SetStateAction<RemoteRunnerInfo[]>>;
   setGlobalApprovals: Dispatch<SetStateAction<Record<string, GlobalRemoteApproval>>>;
   setGlobalQuestions: Dispatch<SetStateAction<Record<string, GlobalRemoteQuestion>>>;
@@ -62,7 +64,8 @@ export function hydrateRunnersHello(
 ): void {
   const {
     helloEpochRef, helloTrackerRef, timersRef, runnersRef, sessionsRef,
-    globalCursorRef, fromCacheRef, shouldSkipRemote, setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
+    globalCursorRef, fromCacheRef, shouldSkipRemote, onAuthError, onRateLimited,
+    setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
   } = deps;
   if (!localOnly && shouldSkipRemote()) return;
   const epoch = helloEpochRef.current;
@@ -72,7 +75,7 @@ export function hydrateRunnersHello(
     const attempt = helloTrackerRef.current.beginAttempt(id, now, force);
     if (!attempt.allowed) {
       timersRef.current.schedule(`hello-trailing:${id}`, () => {
-        if (epoch !== helloEpochRef.current) return;
+        if (epoch !== helloEpochRef.current || (!localOnly && shouldSkipRemote())) return;
         hydrateRunnersHello([id], true, localOnly, deps);
       }, attempt.retryAfterMs);
       continue;
@@ -81,6 +84,14 @@ export function hydrateRunnersHello(
     const helloStartCursor = globalCursorRef.current;
     void fetchRemoteRunnerHello(id, AbortSignal.timeout(15_000), localOnly).catch(() => null).then(res => {
       if (epoch !== helloEpochRef.current) return;
+      if (!localOnly && res && !res.ok && (res.status === 401 || res.status === 403 || res.status === 429)) {
+        if (res.status === 429) onRateLimited?.('retryAfterMs' in res ? res.retryAfterMs : undefined);
+        else onAuthError?.(res.status);
+        helloTrackerRef.current.finishAttempt(id, attempt.token, false, Date.now());
+        timersRef.current.cancel?.(`hello-trailing:${id}`);
+        for (const r of runnersRef.current) timersRef.current.cancel?.(`hello-trailing:${r.id}`);
+        return;
+      }
       const current = runnersRef.current.find(runner => runner.id === id);
       const rawRunner = current?.online && res?.ok && res.runner.id === id ? res.runner : null;
       const staleGen = Boolean(rawRunner && current && isStaleHelloResponse(current, rawRunner, expectedGen));

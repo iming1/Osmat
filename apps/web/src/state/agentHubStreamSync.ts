@@ -15,7 +15,7 @@ import {
   type StreamChangeMeta,
 } from '../lib/agenthubRemoteClient';
 import { toCoreRemoteEvent } from '../lib/agenthubRemoteFold';
-import type { RateLimitCooldownTracker } from '../lib/rateLimitCooldown';
+import { bindRateLimitCooldown, type RateLimitCooldownTracker } from '../lib/rateLimitCooldown';
 import type { AuthPauseGuard } from '../lib/remoteStreamGuard';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import {
@@ -219,6 +219,9 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     () => snapshotCursorRef.current,
     (paused) => {
       if (!disposed) authGuardRef.current.setPaused(paused);
+    },
+    (retryAfterMs) => {
+      if (!disposed) bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
     },
   );
 
