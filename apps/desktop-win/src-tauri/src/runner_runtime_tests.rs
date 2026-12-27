@@ -360,6 +360,75 @@ fn interactive_stop_protects_external_runner_and_reaps_lingering_cage_when_stopp
 }
 
 #[test]
+fn interactive_stop_protects_unresponsive_external_runner_without_disarming_watchdog() {
+    let terminated = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let dropped = std::sync::Arc::new(AtomicBool::new(false));
+    let child_slot: Mutex<Option<Child>> = Mutex::new(None);
+    let cage_slot = Mutex::new(Some(SpyJobCage {
+        terminated_codes: terminated.clone(),
+        dropped: dropped.clone(),
+    }));
+    let stop_requested = AtomicBool::new(false);
+    let watchdog_armed = AtomicBool::new(true);
+    let mut recorded_err = None;
+    let mut woke = false;
+
+    let mut external_unresponsive = stub_runner_status("stopped", false);
+    external_unresponsive.host_not_running = true;
+    external_unresponsive.managed_by_osmat = false;
+
+    let res = execute_interactive_stop(
+        external_unresponsive.clone(),
+        &stop_requested,
+        &watchdog_armed,
+        &child_slot,
+        &cage_slot,
+        |err| recorded_err = err,
+        || woke = true,
+        || external_unresponsive.clone(),
+    );
+    assert!(!res.ok);
+    assert_eq!(res.error.as_deref(), Some("EXTERNAL_RUNNER_PROTECTED"));
+    assert!(recorded_err.is_some());
+    assert!(!woke);
+    assert!(!stop_requested.load(Ordering::SeqCst));
+    assert!(watchdog_armed.load(Ordering::SeqCst));
+    assert!(
+        cage_slot.lock().unwrap().is_some(),
+        "unresponsive external stop must not reap cage"
+    );
+    assert!(terminated.lock().unwrap().is_empty());
+
+    // Managed unresponsive runner (host_not_running && managed_by_osmat) must still be stoppable
+    let mut managed_unresponsive = stub_runner_status("stopped", false);
+    managed_unresponsive.host_not_running = true;
+    managed_unresponsive.managed_by_osmat = true;
+
+    let mut refreshed = false;
+    let managed_res = execute_interactive_stop(
+        managed_unresponsive,
+        &stop_requested,
+        &watchdog_armed,
+        &child_slot,
+        &cage_slot,
+        |_| {},
+        || woke = true,
+        || {
+            refreshed = true;
+            stub_runner_status("stopped", false)
+        },
+    );
+    assert!(managed_res.ok);
+    assert!(woke);
+    assert!(refreshed);
+    assert!(stop_requested.load(Ordering::SeqCst));
+    assert!(!watchdog_armed.load(Ordering::SeqCst));
+    assert!(cage_slot.lock().unwrap().is_none());
+    assert_eq!(*terminated.lock().unwrap(), vec![1]);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[test]
 fn launch_env_hygiene_strips_agent_platform_identity_and_handles_empty_node_binary() {
     use std::ffi::OsStr;
 

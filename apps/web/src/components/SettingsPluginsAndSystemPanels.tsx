@@ -31,6 +31,7 @@ import {
   setDesktopLaunchAtLogin,
   setDesktopRunnerAutoStart,
 } from '../utils/tauriHostBridge';
+import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import { AgentHubRunnerSidecarCard } from './AgentHubRunnerSidecarCard';
 import { ContextHostTelemetryCard } from './ContextHostTelemetryCard';
 import {
@@ -59,6 +60,7 @@ import { SettingsBotsPanel } from './SettingsBotsPanel';
 import { SettingsSchedulesPanel } from './SettingsSchedulesPanel';
 import { SettingsLocalMcpPanel } from './SettingsLocalMcpPanel';
 import { SettingsBackupCard } from './SettingsBackupCard';
+import { SettingsDiagnosticsCard } from './SettingsDiagnosticsCard';
 import { ClientUpdateRow } from './ClientUpdateRow';
 
 export type BuiltinPluginSubView = 'root' | 'host-status' | 'runner' | 'cross-device' | 'local-mcp' | 'schedules' | 'bots';
@@ -134,11 +136,15 @@ export function SettingsPluginsPanel({
     isAndroidHost && initialSubView === 'runner' ? 'root' : (initialSubView ?? 'root'),
   );
   const [runnerParent, setRunnerParent] = useState<PluginSubView>('root');
+  const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen });
   const activePluginSubView = registry.resolveSettingsSubView(subView);
   const pluginSettingsCtx = {
     locale,
     onToast: store.pushToast,
-    onNavigateSubView: (next: string) => setSubView(next),
+    onNavigateSubView: (next: string) => {
+      captureOpener();
+      setSubView(next);
+    },
     onCloseSettings: () => store.setSettingsOpen(false),
     onOpenStage: (stageId: string) => {
       if (onOpenPluginStage) onOpenPluginStage(stageId);
@@ -184,7 +190,7 @@ export function SettingsPluginsPanel({
 
   if (subView === 'host-status') {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
             <IconArrowLeft size={14} />
@@ -197,7 +203,7 @@ export function SettingsPluginsPanel({
           agentHub={agentHub}
           remoteDesktop={remoteDesktop}
           variant="spacious"
-          onOpenAgentHubRunner={!isAndroidHost ? () => { setRunnerParent('host-status'); setSubView('runner'); } : undefined}
+          onOpenAgentHubRunner={!isAndroidHost ? () => { captureOpener(); setRunnerParent('host-status'); setSubView('runner'); } : undefined}
         />
       </div>
     );
@@ -206,39 +212,45 @@ export function SettingsPluginsPanel({
   if (subView === 'schedules' || subView === 'bots') {
     const Panel = subView === 'bots' ? SettingsBotsPanel : SettingsSchedulesPanel;
     return (
-      <Panel
-        store={store}
-        onBack={() => setSubView('root')}
-        onOpenSession={(sessionId) => { onOpenLocalSession?.(sessionId); }}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <Panel
+          store={store}
+          onBack={() => setSubView('root')}
+          onOpenSession={(sessionId) => { onOpenLocalSession?.(sessionId); }}
+        />
+      </div>
     );
   }
 
   if (subView === 'cross-device' && updateUiPrefs) {
     return (
-      <SettingsCrossDevicePanel
-        store={store}
-        agentHub={agentHub}
-        prefs={prefs}
-        updateUiPrefs={updateUiPrefs}
-        isMobile={isMobile}
-        onBack={() => setSubView('root')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsCrossDevicePanel
+          store={store}
+          agentHub={agentHub}
+          prefs={prefs}
+          updateUiPrefs={updateUiPrefs}
+          isMobile={isMobile}
+          onBack={() => setSubView('root')}
+        />
+      </div>
     );
   }
 
   if (subView === 'local-mcp') {
     return (
-      <SettingsLocalMcpPanel
-        store={store}
-        onBack={() => setSubView('root')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsLocalMcpPanel
+          store={store}
+          onBack={() => setSubView('root')}
+        />
+      </div>
     );
   }
 
   if (subView === 'runner' && !isAndroidHost) {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView(runnerParent)}>
             <IconArrowLeft size={14} />
@@ -256,7 +268,7 @@ export function SettingsPluginsPanel({
 
   if (resolvedNestedPluginView) {
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button
             type="button"
@@ -298,7 +310,7 @@ export function SettingsPluginsPanel({
         : null;
 
     return (
-      <div className="settings-pane-stack">
+      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
           <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
             <IconArrowLeft size={14} />
@@ -317,7 +329,7 @@ export function SettingsPluginsPanel({
   const primaryCrossEnabled = isMobileHost ? cross.enablePcControlTools : cross.enablePhoneControlTools;
 
   return (
-    <div className="settings-pane-stack">
+    <div ref={containerRef} className="settings-pane-stack">
       <SettingsSection title={isEn ? 'Runner & Cross-Device Control' : '设备状态、执行器与跨端操控'}>
         <SettingsNavRow
           icon={<IconMonitor size={15} />}
@@ -325,7 +337,7 @@ export function SettingsPluginsPanel({
           detail={isEn ? 'Live CPU, memory, disk metrics, Windows UIA & remote control' : '实时查看本机及工作站 CPU / 内存 / 磁盘负载、窗口巡检与远程操控'}
           value={isEn ? 'Live' : '实时监控'}
           badgeTone="ok"
-          onClick={() => setSubView('host-status')}
+          onClick={() => { captureOpener(); setSubView('host-status'); }}
         />
         <SettingsDivider />
         {!isAndroidHost ? (
@@ -334,7 +346,7 @@ export function SettingsPluginsPanel({
             title={isEn ? 'Integrated Runner (osmat-runner)' : '本机执行器 (osmat-runner)'}
             detail={isEn ? 'Reuses AgentHub login to host sessions, remote control and telemetry' : '复用 AgentHub 账号，一体化托管工作站会话、远程操控与遥测'}
             value={isEn ? 'Integrated' : '内置随启'}
-            onClick={() => { setRunnerParent('root'); setSubView('runner'); }}
+            onClick={() => { captureOpener(); setRunnerParent('root'); setSubView('runner'); }}
           />
         ) : null}
         {!isAndroidHost && updateUiPrefs ? <SettingsDivider /> : null}
@@ -349,7 +361,7 @@ export function SettingsPluginsPanel({
             }
             value={primaryCrossEnabled ? (isEn ? 'Enabled' : '已开启') : (isEn ? 'Off' : '已关闭')}
             badgeTone={primaryCrossEnabled ? 'ok' : 'muted'}
-            onClick={() => setSubView('cross-device')}
+            onClick={() => { captureOpener(); setSubView('cross-device'); }}
           />
         ) : null}
       </SettingsSection>
@@ -360,14 +372,14 @@ export function SettingsPluginsPanel({
             icon={<IconHistory size={15} />}
             title={isEn ? 'Scheduled Tasks' : '定时任务'}
             detail={isEn ? 'Run a prompt once, at an interval or on a cron schedule' : '按一次性时间、固定间隔或 cron 自动运行任务'}
-            onClick={() => setSubView('schedules')}
+            onClick={() => { captureOpener(); setSubView('schedules'); }}
           />
           <SettingsDivider />
           <SettingsNavRow
             icon={<IconSpark size={15} />}
             title={isEn ? 'Assistants' : '常驻助手'}
             detail={isEn ? 'Assistants with their own persona, memory and conversation' : '有独立设定、记忆和对话的助手'}
-            onClick={() => setSubView('bots')}
+            onClick={() => { captureOpener(); setSubView('bots'); }}
           />
         </SettingsSection>
       ) : null}
@@ -379,7 +391,7 @@ export function SettingsPluginsPanel({
           detail={isEn ? 'Live status, tool discovery, Reconnect and validated mcp.json editor' : '查看全局/工作区 MCP 实时连接状态、工具数量、单服重连与校验编辑器'}
           value="mcp.json"
           badgeTone="muted"
-          onClick={() => setSubView('local-mcp')}
+          onClick={() => { captureOpener(); setSubView('local-mcp'); }}
         />
         {registry.resolveSlots('settings', { includeDisabled: true }).map(({ entry, descriptor }) => {
           const slotSubView = descriptor.subViewId ?? entry.manifest.id;
@@ -399,7 +411,7 @@ export function SettingsPluginsPanel({
                 detail={detail ?? entry.manifest.description}
                 value={badge.value}
                 badgeTone={badge.badgeTone}
-                onClick={() => setSubView(slotSubView)}
+                onClick={() => { captureOpener(); setSubView(slotSubView); }}
               />
             </Fragment>
           );
@@ -730,6 +742,8 @@ export function SettingsSystemPanel({
       ) : null}
 
       <SettingsBackupCard store={store} prefs={prefs} updateUiPrefs={updateUiPrefs} />
+
+      <SettingsDiagnosticsCard store={store} prefs={prefs} />
 
       <SettingsSection title={isEn ? 'Reset & About' : '重置与关于'}>
         <SettingsNavRow
