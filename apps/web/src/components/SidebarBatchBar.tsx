@@ -45,11 +45,13 @@ function BatchMoveToGroupButton({
   const moveTriggerRef = useRef<HTMLButtonElement>(null);
   const movePopoverRef = useRef<HTMLDivElement>(null);
   const closeMoveMenu = useCallback(() => setMoveMenuOpen(false), []);
-  const { onKeyDown: handleMoveKeyDown, closeAndRestoreFocus: closeMoveAndRestore } = useMenuPopoverKeyboard({
+  const moveMenuAriaLabel = isEn ? 'Move selected sessions to folder' : '将选中会话移入分组';
+  const { closeAndRestoreFocus: closeMoveAndRestore, menuProps } = useMenuPopoverKeyboard({
     open: moveMenuOpen,
     menuRef: movePopoverRef,
     triggerRef: moveTriggerRef,
     onClose: closeMoveMenu,
+    ariaLabel: moveMenuAriaLabel,
   });
 
   useEffect(() => {
@@ -87,9 +89,7 @@ function BatchMoveToGroupButton({
         <div
           ref={movePopoverRef}
           className="session-menu-popover ah-sb-batch-move-menu"
-          role="menu"
-          tabIndex={-1}
-          onKeyDown={handleMoveKeyDown}
+          {...menuProps}
         >
           {groups.map((group) => (
             <button

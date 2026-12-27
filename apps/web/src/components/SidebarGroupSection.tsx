@@ -153,12 +153,17 @@ export const SidebarGroupHeaderRow = memo(function SidebarGroupHeaderRow({
   const popoverRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const group = entry.group;
+  const moreLabel = group
+    ? (isEn ? `Folder actions for ${group.name}` : `分组「${group.name}」的更多操作`)
+    : (isEn ? 'Folder actions' : '分组操作');
   const closeMenu = useCallback(() => setMenuOpen(false), []);
-  const { onKeyDown: handleMenuKeyDown, closeAndRestoreFocus } = useMenuPopoverKeyboard({
+  const { closeAndRestoreFocus, menuProps } = useMenuPopoverKeyboard({
     open: menuOpen,
     menuRef: popoverRef,
     triggerRef,
     onClose: closeMenu,
+    ariaLabel: moreLabel,
   });
 
   useEffect(() => {
@@ -180,7 +185,6 @@ export const SidebarGroupHeaderRow = memo(function SidebarGroupHeaderRow({
     };
   }, [menuOpen, closeMenu, closeAndRestoreFocus]);
 
-  const group = entry.group;
   const canMoveUp = Boolean(group && (entry.index ?? 0) > 0);
   const canMoveDown = Boolean(group && typeof entry.index === 'number' && typeof entry.totalGroups === 'number' && entry.index < entry.totalGroups - 1);
 
@@ -206,7 +210,7 @@ export const SidebarGroupHeaderRow = memo(function SidebarGroupHeaderRow({
             ref={triggerRef}
             type="button"
             className="ah-sb-group-more-btn"
-            aria-label={isEn ? `Folder actions for ${group.name}` : `分组「${group.name}」的更多操作`}
+            aria-label={moreLabel}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             onClick={(e) => {
@@ -220,9 +224,7 @@ export const SidebarGroupHeaderRow = memo(function SidebarGroupHeaderRow({
             <div
               ref={popoverRef}
               className="session-menu-popover"
-              role="menu"
-              tabIndex={-1}
-              onKeyDown={handleMenuKeyDown}
+              {...menuProps}
               onClick={closeMenu}
             >
               <button

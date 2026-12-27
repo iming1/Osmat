@@ -8,6 +8,7 @@ import { basename, resolve } from 'node:path';
 import {
   deriveBranchPreview,
   isReasoningEffort,
+  normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
   resolveEffectiveSessionLeafId,
@@ -215,6 +216,32 @@ export function sliceEntriesUpToBranch(entries: SessionTreeEntry[], entryId?: st
     return entries.slice(0, targetIdx + 1).map(cloneEntry);
   }
   return projectActiveBranchEntries(entries, targetId).map(cloneEntry);
+}
+
+/**
+ * Lazily materializes linear `parentId` links on a session's leading legacy flat prefix
+ * before appending a branched turn, persisting only changed entries in place and keeping
+ * `activeLeafId` intact.
+ */
+export function materializeLegacyFlatSessionParents(
+  productStore: {
+    appendSessionEntries: (id: string, incomingEntries: SessionTreeEntry[]) => PersistentChatSession | undefined;
+    updateSession: (id: string, patch: UpdateSessionPatch) => PersistentChatSession | undefined;
+  },
+  session: PersistentChatSession,
+): PersistentChatSession {
+  const normalized = normalizeLegacyFlatEntryParents(session.entries);
+  if (normalized === session.entries) return session;
+  const changed = normalized.filter((entry, idx) => entry !== session.entries[idx]);
+  if (changed.length === 0) return session;
+  const prevActiveLeafId = session.activeLeafId;
+  const updated = productStore.appendSessionEntries(session.sessionId, changed) ?? { ...session, entries: normalized };
+  if (prevActiveLeafId !== updated.activeLeafId) {
+    return productStore.updateSession(session.sessionId, {
+      activeLeafId: prevActiveLeafId === undefined ? '' : prevActiveLeafId,
+    }) ?? updated;
+  }
+  return updated;
 }
 
 export function buildBranchedSessionInput(
