@@ -15,12 +15,14 @@ const harness = vi.hoisted(() => ({
   flushingEffects: false,
   queuedEffects: [] as Array<() => void>,
   queuedUpdates: [] as Array<{ idx: number; next: unknown }>,
+  contextOverrides: new Map<unknown, unknown>(),
   rerender: () => {},
 }));
 
 vi.mock('react', () => ({
   createContext: (def: unknown) => ({ _def: def }),
-  useContext: (ctx: { _def?: unknown }) => ctx._def,
+  useContext: (ctx: { _def?: unknown }) =>
+    harness.contextOverrides.has(ctx) ? harness.contextOverrides.get(ctx) : ctx._def,
   useState: (init: unknown) => {
     const idx = harness.stateIdx++;
     if (!(idx in harness.states)) {
@@ -69,6 +71,7 @@ vi.mock('react', () => ({
   },
 }));
 
+import { PlatformGatewayContext } from '../src/lib/platformGateway';
 import {
   OSMAT_OPEN_REMOTE_SESSION_MESSAGE,
   attachPreAppWebPushDeepLinkSync,
@@ -115,6 +118,7 @@ function resetHarness() {
   harness.stateIdx = 0;
   harness.refIdx = 0;
   harness.effIdx = 0;
+  harness.contextOverrides.clear();
   harness.rerender = () => {};
 }
 
@@ -681,5 +685,70 @@ describe('useWebPushDeepLink review guards', () => {
     expect(onClearRemoteTarget).toHaveBeenCalledTimes(1);
     expect(harness.states[0]).toBeNull();
     expect(location.search).toBe('');
+  });
+
+  it('closes settings and overlays alongside clearing remote target on workspace owner switch (owner-A -> owner-B)', () => {
+    const location = {
+      origin: 'https://gateway.osmat.example',
+      pathname: '/',
+      search: '',
+      hash: '',
+    };
+    const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
+      const parsed = new URL(url, location.origin);
+      location.pathname = parsed.pathname;
+      location.search = parsed.search;
+      location.hash = parsed.hash;
+    });
+    vi.stubGlobal('window', {
+      location,
+      history: { state: null, replaceState },
+    });
+    vi.stubGlobal('navigator', {});
+
+    const setWorkspaceOwner = (ownerId: string) => {
+      harness.contextOverrides.set(PlatformGatewayContext, {
+        enabled: true,
+        account: { workspace: { workspace_owner_id: ownerId, name: ownerId, role: 'owner', current: true } },
+      });
+    };
+
+    const onClearRemoteTarget = vi.fn();
+    const onCloseSettings = vi.fn();
+    const params: UseWebPushDeepLinkParams = {
+      connectionMode: 'platform-gateway',
+      primaryStage: 'local',
+      activeTarget: { runnerId: 'pc-1', hubSessionId: 'hub-a' },
+      configured: true,
+      fromCache: false,
+      lastSyncedAt: 1000,
+      sessions: [{ runnerId: 'pc-1', hubSessionId: 'hub-a' }],
+      onOpenRemoteSession: vi.fn(),
+      onClearRemoteTarget,
+      onCloseSettings,
+    };
+    const render = () => {
+      harness.stateIdx = 0;
+      harness.refIdx = 0;
+      harness.effIdx = 0;
+      useWebPushDeepLink(params);
+    };
+    harness.rerender = render;
+
+    setWorkspaceOwner('owner-A');
+    render();
+    expect(onClearRemoteTarget).not.toHaveBeenCalled();
+    expect(onCloseSettings).not.toHaveBeenCalled();
+
+    setWorkspaceOwner('owner-B');
+    render();
+    expect(onClearRemoteTarget).toHaveBeenCalledTimes(1);
+    expect(onCloseSettings).toHaveBeenCalledTimes(1);
+    expect(location.search).toBe('');
+
+    // Re-rendering under the same workspace owner does not fire again
+    render();
+    expect(onClearRemoteTarget).toHaveBeenCalledTimes(1);
+    expect(onCloseSettings).toHaveBeenCalledTimes(1);
   });
 });
