@@ -364,11 +364,9 @@ describe('Remote prompt queue reconnect sync and composer Send gating', () => {
     };
     const renderDock = (busy: boolean, items: RemoteQueueEntry[]) => renderToStaticMarkup(
       createElement(I18nProvider, { locale: 'zh', setLocale: () => {} }, createElement(AgentHubComposerDock, {
-        agentHub: {
-          startingTurn: false, controlPhase: 'controlled', activeItems: [],
-          queue: { items, busy, attachments: [], setAttachments: () => {}, enqueue: async () => true, remove: async () => true, steer: async () => true },
-          sendSessionCommand: async () => true,
-        } as unknown as AgentHubGlobalStore,
+        startingTurn: false, controlPhase: 'controlled',
+        queue: { items, busy, attachments: [], setAttachments: () => {}, migrateAttachments: () => {}, enqueue: async () => true, remove: async () => true, steer: async () => true },
+        sendSessionCommand: async () => true,
         session, sessionScopeKey: 'ah:pc::hub', runnerLabel: 'pc', modelOptions: [], codexGoal: false, canSendGoalNow: false,
         isMobile: false, isEn: false, isRemoteRunning: true, cmdBusy: false, controlPending: false, browserOnline: true,
         canDeliverNow: false, canEnqueuePrompt: true, canSteer: false, syncDrafts: false, onDispatchPayload: async () => true,
@@ -497,11 +495,9 @@ describe('Cross-module queued attachment restoration on session and endpoint swi
     items: RemoteQueueEntry[],
     onDispatchPayload: AgentHubComposerDockProps['onDispatchPayload'] = async () => true,
   ) => findComposerProps(runHarness(h, () => DockComp({
-    agentHub: {
-      startingTurn: false, controlPhase: 'controlled', activeItems: [],
-      queue: { ...queue, items },
-      sendSessionCommand: async () => true,
-    } as unknown as AgentHubGlobalStore,
+    startingTurn: false, controlPhase: 'controlled',
+    queue: { ...queue, items },
+    sendSessionCommand: async () => true,
     session,
     sessionScopeKey: `ah:${session.runnerId}::${session.hubSessionId}`,
     runnerLabel: 'pc', modelOptions: [], codexGoal: false, canSendGoalNow: false,
