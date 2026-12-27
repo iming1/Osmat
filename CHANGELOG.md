@@ -168,6 +168,7 @@
 - 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
 - 修复侧栏构建会话列表时被 `discoveryPending` 或归档守卫跳过的绑定会话提前写入 `boundProviderKeys`，导致同 `providerKey` 的活跃或已命名发现候选会话被误隐藏的问题。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
+- Windows 桌面端将 WebView2 窗口创建重试预算限定在单次打开调用内（1 次首建 + 120ms 后 1 次重试），移除进程级 `RECOVERY_RETRIES_USED` 锁死计数器；托盘唤醒、单实例唤醒与冷启动打开窗口失败时通过带冷却限流的桌面通知与托盘提示暴露错误，打开成功后恢复默认托盘提示。
 - Android 回环 `/v1/events` SSE 改为快速失败：复用 `FailFastSseQueue` 与序列连续性检查，慢消费溢出时立即断连而不推进游标越过丢帧；重连游标已滚出环形缓冲时在写入 SSE 响应头前返回 HTTP `410` 与 `replay_gap` JSON，同时保留 `after=0`、负游标与重启过期游标重置行为。
 - 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
 - 抽离 Android AgentHub 网关状态探测辅助模块（`AgentHubStatusProbe.kt`），将 `GET /v1/agenthub/status` 探测收紧为单次 2,500ms 有界超时与零重试（避免慢网关/503 阻塞长达 60 秒及三倍重试放大），并对齐 Node 服务端返回 `code`、`causeCode`、`message`、`retryAfterMs`、`runnersCount`、`sessionsCount` 诊断字段及 `Retry-After` 响应头透传。
