@@ -591,7 +591,14 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           });
           const outcome = await executeUnknownOutcomeRetry({
             prompt: found, currentHostGeneration: hostGen, inFlightIds: retryingPromptIdsRef.current, setOptimisticPrompts,
-            refreshActiveHistory, isConnectionCurrent, canRefreshActiveHistory, dispatchCommand: dispatch, onHaptic: triggerTactileFeedback,
+            refreshActiveHistory, isConnectionCurrent, canRefreshActiveHistory,
+            getResendBlockReason: () => {
+              const latest = sessionsRef.current.find(
+                (s) => s.runnerId === found.runnerId && s.hubSessionId === found.hubSessionId,
+              );
+              return getSendPromptBlockReason(latest?.executionState, hostGen, false);
+            },
+            dispatchCommand: dispatch, onHaptic: triggerTactileFeedback,
             onToast: (message) => onToastRef.current(message), onResentAccepted, onReconciled,
           });
           if (outcome === 'reconciled' || outcome === 'resent_ok') return true;

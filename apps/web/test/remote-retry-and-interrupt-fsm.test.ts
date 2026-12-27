@@ -264,6 +264,93 @@ describe('Unknown-outcome retry send-block guards and session lock', () => {
     resolveNewSend(new Response());
     expect(await newSend).toBe(true);
   });
+
+  it('re-checks live session before resending when releasing_control arrives during fetchDetail, sends 0 POSTs, keeps card retryable, and unlocks in finally', async () => {
+    const session = makeRemoteTestSession('hub-release-mid-detail');
+    const prompt = makeUnknownOutcomePrompt(session);
+    const harness = mountActions({ activeSession: session, initialPrompts: [prompt] });
+    let resolveDetail!: (res: Response) => void;
+    let postCount = 0;
+    const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') {
+        return new Promise<Response>((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      postCount += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { client_cmd_id: string };
+      return Promise.resolve(Response.json({
+        receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted' },
+      }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const retryPromise = harness.actions.retryOptimisticPrompt(prompt.id);
+    // Snapshot/other client transitions the same session to releasing_control while GET is in flight.
+    harness.sessionsRef.current = [{ ...session, executionState: 'releasing_control' }];
+    resolveDetail(Response.json({ commands: [] }));
+
+    expect(await retryPromise).toBe(false);
+    expect(postCount).toBe(0);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(harness.onToast).toHaveBeenCalledWith('会话正在释放控制权，请稍候重试');
+    expect(harness.getPrompts()[0]).toMatchObject({
+      id: prompt.id,
+      status: 'failed',
+      clientCmdId: prompt.clientCmdId,
+      errorCode: 'command_outcome_unknown',
+      errorMessage: '执行结果未知',
+      retryCommand: prompt.retryCommand,
+    });
+
+    // Once releasing_control finishes, finally must have released the session lock so sending succeeds.
+    harness.sessionsRef.current = [{ ...session, executionState: 'idle' }];
+    expect(await harness.actions.sendOptimisticPrompt('after release')).toBe(true);
+    expect(postCount).toBe(1);
+  });
+
+  it('does not block reconcile-only branch when releasing_control arrives during fetchDetail and unlocks in finally', async () => {
+    const session = makeRemoteTestSession('hub-reconcile-mid-release');
+    const prompt = makeUnknownOutcomePrompt(session);
+    const harness = mountActions({ activeSession: session, initialPrompts: [prompt] });
+    let resolveDetail!: (res: Response) => void;
+    let postCount = 0;
+    const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') {
+        return new Promise<Response>((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      postCount += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { client_cmd_id: string };
+      return Promise.resolve(Response.json({
+        receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted' },
+      }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const retryPromise = harness.actions.retryOptimisticPrompt(prompt.id);
+    harness.sessionsRef.current = [{ ...session, executionState: 'releasing_control' }];
+    resolveDetail(Response.json({
+      commands: [{
+        command: { client_cmd_id: prompt.clientCmdId, hub_session_id: session.hubSessionId },
+        receipt: { client_cmd_id: prompt.clientCmdId, status: 'accepted', result: { turn: { id: 'turn-reconciled-release' } } },
+      }],
+    }));
+
+    expect(await retryPromise).toBe(true);
+    expect(postCount).toBe(0);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(harness.getPrompts()[0]).toMatchObject({
+      id: prompt.id,
+      status: 'sent',
+      turnId: 'turn-reconciled-release',
+    });
+
+    harness.sessionsRef.current = [{ ...session, executionState: 'idle' }];
+    expect(await harness.actions.sendOptimisticPrompt('after reconcile')).toBe(true);
+    expect(postCount).toBe(1);
+  });
 });
 
 describe('Indeterminate interrupt reconciliation in sendSessionCommand', () => {
