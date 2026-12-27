@@ -250,7 +250,16 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
         setLoadedStatus({ workspace: targetWorkspace, servers: res.servers, configErrors: res.configErrors ?? [] });
         setStatusError('');
       }
-      store.pushToast(isEn ? 'Saved mcp.json and reloaded local MCP servers' : '已保存 mcp.json 并重载本地 MCP 服务');
+      const hasUnapprovedWorkspace = Boolean(
+        res.servers?.some((srv) => srv.scope === 'workspace' && srv.status === 'unapproved'),
+      );
+      store.pushToast(
+        hasUnapprovedWorkspace
+          ? (isEn
+              ? 'Saved mcp.json. Click Approve before workspace MCP servers run.'
+              : '已保存 mcp.json，工作区 MCP 服务需点击"信任并启用"后才会运行')
+          : (isEn ? 'Saved mcp.json and reloaded local MCP servers' : '已保存 mcp.json 并重载本地 MCP 服务'),
+      );
       void store.refreshCompiledPrompt(true);
       return '';
     } finally {
@@ -340,10 +349,17 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
       }
       const appliedCount = (res.imported?.length ?? 0) + (res.overwritten?.length ?? 0);
       const skippedCount = res.skipped?.length ?? 0;
+      const hasUnapprovedWorkspace = Boolean(
+        res.servers?.some((srv) => srv.scope === 'workspace' && srv.status === 'unapproved'),
+      );
       store.pushToast(
-        isEn
-          ? `Imported ${appliedCount} MCP server${appliedCount === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}`
-          : `已导入 ${appliedCount} 项 MCP 服务${skippedCount > 0 ? `（跳过 ${skippedCount} 项）` : ''}`,
+        hasUnapprovedWorkspace
+          ? (isEn
+              ? `Saved mcp.json (${appliedCount} imported${skippedCount > 0 ? `, ${skippedCount} skipped` : ''}). Click Approve before workspace MCP servers run.`
+              : `已保存 mcp.json（导入 ${appliedCount} 项${skippedCount > 0 ? `，跳过 ${skippedCount} 项` : ''}），工作区 MCP 服务需点击"信任并启用"后才会运行`)
+          : (isEn
+              ? `Imported ${appliedCount} MCP server${appliedCount === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}`
+              : `已导入 ${appliedCount} 项 MCP 服务${skippedCount > 0 ? `（跳过 ${skippedCount} 项）` : ''}`),
       );
       if (appliedCount > 0) void store.refreshCompiledPrompt(true);
       return '';
