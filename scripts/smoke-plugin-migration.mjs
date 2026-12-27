@@ -22,20 +22,20 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  MOCK_MODEL_PRIMARY,
+  MOCK_MODEL_SECONDARY,
+  MOCK_QUOTA_LABEL,
+  startMockMagpieServer,
+} from './smoke-plugin-mock-magpie.mjs';
 
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
 const ssIdx = args.indexOf('--screenshots');
 const screenshotsDir = ssIdx >= 0 && args[ssIdx + 1] ? resolve(args[ssIdx + 1]) : null;
-if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
-
-const MOCK_QUOTA_LABEL = 'Smoke Anthropic Pro';
-const MOCK_MODEL_PRIMARY = 'claude-sonnet-4-5-smoke';
-const MOCK_MODEL_SECONDARY = 'gpt-5-codex-smoke';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function findBrowserBin() {
@@ -82,6 +82,26 @@ function killTree(pid) {
     try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
     try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
   }
+}
+
+async function stopChildProcess(child, timeoutMs = 5_000) {
+  if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      child.off('exit', finish);
+      child.off('close', finish);
+      child.off('error', finish);
+      done();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    child.once('exit', finish);
+    child.once('close', finish);
+    child.once('error', finish);
+  });
+  killTree(child.pid);
+  await exited;
 }
 
 class CdpClient {
@@ -136,7 +156,8 @@ class CdpClient {
   }
 }
 
-async function launchChromeCdp(browserBin, profileDir) {
+export async function launchChromeCdp(browserBin, profileDir, options = {}) {
+  const { devToolsTimeoutMs = 15_000, wsHandshakeTimeoutMs = 15_000 } = options;
   const chromeArgs = [
     '--headless=new',
     '--disable-gpu',
@@ -153,137 +174,79 @@ async function launchChromeCdp(browserBin, profileDir) {
     '--remote-debugging-port=0',
     'about:blank',
   ];
-  const child = spawn(browserBin, chromeArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const wsUrl = await new Promise((res, rej) => {
-    let stderrBuf = '';
-    const timer = setTimeout(() => rej(new Error(`Chrome failed to expose DevTools WS within 15s.\n${stderrBuf}`)), 15_000);
-    child.stderr.on('data', (chunk) => {
-      stderrBuf += chunk.toString('utf8');
-      const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
-      if (m) {
+  const child = spawn(browserBin, chromeArgs, {
+    windowsHide: true,
+    detached: process.platform !== 'win32',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let ws = null;
+  try {
+    const wsUrl = await new Promise((res, rej) => {
+      let stderrBuf = '';
+      const cleanup = () => {
         clearTimeout(timer);
-        res(m[1]);
-      }
+        child.stderr?.off('data', onData);
+        child.off('exit', onExit);
+        child.off('error', onError);
+      };
+      const onData = (chunk) => {
+        stderrBuf += chunk.toString('utf8');
+        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
+        if (m) {
+          cleanup();
+          res(m[1]);
+        }
+      };
+      const onExit = (code, signal) => {
+        cleanup();
+        rej(new Error(`Chrome exited prematurely (${signal || `code ${code}`}).\n${stderrBuf}`));
+      };
+      const onError = (err) => {
+        cleanup();
+        rej(new Error(`Failed to spawn Chrome: ${err.message}`));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        rej(new Error(`Chrome failed to expose DevTools WS within ${devToolsTimeoutMs}ms.\n${stderrBuf}`));
+      }, devToolsTimeoutMs);
+      child.stderr?.on('data', onData);
+      child.once('exit', onExit);
+      child.once('error', onError);
     });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      rej(new Error(`Chrome exited prematurely with code ${code}.\n${stderrBuf}`));
+    ws = new WebSocket(wsUrl);
+    await new Promise((res, rej) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onWsError);
+        ws.removeEventListener('close', onWsClose);
+      };
+      const onOpen = () => { cleanup(); res(); };
+      const onWsError = (e) => {
+        cleanup();
+        rej(new Error(`CDP WebSocket error: ${e.message || 'failed'}`));
+      };
+      const onWsClose = (e) => {
+        cleanup();
+        rej(new Error(`CDP WebSocket closed before open (code ${e.code})`));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        rej(new Error(`CDP WebSocket handshake timed out after ${wsHandshakeTimeoutMs}ms`));
+      }, wsHandshakeTimeoutMs);
+      ws.addEventListener('open', onOpen);
+      ws.addEventListener('error', onWsError);
+      ws.addEventListener('close', onWsClose);
     });
-  });
-  const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => {
-    ws.addEventListener('open', res, { once: true });
-    ws.addEventListener('error', (e) => rej(new Error(`CDP WebSocket error: ${e.message || 'failed'}`)), { once: true });
-  });
-  return { child, cdp: new CdpClient(ws) };
-}
-
-function startMockMagpieServer() {
-  const requests = [];
-  const nowIso = new Date().toISOString();
-  const routes = {
-    '/api/hello': () => ({ service: 'magpie', version: '3.4.25-smoke', models_count: 2 }),
-    '/v1/models': () => ({
-      object: 'list',
-      data: [
-        { id: MOCK_MODEL_PRIMARY, object: 'model', owned_by: 'anthropic', provider: 'anthropic' },
-        { id: MOCK_MODEL_SECONDARY, object: 'model', owned_by: 'openai', provider: 'openai' },
-      ],
-    }),
-    '/v1/magpie/statusline': () => ({
-      text: 'Magpie OK · 2 active · 82% min quota',
-      compact: '82% · $0.42',
-      active_requests: 1,
-      today_cost_usd: 0.42,
-      today_tokens: 18400,
-      lowest_quota_pct: 82,
-    }),
-    '/v1/magpie/quotas/cards': () => ({
-      updated_at: nowIso,
-      cards: [{
-        id: 'smoke-card-1',
-        provider: 'anthropic',
-        label: MOCK_QUOTA_LABEL,
-        account: 'smoke-acct@example.com',
-        plan: 'Pro',
-        remaining_pct: 82,
-        windows: [
-          { label: '5h Window', remaining_pct: 82, display: '82% left' },
-          { label: '7d Window', remaining_pct: 91, display: '91% left' },
-        ],
-      }],
-    }),
-    '/v1/magpie/limit': () => ({
-      full: true,
-      held: false,
-      label: 'Smoke Caller Key',
-      rpm_limit: 120,
-      daily_budget_usd: 25,
-      daily_spent_usd: 0.42,
-    }),
-    '/v1/magpie/accounts': () => ({
-      accounts: [{ id: 'acc-1', provider: 'anthropic', label: MOCK_QUOTA_LABEL, status: 'active', active: true }],
-    }),
-    '/v1/magpie/usage': (url) => ({
-      window: url.searchParams.get('window') || '24h',
-      requests: 14,
-      input_tokens: 12000,
-      output_tokens: 6400,
-      total_tokens: 18400,
-      cost_usd: 0.42,
-      errors: 0,
-      by_model: [{ model: MOCK_MODEL_PRIMARY, requests: 14, total_tokens: 18400, cost_usd: 0.42 }],
-    }),
-    '/v1/magpie/usage/requests': () => ({
-      total: 1,
-      rows: [{
-        id: 'req-smoke-1',
-        timestamp: nowIso,
-        model: MOCK_MODEL_PRIMARY,
-        provider: 'anthropic',
-        status: 200,
-        input_tokens: 1200,
-        output_tokens: 450,
-        cost_usd: 0.03,
-        latency_ms: 420,
-      }],
-    }),
-    '/v1/magpie/concurrency': () => ({ active: 1, waiting: 0, requests: [] }),
-    '/v1/magpie/trace': () => ({
-      entries: [{ id: 'tr-1', timestamp: nowIso, model: MOCK_MODEL_PRIMARY, provider: 'anthropic', status: 200, latency_ms: 420 }],
-    }),
-    '/v1/magpie/mcp': () => ({ servers: [] }),
-  };
-
-  const server = createServer((req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    const method = (req.method || 'GET').toUpperCase();
-    requests.push({ method, path: reqUrl.pathname + reqUrl.search });
-    const handler = method === 'GET' ? routes[reqUrl.pathname] : null;
-    const status = handler ? 200 : 404;
-    const body = handler ? handler(reqUrl) : { error: 'not_found', path: reqUrl.pathname };
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(body));
-  });
-
-  return new Promise((res, rej) => {
-    server.once('error', rej);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        rej(new Error('Mock Magpie server failed to bind ephemeral port'));
-        return;
-      }
-      res({
-        url: `http://127.0.0.1:${addr.port}`,
-        requests,
-        close: () => new Promise((done) => {
-          server.closeAllConnections?.();
-          server.close(() => done());
-        }),
-      });
-    });
-  });
+    return { child, cdp: new CdpClient(ws) };
+  } catch (err) {
+    if (ws) {
+      ws.addEventListener('error', () => {}, { once: true });
+      try { ws.close(); } catch { /* ignore */ }
+    }
+    await stopChildProcess(child);
+    throw err;
+  }
 }
 
 async function waitForAppMount(cdp, sessionId, timeoutMs = 8_000) {
@@ -427,47 +390,38 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, failures) {
     // Phase 2: Enable & configure Magpie via live Settings UI -> open telemetry -> assert real quota & model data
     const phase2Config = await cdp.eval(sessionId, `(async () => {
       const wait = (ms = 80) => new Promise(r => setTimeout(r, ms));
+      const poll = async (fn, tries = 25, ms = 80) => {
+        for (let i = 0; i < tries; i++) {
+          const val = fn();
+          if (val) return val;
+          await wait(ms);
+        }
+        return null;
+      };
       const setReactInput = (el, value) => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       };
       document.querySelector('.sidebar-settings-btn')?.click();
-      let pluginsNav = null;
-      for (let i = 0; i < 25 && !pluginsNav; i++) {
-        pluginsNav = [...document.querySelectorAll('.settings-md-nav-item, [data-settings-cat="plugins"]')]
-          .find(el => (el.textContent || '').includes('插件') || (el.textContent || '').includes('Plugins'));
-        if (!pluginsNav) await wait();
-      }
+      const pluginsNav = await poll(() => [...document.querySelectorAll('.settings-md-nav-item, [data-settings-cat="plugins"]')]
+        .find(el => (el.textContent || '').includes('插件') || (el.textContent || '').includes('Plugins')));
       if (!pluginsNav) return { ok: false, step: 'plugins-nav-missing' };
       pluginsNav.click();
 
-      let magpieRow = null;
-      for (let i = 0; i < 25 && !magpieRow; i++) {
-        magpieRow = document.querySelector('.settings-md-detail button.ht-row-stretch-btn[aria-label*="Magpie"]');
-        if (!magpieRow) await wait();
-      }
+      const magpieRow = await poll(() => document.querySelector('.settings-md-detail button.ht-row-stretch-btn[aria-label*="Magpie"]'));
       if (!magpieRow) return { ok: false, step: 'magpie-row-missing' };
       magpieRow.click();
 
-      let form = null;
-      for (let i = 0; i < 25 && !form; i++) {
-        form = document.querySelector('form.mp-settings-form');
-        if (!form) await wait();
-      }
+      const form = await poll(() => document.querySelector('form.mp-settings-form'));
       if (!form) return { ok: false, step: 'magpie-form-missing' };
 
-      const switches = [...form.querySelectorAll('button[role="switch"], .ht-row-stretch-btn')];
-      const [enableBtn, reuseBtn] = switches;
+      const [enableBtn, reuseBtn] = [...form.querySelectorAll('button[role="switch"], .ht-row-stretch-btn')];
       if (!enableBtn || !reuseBtn) return { ok: false, step: 'switches-missing' };
       if (enableBtn.getAttribute('aria-checked') !== 'true') { enableBtn.click(); await wait(); }
       if (reuseBtn.getAttribute('aria-checked') === 'true') { reuseBtn.click(); await wait(); }
 
-      let urlInput = null;
-      for (let i = 0; i < 20 && !urlInput; i++) {
-        urlInput = form.querySelector('input[type="url"]');
-        if (!urlInput) await wait();
-      }
+      const urlInput = await poll(() => form.querySelector('input[type="url"]'), 20);
       if (!urlInput) return { ok: false, step: 'url-input-missing' };
       setReactInput(urlInput, ${JSON.stringify(mockMagpie.url)});
       await wait();
@@ -711,6 +665,7 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, failures) {
 }
 
 async function main() {
+  if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
   const staticDir = join(ROOT, 'apps/web/dist');
   const serverEntry = join(ROOT, 'apps/server/dist/index.js');
   if (!existsSync(join(staticDir, 'index.html')) || !existsSync(serverEntry)) {
@@ -753,7 +708,7 @@ async function main() {
     await runLifecycleSmoke(cdp, url, mockMagpie, failures);
   } finally {
     if (cdp) cdp.close();
-    if (child?.pid) killTree(child.pid);
+    await stopChildProcess(child);
     await server.shutdown().catch(() => {});
     await mockMagpie.close().catch(() => {});
     if (profile.temporary) rmSync(profile.dir, { recursive: true, force: true });
@@ -768,7 +723,9 @@ async function main() {
   console.log('[OK] Real-browser CDP plugin migration smoke passed all lifecycle continuity checks.');
 }
 
-main().catch((err) => {
-  console.error('[FAIL] smoke-plugin-migration crashed:', err);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('[FAIL] smoke-plugin-migration crashed:', err);
+    process.exit(1);
+  });
+}
