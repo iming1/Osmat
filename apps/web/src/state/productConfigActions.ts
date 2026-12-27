@@ -365,8 +365,8 @@ export function formatAgentHubSignInMessage(runnerBinding: unknown, isEn: boolea
         : 'Signed in to AgentHub Gateway, but local runner binding failed. Use the rebind button in runner settings.';
     }
     return reason
-      ? `已登录 AgentHub 网关，但本机执行器绑定失败（${reason}），请在下方执行器卡片点击重新绑定`
-      : '已登录 AgentHub 网关，但本机执行器绑定失败，请在下方执行器卡片点击重新绑定';
+      ? `已登录 AgentHub 网关，但本机执行器绑定失败（${reason}），请在执行器设置页点击重新绑定`
+      : '已登录 AgentHub 网关，但本机执行器绑定失败，请在执行器设置页点击重新绑定';
   }
   return isEn ? 'Signed in to AgentHub Gateway' : '已登录 AgentHub 网关';
 }
