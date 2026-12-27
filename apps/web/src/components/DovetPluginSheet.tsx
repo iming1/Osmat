@@ -94,7 +94,8 @@ export function DovetPluginSheet({
     const res = await runProbe((signal) =>
       dovetPlugin.probeConnection(
         {
-          ...(serverUrl.trim() ? { serverUrl: serverUrl.trim() } : {}),
+          serverUrl: serverUrl.trim(),
+          autoDiscoverLocalConfig: autoDiscover,
           ...(clearAuth ? { clearAuthCode: true } : authDraft.trim() ? { authCode: authDraft.trim() } : {}),
         },
         { signal },

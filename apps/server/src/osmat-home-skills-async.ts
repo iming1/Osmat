@@ -5,10 +5,11 @@
  * - Supports passing a pre-scanned snapshot from signature checks into skill loading to avoid redundant FS passes.
  * Author: Tanner
  */
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import type { SkillDocument } from '@osmat/protocol';
-import { parseSkillMarkdownFile } from './osmat-home.js';
+import { parseSkillMarkdownFile } from './osmat-home-skills.js';
+import { isPathInsideRoot } from './workspace-path-guard.js';
 
 const DISK_SKILL_SCAN_CONCURRENCY = 16;
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
@@ -21,6 +22,7 @@ interface RawDiskSkillCandidate {
 
 export interface DiskSkillScanEntry {
   filePath: string;
+  safePath: string;
   fallbackId: string;
   isNested: boolean;
   size: number;
@@ -30,6 +32,7 @@ export interface DiskSkillScanEntry {
 
 export interface DiskSkillScanSnapshot {
   skillsDir: string;
+  source: 'global' | 'project';
   entries: DiskSkillScanEntry[];
 }
 
@@ -41,16 +44,20 @@ export interface LoadDiskSkillsAsyncOptions {
   snapshot?: DiskSkillScanSnapshot | null;
 }
 
-export function isRelativeSubpath(skillsRootReal: string, targetReal: string): boolean {
-  const rel = relative(skillsRootReal, targetReal);
-  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
-}
-
-async function isWithinSkillsRootAsync(skillsRootReal: string, targetPath: string): Promise<boolean> {
+async function resolveWithinSkillsRootAsync(
+  skillsRootReal: string,
+  targetPath: string,
+  rejectSymlink = false,
+): Promise<string | null> {
   try {
-    return isRelativeSubpath(skillsRootReal, await realpath(targetPath));
+    if (rejectSymlink) {
+      const st = await lstat(targetPath);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+    }
+    const targetReal = await realpath(targetPath);
+    return isPathInsideRoot(skillsRootReal, targetReal) ? targetReal : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -74,7 +81,10 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function scanDiskSkillEntriesAsync(skillsDir: string): Promise<DiskSkillScanEntry[]> {
+async function scanDiskSkillEntriesAsync(
+  skillsDir: string,
+  source: 'global' | 'project' = 'global',
+): Promise<DiskSkillScanEntry[]> {
   if (!skillsDir) return [];
   let rootReal: string;
   try {
@@ -101,16 +111,19 @@ async function scanDiskSkillEntriesAsync(skillsDir: string): Promise<DiskSkillSc
   }
   if (rawCandidates.length === 0) return [];
 
+  const strictProject = source === 'project';
   const scanned = await mapWithConcurrency(
     rawCandidates,
     DISK_SKILL_SCAN_CONCURRENCY,
     async (cand): Promise<DiskSkillScanEntry | null> => {
-      if (!(await isWithinSkillsRootAsync(rootReal, cand.filePath))) return null;
+      const safePath = await resolveWithinSkillsRootAsync(rootReal, cand.filePath, strictProject);
+      if (!safePath) return null;
       try {
-        const st = await stat(cand.filePath);
+        const st = await stat(safePath);
         if (!st.isFile() || st.size === 0 || st.size > MAX_SKILL_FILE_BYTES) return null;
         return {
           filePath: cand.filePath,
+          safePath,
           fallbackId: cand.fallbackId,
           isNested: cand.isNested,
           size: st.size,
@@ -133,10 +146,13 @@ async function scanDiskSkillEntriesAsync(skillsDir: string): Promise<DiskSkillSc
 /** Async stat-only signature for detecting disk skill additions, edits, and deletions without blocking the event loop. */
 export async function computeDiskSkillsSignatureAsync(
   skillsDir: string,
-  options?: ComputeDiskSkillsSignatureOptions,
+  sourceOrOptions?: 'global' | 'project' | ComputeDiskSkillsSignatureOptions,
+  maybeOptions?: ComputeDiskSkillsSignatureOptions,
 ): Promise<string> {
-  const entries = await scanDiskSkillEntriesAsync(skillsDir);
-  options?.onSnapshot?.({ skillsDir, entries });
+  const source: 'global' | 'project' = typeof sourceOrOptions === 'string' ? sourceOrOptions : 'global';
+  const options = typeof sourceOrOptions === 'string' ? maybeOptions : sourceOrOptions;
+  const entries = await scanDiskSkillEntriesAsync(skillsDir, source);
+  options?.onSnapshot?.({ skillsDir, source, entries });
   if (entries.length === 0) return 'empty';
   return entries.map((entry) => `${entry.filePath}|${entry.size}|${entry.mtimeMs}`).join('\n');
 }
@@ -147,9 +163,9 @@ export async function loadDiskSkillsFromOsmatHomeAsync(
   source: 'global' | 'project' = 'global',
   options?: LoadDiskSkillsAsyncOptions,
 ): Promise<SkillDocument[]> {
-  const entries = options?.snapshot && options.snapshot.skillsDir === skillsDir
+  const entries = options?.snapshot && options.snapshot.skillsDir === skillsDir && options.snapshot.source === source
     ? options.snapshot.entries
-    : await scanDiskSkillEntriesAsync(skillsDir);
+    : await scanDiskSkillEntriesAsync(skillsDir, source);
   if (entries.length === 0) return [];
 
   const loaded = await mapWithConcurrency(
@@ -157,7 +173,7 @@ export async function loadDiskSkillsFromOsmatHomeAsync(
     DISK_SKILL_SCAN_CONCURRENCY,
     async (entry) => {
       try {
-        const raw = await readFile(entry.filePath, 'utf8');
+        const raw = await readFile(entry.safePath, 'utf8');
         return { entry, parsed: parseSkillMarkdownFile(raw, entry.fallbackId, entry.mtimeIso, source) };
       } catch {
         return null;
@@ -170,7 +186,7 @@ export async function loadDiskSkillsFromOsmatHomeAsync(
   for (const item of loaded) {
     if (!item?.parsed || seen.has(item.parsed.id)) continue;
     seen.add(item.parsed.id);
-    out.push(item.entry.isNested ? { ...item.parsed, directory: resolve(dirname(item.entry.filePath)) } : item.parsed);
+    out.push(item.entry.isNested ? { ...item.parsed, directory: resolve(dirname(item.entry.safePath)) } : item.parsed);
   }
   return out;
 }
