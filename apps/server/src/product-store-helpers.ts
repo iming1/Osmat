@@ -12,6 +12,7 @@ import {
   projectActiveBranchEntries,
   resolveBranchTodos,
   resolveEffectiveSessionLeafId,
+  truncateSessionTreeEntries,
 } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
@@ -482,6 +483,33 @@ export function assertValidPatchActiveLeafId(
   if (!entries.some((e) => e.id === trimmed)) {
     throw new InvalidActiveLeafIdError(trimmed);
   }
+}
+
+export interface ResolveStreamRunLeafValidationInput {
+  entries: readonly SessionTreeEntry[];
+  hasBranchParent: boolean;
+  branchParent: string | null;
+  truncateBefore: string;
+  hasActiveLeafId: boolean;
+  rawActiveLeafId: unknown;
+}
+
+export function resolveAndValidateStreamRunLeaf(
+  input: ResolveStreamRunLeafValidationInput,
+): { explicitActiveLeaf: string | null | undefined } {
+  const retained = input.truncateBefore
+    ? (truncateSessionTreeEntries(input.entries, { beforeEntryId: input.truncateBefore })?.entries ?? input.entries)
+    : input.entries;
+  assertValidPatchActiveLeafId(retained, input.branchParent);
+  const explicitActiveLeaf: string | null | undefined = !input.hasBranchParent && input.hasActiveLeafId
+    ? (input.rawActiveLeafId === null
+      ? null
+      : typeof input.rawActiveLeafId === 'string' && input.rawActiveLeafId.trim()
+        ? input.rawActiveLeafId.trim()
+        : undefined)
+    : undefined;
+  assertValidPatchActiveLeafId(retained, explicitActiveLeaf);
+  return { explicitActiveLeaf };
 }
 
 export function syncBranchTodosToSessionAndMeta(
