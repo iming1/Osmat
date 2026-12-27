@@ -13,6 +13,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -20,6 +21,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
@@ -272,6 +275,9 @@ internal object DovetHttpTransport {
             }
             if (code !in 200..299) {
                 runCatching { opened.errorStream?.use { readBoundedBytes(it, 4096, isCancelled, abortedByHook) } }
+                if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                    return StreamDownloadResp(false, 499, errorMessage = "DOVET_ABORTED")
+                }
                 return StreamDownloadResp(false, code, errorMessage = "HTTP $code")
             }
             val declaredLen = opened.contentLengthLong
@@ -425,6 +431,15 @@ internal object DovetHttpTransport {
         put("error", message)
         put("message", message)
     }.toString()
+
+    fun abortedDeliverBody(json: Json, committedTextMsgId: Int?, committedTextUrl: String?): String {
+        val body = errorBody("DOVET_ABORTED", "上传 Dovet 文件已取消 (DOVET_ABORTED)")
+        return if (committedTextMsgId != null) {
+            DovetSendDeduplicator.attachPartialTextReceipt(json, body, committedTextMsgId, committedTextUrl)
+        } else {
+            body
+        }
+    }
 
     fun probeErrorBody(
         serverUrl: String,
@@ -603,6 +618,26 @@ internal object DovetHttpTransport {
             put("message", "访问密码错误或未填写。")
         }
     }.toString()
+
+    fun movePulledTempFile(tmp: File, destFile: File): Boolean {
+        if (Files.isSymbolicLink(destFile.toPath())) {
+            runCatching { tmp.delete() }
+            return false
+        }
+        var symlinkEscape = false
+        runCatching {
+            Files.move(tmp.toPath(), destFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure {
+            if (Files.isSymbolicLink(destFile.toPath())) {
+                runCatching { tmp.delete() }
+                symlinkEscape = true
+                return@onFailure
+            }
+            tmp.inputStream().use { ins -> destFile.outputStream().use { outs -> ins.copyTo(outs, DovetGuards.STREAM_CHUNK_BYTES) } }
+            runCatching { tmp.delete() }
+        }
+        return !symlinkEscape
+    }
 
     fun buildPullSuccessPayload(
         targetRoom: String,
