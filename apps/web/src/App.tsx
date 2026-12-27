@@ -1,6 +1,6 @@
 /** Osmat workbench and stage navigation. Author: Tanner */
 import './styles/workbenchStyles';
-import { lazy, useCallback, useEffect, useRef, useState, type UIEvent } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { AppDeferredOverlays } from './components/AppDeferredOverlays';
 import { DynamicBackdrop } from './components/DynamicBackdrop';
 import { bindExternalLinks, localPageUrl } from './utils/externalLinks';
@@ -57,17 +57,14 @@ import {
   preloadAgentHubMain,
   preloadCommandPalette,
   preloadContextSidebar,
-  preloadDovetStage,
   preloadKeyboardShortcuts,
-  preloadMagpieStage,
   preloadSettingsPage,
   scheduleIdlePreloads,
 } from './utils/viewPreloader';
+import { HostPluginRegistryContext, HostPluginStages, createBuiltinHostPluginRegistry } from './plugins';
 import type { SettingsCategoryId, SettingsExternalNavTarget } from './components/OsmatSettingsPage';
 
 const AgentHubMainStage = lazy(() => preloadAgentHubMain().then((m) => ({ default: m.AgentHubMainStage })));
-const DovetStage = lazy(() => preloadDovetStage().then((m) => ({ default: m.DovetStage })));
-const MagpieStage = lazy(() => preloadMagpieStage().then((m) => ({ default: m.MagpieStage })));
 const OsmatContextSidebar = lazy(() => preloadContextSidebar().then((m) => ({ default: m.OsmatContextSidebar })));
 const CommandPaletteModal = lazy(() => preloadCommandPalette().then((m) => ({ default: m.CommandPaletteModal })));
 const CheckpointsModal = lazy(() => preloadCommandPalette().then((m) => ({ default: m.CheckpointsModal })));
@@ -137,10 +134,20 @@ export function App() {
     prefsRef,
   });
   const remoteDesktop = useRemoteDesktopStore();
-  const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, {
-    magpieEnabled: magpiePlugin.config.enabled, dovetEnabled: dovetPlugin.config.enabled,
-  });
-  useDisabledPluginStageReset({ primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin });
+  const msg = getMessages(prefs.locale);
+  const pluginRegistry = useMemo(
+    () =>
+      createBuiltinHostPluginRegistry({
+        connectionMode: store.connectionMode,
+        store,
+        magpiePlugin,
+        dovetPlugin,
+        messages: msg,
+      }),
+    [store, magpiePlugin, dovetPlugin, msg],
+  );
+  const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, pluginRegistry);
+  useDisabledPluginStageReset({ primaryStage, setPrimaryStage, stageTrail, registry: pluginRegistry });
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia(MOBILE_LAYOUT_QUERY).matches,
@@ -154,8 +161,13 @@ export function App() {
   const [composerFolded, setComposerFolded] = useState<boolean>(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [settingsWarmed, setSettingsWarmed] = useState<boolean>(isSettingsChunkReady);
-  const [dovetStageMounted, setDovetStageMounted] = useState<boolean>(() => initialStage.stage === 'dovet');
-  const [magpieStageMounted, setMagpieStageMounted] = useState<boolean>(() => initialStage.stage === 'magpie');
+  const [mountedPluginStages, setMountedPluginStages] = useState<string[]>(() =>
+    initialStage.stage !== 'local' ? [initialStage.stage] : [],
+  );
+  const markPluginStageMounted = useCallback((stageId: PrimaryStageId) => {
+    if (stageId === 'local') return;
+    setMountedPluginStages((prev) => (prev.includes(stageId) ? prev : [...prev, stageId]));
+  }, []);
   const lastScrollTopRef = useRef<number>(0);
   const headerLatchRef = useRef(createHysteresisLatch(12, 4, false));
 
@@ -184,11 +196,11 @@ export function App() {
 
   useEffect(() => {
     return scheduleIdlePreloads({
-      magpieEnabled: magpiePlugin.config.enabled,
+      magpieEnabled: pluginRegistry.isPluginEnabled('magpie'),
       includeMobilePanels: isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile),
       onSettingsWarmed: () => setSettingsWarmed(true),
     });
-  }, [isMobile, magpiePlugin.config.enabled, store.connectionMode, store.hostCapabilities.platform]);
+  }, [isMobile, pluginRegistry, store.connectionMode, store.hostCapabilities.platform]);
 
   useEffect(() => {
     if (store.settingsOpen && !settingsWarmed) setSettingsWarmed(true);
@@ -202,9 +214,8 @@ export function App() {
   }, [agentHub, magpiePlugin.sheetOpen, magpiePlugin.setSheetOpen, store.setSettingsOpen]);
 
   useEffect(() => {
-    if (primaryStage === 'dovet') setDovetStageMounted(true);
-    if (primaryStage === 'magpie') setMagpieStageMounted(true);
-  }, [primaryStage]);
+    markPluginStageMounted(primaryStage);
+  }, [primaryStage, markPluginStageMounted]);
 
   useEffect(() => {
     writePersistedStageState({
@@ -220,6 +231,7 @@ export function App() {
       locale: prefs.locale,
       settingsOpen: store.settingsOpen,
       primaryStage: effectivePrimaryStage,
+      stageTitle: pluginRegistry.resolveStageDocumentTitle(effectivePrimaryStage, prefs.locale),
       remoteSessionTitle: agentHub.activeSession?.title,
       localSessionTitle: store.activeSession?.title,
       connectionMode: store.connectionMode,
@@ -251,15 +263,14 @@ export function App() {
         stageTrail.current = stageTrail.current.filter(entry => entry.stage !== nextStage);
         stageTrail.current.push({ stage: primaryStage, plugin: store.settingsOpen ? nextStage : undefined });
       }
-      if (nextStage === 'dovet') setDovetStageMounted(true);
-      if (nextStage === 'magpie') setMagpieStageMounted(true);
+      markPluginStageMounted(nextStage);
       setPrimaryStage(nextStage);
       if (opts?.clearRemote && nextStage === 'local') {
         agentHub.clearRemoteTarget();
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, remoteDesktop.dismissAllOverlays, store, primaryStage],
+    [agentHub, isMobile, markPluginStageMounted, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(
@@ -478,9 +489,12 @@ export function App() {
   );
 
   const rightDocked = store.rightSidebarOpen && !isMobile && !isCompactOverlay;
-  const showDovetStage = !showRemoteSession && effectivePrimaryStage === 'dovet';
-  const showMagpieStage = !showRemoteSession && effectivePrimaryStage === 'magpie';
-  const isLocalStageVisible = !showRemoteSession && !showDovetStage && !showMagpieStage && !store.settingsOpen;
+  const enabledStagePlugins = pluginRegistry.resolveSlots('stage');
+  const activePluginStage =
+    !showRemoteSession && effectivePrimaryStage !== 'local'
+      ? enabledStagePlugins.find((plugin) => plugin.id === effectivePrimaryStage)
+      : undefined;
+  const isLocalStageVisible = !showRemoteSession && !activePluginStage && !store.settingsOpen;
   const handleBringDovetToChat = useCallback((label: string, text: string) => {
     store.addQuote(label, text);
     switchPrimaryStage('local', { clearRemote: true });
@@ -529,9 +543,8 @@ export function App() {
     return () => window.removeEventListener('osmat:android-resumed', onAndroidResumed);
   }, []);
 
-  const msg = getMessages(prefs.locale);
-
   return (
+    <HostPluginRegistryContext.Provider value={pluginRegistry}>
     <I18nProvider locale={prefs.locale} setLocale={setLocale}>
       <a href="#osmat-main-content" className="skip-link visually-hidden">
         {prefs.locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
@@ -543,7 +556,7 @@ export function App() {
         data-embed={isArtifactEmbed ? 'artifact' : undefined}
         data-right-docked={rightDocked ? 'true' : undefined}
         data-settings-open={store.settingsOpen ? 'true' : undefined}
-        data-stage={showRemoteSession ? 'agenthub' : showMagpieStage ? 'magpie' : showDovetStage ? 'dovet' : 'local'}
+        data-stage={showRemoteSession ? 'agenthub' : activePluginStage ? activePluginStage.id : 'local'}
         inert={(store.settingsOpen || Boolean(remoteDesktop.activeDesktopTarget)) || undefined}
         aria-hidden={remoteDesktop.activeDesktopTarget ? true : undefined}
       >
@@ -567,6 +580,7 @@ export function App() {
             agentHub={agentHub}
             magpiePlugin={magpiePlugin}
             dovetPlugin={dovetPlugin}
+            pluginRegistry={pluginRegistry}
             primaryStage={effectivePrimaryStage}
             onSwitchStage={switchPrimaryStage}
             onOpenRemoteSession={openRemoteSessionWithTransition}
@@ -602,44 +616,22 @@ export function App() {
                 </div>
               ) : null}
 
-              {dovetStageMounted && dovetPlugin.config.enabled ? (
-                <div
-                  className={`osmat-stage-pane${showDovetStage ? '' : ' is-cached-hidden'}`}
-                  aria-hidden={!showDovetStage ? true : undefined}
-                  inert={!showDovetStage || undefined}
-                >
-                  <LazyStageSlot scope="dovet-stage" locale={prefs.locale} loadingLabel={msg.lazyLoadingDovet} onDismiss={() => { backStage(); }}>
-                    <DovetStage
-                      key={dovetPlugin.serviceRevision}
-                      store={store}
-                      dovetPlugin={dovetPlugin}
-                      isMobile={isMobile}
-                      onOpenSettings={() => store.setSettingsOpen(true)}
-                      onBringToChat={handleBringDovetToChat}
-                    />
-                  </LazyStageSlot>
-                </div>
-              ) : null}
-
-              {magpieStageMounted && magpiePlugin.config.enabled ? (
-                <div
-                  className={`osmat-stage-pane${showMagpieStage ? '' : ' is-cached-hidden'}`}
-                  aria-hidden={!showMagpieStage ? true : undefined}
-                  inert={!showMagpieStage || undefined}
-                >
-                  <LazyStageSlot scope="magpie-stage" locale={prefs.locale} loadingLabel={msg.lazyLoadingMagpie} onDismiss={() => { backStage(); }}>
-                    <MagpieStage
-                      store={store} magpiePlugin={magpiePlugin} visible={showMagpieStage}
-                      onBackToChat={backStage} onScroll={handleChatScroll}
-                    />
-                  </LazyStageSlot>
-                </div>
-              ) : null}
+              <HostPluginStages
+                plugins={enabledStagePlugins}
+                mountedStageIds={mountedPluginStages}
+                activeStageId={activePluginStage?.id}
+                locale={prefs.locale}
+                isMobile={isMobile}
+                onBackToChat={backStage}
+                onOpenSettings={() => store.setSettingsOpen(true)}
+                onBringToChat={handleBringDovetToChat}
+                onScroll={handleChatScroll}
+              />
 
               <div
-                className={`osmat-stage-pane${!showRemoteSession && !showDovetStage && !showMagpieStage ? '' : ' is-cached-hidden'}`}
-                aria-hidden={showRemoteSession || showDovetStage || showMagpieStage ? true : undefined}
-                inert={(showRemoteSession || showDovetStage || showMagpieStage) || undefined}
+                className={`osmat-stage-pane${!showRemoteSession && !activePluginStage ? '' : ' is-cached-hidden'}`}
+                aria-hidden={showRemoteSession || Boolean(activePluginStage) ? true : undefined}
+                inert={(showRemoteSession || Boolean(activePluginStage)) || undefined}
               >
                 <div className="remote-session-view">
                   <div className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={handleChatScroll}>
@@ -758,8 +750,10 @@ export function App() {
             agentHub={agentHub}
             magpiePlugin={magpiePlugin}
             dovetPlugin={dovetPlugin}
+            pluginRegistry={pluginRegistry}
             remoteDesktop={remoteDesktop}
             onOpenDovetStage={() => switchPrimaryStage('dovet')}
+            onOpenPluginStage={(stageId) => switchPrimaryStage(stageId)}
             onOpenLocalSession={openLocalSessionWithTransition}
             onOpenShortcuts={() => setShortcutsModalOpen(true)}
             isMobile={isMobile}
@@ -792,5 +786,6 @@ export function App() {
       />
       <ProductToastViewport store={store} />
     </I18nProvider>
+    </HostPluginRegistryContext.Provider>
   );
 }

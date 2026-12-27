@@ -729,9 +729,11 @@ describe('v2.7.9 Sidebar Dedup, Live Codex Running State, Single-Layer Composer 
     expect(storeSrc).toContain('dashboardAbortRef');
     expect(storeSrc).toContain('quotasGenRef');
     expect(storeSrc).toContain('statuslineAbortRef');
-    const appSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('magpieStageMounted && magpiePlugin.config.enabled');
-    expect(appSrc).toContain('visible={showMagpieStage}');
+    const stagesSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/plugins/HostPluginStages.tsx'), 'utf8');
+    expect(stagesSrc).toContain('!mountedStageIds.includes(plugin.id)');
+    expect(stagesSrc).toContain('visible: isVisible');
+    const adapterSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/plugins/builtinAdapters.tsx'), 'utf8');
+    expect(adapterSrc).toContain('visible={visible}');
     const telSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/components/MagpieTelemetrySheet.tsx'), 'utf8');
     expect(telSrc).toContain('if (!inline || !config.enabled) return;');
   });
