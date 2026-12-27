@@ -202,9 +202,12 @@ export function normalizeShortcutCombo(raw: unknown): ShortcutKeyToken[] | null 
   return [...orderedMods, primary];
 }
 
-export function sanitizeShortcutKeybindings(raw: unknown): ShortcutKeybindingsMap {
+export function sanitizeShortcutKeybindings(
+  raw: unknown,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutKeybindingsMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const result: Record<string, ShortcutOverride> = {};
+  const parsed: Record<string, ShortcutOverride> = {};
   for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!CUSTOMIZABLE_SHORTCUT_IDS.has(id)) continue;
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
@@ -221,11 +224,45 @@ export function sanitizeShortcutKeybindings(raw: unknown): ShortcutKeybindingsMa
     const binding = normalizedBinding && !isDefaultSingle ? normalizedBinding : undefined;
     const disabled = candidate.enabled === false;
     if (binding && disabled) {
-      result[id] = { binding, enabled: false };
+      parsed[id] = { binding, enabled: false };
     } else if (binding) {
-      result[id] = { binding };
+      parsed[id] = { binding };
     } else if (disabled) {
-      result[id] = { enabled: false };
+      parsed[id] = { enabled: false };
+    }
+  }
+
+  // Pass 1: reserve canonical keys of all enabled entries using default bindings.
+  const usedKeys = new Set<string>();
+  for (const entry of KEYBOARD_SHORTCUTS) {
+    const override = entry.customizable ? parsed[entry.id] : undefined;
+    if (override?.enabled === false || override?.binding) continue;
+    for (const combo of entry.bindings) {
+      usedKeys.add(canonicalConflictKey(combo, platform));
+    }
+  }
+
+  // Pass 2: validate enabled custom bindings in registry order, dropping conflicts cleanly.
+  const result: Record<string, ShortcutOverride> = {};
+  for (const entry of KEYBOARD_SHORTCUTS) {
+    if (!entry.customizable) continue;
+    const override = parsed[entry.id];
+    if (!override) continue;
+    if (override.enabled === false || !override.binding) {
+      result[entry.id] = override;
+      continue;
+    }
+    const key = canonicalConflictKey(override.binding, platform);
+    if (!usedKeys.has(key)) {
+      usedKeys.add(key);
+      result[entry.id] = override;
+      continue;
+    }
+    const defaultKeys = entry.bindings.map((combo) => canonicalConflictKey(combo, platform));
+    if (defaultKeys.some((defaultKey) => usedKeys.has(defaultKey))) {
+      result[entry.id] = { enabled: false };
+    } else {
+      for (const defaultKey of defaultKeys) usedKeys.add(defaultKey);
     }
   }
   return result;
@@ -336,15 +373,14 @@ export function findShortcutConflict(
   return null;
 }
 
-function findResolvedEntryConflict(
+function findCombosConflict(
   entryId: string,
-  candidate: ShortcutKeybindingsMap,
+  combos: readonly (readonly ShortcutKeyToken[])[],
+  current: ShortcutKeybindingsMap,
   platform: ShortcutPlatform,
 ): { conflict: ShortcutConflict; combo: readonly ShortcutKeyToken[] } | null {
-  const resolved = resolveShortcutEntry(entryId, candidate);
-  if (!resolved || !resolved.enabled) return null;
-  for (const combo of resolved.bindings) {
-    const conflict = findShortcutConflict(entryId, combo, candidate, platform);
+  for (const combo of combos) {
+    const conflict = findShortcutConflict(entryId, combo, current, platform);
     if (conflict) return { conflict, combo };
   }
   return null;
@@ -356,18 +392,23 @@ export function setShortcutEnabled(
   keybindings?: ShortcutKeybindingsMap,
   platform: ShortcutPlatform = detectShortcutPlatform(),
 ): ShortcutMutationResult {
-  const current = sanitizeShortcutKeybindings(keybindings);
-  if (!CUSTOMIZABLE_SHORTCUT_IDS.has(entryId)) return { ok: true, keybindings: current };
-  const next = sanitizeShortcutKeybindings({
-    ...current,
-    [entryId]: { ...current[entryId], enabled },
-  });
+  const current = sanitizeShortcutKeybindings(keybindings, platform);
+  const entry = ENTRY_BY_ID.get(entryId);
+  if (!entry || !CUSTOMIZABLE_SHORTCUT_IDS.has(entryId)) return { ok: true, keybindings: current };
   if (enabled) {
-    const hit = findResolvedEntryConflict(entryId, next, platform);
+    const targetCombos = current[entryId]?.binding ? [current[entryId]!.binding!] : entry.bindings;
+    const hit = findCombosConflict(entryId, targetCombos, current, platform);
     if (hit) {
       return { ok: false, keybindings: current, conflict: hit.conflict, combo: hit.combo };
     }
   }
+  const next = sanitizeShortcutKeybindings(
+    {
+      ...current,
+      [entryId]: { ...current[entryId], enabled },
+    },
+    platform,
+  );
   return { ok: true, keybindings: next };
 }
 
@@ -376,15 +417,16 @@ export function resetShortcutEntry(
   keybindings?: ShortcutKeybindingsMap,
   platform: ShortcutPlatform = detectShortcutPlatform(),
 ): ShortcutMutationResult {
-  const current = sanitizeShortcutKeybindings(keybindings);
-  if (!CUSTOMIZABLE_SHORTCUT_IDS.has(entryId)) return { ok: true, keybindings: current };
-  const rest: Record<string, ShortcutOverride> = { ...current };
-  delete rest[entryId];
-  const next = sanitizeShortcutKeybindings(rest);
-  const hit = findResolvedEntryConflict(entryId, next, platform);
+  const current = sanitizeShortcutKeybindings(keybindings, platform);
+  const entry = ENTRY_BY_ID.get(entryId);
+  if (!entry || !CUSTOMIZABLE_SHORTCUT_IDS.has(entryId)) return { ok: true, keybindings: current };
+  const hit = findCombosConflict(entryId, entry.bindings, current, platform);
   if (hit) {
     return { ok: false, keybindings: current, conflict: hit.conflict, combo: hit.combo };
   }
+  const rest: Record<string, ShortcutOverride> = { ...current };
+  delete rest[entryId];
+  const next = sanitizeShortcutKeybindings(rest, platform);
   return { ok: true, keybindings: next };
 }
 

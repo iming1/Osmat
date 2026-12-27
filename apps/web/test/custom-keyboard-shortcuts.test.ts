@@ -12,7 +12,11 @@ import {
   type ShortcutPlatform,
 } from '../src/constants/keyboardShortcuts';
 import { MESSAGES, type OsmatLocale } from '../src/i18n/messages';
-import { readStoredUiPrefs } from '../src/state/uiPreferences';
+import {
+  CURRENT_CHAT_SCHEMA_VER,
+  DEFAULT_UI_PREFS,
+  readStoredUiPrefs,
+} from '../src/state/uiPreferences';
 import { UI_PREFS_STORAGE_KEY } from '../src/utils/useDocumentMetadata';
 import {
   RECORDING_SHORTCUT_SELECTOR,
@@ -25,6 +29,7 @@ import {
   CUSTOMIZABLE_SHORTCUT_IDS,
   eventToShortcutCombo,
   findShortcutConflict,
+  getShortcutKeybindingsSnapshot,
   matchesShortcutCombo,
   resetShortcutEntry,
   resolveShortcutEntries,
@@ -363,6 +368,104 @@ describe('uiPreferences keybindings persistence', () => {
     const nonMacCtx = makeContext();
     expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }), nonMacCtx, null)).toBe('toggle-command-palette');
     expect(resolveGlobalShortcutAction(makeKeyEvent({ key: 'k', code: 'KeyK', metaKey: true }), nonMacCtx, null)).toBe('toggle-command-palette');
+  });
+
+  it('hydrates keybindings alongside #1211 leaf sanitization, resolves stored same-key conflicts, and resets defaults on corruption or reset', () => {
+    const storage = new Map<string, string>();
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => storage.set(k, v),
+        removeItem: (k: string) => storage.delete(k),
+      },
+    };
+    vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows NT 10.0' });
+
+    // 1. Corrupted chat/notification leaves + mixed valid/corrupted keybindings + same-key conflicts
+    storage.set(
+      UI_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        chat: {
+          chatSchemaVer: CURRENT_CHAT_SCHEMA_VER,
+          runningSend: 'steer',
+          showToolActivity: 'corrupt-bool',
+          zoomPct: 'bad-zoom',
+          extraChatKey: 'drop-me',
+        },
+        notifications: {
+          notifyReplies: 'yes',
+          ntfyServer: 12345,
+          haptics: false,
+        },
+        keybindings: {
+          'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] },
+          'panel-left-sidebar': { binding: ['Mod', 'Shift', 'P'] }, // collides with cmdk-toggle -> falls back to default Mod+B
+          'panel-right-sidebar': { binding: ['Mod', 'B'] }, // collides with panel-left-sidebar's default -> falls back to default Mod+I
+          'chat-find': { binding: ['A'], enabled: 'nope' }, // invalid bare key + bad enabled -> dropped
+          'nav-open-dovet': 'corrupt-entry',
+        },
+      }),
+    );
+
+    const hydrated = readStoredUiPrefs();
+    // #1211 leaf sanitization preserved
+    expect(hydrated.chat.runningSend).toBe('steer');
+    expect(hydrated.chat.showToolActivity).toBe(DEFAULT_UI_PREFS.chat.showToolActivity);
+    expect(hydrated.chat.zoomPct).toBe(DEFAULT_UI_PREFS.chat.zoomPct);
+    expect('extraChatKey' in hydrated.chat).toBe(false);
+    expect(hydrated.notifications.ntfyServer).toBe(DEFAULT_UI_PREFS.notifications.ntfyServer);
+    expect(hydrated.notifications.haptics).toBe(false);
+    // Conflicting and corrupted keybindings cleaned deterministically
+    expect(hydrated.keybindings).toEqual({
+      'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] },
+    });
+    expect(getShortcutKeybindingsSnapshot()).toEqual({
+      'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] },
+    });
+
+    // 2. Chain conflict where colliding entry's own default is already taken -> disabled so zero duplicate active bindings exist
+    const chainSanitized = sanitizeShortcutKeybindings(
+      {
+        'nav-sidebar-search': { binding: ['Mod', 'B'] },
+        'panel-left-sidebar': { binding: ['Mod', 'K'] }, // collides with cmdk-toggle default Mod+K; own default Mod+B is taken by nav-sidebar-search
+      },
+      'other',
+    );
+    expect(chainSanitized).toEqual({
+      'nav-sidebar-search': { binding: ['Mod', 'B'] },
+      'panel-left-sidebar': { enabled: false },
+    });
+
+    // 3. Valid swap and disabled-owner reassignment are preserved intact on hydration
+    storage.set(
+      UI_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        keybindings: {
+          'panel-left-sidebar': { binding: ['Mod', 'Shift', 'L'] },
+          'panel-right-sidebar': { binding: ['Mod', 'B'] },
+        },
+      }),
+    );
+    const swapped = readStoredUiPrefs();
+    expect(swapped.keybindings).toEqual({
+      'panel-left-sidebar': { binding: ['Mod', 'Shift', 'L'] },
+      'panel-right-sidebar': { binding: ['Mod', 'B'] },
+    });
+
+    // 4. Resetting to defaults (empty keybindings) or corrupted root JSON restores defaults & clears snapshot
+    storage.set(UI_PREFS_STORAGE_KEY, JSON.stringify({ keybindings: {} }));
+    const resetPrefs = readStoredUiPrefs();
+    expect(resetPrefs.keybindings).toEqual({});
+    expect(getShortcutKeybindingsSnapshot()).toEqual({});
+    expect(resolveShortcutEntry('cmdk-toggle', resetPrefs.keybindings)?.bindings).toEqual([['Mod', 'K']]);
+
+    // Populate snapshot again, then corrupt root storage JSON -> readFallbackUiPrefs resets snapshot to {}
+    storage.set(UI_PREFS_STORAGE_KEY, JSON.stringify({ keybindings: { 'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] } } }));
+    expect(readStoredUiPrefs().keybindings).toEqual({ 'cmdk-toggle': { binding: ['Mod', 'Shift', 'P'] } });
+    storage.set(UI_PREFS_STORAGE_KEY, '{not-valid-json');
+    const fallback = readStoredUiPrefs();
+    expect(fallback.keybindings).toEqual({});
+    expect(getShortcutKeybindingsSnapshot()).toEqual({});
   });
 });
 
