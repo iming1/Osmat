@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { BrowserContext, Dialog, Page } from 'playwright-core';
+import { readControlElementValue } from './control-browser-readback.js';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { createProtectedDataDirContext, isProtectedDataPath } from './workspace-jail.js';
 import { hasForbiddenPathSegment, hasInvalidPathChars, isAbsoluteWorkspacePath, isProtectedSystemPath, isSensitivePreviewFile } from './workspace-path-guard.js';
@@ -673,7 +674,7 @@ export class ControlBrowser {
           await target.fill(value);
           actionDispatched = true;
           if (input.codePoints !== undefined) {
-            const actual = await target.evaluate(element => 'value' in element ? element.value : element.textContent);
+            const actual = await target.evaluate(readControlElementValue);
             exactMatch = actual === value;
           }
         } else {

@@ -3,6 +3,7 @@ import type {
   ModelDescriptor,
   OsmatDiyProfile,
   RunStreamSseEvent,
+  SessionTreeEntry,
   WireStreamFn,
   WireToolCall,
   WireTurnRequest,
@@ -16,7 +17,7 @@ import {
   routeTaskAndModel,
   runAdaptiveAgentLoop,
 } from '../src/index.js';
-import { canCommitStagedCompaction, prepareCheckpoint } from '../src/agent-context.js';
+import { canCommitStagedCompaction, commitStagedCompaction, prepareCheckpoint } from '../src/agent-context.js';
 import { seedPriorMessages } from '../src/agent-loop-helpers.js';
 
 /**
@@ -435,6 +436,183 @@ describe('@osmat/harness — fold_outputs prefix stability and warm prompt cache
       constraints: [],
     });
     expect(staged.compaction.foldOnly).toBe(true);
+    expect(staged.edits).toHaveLength(0);
+    expect(canCommitStagedCompaction(staged)).toBe(false);
+  });
+
+  it('preserves structured pc_control metadata across live fold_outputs and cold reload without breaking prefix stability', () => {
+    const verbosePcPayload = JSON.stringify({
+      ok: true,
+      code: 'COMMAND_OUTCOME_UNKNOWN',
+      data: {
+        runnerId: 'pc-win-01',
+        hubSessionId: 'hub-sess-42',
+        cursor: 88,
+        commandId: 'cmd-indet-42',
+        status: 'indeterminate',
+        state: 'running',
+        has_more: true,
+        reset: true,
+        local: true,
+        replies: [{ seq: 88, role: 'assistant', text: 'VERBOSE_PC_LOG '.repeat(120) }],
+      },
+    });
+    const entries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, kind: 'user', content: 'Delegate build to PC', timestamp: '2026-12-26T00:00:00.000Z', harnessMode: 'pi-sovereign' },
+      {
+        id: 'a1',
+        parentId: 'u1',
+        kind: 'assistant',
+        content: 'Reading PC session',
+        toolCalls: [makeCall('call_pc_1', 'pc_control', { action: 'read_session', runnerId: 'pc-win-01', hubSessionId: 'hub-sess-42' })],
+        timestamp: '2026-12-26T00:00:01.000Z',
+        harnessMode: 'pi-sovereign',
+      },
+      { id: 'tr1', parentId: 'a1', kind: 'tool_result', toolCallId: 'call_pc_1', toolName: 'pc_control', content: verbosePcPayload, timestamp: '2026-12-26T00:00:02.000Z', harnessMode: 'pi-sovereign' },
+      {
+        id: 'a2',
+        parentId: 'tr1',
+        kind: 'assistant',
+        content: 'Folding verbose output',
+        toolCalls: [makeCall('call_cp_1', 'context_checkpoint', { action: 'fold_outputs', summary: 'Fold PC output', keepRecentTurns: 1 })],
+        timestamp: '2026-12-26T00:00:03.000Z',
+        harnessMode: 'pi-sovereign',
+      },
+      { id: 'tr2', parentId: 'a2', kind: 'tool_result', toolCallId: 'call_cp_1', toolName: 'context_checkpoint', content: '{"queued":true}', timestamp: '2026-12-26T00:00:04.000Z', harnessMode: 'pi-sovereign' },
+    ];
+    let leaf = 'tr2';
+    const liveMessages = seedPriorMessages(entries, leaf);
+
+    const staged = prepareCheckpoint({
+      request: { trigger: 'model-self-checkpoint', summary: 'Fold PC output', goal: 'Delegate build to PC', foldOnly: true, keepRecentTurns: 1 },
+      entries,
+      leaf,
+      messages: liveMessages,
+      system: ['sys'],
+      protocol: 'anthropic-messages',
+      currentPromptId: 'u1',
+      currentPrompt: 'Delegate build to PC',
+      readFiles: new Set(),
+      modifiedFiles: [],
+      todos: [],
+      constraints: [],
+    });
+    expect(canCommitStagedCompaction(staged)).toBe(true);
+    expect(staged.compaction.foldOnly).toBe(true);
+    expect(staged.compaction.tokensAfter).toBeLessThan(staged.compaction.tokensBefore);
+
+    let seq = 0;
+    const committed = commitStagedCompaction({
+      staged,
+      sessionId: 'sess-pc-fold',
+      messages: liveMessages,
+      appendEntry: (partial) => {
+        const entry: SessionTreeEntry = { ...partial, id: `fold-${++seq}`, parentId: leaf, timestamp: '2026-12-26T00:00:05.000Z', harnessMode: 'pi-sovereign' };
+        entries.push(entry);
+        leaf = entry.id;
+        return entry;
+      },
+      onCommitted: () => {},
+    });
+    expect(committed?.foldOnly).toBe(true);
+
+    // Prefix stability: msg[0] remains original user prompt with no hoisted summary
+    expect(liveMessages[0]).toEqual({ role: 'user', content: 'Delegate build to PC' });
+    expect(liveMessages.some((m) => m.role === 'user' && m.content.startsWith('[Context Checkpoint Summary]'))).toBe(false);
+
+    // Live folded pc_control retains structured continuity metadata and drops verbose replies
+    const liveFolded = liveMessages.find((m) => m.role === 'tool_result' && m.toolCallId === 'call_pc_1')?.content ?? '';
+    expect(liveFolded.startsWith('[Folded pc_control: ')).toBe(true);
+    expect(liveFolded).not.toContain('VERBOSE_PC_LOG');
+    const parsedMeta = JSON.parse(liveFolded.slice('[Folded pc_control: '.length, -1)) as Record<string, unknown>;
+    expect(parsedMeta).toEqual({
+      runnerId: 'pc-win-01',
+      hubSessionId: 'hub-sess-42',
+      cursor: 88,
+      commandId: 'cmd-indet-42',
+      status: 'indeterminate',
+      state: 'running',
+      code: 'COMMAND_OUTCOME_UNKNOWN',
+      has_more: true,
+      reset: true,
+      local: true,
+    });
+
+    // Cold reload matches live post-fold messages verbatim and preserves structured pc_control metadata
+    const reloaded = seedPriorMessages(entries, leaf);
+    expect(reloaded).toEqual(liveMessages);
+
+    // Second fold_outputs is idempotent (already-folded pc_control is not re-folded)
+    const stagedAgain = prepareCheckpoint({
+      request: { trigger: 'model-self-checkpoint', summary: 'Repeat fold', goal: 'Delegate build to PC', foldOnly: true, keepRecentTurns: 1 },
+      entries,
+      leaf,
+      messages: liveMessages,
+      system: ['sys'],
+      protocol: 'anthropic-messages',
+      currentPromptId: 'u1',
+      currentPrompt: 'Delegate build to PC',
+      readFiles: new Set(),
+      modifiedFiles: [],
+      todos: [],
+      constraints: [],
+    });
+    expect(stagedAgain.edits).toHaveLength(0);
+    expect(canCommitStagedCompaction(stagedAgain)).toBe(false);
+  });
+
+  it('skips folding pc_control when structured placeholder is not shorter than raw content and no images are removed', () => {
+    const tightPcPayload = JSON.stringify({
+      runnerId: 'pc-runner-with-long-identifier-00000000000000000000000000000000',
+      hubSessionId: 'hub-session-with-long-identifier-00000000000000000000000000000000',
+      cursor: 12,
+      commandId: 'cmd-with-long-identifier-00000000000000000000000000000000',
+      status: 'indeterminate',
+      state: 'running',
+      code: 'COMMAND_OUTCOME_UNKNOWN',
+      has_more: true,
+      local: true,
+    });
+    expect(tightPcPayload.length).toBeGreaterThan(240);
+
+    const entries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, kind: 'user', content: 'Check PC', timestamp: '2026-12-26T00:00:00.000Z', harnessMode: 'pi-sovereign' },
+      {
+        id: 'a1',
+        parentId: 'u1',
+        kind: 'assistant',
+        content: 'Checking',
+        toolCalls: [makeCall('call_pc_tight', 'pc_control', { action: 'read_session' })],
+        timestamp: '2026-12-26T00:00:01.000Z',
+        harnessMode: 'pi-sovereign',
+      },
+      { id: 'tr1', parentId: 'a1', kind: 'tool_result', toolCallId: 'call_pc_tight', toolName: 'pc_control', content: tightPcPayload, timestamp: '2026-12-26T00:00:02.000Z', harnessMode: 'pi-sovereign' },
+      {
+        id: 'a2',
+        parentId: 'tr1',
+        kind: 'assistant',
+        content: 'Try fold',
+        toolCalls: [makeCall('call_cp_tight', 'context_checkpoint', { action: 'fold_outputs', summary: 'Try fold', keepRecentTurns: 1 })],
+        timestamp: '2026-12-26T00:00:03.000Z',
+        harnessMode: 'pi-sovereign',
+      },
+      { id: 'tr2', parentId: 'a2', kind: 'tool_result', toolCallId: 'call_cp_tight', toolName: 'context_checkpoint', content: '{"queued":true}', timestamp: '2026-12-26T00:00:04.000Z', harnessMode: 'pi-sovereign' },
+    ];
+    const messages = seedPriorMessages(entries, 'tr2');
+    const staged = prepareCheckpoint({
+      request: { trigger: 'model-self-checkpoint', summary: 'Try fold', goal: 'Check PC', foldOnly: true, keepRecentTurns: 1 },
+      entries,
+      leaf: 'tr2',
+      messages,
+      system: ['sys'],
+      protocol: 'anthropic-messages',
+      currentPromptId: 'u1',
+      currentPrompt: 'Check PC',
+      readFiles: new Set(),
+      modifiedFiles: [],
+      todos: [],
+      constraints: [],
+    });
     expect(staged.edits).toHaveLength(0);
     expect(canCommitStagedCompaction(staged)).toBe(false);
   });
