@@ -3,7 +3,7 @@
  * Extracted from `SettingsBackupCard.tsx` to keep every module focused and well under the 800-line ceiling.
  * Author: Tanner
  */
-import { parseContextPolicy } from '@osmat/protocol';
+import { isPlainRecord, parseContextPolicy, REDACTED_SECRET_PLACEHOLDER, type ConfigRestoreMode as RestoreMode } from '@osmat/protocol';
 import { validateNtfyServerUrl } from '../state/notificationValidation';
 import {
   DEFAULT_UI_PREFS,
@@ -22,8 +22,6 @@ import {
 } from '../state/uiPreferences';
 import { ACCENT_PALETTES, isValidExternalMediaUrl } from '../state/uiPrefsAppearance';
 
-export const REDACTED_SECRET_PLACEHOLDER = '[REDACTED]';
-export type RestoreMode = 'merge' | 'replace';
 
 const SENSITIVE_KEY_RE =
   /(?:key|token|secret|pass|pwd|auth|cookie|cred|bearer|private|signature|cert|dsn|connection_string|(?:^|[-_])sig(?:$|[-_]))/i;
@@ -39,10 +37,6 @@ const VALID_MOTION_SPEEDS = new Set<MotionSpeedKind>(['paused', 'calm', 'vivid']
 const VALID_STRENGTHS = new Set<BackdropStrengthKind>(['faint', 'medium', 'strong']);
 const VALID_WRAP_CODE = new Set<OsmatChatUiPrefs['wrapCode']>(['auto', 'always', 'never']);
 const VALID_ZOOM_PCT = new Set<OsmatChatUiPrefs['zoomPct']>([90, 100, 110]);
-
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 function hasRedactedPlaceholder(value: string): boolean {
   return value.includes(REDACTED_SECRET_PLACEHOLDER) || ENCODED_REDACTED_RE.test(value);
