@@ -84,6 +84,7 @@
 - 修复本地 `osmat-runner` 并发自动绑定、手动绑定登出竞态与状态探测陈旧标记问题：解耦 `KeyedSerialQueue` 合并请求的调用方存活判定，避免失效登录连坐中止当前登录或手动绑定；为 `POST /v1/desktop/osmat-runner/auto-bind` 补齐 `loginGeneration` 代次围栏并在登出后返回 409 `LOGIN_SUPERSEDED`；移除 `AgentHubRunnerSidecarManager` 的可变 `portOccupiedByOther`/`runnerStarting` 实例字段改从实时状态快照读取；登录流程复用 `resolveAutoBindPreflightFailure` 预检，宿主托管 Runner 未启动时跳过 9 秒等待。
 - 修复 JSON 回退持久化写入器（`ProductStoreAsyncWriter`）在瞬时写盘失败后丢失后台重试以及遇到 `ENOENT` 后不再重建目录的问题：后台写入失败改为按有界指数退避自动重试并节流告警，遇到 `ENOENT` 时重置 `dirsEnsured` 以自动重建 `sessions/`、`checkpoints/` 目录，同时保持显式 `flush()` 的 Fail Fast 语义。
 - Windows 桌面端非聚焦显示主窗口时，将 Tauri `show()` 与 `maximize()` 改为仅在 `activate_focus` 为 `true` 时触发，改由 `SW_SHOWNA` 无焦点显示并区分隐藏期临时尺寸与已显示后的延迟最大化状态，在用户聚焦、拖动、调整大小或切换最大化时消费延迟标记以正常持久化窗口位置，避免后台自检抢占前台焦点或丢失手动调整后的窗口几何。
+- 修复 Windows 桌面端关闭到托盘释放挂起期间点击系统通知时，已有窗口被取消释放并重新显示但通知跳转脚本被跳过的问题：`open_or_focus_main_window_with_seq` 改为先执行 `window_lifecycle::on_open_or_focus_existing` 清除 `pending_release_generation`，并仅在其返回 `ExistingWindowAction::RevealNow` 时立即执行 `win.eval(&script)` 消费待跳转目标（`Cloaked` 窗口仍返回 `MergedIntoPendingReveal` 交由首次挂载消费），补充 `WindowRevealMachine` 状态转移单测。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 同步解析 URL `?lang=en|zh` 语言参数：在 `readQueryLocale()`、`readStoredLocale()` 与 `readStoredUiPrefs()` 中优先读取当前地址栏语言标记（零渲染期写盘），使工作台与平台网关页面（`/`、`/verify-email`、`/reset-password`）首帧即按目标语言渲染并仅预加载对应语言包；跨标签页 `storage` 同步及登出/会话过期回读语言时传入 `{ includeQuery: false }` 避免旧地址参数覆盖用户已保存的语言选择。
 - Codex 桌面预览及嵌套运行中子代理超时判定改用单时钟规则（同 Runner 工作站最新活动差值 + 客户端连续观测 30 分钟，并持久化已过期状态直至自身活动推进），消除工作站与浏览器时钟偏斜导致的活会话/子代理误退或失效滞留问题。
@@ -324,7 +325,6 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
-- 修复 Windows 桌面端关闭到托盘释放挂起期间点击系统通知时，已有窗口被取消释放并重新显示但通知跳转脚本被跳过的问题：`open_or_focus_main_window_with_seq` 改为先执行 `window_lifecycle::on_open_or_focus_existing` 清除 `pending_release_generation`，并仅在其返回 `ExistingWindowAction::RevealNow` 时立即执行 `win.eval(&script)` 消费待跳转目标（`Cloaked` 窗口仍返回 `MergedIntoPendingReveal` 交由首次挂载消费），补充 `WindowRevealMachine` 状态转移单测。
 
 ## [2.11.7] - 2026-12-26
 
