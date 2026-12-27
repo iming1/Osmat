@@ -199,7 +199,7 @@ export function MagpieStage({
   useEffect(() => {
     if (!visible || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (isEditableShortcutTarget(e.target)) return;
       if (typeof document !== 'undefined' && isEditableShortcutTarget(document.activeElement)) return;
       if (hasActiveOverlayBack()) return;
