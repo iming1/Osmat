@@ -104,6 +104,7 @@
 - 为 `RepoArbiter` 的资源锁（`acquireResourceLock`）和写入租约（`acquireLease`）获取流程加上 SQLite `BEGIN IMMEDIATE` 事务序列化，防止多进程共享 `osmat-collab.db` 并发竞态时互相覆盖有效锁或写入重叠租约。
 - 修复 `.Osmat` 技能与诊断边界问题：技能 frontmatter 改为按严格 `---` 分隔行解析（正确处理空 frontmatter 与正文分隔线、`----` 行、BOM/CRLF 及未闭合分隔符）；同步/异步技能扫描统一忽略大小写剥离 `.md` 后缀，避免 `.MD`/`.Md` 文件生成 `-md` ID 并在编辑时重复落盘；`config.json` 校验与写回仅刷新配置诊断，保留 `MEMORY_PATH_NOT_FILE` 等记忆告警。
 - Windows 桌面退出时在 UI 线程仅原子标记单实例 IPC 停止响应 `OSMAT_ACK`，将回环唤醒与 `accept_thread.join()` 移至后台清理线程执行，避免退出路径阻塞 Win32 UI 线程，同时保留 IPC `QUIT` 释放端口后不误探测重绑端口的保护。
+- 快捷键弹窗支持自定义快捷键录制、单项启用/停用开关、按键冲突实时提示、单项重置与全部恢复默认；全局快捷键守卫、模型与思考强度按钮（`ComposerModelControl`）及设置页快捷键入口同步按自定义映射动态解析，录制期间暂停全局快捷键并支持按 `Esc` 取消录制而不关闭弹窗。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - Android 远端审批通知 ID、去重键、取消墓碑与 `RemoteWorkMonitor` 跟踪改为按 `(sessionKey, turnId, approvalId)` 作用域隔离，并在通知 extras 中写入审批与轮次元数据；收到 `cancel_approval` 时增加轮次围栏、兼容无会话/无轮次旧载荷的单会话精准撤回与多会话快照对账，并在取消后触发权威状态刷新以防排队审批遗漏，同时修复轮询回写复制状态时丢弃 `turnId` 的问题。
 - 原生工具审批提交改为按网关作用域代次（gatewayScopeSeqRef）防串台，不再因其他会话启动、重连或删除推进 runEpochRef 而遗漏提交锁释放；请求失败或遇到 200/404/409 及会话删除时均可正常收敛并支持立即手动重试，切换网关时仍丢弃旧网关迟到响应。
