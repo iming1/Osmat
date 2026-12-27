@@ -53,8 +53,10 @@ import {
   settleAbortedToolCall,
 } from './agent-loop-tool-surface.js';
 import {
+  buildRunErrorSseEvent,
   buildToolEndSseEvent,
   consumePrefetchedToolEntry,
+  createEntryIdAllocator,
   drainPrefetchedBatch,
   evaluatePostTurnCompletionGuards,
   evaluateRepeatCallStep,
@@ -62,6 +64,7 @@ import {
   handlePostToolApprovalPause,
   planConcurrentReadonlyPrefetch,
   recordAssistantTurn,
+  recordInterruptedAssistantTurn,
   skipRemainingBatchToolCalls,
   type PostTurnGuardState,
   type PrefetchedToolMap,
@@ -107,26 +110,12 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
   let todos: TodoChecklistItem[] = resolveBranchTodos(options.priorEntries ?? [], options.activeLeafId, options.initialTodos);
   const checkpoints: FileCheckpointRecord[] = [];
-  let checkpointSeq = 0;
-
   const entries: SessionTreeEntry[] = [...(options.priorEntries ?? [])];
-  const usedEntryIds = new Set(entries.map((e) => e.id));
   let lastEntryId: string | null = resolveEffectiveLeafId(entries, options.activeLeafId);
-  let seq = 0;
   loopEntryRunSeq += 1;
   const rawRunTag = options.runId ? options.runId.replace(/[^a-zA-Z0-9]/g, '').slice(-6) : '';
   const runTag = rawRunTag || `r${loopEntryRunSeq.toString(36)}`;
-  const nextCheckpointId = () => `${sessionId}-${runTag}-cp-${String(++checkpointSeq).padStart(2, '0')}`;
-
-  const allocateEntryId = (): string => {
-    let candidateId: string;
-    do {
-      seq += 1;
-      candidateId = `${sessionId}-${runTag}-e${String(seq).padStart(2, '0')}`;
-    } while (usedEntryIds.has(candidateId));
-    usedEntryIds.add(candidateId);
-    return candidateId;
-  };
+  const { allocateEntryId, nextCheckpointId } = createEntryIdAllocator({ sessionId, runTag, entries });
   const appendEntry = (
     partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>,
     reservedId?: string,
@@ -322,7 +311,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     appendEntry({ kind: 'user', title, content, toolStatus: 'blocked' });
     messages.push({ role: 'user', content });
   };
-  const meter = () => contextMeter(activePrompt.systemBlocks, activeTools, messages, activeModel.contextWindow, totalUsage, protocolUsed);
+  const meter = () => contextMeter(activePrompt.systemBlocks, activeTools, messages, activeModel.contextWindow, lastThresholdUsage, protocolUsed);
   const stageCompaction = (request: CheckpointRequest, baselineMessages: WireConversationMessage[] = messages): StagedCheckpoint =>
     prepareCheckpoint({
       request, entries, leaf: lastEntryId, messages: baselineMessages, system: activePrompt.systemBlocks, tools: activeTools, protocol: protocolUsed,
@@ -384,6 +373,12 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     });
   };
 
+  const emitRunError = (turn: number, message: string, extra?: { code?: string; aborted?: boolean }): void => {
+    onLoopEvent?.(buildRunErrorSseEvent({
+      sessionId, turn, message, ...extra, turnsExecuted, totalUsage, lastTurnUsage, hasRecordedUsage: hasUsageMetrics(totalUsage),
+    }));
+  };
+
   const finalizeLiveDag = (outcome: 'completed' | 'failed' | 'aborted', entry?: SessionTreeEntry): void => {
     if (!liveDagNodes) return;
     liveDagNodes = finalizeDagNodes(liveDagNodes, outcome);
@@ -393,7 +388,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
   const finishAborted = (turn: number) => {
     finalizeLiveDag('aborted');
-    onLoopEvent?.({ type: 'run_error', sessionId, turn, message: ABORTED_LOOP_MESSAGE, aborted: true });
+    emitRunError(turn, ABORTED_LOOP_MESSAGE, { aborted: true });
     return buildResult(false, turnsExecuted > 0, ABORTED_LOOP_MESSAGE);
   };
 
@@ -470,8 +465,9 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     }
     if (subagentDepth > 0 && turn > 1 && turn === maxTurns) injectGuardNudge('Final Report Turn', FINAL_REPORT_NUDGE);
     let streamedText = '';
-    const invokeWireTurn = (overrideMessages?: WireConversationMessage[]) =>
-      streamTurn({
+    const invokeWireTurn = (overrideMessages?: WireConversationMessage[]) => {
+      streamedText = '';
+      return streamTurn({
         endpointBase, apiKey, sessionId, model: activeModel, effort: decision.recommendedEffort,
         systemBlocks: activePrompt.systemBlocks, messages: (overrideMessages ?? messages).slice(), tools: wireTools,
         maxOutputTokens: activeModel.maxOutputTokens > 0 ? activeModel.maxOutputTokens : undefined, signal,
@@ -486,6 +482,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
           }
         },
       });
+    };
 
     let turnUsageBaselineEstimated = meter().estimatedTokens;
     let turnRes = await invokeWireTurn();
@@ -496,6 +493,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
         overflowRecoveriesUsed,
         signal,
         onProtocolUsed: (protocol) => { protocolUsed = protocol; },
+        onAttemptUsage: (usage) => { accumulateUsage(totalUsage, usage); },
         stageCompaction,
         invokeWireTurn,
         commitCompaction,
@@ -519,9 +517,8 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
     if (signal?.aborted) return finishAborted(turn);
     if (!turnRes.ok) {
-      if (turnRes.streamInterrupted && streamedText.trim()) {
-        appendEntry({ kind: 'assistant', title: `Turn #${turn} (interrupted)`, content: streamedText, modelId: resolvedModel });
-        messages.push({ role: 'assistant', content: streamedText });
+      if (turnRes.streamInterrupted) {
+        recordInterruptedAssistantTurn({ turn, resolvedModel, streamedText, turnRes, appendEntry, messages });
       }
       if (canResumeInterruptedTurn(turnRes, streamResumesUsed, turn, maxTurns)) {
         streamResumesUsed += 1;
@@ -534,7 +531,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       const errCode = classifyRunError({ message: errMsg });
       const errEntry = appendEntry({ kind: 'assistant', title: `Turn #${turn} Error`, content: errMsg, modelId: resolvedModel, toolStatus: 'failed', isError: true, errorCode: errCode });
       finalizeLiveDag('failed', errEntry);
-      onLoopEvent?.({ type: 'run_error', sessionId, turn, message: errMsg, code: errCode });
+      emitRunError(turn, errMsg, { code: errCode });
       return buildResult(false, turnsExecuted > 1, errMsg);
     }
 
@@ -794,6 +791,6 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
   finalizeLiveDag('failed');
   const maxTurnMsg = `Reached maxTurns (${maxTurns}) before model produced a final response.`;
-  onLoopEvent?.({ type: 'run_error', sessionId, turn: maxTurns, message: maxTurnMsg });
+  emitRunError(maxTurns, maxTurnMsg);
   return buildResult(false, turnsExecuted > 0, maxTurnMsg);
 }
