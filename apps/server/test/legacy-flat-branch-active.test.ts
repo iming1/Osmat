@@ -7,9 +7,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
+import type { PersistentChatSession, SessionTreeEntry, WireTurnRequest, WireTurnResult } from '@osmat/protocol';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { InvalidActiveLeafIdError } from '../src/product-store-helpers.js';
+import { buildSiblingBranchIndex } from '../../web/src/state/productSessionTree.js';
 
 interface SessionResponse {
   ok: boolean;
@@ -359,5 +360,312 @@ describe('Server active-branch reads via projectActiveBranchEntries', () => {
     expect(resetRes.status).toBe(200);
     const resetBody = (await resetRes.json()) as SessionResponse;
     expect(resetBody.session.activeLeafId).toBeUndefined();
+  });
+
+  it('materializes legacy flat parents on Turn 2 edit/regenerate/retry, preserves Turn 1 ALPHA-42, and survives SQLite reload', async () => {
+    const dataDir = makeTempDir('osmat-legacy-fork-t2-data-');
+    const workspaceDir = makeTempDir('osmat-legacy-fork-t2-ws-');
+    const capturedRequests: WireTurnRequest[] = [];
+    const makeStreamOverride = () => async (req: WireTurnRequest): Promise<WireTurnResult> => {
+      capturedRequests.push(req);
+      return {
+        ok: true,
+        protocolUsed: 'anthropic-messages',
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 1,
+        thinking: '',
+        text: `Reply #${capturedRequests.length} acknowledging ALPHA-42`,
+        toolCalls: [],
+        usage: { inputTokens: 40, outputTokens: 12, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      };
+    };
+
+    const srv1 = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir,
+      skipAdbProbe: true,
+      streamTurnOverride: makeStreamOverride(),
+    });
+    activeServers.push(srv1);
+    const { url: url1 } = await srv1.start(0, '127.0.0.1');
+
+    srv1.productStore.createSession({
+      sessionId: 'sess_flat_turn2_fork',
+      title: 'Legacy Flat Turn 2 Fork',
+      entries: [
+        makeEntry('u1', null, 'user', 'Remember secret code ALPHA-42'),
+        makeEntry('a1', null, 'assistant', 'Confirmed, ALPHA-42 is saved.'),
+        makeEntry('u2', null, 'user', 'Old Turn 2 prompt'),
+        makeEntry('a2', null, 'assistant', 'Old Turn 2 reply'),
+      ],
+    });
+
+    // 1. Edit-and-resend Turn 2 (client resolves branchParentId: 'a1')
+    const editRes = await fetch(`${url1}/v1/runs/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_flat_turn2_fork',
+        modelId: 'anthropic/claude-opus-4-6',
+        strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign',
+        disableApprovals: true,
+        prompt: 'Edited Turn 2: what was the secret code?',
+        branchParentId: 'a1',
+      }),
+    });
+    expect(editRes.status).toBe(200);
+    await editRes.text();
+
+    expect(capturedRequests).toHaveLength(1);
+    const turn2EditText = capturedRequests[0]!.messages
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+      .join('\n');
+    expect(turn2EditText).toContain('ALPHA-42');
+    expect(turn2EditText).not.toContain('Old Turn 2 prompt');
+
+    const activeAfterEdit = (await (await fetch(`${url1}/v1/sessions/sess_flat_turn2_fork?branch=active`)).json()) as SessionResponse;
+    const chatEntries = activeAfterEdit.session.entries.filter((e) => e.kind === 'user' || e.kind === 'assistant');
+    expect(chatEntries).toHaveLength(4);
+    expect(chatEntries.map((e) => e.content)).toEqual([
+      'Remember secret code ALPHA-42',
+      'Confirmed, ALPHA-42 is saved.',
+      'Edited Turn 2: what was the secret code?',
+      'Reply #1 acknowledging ALPHA-42',
+    ]);
+    expect(activeAfterEdit.session.entries.some((e) => e.id === 'u2' || e.id === 'a2')).toBe(false);
+
+    // Sibling switcher exposes 2 sibling branches at parentId 'a1' (1/2 old u2, 2/2 new u2)
+    const allAfterEdit = (await (await fetch(`${url1}/v1/sessions/sess_flat_turn2_fork?branch=all`)).json()) as SessionResponse;
+    const newU2 = chatEntries[2]!;
+    const siblings = buildSiblingBranchIndex(allAfterEdit.session.entries);
+    expect(siblings.get('u2')).toMatchObject({ index: 0, total: 2 });
+    expect(siblings.get(newU2.id)).toMatchObject({ index: 1, total: 2 });
+
+    // 2. Regenerate/retry Turn 2 (also uses branchParentId: 'a1') preserves Turn 1 and adds 3rd sibling
+    const regenRes = await fetch(`${url1}/v1/runs/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_flat_turn2_fork',
+        modelId: 'anthropic/claude-opus-4-6',
+        strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign',
+        disableApprovals: true,
+        prompt: 'Edited Turn 2: what was the secret code?',
+        branchParentId: 'a1',
+      }),
+    });
+    expect(regenRes.status).toBe(200);
+    await regenRes.text();
+    expect(capturedRequests).toHaveLength(2);
+    const regenText = capturedRequests[1]!.messages
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+      .join('\n');
+    expect(regenText).toContain('ALPHA-42');
+
+    // 3. Persistence survives SQLite cold restart
+    await srv1.shutdown();
+    activeServers.pop();
+
+    const srv2 = createOsmatServer({ port: 0, dataDir, workspaceDir, skipAdbProbe: true });
+    activeServers.push(srv2);
+    const { url: url2 } = await srv2.start(0, '127.0.0.1');
+
+    const reloadedAll = (await (await fetch(`${url2}/v1/sessions/sess_flat_turn2_fork?branch=all`)).json()) as SessionResponse;
+    expect(reloadedAll.session.entries.slice(0, 4).map((e) => [e.id, e.parentId])).toEqual([
+      ['u1', null],
+      ['a1', 'u1'],
+      ['u2', 'a1'],
+      ['a2', 'u2'],
+    ]);
+    const reloadedActive = (await (await fetch(`${url2}/v1/sessions/sess_flat_turn2_fork?branch=active`)).json()) as SessionResponse;
+    const reloadedChat = reloadedActive.session.entries.filter((e) => e.kind === 'user' || e.kind === 'assistant');
+    expect(reloadedChat).toHaveLength(4);
+    expect(reloadedChat[3]?.content).toBe('Reply #2 acknowledging ALPHA-42');
+  });
+
+  it('materializes legacy flat parents on Turn 1 root fork, isolates to 2 chat entries, and keeps old branch switchable', async () => {
+    const dataDir = makeTempDir('osmat-legacy-fork-t1-data-');
+    const workspaceDir = makeTempDir('osmat-legacy-fork-t1-ws-');
+    const capturedRequests: WireTurnRequest[] = [];
+    const srv = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir,
+      skipAdbProbe: true,
+      streamTurnOverride: async (req): Promise<WireTurnResult> => {
+        capturedRequests.push(req);
+        return {
+          ok: true,
+          protocolUsed: 'anthropic-messages',
+          resolvedModel: req.model.id,
+          resolvedProvider: req.model.provider,
+          ttftMs: 1,
+          thinking: '',
+          text: 'Fresh root reply',
+          toolCalls: [],
+          usage: { inputTokens: 20, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        };
+      },
+    });
+    activeServers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    srv.productStore.createSession({
+      sessionId: 'sess_flat_root_fork',
+      title: 'Legacy Flat Root Fork',
+      entries: [
+        makeEntry('u1', null, 'user', 'Old root prompt ALPHA-42'),
+        makeEntry('a1', null, 'assistant', 'Old root reply'),
+        makeEntry('u2', null, 'user', 'Old turn 2'),
+        makeEntry('a2', null, 'assistant', 'Old turn 2 reply'),
+      ],
+    });
+
+    const rootForkRes = await fetch(`${url}/v1/runs/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_flat_root_fork',
+        modelId: 'anthropic/claude-opus-4-6',
+        strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign',
+        disableApprovals: true,
+        prompt: 'Brand new Turn 1 prompt',
+        branchParentId: null,
+      }),
+    });
+    expect(rootForkRes.status).toBe(200);
+    await rootForkRes.text();
+
+    const upstreamText = capturedRequests[0]!.messages
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+      .join('\n');
+    expect(upstreamText).toContain('Brand new Turn 1 prompt');
+    expect(upstreamText).not.toContain('ALPHA-42');
+
+    const active = (await (await fetch(`${url}/v1/sessions/sess_flat_root_fork?branch=active`)).json()) as SessionResponse;
+    const chatEntries = active.session.entries.filter((e) => e.kind === 'user' || e.kind === 'assistant');
+    expect(chatEntries).toHaveLength(2);
+    expect(chatEntries.map((e) => e.content)).toEqual(['Brand new Turn 1 prompt', 'Fresh root reply']);
+
+    const all = (await (await fetch(`${url}/v1/sessions/sess_flat_root_fork?branch=all`)).json()) as SessionResponse;
+    const siblings = buildSiblingBranchIndex(all.session.entries);
+    expect(siblings.get('u1')).toMatchObject({ index: 0, total: 2, nextLeafId: active.session.activeLeafId });
+    expect(siblings.get(chatEntries[0]!.id)).toMatchObject({ index: 1, total: 2, prevLeafId: 'a2' });
+  });
+
+  it('preserves an existing independent root branch and todos when lazily materializing on a subsequent fork', async () => {
+    const dataDir = makeTempDir('osmat-legacy-existing-root-data-');
+    const workspaceDir = makeTempDir('osmat-legacy-existing-root-ws-');
+    const capturedRequests: WireTurnRequest[] = [];
+    const srv1 = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir,
+      skipAdbProbe: true,
+      streamTurnOverride: async (req): Promise<WireTurnResult> => {
+        capturedRequests.push(req);
+        return {
+          ok: true,
+          protocolUsed: 'anthropic-messages',
+          resolvedModel: req.model.id,
+          resolvedProvider: req.model.provider,
+          ttftMs: 1,
+          thinking: '',
+          text: 'Follow-up on independent root',
+          toolCalls: [],
+          usage: { inputTokens: 20, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        };
+      },
+    });
+    activeServers.push(srv1);
+    const { url: url1 } = await srv1.start(0, '127.0.0.1');
+
+    const oldTodoEntry: SessionTreeEntry = {
+      id: 't_old',
+      parentId: null,
+      timestamp: '2026-12-26T00:00:00.000Z',
+      kind: 'tool_result',
+      harnessMode: 'pi-sovereign',
+      toolName: 'todo_write',
+      toolStatus: 'completed',
+      content: JSON.stringify({
+        ok: true,
+        todos: [{ id: 'old-todo', title: 'Old flat task', status: 'in_progress' }],
+      }),
+    };
+
+    srv1.productStore.createSession({
+      sessionId: 'sess_existing_root_fork',
+      title: 'Existing Root Fork After Legacy Flat',
+      activeLeafId: 'aNew',
+      entries: [
+        makeEntry('u1', null, 'user', 'Old flat turn 1 ALPHA-42'),
+        oldTodoEntry,
+        makeEntry('a1', null, 'assistant', 'Old flat reply 1'),
+        makeEntry('u2', null, 'user', 'Old flat turn 2'),
+        makeEntry('a2', null, 'assistant', 'Old flat reply 2'),
+        makeEntry('uNew', null, 'user', 'Independent root prompt'),
+        makeEntry('aNew', 'uNew', 'assistant', 'Independent root reply'),
+      ],
+    });
+
+    // Subsequent branch from `uNew` triggers materializeLegacyFlatSessionParents
+    const forkRes = await fetch(`${url1}/v1/runs/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_existing_root_fork',
+        modelId: 'anthropic/claude-opus-4-6',
+        strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign',
+        disableApprovals: true,
+        prompt: 'Follow-up after independent root',
+        branchParentId: 'aNew',
+      }),
+    });
+    expect(forkRes.status).toBe(200);
+    await forkRes.text();
+
+    // Upstream request must contain only the independent root branch, NOT old flat ALPHA-42
+    const upstreamText = capturedRequests[0]!.messages
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+      .join('\n');
+    expect(upstreamText).toContain('Independent root prompt');
+    expect(upstreamText).not.toContain('ALPHA-42');
+
+    // Verify uNew stayed parentId: null while old flat prefix u1..a2 was materialized
+    await srv1.shutdown();
+    activeServers.pop();
+
+    const srv2 = createOsmatServer({ port: 0, dataDir, workspaceDir, skipAdbProbe: true });
+    activeServers.push(srv2);
+    const { url: url2 } = await srv2.start(0, '127.0.0.1');
+
+    const reloadedAll = (await (await fetch(`${url2}/v1/sessions/sess_existing_root_fork?branch=all`)).json()) as SessionResponse;
+    expect(reloadedAll.session.entries.slice(0, 7).map((e) => [e.id, e.parentId])).toEqual([
+      ['u1', null],
+      ['t_old', 'u1'],
+      ['a1', 't_old'],
+      ['u2', 'a1'],
+      ['a2', 'u2'],
+      ['uNew', null],
+      ['aNew', 'uNew'],
+    ]);
+
+    const reloadedActive = (await (await fetch(`${url2}/v1/sessions/sess_existing_root_fork?branch=active`)).json()) as SessionResponse;
+    const activeChat = reloadedActive.session.entries.filter((e) => e.kind === 'user' || e.kind === 'assistant');
+    expect(activeChat.map((e) => e.content)).toEqual([
+      'Independent root prompt',
+      'Independent root reply',
+      'Follow-up after independent root',
+      'Follow-up on independent root',
+    ]);
+    // Old flat branch todos must NOT leak onto the independent root branch
+    expect(reloadedActive.session.todos).toEqual([]);
   });
 });
