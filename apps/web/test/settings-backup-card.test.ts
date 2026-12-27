@@ -325,6 +325,7 @@ describe('SettingsBackupCard dry-run sequencing, abort, and confirmation guards'
     unmountHarness();
     harness.active = false;
     globalThis.fetch = origFetch;
+    vi.unstubAllGlobals();
   });
 
   function renderCard(store = makeStoreStub(), updateUiPrefs = vi.fn()) {
@@ -351,6 +352,7 @@ describe('SettingsBackupCard dry-run sequencing, abort, and confirmation guards'
     const cancelBtn = buttons.find((el) => extractText(el).trim() === 'Cancel');
     const confirmBtn = buttons.find((el) => /Confirm .* Restore|Restoring…/.test(extractText(el).trim()));
     const chooseBtn = buttons.find((el) => /Choose JSON File|Validating…/.test(extractText(el).trim()));
+    const exportBtn = buttons.find((el) => /Export Settings|Exporting…/.test(extractText(el).trim()));
     return {
       tree,
       fileInput: fileInput as ReactElement<{ onChange: (e: ChangeEvent<HTMLInputElement>) => void }>,
@@ -360,6 +362,7 @@ describe('SettingsBackupCard dry-run sequencing, abort, and confirmation guards'
       cancelBtn: cancelBtn as ReactElement<{ disabled?: boolean; onClick: () => void }> | undefined,
       confirmBtn: confirmBtn as ReactElement<{ disabled?: boolean; onClick: () => void }> | undefined,
       chooseBtn: chooseBtn as ReactElement<{ disabled?: boolean }> | undefined,
+      exportBtn: exportBtn as ReactElement<{ disabled?: boolean; onClick: () => void }> | undefined,
     };
   }
 
@@ -688,5 +691,24 @@ describe('SettingsBackupCard dry-run sequencing, abort, and confirmation guards'
 
     calls[1]!.deferred.resolve(jsonResponse({ ok: true }));
     await flushMicrotasks();
+  });
+
+  it('skips DOM download click and toast when unmounted during an in-flight export', async () => {
+    const exportReq = createDeferred<Response>();
+    globalThis.fetch = vi.fn(() => exportReq.promise) as typeof fetch;
+    const createObjectURL = vi.fn(() => 'blob:test');
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+
+    const store = makeStoreStub();
+    const view = renderCard(store);
+    view.exportBtn!.props.onClick();
+    await flushMicrotasks();
+
+    unmountHarness();
+    exportReq.resolve(jsonResponse({ $schema: 'osmat.backup.v1', schemaVersion: 1, settings: {} }));
+    await flushMicrotasks();
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(store.pushToast).not.toHaveBeenCalled();
   });
 });
