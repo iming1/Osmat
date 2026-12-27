@@ -89,6 +89,7 @@
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
 - 命令面板（Ctrl+K）跨会话历史消息搜索新增加载态与失败重试态：请求防抖及进行中展示"正在检索历史消息…"，HTTP 或网络失败时展示错误提示与重试按钮，仅在零匹配完成后展示空结果提示；已有本地匹配时在列表下方以紧凑状态栏展示而不影响选项索引与无障碍属性。
 - 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
+- 修复侧栏构建会话列表时被 `discoveryPending` 或归档守卫跳过的绑定会话提前写入 `boundProviderKeys`，导致同 `providerKey` 的活跃或已命名发现候选会话被误隐藏的问题。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
 - Android 回环 `/v1/events` SSE 改为快速失败：复用 `FailFastSseQueue` 与序列连续性检查，慢消费溢出时立即断连而不推进游标越过丢帧；重连游标已滚出环形缓冲时在写入 SSE 响应头前返回 HTTP `410` 与 `replay_gap` JSON，同时保留 `after=0`、负游标与重启过期游标重置行为。
 - 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
