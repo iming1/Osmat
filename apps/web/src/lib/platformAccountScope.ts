@@ -6,6 +6,7 @@
 import { useCallback, useRef } from 'react';
 import { setBootstrapSwrTenantScope } from '../state/bootstrapSwrCache';
 import { clearPlatformTenantCaches } from './platformCacheReset';
+import { markGatewayAuthHint } from './gatewayBootPreload';
 import { fetchPlatformAccount, logoutPlatformAccount, type PlatformAccountView } from './platformGateway';
 import { disablePlatformWebPush } from './platformPush';
 
@@ -30,8 +31,11 @@ export async function recheckPlatformAuthSession(): Promise<boolean> {
 }
 
 export function applyFetchedPlatformAccount(next: PlatformAccountView | null): PlatformAccountView | null {
-  setBootstrapSwrTenantScope(resolvePlatformTenantScope(next));
-  if (!next) {
+  const scope = resolvePlatformTenantScope(next);
+  setBootstrapSwrTenantScope(scope);
+  if (next) {
+    markGatewayAuthHint();
+  } else {
     clearPlatformTenantCaches();
     void disablePlatformWebPush({ skipServerDelete: true }).catch(() => {});
   }
@@ -42,7 +46,10 @@ export function usePlatformTenantScope() {
   const lastScopeRef = useRef('');
   const applyAccountScope = useCallback((next: PlatformAccountView | null | undefined) => {
     const nextScope = resolvePlatformTenantScope(next);
-    if (lastScopeRef.current && lastScopeRef.current !== nextScope) clearPlatformTenantCaches();
+    if (lastScopeRef.current && lastScopeRef.current !== nextScope) {
+      clearPlatformTenantCaches();
+      if (next) markGatewayAuthHint();
+    }
     lastScopeRef.current = nextScope;
     setBootstrapSwrTenantScope(nextScope);
   }, []);

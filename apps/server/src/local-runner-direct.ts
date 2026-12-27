@@ -10,7 +10,6 @@ import {
   asObj,
   buildGatewayDegradationMeta,
   buildLiveOsmatCandidates,
-  buildLocalDirectDiscovery,
   buildLocalSessionEnvelope,
   buildWorkspacePathToIdMap,
   inferFallbackConversationAgent,
@@ -18,20 +17,12 @@ import {
   isRemoteWorkspaceId,
   mergeDedupedRemoteSessions,
   mergeDiscoveryCandidates,
-  mergeLocalRunnerHelloCapabilities,
-  mergeModelCatalogs,
   mergeRunnerWorkspaces,
   normalizeLocalSessionBinding,
-  normalizeModelsPayload,
   normalizeProviderHint,
   normalizeProviderSessionKey,
-  projectLocalRunnerCapabilities,
-  unwrapDaemonResult,
 } from './local-runner-merge.js';
-import {
-  fetchLocalEventsPaginated,
-  reconcilePendingLocalReceipts,
-} from './local-runner-events-pagination.js';
+import { fetchLocalEventsPaginated } from './local-runner-events-pagination.js';
 import {
   detectBindingHostGenerationMismatch,
   isLocalBindingTurnActive,
@@ -47,10 +38,13 @@ import {
   requestLocalApiWithTokens,
   systemStatusDirect as readLocalSystemStatusDirect,
 } from './local-runner-readback.js';
+import { reconcilePendingLocalReceipts } from './local-runner-receipt-reconcile.js';
 import { LocalReplyDeltaCache } from './local-runner-reply-assembler.js';
 import { buildRunnerHostGenerationMap } from './local-runner-session-dedup.js';
 import type { ProductStore } from './product-store.js';
 import {
+  buildEnrichedRunnerHelloResponse,
+  buildLocalConversationSnapshotResponse,
   buildLocalLightSnapshot,
   buildLocalRunnerIdentity,
   extractLocalSnapshotPayload,
@@ -62,6 +56,7 @@ import {
   syncCachedCloudWorkspaceLabels,
   upsertLocalRunnerEntry,
   type InFlightSnapshotEntry,
+  type LocalRunnerIdentity,
   type LocalRunnerLightSnapshot,
   type LocalRunnerLiveSnapshot,
   type VerifiedLocalRunnerStatus,
@@ -87,6 +82,7 @@ export class LocalOsmatRunnerDirectClient {
   private snapGeneration = 0;
   private inFlightLightSnap: InFlightSnapshotEntry<LocalRunnerLightSnapshot> | null = null;
   private forceStatusRefresh = false;
+  private lastKnownCursor: { identity: LocalRunnerIdentity; cursor: number } | null = null;
   private readonly receiptBuffer = new LocalCommandReceiptBuffer();
   private readonly replyDeltaCache = new LocalReplyDeltaCache();
 
@@ -104,9 +100,20 @@ export class LocalOsmatRunnerDirectClient {
     this.inFlightLightSnap = null;
   }
 
+  private noteLocalCursor(cursor: unknown, expectedGeneration: number, identity: LocalRunnerIdentity): void {
+    if (expectedGeneration !== this.snapGeneration) return;
+    if (typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0) {
+      this.lastKnownCursor = {
+        identity: { runnerId: identity.runnerId, hostGeneration: identity.hostGeneration, port: identity.port },
+        cursor,
+      };
+    }
+  }
+
   public invalidateAccountCaches(): void {
     this.invalidateSnapshotCaches();
     this.cachedPathToWsId.clear();
+    this.lastKnownCursor = null;
     this.receiptBuffer.clear();
     this.replyDeltaCache.clear();
   }
@@ -115,6 +122,8 @@ export class LocalOsmatRunnerDirectClient {
     this.forceStatusRefresh = true;
     (this.runnerSidecar as { invalidateStatusCache?: () => void }).invalidateStatusCache?.();
     this.invalidateSnapshotCaches();
+    this.lastKnownCursor = null;
+    this.receiptBuffer.clear();
     this.replyDeltaCache.clear();
   }
 
@@ -260,7 +269,10 @@ export class LocalOsmatRunnerDirectClient {
         if (allowCache && cacheGen === beforeInv) cacheGen = afterInv;
       }
       const snap = buildLocalLightSnapshot(resolvedStatus, payload, LOCAL_UNBOUND_RUNNER_ID);
-      if (allowCache && cacheGen === this.snapGeneration) this.cachedLightSnap = { at: Date.now(), snap };
+      if (allowCache && cacheGen === this.snapGeneration) {
+        this.cachedLightSnap = { at: Date.now(), snap };
+        this.noteLocalCursor(snap.cursor, cacheGen, snap);
+      }
       return snap;
     })().finally(() => { if (this.inFlightLightSnap?.promise === run) this.inFlightLightSnap = null; });
     if (!bypassCache) this.inFlightLightSnap = { identity, promise: run };
@@ -300,6 +312,8 @@ export class LocalOsmatRunnerDirectClient {
   ): Promise<LocalRunnerLiveSnapshot | null> {
     const status = verifiedStatus ?? await this.getVerifiedLocalRunnerStatus();
     if (!status) return null;
+    let cursorGen = expectedCacheGen ?? this.snapGeneration;
+    let allowCache = true;
     const port = status.port;
     const [statusRes, snapRes, discoverRes, modelsRes] = await Promise.all([
       this.requestLocalApi(port, 'GET', '/api/status', undefined, 2_000),
@@ -327,7 +341,7 @@ export class LocalOsmatRunnerDirectClient {
       const beforeInv = this.snapGeneration;
       if (isCurrent) this.invalidateRunnerStatusCache();
       const afterInv = this.snapGeneration;
-      let allowCache = isCurrent;
+      allowCache = isCurrent;
       if (bindingMismatch) {
         const reconciled = await reconcileLocalSnapshotGenerationMismatch({
           currentStatus: { ...status, hostGeneration: parsed.hostGeneration },
@@ -345,7 +359,13 @@ export class LocalOsmatRunnerDirectClient {
         });
         allowCache = isCurrent && reconciled.allowCache;
       }
-      if (allowCache) onSelfInvalidate?.(beforeInv, afterInv);
+      if (allowCache) {
+        if (cursorGen === beforeInv) cursorGen = afterInv;
+        onSelfInvalidate?.(beforeInv, afterInv);
+      }
+    }
+    if (allowCache && cursorGen === this.snapGeneration) {
+      this.noteLocalCursor(parsed.cursor, cursorGen, parsed);
     }
     return parsed;
   }
@@ -367,6 +387,11 @@ export class LocalOsmatRunnerDirectClient {
       cmdPayload.host_generation = status.hostGeneration;
     }
 
+    const identity = buildLocalRunnerIdentity(status);
+    const anchorCursor =
+      (this.lastKnownCursor && matchesLocalRunnerIdentity(this.lastKnownCursor.identity, identity)
+        ? this.lastKnownCursor.cursor
+        : undefined) ?? this.getFreshCachedLight(Date.now(), status)?.cursor;
     const res = await this.requestLocalApi(status.port, 'POST', '/api/execute', cmdPayload, 30_000, signal);
     const translated = finalizeLocalExecuteResult({
       res,
@@ -375,11 +400,11 @@ export class LocalOsmatRunnerDirectClient {
       clientCmdId: cmdPayload.client_cmd_id,
       hostGeneration: cmdPayload.host_generation,
       command: cmdPayload.command,
+      anchorCursor,
       buffer: this.receiptBuffer,
+      onInvalidateRunnerStatus: () => this.invalidateRunnerStatusCache(),
     });
-    if (translated.invalidateRunnerStatus) {
-      this.invalidateRunnerStatusCache();
-    } else if (translated.invalidateSnapshots) {
+    if (!translated.invalidateRunnerStatus && translated.invalidateSnapshots) {
       this.invalidateSnapshotCaches();
     }
     return translated.result;
@@ -397,6 +422,7 @@ export class LocalOsmatRunnerDirectClient {
     if (!status) return { handled: false, status: 503, body: {} };
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
     if (runnerId.trim() !== localId) return { handled: false, status: 404, body: {} };
+    const cursorGen = this.snapGeneration;
     const result = await readLocalSessionDirect({
       requestLocalApi: this.requestLocalApi.bind(this),
       receiptBuffer: this.receiptBuffer,
@@ -408,13 +434,16 @@ export class LocalOsmatRunnerDirectClient {
       commandId,
       signal,
     });
-    if (result.status >= 200 && result.status < 300 && result.body.reset === true) {
-      const resetCursor =
-        typeof result.body.cursor === 'number' && Number.isSafeInteger(result.body.cursor)
-          ? result.body.cursor
-          : undefined;
-      this.replyDeltaCache.clearSession(localId, hubSessionId.trim(), resetCursor);
-      this.invalidateSnapshotCaches();
+    if (result.status >= 200 && result.status < 300) {
+      this.noteLocalCursor(result.body.cursor, cursorGen, buildLocalRunnerIdentity(status));
+      if (result.body.reset === true) {
+        const resetCursor =
+          typeof result.body.cursor === 'number' && Number.isSafeInteger(result.body.cursor)
+            ? result.body.cursor
+            : undefined;
+        this.replyDeltaCache.clearSession(localId, hubSessionId.trim(), resetCursor);
+        this.invalidateSnapshotCaches();
+      }
     }
     return result;
   }
@@ -554,51 +583,19 @@ export class LocalOsmatRunnerDirectClient {
       ? mergeDiscoveryCandidates(cloudCandidates, live.candidates ?? [], osmatCandidates, pathToWsId, localComplete)
       : undefined;
 
-    const cloudAgents = Array.isArray(cloudHello.available_agents)
-      ? cloudHello.available_agents.map((a) => asObj(a)).filter((a): a is Record<string, unknown> => Boolean(a))
-      : [];
-    const availableAgents = live.availableAgents.length ? [...live.availableAgents] : cloudAgents;
-    if (!availableAgents.some((a) => String(a.id ?? '').toLowerCase() === 'osmat')) {
-      availableAgents.push({
-        id: 'osmat',
-        label: 'Osmat',
-        kind: 'plugin',
-        available: true,
-        launchable: true,
-      });
-    }
-
-    const mergedModels = mergeModelCatalogs(
-      normalizeModelsPayload(cloudHello.models),
-      live.models,
+    return buildEnrichedRunnerHelloResponse({
+      cloudStatus,
+      cloudBody,
+      cloudHello,
+      cloudDiscovery,
+      live,
+      mergedWorkspaces,
+      mergedLabels,
+      mergedCandidates,
       osmatModels,
-    );
-
-    const gatewayMeta = buildGatewayDegradationMeta(cloudStatus, cloudBody, localOnly, cloudRetryAfterMs);
-    return {
-      status: 200,
-      body: {
-        ...(cloudOk ? cloudBody : {}),
-        ok: true,
-        local_direct: true,
-        ...(gatewayMeta ?? {}),
-        runner_id: live.runnerId,
-        online: true,
-        ...projectLocalRunnerCapabilities(live.codexTurnSteer),
-        hello: {
-          ...mergeLocalRunnerHelloCapabilities(cloudHello, live.codexTurnSteer),
-          host_generation: live.hostGeneration,
-          device_name: typeof cloudHello.device_name === 'string' && cloudHello.device_name ? cloudHello.device_name : live.deviceName,
-          workspaces: mergedWorkspaces,
-          workspace_labels: mergedLabels,
-          available_agents: availableAgents,
-          ...(mergedModels ? { models: mergedModels } : {}),
-          pending_approvals: live.pendingApprovals,
-          pending_questions: live.pendingQuestions,
-          discovery: buildLocalDirectDiscovery(cloudDiscovery, live, mergedCandidates),
-        },
-      },
-    };
+      localOnly,
+      cloudRetryAfterMs,
+    });
   }
 
   public async fetchLocalEventsFallback(
@@ -615,7 +612,8 @@ export class LocalOsmatRunnerDirectClient {
     const status = await this.getVerifiedLocalRunnerStatus();
     if (!status) return { handled: false, status: 503, body: {} };
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
-    return fetchLocalEventsPaginated({
+    const cursorGen = this.snapGeneration;
+    const result = await fetchLocalEventsPaginated({
       requestLocalApi: this.requestLocalApi.bind(this),
       receiptBuffer: this.receiptBuffer,
       port: status.port,
@@ -626,6 +624,10 @@ export class LocalOsmatRunnerDirectClient {
       signal,
       onSnapshotRequired: () => this.invalidateSnapshotCaches(),
     });
+    if (result.handled) {
+      this.noteLocalCursor(result.body.cursor, cursorGen, buildLocalRunnerIdentity(status));
+    }
+    return result;
   }
 
   public async fetchLocalConversationSnapshotFallback(
@@ -720,32 +722,7 @@ export class LocalOsmatRunnerDirectClient {
     const rawResult = asObj(convRes.json)?.result;
     const items = Array.isArray(rawResult) ? rawResult : (Array.isArray(convRes.json) ? convRes.json : []);
     if (items.length === 0) return { handled: false, status: 404, body: {} };
-    const snapshotCursor = isLocalBindingTurnActive(matchedBinding) ? 0 : liveCursor;
-    const snapshotEnvelope = {
-      cursor: snapshotCursor,
-      runner_id: localId,
-      payload: {
-        type: 'event',
-        event: {
-          kind: 'history/snapshot',
-          hub_session_id: cleanHub,
-          ...(matchedBinding ? { binding: matchedBinding } : {}),
-          raw: { params: { items } },
-        },
-      },
-    };
-    return {
-      handled: true,
-      status: 200,
-      body: {
-        ok: true,
-        local_direct: true,
-        events: [snapshotEnvelope],
-        cursor: snapshotCursor,
-        server_cursor: snapshotCursor,
-        has_more: false,
-      },
-    };
+    return buildLocalConversationSnapshotResponse({ localId, cleanHub, matchedBinding, liveCursor, items });
   }
 
   public async fetchLocalSessionDetailFallback(
@@ -760,14 +737,18 @@ export class LocalOsmatRunnerDirectClient {
     const rawBinding = light.sessions.find((s) => String(s.hub_session_id ?? '') === hubSessionId) ?? null;
     if (!rawBinding) return { handled: false, status: 404, body: {} };
     const binding = normalizeLocalSessionBinding(rawBinding, light.hostGeneration);
-    await reconcilePendingLocalReceipts({
-      requestLocalApi: this.requestLocalApi.bind(this),
-      receiptBuffer: this.receiptBuffer,
-      port: light.port,
-      runnerId: light.runnerId,
-      hubSessionId,
-      snapshotCursor: light.cursor,
-    });
+    if (this.receiptBuffer.hasPendingIndeterminate(light.runnerId, hubSessionId)) {
+      const cursorGen = this.snapGeneration;
+      await reconcilePendingLocalReceipts({
+        requestLocalApi: this.requestLocalApi.bind(this),
+        receiptBuffer: this.receiptBuffer,
+        port: light.port,
+        runnerId: light.runnerId,
+        hubSessionId,
+        lightCursor: light.cursor,
+        onObservedCursor: (cursor) => this.noteLocalCursor(cursor, cursorGen, light),
+      });
+    }
     return {
       handled: true,
       status: 200,

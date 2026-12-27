@@ -1,11 +1,9 @@
 /**
- * Local-Direct `/api/events` Pagination & Tail Receipt Reconciliation (`local-runner-events-pagination.ts`).
- * - Aligns local `/api/events` page cap with Runner `RemoteJournal::events_after` (256 rows max).
- * - Skips empty session-filtered pages server-side (bounded to 8 raw pages / 2048 raw events) so
- *   web `agenthubRemoteClient` never stalls on `history_cursor_stalled` and `fetchSessionEventsSince`
- *   never loops forever on cross-session traffic.
- * - Anchors pending indeterminate receipt lookups to `Math.max(0, snapshotCursor - 256)` with up to
- *   2 extra forward pages while preserving zero `/api/events` requests for clean sessions.
+ * Local-Direct `/api/events` Bounded Pagination (`local-runner-events-pagination.ts`).
+ * - Aligns `/api/events` page cap with Runner `RemoteJournal::events_after` (256 rows max).
+ * - Skips session-filtered empty pages server-side (bounded to 8 raw pages / 2048 raw events)
+ *   so cursors always advance past other-session traffic without triggering web
+ *   `history_cursor_stalled` or infinite client polling.
  * Author: Tanner
  */
 import { unwrapDaemonResult } from './local-runner-merge.js';
@@ -21,7 +19,6 @@ import {
 } from './local-runner-readback.js';
 
 const MAX_EMPTY_FILTERED_EVENT_PAGES = 8;
-const MAX_TAIL_RECEIPT_EXTRA_PAGES = 2;
 
 export interface FetchLocalEventsPaginatedOptions {
   requestLocalApi: LocalApiRequester;
@@ -33,15 +30,6 @@ export interface FetchLocalEventsPaginatedOptions {
   hubSessionId?: string;
   signal?: AbortSignal;
   onSnapshotRequired?: () => void;
-}
-
-export interface ReconcilePendingLocalReceiptsOptions {
-  requestLocalApi: LocalApiRequester;
-  receiptBuffer: LocalCommandReceiptBuffer;
-  port: number;
-  runnerId: string;
-  hubSessionId: string;
-  snapshotCursor: number;
 }
 
 export async function fetchLocalEventsPaginated(
@@ -111,47 +99,6 @@ export async function fetchLocalEventsPaginated(
         },
       };
     }
-    pageAfter = nextCursor;
-  }
-}
-
-export async function reconcilePendingLocalReceipts(
-  options: ReconcilePendingLocalReceiptsOptions,
-): Promise<void> {
-  const { requestLocalApi, receiptBuffer, port, runnerId, hubSessionId, snapshotCursor } = options;
-  if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) return;
-
-  const safeCursor = Number.isFinite(snapshotCursor) ? Math.max(0, Math.trunc(snapshotCursor)) : 0;
-  let pageAfter = Math.max(0, safeCursor - LOCAL_RUNNER_EVENTS_MAX_LIMIT);
-
-  for (let page = 0; page <= MAX_TAIL_RECEIPT_EXTRA_PAGES; page += 1) {
-    const eventsRes = await requestLocalApi(
-      port,
-      'GET',
-      `/api/events?after=${pageAfter}&limit=${LOCAL_RUNNER_EVENTS_MAX_LIMIT}`,
-      undefined,
-      3_000,
-    );
-    if (!eventsRes.ok || !eventsRes.json) break;
-
-    const unwrapped = unwrapDaemonResult(eventsRes.json);
-    if (unwrapped?.status === 'snapshot_required') break;
-
-    const rawEvents = Array.isArray(unwrapped?.events) ? unwrapped.events : [];
-    if (rawEvents.length > 0) {
-      receiptBuffer.ingestRawEventReceipts(runnerId, rawEvents, hubSessionId);
-    }
-    if (!receiptBuffer.hasPendingIndeterminate(runnerId, hubSessionId)) break;
-
-    const hasMore =
-      typeof unwrapped?.has_more === 'boolean'
-        ? unwrapped.has_more
-        : rawEvents.length >= LOCAL_RUNNER_EVENTS_MAX_LIMIT;
-    const nextCursor =
-      typeof unwrapped?.cursor === 'number' && Number.isFinite(unwrapped.cursor)
-        ? unwrapped.cursor
-        : pageAfter;
-    if (!hasMore || nextCursor <= pageAfter) break;
     pageAfter = nextCursor;
   }
 }

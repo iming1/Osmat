@@ -731,34 +731,34 @@ describe('LocalOsmatRunnerDirectClient event recovery and verified host_generati
         if (eventsMode === 'c205') {
           return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: 220, events: [{ cursor: 205, payload: { type: 'receipt', receipt: { client_cmd_id: 'cmd-takeover-205', hub_session_id: 'hub_tail', status: 'accepted' } } }] } }), { status: 200, headers: JSON_HEADERS });
         }
-        if (after === 144) {
-          const filler = Array.from({ length: 256 }, (_, i) => ({ cursor: 145 + i, payload: { type: 'event', event: { kind: 'item/delta', hub_session_id: 'hub_tail' } } }));
-          return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: 400, events: filler } }), { status: 200, headers: JSON_HEADERS });
+        if (after < 400) {
+          const filler = Array.from({ length: 200 }, (_, i) => ({ cursor: after + 1 + i, payload: { type: 'event', event: { kind: 'item/delta', hub_session_id: 'hub_tail' } } }));
+          return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: after + 200, events: filler } }), { status: 200, headers: JSON_HEADERS });
         }
         return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: 405, events: [{ cursor: 405, payload: { type: 'receipt', receipt: { client_cmd_id: 'cmd-post-snap-405', hub_session_id: 'hub_tail', status: 'accepted' } } }] } }), { status: 200, headers: JSON_HEADERS });
       }
       return new Response('{}', { status: 404 });
     });
 
-    // 1) Receipt at cursor 205 (past old 200 cap) reconciled via after=0&limit=256
+    // 1) Receipt at cursor 205 (past old 200 cap) reconciled via cursor-anchored tail lookup
     await client.executeCommandDirect(runnerId, { client_cmd_id: 'cmd-takeover-205', hub_session_id: 'hub_tail', command: { action: 'takeover' } });
     seenPaths.length = 0;
     const d1 = await client.fetchLocalSessionDetailFallback(runnerId, 'hub_tail');
     expect(d1.status).toBe(200);
-    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=256']);
+    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=200']);
     expect((d1.body.commands as Array<{ receipt: { client_cmd_id: string; status: string } }>).find((c) => c.receipt.client_cmd_id === 'cmd-takeover-205')?.receipt.status).toBe('accepted');
 
-    // 2) Snapshot at cursor 400 -> starts at 400-256=144, drains forward page after=400, reconciles cursor 405
+    // 2) Snapshot at cursor 400 -> starts from anchor lookback (220-20=200), drains forward page after=400, reconciles cursor 405
     snapshotCursor = 400;
     eventsMode = 'c405_forward';
     await client.executeCommandDirect(runnerId, { client_cmd_id: 'cmd-post-snap-405', hub_session_id: 'hub_tail', command: { action: 'release' } });
     seenPaths.length = 0;
     const d2 = await client.fetchLocalSessionDetailFallback(runnerId, 'hub_tail');
     expect(d2.status).toBe(200);
-    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=144&limit=256', '/api/events?after=400&limit=256']);
+    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=200&limit=200', '/api/events?after=400&limit=200']);
     expect((d2.body.commands as Array<{ receipt: { client_cmd_id: string; status: string } }>).find((c) => c.receipt.client_cmd_id === 'cmd-post-snap-405')?.receipt.status).toBe('accepted');
 
-    // 3) snapshot_required stops gracefully without failing session detail
+    // 3) snapshot_required stops gracefully after bounded tail retries without failing session detail
     snapshotCursor = 600;
     eventsMode = 'snapshot_required';
     await client.executeCommandDirect(runnerId, { client_cmd_id: 'cmd-snap-req', hub_session_id: 'hub_tail', command: { action: 'takeover' } });
@@ -766,6 +766,11 @@ describe('LocalOsmatRunnerDirectClient event recovery and verified host_generati
     const d3 = await client.fetchLocalSessionDetailFallback(runnerId, 'hub_tail');
     expect(d3.status).toBe(200);
     expect(d3.body.ok).toBe(true);
-    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=344&limit=256']);
+    expect(seenPaths).toEqual([
+      '/api/snapshot',
+      '/api/events?after=385&limit=200',
+      '/api/events?after=400&limit=200',
+      '/api/events?after=550&limit=200',
+    ]);
   });
 });

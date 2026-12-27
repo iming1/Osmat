@@ -79,7 +79,10 @@ export const DEFAULT_PRODUCT_SETTINGS: ProductSettingsState = {
   autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
 };
 
-export type NormalizedRunStreamEvent = RunStreamSseEvent & { runId?: string; finalText?: string };
+export type NormalizedRunStreamEvent = (
+  | RunStreamSseEvent
+  | { type: 'mention_warning'; sessionId: string; notices: string[] }
+) & { runId?: string; finalText?: string };
 
 export interface StreamProductRunParams {
   connectionMode: ConnectionRuntimeMode; streamUrl: string; runId: string; sessionId: string;

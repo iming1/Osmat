@@ -287,7 +287,7 @@ describe('local-runner 4xx error preservation and receipt reconciliation', () =>
     expect(buf.hasPendingIndeterminate('runner-1', 'hub-1')).toBe(true);
     expect(buf.ingestRawEventReceipts('runner-1', rawEvents, 'hub-1')).toBe(1);
     expect(buf.hasPendingIndeterminate('runner-1', 'hub-1')).toBe(false);
-    expect(buf.get('cmd-1')?.status).toBe('rejected');
+    expect(buf.get('runner-1', 'cmd-1')?.status).toBe('rejected');
 
     // A stale indeterminate frame must not downgrade an already-terminal receipt
     buf.ingestRawEventReceipts(
@@ -295,7 +295,7 @@ describe('local-runner 4xx error preservation and receipt reconciliation', () =>
       [{ cursor: 4, payload: { type: 'receipt', receipt: { client_cmd_id: 'cmd-1', hub_session_id: 'hub-1', status: 'indeterminate' } } }],
       'hub-1',
     );
-    expect(buf.get('cmd-1')?.status).toBe('rejected');
+    expect(buf.get('runner-1', 'cmd-1')?.status).toBe('rejected');
   });
 
   it('passively reconciles indeterminate receipts during fetchLocalEventsFallback with zero extra requests', async () => {
@@ -436,11 +436,11 @@ describe('local-runner 4xx error preservation and receipt reconciliation', () =>
       command: { action: 'answer_question', question_id: 'q-9' },
     });
 
-    // Detail fallback performs one bounded /api/events?after=0&limit=256 call and reconciles
+    // Detail fallback performs one bounded /api/events?after=0&limit=200 call and reconciles
     requestedPaths.length = 0;
     const reconciledDetail = await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-1');
     expect(reconciledDetail.status).toBe(200);
-    expect(requestedPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=256']);
+    expect(requestedPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=200']);
     const commands = reconciledDetail.body.commands as Array<{ receipt: Record<string, unknown> }>;
     expect(commands).toHaveLength(1);
     expect(commands[0]?.receipt).toEqual({
