@@ -78,6 +78,7 @@
 - 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - 移除代码审查面板 `resolveReviewGitTarget` 对 `hostCapabilities.workspaceRoot` 的兜底，严格保持"无项目"会话的工作区隔离；使用 `isEnRef` 稳定语言切换避免重复拉取 `/v1/workspaces/diff`，手动刷新失败时保留已展示差异并显示带重试按钮的 `role="alert"` 提示条，同时为 Git 差异加载态补齐 `role="status"` 与 `aria-busy` 语义。
+- 修复原生工具审批横幅连续审批时的键盘焦点复用与队列计数问题：按复合 `nativeApprovalKey` 为 `ComposerApprovalBanner` 设置 React `key` 与 `data-intervention-key` 并交给焦点移交器，连续审批时将焦点重置到 `#osmat-approval-banner` 防止误连批；侧栏会话列表与审批横幅改为展示各会话真实待审批数量；侧栏原生审批卡片补充所属会话标题，并在远端舞台下保留"查看审批"入口与切回后的横幅聚焦。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
 - 命令面板（Ctrl+K）跨会话历史消息搜索新增加载态与失败重试态：请求防抖及进行中展示"正在检索历史消息…"，HTTP 或网络失败时展示错误提示与重试按钮，仅在零匹配完成后展示空结果提示；已有本地匹配时在列表下方以紧凑状态栏展示而不影响选项索引与无障碍属性。
 - 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
