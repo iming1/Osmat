@@ -73,6 +73,7 @@
 - 修复多工作站并行运行时，延迟到达的 `partial`、`pending` 或 `unavailable` 远端会话快照借用全局游标覆盖活跃会话状态并阻塞后续 SSE 更新的问题：`retainMissingSessions` 与 `readSessionSnapshots` 将快照真实因果游标与保留的全局游标分离（`partial` 保留服务端游标，`pending`/`unavailable` 使用 `0`），同时在 `reconcileSessionSnapshot` 中复用 `isPassiveDowngrade` 拦截同游标与零游标被动降级，并在无游标非降级快照到达时保留原 `bindingCursor`。
 
 - 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
+- 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
 
 ## [2.11.7] - 2026-12-26
 
