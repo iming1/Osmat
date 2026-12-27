@@ -2,8 +2,6 @@
 
 本文件记录 **Osmat**（`dev.tanner.osmat`）的版本演进与可验证交付事实。版本号遵循语义化版本规范，公开署名统一为 **Tanner**。
 
----
-
 ## [Unreleased]
 
 ### 新增
@@ -28,6 +26,7 @@
 
 ### 测试
 
+- 桌面 Rust 门禁也覆盖工作台和随包依赖的变更：`apps/web/`、`packages/harness/`、`packages/mobile-bridge/` 与 `packages/plugins/`。
 - 新增 Android JVM 独立无 PC 迁移回归测试（`apps/android-edge/app/src/test/kotlin/dev/tanner/osmat/AndroidO4MigrationRegressionTest.kt`），验证空 `agentHubBaseUrl` 与禁用 Magpie 下的本机直连 Agent 运行及 `403 MAGPIE_PLUGIN_DISABLED` 门禁、启用本地只读 Magpie 夹具返回归一化遥测并拒绝 `:3430` 控制面（`400`）、关闭 Magpie 后零上游流量与直连对话连续性，以及重启 `LoopbackControlServer` 后 `SecureConfigStore` 配置与本地会话持久化。
 - 新增隔离服务端回归测试 `apps/server/test/o4-plugin-migration-lifecycle.test.ts`，锁定 O4 无插件冷启动、启用只读 `:3425` Magpie 数据并拦截 `:3430` 写入、禁用后非 Magpie 模型连续运行，以及同目录跨重启保留 `productStore` 模型配置、`startInstruction` 与 `magpie-plugin.json` 脱敏凭据和开关状态的契约。
 
@@ -59,6 +58,7 @@
 - Streamable HTTP MCP 客户端在收到 `text/event-stream` 响应时改为通过 `res.body.getReader()` 增量解析 SSE 帧：通知请求立即取消响应流并返回，普通请求匹配到目标 JSON-RPC `id` 后立刻取消流并返回（避免服务端保持长连接时等待 EOF 直至超时），同时兼容多行 `data:`、跨分片 UTF-8、前置通知、流异常关闭与无 `res.body` 自定义 `fetch` 回退。
 - 修复 `agentHubSnapshotGuard` 在无 `turn_id` 迟到快照仅新增用户消息或工具项时跳过 `snapshotConfirmsStreamingTail` 导致擦除活跃流式回复，以及无关 `item/completed`（如工具完成）误确认或切片跳过更早无 `itemId` 的 `item/agentMessage/delta` 的问题，并补充回归测试 `apps/web/test/snapshot-guard-streaming-tail.test.ts`。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- AgentHub 网关拆分 `TailnetRouteTracker`（`agenthub-tailnet-router.ts`），冷启动或切换账号后在 Tailnet 尚未经 GET 验证前将非 GET 写入直连健康的 Public 网关；已验证 Tailnet 的非 GET 写入收到 502/503/504 时不重放请求（`duplicateWriteCount = 0`）并立即进入冷却，保留 401/403 不绕过与 429 `Retry-After` 透传。
 - 修复远程排队消息直接重试在已生成失败乐观卡片后再次回填输入框草稿并重复弹窗的问题：区分乐观卡片创建前后的派发失败，仅在未生成失败卡片时回滚至草稿，保留 `command_outcome_unknown` 与跨会话切换场景下的单一失败卡片语义。
 - 修复 Web 端从 Hub 模式切至 `browser-local` 或 `platform-gateway` 后可选插件仍持有卸载前 Magpie/Dovet 句柄并继续发起受阻请求的问题：`useDeferredOptionalPlugins` 在 `shouldMountPluginRuntimes` 为 `false` 时立即回退休眠桩并在副作用中清空在线句柄，`DeferredPluginRuntimes` 卸载时调用 `onStoreChange(null)`；同时将休眠桩的 `configLoaded` 与在线 Store 对齐为仅 `platform-gateway` 为 `true`，避免冷启动 `browser-local` 阶段误清空已持久化的 Magpie/Dovet 舞台，并在受阻模式下诚实返回不可用而不触发运行时激活。
 - 禁用 Magpie 插件时自动退出设置中的遥测子页（`magpie-telemetry`）与用量账本子页（`usageView: magpie`），并对外部 `usage/magpie` 跳转按启用状态门控；确认禁用 Magpie / Dovet 时同步重置页面挂载锁存，避免重新启用后在后台意外挂载；为 `MagpieStage` 补齐受叠加层与输入框状态保护的 `Escape` 返回行为，并加固 `.mp-telemetry-host` 与 `.mp-row-between` 的窄屏换行防溢出样式。
