@@ -97,6 +97,7 @@ export interface ParkedRunTicket {
   activeMemoryBytes: 0;
   status: 'parked' | 'resumed' | 'expired';
   parkedAt: string;
+  expiresAt?: string;
   resumedAt?: string;
   signalPayload?: string;
 }

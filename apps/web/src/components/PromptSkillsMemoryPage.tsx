@@ -217,7 +217,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
       allRegisteredTools.filter(
         (schema) =>
           showMobileCapabilities ||
-          (!schema.name.startsWith('phone_screen_') && !schema.name.startsWith('android_') && schema.name !== 'termux_exec'),
+          (!schema.name.startsWith('phone_screen_') && !schema.name.startsWith('android_') && schema.name !== 'termux_exec' && schema.name !== 'phone_assist_read'),
       ),
     [allRegisteredTools, showMobileCapabilities],
   );

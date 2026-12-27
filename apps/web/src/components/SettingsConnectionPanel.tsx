@@ -221,10 +221,10 @@ export function SettingsConnectionPanel({
       }
       pushUniqueToast(isEn ? 'Signed out from AgentHub' : '已退出 AgentHub 登录');
       await store.refreshBootstrap();
-    } catch (err) {
+    } catch {
       const detail = bound.isTimedOut()
         ? (isEn ? 'request timed out' : '请求超时')
-        : (err instanceof Error && err.message.trim() ? err.message.trim() : (isEn ? 'network error' : '网络异常'));
+        : (isEn ? 'network error' : '网络异常');
       pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
     } finally {
       bound.cleanup();
@@ -449,7 +449,7 @@ export function SettingsConnectionPanel({
                 {isEn ? 'Sign In' : '账号登录'}
               </button>
               {store.settings.hasAgentHubAuth ? (
-                <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => void handleAgentHubLogout()}>
+                <button type="button" className="btn btn-subtle" disabled={busy} onClick={handleAgentHubLogout}>
                   {isEn ? 'Sign Out' : '退出登录'}
                 </button>
               ) : null}

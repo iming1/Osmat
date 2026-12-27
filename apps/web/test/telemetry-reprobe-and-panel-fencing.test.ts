@@ -451,7 +451,7 @@ describe('SettingsConnectionPanel logout error handling and Chinese bind-failure
     (logoutBtn.props.onClick as () => void)();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(pushToast).toHaveBeenLastCalledWith('退出登录失败：Failed to fetch');
+    expect(pushToast).toHaveBeenLastCalledWith('退出登录失败：网络异常');
     expect(refreshBootstrap).not.toHaveBeenCalled();
 
     // 3) Timeout at 10s -> timeout error toast, busy reset
