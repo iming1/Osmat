@@ -7,6 +7,7 @@
  */
 import type { DeviceSystemSnapshot } from '@osmat/protocol';
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { dispatchPlatformAuthExpired } from './platformGateway';
 
 export type TelemetryErrorKind = 'timeout' | 'unsupported' | 'business_not_found' | 'http' | 'network';
 
@@ -254,6 +255,7 @@ async function callRunnerDesktopRpc<T extends Record<string, unknown>>(
         signal: reqSignal,
       }),
     );
+    if (res.status === 401) dispatchPlatformAuthExpired();
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && raw && raw.ok !== false) {
       return { ok: true, data: raw as T, status: res.status };
@@ -605,6 +607,7 @@ export async function fetchRemoteRunnerSystemStatus(
     const path = `/v3/remote/runners/${encodeURIComponent(runnerId)}/system${force ? '?force=1' : ''}`;
     const url = resolveHubApiUrl(path);
     const res = await fetch(url, withAndroidLoopbackAuth(url, { signal: reqSignal }));
+    if (res.status === 401) dispatchPlatformAuthExpired();
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && raw) {
       const snapshot = sanitizeDeviceSystemSnapshot(raw.system ?? raw, 'agenthub-runner');

@@ -104,6 +104,7 @@ export class ProductSqliteEngine {
   // Prepared statements (compiled once, reused O(1))
   private stUpsertSession!: SqliteStatementLike;
   private stDeleteSession!: SqliteStatementLike;
+  private stDeleteCheckpointsBySession!: SqliteStatementLike;
   private stSelectSessionsAll!: SqliteStatementLike;
   private stSelectSessionsActive!: SqliteStatementLike;
   private stSelectSessionMeta!: SqliteStatementLike;
@@ -212,6 +213,7 @@ export class ProductSqliteEngine {
         todos_json=excluded.todos_json, entry_count=excluded.entry_count, last_preview=excluded.last_preview
     `);
     this.stDeleteSession = this.db.prepare(`DELETE FROM sessions WHERE session_id = ?`);
+    this.stDeleteCheckpointsBySession = this.db.prepare(`DELETE FROM checkpoints WHERE session_id = ?`);
     this.stSelectSessionsAll = this.db.prepare(`SELECT * FROM sessions ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionsActive = this.db.prepare(`SELECT * FROM sessions WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionMeta = this.db.prepare(`SELECT * FROM sessions WHERE session_id = ?`);
@@ -228,7 +230,7 @@ export class ProductSqliteEngine {
     this.stDeleteSessionEntries = this.db.prepare(`DELETE FROM session_entries WHERE session_id = ?`);
     this.stUpdateSessionStats = this.db.prepare(`UPDATE sessions SET updated_at = ?, entry_count = ?, last_preview = ?, todos_json = ?, active_leaf_id = ? WHERE session_id = ?`);
     this.stUpdateSessionTodos = this.db.prepare(`UPDATE sessions SET updated_at = ?, todos_json = ? WHERE session_id = ?`);
-    this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ? WHERE session_id = ?`);
+    this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ?, updated_at = COALESCE(?, updated_at) WHERE session_id = ?`);
 
     const lowerFn = this.hasUnicodeLower ? 'unicode_lower' : 'lower';
     if (this.ftsMode !== 'none') {
@@ -630,16 +632,17 @@ export class ProductSqliteEngine {
     });
   }
 
-  scheduleUpdateAllowedTools(sessionId: string, allowedTools: readonly string[] | undefined): void {
+  scheduleUpdateAllowedTools(sessionId: string, allowedTools: readonly string[] | undefined, updatedAt?: string): void {
     const allowedToolsJson = encodeAllowedTools(allowedTools);
     this.enqueue('updateAllowedTools', () => {
-      this.stUpdateSessionAllowedTools.run(allowedToolsJson, sessionId);
+      this.stUpdateSessionAllowedTools.run(allowedToolsJson, updatedAt ?? null, sessionId);
     });
   }
 
   scheduleDeleteSession(sessionId: string): void {
     this.enqueue('deleteSession', () => {
       this.clearSessionFtsByRowIds(sessionId);
+      this.stDeleteCheckpointsBySession.run(sessionId);
       this.stDeleteSession.run(sessionId);
     });
   }
