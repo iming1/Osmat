@@ -107,6 +107,7 @@
 - 工作树槽位路径查找与默认工作区授权统一使用原生 `realpath` 规范化比较，修复符号链接目录或 Windows 短路径下槽位失配、403 `workspace_not_registered` 与 `INVALID_WORKTREE_SLOT` 误报。
 - 运行中追加的消息按 ID 等待 Hub 或 Android 的消费回执。任务结束仍未确认时，消息和附件留在当前页面的暂停队列，可手动发送或取消。
 - 配置备份恢复预览增加单调序号与 `AbortController` 取消保护：切换恢复策略、重新选择文件、取消或卸载组件时中止并丢弃过期干跑响应（不误闪校验失败横幅），仅当预览模式与当前恢复策略一致且无进行中预览时允许确认恢复，执行恢复期间锁定策略切换。
+- 修复移动端窄屏（`<= 700px`）下 `CommandPaletteModal`、`KeyboardShortcutsModal` 与 `CheckpointsModal` 未全宽贴底且未跟随软键盘可视视口定位的问题：在 `apps/web/src/styles/product-v2.css` 将桌面变体选择器降权为 `dialog.v2-dialog:where(.checkpoints-dialog/.cmdk-dialog/.shortcuts-dialog)`（保持 `(0,1,1)` 权重、零新增 `!important`），移动端 `dialog.v2-dialog` 改用 `calc(0.9 * var(--vvh, calc(100dvh / var(--osmat-css-zoom, 1))))` 限高并以 `margin: auto 0 var(--vv-bottom-inset, 0px)` 对齐 `visualViewport` 底边，同时在 `useMobileGesturesAndViewport.ts` 同步计算 `--vv-bottom-inset` 并监听 `visualViewport.scroll`，覆盖 Chrome Android `resizes-visual` 模式，同步补充回归测试。
 - AgentHub 登录和退出按请求顺序生效。桌面与 Android 丢弃迟到的登录结果，桌面绑定 Runner 前复核当前登录。
 - Android 独立模式执行 `fold_outputs` 折叠工具输出时保持 `messages[0]` 与 `systemPrompt` 不变：无前置检查点时不再在首部插入合成检查点导致连续两条用户消息，已有超 1,200 字符检查点时原样保留不截断，跳过已折叠的工具结果，并将裁剪后的折叠说明内联写入折叠占位符以保持冷重载回放一致；`handoff_phase` 等完整压缩仍照常刷新系统提示词与检查点摘要。
 - 纯文本模型收到纯图片或仅空白字符附带图片的提问时，持久化用户会话记录仍保留图片附件，仅在发往模型的消息中过滤图片并填充占位文案；切回多模态模型可无损恢复原图，同时历史遗留的无图空/空白用户记录在冷重载时补齐非空占位，避免产生连续助手轮次或原始空白消息。
