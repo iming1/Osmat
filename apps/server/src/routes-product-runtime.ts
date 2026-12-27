@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
-  ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy,
+  ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile,
   TerminalEngineKind,
 } from '@osmat/protocol';
 import {
@@ -44,6 +44,7 @@ import { resolvePromptMentions } from './prompt-mention-resolver.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
+import { parseRequestedPermissionPolicy, resolveRuntimePermissionConfig } from './runtime-permission-policy.js';
 import { discoverMagpieModelsReadOnly, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import type { OsmatHubStore } from './store.js';
 
@@ -267,10 +268,7 @@ export async function handleProductRuntimeRoute(
         : (session?.strengthProfile ?? 'auto');
     const rawMode: HarnessMode = typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : (session?.harnessMode ?? settings.defaultHarnessMode);
     const requestedMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
-    const permissionPolicy: PermissionPolicy | undefined =
-      body.permissionPolicy === 'strict' || body.permissionPolicy === 'full' || body.permissionPolicy === 'auto'
-        ? body.permissionPolicy
-        : undefined;
+    const permissionPolicy = parseRequestedPermissionPolicy(body.permissionPolicy);
     const explicitBodyEffort = body.effort === '' ? '' : isReasoningEffort(body.effort) ? body.effort : undefined;
     const requestedEffort = explicitBodyEffort !== undefined
       ? explicitBodyEffort
@@ -527,16 +525,12 @@ export async function handleProductRuntimeRoute(
 
       const useTieredTools = body.tieredTools !== false;
       const priorCount = session.entries.length;
-      const effectivePermissionPolicy: PermissionPolicy =
-        permissionPolicy ??
-        (requestedMode === 'omo-guarded'
-          ? 'strict'
-          : requestedMode === 'pi-sovereign'
-            ? 'full'
-            : 'auto');
-      const enableLiveApprovals =
-        body.disableApprovals !== true &&
-        (effectivePermissionPolicy === 'strict' || effectivePermissionPolicy === 'auto' || body.enableApprovals === true);
+      const { permissionPolicy: effectivePermissionPolicy, enableLiveApprovals } = resolveRuntimePermissionConfig({
+        requestedPolicy: permissionPolicy,
+        requestedMode,
+        disableApprovals: body.disableApprovals === true,
+        enableApprovals: body.enableApprovals === true,
+      });
       let availableModels: ModelDescriptor[] | undefined;
       if (!manual && decision.resolvedMode === 'omo-dag') {
         const discovered = liveDiscovery

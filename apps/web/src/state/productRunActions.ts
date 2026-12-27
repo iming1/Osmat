@@ -12,7 +12,7 @@ import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
-  ModelStrengthProfile, PersistentChatSession, ProductHostCapabilities,
+  ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
   ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
@@ -80,6 +80,7 @@ export interface ProductRunActionsDeps {
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy | null;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
@@ -129,7 +130,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
   const {
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
@@ -414,7 +415,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const runProfile = targetSession?.strengthProfile ?? strengthProfile;
     const runHarness = targetSession?.harnessMode ?? harnessMode;
     const runPlane = targetSession?.executionPlane ?? executionPlane;
-    const permissionPolicy = mapHarnessToPermissionPolicy(runHarness);
+    const runPermissionPolicy = permissionPolicy === 'plan' ? 'plan' : mapHarnessToPermissionPolicy(runHarness);
 
     const promptScopeKey = buildCompiledPromptScopeKey({
       sessionId: sid,
@@ -437,7 +438,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         prompt: fullPrompt, ...(useImages.length > 0 ? { images: useImages } : {}),
         modelId: runModelId, ...(opts?.persistModel !== undefined ? { persistModel: opts.persistModel } : {}),
         agentId: runAgentId, workspacePath: runWsPath, strengthProfile: runProfile,
-        harnessMode: runHarness, permissionPolicy, executionPlane: runPlane, effort: runEffort,
+        harnessMode: runHarness, permissionPolicy: runPermissionPolicy, executionPlane: runPlane, effort: runEffort,
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
@@ -495,7 +496,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath,
-    selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    selectedAgentId, strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel,
     connectionMode, settings, hostCapabilities, models, setActiveSessionId, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, clearRunApproval, upsertApproval,
     refreshAgentHub, refreshBootstrap, createStreamEventProcessor, activeSessionIdRef, sessionsRef,

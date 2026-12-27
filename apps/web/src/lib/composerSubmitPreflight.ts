@@ -7,7 +7,7 @@
 import type { MutableRefObject } from 'react';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import { MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
-import { DEFAULT_PERMISSION, remotePermissionSettings, type ComposerPermission } from './composerPermissions';
+import { DEFAULT_PERMISSION, isComposerPermission, remotePermissionSettings, type ComposerPermission } from './composerPermissions';
 import { buildRemoteReservedSlashCommandIds, isCodexGoalCommand } from './agentSlashCommands';
 import { resolveWireWorkspaceId } from './agenthubSessionTree';
 import { resolveRunnerRemoteAgents } from './agenthubWorkspaceFormat';
@@ -174,7 +174,7 @@ function resolveEnvelopePermission(
 ): { permission_mode: string; sandbox: string; approval_policy: string } {
   if (permissionMode) return remotePermissionSettings(permissionMode);
   const raw = commandExtra?.permission_mode;
-  if (raw === 'strict' || raw === 'auto' || raw === 'bypassPermissions') return remotePermissionSettings(raw);
+  if (isComposerPermission(raw)) return remotePermissionSettings(raw);
   if (typeof raw === 'string' && raw) {
     return { ...remotePermissionSettings(DEFAULT_PERMISSION), permission_mode: raw };
   }

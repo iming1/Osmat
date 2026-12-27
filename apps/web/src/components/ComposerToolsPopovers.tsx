@@ -547,7 +547,7 @@ export function ComposerPermissionPopover({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const permission = localComposerPermission(store.harnessMode);
+  const permission = localComposerPermission(store.harnessMode, store.permissionPolicy);
   const persistedAutoApprove = normalizeAutoApproveSettings(store.settings?.autoApprove);
   const coordinator = getAutoApproveCoordinator(store.updateSettings, persistedAutoApprove);
   const [autoApproveDraft, setAutoApproveDraft] = useState<AutoApproveSettings>(() =>
@@ -635,6 +635,12 @@ export function ComposerPermissionPopover({
               aria-pressed={selected}
               className="composer-tier-option"
               onClick={() => {
+                if (mode.id === 'plan') {
+                  store.setPermissionPolicy?.('plan');
+                  onClose();
+                  return;
+                }
+                store.setPermissionPolicy?.(null);
                 store.setHarnessMode(mode.harnessMode);
                 if (mode.id !== 'auto') onClose();
               }}

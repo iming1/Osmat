@@ -71,7 +71,11 @@ export interface WireImageAttachment {
   name?: string;
 }
 
-export type PermissionPolicy = 'auto' | 'full' | 'strict';
+export type PermissionPolicy = 'auto' | 'full' | 'strict' | 'plan';
+
+export function isPermissionPolicy(value: unknown): value is PermissionPolicy {
+  return value === 'auto' || value === 'full' || value === 'strict' || value === 'plan';
+}
 
 export type AutoApproveCategory =
   | 'readOnlyFiles'

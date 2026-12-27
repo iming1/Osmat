@@ -171,9 +171,13 @@ export {
   NON_SESSION_BYPASSABLE_APPROVAL_CODES,
   classifyToolApprovalCategory,
   evaluateToolApprovalRequirement,
+  isReadonlyToolCall,
+  isStrictReadonlyToolName,
   resolveCanonicalToolName,
   resolvePermissionPolicy,
 } from './agent-loop-approval.js';
+
+export { buildPlanModeInstructionBlock } from './plan-mode-prompt.js';
 
 export {
   findFirstKeptEntryId,

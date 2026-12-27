@@ -475,7 +475,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const localPermissionControl = (
     <div ref={permWrapRef} className="composer-tier-wrap">
       <ComposerPermissionButton
-        mode={localComposerPermission(store.harnessMode).id}
+        mode={localComposerPermission(store.harnessMode, store.permissionPolicy).id}
         autoApproveCount={countEnabledAutoApprove(store.settings?.autoApprove)} autoApproveTotal={AUTO_APPROVE_CATEGORIES.length}
         isEn={isEn} open={openMenu === 'permission'} onClick={() => setOpenMenu(prev => prev === 'permission' ? null : 'permission')}
       />

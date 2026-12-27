@@ -5,7 +5,7 @@
 import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
-  ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
+  ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
   SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
@@ -259,6 +259,8 @@ export interface OsmatProductStore {
   setStrengthProfile: (profile: ModelStrengthProfile) => void;
   harnessMode: HarnessMode;
   setHarnessMode: (mode: HarnessMode) => void;
+  permissionPolicy?: PermissionPolicy | null;
+  setPermissionPolicy?: (policy: PermissionPolicy | null) => void;
   executionPlane: ExecutionPlane;
   setExecutionPlane: (plane: ExecutionPlane) => void;
   effortLevel: ProductEffortLevel;
