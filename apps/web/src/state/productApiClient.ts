@@ -27,8 +27,9 @@ import {
   DEFAULT_PRODUCT_SETTINGS, EMPTY_DECLARATIVE_MEMORY, clearStandaloneMemoryStorage, compileStandalonePrompt,
   formatSessionMarkdown, getStandaloneMemoryStore, getStandaloneSkillsRegistry, mutateStandaloneMemory,
   normalizeProductSettings, sanitizeSettingsForStorage,
-  saveStandaloneSessionTurn, sliceEntriesForBranch,
+  saveStandaloneSessionTurn,
 } from './productSseClient';
+import { buildBranchRequestBody, normalizeBranchSessionTarget, sliceEntriesForBranchTarget, type BranchSessionTarget } from './sessionForkHelpers';
 import { mergeAndroidLiveToolCatalog } from './androidToolCatalog';
 import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 import {
@@ -606,51 +607,46 @@ export async function deleteProductSession(sessionId: string): Promise<boolean> 
 }
 
 export async function branchProductSession(
-  sessionId: string, entryId: string | { beforeEntryId: string },
+  sessionId: string, entryId?: BranchSessionTarget,
   fallbackSource?: PersistentChatSession | null, isScopeCurrent?: () => boolean,
 ): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck(isScopeCurrent);
   const mode = getActiveConnectionInfo().mode;
+  const target = normalizeBranchSessionTarget(entryId);
+  const body = buildBranchRequestBody(target);
   if (mode === 'android-standalone') {
-    const body = typeof entryId === 'string' ? { entryId } : entryId;
     const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', body));
     if (!res.ok || !res.data?.session || !canPersist()) return null;
     const mapped = mapAndroidRecordToSession(res.data.session as Record<string, unknown>, readLocalJson(LS_PRODUCT_KEYS.androidOverlay, {}));
     syncAndroidSessionOverlay(mapped);
     return mapped;
   }
-  if (typeof entryId !== 'string') return null;
   if (mode === 'server-hub') {
-    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', { entryId }));
+    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', body));
     return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
   if (!canPersist()) return null;
   const src = fallbackSource ?? (await fetchProductSession(sessionId));
   if (!canPersist()) return null;
-  const sliced = src ? sliceEntriesForBranch(src.entries, entryId) : null;
-  if (!src || !sliced) return null;
-  const resolvedEntryId = entryId?.trim() || sliced.at(-1)?.id;
-  const branchTodos = resolveBranchTodos(src.entries, resolvedEntryId ?? null, src.todos);
+  const slicedRes = src ? sliceEntriesForBranchTarget(src.entries, src.activeLeafId, target) : null;
+  if (!src || !slicedRes) return null;
+  const { sliced, resolvedEntryId, activeLeafId, copyFallbackTodos } = slicedRes;
+  const branchTodos = resolveBranchTodos(src.entries, resolvedEntryId ?? null, copyFallbackTodos ? src.todos : []);
   const created = await createProductSession({
-    title: `${src.title} (分支)`,
-    modelId: src.modelId,
-    effort: src.effort,
-    harnessMode: src.harnessMode,
-    executionPlane: src.executionPlane,
+    title: target.newTitle || `${src.title} (分支)`,
+    modelId: src.modelId, effort: src.effort, harnessMode: src.harnessMode, executionPlane: src.executionPlane,
     ...(src.workspacePath ? { workspacePath: src.workspacePath } : {}),
     ...(src.workspaceLabel ? { workspaceLabel: src.workspaceLabel } : {}),
     ...(src.agentId ? { agentId: src.agentId } : {}),
     ...(src.strengthProfile ? { strengthProfile: src.strengthProfile } : {}),
     parentSessionId: src.sessionId,
-    ...(resolvedEntryId ? { branchedFromEntryId: resolvedEntryId, activeLeafId: resolvedEntryId } : {}),
+    ...(resolvedEntryId ? { branchedFromEntryId: resolvedEntryId } : {}),
+    ...(activeLeafId !== undefined ? { activeLeafId } : {}),
     ...(src.allowedTools && src.allowedTools.length > 0 ? { allowedTools: [...src.allowedTools] } : {}),
   });
   if (!created || !canPersist()) return null;
   return persistLocalSessionTurn(created.sessionId, sliced, branchTodos) ?? {
-    ...created,
-    entries: sliced,
-    todos: branchTodos,
-    ...(resolvedEntryId ? { activeLeafId: resolvedEntryId } : {}),
+    ...created, entries: sliced, todos: branchTodos, ...(activeLeafId !== undefined ? { activeLeafId } : {}),
   };
 }
 

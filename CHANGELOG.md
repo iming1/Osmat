@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 新增独立懒加载会话分支弹窗 `SessionForkDialog` 与多入口分支流程（`apps/web/src/components/SessionForkDialog.tsx`、`apps/web/src/state/sessionForkHelpers.ts`、`apps/web/src/state/productBranchSwitcher.ts`、`apps/server/src/routes-product.ts`、`apps/server/src/product-store-helpers.ts`）：基于原生 `<dialog>`、`useNativeModalDialog` 与 `useComboboxAria` 展示"完整会话"及活跃分支下按时间倒序排列的历史用户轮次（含时间戳、关键词筛选与规范化 `(分支)`/`(fork)` 标题）；服务端 `POST /v1/sessions/:id/branch` 与客户端三端模式（`server-hub`、`android-standalone`、`browser-local`）统一支持可选 `beforeEntryId`、`entryId` 与 `newTitle`，支持从侧边栏非活跃本地会话按需加载历史并在按轮次前分支后自动切换子会话并恢复原提示词到输入框；在侧边栏本地会话菜单、命令面板（`Ctrl+K`）与 `/fork` 内置斜杠命令三个入口开放（严格限定本地会话，不对 AgentHub 远端会话伪造分支），补充服务端与前端单测。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。

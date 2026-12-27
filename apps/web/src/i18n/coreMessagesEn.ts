@@ -23,6 +23,7 @@ export const CORE_MESSAGES_EN = {
   closeMenu: 'Close menu',
   openMenu: 'Open conversations',
   rename: 'Rename',
+  forkSession: 'Fork session',
   pinChat: 'Pin chat',
   unpinChat: 'Unpin',
   exportMd: 'Export Markdown',

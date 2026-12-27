@@ -23,6 +23,7 @@ export const CORE_MESSAGES_ZH = {
   closeMenu: '关闭菜单',
   openMenu: '打开对话列表',
   rename: '重命名',
+  forkSession: '创建分支',
   pinChat: '置顶对话',
   unpinChat: '取消置顶',
   exportMd: '导出 Markdown',

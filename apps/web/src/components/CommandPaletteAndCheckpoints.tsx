@@ -27,7 +27,7 @@ import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { isImeComposingEvent, useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
 import {
-  IconCpu, IconKeyboard,
+  IconBranch, IconCpu, IconKeyboard,
   IconChat, IconClose, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
   IconPlus, IconRefresh, IconSliders, IconSpark, IconSun,
 } from './Icons';
@@ -103,6 +103,7 @@ export function CommandPaletteModal({
   onOpenRemoteSession,
   onToggleQuickTheme,
   onOpenShortcuts,
+  onOpenForkDialog,
 }: {
   store: OsmatProductStore;
   localChatId?: string;
@@ -117,6 +118,7 @@ export function CommandPaletteModal({
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
   onToggleQuickTheme: () => void;
   onOpenShortcuts?: () => void;
+  onOpenForkDialog?: (sessionId: string) => void;
 }) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -349,6 +351,15 @@ export function CommandPaletteModal({
       });
     }
     const activeRemote = agentHub?.activeSession ?? null;
+    if (localChatId && !activeRemote && onOpenForkDialog) {
+      list.push({
+        id: 'act-fork',
+        group: 'actions',
+        label: t.cmdkForkCurrentSession,
+        keywords: 'fork branch split duplicate session turn 分支 复制 派生 会话 轮次',
+        run: () => { close(); onOpenForkDialog(localChatId); },
+      });
+    }
     if (localChatId || activeRemote) {
       const runExport = (action: SessionExportAction) => {
         close();
@@ -434,7 +445,7 @@ export function CommandPaletteModal({
       });
     }
     return list;
-  }, [store, localChatId, hasActiveChat, agentHub, resolvedTheme, isPlatformGateway, showMobileOnly, isEn, t, onOpenAgentHubSidebar, onOpenSettingsUsage, onOpenSettingsRunner, onOpenRemoteSession, onToggleQuickTheme, onOpenShortcuts, onSwitchStage]);
+  }, [store, localChatId, hasActiveChat, agentHub, resolvedTheme, isPlatformGateway, showMobileOnly, isEn, t, onOpenAgentHubSidebar, onOpenSettingsUsage, onOpenSettingsRunner, onOpenRemoteSession, onToggleQuickTheme, onOpenShortcuts, onOpenForkDialog, onSwitchStage]);
 
   const messageEntries = useMemo<PaletteEntry[]>(() => {
     const clean = query.trim();
@@ -566,6 +577,7 @@ export function CommandPaletteModal({
                       : item.id === 'act-shortcuts' ? <IconKeyboard size={14} />
                       : item.id === 'act-refresh' ? <IconRefresh size={14} />
                       : item.id === 'act-export' ? <IconDownload size={14} />
+                      : item.id === 'act-fork' ? <IconBranch size={14} />
                       : item.id === 'act-checkpoints' ? <IconLayers size={14} />
                       : <IconPlus size={14} />}
                       {item.snippet ? (

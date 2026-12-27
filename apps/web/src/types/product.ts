@@ -245,6 +245,7 @@ export interface OsmatProductStore {
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   branchFromEntry: (sessionId: string, entryId: string) => Promise<void>;
+  forkSession?: (opts: import('../state/productBranchSwitcher').ForkSessionOptions) => Promise<PersistentChatSession | null>;
   switchSessionBranchLeaf?: (sessionId: string, leafId: string) => Promise<boolean | void>;
   searchJumpTarget?: SearchJumpTarget | null;
   clearSearchJumpTarget?: () => void;

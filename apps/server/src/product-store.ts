@@ -526,10 +526,10 @@ export class ProductStore {
     return found ? cloneSession(found) : undefined;
   }
 
-  branchSession(sessionId: string, entryId?: string, newTitle?: string): PersistentChatSession | undefined {
+  branchSession(sessionId: string, entryId?: string, newTitle?: string, opts?: { beforeEntryId?: string }): PersistentChatSession | undefined {
     const source = this.getOrLoadSessionRef(sessionId.trim());
     if (!source) return undefined;
-    const input = buildBranchedSessionInput(source, entryId, newTitle);
+    const input = buildBranchedSessionInput(source, entryId, newTitle, opts);
     return input ? this.createSession(input) : undefined;
   }
 
