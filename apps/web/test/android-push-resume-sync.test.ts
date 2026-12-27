@@ -66,7 +66,11 @@ function resetHookState(): void {
   harness.effIdx = 0;
 }
 
-function createAndroidWindow(initialPermState: 'granted' | 'prompt' | 'blocked' = 'granted', initialToken = 'fcm-tok-1') {
+function createAndroidWindow(
+  initialPermState: 'granted' | 'prompt' | 'blocked' = 'granted',
+  initialToken = 'fcm-tok-1',
+  agentHubSyncEnabled?: boolean,
+) {
   const listeners = new Map<string, Set<(evt: Event) => void>>();
   let permState = initialPermState;
   let token = initialToken;
@@ -100,6 +104,7 @@ function createAndroidWindow(initialPermState: 'granted' | 'prompt' | 'blocked' 
           token,
           deviceName: 'Pixel-Resume-Test',
           appVersion: '2.11.1',
+          ...(typeof agentHubSyncEnabled === 'boolean' ? { agentHubSyncEnabled } : {}),
         }),
       refreshFcmToken: vi.fn(() => true),
     },
@@ -226,5 +231,83 @@ describe('useAndroidPushAndDeepLink resume notification permission transition ga
     await flushMicrotasks();
     expect(hubRegSpy).toHaveBeenCalledTimes(3);
     expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(3);
+  });
+
+  it('skips duplicate WebView AgentHub POST on permission grant in android-standalone when native AgentHub sync is active, while preserving rotation and account switch', async () => {
+    harness.connectionMode = 'android-standalone';
+    harness.hubOrigin = 'http://127.0.0.1:4391';
+    const win = createAndroidWindow('prompt', 'fcm-standalone-1', true);
+
+    renderHook({ connectionMode: 'android-standalone' });
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(1);
+
+    // prompt -> granted: native OsmatPushManager already forced sync -> 0 duplicate WebView POSTs
+    win.setPermState('granted');
+    win.dispatch('osmat-notif-permission-change', { state: 'granted' });
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(1);
+
+    // blocked -> granted (Settings re-grant): still 0 duplicate WebView POSTs when token/scope unchanged
+    win.setPermState('blocked');
+    win.dispatch('osmat-notif-permission-change', { state: 'blocked' });
+    win.setPermState('granted');
+    win.dispatch('osmat-notif-permission-change', { state: 'granted' });
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(1);
+
+    // Token rotation still re-registers immediately
+    win.setToken('fcm-standalone-2');
+    win.dispatch('osmat-fcm-token-ready');
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(2);
+
+    // Account switch still re-registers immediately
+    renderHook({
+      connectionMode: 'android-standalone',
+      agentHubAccountScope: {
+        agentHubBaseUrl: 'https://hub-a.example.com',
+        hasAgentHubAuth: true,
+        agentHubTokenMasked: 'tok_***bbbb',
+      },
+    });
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps forced AgentHub sync on permission grant when native sync is inactive or in server-hub mode', async () => {
+    // 1. android-standalone with agentHubSyncEnabled=false (e.g. first-time setup / older APK)
+    harness.connectionMode = 'android-standalone';
+    harness.hubOrigin = 'http://127.0.0.1:4391';
+    const standaloneWin = createAndroidWindow('prompt', 'fcm-first-time', false);
+
+    renderHook({ connectionMode: 'android-standalone' });
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(1);
+
+    standaloneWin.setPermState('granted');
+    standaloneWin.dispatch('osmat-notif-permission-change', { state: 'granted' });
+    await flushMicrotasks();
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(2);
+
+    // 2. server-hub mode always forces both hub and AgentHub sync even if local Android bridge reports agentHubSyncEnabled=true
+    resetHookState();
+    resetAndroidPushSyncCacheForTest();
+    harness.registerAgentHubFcmToken.mockClear();
+    harness.connectionMode = 'server-hub';
+    harness.hubOrigin = 'http://hub.local:4391';
+    const hubWin = createAndroidWindow('prompt', 'fcm-hub-1', true);
+    const hubRegSpy = vi.spyOn(productConfigActions, 'registerFcmDeviceToken').mockResolvedValue({ ok: true, count: 1 });
+
+    renderHook({ connectionMode: 'server-hub' });
+    await flushMicrotasks();
+    expect(hubRegSpy).toHaveBeenCalledTimes(1);
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(1);
+
+    hubWin.setPermState('granted');
+    hubWin.dispatch('osmat-notif-permission-change', { state: 'granted' });
+    await flushMicrotasks();
+    expect(hubRegSpy).toHaveBeenCalledTimes(2);
+    expect(harness.registerAgentHubFcmToken).toHaveBeenCalledTimes(2);
   });
 });
