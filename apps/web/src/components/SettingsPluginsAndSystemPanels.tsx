@@ -128,11 +128,22 @@ export function SettingsPluginsPanel({
   const [runnerParent, setRunnerParent] = useState<PluginSubView>('root');
   const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen });
 
+  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
+
   useEffect(() => {
     if (!settingsOpen && subView !== 'root') {
       setSubView('root');
     }
   }, [settingsOpen, subView]);
+
+  useEffect(() => {
+    if (subView !== 'magpie-telemetry') return;
+    if (!showMagpie || !magpiePlugin) {
+      setSubView('root');
+    } else if (!magpieEnabled) {
+      setSubView('magpie');
+    }
+  }, [subView, showMagpie, magpiePlugin, magpieEnabled]);
 
   useEffect(() => {
     if (initialSubView && initialSubViewSeq > 0) {
@@ -146,13 +157,6 @@ export function SettingsPluginsPanel({
       setSubView('root');
     }
   }, [isAndroidHost, subView]);
-
-  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
-  useEffect(() => {
-    if (subView !== 'magpie-telemetry') return;
-    if (!magpiePlugin) setSubView('root');
-    else if (!magpieEnabled) setSubView('magpie');
-  }, [subView, magpiePlugin, magpieEnabled]);
 
   useEffect(() => {
     if (!settingsOpen || subView === 'root') return;

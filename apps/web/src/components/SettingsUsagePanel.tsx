@@ -243,7 +243,7 @@ export function SettingsUsagePanel({
                 detail={isEn ? 'Upstream gateway remaining quota, route latency & daily ledger' : '查看 Magpie 云端网关配额余量、通道健康与每日调用账本'}
                 value={magpieBadge.value}
                 badgeTone={magpieBadge.badgeTone}
-                onClick={() => onNavigate('magpie')}
+                onClick={() => (magpiePlugin.config.enabled || !onOpenMagpieConfig ? onNavigate('magpie') : onOpenMagpieConfig())}
               />
             </>
           );
