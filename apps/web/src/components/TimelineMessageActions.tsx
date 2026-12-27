@@ -3,16 +3,24 @@
  * Split from `TimelineToolGroupCard.tsx` for strict single-file hygiene (< 650 lines).
  * Author: Tanner
  */
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { TodoChecklistItem } from '@osmat/protocol';
-import { useI18n } from '../i18n/messages';
+import { useI18n, type OsmatLocale } from '../i18n/messages';
 import { normalizePlanStepStatus, type LiveToolSnapshot, type PlanStepEntry } from '../lib/liveTurnProgress';
 import { useStreamingDeltaForSession } from '../state/ephemeralStores';
 import type { BranchSiblingInfo } from '../state/productSessionTree';
 import type { ActiveStreamingRun } from '../types/product';
 import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
 import { isElementFocused, recordPendingBranchPagerFocus } from '../utils/readingControlFocus';
+import {
+  getActiveSpeechEntryId,
+  isSpeechPlaybackSupported,
+  normalizeReadableText,
+  stopMessageSpeech,
+  subscribeSpeechPlayback,
+  toggleMessageSpeech,
+} from '../utils/speechPlayback';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
 import {
@@ -28,6 +36,8 @@ import {
   IconQuote,
   IconRefresh,
   IconRestore,
+  IconStop,
+  IconVolume,
 } from './Icons';
 import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { LiveTurnProgress } from './LiveTurnProgress';
@@ -273,6 +283,41 @@ function areMessageActionRowPropsEqual(prev: MessageActionRowProps, next: Messag
   );
 }
 
+const MessageSpeechButton = memo(function MessageSpeechButton({
+  entryId,
+  content,
+  locale,
+  isEn,
+  compact,
+}: {
+  entryId: string;
+  content: string;
+  locale: OsmatLocale;
+  isEn: boolean;
+  compact: boolean;
+}) {
+  const activeEntryId = useSyncExternalStore(subscribeSpeechPlayback, getActiveSpeechEntryId, getActiveSpeechEntryId);
+  const readableText = useMemo(() => normalizeReadableText(content), [content]);
+  if (!isSpeechPlaybackSupported() || !readableText) return null;
+  const isSpeaking = activeEntryId === entryId;
+  const label = isSpeaking
+    ? (isEn ? 'Stop reading' : '停止朗读')
+    : (isEn ? 'Read aloud' : '朗读');
+  return (
+    <button
+      type="button"
+      className={compact ? `msg-more-item${isSpeaking ? ' is-active' : ''}` : `msg-action-btn is-icon-only${isSpeaking ? ' is-active' : ''}`}
+      aria-label={label}
+      aria-pressed={isSpeaking}
+      title={label}
+      onClick={() => { toggleMessageSpeech(entryId, content, locale); }}
+    >
+      {isSpeaking ? <IconStop size={15} /> : <IconVolume size={15} />}
+      {compact && label}
+    </button>
+  );
+});
+
 export const MessageActionRow = memo(function MessageActionRow({
   content, quoteLabel, entryId, onQuote, onBranchEntry, onRestoreEntry,
   onSendToDovet: _onSendToDovet, onRegenerate, onEditResend, onRetry, onRetryEntry, retryModels, onRetryWithModel,
@@ -294,6 +339,9 @@ export const MessageActionRow = memo(function MessageActionRow({
       if (copyCtrlRef.current === ctrl) copyCtrlRef.current = null;
     };
   }, []);
+  useEffect(() => () => {
+    stopMessageSpeech(entryId);
+  }, [entryId]);
 
   const hasContent = /\S/.test(content);
   const quoteHandler = useMemo(() => {
@@ -396,6 +444,13 @@ export const MessageActionRow = memo(function MessageActionRow({
           {compact && (copied ? copiedBtnText : copyBtnText)}
         </button>
       ) : null}
+      <MessageSpeechButton
+        entryId={entryId}
+        content={content}
+        locale={isEn ? 'en' : 'zh'}
+        isEn={isEn}
+        compact={compact}
+      />
       {!compact && quoteHandler ? (
         <button
           type="button"

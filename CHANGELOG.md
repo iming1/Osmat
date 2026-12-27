@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 消息操作栏新增客户端 Web Speech 朗读开关（`apps/web/src/utils/speechPlayback.ts`、`apps/web/src/components/Icons.tsx`、`apps/web/src/components/TimelineMessageActions.tsx`）：通过 `isSpeechPlaybackSupported` 与 `normalizeReadableText` 诚实探测浏览器朗读能力并剥离 Markdown 标题、链接地址、强调符与代码块，复用 `dictationLanguage` 解析 BCP-47 语言标签，使用单调代次守卫过期结束/错误事件并在 `pagehide`、`beforeunload` 及消息行卸载时自动停止朗读，通过共享 `MessageActionRow` 同步覆盖 Osmat 原生轮次与 AgentHub 远端消息卡片（含移动端紧凑菜单）。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。
