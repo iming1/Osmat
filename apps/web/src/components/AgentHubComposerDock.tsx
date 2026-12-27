@@ -15,6 +15,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
+import { runningSendIntent } from '../lib/sendIntent';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { OptimisticRemoteAttachment } from '../state/agentHubFsm';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -176,6 +177,7 @@ export interface AgentHubComposerDockProps {
   desktopOccupied?: boolean;
   canDeliverNow: boolean;
   canRetryQueueHeadNow?: boolean;
+  retryBlockedReason?: string;
   canEnqueuePrompt?: boolean;
   writeBlockedReason?: string;
   canSteer: boolean;
@@ -218,6 +220,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   desktopOccupied = false,
   canDeliverNow,
   canRetryQueueHeadNow = canDeliverNow,
+  retryBlockedReason = '',
   canEnqueuePrompt = !controlPending && !desktopOccupied,
   writeBlockedReason = '',
   canSteer,
@@ -277,22 +280,59 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
 
   const queued = queue?.items ?? [];
   const [queueIndex, setQueueIndex] = useState(0);
+  const headItem = queued[0];
+  const headId = headItem?.id ?? null;
+  const headState = headItem?.state ?? null;
+  const prevHeadRef = useRef<{ id: string | null; state: string | null } | null>(null);
+  useEffect(() => {
+    const prevHead = prevHeadRef.current;
+    const headEnteredFailed =
+      headState === 'failed' &&
+      (prevHead?.id !== headId || prevHead?.state !== 'failed');
+    prevHeadRef.current = headId ? { id: headId, state: headState } : null;
+    if (queued.length === 0 || queueIndex >= queued.length || headEnteredFailed) {
+      setQueueIndex(0);
+    }
+  }, [headId, headState, queueIndex, queued.length]);
   const selectedIndex = Math.max(0, Math.min(queueIndex, queued.length - 1));
   const bufferedPayload = queued[selectedIndex];
   const queueHeadPaused = queued[0]?.state === 'failed';
   const bufferedText = bufferedPayload?.command.text ?? '';
   const bufferedGoal = canSendGoalNow && isCodexGoalCommand(bufferedText);
-  const bufferedAllowSteerNow = canSteerRemoteDraft({ canSteer, prompt: bufferedText, isGoal: bufferedGoal });
+  const retryQueueIntent = runningSendIntent(runningSend) === 'queue';
+  const bufferedAllowSteerNow = selectedIndex === 0 && canSteerRemoteDraft({
+    canSteer,
+    prompt: bufferedText,
+    isGoal: bufferedGoal,
+    queueIntent: retryQueueIntent,
+  });
   const canRetryHeadDirectNow = selectedIndex === 0 && canRetryQueueHeadNow;
   const canRetryDirectNow = bufferedGoal || canRetryHeadDirectNow || bufferedAllowSteerNow;
   const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !canRetryDirectNow && queued.length > 1;
+  const retryWriteBlocked = bufferedPayload?.state === 'failed'
+    && (desktopOccupied || controlPending || (!canRetryDirectNow && !canEnqueuePrompt));
+  const headRetryBlockedReason = writeBlockedReason
+    || retryBlockedReason
+    || (!browserOnline
+      ? (isEn
+        ? 'Browser is offline. Reconnect before retrying.'
+        : '当前浏览器已离线，请恢复网络后再重试')
+      : !session.online
+        ? (isEn
+          ? 'Workstation is offline. Retry once reconnected.'
+          : '工作站当前离线，请恢复连接后再重试')
+        : isRemoteRunning
+          ? (isEn
+            ? 'Wait for the current turn to finish before retrying so queued order is preserved.'
+            : '请等待当前轮次结束后再重试，以保持队列发送顺序')
+          : (isEn
+            ? 'Wait for the session to be ready before retrying so queued order is preserved.'
+            : '请等待会话就绪后再重试，以保持队列发送顺序'));
   const fifoRetryBlockedReason = selectedIndex > 0
     ? (isEn
       ? 'Retry or clear earlier queued messages first so queued order is preserved.'
       : '请先处理前面的排队消息再重试，以保持队列发送顺序')
-    : (isEn
-      ? 'Wait for the current turn to finish before retrying so queued order is preserved.'
-      : '请等待当前轮次结束后再重试，以保持队列发送顺序');
+    : headRetryBlockedReason;
   const editingQueuedRef = useRef(false);
   const retryingQueuedRef = useRef(false);
   const starting = startingTurn || (!cmdBusy && session.executionState !== 'releasing_control' && isLastItemOptimisticSent);
@@ -592,14 +632,19 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         : {}),
     };
     const goal = canSendGoalNow && isCodexGoalCommand(payload.prompt);
-    const allowSteerNow = canSteerRemoteDraft({ canSteer, prompt: payload.prompt, isGoal: goal });
+    const allowSteerNow = selectedIndex === 0 && canSteerRemoteDraft({
+      canSteer,
+      prompt: payload.prompt,
+      isGoal: goal,
+      queueIntent: runningSendIntent(runningSend) === 'queue',
+    });
     const canDirectNow = goal || (selectedIndex === 0 && canRetryQueueHeadNow) || allowSteerNow;
     if (!canDirectNow && queued.length > 1) {
       pushToast?.(fifoRetryBlockedReason);
       return;
     }
     if (desktopOccupied || controlPending || (!canDirectNow && !canEnqueuePrompt)) {
-      if (writeBlockedReason) pushToast?.(writeBlockedReason);
+      if (headRetryBlockedReason) pushToast?.(headRetryBlockedReason);
       return;
     }
     const capturedScopeKey = sessionScopeKey;
@@ -638,7 +683,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     } finally {
       retryingQueuedRef.current = false;
     }
-  }, [appendQueuedToDraft, bufferedPayload, canEnqueuePrompt, canRetryQueueHeadNow, canSendGoalNow, canSteer, controlPending, desktopOccupied, draftScope, fifoRetryBlockedReason, isEn, onDispatchPayload, pushToast, queue, queued.length, selectedIndex, session.hubSessionId, session.runnerId, sessionScopeKey, writeBlockedReason]);
+  }, [appendQueuedToDraft, bufferedPayload, canEnqueuePrompt, canRetryQueueHeadNow, canSendGoalNow, canSteer, controlPending, desktopOccupied, draftScope, fifoRetryBlockedReason, headRetryBlockedReason, isEn, onDispatchPayload, pushToast, queue, queued.length, runningSend, selectedIndex, session.hubSessionId, session.runnerId, sessionScopeKey]);
   const handleCancelQueued = useCallback(
     () => { if (bufferedPayload) void queue.remove(bufferedPayload.id); },
     [bufferedPayload, queue],
@@ -703,7 +748,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         queuedState={bufferedPayload?.state}
         queuedError={bufferedPayload?.error}
         queueHeadPaused={queueHeadPaused}
-        retryDisabledReason={retryBlockedByFifo ? fifoRetryBlockedReason : undefined}
+        retryDisabledReason={(retryBlockedByFifo || retryWriteBlocked) ? fifoRetryBlockedReason : undefined}
         queueIndex={selectedIndex}
         onQueueIndexChange={setQueueIndex}
         promptDraft={promptDraft}
