@@ -527,6 +527,37 @@ describe('Find-in-Chat streaming re-anchor gating & incremental cache', () => {
     unmountHarness(h);
   });
 
+  it('does not pull the viewport to the first match arriving after a zero-result search', () => {
+    const marker = makeFakeMark(null, 150);
+    const { root, host } = makeFakeDom({ 'live-a': [marker] });
+    const harness = createHarness();
+    const entry: TimelineFindMatch = {
+      blockId: 'live', blockIndex: 0, entryId: 'live-a', blockKind: 'entry',
+      inThinking: false, occurrenceIndex: 0, localOccurrenceIndex: 0,
+    };
+    const keepAnchorPosition = vi.fn();
+    const render = (activeFindMatch: TimelineFindMatch | null, revealToken: number) =>
+      renderWithHarness(harness, () => useActiveFindMark({
+        timelineRef: { current: root as unknown as HTMLDivElement },
+        activeFindMatch,
+        findQuery: 'LIVE',
+        hiddenEarlierCount: 0,
+        revealToken,
+        getScrollContainer: () => host as unknown as HTMLElement,
+        jumpToMessage: () => true,
+        keepAnchorPosition,
+        notifyStreamingFrame: () => {},
+      }));
+    render(null, 1);
+    host.scrollTop = 540;
+    render(entry, 1);
+    expect(host.scrollTop).toBe(540);
+    expect(keepAnchorPosition).not.toHaveBeenCalled();
+    render(entry, 2);
+    expect(keepAnchorPosition).toHaveBeenCalledTimes(1);
+    unmountHarness(harness);
+  });
+
   it('Native TimelineFindController mirrors Remote parity: 0px scroll drift, <details> closed, gated history expansion, coalesced flush on step, and match anchoring', () => {
     const details: FakeDetails = { tagName: 'DETAILS', open: false, parentElement: null };
     const mark0 = makeFakeMark(details, 180);
@@ -548,6 +579,7 @@ describe('Find-in-Chat streaming re-anchor gating & incremental cache', () => {
 
     const baseEntries = makeNativeEntries(3, [0, 1]);
     let visibleBlocks = buildTimelineBlocks(baseEntries, false, true);
+    let optionsKey = '1:1:1';
     let hiddenEarlierCount = 0;
     let sessionId = 'native-s1';
 
@@ -558,6 +590,7 @@ describe('Find-in-Chat streaming re-anchor gating & incremental cache', () => {
       renderWithHarness(h, () =>
         ControllerFn({
           visibleBlocks,
+          optionsKey,
           showReasoning: true,
           storeFindQuery: 'STREAM_NEEDLE',
           sessionId,
@@ -638,6 +671,22 @@ describe('Find-in-Chat streaming re-anchor gating & incremental cache', () => {
     expect(bar.totalCount).toBe(4);
     expect(bar.currentIndex).toBe(3);
     expect(latestFindState?.activeFindMatch?.entryId).toBe('a-2');
+
+    const withoutTools = visibleBlocks;
+    visibleBlocks = [...withoutTools, {
+      kind: 'tool_group', id: 'tools', items: [{
+        id: 'tool', toolName: 'shell', category: 'command', argSummary: '',
+        outputText: 'STREAM_NEEDLE', status: 'completed',
+      }],
+    }];
+    renderNative();
+    vi.advanceTimersByTime(FIND_STREAM_REFRESH_COALESCE_MS);
+    expect(renderNative().props.totalCount).toBe(5);
+    host.scrollTop = 600;
+    optionsKey = '0:1:1';
+    visibleBlocks = withoutTools;
+    expect(renderNative().props.totalCount).toBe(4);
+    expect(host.scrollTop).toBe(600);
 
     // Session switch clears state
     sessionId = 'native-s2';

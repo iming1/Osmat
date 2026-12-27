@@ -215,10 +215,13 @@ export function ToolCodeSection({
   const lastRevealKeyRef = useRef('');
 
   useEffect(() => {
-    if (!output || !revealToken || !trimmedQuery || !tailWindow) return;
-    const revealKey = `${revealToken}:${targetInSection ?? ''}`;
-    const isNewReveal = revealKey !== lastRevealKeyRef.current;
-    if (isNewReveal) lastRevealKeyRef.current = revealKey;
+    if (!output || !revealToken || !trimmedQuery || !tailWindow) {
+      lastRevealKeyRef.current = '';
+      return;
+    }
+    const revealKey = `${revealToken}:${targetInSection ?? ''}:${trimmedQuery}`;
+    if (revealKey === lastRevealKeyRef.current) return;
+    lastRevealKeyRef.current = revealKey;
     if (tailPaused && pausedStartOffset !== null) {
       const resolved = resolveAnchorForFindMatch(
         text,
@@ -250,7 +253,7 @@ export function ToolCodeSection({
         setTailPaused(true);
         setPausedStartOffset(nextWindow.startOffset);
       }
-    } else if (isNewReveal && isLive && (targetInSection === undefined || targetInSection >= 0)) {
+    } else if (isLive && (targetInSection === undefined || targetInSection >= 0)) {
       setTailPaused(true);
       setPausedStartOffset(tailWindow.startOffset);
     }
@@ -292,7 +295,7 @@ export function ToolCodeSection({
 
   const renderedContent = useMemo<ReactNode>(() => {
     if (!trimmedQuery) return visibleText;
-    if (isLive && liveHighlightText !== visibleText) return visibleText;
+    if (isLive && !tailPaused && liveHighlightText !== visibleText) return visibleText;
     return renderBoundedFindHighlight(visibleText, trimmedQuery, label, {
       maxMarks: MAX_TOOL_OUTPUT_FIND_MARKS,
       targetMatchIndex: targetInVisible,
@@ -303,6 +306,7 @@ export function ToolCodeSection({
     visibleText,
     trimmedQuery,
     isLive,
+    tailPaused,
     liveHighlightText,
     label,
     targetInVisible,
@@ -602,7 +606,10 @@ function ToolActivityPanel<T extends ActivityItem>({
     const idx = tools.findIndex(item => item.id === revealToolItemId);
     return idx >= 0 ? Math.min(base, idx) : base;
   });
+  const lastRevealToken = useRef<number | undefined>(undefined);
   useEffect(() => {
+    if (lastRevealToken.current === revealToken) return;
+    lastRevealToken.current = revealToken;
     if (!revealToken) return;
     setShowDiff(false);
     if (!revealToolItemId) return;

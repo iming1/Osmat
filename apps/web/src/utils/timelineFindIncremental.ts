@@ -6,23 +6,14 @@
  * Author: Tanner
  */
 import {
+  createTimelineFindAccumulator,
   EMPTY_TIMELINE_FIND_INDEX,
+  type FindMatchTemplate,
   type TimelineFindIndex,
   type TimelineFindMatch,
 } from './timelineFindIndex';
 
 export const FIND_STREAM_REFRESH_COALESCE_MS = 180;
-
-export interface FindMatchTemplate {
-  blockId: string;
-  blockKind: 'entry' | 'tool_group';
-  entryId: string;
-  toolItemId?: string;
-  inThinking: boolean;
-  localOccurrenceIndex: number;
-}
-
-export const EMPTY_FIND_MATCH_SLICE: readonly FindMatchTemplate[] = Object.freeze([]);
 
 export function getFindMatchStableKey(match: TimelineFindMatch | null): string {
   if (!match) return '';
@@ -49,11 +40,6 @@ export class IncrementalFindIndexCache<TKey extends object> {
   private scopeKey = '';
   private slices = new WeakMap<TKey, { variant: unknown; slice: readonly FindMatchTemplate[] }>();
 
-  clear(): void {
-    this.scopeKey = '';
-    this.slices = new WeakMap<TKey, { variant: unknown; slice: readonly FindMatchTemplate[] }>();
-  }
-
   build<TUnit>(
     units: ReadonlyArray<TUnit>,
     rawQuery: string,
@@ -71,9 +57,7 @@ export class IncrementalFindIndexCache<TKey extends object> {
       this.slices = new WeakMap<TKey, { variant: unknown; slice: readonly FindMatchTemplate[] }>();
     }
 
-    const matches: TimelineFindMatch[] = [];
-    const matchingBlockIds = new Set<string>();
-    const matchingToolItemIds = new Set<string>();
+    const accumulator = createTimelineFindAccumulator(query);
 
     for (let unitIndex = 0; unitIndex < units.length; unitIndex += 1) {
       const unit = units[unitIndex];
@@ -88,25 +72,9 @@ export class IncrementalFindIndexCache<TKey extends object> {
         slice = scanUnit(unit, query);
         this.slices.set(key, { variant, slice });
       }
-      if (slice.length === 0) continue;
-      for (let i = 0; i < slice.length; i += 1) {
-        const entry = slice[i]!;
-        matchingBlockIds.add(entry.blockId);
-        if (entry.toolItemId) matchingToolItemIds.add(entry.toolItemId);
-        matches.push({
-          ...entry,
-          blockIndex: unitIndex,
-          occurrenceIndex: matches.length,
-        });
-      }
+      accumulator.pushSlice(slice, unitIndex);
     }
 
-    return {
-      query,
-      matches,
-      totalCount: matches.length,
-      matchingBlockIds,
-      matchingToolItemIds,
-    };
+    return accumulator.build();
   }
 }

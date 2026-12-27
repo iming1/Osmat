@@ -9,7 +9,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { countChatFindMatches } from '../utils/chatFindMatch';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
-import { MAX_TOOL_OUTPUT_FIND_MARKS } from '../utils/toolOutputWindow';
 import { copyTextUniversal, highlightFind } from './MarkdownCodeAndBlocks';
 import type { ConversationItem } from '../lib/agenthubRemoteFold';
 import { isCommandPreview } from '../lib/liveTurnProgress';
@@ -350,12 +349,10 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
               {description && (
                 <p className="ah-tool-desc-copy">
                   {findQuery
-                    ? (findOffsets.description >= MAX_TOOL_OUTPUT_FIND_MARKS
-                      ? renderBoundedFindHighlight(description, findQuery, `td-${item.id}`, {
+                    ? renderBoundedFindHighlight(description, findQuery, `td-${item.id}`, {
                         targetMatchIndex: typeof revealMatchIndex === 'number' ? revealMatchIndex - findOffsets.description : undefined,
                         occurrenceBase: findOffsets.description,
                       })
-                      : highlightFind(description, findQuery, `td-${item.id}`))
                     : description}
                 </p>
               )}

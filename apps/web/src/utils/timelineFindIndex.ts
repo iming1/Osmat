@@ -8,7 +8,6 @@ import { toolPreview } from '../components/ToolActivitySummary';
 import { visitMarkdownHighlightSegments } from '../components/markdownInlineParser';
 import { extractAllToolDiffs } from '../lib/universalDiffParser';
 import { countChatFindMatches, hasChatFindMatch } from './chatFindMatch';
-import type { FindMatchTemplate } from './timelineFindIncremental';
 import { markProgrammaticInnerScroll } from './toolOutputWindow';
 
 export interface TimelineFindMatch {
@@ -171,27 +170,48 @@ function collectToolItemOccurrenceCount(item: MergedToolItem, query: string): nu
   return count;
 }
 
-const EMPTY_MATCH_SLICE: readonly FindMatchTemplate[] = Object.freeze([]);
+type TimelineFindMatchMeta = Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>;
+export type FindMatchTemplate = Omit<TimelineFindMatchMeta, 'blockIndex'> & { count: number };
+
+export function createTimelineFindAccumulator(query: string) {
+  const matches: TimelineFindMatch[] = [];
+  const matchingBlockIds = new Set<string>();
+  const matchingToolItemIds = new Set<string>();
+  const pushMatches = (count: number, meta: TimelineFindMatchMeta) => {
+    if (count <= 0) return;
+    matchingBlockIds.add(meta.blockId);
+    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
+    for (let localOccurrenceIndex = 0; localOccurrenceIndex < count; localOccurrenceIndex += 1) {
+      matches.push({ ...meta, occurrenceIndex: matches.length, localOccurrenceIndex });
+    }
+  };
+  return {
+    pushMatches,
+    pushSlice(slice: readonly FindMatchTemplate[], blockIndex: number) {
+      for (const { count, ...meta } of slice) pushMatches(count, { ...meta, blockIndex });
+    },
+    build: (): TimelineFindIndex => ({
+      query, matches, totalCount: matches.length, matchingBlockIds, matchingToolItemIds,
+    }),
+  };
+}
+
+export function createFindMatchSlice() {
+  const slice: FindMatchTemplate[] = [];
+  return {
+    slice,
+    pushMatches(count: number, meta: Omit<FindMatchTemplate, 'count'>) {
+      if (count > 0) slice.push({ ...meta, count });
+    },
+  };
+}
 
 export function scanTimelineBlockMatches(
   block: TimelineBlock,
   query: string,
   showReasoning: boolean,
 ): readonly FindMatchTemplate[] {
-  let slice: FindMatchTemplate[] | null = null;
-  const pushMatches = (
-    count: number,
-    meta: Omit<FindMatchTemplate, 'localOccurrenceIndex'>,
-  ) => {
-    if (count <= 0) return;
-    if (!slice) slice = [];
-    for (let i = 0; i < count; i += 1) {
-      slice.push({
-        ...meta,
-        localOccurrenceIndex: i,
-      });
-    }
-  };
+  const { slice, pushMatches } = createFindMatchSlice();
 
   if (block.kind === 'tool_group') {
     const entryId = block.items[0]?.id ?? block.id;
@@ -214,7 +234,7 @@ export function scanTimelineBlockMatches(
         inThinking: false,
       });
     }
-    return slice ?? EMPTY_MATCH_SLICE;
+    return slice;
   }
 
   const entry = block.entry;
@@ -224,7 +244,7 @@ export function scanTimelineBlockMatches(
     entry.kind === 'context_edit' ||
     entry.kind === 'compaction'
   ) {
-    return EMPTY_MATCH_SLICE;
+    return slice;
   }
 
   if (entry.kind === 'user') {
@@ -235,13 +255,13 @@ export function scanTimelineBlockMatches(
       entryId: entry.id,
       inThinking: false,
     });
-    return slice ?? EMPTY_MATCH_SLICE;
+    return slice;
   }
 
   const bodyText = entry.content ?? '';
   const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
   if (!bodyText.trim() && !showInlineThinking && !(entry.dagSnapshot && entry.dagSnapshot.length > 0)) {
-    return EMPTY_MATCH_SLICE;
+    return slice;
   }
 
   if (showInlineThinking && entry.thinking) {
@@ -261,7 +281,7 @@ export function scanTimelineBlockMatches(
       inThinking: false,
     });
   }
-  return slice ?? EMPTY_MATCH_SLICE;
+  return slice;
 }
 
 export function buildTimelineFindIndex(
@@ -272,34 +292,13 @@ export function buildTimelineFindIndex(
   const query = rawQuery.trim();
   if (!query) return EMPTY_TIMELINE_FIND_INDEX;
 
-  const matches: TimelineFindMatch[] = [];
-  const matchingBlockIds = new Set<string>();
-  const matchingToolItemIds = new Set<string>();
-
+  const accumulator = createTimelineFindAccumulator(query);
   for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
     const block = blocks[blockIndex];
     if (!block) continue;
-    const slice = scanTimelineBlockMatches(block, query, showReasoning);
-    if (slice.length === 0) continue;
-    for (let i = 0; i < slice.length; i += 1) {
-      const item = slice[i]!;
-      matchingBlockIds.add(item.blockId);
-      if (item.toolItemId) matchingToolItemIds.add(item.toolItemId);
-      matches.push({
-        ...item,
-        blockIndex,
-        occurrenceIndex: matches.length,
-      });
-    }
+    accumulator.pushSlice(scanTimelineBlockMatches(block, query, showReasoning), blockIndex);
   }
-
-  return {
-    query,
-    matches,
-    totalCount: matches.length,
-    matchingBlockIds,
-    matchingToolItemIds,
-  };
+  return accumulator.build();
 }
 
 export function stepFindMatchIndex(currentIndex: number, totalCount: number, delta: 1 | -1): number {

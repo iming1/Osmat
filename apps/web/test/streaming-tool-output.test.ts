@@ -785,6 +785,13 @@ describe('Dual-track ToolCodeSection rendering parity (Remote & Native)', () => 
     expect(preEl.scrollTop).toBe(940);
     expect(findNode(resumedTree, (el) => el.type === 'button' && el.props?.className === 'ah-tool-output-jump-btn')).toBeNull();
 
+    const lines900 = `${lines500}${Array.from({ length: 400 }, (_, index) => `line ${501 + index}: ok\n`).join('')}`;
+    renderSection(lines900, findOpts);
+    expect(readVisibleText(renderSection(lines900, findOpts)).startsWith('line 601: ok\n')).toBe(true);
+    const next = { ...findOpts, revealToken: 2 };
+    renderSection(lines900, next);
+    expect(readVisibleText(renderSection(lines900, next))).toContain('line 450: END_HIT');
+
     for (const eff of harness.effects) eff?.cleanup?.();
   });
 });
