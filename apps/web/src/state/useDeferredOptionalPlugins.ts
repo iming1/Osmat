@@ -42,8 +42,7 @@ export function useDeferredOptionalPlugins({
 }) {
   const [runtimeRequested, setRuntimeRequested] = useState<boolean>(
     () =>
-      initialStage === 'dovet' ||
-      initialStage === 'magpie' ||
+      initialStage !== 'local' ||
       hasPersistedOptionalPluginHint(readOptionalPluginActivationHint()) ||
       hasPersistedOptionalPluginHint(hostOptionalPlugins),
   );
@@ -62,7 +61,7 @@ export function useDeferredOptionalPlugins({
 
   const canLoadOptionalPlugins = isOptionalPluginHostSupported(connectionMode);
   const settingsPluginTrigger = isSettingsPluginTrigger(settingsOpen, settingsCategory);
-  const stagePluginTrigger = primaryStage === 'dovet' || primaryStage === 'magpie';
+  const stagePluginTrigger = primaryStage !== 'local';
   const hostPluginTrigger = hasPersistedOptionalPluginHint(hostOptionalPlugins);
   const shouldMountPluginRuntimes =
     canLoadOptionalPlugins &&

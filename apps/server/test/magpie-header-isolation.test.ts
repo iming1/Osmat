@@ -37,9 +37,12 @@ function okTurnResult(req: WireTurnRequest, text: string) {
 describe('Magpie live per-turn header isolation and probe empty-field clearing', () => {
   const servers: OsmatServerHandle[] = [];
   const tempDirs: string[] = [];
+  let standaloneStore: ProductStore | undefined;
 
   afterEach(async () => {
     while (servers.length > 0) await servers.pop()!.shutdown();
+    standaloneStore?.close();
+    standaloneStore = undefined;
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
@@ -295,7 +298,8 @@ describe('Magpie live per-turn header isolation and probe empty-field clearing',
   it('wrapStreamTurnWithLiveMagpieHeaders re-evaluates store state per invocation', async () => {
     const dataDir = makeDir('osmat-mp-wrap-data-');
     const wsDir = makeDir('osmat-mp-wrap-ws-');
-    const productStore = new ProductStore({ dataDir, workspaceDir: wsDir });
+    const productStore = new ProductStore({ dataDir, workspaceRoot: wsDir });
+    standaloneStore = productStore;
     const magpieStore = new MagpiePluginStore({ dataDir, productStore });
     magpieStore.updateConfig({
       enabled: true,

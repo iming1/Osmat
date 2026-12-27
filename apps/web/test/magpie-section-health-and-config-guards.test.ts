@@ -741,8 +741,10 @@ describe('Magpie section health and empty-config guards', () => {
     expect(degradedSheetZh).toContain('pill-warn">部分降级<');
     expect(degradedSheetZh).not.toContain('remote-status-dot online');
 
-    // App.tsx routes DovetStage settings directly to plugins/dovet
+    // App.tsx + HostPluginStages route plugin stage settings directly to plugins/<pluginId> (e.g. plugins/dovet)
     const appSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/App.tsx'), 'utf8');
-    expect(appSrc).toContain("onOpenSettings={() => openSettingsAt('plugins', 'dovet')}");
+    const hostStagesSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/plugins/HostPluginStages.tsx'), 'utf8');
+    expect(appSrc).toContain("onOpenSettings={(pluginId) => openSettingsAt('plugins', pluginId)}");
+    expect(hostStagesSrc).toContain('onOpenSettings: () => onOpenSettings(plugin.id)');
   });
 });

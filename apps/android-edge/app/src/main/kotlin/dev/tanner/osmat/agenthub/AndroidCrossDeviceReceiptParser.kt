@@ -39,7 +39,12 @@ internal object AndroidCrossDeviceReceiptParser {
             ack["indeterminate"].asBooleanOrNull() == true ||
                 envelopeError.equals("indeterminate", ignoreCase = true)
 
-        if (reportedStatus == "indeterminate" || (envelopeOkFalse && envelopeIndeterminate)) {
+        val envelopeId = ack["client_cmd_id"].asStringOrNull()?.trim().orEmpty()
+        val receiptId = receipt["client_cmd_id"].asStringOrNull()?.trim().orEmpty()
+        if (reportedStatus == "indeterminate" || envelopeIndeterminate ||
+            (envelopeId.isNotEmpty() && envelopeId != cmdId) ||
+            (receiptId.isNotEmpty() && receiptId != cmdId)
+        ) {
             return indeterminateResult(res, runnerId, hubId, cmdId, cursor)
         }
 
@@ -75,12 +80,8 @@ internal object AndroidCrossDeviceReceiptParser {
             )
         }
 
-        val returnedCmdId = receipt["client_cmd_id"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ack["client_cmd_id"].asStringOrNull()?.trim().orEmpty()
-        val validQueued = reportedStatus == "queued" && returnedCmdId == cmdId
-        val validAccepted =
-            (reportedStatus == "accepted" || reportedStatus == "running" || reportedStatus == "succeeded") &&
-                (returnedCmdId.isEmpty() || returnedCmdId == cmdId)
+        val validQueued = reportedStatus == "queued" && (receiptId == cmdId || envelopeId == cmdId)
+        val validAccepted = reportedStatus == "accepted" || reportedStatus == "running" || reportedStatus == "succeeded"
 
         if (!validQueued && !validAccepted) {
             return indeterminateResult(res, runnerId, hubId, cmdId, cursor)

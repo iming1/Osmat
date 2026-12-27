@@ -5,15 +5,13 @@
  * Author: Tanner
  */
 
-export type ModelProviderPresetId =
-  | 'openai'
-  | 'anthropic'
-  | 'gemini'
-  | 'deepseek'
-  | 'openrouter'
-  | 'ollama'
-  | 'lmstudio'
-  | 'custom';
+import {
+  inferPresetIdFromBaseUrl,
+  isModelProviderPresetId,
+  type ModelProviderPresetId,
+} from '@osmat/protocol';
+
+export { inferPresetIdFromBaseUrl, isModelProviderPresetId, type ModelProviderPresetId };
 
 export interface ModelProviderPreset {
   id: ModelProviderPresetId;
@@ -122,12 +120,6 @@ const PRESET_MAP = new Map<ModelProviderPresetId, ModelProviderPreset>(
   MODEL_PROVIDER_PRESETS.map((preset) => [preset.id, preset]),
 );
 
-const VALID_PRESET_IDS = new Set<string>(MODEL_PROVIDER_PRESETS.map((p) => p.id));
-
-export function isModelProviderPresetId(value: unknown): value is ModelProviderPresetId {
-  return typeof value === 'string' && VALID_PRESET_IDS.has(value);
-}
-
 export function getModelProviderPreset(id?: string): ModelProviderPreset {
   if (id && isModelProviderPresetId(id)) {
     return PRESET_MAP.get(id)!;
@@ -141,24 +133,4 @@ export function getPresetDisplayName(preset: ModelProviderPreset, isEn: boolean)
 
 export function getPresetHint(preset: ModelProviderPreset, isEn: boolean): string {
   return isEn ? preset.hintEn : preset.hintZh;
-}
-
-export function inferPresetIdFromBaseUrl(rawUrl: string): ModelProviderPresetId {
-  const trimmed = rawUrl.trim().toLowerCase();
-  if (!trimmed) return 'custom';
-  try {
-    const parsed = new URL(/^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`);
-    const host = parsed.hostname.toLowerCase();
-    const port = parsed.port;
-    if (host === 'api.openai.com' || host.endsWith('.openai.com')) return 'openai';
-    if (host === 'api.anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
-    if (host === 'generativelanguage.googleapis.com') return 'gemini';
-    if (host === 'api.deepseek.com' || host.endsWith('.deepseek.com')) return 'deepseek';
-    if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) return 'openrouter';
-    if (port === '11434' || host.includes('ollama')) return 'ollama';
-    if (port === '1234' || host.includes('lmstudio')) return 'lmstudio';
-  } catch {
-    // Fallback to custom for malformed or partial URLs
-  }
-  return 'custom';
 }
