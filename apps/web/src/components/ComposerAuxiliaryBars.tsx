@@ -514,10 +514,10 @@ export function ComposerApprovalBanner({
           {approval.risk ? <span className="pill">{approval.risk}</span> : null}
         </span>
       </div>
-      <div className="approval-details">
+      <ScrollableCodeRegion as="div" className="approval-details" aria-label={isEn ? 'Approval details' : '审批详情'}>
         <p className="ah-approval-desc">{approval.detail}</p>
         {targetPreview ? <ScrollableCodeRegion className="ah-code-pre mono" aria-label={isEn ? 'Approval command preview' : '待审批命令预览'}>{targetPreview}</ScrollableCodeRegion> : null}
-      </div>
+      </ScrollableCodeRegion>
       {approval.failed ? (
         <span className="ah-opt-failed" role="alert">{isEn ? 'No confirmation. Check your connection and try again.' : '未收到确认，检查连接后可重试'}</span>
       ) : null}
