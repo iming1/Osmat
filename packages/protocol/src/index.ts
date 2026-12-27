@@ -26,3 +26,4 @@ export * from './slash-command.js';
 export * from './local-mcp.js';
 export * from './local-mcp-catalog.js';
 export * from './config-backup.js';
+export * from './model-provider-profile.js';
