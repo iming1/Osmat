@@ -5,6 +5,7 @@ import {
   invokeLocalMcpServer,
   type LocalMcpServerConfig,
 } from '../src/mcp-client.js';
+import { readSseJsonRpcResponse } from '../src/mcp-sse.js';
 
 const activeServers: Server[] = [];
 
@@ -316,5 +317,93 @@ describe('Streamable HTTP MCP incremental SSE parsing', () => {
     const res = await invokeLocalMcpServer(cfg, 'tools/call', { name: 'ping', arguments: {} }, { fetchImpl: customFetch });
     expect(res.ok, res.error).toBe(true);
     expect(res.result).toEqual({ content: [{ type: 'text', text: 'fallback-ok' }] });
+  });
+
+  it.each([
+    { name: 'LF', eol: '\n' },
+    { name: 'CRLF', eol: '\r\n' },
+    { name: 'CR', eol: '\r' },
+  ])('resolves id=7 before EOF and stops reading on open SSE ReadableStream with $name line endings', async ({ eol }) => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const response = new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+
+    const pending = readSseJsonRpcResponse(response, 7);
+    streamController!.enqueue(encoder.encode(`event: message${eol}data: {"jsonrpc":"2.0","id":7,"result":{}}${eol}`));
+    streamController!.enqueue(encoder.encode(eol));
+    // Intentionally keep stream open (no close()).
+
+    const result = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for SSE frame')), 300)),
+    ]);
+
+    expect(result).toEqual({
+      ok: true,
+      msg: { jsonrpc: '2.0', id: 7, result: {} },
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it('swallows only the immediately following LF across chunk boundaries and supports standalone CR in res.text() fallback', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const response = new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+
+    const pending = readSseJsonRpcResponse(response, 7);
+    // Split CRLF across chunks: the leading \n of chunk 2 belongs to chunk 1's \r and must not dispatch an empty line.
+    streamController!.enqueue(encoder.encode('event: message\r'));
+    streamController!.enqueue(encoder.encode('\ndata: {"jsonrpc":"2.0","id":7,'));
+    streamController!.enqueue(encoder.encode('"result":{"split":true}}\r'));
+    streamController!.enqueue(encoder.encode('\n\r'));
+
+    const streamResult = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out on cross-chunk CRLF')), 300)),
+    ]);
+
+    expect(streamResult).toEqual({
+      ok: true,
+      msg: { jsonrpc: '2.0', id: 7, result: { split: true } },
+    });
+    expect(cancelled).toBe(true);
+
+    const fallbackRes = {
+      body: null,
+      text: async () => 'event: message\rdata: {"jsonrpc":"2.0","id":7,"result":{"fallback":true}}\r\r',
+    } as unknown as Response;
+    const fallbackResult = await readSseJsonRpcResponse(fallbackRes, 7);
+    expect(fallbackResult).toEqual({
+      ok: true,
+      msg: { jsonrpc: '2.0', id: 7, result: { fallback: true } },
+    });
   });
 });
