@@ -53,6 +53,7 @@
 - 修复本地 MCP 全局禁用优先级被工作区配置绕过的问题：`mergeMcpConfigLayer` 记录全部全局声明服务名（含 `disabled: true` / `enabled: false` 与 `OSMAT_MCP_CONFIG`），在默认 `allowProjectOverride: false` 下阻止已信任工作区的同名服务静默复活；`collectConfigErrorsAndDisabled` 同步支持 `allowProjectOverride`，在显式开启覆写时于授权前将冲突工作区服务展示为 `unapproved`，使授权前后状态一致。
 
 - 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
+- 统一 Markdown 告警块、Dovet 状态与发送者标签及已结束 Swarm 成员卡的颜色语义令牌（新增 `--info-ink` 与 `--violet-ink`，移除 `.ah-swarm-member.is-killed` 的整卡透明度衰减），修复浅/深色主题下 WCAG 2.2 AA（>= 4.5:1）对比度不足问题并补充令牌对比度回归测试。
 
 - 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
 - 移除 Web 端 `DynamicBackdrop`、`SettingsBackgroundSheet` 与 `tauriHostBridge` 中已废弃的 `MediaQueryList.addListener` / `removeListener` 兼容分支及冗余能力判断，统一直接调用 `addEventListener` / `removeEventListener`（保留外层 `window.matchMedia` 守卫），并补齐 `appearance-cross-tab-sync.test.ts` 中两处 `matchMedia` 桩方法。
