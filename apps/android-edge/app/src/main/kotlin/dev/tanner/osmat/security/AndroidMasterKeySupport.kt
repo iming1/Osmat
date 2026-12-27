@@ -78,14 +78,14 @@ internal object AndroidMasterKeySupport {
         }
 
         fun get(key: String): String? {
-            val raw = synchronized(lock) {
+            val (raw, attemptEpoch) = synchronized(lock) {
                 val stored = reader(key)
                 if (stored == null) {
                     cache.remove(key)
                     return null
                 }
                 cache[key]?.takeIf { it.first == stored }?.let { return it.second }
-                stored
+                stored to recoveryEpoch
             }
             val decrypted = try {
                 decrypt(key, raw, keyProvider())
@@ -95,7 +95,12 @@ internal object AndroidMasterKeySupport {
             } catch (_: IllegalArgumentException) {
                 evictIfUnchanged(key, raw)
                 return null
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                if (keyResetter != null && isRecoverableKeystoreException(error)) {
+                    synchronized(lock) {
+                        runCatching { recoverKeyLocked(attemptEpoch) }
+                    }
+                }
                 return null
             }
             synchronized(lock) {
@@ -131,17 +136,18 @@ internal object AndroidMasterKeySupport {
             }
         }
 
+        private fun recoverKeyLocked(failedEpoch: Long): SecretKey? {
+            if (recoveryEpoch != failedEpoch) return null
+            val freshKey = keyResetter!!.invoke()
+            cache.clear()
+            clearStore()
+            recoveryEpoch += 1
+            return freshKey
+        }
+
         private fun recoverAndWrite(key: String, plaintext: String, failedEpoch: Long) {
             synchronized(lock) {
-                val activeKey = if (recoveryEpoch == failedEpoch) {
-                    val freshKey = keyResetter!!.invoke()
-                    cache.clear()
-                    clearStore()
-                    recoveryEpoch += 1
-                    freshKey
-                } else {
-                    keyProvider()
-                }
+                val activeKey = recoverKeyLocked(failedEpoch) ?: keyProvider()
                 val sealed = encrypt(key, plaintext, activeKey)
                 writer(key, sealed)
                 cache[key] = sealed to plaintext
