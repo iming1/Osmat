@@ -52,6 +52,7 @@
 - Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
 - 修复 Web 端解析内联文本附件时被附件内部 Markdown 代码块提前截断的问题：`codexTranscript.ts` 改用感知嵌套代码围栏（反引号与波浪线）的线性扫描器剥离附件外层包装，避免附件正文泄漏到消息气泡、破坏侧栏首句标题或导致 Codex 接管回放出现重复用户消息。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
+- 修复 Android 回环令牌轮换后远端拉取、唤醒摘要同步与受保护 SSE 连接误触发登录失效或返回空摘要的问题：统一经 `fetchWithLoopbackTokenRetry` 强制刷新一次回环令牌并重试，令牌未变或为空时立即按 401 失败，流重试后仍 401 时按刷新后的鉴权签名进入退避。
 - 修复远端轮次计时锚点（`resolveAnchoredRemoteTurnStart`）：连续 `turn-1` 切换 `turn-2` 时直接锚定当前时间不再复用上一轮旧活动时间；首次观测到等待审批/输入状态的会话按近期活动时间预置起点，恢复执行时保留真实耗时；允许空 `turnKey` 经短时空闲抖动后过渡到有值 `turnKey` 时延续起点，同时保持有值到空值的重置约束。
 - 扩展 `@osmat/harness` 声明式记忆脱敏规则（`redactMemorySecrets`）：补齐 JSON 键值凭据（含转义引号字符串）、含特殊字符密码、裸 JWT 与 GitHub 细粒度 PAT（`github_pat_`）识别，移除 Bearer 规则末尾 `\b` 以完整遮蔽 Base64 `=` 填充，并仅跳过完整既有占位值以保持二次脱敏幂等与防重复计数。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
