@@ -66,8 +66,9 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
     }
   }, [mobileDrawerOpen, isMobile, store.settingsOpen, store.commandPaletteOpen]);
   const isPlatformGateway = store.connectionMode === 'platform-gateway';
-  const isGatewayLive = isPlatformGateway && agentHub.gatewayPhase === 'live';
-  const online = isPlatformGateway
+  const isConfiguredServerHub = store.connectionMode === 'server-hub' && Boolean(agentHub.configured && agentHub.gatewayPhase);
+  const isGatewayLive = agentHub.gatewayPhase === 'live';
+  const online = isPlatformGateway || isConfiguredServerHub
     ? isGatewayLive
     : (store.connectionMode !== 'browser-local' || store.magpieConnected);
   const connection = isPlatformGateway
@@ -76,7 +77,9 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
         ? (isEn ? `${agentHub.onlineRunners.length} online` : `${agentHub.onlineRunners.length} 台工作站在线`)
         : formatLocalizedConnectionLabel(store, locale, t))
       : formatGatewayPhaseLabel(agentHub.gatewayPhase, locale))
-    : formatLocalizedConnectionLabel(store, locale, t);
+    : isConfiguredServerHub && !isGatewayLive
+      ? formatGatewayPhaseLabel(agentHub.gatewayPhase, locale)
+      : formatLocalizedConnectionLabel(store, locale, t);
   const approvals = getNativeApprovalsList(store);
   const reviewedApprovalKey = useReviewedNativeApprovalKey();
   const activeDisplayedApproval = selectSessionNativeApproval(

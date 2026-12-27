@@ -1,3 +1,4 @@
+import type { GatewayModelAdapter } from './gateway-adapter.js';
 import type { HarnessDecision, SessionTreeEntry } from './harness.js';
 import type { ModelDescriptor, ReasoningEffort, WireProtocol } from './model.js';
 import type { OsmatDiyProfile } from './plugin.js';
@@ -44,8 +45,20 @@ export interface WireToolCall {
 }
 
 export type WireThinkingBlock =
-  | { type: 'thinking'; thinking: string; signature?: string; thoughtSignature?: string }
-  | { type: 'redacted_thinking'; data: string };
+  | {
+      type: 'thinking';
+      thinking: string;
+      signature?: string;
+      thoughtSignature?: string;
+      reasoningDetail?: Record<string, unknown>;
+      reasoningDetailOrigin?: string;
+    }
+  | {
+      type: 'redacted_thinking';
+      data: string;
+      reasoningDetail?: Record<string, unknown>;
+      reasoningDetailOrigin?: string;
+    };
 
 export const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -198,6 +211,7 @@ export interface WireTurnRequest {
   tools: WireToolSchema[];
   maxOutputTokens?: number;
   extraHeaders?: Record<string, string>;
+  gatewayAdapter?: GatewayModelAdapter;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   onEvent?: (event: WireStreamEvent) => void;
