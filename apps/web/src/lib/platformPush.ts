@@ -58,12 +58,15 @@ function readStoredPushOwner(): StoredPushOwnerRecord | null {
   }
 }
 
-function writeStoredPushOwner(userId: string, endpoint: string): void {
+function writeStoredPushOwner(userId: string, endpoint: string): boolean {
   const storage = getLocalStorageSafe();
-  if (!storage) return;
+  if (!storage) return false;
   try {
     storage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId, endpoint }));
-  } catch { /* ignore storage restrictions */ }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function clearStoredPushOwner(): void {
@@ -145,7 +148,9 @@ async function reconcilePendingPushRotation(
   if (pending.oldEndpoint && owner.endpoint !== pending.oldEndpoint) {
     return false;
   }
-  writeStoredPushOwner(cleanUserId, pending.endpoint);
+  if (!writeStoredPushOwner(cleanUserId, pending.endpoint)) {
+    return false;
+  }
   await clearPendingPushRotation();
   return true;
 }
@@ -327,8 +332,7 @@ function syncRotatedPlatformPushOwner(data: unknown, currentUserId: string): boo
   const owner = readStoredPushOwner();
   if (!owner || owner.userId !== cleanUserId) return false;
   if (oldEndpoint && owner.endpoint !== oldEndpoint) return false;
-  writeStoredPushOwner(cleanUserId, endpoint);
-  return true;
+  return writeStoredPushOwner(cleanUserId, endpoint);
 }
 
 async function reconcilePendingPushRotationFromServiceWorker(

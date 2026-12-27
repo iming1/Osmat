@@ -5,9 +5,11 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  OSMAT_PUSH_SUBSCRIPTION_CHANGED_MESSAGE,
   PLATFORM_PUSH_OWNER_STORAGE_KEY,
   PLATFORM_PUSH_ROTATION_HANDOFF_CACHE,
   PLATFORM_PUSH_ROTATION_HANDOFF_KEY,
+  attachPlatformWebPushSubscriptionSync,
   disablePlatformWebPush,
   enablePlatformWebPush,
   inspectPlatformWebPush,
@@ -467,6 +469,99 @@ describe('cold-boot 401 cleanup, push owner binding, and VAPID key verification'
       throw new Error(`unexpected fetch: ${url}`);
     }));
     expect(await enablePlatformWebPush('user-a')).toBe('subscribed');
+    expect(entries.has(PLATFORM_PUSH_ROTATION_HANDOFF_KEY)).toBe(false);
+  });
+
+  it('preserves pending rotation handoff when localStorage.setItem fails and reconciles once writes recover', async () => {
+    const env = setupGatewayPushEnv();
+    const ep1 = 'https://push.example/sub/ep1';
+    const ep2 = 'https://push.example/sub/ep2';
+    const rotatedSub = env.makeSub(ep2, decodeBase64Url(VAPID_KEY_V1));
+    env.setActiveSub(rotatedSub);
+    env.localStorage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId: 'user-a', endpoint: ep1 }));
+
+    const entries = new Map<string, string>();
+    entries.set(
+      PLATFORM_PUSH_ROTATION_HANDOFF_KEY,
+      JSON.stringify({ oldEndpoint: ep1, endpoint: ep2, rotatedAt: Date.now() }),
+    );
+    const cacheStorage = {
+      open: vi.fn(async (name: string) => {
+        expect(name).toBe(PLATFORM_PUSH_ROTATION_HANDOFF_CACHE);
+        return {
+          match: vi.fn(async (key: string) => {
+            const raw = entries.get(key);
+            return raw === undefined ? undefined : new Response(raw, { headers: { 'content-type': 'application/json' } });
+          }),
+          put: vi.fn(async (key: string, res: Response) => {
+            entries.set(key, await res.text());
+          }),
+          delete: vi.fn(async (key: string) => entries.delete(key)),
+        };
+      }),
+    } as unknown as CacheStorage;
+    vi.stubGlobal('caches', cacheStorage);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ public_key: VAPID_KEY_V1 }), { status: 200 })));
+
+    const originalSetItem = env.localStorage.setItem.bind(env.localStorage);
+    let failWrites = true;
+    env.localStorage.setItem = (key: string, value: string) => {
+      if (failWrites) {
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      originalSetItem(key, value);
+    };
+
+    // 1. First inspect fails to persist owner -> returns unsubscribed and keeps handoff record
+    expect(await inspectPlatformWebPush('user-a')).toBe('unsubscribed');
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-a',
+      endpoint: ep1,
+    });
+    expect(entries.has(PLATFORM_PUSH_ROTATION_HANDOFF_KEY)).toBe(true);
+
+    // 2. In-tab onMessage also keeps handoff record when owner persistence fails
+    const listeners = new Set<(event: MessageEvent) => void>();
+    const navWithSw = {
+      serviceWorker: {
+        addEventListener: vi.fn((type: string, fn: (event: MessageEvent) => void) => {
+          if (type === 'message') listeners.add(fn);
+        }),
+        removeEventListener: vi.fn((type: string, fn: (event: MessageEvent) => void) => {
+          if (type === 'message') listeners.delete(fn);
+        }),
+        getRegistration: vi.fn(async () => ({
+          pushManager: { getSubscription: vi.fn(async () => rotatedSub) },
+        })),
+      },
+    } as unknown as Partial<Pick<Navigator, 'serviceWorker'>>;
+    const detach = attachPlatformWebPushSubscriptionSync('user-a', navWithSw);
+    for (const fn of listeners) {
+      fn({
+        data: {
+          type: OSMAT_PUSH_SUBSCRIPTION_CHANGED_MESSAGE,
+          endpoint: ep2,
+          oldEndpoint: ep1,
+        },
+      } as MessageEvent);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-a',
+      endpoint: ep1,
+    });
+    expect(entries.has(PLATFORM_PUSH_ROTATION_HANDOFF_KEY)).toBe(true);
+    detach();
+
+    // 3. Once writes recover, second inspect reconciles to subscribed and clears handoff record
+    failWrites = false;
+    expect(await inspectPlatformWebPush('user-a')).toBe('subscribed');
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-a',
+      endpoint: ep2,
+    });
     expect(entries.has(PLATFORM_PUSH_ROTATION_HANDOFF_KEY)).toBe(false);
   });
 });
