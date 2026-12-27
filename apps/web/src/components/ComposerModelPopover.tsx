@@ -9,14 +9,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import type { ModelStrengthProfile } from '@osmat/protocol';
 import { getModelProviderPreset } from '../constants/modelProviderPresets';
 import { useI18n } from '../i18n/messages';
-import { applyPostBootstrapModelSelection } from '../state/composerPreferences';
-import type { ModelProviderProfile } from '../state/modelProviderProfiles';
+import { selectModelProfile, type ModelProviderProfile } from '../state/modelProviderProfiles';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
-import { createImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { createImeCompositionGuard, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { intentPreloadHandlers, preloadSettingsPage } from '../utils/viewPreloader';
-import { IconCheck, IconChevronRight, IconSliders } from './Icons';
+import { IconCheck, IconChevronRight, IconClose, IconSearch, IconSliders } from './Icons';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
 interface ComposerModelListProps {
@@ -450,10 +449,13 @@ export function ComposerModelList({
   const savedProfiles = store.settings.modelProfiles ?? [];
   const activeProfileId = store.settings.activeModelProfileId || savedProfiles[0]?.id || '';
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
   const switchingRef = useRef(false);
   const mountedRef = useRef(true);
+  const listRef = useRef<HTMLDivElement>(null);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const imeGuard = useImeCompositionGuard({ scopeKey: activeProfileId });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -462,26 +464,31 @@ export function ComposerModelList({
     };
   }, []);
 
-  const handleSelectProfile = async (target: ModelProviderProfile) => {
-    if (switchingRef.current || target.id === activeProfileId) return;
-    switchingRef.current = true;
-    setSwitchingProfileId(target.id);
-    try {
-      const saved = await storeRef.current.updateSettings({
-        activeModelProfileId: target.id,
-      });
-      if (!saved) return;
-      const result = await storeRef.current.refreshBootstrap();
-      applyPostBootstrapModelSelection(result, target.defaultModelId, storeRef.current.setSelectedModelId);
-    } catch {
-      // Preserve current state; store layer handles error surfacing.
-    } finally {
-      switchingRef.current = false;
-      if (mountedRef.current) setSwitchingProfileId(null);
-    }
-  };
+  useEffect(() => {
+    setQuery('');
+  }, [activeProfileId]);
+
+  const handleSelectProfile = (target: ModelProviderProfile) =>
+    selectModelProfile(storeRef.current, target, {
+      activeProfileId,
+      lock: switchingRef,
+      onSwitchingChange: (profileId) => {
+        if (mountedRef.current) setSwitchingProfileId(profileId);
+      },
+    });
 
   const isSwitchingProfile = switchingProfileId !== null;
+  const trimmed = query.trim();
+  const filteredModels = trimmed
+    ? store.models.filter((m) => {
+        const q = trimmed.toLowerCase();
+        return (
+          m.displayName.toLowerCase().includes(q)
+          || m.id.toLowerCase().includes(q)
+          || (m.provider ?? '').toLowerCase().includes(q)
+        );
+      })
+    : store.models;
 
   return (
     <>
@@ -524,35 +531,82 @@ export function ComposerModelList({
       ) : null}
 
       {store.models.length > 0 ? (
-        <div className="composer-model-scroll">
-          {store.models.map((m) => {
-            const selected = m.id === (store.selectedModelId || store.models[0]?.id);
-            return (
+        <>
+          <div className="composer-ws-search" style={{ margin: '0 2px 6px' }}>
+            <IconSearch size={13} className="composer-ws-search-icon" />
+            <input
+              type="search"
+              value={query}
+              disabled={isSwitchingProfile}
+              {...imeGuard.inputProps}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (imeGuard.isComposingKeyEvent(e)) return;
+                if (e.key === 'ArrowDown') {
+                  const first = listRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+                  if (first) {
+                    e.preventDefault();
+                    first.focus();
+                  }
+                } else if (e.key === 'Enter' && trimmed && !isSwitchingProfile) {
+                  const firstMatch = filteredModels[0];
+                  if (firstMatch) {
+                    e.preventDefault();
+                    store.setSelectedModelId(firstMatch.id);
+                    onBack();
+                  }
+                }
+              }}
+              placeholder={t.filterModelsPlaceholder}
+              aria-label={t.filterModelsAria}
+            />
+            {query ? (
               <button
-                key={m.id}
                 type="button"
-                className="composer-tier-option"
-                aria-pressed={selected}
-                disabled={isSwitchingProfile}
-                onClick={() => {
-                  store.setSelectedModelId(m.id);
-                  onBack();
-                }}
+                className="remote-search-clear"
+                onClick={() => setQuery('')}
+                aria-label={locale === 'en' ? 'Clear' : '清空'}
               >
-                <span className="composer-tier-option-main is-model-row">
-                  <ModelVendorIcon
-                    modelId={m.id}
-                    provider={m.provider}
-                    displayName={m.displayName}
-                    size={16}
-                  />
-                  <strong>{m.displayName}</strong>
-                </span>
-                {selected ? <IconCheck size={14} /> : null}
+                <IconClose size={11} />
               </button>
-            );
-          })}
-        </div>
+            ) : null}
+          </div>
+          <div ref={listRef} className="composer-model-scroll">
+            {filteredModels.length > 0 ? (
+              filteredModels.map((m) => {
+                const selected = m.id === (store.selectedModelId || store.models[0]?.id);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="composer-tier-option"
+                    aria-pressed={selected}
+                    disabled={isSwitchingProfile}
+                    onClick={() => {
+                      store.setSelectedModelId(m.id);
+                      onBack();
+                    }}
+                  >
+                    <span className="composer-tier-option-main is-model-row">
+                      <ModelVendorIcon
+                        modelId={m.id}
+                        provider={m.provider}
+                        displayName={m.displayName}
+                        size={16}
+                      />
+                      <strong>{m.displayName}</strong>
+                    </span>
+                    {selected ? <IconCheck size={14} /> : null}
+                  </button>
+                );
+              })
+            ) : (
+              <div className="composer-ctx-empty" role="status" style={{ padding: '10px 8px' }}>
+                {t.noMatchingModels(trimmed)}
+              </div>
+            )}
+          </div>
+        </>
       ) : (
         <button
           type="button"

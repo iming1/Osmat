@@ -11,6 +11,7 @@ import {
 } from '@osmat/protocol';
 import { validateSlashCommandSlug } from '@osmat/harness';
 import { validateLocalMcpJsonText } from './local-mcp-management.js';
+import { validateBackupUiPreferences } from './config-backup-ui-prefs.js';
 import { isMaskedApiKeyPlaceholder } from './magpie-model-discovery.js';
 import { MAX_PROFILES, type StoredModelProviderProfile } from './model-provider-profiles.js';
 import { validateConfigBaseUrl, type OsmatConfigDiagnostic } from './osmat-home.js';
@@ -665,18 +666,7 @@ export function validateConfigBackupBundle(
     }
   }
 
-  let uiPreferences: Record<string, unknown> | undefined;
-  if (raw.uiPreferences !== undefined) {
-    if (!isPlainRecord(raw.uiPreferences)) {
-      issues.push({ code: 'INVALID_UI_PREFERENCES', path: 'uiPreferences', message: '"uiPreferences" must be a JSON object when provided.', messageZh: '"uiPreferences" 必须是 JSON 对象。' });
-    } else {
-      const notif = raw.uiPreferences.notifications;
-      if (isPlainRecord(notif) && typeof notif.ntfyServer === 'string' && notif.ntfyServer.trim()) {
-        pushUrlDiagnostics('uiPreferences.notifications.ntfyServer', notif.ntfyServer, issues);
-      }
-      uiPreferences = raw.uiPreferences;
-    }
-  }
+  const uiPreferences = validateBackupUiPreferences(raw.uiPreferences, issues, pushUrlDiagnostics);
 
   if (issues.length > 0) return { ok: false, issues };
 
