@@ -150,8 +150,10 @@ export function transitionControlFsm(
       if (event.action === 'release') return 'readonly';
       return current === 'interrupting' ? 'controlled' : current;
     case 'CMD_FAIL':
-      if (current === 'interrupting' && event.action && event.action !== 'interrupt') {
-        return current;
+      if (event.action) {
+        if (current === 'interrupting' && event.action !== 'interrupt') return current;
+        if (current === 'acquiring' && event.action !== 'acquire' && event.action !== 'prompt') return current;
+        if (current === 'releasing' && event.action !== 'release') return current;
       }
       return event.fallbackControlled ? 'controlled' : 'readonly';
   }
