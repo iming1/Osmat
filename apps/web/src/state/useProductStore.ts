@@ -15,7 +15,7 @@ import type {
 import type {
   ActiveStreamingRun, BootstrapRefreshResult, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
   OsmatHomeMetadata, OsmatProductStore, ProductEffortLevel, ProductSettingsPatch, ProductSettingsState,
-  QueuedFollowUpItem, QuotedSnippet, ScopedQueuedPrompt, SessionFilterKind,
+  QueuedFollowUpItem, QuotedSnippet, ScopedQueuedPrompt, SessionFilterKind, UseProductStoreOptions,
 } from '../types/product';
 import {
   appendQueuedItemToRecord, buildLiveRunPlaceholderSession, clearScopedItemsInRecord, clearSessionQueueInRecord,
@@ -54,10 +54,7 @@ import { applyConfirmedSessionPatch, createSessionPatchSequence, isHydratedEntri
 
 export { resolveActiveQueuedPrompt, resolveInitialProductBootDefaults };
 
-export function useProductStore(options?: {
-  onOpenModelSettings?: () => void;
-  initialLocalSessionId?: string | null;
-}): OsmatProductStore {
+export function useProductStore(options?: UseProductStoreOptions): OsmatProductStore {
   const [activePageState, setActivePageState] = useState<MainPageId>('chat');
   const {
     sidebarCollapsed, toggleSidebarCollapsed, sidebarWidth, setSidebarWidth,
@@ -620,7 +617,7 @@ export function useProductStore(options?: {
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
-    deletedSessionIdsRef, sendPromptRef, commandsRef,
+    deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
   });
 
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
@@ -766,7 +763,7 @@ export function useProductStore(options?: {
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion,
+    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -788,7 +785,7 @@ export function useProductStore(options?: {
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion,
+    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
     rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,

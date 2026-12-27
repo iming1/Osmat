@@ -116,6 +116,7 @@ export interface ProductRunActionsDeps {
     (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
   >;
   commandsRef?: MutableRefObject<ReadonlyArray<{ id: string; body: string }>>;
+  suggestedReplies?: boolean;
 }
 
 export function useProductRunActions(deps: ProductRunActionsDeps) {
@@ -136,12 +137,17 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     setPendingApprovals((prev) => removeNativeApprovalBySession(prev, sessionId));
   }, [setPendingApprovals]);
 
+  const suggestedRepliesRef = useRef(Boolean(deps.suggestedReplies));
+  suggestedRepliesRef.current = Boolean(deps.suggestedReplies);
   const [promptSuggestion, setPromptSuggestion] = useState<NativePromptSuggestion>();
-  const clearPromptSuggestion = useCallback(() => setPromptSuggestion(undefined), []);
+  const clearPromptSuggestion = useCallback(() => {
+    setPromptSuggestion((prev) => (prev ? { ...prev, dismissed: true } : undefined));
+  }, []);
   const fetchPromptSuggestion = useCallback((sessionId: string, runId: string, epoch: number, base?: string) => {
+    if (!suggestedRepliesRef.current) return;
     const path = `/v1/runs/${encodeURIComponent(runId)}/prompt-suggestion?sessionId=${encodeURIComponent(sessionId)}`;
     void fetchProductJson(base ? `${base}${path}` : resolveHubApiUrl(path), { cache: 'no-store' }, 6_500).then(({ ok, data }) => {
-      if (!ok || runEpochRef.current !== epoch || deletedSessionIdsRef.current.has(sessionId)) return;
+      if (!ok || !suggestedRepliesRef.current || runEpochRef.current !== epoch || deletedSessionIdsRef.current.has(sessionId)) return;
       const suggestion = data?.suggestion as { sourceEntryId?: unknown; text?: unknown } | null | undefined;
       const text = readPromptSuggestionText(suggestion?.text);
       if (text && typeof suggestion?.sourceEntryId === 'string') {
