@@ -685,8 +685,9 @@ describe('LocalOsmatRunnerDirectClient event recovery and verified host_generati
     expect(found.body.cursor).toBe(520);
     expect(found.body.has_more).toBe(false);
 
-    // 2) All 10 pages belong to hub_other -> stops at 8 raw pages (2048 events) with has_more: false
-    matchAtCursor = 0;
+    // 2) 9 empty pages before target at cursor 2310 -> first call stops at 8 raw pages (2048) with has_more: false,
+    //    and the next fetch resumes from returned cursor 2048 to recover cursor 2310
+    matchAtCursor = 2310;
     seenAfter.length = 0;
     const capped = await client.fetchLocalEventsFallback(runnerId, 0, 1000, 'hub_target');
     expect(capped.status).toBe(200);
@@ -695,6 +696,15 @@ describe('LocalOsmatRunnerDirectClient event recovery and verified host_generati
     expect(capped.body.cursor).toBe(2048);
     expect(capped.body.server_cursor).toBe(2048);
     expect(capped.body.has_more).toBe(false);
+
+    seenAfter.length = 0;
+    const resumed = await client.fetchLocalEventsFallback(runnerId, capped.body.cursor as number, 1000, 'hub_target');
+    expect(resumed.status).toBe(200);
+    expect(seenAfter).toEqual([2048, 2304]);
+    expect((resumed.body.events as Array<{ cursor: number }>).map((e) => e.cursor)).toEqual([2310]);
+    expect(resumed.body.cursor).toBe(2310);
+    expect(resumed.body.server_cursor).toBe(2310);
+    expect(resumed.body.has_more).toBe(false);
   });
 
   it('reconciles tail indeterminate receipts past cursor 200/256, drains forward pages, and handles snapshot_required', async () => {
