@@ -55,8 +55,8 @@ export async function handleModelProbeRoute(
   const hasExplicitKey =
     rawBodyKey.length > 0 && !isMaskedApiKeyPlaceholder(rawBodyKey, maskSecretKey(saved.upstreamApiKey));
 
-  const effMagpie = options.magpiePluginStore?.getRawConfig().enabled
-    ? options.magpiePluginStore.resolveEffectiveConnection()
+  const effMagpie = options.magpiePlugin?.getPublicConfig().enabled
+    ? options.magpiePlugin.resolveEffectiveConnection()
     : undefined;
   const sameOriginWithPlugin = Boolean(effMagpie?.baseUrl && hasSameUrlOrigin(effectiveBase, effMagpie.baseUrl));
   const profileSavedKey = resolveProfileApiKeyForProbe({
@@ -77,7 +77,7 @@ export async function handleModelProbeRoute(
             ? effMagpie.apiKey
             : '';
 
-  const extraHeaders = options.magpiePluginStore?.modelHeaders(effectiveBase);
+  const extraHeaders = options.magpiePlugin?.modelHeaders(effectiveBase);
 
   const discovery = await discoverMagpieModelsReadOnly(store, effectiveBase, effectiveKey, options.fetchImpl, {
     useCache: false,
