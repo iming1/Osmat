@@ -11,8 +11,8 @@ import type { WireStreamFn, WorkspaceOperations } from '@osmat/protocol';
 import { analyzeTaskPrompt, routeTaskAndModel, runAdaptiveAgentLoop } from '@osmat/harness';
 import {
   MagpieCloudClient,
-  classifyMagpieModel,
-  getBuiltinModelCatalog,
+  classifyModel,
+  getDefaultModelCatalog,
   streamWireModelTurn,
 } from '@osmat/plugins';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
@@ -42,7 +42,7 @@ export async function handleLiveRunBody(
   options: OsmatM1RouteOptions,
 ): Promise<void> {
   const diy = store.getDiyProfile();
-  const builtinCatalog = getBuiltinModelCatalog(diy.tierOverrides);
+  const builtinCatalog = getDefaultModelCatalog(diy.tierOverrides);
   const input = normalizeCreateRunInput(body, builtinCatalog[0]?.id ?? 'anthropic/claude-opus-4-6');
   if (!input) {
     sendJson(res, 400, { ok: false, error: 'invalid_request', message: 'prompt is required.' });
@@ -102,7 +102,7 @@ export async function handleLiveRunBody(
     model = discovery.models.find((m) => m.id === input.requestedModelId);
   }
   if (!model) {
-    model = classifyMagpieModel(
+    model = classifyModel(
       { id: input.requestedModelId },
       effectiveDiy.tierOverrides[input.requestedModelId],
     );

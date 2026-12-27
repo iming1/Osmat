@@ -33,6 +33,10 @@ import {
   toAnthropicImageBlocks,
 } from './wire-protocol-helpers.js';
 import {
+  buildWireRequestHeaders as buildWireHeadersBase,
+  resolveWireResponseRoute,
+} from './wire-headers.js';
+import {
   describeFetchError,
   type FetchErrorInfo,
   OSMAT_FRESH_SOCKET_SYMBOL,
@@ -51,7 +55,6 @@ import {
  */
 
 const DEFAULT_ENDPOINT_BASE = 'http://127.0.0.1:3425';
-const DEFAULT_CALLER_KEY = 'magpie-osmat';
 const OSMAT_WIRE_USER_AGENT = 'osmat/2.11.7';
 const RETRYABLE_WIRE_STATUS = new Set([429, 502, 503, 504, 520, 522, 524, 529]);
 const WIRE_MAX_RETRIES = 2;
@@ -88,35 +91,10 @@ export function resolveWireEndpointUrl(endpointBase: string, protocol: WireProto
 
 export { resolveModelListUrl };
 
-export function buildWireRequestHeaders(params: {
-  apiKey: string;
-  sessionId: string;
-  protocol: WireProtocol;
-  extraHeaders?: Record<string, string>;
-}): Record<string, string> {
-  const key = params.apiKey || DEFAULT_CALLER_KEY;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-    'Accept-Encoding': 'identity',
-    'User-Agent': OSMAT_WIRE_USER_AGENT,
-    'X-Magpie-Session': params.sessionId,
-  };
-  if (params.protocol === 'gemini-generate-content') {
-    headers['x-goog-api-key'] = key;
-  } else {
-    headers.Authorization = `Bearer ${key}`;
-  }
-  if (params.protocol === 'anthropic-messages') {
-    headers['anthropic-version'] = '2023-06-01';
-    headers['x-api-key'] = key;
-  }
-  if (params.extraHeaders) {
-    for (const [k, v] of Object.entries(params.extraHeaders)) {
-      if (v) headers[k] = v;
-    }
-  }
-  return headers;
+export function buildWireRequestHeaders(
+  params: Omit<Parameters<typeof buildWireHeadersBase>[0], 'userAgent'>,
+): Record<string, string> {
+  return buildWireHeadersBase({ ...params, userAgent: OSMAT_WIRE_USER_AGENT });
 }
 
 function toAnthropicBlocks(content: string | Array<Record<string, unknown>>): Array<Record<string, unknown>> {
@@ -606,7 +584,9 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
     apiKey: request.apiKey,
     sessionId: request.sessionId,
     protocol,
+    endpointBase: request.endpointBase,
     extraHeaders: request.extraHeaders,
+    gatewayAdapter: request.gatewayAdapter,
   });
   const body = buildWireRequestBody(request, protocol);
   const bodyJson = JSON.stringify(body);
@@ -649,8 +629,11 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         clearTimeout(headerTimer);
       }
 
-      const headerModel = res.headers.get('x-magpie-model') || res.headers.get('x-model');
-      const resolvedProvider = res.headers.get('x-magpie-provider') || request.model.provider;
+      const { headerModel, resolvedProvider } = resolveWireResponseRoute(
+        res.headers,
+        request.model.provider,
+        request.gatewayAdapter,
+      );
 
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel().catch(() => undefined);

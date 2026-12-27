@@ -3,18 +3,10 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ModelDescriptor, WireStreamEvent, WireToolSchema } from '@osmat/protocol';
 import {
-  buildAnthropicMessagesBody,
-  buildOpenAiCompletionsBody,
-  buildOpenAiResponsesBody,
-  buildWireRequestHeaders,
-  consumeSseStream,
-  getBuiltinModelCatalog,
-  parseAnthropicMessagesSse,
-  parseGeminiGenerateContentSse,
-  parseOpenAiCompletionsSse,
-  parseOpenAiResponsesSse,
-  resolveWireEndpointUrl,
-  streamWireModelTurn,
+  buildAnthropicMessagesBody, buildOpenAiCompletionsBody, buildOpenAiResponsesBody,
+  buildWireRequestHeaders, consumeSseStream, createMagpieGatewayAdapter, getBuiltinModelCatalog,
+  parseAnthropicMessagesSse, parseGeminiGenerateContentSse, parseOpenAiCompletionsSse,
+  parseOpenAiResponsesSse, resolveWireEndpointUrl, streamWireModelTurn,
 } from '../src/index.js';
 
 interface CapturedHttpRequest {
@@ -88,17 +80,20 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
       'https://gw.example.com/v1/chat/completions',
     );
 
-    expect(
-      buildWireRequestHeaders({ apiKey: '', sessionId: 'sess_anth_1', protocol: 'anthropic-messages' }),
-    ).toMatchObject({
+    const blankAnthHeaders = buildWireRequestHeaders({
+      apiKey: '',
+      sessionId: 'sess_anth_1',
+      protocol: 'anthropic-messages',
+    });
+    expect(blankAnthHeaders).toMatchObject({
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
-      Authorization: 'Bearer magpie-osmat',
       'User-Agent': 'osmat/2.11.7',
-      'X-Magpie-Session': 'sess_anth_1',
       'anthropic-version': '2023-06-01',
-      'x-api-key': 'magpie-osmat',
     });
+    expect(blankAnthHeaders.Authorization).toBeUndefined();
+    expect(blankAnthHeaders['x-api-key']).toBeUndefined();
+    expect(blankAnthHeaders['X-Magpie-Session']).toBeUndefined();
 
     const responsesHeaders = buildWireRequestHeaders({
       apiKey: 'sk-custom',
@@ -172,6 +167,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
         { role: 'tool_result', toolCallId: 't2', toolName: 'read_file', content: 'ENOENT', isError: true },
       ],
       tools: SAMPLE_TOOLS,
+      gatewayAdapter: createMagpieGatewayAdapter(),
       onEvent: (ev) => events.push(ev),
     });
 

@@ -1,4 +1,5 @@
 export * from './http-resilience.js';
+export * from './model-catalog.js';
 export * from './magpie-plugin.js';
 export {
   normalizeBucketList,
@@ -25,4 +26,5 @@ export {
   isOpenAiCompatEndpointBase,
   modelSupportsImageInput,
 } from './wire-protocol-helpers.js';
+export { resolveWireResponseRoute } from './wire-headers.js';
 export * from './wire-client.js';

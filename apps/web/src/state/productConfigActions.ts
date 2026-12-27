@@ -6,10 +6,10 @@
  * Author: Tanner
  */
 import {
-  classifyMagpieModel,
+  classifyModel,
   redactUrlSecretsInMessage,
   resolveModelListUrl,
-  type RawMagpieModel,
+  type RawModelMetadata,
 } from '@osmat/plugins';
 import type {
   FcmPushSendResult,
@@ -101,7 +101,7 @@ export function extractModelsFromProbePayload(payload: unknown): ModelDescriptor
   for (const item of rawArr) {
     if (typeof item === 'string') {
       const id = item.trim();
-      if (id && isChatCapableRawModel({ id })) out.push(classifyMagpieModel({ id }));
+      if (id && isChatCapableRawModel({ id })) out.push(classifyModel({ id }));
       continue;
     }
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -129,8 +129,8 @@ export function extractModelsFromProbePayload(payload: unknown): ModelDescriptor
       continue;
     }
     out.push(
-      classifyMagpieModel({
-        ...(rec as unknown as RawMagpieModel),
+      classifyModel({
+        ...(rec as unknown as RawModelMetadata),
         id: rawId,
         display_name:
           (typeof rec.display_name === 'string' ? rec.display_name : undefined) ??

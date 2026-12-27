@@ -54,7 +54,7 @@ function isTermuxLocalModel(model: ModelDescriptor): boolean {
 }
 
 function isVirtualGroupModel(model: ModelDescriptor): boolean {
-  return Boolean(model.isVirtualGroup) || model.id.trim().toLowerCase().startsWith('group/') || model.provider.trim().toLowerCase() === 'magpie-group';
+  return Boolean(model.isVirtualGroup) || model.id.trim().toLowerCase().startsWith('group/');
 }
 
 function isOpenAiCompatPath(endpointBase?: string): boolean {

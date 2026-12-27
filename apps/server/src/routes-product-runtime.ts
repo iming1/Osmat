@@ -41,6 +41,11 @@ import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
 import { magpieToolSchema } from './magpie-plugin-store.js';
 import { createMagpieMcpToolRuntime } from './magpie-runtime-tools.js';
+import {
+  attachGatewayAdapterToStreamTurn,
+  resolveGatewayAdapter,
+  resolveUpstreamApiKey,
+} from './gateway-adapter-resolver.js';
 import { isRealUserTurnEntry } from './workspace-dreams.js';
 import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { maskSecretKey } from './product-store.js';
@@ -214,11 +219,12 @@ export async function handleProductRuntimeRoute(
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
     const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
+    const gatewayAdapter = resolveGatewayAdapter(options.magpiePluginStore);
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl,
       upstreamApiKey: settings.upstreamApiKey,
       probeLiveMagpie: Boolean(upstreamBaseUrl),
-      extraHeaders: options.magpiePluginStore?.modelHeaders(resolveEffectiveUpstreamBase(upstreamBaseUrl)),
+      gatewayAdapter,
       fetchImpl: options.fetchImpl,
     });
     const diy = { ...store.getDiyProfile(), defaultExecutionPlane: executionPlane };
@@ -543,29 +549,28 @@ export async function handleProductRuntimeRoute(
           return true;
         }
       }
-      const allowStoredKey =
-        !requestedBaseOverride ||
-        hasSameUrlOrigin(endpointBase, configuredStoredBase ? resolveEffectiveUpstreamBase(configuredStoredBase) : undefined);
       const rawRunKey =
         typeof body.upstreamApiKey === 'string' && body.upstreamApiKey.trim()
-          ? body.upstreamApiKey.replace(/[\r\n]+/g, '').trim()
+          ? body.upstreamApiKey
           : typeof body.apiKey === 'string' && body.apiKey.trim()
-            ? body.apiKey.replace(/[\r\n]+/g, '').trim()
+            ? body.apiKey
             : '';
-      const hasExplicitRunKey =
-        rawRunKey.length > 0 && !isMaskedApiKeyPlaceholder(rawRunKey, maskSecretKey(settings.upstreamApiKey));
-      const apiKey = hasExplicitRunKey
-        ? rawRunKey
-        : ((allowStoredKey ? settings.upstreamApiKey : '') || 'magpie-osmat');
+      const { apiKey, hasExplicitKey: hasExplicitRunKey } = resolveUpstreamApiKey({
+        endpointBase,
+        storedBaseUrl: configuredStoredBase,
+        storedApiKey: settings.upstreamApiKey,
+        requestedBaseOverride,
+        rawExplicitKey: rawRunKey,
+      });
 
-      const magpieExtraHeaders = options.magpiePluginStore?.modelHeaders(endpointBase);
+      const gatewayAdapter = resolveGatewayAdapter(options.magpiePluginStore);
       const manual = parseManualCompactSlashCommand(effectivePrompt);
       // Setup can await model discovery before the first turn starts.
       runCtrl.steerClosed = maxTurns === 1 || Boolean(manual);
       let effectiveModelId = requestedModelId;
       let preDiscoveredModel: ModelDescriptor | undefined;
       if (!manual && !effectiveModelId) {
-        const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }));
+        const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { gatewayAdapter }));
         preDiscoveredModel = discovered.models[0];
         effectiveModelId = preDiscoveredModel?.id ?? '';
       }
@@ -586,7 +591,7 @@ export async function handleProductRuntimeRoute(
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
               probeLiveMagpie: !manual && Boolean(options.magpieUrl || body.upstreamBaseUrl || settings.upstreamBaseUrl),
-              extraHeaders: magpieExtraHeaders, fetchImpl: options.fetchImpl,
+              gatewayAdapter, fetchImpl: options.fetchImpl,
             }),
         probeHostCapabilities(options, effectiveWsRoot),
       ]));
@@ -622,10 +627,7 @@ export async function handleProductRuntimeRoute(
       });
 
       const baseStreamTurn = createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl);
-      const streamTurnWithMagpie = magpieExtraHeaders
-        ? (wireReq: Parameters<typeof baseStreamTurn>[0]) =>
-            baseStreamTurn({ ...wireReq, extraHeaders: { ...magpieExtraHeaders, ...wireReq.extraHeaders } })
-        : baseStreamTurn;
+      const streamTurnWithAdapter = attachGatewayAdapterToStreamTurn(baseStreamTurn, gatewayAdapter, endpointBase);
 
       const composedExtras = composeExtraToolRuntimes([
         createMagpieMcpToolRuntime(options.magpiePluginStore, options.fetchImpl),
@@ -646,7 +648,7 @@ export async function handleProductRuntimeRoute(
         (effectivePermissionPolicy === 'strict' || effectivePermissionPolicy === 'auto' || body.enableApprovals === true);
       let availableModels: ModelDescriptor[] | undefined;
       if (!manual && decision.resolvedMode === 'omo-dag') {
-        const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }).catch(() => null));
+        const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { gatewayAdapter }).catch(() => null));
         availableModels = discovered && discovered.models.length > 0 ? discovered.models : [model];
       }
       if (runSignal.aborted) {
@@ -672,7 +674,7 @@ export async function handleProductRuntimeRoute(
         ...(enableLiveApprovals ? { awaitToolApproval: sink.createApprovalWaiter(() => currentTurnNum, runCtrl.abortController.signal) } : {}),
         extraTools: composedExtras.extraTools, allowedToolNames: lead?.toolNames,
         extraToolExecutor: composedExtras.extraToolExecutor,
-        streamTurn: streamTurnWithMagpie,
+        streamTurn: streamTurnWithAdapter,
         workspace: guardedWorkspace,
         codemodeRunner: (code, cmOpts) =>
           executeQuickJsWasiCodemode(code, {
@@ -684,7 +686,7 @@ export async function handleProductRuntimeRoute(
             memoryStore: own.memoryStore,
             sessionId: session!.sessionId,
           }),
-        endpointBase, apiKey: apiKey || 'magpie-osmat', maxTurns,
+        endpointBase, apiKey, maxTurns,
         priorEntries: session.entries, initialTodos: resolveBranchTodos(session.entries, effectiveActiveLeafId, session.todos),
         conversationDate: conversationDate(session.createdAt),
         promptCache: productStore.promptCache, memoryStore: own.memoryStore, skillsRegistry: scopedSkills.registry,
@@ -709,8 +711,8 @@ export async function handleProductRuntimeRoute(
           const answer = entries.findLast(entry => entry.kind === 'assistant' && typeof entry.content === 'string' && entry.content.trim());
           const user = entries.findLast(entry => isRealUserTurnEntry(entry) || entry.title === 'Live Steer Instruction');
           if (typeof answer?.content === 'string' && typeof user?.content === 'string') {
-            runCtrl.promptSuggestion = suggestNextPrompt(streamTurnWithMagpie, {
-              endpointBase, apiKey: apiKey || 'magpie-osmat', sessionId: session.sessionId, model, signal: runSignal,
+            runCtrl.promptSuggestion = suggestNextPrompt(streamTurnWithAdapter, {
+              endpointBase, apiKey, sessionId: session.sessionId, model, signal: runSignal,
             }, answer.id, user.content, answer.content);
           }
         }

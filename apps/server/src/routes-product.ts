@@ -22,6 +22,7 @@ import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
 import type { MagpiePluginStore } from './magpie-plugin-store.js';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import { invalidateMagpieDashboardCache } from './routes-magpie-plugin.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
@@ -159,7 +160,7 @@ export async function handleOsmatProductRoute(
         useCache: !forceRefresh,
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
-        extraHeaders: options.magpiePluginStore?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
+        gatewayAdapter: resolveGatewayAdapter(options.magpiePluginStore),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),

@@ -10,7 +10,7 @@ import {
   type InduceSkillFromTraceParams,
 } from '@osmat/mobile-bridge';
 import {
-  classifyMagpieModel, getBuiltinModelCatalog, getDefaultPluginManifests,
+  classifyModel, getDefaultModelCatalog, getDefaultPluginManifests,
   getUnconnectedAgentHubFleet, parseAndPruneDiyJsonc, simulateMagpieRoute,
 } from '@osmat/plugins';
 import {
@@ -388,7 +388,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
         const arm = store.getMobileArmState();
         sendJson(res, 200, {
           ok: true,
-          models: getBuiltinModelCatalog(diyProfile.tierOverrides),
+          models: getDefaultModelCatalog(diyProfile.tierOverrides),
           plugins: getDefaultPluginManifests(diyProfile.enabledPlugins),
           mobileCapabilities: getDefaultMobileCapabilities(arm.shizukuArmed, arm.termuxPaired),
           fleet: getUnconnectedAgentHubFleet(),
@@ -465,7 +465,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
           return;
         }
         const diy = store.getDiyProfile();
-        const catalog = getBuiltinModelCatalog(diy.tierOverrides);
+        const catalog = getDefaultModelCatalog(diy.tierOverrides);
         const input = normalizeCreateRunInput(body, catalog[0]?.id ?? 'anthropic/claude-opus-4-6');
         if (!input) {
           sendJson(res, 400, { ok: false, error: 'invalid_request', message: 'prompt is required.' });
@@ -492,7 +492,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
 
         const model =
           catalog.find((m) => m.id === input.requestedModelId) ??
-          classifyMagpieModel({ id: input.requestedModelId }, diy.tierOverrides[input.requestedModelId]);
+          classifyModel({ id: input.requestedModelId }, diy.tierOverrides[input.requestedModelId]);
         const baseProfile = analyzeTaskPrompt(input.prompt, input.targetSurface);
         const taskProfile = input.hasVisualInput ? { ...baseProfile, hasVisualInput: true } : baseProfile;
         const effectiveDiy = input.executionPlane ? { ...diy, defaultExecutionPlane: input.executionPlane } : diy;

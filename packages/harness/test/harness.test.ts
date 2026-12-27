@@ -547,7 +547,24 @@ describe('@osmat/harness — Interactive Run Traces & Live/Zero-Mock Turn Stream
     expect(calledUrl).toBe('https://mock-magpie.local/v1/chat/completions');
     const headers = reqInit?.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer test-token');
-    expect(headers['X-Magpie-Session']).toMatch(/^osmat-/);
+    expect(headers['X-Magpie-Session']).toBeUndefined();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await streamLiveOrSimulatedTurn({
+      prompt,
+      model: FRONTIER_MODEL,
+      decision,
+      diy: makeDiy({ liveApiEndpoint: 'https://api.openai.com/v1', liveApiKey: '   ' }),
+      onEntry: () => undefined,
+    });
+    const blankHeaders = fetchSpy.mock.calls[1]?.[1]?.headers as Record<string, string>;
+    expect(blankHeaders.Authorization).toBeUndefined();
+    expect(blankHeaders['X-Magpie-Session']).toBeUndefined();
 
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('Failed to fetch'));
     const fallbackStreamed: SessionTreeEntry[] = [];

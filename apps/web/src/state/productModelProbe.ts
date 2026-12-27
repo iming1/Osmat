@@ -4,12 +4,12 @@
  * Author: Tanner
  */
 import {
-  classifyMagpieModel,
+  classifyModel,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
-  normalizeRawMagpieModel,
+  normalizeRawModel,
   resolveModelListUrl,
-  type RawMagpieModel,
+  type RawModelMetadata,
 } from '@osmat/plugins';
 import type { ModelDescriptor } from '@osmat/protocol';
 import type { ProductSettingsState } from '../types/product';
@@ -53,6 +53,7 @@ export async function probeDirectModels(
     androidOrigin: string | null;
     fetchJson: DirectProbeJsonFetcher;
     resolveHubApiUrl: (path: string) => string;
+    includeMagpieHeaders?: boolean;
   },
 ): Promise<ModelDescriptor[]> {
   if (deps.androidOrigin !== null) {
@@ -65,7 +66,11 @@ export async function probeDirectModels(
   }
   const base = settings.upstreamBaseUrl.trim();
   if (!base) return [];
-  const headers = buildDirectModelProbeHeaders(base, settings.upstreamApiKey, true);
+  const headers = buildDirectModelProbeHeaders(
+    base,
+    settings.upstreamApiKey,
+    Boolean(deps.includeMagpieHeaders),
+  );
   const res = await deps.fetchJson(resolveModelListUrl(base), { headers }, 3_500);
   const rawModels = Array.isArray(res.data?.models)
     ? res.data.models
@@ -74,9 +79,9 @@ export async function probeDirectModels(
       : null;
   if (res.ok && rawModels) {
     return rawModels
-      .map(normalizeRawMagpieModel)
-      .filter((m): m is RawMagpieModel => m !== null)
-      .map((m) => classifyMagpieModel(m));
+      .map(normalizeRawModel)
+      .filter((m): m is RawModelMetadata => m !== null)
+      .map((m) => classifyModel(m));
   }
   return [];
 }
