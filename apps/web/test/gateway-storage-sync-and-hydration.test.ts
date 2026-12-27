@@ -505,6 +505,100 @@ describe('Cross-tab osmat-gateway-base storage sync', () => {
     expect(poisonedCacheWrites).toBe(0);
     expect(splitBrainCount).toBe(0);
   });
+
+  async function setupEndpointTest() {
+    const env = installBrowserWindow('http://127.0.0.1:4390');
+    vi.resetModules();
+    const h = createHookHarness();
+    const harnessRef = { current: h };
+    installReactMock(harnessRef);
+    mockNonPlatformGateway();
+    const [apiMod, fsmMod, endpointMod] = await Promise.all([
+      import('../src/state/productApiClient'),
+      import('../src/state/agentHubFsm'),
+      import('../src/state/useAgentHubEndpoint'),
+    ]);
+    const onEndpointChange = vi.fn();
+    const renderEp = (gatewayBaseUrl: string) => {
+      h.cursor = 0;
+      const res = endpointMod.useAgentHubEndpoint({ gatewayBaseUrl }, onEndpointChange);
+      flushEffects(h, h.pendingLayoutEffects);
+      flushEffects(h, h.pendingEffects);
+      return res;
+    };
+    return { env, h, apiMod, fsmMod, endpointMod, onEndpointChange, renderEp };
+  }
+
+  it('resets remote endpoint and resumes snapshot cache writes on same-tab custom gateway clear', async () => {
+    const { h, apiMod, fsmMod, endpointMod, onEndpointChange, renderEp } = await setupEndpointTest();
+
+    apiMod.setStoredGatewayBaseUrl('https://gw-a.example');
+    const before = renderEp('https://gw-a.example');
+    expect(before.endpointKey).toBe('0');
+    expect(before.draftScope.endpoint).toBe('https://gw-a.example');
+    expect(onEndpointChange).toHaveBeenCalledTimes(0);
+
+    // Same-tab clear updates localStorage without firing a window storage event
+    apiMod.setStoredGatewayBaseUrl('');
+    const after = renderEp('');
+    expect(after.endpointKey).toBe('1');
+    expect(onEndpointChange).toHaveBeenCalledTimes(1);
+    expect(after.draftScope.endpoint).toBe('http://127.0.0.1:4390');
+
+    after.writeCache({
+      cachedAt: Date.now(),
+      configured: true,
+      cursor: 5,
+      runners: [makeRunner('runner-local')],
+      sessions: [makeRemoteSession('runner-local', 'sess-local')],
+    });
+    const persisted = fsmMod.readCachedAgentHubSnapshot();
+    expect(Boolean(persisted)).toBe(true);
+    expect(persisted?.endpoint?.hub).toBe(endpointMod.computeAgentHubEndpoint({ gatewayBaseUrl: '' }).hub);
+    expect(persisted?.runners.map((r) => r.id)).toEqual(['runner-local']);
+
+    unmountHarness(h);
+  });
+
+  it('does not resurrect an old gateway from stale storageOverride after mixed cross-tab switch and same-tab reset', async () => {
+    const { env, h, apiMod, fsmMod, endpointMod, onEndpointChange, renderEp } = await setupEndpointTest();
+
+    const initial = renderEp('');
+    expect(initial.endpointKey).toBe('0');
+    expect(initial.draftScope.endpoint).toBe('http://127.0.0.1:4390');
+
+    // Cross-tab switch records storageOverride with propValue === ''
+    env.local.setRawExternal(apiMod.GATEWAY_BASE_STORAGE_KEY, 'https://gw-b.example');
+    env.dispatchStorage({ key: apiMod.GATEWAY_BASE_STORAGE_KEY, newValue: 'https://gw-b.example' });
+    const afterStorage = renderEp('');
+    expect(afterStorage.endpointKey).toBe('1');
+    expect(afterStorage.draftScope.endpoint).toBe('https://gw-b.example');
+
+    const synced = renderEp('https://gw-b.example');
+    expect(synced.endpointKey).toBe('1');
+    expect(synced.draftScope.endpoint).toBe('https://gw-b.example');
+
+    // Same-tab reset back to initial propValue ('') must ignore stale storageOverride
+    apiMod.setStoredGatewayBaseUrl('');
+    const reset = renderEp('');
+    expect(reset.endpointKey).toBe('2');
+    expect(onEndpointChange).toHaveBeenCalledTimes(2);
+    expect(reset.draftScope.endpoint).toBe('http://127.0.0.1:4390');
+
+    reset.writeCache({
+      cachedAt: Date.now(),
+      configured: true,
+      cursor: 7,
+      runners: [makeRunner('runner-reset')],
+      sessions: [makeRemoteSession('runner-reset', 'sess-reset')],
+    });
+    const persisted = fsmMod.readCachedAgentHubSnapshot();
+    expect(Boolean(persisted)).toBe(true);
+    expect(persisted?.endpoint?.hub).toBe(endpointMod.computeAgentHubEndpoint({ gatewayBaseUrl: '' }).hub);
+    expect(persisted?.runners.map((r) => r.id)).toEqual(['runner-reset']);
+
+    unmountHarness(h);
+  });
 });
 
 describe('Cold-boot hydration-aware endpoint comparison', () => {
