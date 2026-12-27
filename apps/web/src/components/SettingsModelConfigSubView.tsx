@@ -637,6 +637,7 @@ export function SettingsModelConfigSubView({
             </div>
             {showDropdown ? (
               <CdsSelect
+                id={`${baseId}-def-model`}
                 label={isEn ? 'Default Model' : '默认模型'}
                 variant="field"
                 value={defaultModelDraft}

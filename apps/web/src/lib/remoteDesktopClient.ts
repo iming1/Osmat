@@ -121,7 +121,7 @@ const desktopErrors: Record<string, string> = {
 
 const BUSINESS_NOT_FOUND_RE = /(?:^|_)(?:session|device|runner)_not_found$/i;
 
-function isBusinessNotFoundCode(code: string): boolean {
+export function isBusinessNotFoundCode(code: string): boolean {
   return BUSINESS_NOT_FOUND_RE.test(code.trim());
 }
 
