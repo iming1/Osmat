@@ -1,5 +1,6 @@
 import type {
   ModelDescriptor,
+  ReasoningEffort,
   WireImageAttachment,
   WireProtocol,
   WireTurnResult,
@@ -343,4 +344,58 @@ export function attachAnthropicUserCacheBreakpoint(blocks: Array<Record<string, 
     return true;
   }
   return false;
+}
+
+export type ThinkingBudgetProtocol = 'anthropic-messages' | 'gemini-generate-content';
+
+/**
+ * Maps `ReasoningEffort` monotonically to a thinking token budget for Anthropic
+ * and Gemini wire requests, preserving tiers above `xhigh` (`16384`) at `32768`.
+ */
+export function resolveThinkingBudgetTokens(
+  effort: ReasoningEffort | undefined,
+  protocol: ThinkingBudgetProtocol,
+): number {
+  switch (effort) {
+    case 'minimal':
+      return protocol === 'gemini-generate-content' ? 512 : 1024;
+    case 'low':
+      return protocol === 'gemini-generate-content' ? 1024 : 2048;
+    case 'medium':
+      return 4096;
+    case 'high':
+      return 8192;
+    case 'xhigh':
+      return 16384;
+    case 'max':
+    case 'ultra':
+    case 'persistent':
+      return 32768;
+    case 'none':
+    case undefined:
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Returns `true` when the formatted Anthropic `messages` list ends with a `user`
+ * message containing a `tool_result` block whose immediately preceding `assistant`
+ * message does not start with a `thinking` or `redacted_thinking` block.
+ * Fresh `user` turns without `tool_result` blocks return `false` so extended
+ * thinking remains enabled after older unsigned turns.
+ */
+export function hasUnsignedAnthropicToolContinuation(
+  messages: ReadonlyArray<Record<string, unknown>>,
+): boolean {
+  if (messages.length < 2) return false;
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user' || !Array.isArray(last.content)) return false;
+  const hasToolResult = last.content.some((block) => asPlainObject(block)?.type === 'tool_result');
+  if (!hasToolResult) return false;
+  const prev = messages[messages.length - 2];
+  if (!prev || prev.role !== 'assistant') return false;
+  if (!Array.isArray(prev.content) || prev.content.length === 0) return true;
+  const firstType = asPlainObject(prev.content[0])?.type;
+  return firstType !== 'thinking' && firstType !== 'redacted_thinking';
 }

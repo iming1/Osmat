@@ -10,6 +10,7 @@ import {
   forEachJsonSsePayload,
   modelSupportsImageInput,
   normalizeWireEndpointBase,
+  resolveThinkingBudgetTokens,
   resolveWireUserText,
 } from './wire-protocol-helpers.js';
 
@@ -170,15 +171,7 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
     effort &&
     effort !== 'none' &&
     request.model.supportedEfforts.includes(effort)
-      ? effort === 'minimal'
-        ? 512
-        : effort === 'low'
-          ? 1024
-          : effort === 'medium'
-            ? 4096
-            : effort === 'xhigh'
-              ? 16384
-              : 8192
+      ? resolveThinkingBudgetTokens(effort, 'gemini-generate-content')
       : 0;
   if (thinkingBudget > 0) {
     const requestedMax = request.maxOutputTokens && request.maxOutputTokens > 0 ? request.maxOutputTokens : 4096;
