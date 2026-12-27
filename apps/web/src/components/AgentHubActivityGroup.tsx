@@ -77,6 +77,7 @@ export const AgentHubActivityGroup = memo(function AgentHubActivityGroup({
         compact={!isStandalone}
         findQuery={findQuery}
         revealToken={revealTarget?.toolItemId === item.id ? revealTarget.token : undefined}
+        revealMatchIndex={revealTarget?.toolItemId === item.id ? revealTarget.localOccurrenceIndex : undefined}
         onQuote={onQuote}
       />
     ),
