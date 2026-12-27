@@ -68,6 +68,42 @@ class AndroidWireProtocolResolutionTest {
     }
 
     @Test
+    fun resolveEffectiveProtocol_routesOpenRouterHostsToChatCompletionsAndRejectsLookalikes() {
+        val openRouterBases = listOf("https://openrouter.ai/api/v1", "https://eu.openrouter.ai/api/v1")
+        val models = listOf(
+            "google/gemini-2.5-pro",
+            "anthropic/claude-sonnet-4-6",
+            "openai/gpt-5",
+            "openai/o3-mini",
+            "codex-mini-latest",
+        )
+        for (base in openRouterBases) {
+            for (raw in listOf("", "auto", "chat_completions")) {
+                for (model in models) {
+                    assertEquals(WireProtocol.CHAT_COMPLETIONS, WireProtocol.resolveEffectiveProtocol(raw, base, model))
+                }
+            }
+        }
+
+        // Explicit non-default protocol overrides stay authoritative on OpenRouter
+        assertEquals(WireProtocol.MESSAGES, WireProtocol.resolveEffectiveProtocol("messages", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"))
+        assertEquals(WireProtocol.RESPONSES, WireProtocol.resolveEffectiveProtocol("responses", "https://openrouter.ai/api/v1", "openai/gpt-5"))
+        assertEquals(WireProtocol.GEMINI, WireProtocol.resolveEffectiveProtocol("gemini", "https://openrouter.ai/api/v1", "google/gemini-2.5-pro"))
+
+        // Lookalike hosts must not match openrouter.ai
+        assertEquals(WireProtocol.GEMINI, WireProtocol.resolveEffectiveProtocol("chat_completions", "https://evil-openrouter.ai/api/v1", "google/gemini-2.5-pro"))
+        assertEquals(WireProtocol.MESSAGES, WireProtocol.resolveEffectiveProtocol("chat_completions", "https://evil-openrouter.ai/api/v1", "anthropic/claude-sonnet-4-6"))
+        assertEquals(WireProtocol.RESPONSES, WireProtocol.resolveEffectiveProtocol("chat_completions", "https://evil-openrouter.ai/api/v1", "openai/gpt-5"))
+
+        // Clean base + target URL resolves to /api/v1/chat/completions
+        val cleanBase = dev.tanner.osmat.keepalive.PhoneWireUrlAndRedaction.resolveCleanBase("https://openrouter.ai/api/v1")
+        assertEquals(
+            "https://openrouter.ai/api/v1/chat/completions",
+            dev.tanner.osmat.keepalive.PhoneWireUrlAndRedaction.resolveTargetUrl(cleanBase, WireProtocol.CHAT_COMPLETIONS, "google/gemini-2.5-pro"),
+        )
+    }
+
+    @Test
     fun saveGatewayConfig_resetsWireProtocolOnOriginChangeUnlessExplicitlyProvided() {
         val tempRoot = Files.createTempDirectory("osmat-wire-reset-").toFile()
         try {

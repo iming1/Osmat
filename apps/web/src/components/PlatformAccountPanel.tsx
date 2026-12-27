@@ -176,6 +176,7 @@ export function PlatformAccountPanel({
   const newPwRef = useRef<HTMLInputElement | null>(null);
   const workspaceSwitchingRef = useRef(false);
   const workspaceBusy = hasBusyPrefix('ws:');
+  const pwFormId = `${baseId}-pw-form`;
   const pwErrorId = `${baseId}-pw-error`;
   const curPwInvalid = Boolean(pwError) && (pwErrorField === 'current' || pwErrorField === 'form');
   const newPwInvalid = Boolean(pwError) && (pwErrorField === 'new' || pwErrorField === 'form');
@@ -446,12 +447,18 @@ export function PlatformAccountPanel({
           <div className="platform-list-copy">
             <span className="platform-list-title">{isEn ? 'Account Password' : '登录密码'}</span>
           </div>
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => { setPwOpen((v) => !v); clearPwError(); }}>
+          <button
+            type="button"
+            className="btn btn-compact btn-subtle"
+            aria-expanded={pwOpen}
+            aria-controls={pwOpen ? pwFormId : undefined}
+            onClick={() => { setPwOpen((v) => !v); clearPwError(); }}
+          >
             {pwOpen ? (isEn ? 'Cancel' : '收起') : (isEn ? 'Change password' : '修改密码')}
           </button>
         </div>
         {pwOpen ? (
-          <form className="platform-binding-box" method="post" noValidate onSubmit={(e) => void handleChangePassword(e)}>
+          <form id={pwFormId} className="platform-binding-box" method="post" noValidate onSubmit={(e) => void handleChangePassword(e)}>
             <div className="osmat-auth-field">
               <label htmlFor={`${baseId}-cur-pw`}>{isEn ? 'Current password' : '当前密码'}</label>
               <input
