@@ -22,7 +22,6 @@ export interface ResolveReviewGitTargetInput {
   activeRunner?: Pick<RemoteRunnerInfo, 'localDirect' | 'workspaceLabels'> | null;
   selectedWorkspacePath?: string;
   activeSessionWorkspacePath?: string;
-  workspaceRoot?: string;
 }
 
 /**
@@ -42,11 +41,10 @@ export function resolveReviewGitTarget(input: ResolveReviewGitTargetInput): stri
     return norm && !isOpaqueWorkspaceId(norm) && norm !== '.' ? norm : '';
   }
   return (
-    input.selectedWorkspacePath ||
-    input.activeSessionWorkspacePath ||
-    input.workspaceRoot ||
+    input.selectedWorkspacePath?.trim() ||
+    input.activeSessionWorkspacePath?.trim() ||
     ''
-  ).trim();
+  );
 }
 
 const singleEntryDiffItemCache = new WeakMap<SessionTreeEntry, DiffableToolItem>();
