@@ -270,11 +270,9 @@ describe('Remote prompt queue hardening (N=20 behavioral probes)', () => {
     const dh = createHarness();
     const queue = runHarness(qh, () => useRemotePromptQueue('ep-edit', false, session, [], () => {}));
     const props = findComposerProps(runHarness(dh, () => DockComp({
-      agentHub: {
-        startingTurn: false, controlPhase: 'controlled', activeItems: [],
-        queue: { ...queue, items: [{ id: 'q-1', state: 'waiting', command: { text: 'edit once' } }] },
-        sendSessionCommand: async () => true,
-      } as unknown as AgentHubGlobalStore,
+      startingTurn: false, controlPhase: 'controlled',
+      queue: { ...queue, items: [{ id: 'q-1', state: 'waiting', command: { text: 'edit once' } }] },
+      sendSessionCommand: async () => true,
       session,
       sessionScopeKey: 'ah:pc::hub-edit',
       runnerLabel: 'pc', modelOptions: [], codexGoal: false, canSendGoalNow: false,

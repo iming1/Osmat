@@ -90,7 +90,6 @@ import { AgentHubComposerDock, type AgentHubComposerDockProps } from '../src/com
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import type { OptimisticRemoteAttachment } from '../src/state/agentHubFsm';
 import { clearPromptImages, restorePromptImages } from '../src/state/remotePromptImages';
-import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { useRemotePromptQueue, type RemoteQueueEntry } from '../src/state/useRemotePromptQueue';
 import { buildSessionDraftScopeKey } from '../src/state/useSharedDraft';
 import { readSessionDraft } from '../src/utils/experienceContinuity';
@@ -355,21 +354,22 @@ describe('Remote prompt queue & composer dock A->B->A scope-switch regressions',
         };
 
         const makeProps = (session: RemoteSessionInfo, scopeKey: string): AgentHubComposerDockProps => ({
-          agentHub: {
-            startingTurn: false, controlPhase: 'controlled', activeItems: [],
-            pushToast: vi.fn(), sendSessionCommand: vi.fn(async () => true),
-            queue: {
-              items: session.hubSessionId === sessionA.hubSessionId ? [queuedItem] : [],
-              busy: false,
-              attachments: stagedFiles[`${session.runnerId}:${session.hubSessionId}`] ?? [],
-              setAttachments: setAttachmentsMock,
-              enqueue: vi.fn(async () => true),
-              remove: vi.fn(() => new Promise<boolean>((resolve) => {
-                releaseRemove = () => resolve(true);
-              })),
-              steer: vi.fn(async () => true),
-            },
-          } as unknown as AgentHubGlobalStore,
+          startingTurn: false,
+          controlPhase: 'controlled',
+          pushToast: vi.fn(),
+          sendSessionCommand: vi.fn(async () => true),
+          queue: {
+            items: session.hubSessionId === sessionA.hubSessionId ? [queuedItem] : [],
+            busy: false,
+            attachments: stagedFiles[`${session.runnerId}:${session.hubSessionId}`] ?? [],
+            setAttachments: setAttachmentsMock,
+            migrateAttachments: vi.fn(),
+            enqueue: vi.fn(async () => true),
+            remove: vi.fn(() => new Promise<boolean>((resolve) => {
+              releaseRemove = () => resolve(true);
+            })),
+            steer: vi.fn(async () => true),
+          },
           session,
           sessionScopeKey: scopeKey,
           runnerLabel: 'pc', modelOptions: [], codexGoal: false, canSendGoalNow: false,
@@ -398,7 +398,9 @@ describe('Remote prompt queue & composer dock A->B->A scope-switch regressions',
         await opPromise;
 
         const c2After = findComposerProps(runHarness(dockA2, () => DockFn(makeProps(sessionA, scopeKeyA))));
+        expect(c2After.promptDraft).toBe(`restored-${mode}-${i}`);
         expect(readSessionDraft(scopeKeyA)).toBe(`restored-${mode}-${i}`);
+        expect(setAttachmentsMock).toHaveBeenCalledTimes(1);
         c2After.onPromptDraftChange(`${c2After.promptDraft} + typed`);
         const c2Typed = findComposerProps(runHarness(dockA2, () => DockFn(makeProps(sessionA, scopeKeyA))));
 
