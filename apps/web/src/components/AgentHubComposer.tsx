@@ -59,8 +59,8 @@ import {
 } from '../lib/composerSubmitPreflight';
 import { ComposerFoldedPill } from './ComposerAuxiliaryBars';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
-import { resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
 import { useComposerPromptControl } from './ComposerPromptToolbarControl';
+import { resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
 import {
   AgentHubComposerPopover,
   RemoteModelControl,
@@ -91,7 +91,6 @@ export {
   type RemoteAttachmentPayload,
   type RemoteAttachmentSizeStatus,
 };
-
 export type { AgentHubComposerProps, AgentHubComposerSubmitPayload };
 
 export { computeOpenSlashDraft };
