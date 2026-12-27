@@ -572,4 +572,148 @@ describe('Remote history recovery: tool confirmation and binding order', () => {
     expect(mergeHistoryWithLiveEvents(makeHistoryResult([completeSnap], 126), cached, live)).toEqual([completeSnap]);
     expect(mergeStreamFrames(cached, live, [completeSnap]).at(-1)).toEqual(completeSnap);
   });
+
+  it('R5: rejects empty-output running tool snapshots on SSE and local HTTP direct recovery while preserving live outputDelta', () => {
+    const baseItems = [
+      { kind: 'message', role: 'user', id: 'u1', turn_id: 't1', text: 'Run build' },
+      { kind: 'message', role: 'assistant', id: 'a1', turn_id: 't1', text: 'Starting build' },
+    ];
+    const base = makeSnapshot(200, baseItems);
+    const cached = makeCached([base], 200);
+    const live = mergeStreamFrames(cached, cached.events, [
+      makeEvent(201, 'item/started', {
+        turnId: 't2',
+        item: { type: 'commandExecution', id: 'tool-run', toolName: 'Bash', command: 'npm run build' },
+      }),
+      makeEvent(202, 'item/commandExecution/outputDelta', {
+        turnId: 't2',
+        itemId: 'tool-run',
+        delta: 'compiling packages...\nbuilding web bundle...\n',
+      }),
+    ]);
+
+    const emptyRunningSnap = makeSnapshot(205, [
+      ...baseItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: '', text: '' },
+    ]);
+
+    // 1. SSE path (mergeStreamFrames): must reject empty-output running tool snapshot and keep 100% live output
+    const sseMerged = mergeStreamFrames(cached, live, [emptyRunningSnap]);
+    expect(sseMerged).toEqual(live);
+    const sseTool = foldRemoteEvents(sseMerged, 'hub-1').items.find(item => item.kind === 'tool' && item.id === 'tool-run');
+    expect(sseTool?.output).toBe('compiling packages...\nbuilding web bundle...\n');
+
+    // 2. Gateway HTTP path (reconcileHistoryRefresh, direct: false): must reject and keep 100% live output
+    const gwOutcome = reconcileHistoryRefresh({
+      result: makeHistoryResult([emptyRunningSnap], 205),
+      cachedHit: cached,
+      liveEvents: live,
+      isBackground: true,
+      currentSession: makeSession(),
+      detailRequestedAt: 2_000,
+      runnerId: runner.id,
+    });
+    expect(gwOutcome.nextEvents).toBeNull();
+    const gwTool = foldRemoteEvents(gwOutcome.nextEvents ?? live, 'hub-1').items.find(item => item.kind === 'tool' && item.id === 'tool-run');
+    expect(gwTool?.output).toBe('compiling packages...\nbuilding web bundle...\n');
+
+    // 3. Local HTTP direct path (reconcileHistoryRefresh, direct: true): must reject and keep 100% live output
+    const directBase = makeSnapshot(0, baseItems);
+    const directLive: RemoteEventEnvelope[] = [
+      directBase,
+      makeEvent(201, 'item/started', {
+        turnId: 't2',
+        item: { type: 'commandExecution', id: 'tool-run', toolName: 'Bash', command: 'npm run build' },
+      }),
+      makeEvent(202, 'item/commandExecution/outputDelta', {
+        turnId: 't2',
+        itemId: 'tool-run',
+        delta: 'compiling packages...\nbuilding web bundle...\n',
+      }),
+    ];
+    const directCached: CachedRemoteSessionEntry = {
+      events: directLive,
+      cursor: 0,
+      commands: [],
+      fetchedAt: 1,
+      direct: true,
+      cursorMeta: { cursor: 0, lastPolledGlobalCursor: -1 },
+    };
+    const directEmptyRunningSnap = makeSnapshot(0, [
+      ...baseItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: '' },
+    ]);
+    const directOutcome = reconcileHistoryRefresh({
+      result: {
+        detail: null,
+        events: [directEmptyRunningSnap],
+        truncatedReset: false,
+        direct: true,
+        commands: [],
+        cursorMeta: { cursor: 0, lastPolledGlobalCursor: -1 },
+      },
+      cachedHit: directCached,
+      liveEvents: directLive,
+      isBackground: true,
+      currentSession: makeSession(),
+      detailRequestedAt: 2_000,
+      runnerId: runner.id,
+    });
+    expect(directOutcome.nextEvents).toBeNull();
+    const directTool = foldRemoteEvents(directOutcome.nextEvents ?? directLive, 'hub-1').items.find(item => item.kind === 'tool' && item.id === 'tool-run');
+    expect(directTool?.output).toBe('compiling packages...\nbuilding web bundle...\n');
+
+    // 4. Prior snapshot already contains the running empty-output tool: metadata update or sibling tool must NOT wipe live output
+    const priorRunning = makeSnapshot(210, [
+      ...baseItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', status: 'running', output: '' },
+    ]);
+    const priorCached = makeCached([priorRunning], 210);
+    const priorLive = mergeStreamFrames(priorCached, priorCached.events, [
+      makeEvent(211, 'item/commandExecution/outputDelta', {
+        turnId: 't2',
+        itemId: 'tool-run',
+        delta: 'step 1 ok\n',
+      }),
+    ]);
+    const updatedMetaStillEmpty = makeSnapshot(212, [
+      ...baseItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: '' },
+      { kind: 'tool', id: 'tool-other', turn_id: 't2', label: 'Read', status: 'completed', output: '' },
+    ]);
+    expect(mergeStreamFrames(priorCached, priorLive, [updatedMetaStillEmpty])).toEqual(priorLive);
+    expect(mergeHistoryWithLiveEvents(makeHistoryResult([updatedMetaStillEmpty], 212), priorCached, priorLive)).toBeNull();
+
+    // 5. Once snapshot carries non-empty output for the running tool OR marks it completed (even with gateway-trimmed output: ""), it is accepted
+    const nonEmptyRunningSnap = makeSnapshot(206, [
+      ...baseItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: 'compiling packages...\nbuilding web bundle...\n' },
+    ]);
+    expect(mergeStreamFrames(cached, live, [nonEmptyRunningSnap]).at(-1)).toEqual(nonEmptyRunningSnap);
+    expect(
+      reconcileHistoryRefresh({
+        result: {
+          detail: null,
+          events: [makeSnapshot(0, nonEmptyRunningSnap.payload.event!.raw!.params!.items as Array<Record<string, unknown>>)],
+          truncatedReset: false,
+          direct: true,
+          commands: [],
+          cursorMeta: { cursor: 0, lastPolledGlobalCursor: -1 },
+        },
+        cachedHit: directCached,
+        liveEvents: directLive,
+        isBackground: true,
+        currentSession: makeSession(),
+        detailRequestedAt: 2_000,
+        runnerId: runner.id,
+      }).nextEvents,
+    ).not.toBeNull();
+
+    const completedTrimmedSnap = makeSnapshot(207, [
+      ...baseItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'completed', output: '' },
+    ]);
+    expect(mergeStreamFrames(cached, live, [completedTrimmedSnap]).at(-1)).toEqual(completedTrimmedSnap);
+    expect(mergeHistoryWithLiveEvents(makeHistoryResult([completedTrimmedSnap], 207), cached, live)).toEqual([completedTrimmedSnap]);
+  });
 });

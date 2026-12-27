@@ -152,18 +152,83 @@ export function dispatchPlatformAuthExpired(): void {
 
 const AUTH_TIMEOUT_MS = 12_000;
 
-function timeoutSignal(): AbortSignal | undefined {
-  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-    ? AbortSignal.timeout(AUTH_TIMEOUT_MS)
-    : undefined;
+function createTimeoutError(): Error {
+  if (typeof DOMException === 'function') {
+    return new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  }
+  const err = new Error('The operation was aborted due to timeout');
+  err.name = 'TimeoutError';
+  return err;
 }
 
-async function toError(res: Response): Promise<PlatformAccountError> {
+function createPlatformFetchSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs = AUTH_TIMEOUT_MS,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (callerSignal?.aborted) {
+    return { signal: callerSignal, cleanup: () => {} };
+  }
+  const hasTimeoutFn = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  if (hasTimeoutFn) {
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    if (!callerSignal) {
+      return { signal: timeoutSig, cleanup: () => {} };
+    }
+    if (typeof AbortSignal.any === 'function') {
+      return { signal: AbortSignal.any([callerSignal, timeoutSig]), cleanup: () => {} };
+    }
+    const ctrl = new AbortController();
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      callerSignal.removeEventListener('abort', onCallerAbort);
+      timeoutSig.removeEventListener('abort', onTimeoutAbort);
+    };
+    const onCallerAbort = () => {
+      cleanup();
+      ctrl.abort(callerSignal.reason);
+    };
+    const onTimeoutAbort = () => {
+      cleanup();
+      ctrl.abort(timeoutSig.reason ?? createTimeoutError());
+    };
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
+    return { signal: ctrl.signal, cleanup };
+  }
+  if (typeof AbortController === 'function') {
+    const ctrl = new AbortController();
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    };
+    const onCallerAbort = () => {
+      cleanup();
+      ctrl.abort(callerSignal?.reason);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      ctrl.abort(createTimeoutError());
+    }, timeoutMs);
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+    return { signal: ctrl.signal, cleanup };
+  }
+  return { signal: callerSignal ?? undefined, cleanup: () => {} };
+}
+
+async function toError(res: Response, signal?: AbortSignal): Promise<PlatformAccountError> {
   try {
     const body = (await res.json()) as { error?: unknown; code?: unknown };
     const code = typeof body.error === 'string' ? body.error : typeof body.code === 'string' ? body.code : `http_${res.status}`;
     return new PlatformAccountError(res.status, code);
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw signal.reason ?? err;
+    }
     return new PlatformAccountError(res.status, `http_${res.status}`);
   }
 }
@@ -189,14 +254,42 @@ function normalizePlatformPath(url: string): string {
   }
 }
 
+async function withPlatformFetch<T>(
+  url: string,
+  init: RequestInit | undefined,
+  consume: (res: Response, signal?: AbortSignal) => Promise<T> | T,
+): Promise<T> {
+  const { signal, cleanup } = createPlatformFetchSignal(init?.signal);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      credentials: init?.credentials ?? 'same-origin',
+      cache: init?.cache ?? 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+    if (res.status === 401 && !AUTH_EXPIRED_SKIP_PATHS.has(normalizePlatformPath(url))) {
+      dispatchPlatformAuthExpired();
+    }
+    return await consume(res, signal);
+  } finally {
+    cleanup();
+  }
+}
+
 export async function platformFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  const signal = init.signal ?? timeoutSignal();
-  const res = await fetch(url, {
-    ...init,
-    credentials: init.credentials ?? 'same-origin',
-    cache: init.cache ?? 'no-store',
-    ...(signal ? { signal } : {}),
-  });
+  const { signal, cleanup } = createPlatformFetchSignal(init.signal);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      credentials: init.credentials ?? 'same-origin',
+      cache: init.cache ?? 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
   if (res.status === 401 && !AUTH_EXPIRED_SKIP_PATHS.has(normalizePlatformPath(url))) {
     dispatchPlatformAuthExpired();
   }
@@ -204,27 +297,38 @@ export async function platformFetch(url: string, init: RequestInit = {}): Promis
 }
 
 async function postJson<T>(url: string, body: unknown, method: 'POST' | 'PATCH' = 'POST'): Promise<T> {
-  const res = await platformFetch(url, {
-    method,
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify(body),
+  return withPlatformFetch(
+    url,
+    {
+      method,
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(body),
+    },
+    async (res, signal) => {
+      if (!res.ok) throw await toError(res, signal);
+      if (res.status === 204) return undefined as T;
+      return (await res.json()) as T;
+    },
+  );
+}
+
+export function fetchPlatformAuthStatus(): Promise<{ needs_setup: boolean }> {
+  return withPlatformFetch('/v1/auth/status', undefined, async (res, signal) => {
+    if (!res.ok) throw await toError(res, signal);
+    return (await res.json()) as { needs_setup: boolean };
   });
-  if (!res.ok) throw await toError(res);
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
 }
 
-export async function fetchPlatformAuthStatus(): Promise<{ needs_setup: boolean }> {
-  const res = await platformFetch('/v1/auth/status');
-  if (!res.ok) throw await toError(res);
-  return (await res.json()) as { needs_setup: boolean };
-}
-
-export async function fetchPlatformAccount(): Promise<PlatformAccountView | null> {
-  const res = await platformFetch('/v1/auth/me');
-  if (res.status === 401) return null;
-  if (!res.ok) throw await toError(res);
-  return (await res.json()) as PlatformAccountView;
+export function fetchPlatformAccount(): Promise<PlatformAccountView | null> {
+  return withPlatformFetch('/v1/auth/me', undefined, (res, signal) => {
+    if (res.status === 401) return null;
+    if (!res.ok) {
+      return toError(res, signal).then((err) => {
+        throw err;
+      });
+    }
+    return res.json() as Promise<PlatformAccountView>;
+  });
 }
 
 export async function loginPlatformAccount(input: { email: string; password: string }): Promise<PlatformAccountView> {
@@ -240,8 +344,9 @@ export async function setupPlatformAdmin(input: {
 }
 
 export async function logoutPlatformAccount(): Promise<void> {
-  const res = await platformFetch('/v1/auth/logout', { method: 'POST' });
-  if (!res.ok && res.status !== 401) throw await toError(res);
+  await withPlatformFetch('/v1/auth/logout', { method: 'POST' }, async (res, signal) => {
+    if (!res.ok && res.status !== 401) throw await toError(res, signal);
+  });
 }
 
 export async function requestPlatformPasswordReset(email: string): Promise<{ accepted: boolean }> {
@@ -274,22 +379,25 @@ export async function updatePlatformAvatar(dataUrl: string | null): Promise<stri
 }
 
 export async function fetchPlatformWebSessions(): Promise<PlatformWebSession[]> {
-  const res = await platformFetch('/v1/auth/sessions');
-  if (!res.ok) throw await toError(res);
-  const body = (await res.json()) as { sessions: PlatformWebSession[] };
-  return Array.isArray(body.sessions) ? body.sessions : [];
+  return withPlatformFetch('/v1/auth/sessions', undefined, async (res, signal) => {
+    if (!res.ok) throw await toError(res, signal);
+    const body = (await res.json()) as { sessions: PlatformWebSession[] };
+    return Array.isArray(body.sessions) ? body.sessions : [];
+  });
 }
 
 export async function revokePlatformWebSession(sessionId: string): Promise<void> {
-  const res = await platformFetch(`/v1/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
-  if (!res.ok) throw await toError(res);
+  await withPlatformFetch(`/v1/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }, async (res, signal) => {
+    if (!res.ok) throw await toError(res, signal);
+  });
 }
 
 export async function revokeOtherPlatformWebSessions(): Promise<number> {
-  const res = await platformFetch('/v1/auth/sessions', { method: 'DELETE' });
-  if (!res.ok) throw await toError(res);
-  const body = (await res.json()) as { revoked: number };
-  return body.revoked;
+  return withPlatformFetch('/v1/auth/sessions', { method: 'DELETE' }, async (res, signal) => {
+    if (!res.ok) throw await toError(res, signal);
+    const body = (await res.json()) as { revoked: number };
+    return body.revoked;
+  });
 }
 
 export async function switchPlatformWorkspace(workspaceOwnerId: string): Promise<PlatformWorkspaceSummary[]> {
@@ -300,10 +408,11 @@ export async function switchPlatformWorkspace(workspaceOwnerId: string): Promise
 }
 
 export async function fetchPlatformDevices(signal?: AbortSignal): Promise<PlatformDeviceRecord[]> {
-  const res = await platformFetch('/v1/devices', signal ? { signal } : undefined);
-  if (!res.ok) throw await toError(res);
-  const body = (await res.json()) as { devices: PlatformDeviceRecord[] };
-  return Array.isArray(body.devices) ? body.devices : [];
+  return withPlatformFetch('/v1/devices', signal ? { signal } : undefined, async (res, activeSignal) => {
+    if (!res.ok) throw await toError(res, activeSignal);
+    const body = (await res.json()) as { devices: PlatformDeviceRecord[] };
+    return Array.isArray(body.devices) ? body.devices : [];
+  });
 }
 
 export interface PlatformDeviceBinding {
@@ -334,31 +443,42 @@ function resolveBindingTtlMs(body: RawPlatformDeviceBinding, dateHeader: string 
 }
 
 export async function createPlatformDeviceBinding(): Promise<PlatformDeviceBinding> {
-  const res = await platformFetch('/v1/device-bindings', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) throw await toError(res);
-  const body = (await res.json()) as RawPlatformDeviceBinding;
-  return {
-    binding_code: body.binding_code,
-    expires_at: body.expires_at,
-    ttlMs: resolveBindingTtlMs(body, res.headers.get('date')),
-  };
+  return withPlatformFetch(
+    '/v1/device-bindings',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({}),
+    },
+    async (res, signal) => {
+      if (!res.ok) throw await toError(res, signal);
+      const body = (await res.json()) as RawPlatformDeviceBinding;
+      return {
+        binding_code: body.binding_code,
+        expires_at: body.expires_at,
+        ttlMs: resolveBindingTtlMs(body, res.headers.get('date')),
+      };
+    },
+  );
 }
 
 export async function revokePlatformDevice(deviceId: string): Promise<void> {
-  const res = await platformFetch(`/v1/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
-  if (!res.ok) throw await toError(res);
+  await withPlatformFetch(`/v1/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }, async (res, signal) => {
+    if (!res.ok) throw await toError(res, signal);
+  });
 }
 
-export async function fetchPlatformAudit(scope: PlatformAuditScope, before?: string): Promise<PlatformAuditPage> {
+export async function fetchPlatformAudit(
+  scope: PlatformAuditScope,
+  before?: string,
+  signal?: AbortSignal,
+): Promise<PlatformAuditPage> {
   const qs = new URLSearchParams({ scope, limit: '30' });
   if (before) qs.set('before', before);
-  const res = await platformFetch(`/v1/audit?${qs.toString()}`);
-  if (!res.ok) throw await toError(res);
-  return (await res.json()) as PlatformAuditPage;
+  return withPlatformFetch(`/v1/audit?${qs.toString()}`, signal ? { signal } : undefined, async (res, activeSignal) => {
+    if (!res.ok) throw await toError(res, activeSignal);
+    return (await res.json()) as PlatformAuditPage;
+  });
 }
 
 export function readUrlHashToken(): string {
@@ -449,4 +569,16 @@ export function platformAccountErrorMessage(error: unknown, isEn = false): strin
     gateway_unreachable: 'Gateway is temporarily unreachable. Please try again.',
   };
   return (isEn ? en[error.code] : zh[error.code]) ?? (isEn ? `Request failed (${error.code})` : `操作失败（${error.code}）`);
+}
+
+const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function validateGatewayEmail(raw: string, isEn: boolean, forgot = false): string {
+  const clean = raw.trim();
+  if (!clean) {
+    if (forgot) return isEn ? 'Enter your account email.' : '请输入账号邮箱';
+    return isEn ? 'Enter your email address.' : '请输入邮箱地址';
+  }
+  if (!BASIC_EMAIL_RE.test(clean)) return isEn ? 'Enter a valid email address.' : '请输入有效的邮箱地址';
+  return '';
 }
