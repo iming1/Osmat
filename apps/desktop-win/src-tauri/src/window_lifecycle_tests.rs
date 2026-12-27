@@ -470,6 +470,53 @@ fn can_eval_live_toast_recovers_after_release_failure_and_blocks_cloaked_schedul
 }
 
 #[test]
+fn reopen_canceling_pending_release_restores_live_toast_eval_eligibility() {
+    // 1) Revealed with pending close-to-tray release: toast click cancels release and restores live eval.
+    let mut machine = WindowRevealMachine::new();
+    let gen1 = machine.begin_window_create(true);
+    assert!(machine.claim_initial_reveal(Some(gen1)).is_some());
+    assert_eq!(machine.try_schedule_release(), Some(gen1));
+    assert!(!machine.can_eval_live_toast());
+
+    assert_eq!(
+        machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::RevealNow {
+            generation: gen1,
+            activate_focus: true,
+        }
+    );
+    assert!(machine.can_eval_live_toast());
+    assert_eq!(machine.begin_release_window(Some(gen1)), None);
+
+    // 2) Closed fallback arm (existing window handle still present) transitions to Revealed and allows live eval.
+    let mut closed_machine = WindowRevealMachine::new();
+    assert!(!closed_machine.can_eval_live_toast());
+    assert_eq!(
+        closed_machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::RevealNow {
+            generation: 0,
+            activate_focus: true,
+        }
+    );
+    assert_eq!(
+        closed_machine.state(),
+        WindowRevealState::Revealed { generation: 0 }
+    );
+    assert!(closed_machine.can_eval_live_toast());
+
+    // 3) Cloaked window stays MergedIntoPendingReveal and ineligible for live eval even after canceling release.
+    let mut cloaked_machine = WindowRevealMachine::new();
+    let gen2 = cloaked_machine.begin_window_create(false);
+    assert_eq!(cloaked_machine.try_schedule_release(), Some(gen2));
+    assert_eq!(
+        cloaked_machine.on_open_or_focus_existing(true),
+        ExistingWindowAction::MergedIntoPendingReveal
+    );
+    assert_eq!(cloaked_machine.begin_release_window(Some(gen2)), None);
+    assert!(!cloaked_machine.can_eval_live_toast());
+}
+
+#[test]
 fn per_attempt_retry_recovers_from_single_transient_error() {
     let mut attempts = 0usize;
     let mut sleeps = Vec::new();

@@ -740,4 +740,37 @@ describe('@osmat/server optional Magpie plugin lifecycle invariants', () => {
     const persisted = JSON.parse(readFileSync(configPath, 'utf8')) as { pinnedAccount?: string };
     expect(persisted.pinnedAccount).toBe('fresh-reinstalled-account');
   });
+
+  it('does not seed settings.upstreamBaseUrl from MAGPIE_BASE_URL/OSMAT_MAGPIE_URL env vars while not_installed', async () => {
+    const prevMagpieBase = process.env.MAGPIE_BASE_URL;
+    const prevOsmatMagpie = process.env.OSMAT_MAGPIE_URL;
+    process.env.MAGPIE_BASE_URL = 'http://127.0.0.1:3425';
+    process.env.OSMAT_MAGPIE_URL = 'http://127.0.0.1:3425';
+    const outbound: string[] = [];
+    const fetchMock: typeof fetch = async (input) => {
+      outbound.push(String(input));
+      return new Response('should-not-be-called', { status: 500 });
+    };
+    try {
+      const dataDir = makeDir('osmat-magpie-env-not-installed-');
+      const wsDir = makeDir('osmat-magpie-env-not-installed-ws-');
+      const srv = createOsmatServer({ dataDir, workspaceDir: wsDir, skipAdbProbe: true, fetchImpl: fetchMock });
+      servers.push(srv);
+      const { url } = await srv.start(0, '127.0.0.1');
+
+      expect(srv.magpieLifecycle.getState()).toBe('not_installed');
+      expect(srv.productStore.getSettings().upstreamBaseUrl).toBe('');
+
+      const bootRes = await fetch(`${url}/v1/product/bootstrap`);
+      expect(bootRes.status).toBe(200);
+      const discRes = await fetch(`${url}/v1/magpie/discover`);
+      expect(discRes.status).toBe(200);
+      expect(outbound).toEqual([]);
+    } finally {
+      if (prevMagpieBase === undefined) delete process.env.MAGPIE_BASE_URL;
+      else process.env.MAGPIE_BASE_URL = prevMagpieBase;
+      if (prevOsmatMagpie === undefined) delete process.env.OSMAT_MAGPIE_URL;
+      else process.env.OSMAT_MAGPIE_URL = prevOsmatMagpie;
+    }
+  });
 });
