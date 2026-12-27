@@ -35,6 +35,7 @@ interface ActiveDockHandle {
   markMigrated: () => void;
   syncAcceptedSubmit: (originalDraft: string, submittedQuoteIds: ReadonlySet<string> | null) => void;
   appendQueuedDraft: (text: string, attachments?: AgentHubComposerSubmitPayload['attachments']) => boolean;
+  addQuote: (label: string, text: string) => void;
 }
 
 const activeDockByScope = new Map<string, ActiveDockHandle>();
@@ -77,6 +78,33 @@ export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: str
 registerPlatformTenantCacheResetHook(() => {
   remoteQuotesByScope.clear();
 });
+
+/**
+ * Enqueues a quote into a remote AgentHub session's `AgentHubComposerDock` quote tray.
+ * Routes directly to the mounted dock when active, or persists into `remoteQuotesByScope`
+ * so the dock hydrates it immediately on mount.
+ */
+export function addRemoteSessionQuote(
+  scopeKey: string,
+  label: string,
+  text: string,
+  isEn = false,
+): boolean {
+  const clean = text.trim();
+  if (!scopeKey || !clean) return false;
+  const activeDock = activeDockByScope.get(scopeKey);
+  if (activeDock) {
+    activeDock.addQuote(label, clean);
+    return true;
+  }
+  const nextItem: QuotedSnippet = {
+    id: `rqt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    label: label.trim() || (isEn ? 'Quote' : '引用片段'),
+    text: clean,
+  };
+  writeRemoteSessionQuotes(scopeKey, [...readRemoteSessionQuotes(scopeKey), nextItem]);
+  return true;
+}
 
 type ComposerProps = ComponentProps<typeof AgentHubComposer>;
 
@@ -290,6 +318,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     const handle: ActiveDockHandle = {
       flush: flushDraftNow,
       markMigrated: markDraftMigrated,
+      addQuote,
       syncAcceptedSubmit: (originalDraft, submittedQuoteIds) => {
         if (activeScopeKeyRef.current !== sessionScopeKey) return;
         if (submittedQuoteIds && submittedQuoteIds.size > 0) {
@@ -313,7 +342,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         activeDockByScope.delete(sessionScopeKey);
       }
     };
-  }, [appendLocalDraft, clearSharedDraft, draftScope, flushDraftNow, markDraftMigrated, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [addQuote, appendLocalDraft, clearSharedDraft, draftScope, flushDraftNow, markDraftMigrated, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     if (!draftHandoffRef) return;
     draftHandoffRef.current = {

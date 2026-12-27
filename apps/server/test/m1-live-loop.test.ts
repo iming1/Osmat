@@ -341,7 +341,7 @@ describe('@osmat/server v0.4.0 M1 workspace jail, QuickJS-WASI sandbox & live lo
     expect(liveBody.loop.turnsExecuted).toBe(3);
     expect(liveBody.loop.protocolUsed).toBe('anthropic-messages');
     expect(liveBody.loop.resolvedModel).toBe('claude-opus-4-6-202605');
-    expect(liveBody.loop.resolvedProvider).toBe('anthropic-direct');
+    expect(liveBody.loop.resolvedProvider).toBe('anthropic');
     expect(liveBody.loop.workspaceFilesModified).toContain('notes/plan.md');
     expect(observedBodies).toHaveLength(3);
     expect(observedEvents).toContain('run.delta');
