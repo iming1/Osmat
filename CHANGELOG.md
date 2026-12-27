@@ -55,6 +55,7 @@
 - 修复在线 Runner 下离线 `gatewayHistory` 父会话的合成子代理与未绑定子代理仍误报运行态的问题：在 `agenthubSubagentTree.ts` 将离线 `gatewayHistory` 边界向下传播至侧栏合成子代理与未绑定候选子级（含二级及以上孙节点）及 Swarm 家族未绑定/仅候选子节点，避免父会话被误提升为运行中，同时保留真实在线绑定子会话与待审批徽标，并在 `subagent-family-resolution.test.ts` 补充回归测试。
 - 修复 Windows Tauri 桌面端语音听写停止接口报错时丢弃已捕获预览文本的问题，统一与 Android/浏览器行为一致（有非空预览时落盘为终态文本，无预览且非取消时返回规范化错误，取消报错静默忽略）；在语音听写启动与插入终态文本前重置共享 `imeGuard`，并通过 `onInsert` 同步 `AgentHubComposer` 与 `OsmatRemoteComposer` 的草稿引用、光标位置与自动补全索引。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
+- 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
