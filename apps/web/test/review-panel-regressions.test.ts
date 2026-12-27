@@ -8,7 +8,8 @@
 import type { FileCheckpointRecord, PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { collectNodes, mountReviewPanel, textOf } from './reviewPanelTestHarness';
 import { ContextReviewPanel } from '../src/components/ContextFilesAndReview';
 import { OsmatContextSidebar } from '../src/components/OsmatContextSidebar';
 import { I18nProvider } from '../src/i18n/messages';
@@ -150,9 +151,8 @@ describe('reviewPanelHelpers — resolveReviewGitTarget', () => {
     expect(
       resolveReviewGitTarget({
         connectionMode: 'server-hub',
-        selectedWorkspacePath: '',
+        selectedWorkspacePath: '   ',
         activeSessionWorkspacePath: ' /workspace/session-repo ',
-        workspaceRoot: '/workspace/root',
       }),
     ).toBe('/workspace/session-repo');
 
@@ -161,9 +161,8 @@ describe('reviewPanelHelpers — resolveReviewGitTarget', () => {
         connectionMode: 'server-hub',
         selectedWorkspacePath: '',
         activeSessionWorkspacePath: '',
-        workspaceRoot: '/workspace/root',
       }),
-    ).toBe('/workspace/root');
+    ).toBe('');
   });
 });
 
@@ -671,5 +670,90 @@ describe('case-sensitive relative display paths', () => {
   it('only suppresses the exact relative checkpoint file', () => {
     const makeDiff = (path: string, id: string) => makeEntry({ id, kind: 'tool_result', toolName: 'edit_file', toolStatus: 'completed', content: ['--- a/' + path, '+++ b/' + path, '@@ -1 +1 @@', '-old', '+new'].join('\n') });
     expect(extractNativeFallbackToolDiffs([makeDiff('src/Foo.ts', 'upper'), makeDiff('src/foo.ts', 'lower')], [makeCheckpoint('./src/Foo.ts')])).toMatchObject([{ filePath: 'src/foo.ts' }]);
+  });
+});
+
+describe('ContextReviewPanel — No Project isolation & Git diff lifecycle', () => {
+  afterEach(() => {
+    vi.doUnmock('react');
+    vi.doUnmock('../src/i18n/messages');
+    vi.doUnmock('../src/lib/workspaceGitDiffClient');
+    vi.resetModules();
+    vi.restoreAllMocks();
+  });
+
+  it('hides Git Tree tab and makes zero diff requests when session has No Project despite host workspaceRoot', async () => {
+    const fetchMock = vi.fn();
+    const panel = await mountReviewPanel(fetchMock);
+    const store = makeMockStore({ selectedWorkspacePath: '', activeSession: null });
+    const tree = panel.render(store);
+    expect(textOf(tree)).not.toContain('Git 工作区');
+    expect(fetchMock).not.toHaveBeenCalled();
+    panel.unmount();
+  });
+
+  it('exposes loading ARIA semantics, skips refetch on locale toggle, preserves diff behind alert Retry on error, and clears on workspace switch', async () => {
+    const deferred: Array<(v: unknown) => void> = [];
+    const fetchMock = vi.fn(() => new Promise((resolve) => { deferred.push(resolve); }));
+    const panel = await mountReviewPanel(fetchMock);
+    const storeA = makeMockStore({ selectedWorkspacePath: '/workspace/repo-a' });
+    const sampleDiff = {
+      ok: true,
+      isGitRepo: true,
+      branch: 'main',
+      totalAdded: 2,
+      totalRemoved: 1,
+      files: [{ filePath: 'src/app.ts', status: 'modified', added: 2, removed: 1, patch: '@@ -1 +1 @@\n-a\n+b' }],
+    };
+
+    let tree = panel.render(storeA);
+    const gitTab = collectNodes(tree).find((el) => el.type === 'button' && textOf(el).includes('Git 工作区'));
+    (gitTab!.props.onClick as () => void)();
+    tree = panel.render(storeA);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const loadingNode = collectNodes(tree).find((el) => el.props.role === 'status');
+    expect(loadingNode?.props['aria-busy']).toBe('true');
+
+    deferred.shift()!({ ok: true, data: sampleDiff });
+    await Promise.resolve();
+    tree = panel.render(storeA);
+    expect(textOf(tree)).toContain('src/app.ts');
+    expect(collectNodes(tree).find((el) => el.props['aria-busy'] === false)).toBeDefined();
+
+    // Toggling UI language must update labels in place with 0 refetches
+    panel.setLocale('en');
+    tree = panel.render(storeA);
+    expect(textOf(tree)).toContain('Git Tree');
+    expect(textOf(tree)).toContain('1 files');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Manual refresh failure preserves loaded diff and renders inline role="alert" with Retry
+    const refreshBtn = collectNodes(tree).find((el) => el.props['aria-label'] === 'Refresh git diff');
+    (refreshBtn!.props.onClick as () => void)();
+    tree = panel.render(storeA);
+    expect(collectNodes(tree).find((el) => el.props['aria-busy'] === true)).toBeDefined();
+    deferred.shift()!({ ok: false, error: 'git status failed' });
+    await Promise.resolve();
+    tree = panel.render(storeA);
+    const alertNode = collectNodes(tree).find((el) => el.props.role === 'alert');
+    expect(textOf(alertNode)).toContain('git status failed');
+    expect(textOf(tree)).toContain('src/app.ts');
+
+    // Retry recovers cleanly; switching workspace clears gitDiff and gitError
+    const retryBtn = collectNodes(alertNode).find((el) => el.type === 'button' && textOf(el).includes('Retry'));
+    (retryBtn!.props.onClick as () => void)();
+    tree = panel.render(storeA);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    deferred.shift()!({ ok: true, data: { ...sampleDiff, files: [{ ...sampleDiff.files[0], filePath: 'src/next.ts' }] } });
+    await Promise.resolve();
+    tree = panel.render(storeA);
+    expect(collectNodes(tree).find((el) => el.props.role === 'alert')).toBeUndefined();
+    expect(textOf(tree)).toContain('src/next.ts');
+
+    const storeB = makeMockStore({ selectedWorkspacePath: '/workspace/repo-b' });
+    panel.render(storeB);
+    tree = panel.render(storeB);
+    expect(textOf(tree)).not.toContain('src/next.ts');
+    panel.unmount();
   });
 });
