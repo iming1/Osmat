@@ -423,6 +423,24 @@ export function clearAcceptedLocalDraft(
   }
 }
 
+export function clearSubmittedComposerText(params: {
+  submittedScopeKey: string;
+  submittedDraft: string;
+  currentScopeKey: string;
+  composerTextRef: MutableRefObject<string>;
+  setComposerText: (next: string) => void;
+  resetIme?: () => void;
+}): void {
+  const { submittedScopeKey, submittedDraft, currentScopeKey, composerTextRef, setComposerText, resetIme } = params;
+  const clearLiveText = currentScopeKey === submittedScopeKey
+    && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft);
+  clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, currentScopeKey, composerTextRef);
+  if (clearLiveText) {
+    resetIme?.();
+    setComposerText('');
+  }
+}
+
 export function preflightRemoteLaunch(params: {
   runner: RemoteRunnerInfo;
   workspacePath: string;
