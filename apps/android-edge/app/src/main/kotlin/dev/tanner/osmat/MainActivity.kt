@@ -580,10 +580,9 @@ class MainActivity : FragmentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val container = if (plan.recreateWebView) rootContainer ?: return@runOnUiThread else null
+            val overlaySnapshot = if (plan.recreateWebView) OsmatWorkOverlayManager.captureRecoverySnapshot() else null
             pendingDeepLinkSessionKey = WebViewRecoveryHelper.resolveRecoverySessionKey(
-                pendingDeepLinkSessionKey,
-                floatingSessionKey,
-                OsmatNotificationHelper.activeSessionKey,
+                pendingDeepLinkSessionKey, floatingSessionKey, OsmatNotificationHelper.activeSessionKey,
             )
             if (plan.recreateWebView && container != null) {
                 OsmatWorkOverlayManager.closeSessionWindow()
@@ -611,6 +610,7 @@ class MainActivity : FragmentActivity() {
                     },
                 )
             }
+            if (overlaySnapshot != null) OsmatWorkOverlayManager.restoreAfterRecovery(this, lifecycle.currentState, overlaySnapshot, pendingDeepLinkSessionKey)
             if (WebViewRecoveryHelper.shouldPauseRecoveredWebView(lifecycle.currentState, OsmatWorkOverlayManager.showingSession)) {
                 webView?.let { wv -> runCatching { wv.onPause(); wv.pauseTimers() } }
             }
@@ -693,7 +693,7 @@ class MainActivity : FragmentActivity() {
 
     internal fun floatingBrowser(): WebView? = webView?.takeIf {
         !isFinishing && !isDestroyed && it.parent === rootContainer &&
-            WebViewSecurityPolicy.isTrustedBridgeOrigin(it.url, loadedLoopbackPort)
+            WebViewSecurityPolicy.isTrustedBridgeOrigin(it.url ?: currentMainFrameUrl, loadedLoopbackPort)
     }
 
     internal fun getSafeAreaInsetsJson(): String = if (OsmatWorkOverlayManager.hasSessionWindow) {

@@ -388,6 +388,12 @@ internal object OnDeviceAgentHelpers {
                     }
                     if (protocol == null || protocol == PhoneDirectWireClient.WireProtocol.MESSAGES) {
                         for (tb in m.thinkingBlocks) chars += tb.thinking.length + tb.signature.length + tb.redactedData.length
+                    } else if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) {
+                        for (tb in m.thinkingBlocks) {
+                            if (tb.redactedData.isEmpty() && tb.signature.isNotBlank()) {
+                                chars += tb.thinking.length + tb.signature.length
+                            }
+                        }
                     }
                     for (tc in m.toolCalls) {
                         chars += tc.id.length + tc.name.length + tc.argumentsJson.length + 24
@@ -414,6 +420,7 @@ internal object OnDeviceAgentHelpers {
         protocol: PhoneDirectWireClient.WireProtocol? = null,
         context: SecureConfigStore.StoredContext? = null,
         activeAgentHubAccount: AgentHubAccountScope? = null,
+        overflowRecovery: Boolean = false,
     ): CompactionOutcome = OnDeviceCompactionSupport.compactConversation(
         systemPrompt = systemPrompt,
         messages = messages,
@@ -425,6 +432,7 @@ internal object OnDeviceAgentHelpers {
         protocol = protocol,
         context = context,
         activeAgentHubAccount = activeAgentHubAccount,
+        overflowRecovery = overflowRecovery,
     )
 
     fun evaluateToolApproval(
@@ -627,13 +635,27 @@ internal object OnDeviceAgentHelpers {
             if (client == null || !cfg.enabled || server !in cfg.enabledMcpServers) {
                 false to buildJsonObject { put("ok", false); put("error", "magpie_mcp_server_not_enabled:$server") }.toString()
             } else if (action == "list_tools") {
-                client.listMcpTools(server).let { it.ok to it.bodyJson.take(12_000) }
+                client.listMcpTools(server, isCancelled = isCancelled, onAbortableConnection = onAbortableConnection)
+                    .let { it.ok to it.bodyJson.take(12_000) }
             } else {
-                client.callMcpTool(server, args["tool"].strOrNull()?.trim().orEmpty(), args["arguments"] ?: buildJsonObject {}).let { it.ok to it.bodyJson.take(16_000) }
+                client.callMcpTool(
+                    server,
+                    args["tool"].strOrNull()?.trim().orEmpty(),
+                    args["arguments"] ?: buildJsonObject {},
+                    isCancelled = isCancelled,
+                    onAbortableConnection = onAbortableConnection,
+                ).let { it.ok to it.bodyJson.take(16_000) }
             }
         }
         "dovet_deliver", "dovet_inbox", "dovet_list_inbox", "dovet_pull", "dovet_pull_file", "dovet_rooms" ->
-            OnDevicePluginToolDispatch.executeDovetTool(deps.dovetClient, deps.posixShell.workspaceRoot, name, args)
+            OnDevicePluginToolDispatch.executeDovetTool(
+                deps.dovetClient,
+                deps.posixShell.workspaceRoot,
+                name,
+                args,
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
+            )
         "pc_list_devices", "pc_control" -> {
             deps.crossDeviceBridge?.executePcTool(name, args)
                 ?: (false to """{"ok":false,"code":"CROSS_DEVICE_UNAVAILABLE","error":"Cross-device PC control bridge unavailable."}""")
