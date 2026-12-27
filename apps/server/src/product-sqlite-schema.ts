@@ -634,6 +634,15 @@ export function openSqliteWithCorruptRecovery(
   throw new Error(`[${label}] Failed to open SQLite database "${dbPath}"`);
 }
 
+export function closeSqliteWithWalTruncate(db: SqliteDatabaseLike): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch { /* ignore */ }
+  try {
+    db.close();
+  } catch { /* ignore */ }
+}
+
 export const LEGACY_JSON_SKIPPED = 'skipped';
 
 export function getSqliteRecoveryMarkerPath(dbPath: string): string {

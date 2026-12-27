@@ -295,7 +295,7 @@ export function buildHarnessToolSchemas(
   return frozenFiltered;
 }
 
-const MAX_CHECKPOINT_CACHE_CHARS = 8 * 1024 * 1024;
+export const MAX_CHECKPOINT_CACHE_CHARS = 8 * 1024 * 1024;
 
 function createCheckpoint(params: {
   sessionId: string;
@@ -751,6 +751,7 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
         toolStatus: cmRes.ok ? 'completed' : 'failed',
         isError: !cmRes.ok,
         ...(modifiedPaths.length > 0 ? { modifiedPaths, diffStat } : {}),
+        ...(cmRes.checkpoints && cmRes.checkpoints.length > 0 ? { checkpoints: cmRes.checkpoints } : {}),
         content: JSON.stringify(summary),
       };
     }

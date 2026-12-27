@@ -20,7 +20,6 @@ import {
   normalizeDovetChannel,
   normalizeDovetMessage,
   normalizeDovetRoom,
-  normalizeDovetServerUrl,
   redactSecretsInErrorText,
 } from '@osmat/plugins';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
@@ -38,7 +37,6 @@ import { createProxyAwareServerFetch } from './outbound-http.js';
 import { maskSecretKey } from './product-store.js';
 import {
   HttpPayloadError,
-  hasSameUrlOrigin,
   isMaskedApiKeyPlaceholder,
   readJsonBody,
   sendJson,
@@ -408,10 +406,14 @@ export async function handleDovetPluginRoute(
     if (method === 'POST' && pathname === '/v1/plugins/dovet/probe') {
       const body = await readJsonBody(req);
       const storedRaw = ctx.dovetPluginStore.getRawConfig();
-      const eff = ctx.dovetPluginStore.resolveEffectiveConnection();
-      const hasOverrideUrl = typeof body.serverUrl === 'string' && body.serverUrl.trim().length > 0;
-      const serverUrl = hasOverrideUrl ? normalizeDovetServerUrl(body.serverUrl as string) : eff.serverUrl;
-      const canReuseStoredAuth = !hasOverrideUrl || (Boolean(eff.serverUrl) && hasSameUrlOrigin(serverUrl, eff.serverUrl));
+      const draftOverrides: { serverUrl?: string; autoDiscoverLocalConfig?: boolean } = {
+        ...(typeof body.serverUrl === 'string' ? { serverUrl: body.serverUrl } : {}),
+        ...(typeof body.autoDiscoverLocalConfig === 'boolean'
+          ? { autoDiscoverLocalConfig: body.autoDiscoverLocalConfig }
+          : {}),
+      };
+      const eff = ctx.dovetPluginStore.resolveEffectiveConnection(draftOverrides);
+      const serverUrl = eff.serverUrl;
       const rawAuthCode = typeof body.authCode === 'string' ? body.authCode.replace(/[\r\n]/g, '').trim() : '';
       const isMaskedAuth =
         Boolean(rawAuthCode) &&
@@ -422,7 +424,7 @@ export async function handleDovetPluginRoute(
           ? ''
           : rawAuthCode && !isMaskedAuth
             ? rawAuthCode
-            : (canReuseStoredAuth ? eff.authCode : '');
+            : eff.authCode;
       const client = new DovetRelayClient({
         serverUrl,
         authCode,

@@ -61,6 +61,7 @@ import {
   planConcurrentReadonlyPrefetch,
   recordAssistantTurn,
   recordInterruptedAssistantTurn,
+  recordOutcomeCheckpoints,
   skipRemainingBatchToolCalls,
   type PostTurnGuardState,
   type PrefetchedToolMap,
@@ -195,7 +196,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     content: `Activated ${decision.resolvedMode} with ${activeTools.length} tools (prefix=${activePrompt.stablePrefixHash}).`,
   });
 
-  const wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
+  let wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
   const messages: WireConversationMessage[] = [
     ...seedPriorMessages(options.priorEntries, options.activeLeafId, allowImages),
     { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}) },
@@ -416,6 +417,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     });
     if (dagOut) {
       liveDagNodes = dagOut.nodes;
+      if (dagOut.wirePromptContent) wirePromptContent = dagOut.wirePromptContent;
       if (dagOut.modelChanged) {
         activeModel = dagOut.activeModel;
         activeEffort = resolveEscalatedEffort(activeModel, activeEffort, decision.resolvedMode);
@@ -425,9 +427,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
         branchSlot.detachForPromptChange(entries, lastEntryId);
         const refreshed = resolveSystemPrompt();
         activePrompt = refreshed.prompt;
-        if (!refreshed.fromCache) {
-          onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: false });
-        }
+        if (!refreshed.fromCache) onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: false });
       }
     }
   }
@@ -719,11 +719,10 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
           if (outcome.guardTriggered) recordGuard(outcome.guardTriggered);
           if (outcome.readPath) readFilesSet.add(outcome.readPath);
           if (outcome.modifiedPath) recordModified(outcome.modifiedPath);
-          if (outcome.modifiedPaths) outcome.modifiedPaths.forEach(recordModified);
-          if (outcome.checkpoint) {
-            checkpoints.push(outcome.checkpoint);
-            onLoopEvent?.({ type: 'checkpoint_created', sessionId, checkpoint: { ...outcome.checkpoint, beforeContent: '', afterContent: '' } });
+          if (outcome.modifiedPaths) {
+            for (const mp of outcome.modifiedPaths) recordModified(mp);
           }
+          recordOutcomeCheckpoints({ sessionId, outcome, checkpoints, onLoopEvent });
           if (outcome.todosUpdated) {
             postTurnGuardState.activeRunTodosUpdated = true;
             todos = outcome.todosUpdated;

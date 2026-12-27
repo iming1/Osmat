@@ -11,6 +11,7 @@ import {
   inferPresetIdFromBaseUrl,
   type ModelProviderPresetId,
 } from '../constants/modelProviderPresets';
+import { applyPostBootstrapModelSelection } from '../state/composerPreferences';
 import { testModelProviderConnection, type ConnectionTestResult } from '../state/modelConnectionTest';
 import {
   MAX_MODEL_PROFILES,
@@ -193,8 +194,8 @@ export function SettingsModelConfigSubView({
 
   const syncAfterSettingsSave = async (nextModelId: string) => {
     invalidateProbe();
-    await store.refreshBootstrap();
-    if (nextModelId) storeRef.current.setSelectedModelId(nextModelId);
+    const result = await store.refreshBootstrap();
+    applyPostBootstrapModelSelection(result, nextModelId, storeRef.current.setSelectedModelId);
   };
 
   const handleSelectProfile = async (profileId: string) => {
