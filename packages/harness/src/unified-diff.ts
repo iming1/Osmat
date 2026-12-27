@@ -58,7 +58,7 @@ function computeMyersOps(
 
   let foundD = -1;
   for (let d = 0; d <= max; d += 1) {
-    trace.push(v.slice());
+    trace.push(v.slice(offset - d, offset + d + 1));
     for (let k = -d; k <= d; k += 2) {
       let x: number;
       if (k === -d || (k !== d && v[k - 1 + offset]! < v[k + 1 + offset]!)) {
@@ -89,12 +89,12 @@ function computeMyersOps(
     const prevV = trace[d]!;
     const k = x - y;
     let prevK: number;
-    if (k === -d || (k !== d && prevV[k - 1 + offset]! < prevV[k + 1 + offset]!)) {
+    if (k === -d || (k !== d && prevV[k - 1 + d]! < prevV[k + 1 + d]!)) {
       prevK = k + 1;
     } else {
       prevK = k - 1;
     }
-    const prevX = prevV[prevK + offset]!;
+    const prevX = prevV[prevK + d]!;
     const prevY = prevX - prevK;
 
     while (x > prevX && y > prevY) {
