@@ -7,6 +7,8 @@
 export interface ViewportAnchorCandidate {
   id: string | number;
   offset: number;
+  blockIndex?: number;
+  blockOffset?: number;
 }
 
 export interface HistoryWindowBlockLike {
@@ -88,6 +90,17 @@ export function captureVisibleAnchors(
     const candidate: ViewportAnchorCandidate = { id, offset };
     if (!primary) {
       primary = candidate;
+      if (rect.top < top && typeof card.querySelectorAll === 'function') {
+        const blocks = card.querySelectorAll<HTMLElement>('.remote-md-content > *');
+        for (const [index, block] of blocks.entries()) {
+          const bounds = block.getBoundingClientRect();
+          if (bounds.height && bounds.bottom > top && bounds.top < bottom) {
+            primary.blockIndex = index;
+            primary.blockOffset = (bounds.top - top) / safeZoom;
+            break;
+          }
+        }
+      }
     } else if (isVolatileAnchorId(id)) {
       visibleVolatile.push(candidate);
     } else {
