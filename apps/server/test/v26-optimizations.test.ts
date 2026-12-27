@@ -13,10 +13,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  MagpiePluginStore,
   OsmatHubStore,
   ProductStore,
   connectLocalIntegration,
+  createBuiltinMagpiePluginAdapter,
   createOsmatServer,
   discoverLocalIntegrations,
   type OsmatServerHandle,
@@ -230,7 +230,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
 
     const hubStore = new OsmatHubStore();
     const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
-    const magpiePluginStore = new MagpiePluginStore({ dataDir, productStore });
+    const magpiePlugin = createBuiltinMagpiePluginAdapter({ dataDir, productStore });
 
     const discovery = await discoverLocalIntegrations({
       homeDir: fakeHome,
@@ -238,7 +238,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       platform: 'linux',
       fetchImpl: mockFetch,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
     });
 
     expect(discovery.ok).toBe(true);
@@ -264,14 +264,14 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       enableMagpiePlugin: true,
       store: hubStore,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
       discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: mockFetch },
     });
     expect(magpieConn.ok).toBe(true);
     expect(magpieConn.connectedEndpoint).toBe('http://127.0.0.1:3425');
     expect(magpieConn.magpiePluginEnabled).toBe(true);
     expect(productStore.getSettings().upstreamBaseUrl).toBe('http://127.0.0.1:3425');
-    expect(magpiePluginStore.getRawConfig().enabled).toBe(true);
+    expect(magpiePlugin.getPublicConfig().enabled).toBe(true);
 
     // One-click import CCS provider (credentials stay strictly server-side)
     const ccsConn = await connectLocalIntegration({
@@ -281,7 +281,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       providerId: 'prov-claude-1',
       store: hubStore,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
       discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: mockFetch },
     });
     expect(ccsConn.ok).toBe(true);
@@ -343,7 +343,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
 
     const hubStore = new OsmatHubStore();
     const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
-    const magpiePluginStore = new MagpiePluginStore({ dataDir, productStore });
+    const magpiePlugin = createBuiltinMagpiePluginAdapter({ dataDir, productStore });
 
     const discovery = await discoverLocalIntegrations({
       homeDir: fakeHome,
@@ -351,7 +351,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       platform: 'linux',
       fetchImpl: spyFetch,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
     });
 
     // Must NEVER probe :3430; must fallback to :3425 / :15721
@@ -374,7 +374,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       providerId: 'prov-3430',
       store: hubStore,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
       discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: spyFetch },
     });
     expect(blockedImport.ok).toBe(false);
@@ -388,7 +388,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       platform: 'linux',
       fetchImpl: spyFetch,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
     });
     expect(emptyDiscovery.items).toEqual([]);
 
