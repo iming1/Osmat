@@ -6,10 +6,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Url, WebviewWindow};
 use windows::{
-    core::{w, HSTRING, PCWSTR},
+    core::{w, HRESULT, HSTRING, PCWSTR},
     Data::Xml::Dom::XmlDocument,
     Win32::{
-        System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
+        Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK},
+        System::{
+            Com::{
+                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            },
+            Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
+        },
         UI::{
             Shell::{
                 SHOpenWithDialog, ShellExecuteW, OAIF_EXEC, OAIF_FILE_IS_URI,
@@ -204,17 +210,101 @@ fn external_url(raw: &str) -> Option<Url> {
     }
 }
 
-#[tauri::command]
-pub fn osmat_open_external(window: WebviewWindow, url: String, choose: bool) -> bool {
-    let Some(parsed) = external_url(&url) else {
+fn sta_com_should_uninit(hr: HRESULT) -> Option<bool> {
+    if hr == S_OK || hr == S_FALSE {
+        Some(true)
+    } else if hr == RPC_E_CHANGED_MODE {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+struct StaComGuard {
+    should_uninit: bool,
+}
+
+impl StaComGuard {
+    fn enter() -> Option<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        sta_com_should_uninit(hr).map(|should_uninit| Self { should_uninit })
+    }
+}
+
+impl Drop for StaComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+async fn run_external_blocking<F>(task: F) -> bool
+where
+    F: FnOnce() -> bool + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .unwrap_or(false)
+}
+
+async fn run_external_on_channel<E, F>(dispatch: F) -> bool
+where
+    F: FnOnce(tauri::async_runtime::Sender<bool>) -> Result<(), E>,
+{
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    if dispatch(tx).is_err() {
+        return false;
+    }
+    rx.recv().await.unwrap_or(false)
+}
+
+async fn dispatch_external_open<E, B, M>(
+    url: &str,
+    choose: bool,
+    run_blocking: B,
+    run_choose: M,
+) -> bool
+where
+    B: FnOnce(String) -> bool + Send + 'static,
+    M: FnOnce(String, tauri::async_runtime::Sender<bool>) -> Result<(), E>,
+{
+    let Some(parsed) = external_url(url) else {
         return false;
     };
-    let link = HSTRING::from(parsed.as_str());
-    let owner = window
-        .hwnd()
-        .ok()
-        .map(|handle| windows::Win32::Foundation::HWND(handle.0));
-    shell_open(owner, &link, choose, true).is_ok()
+    let target = parsed.as_str().to_string();
+    if choose {
+        run_external_on_channel(|tx| run_choose(target, tx)).await
+    } else {
+        run_external_blocking(move || run_blocking(target)).await
+    }
+}
+
+#[tauri::command]
+pub async fn osmat_open_external(window: WebviewWindow, url: String, choose: bool) -> bool {
+    dispatch_external_open(
+        &url,
+        choose,
+        |target| {
+            let Some(_com_guard) = StaComGuard::enter() else {
+                return false;
+            };
+            let link = HSTRING::from(&target);
+            shell_open(None, &link, false, true).is_ok()
+        },
+        |target, tx| {
+            let win = window.clone();
+            window.run_on_main_thread(move || {
+                let link = HSTRING::from(&target);
+                let owner = win
+                    .hwnd()
+                    .ok()
+                    .map(|handle| windows::Win32::Foundation::HWND(handle.0));
+                let _ = tx.try_send(shell_open(owner, &link, true, true).is_ok());
+            })
+        },
+    )
+    .await
 }
 
 pub(crate) fn shell_open(
@@ -536,260 +626,5 @@ pub fn set_launch_at_login(_enabled: bool) -> Result<bool, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn links_only_allow_web_and_mail() {
-        for value in [
-            "file:///C:/test",
-            "javascript:alert(1)",
-            "ms-settings:",
-            "https://a\nb",
-        ] {
-            assert!(external_url(value).is_none());
-        }
-        assert!(external_url("mailto:example@example.org").is_some());
-        assert!(external_url("https://example.org/a?x=1&y=2").is_some());
-    }
-
-    #[test]
-    fn toast_treats_message_as_text() {
-        let target = DesktopNotificationTarget {
-            session_id: Some("ah:r1::s1".into()),
-            runner_id: Some("r1".into()),
-            hub_session_id: None,
-            question_id: Some("q&1".into()),
-        };
-        let content = toast_xml("A & B", "</text>\0\n<actions/>", Some(&target));
-        assert!(content.contains("A &amp; B"));
-        assert!(content.contains("&lt;/text&gt;  &lt;actions/&gt;"));
-        assert!(content.contains(r#"<toast launch=""#));
-        assert!(content.contains("&quot;sessionId&quot;:&quot;ah:r1::s1&quot;"));
-        let xml = XmlDocument::new().unwrap();
-        xml.LoadXml(&HSTRING::from(content)).unwrap();
-        ToastNotification::CreateToastNotification(&xml).unwrap();
-    }
-
-    #[test]
-    fn prune_recent_bmp_captures_retains_at_most_16_bmp_files_and_preserves_pinned() {
-        let dir = env::temp_dir().join(format!("osmat-captures-prune-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp captures dir");
-
-        for idx in 0..22 {
-            let file_path = dir.join(format!("window-{idx}.bmp"));
-            fs::write(&file_path, b"BM").expect("write dummy bmp");
-        }
-        let non_bmp = dir.join("note.txt");
-        fs::write(&non_bmp, b"keep").expect("write non-bmp");
-
-        let pinned = dir.join("window-0.bmp");
-        prune_recent_bmp_captures(&dir, Some(&pinned), MAX_RECENT_BMP_CAPTURES);
-
-        let remaining_bmps: Vec<PathBuf> = fs::read_dir(&dir)
-            .expect("read_dir")
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("bmp"))
-            .collect();
-        assert_eq!(remaining_bmps.len(), MAX_RECENT_BMP_CAPTURES);
-        assert!(pinned.is_file(), "Pinned newest capture must be preserved");
-        assert!(non_bmp.is_file(), "Non-bmp file must not be deleted");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn notification_target_normalizes_and_roundtrips_pending_slot() {
-        let _ = take_pending_notification_target();
-        assert!(DesktopNotificationTarget {
-            session_id: Some("   ".into()),
-            runner_id: None,
-            hub_session_id: Some("".into()),
-            question_id: None,
-        }
-        .normalize()
-        .is_none());
-
-        store_pending_notification_target(DesktopNotificationTarget {
-            session_id: Some(" ah:r1::s1 ".into()),
-            runner_id: Some(" r1 ".into()),
-            hub_session_id: Some(" s1 ".into()),
-            question_id: Some(" q-42 ".into()),
-        });
-        let taken = take_pending_notification_target().expect("pending target");
-        assert_eq!(taken.session_id.as_deref(), Some("ah:r1::s1"));
-        assert_eq!(taken.runner_id.as_deref(), Some("r1"));
-        assert_eq!(taken.hub_session_id.as_deref(), Some("s1"));
-        assert_eq!(taken.question_id.as_deref(), Some("q-42"));
-        assert!(take_pending_notification_target().is_none());
-    }
-
-    #[test]
-    fn desktop_notification_click_script_serializes_camel_case_payload() {
-        let target = DesktopNotificationTarget {
-            session_id: None,
-            runner_id: Some("r1".into()),
-            hub_session_id: Some("s1".into()),
-            question_id: Some("q1".into()),
-        };
-        let script = desktop_notification_click_script(&target).expect("script");
-        assert!(script.contains("osmat-desktop-notification-click"));
-        assert!(script.contains("\"runnerId\":\"r1\""));
-        assert!(script.contains("\"hubSessionId\":\"s1\""));
-        assert!(script.contains("\"questionId\":\"q1\""));
-        assert!(!script.contains("sessionId"));
-    }
-
-    fn encode_utf16_le_nul(s: &str) -> Vec<u8> {
-        s.encode_utf16()
-            .chain(std::iter::once(0))
-            .flat_map(u16::to_le_bytes)
-            .collect()
-    }
-
-    fn is_valid_cmd(is_reg_sz: bool, cmd: &str, expected_exe: &Path) -> bool {
-        is_valid_launch_at_login_entry(is_reg_sz, &encode_utf16_le_nul(cmd), expected_exe)
-    }
-
-    #[test]
-    fn launch_at_login_command_parsing_and_file_existence_check() {
-        let dir = env::temp_dir().join(format!("osmat-autostart-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        let existing_exe = dir.join("osmat desktop.exe");
-        fs::write(&existing_exe, b"MZ").expect("write dummy exe");
-        let missing_exe = dir.join("removed.exe");
-
-        let valid_cmd = format_launch_at_login_command(&existing_exe);
-        assert_eq!(
-            parse_launch_at_login_exe(&valid_cmd),
-            Some(existing_exe.clone())
-        );
-        assert!(is_valid_cmd(true, &valid_cmd, &existing_exe));
-        // Non-REG_SZ type must be rejected even when the binary exists and matches.
-        assert!(!is_valid_cmd(false, &valid_cmd, &existing_exe));
-
-        // Relocated or deleted portable binary must report disabled.
-        let missing_cmd = format_launch_at_login_command(&missing_exe);
-        assert_eq!(
-            parse_launch_at_login_exe(&missing_cmd),
-            Some(missing_exe.clone())
-        );
-        assert!(!is_valid_cmd(true, &missing_cmd, &missing_exe));
-        assert!(!is_valid_cmd(true, &missing_cmd, &existing_exe));
-
-        // Malformed commands and invalid UTF-16 byte lengths must be rejected.
-        for bad in [
-            "",
-            "\"\" --headless-tray",
-            "C:\\Osmat\\osmat-desktop.exe --headless-tray",
-            "\"C:\\Osmat\\osmat-desktop.exe\"",
-            "\"C:\\Osmat\\osmat-desktop.exe\" --other",
-        ] {
-            assert_eq!(
-                parse_launch_at_login_exe(bad),
-                None,
-                "should reject {bad:?}"
-            );
-        }
-        assert!(!is_valid_launch_at_login_entry(
-            true,
-            &[0u8; 3],
-            &existing_exe
-        ));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn launch_at_login_rejects_stale_binary_and_matches_windows_path_variants() {
-        let dir = env::temp_dir().join(format!("osmat-autostart-stale-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let old_dir = dir.join("v1");
-        let new_dir = dir.join("v2");
-        fs::create_dir_all(&old_dir).expect("create old dir");
-        fs::create_dir_all(&new_dir).expect("create new dir");
-        let old_exe = old_dir.join("osmat-desktop.exe");
-        let new_exe = new_dir.join("osmat-desktop.exe");
-        fs::write(&old_exe, b"MZ").expect("write old exe");
-        fs::write(&new_exe, b"MZ").expect("write new exe");
-
-        // Stale binary left on disk after a portable upgrade must report disabled.
-        let old_cmd = format_launch_at_login_command(&old_exe);
-        assert!(!is_valid_cmd(true, &old_cmd, &new_exe));
-
-        // Matching current executable must report enabled.
-        let new_cmd = format_launch_at_login_command(&new_exe);
-        assert!(is_valid_cmd(true, &new_cmd, &new_exe));
-
-        #[cfg(windows)]
-        {
-            let canon_new = fs::canonicalize(&new_exe).expect("canonicalize new exe");
-            let canon_str = canon_new.to_string_lossy();
-            let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str);
-            let plain_new = PathBuf::from(plain_str);
-
-            // Case-variant paths must match on Windows.
-            let upper_cmd = format_launch_at_login_command(Path::new(&plain_str.to_uppercase()));
-            assert!(is_valid_cmd(true, &upper_cmd, &plain_new));
-
-            // \\?\ extended-length prefix variants must match plain drive paths in both directions.
-            let verbatim_cmd = format_launch_at_login_command(&canon_new);
-            let plain_cmd = format_launch_at_login_command(&plain_new);
-            assert!(is_valid_cmd(true, &verbatim_cmd, &plain_new));
-            assert!(is_valid_cmd(true, &plain_cmd, &canon_new));
-        }
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn normalize_exe_path_strips_verbatim_prefixes_and_normalizes_slashes() {
-        let plain =
-            normalize_exe_path_for_compare(Path::new(r"C:\Program Files\Osmat\osmat-desktop.exe"));
-        let verbatim = normalize_exe_path_for_compare(Path::new(
-            r"\\?\C:\Program Files\Osmat\osmat-desktop.exe",
-        ));
-        let forward_slash =
-            normalize_exe_path_for_compare(Path::new("C:/Program Files/Osmat/osmat-desktop.exe"));
-        assert_eq!(verbatim, plain);
-        assert_eq!(forward_slash, plain);
-
-        let unc = normalize_exe_path_for_compare(Path::new(
-            r"\\fileserver\share\Osmat\osmat-desktop.exe",
-        ));
-        let verbatim_unc = normalize_exe_path_for_compare(Path::new(
-            r"\\?\UNC\fileserver\share\Osmat\osmat-desktop.exe",
-        ));
-        let lower_verbatim_unc = normalize_exe_path_for_compare(Path::new(
-            r"\\?\unc\fileserver\share\Osmat\osmat-desktop.exe",
-        ));
-        assert_eq!(verbatim_unc, unc);
-        assert_eq!(lower_verbatim_unc, unc);
-
-        #[cfg(windows)]
-        {
-            let lower_plain = normalize_exe_path_for_compare(Path::new(
-                r"c:\program files\osmat\osmat-desktop.exe",
-            ));
-            assert_eq!(lower_plain, plain);
-        }
-    }
-
-    #[test]
-    fn disable_launch_at_login_maps_success_and_not_found_to_ok_and_propagates_real_errors() {
-        assert_eq!(
-            map_disable_registry_error(WIN32_ERROR_SUCCESS, "RegDeleteValueW"),
-            Ok(false)
-        );
-        assert_eq!(
-            map_disable_registry_error(WIN32_ERROR_FILE_NOT_FOUND, "RegDeleteValueW"),
-            Ok(false)
-        );
-        let access_denied = map_disable_registry_error(5, "RegDeleteValueW");
-        assert!(access_denied.is_err());
-        assert!(access_denied.unwrap_err().contains("5"));
-    }
-}
+#[path = "desktop_actions_tests.rs"]
+mod tests;

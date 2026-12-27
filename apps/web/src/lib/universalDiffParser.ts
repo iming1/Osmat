@@ -10,7 +10,9 @@
  */
 import { buildUnifiedDiffPatch } from '@osmat/harness/unified-diff';
 import {
+  buildStructuredPatchLines,
   consumeHunkBudget,
+  extractSearchReplacePairs,
   hasValidUnifiedDiff,
   isGitExtendedHeader,
   isOutsideHunkFileHeader,
@@ -393,19 +395,18 @@ export function parseCodexApplyPatch(raw: string | undefined, fallbackTitle = ''
 export function parseSearchReplaceBlocks(raw: string | undefined, fallbackTitle = ''): ParsedDiffStats[] {
   const text = (raw ?? '').trim();
   if (!text || !text.includes('<<<<<<< SEARCH') || !text.includes('>>>>>>> REPLACE')) return [];
-  const blockRe = /<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n>>>>>>> REPLACE/g;
+  const pairs = extractSearchReplacePairs(text);
+  if (pairs.length === 0) return [];
   const hunks: string[] = [];
   let totalAdd = 0;
   let totalDel = 0;
   const filePath = cleanFilePath('', fallbackTitle);
-  let match: RegExpExecArray | null = blockRe.exec(text);
-  while (match !== null) {
-    const built = buildUnifiedDiffPatch(filePath, match[1] ?? '', match[2] ?? '', true, { maxPatchLines: 220 });
+  for (const pair of pairs) {
+    const built = buildUnifiedDiffPatch(filePath, pair.before, pair.after, true, { maxPatchLines: 220 });
     totalAdd += built.additions;
     totalDel += built.deletions;
     const bodyLines = stripLeadingUnifiedFileHeaders(built.patch.split('\n'));
     hunks.push(...bodyLines);
-    match = blockRe.exec(text);
   }
   if (hunks.length === 0) return [];
   const fullPatch = [`--- a/${filePath}`, `+++ b/${filePath}`, ...hunks].join('\n');
@@ -517,24 +518,11 @@ function parseEditEntryObject(rec: Record<string, unknown>): { before: string; a
 }
 
 function parseStructuredPatchArray(filePath: string, rawArr: unknown): ParsedDiffStats | null {
-  if (!Array.isArray(rawArr) || rawArr.length === 0) return null;
-  const patchLines: string[] = [`--- a/${filePath}`, `+++ b/${filePath}`];
-  let validHunks = 0;
-  for (const hunk of rawArr) {
-    const rec = asRecord(hunk);
-    if (!rec || !Array.isArray(rec.lines)) continue;
-    const oldStart = typeof rec.oldStart === 'number' ? rec.oldStart : 1;
-    const oldLines = typeof rec.oldLines === 'number' ? rec.oldLines : 1;
-    const newStart = typeof rec.newStart === 'number' ? rec.newStart : 1;
-    const newLines = typeof rec.newLines === 'number' ? rec.newLines : 1;
-    patchLines.push(`@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`);
-    for (const ln of rec.lines) {
-      if (typeof ln === 'string') patchLines.push(ln);
-    }
-    validHunks += 1;
-  }
-  if (validHunks === 0) return null;
-  return buildParsedFromUnified(patchLines.join('\n'), filePath);
+  const patchLines = buildStructuredPatchLines(filePath, rawArr);
+  if (!patchLines) return null;
+  const parsed = buildParsedFromUnified(patchLines.join('\n'), filePath);
+  if (!parsed || (parsed.added === 0 && parsed.removed === 0)) return null;
+  return parsed;
 }
 
 function extractDiffsFromJsonObject(obj: Record<string, unknown>, toolTitle = ''): ParsedDiffStats[] {
@@ -574,8 +562,8 @@ function extractDiffsFromJsonObject(obj: Record<string, unknown>, toolTitle = ''
         results.push(...nested);
       }
     }
-    if (results.length > 0) return results;
   }
+  if (results.length > 0) return results;
 
   // 4. Multi-hunk array inside one file:
   //    Claude `MultiEdit` (`edits`), Antigravity `edit_file` (`Edits`),
