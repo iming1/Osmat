@@ -26,6 +26,7 @@ import {
   IconSpark,
 } from './Icons';
 import { LocalIntegrationsSettingsCard } from './LocalIntegrationPromptDialog';
+import { createBoundedAbort, raceWithAbortSignal } from './runnerSidecarHelpers';
 import { SettingsModelConfigSubView } from './SettingsModelConfigSubView';
 import {
   SettingsDivider,
@@ -199,30 +200,34 @@ export function SettingsConnectionPanel({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const bound = createBoundedAbort(10_000);
     try {
       const logoutUrl = resolveHubApiUrl('/v1/agenthub/logout');
-      let res: Response;
-      try {
-        res = await fetch(logoutUrl, withAndroidLoopbackAuth(logoutUrl, { method: 'POST' }));
-      } catch {
-        pushUniqueToast(
-          isEn
-            ? 'Could not reach the local Osmat service to sign out. Please try again.'
-            : '无法连接本机 Osmat 服务，退出登录失败，请重试',
-        );
-        return;
-      }
+      const res = await fetch(
+        logoutUrl,
+        withAndroidLoopbackAuth(logoutUrl, { method: 'POST', signal: bound.ctrl.signal }),
+      );
+      const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
+        if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;
+        return null;
+      })) as { message?: string; error?: string } | null;
       if (!res.ok) {
-        pushUniqueToast(
-          isEn
-            ? `Sign-out failed (HTTP ${res.status})`
-            : `退出登录失败（HTTP ${res.status}）`,
-        );
+        const detail =
+          (typeof data?.message === 'string' && data.message.trim()) ||
+          (typeof data?.error === 'string' && data.error.trim()) ||
+          `HTTP ${res.status}`;
+        pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
         return;
       }
       pushUniqueToast(isEn ? 'Signed out from AgentHub' : '已退出 AgentHub 登录');
       await store.refreshBootstrap();
+    } catch {
+      const detail = bound.isTimedOut()
+        ? (isEn ? 'request timed out' : '请求超时')
+        : (isEn ? 'network error' : '网络异常');
+      pushUniqueToast(isEn ? `Sign out failed: ${detail}` : `退出登录失败：${detail}`);
     } finally {
+      bound.cleanup();
       busyRef.current = false;
       setBusy(false);
     }
@@ -444,7 +449,7 @@ export function SettingsConnectionPanel({
                 {isEn ? 'Sign In' : '账号登录'}
               </button>
               {store.settings.hasAgentHubAuth ? (
-                <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => void handleAgentHubLogout()}>
+                <button type="button" className="btn btn-subtle" disabled={busy} onClick={handleAgentHubLogout}>
                   {isEn ? 'Sign Out' : '退出登录'}
                 </button>
               ) : null}

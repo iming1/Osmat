@@ -519,6 +519,10 @@ export function createRunStreamEventProcessor(
     } else if (ev.type === 'steer_applied') {
       if (ev.steerIds?.length) deps.onSteerApplied?.(ctx.sid, effectiveRunId, ev.steerIds);
       pushToast(getActiveStoreMessages(getLocale).toastSteerApplied);
+    } else if (ev.type === 'mention_warning') {
+      if (Array.isArray(ev.notices) && ev.notices.length > 0) {
+        pushToast(ev.notices.slice(0, 2).join(' · '));
+      }
     } else if (ev.type === 'dag_update') {
       updateRun((p) => ({ ...p, liveDagNodes: ev.nodes }));
     } else if (ev.type === 'run_done') {

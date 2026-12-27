@@ -299,6 +299,8 @@ export const MAX_CHECKPOINT_CACHE_CHARS = 8 * 1024 * 1024;
 
 function createCheckpoint(params: {
   sessionId: string;
+  turnId?: string;
+  entryId?: string;
   nextCheckpointId?: () => string;
   filePath: string;
   existedBefore: boolean;
@@ -312,6 +314,8 @@ function createCheckpoint(params: {
   const checkpoint: FileCheckpointRecord = {
     checkpointId: params.nextCheckpointId ? params.nextCheckpointId() : `${params.sessionId}-cp-${Date.now()}`,
     sessionId: params.sessionId,
+    ...(params.turnId ? { turnId: params.turnId } : {}),
+    ...(params.entryId ? { entryId: params.entryId } : {}),
     filePath: params.filePath,
     existedBefore: params.existedBefore,
     existsAfter: params.existsAfter ?? true,
@@ -335,6 +339,8 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
   readTokensByPath: Map<string, string>;
   lastKnownContentByPath?: Map<string, string>;
   sessionId?: string;
+  turnId?: string;
+  entryId?: string;
   nextCheckpointId?: () => string;
   hostHandlers?: ExtendedHostToolHandlers;
   memoryStore?: DeclarativeMemoryStorePort;
@@ -350,6 +356,7 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
     readTokensByPath,
     lastKnownContentByPath,
     sessionId = 'osmat-session',
+    turnId, entryId,
     nextCheckpointId,
     hostHandlers,
     signal,
@@ -457,7 +464,7 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
         return { toolStatus: 'completed', isError: false, diffStat: res.diffStat, modifiedPath: normPath, content };
       }
 
-      const { checkpoint, unified } = createCheckpoint({ sessionId, nextCheckpointId, filePath: normPath, existedBefore, beforeContent, afterContent, hostHandlers });
+      const { checkpoint, unified } = createCheckpoint({ sessionId, turnId, entryId, nextCheckpointId, filePath: normPath, existedBefore, beforeContent, afterContent, hostHandlers });
       const content = JSON.stringify({
         ok: true,
         path: res.path,
@@ -564,13 +571,7 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
       }
 
       const { checkpoint, unified } = createCheckpoint({
-        sessionId,
-        nextCheckpointId,
-        filePath: normPath,
-        existedBefore,
-        beforeContent,
-        afterContent,
-        hostHandlers,
+        sessionId, turnId, entryId, nextCheckpointId, filePath: normPath, existedBefore, beforeContent, afterContent, hostHandlers,
       });
       const content = JSON.stringify({
         ok: true,
@@ -604,14 +605,7 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
       lastKnownContentByPath?.delete(normPath);
       if (res.existedBefore && !res.checkpointSkipped && res.beforeContent.length <= MAX_CHECKPOINT_CACHE_CHARS) {
         const { checkpoint, unified } = createCheckpoint({
-          sessionId,
-          nextCheckpointId,
-          filePath: normPath,
-          existedBefore: true,
-          existsAfter: false,
-          beforeContent: res.beforeContent,
-          afterContent: '',
-          hostHandlers,
+          sessionId, turnId, entryId, nextCheckpointId, filePath: normPath, existedBefore: true, existsAfter: false, beforeContent: res.beforeContent, afterContent: '', hostHandlers,
         });
         return {
           toolStatus: 'completed',

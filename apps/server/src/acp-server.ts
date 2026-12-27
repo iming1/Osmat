@@ -19,6 +19,7 @@ import {
 } from '@osmat/plugins';
 import {
   AcpSessionStore,
+  buildAcpUsageUpdatePayload,
   formatDiscoverSessionRow,
   hydratePersistedAcpSession,
   recoverCaughtAcpTurn,
@@ -690,31 +691,7 @@ export class OsmatAcpServer {
         return out;
       }
 
-      const inputTokens = loopRes.totalUsage.inputTokens;
-      const outputTokens = loopRes.totalUsage.outputTokens;
-      const cacheReadTokens = loopRes.totalUsage.cacheReadTokens;
-      const cacheWriteTokens = loopRes.totalUsage.cacheWriteTokens;
-      const totalInputTokens =
-        loopRes.totalUsage.totalInputTokens ??
-        loopRes.totalUsage.cacheInputTokens ??
-        (loopRes.protocolUsed === 'anthropic-messages'
-          ? inputTokens + cacheReadTokens + cacheWriteTokens
-          : inputTokens);
-      const usedTokens = totalInputTokens + outputTokens;
-      pushUpdate('usage_update', {
-        used: usedTokens,
-        size: model.contextWindow,
-        usage: {
-          inputTokens,
-          totalInputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
-          totalTokens: usedTokens,
-          contextWindow: model.contextWindow,
-          ...(loopRes.totalUsage.reported !== undefined ? { reported: loopRes.totalUsage.reported } : {}),
-        },
-      });
+      pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
 
       if (wasCancelled) {
         emit(formatRpcResult(reqId, { stopReason: 'cancelled', sessionId: session.sessionId }));

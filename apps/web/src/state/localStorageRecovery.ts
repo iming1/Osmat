@@ -1,0 +1,285 @@
+/**
+ * Osmat — Browser-Local Storage Recovery, Session Normalization & Quota Compaction (`localStorageRecovery.ts`).
+ * Extracted as a cohesive module under `apps/web/src/state/` to keep `productAndroidBridge.ts`,
+ * `productSseClient.ts`, and `productApiClient.ts` strictly <= 800 lines.
+ * Author: Tanner
+ */
+import type { PersistentChatSession } from '@osmat/protocol';
+import { normalizeSessionRecord, normalizeSessionsList } from './productSessionTree';
+
+export { normalizeSessionRecord, normalizeSessionsList };
+
+const SESSIONS_STORAGE_KEY = 'osmat.v2.sessions';
+const BOOTSTRAP_SWR_STORAGE_KEY = 'osmat.v25.bootstrap-swr';
+
+export const OSMAT_LOCAL_STORAGE_QUOTA_EVENT = 'osmat:local-storage-quota-exceeded';
+
+export type LocalJsonWriteStatus = 'saved' | 'compacted' | 'quota_exceeded' | 'unavailable' | 'error';
+
+export interface LocalJsonWriteResult {
+  ok: boolean;
+  status: LocalJsonWriteStatus;
+  key: string;
+  compactedSessions?: number;
+  compactedEntries?: number;
+  error?: unknown;
+}
+
+export interface LocalJsonWriteOptions {
+  activeSessionId?: string;
+  silentQuotaWarning?: boolean;
+}
+
+export interface LocalStorageQuotaWarningDetail {
+  key: string;
+  activeSessionId?: string;
+}
+
+export interface SessionCompactionResult {
+  sessions: PersistentChatSession[];
+  compactedSessions: number;
+  compactedEntries: number;
+  evictedSessions: number;
+  freedBytes: number;
+}
+
+type QuotaWarningListener = (detail: LocalStorageQuotaWarningDetail) => void;
+const quotaWarningListeners = new Set<QuotaWarningListener>();
+
+export function onLocalStorageQuotaWarning(listener: QuotaWarningListener): () => void {
+  quotaWarningListeners.add(listener);
+  return () => {
+    quotaWarningListeners.delete(listener);
+  };
+}
+
+export function emitLocalStorageQuotaWarning(detail: LocalStorageQuotaWarningDetail): void {
+  for (const listener of quotaWarningListeners) {
+    try {
+      listener(detail);
+    } catch {
+      /* isolate listener errors */
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent<LocalStorageQuotaWarningDetail>(OSMAT_LOCAL_STORAGE_QUOTA_EVENT, { detail }));
+    } catch {
+      /* ignore non-DOM environments */
+    }
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown; message?: unknown };
+  if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+  if (e.code === 22 || e.code === 1014) return true;
+  if (typeof e.message === 'string' && /quota/i.test(e.message)) return true;
+  return false;
+}
+
+export function isDefaultSessionTitle(title: string | null | undefined): boolean {
+  const trimmed = typeof title === 'string' ? title.trim() : '';
+  return !trimmed || trimmed === 'New Session' || trimmed === '新建对话' || trimmed === 'Untitled';
+}
+
+function estimateJsonSize(value: unknown): number {
+  try {
+    return JSON.stringify(value).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Deterministically compacts older unpinned, non-active sessions to reclaim `localStorage` space.
+ * Stage 1 clears entries of oldest unpinned non-active sessions (oldest `updatedAt` first,
+ * tie-broken by largest serialized size, then `sessionId`).
+ * Stage 2 evicts oldest unpinned non-active sessions if Stage 1 did not free enough bytes.
+ * Never compacts or evicts pinned sessions or the active session.
+ */
+export function compactSessionsForQuota(
+  list: PersistentChatSession[],
+  activeSessionId?: string,
+): SessionCompactionResult {
+  const normalized = normalizeSessionsList(list);
+  const totalBytes = estimateJsonSize(normalized);
+  const activeSession = activeSessionId ? normalized.find((s) => s.sessionId === activeSessionId) : undefined;
+  const targetFreeBytes = Math.max(Math.ceil(totalBytes * 0.35), activeSession ? estimateJsonSize(activeSession) : 0, 1);
+
+  const candidates = normalized
+    .map((session, index) => ({
+      session,
+      index,
+      sizeBytes: estimateJsonSize(session),
+      entriesBytes: session.entries.length > 0 ? estimateJsonSize(session.entries) : 0,
+    }))
+    .filter((c) => !c.session.pinned && c.session.sessionId !== activeSessionId)
+    .sort((a, b) => {
+      const aUpdated = a.session.updatedAt || '';
+      const bUpdated = b.session.updatedAt || '';
+      if (aUpdated !== bUpdated) return aUpdated < bUpdated ? -1 : 1;
+      if (a.sizeBytes !== b.sizeBytes) return b.sizeBytes - a.sizeBytes;
+      return a.session.sessionId < b.session.sessionId ? -1 : a.session.sessionId > b.session.sessionId ? 1 : 0;
+    });
+
+  if (candidates.length === 0) {
+    return { sessions: normalized, compactedSessions: 0, compactedEntries: 0, evictedSessions: 0, freedBytes: 0 };
+  }
+
+  const next = [...normalized];
+  const compactedIndices = new Set<number>();
+  const evictedIndices = new Set<number>();
+  let freedBytes = 0;
+  let compactedEntries = 0;
+
+  // Stage 1: trim entries from oldest unpinned non-active sessions that have entries
+  for (const candidate of candidates) {
+    if (freedBytes >= targetFreeBytes) break;
+    if (candidate.session.entries.length === 0) continue;
+    compactedEntries += candidate.session.entries.length;
+    freedBytes += Math.max(candidate.entriesBytes - 2, 1);
+    compactedIndices.add(candidate.index);
+    next[candidate.index] = {
+      ...candidate.session,
+      entries: [],
+      activeLeafId: null,
+    };
+  }
+
+  // Stage 2: evict oldest unpinned non-active sessions if still short of target
+  if (freedBytes < targetFreeBytes) {
+    for (const candidate of candidates) {
+      if (freedBytes >= targetFreeBytes) break;
+      evictedIndices.add(candidate.index);
+      const residualBytes = compactedIndices.has(candidate.index)
+        ? Math.max(candidate.sizeBytes - candidate.entriesBytes, 1)
+        : Math.max(candidate.sizeBytes, 1);
+      freedBytes += residualBytes;
+    }
+  }
+
+  const finalSessions = evictedIndices.size > 0
+    ? next.filter((_, idx) => !evictedIndices.has(idx))
+    : next;
+  const touchedCount = new Set<number>([...compactedIndices, ...evictedIndices]).size;
+
+  return {
+    sessions: finalSessions,
+    compactedSessions: touchedCount,
+    compactedEntries,
+    evictedSessions: evictedIndices.size,
+    freedBytes,
+  };
+}
+
+function tryCompactAuxiliaryStorageForQuota(key: string, activeSessionId?: string): {
+  freedAny: boolean;
+  compactedSessions: number;
+  compactedEntries: number;
+} {
+  let freedAny = false;
+  let compactedSessions = 0;
+  let compactedEntries = 0;
+  try {
+    if (key !== BOOTSTRAP_SWR_STORAGE_KEY && window.localStorage.getItem(BOOTSTRAP_SWR_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(BOOTSTRAP_SWR_STORAGE_KEY);
+      freedAny = true;
+    }
+  } catch {
+    /* ignore */
+  }
+  if (key !== SESSIONS_STORAGE_KEY) {
+    try {
+      const raw = window.localStorage.getItem(SESSIONS_STORAGE_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const compacted = compactSessionsForQuota(parsed as PersistentChatSession[], activeSessionId);
+          if (compacted.compactedSessions > 0) {
+            window.localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(compacted.sessions));
+            freedAny = true;
+            compactedSessions = compacted.compactedSessions;
+            compactedEntries = compacted.compactedEntries;
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return { freedAny, compactedSessions, compactedEntries };
+}
+
+export function writeLocalJsonWithRecovery(
+  key: string,
+  value: unknown,
+  options?: LocalJsonWriteOptions,
+): LocalJsonWriteResult {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ok: false, status: 'unavailable', key };
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(value);
+  } catch (error) {
+    return { ok: false, status: 'error', key, error };
+  }
+
+  try {
+    window.localStorage.setItem(key, serialized);
+    return { ok: true, status: 'saved', key };
+  } catch (firstErr) {
+    if (!isQuotaExceededError(firstErr)) {
+      return { ok: false, status: 'error', key, error: firstErr };
+    }
+
+    let retryPayload = serialized;
+    let compactedSessions = 0;
+    let compactedEntries = 0;
+    let canRetry = false;
+
+    if (key === SESSIONS_STORAGE_KEY && Array.isArray(value)) {
+      const compacted = compactSessionsForQuota(value as PersistentChatSession[], options?.activeSessionId);
+      compactedSessions = compacted.compactedSessions;
+      compactedEntries = compacted.compactedEntries;
+      if (compactedSessions > 0) {
+        retryPayload = JSON.stringify(compacted.sessions);
+        canRetry = true;
+      }
+      if (!canRetry) {
+        try {
+          if (window.localStorage.getItem(BOOTSTRAP_SWR_STORAGE_KEY) !== null) {
+            window.localStorage.removeItem(BOOTSTRAP_SWR_STORAGE_KEY);
+            canRetry = true;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      const aux = tryCompactAuxiliaryStorageForQuota(key, options?.activeSessionId);
+      compactedSessions = aux.compactedSessions;
+      compactedEntries = aux.compactedEntries;
+      canRetry = aux.freedAny;
+    }
+
+    if (canRetry) {
+      try {
+        window.localStorage.setItem(key, retryPayload);
+        return { ok: true, status: 'compacted', key, compactedSessions, compactedEntries };
+      } catch (retryErr) {
+        if (!options?.silentQuotaWarning) {
+          emitLocalStorageQuotaWarning({ key, activeSessionId: options?.activeSessionId });
+        }
+        return { ok: false, status: 'quota_exceeded', key, compactedSessions, compactedEntries, error: retryErr };
+      }
+    }
+
+    if (!options?.silentQuotaWarning) {
+      emitLocalStorageQuotaWarning({ key, activeSessionId: options?.activeSessionId });
+    }
+    return { ok: false, status: 'quota_exceeded', key, error: firstErr };
+  }
+}
