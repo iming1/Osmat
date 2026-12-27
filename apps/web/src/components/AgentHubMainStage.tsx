@@ -215,6 +215,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     canDeliverNow,
     canEnqueuePrompt,
     retryBlocked,
+    retryBlockedReason,
     canContinueStep,
     interventionsBlocked,
     writeBlockedReason,
@@ -630,6 +631,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           desktopOccupied={desktopOccupied}
           canDeliverNow={canDeliverNow}
           canRetryQueueHeadNow={!retryBlocked}
+          retryBlockedReason={retryBlockedReason}
           canEnqueuePrompt={canEnqueuePrompt}
           writeBlockedReason={writeBlockedReason}
           canSteer={canSteer}
