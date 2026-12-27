@@ -84,15 +84,21 @@ export class LocalCommandReceiptBuffer {
     this.maxEntries = Math.max(1, Math.trunc(maxEntries));
   }
 
+  private makeKey(runnerId: string, commandId: string): string {
+    return `${runnerId}\0${commandId}`;
+  }
+
   public record(entry: Omit<LocalCommandReceiptRecord, 'recorded_at'> & { recorded_at?: number }): void {
     const cmdId = entry.client_cmd_id.trim();
-    if (!cmdId) return;
-    const existing = this.byCmdId.get(cmdId);
+    const cleanRunner = entry.runner_id.trim();
+    if (!cmdId || !cleanRunner) return;
+    const key = this.makeKey(cleanRunner, cmdId);
+    const existing = this.byCmdId.get(key);
     const normalized: LocalCommandReceiptRecord = {
       ...entry,
       client_cmd_id: cmdId,
       hub_session_id: entry.hub_session_id.trim() || existing?.hub_session_id || '',
-      runner_id: entry.runner_id.trim(),
+      runner_id: cleanRunner,
       ...(entry.host_generation !== undefined
         ? { host_generation: entry.host_generation }
         : existing?.host_generation !== undefined
@@ -106,9 +112,9 @@ export class LocalCommandReceiptBuffer {
       recorded_at: entry.recorded_at ?? Date.now(),
     };
     if (existing) {
-      this.byCmdId.delete(cmdId);
+      this.byCmdId.delete(key);
     }
-    this.byCmdId.set(cmdId, normalized);
+    this.byCmdId.set(key, normalized);
     while (this.byCmdId.size > this.maxEntries) {
       const oldestKey = this.byCmdId.keys().next().value;
       if (oldestKey === undefined) break;
@@ -116,10 +122,13 @@ export class LocalCommandReceiptBuffer {
     }
   }
 
-  public get(commandId: string): LocalCommandReceiptRecord | null {
+  public get(runnerId: string, commandId: string): LocalCommandReceiptRecord | null {
+    const cleanRunner = runnerId.trim();
     const cmdId = commandId.trim();
-    if (!cmdId) return null;
-    return this.byCmdId.get(cmdId) ?? null;
+    if (!cleanRunner || !cmdId) return null;
+    const buffered = this.byCmdId.get(this.makeKey(cleanRunner, cmdId));
+    if (!buffered || buffered.runner_id !== cleanRunner) return null;
+    return buffered;
   }
 
   public listForSession(runnerId: string, hubSessionId: string): Array<Record<string, unknown>> {
@@ -181,10 +190,11 @@ export class LocalCommandReceiptBuffer {
     fallbackHubSessionId?: string,
   ): number {
     const cleanRunner = runnerId.trim();
+    if (!cleanRunner) return 0;
     const extracted = extractReceiptsFromRawEvents(rawEvents, fallbackHubSessionId);
     let ingested = 0;
     for (const item of extracted) {
-      const existing = this.byCmdId.get(item.client_cmd_id);
+      const existing = this.byCmdId.get(this.makeKey(cleanRunner, item.client_cmd_id));
       if (existing && existing.status !== 'indeterminate' && item.status === 'indeterminate') {
         continue;
       }
@@ -381,7 +391,7 @@ export async function readSessionDirect(params: {
 
   let receiptMatch: { status: LocalReceiptStatus; code?: string } | null = null;
   if (cleanCmdId) {
-    const buffered = receiptBuffer.get(cleanCmdId);
+    const buffered = receiptBuffer.get(runnerId, cleanCmdId);
     if (buffered && (!buffered.hub_session_id || buffered.hub_session_id === cleanHub)) {
       receiptMatch = { status: buffered.status, ...(buffered.code ? { code: buffered.code } : {}) };
     }
@@ -438,7 +448,12 @@ export async function readSessionDirect(params: {
           status: receiptMatch.status,
           ...(receiptMatch.code ? { code: receiptMatch.code } : {}),
         }
-      : {}),
+      : cleanCmdId && hasMore
+        ? {
+            commandId: cleanCmdId,
+            status: 'pending',
+          }
+        : {}),
   };
 
   const validated = validateAndEnrichReadSessionPage({
@@ -458,6 +473,9 @@ export async function readSessionDirect(params: {
         code: validated.code,
         error: validated.code,
         message: validated.message,
+        ...(validated.code === 'COMMAND_STATUS_UNAVAILABLE'
+          ? { cursor, has_more: hasMore }
+          : {}),
       },
     };
   }
@@ -612,8 +630,9 @@ export function finalizeLocalExecuteResult(params: {
   hostGeneration?: unknown;
   command?: unknown;
   buffer: LocalCommandReceiptBuffer;
+  onInvalidateRunnerStatus?: () => void;
 }): LocalExecuteTranslation {
-  const { res, localId, hubSessionId, clientCmdId, hostGeneration, command, buffer } = params;
+  const { res, localId, hubSessionId, clientCmdId, hostGeneration, command, buffer, onInvalidateRunnerStatus } = params;
   const resObj = asObj(res.json);
   if (res.status === 499 && resObj?.pre_send_abort === true) {
     return {
@@ -650,6 +669,9 @@ export function finalizeLocalExecuteResult(params: {
     return { result, invalidateRunnerStatus: false, invalidateSnapshots: true };
   }
   const translated = translateLocalExecuteResponse(res, localId, hubSessionId, clientCmdId);
+  if (translated.invalidateRunnerStatus) {
+    onInvalidateRunnerStatus?.();
+  }
   recordTranslatedLocalExecuteReceipt({
     buffer,
     runnerId: localId,

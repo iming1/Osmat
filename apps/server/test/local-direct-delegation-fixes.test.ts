@@ -526,6 +526,6 @@ describe('local-direct delegation fixes (cursor scoping, suffix dedup, pre-deliv
       clientCmdId: 'cmd-raw-503',
       result: { handled: true, status: 503, body: { ok: false, error: 'unexpected_503' } },
     });
-    expect(buf.get('cmd-raw-503')?.status).toBe('indeterminate');
+    expect(buf.get(runnerId, 'cmd-raw-503')?.status).toBe('indeterminate');
   });
 });

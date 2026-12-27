@@ -287,7 +287,7 @@ describe('local-runner 4xx error preservation and receipt reconciliation', () =>
     expect(buf.hasPendingIndeterminate('runner-1', 'hub-1')).toBe(true);
     expect(buf.ingestRawEventReceipts('runner-1', rawEvents, 'hub-1')).toBe(1);
     expect(buf.hasPendingIndeterminate('runner-1', 'hub-1')).toBe(false);
-    expect(buf.get('cmd-1')?.status).toBe('rejected');
+    expect(buf.get('runner-1', 'cmd-1')?.status).toBe('rejected');
 
     // A stale indeterminate frame must not downgrade an already-terminal receipt
     buf.ingestRawEventReceipts(
@@ -295,7 +295,7 @@ describe('local-runner 4xx error preservation and receipt reconciliation', () =>
       [{ cursor: 4, payload: { type: 'receipt', receipt: { client_cmd_id: 'cmd-1', hub_session_id: 'hub-1', status: 'indeterminate' } } }],
       'hub-1',
     );
-    expect(buf.get('cmd-1')?.status).toBe('rejected');
+    expect(buf.get('runner-1', 'cmd-1')?.status).toBe('rejected');
   });
 
   it('passively reconciles indeterminate receipts during fetchLocalEventsFallback with zero extra requests', async () => {

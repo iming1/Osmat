@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 本机直连回执缓冲 `LocalCommandReceiptBuffer` 改为按 `runnerId` + `client_cmd_id` 复合键隔离并在 `invalidateRunnerStatusCache()` 时同步清空，避免切换 Runner 身份时串用旧回执；`readSessionDirect` 在目标 `commandId` 位于 200 条事件分页之后（`has_more: true`）时返回 HTTP 200、`status: "pending"` 与推进游标以解除分页死锁，到达日志尾部（`has_more: false`）仍失败关闭返回 HTTP 502 `COMMAND_STATUS_UNAVAILABLE` 并附带 `cursor` 与 `has_more: false`。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

@@ -75,7 +75,7 @@ describe('local-direct canonical RemoteCommandRecord envelopes', () => {
       },
     ]);
 
-    const directGet = buffer.get('cmd_ok_1');
+    const directGet = buffer.get('local-osmat-runner', 'cmd_ok_1');
     expect(directGet).toMatchObject({
       client_cmd_id: 'cmd_ok_1',
       hub_session_id: 'hub_1',
