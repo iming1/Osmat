@@ -12,7 +12,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.URI
-import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -33,18 +32,6 @@ internal object PhoneWireGeminiAndPayloads {
     private const val MAX_RETRY_AFTER_MS: Long = 60_000L
     internal const val ERROR_STREAM_MAX_CHARS: Int = 4096
 
-    private val URL_QUERY_SECRET_REGEX =
-        Regex("""([?&](?:auth|token|osmat_token|api_key|key|password|secret)=)[^&\s)'"]+""", RegexOption.IGNORE_CASE)
-    private val URL_USERINFO_SECRET_REGEX =
-        Regex("""(https?://|wss?://)[^@\s/]+@""", RegexOption.IGNORE_CASE)
-    private val BEARER_TOKEN_REGEX =
-        Regex("""\b(Bearer[ \t]+)[^\s'",;)}\]]+""", RegexOption.IGNORE_CASE)
-    private val CF_ACCESS_SECRET_HEADER_REGEX =
-        Regex("""(CF-Access-Client-Secret["']?\s*[:=]\s*["']?)[^\s,;'"}\]]+""", RegexOption.IGNORE_CASE)
-
-    private val CLEAN_BASE_V1BETA_REGEX = Regex("/v1beta(?:/models)?$", RegexOption.IGNORE_CASE)
-    private val GEMINI_NAME_PREFIX = Regex("^(?:(?:google|gemini)/)?(?:models/)?", RegexOption.IGNORE_CASE)
-    private val CLEAN_BASE_V1_REGEX = Regex("/v1(?:/(?:models|chat/completions|responses|messages))?$", RegexOption.IGNORE_CASE)
     private val ANTHROPIC_THINKING_MODEL_REGEX = Regex("claude-(?:3[.-]7|[45]|opus-[45]|sonnet-[45]|haiku-[45])", RegexOption.IGNORE_CASE)
     private val ANTHROPIC_TOOL_ID_REGEX = Regex("^[a-zA-Z0-9_-]+$")
     private val ANTHROPIC_TOOL_ID_INVALID_CHARS_REGEX = Regex("[^a-zA-Z0-9_-]+")
@@ -54,14 +41,9 @@ internal object PhoneWireGeminiAndPayloads {
     private val OPENAI_REASONING_EFFORT_MODEL_REGEX = Regex("^(?:o[134](?:$|[-._])|gpt-5|deepseek-r1|qwq)", RegexOption.IGNORE_CASE)
     private val OPENAI_NON_REASONING_MODEL_REGEX = Regex("^(?:gpt-3\\.5|gpt-4(?!\\d))", RegexOption.IGNORE_CASE)
 
-    fun isBareOpenAiBase(rawBaseUrl: String): Boolean =
-        rawBaseUrl.trim().trimEnd('/').endsWith("/openai", ignoreCase = true)
+    fun isBareOpenAiBase(rawBaseUrl: String): Boolean = PhoneWireUrlAndRedaction.isBareOpenAiBase(rawBaseUrl)
 
-    fun resolveCleanBase(rawBaseUrl: String): String = rawBaseUrl.trim()
-        .trimEnd('/')
-        .replace(CLEAN_BASE_V1BETA_REGEX, "")
-        .replace(CLEAN_BASE_V1_REGEX, "")
-        .trimEnd('/')
+    fun resolveCleanBase(rawBaseUrl: String): String = PhoneWireUrlAndRedaction.resolveCleanBase(rawBaseUrl)
 
     fun stripProviderPrefix(modelId: String): String {
         val idx = modelId.lastIndexOf('/')
@@ -73,17 +55,7 @@ internal object PhoneWireGeminiAndPayloads {
         protocol: PhoneDirectWireClient.WireProtocol,
         modelId: String,
         bareOpenAiBase: Boolean = isBareOpenAiBase(validatedBaseUrl),
-    ): String {
-        val trimmedBase = validatedBaseUrl.trimEnd('/')
-        if (protocol == PhoneDirectWireClient.WireProtocol.CHAT_COMPLETIONS && bareOpenAiBase) {
-            return "$trimmedBase/chat/completions"
-        }
-        if (protocol != PhoneDirectWireClient.WireProtocol.GEMINI) return trimmedBase + protocol.endpointPath
-        // Keep gateway routes intact, including the first path segment.
-        val name = modelId.trim().replaceFirst(GEMINI_NAME_PREFIX, "")
-        val encodedModel = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-        return "$trimmedBase/v1beta/models/$encodedModel:streamGenerateContent?alt=sse"
-    }
+    ): String = PhoneWireUrlAndRedaction.resolveTargetUrl(validatedBaseUrl, protocol, modelId, bareOpenAiBase)
 
     fun parseRetryAfterMs(
         headerVal: String?,
@@ -154,24 +126,7 @@ internal object PhoneWireGeminiAndPayloads {
         rawMessage: String,
         secretToRedact: String?,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): String {
-        var redacted = rawMessage
-            .replace(URL_QUERY_SECRET_REGEX, "$1***")
-            .replace(URL_USERINFO_SECRET_REGEX, "$1***@")
-            .replace(BEARER_TOKEN_REGEX, "$1***")
-            .replace(CF_ACCESS_SECRET_HEADER_REGEX, "$1***")
-        val trimmedSecret = secretToRedact?.trim().orEmpty()
-        if (trimmedSecret.length >= 6) {
-            redacted = redacted.replace(trimmedSecret, "***")
-        }
-        for ((k, v) in extraHeaders) {
-            if (k.equals("CF-Access-Client-Secret", ignoreCase = true)) {
-                val cfSecret = v.trim()
-                if (cfSecret.length >= 6) redacted = redacted.replace(cfSecret, "***")
-            }
-        }
-        return redacted
-    }
+    ): String = PhoneWireUrlAndRedaction.redactErrorText(rawMessage, secretToRedact, extraHeaders)
 
     fun buildPayload(request: PhoneDirectWireClient.AgentWireRequest): String = when (request.protocol) {
         PhoneDirectWireClient.WireProtocol.MESSAGES -> buildAnthropicPayload(request)
@@ -600,7 +555,15 @@ internal object PhoneWireGeminiAndPayloads {
             val cleaned = LinkedHashMap<String, JsonElement>(element.size)
             for ((k, v) in element) {
                 if (k == "additionalProperties" || k == "\$schema" || k == "default") continue
-                cleaned[k] = sanitizeSchemaForGemini(v)
+                cleaned[k] = if (k == "properties" && v is JsonObject) {
+                    val sanitizedProps = LinkedHashMap<String, JsonElement>(v.size)
+                    for ((propName, propSchema) in v) {
+                        sanitizedProps[propName] = sanitizeSchemaForGemini(propSchema)
+                    }
+                    JsonObject(sanitizedProps)
+                } else {
+                    sanitizeSchemaForGemini(v)
+                }
             }
             val propsObj = cleaned["properties"] as? JsonObject
             if (cleaned["type"].strOrNull() == "object" && (propsObj == null || propsObj.isEmpty())) {
