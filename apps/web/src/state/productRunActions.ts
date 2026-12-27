@@ -26,14 +26,14 @@ import {
   createQueuedFollowUpItem, getSessionActiveBranchEntries, knownSessionEntryCount,
   resolveAttachmentScopeKey, resolveSubmittedUserParentId, settleSessionQueue,
 } from './productSessionTree';
-import { settlePostRunSession } from './productRunReconciliation';
+import { settlePostRunSession, settleReattachedRunSession } from './productRunReconciliation';
 import {
-  branchProductSession, createProductSession, fetchProductJson, fetchProductSession, getActiveConnectionInfo,
+  branchProductSession, createProductSession, fetchProductJson, getActiveConnectionInfo,
   resolveHubApiUrl, resolveProductApprovalDetailed, sortSessionsList,
 } from './productApiClient';
 import {
   abortActiveProductRun, attachActiveProductRunStream, fetchActiveProductRuns,
-  steerActiveProductRun, streamProductRun, syncAndroidSessionOverlay, truncateProductSessionEntries,
+  steerActiveProductRun, streamProductRun, truncateProductSessionEntries,
   type ActiveRunDescriptor,
 } from './productSseClient';
 import {
@@ -641,16 +641,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       });
       try {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(cleanId)) {
-          const canonical = await fetchProductSession(cleanId);
-          if (myEpoch === runEpochRef.current) {
-            if (!deletedSessionIdsRef.current.has(cleanId) && canonical && canonical.entries.length > 0) {
-              if (connectionMode === 'android-standalone') syncAndroidSessionOverlay(canonical);
-              setSessions((prev) => sortSessionsList(
-                prev.some((s) => s.sessionId === cleanId) ? prev.map((s) => (s.sessionId === cleanId ? canonical : s)) : [canonical, ...prev],
-              ));
-            }
-            if (processor.getState().mutatedStateTools) void refreshBootstrap();
-          }
+          await settleReattachedRunSession({
+            connectionMode, sessionId: cleanId, myEpoch, runEpochRef, deletedSessionIdsRef,
+            mutatedStateTools: processor.getState().mutatedStateTools, setSessions, refreshBootstrap,
+          });
         }
       } finally {
         resolveRunSettled();

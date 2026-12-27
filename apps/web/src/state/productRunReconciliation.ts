@@ -158,3 +158,30 @@ export async function settlePostRunSession(params: {
     }
   }
 }
+
+export async function settleReattachedRunSession(params: {
+  connectionMode: ConnectionRuntimeMode;
+  sessionId: string;
+  myEpoch: number;
+  runEpochRef: MutableRefObject<number>;
+  deletedSessionIdsRef: MutableRefObject<Set<string>>;
+  mutatedStateTools: boolean;
+  setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  refreshBootstrap: () => Promise<unknown>;
+}): Promise<void> {
+  const {
+    connectionMode, sessionId, myEpoch, runEpochRef, deletedSessionIdsRef,
+    mutatedStateTools, setSessions, refreshBootstrap,
+  } = params;
+  const canonical = await fetchProductSession(sessionId);
+  if (myEpoch !== runEpochRef.current) return;
+  if (!deletedSessionIdsRef.current.has(sessionId) && canonical && canonical.entries.length > 0) {
+    if (connectionMode === 'android-standalone') syncAndroidSessionOverlay(canonical);
+    setSessions((prev) => sortSessionsList(
+      prev.some((s) => s.sessionId === sessionId)
+        ? prev.map((s) => (s.sessionId === sessionId ? canonical : s))
+        : [canonical, ...prev],
+    ));
+  }
+  if (mutatedStateTools) void refreshBootstrap();
+}
