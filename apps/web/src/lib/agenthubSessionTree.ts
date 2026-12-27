@@ -21,6 +21,7 @@ import {
   isOpaqueWorkspaceId,
   normalizeReadableWorkspacePath,
 } from './agenthubWorkspaceFormat';
+import { mergeSubagentLists } from './agenthubSubagentHelpers';
 import {
   nestSubagentSidebarItems,
   sidebarItemMatchesQuery,
@@ -528,7 +529,7 @@ export function enrichSessionsWithRunners(
       desktopActive: resolvedDesktopActive,
       desktopSessionId: livePreview || codexPreview ? pid : undefined,
       parentProviderSessionId: sess.parentProviderSessionId ?? cand?.parentProviderSessionId,
-      subagents: sess.subagents ?? cand?.subagents,
+      subagents: mergeSubagentLists(sess.runnerId, resolvedAgent, sess.subagents, cand?.subagents),
       hasExplicitTitle: Boolean(named),
     };
   });
