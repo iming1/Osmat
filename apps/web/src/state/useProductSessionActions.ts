@@ -9,6 +9,7 @@ import { firstPromptTitle } from '../lib/codexTranscript';
 import {
   deliverSessionExport,
   formatLocalSessionExport,
+  getSessionExportFailureToast,
   resolveFullLocalSession,
   type SessionExportAction,
 } from '../lib/sessionExport';
@@ -268,7 +269,11 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
       pushToast(delivered.ok ? m.toastSessionCopiedMarkdown : m.toastSessionCopyFailed);
       return;
     }
-    if (delivered.ok && delivered.filename) pushToast(m.toastSessionExported(delivered.filename));
+    if (!delivered.ok) {
+      pushToast(getSessionExportFailureToast(action));
+      return;
+    }
+    if (delivered.filename) pushToast(m.toastSessionExported(delivered.filename));
   }, [gatewayScopeSeqRef, sessionsRef, pushToast]);
 
   const applySessionPatch = useCallback(

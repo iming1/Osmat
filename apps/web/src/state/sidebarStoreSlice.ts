@@ -8,6 +8,7 @@
 import { useMemo, useRef } from 'react';
 import type { PersistentChatSession } from '@osmat/protocol';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from '../lib/agenthubRemoteClient';
+import type { SessionExportAction } from '../lib/sessionExport';
 import type { AgentHubGatewayPhase } from './agentHubFsm';
 import type { ActiveRemoteTarget, AgentHubGlobalStore, GlobalRemoteApproval, GlobalRemoteQuestion } from './useAgentHubStore';
 import type { ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval, SessionFilterKind } from '../types/product';
@@ -46,7 +47,7 @@ export interface SidebarProductSlice {
   renameSession: (id: string, title: string) => Promise<void>;
   togglePinSession: (id: string) => Promise<void>;
   exportSessionMarkdown: (sessionId: string) => Promise<void>;
-  exportSession: (sessionId: string, action: 'markdown' | 'json' | 'copy-markdown') => Promise<void>;
+  exportSession: (sessionId: string, action: SessionExportAction) => Promise<void>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   refreshBootstrap: OsmatProductStore['refreshBootstrap'];
   jumpToSessionEntry: (sessionId: string, entryId?: string, query?: string) => Promise<void>;
@@ -165,7 +166,7 @@ export function useSidebarStoreSlice(
         storeRef.current.togglePinSession ? storeRef.current.togglePinSession(id) : Promise.resolve(),
       exportSessionMarkdown: (sessionId: string) =>
         storeRef.current.exportSessionMarkdown ? storeRef.current.exportSessionMarkdown(sessionId) : Promise.resolve(),
-      exportSession: (sessionId: string, action: 'markdown' | 'json' | 'copy-markdown') =>
+      exportSession: (sessionId: string, action: SessionExportAction) =>
         storeRef.current.exportSession
           ? storeRef.current.exportSession(sessionId, action)
           : storeRef.current.exportSessionMarkdown

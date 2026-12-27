@@ -16,7 +16,10 @@ import {
   IconCopy,
   IconDownload,
   IconFileText,
+  IconGlobe,
+  IconImage,
   IconMoreHorizontal,
+  IconPrinter,
   IconRestore,
 } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
@@ -123,6 +126,42 @@ export function SessionExportMenu({
           >
             <IconCopy size={14} />
             <span>{t.copyAsMarkdown}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="session-menu-item"
+            onClick={(event) => {
+              event?.stopPropagation?.();
+              handleSelect('html');
+            }}
+          >
+            <IconGlobe size={14} />
+            <span>{t.exportHtml}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="session-menu-item"
+            onClick={(event) => {
+              event?.stopPropagation?.();
+              handleSelect('print');
+            }}
+          >
+            <IconPrinter size={14} />
+            <span>{t.exportPrintPdf}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="session-menu-item"
+            onClick={(event) => {
+              event?.stopPropagation?.();
+              handleSelect('png');
+            }}
+          >
+            <IconImage size={14} />
+            <span>{t.exportPng}</span>
           </button>
         </div>
       ) : null}
@@ -243,6 +282,45 @@ export function RemoteSessionRowMenu({
           >
             <IconCopy size={14} />
             <span>{t.copyAsMarkdown}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="session-menu-item"
+            onClick={(event) => {
+              event?.stopPropagation?.();
+              closeAndRestoreFocus();
+              void onExport('html');
+            }}
+          >
+            <IconGlobe size={14} />
+            <span>{t.exportHtml}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="session-menu-item"
+            onClick={(event) => {
+              event?.stopPropagation?.();
+              closeAndRestoreFocus();
+              void onExport('print');
+            }}
+          >
+            <IconPrinter size={14} />
+            <span>{t.exportPrintPdf}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="session-menu-item"
+            onClick={(event) => {
+              event?.stopPropagation?.();
+              closeAndRestoreFocus();
+              void onExport('png');
+            }}
+          >
+            <IconImage size={14} />
+            <span>{t.exportPng}</span>
           </button>
           <button
             type="button"

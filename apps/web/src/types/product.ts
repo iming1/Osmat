@@ -10,6 +10,7 @@ import type {
   TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
+import type { SessionExportAction } from '../lib/sessionExport';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
 import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/modelProviderProfiles';
 
@@ -250,7 +251,7 @@ export interface OsmatProductStore {
   clearSearchJumpTarget?: () => void;
   jumpToSessionEntry?: (sessionId: string, entryId?: string, query?: string) => Promise<void>;
   exportSessionMarkdown: (sessionId: string) => Promise<void>;
-  exportSession?: (sessionId: string, action: 'markdown' | 'json' | 'copy-markdown') => Promise<void>;
+  exportSession?: (sessionId: string, action: SessionExportAction) => Promise<void>;
 
   // Composer, Tiering, Streaming, Steer & Quotes
   selectedModelId: string;

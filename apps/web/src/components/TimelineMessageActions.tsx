@@ -8,6 +8,8 @@ import { createPortal } from 'react-dom';
 import type { TodoChecklistItem } from '@osmat/protocol';
 import { useI18n, type OsmatLocale } from '../i18n/messages';
 import { normalizePlanStepStatus, type LiveToolSnapshot, type PlanStepEntry } from '../lib/liveTurnProgress';
+import { buildExportFilename, deliverSessionExport, type SessionExportSource } from '../lib/sessionExport';
+import { buildSingleTurnExportDocument } from '../lib/sessionVisualExport';
 import { useStreamingDeltaForSession } from '../state/ephemeralStores';
 import type { BranchSiblingInfo } from '../state/productSessionTree';
 import type { ActiveStreamingRun } from '../types/product';
@@ -32,6 +34,8 @@ import {
   IconCopy,
   IconCpu,
   IconEdit,
+  IconGlobe,
+  IconImage,
   IconMoreHorizontal,
   IconQuote,
   IconRefresh,
@@ -79,7 +83,7 @@ export interface RetryModelOption {
 }
 
 export function MessageMoreMenu({
-  isEn, align, buttonClass, timestamp, timestampLabel, modelLabel, quote, quoteLabel, edit, editDisabled, branch, branchDisabled, branchLabel, restore, restoreDisabled, restoreLabel, retry, retryDisabled, retryModels, onRetryWithModel, children,
+  isEn, align, buttonClass, timestamp, timestampLabel, modelLabel, quote, quoteLabel, edit, editDisabled, branch, branchDisabled, branchLabel, restore, restoreDisabled, restoreLabel, retry, retryDisabled, retryModels, onRetryWithModel, exportPng, exportHtml, exportPngLabel, exportHtmlLabel, children,
 }: {
   isEn: boolean; align: 'start' | 'end'; buttonClass: string; timestamp?: string | number; timestampLabel?: string; modelLabel?: string;
   quote?: () => void; quoteLabel?: string;
@@ -89,6 +93,10 @@ export function MessageMoreMenu({
   retry?: () => void; retryDisabled?: boolean;
   retryModels?: ReadonlyArray<RetryModelOption>;
   onRetryWithModel?: (modelId: string) => void;
+  exportPng?: () => void;
+  exportHtml?: () => void;
+  exportPngLabel?: string;
+  exportHtmlLabel?: string;
   children?: ReactNode;
 }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
@@ -178,6 +186,16 @@ export function MessageMoreMenu({
               <IconRefresh size={13} /><span>{isEn ? 'Retry' : '重试'}</span>
             </button>
           ) : null}
+          {exportPng ? (
+            <button type="button" className="msg-more-item" onClick={() => { setAnchor(null); exportPng(); }}>
+              <IconImage size={13} /><span>{exportPngLabel ?? (isEn ? 'Export message as PNG' : '导出此条 PNG')}</span>
+            </button>
+          ) : null}
+          {exportHtml ? (
+            <button type="button" className="msg-more-item" onClick={() => { setAnchor(null); exportHtml(); }}>
+              <IconGlobe size={13} /><span>{exportHtmlLabel ?? (isEn ? 'Export message as HTML' : '导出此条 HTML')}</span>
+            </button>
+          ) : null}
           {canRetryWithModel && retryModels && onRetryWithModel ? (
             <>
               <button
@@ -247,6 +265,9 @@ interface MessageActionRowProps {
   retryDisabled?: boolean;
   isEn?: boolean;
   copyAriaLabel?: string;
+  exportSource?: SessionExportSource;
+  thinking?: string;
+  onExportMessage?: (format: 'png' | 'html') => void | Promise<void>;
 }
 
 function sameRenderedBranchInfo(a?: BranchSiblingInfo | null, b?: BranchSiblingInfo | null): boolean {
@@ -279,6 +300,9 @@ function areMessageActionRowPropsEqual(prev: MessageActionRowProps, next: Messag
     prev.retryDisabled === next.retryDisabled &&
     prev.isEn === next.isEn &&
     prev.copyAriaLabel === next.copyAriaLabel &&
+    prev.exportSource === next.exportSource &&
+    prev.thinking === next.thinking &&
+    prev.onExportMessage === next.onExportMessage &&
     sameRenderedBranchInfo(prev.branchSiblingInfo, next.branchSiblingInfo)
   );
 }
@@ -322,13 +346,15 @@ export const MessageActionRow = memo(function MessageActionRow({
   content, quoteLabel, entryId, onQuote, onBranchEntry, onRestoreEntry,
   onSendToDovet: _onSendToDovet, onRegenerate, onEditResend, onRetry, onRetryEntry, retryModels, onRetryWithModel,
   branchSiblingInfo, onSwitchBranch, align = 'start', timestamp, timestampLabel, modelLabel, retryDisabled = false, compact = false,
-  isEn: isEnProp, copyAriaLabel,
+  isEn: isEnProp, copyAriaLabel, exportSource = 'local', thinking, onExportMessage,
 }: MessageActionRowProps) {
   const { locale, t } = useI18n();
   const isEn = isEnProp ?? (locale === 'en');
   const copyBtnText = isEnProp === undefined ? t.copyBtn : (isEn ? 'Copy' : '复制');
   const copiedBtnText = isEnProp === undefined ? t.copiedBtn : (isEn ? 'Copied' : '已复制');
   const branchBtnText = isEnProp === undefined ? t.branchBtn : (isEn ? 'Branch here' : '从此处分支');
+  const exportPngText = isEnProp === undefined ? t.exportMessagePng : (isEn ? 'Export message as PNG' : '导出此条 PNG');
+  const exportHtmlText = isEnProp === undefined ? t.exportMessageHtml : (isEn ? 'Export message as HTML' : '导出此条 HTML');
   const [copied, setCopied] = useState(false);
   const copyCtrlRef = useRef<ReturnType<typeof createCopyFeedbackController> | null>(null);
   useEffect(() => {
@@ -380,9 +406,46 @@ export const MessageActionRow = memo(function MessageActionRow({
     if (!onRetryWithModel) return undefined;
     return (modelId: string) => onRetryWithModel(entryId, modelId);
   }, [onRetryWithModel, entryId]);
+  const triggerSingleTurnExport = useMemo(() => {
+    if (!hasContent) return undefined;
+    return (format: 'png' | 'html') => {
+      if (onExportMessage) {
+        void onExportMessage(format);
+        return;
+      }
+      const prefix = exportSource === 'remote' ? 'agenthub' : 'osmat';
+      const doc = buildSingleTurnExportDocument({
+        entryId,
+        role: align === 'end' ? 'user' : 'assistant',
+        content,
+        thinking,
+        modelLabel,
+        timestamp,
+        source: exportSource,
+        title: quoteLabel,
+      });
+      void deliverSessionExport(format, {
+        markdown: content,
+        json: '',
+        mdFilename: buildExportFilename(prefix, quoteLabel, entryId, 'md'),
+        jsonFilename: buildExportFilename(prefix, quoteLabel, entryId, 'json'),
+        htmlFilename: buildExportFilename(prefix, quoteLabel, entryId, 'html'),
+        pngFilename: buildExportFilename(prefix, quoteLabel, entryId, 'png'),
+        document: doc,
+      });
+    };
+  }, [hasContent, onExportMessage, exportSource, entryId, align, content, thinking, modelLabel, timestamp, quoteLabel]);
+  const exportPngHandler = useMemo(
+    () => (triggerSingleTurnExport ? () => triggerSingleTurnExport('png') : undefined),
+    [triggerSingleTurnExport],
+  );
+  const exportHtmlHandler = useMemo(
+    () => (triggerSingleTurnExport ? () => triggerSingleTurnExport('html') : undefined),
+    [triggerSingleTurnExport],
+  );
   const hasMeta = Boolean(timestampLabel || timestamp || modelLabel);
   const showMoreMenu = Boolean(
-    retryHandler || (retryWithModelHandler && retryModels && retryModels.length >= 2) || branchHandler || restoreHandler || (compact && editHandler) || hasMeta || compact,
+    retryHandler || (retryWithModelHandler && retryModels && retryModels.length >= 2) || branchHandler || restoreHandler || (compact && editHandler) || exportPngHandler || exportHtmlHandler || hasMeta || compact,
   );
   const actions = (
     <>
@@ -500,6 +563,10 @@ export const MessageActionRow = memo(function MessageActionRow({
           retryDisabled={retryDisabled}
           retryModels={retryModels}
           onRetryWithModel={retryWithModelHandler}
+          exportPng={exportPngHandler}
+          exportHtml={exportHtmlHandler}
+          exportPngLabel={exportPngText}
+          exportHtmlLabel={exportHtmlText}
         >
           {compact && actions}
         </MessageMoreMenu>
