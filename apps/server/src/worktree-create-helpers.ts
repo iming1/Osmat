@@ -42,21 +42,51 @@ function isStaleWorktreeAddError(output: string): boolean {
   return STALE_WORKTREE_ADD_ERROR_RE.test(output);
 }
 
+export interface AddWorktreeBranchResult extends GitExecResult {
+  createdBranchCommit?: string;
+}
+
+async function resolveGitRefCommit(mainRepoPath: string, ref: string): Promise<string | null> {
+  const res = await execGit(mainRepoPath, ['rev-parse', '--verify', '--quiet', ref]);
+  if (!res.ok) return null;
+  const sha = res.stdout.trim();
+  return sha || null;
+}
+
+async function deleteCreatedBranchIfUnchanged(
+  mainRepoPath: string,
+  branchName: string,
+  expectedCommit: string | null | undefined,
+): Promise<void> {
+  if (!branchName.startsWith('osmat/slot/') || !expectedCommit) return;
+  const currentCommit = await resolveGitRefCommit(mainRepoPath, `refs/heads/${branchName}`);
+  if (currentCommit !== expectedCommit) return;
+  await execGit(mainRepoPath, ['branch', '-D', branchName]);
+}
+
 export async function addWorktreeBranchWithPruneRetry(
   mainRepoPath: string,
   branchName: string,
   worktreePath: string,
   baseBranch: string,
-): Promise<GitExecResult> {
+): Promise<AddWorktreeBranchResult> {
+  const preExistingCommit = await resolveGitRefCommit(mainRepoPath, `refs/heads/${branchName}`);
+  const expectedBaseCommit = await resolveGitRefCommit(mainRepoPath, `${baseBranch}^{commit}`);
   const addArgs = ['worktree', 'add', '-b', branchName, worktreePath, baseBranch];
   const first = await execGit(mainRepoPath, addArgs);
-  if (first.ok) return first;
+  if (first.ok) {
+    return expectedBaseCommit ? { ...first, createdBranchCommit: expectedBaseCommit } : first;
+  }
   if (!isStaleWorktreeAddError(`${first.stderr}\n${first.stdout}`)) return first;
   await execGit(mainRepoPath, ['worktree', 'prune']);
-  if (branchName.startsWith('osmat/slot/')) {
-    await execGit(mainRepoPath, ['branch', '-D', branchName]);
+  if (!preExistingCommit) {
+    await deleteCreatedBranchIfUnchanged(mainRepoPath, branchName, expectedBaseCommit);
   }
-  return execGit(mainRepoPath, addArgs);
+  const retried = await execGit(mainRepoPath, addArgs);
+  if (retried.ok && expectedBaseCommit) {
+    return { ...retried, createdBranchCommit: expectedBaseCommit };
+  }
+  return retried;
 }
 
 export async function rollbackCreatedWorktree(opts: {
@@ -64,6 +94,7 @@ export async function rollbackCreatedWorktree(opts: {
   worktreesRoot: string;
   worktreePath: string;
   branchName: string;
+  expectedBranchCommit?: string;
 }): Promise<void> {
   try {
     await removeWorktreeDirectory(opts.mainRepoPath, opts.worktreesRoot, opts.worktreePath);
@@ -73,11 +104,9 @@ export async function rollbackCreatedWorktree(opts: {
     try {
       await execGit(opts.mainRepoPath, ['worktree', 'prune']);
     } catch { /* best effort prune */ }
-    if (opts.branchName.startsWith('osmat/slot/')) {
-      try {
-        await execGit(opts.mainRepoPath, ['branch', '-D', opts.branchName]);
-      } catch { /* best effort branch cleanup */ }
-    }
+    try {
+      await deleteCreatedBranchIfUnchanged(opts.mainRepoPath, opts.branchName, opts.expectedBranchCommit);
+    } catch { /* best effort branch cleanup */ }
   }
 }
 

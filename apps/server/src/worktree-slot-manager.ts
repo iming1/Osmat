@@ -280,6 +280,7 @@ export class WorktreeSlotManager {
           worktreesRoot: this.worktreesRoot,
           worktreePath: target.worktreePath,
           branchName: target.branchName,
+          expectedBranchCommit: addRes.createdBranchCommit,
         });
         throw err;
       }

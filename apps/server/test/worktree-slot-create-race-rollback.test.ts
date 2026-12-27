@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RepoArbiter, resolveCanonicalRepoIdentity } from '../src/repo-arbiter.js';
-import { addWorktreeBranchWithPruneRetry } from '../src/worktree-create-helpers.js';
+import {
+  addWorktreeBranchWithPruneRetry,
+  rollbackCreatedWorktree,
+} from '../src/worktree-create-helpers.js';
 import { WorktreeSlotManager } from '../src/worktree-slot-manager.js';
 
 const tempDirs: string[] = [];
@@ -153,5 +156,114 @@ describe('WorktreeSlotManager.createSlot serialization, prune-retry, and rollbac
     expect(existsSync(okRes.slot!.worktreePath)).toBe(true);
     expect(mgr.getSlot(okRes.slot!.slotId)?.status).toBe('active');
     expect(arbiter.getLease('run-after-rb')).toBeTruthy();
+  });
+
+  it('keeps git check-ignore filtering inside the per-repo queue so unignored .env is never copied during concurrent createSlot', async () => {
+    const repo = initGitRepo();
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    writeFileSync(join(repo, '.gitignore'), '.env.local\n', 'utf8');
+    git(['add', '.gitignore']);
+    git(['commit', '-m', 'chore: ignore only .env.local']);
+    writeFileSync(join(repo, '.env'), 'UNIGNORED_SECRET=must-not-copy\n', 'utf8');
+    writeFileSync(join(repo, '.env.local'), 'IGNORED_LOCAL=ok-to-copy\n', 'utf8');
+
+    const arbiter = new RepoArbiter();
+    const worktreesRoot = makeTempDir('osmat-slot-env-filter-wt-');
+    const mgr = new WorktreeSlotManager({ arbiter, worktreesRoot });
+    closables.push(arbiter, mgr);
+
+    const results = await Promise.all(
+      Array.from({ length: 3 }, (_, i) =>
+        mgr.createSlot({ repoPath: repo, taskTitle: `Env Filter ${i + 1}`, ownerRunId: `run-env-${i + 1}` }),
+      ),
+    );
+
+    expect(results.every((r) => r.ok && r.slot)).toBe(true);
+    for (const { slot } of results) {
+      expect(slot!.copiedIncludes).toEqual(['.env.local']);
+      expect(existsSync(join(slot!.worktreePath, '.env.local'))).toBe(true);
+      expect(existsSync(join(slot!.worktreePath, '.env'))).toBe(false);
+    }
+  });
+
+  it('preserves a pre-existing same-name osmat/slot/* branch even when stale worktree metadata triggers prune-retry', async () => {
+    const repo = initGitRepo();
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    const wtRoot = makeTempDir('osmat-slot-existing-branch-');
+    const existingBranch = 'osmat/slot/existing-keep';
+
+    // Create a pre-existing osmat/slot/* branch with its own unique commit
+    const existingWt = join(wtRoot, 'slot_existing_setup');
+    git(['worktree', 'add', '-b', existingBranch, existingWt, 'HEAD']);
+    writeFileSync(join(existingWt, 'src', 'keep.ts'), 'export const keep = true;\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: existingWt, windowsHide: true, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-m', 'feat: pre-existing slot work'], {
+      cwd: existingWt,
+      windowsHide: true,
+      stdio: 'pipe',
+    });
+    const preservedSha = git(['rev-parse', `refs/heads/${existingBranch}`]).trim();
+    git(['worktree', 'remove', '--force', existingWt]);
+
+    // Leave stale prunable worktree metadata at the target path so addWorktreeBranchWithPruneRetry enters the prune-retry path
+    const stalePath = join(wtRoot, 'slot_stale_collision');
+    git(['worktree', 'add', '-b', 'osmat/slot/stale-holder', stalePath, 'HEAD']);
+    rmSync(stalePath, { recursive: true, force: true });
+    expect(git(['worktree', 'list', '--porcelain'])).toContain('prunable');
+
+    const res = await addWorktreeBranchWithPruneRetry(repo, existingBranch, stalePath, 'HEAD');
+    expect(res.ok).toBe(false);
+    expect(git(['rev-parse', '--verify', `refs/heads/${existingBranch}`]).trim()).toBe(preservedSha);
+  });
+
+  it('rollbackCreatedWorktree only deletes the branch when it still points to expectedBranchCommit', async () => {
+    const repo = initGitRepo();
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    const wtRoot = makeTempDir('osmat-slot-rb-commit-guard-');
+
+    // 1. Unchanged branch created by this call -> deleted by rollback
+    const unchangedPath = join(wtRoot, 'slot_unchanged');
+    const unchangedBranch = 'osmat/slot/rb-unchanged';
+    const addedUnchanged = await addWorktreeBranchWithPruneRetry(repo, unchangedBranch, unchangedPath, 'HEAD');
+    expect(addedUnchanged.ok).toBe(true);
+    expect(addedUnchanged.createdBranchCommit).toBeTruthy();
+
+    await rollbackCreatedWorktree({
+      mainRepoPath: repo,
+      worktreesRoot: wtRoot,
+      worktreePath: unchangedPath,
+      branchName: unchangedBranch,
+      expectedBranchCommit: addedUnchanged.createdBranchCommit,
+    });
+    expect(existsSync(unchangedPath)).toBe(false);
+    expect(git(['branch', '--list', unchangedBranch]).trim()).toBe('');
+
+    // 2. Branch with a new commit (moved beyond expectedBranchCommit) -> preserved by rollback
+    const movedPath = join(wtRoot, 'slot_moved');
+    const movedBranch = 'osmat/slot/rb-moved';
+    const addedMoved = await addWorktreeBranchWithPruneRetry(repo, movedBranch, movedPath, 'HEAD');
+    expect(addedMoved.ok).toBe(true);
+    writeFileSync(join(movedPath, 'src', 'moved.ts'), 'export const moved = 1;\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: movedPath, windowsHide: true, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-m', 'feat: move branch tip'], {
+      cwd: movedPath,
+      windowsHide: true,
+      stdio: 'pipe',
+    });
+    const movedSha = git(['rev-parse', `refs/heads/${movedBranch}`]).trim();
+    expect(movedSha).not.toBe(addedMoved.createdBranchCommit);
+
+    await rollbackCreatedWorktree({
+      mainRepoPath: repo,
+      worktreesRoot: wtRoot,
+      worktreePath: movedPath,
+      branchName: movedBranch,
+      expectedBranchCommit: addedMoved.createdBranchCommit,
+    });
+    expect(existsSync(movedPath)).toBe(false);
+    expect(git(['rev-parse', '--verify', `refs/heads/${movedBranch}`]).trim()).toBe(movedSha);
   });
 });
