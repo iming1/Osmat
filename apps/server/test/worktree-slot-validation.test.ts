@@ -345,9 +345,12 @@ describe('WorktreeSlotManager merge persistence and contained rmSync fallback', 
     expect(mgr.listSlots(repoKey, false)).toEqual([]);
     expect(arbiter.getLease('run-locked')).toBeNull();
 
-    // Retry of mergeSlot must fail fast with ALREADY_MERGED
+    // Retry of mergeSlot with cleanupAfterMerge=false fails fast with ALREADY_MERGED,
+    // while default mergeSlot retries cleanup without duplicating the merge commit
+    const noCleanupRetry = await mgr.mergeSlot(slot.slotId, { cleanupAfterMerge: false });
+    expect(noCleanupRetry).toMatchObject({ ok: false, code: 'ALREADY_MERGED', cleanedUp: false });
     const secondMerge = await mgr.mergeSlot(slot.slotId);
-    expect(secondMerge).toMatchObject({ ok: false, code: 'ALREADY_MERGED', cleanedUp: false });
+    expect(secondMerge).toMatchObject({ ok: false, code: 'SLOT_CLEANUP_FAILED', cleanedUp: false });
 
     // Subsequent removeSlot once lock clears succeeds and clears lastError while keeping merged status
     failCleanup = false;
