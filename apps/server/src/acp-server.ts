@@ -44,11 +44,11 @@ import {
   resolveAcpSession,
   resolveWireSessionId,
 } from './acp-session-helpers.js';
-import { buildBgProcessToolsRuntime, stopAllBackgroundProcesses } from './bg-process-manager.js';
+import { BackgroundProcessManager, buildBgProcessToolsRuntime } from './bg-process-manager.js';
 import { bootstrapScopedAgentContext, type ScopedAgentContext } from './context-bootstrap.js';
 import { DesktopNativeBridge } from './desktop-bridge.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
-import { buildLocalMcpToolsRuntime, disposeLocalMcpPool } from './mcp-client.js';
+import { buildLocalMcpToolsRuntime, releaseMcpPoolOwner } from './mcp-client.js';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
@@ -128,6 +128,8 @@ export class OsmatAcpServer {
   private readonly dataDir?: string;
   private readonly sessionStore: AcpSessionStore | null;
   private readonly desktopBridge = new DesktopNativeBridge();
+  private readonly bgProcessManager = new BackgroundProcessManager();
+  private readonly mcpOwnerId = `acp:${randomUUID()}`;
   private readonly diyProfile: OsmatDiyProfile;
   private readonly apiBaseUrl: string;
   private readonly apiKey: string;
@@ -245,8 +247,8 @@ export class OsmatAcpServer {
     this.abortAllActiveRuns();
     const activeLocks = [...this.sessionLocks.values()];
     this.disposePromise = Promise.allSettled([
-      stopAllBackgroundProcesses(),
-      disposeLocalMcpPool(),
+      this.bgProcessManager.stopAll(),
+      releaseMcpPoolOwner(this.mcpOwnerId),
       ...activeLocks,
     ]).then(() => {
       this.sessionStore?.close();
@@ -613,10 +615,14 @@ export class OsmatAcpServer {
         buildLocalMcpToolsRuntime({
           osmatHomeDir: session.context.osmatHomeDir,
           workspaceRoot: prep.effectiveRoot,
+          ownerId: this.mcpOwnerId,
           signal: abort.signal,
         }),
         buildBgProcessToolsRuntime({
-          workspaceRoot: prep.effectiveRoot, shellError: prep.shellError, readonly: prep.mode === 'readonly',
+          workspaceRoot: prep.effectiveRoot,
+          manager: this.bgProcessManager,
+          shellError: prep.shellError,
+          readonly: prep.mode === 'readonly',
         }),
       ]);
       const loopRes = await runAdaptiveAgentLoop({
