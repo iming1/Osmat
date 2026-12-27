@@ -240,24 +240,39 @@ internal class RemoteWorkMonitor(
         if (changed) sync()
     }
 
-    fun cancelApprovalFromPush(approvalId: String, sessionKey: String? = null) {
+    fun cancelApprovalFromPush(approvalId: String, sessionKey: String? = null, turnId: String = "") {
         val cleanId = approvalId.trim()
         if (cleanId.isEmpty()) return
         val cleanSession = sessionKey?.trim().orEmpty()
+        val cleanTurn = turnId.trim()
+        val matching = watching.entries.toList().filter { (_, work) ->
+            (cleanSession.isEmpty() || work.matchesSessionKey(cleanSession)) &&
+                work.matchesTurn(cleanTurn) &&
+                work.approval?.id?.trim() == cleanId
+        }
+        if (matching.isEmpty()) return
+        if (cleanSession.isEmpty() && matching.size > 1) {
+            refreshAuthoritativeState()
+            return
+        }
         var changed = false
-        for ((key, work) in watching.entries.toList()) {
-            if (cleanSession.isNotEmpty() && !work.matchesSessionKey(cleanSession)) continue
-            if (work.approval?.id == cleanId) {
-                val updated = work.copy(
-                    approval = null,
-                    state = if (work.state == "waiting") "running" else work.state,
-                )
-                watching[key] = updated
-                retractClearedInterventions(work, updated)
-                changed = true
+        for ((key, work) in matching) {
+            val updated = work.copy(
+                approval = null,
+                state = if (work.state == "waiting") "running" else work.state,
+            )
+            watching[key] = updated
+            retractClearedInterventions(work, updated)
+            changed = true
+        }
+        if (changed) {
+            if (background && client != null && networkAvailable) {
+                refreshAuthoritativeState()
+            } else {
+                sync()
+                refreshAuthoritativeState()
             }
         }
-        if (changed) sync()
     }
 
     fun cancelQuestionFromPush(questionId: String, sessionKey: String?, turnId: String = "") {
@@ -351,6 +366,7 @@ internal class RemoteWorkMonitor(
             if (latest.overlayId != work.overlayId || !latest.matchesTurn(work.turnId)) continue
             if (shouldSkipInFlightPollUpdate(requested[work.key], latest, work)) continue
             val next = if (latest === requested[work.key]) work else latest.copy(
+                turnId = latest.turnId.ifBlank { work.turnId },
                 state = work.state,
                 approval = work.approval,
                 questionId = work.questionId,
@@ -366,13 +382,18 @@ internal class RemoteWorkMonitor(
         }
     }
 
+    private fun approvalNotificationKey(work: RemoteWork, approvalId: String): String =
+        "${work.key}:${work.turnId.trim()}:${approvalId.trim()}"
+
     private fun notifyApprovalIfNeeded(work: RemoteWork) {
         if (!work.waiting) return
         val approval = work.approval ?: return
         val approvalId = approval.id.trim()
-        if (approvalId.isEmpty() || approvalId in notifiedApprovalIds) return
+        if (approvalId.isEmpty()) return
+        val dedupKey = approvalNotificationKey(work, approvalId)
+        if (dedupKey in notifiedApprovalIds) return
         if (onApproval(work, approval)) {
-            notifiedApprovalIds.add(approvalId)
+            notifiedApprovalIds.add(dedupKey)
         }
     }
 
@@ -393,8 +414,26 @@ internal class RemoteWorkMonitor(
     private fun retractClearedInterventions(previous: RemoteWork, next: RemoteWork?) {
         val prevApprovalId = previous.approval?.id?.trim().orEmpty()
         val nextApprovalId = if (next?.waiting == true) next.approval?.id?.trim().orEmpty() else ""
-        if (previous.waiting && prevApprovalId.isNotEmpty() && prevApprovalId != nextApprovalId) {
-            onRetractNotification(AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId))
+        val sameApproval = prevApprovalId == nextApprovalId &&
+            (next == null || previous.turnId.trim() == next.turnId.trim())
+        if (previous.waiting && prevApprovalId.isNotEmpty() && !sameApproval) {
+            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, previous.turnId)
+            onRetractNotification(scopedId)
+            if (previous.turnId.isNotBlank()) {
+                val sessionOnlyId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key)
+                if (sessionOnlyId != scopedId && AgentHubFcmPayloadHandler.isActiveInterventionNotification(sessionOnlyId)) {
+                    onRetractNotification(sessionOnlyId)
+                }
+            }
+            val legacyId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId)
+            val otherHasSameApproval = watching.values.any { other ->
+                other.key != previous.key &&
+                    other.waiting &&
+                    other.approval?.id?.trim() == prevApprovalId
+            }
+            if (legacyId != scopedId && !otherHasSameApproval && AgentHubFcmPayloadHandler.isActiveInterventionNotification(legacyId)) {
+                onRetractNotification(legacyId)
+            }
         }
         val prevQuestionId = previous.questionId.trim()
         val nextQuestionId = if (next?.state == "waiting_input" && next.approval == null) next.questionId.trim() else ""

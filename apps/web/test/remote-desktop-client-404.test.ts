@@ -8,8 +8,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   describeDesktopError,
+  fetchLocalDesktopSystemStatus,
   fetchRemoteRunnerSystemStatus,
   fetchRunnerDesktopScreenInfo,
+  formatTelemetryError,
 } from '../src/lib/remoteDesktopClient';
 
 const originalFetch = globalThis.fetch;
@@ -181,6 +183,64 @@ describe('remoteDesktopClient HTTP 404 business vs unsupported classification', 
       expect(describeDesktopError('device_not_found')).toContain('目标工作站不存在或已解绑');
       expect(describeDesktopError('DEVICE_NOT_FOUND')).toContain('目标工作站不存在或已解绑');
       expect(describeDesktopError('runner_not_found')).toContain('目标工作站执行器不存在或已解绑');
+    });
+  });
+
+  describe('structured telemetry error metadata and formatTelemetryError', () => {
+    it('populates structured metadata for business 404, 501 unsupported, 503 http, and network failures', async () => {
+      mockJsonResponse({ ok: false, error: 'runner_not_found' }, 404);
+      const notFound = await fetchRemoteRunnerSystemStatus('ws-missing');
+      expect(notFound.unsupported).toBe(false);
+      expect(notFound.errorKind).toBe('business_not_found');
+      expect(notFound.httpStatus).toBe(404);
+      expect(notFound.errorCode).toBe('runner_not_found');
+      expect(notFound.serverMessage).toBeUndefined();
+      expect(formatTelemetryError(notFound, { isLocalHost: false, isEn: true })).toContain('runner was not found');
+      expect(formatTelemetryError(notFound, { isLocalHost: false, isEn: false })).toContain('目标工作站执行器不存在或已解绑');
+
+      mockJsonResponse({ ok: false, error: 'device_not_found', message: 'Device unbound by admin' }, 404);
+      const deviceNotFoundWithMsg = await fetchRemoteRunnerSystemStatus('ws-missing');
+      expect(deviceNotFoundWithMsg.errorKind).toBe('business_not_found');
+      expect(deviceNotFoundWithMsg.serverMessage).toBe('Device unbound by admin');
+      expect(formatTelemetryError(deviceNotFoundWithMsg, { isLocalHost: false, isEn: true })).toBe('Device unbound by admin');
+
+      mockJsonResponse({ ok: false, error: 'unsupported_insights_action' }, 501);
+      const unsupported = await fetchRemoteRunnerSystemStatus('ws-old');
+      expect(unsupported.unsupported).toBe(true);
+      expect(unsupported.errorKind).toBe('unsupported');
+      expect(unsupported.httpStatus).toBe(501);
+      expect(unsupported.errorCode).toBe('unsupported_insights_action');
+      expect(formatTelemetryError(unsupported, { isLocalHost: false, isEn: true })).toContain('does not report hardware telemetry');
+      expect(formatTelemetryError(unsupported, { isLocalHost: false, isEn: false })).toContain('暂未上报硬件遥测');
+
+      globalThis.fetch = (async () => new Response('', { status: 503 })) as typeof fetch;
+      const http503 = await fetchRemoteRunnerSystemStatus('ws-busy');
+      expect(http503.errorKind).toBe('http');
+      expect(http503.httpStatus).toBe(503);
+      expect(formatTelemetryError(http503, { isLocalHost: false, isEn: true })).toBe('Telemetry request failed (HTTP 503)');
+      expect(formatTelemetryError(http503, { isLocalHost: false, isEn: false })).toBe('查询失败 (HTTP 503)');
+      expect(formatTelemetryError(http503, { isLocalHost: false, isEn: true, online: false })).toContain('Workstation is offline');
+
+      globalThis.fetch = (async () => {
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch;
+      const netErr = await fetchRemoteRunnerSystemStatus('ws-net');
+      expect(netErr.errorKind).toBe('network');
+      expect(formatTelemetryError(netErr, { isLocalHost: false, isEn: true })).toContain('Network error');
+      expect(formatTelemetryError(netErr, { isLocalHost: false, isEn: false })).toContain('网络异常');
+      expect(formatTelemetryError(netErr, { isLocalHost: false, isEn: true, online: false })).toContain('Workstation is offline');
+
+      mockJsonResponse({ ok: false, message: 'Driver busy' }, 503);
+      const localWithMsg = await fetchLocalDesktopSystemStatus(false);
+      expect(localWithMsg.errorKind).toBe('http');
+      expect(localWithMsg.httpStatus).toBe(503);
+      expect(localWithMsg.serverMessage).toBe('Driver busy');
+      expect(formatTelemetryError(localWithMsg, { isLocalHost: true, isEn: true })).toBe('Driver busy');
+
+      globalThis.fetch = (async () => new Response('', { status: 503 })) as typeof fetch;
+      const localHttp = await fetchLocalDesktopSystemStatus(false);
+      expect(formatTelemetryError(localHttp, { isLocalHost: true, isEn: true })).toBe('Unable to read local host status (HTTP 503)');
+      expect(formatTelemetryError(localHttp, { isLocalHost: true, isEn: false })).toBe('无法读取本机状态 (HTTP 503)');
     });
   });
 });

@@ -471,12 +471,25 @@ function writeLatestManifestAtomic(deliverablesDir, manifest, expectedVersion, r
   return latestPath;
 }
 
+const WINDOWS_ZIP_REQUIRED_FILES = [
+  'osmat-desktop.exe', 'osmat-runner-native.exe', 'osmat-win-driver.exe', 'icon.ico',
+  'hub/osmat-hub.mjs', 'hub/osmat-control.mjs', 'hub/quickjs.wasm', 'hub/node.exe', 'hub/NODE-LICENSE.txt',
+  'runner/osmat-runner.exe', 'runner/AGENTHUB-LICENSE.txt',
+];
+const WINDOWS_ZIP_PLAYWRIGHT_DIR = 'hub/node_modules/playwright-core';
+
+function hasNonEmptyFile(dirPath) {
+  if (!existsSync(dirPath) || !statSync(dirPath).isDirectory()) return false;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = join(dirPath, entry.name);
+    if (entry.isFile() && statSync(fullPath).size > 0) return true;
+    if (entry.isDirectory() && hasNonEmptyFile(fullPath)) return true;
+  }
+  return false;
+}
+
 function createDefaultWindowsZip(rootDir, winDir, zipPath) {
-  const archiveFiles = [
-    'osmat-desktop.exe', 'osmat-runner-native.exe', 'osmat-win-driver.exe', 'icon.ico',
-    'hub/osmat-hub.mjs', 'hub/osmat-control.mjs', 'hub/quickjs.wasm', 'hub/node.exe', 'hub/NODE-LICENSE.txt',
-    'runner/osmat-runner.exe', 'runner/AGENTHUB-LICENSE.txt',
-  ].map(name => {
+  const archiveFiles = WINDOWS_ZIP_REQUIRED_FILES.map(name => {
     const path = join(winDir, 'target/release', name).replaceAll("'", "''");
     return `@('${path}','${name}')`;
   });
@@ -488,7 +501,7 @@ function createDefaultWindowsZip(rootDir, winDir, zipPath) {
     `$z = [System.IO.Compression.ZipFile]::Open('${zipPath.replaceAll("'", "''")}', [System.IO.Compression.ZipArchiveMode]::Create);`,
     'try {',
     `  @(${archiveFiles.join(',')}) | ForEach-Object { [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $_[0], $_[1], [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null }`,
-    "  Get-ChildItem -LiteralPath (Join-Path $release 'hub/node_modules/playwright-core') -File -Recurse | ForEach-Object {",
+    `  Get-ChildItem -LiteralPath (Join-Path $release '${WINDOWS_ZIP_PLAYWRIGHT_DIR}') -File -Recurse | ForEach-Object {`,
     "    $name = $_.FullName.Substring($release.Length + 1).Replace('\\', '/');",
     "    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $_.FullName, $name) | Out-Null",
     "  }",
@@ -511,6 +524,7 @@ export function archiveDeliverables(options = {}) {
     throw new Error(`Invalid package.json version "${version}". Expected X.Y.Z.`);
   }
   const winDir = join(rootDir, 'apps/desktop-win');
+  const releaseDir = join(winDir, 'target/release');
   const androidDir = join(rootDir, 'apps/android-edge');
   const deliverablesDir = options.deliverablesDir ?? resolve(rootDir, '../../Deliverables/osmat');
 
@@ -520,14 +534,26 @@ export function archiveDeliverables(options = {}) {
   ];
   const copied = [
     ...(isWindowsOnly ? [] : androidFiles.map(([, src, dstName]) => [src, dstName])),
-    [join(winDir, 'target/release/osmat-desktop.exe'), `Osmat-v${version}-${RELEASE_ASSET_SUFFIXES.windowsDesktopApp}`],
-    [join(winDir, 'target/release/osmat-win-driver.exe'), `Osmat-v${version}-${RELEASE_ASSET_SUFFIXES.windowsDriver}`],
+    [join(releaseDir, 'osmat-desktop.exe'), `Osmat-v${version}-${RELEASE_ASSET_SUFFIXES.windowsDesktopApp}`],
+    [join(releaseDir, 'osmat-win-driver.exe'), `Osmat-v${version}-${RELEASE_ASSET_SUFFIXES.windowsDriver}`],
   ];
 
-  // Validate embedded version freshness and required inputs BEFORE copying or deleting anything.
-  assertHubBundleVersion(join(winDir, 'target/release/hub/osmat-hub.mjs'), version);
-  assertWindowsExecutableVersion(join(winDir, 'target/release/osmat-desktop.exe'), version, { requirePeVersionInfo: true });
-  assertWindowsExecutableVersion(join(winDir, 'target/release/osmat-win-driver.exe'), version, { requirePeVersionInfo: false });
+  // Validate embedded version freshness and required inputs BEFORE creating dirs, copying, or deleting anything.
+  assertHubBundleVersion(join(releaseDir, 'hub/osmat-hub.mjs'), version);
+  assertHubBundleVersion(join(releaseDir, 'hub/osmat-control.mjs'), version);
+  assertWindowsExecutableVersion(join(releaseDir, 'osmat-desktop.exe'), version, { requirePeVersionInfo: true });
+  assertWindowsExecutableVersion(join(releaseDir, 'osmat-win-driver.exe'), version, { requirePeVersionInfo: false });
+  assertWindowsExecutableVersion(join(releaseDir, 'osmat-runner-native.exe'), version, { requirePeVersionInfo: false });
+  for (const rel of WINDOWS_ZIP_REQUIRED_FILES) {
+    const zipInputPath = join(releaseDir, rel);
+    if (!existsSync(zipInputPath) || !statSync(zipInputPath).isFile() || statSync(zipInputPath).size <= 0) {
+      throw new Error(`Missing Windows ZIP input: ${zipInputPath}`);
+    }
+  }
+  const playwrightDir = join(releaseDir, WINDOWS_ZIP_PLAYWRIGHT_DIR);
+  if (!hasNonEmptyFile(playwrightDir)) {
+    throw new Error(`Missing Windows ZIP input directory or files: ${playwrightDir}`);
+  }
   if (!isWindowsOnly) {
     for (const [, apkPath] of androidFiles) {
       assertApkVersion(apkPath, version);
@@ -541,15 +567,40 @@ export function archiveDeliverables(options = {}) {
     : {};
 
   mkdirSync(deliverablesDir, { recursive: true });
-  for (const [src, dstName] of copied) {
-    copyFileSync(src, join(deliverablesDir, dstName));
-  }
-
   const zipName = `Osmat-v${version}-${RELEASE_ASSET_SUFFIXES.windowsDesktop}`;
   const zipPath = join(deliverablesDir, zipName);
-  if (existsSync(zipPath)) rmSync(zipPath, { force: true });
   const zipBuilder = options.createWindowsZip ?? createDefaultWindowsZip;
-  zipBuilder(rootDir, winDir, zipPath);
+  const stageSuffix = `.${process.pid}.${Date.now()}.tmp`;
+  const zipTmpPath = join(deliverablesDir, `.${zipName}${stageSuffix}`);
+  const stagedCopies = copied.map(([src, dstName]) => ({
+    src,
+    dstName,
+    tmpPath: join(deliverablesDir, `.${dstName}${stageSuffix}`),
+    finalPath: join(deliverablesDir, dstName),
+  }));
+
+  try {
+    zipBuilder(rootDir, winDir, zipTmpPath);
+    if (!existsSync(zipTmpPath) || statSync(zipTmpPath).size <= 0) {
+      throw new Error(`Deliverable verification failed: ${zipName}`);
+    }
+    for (const item of stagedCopies) {
+      copyFileSync(item.src, item.tmpPath);
+      if (!existsSync(item.tmpPath) || statSync(item.tmpPath).size <= 0) {
+        throw new Error(`Deliverable verification failed: ${item.dstName}`);
+      }
+    }
+    renameSync(zipTmpPath, zipPath);
+    for (const item of stagedCopies) {
+      renameSync(item.tmpPath, item.finalPath);
+    }
+  } catch (err) {
+    rmSync(zipTmpPath, { force: true });
+    for (const item of stagedCopies) {
+      rmSync(item.tmpPath, { force: true });
+    }
+    throw err;
+  }
 
   const keepSet = new Set([...copied.map(([, n]) => n), zipName]);
   for (const name of keepSet) {

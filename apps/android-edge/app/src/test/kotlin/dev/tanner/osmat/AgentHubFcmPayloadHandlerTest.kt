@@ -75,6 +75,7 @@ class AgentHubFcmPayloadHandlerTest {
                 "event_id" to "appr:ap-42",
                 "runner_id" to "pc-win-1",
                 "hub_session_id" to "hub-99",
+                "turn_id" to "turn-42",
                 "approval_id" to "ap-42",
                 "title" to "等待审批放行",
                 "body" to "npm run build",
@@ -85,11 +86,18 @@ class AgentHubFcmPayloadHandlerTest {
         assertEquals("等待审批放行", postAction.title)
         assertEquals("npm run build", postAction.body)
         assertEquals(NotificationCompat.CATEGORY_MESSAGE, postAction.category)
+        assertEquals(
+            AgentHubFcmPayloadHandler.approvalNotificationId("ap-42", "ah:pc-win-1::hub-99", "turn-42"),
+            postAction.notifId,
+        )
 
-        // AgentHub cancel_approval carries no body — must emit Cancel with matching notifId
+        // AgentHub cancel_approval carries no body — must emit Cancel with matching scoped notifId
         val cancel = AgentHubFcmPayloadHandler.parsePayload(
             mapOf(
                 "type" to "cancel_approval",
+                "runner_id" to "pc-win-1",
+                "hub_session_id" to "hub-99",
+                "turn_id" to "turn-42",
                 "approval_id" to "ap-42",
             ),
         )
@@ -515,8 +523,8 @@ class AgentHubFcmPayloadHandlerTest {
         OsmatNotificationHelper.setTaskAlerts(ctx, enabled = true, replies = true, approvals = true)
         var deliveredCount = 0
 
-        // Simulate polled approval already emitted
-        assertFalse(AgentHubFcmPayloadHandler.duplicateApproval("ap-shared"))
+        // Simulate polled approval already emitted for same session
+        assertFalse(AgentHubFcmPayloadHandler.duplicateApproval("ap-shared", sessionKey = "ah:pc-1::hub-1"))
 
         // Subsequent FCM approval push with same approval_id is dropped without invoking deliverNotification
         assertFalse(
@@ -611,7 +619,7 @@ class AgentHubFcmPayloadHandlerTest {
             )
             assertEquals(1, soundCalls)
             assertEquals(0, deliveredCount)
-            assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-silent"))
+            assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-silent", sessionKey = "ah:pc-1::hub-1"))
 
             // Switching to background must not emit a duplicate banner for the already handled approval
             OsmatNotificationHelper.isForegroundVisible = false
