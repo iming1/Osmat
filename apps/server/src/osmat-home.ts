@@ -156,6 +156,11 @@ function formatConfigDiagnostic(d: OsmatConfigDiagnostic): string {
   return d.field ? `${d.field} (${d.code}): ${d.message}` : `${d.code}: ${d.message}`;
 }
 
+function replaceConfigDiagnostics(layout: OsmatHomeLayout, nextConfigDiagnostics: OsmatConfigDiagnostic[]): void {
+  const retained = layout.configDiagnostics.filter((d) => d.code.startsWith('MEMORY_'));
+  layout.configDiagnostics = [...retained, ...nextConfigDiagnostics];
+}
+
 export function readOsmatMemoryFileSafe(
   filePath: string,
   diagnostics?: OsmatConfigDiagnostic[],
@@ -233,10 +238,10 @@ export function validateConfigBaseUrl(
 }
 
 export function readOsmatConfigOverrides(layout: OsmatHomeLayout): Partial<ProductSettings> | null {
-  layout.configDiagnostics = [];
+  replaceConfigDiagnostics(layout, []);
   if (!existsSync(layout.configFile)) return null;
   const recordFatal = (diagnostic: OsmatConfigDiagnostic): null => {
-    layout.configDiagnostics = [diagnostic];
+    replaceConfigDiagnostics(layout, [diagnostic]);
     console.warn(`[osmat-home] config.json validation warning (${layout.configFile}): ${formatConfigDiagnostic(diagnostic)}`);
     return null;
   };
@@ -339,7 +344,7 @@ export function readOsmatConfigOverrides(layout: OsmatHomeLayout): Partial<Produ
     }
   }
 
-  layout.configDiagnostics = diagnostics;
+  replaceConfigDiagnostics(layout, diagnostics);
   if (diagnostics.length > 0) {
     console.warn(`[osmat-home] config.json validation warning (${layout.configFile}): ${diagnostics.map(formatConfigDiagnostic).join('; ')}`);
   }
@@ -367,7 +372,7 @@ export function syncOsmatConfigFile(layout: OsmatHomeLayout, settings: ProductSe
     updatedAt: new Date().toISOString(),
   };
   writeAtomicUtf8Sync(layout.configFile, `${JSON.stringify(payload, null, 2)}\n`, false);
-  layout.configDiagnostics = [];
+  replaceConfigDiagnostics(layout, []);
 }
 
 export function ensureOsmatHomeLayout(
@@ -437,22 +442,24 @@ export function sanitizeSkillSlug(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'custom-skill';
 }
 
+const FRONTMATTER_DELIMITER_RE = /^---[ \t]*$/;
+
 /** Lines with the indentation of the first one removed; what is still indented belongs to the key above it. */
-function frontmatterLines(frontmatter: string): string[] {
-  const indent = /^[ \t]*/.exec(frontmatter)![0];
-  return frontmatter.split('\n').map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line));
+function frontmatterLines(lines: string[]): string[] {
+  const indent = /^[ \t]*/.exec(lines[0] ?? '')![0];
+  return lines.map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line));
 }
 
 function parseSkillFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
   const lf = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const meta: Record<string, string> = {};
-  let body = lf.trim();
-  if (lf.startsWith('---\n')) {
-    const endIdx = lf.indexOf('\n---', 4);
-    if (endIdx !== -1) {
-      const fm = lf.slice(4, endIdx);
-      body = lf.slice(endIdx + 4).trim();
-      const lines = frontmatterLines(fm);
+  const allLines = lf.split('\n');
+  if (allLines.length >= 2 && FRONTMATTER_DELIMITER_RE.test(allLines[0]!)) {
+    const closeIdx = allLines.findIndex((line, i) => i > 0 && FRONTMATTER_DELIMITER_RE.test(line));
+    if (closeIdx !== -1) {
+      const fmLines = allLines.slice(1, closeIdx);
+      const body = allLines.slice(closeIdx + 1).join('\n').trim();
+      const lines = fmLines.length > 0 ? frontmatterLines(fmLines) : [];
       for (const [index, line] of lines.entries()) {
         if (/^\s/.test(line)) continue;
         const colon = line.indexOf(':');
@@ -466,9 +473,10 @@ function parseSkillFrontmatter(raw: string): { meta: Record<string, string>; bod
         }
         if (k && v) meta[k] = v;
       }
+      return { meta, body };
     }
   }
-  return { meta, body };
+  return { meta, body: lf.trim() };
 }
 
 export function extractFrontmatterSkillId(raw: string, fallbackId: string): string {
@@ -544,7 +552,7 @@ function collectDiskSkillCandidates(skillsDir: string): { rootReal: string; cand
       if (ent.isFile() && ent.name.toLowerCase().endsWith('.md') && ent.name.toLowerCase() !== 'readme.md') {
         const filePath = join(skillsDir, ent.name);
         if (isWithinSkillsRoot(rootReal, filePath)) {
-          candidates.push({ filePath, fallbackId: basename(ent.name, '.md'), isNested: false });
+          candidates.push({ filePath, fallbackId: ent.name.replace(/\.md$/i, ''), isNested: false });
         }
       } else if (ent.isDirectory()) {
         const nested = join(skillsDir, ent.name, 'SKILL.md');
@@ -590,7 +598,7 @@ async function collectDiskSkillCandidatesAsync(
       if (ent.isFile() && ent.name.toLowerCase().endsWith('.md') && ent.name.toLowerCase() !== 'readme.md') {
         const filePath = join(skillsDir, ent.name);
         if (await isWithinSkillsRootAsync(rootReal, filePath)) {
-          candidates.push({ filePath, fallbackId: basename(ent.name, '.md'), isNested: false });
+          candidates.push({ filePath, fallbackId: ent.name.replace(/\.md$/i, ''), isNested: false });
         }
       } else if (ent.isDirectory()) {
         const nested = join(skillsDir, ent.name, 'SKILL.md');
