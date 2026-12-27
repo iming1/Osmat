@@ -187,6 +187,7 @@ export function stripJsoncToCleanJson(rawJsonc: string): string {
 }
 
 function isHttpUrl(value: string): boolean {
+  if (ASCII_CONTROL_CHAR_RE.test(value)) return false;
   const trimmed = value.trim();
   if (!trimmed || /\s|[<>"'`]/.test(trimmed)) return false;
   try {
@@ -249,7 +250,7 @@ export function validateAndPruneDiyProfile(
       pruneLeaf(
         diagnostics,
         'selfHostedSiteUrl',
-        'Expected an http:// or https:// URL without embedded credentials.',
+        'Expected an http:// or https:// URL without embedded credentials or ASCII control characters.',
       );
     }
   }
@@ -274,13 +275,13 @@ export function validateAndPruneDiyProfile(
 
   if ('liveApiEndpoint' in record) {
     const val = record.liveApiEndpoint;
-    if (typeof val === 'string' && (val.trim() === '' || isHttpUrl(val))) {
+    if (typeof val === 'string' && !ASCII_CONTROL_CHAR_RE.test(val) && (val.trim() === '' || isHttpUrl(val))) {
       profile.liveApiEndpoint = val.trim();
     } else {
       pruneLeaf(
         diagnostics,
         'liveApiEndpoint',
-        'Expected empty string or valid http(s) endpoint without embedded credentials.',
+        'Expected empty string or valid http(s) endpoint without embedded credentials or ASCII control characters.',
       );
     }
   }

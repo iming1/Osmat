@@ -121,6 +121,7 @@ export function SidebarTabActionBar({
         <button
           type="button"
           className={`ah-sb-batch-toggle${batchMode ? ' active' : ''}`}
+          aria-pressed={batchMode}
           disabled={batchDeleting || (!canBatch && !batchMode)}
           title={isEn ? 'Batch move, archive, restore, or delete local sessions' : '批量分组、归档、恢复或删除本地会话'}
           onClick={onToggleBatchMode}

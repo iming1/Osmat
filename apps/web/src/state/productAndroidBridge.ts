@@ -4,11 +4,11 @@
  * `android-standalone` feature parity without affecting desktop `server-hub` or `browser-local` flows.
  * Author: Tanner
  */
-import { classifyModel, type RawModelMetadata } from '@osmat/plugins';
+import { parseDiscoveredModelsPayload } from '@osmat/plugins';
 import { isHarnessMode, isModelStrengthProfile, isReasoningEffort, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
   DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane, FileCheckpointRecord,
-  HarnessMode, ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus,
+  GatewayModelAdapter, HarnessMode, ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus,
   NativeTermuxLiveStatus, PersistentChatSession, ProductHostCapabilities, ResolvedHarnessMode,
   SessionEntryKind, SessionTreeEntry, SkillDocument, TerminalEngineKind, TerminalExecResult,
   TodoChecklistItem, TodoChecklistStatus, WireImageAttachment, WorkspaceDirectoryEntry,
@@ -645,22 +645,23 @@ export function truncateAndroidSessionOverlay(
   writeLocalJson(LS_PRODUCT_KEYS.androidOverlay, overlay);
 }
 
-export function parseAndroidProbedModels(data: Record<string, unknown> | null): ModelDescriptor[] {
-  const rawList = Array.isArray(data?.data)
-    ? (data.data as RawModelMetadata[])
-    : Array.isArray(data?.models)
-      ? (data.models as Array<RawModelMetadata & { displayName?: string; provider?: string }>)
-      : [];
-  return rawList
-    .filter((m) => m && typeof m.id === 'string' && m.id.trim())
-    .map((m) =>
-      classifyModel({
-        ...m,
-        id: m.id,
-        display_name: m.display_name ?? (m as { displayName?: string }).displayName,
-        owned_by: m.owned_by ?? (m as { provider?: string }).provider,
-      }),
-    );
+export interface AndroidProbedModelsParseOptions {
+  baseUrl?: string;
+  gatewayAdapter?: GatewayModelAdapter;
+}
+
+export function parseAndroidProbedModels(
+  data: Record<string, unknown> | null,
+  options?: AndroidProbedModelsParseOptions,
+): ModelDescriptor[] {
+  const endpoint =
+    typeof data?.endpoint === 'string' && data.endpoint.trim()
+      ? data.endpoint.trim()
+      : undefined;
+  return parseDiscoveredModelsPayload(data, {
+    baseUrl: options?.baseUrl || endpoint,
+    gatewayAdapter: options?.gatewayAdapter,
+  });
 }
 
 export function buildAndroidConfigUpdatePayload(

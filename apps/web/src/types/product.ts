@@ -21,6 +21,12 @@ export type SessionFilterKind = 'all' | 'pinned' | 'archived';
 export type ConnectionRuntimeMode = 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
 export type ProductEffortLevel = ReasoningEffort | '';
 
+export interface UseProductStoreOptions {
+  onOpenModelSettings?: () => void;
+  initialLocalSessionId?: string | null;
+  suggestedReplies?: boolean;
+}
+
 export type ShizukuControlAction =
   | 'request-permission' | 'open-app' | 'open-wireless-adb' | 'self-check'
   | 'arm' | 'disarm' | 'observe' | 'act' | 'launch';
@@ -66,6 +72,8 @@ export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelPro
   clearAgentHubToken?: boolean;
   clearAgentHubCookie?: boolean;
 };
+
+export type LastRunOutcome = 'completed' | 'aborted' | 'detached' | 'error';
 
 export interface ActiveStreamingRun {
   runId: string;
@@ -151,6 +159,7 @@ export interface BootstrapRefreshResult {
 
 export interface OsmatProductStore {
   promptSuggestion?: import('../lib/promptSuggestion').NativePromptSuggestion;
+  clearPromptSuggestion?: () => void;
   // Navigation & Chrome
   activePage: MainPageId;
   setActivePage: (page: MainPageId) => void;
@@ -268,6 +277,7 @@ export interface OsmatProductStore {
   clearImageAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   streamingRun: ActiveStreamingRun | null;
   lastRunAborted?: boolean;
+  lastRunOutcome?: LastRunOutcome;
   queuedPrompt: string | null;
   queuedPromptEntry?: ScopedQueuedPrompt | null;
   queuedPrompts?: QueuedFollowUpItem[];
