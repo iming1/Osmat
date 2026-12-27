@@ -157,7 +157,6 @@
 - 为 Windows 桌面窗口最大化状态轮询（`pollDesktopMaximized`）增加单调序列号守卫，丢弃晚于宿主事件、手动切换、更新轮询或卸载清理的过期轮询结果，避免标题栏最大化/还原按钮图标与 `aria-label` 回退错乱。
 - 修复 `control_status`（`apps/server/src/control-mcp.ts` 的 `probeDesktop`）在 `listWindows()` 因锁屏（`DESKTOP_LOCKED:`）、会话断开（`DESKTOP_DISCONNECTED:`）、会话状态未知（`DESKTOP_SESSION_UNKNOWN:`）或驱动缺失失败时丢弃具体错误并误报为通用 `unavailable` 的问题，保留结构化 `state` 与原样驱动错误提示，且不改变 `desktopSession()` 超时语义与隔离浏览器独立检测。
 - 修复远程会话偏好同步丢弃 `strict`（严格模式）权限设置的问题：在 `apps/web/src/lib/composerPermissions.ts` 基于 `COMPOSER_PERMISSIONS` 导出单一事实源校验函数 `isComposerPermission`，并替换 `apps/web/src/state/remoteSessionPreferences.ts`（`sanitizePatch`）与 `apps/web/src/lib/agenthubRemoteClient.ts`（`parseSharedComposer`）中的硬编码白名单，确保 `strict` 权限在本地缓存、网关快照与跨设备同步中完整保留并兼容旧网关省略或非法字段，补充回归单测 `apps/web/test/remote-strict-permission-sync.test.ts`。
-
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 - 修复旧版扁平会话（所有消息 `parentId` 为 `null`）在编辑重发、重新生成与重试时丢失前文上下文并合并分支的问题：客户端通过 `resolveBranchParentIdForEntry` 推导有效父节点，`POST /v1/runs/stream` 仅在首次分支写入时按需物化前导扁平消息的线性 `parentId` 链路，`projectActiveBranchEntries` 收紧根节点 `user` 子树投影以避免拼回旧扁平前缀，保留兄弟分支切换与只读旧会话兼容。
 - 紧凑浮层视口（`701px`–`1120px`）透传 `isCompactOverlay` 至 Android 返回键拦截器（`useMobileGesturesAndViewport.ts`、`App.tsx`），使 `window.__osmatHandleAndroidBack()` 在平板与横屏下按与 `Escape` 一致的优先级先回退右侧边栏子标签再关闭浮层，同时保持桌面端停靠侧栏不被误关。
