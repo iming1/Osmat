@@ -7,6 +7,7 @@ mod file_links;
 mod host_commands;
 pub mod host_runtime;
 pub mod hub_auth;
+mod node_probe;
 pub mod power_wake;
 pub mod runner_runtime;
 pub mod single_instance;
