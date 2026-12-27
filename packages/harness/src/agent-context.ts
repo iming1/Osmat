@@ -119,19 +119,19 @@ export function estimateToolSchemasTokens(tools?: readonly WireToolSchema[]): nu
 }
 
 export function contextMeter(system: string[], tools: WireToolSchema[], messages: WireConversationMessage[],
-  window: number, usage: WireTokenUsage, protocol: WireProtocol) {
+  window: number, usage: WireTokenUsage | undefined, protocol: WireProtocol) {
   const estimatedTokens = estimateTranscriptTokens(system, messages, protocol) + estimateToolSchemasTokens(tools);
   return {
     estimatedTokens,
     window,
-    ...(usage.cacheInputTokens
+    ...(usage?.cacheInputTokens
       ? {
           cacheReadTokens: usage.cacheReadTokens,
           cacheInputTokens: usage.cacheInputTokens,
           ...(usage.cacheWriteTokens > 0 ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
         }
       : {}),
-    ...(usage.reported !== undefined ? { usageReported: usage.reported } : {}),
+    ...(usage?.reported !== undefined ? { usageReported: usage.reported } : {}),
   };
 }
 
@@ -563,6 +563,7 @@ export async function recoverContextOverflow(params: {
   overflowRecoveriesUsed: number;
   signal?: AbortSignal;
   onProtocolUsed?: (protocol: WireProtocol) => void;
+  onAttemptUsage?: (usage: WireTokenUsage) => void;
   stageCompaction: (request: CheckpointRequest) => StagedCheckpoint;
   invokeWireTurn: (overrideMessages: WireConversationMessage[]) => Promise<WireTurnResult>;
   commitCompaction: (staged: StagedCheckpoint) => CompactionPayload | undefined;
@@ -588,6 +589,7 @@ export async function recoverContextOverflow(params: {
     return { turnRes, overflowRecoveriesUsed: used, committed: false };
   }
 
+  params.onAttemptUsage?.(turnRes.usage);
   used += 1;
   turnRes = await params.invokeWireTurn(stage1.projected);
   if (turnRes.ok && !params.signal?.aborted) {
@@ -601,6 +603,7 @@ export async function recoverContextOverflow(params: {
       canCommitStagedCompaction(stage2, params.signal) &&
       stage2.compaction.tokensAfter < stage1.compaction.tokensAfter
     ) {
+      params.onAttemptUsage?.(turnRes.usage);
       used += 1;
       turnRes = await params.invokeWireTurn(stage2.projected);
       if (turnRes.ok && !params.signal?.aborted) {
