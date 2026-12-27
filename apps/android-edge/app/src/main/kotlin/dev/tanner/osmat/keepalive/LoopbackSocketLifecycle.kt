@@ -22,7 +22,7 @@ internal class LoopbackSocketLifecycle(
         { port, backlog, addr -> ServerSocket(port, backlog, addr) },
 ) {
     private val stateLock = Any()
-    private val running = AtomicBoolean(false)
+    internal val running = AtomicBoolean(false)
 
     @Volatile
     private var serverSocket: ServerSocket? = null

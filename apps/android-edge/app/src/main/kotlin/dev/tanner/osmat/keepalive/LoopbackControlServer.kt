@@ -419,7 +419,7 @@ class LoopbackControlServer(
                     headers = safeHeaders,
                     output = output,
                     streamHub = streamHub,
-                    running = running,
+                    running = socketLifecycle.running,
                     loopbackHost = LOOPBACK_HOST,
                     boundPort = boundPort,
                 )
