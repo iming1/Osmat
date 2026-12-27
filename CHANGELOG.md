@@ -4,8 +4,13 @@
 
 ## [Unreleased]
 
+- 合并两套插件设置方案，保留单一宿主注册表。凭据不回填，留空不覆盖，显式清除单独传递；测试在删除临时目录前关闭网关数据存储。迁移冒烟显式安装停用的本地测试插件，区分未安装与已停用。
+
+- Magpie 未安装时不再从环境预填上游地址；隐藏、停用或切换插件时退出过期的遥测页，输入法组字期间保留弹层。
+
 ### 新增
 
+- Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。
 - 本地 MCP 设置新增内置精选目录与引导安装流程（`packages/protocol/src/local-mcp-catalog.ts`、`LocalMcpCatalogDialog.tsx`、`LocalMcpDialogs.tsx`、`SettingsLocalMcpPanel.tsx`）：支持关键词搜索、分类筛选、作用域重复检测、精确命令/URL 预览、必填环境变量/请求头校验与明文保存/执行风险提示，可直接通过既有 `PUT /v1/mcp/local/config` 写入或预填至添加弹窗自定义，保留工作区 `.Osmat/mcp.json` SHA-256 信任授权边界。
