@@ -13,6 +13,7 @@ import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { countChatFindMatches } from '../utils/chatFindMatch';
+import { EMPTY_NATIVE_WINDOW_PIN, resolveStableHistoryStart, type NativeWindowPinState } from '../utils/chatViewportAnchors';
 import { groupVisibleIntoTurns } from '../utils/chatViewportStage';
 import { readHistoryStart } from '../utils/experienceContinuity';
 import { useBranchPagerFocusRestore } from '../utils/readingControlFocus';
@@ -21,6 +22,7 @@ import { LiveTurnProgress } from './LiveTurnProgress';
 import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
 import type { TimelineFindActiveState } from './TimelineFindController';
 import { JumpToLatest } from './TimelineMessageActions';
+import { TurnRestoreDialog } from './TurnRestoreDialog';
 import {
   buildTimelineBlocks,
   LiveStreamingTurn,
@@ -52,6 +54,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   dovetPlugin: _dovetPlugin,
   isMobile,
   chatPrefs,
+  textSize,
   onOpenModelSettings,
 }: {
   store: OsmatProductStore;
@@ -59,6 +62,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   dovetPlugin?: DovetPluginStore;
   isMobile: boolean;
   chatPrefs?: OsmatChatUiPrefs;
+  textSize?: string;
   onOpenModelSettings?: () => void;
 }) {
   const { locale, t } = useI18n();
@@ -68,6 +72,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const [expandClicks, setExpandClicks] = useState<number>(0);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
+  const [restoreTarget, setRestoreTarget] = useState<{ entryId: string; label?: string } | null>(null);
   const [findState, setFindState] = useState<TimelineFindActiveState>(EMPTY_FIND_STATE);
   useEffect(() => {
     if (!store.findInChatOpen) setFindState(EMPTY_FIND_STATE);
@@ -178,11 +183,23 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
 
   const sessionScopeKey = session ? `local:${session.sessionId}` : '';
   const activeJumpTarget = store.searchJumpTarget?.sessionId === sessionId ? store.searchJumpTarget : null;
-  // While reading, keep the first rendered block fixed as new turns arrive.
-  const hiddenEarlierCount = activeJumpTarget ? 0 : Math.min(
+  const windowPinRef = useRef<NativeWindowPinState>(EMPTY_NATIVE_WINDOW_PIN);
+  // While reading, keep the first rendered block fixed as new turns arrive or display prefs toggle.
+  const defaultHiddenEarlierCount = activeJumpTarget ? 0 : Math.min(
     readHistoryStart(sessionScopeKey) ?? visibleBlocks.length,
     Math.max(0, visibleBlocks.length - windowLimit),
   );
+  const windowPrefKey = `${showToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}`;
+  const resolvedHistoryWindow = resolveStableHistoryStart({
+    blocks: visibleBlocks,
+    defaultHidden: defaultHiddenEarlierCount,
+    scopeKey: sessionScopeKey,
+    prefKey: windowPrefKey,
+    activeJumpTarget: Boolean(activeJumpTarget),
+    pinState: windowPinRef.current,
+  });
+  windowPinRef.current = resolvedHistoryWindow.nextPinState;
+  const hiddenEarlierCount = resolvedHistoryWindow.hiddenEarlierCount;
   const { turns } = useMemo(
     () => groupVisibleIntoTurns(visibleBlocks, hiddenEarlierCount, (block) => block.kind === 'entry' && block.entry.kind === 'user'),
     [visibleBlocks, hiddenEarlierCount],
@@ -194,7 +211,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     return (el.closest('.remote-scroll-area') as HTMLElement | null) ?? el.parentElement ?? el;
   }, []);
 
-  const contentVersion = `${entries.length}:${activeTodos.length}:${isStreamingSession ? 1 : 0}:${session?.activeLeafId ?? ''}`;
+  const contentVersion = `${entries.length}:${activeTodos.length}:${isStreamingSession ? 1 : 0}:${session?.activeLeafId ?? ''}:${windowPrefKey}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
 
   const viewportStage = useOsmatChatViewportStage({
     getScrollHost: getScrollContainer,
@@ -213,6 +230,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   }, [activeJumpTarget, visibleBlocks.length]);
 
   const expandHistoryForMatch = useCallback((targetStart: number) => {
+    windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
     viewportStage.keepHistoryPosition(targetStart);
     setWindowLimit(visibleBlocks.length - targetStart);
   }, [visibleBlocks.length, viewportStage.keepHistoryPosition]);
@@ -235,6 +253,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     }
   }, [activeJumpTarget, entries.length, visibleBlocks.length, viewportStage.jumpToMessage]);
   const expandHistory = (start: number) => {
+    windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
     viewportStage.keepHistoryPosition(start);
     setWindowLimit(visibleBlocks.length - start);
     setExpandClicks(count => count + 1);
@@ -252,6 +271,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     prevSessionIdRef.current = sessionId;
     setEditingEntryId(null);
     setEditingDraft('');
+    setRestoreTarget(null);
     setFindState(EMPTY_FIND_STATE);
   }, [sessionId]);
 
@@ -284,6 +304,14 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     [sessionId, branchFromEntry],
   );
   const stableBranchEntry = typeof branchFromEntry === 'function' ? handleBranchEntry : undefined;
+
+  const canRestoreTurn = Boolean(store.restoreTurn && store.previewTurnRestore && store.connectionMode === 'server-hub');
+  const handleRestoreEntry = useCallback((entryId: string) => {
+    const target = entriesRef.current.find((e) => e.id === entryId);
+    const label = target?.content?.replace(/\s+/g, ' ').trim().slice(0, 72) || undefined;
+    setRestoreTarget({ entryId, label });
+  }, []);
+  const stableRestoreEntry = canRestoreTurn ? handleRestoreEntry : undefined;
 
   const handleStartEditEntry = useCallback((entryId: string, content: string) => {
     setEditingEntryId(entryId);
@@ -469,6 +497,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           onOpenModelSettings={onOpenModelSettings}
           onSwitchBranch={stableSwitchBranch}
           onBranchEntry={stableBranchEntry}
+          onRestoreEntry={stableRestoreEntry}
           onStartEditEntry={stableStartEditEntry}
           onUserRetryEntry={stableUserRetryEntry}
           onAssistantRegenerateEntry={stableAssistantRegenerateEntry}
@@ -480,6 +509,18 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
 
       {viewportStage.showScrollToBottom && entries.length > 0 ? (
         <JumpToLatest isEn={locale === 'en'} running={isStreamingSession} onClick={viewportStage.scrollToBottom} />
+      ) : null}
+
+      {sessionId && restoreTarget ? (
+        <TurnRestoreDialog
+          open
+          sessionId={sessionId}
+          turnId={restoreTarget.entryId}
+          turnLabel={restoreTarget.label}
+          isStreaming={isAnySessionStreaming}
+          store={store}
+          onClose={() => setRestoreTarget(null)}
+        />
       ) : null}
     </>
   );

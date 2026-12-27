@@ -47,6 +47,7 @@ interface ParsedCcsProvider {
 interface CcsInspectionResult {
   installed: boolean;
   version?: string;
+  proxyHost: string;
   proxyPort: number;
   proxyEnabledInDb: boolean;
   providers: ParsedCcsProvider[];
@@ -75,6 +76,16 @@ function findBinaryInPath(names: readonly string[], env: NodeJS.ProcessEnv): boo
 }
 
 const FORBIDDEN_MAGPIE_CONTROL_PORT = 3430;
+
+function isValidProxyPort(port: unknown): port is number {
+  return (
+    typeof port === 'number' &&
+    Number.isInteger(port) &&
+    port > 0 &&
+    port <= 65535 &&
+    port !== FORBIDDEN_MAGPIE_CONTROL_PORT
+  );
+}
 
 function normalizeLoopbackHost(rawHost: string): string | null {
   const lower = rawHost.trim().toLowerCase();
@@ -212,6 +223,7 @@ function inspectCcsConfig(homeDir: string, env: NodeJS.ProcessEnv, platform: Nod
   const installed = Boolean(settingsJson || existsSync(dbPath) || existsSync(altCcsDir) || hasBin);
 
   let version = typeof settingsJson?.whatsNewSeenVersion === 'string' ? settingsJson.whatsNewSeenVersion.trim() : undefined;
+  let proxyHost = '127.0.0.1';
   let proxyPort = 15721;
   let proxyEnabledInDb = false;
   const providers: ParsedCcsProvider[] = [];
@@ -222,19 +234,18 @@ function inspectCcsConfig(homeDir: string, env: NodeJS.ProcessEnv, platform: Nod
       db = new DatabaseSync(dbPath, { readOnly: true });
       try {
         const proxyRows = db
-          .prepare('SELECT app_type, proxy_enabled, listen_address, listen_port FROM proxy_config')
-          .all() as Array<{ app_type: string; proxy_enabled: number; listen_address: string; listen_port: number }>;
-        for (const row of proxyRows) {
-          if (
-            typeof row.listen_port === 'number' &&
-            Number.isInteger(row.listen_port) &&
-            row.listen_port > 0 &&
-            row.listen_port <= 65535 &&
-            row.listen_port !== FORBIDDEN_MAGPIE_CONTROL_PORT
-          ) {
-            proxyPort = row.listen_port;
-          }
-          if (row.proxy_enabled === 1) proxyEnabledInDb = true;
+          .prepare('SELECT app_type, proxy_enabled, listen_address, listen_port FROM proxy_config ORDER BY proxy_enabled DESC, app_type ASC')
+          .all() as Array<{ app_type: string; proxy_enabled: number; listen_address: string | null; listen_port: number }>;
+        proxyEnabledInDb = proxyRows.some((row) => row.proxy_enabled === 1);
+        const selectedRow =
+          proxyRows.find((row) => row.proxy_enabled === 1 && isValidProxyPort(row.listen_port)) ??
+          proxyRows.find((row) => isValidProxyPort(row.listen_port));
+        if (selectedRow) {
+          proxyPort = selectedRow.listen_port;
+          const normalizedHost = typeof selectedRow.listen_address === 'string'
+            ? normalizeLoopbackHost(selectedRow.listen_address)
+            : null;
+          proxyHost = normalizedHost ?? '127.0.0.1';
         }
       } catch { /* table absent */ }
       try {
@@ -253,7 +264,7 @@ function inspectCcsConfig(homeDir: string, env: NodeJS.ProcessEnv, platform: Nod
     }
   }
 
-  return { installed, version, proxyPort, proxyEnabledInDb, providers };
+  return { installed, version, proxyHost, proxyPort, proxyEnabledInDb, providers };
 }
 
 async function probeHttpEndpoint(
@@ -330,7 +341,7 @@ export async function discoverLocalIntegrations(
 
   // 2. Detect local CCS (CC Switch)
   const ccsInfo = inspectCcsConfig(home, env, platform);
-  const ccsProxyEndpoint = `http://127.0.0.1:${ccsInfo.proxyPort}`;
+  const ccsProxyEndpoint = `http://${ccsInfo.proxyHost}:${ccsInfo.proxyPort}`;
 
   const [magpieProbe, ccsProxyProbe] = await Promise.all([
     probeHttpEndpoint(`${magpieEndpoint}/v1/models`, fetchImpl, 1_100, {
@@ -434,6 +445,7 @@ export async function connectLocalIntegration(params: {
   store: OsmatHubStore;
   productStore: ProductStore;
   magpiePlugin?: MagpiePluginConfigPort;
+  getCurrentMagpiePlugin?: () => MagpiePluginConfigPort | undefined;
   discoveryOptions?: LocalIntegrationDiscoveryOptions;
 }): Promise<LocalIntegrationConnectResult> {
   const opts = params.discoveryOptions ?? {};
@@ -469,12 +481,17 @@ export async function connectLocalIntegration(params: {
 
     let magpiePluginEnabled = false;
     if (params.enableMagpiePlugin !== false && params.magpiePlugin) {
-      params.magpiePlugin.updateConfig({
-        enabled: true,
-        reusePrimaryEndpoint: true,
-        baseUrl: '',
-      });
-      magpiePluginEnabled = true;
+      const currentPlugin = params.getCurrentMagpiePlugin
+        ? params.getCurrentMagpiePlugin()
+        : params.magpiePlugin;
+      if (currentPlugin === params.magpiePlugin) {
+        params.magpiePlugin.updateConfig({
+          enabled: true,
+          reusePrimaryEndpoint: true,
+          baseUrl: '',
+        });
+        magpiePluginEnabled = true;
+      }
     }
 
     return {
@@ -492,25 +509,27 @@ export async function connectLocalIntegration(params: {
 
   // Target: CCS (CC Switch)
   const ccsInfo = inspectCcsConfig(home, env, platform);
-  const ccsProxyUrl = `http://127.0.0.1:${ccsInfo.proxyPort}`;
+  const ccsProxyUrl = `http://${ccsInfo.proxyHost}:${ccsInfo.proxyPort}`;
   const wantImport = params.mode === 'import-provider';
 
   if (wantImport) {
-    const chosen =
-      (params.providerId
-        ? ccsInfo.providers.find(
-            (p) => p.id === params.providerId && (!params.providerAppType || p.appType === params.providerAppType),
-          )
-        : undefined) ??
-      ccsInfo.providers.find((p) => p.isCurrent) ??
-      ccsInfo.providers[0];
+    const requestedProviderId = params.providerId?.trim() ?? '';
+    const requestedAppType = params.providerAppType?.trim() ?? '';
+    const scopedProviders = requestedAppType
+      ? ccsInfo.providers.filter((p) => p.appType === requestedAppType)
+      : ccsInfo.providers;
+    const chosen = requestedProviderId
+      ? scopedProviders.find((p) => p.id === requestedProviderId)
+      : (scopedProviders.find((p) => p.isCurrent) ?? scopedProviders[0]);
 
     if (!chosen) {
       return {
         ok: false,
         target: 'ccs',
         error: 'CCS_PROVIDER_NOT_FOUND',
-        message: '未在 CC Switch 配置中找到可导入的模型接口。',
+        message: requestedProviderId
+          ? `未在 CC Switch 配置中找到指定模型接口（${requestedProviderId}）。`
+          : '未在 CC Switch 配置中找到可导入的模型接口。',
       };
     }
 

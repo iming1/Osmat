@@ -7,6 +7,9 @@
  */
 import type { DeviceSystemSnapshot } from '@osmat/protocol';
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { dispatchPlatformAuthExpired } from './platformGateway';
+
+export type TelemetryErrorKind = 'timeout' | 'unsupported' | 'business_not_found' | 'http' | 'network';
 
 export interface FetchDeviceTelemetryResult {
   ok: boolean;
@@ -15,7 +18,20 @@ export interface FetchDeviceTelemetryResult {
   unsupported?: boolean;
   aborted?: boolean;
   timedOut?: boolean;
+  errorKind?: TelemetryErrorKind;
+  httpStatus?: number;
+  errorCode?: string;
+  serverMessage?: string;
   error?: string;
+}
+
+export interface FormatTelemetryErrorOptions {
+  isLocalHost: boolean;
+  isEn: boolean;
+  online?: boolean;
+  timeoutMessage?: string;
+  offlineMessage?: string;
+  fallbackUnavailable?: string;
 }
 
 const TELEMETRY_TIMEOUT_MS = 10_000;
@@ -42,10 +58,21 @@ function classifyTelemetryCatch(
 ): FetchDeviceTelemetryResult {
   if (signal?.aborted) return { ok: false, snapshot: null, aborted: true };
   if (deadline?.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
-    return { ok: false, snapshot: null, timedOut: true, error: '读取设备状态超时（10s），请检查工作站连接后重试' };
+    return {
+      ok: false,
+      snapshot: null,
+      timedOut: true,
+      errorKind: 'timeout',
+      error: '读取设备状态超时（10s），请检查工作站连接后重试',
+    };
   }
   if (err instanceof Error && err.name === 'AbortError') return { ok: false, snapshot: null, aborted: true };
-  return { ok: false, snapshot: null, error: err instanceof Error ? err.message : fallbackError };
+  return {
+    ok: false,
+    snapshot: null,
+    errorKind: 'network',
+    error: err instanceof Error ? err.message : fallbackError,
+  };
 }
 
 export interface RunnerDesktopScreenInfo {
@@ -121,19 +148,88 @@ const desktopErrors: Record<string, string> = {
 
 const BUSINESS_NOT_FOUND_RE = /(?:^|_)(?:session|device|runner)_not_found$/i;
 
-function isBusinessNotFoundCode(code: string): boolean {
+export function isBusinessNotFoundCode(code: string): boolean {
   return BUSINESS_NOT_FOUND_RE.test(code.trim());
 }
 
-function formatBusinessNotFoundMessage(code: string): string {
+function formatBusinessNotFoundMessage(code: string, isEn = false): string {
   const lower = code.trim().toLowerCase();
   if (lower.endsWith('runner_not_found')) {
-    return '目标工作站执行器不存在或已解绑，请刷新设备列表后重试';
+    return isEn
+      ? 'Target workstation runner was not found or has been unbound. Refresh the device list and retry.'
+      : '目标工作站执行器不存在或已解绑，请刷新设备列表后重试';
   }
   if (lower.endsWith('device_not_found')) {
-    return '目标工作站不存在或已解绑，请刷新设备列表后重试';
+    return isEn
+      ? 'Target workstation was not found or has been unbound. Refresh the device list and retry.'
+      : '目标工作站不存在或已解绑，请刷新设备列表后重试';
   }
-  return '目标会话或工作站不存在，请刷新后重试';
+  return isEn
+    ? 'Target session or workstation was not found. Refresh and retry.'
+    : '目标会话或工作站不存在，请刷新后重试';
+}
+
+export function formatTelemetryError(
+  res: FetchDeviceTelemetryResult,
+  opts: FormatTelemetryErrorOptions,
+): string {
+  const { isLocalHost, isEn, online = true, timeoutMessage, offlineMessage, fallbackUnavailable } = opts;
+  const kind = res.errorKind ?? (res.timedOut ? 'timeout' : res.unsupported ? 'unsupported' : undefined);
+
+  if (res.timedOut || kind === 'timeout') {
+    if (timeoutMessage) return timeoutMessage;
+    return isLocalHost
+      ? (isEn ? 'Host telemetry timed out after 10s. Please retry.' : '读取本机硬件状态超时（10s），请重试。')
+      : (isEn
+          ? 'Workstation telemetry timed out after 10s. Check connection and retry.'
+          : '读取工作站硬件状态超时（10s），请检查连接后重试。');
+  }
+
+  if (!isLocalHost && !online && (kind === 'http' || kind === 'network' || !kind)) {
+    return (
+      offlineMessage ??
+      (isEn
+        ? 'Workstation is offline. Confirm Osmat is running on the remote PC, then retry.'
+        : '该工作站当前离线，请确认远端电脑已运行 Osmat 后重试。')
+    );
+  }
+
+  if (kind === 'unsupported' || res.unsupported) {
+    if (isLocalHost) {
+      return (
+        res.serverMessage ||
+        fallbackUnavailable ||
+        (isEn ? 'Local host telemetry is not supported on this service' : '本机控制面暂不支持硬件遥测')
+      );
+    }
+    return isEn
+      ? 'This workstation runner does not report hardware telemetry yet. Update Osmat on that computer to view live CPU / memory / disk.'
+      : '该工作站的 osmat-runner 暂未上报硬件遥测，升级本机 Osmat 后即可实时展示 CPU / 内存 / 磁盘';
+  }
+
+  if (kind === 'business_not_found') {
+    return res.serverMessage || formatBusinessNotFoundMessage(res.errorCode ?? '', isEn);
+  }
+
+  if (res.serverMessage) return res.serverMessage;
+  if (!isLocalHost && res.errorCode) return res.errorCode;
+
+  if (kind === 'network') {
+    return isLocalHost
+      ? (isEn ? 'Unable to connect to local host status service' : '无法连接本机状态服务')
+      : (isEn ? 'Network error while reading workstation telemetry' : '网络异常，无法读取设备状态');
+  }
+
+  if (kind === 'http' && typeof res.httpStatus === 'number') {
+    return isLocalHost
+      ? (isEn ? `Unable to read local host status (HTTP ${res.httpStatus})` : `无法读取本机状态 (HTTP ${res.httpStatus})`)
+      : (isEn ? `Telemetry request failed (HTTP ${res.httpStatus})` : `查询失败 (HTTP ${res.httpStatus})`);
+  }
+
+  if (fallbackUnavailable) return fallbackUnavailable;
+  return isLocalHost
+    ? (isEn ? 'Local host service offline' : '本机控制面暂未连接')
+    : (isEn ? 'Telemetry unavailable on this runner' : '该工作站暂未上报实时硬件状态');
 }
 
 export function describeDesktopError(code: string): string {
@@ -159,6 +255,7 @@ async function callRunnerDesktopRpc<T extends Record<string, unknown>>(
         signal: reqSignal,
       }),
     );
+    if (res.status === 401) dispatchPlatformAuthExpired();
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && raw && raw.ok !== false) {
       return { ok: true, data: raw as T, status: res.status };
@@ -482,11 +579,18 @@ export async function fetchLocalDesktopSystemStatus(
       const snapshot = sanitizeDeviceSystemSnapshot(data, 'osmat-node');
       if (snapshot) return { ok: true, snapshot, receivedAtMs: Date.now() };
     }
+    const errCode = typeof data?.error === 'string' ? data.error.trim() : '';
+    const serverMessage = typeof data?.message === 'string' ? data.message.trim() : '';
+    const unsupported = res.status === 501 || res.status === 404;
     return {
       ok: false,
       snapshot: null,
-      unsupported: res.status === 501 || res.status === 404,
-      error: (data && typeof data.message === 'string' && data.message) || `无法读取本机状态 (HTTP ${res.status})`,
+      unsupported,
+      errorKind: unsupported ? 'unsupported' : 'http',
+      httpStatus: res.status,
+      ...(errCode ? { errorCode: errCode } : {}),
+      ...(serverMessage ? { serverMessage } : {}),
+      error: serverMessage || `无法读取本机状态 (HTTP ${res.status})`,
     };
   } catch (err) {
     return classifyTelemetryCatch(err, '无法连接本机状态服务', signal, deadline);
@@ -503,6 +607,7 @@ export async function fetchRemoteRunnerSystemStatus(
     const path = `/v3/remote/runners/${encodeURIComponent(runnerId)}/system${force ? '?force=1' : ''}`;
     const url = resolveHubApiUrl(path);
     const res = await fetch(url, withAndroidLoopbackAuth(url, { signal: reqSignal }));
+    if (res.status === 401) dispatchPlatformAuthExpired();
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && raw) {
       const snapshot = sanitizeDeviceSystemSnapshot(raw.system ?? raw, 'agenthub-runner');
@@ -516,14 +621,23 @@ export async function fetchRemoteRunnerSystemStatus(
       errCode === 'host_rpc_unsupported' ||
       errCode === 'unsupported_insights_action' ||
       errCode === 'NOT_IMPLEMENTED';
-    const rawMessage = typeof raw?.message === 'string' ? raw.message.trim() : '';
+    const serverMessage = typeof raw?.message === 'string' ? raw.message.trim() : '';
+    const errorKind: TelemetryErrorKind = unsupported
+      ? 'unsupported'
+      : businessNotFound
+        ? 'business_not_found'
+        : 'http';
     return {
       ok: false,
       snapshot: null,
       unsupported,
+      errorKind,
+      httpStatus: res.status,
+      ...(errCode ? { errorCode: errCode } : {}),
+      ...(serverMessage ? { serverMessage } : {}),
       error: unsupported
         ? '该工作站的 osmat-runner 暂未上报硬件遥测，升级本机 Osmat 后即可实时展示 CPU / 内存 / 磁盘'
-        : rawMessage || (businessNotFound ? formatBusinessNotFoundMessage(errCode) : errCode || `查询失败 (HTTP ${res.status})`),
+        : serverMessage || (businessNotFound ? formatBusinessNotFoundMessage(errCode) : errCode || `查询失败 (HTTP ${res.status})`),
     };
   } catch (err) {
     return classifyTelemetryCatch(err, '网络异常，无法读取设备状态', signal, deadline);

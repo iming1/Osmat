@@ -6,7 +6,7 @@
  * - Displays project commands read-only with file path and git guidance
  * Author: Tanner
  */
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { validateSlashCommandSlug } from '@osmat/harness';
 import type { SlashCommandDocument } from '@osmat/protocol';
 import type { OsmatProductStore } from '../types/product';
@@ -56,13 +56,26 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const detailScopeKey = `${selectedId ?? ''}\0${store.connectionMode}\0${store.gatewayBaseUrl ?? ''}\0${store.selectedWorkspacePath ?? ''}`;
+  const detailSessionRef = useRef({ key: detailScopeKey, seq: 0 });
+  if (detailSessionRef.current.key !== detailScopeKey) {
+    detailSessionRef.current = { key: detailScopeKey, seq: detailSessionRef.current.seq + 1 };
+  }
+
   useEffect(() => {
     void store.refreshCommands?.();
   }, [store.refreshCommands, store.selectedWorkspacePath, store.connectionMode]);
 
   useEffect(() => {
+    setEditing(false);
+    setEditError('');
+    setSavingEdit(false);
+    setDeleting(false);
     setConfirmDelete(false);
-  }, [selectedId, store.connectionMode, store.gatewayBaseUrl]);
+    return () => {
+      detailSessionRef.current.seq += 1;
+    };
+  }, [selectedId, store.connectionMode, store.gatewayBaseUrl, store.selectedWorkspacePath]);
 
   const selectedCommand = useMemo(
     () => (selectedId ? commands.find((cmd) => cmd.id === selectedId) ?? null : null),
@@ -143,6 +156,7 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
       setEditError(isEn ? 'Command prompt body cannot be empty.' : '命令模板正文不能为空。');
       return;
     }
+    const sessionSeq = detailSessionRef.current.seq;
     setSavingEdit(true);
     setEditError('');
     try {
@@ -150,23 +164,28 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
         description: editDescription.trim(),
         body: editBody.trim(),
       });
+      if (detailSessionRef.current.seq !== sessionSeq) return;
       if (res.ok) {
         setEditing(false);
       } else if (res.error) {
         setEditError(res.error);
       }
     } finally {
-      setSavingEdit(false);
+      if (detailSessionRef.current.seq === sessionSeq) {
+        setSavingEdit(false);
+      }
     }
   };
 
   const handleDelete = async (cmd: SlashCommandDocument) => {
     if (!store.deleteCommand || deleting) return;
+    const sessionSeq = detailSessionRef.current.seq;
     setDeleting(true);
     setConfirmDelete(false);
     setEditError('');
     try {
       const res = await store.deleteCommand(cmd.id);
+      if (detailSessionRef.current.seq !== sessionSeq) return;
       if (res.ok) {
         setSelectedId(null);
         setEditing(false);
@@ -174,7 +193,9 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
         setEditError(res.error || (isEn ? 'Could not delete command. Try again.' : '删除命令失败，请重试'));
       }
     } finally {
-      setDeleting(false);
+      if (detailSessionRef.current.seq === sessionSeq) {
+        setDeleting(false);
+      }
     }
   };
 

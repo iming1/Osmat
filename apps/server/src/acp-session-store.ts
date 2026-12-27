@@ -10,11 +10,20 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HarnessMode, ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment } from '@osmat/protocol';
+import type {
+  HarnessMode,
+  LiveAgentLoopResult,
+  ResolvedHarnessMode,
+  SessionTreeEntry,
+  WireImageAttachment,
+  WireProtocol,
+  WireTokenUsage,
+} from '@osmat/protocol';
 import { bootstrapScopedAgentContext } from './context-bootstrap.js';
 import { appendLoopEntriesToAcpHistory, OSMAT_SESSION_PREFIX } from './acp-session-helpers.js';
 import type { AcpSessionState } from './acp-server.js';
 import {
+  closeSqliteWithWalTruncate,
   openSqliteWithCorruptRecovery,
   tryLoadNodeSqlite,
   type SqliteDatabaseLike,
@@ -599,6 +608,42 @@ export class AcpSessionStore {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.db.close(); } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db);
   }
+}
+
+function resolveUsageTotalInputTokens(usage: WireTokenUsage, protocolUsed: WireProtocol): number {
+  return (
+    usage.totalInputTokens ??
+    usage.cacheInputTokens ??
+    (protocolUsed === 'anthropic-messages'
+      ? usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+      : usage.inputTokens)
+  );
+}
+
+export function buildAcpUsageUpdatePayload(
+  loopRes: Pick<LiveAgentLoopResult, 'protocolUsed' | 'totalUsage' | 'lastTurnUsage'>,
+  contextWindow: number,
+): Record<string, unknown> {
+  const cumulative = loopRes.totalUsage;
+  const cumulativeTotalInputTokens = resolveUsageTotalInputTokens(cumulative, loopRes.protocolUsed);
+  const cumulativeTotalTokens = cumulativeTotalInputTokens + cumulative.outputTokens;
+  const contextUsage = loopRes.lastTurnUsage ?? cumulative;
+  const contextTotalInputTokens = resolveUsageTotalInputTokens(contextUsage, loopRes.protocolUsed);
+  const usedTokens = contextTotalInputTokens + contextUsage.outputTokens;
+  return {
+    used: usedTokens,
+    size: contextWindow,
+    usage: {
+      inputTokens: cumulative.inputTokens,
+      totalInputTokens: cumulativeTotalInputTokens,
+      outputTokens: cumulative.outputTokens,
+      cacheReadTokens: cumulative.cacheReadTokens,
+      cacheWriteTokens: cumulative.cacheWriteTokens,
+      totalTokens: cumulativeTotalTokens,
+      contextWindow,
+      ...(cumulative.reported !== undefined ? { reported: cumulative.reported } : {}),
+    },
+  };
 }

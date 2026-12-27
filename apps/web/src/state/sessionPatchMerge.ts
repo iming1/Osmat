@@ -24,10 +24,21 @@ function retainStaleHydratedEntries(entries: SessionEntries): SessionEntries {
   return copy;
 }
 
+function sameAllowedTools(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
 export interface MergeBootstrapSessionsOptions {
   preserveEntriesSessionId?: string;
   streamingSessionId?: string;
   deletedSessionIds?: ReadonlySet<string>;
+  knownSessionIdsBeforeFetch?: ReadonlySet<string>;
 }
 
 export function mergeBootstrapSessionsPreservingEntries(
@@ -42,13 +53,27 @@ export function mergeBootstrapSessionsPreservingEntries(
   if (prev.length === 0) return filteredIncoming;
   const preserveEntriesSessionId = options?.preserveEntriesSessionId;
   const streamingSessionId = options?.streamingSessionId;
+  const knownSessionIdsBeforeFetch = options?.knownSessionIdsBeforeFetch;
   const prevById = new Map(prev.map((s) => [s.sessionId, s]));
+  const incomingIds = new Set<string>();
   let anyChanged = prev.length !== filteredIncoming.length;
-  let sawStreamingInIncoming = false;
   const merged = filteredIncoming.map((item, idx) => {
+    incomingIds.add(item.sessionId);
     const existing = prevById.get(item.sessionId);
     if (streamingSessionId && item.sessionId === streamingSessionId && existing) {
-      sawStreamingInIncoming = true;
+      if (isServerTimestampNotOlder(existing.updatedAt, item.updatedAt) && !sameAllowedTools(existing.allowedTools, item.allowedTools)) {
+        anyChanged = true;
+        const { allowedTools: _prevAllowed, ...rest } = existing;
+        return {
+          ...rest,
+          ...(item.allowedTools !== undefined ? { allowedTools: item.allowedTools } : {}),
+          updatedAt: item.updatedAt,
+        };
+      }
+      if (prev[idx] !== existing) anyChanged = true;
+      return existing;
+    }
+    if (existing && !isServerTimestampNotOlder(existing.updatedAt, item.updatedAt)) {
       if (prev[idx] !== existing) anyChanged = true;
       return existing;
     }
@@ -78,6 +103,7 @@ export function mergeBootstrapSessionsPreservingEntries(
       existing.harnessMode === nextItem.harnessMode &&
       existing.executionPlane === nextItem.executionPlane &&
       existing.strengthProfile === nextItem.strengthProfile &&
+      sameAllowedTools(existing.allowedTools, nextItem.allowedTools) &&
       knownSessionEntryCount(existing) === knownSessionEntryCount(nextItem) &&
       existing.entries === nextItem.entries
     ) {
@@ -87,11 +113,13 @@ export function mergeBootstrapSessionsPreservingEntries(
     anyChanged = true;
     return nextItem;
   });
-  if (streamingSessionId && !sawStreamingInIncoming && !deletedSessionIds?.has(streamingSessionId)) {
-    const streamingExisting = prevById.get(streamingSessionId);
-    if (streamingExisting) {
-      return sortSessionsList([streamingExisting, ...merged]);
-    }
+  const preservedMissing = prev.filter((s) => {
+    if (incomingIds.has(s.sessionId) || deletedSessionIds?.has(s.sessionId)) return false;
+    if (streamingSessionId && s.sessionId === streamingSessionId) return true;
+    return Boolean(knownSessionIdsBeforeFetch && !knownSessionIdsBeforeFetch.has(s.sessionId));
+  });
+  if (preservedMissing.length > 0) {
+    return sortSessionsList([...preservedMissing, ...merged]);
   }
   return anyChanged ? merged : prev;
 }

@@ -204,6 +204,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     return undefined;
   }, [isOpen]);
 
+  const magpieUsageAccessible = pluginAvailability.magpieAvailable && Boolean(magpiePlugin?.config?.enabled);
+
   useEffect(() => {
     if (!externalNavTarget || externalNavTarget.seq <= 0 || externalNavTarget.seq <= lastHandledNavSeqRef.current) return;
     lastHandledNavSeqRef.current = externalNavTarget.seq;
@@ -218,7 +220,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      setUsageView(requestedSub === 'local' || requestedSub === 'workstations' || (requestedSub === 'magpie' && pluginAvailability.magpieAvailable) ? requestedSub : 'root');
+      setUsageView(requestedSub === 'local' || requestedSub === 'workstations' || (requestedSub === 'magpie' && magpieUsageAccessible) ? requestedSub : 'root');
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -231,7 +233,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, pluginAvailability.magpieAvailable]);
+  }, [externalNavTarget, isMobile, magpieUsageAccessible]);
+
+  useEffect(() => {
+    if (usageView === 'magpie' && !magpieUsageAccessible) {
+      setUsageView('root');
+    }
+  }, [usageView, magpieUsageAccessible]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);
@@ -467,7 +475,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           return (
             <div className="settings-pane-stack">
               <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} runners={agentHub?.runners ?? []} onToast={store.pushToast} />
+                <PlatformInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={agentHub?.runners ?? []} onToast={store.pushToast} />
               </Suspense>
             </div>
           );

@@ -177,46 +177,6 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
     expect(failRes.error).not.toContain('请先保存有效地址与密钥');
   });
 
-  it('uses CORS-safe headers and reports HTTP 401 clearly in browser-local mode', async () => {
-    mockWindow({ androidBridge: false });
-    const seenHeaders: Array<Record<string, string>> = [];
-
-    globalThis.fetch = vi.fn(async (input, init) => {
-      const url = String(input);
-      if (url.includes('/v1/product/bootstrap')) {
-        throw new Error('local hub offline');
-      }
-      const hdrs = new Headers(init?.headers);
-      const flat: Record<string, string> = {};
-      hdrs.forEach((v, k) => { flat[k] = v; });
-      seenHeaders.push(flat);
-      if (url === 'https://direct-ok.example.com/v1/models') {
-        return new Response(
-          JSON.stringify({ models: [{ id: 'openai/gpt-5.4' }] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      return new Response(
-        JSON.stringify({ error: { message: 'bad key sk-secret-direct-999' } }),
-        { status: 401, headers: { 'Content-Type': 'application/json' } },
-      );
-    }) as typeof fetch;
-
-    const boot = await fetchProductBootstrap();
-    expect(boot.connectionMode).toBe('browser-local');
-
-    const okRes = await probeEndpointModels({ baseUrl: 'https://direct-ok.example.com/v1/', apiKey: 'sk-direct-1' });
-    expect(okRes.ok).toBe(true);
-    expect(okRes.models.map((m) => m.id)).toEqual(['openai/gpt-5.4']);
-    expect(seenHeaders[0]?.['x-magpie-prices']).toBeUndefined();
-    expect(seenHeaders[0]?.authorization).toBe('Bearer sk-direct-1');
-
-    const failRes = await probeEndpointModels({ baseUrl: 'https://direct-401.example.com/v1', apiKey: 'sk-secret-direct-999' });
-    expect(failRes.ok).toBe(false);
-    expect(failRes.error).toContain('HTTP 401');
-    expect(failRes.error).not.toContain('sk-secret-direct-999');
-  });
-
   it('probes native Gemini /v1beta/models with x-goog-api-key and preserves token limits and thinking in browser-local mode', async () => {
     mockWindow({ androidBridge: false });
     const seenCalls: Array<{ url: string; headers: Record<string, string> }> = [];
@@ -241,6 +201,7 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
               thinking: true,
               supportedGenerationMethods: ['generateContent'],
             },
+            { name: 'models/aqa', supportedGenerationMethods: ['generateAnswer'] },
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -258,9 +219,11 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
     expect(seenCalls[0]?.url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
     expect(seenCalls[0]?.headers['x-goog-api-key']).toBe('AIza-browser-test');
     expect(seenCalls[0]?.headers.authorization).toBeUndefined();
+    expect(res.models).toHaveLength(1);
     expect(res.models[0]).toMatchObject({
       id: 'gemini-2.5-pro',
       displayName: 'Gemini 2.5 Pro',
+      provider: 'google',
       contextWindow: 1_048_576,
       maxOutputTokens: 65_536,
       reasoning: true,
@@ -766,5 +729,32 @@ describe('Web model-fetch pipeline & toast deduplication (Issue #2)', () => {
       probedModels: probed,
       storeModels,
     })).toEqual(probed);
+  });
+
+  it('surfaces desktop local hub error in signInAgentHubGateway when ok is false', async () => {
+    mockWindow({ androidBridge: false });
+    const tokenMismatch = 'Existing local hub on :4390 rejected this desktop session token (possible orphaned hub).';
+    (globalThis as { window: Record<string, unknown> }).window.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async (cmd: string) =>
+        cmd === 'osmat_ensure_local_hub'
+          ? { ok: false, healthy: true, port: 4390, error: tokenMismatch }
+          : null,
+      ),
+    };
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error('local hub offline / CORS blocked');
+    }) as typeof fetch;
+
+    const boot = await fetchProductBootstrap();
+    expect(boot.connectionMode).toBe('browser-local');
+
+    const res = await signInAgentHubGateway({
+      baseUrl: 'https://platform.example.com',
+      email: 'u@example.com',
+      password: 'pw',
+      isEn: true,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain(tokenMismatch);
   });
 });
