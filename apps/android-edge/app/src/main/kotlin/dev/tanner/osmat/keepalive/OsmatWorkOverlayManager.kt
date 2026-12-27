@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.annotation.AnyThread
 import androidx.core.content.ContextCompat
 import dev.tanner.osmat.MainActivity
 import dev.tanner.osmat.R
@@ -571,6 +572,7 @@ object OsmatWorkOverlayManager {
         mainHandler?.post { remote.setNetworkAvailable(available) }
     }
 
+    @AnyThread
     suspend fun <T> runWithOverlayHidden(block: suspend () -> T): T {
         val depth = stealthHideDepth.incrementAndGet()
         val hadOverlay = sessionWindow != null
@@ -675,6 +677,8 @@ object OsmatWorkOverlayManager {
         return x.coerceIn(minX, maxX) to y.coerceIn(minY, maxY)
     }
 
+    @AnyThread
+    @Suppress("ThreadConstraint")
     private fun setStealthHiddenSync(hidden: Boolean) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             setCaptureVisibility(hidden)
