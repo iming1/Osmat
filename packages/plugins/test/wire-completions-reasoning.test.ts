@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelDescriptor, WireStreamEvent } from '@osmat/protocol';
 import {
+  buildAnthropicMessagesBody,
   buildOpenAiCompletionsBody,
   getBuiltinModelCatalog,
+  hasUnsignedAnthropicToolContinuation,
   parseOpenAiCompletionsSse,
   streamWireModelTurn,
 } from '../src/index.js';
-import { selectOpenAiReasoningDetailsForReplay } from '../src/wire-protocol-helpers.js';
+import {
+  selectAnthropicThinkingBlocksForReplay,
+  selectOpenAiReasoningDetailsForReplay,
+} from '../src/wire-protocol-helpers.js';
 
 function sseFrame(data: unknown, event?: string): string {
   const payload = typeof data === 'string' ? data : JSON.stringify(data);
@@ -398,5 +403,213 @@ describe('wire Chat Completions reasoning fallback, thinkingBlocks replay, and t
       tools: [],
     });
     expect((switchedSubdomainBody.messages as Array<Record<string, unknown>>)[0]?.reasoning_details).toBeUndefined();
+  });
+
+  it('excludes OpenRouter reasoning blocks from Anthropic replay, disables extended thinking on cross-provider tool continuation, and re-enables on fresh user turns', async () => {
+    const frames = [
+      sseFrame({
+        choices: [{
+          index: 0,
+          delta: {
+            reasoning_details: [
+              { type: 'reasoning.text', index: 0, text: 'OpenRouter step', signature: 'sig_or_foreign', format: 'anthropic-claude-v1' },
+              { type: 'reasoning.encrypted', index: 1, id: 'enc_foreign', data: 'opaque_or_encrypted', format: 'google-gemini-v1' },
+            ],
+            tool_calls: [{ index: 0, id: 'call_or_ant_1', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }],
+          },
+          finish_reason: 'tool_calls',
+        }],
+      }),
+      sseFrame('[DONE]'),
+    ];
+
+    const parsed = await parseOpenAiCompletionsSse(new Response(frames.join('')).body!, {
+      markFirstDelta() {},
+      onEvent() {},
+      endpointBase: 'https://openrouter.ai/api/v1',
+    });
+    expect(parsed.thinkingSignature).toBe('sig_or_foreign');
+    expect(parsed.redactedThinking).toBe('opaque_or_encrypted');
+    expect(parsed.thinkingBlocks).toHaveLength(2);
+
+    const baseModel = getBuiltinModelCatalog()[0]!;
+    const claudeModel: ModelDescriptor = {
+      ...baseModel,
+      id: 'claude-sonnet-4-6',
+      preferredWireApi: 'anthropic-messages',
+      reasoning: true,
+      supportedEfforts: ['low', 'medium', 'high'],
+    };
+
+    const orAssistantTurn = {
+      role: 'assistant' as const,
+      content: '',
+      thinking: parsed.thinking,
+      thinkingSignature: parsed.thinkingSignature,
+      redactedThinking: parsed.redactedThinking,
+      thinkingBlocks: parsed.thinkingBlocks,
+      toolCalls: parsed.toolCalls,
+    };
+
+    // 1. Cross-provider tool continuation into direct Anthropic: foreign blocks stripped, thinking disabled
+    const continuationBody = buildAnthropicMessagesBody({
+      endpointBase: 'https://api.anthropic.com',
+      apiKey: 'k',
+      sessionId: 's_or_to_ant_1',
+      model: claudeModel,
+      effort: 'high',
+      maxOutputTokens: 8192,
+      systemBlocks: [],
+      messages: [
+        { role: 'user', content: 'inspect a.ts' },
+        orAssistantTurn,
+        { role: 'tool_result', toolCallId: 'call_or_ant_1', toolName: 'read_file', content: 'file body' },
+      ],
+      tools: [],
+    });
+
+    const formattedMessages = continuationBody.messages as Array<Record<string, unknown>>;
+    const formattedAssistantBlocks = formattedMessages[1]?.content as Array<Record<string, unknown>>;
+    expect(formattedAssistantBlocks.filter((b) => b.type === 'thinking' || b.type === 'redacted_thinking')).toEqual([]);
+    expect(formattedAssistantBlocks.map((b) => b.type)).toEqual(['tool_use']);
+    expect(hasUnsignedAnthropicToolContinuation(formattedMessages)).toBe(true);
+    expect(continuationBody.thinking).toBeUndefined();
+
+    // 2. Subsequent fresh user turn re-enables extended thinking
+    const freshTurnBody = buildAnthropicMessagesBody({
+      endpointBase: 'https://api.anthropic.com',
+      apiKey: 'k',
+      sessionId: 's_or_to_ant_2',
+      model: claudeModel,
+      effort: 'high',
+      maxOutputTokens: 8192,
+      systemBlocks: [],
+      messages: [
+        { role: 'user', content: 'inspect a.ts' },
+        orAssistantTurn,
+        { role: 'tool_result', toolCallId: 'call_or_ant_1', toolName: 'read_file', content: 'file body' },
+        { role: 'assistant', content: 'Summary done.' },
+        { role: 'user', content: 'now explain it' },
+      ],
+      tools: [],
+    });
+    expect(hasUnsignedAnthropicToolContinuation(freshTurnBody.messages as Array<Record<string, unknown>>)).toBe(false);
+    expect(freshTurnBody.thinking).toEqual({ type: 'enabled', budget_tokens: 8192 });
+
+    // 3. Native Anthropic signed thinkingBlocks still replay verbatim and keep extended thinking enabled
+    const nativeBody = buildAnthropicMessagesBody({
+      endpointBase: 'https://api.anthropic.com',
+      apiKey: 'k',
+      sessionId: 's_native_ant',
+      model: claudeModel,
+      effort: 'high',
+      maxOutputTokens: 8192,
+      systemBlocks: [],
+      messages: [
+        { role: 'user', content: 'inspect b.ts' },
+        {
+          role: 'assistant',
+          content: '',
+          thinkingBlocks: [
+            { type: 'thinking', thinking: 'Native Claude thought', signature: 'sig_native_1' },
+            { type: 'redacted_thinking', data: 'native_redacted_1' },
+          ],
+          toolCalls: [{ id: 'toolu_native_1', name: 'read_file', inputJson: '{"path":"b.ts"}', input: { path: 'b.ts' } }],
+        },
+        { role: 'tool_result', toolCallId: 'toolu_native_1', toolName: 'read_file', content: 'b body' },
+      ],
+      tools: [],
+    });
+    const nativeMessages = nativeBody.messages as Array<Record<string, unknown>>;
+    expect(nativeMessages[1]?.content).toEqual([
+      { type: 'thinking', thinking: 'Native Claude thought', signature: 'sig_native_1' },
+      { type: 'redacted_thinking', data: 'native_redacted_1' },
+      { type: 'tool_use', id: 'toolu_native_1', name: 'read_file', input: { path: 'b.ts' } },
+    ]);
+    expect(hasUnsignedAnthropicToolContinuation(nativeMessages)).toBe(false);
+    expect(nativeBody.thinking).toEqual({ type: 'enabled', budget_tokens: 8192 });
+  });
+
+  it('handles Anthropic replay edge cases: foreign-only empty turn, mixed native/OpenRouter order, origin-only tag, and legacy fallback', () => {
+    const baseModel = getBuiltinModelCatalog()[0]!;
+    const claudeModel: ModelDescriptor = {
+      ...baseModel,
+      id: 'claude-sonnet-4-6',
+      preferredWireApi: 'anthropic-messages',
+      reasoning: true,
+      supportedEfforts: ['high'],
+    };
+
+    // Foreign-only assistant turn with no content or toolCalls must not emit an empty assistant message
+    const emptyForeignBody = buildAnthropicMessagesBody({
+      endpointBase: 'https://api.anthropic.com',
+      apiKey: 'k',
+      sessionId: 's_empty_foreign',
+      model: claudeModel,
+      effort: 'high',
+      systemBlocks: [],
+      messages: [
+        { role: 'user', content: 'hello' },
+        {
+          role: 'assistant',
+          content: '',
+          thinkingSignature: 'sig_or_only',
+          redactedThinking: 'enc_or_only',
+          thinkingBlocks: [
+            {
+              type: 'thinking',
+              thinking: 'Only foreign reasoning',
+              signature: 'sig_or_only',
+              reasoningDetail: { type: 'reasoning.text', text: 'Only foreign reasoning', signature: 'sig_or_only' },
+              reasoningDetailOrigin: 'https://openrouter.ai',
+            },
+          ],
+        },
+        { role: 'user', content: 'follow up' },
+      ],
+      tools: [],
+    });
+    const emptyForeignMessages = emptyForeignBody.messages as Array<Record<string, unknown>>;
+    expect(emptyForeignMessages.filter((m) => m.role === 'assistant')).toEqual([]);
+
+    // Mixed native + OpenRouter blocks preserve only native blocks in original order
+    expect(
+      selectAnthropicThinkingBlocksForReplay({
+        thinkingSignature: 'fallback_sig_should_not_be_used',
+        redactedThinking: 'fallback_redacted_should_not_be_used',
+        thinkingBlocks: [
+          { type: 'thinking', thinking: 'Native 1', signature: 'sig_1' },
+          {
+            type: 'thinking',
+            thinking: 'OpenRouter 1',
+            signature: 'sig_or_1',
+            reasoningDetail: { type: 'reasoning.text', text: 'OpenRouter 1', signature: 'sig_or_1' },
+          },
+          { type: 'redacted_thinking', data: 'native_redacted_2' },
+          {
+            type: 'redacted_thinking',
+            data: 'origin_only_redacted',
+            reasoningDetailOrigin: 'https://openrouter.ai',
+          },
+          { type: 'thinking', thinking: 'Native 3', signature: 'sig_3' },
+        ],
+      }),
+    ).toEqual([
+      { type: 'thinking', thinking: 'Native 1', signature: 'sig_1' },
+      { type: 'redacted_thinking', data: 'native_redacted_2' },
+      { type: 'thinking', thinking: 'Native 3', signature: 'sig_3' },
+    ]);
+
+    // Legacy message without thinkingBlocks keeps top-level fallback
+    expect(
+      selectAnthropicThinkingBlocksForReplay({
+        thinking: 'Legacy thought',
+        thinkingSignature: 'sig_legacy',
+        redactedThinking: 'redacted_legacy',
+      }),
+    ).toEqual([
+      { type: 'thinking', thinking: 'Legacy thought', signature: 'sig_legacy' },
+      { type: 'redacted_thinking', data: 'redacted_legacy' },
+    ]);
   });
 });
