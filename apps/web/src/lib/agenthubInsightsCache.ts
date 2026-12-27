@@ -130,6 +130,11 @@ function commitIfLatest<T>(
   return { ...res, fetchedAt, fresh: true };
 }
 
+function resolveFlightKey(logicalKey: string, force: boolean): string {
+  const forceKey = `${logicalKey}:1`;
+  return force || inFlight.has(forceKey) ? forceKey : `${logicalKey}:0`;
+}
+
 function coalesce<T>(
   scope: string,
   key: string,
@@ -267,7 +272,7 @@ export async function fetchCachedUsageSummary(
   const logicalKey = scopedKey(scope, `summary:${period}`);
   return coalesce(
     scope,
-    `${logicalKey}:${force ? '1' : '0'}`,
+    resolveFlightKey(logicalKey, force),
     async (upstreamSignal) => {
       const token = allocateGeneration(scope, logicalKey);
       const res = await fetchRemoteUsageSummary(period, force, upstreamSignal);
@@ -295,7 +300,7 @@ export async function fetchCachedRunnerUsage(
   const logicalKey = scopedKey(scope, `runnerUsage:${rawKey}`);
   return coalesce(
     scope,
-    `${logicalKey}:${force ? '1' : '0'}`,
+    resolveFlightKey(logicalKey, force),
     async (upstreamSignal) => {
       const token = allocateGeneration(scope, logicalKey);
       const res = await fetchRemoteRunnerUsage(runnerId, period, force, upstreamSignal);
@@ -321,7 +326,7 @@ export async function fetchCachedRunnerCapabilities(
   const logicalKey = scopedKey(scope, `caps:${runnerId}`);
   return coalesce(
     scope,
-    `${logicalKey}:${force ? '1' : '0'}`,
+    resolveFlightKey(logicalKey, force),
     async (upstreamSignal) => {
       const token = allocateGeneration(scope, logicalKey);
       const res = await fetchRemoteRunnerCapabilities(runnerId, force, upstreamSignal);
@@ -348,7 +353,7 @@ export async function fetchCachedRemotePlugins(
   const logicalKey = scopedKey(scope, `plugins:${rawKey}`);
   return coalesce(
     scope,
-    `${logicalKey}:${force ? '1' : '0'}`,
+    resolveFlightKey(logicalKey, force),
     async (upstreamSignal) => {
       const token = allocateGeneration(scope, logicalKey);
       const res = await fetchRemotePlugins(runnerId, force, upstreamSignal);

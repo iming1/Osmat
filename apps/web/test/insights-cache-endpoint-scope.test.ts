@@ -178,6 +178,60 @@ describe('agenthubInsightsCache endpointKey scoping & switch race guard', () => 
     expect(getCachedUsageSummaryMeta('7d', '0')).toBeNull();
     expect(getCachedUsageSummaryMeta('7d', '1')?.data.aggregate.tokens).toBe(5_000);
   });
+
+  it('coalesces same-gateway non-force fetches (including onto in-flight force), isolates cross-gateway flights, and never reuses non-force flight for force refresh', async () => {
+    // 1. Same-gateway concurrent non-force requests coalesce into a single upstream fetch
+    const gwANonForce = deferred<{ ok: boolean; status: number; data: RemoteUsageSummaryResponse }>();
+    mockFetchRemoteUsageSummary.mockImplementationOnce(() => gwANonForce.promise);
+
+    const a1 = fetchCachedUsageSummary('7d', false, undefined, 'gw-a');
+    const a2 = fetchCachedUsageSummary('7d', false, undefined, 'gw-a');
+    expect(mockFetchRemoteUsageSummary).toHaveBeenCalledTimes(1);
+
+    // 2. Force refresh on the same gateway does NOT reuse the existing non-force in-flight request
+    const gwAForce = deferred<{ ok: boolean; status: number; data: RemoteUsageSummaryResponse }>();
+    mockFetchRemoteUsageSummary.mockImplementationOnce(() => gwAForce.promise);
+
+    const aForce = fetchCachedUsageSummary('7d', true, undefined, 'gw-a');
+    expect(mockFetchRemoteUsageSummary).toHaveBeenCalledTimes(2);
+    expect(mockFetchRemoteUsageSummary.mock.calls[0]?.[1]).toBe(false);
+    expect(mockFetchRemoteUsageSummary.mock.calls[1]?.[1]).toBe(true);
+
+    // 3. Another non-force request on the SAME gateway coalesces onto the in-flight force refresh (resolveFlightKey)
+    const aJoinForce = fetchCachedUsageSummary('7d', false, undefined, 'gw-a');
+    expect(mockFetchRemoteUsageSummary).toHaveBeenCalledTimes(2);
+
+    // 4. Concurrent request on a DIFFERENT gateway ('gw-b') is isolated and starts its own upstream fetch
+    const gwBReq = deferred<{ ok: boolean; status: number; data: RemoteUsageSummaryResponse }>();
+    mockFetchRemoteUsageSummary.mockImplementationOnce(() => gwBReq.promise);
+
+    const bNonForce = fetchCachedUsageSummary('7d', false, undefined, 'gw-b');
+    expect(mockFetchRemoteUsageSummary).toHaveBeenCalledTimes(3);
+    expect(mockFetchRemoteUsageSummary.mock.calls[2]?.[1]).toBe(false);
+
+    // Resolve force refresh first -> both force caller and coalesced non-force caller get fresh data
+    gwAForce.resolve({ ok: true, status: 200, data: makeSummary(9_000, 0.9) });
+    const [resAForce, resAJoinForce] = await Promise.all([aForce, aJoinForce]);
+    expect(resAForce.ok).toBe(true);
+    expect(resAForce.data?.aggregate.tokens).toBe(9_000);
+    expect(resAJoinForce.ok).toBe(true);
+    expect(resAJoinForce.data?.aggregate.tokens).toBe(9_000);
+
+    // Late resolution of the earlier non-force flight is fenced as SUPERSEDED and does not clobber cache
+    gwANonForce.resolve({ ok: true, status: 200, data: makeSummary(1_000, 0.1) });
+    const [resA1, resA2] = await Promise.all([a1, a2]);
+    expect(resA1.superseded).toBe(true);
+    expect(resA2.superseded).toBe(true);
+    expect(getCachedUsageSummaryMeta('7d', 'gw-a')?.data.aggregate.tokens).toBe(9_000);
+
+    // Different gateway commits independently to its own scope
+    gwBReq.resolve({ ok: true, status: 200, data: makeSummary(4_200, 0.42) });
+    const resB = await bNonForce;
+    expect(resB.ok).toBe(true);
+    expect(resB.data?.aggregate.tokens).toBe(4_200);
+    expect(getCachedUsageSummaryMeta('7d', 'gw-b')?.data.aggregate.tokens).toBe(4_200);
+    expect(getCachedUsageSummaryMeta('7d', 'gw-a')?.data.aggregate.tokens).toBe(9_000);
+  });
 });
 
 describe('SettingsUsagePanel unknown-state rendering', () => {

@@ -399,7 +399,10 @@ export function useAgentHubStore(params: {
         if (hasLoadedHistory(activeEventsRef.current)) return;
         const partial = mergeTranscriptEvents(events, activeEventsRef.current, cursor);
         commitActiveEvents(partial, targetKey);
-        setCachedRemoteSessionEvents(target.runnerId, target.hubSessionId, partial, cursor, { preserveHttpCursor: true });
+        setCachedRemoteSessionEvents(target.runnerId, target.hubSessionId, partial, cursor, {
+          preserveHttpCursor: true,
+          ...(partial[0] && partial[0].cursor > 0 ? { direct: false } : {}),
+        });
         setHistoryState('ready');
         outcome = 'ready';
       }, opts?.preferLocal, false, opts?.reconcileGap, {

@@ -513,14 +513,23 @@ export function tokenizeSegments(input: string): {
         continue;
       }
       if (input[opIdx + 1] === '&') {
-        const after = input[opIdx + 2] ?? '';
-        if (after === '-' || (after >= '0' && after <= '9')) {
-          i = opIdx + 3;
+        let j = opIdx + 2;
+        while (j < n && (input[j] === ' ' || input[j] === '\t')) j += 1;
+        let end = -1;
+        if (j < n && input[j] === '-') {
+          end = j + 1;
+        } else if (j < n && input[j]! >= '0' && input[j]! <= '9') {
+          end = j + 1;
+          while (end < n && input[end]! >= '0' && input[end]! <= '9') end += 1;
+          if (end < n && input[end] === '-') end += 1;
+        }
+        if (end !== -1 && (end >= n || ' \t\r\n;|&<>()'.includes(input[end]!))) {
+          i = end;
           continue;
         }
       }
       expectingRedirTarget = true;
-      i = opIdx + (input[opIdx + 1] === '>' || input[opIdx + 1] === '|' ? 2 : 1);
+      i = opIdx + (input[opIdx + 1] === '>' || input[opIdx + 1] === '|' || input[opIdx + 1] === '&' ? 2 : 1);
       continue;
     }
 
