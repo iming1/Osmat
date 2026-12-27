@@ -5,7 +5,9 @@
  * Author: Tanner
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchRemoteEvents } from '../src/lib/agenthubRemoteClient';
+import { fetchRemoteEvents, type RemoteRunnerInfo, type RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
+import { readRemoteHistory, type HistorySource } from '../src/state/agentHubHistory';
+import type { CachedRemoteSessionEntry } from '../src/state/agentHubPreload';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -183,5 +185,310 @@ describe('fetchRemoteEvents pagination guards', () => {
     expect(res.data?.cursor).toBe(37);
     expect(res.data?.serverCursor).toBe(37);
     expect(res.data?.events.map((e) => e.cursor)).toEqual([37]);
+  });
+});
+
+function makeHistorySource(opts?: { runnerId?: string; hubSessionId?: string; localDirect?: boolean }): HistorySource {
+  const runnerId = opts?.runnerId ?? 'r1';
+  const hubSessionId = opts?.hubSessionId ?? 'hub-target';
+  const localDirect = opts?.localDirect ?? false;
+  const runner: RemoteRunnerInfo = {
+    id: runnerId,
+    name: runnerId,
+    online: true,
+    localDirect,
+    workspaces: [],
+    candidates: [],
+  };
+  const session: RemoteSessionInfo = {
+    runnerId,
+    hubSessionId,
+    agent: 'codex',
+    title: 'Target session',
+    controlConnected: true,
+    executionState: 'idle',
+  };
+  return () => ({
+    runners: [runner],
+    sessions: [session],
+    streamConnected: false,
+    alreadyPreviewed: new Set<string>(),
+  });
+}
+
+function makeMessageEvent(runnerId: string, hubSessionId: string, cursor: number, text: string) {
+  return {
+    cursor,
+    runner_id: runnerId,
+    payload: {
+      type: 'event',
+      event: {
+        kind: 'item/completed',
+        hub_session_id: hubSessionId,
+        raw: {
+          params: {
+            turnId: `turn-${cursor}`,
+            item: { type: 'agentMessage', id: `msg-${cursor}`, text },
+          },
+        },
+      },
+    },
+  };
+}
+
+describe('readRemoteHistory serverCursor advancement and lastPolledGlobalCursor capping', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('advances cursorMeta.cursor to serverCursor (2048), caps lastPolledGlobalCursor below detail.cursor (2310), and recovers 2310 on the next poll', async () => {
+    const target = { runnerId: 'r1', hubSessionId: 'hub-gap' };
+    const source = makeHistorySource(target);
+    const seenAfter: Array<string | null> = [];
+    const targetEvent = makeMessageEvent(target.runnerId, target.hubSessionId, 2310, 'Recovered after 2048 gap');
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.includes('/sessions/')) {
+        return jsonResponse({
+          hub_session_id: target.hubSessionId,
+          cursor: 2310,
+          replay_epoch: 'epoch-1',
+          commands: [],
+        });
+      }
+      const after = url.searchParams.get('after');
+      seenAfter.push(after);
+      if (after === null) {
+        return jsonResponse({
+          ok: true,
+          events: [],
+          cursor: 2048,
+          server_cursor: 2048,
+          has_more: false,
+        });
+      }
+      expect(after).toBe('2048');
+      return jsonResponse({
+        ok: true,
+        events: [targetEvent],
+        cursor: 2310,
+        server_cursor: 2310,
+        has_more: false,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const signal = new AbortController().signal;
+    const first = (await readRemoteHistory(target, null, signal, source))!;
+    expect(first).not.toBeNull();
+    expect(first.direct).toBe(false);
+    expect(first.events).toEqual([]);
+    expect(first.cursorMeta).toEqual({
+      cursor: 2048,
+      lastPolledGlobalCursor: 2048,
+      replayEpoch: 'epoch-1',
+    });
+
+    const cachedAfterFirst: CachedRemoteSessionEntry = {
+      events: first.events,
+      cursor: first.cursorMeta.cursor,
+      commands: first.commands,
+      fetchedAt: Date.now(),
+      direct: first.direct,
+      cursorMeta: first.cursorMeta,
+    };
+    const second = (await readRemoteHistory(target, cachedAfterFirst, signal, source))!;
+    expect(second).not.toBeNull();
+    expect(seenAfter).toEqual([null, '2048']);
+    expect(second.events.map((e) => e.cursor)).toEqual([2310]);
+    expect(second.cursorMeta).toEqual({
+      cursor: 2310,
+      lastPolledGlobalCursor: 2310,
+      replayEpoch: 'epoch-1',
+    });
+  });
+
+  it('does not short-circuit warm cache when an empty bounded scan stops before detail.cursor', async () => {
+    const target = { runnerId: 'r1', hubSessionId: 'hub-warm-gap' };
+    const source = makeHistorySource(target);
+    const baseEvent = makeMessageEvent(target.runnerId, target.hubSessionId, 100, 'Existing reply');
+    const tailEvent = makeMessageEvent(target.runnerId, target.hubSessionId, 2310, 'New reply past gap');
+    const seenAfter: Array<string | null> = [];
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.includes('/sessions/')) {
+        return jsonResponse({
+          hub_session_id: target.hubSessionId,
+          cursor: 2310,
+          replay_epoch: 'epoch-1',
+          commands: [],
+        });
+      }
+      const after = url.searchParams.get('after');
+      seenAfter.push(after);
+      if (after === '100') {
+        return jsonResponse({
+          ok: true,
+          events: [],
+          cursor: 2148,
+          server_cursor: 2148,
+          has_more: false,
+        });
+      }
+      return jsonResponse({
+        ok: true,
+        events: [tailEvent],
+        cursor: 2310,
+        server_cursor: 2310,
+        has_more: false,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const initialCache: CachedRemoteSessionEntry = {
+      events: [baseEvent],
+      cursor: 100,
+      commands: [],
+      fetchedAt: Date.now(),
+      direct: false,
+      cursorMeta: { cursor: 100, lastPolledGlobalCursor: 100, replayEpoch: 'epoch-1' },
+    };
+    const signal = new AbortController().signal;
+    const first = (await readRemoteHistory(target, initialCache, signal, source))!;
+    expect(first.cursorMeta).toEqual({
+      cursor: 2148,
+      lastPolledGlobalCursor: 2148,
+      replayEpoch: 'epoch-1',
+    });
+
+    const cachedAfterFirst: CachedRemoteSessionEntry = {
+      events: first.events,
+      cursor: first.cursorMeta.cursor,
+      commands: first.commands,
+      fetchedAt: Date.now(),
+      direct: first.direct,
+      cursorMeta: first.cursorMeta,
+    };
+    const second = (await readRemoteHistory(target, cachedAfterFirst, signal, source))!;
+    expect(seenAfter).toEqual(['100', '2148']);
+    expect(second.events.map((e) => e.cursor)).toEqual([100, 2310]);
+    expect(second.cursorMeta).toEqual({
+      cursor: 2310,
+      lastPolledGlobalCursor: 2310,
+      replayEpoch: 'epoch-1',
+    });
+  });
+
+  it('preserves the no-op short-circuit when serverCursor catches up to detail.cursor', async () => {
+    const target = { runnerId: 'r1', hubSessionId: 'hub-caught-up' };
+    const source = makeHistorySource(target);
+    const baseEvent = makeMessageEvent(target.runnerId, target.hubSessionId, 100, 'Already loaded');
+    let eventCalls = 0;
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.includes('/sessions/')) {
+        return jsonResponse({
+          hub_session_id: target.hubSessionId,
+          cursor: 500,
+          replay_epoch: 'epoch-1',
+          commands: [],
+        });
+      }
+      eventCalls += 1;
+      return jsonResponse({
+        ok: true,
+        events: [],
+        cursor: 500,
+        server_cursor: 500,
+        has_more: false,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const initialCache: CachedRemoteSessionEntry = {
+      events: [baseEvent],
+      cursor: 100,
+      commands: [],
+      fetchedAt: Date.now(),
+      direct: false,
+      cursorMeta: { cursor: 100, lastPolledGlobalCursor: 100, replayEpoch: 'epoch-1' },
+    };
+    const signal = new AbortController().signal;
+    const first = (await readRemoteHistory(target, initialCache, signal, source))!;
+    expect(eventCalls).toBe(1);
+    expect(first.cursorMeta).toEqual({
+      cursor: 500,
+      lastPolledGlobalCursor: 500,
+      replayEpoch: 'epoch-1',
+    });
+
+    const cachedAfterFirst: CachedRemoteSessionEntry = {
+      events: first.events,
+      cursor: first.cursorMeta.cursor,
+      commands: first.commands,
+      fetchedAt: Date.now(),
+      direct: first.direct,
+      cursorMeta: first.cursorMeta,
+    };
+    const second = (await readRemoteHistory(target, cachedAfterFirst, signal, source))!;
+    expect(eventCalls).toBe(1);
+    expect(second.cursorMeta).toEqual({
+      cursor: 500,
+      lastPolledGlobalCursor: 500,
+      replayEpoch: 'epoch-1',
+    });
+  });
+
+  it('preserves zero-cursor local-direct history/snapshot invariants', async () => {
+    const target = { runnerId: 'local-runner', hubSessionId: 'hub-direct' };
+    const source = makeHistorySource({ ...target, localDirect: true });
+    const snapshotEvent = {
+      cursor: 0,
+      runner_id: target.runnerId,
+      payload: {
+        type: 'event',
+        event: {
+          kind: 'history/snapshot',
+          hub_session_id: target.hubSessionId,
+          raw: {
+            params: {
+              items: [{ id: 'u1', role: 'user', text: 'hello' }],
+            },
+          },
+        },
+      },
+    };
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.includes('/sessions/')) {
+        return jsonResponse({
+          hub_session_id: target.hubSessionId,
+          local_direct: true,
+          cursor: 2310,
+          replay_epoch: 'local-1',
+          commands: [],
+        });
+      }
+      return jsonResponse({
+        ok: true,
+        local_direct: true,
+        events: [snapshotEvent],
+        cursor: 2048,
+        server_cursor: 2048,
+        has_more: false,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = (await readRemoteHistory(target, null, new AbortController().signal, source))!;
+    expect(res).not.toBeNull();
+    expect(res.direct).toBe(true);
+    expect(res.cursorMeta.cursor).toBe(0);
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0]?.cursor).toBe(0);
   });
 });
