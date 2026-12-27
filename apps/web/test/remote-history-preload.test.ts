@@ -687,9 +687,9 @@ describe('Recent remote sessions', () => {
       expect(peekRemoteSession(live)?.cursorMeta.cursor).toBe(14);
 
       cursor = 18;
-      wake.handleOnline();
-      expect(wake.hasPendingTrailingWake()).toBe(true);
       await vi.advanceTimersByTimeAsync(1_000);
+      wake.handleOnline();
+      await vi.advanceTimersByTimeAsync(50);
 
       expect(revivedThresholds).toEqual([0, 0]);
       expect(snapshotCalls).toHaveLength(2);

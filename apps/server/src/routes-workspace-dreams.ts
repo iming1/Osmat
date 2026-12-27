@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { attachGatewayAdapterToStreamTurn, resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import { readJsonBody, sendJson } from './http-security.js';
 import { resolveEffectiveUpstreamBase, resolveModelDescriptor } from './magpie-model-discovery.js';
 import { createMultiProtocolWireStreamer } from './production-executors.js';
@@ -19,15 +20,18 @@ export function dreamSummarizer(store: OsmatHubStore, options: OsmatProductRoute
     const endpointBase = resolveEffectiveUpstreamBase(settings.upstreamBaseUrl || options.magpieUrl);
     const requestedModelId = settings.defaultModelId || modelId;
     if (!endpointBase || !requestedModelId) throw new Error('missing_model');
-    const extraHeaders = options.magpiePlugin?.modelHeaders(endpointBase);
+    const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, endpointBase, options.magpieLifecycle);
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl: endpointBase, upstreamApiKey: settings.upstreamApiKey,
-      probeLiveMagpie: false, extraHeaders, fetchImpl: options.fetchImpl,
+      probeLiveMagpie: false, gatewayAdapter, fetchImpl: options.fetchImpl,
     });
-    const stream = createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl);
+    const stream = attachGatewayAdapterToStreamTurn(
+      createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl),
+      gatewayAdapter,
+      endpointBase,
+    );
     const result = await stream({
-      endpointBase, apiKey: settings.upstreamApiKey || 'magpie-osmat',
-      extraHeaders,
+      endpointBase, apiKey: settings.upstreamApiKey.trim(),
       sessionId: 'dream-' + randomUUID(), model, signal, tools: [], maxOutputTokens: 2048,
       systemBlocks: [INSTRUCTIONS], messages: [{ role: 'user', content: input }],
     });

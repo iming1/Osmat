@@ -432,9 +432,11 @@ function NativeToolRowBody({
           lines={firstDiff.lines}
           patch={firstDiff.patch}
           resetKey={`${item.id}:${firstDiff.filePath}`}
+          filePath={firstDiff.filePath}
           maxInitialLines={240}
           isEn={isEn}
           compact
+          onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
         />
       ) : item.outputText ? (
         <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.outputText} output findQuery={findQuery} />
@@ -632,6 +634,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
       revealToolItemId={revealTarget?.toolItemId}
       describe={describeMergedToolItem}
       renderTool={renderTool}
+      onQuote={onQuote}
     />
   );
 });

@@ -266,6 +266,19 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     expect(requests[1]?.headers['anthropic-version']).toBeUndefined();
     expect(requests[1]?.headers['x-magpie-prices']).toBeUndefined();
     expect(requests[1]?.headers['x-magpie-drawers']).toBeUndefined();
+
+    const openAiDirect = await probeDirectModelsIfConfigured(
+      {
+        ...DEFAULT_PRODUCT_SETTINGS,
+        upstreamBaseUrl: 'https://api.openai.com/v1',
+        upstreamApiKey: 'sk-openai-test',
+      },
+      null,
+    );
+    expect(openAiDirect[0]?.id).toBe('gemini-2.5-pro');
+    expect(requests[2]?.headers.authorization).toBe('Bearer sk-openai-test');
+    expect(requests[2]?.headers['x-magpie-prices']).toBeUndefined();
+    expect(requests[2]?.headers['x-magpie-drawers']).toBeUndefined();
   });
 
   it('uses CORS-safe headers and reports HTTP 401 clearly in browser-local mode', async () => {

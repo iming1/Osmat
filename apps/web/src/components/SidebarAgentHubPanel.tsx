@@ -6,7 +6,6 @@ import {
   type AgentHubSidebarItem,
   type AgentHubSidebarSubItem,
 } from '../lib/agenthubSessionTree';
-import { formatAgentHubBannerError } from '../lib/agenthubWorkspaceFormat';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import {
   combineConversations,
@@ -66,6 +65,7 @@ import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
 import { SidebarSearchHits } from './SidebarSearchHits';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
+import { SidebarStatusBanner } from './SidebarStatusBanner';
 import { SidebarVirtualList } from './SidebarVirtualList';
 
 const PAGE_SIZE = 24;
@@ -301,11 +301,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
         icon: opt.id === 'all' ? undefined : <AgentHubBrandIcon agent={opt.id} size={14} />,
       })),
     [model.agentOptions],
-  );
-
-  const bannerError = useMemo(
-    () => (hub.error ? formatAgentHubBannerError(hub.error, isEn) : null),
-    [hub.error, isEn],
   );
 
   const archiveLocation = archiveStore.localOnly ? (isEn ? ' on this device' : '（本机）') : '';
@@ -759,17 +754,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
           </div>
         )}
-        {bannerError ? (
-          <div className="sidebar-ws-error ah-sb-error-card" role="alert">
-            <span className="ah-sb-error-summary">{bannerError.summary}</span>
-            {bannerError.detail && bannerError.detail !== bannerError.summary ? (
-              <details className="ah-sb-error-details">
-                <summary>{isEn ? 'Details' : '详情'}</summary>
-                <p className="ah-sb-error-detail-text">{bannerError.detail}</p>
-              </details>
-            ) : null}
-          </div>
-        ) : null}
+        <SidebarStatusBanner error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} />
       </nav>
     </div>
   );
