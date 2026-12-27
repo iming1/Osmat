@@ -11,7 +11,6 @@ import {
   type ConfigRestoreMode,
 } from './config-backup.js';
 import { SERVER_VERSION } from './index.js';
-import { invalidateMagpieDashboardCache } from './routes-magpie-plugin.js';
 import type { OsmatProductRouteOptions } from './routes-product.js';
 import {
   HttpPayloadError,
@@ -148,7 +147,7 @@ export async function handleConfigBackupRoute(
         options.onAgentHubAccountChanged?.();
       }
       invalidateMagpieDiscoveryCache(store, { preserveStale: true });
-      invalidateMagpieDashboardCache(options.magpiePluginStore);
+      options.magpiePlugin?.invalidateDashboardCache();
     }
 
     sendJson(
