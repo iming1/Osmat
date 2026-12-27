@@ -38,7 +38,7 @@
 | **1. 无插件冷启动** | 托盘与窗口正常启动，无 Magpie/Dovet 配置时不报错、不阻塞主工作台 | 首屏正常渲染，`1440x900` 与 `390x844` 浅/深色零白屏、零溢出 | 冷启动进入本地对话页，`:4391` 回环正常就绪，`DEFAULT_PERSISTENT_KEEPALIVE = false` | 零崩溃、零缺失插件致命弹窗、非插件功能完全可用 |
 | **2. 安装/启用与配置** | 现阶段通过设置页开启/配置内置插件；动态安装命令待 A1–A3/P2/O1–O2 契约合入后补齐 | 现阶段经设置页与 `/v1/plugins/magpie/config` 配置；动态安装待契约合入后补齐 | 现阶段经设置页与 `LoopbackMagpieRoutes.kt` 配置并写入 `SecureConfigStore`；动态安装待 O3 合入后补齐 | 配置校验明确，非法字段经 JSONC 剪枝或返回明确 400，不损坏其他设置 |
 | **3. 只读 `:3425` 云端数据验证** | 经本地 Hub `/v1/plugins/magpie/*` 代理访问受控测试 `:3425` 端点 | 经服务端 `/v1/plugins/magpie/*` 展示模型、看板、配额、路由与受控 MCP | 经 `MagpieCloudGatewayClient.kt` 直连受控测试 `:3425` 端点 | 仅读 `:3425` 测试夹具/沙箱；硬拦截 `:3430` 与 `3xx` 重定向；绝不触碰生产服务、真实凭据或用户日志 |
-| **4. 停用/卸载与回滚** | 停用插件后即时退出相关面板与工具；动态卸载命令待上游契约合入后补齐 | 停用后懒加载运行时不再发起后台轮询，旧缓存与状态清理干净 | 停用后停止 Magpie 探测，保留本地会话与非 Magpie 模型配置 | 零后台泄漏请求、零残留报错，可按第 3 节清单无损回滚 |
+| **4. 停用/卸载与回滚** | 停用插件后即时退出相关面板与工具；动态卸载命令待上游契约合入后补齐 | 停用后懒加载运行时不再发起后台轮询，旧缓存与状态清理干净 | 停用后停止 Magpie 探测，保留本地会话与非 Magpie 模型配置 | 零后台泄漏请求、零残留报错，按第 3 节分端回滚清单止血与回退（Android 卸载降级须评估数据丢失风险，不承诺无损） |
 | **5. 非 Magpie 模型连续性** | 禁用或移除 Magpie 后，直连模型服务商配置与原生 Osmat 会话照常推理 | 直连模型配置、工作区工具与普通会话不受 Magpie 开关或不可达影响 | 未配置或停用 Magpie 时，直连远程模型 API 的手机本地任务照常完成 | 非 Magpie 模型列表、对话、工具调用与上下文压缩 100% 连续可用 |
 | **6. 升级配置保留** | 升级保留模型 Profile、全局/项目 MCP、`MagpiePluginStore` 配置与会话历史 | 升级保留用户配置与 `osmat.backup.v1` 备份恢复兼容性，非法单叶仅局部剪枝 | 覆盖安装 `dev.tanner.osmat` 后保留 `SecureConfigStore`（AES-256-GCM）配置、本地会话与草稿 | 零配置丢失、零跨源凭据泄漏、同目标合并保留本地密钥 |
 | **7. Android 脱离 PC/AgentHub 独立运行** | 不适用（仅核对不强依赖 PC 在线即可完成手机端独立验收） | 不适用（手机独立模式不依赖远程网关） | 关闭/未配置 AgentHub 且无 PC 在线时，本地 Agent 独立完成直连模型推理、内置 Termux 命令与文件任务 | 不依赖 PC、不依赖 AgentHub 网关、严格维持 `CashierHardFence` 与 StrongBox/TEE 边界 |
@@ -84,7 +84,9 @@
    - 流式输出、停止生成与错误提示工作正常。
 
 #### 旅程 6：升级配置保留（Upgrade Settings Preservation）
-1. **升级前备份**：使用内置版本化配置备份导出 `osmat.backup.v1`（服务端 `GET /v1/config/backup` 或设置 -> 系统中的 `SettingsBackupCard`）。注意默认导出会自动脱敏凭据并严格排除 `memory/MEMORY.md` 与 `memory/USER.md`；仅在受控本机离线迁移且明确知晓风险时才可按需勾选含凭据导出。
+1. **升级前备份（按端区分）**：
+   - **Windows Hub / 自建 Web（Node 服务端 `apps/server/src/routes-config-backup.ts`）**：使用内置版本化配置备份导出 `osmat.backup.v1`（服务端 `GET /v1/config/backup` 或设置 -> 系统中的 `SettingsBackupCard`）。默认导出会自动脱敏凭据并严格排除 `memory/MEMORY.md` 与 `memory/USER.md`；仅在受控本机离线迁移且明确知晓风险时才可按需勾选含凭据导出。
+   - **Android 独立模式（无 PC、无 Hub）**：回环服务（`LoopbackControlServer.kt`）**未实现** `GET /v1/config/backup` 与 `POST /v1/config/restore`（未匹配的 `/v1/*` 统一返回 `404`），`SettingsBackupCard` 亦无法备份或恢复手机本地会话、`SecureConfigStore` 或内置 Termux 数据。升级前可按需通过 `GET /v1/sessions/:id/export` 导出关键会话的只读 Markdown 归档，并记录非密钥配置项；正常升级须采用同包名高版本覆盖安装。
 2. **覆盖升级核对**：
    - Windows：升级安装后检查用户主目录 `.Osmat` 下的模型 Profile、全局/项目 MCP 信任哈希、Magpie 只读配置与本地 SQLite 会话库均完整保留，无重复创建或清空。
    - Web：升级并刷新静态资源后，检查设置项、工作区绑定与 `POST /v1/config/restore`（先 `dryRun: true` 预检，再执行 `merge` 或 `replace`）行为正常；`merge` 模式下仅在同目标 origin 时保留既有本地凭据，目标变更则强制重新配置。
@@ -102,20 +104,25 @@
 
 ## 3. 安全回滚与应急恢复清单
 
-当插件化改动或升级在任意平台引发异常时，按以下顺序执行无损回滚（**严禁直接删除 `.Osmat` 会话库或执行破坏性清库**）：
+当插件化改动或升级在任意平台引发异常时，按以下分端顺序执行止血与回退（**严禁直接删除 `.Osmat` 会话库、Android 应用数据或执行破坏性清库**；各端实际可恢复范围不同，**未验证可恢复前不得执行会清空本地数据的操作，不承诺跨端无损**）：
 
 1. **立即止血（全平台通用）**：
    - 在设置页关闭异常插件开关（当前阶段关闭 Magpie / Dovet 开关），确认非 Magpie 直连模型与本地会话立即恢复可用。
-   - 若因配置损坏触发异常，先通过 `POST /v1/config/restore`（`dryRun: true`）预检升级前导出的 `osmat.backup.v1` 备份文件，确认差异摘要无误后再执行恢复（校验失败时服务端返回 HTTP 400 且零写盘，原子写入失败自动回滚）。
-2. **Windows 回滚**：
+2. **服务端配置包恢复（仅限 Windows Hub / 自建 Web）**：
+   - `GET /v1/config/backup` 与 `POST /v1/config/restore` 仅由 Node 服务端（`apps/server/src/routes-config-backup.ts`）实现，`SettingsBackupCard` 亦调用该服务端接口；**不适用于 Android 独立模式**，也不覆盖手机本地会话、`SecureConfigStore` 或内置 Termux 数据。
+   - 若 Windows Hub 或自建 Web 因配置损坏触发异常，先通过 `POST /v1/config/restore`（`dryRun: true`）预检升级前导出的 `osmat.backup.v1` 备份文件，确认差异摘要无误后再执行 `merge` 或 `replace` 恢复（校验失败时服务端返回 HTTP 400 且零写盘，原子写入失败自动回滚）。
+3. **Windows 回滚**：
    - 退出托盘并确认无活跃本地/托管 Runner 任务；回退至上一个已验证的 Windows 安装包/二进制版本，保留 `.Osmat` 用户数据目录。
    - 如涉及内置 Runner，核对不触碰外部 `:4200` Runner 进程，且不手工修改 `vendor/agenthub`。
-3. **Web 回滚**：
+4. **Web 回滚**：
    - 回退至上一个已验证的构建产物或提交，重启 Node 服务；确认浏览器加载新静态资源后核对 `/v1/config/backup` 与非 Magpie 会话正常。
-4. **Android 回滚**：
-   - 若为配置异常，先停用对应插件并在设置页恢复合法配置，避免盲目"清除全部数据"导致本地会话与内置 Termux 环境丢失。
-   - 若必须降级 APK 版本：先导出所需配置与本地记录，再卸载重装上一个已校验 SHA-256 的正式 ARM64 APK（注：Android 系统限制同包名低 `versionCode` 无法直接覆盖安装）。
-5. **动态插件阶段回滚（待上游契约合入后补齐）**：
+5. **Android 独立模式回滚（无 PC、无 Hub）**：
+   - **实际支持的导出与恢复范围**：
+     - Android 本地回环服务（`LoopbackControlServer.kt`）**没有** `/v1/config/backup` 或 `/v1/config/restore` 接口（未匹配的 `/v1/*` 统一走 `404`），且 `AndroidManifest.xml` 显式设置 `android:allowBackup="false"`，因此**不支持**通过 `osmat.backup.v1` 或系统自动备份整包恢复手机本地会话、`SecureConfigStore`（AndroidKeyStore AES-256-GCM）或内置 Termux 环境。
+     - 当前仅支持：通过设置页或本地回环接口在线修正/清空插件与模型配置（`/v1/config`、`/v1/plugins/magpie/config`）；按单条会话导出只读 Markdown 归档（`GET /v1/sessions/:id/export`，见 `LoopbackSessionAndRunRoutes.kt`，仅供人工留档，**不能**导入重建本地会话库）；以及在线读写 `/v1/memory` 与手动复制工作区文件。
+   - **优先原地止血**：若为配置异常，先停用对应插件并在设置页恢复合法配置，避免盲目"清除全部数据"导致本地会话、`SecureConfigStore` 凭据与内置 Termux 环境丢失。
+   - **APK 降级前的数据丢失风险与硬停条件（不承诺无损）**：Android 系统限制同包名低 `versionCode` 无法直接覆盖安装，卸载 `dev.tanner.osmat` 重装旧版 APK **将永久清除**手机本地会话（`filesDir/osmat-store/sessions/`）、`SecureConfigStore` 加密配置与 AndroidKeyStore 密钥、`MEMORY.md`/`USER.md` 及内置 Termux 环境与文件。**卸载前必须先在无 PC、无 Hub 条件下用临时数据核对实际可用的导出与恢复入口；若未验证所需数据可恢复或无法接受本地数据重建成本，须立即停止卸载，不得按"无损回滚"继续操作。** 仅在确认已留存必要记录并明确接受清库后果后，方可卸载重装已校验 SHA-256 的正式 ARM64 旧版 APK 并手动重新配置。
+6. **动态插件阶段回滚（待上游契约合入后补齐）**：
    - 待 A2/O2/O3 合入后，补充动态插件降级、卸载及回退至兼容内置实现的精确命令与校验步骤。
 
 ---
@@ -144,8 +151,8 @@ Osmat 严格执行 **"如实报告、绝不以夹具或 Linux 沙箱冒充原生
 - [ ] 无插件冷启动（Windows / Web / Android）
 - [ ] 安装/启用与配置（注明：动态安装命令待 A1–A3/P2/O1–O3 契约合入后补齐）
 - [ ] 只读 `:3425` 云端数据验证（已验证禁 `:3430`、禁生产/真实凭据、同源密钥隔离）
-- [ ] 停用/卸载与安全回滚清单
+- [ ] 停用/卸载与安全回滚清单（按 Windows Hub / 自建 Web 与 Android 独立模式分别验收；Android 须用无 PC、无 Hub 临时数据核对实际恢复入口与卸载数据丢失硬停条件）
 - [ ] 非 Magpie 模型连续性
-- [ ] 升级配置保留（含 `osmat.backup.v1` 备份/恢复或 Android 覆盖升级）
+- [ ] 升级配置保留（Windows Hub / 自建 Web：`osmat.backup.v1` 备份/恢复；Android 独立模式：覆盖升级保留 `SecureConfigStore`/本地会话/草稿）
 - [ ] Android 独立本地 Agent（脱离 PC 与 AgentHub）
 ```
