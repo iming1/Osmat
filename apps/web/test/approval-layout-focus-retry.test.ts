@@ -15,6 +15,7 @@ import type { RemotePendingApproval, RemoteSessionInfo } from '../src/lib/agenth
 import type { RemotePendingQuestion } from '../src/lib/agenthubRemoteFold';
 import { getOrCreateApprovalCmdId, settleApprovalDispatch } from '../src/lib/remoteCommandRetry';
 import { approvalAttemptKey, questionAttemptKey } from '../src/state/agentHubFsm';
+import { nativeApprovalKey } from '../src/state/nativeApprovalStore';
 import {
   clearAllQuestionDrafts,
   getOrCreateQuestionCmdId,
@@ -429,25 +430,27 @@ describe('intervention focus handoff and remote banner accessibility', () => {
     expect(questionHtml).toContain(`${INTERVENTION_ATTR}="question"`);
     expect(questionHtml).toContain(`${INTERVENTION_KEY_ATTR}="${escapeAttr(questionAttemptKey('r1', question))}"`);
 
+    const nativeApproval = {
+      id: 'native-ap-1',
+      sessionId: 's1',
+      runId: 'run-1',
+      toolName: 'shell',
+      title: 'Run tests',
+      detail: 'npm test',
+      risk: 'medium',
+    };
     const nativeBannerHtml = renderToStaticMarkup(
       createElement(I18nProvider, {
         locale: 'en',
         setLocale: () => {},
         children: createElement(ComposerApprovalBanner, {
-          approval: {
-            id: 'native-ap-1',
-            sessionId: 's1',
-            toolName: 'shell',
-            title: 'Run tests',
-            detail: 'npm test',
-            risk: 'medium',
-          },
+          approval: nativeApproval,
           onResolve: () => {},
         }),
       }),
     );
     expect(nativeBannerHtml).toContain('tabindex="-1"');
     expect(nativeBannerHtml).toContain(`${INTERVENTION_ATTR}="native-approval"`);
-    expect(nativeBannerHtml).toContain(`${INTERVENTION_KEY_ATTR}="native-ap-1"`);
+    expect(nativeBannerHtml).toContain(`${INTERVENTION_KEY_ATTR}="${escapeAttr(nativeApprovalKey(nativeApproval))}"`);
   });
 });

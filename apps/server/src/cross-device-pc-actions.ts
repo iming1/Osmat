@@ -12,7 +12,7 @@ import type { RemoteControlSessionPlan } from './cross-device-bridge.js';
 import { parseReadSessionCursor, validateAndEnrichReadSessionPage } from './cross-device-session-helpers.js';
 import type { LocalOsmatRunnerDirectClient } from './local-runner-direct.js';
 import { canonicalWorkspacePathKey, REMOTE_WORKSPACE_ID_RE } from './local-runner-merge.js';
-import { isSyntheticLocalRunnerId } from './local-runner-protocol.js';
+import { isSyntheticLocalRunnerId, normalizeCommandReceiptResponse } from './local-runner-protocol.js';
 
 export interface CrossDeviceToolResult {
   ok: boolean;
@@ -339,10 +339,53 @@ async function submitRunnerCommand(params: {
       message: 'Use read_session with this commandId before retrying.',
     };
   }
-  const reportedStatus = typeof res.body.status === 'string' ? res.body.status.trim() : '';
-  const returnedCmdId = typeof res.body.client_cmd_id === 'string' ? res.body.client_cmd_id.trim() : '';
+  const normalized = normalizeCommandReceiptResponse(res.status, res.body, {
+    runnerId,
+    fallbackHubSessionId: hubSessionId,
+    fallbackCommandId: clientCmdId,
+  });
+  if (normalized.body.ok === false) {
+    if (normalized.body.indeterminate === true || normalized.body.error === 'indeterminate') {
+      return {
+        ok: false,
+        code: 'COMMAND_OUTCOME_UNKNOWN',
+        data: { ...session, status: 'indeterminate' },
+        message: 'Use read_session with this commandId before retrying.',
+      };
+    }
+    const normalizedReceipt = asObject(normalized.body.receipt);
+    const receiptStatus =
+      typeof normalizedReceipt?.status === 'string' && normalizedReceipt.status.trim()
+        ? normalizedReceipt.status.trim()
+        : 'rejected';
+    const code =
+      typeof normalized.body.error === 'string' && normalized.body.error.trim()
+        ? normalized.body.error.trim()
+        : 'command_rejected';
+    const message =
+      typeof normalized.body.message === 'string' && normalized.body.message.trim()
+        ? normalized.body.message.trim()
+        : 'Remote PC command rejected.';
+    return {
+      ok: false,
+      code,
+      status: normalized.status >= 400 ? normalized.status : 400,
+      data: { ...session, status: receiptStatus },
+      message,
+    };
+  }
+  const receipt = asObject(normalized.body.receipt) ?? normalized.body;
+  const reportedStatus = typeof receipt.status === 'string' ? receipt.status.trim() : '';
+  const returnedCmdId =
+    typeof receipt.client_cmd_id === 'string' && receipt.client_cmd_id.trim()
+      ? receipt.client_cmd_id.trim()
+      : typeof normalized.body.client_cmd_id === 'string'
+        ? normalized.body.client_cmd_id.trim()
+        : '';
   const validQueued = reportedStatus === 'queued' && returnedCmdId === clientCmdId;
-  const validAccepted = reportedStatus === 'accepted' && (!returnedCmdId || returnedCmdId === clientCmdId);
+  const validAccepted =
+    (reportedStatus === 'accepted' || reportedStatus === 'running' || reportedStatus === 'succeeded') &&
+    (!returnedCmdId || returnedCmdId === clientCmdId);
   if (!validQueued && !validAccepted) {
     return {
       ok: false,
@@ -524,7 +567,13 @@ export async function executePcControlAction(params: {
 
   if (action === 'remote_control_info') {
     const plan = await resolveRemoteControl(runnerId, signal);
-    return { ok: plan.ok, data: plan, message: plan.message };
+    return {
+      ok: plan.ok,
+      data: plan,
+      ...(plan.code ? { code: plan.code } : {}),
+      ...(typeof plan.status === 'number' ? { status: plan.status } : {}),
+      message: plan.message,
+    };
   }
 
   if (action === 'cancel_session' || action === 'interrupt') {

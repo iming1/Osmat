@@ -3,7 +3,7 @@ import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset'
 import {
   parseSharedComposer, requestRemoteV3Json, type RemoteSessionInfo,
 } from '../lib/agenthubRemoteClient';
-import type { RemoteComposerChoice, SharedComposer } from '../lib/composerPermissions';
+import { isComposerPermission, type RemoteComposerChoice, type SharedComposer } from '../lib/composerPermissions';
 import { composerKey } from './composerPreferences';
 import { readLocalJson, writeLocalJson } from './productAndroidBridge';
 
@@ -166,7 +166,7 @@ function sanitizePatch(raw: unknown): Patch {
   if (typeof src.model === 'string') out.model = src.model;
   if (typeof src.custom === 'boolean') out.custom = src.custom;
   if (typeof src.effort === 'string') out.effort = src.effort;
-  if (src.permissionMode === 'auto' || src.permissionMode === 'bypassPermissions') {
+  if (isComposerPermission(src.permissionMode)) {
     out.permissionMode = src.permissionMode;
   }
   return out;
@@ -205,6 +205,13 @@ function readPendingStore(scopeKey: string): PendingStore {
 
 function writePendingStore(scopeKey: string, store: PendingStore) {
   writeLocalJson(pendingStorageKey(scopeKey), store);
+}
+
+function clearPendingStore(scopeKey: string) {
+  const store = readPendingStore(scopeKey);
+  if (Object.keys(store.entries).length > 0) {
+    writePendingStore(scopeKey, { seq: store.seq, entries: {} });
+  }
 }
 
 export function isUnsupportedComposerGatewayError(error: unknown): boolean {
@@ -257,6 +264,7 @@ export function rememberRemoteSession(
   if (options?.observeCapability) {
     if (options.composer === undefined) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
+      clearPendingStore(scopeKey);
     } else if (options.composer !== null) {
       setRemoteComposerCapability(scopeKey, 'supported');
     }
@@ -418,10 +426,7 @@ export async function syncSessionChoice(
     if (resetGen !== capabilityResetGen) return;
     if (isUnsupportedComposerGatewayError(error)) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
-      const store = readPendingStore(scopeKey);
-      if (Object.keys(store.entries).length > 0) {
-        writePendingStore(scopeKey, { seq: store.seq, entries: {} });
-      }
+      clearPendingStore(scopeKey);
       return;
     }
     onFailure?.();
@@ -444,10 +449,12 @@ export function syncPendingChoices(sessions: readonly RemoteSessionInfo[], scope
       setRemoteComposerCapability(scopeKey, 'supported');
     } else if (sessions.every((session) => session.composer === undefined)) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
-      return;
     }
   }
-  if (capabilityByScope.get(scopeKey) === 'unsupported') return;
+  if (capabilityByScope.get(scopeKey) === 'unsupported') {
+    clearPendingStore(scopeKey);
+    return;
+  }
   const { entries } = readPendingStore(scopeKey);
   if (!Object.keys(entries).length) return;
   for (const session of sessions) {
