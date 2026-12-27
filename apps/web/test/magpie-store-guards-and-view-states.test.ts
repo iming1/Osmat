@@ -110,7 +110,7 @@ import { MagpieStage } from '../src/components/MagpieStage';
 import { MagpieStageUsageTab } from '../src/components/MagpieStageTabs';
 import { MagpieTelemetrySheet } from '../src/components/MagpieTelemetrySheet';
 import { SettingsUsagePanel } from '../src/components/SettingsUsagePanel';
-import { I18nProvider } from '../src/i18n/messages';
+import { I18nContext, I18nProvider, MESSAGES } from '../src/i18n/messages';
 import { useMagpiePluginStore, type MagpiePluginStore } from '../src/state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../src/types/product';
 
@@ -389,7 +389,7 @@ describe('Magpie store guards and view state alignment', () => {
     }
   });
 
-  it('aborts and ignores slower in-flight refreshDashboard when refreshQuotas runs', async () => {
+  it('keeps in-flight refreshDashboard alive when refreshQuotas runs and merges newer quotas into the slower dashboard response', async () => {
     const h = createHarness();
     harnessBox.current = h;
 
@@ -427,32 +427,41 @@ describe('Magpie store guards and view state alignment', () => {
 
     const quotasPromise = store.refreshQuotas();
     store = renderStore();
-    expect(dashSignal?.aborted).toBe(true);
-    expect(store.loadingDashboard).toBe(false);
+    expect(dashSignal?.aborted).toBe(false);
+    expect(store.loadingDashboard).toBe(true);
     expect(store.refreshingQuotas).toBe(true);
 
     const freshCard = makeQuotaCard({ id: 'quota-fresh', remainingPct: 92, usedPct: 8 });
     quotasDeferred.resolve([freshCard]);
     await quotasPromise;
     store = renderStore();
-    expect(store.dashboard?.quotas?.cards).toEqual([freshCard]);
+    // No synthetic empty dashboard shell while full dashboard load is still in flight
+    expect(store.dashboard).toBeNull();
+    expect(store.loadingDashboard).toBe(true);
+    expect(store.refreshingQuotas).toBe(false);
 
-    // Late resolution of aborted dashboard fetch must not overwrite fresh quotas
+    // Slower dashboard resolution populates full sections while merging newer quotas
     dashDeferred.resolve(
       makeDashboard({
+        degradedEndpoints: ['quotas'],
         quotas: { ok: true, cards: [makeQuotaCard({ id: 'quota-stale', remainingPct: 10, usedPct: 90 })] },
+        mcpServers: [{ name: 'web-search', endpoint: '/v1/magpie/mcp/web-search', enabled: true }],
       }),
     );
     await dashPromise;
     store = renderStore();
+    expect(store.loadingDashboard).toBe(false);
     expect(store.dashboard?.quotas?.cards).toEqual([freshCard]);
+    expect(store.dashboard?.degradedEndpoints).toEqual([]);
+    expect(store.dashboard?.usage?.requests).toBe(12);
+    expect(store.dashboard?.mcpServers).toHaveLength(1);
   });
 
   it('aborts and ignores concurrent reloadConfig when saveConfig resolves with newer config', async () => {
     const h = createHarness();
     harnessBox.current = h;
 
-    const saveDeferred = createDeferred<PublicMagpiePluginConfig | null>();
+    const saveDeferred = createDeferred<magpiePluginClient.MagpieConfigUpdateOutcome>();
     const reloadDeferred = createDeferred<PublicMagpiePluginConfig | null>();
     let reloadSignal: AbortSignal | undefined;
 
@@ -482,7 +491,7 @@ describe('Magpie store guards and view state alignment', () => {
     expect(reloadSignal?.aborted).toBe(false);
 
     const savedCfg = makeConfig({ baseUrl: 'http://127.0.0.1:3499', effectiveBaseUrl: 'http://127.0.0.1:3499' });
-    saveDeferred.resolve(savedCfg);
+    saveDeferred.resolve({ ok: true, config: savedCfg });
     expect(await savePromise).toBe(true);
     expect(reloadSignal?.aborted).toBe(true);
 
@@ -710,5 +719,69 @@ describe('Magpie store guards and view state alignment', () => {
     expect(mismatchedTabHtml).toContain('By Provider (24h · stale)');
     expect(mismatchedTabHtml).toContain('gpt-5');
     expect(mismatchedTabHtml).toContain('OpenAI');
+  });
+
+  it('surfaces backend save validation errors and localized zh/en fallbacks in updateMagpiePluginConfig and saveConfig', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: false, error: 'INVALID_BASE_URL', message: 'Invalid Magpie gateway URL' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch;
+    try {
+      const clientRes = await magpiePluginClient.updateMagpiePluginConfig({ baseUrl: 'ftp://bad.example' });
+      expect(clientRes).toEqual({
+        ok: false,
+        config: null,
+        error: 'INVALID_BASE_URL',
+        message: 'Invalid Magpie gateway URL',
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const h = createHarness();
+    harnessBox.current = h;
+    const toasts: string[] = [];
+    const updateSpy = vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig')
+      .mockResolvedValueOnce({ ok: false, config: null, error: 'INVALID_BASE_URL', message: 'Gateway URL rejected' })
+      .mockResolvedValueOnce({ ok: false, config: null, error: 'ERR_FORBIDDEN' })
+      .mockResolvedValueOnce({ ok: false, config: null })
+      .mockResolvedValueOnce({ ok: false, config: null });
+
+    const renderStore = () => {
+      h.stateIdx = 0;
+      h.refIdx = 0;
+      h.callbackIdx = 0;
+      h.effectIdx = 0;
+      return useMagpiePluginStore({
+        connectionMode: 'server-hub',
+        primaryBaseUrl: 'http://127.0.0.1:3425',
+        onToast: (msg) => { toasts.push(msg); },
+      });
+    };
+
+    const origCtx = (I18nContext as unknown as { _currentValue?: unknown })._currentValue;
+    try {
+      let store = renderStore();
+      expect(await store.saveConfig({ baseUrl: 'http://bad' })).toBe(false);
+      expect(await store.saveConfig({ baseUrl: 'http://bad' })).toBe(false);
+      expect(await store.saveConfig({ baseUrl: 'http://bad' })).toBe(false);
+      expect(toasts).toEqual(['Gateway URL rejected', 'ERR_FORBIDDEN', MESSAGES.zh.mpSaveFailedFallback]);
+
+      (I18nContext as unknown as { _currentValue?: unknown })._currentValue = {
+        locale: 'en',
+        t: MESSAGES.en,
+        m: MESSAGES.en,
+        setLocale: () => {},
+      };
+      store = renderStore();
+      expect(await store.saveConfig({ baseUrl: 'http://bad' })).toBe(false);
+      expect(toasts.at(-1)).toBe(MESSAGES.en.mpSaveFailedFallback);
+      expect(updateSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      (I18nContext as unknown as { _currentValue?: unknown })._currentValue = origCtx;
+      cleanupAllEffects(h);
+    }
   });
 });

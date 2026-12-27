@@ -1,7 +1,11 @@
 package dev.tanner.osmat.keepalive
 
+import android.content.res.AssetManager
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.lifecycle.Lifecycle
 import kotlinx.serialization.json.JsonPrimitive
@@ -288,6 +292,118 @@ internal object WebViewRecoveryHelper {
             "</body></html>"
     }
 
+    fun shouldFallbackOnHttpError(
+        isForMainFrame: Boolean,
+        scheme: String?,
+        host: String?,
+        port: Int,
+        rawPath: String?,
+        statusCode: Int,
+        activeLoopbackPort: Int,
+        loopbackHost: String = LoopbackControlServer.LOOPBACK_HOST,
+    ): Boolean {
+        if (!isForMainFrame || statusCode < 400) return false
+        val expectedPort = activeLoopbackPort.takeIf { it > 0 } ?: return false
+        if (!scheme.equals("http", ignoreCase = true) ||
+            !host.equals(loopbackHost, ignoreCase = true) ||
+            port != expectedPort
+        ) {
+            return false
+        }
+        val path = rawPath.orEmpty()
+        if (path == "/v1" || path.startsWith("/v1/") || path == "/v3" || path.startsWith("/v3/")) {
+            return false
+        }
+        return true
+    }
+
+    fun shouldFallbackOnHttpError(
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+        activeLoopbackPort: Int,
+        loopbackHost: String = LoopbackControlServer.LOOPBACK_HOST,
+    ): Boolean {
+        val uri = request.url ?: return false
+        return shouldFallbackOnHttpError(
+            isForMainFrame = request.isForMainFrame,
+            scheme = uri.scheme,
+            host = uri.host,
+            port = uri.port,
+            rawPath = uri.path,
+            statusCode = errorResponse.statusCode,
+            activeLoopbackPort = activeLoopbackPort,
+            loopbackHost = loopbackHost,
+        )
+    }
+
+    fun interceptPackagedWebAsset(
+        assets: AssetManager,
+        request: WebResourceRequest,
+        liveBoundPort: Int,
+    ): WebResourceResponse? {
+        val uri = request.url ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        if (!shouldInterceptPackagedWebAsset(request.method, scheme, host, uri.port, uri.path, liveBoundPort)) {
+            return null
+        }
+        val rel = uri.path.orEmpty().trimStart('/').ifEmpty { "index.html" }
+        val stream = runCatching { assets.open("web/$rel") }.getOrNull() ?: return null
+        val meta = WebViewSecurityPolicy.interceptedAssetMeta(rel)
+        return WebResourceResponse(meta.mimeType, meta.encoding, 200, "OK", meta.headers, stream)
+    }
+
+    fun shouldProbeAfterResume(
+        pausedAtMs: Long,
+        initialLoadStarted: Boolean,
+        currentPageFinished: Boolean,
+    ): Boolean = pausedAtMs > 0L && initialLoadStarted && currentPageFinished
+
+    fun loadFallbackHtml(
+        webView: WebView,
+        serverVersion: String = LoopbackControlServer.SERVER_VERSION,
+    ) {
+        webView.loadDataWithBaseURL(
+            FALLBACK_BASE_URL,
+            buildFallbackHtml(serverVersion),
+            "text/html",
+            "utf-8",
+            FALLBACK_BASE_URL,
+        )
+    }
+
+    fun resumeWebViewSurface(webView: WebView, container: ViewGroup?) {
+        runCatching {
+            webView.onResume()
+            webView.resumeTimers()
+            webView.invalidate()
+            webView.postInvalidateOnAnimation()
+            webView.scrollBy(0, 0)
+            container?.requestLayout()
+        }
+    }
+
+    fun destroyAndDetachWebView(container: ViewGroup, webView: WebView?, bridgeName: String) {
+        webView?.apply {
+            runCatching { removeJavascriptInterface(bridgeName); stopLoading() }
+            runCatching { container.removeView(this) }
+            runCatching { destroy() }
+        }
+    }
+
+    enum class ResumeProbeOutcome {
+        HEALTHY,
+        LOADING,
+        NEEDS_RECOVERY,
+    }
+
+    fun classifyResumeProbeResult(raw: String?): ResumeProbeOutcome =
+        when (raw?.trim()?.trim('"').orEmpty()) {
+            "ok" -> ResumeProbeOutcome.HEALTHY
+            "loading" -> ResumeProbeOutcome.LOADING
+            else -> ResumeProbeOutcome.NEEDS_RECOVERY
+        }
+
     fun buildSyncLoopbackTokenJs(token: String): String {
         val escaped = JsonPrimitive(token).toString()
         return "(function(){try{if(window.__osmatSyncLoopbackToken){window.__osmatSyncLoopbackToken($escaped);}}catch(_e){}})();"
@@ -296,6 +412,7 @@ internal object WebViewRecoveryHelper {
     fun buildResumeProbeJs(backgroundDurationMs: Long): String {
         val clamped = backgroundDurationMs.coerceAtLeast(0L)
         return "(function(){try{" +
+            "if(document.readyState==='loading'){return 'loading';}" +
             "var r=document.getElementById('root');" +
             "var ok=Boolean(r&&r.childElementCount>0&&document.readyState!=='uninitialized');" +
             "if(ok){" +
@@ -314,6 +431,7 @@ internal object WebViewRecoveryHelper {
      * Probes the WebView JS runtime & `#root` DOM after returning from background.
      * If JS does not respond within [RESUME_PROBE_TIMEOUT_MS] or reports an empty `#root`,
      * invokes [onNeedsRecovery] on the main thread so the host can seamlessly rebuild/reload.
+     * An in-flight `'loading'` document is left intact so `onPageFinished` can complete.
      */
     fun probeAfterResume(
         webView: WebView,
@@ -334,10 +452,10 @@ internal object WebViewRecoveryHelper {
                 if (!settled.compareAndSet(false, true)) return@evaluateJavascript
                 mainHandler.removeCallbacks(timeoutTask)
                 val clean = raw?.trim()?.trim('"').orEmpty()
-                if (clean == "ok") {
-                    onHealthy()
-                } else {
-                    onNeedsRecovery("resume_probe_$clean")
+                when (classifyResumeProbeResult(raw)) {
+                    ResumeProbeOutcome.HEALTHY -> onHealthy()
+                    ResumeProbeOutcome.LOADING -> Unit
+                    ResumeProbeOutcome.NEEDS_RECOVERY -> onNeedsRecovery("resume_probe_$clean")
                 }
             }
         }.onFailure {

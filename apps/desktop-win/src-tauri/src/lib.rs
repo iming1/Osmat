@@ -16,6 +16,7 @@ pub(crate) mod tray_and_selftest;
 pub mod win32_shell;
 mod window_events;
 pub mod window_lifecycle;
+mod window_reveal_state;
 pub mod window_state;
 pub mod window_theme;
 
@@ -40,7 +41,7 @@ use tray_and_selftest::{parse_launch_options, setup_tray_icon, spawn_self_test_r
 use win32_shell::{
     allow_host_set_foreground, clear_caption_hit_rects, force_reveal_and_focus_hwnd_raw,
     get_zoom_factor, install_window_shell_hooks_raw, sanitize_zoom_factor, set_caption_hit_rects,
-    set_zoom_factor, CssRect,
+    set_zoom_factor, show_cloaked_hwnd_no_activate_raw, CssRect,
 };
 use window_events::{
     emit_window_zoom_event, handle_main_window_metric_event, notify_maximized_state_if_changed,
@@ -127,6 +128,9 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
                 force_reveal_and_focus_hwnd_raw(hwnd.0 as usize, plan.focus);
             }
         }
+        if !plan.focus && !plan.maximize {
+            window_state::mark_pending_restore_maximized_deferred();
+        }
         if plan.focus {
             let _ = live_win.set_focus();
         }
@@ -135,12 +139,13 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
 }
 
 pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Result<bool, String> {
-    open_or_focus_main_window_with_seq(app, activate_focus).1
+    open_or_focus_main_window_with_seq(app, activate_focus, None).1
 }
 
 pub(crate) fn open_or_focus_main_window_with_seq(
     app: &AppHandle,
     activate_focus: bool,
+    eval_script: Option<String>,
 ) -> (u64, Result<bool, String>) {
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
         return (0, Ok(false));
@@ -153,13 +158,17 @@ pub(crate) fn open_or_focus_main_window_with_seq(
     }
     let attempt_seq = OPEN_ATTEMPT_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = init_theme_preference();
-    if app.get_webview_window("main").is_some() {
+    if let Some(win) = app.get_webview_window("main") {
+        let eval_allowed = window_lifecycle::can_eval_live_toast();
         if let ExistingWindowAction::RevealNow {
             generation,
             activate_focus: focus,
         } = window_lifecycle::on_open_or_focus_existing(activate_focus)
         {
             let _ = uncloak_and_reveal_main(app, generation, focus);
+        }
+        if let Some(script) = eval_script.filter(|_| eval_allowed) {
+            let _ = win.eval(&script);
         }
         return (attempt_seq, Ok(true));
     }
@@ -236,6 +245,27 @@ pub(crate) fn open_or_focus_main_window_with_seq(
         if !window_state::apply_saved_window_placement(app, &win, saved, gen) {
             let _ = win.center();
         }
+    }
+
+    if cloak_verified {
+        let pump_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let current_gen = window_lifecycle::current_window_generation();
+            if current_gen != gen {
+                return;
+            }
+            if let Some(hwnd) = pump_handle
+                .get_webview_window("main")
+                .and_then(|live_win| live_win.hwnd().ok())
+            {
+                let _ = show_cloaked_hwnd_no_activate_raw(
+                    hwnd.0 as usize,
+                    cloak_verified,
+                    gen,
+                    current_gen,
+                );
+            }
+        });
     }
 
     let fallback_handle = app.clone();
@@ -385,6 +415,7 @@ fn osmat_window_is_maximized(app: AppHandle) -> bool {
 #[tauri::command]
 fn osmat_window_toggle_maximize(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
+        window_state::consume_deferred_restore_maximized_on_user_interaction();
         let maximized = win.is_maximized().unwrap_or(false);
         let toggle_res = if maximized {
             win.unmaximize()
@@ -401,6 +432,7 @@ fn osmat_window_toggle_maximize(app: AppHandle) -> bool {
 #[tauri::command]
 fn osmat_window_start_dragging(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("main") {
+        window_state::consume_deferred_restore_maximized_on_user_interaction();
         return win.start_dragging().is_ok();
     }
     false
@@ -506,6 +538,9 @@ pub fn run_desktop_host() {
                         );
                         handle_main_window_metric_event(window, event);
                     }
+                    WindowEvent::Focused(true) => {
+                        window_state::consume_deferred_restore_maximized_on_user_interaction();
+                    }
                     WindowEvent::Destroyed => {
                         reset_emitted_maximized_state();
                         window.state::<dictation::Dictation>().cancel();
@@ -587,7 +622,7 @@ pub fn run_desktop_host() {
                 server.attach_callbacks(
                     move || {
                         // Show/focus window immediately (<10ms) and ensure hub & runner health off-thread to prevent 2.7s wake stalls.
-                        tray_and_selftest::open_or_focus_main_window_with_feedback(&show_app, true);
+                        tray_and_selftest::open_or_focus_main_window_with_feedback(&show_app, true, None);
                         thread::spawn(|| {
                             let _ = ensure_local_hub_online();
                         });

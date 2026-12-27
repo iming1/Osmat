@@ -110,15 +110,18 @@ pub(super) fn spawn_runner_watchdog_once() {
                 &legacy_agenthub_home_dir(),
             );
             let conflict_now = live_now.port_occupied_by_other;
-            if !conflict_now && (live_now.http_unauthorized || live_now.http_host_not_running) {
-                wd.record_idle();
-                continue;
-            }
-            if !conflict_now && (live_now.http_reachable || live_now.running_pid.is_some()) {
-                if wd.record_healthy(Instant::now(), false) {
-                    set_last_error(None);
+            match classify_unmanaged_watchdog_probe(&live_now) {
+                UnmanagedProbeDisposition::DeferIdle => {
+                    wd.record_idle();
+                    continue;
                 }
-                continue;
+                UnmanagedProbeDisposition::ExternalActive => {
+                    if wd.record_healthy(Instant::now(), false) {
+                        set_last_error(None);
+                    }
+                    continue;
+                }
+                UnmanagedProbeDisposition::ProceedRestart => {}
             }
             if conflict_now {
                 set_last_error(Some(format_port_conflict_message(port)));
@@ -149,19 +152,18 @@ pub(super) fn spawn_runner_watchdog_once() {
                 &osmat_runner_home_dir(),
                 &legacy_agenthub_home_dir(),
             );
-            if !live_after.port_occupied_by_other
-                && (live_after.http_unauthorized || live_after.http_host_not_running)
-            {
-                wd.record_idle();
-                continue;
-            }
-            if !live_after.port_occupied_by_other
-                && (live_after.http_reachable || live_after.running_pid.is_some())
-            {
-                if wd.record_healthy(Instant::now(), false) {
-                    set_last_error(None);
+            match classify_unmanaged_watchdog_probe(&live_after) {
+                UnmanagedProbeDisposition::DeferIdle => {
+                    wd.record_idle();
+                    continue;
                 }
-                continue;
+                UnmanagedProbeDisposition::ExternalActive => {
+                    if wd.record_healthy(Instant::now(), false) {
+                        set_last_error(None);
+                    }
+                    continue;
+                }
+                UnmanagedProbeDisposition::ProceedRestart => {}
             }
             let res = start_osmat_runner_inner(None, false, false);
             let gen_after = WATCHDOG_RESET_GEN.load(Ordering::SeqCst);

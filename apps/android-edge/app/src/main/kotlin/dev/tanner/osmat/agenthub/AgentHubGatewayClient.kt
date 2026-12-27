@@ -60,7 +60,12 @@ class AgentHubGatewayClient(
     fun disconnectActiveSseStreams(): Int = activeSseConnections.disconnectAll()
 
     fun invalidateActiveTransport(accountSwitch: Boolean = false): Int {
-        if (accountSwitch) accountGeneration.incrementAndGet()
+        if (accountSwitch) {
+            synchronized(this) {
+                loginSequence++
+                accountGeneration.incrementAndGet()
+            }
+        }
         val sseClosed = activeSseConnections.disconnectAll()
         val getsClosed = activeGetConnections.disconnectAll()
         AgentHubHttpCancelSupport.abortInFlightGets(inFlightGets)
@@ -306,15 +311,19 @@ class AgentHubGatewayClient(
             )
         }
 
-        val flightKey = buildFlightKey(targetUrl, cfg)
+        val flightKey = buildFlightKey(targetUrl, cfg, requestTransportGen, requestAccountGen)
         val created = CompletableFuture<GatewayCallResult>()
         val existing = inFlightGets.putIfAbsent(flightKey, created)
         if (existing != null) {
             return runCatching { existing.get() }.getOrElse {
-                executeProxyJson(
-                    upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
-                    effectiveReadTimeout, effectiveAllowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
-                )
+                if (accountGeneration.get() != requestAccountGen || !activeGetConnections.isGenerationCurrent(requestTransportGen)) {
+                    AgentHubHttpCancelSupport.clientAbortedResult()
+                } else {
+                    executeProxyJson(
+                        upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
+                        effectiveReadTimeout, effectiveAllowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
+                    )
+                }
             }
         }
         return try {
@@ -322,8 +331,7 @@ class AgentHubGatewayClient(
                 upperMethod, normalizedPath, targetUrl, requestBody, validated, cfg,
                 effectiveReadTimeout, effectiveAllowRetry, requestAccountGen, requestTransportGen, isCancelled, onAbortableConnection,
             )
-            created.complete(result)
-            result
+            if (created.complete(result)) result else created.getNow(AgentHubHttpCancelSupport.clientAbortedResult())
         } catch (t: Throwable) {
             created.completeExceptionally(t)
             throw t
@@ -420,7 +428,11 @@ class AgentHubGatewayClient(
                     lastResult = res
                     continue
                 }
-                return res
+                val fenced = AgentHubHttpCancelSupport.fenceCompletedGetResult(
+                    upperMethod, res, accountGeneration.get(), requestAccountGen, effectiveCancelled, abortedByHook,
+                )
+                if (fenced !== res) shouldDisconnect = true
+                return fenced
             } catch (e: IOException) {
                 shouldDisconnect = true
                 if (AgentHubHttpCancelSupport.isRequestCancelled(effectiveCancelled, abortedByHook)) {
@@ -650,8 +662,12 @@ class AgentHubGatewayClient(
             nowEpochMs: Long = System.currentTimeMillis(),
         ): Long = RetryAfterHeaderCodec.computeRetryDelayMs(attempt, retryAfterHeader, randomUnit, nowEpochMs)
 
-        internal fun buildFlightKey(targetUrl: String, cfg: SecureConfigStore.AgentHubGatewayConfig): String =
-            AgentHubHttpCancelSupport.buildFlightKey(targetUrl, cfg)
+        internal fun buildFlightKey(
+            targetUrl: String,
+            cfg: SecureConfigStore.AgentHubGatewayConfig,
+            transportGeneration: Long = 0L,
+            accountGeneration: Long = 0L,
+        ): String = AgentHubHttpCancelSupport.buildFlightKey(targetUrl, cfg, transportGeneration, accountGeneration)
 
         internal fun isNonRecoverableSslException(err: Throwable): Boolean =
             AgentHubHttpCancelSupport.isNonRecoverableSslException(err)

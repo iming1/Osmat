@@ -13,7 +13,6 @@ import dev.tanner.osmat.security.PcSessionContextSupport
 import dev.tanner.osmat.security.PcSessionContextSupport.AgentHubAccountScope
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionAppendResult
-import dev.tanner.osmat.security.SessionTruncateResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -173,19 +172,9 @@ class OnDeviceAgentRunner(
         if (configStore.getSessionEpoch(params.sessionId) != sessionEpoch) {
             throw CancellationException("Session mutated before run started.")
         }
-        if (!params.truncateBeforeEntryId.isNullOrBlank()) {
-            val trunc = runCatching {
-                configStore.truncateSessionWithEpoch(
-                    sessionId = params.sessionId,
-                    beforeEntryId = params.truncateBeforeEntryId,
-                    expectedEpoch = sessionEpoch,
-                )
-            }.getOrNull()
-            when (trunc) {
-                is SessionTruncateResult.Truncated -> sessionEpoch = trunc.newEpoch
-                is SessionTruncateResult.Fenced -> throw CancellationException("Session mutated before run started.")
-                is SessionTruncateResult.NotFound, null -> Unit
-            }
+        when (val trunc = OnDeviceAgentHelpers.truncateSessionBeforeRun(configStore, params, resolvedModel, sessionEpoch, emit)) {
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Proceed -> sessionEpoch = trunc.sessionEpoch
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Failed -> return@withContext trunc.summary
         }
 
         val existingSession = configStore.getSession(params.sessionId)

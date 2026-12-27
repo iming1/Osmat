@@ -156,8 +156,12 @@ fn update_tray_tooltip(app: &AppHandle, tooltip: &str) {
 
 /// Opens or focuses the main workbench window and surfaces creation failures via
 /// tray tooltip status and a rate-limited Windows toast notification.
-pub(crate) fn open_or_focus_main_window_with_feedback(app: &AppHandle, activate_focus: bool) {
-    let (attempt_seq, result) = open_or_focus_main_window_with_seq(app, activate_focus);
+pub(crate) fn open_or_focus_main_window_with_feedback(
+    app: &AppHandle,
+    activate_focus: bool,
+    eval_script: Option<String>,
+) {
+    let (attempt_seq, result) = open_or_focus_main_window_with_seq(app, activate_focus, eval_script);
     window_feedback_coordinator().commit_outcome(
         attempt_seq,
         result.map(|_| ()),
@@ -182,8 +186,15 @@ pub(crate) fn open_or_focus_main_window_with_feedback(app: &AppHandle, activate_
 /// Opens or focuses the main workbench immediately (<10ms) and ensures the local Hub (:4390)
 /// and `osmat-runner` are also woken off-thread — critical when the host was booted with `--headless-tray`.
 pub(crate) fn wake_workbench_and_hub(app_handle: AppHandle) {
+    wake_workbench_and_hub_with_script(app_handle, None);
+}
+
+pub(crate) fn wake_workbench_and_hub_with_script(
+    app_handle: AppHandle,
+    eval_script: Option<String>,
+) {
     thread::spawn(move || {
-        open_or_focus_main_window_with_feedback(&app_handle, true);
+        open_or_focus_main_window_with_feedback(&app_handle, true, eval_script);
     });
     thread::spawn(|| {
         let _ = ensure_local_hub_online();

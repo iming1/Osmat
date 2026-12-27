@@ -135,7 +135,13 @@ class RemoteWorkMonitorApprovalAndScopeTest {
             ),
         )
         assertEquals(
-            listOf(Triple<Int, String, String?>(AgentHubFcmPayloadHandler.approvalNotificationId("ap-99"), "Deploy", "ah:pc-1::hub-7")),
+            listOf(
+                Triple<Int, String, String?>(
+                    AgentHubFcmPayloadHandler.approvalNotificationId("ap-99", work.key, work.turnId),
+                    "Deploy",
+                    "ah:pc-1::hub-7",
+                ),
+            ),
             posted,
         )
 
@@ -152,7 +158,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
                 postNotification = { _, id, title, _, sessionKey -> posted.add(Triple(id, title, sessionKey)); true },
             ),
         )
-        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-99"))
+        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-99", sessionKey = work.key, turnId = work.turnId))
         assertEquals(1, posted.size)
 
         // 5. Cancel tombstone blocks stale polled approval (DEDUPED)
@@ -235,7 +241,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
         assertEquals(0, retryCount, metrics)
         assertEquals(1, soundAttempts, metrics)
         assertEquals(0, bannerCount, metrics)
-        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-bg"), metrics)
+        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-bg", sessionKey = "ah:pc-1::hub-1", turnId = "t-1"), metrics)
 
         val directWork = RemoteWork("pc-1", "hub-7", "turn-1", 100L, title = "Build", state = "waiting")
         val directApproval = WorkApproval("ap-fg-silent", "exec_shell", "npm test", "")
@@ -255,7 +261,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
         )
         assertEquals(1, directSounds)
         assertEquals(0, directBanners)
-        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-silent"))
+        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-silent", sessionKey = directWork.key, turnId = directWork.turnId))
     }
 
     @Test
@@ -541,6 +547,107 @@ class RemoteWorkMonitorApprovalAndScopeTest {
             // Cleanly stop child job before test exits
             monitor.bind(null)
             assertTrue(scope.isActive)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `settled Codex release maps to stopped, clears watching, retracts interventions, stops polling, and suppresses onFinish`() = runTest {
+        val tempDir = Files.createTempDirectory("osmat-monitor-release").toFile()
+        try {
+            val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+            val gateway = AgentHubGatewayClient(SecureConfigStore(key, storageDir = tempDir))
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val scope = RemoteWorkMonitor.defaultScope(dispatcher)
+            val published = mutableListOf<RemoteWork?>()
+            val finished = mutableListOf<RemoteWork>()
+            val retracted = mutableListOf<Int>()
+            var pollCalls = 0
+
+            val releasingSnapshot = """{"ok":true,"sessions":[{"runner_id":"pc-1","online":true,"binding":{
+                "hub_session_id":"hub-1","current_turn_id":null,"control_connected":false,
+                "execution_state":"releasing_control"}}]}"""
+            val settledSnapshot = """{"ok":true,"sessions":[{"runner_id":"pc-1","online":true,"binding":{
+                "hub_session_id":"hub-1","current_turn_id":null,"control_connected":false,
+                "execution_state":"unknown"}}]}"""
+
+            val monitor = RemoteWorkMonitor(
+                onChange = { published.add(it) },
+                onFinish = { finished.add(it) },
+                onRetractNotification = { retracted.add(it) },
+                scope = scope,
+                ioDispatcher = dispatcher,
+                pollGateway = { _, requested ->
+                    pollCalls++
+                    val payload = if (pollCalls == 1) releasingSnapshot else settledSnapshot
+                    200 to RemoteWorkMonitor.reconcile(requested, payload)
+                },
+            )
+
+            val controlled = RemoteWork(
+                runnerId = "pc-1",
+                hubSessionId = "hub-1",
+                turnId = "turn-1",
+                startedAtMs = 1_000L,
+                title = "Codex Release",
+                state = "waiting",
+                start = true,
+                approval = WorkApproval(id = "ap-release-1", tool = "bash", target = "npm test"),
+                notifyOnFinish = true,
+            )
+            monitor.bind(gateway)
+            monitor.setBackground(true)
+            monitor.update(controlled)
+            runCurrent()
+
+            // Poll 1: intermediate releasing_control keeps entry watched until settled
+            assertEquals(1, pollCalls)
+            assertEquals(1, monitor.visibleWork().size)
+            assertTrue(finished.isEmpty())
+
+            // Poll 2: settled release maps to stopped -> clears watching, retracts approval, suppresses onFinish, stops polling
+            advanceTimeBy(RemoteWorkMonitor.STATUS_CHECK_MS * 2 + 100L)
+            runCurrent()
+            assertEquals(2, pollCalls)
+            assertTrue(monitor.visibleWork().isEmpty())
+            assertFalse(monitor.isWatching(controlled.overlayId))
+            assertEquals(null, published.last())
+            assertTrue(finished.isEmpty())
+            assertTrue(AgentHubFcmPayloadHandler.approvalNotificationId("ap-release-1", controlled.key, controlled.turnId) in retracted)
+
+            // No further polls occur after watching becomes empty
+            advanceTimeBy(RemoteWorkMonitor.MAX_RETRY_MS * 2)
+            runCurrent()
+            assertEquals(2, pollCalls)
+
+            // Explicit desktop_active=false on settled release also maps to stopped (never idle/onFinish)
+            val explicitFalseSnapshot = """{"ok":true,"sessions":[{"runner_id":"pc-1","online":true,"desktop_active":false,"binding":{
+                "hub_session_id":"hub-1","current_turn_id":null,"control_connected":false,
+                "execution_state":"unknown"}}]}"""
+            assertEquals(
+                "stopped",
+                RemoteWorkMonitor.reconcile(mapOf(controlled.key to controlled), explicitFalseSnapshot).single().state,
+            )
+
+            // desktop_active=true continues preview tracking as running (not cleared)
+            val desktopActiveSnapshot = """{"ok":true,"sessions":[{"runner_id":"pc-1","online":true,"desktop_active":true,"binding":{
+                "hub_session_id":"hub-1","current_turn_id":null,"control_connected":false,
+                "execution_state":"unknown"}}]}"""
+            assertEquals(
+                "running",
+                RemoteWorkMonitor.reconcile(mapOf(controlled.key to controlled), desktopActiveSnapshot).single().state,
+            )
+
+            // setNetworkAvailable(false) preserves watched work locally as network_lost without clearing
+            val running = RemoteWork("pc-1", "hub-2", "turn-2", 2_000L, state = "running", start = true)
+            monitor.update(running)
+            monitor.setNetworkAvailable(false)
+            assertTrue(monitor.isWatching(running.overlayId))
+            assertEquals("network_lost", monitor.visibleWork().single().state)
+            assertTrue(finished.isEmpty())
+
+            monitor.bind(null)
         } finally {
             tempDir.deleteRecursively()
         }

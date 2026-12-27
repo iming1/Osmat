@@ -5,6 +5,7 @@
  */
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { formatShortcutLabel } from '../constants/keyboardShortcuts';
+import { resolveShortcutEntry } from '../utils/shortcutKeybindings';
 import '../i18n/registerModalMessages';
 import { useI18n } from '../i18n/messages';
 import { openOsmatHomeFolder } from '../state/productConfigActions';
@@ -410,7 +411,12 @@ export function SettingsChatPanel({
               icon={<IconKeyboard size={15} />}
               title={t.shortcutsTitle}
               detail={isEn ? 'View navigation, composer, command palette, and panel shortcuts' : '查看导航、输入、命令面板与窗口快捷键一览'}
-              value={formatShortcutLabel(['Mod', '/'])}
+              value={(() => {
+                const resolved = resolveShortcutEntry('shortcuts-toggle', prefs.keybindings);
+                return resolved?.enabled && resolved.bindings[0]
+                  ? formatShortcutLabel(resolved.bindings[0])
+                  : t.shortcutsDisabledBadge;
+              })()}
               onClick={onOpenShortcuts}
             />
           </>
