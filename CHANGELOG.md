@@ -51,6 +51,7 @@
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
 - Windows 桌面端外部链接打开命令（`osmat_open_external`）改为异步派发：默认打开在阻塞工作线程初始化 STA COM 后调用 `ShellExecuteW`，右键选择打开方式通过 `run_on_main_thread` 脱离 WebView2 回调后再弹出 `SHOpenWithDialog`，并将内联单元测试拆出至 `desktop_actions_tests.rs`。
 - 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
+- 修复 SQLite 辅助存储打开时跳过 `PRAGMA quick_check(1)` 完整性校验与关闭时未截断 WAL 文件的问题：`openSqliteWithCorruptRecovery` 在文件库初始化后执行 `PRAGMA quick_check(1)`，检测到非 `ok` 结果即触发隔离备份与干净重建；新增 `closeSqliteWithWalTruncate` 并在 `RepoArbiter`、`WorktreeSlotManager` 与 `AcpSessionStore` 的 `close()` 中关闭前执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
 - 为远控推流文本输入（`DesktopStream`）补齐单条 10 秒确认超时（`TEXT_ACK_TIMEOUT_MS`）：在保活 `ping` 维持连接但缺失 `input_result` 时自动以 `false` 结束等待并上报 `input_unconfirmed`（不中断实时视频流，同时解锁移动端输入并保留草稿），在正常回执、`cancelInputs`、失败 POST 与断连/中止时统一清理计时器并忽略迟到的 `input_result`。
 - SSE 遇到 HTTP 410 `replay_gap` 触发快照重同步时，若拉取会话快照失败或返回空条目则按失败关闭抛出异常，避免在缺失历史事件的情况下推进游标与拼接陈旧增量；重同步成功后在远端模式同步探测 `/v1/runs/active` 对账待处理审批。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
