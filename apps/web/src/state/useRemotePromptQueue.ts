@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { sha256Hex } from '@osmat/mobile-bridge';
 import {
   makeClientCmdId,
   requestRemoteV3Json,
@@ -10,6 +11,11 @@ import { isTerminalExecutionState } from '../lib/agenthubSessionTree';
 import type { SendRemotePromptOptions } from './useAgentHubActions';
 import type { OptimisticRemotePrompt } from './agentHubFsm';
 import { rememberSentImages } from './remotePromptImages';
+import {
+  deleteQueueRetryJournalEntry,
+  readQueueRetryJournalEntries,
+  writeQueueRetryJournalEntry,
+} from '../lib/remoteInFlightJournal';
 import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 
 export type RemoteDraft = Pick<SendRemotePromptOptions, 'attachments' | 'model' | 'effort' | 'permissionMode'> & { prompt: string };
@@ -34,8 +40,40 @@ export type RemoteQueueScope = {
   pendingWrites?: number;
 };
 export type RemoteQueueActionBody = { action: 'list' | 'enqueue' | 'remove' | 'steer'; id?: string; command?: unknown; turn?: string };
+export type QueueRetryEntry = { body: string; id: string; hydrated?: boolean };
+export type RemoteEnqueueOutcome = 'accepted' | 'not_delivered' | 'conflict' | 'indeterminate';
+const lastEnqueueOutcomeByPath = new Map<string, RemoteEnqueueOutcome>();
+
+export function recordRemoteEnqueueOutcome(path: string, outcome: RemoteEnqueueOutcome): void {
+  if (!path) return;
+  lastEnqueueOutcomeByPath.set(path, outcome);
+}
+
+export function consumeRemoteEnqueueOutcome(target: Target): RemoteEnqueueOutcome | undefined {
+  const path = remoteQueuePath(target);
+  const outcome = lastEnqueueOutcomeByPath.get(path);
+  lastEnqueueOutcomeByPath.delete(path);
+  return outcome;
+}
 const ON_BEFORE_DISPATCH = Symbol('onBeforeDispatch');
-type QueueActionBodyWithHook = RemoteQueueActionBody & { [ON_BEFORE_DISPATCH]?: () => void };
+const ON_OUTCOME = Symbol('onOutcome');
+const RECONCILE_BEFORE_DISPATCH = Symbol('reconcileBeforeDispatch');
+type QueueActionBodyWithHook = RemoteQueueActionBody & {
+  [ON_BEFORE_DISPATCH]?: () => void;
+  [ON_OUTCOME]?: (outcome: RemoteEnqueueOutcome) => void;
+  [RECONCILE_BEFORE_DISPATCH]?: boolean;
+};
+
+export function hydrateRemoteQueueRetryMap(
+  target: Map<string, QueueRetryEntry>,
+  endpoint?: string,
+): void {
+  for (const entry of readQueueRetryJournalEntries(endpoint)) {
+    if (!target.has(entry.key)) {
+      target.set(entry.key, { body: entry.digest, id: entry.id, hydrated: true });
+    }
+  }
+}
 type Attachments = NonNullable<RemoteDraft['attachments']>;
 const EMPTY_ITEMS: RemoteQueueEntry[] = [];
 const EMPTY_ATTACHMENTS: Attachments = [];
@@ -206,6 +244,7 @@ export async function executeRemoteQueueRequest(
     onSnapshot: (items: RemoteQueueEntry[]) => void;
     onMutatingChange?: (writing: boolean) => void;
     onBeforeDispatch?: () => void;
+    onOutcome?: (outcome: RemoteEnqueueOutcome) => void;
     toast: (message: string) => void;
     isEn?: boolean;
     requestJson?: typeof requestRemoteV3Json;
@@ -249,10 +288,56 @@ export async function executeRemoteQueueRequest(
   }
 
   const executeWrite = async (): Promise<boolean> => {
+    const hookBody = body as QueueActionBodyWithHook;
+    const reportOutcome = (outcome: RemoteEnqueueOutcome) => {
+      deps.onOutcome?.(outcome);
+      hookBody[ON_OUTCOME]?.(outcome);
+    };
     try {
-      if (!isScopeValid()) return false;
-      const beforeDispatch = deps.onBeforeDispatch ?? (body as QueueActionBodyWithHook)[ON_BEFORE_DISPATCH];
+      if (!isScopeValid()) {
+        reportOutcome('not_delivered');
+        return false;
+      }
+      const beforeDispatch = deps.onBeforeDispatch ?? hookBody[ON_BEFORE_DISPATCH];
       beforeDispatch?.();
+      if (body.action === 'enqueue' && body.id && hookBody[RECONCILE_BEFORE_DISPATCH]) {
+        try {
+          const refreshed = await requestJson<RemoteQueueSnapshot>(
+            path,
+            { action: 'list' },
+            undefined,
+            undefined,
+            AbortSignal.timeout(18_000),
+            false,
+          );
+          validateQueueSnapshot(refreshed, undefined);
+          if (isScopeValid() && refreshed.items) {
+            scope.revision = refreshed.revision;
+            deps.onSnapshot(refreshed.items);
+            if (refreshed.items.some((item) => item.id === body.id)) {
+              reportOutcome('accepted');
+              return true;
+            }
+            const sessionTarget = parseQueueSessionTarget(path);
+            if (sessionTarget) {
+              const detail = await requestJson<RemoteSessionDetail>(
+                sessionTarget.detailPath,
+                undefined,
+                undefined,
+                undefined,
+                AbortSignal.timeout(18_000),
+                false,
+              );
+              if (isScopeValid() && hasAcceptedEnqueueReceipt(detail, body.id, sessionTarget.hubSessionId)) {
+                reportOutcome('accepted');
+                return true;
+              }
+            }
+          }
+        } catch {
+          // Pre-dispatch reconciliation failed; proceed with idempotent enqueue using persisted clientCmdId.
+        }
+      }
       const revision = scope.revision;
       try {
         const result = await requestJson<RemoteQueueSnapshot>(
@@ -268,6 +353,7 @@ export async function executeRemoteQueueRequest(
           scope.revision = result.revision;
           deps.onSnapshot(result.items);
         }
+        reportOutcome('accepted');
         return true;
       } catch (error) {
         const code = error instanceof Error ? error.message : '';
@@ -291,6 +377,7 @@ export async function executeRemoteQueueRequest(
               if (isIndeterminate && body.id) {
                 const present = refreshed.items.some(item => item.id === body.id);
                 if (body.action === 'enqueue' && present) {
+                  reportOutcome('accepted');
                   return true;
                 }
                 const checkRemove = body.action === 'remove' && !present && (revision === undefined || refreshed.revision !== revision);
@@ -310,6 +397,7 @@ export async function executeRemoteQueueRequest(
                       ? hasAcceptedSteerReceipt(detail, body.id, body.turn!, sessionTarget.hubSessionId)
                       : hasAcceptedEnqueueReceipt(detail, body.id, sessionTarget.hubSessionId);
                     if (isScopeValid() && (checkRemove ? !accepted : accepted)) {
+                      reportOutcome('accepted');
                       return true;
                     }
                   }
@@ -320,6 +408,7 @@ export async function executeRemoteQueueRequest(
             // Refresh failed; fall through to show the write error toast.
           }
         }
+        reportOutcome(isConflict ? 'conflict' : isIndeterminate ? 'indeterminate' : 'not_delivered');
         deps.toast(formatRemoteQueueError(code, deps.isEn));
         return false;
       }
@@ -339,20 +428,21 @@ export async function executeRemoteQueueRequest(
 }
 
 const defaultInFlightEnqueues = new WeakMap<
-  Map<string, { body: string; id: string }>,
+  Map<string, QueueRetryEntry>,
   Map<string, Promise<{ ok: boolean; id: string }>>
 >();
 
 export function enqueueRemoteQueueDraft(
   draft: RemoteDraft,
   key: string,
-  retryMap: Map<string, { body: string; id: string }>,
+  retryMap: Map<string, QueueRetryEntry>,
   submit: (body: RemoteQueueActionBody, onDispatch?: () => void) => Promise<boolean>,
   makeId = makeClientCmdId,
   inFlightMap?: Map<string, Promise<{ ok: boolean; id: string }>>,
+  onOutcome?: (outcome: RemoteEnqueueOutcome) => void,
 ): Promise<{ ok: boolean; id: string }> {
   const command = queueCommand(draft);
-  const body = JSON.stringify(command);
+  const body = sha256Hex(JSON.stringify(command));
   let activeMap = inFlightMap;
   if (!activeMap) {
     activeMap = defaultInFlightEnqueues.get(retryMap);
@@ -367,21 +457,35 @@ export function enqueueRemoteQueueDraft(
 
   let id = '';
   let dispatched = false;
-  const actionBody: RemoteQueueActionBody = { action: 'enqueue', id, command };
+  let reportedOutcome: RemoteEnqueueOutcome | undefined;
+  const actionBody: QueueActionBodyWithHook = { action: 'enqueue', id, command };
   const markDispatched = () => {
     if (dispatched) return;
     dispatched = true;
     const pending = retryMap.get(key);
-    id = pending?.body === body ? pending.id : makeId();
+    const matchedPending = pending?.body === body;
+    id = matchedPending ? pending!.id : makeId();
     actionBody.id = id;
+    if (matchedPending && pending?.hydrated) {
+      Object.defineProperty(actionBody, RECONCILE_BEFORE_DISPATCH, { value: true });
+    }
     retryMap.set(key, { body, id });
+    writeQueueRetryJournalEntry(key, body, id);
   };
   Object.defineProperty(actionBody, ON_BEFORE_DISPATCH, { value: markDispatched });
+  Object.defineProperty(actionBody, ON_OUTCOME, {
+    value: (outcome: RemoteEnqueueOutcome) => { reportedOutcome = outcome; },
+  });
   let run!: Promise<{ ok: boolean; id: string }>;
   run = (async () => {
     try {
       const ok = await submit(actionBody, markDispatched);
-      if (ok && retryMap.get(key)?.id === id) retryMap.delete(key);
+      const outcome: RemoteEnqueueOutcome = ok ? 'accepted' : (reportedOutcome ?? 'indeterminate');
+      onOutcome?.(outcome);
+      if (ok || outcome === 'not_delivered') {
+        if (id && retryMap.get(key)?.id === id) retryMap.delete(key);
+        if (id) deleteQueueRetryJournalEntry(key, id);
+      }
       return { ok, id };
     } finally {
       if (activeMap.get(inFlightKey) === run) activeMap.delete(inFlightKey);
@@ -409,7 +513,12 @@ export function useRemotePromptQueue(
   }, [key]);
   const [saved, setSaved] = useState<Record<string, RemoteQueueEntry[]>>({});
   const [, setMutatingVersion] = useState(0);
-  const retry = useRef(new Map<string, { body: string; id: string }>());
+  const retry = useRef<Map<string, QueueRetryEntry> | null>(null);
+  if (!retry.current) {
+    const initialRetry = new Map<string, QueueRetryEntry>();
+    hydrateRemoteQueueRetryMap(initialRetry, endpoint);
+    retry.current = initialRetry;
+  }
   const inFlightEnqueue = useRef(new Map<string, Promise<{ ok: boolean; id: string }>>());
   const [files, setFiles] = useState<Record<string, Attachments>>({});
   const current = useRef(scope);
@@ -422,7 +531,8 @@ export function useRemotePromptQueue(
   isEnRef.current = Boolean(isEn);
   useEffect(() => {
     setFiles({});
-    retry.current.clear();
+    retry.current!.clear();
+    hydrateRemoteQueueRetryMap(retry.current!, endpoint);
     inFlightEnqueue.current.clear();
     scopesByKey.current.clear();
     if (current.current.key) scopesByKey.current.set(current.current.key, current.current);
@@ -457,7 +567,15 @@ export function useRemotePromptQueue(
     return executeRemoteQueueRequest(path, scope, body, {
       isCurrentScope,
       isScopeValid,
-      onSnapshot: (items) => setSaved(previous => (isScopeValid() ? { ...previous, [key]: items } : previous)),
+      onSnapshot: (items) => {
+        if (!isScopeValid()) return;
+        const pending = key ? retry.current?.get(key) : undefined;
+        if (pending && items.some((item) => item.id === pending.id)) {
+          retry.current?.delete(key);
+          deleteQueueRetryJournalEntry(key, pending.id);
+        }
+        setSaved(previous => (isScopeValid() ? { ...previous, [key]: items } : previous));
+      },
       onMutatingChange: () => setMutatingVersion(v => v + 1),
       onBeforeDispatch,
       toast: (message) => { if (isScopeValid()) toast(message); },
@@ -487,12 +605,17 @@ export function useRemotePromptQueue(
     const origin = activeRef.current
       ? { runnerId: activeRef.current.runnerId, hubSessionId: activeRef.current.hubSessionId }
       : null;
-    const { ok, id } = await enqueueRemoteQueueDraft(draft, key, retry.current, request, makeClientCmdId, inFlightEnqueue.current);
+    let outcome: RemoteEnqueueOutcome | undefined;
+    const { ok, id } = await enqueueRemoteQueueDraft(
+      draft, key, retry.current!, request, makeClientCmdId, inFlightEnqueue.current,
+      (nextOutcome) => { outcome = nextOutcome; },
+    );
+    if (outcome) recordRemoteEnqueueOutcome(path, outcome);
     if (ok && origin && isScopeValid()) {
       rememberSentImages(origin.runnerId, origin.hubSessionId, id, draft.attachments);
     }
     return ok;
-  }, [isScopeValid, key, request]);
+  }, [isScopeValid, key, path, request]);
   const remove = useCallback((id: string) => request({ action: 'remove', id }), [request]);
   const steer = useCallback((id: string, turn: string) => request({ action: 'steer', id, turn }), [request]);
   const attachments = files[key] ?? EMPTY_ATTACHMENTS;
