@@ -109,7 +109,7 @@ function canMergeCompiledPromptMetadata(
   const origin = compiledPromptOrigins.get(prev);
   if (!origin || origin.sessionId !== current.sessionId) return false;
   if (!isToolCatalogCompatible(prev, next)) return false;
-  if (origin.source === 'run') return origin.runId === current.runId;
+  if (origin.source === 'run' && origin.runId === current.runId) return true;
   return Boolean(
     current.scopeKey &&
     origin.scopeKey === current.scopeKey &&
