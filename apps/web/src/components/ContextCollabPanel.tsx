@@ -54,14 +54,31 @@ function modeLabel(mode: string, t: MessageCatalog): string {
 }
 
 function slotStatusLabel(status: WorktreeSlotRecord['status'], t: MessageCatalog): string {
+  if (status === 'creating') return t.collabStatusCreating;
   if (status === 'conflict') return t.collabStatusConflict;
   if (status === 'merging') return t.collabStatusMerging;
   if (status === 'merged') return t.collabStatusMerged;
+  if (status === 'removed') return t.collabStatusRemoved;
   if (status === 'error') return t.collabStatusError;
   return t.collabStatusActive;
 }
 
-export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
+function slotPillTone(status: WorktreeSlotRecord['status'], hasConflict: boolean): string {
+  if (hasConflict || status === 'error') return ' is-danger';
+  if (status === 'creating' || status === 'merging') return ' is-warn';
+  if (status === 'merged' || status === 'removed') return '';
+  return ' is-ok';
+}
+
+export function ContextCollabPanel({
+  store,
+  active = true,
+  refresh = 0,
+}: {
+  store: OsmatProductStore;
+  active?: boolean;
+  refresh?: number;
+}) {
   const { t } = useI18n();
   const workspacePath = (
     store.selectedWorkspacePath ||
@@ -86,10 +103,12 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
   const discardDialogRef = useRef<HTMLDialogElement | null>(null);
   const discardTitleId = useId();
   const reqSeqRef = useRef<number>(0);
+  const loadedWorkspaceRef = useRef<string>(workspacePath);
 
-  const refreshOverview = useCallback(async (opts?: { preserveError?: boolean }) => {
+  const refreshOverview = useCallback(async (opts?: { preserveError?: boolean; signal?: AbortSignal }) => {
     if (store.connectionMode !== 'server-hub') {
       setOverview(null);
+      setLoading(false);
       return;
     }
     const seq = ++reqSeqRef.current;
@@ -99,16 +118,19 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
       const qs = workspacePath ? `?workspacePath=${encodeURIComponent(workspacePath)}` : '';
       const res = await collabFetchJson<{ ok: boolean; overview?: RepoCollabOverview; error?: string }>(
         `/v1/collab/overview${qs}`,
-        { method: 'GET' },
+        { method: 'GET', signal: opts?.signal },
       );
-      if (seq !== reqSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== reqSeqRef.current) return;
       if (res.ok && res.data?.overview) {
+        loadedWorkspaceRef.current = workspacePath;
         setOverview(res.data.overview);
       } else {
+        if (loadedWorkspaceRef.current !== workspacePath) setOverview(null);
         setErrorMsg(res.data?.error || t.collabLoadFailed);
       }
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== reqSeqRef.current) return;
+      if (loadedWorkspaceRef.current !== workspacePath) setOverview(null);
       setErrorMsg(err instanceof Error ? err.message : t.collabRequestFailed);
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
@@ -116,8 +138,28 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
   }, [store.connectionMode, workspacePath, t]);
 
   useEffect(() => {
-    void refreshOverview();
-  }, [refreshOverview]);
+    reqSeqRef.current += 1;
+    setOverview(null);
+    setSlotDiffs({});
+    setLiveConflictIntents({});
+    setErrorMsg('');
+    setLoading(false);
+  }, [workspacePath, store.connectionMode]);
+
+  useEffect(() => {
+    if (!active || store.connectionMode !== 'server-hub') return;
+    const ctrl = new AbortController();
+    void refreshOverview({ signal: ctrl.signal });
+    const timer = globalThis.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void refreshOverview({ signal: ctrl.signal });
+      }
+    }, 3_000);
+    return () => {
+      globalThis.clearInterval(timer);
+      ctrl.abort();
+    };
+  }, [active, refresh, refreshOverview, store.connectionMode]);
 
   const handleCreateSlot = async () => {
     const cleanTitle = taskTitle.trim();
@@ -291,13 +333,17 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
   const leases = overview?.leases ?? [];
   const decisions = overview?.decisions ?? [];
 
+  const headerTitle = overview
+    ? (overview.isGitRepo ? t.collabBranchLabel(overview.baseBranch ?? 'HEAD') : t.collabNonGitDir)
+    : (errorMsg ? t.collabLoadFailed : t.collabLoading);
+
   return (
     <div className="ctx-panel-stack ctx-collab-stack">
       <div className="ctx-card ctx-collab-status-card">
         <div className="ctx-card-row">
           <span className="ctx-collab-head-title">
             <IconTopology size={14} />
-            <strong>{overview?.isGitRepo ? t.collabBranchLabel(overview.baseBranch ?? 'HEAD') : t.collabNonGitDir}</strong>
+            <strong>{headerTitle}</strong>
           </span>
           <button
             type="button"
@@ -422,11 +468,20 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
               slot.status === 'conflict' ||
               Boolean(slot.conflictFiles && slot.conflictFiles.length > 0) ||
               conflictIntents.length > 0;
+            const isError = slot.status === 'error';
+            const nonRunnable =
+              slot.status === 'error' ||
+              slot.status === 'merged' ||
+              slot.status === 'creating' ||
+              slot.status === 'removed';
+            const disableMerge = nonRunnable || mergingId !== null || slot.status === 'merging';
+            const disableDiscard = mergingId === slot.slotId || slot.status === 'merging';
+            const lastError = slot.lastError?.trim() ?? '';
             return (
-              <div key={slot.slotId} className={`ctx-card ctx-collab-slot-card${hasConflict ? ' is-conflict' : ''}`}>
+              <div key={slot.slotId} className={`ctx-card ctx-collab-slot-card${hasConflict ? ' is-conflict' : ''}${isError ? ' is-error' : ''}`}>
                 <div className="ctx-card-row">
                   <strong className="ctx-collab-slot-title">{slot.taskTitle}</strong>
-                  <span className={`ctx-collab-pill${hasConflict ? ' is-danger' : ' is-ok'}`}>
+                  <span className={`ctx-collab-pill${slotPillTone(slot.status, hasConflict)}`}>
                     {slotStatusLabel(slot.status, t)}
                   </span>
                 </div>
@@ -450,6 +505,9 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
                 )}
                 {slot.conflictFiles && slot.conflictFiles.length > 0 ? (
                   <p className="ctx-collab-conflict-line">{t.collabConflictFilesPrefix}{slot.conflictFiles.join(', ')}</p>
+                ) : null}
+                {lastError ? (
+                  <p className="ctx-collab-conflict-line">{lastError}</p>
                 ) : null}
                 {conflictIntents.length > 0 ? (
                   <details className="ctx-collab-details ctx-collab-intent-details" open>
@@ -481,6 +539,7 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
                   <button
                     type="button"
                     className="remote-card-mini-copy"
+                    disabled={nonRunnable}
                     onClick={() => void handleOpenSlotChat(slot)}
                   >
                     <span>{t.collabOpenSlotChat}</span>
@@ -488,16 +547,16 @@ export function ContextCollabPanel({ store }: { store: OsmatProductStore }) {
                   <button
                     type="button"
                     className="remote-card-mini-copy ctx-collab-primary-btn"
-                    disabled={mergingId !== null}
+                    disabled={disableMerge}
                     onClick={() => void handleMergeSlot(slot)}
                   >
                     <IconCheck size={12} />
-                    <span>{mergingId === slot.slotId ? t.collabMergingBtn : t.collabSequentialMerge}</span>
+                    <span>{mergingId === slot.slotId || slot.status === 'merging' ? t.collabMergingBtn : t.collabSequentialMerge}</span>
                   </button>
                   <button
                     type="button"
                     className="remote-card-mini-copy is-danger"
-                    disabled={mergingId === slot.slotId}
+                    disabled={disableDiscard}
                     onClick={() => requestDiscardSlot(slot)}
                   >
                     <span>{t.collabDiscardBtn}</span>

@@ -4,7 +4,7 @@
  * and workspace `AGENTS.md` for each `(dataDir/OSMAT_HOME, cwd)` pair.
  * Author: Tanner
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { MemoryTargetFile, SkillDocument, SkillsRegistryPort } from '@osmat/protocol';
 import { DeclarativeMemoryStore, SkillsRegistry } from '@osmat/harness';
@@ -19,7 +19,8 @@ import {
 } from './osmat-home.js';
 import { mergeSeedSkills } from './product-store-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
-import { DiskSkillSynchronizer, sameRealPath } from './skill-sync.js';
+import { DiskSkillSynchronizer, resolveSafeProjectSkillsDir, sameRealPath } from './skill-sync.js';
+import { isPathInsideRoot } from './workspace-path-guard.js';
 
 const agentsMdCache = new Map<string, { file: string; mtimeMs: number; content: string }>();
 
@@ -33,24 +34,52 @@ function cloneSkill(skill: SkillDocument): SkillDocument {
 
 export function readWorkspaceAgentsMd(workspaceRoot: string): string | undefined {
   const absRoot = resolve(workspaceRoot);
+  let realRoot: string;
+  try {
+    realRoot = realpathSync.native(absRoot);
+    if (!statSync(realRoot).isDirectory()) {
+      agentsMdCache.delete(absRoot);
+      return undefined;
+    }
+  } catch {
+    agentsMdCache.delete(absRoot);
+    return undefined;
+  }
+
   for (const name of ['AGENTS.md', 'AGENT.md', 'CLAUDE.md']) {
-    const candidate = join(absRoot, name);
-    if (!existsSync(candidate)) continue;
+    const candidate = join(realRoot, name);
+    let st;
     try {
-      const st = statSync(candidate);
-      const cached = agentsMdCache.get(absRoot);
-      if (cached && cached.file === candidate && cached.mtimeMs === st.mtimeMs) return cached.content;
-      const content = readFileSync(candidate, 'utf8');
+      st = lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      agentsMdCache.delete(realRoot);
+      continue;
+    }
+    if (!st) continue;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      agentsMdCache.delete(realRoot);
+      continue;
+    }
+    try {
+      const realCandidate = realpathSync.native(candidate);
+      if (!isPathInsideRoot(realRoot, realCandidate)) {
+        agentsMdCache.delete(realRoot);
+        continue;
+      }
+      const cached = agentsMdCache.get(realRoot);
+      if (cached && cached.file === realCandidate && cached.mtimeMs === st.mtimeMs) return cached.content;
+      const content = readFileSync(realCandidate, 'utf8');
       if (agentsMdCache.size >= 32) {
         const oldest = agentsMdCache.keys().next().value;
         if (oldest !== undefined) agentsMdCache.delete(oldest);
       }
-      agentsMdCache.set(absRoot, { file: candidate, mtimeMs: st.mtimeMs, content });
+      agentsMdCache.set(realRoot, { file: realCandidate, mtimeMs: st.mtimeMs, content });
       return content;
     } catch {
       /* ignore unreadable instruction file */
     }
   }
+  agentsMdCache.delete(realRoot);
   return undefined;
 }
 
@@ -101,10 +130,11 @@ export function bootstrapScopedAgentContext(options: {
   let projectById = new Map<string, SkillDocument>();
   const refreshProjectSkills = (targetWorkspaceDir?: string): void => {
     const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
-    const projectSkillsDir = join(effectiveWorkspaceDir, '.Osmat', 'skills');
-    const projectSkills = !sameRealPath(layout.skillsDir, projectSkillsDir)
-      ? loadDiskSkillsFromOsmatHome(projectSkillsDir, 'project')
-      : [];
+    const projectSkillsDir = resolveSafeProjectSkillsDir(effectiveWorkspaceDir);
+    const projectSkills =
+      projectSkillsDir && !sameRealPath(layout.skillsDir, projectSkillsDir)
+        ? loadDiskSkillsFromOsmatHome(projectSkillsDir, 'project')
+        : [];
     projectById = new Map(
       projectSkills.map((s) => [s.id, cloneSkill({ ...s, builtin: false, source: 'project' })]),
     );

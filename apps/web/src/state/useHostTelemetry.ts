@@ -10,6 +10,7 @@ import type { DeviceSystemSnapshot } from '@osmat/protocol';
 import {
   fetchLocalDesktopSystemStatus,
   fetchRemoteRunnerSystemStatus,
+  formatTelemetryError,
   getTelemetryFreshness,
 } from '../lib/remoteDesktopClient';
 import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
@@ -150,11 +151,12 @@ export function useHostTelemetry({
           } else {
             const latestCopy = messagesRef.current;
             setErrorMsg(
-              res.timedOut
-                ? (latestCopy?.localTimeout ??
-                    (isEn ? 'Host telemetry timed out after 10s. Please retry.' : '读取本机硬件状态超时（10s），请重试。'))
-                : (res.error ||
-                    (latestCopy?.localUnavailable ?? (isEn ? 'Local host service offline' : '本机控制面暂未连接'))),
+              formatTelemetryError(res, {
+                isLocalHost: true,
+                isEn,
+                timeoutMessage: latestCopy?.localTimeout,
+                fallbackUnavailable: latestCopy?.localUnavailable,
+              }),
             );
           }
           return;
@@ -168,19 +170,14 @@ export function useHostTelemetry({
           }
           const latestCopy = messagesRef.current;
           setErrorMsg(
-            res.timedOut
-              ? (latestCopy?.remoteTimeout ??
-                  (isEn
-                    ? 'Workstation telemetry timed out after 10s. Check connection and retry.'
-                    : '读取工作站硬件状态超时（10s），请检查连接后重试。'))
-              : (res.error ||
-                  (!fetchOnline
-                    ? (latestCopy?.remoteOffline ??
-                        (isEn
-                          ? 'Workstation is offline. Confirm Osmat is running on the remote PC, then retry.'
-                          : '该工作站当前离线，请确认远端电脑已运行 Osmat 后重试。'))
-                    : (latestCopy?.remoteUnavailable ??
-                        (isEn ? 'Telemetry unavailable on this runner' : '该工作站暂未上报实时硬件状态')))),
+            formatTelemetryError(res, {
+              isLocalHost: false,
+              isEn,
+              online: fetchOnline,
+              timeoutMessage: latestCopy?.remoteTimeout,
+              offlineMessage: latestCopy?.remoteOffline,
+              fallbackUnavailable: latestCopy?.remoteUnavailable,
+            }),
           );
         }
       } finally {
