@@ -22,7 +22,7 @@ export function DovetPluginRuntimeHost({
   onToast: (message: string) => void;
   onToolsChanged?: () => void;
   onIncomingOsmatItem?: (item: DovetMessageItem) => void;
-  onStoreChange: (store: DovetPluginStore) => void;
+  onStoreChange: (store: DovetPluginStore | null) => void;
 }) {
   const store = useDovetPluginStore({
     connectionMode,
@@ -34,6 +34,9 @@ export function DovetPluginRuntimeHost({
   useEffect(() => {
     onStoreChange(store);
   }, [onStoreChange, store]);
+  useEffect(() => () => {
+    onStoreChange(null);
+  }, [onStoreChange]);
   return null;
 }
 
@@ -48,7 +51,7 @@ export function MagpiePluginRuntimeHost({
   primaryBaseUrl: string;
   onToast: (message: string) => void;
   onToolsChanged?: () => void;
-  onStoreChange: (store: MagpiePluginStore) => void;
+  onStoreChange: (store: MagpiePluginStore | null) => void;
 }) {
   const store = useMagpiePluginStore({
     connectionMode,
@@ -59,5 +62,8 @@ export function MagpiePluginRuntimeHost({
   useEffect(() => {
     onStoreChange(store);
   }, [onStoreChange, store]);
+  useEffect(() => () => {
+    onStoreChange(null);
+  }, [onStoreChange]);
   return null;
 }

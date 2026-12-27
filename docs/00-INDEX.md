@@ -3,6 +3,8 @@
 - **项目标识**：Osmat（`dev.tanner.osmat`，作者：Tanner / Tangwg）
 - **当前架构基线**：`v2.11.7`（同构核心四包 + Node 22+ 控制面 + React 19 工作台 + Windows Tauri v2/Win32 宿主、随包 `node.exe`/`osmat-hub.mjs` 与 `vendor/agenthub` 锁定的 `osmat-runner` + Android 内置 Termux 边缘端）
 
+- **版本记录**：[当前变更](../CHANGELOG.md) · [2.10.7 至 2.11.2](CHANGELOG-2.10.7-to-2.11.2.md)
+
 ---
 
 ## 1. 模块化架构分册导航

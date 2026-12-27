@@ -21,7 +21,7 @@ import {
 import { validateMagpieEndpoint } from '@osmat/plugins';
 import { listConnectedAdbDevicesFast } from './android-apk-inspector.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
-import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError } from './product-store-helpers.js';
+import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError, materializeLegacyFlatSessionParents } from './product-store-helpers.js';
 import {
   createDetachedRunEventSink,
   dispatchRunOutcomeFcmPush,
@@ -211,7 +211,8 @@ export async function handleProductRuntimeRoute(
     if (resolvedWsRoot === null) return true;
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
-    const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
+    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
+    const upstreamBaseUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl,
       upstreamApiKey: settings.upstreamApiKey,
@@ -433,6 +434,9 @@ export async function handleProductRuntimeRoute(
       }) ?? session;
     }
 
+    if (hasBranchParent) {
+      session = materializeLegacyFlatSessionParents(productStore, session);
+    }
     const effectiveActiveLeafId = hasBranchParent ? branchParent : session.activeLeafId;
     let streamedPersistCount = 0;
 
@@ -579,7 +583,7 @@ export async function handleProductRuntimeRoute(
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
-              probeLiveMagpie: !manual && Boolean(options.magpieUrl || body.upstreamBaseUrl || settings.upstreamBaseUrl),
+              probeLiveMagpie: !manual && Boolean(configuredBase),
               extraHeaders: magpieExtraHeaders, fetchImpl: options.fetchImpl,
             }),
         probeHostCapabilities(options, effectiveWsRoot),

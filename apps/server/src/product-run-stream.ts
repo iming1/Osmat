@@ -7,6 +7,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES } from '@osmat/protocol';
 import type {
+  HardwareApprovalRequest,
   RunStreamSseEvent,
   ToolApprovalDecision,
   ToolApprovalRequest,
@@ -22,6 +23,9 @@ import type { OsmatHubStore } from './store.js';
 
 const VALID_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const MAX_COALESCED_TOOL_OUTPUT_BYTES = 4096;
+
+type RunApprovalRecord = HardwareApprovalRequest & { requiresWaiter?: boolean };
+let suppressingWaiterCancelPush = false;
 
 type PendingDeltaBuffer =
   | { kind: 'text_delta' | 'thinking_delta'; turn: number; delta: string }
@@ -312,15 +316,18 @@ export function createDetachedRunEventSink(params: {
         return Promise.resolve({ approved: false, reason: 'Run is no longer active.' });
       }
       flushPendingDelta();
-      const pendingApproval = createHardwareApprovalRequest({
-        runId,
-        action: req.toolName,
-        detail: `${req.code}: ${req.reason}`,
-        risk: req.risk === 'critical' ? 'critical' : 'high',
-        signer: req.code.includes('CASHIER') ? 'StrongBox_EC_P256' : 'Desktop_Owner_Confirm',
-        nonce: randomUUID(),
-        createdAt: new Date().toISOString(),
-      });
+      const pendingApproval: RunApprovalRecord = {
+        ...createHardwareApprovalRequest({
+          runId,
+          action: req.toolName,
+          detail: `${req.code}: ${req.reason}`,
+          risk: req.risk === 'critical' ? 'critical' : 'high',
+          signer: req.code.includes('CASHIER') ? 'StrongBox_EC_P256' : 'Desktop_Owner_Confirm',
+          nonce: randomUUID(),
+          createdAt: new Date().toISOString(),
+        }),
+        requiresWaiter: true,
+      };
       store.upsertApproval(pendingApproval);
       const approvalId = pendingApproval.approvalId;
 
@@ -342,12 +349,14 @@ export function createDetachedRunEventSink(params: {
               approved: dec.approved,
             });
           }
+          if (!dec.approved && !suppressingWaiterCancelPush) {
+            dispatchCancelApprovalPush(options, { approvalId, sessionId, runId });
+          }
           resolveDecision(dec);
         };
         const onAbort = (): void => {
           if (settled) return;
           finishDecision({ approved: false, reason: 'Run aborted while waiting for approval.' });
-          dispatchCancelApprovalPush(options, { approvalId, sessionId, runId });
         };
         signal.addEventListener('abort', onAbort, { once: true });
 
@@ -550,11 +559,17 @@ export async function handleDetachedRunControlRoute(
     const scopeSessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
     const scopeRunId = typeof body.runId === 'string' && body.runId.trim() ? body.runId.trim() : undefined;
 
-    const liveRes = productStore.resolvePendingApproval(
-      approvalId,
-      { approved, allowInSession, reason },
-      { sessionId: scopeSessionId, runId: scopeRunId },
-    );
+    let liveRes: ReturnType<typeof productStore.resolvePendingApproval>;
+    suppressingWaiterCancelPush = true;
+    try {
+      liveRes = productStore.resolvePendingApproval(
+        approvalId,
+        { approved, allowInSession, reason },
+        { sessionId: scopeSessionId, runId: scopeRunId },
+      );
+    } finally {
+      suppressingWaiterCancelPush = false;
+    }
     if (liveRes.conflict) {
       sendJson(res, 409, {
         ok: false,
@@ -587,7 +602,11 @@ export async function handleDetachedRunControlRoute(
         });
         return true;
       }
-      if (existing.signer === 'Desktop_Owner_Confirm') {
+      if (
+        existing.signer === 'Desktop_Owner_Confirm' ||
+        (existing as RunApprovalRecord).requiresWaiter === true ||
+        Boolean(scopeRunId || scopeSessionId)
+      ) {
         sendJson(res, 409, {
           ok: false,
           error: 'approval_no_active_waiter',
