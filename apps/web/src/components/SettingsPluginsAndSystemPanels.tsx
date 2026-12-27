@@ -147,6 +147,13 @@ export function SettingsPluginsPanel({
     }
   }, [isAndroidHost, subView]);
 
+  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
+  useEffect(() => {
+    if (subView !== 'magpie-telemetry') return;
+    if (!magpiePlugin) setSubView('root');
+    else if (!magpieEnabled) setSubView('magpie');
+  }, [subView, magpiePlugin, magpieEnabled]);
+
   useEffect(() => {
     if (!settingsOpen || subView === 'root') return;
     return registerOverlayBackHandler(() => {

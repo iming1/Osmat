@@ -459,7 +459,7 @@ export function ComposerImageTray({
 }) {
   const { locale } = useI18n();
   const previews = useMemo(() => images.map((image) => ({
-    media_type: image.mediaType, data: image.dataBase64,
+    id: image.id, name: image.name, media_type: image.mediaType, data: image.dataBase64,
   })), [images]);
   return <RemoteMessageImages images={previews} align="composer" isEn={locale === 'en'} onRemove={(index) => onRemove(images[index]!.id)} />;
 }
