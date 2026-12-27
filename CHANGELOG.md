@@ -2,6 +2,8 @@
 
 本文件记录 **Osmat**（`dev.tanner.osmat`）的版本演进与可验证交付事实。版本号遵循语义化版本规范，公开署名统一为 **Tanner**。
 
+---
+
 ## [Unreleased]
 
 ### 新增
