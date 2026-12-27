@@ -370,4 +370,95 @@ describe('agentHubSnapshotGuard streaming-tail and itemless delta guards', () =>
     expect(percentile(r3bLatenciesMs, 0.5)).toBeLessThan(1);
     expect(percentile(r3bLatenciesMs, 0.95)).toBeLessThan(5);
   });
+
+  it('guards both empty-output running tool snapshots (#1039) and itemless assistant deltas (#1081) together on turn-id and turnless baselines', () => {
+    // 1. Turn-id baseline: running tool with live outputDelta + itemless assistant delta in same turn
+    const baseTurnItems = [
+      { kind: 'message', role: 'user', id: 'u1', turn_id: 't1', text: 'Run build' },
+      { kind: 'message', role: 'assistant', id: 'a1', turn_id: 't1', text: 'Starting' },
+    ];
+    const baseTurn = makeSnapshot(30, baseTurnItems);
+    const liveTurn = [
+      baseTurn,
+      makeEvent(31, 'item/commandExecution/outputDelta', {
+        turnId: 't2',
+        itemId: 'tool-run',
+        delta: 'compiling packages...\n',
+      }),
+      makeEvent(32, 'item/agentMessage/delta', {
+        turnId: 't2',
+        delta: 'Build is running...',
+      }),
+    ];
+
+    // Snapshot with assistant text but empty running tool must be rejected (#1039 preserved)
+    const emptyToolWithAssistant = makeSnapshot(33, [
+      ...baseTurnItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: '' },
+      { kind: 'message', role: 'assistant', id: 'a2', turn_id: 't2', text: 'Build is running...' },
+    ]);
+    expect(missingStreamContent(liveTurn, emptyToolWithAssistant)).toBe(true);
+
+    // Snapshot with non-empty running tool output but missing itemless assistant text must be rejected (#1081 preserved)
+    const toolOutputWithoutAssistant = makeSnapshot(34, [
+      ...baseTurnItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: 'compiling packages...\n' },
+    ]);
+    expect(missingStreamContent(liveTurn, toolOutputWithoutAssistant)).toBe(true);
+
+    // Snapshot confirming both non-empty running tool output and assistant text is accepted
+    const bothConfirmed = makeSnapshot(35, [
+      ...baseTurnItems,
+      { kind: 'tool', id: 'tool-run', turn_id: 't2', label: 'Bash', command: 'npm run build', status: 'running', output: 'compiling packages...\n' },
+      { kind: 'message', role: 'assistant', id: 'a2', turn_id: 't2', text: 'Build is running...' },
+    ]);
+    expect(missingStreamContent(liveTurn, bothConfirmed)).toBe(false);
+
+    // 2. Turnless baseline: running tool outputDelta + itemless assistant delta without turnId
+    const baseTurnlessItems = [
+      { kind: 'message', role: 'user', text: 'Run build' },
+      { kind: 'message', role: 'assistant', text: 'Starting' },
+    ];
+    const baseTurnless = makeSnapshot(40, baseTurnlessItems);
+    const liveTurnless = [
+      baseTurnless,
+      makeEvent(41, 'item/commandExecution/outputDelta', {
+        itemId: 'tool-run',
+        delta: 'compiling packages...\n',
+      }),
+      makeEvent(42, 'item/agentMessage/delta', {
+        delta: 'Build is running...',
+      }),
+    ];
+
+    expect(
+      missingStreamContent(
+        liveTurnless,
+        makeSnapshot(43, [
+          ...baseTurnlessItems,
+          { kind: 'tool', id: 'tool-run', label: 'Bash', status: 'running', output: '' },
+          { kind: 'message', role: 'assistant', text: 'Build is running...' },
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      missingStreamContent(
+        liveTurnless,
+        makeSnapshot(44, [
+          ...baseTurnlessItems,
+          { kind: 'tool', id: 'tool-run', label: 'Bash', status: 'running', output: 'compiling packages...\n' },
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      missingStreamContent(
+        liveTurnless,
+        makeSnapshot(45, [
+          ...baseTurnlessItems,
+          { kind: 'tool', id: 'tool-run', label: 'Bash', status: 'running', output: 'compiling packages...\n' },
+          { kind: 'message', role: 'assistant', text: 'Build is running...' },
+        ]),
+      ),
+    ).toBe(false);
+  });
 });
