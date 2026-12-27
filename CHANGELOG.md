@@ -40,6 +40,7 @@
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
 - 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
+- Worktree 槽位复制 `.env`、`.env.local` 或 `.worktreeinclude` 文件前先通过 `git check-ignore --no-index` 校验（未忽略或校验失败时跳过复制），并在变更探测与 `commitAndMerge` 自动暂存时排除 `slot.copiedIncludes`，防止本地敏感配置被带入 Git 历史。
 - 修复远程桌面在 H.264 断连且存在未确认文本输入时，重连提示与可点击输入错误横幅在顶部重叠并拦截点击的问题：抽离 `RemoteDesktopStageBanners` 并以 `.rd-stage-banners` 纵向排布，空态不挂载且保留画布两侧点击穿透。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - Codex 桌面预览及嵌套运行中子代理超时判定改用单时钟规则（同 Runner 工作站最新活动差值 + 客户端连续观测 30 分钟，并持久化已过期状态直至自身活动推进），消除工作站与浏览器时钟偏斜导致的活会话/子代理误退或失效滞留问题。
