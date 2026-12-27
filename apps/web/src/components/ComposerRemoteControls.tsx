@@ -4,7 +4,7 @@
  * whenever an AgentHub workstation/agent target is selected — matching AgentHub Web parity.
  * Author: Tanner
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   formatRemoteModelTriggerLabel,
@@ -14,24 +14,12 @@ import { getActiveConnectionInfo, resolveHubApiUrl, fetchProductJson } from '../
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
 import { ComposerModelControl } from './ComposerEffortOptions';
 import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { buildMenuContainerProps } from '../utils/useAccessibleOverlay';
 import { IconCheck, IconClose, IconImage, IconPaperclip, IconSearch, IconSlash, IconSpark, IconStop } from './Icons';
 import { ComposerPermissionButton } from './ComposerToolbar';
 import { ModelVendorIcon } from './ModelVendorIcon';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 import { COMPOSER_PERMISSIONS, type ComposerPermission } from '../lib/composerPermissions';
-
-function navigateMenu(event: KeyboardEvent<HTMLDivElement>) {
-  if (event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:enabled'));
-  const index = items.findIndex(item => item === event.target);
-  if (index < 0) return;
-  event.preventDefault();
-  const step = event.key === 'ArrowDown' ? 1 : -1;
-  if (event.key === 'Home') items[0]?.focus();
-  else if (event.key === 'End') items.at(-1)?.focus();
-  else items[(index + step + items.length) % items.length]?.focus();
-}
 
 function RemoteModelList({
   options,
@@ -106,7 +94,11 @@ function RemoteModelList({
           </button>
         ) : null}
       </div>
-      <div ref={menu} className="composer-ws-list" role="menu" aria-label={agentLabel} onKeyDown={navigateMenu}>
+      <div
+        ref={menu}
+        className="composer-ws-list"
+        {...buildMenuContainerProps({ ariaLabel: agentLabel.trim() || (isEn ? 'Models' : '模型') })}
+      >
         {filtered.map((opt) => {
           const active = selectedModelId === opt.id;
           return (
@@ -155,16 +147,16 @@ function RemoteModelList({
             </span>
           </button>
         ) : null}
-        {options.length <= 1 && !trimmed ? (
-          <div className="composer-ctx-empty" style={{ padding: '8px 10px' }}>
-            <span>
-              {isEn
-                ? 'Runner has not published an explicit model list for this agent yet. You can keep Default or type a model ID above.'
-                : '当前工作站暂未上报该引擎的细分子模型，可保持“默认模型”或在上方直接输入模型 ID。'}
-            </span>
-          </div>
-        ) : null}
       </div>
+      {options.length <= 1 && !trimmed ? (
+        <div className="composer-ctx-empty" role="note" style={{ padding: '8px 10px' }}>
+          <span>
+            {isEn
+              ? 'Runner has not published an explicit model list for this agent yet. You can keep Default or type a model ID above.'
+              : '当前工作站暂未上报该引擎的细分子模型，可保持“默认模型”或在上方直接输入模型 ID。'}
+          </span>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -252,12 +244,10 @@ export function ComposerRemoteLaunchPermissionControl({
               ref={popoverRef}
               data-composer-popover="remote-permission"
               className="remote-attach-popover composer-ws-popover is-portaled"
-              role="menu"
-              onKeyDown={navigateMenu}
-              aria-label={isEn ? 'Permission mode' : '权限模式'}
+              {...buildMenuContainerProps({ ariaLabel: isEn ? 'Permission mode' : '权限模式' })}
               style={boxStyle ?? { position: 'fixed', left: 12, right: 12, bottom: 92, visibility: 'hidden' }}
             >
-              <div className="composer-ws-list">
+              <div className="composer-ws-list" role="none">
                 {COMPOSER_PERMISSIONS.map((opt) => {
                   const active = permissionMode === opt.id;
                   return (
@@ -405,9 +395,7 @@ export function AgentHubComposerPopover({
         ref={popoverRef}
         data-ah-composer-popover="perm"
         className="ah-composer-popover is-portaled"
-        role="menu"
-        onKeyDown={navigateMenu}
-        aria-label={isEn ? 'Permission mode' : '权限模式'}
+        {...buildMenuContainerProps({ ariaLabel: isEn ? 'Permission mode' : '权限模式' })}
         style={popoverStyle ?? fallbackPos}
       >
         {COMPOSER_PERMISSIONS.map((opt) => {
