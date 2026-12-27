@@ -133,6 +133,21 @@ export function tailnetOrigin(value: string): string | null {
   return tailnet ? url.origin : null;
 }
 
+export function computeTailnetBudgetMs(timeoutMs: number): number {
+  const reserveMs = Math.min(1_000, Math.floor(timeoutMs * 0.4));
+  return Math.max(250, timeoutMs - reserveMs);
+}
+
+export function computeTailnetPhaseTimeoutMs(
+  phaseCapMs: number,
+  tailnetDeadlineMs: number,
+  nowMs = Date.now(),
+): number {
+  const remainingMs = Math.floor(tailnetDeadlineMs - nowMs);
+  if (remainingMs <= 0 || phaseCapMs <= 0) return 0;
+  return Math.min(phaseCapMs, remainingMs);
+}
+
 export function validateAgentHubBaseUrl(rawUrl: string): { ok: true; baseUrl: string; isHttps: boolean } | { ok: false; code: string; message: string } {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return { ok: false, code: 'AGENTHUB_NOT_CONFIGURED', message: 'AgentHub Gateway URL is not configured. Set agentHubBaseUrl in Osmat settings.' };
