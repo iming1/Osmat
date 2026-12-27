@@ -4,7 +4,8 @@
  * Author: Tanner
  */
 import { parseRetryAfterMs } from '@osmat/plugins';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { resolveHubApiUrl } from '../state/productApiClient';
+import { fetchWithLoopbackTokenRetry } from '../state/productSseReplayRecovery';
 import { formatRemoteErrorCode } from './agenthubRemoteFold';
 import { dispatchPlatformAuthExpired, isPlatformGatewayBuild } from './platformGateway';
 
@@ -19,6 +20,11 @@ export interface RemoteJsonResult<T> {
 }
 
 const DEFAULT_REMOTE_TIMEOUT_MS = 30_000;
+
+export function remoteRequestSignal(signal?: AbortSignal, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS): AbortSignal {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
 
 function isErrorNamed(err: unknown, name: string): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -79,7 +85,7 @@ export async function fetchRemoteJson<T>(
 
   let res: Response;
   try {
-    res = await fetch(url, withAndroidLoopbackAuth(url, reqInit));
+    res = await fetchWithLoopbackTokenRetry(url, reqInit);
   } catch (err) {
     const classified = classifyAbortOrTimeout<T>(err, init, callerSignal, internalTimeout);
     if (classified) return classified;

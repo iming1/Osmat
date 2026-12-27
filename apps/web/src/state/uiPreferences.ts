@@ -18,6 +18,7 @@ import {
   isValidExternalMediaUrl,
   type AccentPaletteTokens,
 } from './uiPrefsAppearance';
+import { sanitizeChatUiPrefs, sanitizeNotificationPrefs } from './uiPrefsSanitize';
 
 export {
   ACCENT_PALETTES,
@@ -156,9 +157,6 @@ export type UpdateUiPrefsFn = (
 const PREFS_STORAGE_KEY = UI_PREFS_STORAGE_KEY;
 const THEME_STORAGE_KEY = 'osmat-theme';
 const PREFS_DEBOUNCE_MS = 150;
-const IDB_NAME = 'osmat_media_store_v1';
-const IDB_STORE = 'wallpapers';
-const IDB_KEY = 'custom_backdrop_blob';
 
 let mediaRevisionSeq = 0;
 
@@ -356,19 +354,11 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       schemaVer < 6 && surfaceStyle !== 'solid' && (typeof rawBg.acrylicBlurPx !== 'number' || rawBg.acrylicBlurPx < 18)
         ? (surfaceStyle === 'liquid' ? 20 : DEFAULT_UI_PREFS.background.acrylicBlurPx)
         : (typeof rawBg.acrylicBlurPx === 'number' ? rawBg.acrylicBlurPx : DEFAULT_UI_PREFS.background.acrylicBlurPx);
-    const rawNotif: Partial<OsmatNotificationPrefs> = isPlainObject(parsed.notifications) ? parsed.notifications : {};
-    const prevNotifVer = typeof rawNotif.notifSchemaVer === 'number' ? rawNotif.notifSchemaVer : 0;
-    const mergedNotif: OsmatNotificationPrefs = {
-      ...DEFAULT_UI_PREFS.notifications,
-      ...rawNotif,
-      notifSchemaVer: CURRENT_NOTIF_SCHEMA_VER,
-    };
-    // v2.7.0 (notifSchemaVer v2): migrate legacy installs where `notifyReplies` defaulted to false
-    // to WeChat-style heads-up reply alerts while honoring explicit master opt-out (`enabled === false`).
-    const notifications: OsmatNotificationPrefs =
-      prevNotifVer < CURRENT_NOTIF_SCHEMA_VER && mergedNotif.enabled !== false
-        ? { ...mergedNotif, notifyReplies: true }
-        : mergedNotif;
+    const notifications = sanitizeNotificationPrefs(
+      parsed.notifications,
+      DEFAULT_UI_PREFS.notifications,
+      CURRENT_NOTIF_SCHEMA_VER,
+    );
     cachedHapticsEnabled = notifications.haptics;
     setCachedHapticsEnabled(notifications.haptics);
     const prevPaletteVer = typeof parsed.paletteVer === 'number' ? parsed.paletteVer : 0;
@@ -378,17 +368,11 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
         : typeof parsed.accent === 'string' && Object.prototype.hasOwnProperty.call(ACCENT_PALETTES, parsed.accent)
           ? (parsed.accent as AccentPresetId)
           : 'osmanthus';
-    const rawChat: Partial<OsmatChatUiPrefs> = isPlainObject(parsed.chat) ? parsed.chat : {};
-    const wrapCode: unknown = rawChat.wrapCode;
-    const prevChatVer = typeof rawChat.chatSchemaVer === 'number' ? rawChat.chatSchemaVer : 0;
-    const chat: OsmatChatUiPrefs = {
-      ...DEFAULT_UI_PREFS.chat,
-      ...rawChat,
-      runningSend: rawChat.runningSend === 'steer' ? 'steer' : 'queue',
-      wrapCode: wrapCode === true || wrapCode === 'always' ? 'always' : wrapCode === 'never' ? 'never' : 'auto',
-      showReasoning: prevChatVer < CURRENT_CHAT_SCHEMA_VER ? false : rawChat.showReasoning === true,
-      chatSchemaVer: CURRENT_CHAT_SCHEMA_VER,
-    };
+    const chat = sanitizeChatUiPrefs(
+      parsed.chat,
+      DEFAULT_UI_PREFS.chat,
+      CURRENT_CHAT_SCHEMA_VER,
+    );
     return {
       locale: parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(),
       surfaceStyle,
@@ -493,81 +477,15 @@ export function createUiPrefsPersister(debounceMs: number = PREFS_DEBOUNCE_MS) {
   return { persistImmediate, persistDebounced, flush, cancel, bindLifecycleFlush };
 }
 
-/* IndexedDB Media Blob Storage for Custom Image / Video Wallpapers */
-function openMediaDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
-        req.result.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-export async function saveCustomBackdropBlob(blob: Blob): Promise<void> {
-  const db = await openMediaDb();
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (err?: unknown) => {
-      if (settled) return;
-      settled = true;
-      db.close();
-      if (err !== undefined) reject(err);
-      else resolve();
-    };
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.oncomplete = () => finish();
-    tx.onerror = () => finish(tx.error ?? new Error('IDB transaction error'));
-    tx.onabort = () => finish(tx.error ?? new Error('IDB transaction aborted'));
-    tx.objectStore(IDB_STORE).put(blob, IDB_KEY);
-  });
-}
-
-export async function loadCustomBackdropBlob(): Promise<Blob | null> {
-  try {
-    const db = await openMediaDb();
-    return await new Promise<Blob | null>((resolve) => {
-      let settled = false;
-      const finish = (val: Blob | null) => {
-        if (settled) return;
-        settled = true;
-        db.close();
-        resolve(val);
-      };
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      req.onsuccess = () => finish((req.result as Blob | undefined) ?? null);
-      req.onerror = () => finish(null);
-      tx.onerror = () => finish(null);
-      tx.onabort = () => finish(null);
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function clearCustomBackdropBlob(): Promise<void> {
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        db.close();
-        resolve();
-      };
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.oncomplete = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-      tx.objectStore(IDB_STORE).delete(IDB_KEY);
-    });
-  } catch { /* ignore */ }
-}
+/* IndexedDB Media Blob Storage helpers re-exported from ./backdropMediaStore.ts */
+export {
+  clearCustomBackdropBlob,
+  getBackdropBlobGeneration,
+  loadCustomBackdropBlob,
+  saveCustomBackdropBlob,
+  type SaveBackdropBlobOptions,
+} from './backdropMediaStore';
+import { clearCustomBackdropBlob, loadCustomBackdropBlob } from './backdropMediaStore';
 
 /* Notification, Haptics & Remote Push helpers re-exported from ./notificationsBridge.ts */
 

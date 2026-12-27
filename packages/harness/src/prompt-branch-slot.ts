@@ -1,8 +1,14 @@
 import {
   deriveBranchPromptKey,
+  type CompiledSystemPrompt,
   type PromptCachePort,
   type SessionTreeEntry,
 } from '@osmat/protocol';
+import {
+  getOrCompileSessionPrompt,
+  peekSessionPromptCache,
+  type CompileSystemPromptParams,
+} from './system-prompt-engine.js';
 
 /**
  * Tracks the active branch prompt-cache slot across a single `runAdaptiveAgentLoop` execution:
@@ -29,6 +35,17 @@ export function createBranchPromptSlotTracker(params: {
     },
     hasCurrent(): boolean {
       return promptCache.has(sessionId, activeBranchKey);
+    },
+    resolvePrompt(
+      compileParams: CompileSystemPromptParams,
+      cowDetach?: { entries: readonly SessionTreeEntry[]; currentLeafId: string | null },
+    ): { prompt: CompiledSystemPrompt; fromCache: boolean } {
+      if (cowDetach) {
+        const peeked = peekSessionPromptCache(promptCache, sessionId, compileParams, activeBranchKey);
+        if (peeked.fromCache && peeked.prompt) return { prompt: peeked.prompt, fromCache: true };
+        if (this.hasCurrent()) this.detachForPromptChange(cowDetach.entries, cowDetach.currentLeafId);
+      }
+      return getOrCompileSessionPrompt(promptCache, sessionId, compileParams, activeBranchKey);
     },
     detachForPromptChange(entries: readonly SessionTreeEntry[], currentLeafId: string | null): void {
       if (detached) return;

@@ -135,7 +135,7 @@ export function buildHarnessToolSchemas(
               },
             },
           },
-          required: ['path', 'newText'],
+          required: ['path'],
         },
       }
     : {
@@ -158,7 +158,7 @@ export function buildHarnessToolSchemas(
               },
             },
           },
-          required: ['path', 'oldText', 'newText'],
+          required: ['path'],
         },
       };
 

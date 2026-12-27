@@ -602,6 +602,16 @@ export function openSqliteWithCorruptRecovery(
         chmodSync(dbPath, 0o600);
       } catch { /* ignore on platforms without POSIX chmod */ }
       init(db);
+      const checkRow = db.prepare('PRAGMA quick_check(1)').get();
+      if (checkRow && typeof checkRow === 'object') {
+        const result = Object.values(checkRow)[0];
+        if (result !== 'ok') {
+          throw Object.assign(
+            new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
+            { errcode: 11 },
+          );
+        }
+      }
       return db;
     } catch (err) {
       if (attempt === 0 && isCorruptSqliteError(err)) {
