@@ -355,12 +355,22 @@ class AndroidWireCancelRedactionGeminiParityTest {
         assertEquals(4096, OnDeviceAgentHelpers.resolveThinkingBudget("medium", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
         assertEquals(8192, OnDeviceAgentHelpers.resolveThinkingBudget("high", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
         assertEquals(16384, OnDeviceAgentHelpers.resolveThinkingBudget("xhigh", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
+        assertEquals(32768, OnDeviceAgentHelpers.resolveThinkingBudget("max", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
+        assertEquals(32768, OnDeviceAgentHelpers.resolveThinkingBudget("ultra", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
+        assertEquals(32768, OnDeviceAgentHelpers.resolveThinkingBudget("persistent", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
+        assertEquals(0, OnDeviceAgentHelpers.resolveThinkingBudget("none", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
+        assertEquals(0, OnDeviceAgentHelpers.resolveThinkingBudget("turbo", WireProtocol.GEMINI, "google/gemini-2.5-pro"))
 
-        assertEquals(0, OnDeviceAgentHelpers.resolveThinkingBudget("minimal", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
+        assertEquals(1024, OnDeviceAgentHelpers.resolveThinkingBudget("minimal", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
         assertEquals(2048, OnDeviceAgentHelpers.resolveThinkingBudget("low", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
         assertEquals(4096, OnDeviceAgentHelpers.resolveThinkingBudget("medium", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
         assertEquals(8192, OnDeviceAgentHelpers.resolveThinkingBudget("high", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
         assertEquals(16384, OnDeviceAgentHelpers.resolveThinkingBudget("xhigh", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
+        assertEquals(32768, OnDeviceAgentHelpers.resolveThinkingBudget("max", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
+        assertEquals(32768, OnDeviceAgentHelpers.resolveThinkingBudget("ultra", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
+        assertEquals(32768, OnDeviceAgentHelpers.resolveThinkingBudget("persistent", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
+        assertEquals(0, OnDeviceAgentHelpers.resolveThinkingBudget("none", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
+        assertEquals(0, OnDeviceAgentHelpers.resolveThinkingBudget("turbo", WireProtocol.MESSAGES, "anthropic/claude-sonnet-4-5"))
     }
 
     @Test
