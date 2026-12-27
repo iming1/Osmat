@@ -8,11 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import { validateNtfyServerUrl } from '../src/state/notificationValidation';
 import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../src/state/uiPreferences';
-import {
-  REDACTED_SECRET_PLACEHOLDER,
-  mergeRestoredUiPrefs,
-  sanitizeUiPrefsForBackup,
-} from '../src/components/SettingsBackupCard';
+import { REDACTED_SECRET_PLACEHOLDER } from '@osmat/protocol';
+import { mergeRestoredUiPrefs, sanitizeUiPrefsForBackup } from '../src/components/settingsBackupUiPrefs';
 
 describe('settingsBackupUiPrefs hardening', () => {
   it('redacts URL credentials in ntfyServer and mediaExternalUrl on export and preserves raw URLs on opt-in', () => {
