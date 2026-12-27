@@ -420,7 +420,7 @@ export function resolveProxyJsonPolicy(params: {
   const { isSystemPath, isCoalescablePath } = resolveProxyGetCoalescePolicy(method, safePath, querySuffix);
   const defaultTimeout = isSystemPath
     ? defaults.systemTimeoutMs
-    : (/\/(?:hello|events)$|\/usage\//i.test(safePath) ? defaults.largePayloadTimeoutMs : defaults.requestTimeoutMs);
+    : (/\/(?:hello|events|commands)$|\/usage\//i.test(safePath) ? defaults.largePayloadTimeoutMs : defaults.requestTimeoutMs);
   const timeoutMs =
     typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
       ? Math.max(1_000, Math.min(60_000, Math.round(options.timeoutMs)))
