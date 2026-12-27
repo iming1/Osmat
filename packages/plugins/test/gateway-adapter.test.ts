@@ -173,4 +173,30 @@ describe('Provider-neutral model catalog & GatewayModelAdapter (@osmat/plugins)'
     expect(seenHeaders[1]?.['X-Magpie-Session']).toBe('sess_magpie');
     expect(seenHeaders[1]?.Authorization).toBe('Bearer mp-secret');
   });
+
+  it('rejects partial or invalid magpie_price payloads while preserving explicit free { input: 0, output: 0 } models', () => {
+    const adapter = createMagpieGatewayAdapter({ enabled: true });
+    const base = classifyModel({ id: 'anthropic/claude-opus-4-6', owned_by: 'anthropic' });
+
+    const partialPayloads = [
+      { cache_read: 0.5 },
+      { input: 5 },
+      { output: 25 },
+      { input: -1, output: 10 },
+      { input: 5, output: Number.NaN },
+      { input: Number.POSITIVE_INFINITY, output: 25 },
+    ];
+    for (const magpie_price of partialPayloads) {
+      const enriched = adapter.enrichModelDescriptor?.(base, { magpie_price });
+      expect(enriched?.price).toBeUndefined();
+    }
+
+    const freeModel = adapter.enrichModelDescriptor?.(base, { magpie_price: { input: 0, output: 0 } });
+    expect(freeModel?.price).toEqual({ input: 0, output: 0 });
+
+    const validWithBadCache = adapter.enrichModelDescriptor?.(base, {
+      magpie_price: { input: 5, output: 25, cache_read: -0.5, cache_write: Number.NaN },
+    });
+    expect(validWithBadCache?.price).toEqual({ input: 5, output: 25 });
+  });
 });
