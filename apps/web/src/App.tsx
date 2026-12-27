@@ -52,7 +52,7 @@ import {
 import { resolveEffectivePrimaryStage, useDisabledPluginStageReset } from './utils/pluginStageGuard';
 import { MOBILE_LAYOUT_QUERY, useMobileGesturesAndViewport } from './utils/useMobileGesturesAndViewport';
 import { resolveWorkspaceDocumentTitle, useDocumentMetadata } from './utils/useDocumentMetadata';
-import { resolveSlotText, useBuiltinPluginRegistry } from './plugins';
+import { resolvePluginStageTitle, useBuiltinPluginRegistry } from './plugins';
 import {
   isSettingsChunkReady,
   preloadAgentHubMain,
@@ -85,6 +85,7 @@ export function App() {
   const [primaryStage, setPrimaryStage] = useState<PrimaryStageId>(initialStage.stage);
   const stageTrail = useRef<Array<{ stage: PrimaryStageId; plugin?: string }>>([]);
   const [settingsNavTarget, setSettingsNavTarget] = useState<SettingsExternalNavTarget | null>(null);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('connection');
   const settingsNavSeqRef = useRef(0);
 
   const openModelSettingsRef = useRef<() => void>(() => {});
@@ -127,11 +128,13 @@ export function App() {
     primaryStage,
     connectionMode: store.connectionMode,
     settingsOpen: store.settingsOpen,
+    settingsCategory,
+    hostOptionalPlugins: store.hostCapabilities.optionalPlugins,
     refreshCompiledPrompt: store.refreshCompiledPrompt,
     prefsRef,
   });
   const remoteDesktop = useRemoteDesktopStore();
-  const pluginRegistry = useBuiltinPluginRegistry({ magpiePlugin, dovetPlugin });
+  const pluginRegistry = useBuiltinPluginRegistry({ connectionMode: store.connectionMode, magpiePlugin, dovetPlugin });
   const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, pluginRegistry.getStageEnabledMap());
   useDisabledPluginStageReset({
     primaryStage,
@@ -214,12 +217,7 @@ export function App() {
     });
   }, [primaryStage, agentHub.activeTarget, store.persistedLocalSessionId]);
 
-  const activeStageSlot =
-    effectivePrimaryStage !== 'local' ? pluginRegistry.resolveStagePlugin(effectivePrimaryStage) : undefined;
-  const activeStageTitle = activeStageSlot
-    ? (activeStageSlot.entry.stageTitle?.(prefs.locale === 'en') ??
-        resolveSlotText(activeStageSlot.descriptor, prefs.locale === 'en').title)
-    : null;
+  const activeStageTitle = resolvePluginStageTitle(pluginRegistry, effectivePrimaryStage, prefs.locale === 'en');
 
   useDocumentMetadata({
     locale: prefs.locale,
@@ -237,6 +235,7 @@ export function App() {
   const openSettingsAt = useCallback(
     (category: SettingsCategoryId, subView?: string) => {
       settingsNavSeqRef.current += 1;
+      setSettingsCategory(category);
       setSettingsNavTarget({
         category,
         ...(subView ? { subView } : {}),
@@ -485,7 +484,7 @@ export function App() {
   );
 
   const rightDocked = store.rightSidebarOpen && !isMobile && !isCompactOverlay;
-  const showPluginStage = !showRemoteSession && Boolean(activeStageSlot);
+  const showPluginStage = !showRemoteSession && Boolean(pluginRegistry.resolveStagePlugin(effectivePrimaryStage));
   const isLocalStageVisible = !showRemoteSession && !showPluginStage && !store.settingsOpen;
   const handleBringDovetToChat = useCallback((label: string, text: string) => {
     store.addQuote(label, text);
@@ -774,6 +773,7 @@ export function App() {
             customMediaObjectUrl={customMediaObjectUrl}
             setCustomMediaObjectUrl={setCustomMediaObjectUrl}
             externalNavTarget={settingsNavTarget}
+            onActiveCategoryChange={setSettingsCategory}
           />
         </LazyStageSlot>
       ) : null}

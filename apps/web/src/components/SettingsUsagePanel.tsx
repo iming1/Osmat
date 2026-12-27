@@ -7,6 +7,7 @@
 import { Fragment, Suspense, lazy } from 'react';
 import { useI18n } from '../i18n/messages';
 import { knownSessionEntryCount } from '../state/productSessionTree';
+import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
@@ -31,6 +32,7 @@ export interface SettingsUsagePanelProps {
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
   pluginRegistry?: HostPluginRegistry;
+  magpieAvailable?: boolean;
   subView: UsageSubView;
   onNavigate: (view: UsageSubView) => void;
   onOpenPlatformLogin?: () => void;
@@ -43,6 +45,7 @@ export function SettingsUsagePanel({
   agentHub,
   magpiePlugin,
   pluginRegistry,
+  magpieAvailable,
   subView,
   onNavigate,
   onOpenPlatformLogin,
@@ -51,7 +54,14 @@ export function SettingsUsagePanel({
 }: SettingsUsagePanelProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
-  const registry = useResolvedPluginRegistry({ pluginRegistry, magpiePlugin });
+  const showMagpie =
+    magpieAvailable ??
+    resolveOptionalPluginAvailability({ connectionMode: store.connectionMode, magpiePlugin }).magpieAvailable;
+  const registry = useResolvedPluginRegistry({
+    pluginRegistry,
+    magpiePlugin,
+    magpieAvailable: showMagpie,
+  });
 
   const runners = agentHub?.runners ?? [];
   const onlineRunners = runners.filter((r) => r.online).length;

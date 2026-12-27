@@ -11,6 +11,11 @@ import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n/messages';
 import { usePlatformGateway } from '../lib/platformGateway';
 import { getStoredGatewayBaseUrl } from '../state/productApiClient';
+import {
+  buildPluginsCategoryKeywords,
+  buildUsageCategorySummary,
+  resolveOptionalPluginAvailability,
+} from '../state/pluginAvailability';
 import type { OsmatUiPreferences, UpdateUiPrefsFn } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -83,6 +88,7 @@ export interface OsmatSettingsPageProps {
   customMediaObjectUrl: string;
   setCustomMediaObjectUrl: (url: string) => void;
   externalNavTarget?: SettingsExternalNavTarget | null;
+  onActiveCategoryChange?: (category: SettingsCategoryId) => void;
 }
 
 interface SettingsNavDef {
@@ -115,13 +121,25 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   customMediaObjectUrl,
   setCustomMediaObjectUrl,
   externalNavTarget,
+  onActiveCategoryChange,
 }: OsmatSettingsPageProps) {
   const isOpen = openProp ?? store.settingsOpen;
   const baseId = useId().replace(/:/g, '');
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
-  const resolvedPluginRegistry = useResolvedPluginRegistry({ pluginRegistry, magpiePlugin, dovetPlugin });
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('connection');
+  const pluginAvailability = resolveOptionalPluginAvailability({
+    connectionMode: store.connectionMode,
+    magpiePlugin,
+    dovetPlugin,
+  });
+  const resolvedPluginRegistry = useResolvedPluginRegistry({
+    pluginRegistry,
+    magpiePlugin,
+    dovetPlugin,
+    magpieAvailable: pluginAvailability.magpieAvailable,
+    dovetAvailable: pluginAvailability.dovetAvailable,
+  });
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
   const [connSubTarget, setConnSubTarget] = useState<{ view?: 'root' | 'model' | 'agenthub' | 'gateway'; seq: number }>({ seq: 0 });
@@ -230,6 +248,10 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [externalNavTarget, isMobile, resolvedPluginRegistry]);
+
+  useEffect(() => {
+    if (isOpen) onActiveCategoryChange?.(activeCategory);
+  }, [isOpen, activeCategory, onActiveCategoryChange]);
 
   useEffect(() => {
     const prev = prevLayoutRef.current;
@@ -375,7 +397,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
         label: isEn ? 'Usage & Insights' : '用量统计',
         summary: agentHub?.configured && store.settings.hasAgentHubAuth
           ? (isEn ? `${onlineRunnersCount} PCs · Tokens & Cost` : `${onlineRunnersCount} 台工作站 · Token 与费用`)
-          : (isEn ? 'Workstations · Magpie · Local' : '工作站 · Magpie · 本机'),
+          : buildUsageCategorySummary(isEn, pluginAvailability.magpieAvailable),
         icon: <IconBarChart size={16} />,
         keywords: 'usage 用量 统计 洞察 insights token cost 费用 quota 配额 账本 mcp skills',
       },
@@ -384,7 +406,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
         label: isEn ? 'Runner, Devices & Plugins' : '执行器、跨端与插件',
         summary: isEn ? 'Runner · Local MCP · Plugins' : 'osmat-runner · 本地 MCP · 插件',
         icon: <IconPlugins size={16} />,
-        keywords: 'plugin 插件 mcp local_mcp mcp.json 本地 magpie dovet runner osmat-runner 跨端 远程操控 手机操控电脑 电脑操控手机 定时任务 schedule cron 自动化 本机电脑状态 cpu 内存 磁盘 硬件 窗口巡检',
+        keywords: buildPluginsCategoryKeywords(pluginAvailability),
       },
       {
         id: 'chat',
@@ -423,7 +445,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           : 'desktop 桌面 tray 托盘 zoom 缩放 version 版本 update 检查更新 reset 重置 自启',
       },
     ],
-    [agentHub?.configured, isEn, isPlatformGateway, localizedConn, onlineRunnersCount, platformCtx.account?.user.email, prefs.notifications.ntfyEnabled, prefs.surfaceStyle, showMobileOnly, store.serverVersion, store.settings.agentHubBaseUrl, store.settings.hasAgentHubAuth, t],
+    [agentHub?.configured, isEn, isPlatformGateway, localizedConn, onlineRunnersCount, platformCtx.account?.user.email, pluginAvailability.dovetAvailable, pluginAvailability.magpieAvailable, prefs.notifications.ntfyEnabled, prefs.surfaceStyle, showMobileOnly, store.serverVersion, store.settings.agentHubBaseUrl, store.settings.hasAgentHubAuth, t],
   );
 
   if (typeof document === 'undefined') return null;
@@ -521,6 +543,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             agentHub={agentHub}
             magpiePlugin={magpiePlugin}
             pluginRegistry={resolvedPluginRegistry}
+            magpieAvailable={pluginAvailability.magpieAvailable}
             subView={usageView}
             onNavigate={navigateUsage}
             onOpenPlatformLogin={() => {
@@ -571,6 +594,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             magpiePlugin={magpiePlugin}
             dovetPlugin={dovetPlugin}
             pluginRegistry={resolvedPluginRegistry}
+            magpieAvailable={pluginAvailability.magpieAvailable}
+            dovetAvailable={pluginAvailability.dovetAvailable}
             remoteDesktop={remoteDesktop}
             prefs={prefs}
             updateUiPrefs={updateUiPrefs}

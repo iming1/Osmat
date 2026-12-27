@@ -127,6 +127,17 @@ export function resolveSlotText(
   };
 }
 
+export function resolvePluginStageTitle(
+  registry: HostPluginRegistry,
+  stageId: string,
+  isEn: boolean,
+): string | null {
+  if (!stageId || stageId === 'local') return null;
+  const activeSlot = registry.resolveStagePlugin(stageId);
+  if (!activeSlot) return null;
+  return activeSlot.entry.stageTitle?.(isEn) ?? resolveSlotText(activeSlot.descriptor, isEn).title;
+}
+
 export function createHostPluginRegistry(
   initialEntries: readonly HostPluginEntry[] = [],
 ): HostPluginRegistry {

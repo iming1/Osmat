@@ -6,6 +6,7 @@
  */
 import { Suspense, lazy, useMemo, type ReactNode } from 'react';
 import { getMessages } from '../i18n/messages';
+import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import { preloadDovetStage, preloadMagpieStage } from '../utils/viewPreloader';
@@ -84,7 +85,10 @@ function getMagpieUsageBadge(magpiePlugin: MagpiePluginStore, isEn: boolean): Ho
   return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
 }
 
-export function createMagpieHostPluginEntry(magpiePlugin: MagpiePluginStore): HostPluginEntry {
+export function createMagpieHostPluginEntry(
+  magpiePlugin: MagpiePluginStore,
+  installed = true,
+): HostPluginEntry {
   const enabled = Boolean(magpiePlugin.config?.enabled);
   const effectiveBaseUrl = magpiePlugin.config?.effectiveBaseUrl ?? '';
   const status = !enabled
@@ -101,7 +105,7 @@ export function createMagpieHostPluginEntry(magpiePlugin: MagpiePluginStore): Ho
       name: 'Magpie Cloud Gateway',
       version: '2.5.6',
       category: 'gateway',
-      installed: true,
+      installed,
       enabled,
       status,
       endpoint: effectiveBaseUrl || undefined,
@@ -247,7 +251,10 @@ export function createMagpieHostPluginEntry(magpiePlugin: MagpiePluginStore): Ho
   };
 }
 
-export function createDovetHostPluginEntry(dovetPlugin: DovetPluginStore): HostPluginEntry {
+export function createDovetHostPluginEntry(
+  dovetPlugin: DovetPluginStore,
+  installed = true,
+): HostPluginEntry {
   const enabled = Boolean(dovetPlugin.config?.enabled);
   const effectiveServerUrl = dovetPlugin.config?.effectiveServerUrl ?? '';
   const status = !enabled
@@ -262,7 +269,7 @@ export function createDovetHostPluginEntry(dovetPlugin: DovetPluginStore): HostP
       name: 'Dovet Cross-Device Transfer',
       version: '2.5.4',
       category: 'artifact-bridge',
-      installed: true,
+      installed,
       enabled,
       status,
       endpoint: effectiveServerUrl || undefined,
@@ -344,26 +351,46 @@ export function createDovetHostPluginEntry(dovetPlugin: DovetPluginStore): HostP
 export function useBuiltinPluginRegistry(params: {
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
+  connectionMode?: string;
+  magpieAvailable?: boolean;
+  dovetAvailable?: boolean;
   extraEntries?: readonly HostPluginEntry[];
 }): HostPluginRegistry {
-  const { magpiePlugin, dovetPlugin, extraEntries } = params;
+  const { magpiePlugin, dovetPlugin, connectionMode, magpieAvailable, dovetAvailable, extraEntries } = params;
   return useMemo(() => {
+    const availability = connectionMode
+      ? resolveOptionalPluginAvailability({ connectionMode, magpiePlugin, dovetPlugin })
+      : null;
     const entries: HostPluginEntry[] = [];
-    if (magpiePlugin) entries.push(createMagpieHostPluginEntry(magpiePlugin));
-    if (dovetPlugin) entries.push(createDovetHostPluginEntry(dovetPlugin));
+    if (magpiePlugin) {
+      entries.push(
+        createMagpieHostPluginEntry(magpiePlugin, magpieAvailable ?? availability?.magpieAvailable ?? true),
+      );
+    }
+    if (dovetPlugin) {
+      entries.push(
+        createDovetHostPluginEntry(dovetPlugin, dovetAvailable ?? availability?.dovetAvailable ?? true),
+      );
+    }
     if (extraEntries) entries.push(...extraEntries);
     return createHostPluginRegistry(entries);
-  }, [magpiePlugin, dovetPlugin, extraEntries]);
+  }, [magpiePlugin, dovetPlugin, connectionMode, magpieAvailable, dovetAvailable, extraEntries]);
 }
 
 export function useResolvedPluginRegistry(params: {
   pluginRegistry?: HostPluginRegistry;
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
+  connectionMode?: string;
+  magpieAvailable?: boolean;
+  dovetAvailable?: boolean;
 }): HostPluginRegistry {
   const fallbackRegistry = useBuiltinPluginRegistry({
     magpiePlugin: params.pluginRegistry ? undefined : params.magpiePlugin,
     dovetPlugin: params.pluginRegistry ? undefined : params.dovetPlugin,
+    connectionMode: params.pluginRegistry ? undefined : params.connectionMode,
+    magpieAvailable: params.pluginRegistry ? undefined : params.magpieAvailable,
+    dovetAvailable: params.pluginRegistry ? undefined : params.dovetAvailable,
   });
   return params.pluginRegistry ?? fallbackRegistry;
 }

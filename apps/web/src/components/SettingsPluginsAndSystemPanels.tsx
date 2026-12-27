@@ -6,6 +6,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../state/uiPreferences';
+import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -81,6 +82,8 @@ export function SettingsPluginsPanel({
   magpiePlugin,
   dovetPlugin,
   pluginRegistry,
+  magpieAvailable,
+  dovetAvailable,
   remoteDesktop,
   prefs = DEFAULT_UI_PREFS,
   updateUiPrefs,
@@ -97,6 +100,8 @@ export function SettingsPluginsPanel({
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
   pluginRegistry?: HostPluginRegistry;
+  magpieAvailable?: boolean;
+  dovetAvailable?: boolean;
   remoteDesktop?: RemoteDesktopStore;
   prefs?: OsmatUiPreferences;
   updateUiPrefs?: (fn: (prev: OsmatUiPreferences) => OsmatUiPreferences) => void;
@@ -110,7 +115,18 @@ export function SettingsPluginsPanel({
 }) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
-  const registry = useResolvedPluginRegistry({ pluginRegistry, magpiePlugin, dovetPlugin });
+  const fallbackAvailability = resolveOptionalPluginAvailability({
+    connectionMode: store.connectionMode,
+    magpiePlugin,
+    dovetPlugin,
+  });
+  const registry = useResolvedPluginRegistry({
+    pluginRegistry,
+    magpiePlugin,
+    dovetPlugin,
+    magpieAvailable: magpieAvailable ?? fallbackAvailability.magpieAvailable,
+    dovetAvailable: dovetAvailable ?? fallbackAvailability.dovetAvailable,
+  });
   const isAndroidHost =
     store.hostCapabilities.platform === 'android' || store.connectionMode === 'android-standalone';
   const isMobileHost = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
@@ -153,16 +169,18 @@ export function SettingsPluginsPanel({
     }
   }, [isAndroidHost, subView]);
 
+  const nestedBackSubView = resolvedNestedPluginView?.backSubView ?? null;
+
   useEffect(() => {
     if (!settingsOpen || subView === 'root') return;
     return registerOverlayBackHandler(() => {
-      if (resolvedNestedPluginView) {
-        setSubView(resolvedNestedPluginView.backSubView);
+      if (nestedBackSubView) {
+        setSubView(nestedBackSubView);
         return;
       }
       setSubView(subView === 'runner' ? runnerParent : 'root');
     });
-  }, [settingsOpen, subView, runnerParent, resolvedNestedPluginView]);
+  }, [settingsOpen, subView, runnerParent, nestedBackSubView]);
 
   if (subView === 'host-status') {
     return (
