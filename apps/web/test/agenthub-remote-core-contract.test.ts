@@ -23,6 +23,7 @@ import {
   unregisterAgentHubFcmToken,
   type RemoteEventEnvelope,
 } from '../src/lib/agenthubRemoteClient';
+import { endsUnknownSession } from '../src/lib/remoteStreamGuard';
 import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
 import {
   applyBindingUpdatesToSessions,
@@ -295,6 +296,8 @@ describe('AgentHub remote-core forward contract', () => {
   it.each([
     ['missing', undefined, true],
     ['empty', '', true],
+    ['whitespace-only', '   ', true],
+    ['null', null, true],
     ['another session', 'hub-other', false],
   ])('reconciles receipts and turn ends whose session ID is %s', (_label, hub_session_id, reconciles) => {
     for (const payload of [
@@ -309,6 +312,60 @@ describe('AgentHub remote-core forward contract', () => {
       expect(batch.needsDetailReconcile).toBe(reconciles);
       expect(batch.relevant).toBe(reconciles);
       expect(batch.events).toHaveLength(0);
+    }
+  });
+
+  it('inspects only canonical hub_session_id fields in endsUnknownSession and ignores malformed JSON safely', () => {
+    const frameOf = (payload: unknown) => ({
+      id: '8',
+      event: 'remote',
+      data: JSON.stringify({ cursor: 8, runner_id: 'r1', payload }),
+    });
+    for (const payload of [
+      { type: 'event', event: { kind: 'turn/completed', raw: { params: { hub_session_id: 'hub-meta' } } } },
+      { type: 'event', event: { kind: 'turn/completed', meta: { hub_session_id: 'hub-meta' } } },
+      { type: 'receipt', receipt: { client_cmd_id: 'c2', status: 'completed', meta: { hub_session_id: 'hub-meta' } } },
+      { type: 'receipt', receipt: { client_cmd_id: 'c3', status: 'completed', result: { hub_session_id: 'hub-meta' } } },
+    ]) {
+      const batch = parseDirectSseBatch([frameOf(payload)], 'r1', 'hub-1');
+      expect(batch.needsDetailReconcile).toBe(true);
+      expect(batch.relevant).toBe(true);
+    }
+    for (const payload of [
+      { type: 'event', hub_session_id: 'hub-other', event: { kind: 'turn/completed' } },
+      { type: 'event', event: { kind: 'turn/completed', binding: { hub_session_id: 'hub-other' } } },
+      { type: 'receipt', receipt: { client_cmd_id: 'c4', result: { binding: { hub_session_id: 'hub-other' } } } },
+    ]) {
+      const batch = parseDirectSseBatch([frameOf(payload)], 'r1', 'hub-1');
+      expect(batch.needsDetailReconcile).toBe(false);
+      expect(batch.relevant).toBe(false);
+    }
+    expect(endsUnknownSession({ id: '9', event: 'remote', data: '{"type":"receipt", broken' }, 'r1')).toBe(false);
+    expect(endsUnknownSession({ id: '10', event: 'remote', data: '"receipt"' }, 'r1')).toBe(false);
+  });
+
+  it('reconciles raw unescaped and JSON-escaped turn/completed or receipt frames without session ID while ignoring other sessions', () => {
+    const rawSessionless = [
+      '{"cursor":11,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn/completed"}}}',
+      '{"cursor":12,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn\\/completed"}}}',
+      '{"cursor":13,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn\\u002fcompleted"}}}',
+      '{"cursor":14,"runner_id":"r1","payload":{"type":"\\u0072eceipt","receipt":{"client_cmd_id":"c5","status":"completed"}}}',
+    ];
+    for (const data of rawSessionless) {
+      const batch = parseDirectSseBatch([{ id: '11', event: 'remote', data }], 'r1', 'hub-1');
+      expect(batch.relevant).toBe(true);
+      expect(batch.needsDetailReconcile).toBe(true);
+    }
+    const rawOtherSession = [
+      '{"cursor":15,"runner_id":"r1","payload":{"type":"event","hub_session_id":"hub-other","event":{"kind":"turn/completed"}}}',
+      '{"cursor":16,"runner_id":"r1","payload":{"type":"event","hub_session_id":"hub-other","event":{"kind":"turn\\/completed"}}}',
+      '{"cursor":17,"runner_id":"r1","payload":{"type":"event","event":{"kind":"turn\\u002fcompleted","binding":{"hub_session_id":"hub-other"}}}}',
+      '{"cursor":18,"runner_id":"r1","payload":{"type":"\\u0072eceipt","receipt":{"hub_session_id":"hub-other","client_cmd_id":"c6"}}}',
+    ];
+    for (const data of rawOtherSession) {
+      const batch = parseDirectSseBatch([{ id: '15', event: 'remote', data }], 'r1', 'hub-1');
+      expect(batch.relevant).toBe(false);
+      expect(batch.needsDetailReconcile).toBe(false);
     }
   });
 
