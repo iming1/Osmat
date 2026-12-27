@@ -1,6 +1,7 @@
 import type { CompactionPayload, ContextEditPayload, DagNodeState, GuardrailId, HarnessMode, ResolvedHarnessMode, SessionTreeEntry } from './harness.js';
 import type { WireTokenUsage, WireUserMessage } from './m1.js';
 import type { ExecutionPlane, ReasoningEffort } from './model.js';
+import type { RunErrorSseEvent } from './run-error.js';
 
 /**
  * Osmat v2.0.0 Production Core Contracts:
@@ -248,6 +249,7 @@ export interface ProductHostCapabilities {
   termux?: NativeTermuxLiveStatus;
   desktopDriverAvailable?: boolean;
   adbDevicesCount?: number;
+  optionalPlugins?: { magpie: boolean; dovet: boolean };
 }
 
 export interface GrepSearchMatch {
@@ -630,14 +632,7 @@ export type RunStreamSseEvent =
       usage: WireTokenUsage;
       lastTurnUsage?: WireTokenUsage;
     }
-  | {
-      type: 'run_error';
-      sessionId: string;
-      turn: number;
-      message: string;
-      code?: string;
-      aborted?: boolean;
-    };
+  | RunErrorSseEvent;
 
 // ============================================================================
 // Embedded AgentHub CLI Agent Discovery, Process Manager & Workspace Contracts
