@@ -13,6 +13,7 @@ import {
 import { getActiveCssZoom } from './tauriHostBridge';
 import { readMessageAnchor, readScrollPosition, saveScrollPosition } from './experienceContinuity';
 import { isProgrammaticInnerScroll } from './toolOutputWindow';
+import { handoffJumpToLatestFocus } from './readingControlFocus';
 
 export interface AnchorCaptureSpec {
   preferredId?: string | null;
@@ -240,6 +241,7 @@ export function useOsmatChatViewportStage({
   const scrollToBottom = useCallback(() => {
     const host = getScrollHost();
     if (!host) return;
+    handoffJumpToLatestFocus(host);
     remember(null);
     setShowScrollToBottom(false);
     const scroll = scrollToAsync(host, { top: host.scrollHeight, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
