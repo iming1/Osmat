@@ -12,6 +12,7 @@ export {
   ESTIMATED_TOKENS_PER_IMAGE,
   buildPiSovereignSections,
   buildPiSystemDelta,
+  estimateEntryPayloadTokens,
   estimateEntryTokens,
   projectSessionBranch,
   sessionBranch,
@@ -122,6 +123,7 @@ export type { ToolDispatchOutcome } from './production-tools.js';
 export type { UnifiedDiffOptions, UnifiedDiffResult } from './unified-diff.js';
 
 export {
+  MAX_CHECKPOINT_CACHE_CHARS,
   buildHarnessToolSchemas,
   dispatchWorkspaceOrCodemodeTool,
   normalizeWorkspacePath,
@@ -153,6 +155,7 @@ export {
   detectDestructiveGitCommand,
   doWriteScopesOverlap,
   evaluateWriteScope,
+  extractStaticShellMutatingTargets,
   formatStaleConflictFeedback,
   formatWorkspaceDecisionsDelta,
   matchesCollabGlob,
@@ -165,6 +168,7 @@ export {
 export {
   CATASTROPHIC_SHELL_RE,
   HIGH_RISK_SHELL_RE,
+  NON_SESSION_BYPASSABLE_APPROVAL_CODES,
   classifyToolApprovalCategory,
   evaluateToolApprovalRequirement,
   resolveCanonicalToolName,

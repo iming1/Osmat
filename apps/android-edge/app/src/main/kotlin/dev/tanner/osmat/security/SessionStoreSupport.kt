@@ -380,7 +380,11 @@ internal object SessionStoreSupport {
         return SessionMutationFencing.createBranchResult(existing, source, sliced, newSessionId, newTitle)
     }
 
-    fun exportSessionMarkdown(record: SecureConfigStore.StoredSessionRecord): Pair<String, String> {
+    fun exportSessionMarkdown(
+        record: SecureConfigStore.StoredSessionRecord,
+        activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
+    ): Pair<String, String> {
+        val toolCallNames = if (activeAccount != null) PcSessionContextSupport.buildToolCallNameIndex(record.messages) else emptyMap()
         val sb = StringBuilder(1024)
         sb.append("# ${record.title}\n\n")
             .append("- **Session ID**: `${record.id}`\n")
@@ -411,9 +415,10 @@ internal object SessionStoreSupport {
                     for (tc in msg.toolCalls) sb.append("#### Tool Call: `${tc.name}` ($ts)\n\n```json\n${tc.argumentsJson}\n```\n\n")
                 }
                 isToolRole(msg.role) -> {
-                    val status = if (msg.isError) "failed" else "completed"
+                    val sanitized = PcSessionContextSupport.sanitizeStoredToolResultForAccount(msg, activeAccount, toolCallNames)
+                    val status = if (sanitized.isError) "failed" else "completed"
                     sb.append("#### Tool Result: `${msg.toolName.ifBlank { "tool" }}` [$status]\n\n")
-                    if (msg.content.isNotEmpty()) sb.append("```text\n${msg.content}\n```\n\n")
+                    if (sanitized.content.isNotEmpty()) sb.append("```text\n${sanitized.content}\n```\n\n")
                 }
                 msg.role == "compaction" -> sb.append("> **Context Checkpoint ($ts)**: ${msg.content}\n\n")
             }
@@ -422,7 +427,11 @@ internal object SessionStoreSupport {
         return "${sb.toString().trimEnd()}\n" to "osmat-$slug-${record.id.takeLast(6)}.md"
     }
 
-    fun sessionRecordToJson(record: SecureConfigStore.StoredSessionRecord, includeEntries: Boolean = true): JsonObject = buildJsonObject {
+    fun sessionRecordToJson(
+        record: SecureConfigStore.StoredSessionRecord,
+        includeEntries: Boolean = true,
+        activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
+    ): JsonObject = buildJsonObject {
         put("id", record.id); put("sessionId", record.id); put("title", record.title); put("modelId", record.modelId)
         put("createdAt", record.createdAt); put("updatedAt", record.updatedAt); put("pinned", record.pinned); put("archived", record.archived)
         put("harnessMode", record.harnessMode); put("executionPlane", record.executionPlane); put("strengthProfile", record.strengthProfile)
@@ -435,7 +444,7 @@ internal object SessionStoreSupport {
             record.allowedTools.forEach { add(JsonPrimitive(it)) }
         })
         if (includeEntries) {
-            put("entries", buildSessionTreeEntriesJson(record))
+            put("entries", buildSessionTreeEntriesJson(record, activeAccount))
         } else {
             put("summary", true)
             put("summaryOnly", true)
@@ -529,22 +538,42 @@ internal object SessionStoreSupport {
     private fun parseJsonObjectOrEmpty(raw: String): JsonObject =
         runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: buildJsonObject {}
 
-    internal fun buildSessionTreeEntriesJson(record: SecureConfigStore.StoredSessionRecord): JsonArray {
+    internal fun buildSessionTreeEntriesJson(
+        record: SecureConfigStore.StoredSessionRecord,
+        activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
+    ): JsonArray {
         val jsonEntries = ArrayList<JsonObject>(record.messages.size + 4)
-        projectEntries(record, jsonEntries)
+        projectEntries(record, jsonEntries, activeAccount)
         return JsonArray(jsonEntries)
     }
 
     internal fun projectEntries(
         record: SecureConfigStore.StoredSessionRecord,
         collectJson: MutableList<JsonObject>? = null,
+        activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
     ): List<ProjectedEntryRef> {
         val resolvedMode = resolveHarnessMode(record.harnessMode)
+        val toolCallNames = if (collectJson != null && activeAccount != null) {
+            PcSessionContextSupport.buildToolCallNameIndex(record.messages)
+        } else {
+            emptyMap()
+        }
+        val sanitizedByIndex = if (collectJson != null && activeAccount != null) {
+            HashMap<Int, PcSessionContextSupport.SanitizedToolResult>()
+        } else {
+            null
+        }
         val errorByCallId = if (collectJson != null) HashMap<String, Boolean>() else null
         if (errorByCallId != null) {
-            for (m in record.messages) {
-                val cid = m.toolCallId.trim()
-                if (isToolRole(m.role) && cid.isNotEmpty()) errorByCallId[cid] = m.isError
+            record.messages.forEachIndexed { idx, m ->
+                if (isToolRole(m.role)) {
+                    val sanitized = sanitizedByIndex?.let { map ->
+                        PcSessionContextSupport.sanitizeStoredToolResultForAccount(m, activeAccount, toolCallNames)
+                            .also { map[idx] = it }
+                    }
+                    val cid = m.toolCallId.trim()
+                    if (cid.isNotEmpty()) errorByCallId[cid] = sanitized?.isError ?: m.isError
+                }
             }
         }
         val usedEntryIds = HashSet<String>(record.messages.size * 2 + 4)
@@ -655,6 +684,9 @@ internal object SessionStoreSupport {
                     }
                     refs.add(ProjectedEntryRef(trEntryId, legacyIds, "tool_result", idx, rawCallId))
                     if (collectJson != null) {
+                        val sanitized = sanitizedByIndex?.get(idx)
+                        val content = sanitized?.content ?: msg.content
+                        val isError = sanitized?.isError ?: msg.isError
                         val trParent = prevEntryId
                         collectJson.add(buildJsonObject {
                             put("id", trEntryId)
@@ -663,8 +695,8 @@ internal object SessionStoreSupport {
                             if (record.modelId.isNotBlank()) put("modelId", record.modelId)
                             put("title", "Tool Result (${msg.toolName.ifBlank { "tool" }})")
                             put("toolCallId", msg.toolCallId); put("toolName", msg.toolName)
-                            put("toolStatus", if (msg.isError) "failed" else "completed"); put("isError", msg.isError)
-                            put("content", msg.content)
+                            put("toolStatus", if (isError) "failed" else "completed"); put("isError", isError)
+                            put("content", content)
                             if (msg.durationMs > 0L) put("durationMs", msg.durationMs)
                         })
                     }

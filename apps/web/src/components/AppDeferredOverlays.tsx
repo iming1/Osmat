@@ -46,8 +46,8 @@ export function AppDeferredOverlays({
   primaryStage: PrimaryStageId;
   isMobile: boolean;
   shouldMountPluginRuntimes: boolean;
-  onMagpiePluginChange: (plugin: MagpiePluginStore) => void;
-  onDovetPluginChange: (plugin: DovetPluginStore) => void;
+  onMagpiePluginChange: (plugin: MagpiePluginStore | null) => void;
+  onDovetPluginChange: (plugin: DovetPluginStore | null) => void;
   onPluginToolsChanged: () => void;
   onIncomingDovetOsmatItem: (item: DovetMessageItem) => void;
   onRefreshMagpiePlugin: () => Promise<void>;

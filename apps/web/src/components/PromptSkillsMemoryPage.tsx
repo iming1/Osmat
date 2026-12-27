@@ -21,9 +21,9 @@ import { SkillInstallPanel } from './SkillInstallPanel';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { ModernSwitch, ZeroShiftTabs, registerOverlayBackHandler, type TabSpec } from './Primitives';
 import {
-  ANDROID_NATIVE_TOOL_SCHEMAS,
   FALLBACK_TOOL_DESCRIPTIONS,
   classifyToolGroup,
+  getAndroidNativeToolSchemas,
   hasLiveAndroidToolCatalog,
 } from './promptToolsCatalog';
 
@@ -102,6 +102,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
         );
         return;
       }
+      store.applySessionPatch?.(sid, updated, { allowedTools: updated.allowedTools ?? nextAllowed });
       store.pushToast(
         targetTool
           ? (isEn ? `Revoked session approval for ${targetTool}` : `已撤销 ${targetTool} 的本会话免确认`)
@@ -148,7 +149,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
     if ((store.connectionMode === 'server-hub' || isAndroidStandalone) && store.compiledPrompt?.registeredTools?.length) {
       return store.compiledPrompt.registeredTools;
     }
-    if (isAndroidStandalone) return ANDROID_NATIVE_TOOL_SCHEMAS;
+    if (isAndroidStandalone) return getAndroidNativeToolSchemas(isEn);
     const modelId = store.selectedModelId || store.models[0]?.id || 'default';
     const found = store.models.find((m) => m.id === modelId);
     const model = found?.modalities?.input ? found : classifyMagpieModel({ id: modelId });
@@ -160,12 +161,12 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
       'pi-sovereign',
     );
     return buildHarnessToolSchemas({ ...decision, selfCompactionEnabled: true });
-  }, [store.connectionMode, store.compiledPrompt?.registeredTools, isAndroidStandalone, store.selectedModelId, store.models, store.hostCapabilities.platform]);
+  }, [store.connectionMode, store.compiledPrompt?.registeredTools, isAndroidStandalone, isEn, store.selectedModelId, store.models, store.hostCapabilities.platform]);
 
   const toolDescriptionMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const [k, v] of Object.entries(FALLBACK_TOOL_DESCRIPTIONS)) {
-      map.set(k, v);
+      map.set(k, isEn ? v.en : v.zh);
     }
     for (const schema of allRegisteredTools) {
       if (schema.description?.trim()) {
@@ -173,7 +174,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
       }
     }
     return map;
-  }, [allRegisteredTools]);
+  }, [allRegisteredTools, isEn]);
 
   useEffect(() => {
     setEditingId(null);
@@ -184,7 +185,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
     setEditError('');
     setDeleteError('');
     return () => editRequest.current?.abort();
-  }, [activeTab, selectedSkillId, store.connectionMode, store.gatewayBaseUrl]);
+  }, [activeTab, selectedSkillId, store.connectionMode, store.gatewayBaseUrl, store.selectedWorkspacePath]);
 
   const visibleSkills = useMemo(
     () => (showMobileCapabilities ? store.skills : store.skills.filter((s) => s.category !== 'mobile')),
@@ -227,21 +228,21 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   const groupedTools = useMemo(() => {
     const buckets = new Map<string, CompiledPromptToolDescriptor[]>();
     for (const schema of displayedTools) {
-      const grp = classifyToolGroup(schema.name);
+      const grp = classifyToolGroup(schema.name, isEn);
       const list = buckets.get(grp) ?? [];
       list.push(schema);
       buckets.set(grp, list);
     }
     return Array.from(buckets.entries());
-  }, [displayedTools]);
+  }, [displayedTools, isEn]);
 
   const activeToolSet = useMemo(
     () => new Set(
       isAndroidStandalone && !useLiveAndroidCatalog
-        ? ANDROID_NATIVE_TOOL_SCHEMAS.map((t) => t.name)
+        ? getAndroidNativeToolSchemas(isEn).map((t) => t.name)
         : (store.compiledPrompt?.activeToolNames ?? []),
     ),
-    [isAndroidStandalone, useLiveAndroidCatalog, store.compiledPrompt?.activeToolNames],
+    [isAndroidStandalone, isEn, useLiveAndroidCatalog, store.compiledPrompt?.activeToolNames],
   );
   const deferredToolSet = useMemo(() => {
     if (isAndroidStandalone && !useLiveAndroidCatalog) return new Set<string>();
@@ -688,7 +689,9 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
                 ) : null}
                 {groupedTools.map(([groupName, items]) => (
                   <section key={groupName} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <h2 style={{ margin: 0, fontSize: '0.84375rem', fontWeight: 600, color: 'var(--remote-secondary)' }}>{groupName}（{items.length}）</h2>
+                    <h2 style={{ margin: 0, fontSize: '0.84375rem', fontWeight: 600, color: 'var(--remote-secondary)' }}>
+                      {isEn ? `${groupName} (${items.length})` : `${groupName}（${items.length}）`}
+                    </h2>
                     <div className="grid-2" style={{ gap: 10 }}>
                       {items.map((schema) => {
                         const isActive = activeToolSet.has(schema.name);

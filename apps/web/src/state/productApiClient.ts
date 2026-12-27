@@ -35,6 +35,7 @@ import {
   getActiveConnectionInfo, primeActiveConnectionFromBootstrap, resetActiveConnectionInfo, setActiveConnectionInfo,
 } from './productBootstrapConn';
 import { probeDirectModels } from './productModelProbe';
+import { applyLocalSessionPatch, type LocalSessionPatch } from './productSessionTree';
 import { getDesktopLocalHubToken, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { clientVersion } from '../lib/clientRelease';
@@ -558,7 +559,7 @@ export async function createProductSession(opts?: {
 
 export async function updateProductSession(
   sessionId: string,
-  patch: Partial<Pick<PersistentChatSession, 'title' | 'pinned' | 'archived' | 'workspacePath' | 'workspaceLabel' | 'agentId' | 'strengthProfile' | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'>>,
+  patch: LocalSessionPatch,
 ): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck();
   const mode = getActiveConnectionInfo().mode;
@@ -579,9 +580,11 @@ export async function updateProductSession(
   const all = readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []);
   const idx = all.findIndex((s) => s.sessionId === sessionId);
   if (idx === -1) return null;
-  all[idx] = { ...all[idx]!, ...patch, updatedAt: new Date().toISOString() };
+  const updated = applyLocalSessionPatch(all[idx]!, patch);
+  if (!updated) return null;
+  all[idx] = updated;
   writeLocalJson(LS_PRODUCT_KEYS.sessions, all);
-  return all[idx]!;
+  return updated;
 }
 
 export async function deleteProductSession(sessionId: string): Promise<boolean> {

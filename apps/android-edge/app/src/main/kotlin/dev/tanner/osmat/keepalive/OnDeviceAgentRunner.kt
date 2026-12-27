@@ -13,7 +13,6 @@ import dev.tanner.osmat.security.PcSessionContextSupport
 import dev.tanner.osmat.security.PcSessionContextSupport.AgentHubAccountScope
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionAppendResult
-import dev.tanner.osmat.security.SessionTruncateResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -171,19 +170,9 @@ class OnDeviceAgentRunner(
         if (configStore.getSessionEpoch(params.sessionId) != sessionEpoch) {
             throw CancellationException("Session mutated before run started.")
         }
-        if (!params.truncateBeforeEntryId.isNullOrBlank()) {
-            val trunc = runCatching {
-                configStore.truncateSessionWithEpoch(
-                    sessionId = params.sessionId,
-                    beforeEntryId = params.truncateBeforeEntryId,
-                    expectedEpoch = sessionEpoch,
-                )
-            }.getOrNull()
-            when (trunc) {
-                is SessionTruncateResult.Truncated -> sessionEpoch = trunc.newEpoch
-                is SessionTruncateResult.Fenced -> throw CancellationException("Session mutated before run started.")
-                is SessionTruncateResult.NotFound, null -> Unit
-            }
+        when (val trunc = OnDeviceAgentHelpers.truncateSessionBeforeRun(configStore, params, resolvedModel, sessionEpoch, emit)) {
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Proceed -> sessionEpoch = trunc.sessionEpoch
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Failed -> return@withContext trunc.summary
         }
 
         val existingSession = configStore.getSession(params.sessionId)
@@ -255,7 +244,7 @@ class OnDeviceAgentRunner(
         fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy)
         var systemPrompt = buildPrompt()
         var checkpointNumber = 0
-        fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
+        fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false, overflowRecovery: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
             sanitizeLiveConversation()
             val accountScope = activeAgentHubAccount()
             val snapshot = sessionContext(
@@ -271,6 +260,7 @@ class OnDeviceAgentRunner(
                 protocol = resolvedProtocol,
                 context = snapshot,
                 activeAgentHubAccount = accountScope,
+                overflowRecovery = overflowRecovery,
             )
         }
         fun commitCheckpoint(
@@ -423,7 +413,7 @@ class OnDeviceAgentRunner(
                 var turnOutcome = invokeTurn()
                 checkCancelled()
                 if (!turnOutcome.ok && OnDeviceAgentHelpers.isContextOverflowError(turnOutcome.statusCode, turnOutcome.errorMessage)) {
-                    val staged = stageCheckpoint("Context limit", 1)
+                    val staged = stageCheckpoint("Context limit", 1, overflowRecovery = true)
                     if (OnDeviceCompactionSupport.canCommitStagedCompaction(staged, isWireCancelled)) {
                         turnOutcome = invokeTurn(staged.projected)
                         checkCancelled()
