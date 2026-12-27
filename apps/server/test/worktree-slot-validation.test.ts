@@ -3,7 +3,7 @@
  * Author: Tanner
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,8 +12,10 @@ import type { WireStreamFn } from '@osmat/protocol';
 import { OsmatAcpServer } from '../src/acp-server.js';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { RepoArbiter, resolveCanonicalRepoIdentity } from '../src/repo-arbiter.js';
+import { CollabRuntime } from '../src/routes-collab.js';
 import { tryLinkNodeModules } from '../src/worktree-git-helpers.js';
 import { WorktreeSlotManager } from '../src/worktree-slot-manager.js';
+import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
 
 const tempDirs: string[] = [];
 const closables: Array<{ close: () => void | Promise<void> }> = [];
@@ -569,5 +571,70 @@ describe('WorktreeSlotManager merge persistence and contained rmSync fallback', 
     writeFileSync(join(divergedSlot, 'package-lock.json'), '{\r\n  "v": 2\r\n}\r\n', 'utf8');
     expect(tryLinkNodeModules(mainDir, divergedSlot)).toBe(false);
     expect(existsSync(join(divergedSlot, 'node_modules'))).toBe(false);
+  });
+
+  it('matches canonicalized symlink paths in findSlotByWorktreePath, resolveAuthorizedWorkspace, and resolveRunWorkspaceTarget', async () => {
+    const repo = initGitRepo();
+    const aliasBase = makeTempDir('osmat-slot-symlink-alias-');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+    const realWorktreesRoot = makeTempDir('osmat-slot-real-wt-');
+    const symlinkWorktreesRoot = join(aliasBase, 'wt-link');
+    symlinkSync(realWorktreesRoot, symlinkWorktreesRoot, linkType);
+
+    const repoAlias = join(aliasBase, 'repo-link');
+    symlinkSync(repo, repoAlias, linkType);
+
+    const unrelatedDir = makeTempDir('osmat-slot-unrelated-');
+    const workspace = new NodeWorkspaceOperations(repo);
+    const collab = new CollabRuntime({ workspace, worktreesRoot: symlinkWorktreesRoot });
+    closables.push(collab);
+
+    const created = await collab.slots.createSlot({ repoPath: repo, taskTitle: 'Symlink Slot' });
+    expect(created.ok).toBe(true);
+    const slot = created.slot!;
+    const canonicalSlotPath = realpathSync.native(slot.worktreePath);
+    expect(canonicalSlotPath).not.toBe(slot.worktreePath);
+
+    // 1. findSlotByWorktreePath matches both canonical realpath and symlinked path, and handles missing paths safely
+    expect(collab.slots.findSlotByWorktreePath(canonicalSlotPath)?.slotId).toBe(slot.slotId);
+    expect(collab.slots.findSlotByWorktreePath(slot.worktreePath)?.slotId).toBe(slot.slotId);
+    expect(collab.slots.findSlotByWorktreePath(join(realWorktreesRoot, 'does-not-exist'))).toBeNull();
+
+    // 2. resolveAuthorizedWorkspace matches canonicalized default workspace and symlinked slot path
+    expect(collab.resolveAuthorizedWorkspace(repoAlias)).toBe(workspace.rootDir);
+    expect(collab.resolveAuthorizedWorkspace(realpathSync.native(repo))).toBe(workspace.rootDir);
+    expect(collab.resolveAuthorizedWorkspace(canonicalSlotPath)).toBe(slot.worktreePath);
+    expect(collab.resolveAuthorizedWorkspace(unrelatedDir)).toBeNull();
+
+    // 3. resolveRunWorkspaceTarget binds isolated_worktree and default runs via canonicalized worktree path
+    const isolatedTarget = collab.resolveRunWorkspaceTarget({
+      workspaceRoot: canonicalSlotPath,
+      collabMode: 'isolated_worktree',
+    });
+    expect(isolatedTarget.ok).toBe(true);
+    if (isolatedTarget.ok) {
+      expect(isolatedTarget.effectiveRoot).toBe(slot.worktreePath);
+      expect(isolatedTarget.matchedSlot?.slotId).toBe(slot.slotId);
+    }
+
+    const defaultTarget = collab.resolveRunWorkspaceTarget({
+      workspaceRoot: canonicalSlotPath,
+    });
+    expect(defaultTarget.ok).toBe(true);
+    if (defaultTarget.ok) {
+      expect(defaultTarget.effectiveRoot).toBe(slot.worktreePath);
+      expect(defaultTarget.matchedSlot?.slotId).toBe(slot.slotId);
+    }
+
+    // Symlinked main repo is still rejected in isolated_worktree mode without a slotId
+    const mainRepoTarget = collab.resolveRunWorkspaceTarget({
+      workspaceRoot: repoAlias,
+      collabMode: 'isolated_worktree',
+    });
+    expect(mainRepoTarget.ok).toBe(false);
+    if (!mainRepoTarget.ok) {
+      expect(mainRepoTarget.code).toBe('INVALID_WORKTREE_SLOT');
+    }
   });
 });
