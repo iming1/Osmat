@@ -170,6 +170,17 @@ describe('compaction_done cached provider usage clearing', () => {
     expect(getSessionRunUsage(sidTurn)).toEqual({
       totalUsage: { inputTokens: 15_000, outputTokens: 400, cacheInputTokens: 15_000, cacheReadTokens: 10_000, cacheWriteTokens: 200 },
       lastTurnUsage: { inputTokens: 15_000, outputTokens: 400, cacheInputTokens: 15_000, cacheReadTokens: 10_000, cacheWriteTokens: 200 },
+      lastRunCostUsd: null,
+      sessionUsage: {
+        inputTokens: 15_000,
+        outputTokens: 400,
+        cacheReadTokens: 10_000,
+        cacheWriteTokens: 200,
+        runCount: 1,
+        pricedRunCount: 0,
+        hasUnpricedRuns: true,
+        totalCostUsd: null,
+      },
     });
 
     // 2. compaction_done followed by run_error keeps stale usage cleared
