@@ -22,11 +22,12 @@ export const LOCAL_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
   url: true,
 };
 
+// Remote AgentHub send pipeline does not yet invoke resolvePromptMentions.
 export const REMOTE_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
   workspaceFiles: false,
   git: false,
   terminal: false,
-  url: true,
+  url: false,
 };
 
 export const NO_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
