@@ -130,6 +130,7 @@
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 修复在对话中段切换工具活动、思考过程、合并相邻工具、时间戳或字号等显示偏好时的视口跳动与回底劫持问题：新增按可见顺序优先保留非易失消息卡片的回退锚点链（`chatViewportAnchors.ts`），在浏览器收缩夹紧时改为夹紧 `readingTop` 而非清空脱离阅读态，双轨（`OsmatRemoteTimeline` / `AgentHubMainStage`）将显示偏好同步纳入 `contentVersion` 以在绘制前补偿，并锁定原生时间线历史窗口起点避免静默挂载更早轮次。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
+- Windows 桌面端冷启动与托盘重新打开窗口时，在 `DWMWA_CLOAK` 校验通过且恢复窗口位置后通过主线程对已遮蔽 HWND 调用非激活 `SW_SHOWNA`（附代次校验，未遮蔽时跳过），使 WebView2 在零白闪前提下正常推进双 `requestAnimationFrame` 首帧握手，消除卡住 1200ms 兜底超时的问题（`win32_shell.rs`、`lib.rs`）。
 - 修复设置页 AgentHub 退出登录忽略非 2xx HTTP 状态与网络异常而误报退出成功的问题，并补充本机控制面 "恢复自动连接" 按钮的 `busy` 禁用、并发串行保护与在途编辑草稿防覆盖保护；为 `CdsSelect` 增加可选 `id` 透传并绑定默认模型下拉框标签。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
