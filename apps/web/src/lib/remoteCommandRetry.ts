@@ -331,6 +331,7 @@ export interface ExecuteUnknownOutcomeRetryParams {
   refreshActiveHistory: (forceFull?: boolean) => Promise<void>;
   isConnectionCurrent?: () => boolean;
   canRefreshActiveHistory?: () => boolean;
+  getResendBlockReason?: () => string | null;
   onHaptic?: (kind: 'confirm' | 'reject') => void;
   onToast?: (message: string) => void;
   onResentAccepted?: (turnId?: string) => void;
@@ -373,6 +374,7 @@ export async function executeUnknownOutcomeRetry(
     refreshActiveHistory,
     isConnectionCurrent = () => true,
     canRefreshActiveHistory = () => true,
+    getResendBlockReason,
     onHaptic,
     onToast,
     onResentAccepted,
@@ -445,6 +447,24 @@ export async function executeUnknownOutcomeRetry(
         ),
       );
       return 'fallback';
+    }
+
+    const resendBlockReason =
+      getResendBlockReason?.() ??
+      (detail.ok && detail.data?.binding?.execution_state === 'releasing_control'
+        ? getSendPromptBlockReason('releasing_control', 'ok', false)
+        : null);
+    if (resendBlockReason) {
+      setOptimisticPrompts((prev) =>
+        prev.map((item) =>
+          item.id === prompt.id && item.status === 'sending'
+            ? { ...item, status: 'failed', errorCode: prompt.errorCode, errorMessage: prompt.errorMessage }
+            : item,
+        ),
+      );
+      onHaptic?.('reject');
+      onToast?.(resendBlockReason);
+      return 'resent_failed';
     }
 
     const unreconciledPriorAttempt =
