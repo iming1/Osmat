@@ -402,7 +402,7 @@
   padding: 4px 4px 0;
 }
 .ah-diff-viewer-meta {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--remote-muted);
 }
 .ah-diff-line.has-gutter {
@@ -421,7 +421,7 @@
   margin-right: 8px;
   border-right: 1px solid color-mix(in oklab, var(--remote-line) 70%, transparent);
   color: var(--remote-muted);
-  font-size: 10.5px;
+  font-size: 0.65625rem;
   opacity: 0.78;
 }
 .ah-diff-ln {
@@ -472,7 +472,7 @@
   border: 0;
   background: transparent;
   color: var(--remote-ink);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   cursor: pointer;
   text-align: left;
 }
@@ -622,7 +622,7 @@
 }
 .ah-insights-chart-title {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   color: var(--remote-ink);
 }
@@ -630,7 +630,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--remote-secondary);
 }
 .ah-insights-error-swatch {
@@ -736,7 +736,7 @@
 }
 .ah-insights-chart-readout {
   min-height: 18px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   line-height: 1.5;
   color: var(--remote-secondary);
   overflow-wrap: anywhere;

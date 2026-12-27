@@ -19,9 +19,31 @@ export interface UnifiedDiffViewerProps {
   showCopy?: boolean;
   compact?: boolean;
   ariaLabel?: string;
+  resetKey?: string;
 }
 
 const DIFF_EXPAND_STEP = 200;
+
+export function deriveDiffTargetSignature(lines: ReadonlyArray<ParsedDiffLine>): string {
+  if (lines.length === 0) return '';
+  const parts: string[] = [];
+  const headerScan = Math.min(lines.length, 6);
+  for (let i = 0; i < headerScan; i += 1) {
+    const ln = lines[i]!;
+    if (
+      ln.kind === 'meta' &&
+      (ln.text.startsWith('--- ') || ln.text.startsWith('+++ ') || ln.text.startsWith('diff --git '))
+    ) {
+      parts.push(ln.text.slice(0, 160));
+    }
+  }
+  const anchorCount = Math.min(lines.length, 4);
+  for (let i = 0; i < anchorCount; i += 1) {
+    const ln = lines[i]!;
+    parts.push(`${ln.kind}:${ln.oldLine ?? ''}:${ln.newLine ?? ''}:${ln.text.slice(0, 120)}`);
+  }
+  return parts.join('\n');
+}
 
 export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
   lines,
@@ -31,6 +53,7 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
   showCopy = false,
   compact = false,
   ariaLabel,
+  resetKey,
 }: UnifiedDiffViewerProps) {
   const initialVisible = Math.max(1, maxInitialLines);
   const [visibleCount, setVisibleCount] = useState(initialVisible);
@@ -44,9 +67,14 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
       if (copyCtrlRef.current === ctrl) copyCtrlRef.current = null;
     };
   }, []);
+  const targetSignature = resetKey ?? deriveDiffTargetSignature(lines);
+  const resetIdentity = `${targetSignature}\0${initialVisible}`;
+  const prevResetIdentityRef = useRef(resetIdentity);
   useEffect(() => {
+    if (prevResetIdentityRef.current === resetIdentity) return;
+    prevResetIdentityRef.current = resetIdentity;
     setVisibleCount(initialVisible);
-  }, [lines, initialVisible]);
+  }, [resetIdentity, initialVisible]);
 
   const effectiveVisible = Math.min(lines.length, Math.max(initialVisible, visibleCount));
   const visibleLines = effectiveVisible >= lines.length ? lines : lines.slice(0, effectiveVisible);
