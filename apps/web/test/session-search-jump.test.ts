@@ -38,6 +38,10 @@ vi.mock('react', async (importOriginal) => {
       if (!h) return actual.useCallback(fn as never, deps);
       return fn;
     },
+    useLayoutEffect(create: () => void | (() => void), deps?: unknown[]) {
+      const h = jumpHarnessBox.current;
+      if (!h) return actual.useLayoutEffect(create, deps);
+    },
   };
 });
 
@@ -48,6 +52,7 @@ import {
   resolveLeafIdContainingEntry,
 } from '../src/state/productSessionTree';
 import { useSessionSearchJump } from '../src/state/useSessionSearchJump';
+import { useOsmatChatViewportStage } from '../src/utils/useChatViewportStage';
 import type { ActiveStreamingRun } from '../src/types/product';
 
 function createDeferred<T>() {
@@ -617,5 +622,87 @@ describe('useSessionSearchJump monotonic sequence guard', () => {
       entryId: 'a1_a',
       query: 'offline-hit',
     });
+  });
+
+  it('cancels an in-flight loadHistory jump when switching to a remote session while local activeSessionId stays set', async () => {
+    const session = makeBranchedSession('sess-1');
+    const activeSessionIdRef = { current: 'sess-1' };
+    const sessionsRef = { current: [session] };
+    const streamingRunRef = { current: null as ActiveStreamingRun | null };
+
+    const loadDeferred = createDeferred<PersistentChatSession | null>();
+    const loadHistory = vi.fn<(_sid: string) => Promise<PersistentChatSession | null>>()
+      .mockReturnValueOnce(loadDeferred.promise);
+    const switchSessionBranchLeaf = vi.fn<(_sid: string, _leafId: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const applySessionSelection = vi.fn((sid: string) => {
+      activeSessionIdRef.current = sid;
+    });
+
+    const { render } = mountSearchJumpHook({
+      applySessionSelection,
+      loadHistory,
+      switchSessionBranchLeaf,
+      sessionsRef,
+      activeSessionIdRef,
+      streamingRunRef,
+    });
+
+    const jumpPromise = render().jumpToSessionEntry('sess-1', 'a1_a', 'remote-switch');
+    // Opening a remote session keeps activeSessionIdRef on 'sess-1' while calling clearSearchJumpTarget().
+    render().clearSearchJumpTarget();
+    expect(activeSessionIdRef.current).toBe('sess-1');
+
+    loadDeferred.resolve(session);
+    await jumpPromise;
+
+    expect(switchSessionBranchLeaf).not.toHaveBeenCalled();
+    expect(render().searchJumpTarget).toBeNull();
+  });
+
+  it('returns false from jumpToMessage when target card is hidden with 0x0 rect under content-visibility: hidden', () => {
+    const harness: JumpHookHarness = { states: [], refs: [], stateIdx: 0, refIdx: 0 };
+    jumpHarnessBox.current = harness;
+    const scrollTo = vi.fn((opts?: ScrollToOptions) => {
+      if (typeof opts?.top === 'number') host.scrollTop = opts.top;
+      return Promise.resolve();
+    });
+    let hidden = true;
+    const targetEl = {
+      dataset: { messageId: 'a1_a' },
+      getBoundingClientRect: () => (hidden
+        ? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }
+        : { top: 420, bottom: 540, left: 0, right: 640, width: 640, height: 120 }),
+    };
+    const host = {
+      clientHeight: 800,
+      scrollHeight: 2400,
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 0, bottom: 800, left: 0, right: 1000, width: 1000, height: 800 }),
+      querySelector: (selector: string) => (selector === '[data-message-id="a1_a"]' ? targetEl : null),
+      querySelectorAll: () => (hidden ? [] : [targetEl]),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      scrollTo,
+    };
+
+    const renderStage = () => {
+      harness.stateIdx = 0;
+      harness.refIdx = 0;
+      return useOsmatChatViewportStage({
+        getScrollHost: () => host as unknown as HTMLElement,
+        sessionScopeKey: 'local:sess-1',
+        hasItems: true,
+        isLoading: false,
+        contentVersion: 1,
+      });
+    };
+
+    expect(renderStage().jumpToMessage('a1_a', 0)).toBe(false);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    hidden = false;
+    expect(renderStage().jumpToMessage('a1_a', 0)).toBe(true);
+    expect(scrollTo).toHaveBeenCalledTimes(1);
   });
 });

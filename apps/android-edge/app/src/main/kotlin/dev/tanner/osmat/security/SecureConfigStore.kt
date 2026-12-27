@@ -279,11 +279,11 @@ class SecureConfigStore private constructor(
                 if (isLegacyResidue) {
                     removeSecret(KEY_API_BASE_URL); removeSecret(KEY_DEFAULT_MODEL)
                 }
-            }
-            try {
-                putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
-            } catch (error: Exception) {
-                if (AndroidMasterKeySupport.isRecoverableKeystoreException(error)) throw error
+                try {
+                    putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
+                } catch (error: Exception) {
+                    if (AndroidMasterKeySupport.isRecoverableKeystoreException(error)) throw error
+                }
             }
         }
         val rawUrl = getSecret(KEY_API_BASE_URL)?.trim().orEmpty()
