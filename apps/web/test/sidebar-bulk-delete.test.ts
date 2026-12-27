@@ -456,4 +456,312 @@ describe('sidebar bulk local session delete', () => {
     expect(onConfirmDelete).toHaveBeenCalledTimes(1);
     expect(collectElements(renderBar(mixedProps)).some((el) => el.props.role === 'dialog')).toBe(false);
   });
+
+  it('SidebarBatchBar freezes modal counts and snapshot under live churn and blocks dismissal while deleting', async () => {
+    vi.resetModules();
+    const states: Array<{ value: unknown }> = [];
+    let stateIdx = 0;
+    let lastSheetOnClose: (() => void) | undefined;
+    vi.doMock('react', async () => {
+      const actual = await vi.importActual<typeof import('react')>('react');
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = stateIdx++;
+          if (!states[idx]) states[idx] = { value: typeof init === 'function' ? (init as () => T)() : init };
+          return [
+            states[idx]!.value as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx]!.value = typeof next === 'function' ? (next as (p: T) => T)(states[idx]!.value as T) : next;
+            },
+          ] as const;
+        },
+      };
+    });
+    vi.doMock('../src/components/Primitives', () => ({
+      BottomSheet: ({ open, onClose, title, subtitle, children }: {
+        open: boolean; onClose: () => void; title: string; subtitle?: string; children: ReactNode;
+      }) => {
+        lastSheetOnClose = open ? onClose : undefined;
+        return open
+          ? { type: 'div', props: { role: 'dialog', 'aria-modal': 'true', 'data-title': title, 'data-subtitle': subtitle, children } }
+          : null;
+      },
+    }));
+
+    const { SidebarBatchBar } = await import('../src/components/SidebarBatchBar');
+    const renderBar = (props: Parameters<typeof SidebarBatchBar>[0]) => {
+      stateIdx = 0;
+      return SidebarBatchBar(props);
+    };
+
+    const local1 = makeLocalConv('l1');
+    const local2 = makeLocalConv('l2');
+    const remote1 = makeRemoteConv('r1');
+    let resolveDelete!: () => void;
+    const onConfirmDelete = vi.fn(() => new Promise<void>((resolve) => { resolveDelete = resolve; }));
+
+    const initialProps: Parameters<typeof SidebarBatchBar>[0] = {
+      isEn: true,
+      showArchived: false,
+      visibleCount: 3,
+      selectedCount: 3,
+      localSelectedCount: 2,
+      remoteSelectedCount: 1,
+      allVisibleSelected: true,
+      selectedItems: [local1, local2, remote1],
+      onToggleSelectAll: () => {},
+      onApplyArchive: () => {},
+      onConfirmDelete,
+    };
+
+    const initialTree = renderBar(initialProps);
+    const deleteBtn = collectElements(initialTree).find(
+      (el) => el.type === 'button' && el.props.className === 'ah-sb-batch-delete',
+    );
+    (deleteBtn?.props.onClick as () => void)();
+
+    // Live churn drops localSelectedCount to 0 and changes selectedItems while modal is open.
+    const churnedProps: Parameters<typeof SidebarBatchBar>[0] = {
+      ...initialProps,
+      selectedCount: 1,
+      localSelectedCount: 0,
+      remoteSelectedCount: 1,
+      selectedItems: [remote1],
+    };
+    const churnedOpenTree = renderBar(churnedProps);
+    const dialog = collectElements(churnedOpenTree).find((el) => el.props.role === 'dialog');
+    expect(dialog).toBeDefined();
+    const dialogText = extractText(dialog?.props.children as ReactNode);
+    expect(dialogText).toContain('2 selected local conversations');
+    expect(dialogText).toContain('1 selected remote session is archive-only');
+    expect(dialogText).toContain('Delete (2)');
+
+    // Confirm sends the frozen snapshot captured when the modal opened.
+    const confirmBtn = collectElements(churnedOpenTree).find(
+      (el) => el.type === 'button' && el.props.className === 'btn btn-danger',
+    );
+    (confirmBtn?.props.onClick as () => void)();
+    expect(onConfirmDelete).toHaveBeenCalledTimes(1);
+    expect(onConfirmDelete).toHaveBeenCalledWith([local1, local2, remote1]);
+
+    // While deletion is in flight, keyboard Escape / touch swipe-down / backdrop / Cancel cannot dismiss modal.
+    const deletingTree = renderBar({ ...churnedProps, deleting: true });
+    const cancelWhileDeleting = collectElements(deletingTree).find(
+      (el) => el.type === 'button' && extractText(el.props.children as ReactNode).trim() === 'Cancel',
+    );
+    const confirmWhileDeleting = collectElements(deletingTree).find(
+      (el) => el.type === 'button' && el.props.className === 'btn btn-danger',
+    );
+    expect(cancelWhileDeleting?.props.disabled).toBe(true);
+    expect(confirmWhileDeleting?.props.disabled).toBe(true);
+    expect(extractText(confirmWhileDeleting?.props.children as ReactNode)).toContain('Deleting');
+    lastSheetOnClose?.();
+    expect(collectElements(renderBar({ ...churnedProps, deleting: true })).some((el) => el.props.role === 'dialog')).toBe(true);
+
+    // Once deletion resolves, modal closes cleanly.
+    resolveDelete();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(collectElements(renderBar(churnedProps)).some((el) => el.props.role === 'dialog')).toBe(false);
+  });
+
+  it('useSidebarBatchState preserves off-page checks on Select visible, guards toggleBatchMode during delete, and clears on scope reset', async () => {
+    vi.resetModules();
+    const states: Array<{ value: unknown }> = [];
+    const refs: Array<{ current: unknown }> = [];
+    let stateIdx = 0;
+    let refIdx = 0;
+    let lastScopeDeps: unknown[] | undefined;
+    vi.doMock('react', async () => {
+      const actual = await vi.importActual<typeof import('react')>('react');
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = stateIdx++;
+          if (!states[idx]) states[idx] = { value: typeof init === 'function' ? (init as () => T)() : init };
+          return [
+            states[idx]!.value as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx]!.value = typeof next === 'function' ? (next as (p: T) => T)(states[idx]!.value as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = refIdx++;
+          if (!refs[idx]) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useEffect: (fn: () => void, deps?: unknown[]) => {
+          const changed = !lastScopeDeps || !deps || deps.some((d, i) => !Object.is(d, lastScopeDeps![i]));
+          if (changed) {
+            lastScopeDeps = deps;
+            fn();
+          }
+        },
+        useMemo: <T,>(fn: () => T) => fn(),
+        useCallback: <T,>(fn: T) => fn,
+      };
+    });
+
+    const { useSidebarBatchState } = await import('../src/state/useSidebarBatchState');
+    const pool = Array.from({ length: 25 }, (_, i) => (i === 24 ? makeLocalConv('loc-24') : makeRemoteConv(`r-${i}`)));
+    let releaseDelete!: (res: { deleted: number; failed: number; aborted: boolean }) => void;
+    const applyBatchDelete = vi.fn(() => new Promise<{ deleted: number; failed: number; aborted: boolean }>((resolve) => {
+      releaseDelete = resolve;
+    }));
+    const archiveControllerRef = {
+      current: {
+        runLatestUndo: async () => {},
+        toggleRemoteArchive: () => {},
+        archiveLocalSession: async () => true,
+        applyBatchArchive: async () => {},
+        applyBatchDelete,
+      },
+    };
+
+    let batchMode = false;
+    let batchSelectedKeys: ReadonlySet<string> = new Set();
+    let scopeResetKey = 'scope-a';
+    const setBatchMode = (next: boolean | ((prev: boolean) => boolean)) => {
+      batchMode = typeof next === 'function' ? next(batchMode) : next;
+    };
+    const setBatchSelectedKeys = (next: ReadonlySet<string> | ((prev: ReadonlySet<string>) => ReadonlySet<string>)) => {
+      batchSelectedKeys = typeof next === 'function' ? next(batchSelectedKeys) : next;
+    };
+
+    const runHook = () => {
+      stateIdx = 0;
+      refIdx = 0;
+      return useSidebarBatchState({
+        batchMode,
+        setBatchMode,
+        batchSelectedKeys,
+        setBatchSelectedKeys,
+        poolItems: pool,
+        visibleCount: 24,
+        archiveControllerRef,
+        scopeResetKey,
+      });
+    };
+
+    let hook = runHook();
+    hook.toggleBatchMode();
+    hook = runHook();
+    expect(batchMode).toBe(true);
+
+    // Check off-page local row 24, then click Select visible -> preserves row 24 + adds 24 visible rows.
+    hook.toggleBatchKey('local:loc-24');
+    hook = runHook();
+    expect(hook.selection.localSelectedCount).toBe(1);
+    expect(hook.selection.allVisibleSelected).toBe(false);
+
+    hook.toggleAllVisibleBatch();
+    hook = runHook();
+    expect(hook.selection.allVisibleSelected).toBe(true);
+    expect(hook.selection.selectedCount).toBe(25);
+    expect(hook.selection.localSelectedCount).toBe(1);
+
+    // Clicking again (Clear) empties batchSelectedKeys completely.
+    hook.toggleAllVisibleBatch();
+    hook = runHook();
+    expect(batchSelectedKeys.size).toBe(0);
+    expect(hook.selection.selectedCount).toBe(0);
+
+    // Start deletion with frozen snapshot: batchDeleting locks toggleBatchMode.
+    const snapshot = [pool[24]!];
+    const deletePromise = hook.handleApplyBatchDelete(snapshot);
+    hook = runHook();
+    expect(hook.batchDeleting).toBe(true);
+    expect(applyBatchDelete).toHaveBeenCalledWith(snapshot);
+
+    hook.toggleBatchMode();
+    hook = runHook();
+    expect(batchMode).toBe(true);
+
+    // Scope reset mid-delete clears batchDeleting and exits batch mode cleanly.
+    scopeResetKey = 'scope-b';
+    hook.resetBatchState();
+    hook = runHook();
+    expect(hook.batchDeleting).toBe(false);
+    expect(batchMode).toBe(false);
+    expect(batchSelectedKeys.size).toBe(0);
+
+    releaseDelete({ deleted: 0, failed: 0, aborted: true });
+    await deletePromise;
+    hook = runHook();
+    expect(hook.batchDeleting).toBe(false);
+    expect(batchMode).toBe(false);
+  });
+
+  it('SidebarAgentHubPanel disables ah-sb-batch-toggle while batchDeleting is true', async () => {
+    vi.resetModules();
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const localSession = (makeLocalConv('loc-1') as Extract<Conversation, { kind: 'local' }>).session;
+    vi.doMock('../src/state/useSidebarBatchState', () => ({
+      useSidebarBatchState: () => ({
+        batchDeleting: true,
+        selection: {
+          selectedItems: [makeLocalConv('loc-1')],
+          selectedCount: 1,
+          localSelectedCount: 1,
+          remoteSelectedCount: 0,
+          allVisibleSelected: true,
+        },
+        resetBatchState: () => {},
+        toggleBatchMode: () => {},
+        toggleBatchKey: () => {},
+        toggleAllVisibleBatch: () => {},
+        handleApplyBatchArchive: async () => {},
+        handleApplyBatchDelete: async () => {},
+      }),
+    }));
+
+    const { I18nProvider } = await import('../src/i18n/messages');
+    const { SidebarAgentHubPanel } = await import('../src/components/SidebarAgentHubPanel');
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en', setLocale: () => {} },
+        createElement(SidebarAgentHubPanel, {
+          store: {
+            sessions: [localSession],
+            sessionsUnavailable: false,
+            activeSessionId: '',
+            sessionFilter: 'all',
+            sessionSearchQuery: '',
+            setSessionSearchQuery: () => {},
+            setSessionFilter: () => {},
+            selectSession: () => {},
+            setDrawerOpen: () => {},
+            pushToast: () => {},
+            archiveSession: async () => true,
+            renameSession: async () => {},
+            togglePinSession: async () => {},
+            exportSessionMarkdown: async () => {},
+            deleteSession: async () => true,
+            refreshBootstrap: async () => {},
+          } as unknown as OsmatProductStore,
+          agentHub: {
+            configured: true,
+            loading: false,
+            error: '',
+            runners: [],
+            onlineRunners: [],
+            sessions: [],
+            activeTarget: null,
+            activeSession: null,
+            allPendingApprovals: [],
+            allPendingQuestions: [],
+            pendingCountForSession: () => 0,
+            selectRemoteSession: () => {},
+            resumeCandidate: async () => {},
+          } as unknown as import('../src/state/useAgentHubStore').AgentHubGlobalStore,
+          isMobile: false,
+        }),
+      ),
+    );
+    expect(html).toMatch(/<button[^>]*class="ah-sb-batch-toggle(?:\s+active)?"[^>]*disabled=""/);
+  });
 });

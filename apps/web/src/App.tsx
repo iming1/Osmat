@@ -594,7 +594,7 @@ export function App() {
                       stageVisible={showRemoteSession && !store.settingsOpen}
                       agentHub={agentHub} session={agentHub.activeSession}
                       onOpenDesktop={remoteDesktop.openRemoteDesktop}
-                      isMobile={isMobile} chatPrefs={prefs.chat} onScroll={handleChatScroll}
+                      isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onScroll={handleChatScroll}
                       findInChatOpen={store.findInChatOpen} findInChatQuery={store.findInChatQuery}
                       onFindInChatOpenChange={store.setFindInChatOpen} onFindInChatQueryChange={store.setFindInChatQuery}
                     />
@@ -669,7 +669,7 @@ export function App() {
                       />
                     ) : (
                       <LazyStageSlot scope="local-timeline" locale={prefs.locale} fallbackVariant="stage" resetKey={store.activeSession.sessionId}>
-                        <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                        <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
                       </LazyStageSlot>
                     )}
                   </div>

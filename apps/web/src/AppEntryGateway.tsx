@@ -14,19 +14,21 @@ export function preloadGatewayApp(): Promise<{ default: typeof import('./App').A
       .then(([mod]) => ({ default: mod.App }))
       .catch((err) => {
         appChunkPromise = null;
+        LazyApp = lazy(preloadGatewayApp);
         throw err;
       });
   }
   return appChunkPromise;
 }
 
-const LazyApp = lazy(preloadGatewayApp);
+let LazyApp = lazy(preloadGatewayApp);
 
 export function AppEntry() {
+  const CurrentLazyApp = LazyApp;
   return (
     <PlatformGatewayShell onBootPreload={preloadGatewayApp}>
       <Suspense fallback={<BootSkeleton locale={readStoredLocale()} />}>
-        <LazyApp />
+        <CurrentLazyApp />
       </Suspense>
     </PlatformGatewayShell>
   );

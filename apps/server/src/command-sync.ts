@@ -61,7 +61,7 @@ export async function loadDiskSlashCommandsAsync(
     return [];
   }
 
-  const results: SlashCommandDocument[] = [];
+  const byId = new Map<string, { doc: SlashCommandDocument; isCanonical: boolean }>();
   for (const ent of entries) {
     if (ent.name.startsWith('.') || ent.isSymbolicLink() || !ent.isFile()) continue;
     if (!ent.name.toLowerCase().endsWith('.md') || ent.name.toLowerCase() === 'readme.md') continue;
@@ -69,25 +69,32 @@ export async function loadDiskSlashCommandsAsync(
     const slugCheck = validateSlashCommandSlug(rawSlug);
     if (!slugCheck.ok) continue;
 
+    const isCanonical = ent.name === `${slugCheck.id}.md`;
+    const existing = byId.get(slugCheck.id);
+    if (existing && (existing.isCanonical || !isCanonical)) continue;
+
     const filePath = join(commandsDir, ent.name);
     if (!(await isWithinDirAsync(rootReal, filePath))) continue;
     try {
       const [raw, st] = await Promise.all([readFile(filePath, 'utf8'), stat(filePath)]);
       const parsed = parseSlashCommandMarkdown(raw);
       if (!parsed) continue;
-      results.push({
-        id: slugCheck.id,
-        description: parsed.description,
-        body: parsed.body,
-        scope,
-        filePath,
-        updatedAt: st.mtime.toISOString(),
+      byId.set(slugCheck.id, {
+        isCanonical,
+        doc: {
+          id: slugCheck.id,
+          description: parsed.description,
+          body: parsed.body,
+          scope,
+          filePath,
+          updatedAt: st.mtime.toISOString(),
+        },
       });
     } catch {
       // Ignore unreadable individual files
     }
   }
-  return results;
+  return [...byId.values()].map((item) => item.doc);
 }
 
 export interface LayeredSlashCommandsResult {

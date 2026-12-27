@@ -239,6 +239,65 @@ describe('gateway cold-start preload and eager leak elimination', () => {
     expect(await consumeGatewaySessionsPreload('user-a:ws-a')).toBeNull();
   });
 
+  it('drops late-arriving in-flight responses from Account A after switching to Account B without clobbering B preload or cooldown', async () => {
+    let resolveA!: (res: Response) => void;
+    let resolveB!: (res: Response) => void;
+    let resolveALate429!: (res: Response) => void;
+    let reqIdx = 0;
+    vi.stubGlobal('fetch', vi.fn(() => {
+      reqIdx += 1;
+      if (reqIdx === 1) return new Promise<Response>((resolve) => { resolveA = resolve; });
+      if (reqIdx === 2) return new Promise<Response>((resolve) => { resolveB = resolve; });
+      return new Promise<Response>((resolve) => { resolveALate429 = resolve; });
+    }));
+
+    // 1. Account A starts an in-flight preload; a consumer begins awaiting it.
+    const preloadA = startGatewaySessionsPreload('account-a:workspace-a');
+    const consumerA = consumeGatewaySessionsPreload('account-a:workspace-a');
+
+    // 2. Before A resolves, tenant switches to Account B and starts B's preload.
+    clearPlatformTenantCaches();
+    const preloadB = startGatewaySessionsPreload('account-b:workspace-b');
+
+    // 3. Account A's stale 200 response arrives late: must be dropped and never leak into A consumer or B.
+    resolveA(makeJsonResponse({
+      cursor: 11,
+      runners: [],
+      sessions: [{ runner_id: 'r-a', hub_session_id: 's-a', title: 'Stale A', provider: 'codex' }],
+    }));
+    expect(await preloadA).toBeNull();
+    expect(await consumerA).toBeNull();
+
+    // 4. Account B's response arrives and is adopted cleanly by readSessionSnapshots.
+    resolveB(makeJsonResponse({
+      cursor: 22,
+      runners: [{ runner_id: 'r-b', online: true, device_name: 'PC B' }],
+      sessions: [{ runner_id: 'r-b', hub_session_id: 's-b', title: 'Fresh B', provider: 'codex' }],
+    }));
+    const appliedB: Array<{ cursor: number; titles: string[] }> = [];
+    const ctrl = new AbortController();
+    await readSessionSnapshots(
+      ctrl.signal,
+      false,
+      () => ({ cursor: 0, runners: [], sessions: [] }),
+      (snap) => { appliedB.push({ cursor: snap.cursor, titles: snap.sessions.map((s) => s.title) }); },
+      'account-b:workspace-b',
+    );
+    expect(await preloadB).toMatchObject({ ok: true, status: 200 });
+    expect(appliedB).toEqual([{ cursor: 22, titles: ['Fresh B'] }]);
+
+    // 5. A late-arriving 429 from Account A after cache reset must NOT poison rate-limit cooldown for B.
+    const stale429 = startGatewaySessionsPreload('account-a:workspace-a');
+    clearPlatformTenantCaches();
+    resolveALate429(new Response(JSON.stringify({ error: 'rate_limited' }), {
+      status: 429,
+      headers: { 'content-type': 'application/json', 'retry-after': '60' },
+    }));
+    expect(await stale429).toBeNull();
+    expect(getGatewaySessionsPreloadRateLimit('account-a:workspace-a')).toBeNull();
+    expect(getGatewaySessionsPreloadRateLimit('account-b:workspace-b')).toBeNull();
+  });
+
   it('honors HTTP 429 Retry-After on preload without immediate duplicate fetches until cooldown expires', async () => {
     vi.useFakeTimers();
     try {

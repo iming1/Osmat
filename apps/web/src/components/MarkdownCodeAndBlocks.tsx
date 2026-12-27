@@ -13,7 +13,7 @@ import { copyTextUniversal } from '../utils/clipboardCopy';
 import { localPageUrl } from '../utils/externalLinks';
 import { highlightFind } from './highlightText';
 import { IconMonitor } from './Icons';
-import { MarkdownFileLink, isInlineFilePath, windowsFilePath } from './MarkdownFileLink';
+import { MarkdownFileLink, isInlineFilePath, posixFilePath, windowsFilePath } from './MarkdownFileLink';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 import {
   EXTENDED_LANG_LABELS,
@@ -59,6 +59,10 @@ function SessionLink({ href, children }: { href: string; children: ReactNode }) 
       ? <MarkdownFileLink path={path} runnerId={remote?.runnerId} copy={copyTextUniversal}>{children}</MarkdownFileLink>
       : <span>{children}</span>;
   }
+  const posixPath = posixFilePath(href);
+  if (posixPath) {
+    return <MarkdownFileLink path={posixPath} runnerId={remote?.runnerId} copy={copyTextUniversal}>{children}</MarkdownFileLink>;
+  }
   const local = localPageUrl(href);
   if (local && remote) {
     return (
@@ -73,6 +77,7 @@ function SessionLink({ href, children }: { href: string; children: ReactNode }) 
 }
 
 export function isSafeHref(rawHref: string): boolean {
+  if (/[\x00-\x1f\x7f]/.test(rawHref)) return false;
   const trimmed = rawHref.trim();
   if (!trimmed) return false;
   if (/^(?:javascript|vbscript|data|file):/i.test(trimmed)) return false;
