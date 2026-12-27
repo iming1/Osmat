@@ -41,8 +41,6 @@ import { readWorkspaceAgentsMd } from './context-bootstrap.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
 import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
-import { magpieToolSchema } from './magpie-plugin-store.js';
-import { createMagpieMcpToolRuntime } from './magpie-runtime-tools.js';
 import { isRealUserTurnEntry } from './workspace-dreams.js';
 import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { maskSecretKey } from './product-store.js';
@@ -220,7 +218,7 @@ export async function handleProductRuntimeRoute(
       requestedModelId, store, upstreamBaseUrl,
       upstreamApiKey: settings.upstreamApiKey,
       probeLiveMagpie: Boolean(upstreamBaseUrl),
-      extraHeaders: options.magpiePluginStore?.modelHeaders(resolveEffectiveUpstreamBase(upstreamBaseUrl)),
+      extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(upstreamBaseUrl)),
       fetchImpl: options.fetchImpl,
     });
     const diy = { ...store.getDiyProfile(), defaultExecutionPlane: executionPlane };
@@ -233,11 +231,7 @@ export async function handleProductRuntimeRoute(
     const effectiveActiveLeafId = Object.prototype.hasOwnProperty.call(body, 'activeLeafId')
       ? (body.activeLeafId === null ? null : typeof body.activeLeafId === 'string' && body.activeLeafId.trim() ? body.activeLeafId.trim() : undefined)
       : existingSession?.activeLeafId;
-    const magpie = options.magpiePluginStore;
-    const config = magpie?.getRawConfig();
-    const magpieRuntime = config?.enabled && config.enabledMcpServers.length && magpie?.resolveEffectiveConnection().baseUrl
-      ? { runtimeId: 'magpie_mcp', tools: [magpieToolSchema(config.enabledMcpServers)], execute: async () => null }
-      : null;
+    const magpieRuntime = options.magpiePlugin?.createMcpToolRuntime(options.fetchImpl) ?? null;
     const extraTools = composeExtraToolRuntimes([magpieRuntime, ...sessionToolRuntimes(options, previewRoot, sessionId ?? '')]).extraTools ?? [];
     const { activeTools, deferredToolPool, toolSchemaMap } = initializeLoopToolSurface({
       decision, surface: decision.executionPlane === 'phone-direct-api' ? 'android' : 'desktop', adbConnected,
@@ -560,7 +554,7 @@ export async function handleProductRuntimeRoute(
         ? rawRunKey
         : ((allowStoredKey ? settings.upstreamApiKey : '') || 'magpie-osmat');
 
-      const magpieExtraHeaders = options.magpiePluginStore?.modelHeaders(endpointBase);
+      const magpieExtraHeaders = options.magpiePlugin?.modelHeaders(endpointBase);
       const manual = parseManualCompactSlashCommand(effectivePrompt);
       // Setup can await model discovery before the first turn starts.
       runCtrl.steerClosed = maxTurns === 1 || Boolean(manual);
@@ -631,7 +625,7 @@ export async function handleProductRuntimeRoute(
         : baseStreamTurn;
 
       const composedExtras = composeExtraToolRuntimes([
-        createMagpieMcpToolRuntime(options.magpiePluginStore, options.fetchImpl),
+        options.magpiePlugin?.createMcpToolRuntime(options.fetchImpl) ?? null,
         ...sessionToolRuntimes(options, effectiveWsRoot, session.sessionId, runCtrl.abortController.signal, collabPrep),
       ]);
 
