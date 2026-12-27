@@ -524,7 +524,13 @@ export async function executePcControlAction(params: {
 
   if (action === 'remote_control_info') {
     const plan = await resolveRemoteControl(runnerId, signal);
-    return { ok: plan.ok, data: plan, message: plan.message };
+    return {
+      ok: plan.ok,
+      data: plan,
+      ...(plan.code ? { code: plan.code } : {}),
+      ...(typeof plan.status === 'number' ? { status: plan.status } : {}),
+      message: plan.message,
+    };
   }
 
   if (action === 'cancel_session' || action === 'interrupt') {
