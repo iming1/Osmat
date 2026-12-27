@@ -207,4 +207,36 @@ describe('workspace-root symlink confinement for skills and AGENTS.md', () => {
       store.close();
     }
   });
+
+  it('handles uppercase .MD project skills with strict frontmatter while rejecting escaping .MD symlinks', async () => {
+    const home = makeTempDir('osmat-upper-md-home-');
+    const ws = makeTempDir('osmat-upper-md-ws-');
+    mkdirSync(join(home, 'memory'), { recursive: true });
+    const secretFile = join(home, 'memory', 'MEMORY.md');
+    writeFileSync(secretFile, '# Secret\nUPPER_MD_LEAK_SECRET\n', 'utf8');
+
+    const projSkillsDir = join(ws, '.Osmat', 'skills');
+    mkdirSync(projSkillsDir, { recursive: true });
+    // Legitimate uppercase .MD skill without frontmatter id (must strip .MD -> "upper-guide", not "upper-guide-md")
+    // and with strict frontmatter + body "----" horizontal rule.
+    writeFileSync(
+      join(projSkillsDir, 'UPPER-GUIDE.MD'),
+      '---\nname: Upper Guide\n---\n\n# Upper Guide\nUPPER_MD_OK\n----\nAFTER_RULE\n',
+      'utf8',
+    );
+    // Escaping uppercase .MD symlink pointing to private home memory
+    symlinkSync(secretFile, join(projSkillsDir, 'LEAK-UPPER.MD'), 'file');
+
+    const loadedSync = loadDiskSkillsFromOsmatHome(projSkillsDir, 'project');
+    expect(loadedSync.map((s) => s.id)).toEqual(['upper-guide']);
+    expect(loadedSync[0]?.content).toContain('UPPER_MD_OK');
+    expect(loadedSync[0]?.content).toContain('AFTER_RULE');
+    expect(loadedSync.some((s) => s.content.includes('UPPER_MD_LEAK_SECRET'))).toBe(false);
+
+    const loadedAsync = await loadDiskSkillsFromOsmatHomeAsync(projSkillsDir, 'project');
+    expect(loadedAsync.map((s) => s.id)).toEqual(['upper-guide']);
+    expect(loadedAsync[0]?.content).toContain('UPPER_MD_OK');
+    expect(loadedAsync[0]?.content).toContain('AFTER_RULE');
+    expect(loadedAsync.some((s) => s.content.includes('UPPER_MD_LEAK_SECRET'))).toBe(false);
+  });
 });
