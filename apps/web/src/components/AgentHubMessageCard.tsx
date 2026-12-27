@@ -60,6 +60,7 @@ export interface AgentHubMessageCardProps {
   answerTextOverride?: string;
   agent: string;
   runnerLabel: string;
+  timestamp?: string | number;
   timestampLabel?: string;
   showTimestamp?: boolean;
   isStreaming?: boolean;
@@ -93,6 +94,7 @@ export const AgentHubMessageCard = memo(function AgentHubMessageCard({
   answerTextOverride,
   agent,
   runnerLabel: _runnerLabel,
+  timestamp,
   timestampLabel,
   showTimestamp = true,
   isStreaming = false,
@@ -197,6 +199,7 @@ export const AgentHubMessageCard = memo(function AgentHubMessageCard({
             align="end"
             compact={isMobile}
             isEn={isEn}
+            timestamp={timestamp}
             timestampLabel={timestampLabel || undefined}
             onQuote={onQuote}
             onRetry={handleRetryPrompt}
@@ -221,6 +224,7 @@ export const AgentHubMessageCard = memo(function AgentHubMessageCard({
       entryId={item.id}
       compact={isMobile}
       isEn={isEn}
+      timestamp={timestamp}
       timestampLabel={timestampLabel || undefined}
       modelLabel={brand.label}
       onQuote={onQuote}

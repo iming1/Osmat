@@ -546,16 +546,17 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
       controlConnected: true,
       executionState: 'idle',
     };
-    const fakeAgentHub = {
-      queue: { items: [], busy: false, attachments: [], setAttachments: vi.fn(), enqueue: vi.fn(), remove: vi.fn(), steer: vi.fn() },
-      activeItems: [],
-      sendSessionCommand: vi.fn(),
+    const dockDeps = {
+      queue: { items: [], busy: false, attachments: [], setAttachments: vi.fn(), enqueue: vi.fn(), remove: vi.fn(), steer: vi.fn() } as unknown as AgentHubGlobalStore['queue'],
+      startingTurn: false,
+      controlPhase: 'controlled' as const,
+      sendSessionCommand: vi.fn(async () => true),
       pushToast: vi.fn(),
-    } as unknown as AgentHubGlobalStore;
+    };
 
     setDraftEndpointCapability(endpoint, 'unsupported');
     const enabledHtml = renderToStaticMarkup(createElement(AgentHubComposerDock, {
-      agentHub: fakeAgentHub,
+      ...dockDeps,
       session,
       sessionScopeKey: 'ah:test',
       draftScope: { endpoint, account: 'user:alice', explicitAccount: true },
@@ -578,7 +579,7 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
     expect(enabledHtml).toContain('当前网关不支持草稿同步');
 
     const disabledHtml = renderToStaticMarkup(createElement(AgentHubComposerDock, {
-      agentHub: fakeAgentHub,
+      ...dockDeps,
       session,
       sessionScopeKey: 'ah:test',
       draftScope: { endpoint, account: 'user:alice', explicitAccount: true },
