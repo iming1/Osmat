@@ -545,3 +545,67 @@ export function syncLegacySingleEndpointIntoLocalProfiles(
     defaultModelId: nextModel,
   };
 }
+
+export interface SelectModelProfileStore {
+  settings?: {
+    activeModelProfileId?: string;
+    modelProfiles?: ReadonlyArray<ModelProviderProfile>;
+  };
+  updateSettings: (patch: { activeModelProfileId: string }) => Promise<boolean>;
+  refreshBootstrap: () => Promise<{ ok: boolean; models: ReadonlyArray<{ id: string }> } | void>;
+  setSelectedModelId: (modelId: string) => void;
+}
+
+export interface SelectModelProfileOptions {
+  activeProfileId?: string;
+  lock?: { current: boolean };
+  onSwitchingChange?: (profileId: string | null) => void;
+}
+
+const inFlightProfileSwitches = new WeakSet<object>();
+
+/**
+ * Atomically switches the active provider profile, refreshes bootstrap models,
+ * and reconciles `selectedModelId` when the target profile's default model exists.
+ * Guards against active-profile no-ops and concurrent duplicate invocations while
+ * preserving current state on failure.
+ */
+export async function selectModelProfile(
+  store: SelectModelProfileStore,
+  target: Pick<ModelProviderProfile, 'id' | 'defaultModelId'>,
+  options?: SelectModelProfileOptions,
+): Promise<boolean> {
+  const savedProfiles = store.settings?.modelProfiles ?? [];
+  const currentActiveId =
+    options?.activeProfileId ?? (store.settings?.activeModelProfileId || savedProfiles[0]?.id || '');
+  const lockKey = store.updateSettings;
+  if (!target.id || target.id === currentActiveId) return false;
+  if (options?.lock?.current || inFlightProfileSwitches.has(lockKey)) return false;
+
+  if (options?.lock) options.lock.current = true;
+  inFlightProfileSwitches.add(lockKey);
+  options?.onSwitchingChange?.(target.id);
+  try {
+    const saved = await store.updateSettings({
+      activeModelProfileId: target.id,
+    });
+    if (!saved) return false;
+    const result = await store.refreshBootstrap();
+    const nextModelId = (target.defaultModelId ?? '').trim();
+    if (
+      nextModelId
+      && result?.ok === true
+      && result.models.some((item) => item.id === nextModelId)
+    ) {
+      store.setSelectedModelId(nextModelId);
+    }
+    return true;
+  } catch {
+    // Preserve current state; store layer handles error surfacing.
+    return false;
+  } finally {
+    inFlightProfileSwitches.delete(lockKey);
+    if (options?.lock) options.lock.current = false;
+    options?.onSwitchingChange?.(null);
+  }
+}

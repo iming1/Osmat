@@ -5,6 +5,7 @@
  */
 import {
   isPlainRecord,
+  DEFAULT_AUTO_APPROVE_SETTINGS,
   normalizeAutoApproveSettings,
   REDACTED_SECRET_PLACEHOLDER,
   type AutoApproveSettings,
@@ -37,6 +38,8 @@ export {
   type ConfigRestorePreview,
   type DomainDiffSummary,
 };
+
+const KNOWN_AUTO_APPROVE_KEYS = new Set<string>(Object.keys(DEFAULT_AUTO_APPROVE_SETTINGS));
 
 export const OSMAT_BACKUP_SCHEMA = 'osmat.backup.v1' as const;
 export const OSMAT_BACKUP_SCHEMA_VERSION = 1 as const;
@@ -543,13 +546,34 @@ export function validateConfigBackupBundle(
         });
       }
     }
-    if (rawSettings.autoApprove !== undefined && !isPlainRecord(rawSettings.autoApprove)) {
-      issues.push({
-        code: 'INVALID_AUTO_APPROVE',
-        path: 'settings.autoApprove',
-        message: 'settings.autoApprove must be an object.',
-        messageZh: 'settings.autoApprove 必须是对象。',
-      });
+    if (rawSettings.autoApprove !== undefined) {
+      if (!isPlainRecord(rawSettings.autoApprove)) {
+        issues.push({
+          code: 'INVALID_AUTO_APPROVE',
+          path: 'settings.autoApprove',
+          message: 'settings.autoApprove must be an object.',
+          messageZh: 'settings.autoApprove 必须是对象。',
+        });
+      } else {
+        for (const [key, val] of Object.entries(rawSettings.autoApprove)) {
+          const leafPath = `settings.autoApprove.${key}`;
+          if (!KNOWN_AUTO_APPROVE_KEYS.has(key)) {
+            issues.push({
+              code: 'UNKNOWN_AUTO_APPROVE_KEY',
+              path: leafPath,
+              message: `${leafPath} is not a recognized autoApprove key.`,
+              messageZh: `${leafPath} 不是受支持的自动审批配置项。`,
+            });
+          } else if (val !== undefined && typeof val !== 'boolean') {
+            issues.push({
+              code: 'INVALID_BOOLEAN',
+              path: leafPath,
+              message: `${leafPath} must be a boolean.`,
+              messageZh: `${leafPath} 必须是布尔值。`,
+            });
+          }
+        }
+      }
     }
     if (rawSettings.modelProfiles !== undefined) {
       if (!Array.isArray(rawSettings.modelProfiles)) {

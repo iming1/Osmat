@@ -111,6 +111,7 @@ class ShizukuBinderManager(
         val stderr: String = "",
         val timedOut: Boolean = false,
         val binderError: String? = null,
+        val stdoutTruncated: Boolean = false,
     ) {
         val ok: Boolean get() = binderError == null && !timedOut && exitCode == 0
     }
@@ -710,7 +711,7 @@ class ShizukuBinderManager(
     fun isReadOnlyShizukuTokens(tokens: List<String>): Boolean =
         EmbeddedPosixShell.isReadOnlyShizukuTokens(tokens)
 
-    private fun parseExecJson(raw: String?): ShizukuExecResult {
+    internal fun parseExecJson(raw: String?): ShizukuExecResult {
         if (raw.isNullOrBlank()) {
             return ShizukuExecResult(-1, stderr = "Empty UserService response", binderError = "EMPTY_RESPONSE")
         }
@@ -721,6 +722,7 @@ class ShizukuBinderManager(
                 stdout = obj["stdout"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 stderr = obj["stderr"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 timedOut = obj["timedOut"]?.jsonPrimitive?.booleanOrNull == true,
+                stdoutTruncated = obj["stdoutTruncated"]?.jsonPrimitive?.booleanOrNull == true,
             )
         }.getOrElse {
             ShizukuExecResult(0, stdout = raw)

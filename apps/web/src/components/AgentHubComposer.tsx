@@ -37,10 +37,7 @@ import {
   isCodexGoalCommand,
   type NativeSlashCommand,
 } from '../lib/agentSlashCommands';
-import {
-  resolveRemoteAgentModelOptions,
-  type RemoteAgentModelChoice,
-} from '../lib/agenthubWorkspaceFormat';
+import { resolveRemoteAgentModelOptions, type RemoteAgentModelChoice } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
@@ -70,10 +67,8 @@ import {
 } from '../lib/composerSubmitPreflight';
 import { ComposerFoldedPill } from './ComposerAuxiliaryBars';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
-import {
-  AgentHubComposerPopover,
-  RemoteModelControl,
-} from './ComposerRemoteControls';
+import { resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
+import { AgentHubComposerPopover, RemoteModelControl } from './ComposerRemoteControls';
 import {
   applyAutocompleteSelectionWithCursor,
   ComposerSlashAndFileMenu,
@@ -87,6 +82,7 @@ import {
 import { registerOverlayBackHandler } from './Primitives';
 import { RemoteMessageImages } from './RemoteMessageImages';
 import { AgentHubQueuedBanner } from './AgentHubQueuedBanner';
+import { IconClose, IconPaperclip, IconPlus } from './Icons';
 
 export {
   MAX_REMOTE_ATTACHMENT_BYTES,
@@ -97,11 +93,6 @@ export {
   type RemoteAttachmentPayload,
   type RemoteAttachmentSizeStatus,
 };
-import {
-  IconClose,
-  IconPaperclip,
-  IconPlus,
-} from './Icons';
 
 export type AgentHubComposerSubmitPayload = RemoteDraft;
 
@@ -139,7 +130,9 @@ export interface AgentHubComposerProps {
   onQueueIndexChange?: (index: number) => void;
   canSendGoalNow?: boolean;
   promptDraft: string;
+  suggestedReplies?: boolean;
   promptSuggestion?: string;
+  onDismissPromptSuggestion?: () => void;
   queuedPrompt: string;
   queuedAttachmentCount?: number;
   attachments: RemoteAttachmentPayload[];
@@ -195,7 +188,9 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   queueIndex = 0,
   onQueueIndexChange,
   promptDraft,
+  suggestedReplies = false,
   promptSuggestion,
+  onDismissPromptSuggestion,
   queuedPrompt,
   queuedAttachmentCount = 0,
   attachments = [],
@@ -663,10 +658,20 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         <label htmlFor={inputId} className="visually-hidden">
           {copy.messageWorkstation}
         </label>
-        {stageVisible && promptSuggestion && !promptDraft && !hasQuotes && !attachments.length &&
-          !isRemoteRunning && !turnTransition && !cmdBusy && !writeBlocked && !queuedState && !sendingQueued && !queueMutating && !voice.active &&
-          <ComposerPromptSuggestion text={promptSuggestion} isEn={isEn}
-            onAccept={text => { onPromptDraftChange(text); textareaRef.current?.focus(); }} />}
+        <ComposerPromptSuggestion
+          text={resolveVisibleComposerPromptSuggestion({
+            suggestedReplies,
+            stageVisible,
+            blocked: Boolean(
+              promptDraft || hasQuotes || attachments.length || isRemoteRunning || turnTransition ||
+              cmdBusy || writeBlocked || queuedState || sendingQueued || queueMutating || voice.active,
+            ),
+            text: promptSuggestion,
+          })}
+          isEn={isEn}
+          onAccept={text => { onPromptDraftChange(text); textareaRef.current?.focus(); }}
+          onDismiss={onDismissPromptSuggestion}
+        />
         <ComposerInput
           attachments={attachments.length > 0 && <>
             <RemoteMessageImages images={attachmentPreviews} align="composer" isEn={isEn}
