@@ -622,6 +622,7 @@ export function App() {
                         store={store}
                         agentHub={agentHub}
                         isMobile={isMobile}
+                        showInAppBanner={prefs.notifications.inAppBanner}
                         onOpenRemoteSession={openRemoteSessionWithTransition}
                         onOpenWorkstationSettings={() => openSettingsAt('plugins')}
                         onOpenModelSettings={() => openSettingsAt('connection', 'model')}
