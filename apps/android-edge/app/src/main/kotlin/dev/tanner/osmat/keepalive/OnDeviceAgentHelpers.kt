@@ -390,6 +390,12 @@ internal object OnDeviceAgentHelpers {
                     }
                     if (protocol == null || protocol == PhoneDirectWireClient.WireProtocol.MESSAGES) {
                         for (tb in m.thinkingBlocks) chars += tb.thinking.length + tb.signature.length + tb.redactedData.length
+                    } else if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) {
+                        for (tb in m.thinkingBlocks) {
+                            if (tb.redactedData.isEmpty() && tb.signature.isNotBlank()) {
+                                chars += tb.thinking.length + tb.signature.length
+                            }
+                        }
                     }
                     for (tc in m.toolCalls) {
                         chars += tc.id.length + tc.name.length + tc.argumentsJson.length + 24
@@ -416,6 +422,7 @@ internal object OnDeviceAgentHelpers {
         protocol: PhoneDirectWireClient.WireProtocol? = null,
         context: SecureConfigStore.StoredContext? = null,
         activeAgentHubAccount: AgentHubAccountScope? = null,
+        overflowRecovery: Boolean = false,
     ): CompactionOutcome = OnDeviceCompactionSupport.compactConversation(
         systemPrompt = systemPrompt,
         messages = messages,
@@ -427,6 +434,7 @@ internal object OnDeviceAgentHelpers {
         protocol = protocol,
         context = context,
         activeAgentHubAccount = activeAgentHubAccount,
+        overflowRecovery = overflowRecovery,
     )
 
     fun evaluateToolApproval(

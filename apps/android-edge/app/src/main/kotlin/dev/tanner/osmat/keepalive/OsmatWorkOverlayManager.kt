@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.annotation.AnyThread
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import dev.tanner.osmat.MainActivity
 import dev.tanner.osmat.R
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
@@ -316,20 +317,54 @@ object OsmatWorkOverlayManager {
             OsmatWorkOverlayView.Dock.RIGHT
         }
 
+    internal fun captureRecoverySnapshot(): WebViewRecoveryHelper.OverlayRecoverySnapshot =
+        WebViewRecoveryHelper.OverlayRecoverySnapshot(
+            hadOverlay = hasSessionWindow,
+            wasShowingOverlay = showingSession,
+        )
+
+    internal fun restoreAfterRecovery(
+        owner: MainActivity,
+        lifecycleState: Lifecycle.State,
+        snapshot: WebViewRecoveryHelper.OverlayRecoverySnapshot,
+        sessionKey: String?,
+    ): Boolean {
+        val action = WebViewRecoveryHelper.resolveOverlayRecoveryAction(lifecycleState, snapshot)
+        if (!action.shouldReopen) return false
+        return reopenSessionWindowAfterRecovery(owner, sessionKey, action.expand)
+    }
+
+    internal fun reopenSessionWindowAfterRecovery(
+        owner: MainActivity,
+        sessionKey: String?,
+        expand: Boolean,
+    ): Boolean {
+        if (activity.get() !== owner) return false
+        return openSessionWindow(owner, sessionKey.orEmpty(), startExpanded = expand)
+    }
+
     private fun openSessionWindow() {
         val owner = activity.get() ?: return
+        openSessionWindow(owner, owner.floatingSessionKey, startExpanded = false)
+    }
+
+    private fun openSessionWindow(
+        owner: MainActivity,
+        sessionKey: String,
+        startExpanded: Boolean,
+    ): Boolean {
         val keyguardLocked = owner.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         if (!shouldOpenSessionWindow(
                 hasExistingWindow = sessionWindow != null,
-                floatingSessionKey = owner.floatingSessionKey,
+                floatingSessionKey = sessionKey,
                 enabled = isEnabled(owner),
                 overlayPermissionGranted = isOverlayPermissionGranted(owner),
                 keyguardLocked = keyguardLocked,
                 fileChooserHidden = fileChooserHidden,
                 screenInteractive = isScreenInteractiveNow(),
             )
-        ) return
-        val browser = owner.floatingBrowser() ?: return
+        ) return false
+        val browser = owner.floatingBrowser() ?: return false
         val initialDock = resolveInitialDockEdge()
         val window = FloatingSessionWindow(
             owner = owner,
@@ -346,13 +381,15 @@ object OsmatWorkOverlayManager {
             onClose = ::closeSessionWindow,
         )
         sessionWindow = window
-        showingSession = false
+        showingSession = startExpanded
         try {
-            window.show(isOverlayHiddenNow())
+            window.show(isOverlayHiddenNow(), startExpanded = startExpanded)
             updateHandle()
+            return true
         } catch (error: RuntimeException) {
             android.util.Log.w("OsmatOverlay", "Unable to show conversation", error)
             closeSessionWindow()
+            return false
         }
     }
 

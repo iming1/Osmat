@@ -290,6 +290,107 @@ describe('sessionPatchMerge bootstrap reconciliation helpers', () => {
       currentActive: active,
     })).toBe(false);
   });
+
+  it('preserves in-flight created or branched sessions, prunes server-deleted ones, and guards against older bootstrap metadata', () => {
+    const e1 = makeEntry('e1', null, 'user', 'existing turn');
+    const existing = makeSession({
+      sessionId: 'sess_existing',
+      title: 'Server Confirmed Title',
+      pinned: true,
+      updatedAt: '2026-12-25T00:05:00Z',
+      entries: [e1],
+    });
+    const serverDeleted = makeSession({
+      sessionId: 'sess_deleted_remote',
+      title: 'Deleted On Server',
+      updatedAt: '2026-12-25T00:02:00Z',
+      entries: [e1],
+    });
+    const createdInFlight = makeSession({
+      sessionId: 'sess_created',
+      title: 'New Chat',
+      updatedAt: '2026-12-25T00:06:00Z',
+      entries: [],
+      activeLeafId: null,
+    });
+    const branchedInFlight = makeSession({
+      sessionId: 'sess_branched',
+      title: 'Branched Chat',
+      updatedAt: '2026-12-25T00:07:00Z',
+      entries: [e1],
+    });
+    const locallyDeletedInFlight = makeSession({
+      sessionId: 'sess_local_del',
+      title: 'Created Then Deleted',
+      updatedAt: '2026-12-25T00:08:00Z',
+      entries: [],
+      activeLeafId: null,
+    });
+
+    const knownBefore = new Set(['sess_existing', 'sess_deleted_remote']);
+    const prev = [locallyDeletedInFlight, branchedInFlight, createdInFlight, existing, serverDeleted];
+
+    // Stale bootstrap payload: older updatedAt for sess_existing, misses in-flight & server-deleted sessions
+    const staleIncoming = [
+      makeSession({
+        sessionId: 'sess_existing',
+        title: 'Stale Old Title',
+        pinned: false,
+        updatedAt: '2026-12-25T00:01:00Z',
+        entries: [],
+      }),
+    ];
+    const merged = mergeBootstrapSessionsPreservingEntries(prev, staleIncoming, {
+      knownSessionIdsBeforeFetch: knownBefore,
+      deletedSessionIds: new Set(['sess_local_del']),
+    });
+    expect(merged.map((s) => s.sessionId)).toEqual(['sess_existing', 'sess_branched', 'sess_created']);
+    // Strictly older incoming metadata must not roll back existing session or wipe its entries
+    expect(merged.find((s) => s.sessionId === 'sess_existing')).toBe(existing);
+    expect(merged.find((s) => s.sessionId === 'sess_branched')).toBe(branchedInFlight);
+    expect(merged.find((s) => s.sessionId === 'sess_created')).toBe(createdInFlight);
+
+    // Cold-boot case: knownSessionIdsBeforeFetch is empty -> in-flight created session is preserved
+    const coldMerged = mergeBootstrapSessionsPreservingEntries(
+      [createdInFlight],
+      [makeSession({ sessionId: 'sess_existing', updatedAt: '2026-12-25T00:05:00Z', entries: [] })],
+      { knownSessionIdsBeforeFetch: new Set() },
+    );
+    expect(coldMerged.map((s) => s.sessionId)).toEqual(['sess_created', 'sess_existing']);
+
+    // Strictly older incoming on identical list preserves array reference
+    const singlePrev = [existing];
+    expect(mergeBootstrapSessionsPreservingEntries(singlePrev, staleIncoming)).toBe(singlePrev);
+
+    // Equal server timestamp allows metadata updates
+    const equalIncoming = [
+      makeSession({
+        sessionId: 'sess_existing',
+        title: 'Equal Timestamp Update',
+        pinned: true,
+        updatedAt: '2026-12-25T00:05:00Z',
+        entries: [],
+      }),
+    ];
+    const equalMerged = mergeBootstrapSessionsPreservingEntries(singlePrev, equalIncoming);
+    expect(equalMerged[0]?.title).toBe('Equal Timestamp Update');
+    expect(equalMerged[0]?.entries).toEqual([e1]);
+
+    // Newer server timestamp allows metadata updates
+    const newerIncoming = [
+      makeSession({
+        sessionId: 'sess_existing',
+        title: 'Newer Server Title',
+        pinned: false,
+        updatedAt: '2026-12-25T00:09:00Z',
+        entries: [],
+      }),
+    ];
+    const newerMerged = mergeBootstrapSessionsPreservingEntries(singlePrev, newerIncoming);
+    expect(newerMerged[0]?.title).toBe('Newer Server Title');
+    expect(newerMerged[0]?.pinned).toBe(false);
+    expect(newerMerged[0]?.updatedAt).toBe('2026-12-25T00:09:00Z');
+  });
 });
 
 describe('useProductStore refreshBootstrap preserves active entries and reloads on drift', () => {
@@ -507,6 +608,72 @@ describe('useProductStore refreshBootstrap preserves active entries and reloads 
     closeStream?.();
     await sendPromise;
     await flush();
+    for (const eff of h.effects) eff.cleanup?.();
+  });
+
+  it('preserves a session created via createNewSession while refreshBootstrap is in flight while pruning server-deleted sessions', async () => {
+    installBrowserStubs();
+    const s1 = makeSession({ sessionId: 'sess_1', title: 'Kept', updatedAt: '2026-12-25T00:01:00Z', entries: [] });
+    const s2 = makeSession({ sessionId: 'sess_2', title: 'Server Deleted', updatedAt: '2026-12-25T00:02:00Z', entries: [] });
+    const sNew = makeSession({
+      sessionId: 'sess_new',
+      title: 'In-Flight Created',
+      updatedAt: '2026-12-25T00:05:00Z',
+      entries: [],
+      activeLeafId: null,
+    });
+    let bootCount = 0;
+    let deferredBoot: { resolve: (res: Response) => void } | null = null;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/v1/product/bootstrap')) {
+        bootCount += 1;
+        if (bootCount === 1) {
+          return Response.json(makeBootstrapBody([s2, s1]));
+        }
+        return await new Promise<Response>((resolve) => {
+          deferredBoot = { resolve };
+        });
+      }
+      if (url.endsWith('/v1/sessions') && init?.method === 'POST') {
+        return Response.json({ ok: true, session: sNew });
+      }
+      if (url.includes('/v1/sessions/sess_1')) {
+        return Response.json({ ok: true, session: makeSession({ sessionId: 'sess_1', title: 'Kept', updatedAt: '2026-12-25T00:01:00Z' }) });
+      }
+      if (url.includes('/v1/sessions/sess_new')) {
+        return Response.json({ ok: true, session: sNew });
+      }
+      return Response.json({ ok: true, runs: [] });
+    }));
+
+    const h = createHarness();
+    let store = renderStore(h, 'sess_1');
+    await flush();
+    store = renderStore(h, 'sess_1');
+    expect(store.sessions.map((s) => s.sessionId)).toEqual(['sess_2', 'sess_1']);
+
+    // Start refreshBootstrap (captures beforeSessionIds = {sess_2, sess_1})
+    const refreshPromise = store.refreshBootstrap();
+    await flush();
+    expect(deferredBoot).not.toBeNull();
+
+    // Create a new session while bootstrap is still in flight
+    await store.createNewSession();
+    store = renderStore(h, 'sess_1');
+    expect(store.activeSessionId).toBe('sess_new');
+    expect(store.sessions.map((s) => s.sessionId)).toContain('sess_new');
+
+    // Bootstrap resolves with only sess_1 (sess_2 deleted on server, sess_new not yet in snapshot)
+    deferredBoot!.resolve(Response.json(makeBootstrapBody([s1])));
+    await refreshPromise;
+    await flush();
+    store = renderStore(h, 'sess_1');
+
+    expect(store.sessions.map((s) => s.sessionId)).toEqual(['sess_new', 'sess_1']);
+    expect(store.activeSession?.sessionId).toBe('sess_new');
+
     for (const eff of h.effects) eff.cleanup?.();
   });
 });

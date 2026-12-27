@@ -29,7 +29,7 @@ export const DEFAULT_DIY_PROFILE: OsmatDiyProfile = {
   customSystemPreamble: '你是 Osmat，兼顾本机直连与云端协同的自适应智能体。',
   tierOverrides: {},
   forcedGuards: ['truncated-tool-reject', 'financial-checkout-fence'],
-  enabledPlugins: ['magpie', 'agenthub', 'hermes-cloud', 'mobile-edge', 'mcp-memory-artifacts'],
+  enabledPlugins: ['agenthub', 'hermes-cloud', 'mobile-edge', 'mcp-memory-artifacts'],
 };
 
 const VALID_PLANES = new Set<ExecutionPlane>([
@@ -78,7 +78,7 @@ export function getDefaultPluginManifests(enabledIds?: string[]): OsmatPluginMan
   const activeSet = enabledIds ? new Set(enabledIds) : null;
   const isEnabled = (id: string): boolean => (activeSet ? activeSet.has(id) : true);
   return [
-    createMagpiePluginManifest(isEnabled('magpie') || isEnabled('magpie-gateway')),
+    createMagpiePluginManifest(activeSet ? (activeSet.has('magpie') || activeSet.has('magpie-gateway')) : false),
     createAgentHubPluginManifest(isEnabled('agenthub') || isEnabled('agenthub-remote-v3')),
     createDovetPluginManifest(activeSet ? activeSet.has('dovet') : false),
     createHermesPluginManifest(isEnabled('hermes-cloud') || isEnabled('hermes')),

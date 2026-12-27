@@ -201,6 +201,46 @@ export function pickVisibleBatchItems(
   return visibleItems.filter((item) => selectedKeys.has(conversationSelectionKey(item)));
 }
 
+export interface BatchSelectionSummary {
+  selectedItems: Conversation[];
+  selectedCount: number;
+  localSelectedCount: number;
+  remoteSelectedCount: number;
+  allVisibleSelected: boolean;
+}
+
+export function resolveBatchSelection(
+  poolItems: readonly Conversation[],
+  visibleItems: readonly (Conversation | ClusterGroup)[],
+  selectedKeys: ReadonlySet<string>,
+): BatchSelectionSummary {
+  if (selectedKeys.size === 0) {
+    return {
+      selectedItems: [],
+      selectedCount: 0,
+      localSelectedCount: 0,
+      remoteSelectedCount: 0,
+      allVisibleSelected: false,
+    };
+  }
+  const selectedItems: Conversation[] = [];
+  let localSelectedCount = 0;
+  for (const item of poolItems) {
+    if (!selectedKeys.has(conversationSelectionKey(item))) continue;
+    selectedItems.push(item);
+    if (item.kind === 'local') localSelectedCount += 1;
+  }
+  const allVisibleSelected = visibleItems.length > 0
+    && visibleItems.every((entry) => selectedKeys.has(sidebarEntryKey(entry)));
+  return {
+    selectedItems,
+    selectedCount: selectedItems.length,
+    localSelectedCount,
+    remoteSelectedCount: selectedItems.length - localSelectedCount,
+    allVisibleSelected,
+  };
+}
+
 export interface CrossSessionSearchScope {
   enabled: boolean;
   allowedSessionIds: ReadonlySet<string> | null;

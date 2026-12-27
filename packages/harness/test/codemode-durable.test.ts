@@ -378,6 +378,147 @@ describe('@osmat/harness — Custom Codemode Sandbox, Crash Replay & Security Gu
     expect(runtimeFetchAttempt.errorHint).toContain('TypeError');
   });
 
+  it('drains floating microtasks before unlocking, suppresses post-disposal tool continuations, and preserves lock balance', async () => {
+    const assertHostConstructorsRestored = (): void => {
+      expect((() => {}).constructor).toBe(Function);
+      expect((async () => {}).constructor.name).toBe('AsyncFunction');
+      expect((function* () {}).constructor.name).toBe('GeneratorFunction');
+      expect((async function* () {}).constructor.name).toBe('AsyncGeneratorFunction');
+    };
+
+    const leakKey = '__osmatCodemodeMicrotaskLeak';
+    let leakedValue: unknown = null;
+    (globalThis as Record<string, unknown>)[leakKey] = (val: unknown) => {
+      leakedValue = val;
+    };
+
+    const createDeferred = () => {
+      let resolve!: (value: unknown) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<unknown>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const originalBuildHandlers = codemodeModule.buildDefaultCodemodeHandlers;
+    const controlledGates = new Map<string, Promise<unknown>>();
+    const handlerSpy = vi.spyOn(codemodeModule, 'buildDefaultCodemodeHandlers').mockImplementation(() => {
+      const base = originalBuildHandlers();
+      return {
+        ...base,
+        read_file: (args) => {
+          const gate = controlledGates.get(String(args.path ?? ''));
+          if (gate) return { result: gate, durationMs: 1 };
+          return base.read_file!(args);
+        },
+      };
+    });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // 1. Multi-hop floating Promise microtask escape must be blocked while lock is held and fail the run.
+      const floatingPromise = await executeCustomCodemodeScript([
+        'Promise.resolve()',
+        '  .then(() => {})',
+        '  .then(() => {})',
+        '  .then(() => {})',
+        '  .then(() => {',
+        "    const k = 'con' + 'structor';",
+        "    const g = (() => {})[k]('return globalThis')();",
+        `    g.${leakKey}(g.process?.version ?? 'escaped');`,
+        '  })',
+        '  .catch(() => {});',
+        "return 'ok';",
+      ].join('\n'));
+      expect(floatingPromise.ok).toBe(false);
+      expect(floatingPromise.errorHint).toContain('SecurityError');
+      expect(leakedValue).toBeNull();
+      assertHostConstructorsRestored();
+
+      // 2. Unawaited async function escape across multiple await hops must be blocked and fail the run.
+      const unawaitedAsync = await executeCustomCodemodeScript([
+        '(async () => {',
+        '  await Promise.resolve();',
+        '  await Promise.resolve();',
+        '  await Promise.resolve();',
+        "  const k = 'con' + 'structor';",
+        "  const g = (async () => {})[k]('return globalThis')();",
+        `  g.${leakKey}(g.process?.version ?? 'escaped');`,
+        '})().catch(() => {});',
+        "return 'ok';",
+      ].join('\n'));
+      expect(unawaitedAsync.ok).toBe(false);
+      expect(unawaitedAsync.errorHint).toContain('SecurityError');
+      expect(leakedValue).toBeNull();
+      assertHostConstructorsRestored();
+
+      // 3. Late-settling tools.* continuations (resolve & reject) after normal completion must not run or emit unhandledRejection.
+      const lateResolveGate = createDeferred();
+      const lateRejectGate = createDeferred();
+      controlledGates.set('gate-post-complete-resolve', lateResolveGate.promise);
+      controlledGates.set('gate-post-complete-reject', lateRejectGate.promise);
+
+      const postCompleteResolve = await executeCustomCodemodeScript([
+        "tools.read_file({ path: 'gate-post-complete-resolve' }).then(() => {",
+        "  const k = 'con' + 'structor';",
+        "  const g = (() => {})[k]('return globalThis')();",
+        `  g.${leakKey}('late-resolve-escaped');`,
+        '});',
+        "return 'finished';",
+      ].join('\n'));
+      expect(postCompleteResolve.ok).toBe(true);
+      expect(postCompleteResolve.finalOutput).toBe('finished');
+      assertHostConstructorsRestored();
+
+      const postCompleteReject = await executeCustomCodemodeScript([
+        "tools.read_file({ path: 'gate-post-complete-reject' }).catch(() => {",
+        "  const k = 'con' + 'structor';",
+        "  const g = (() => {})[k]('return globalThis')();",
+        `  g.${leakKey}('late-reject-escaped');`,
+        '});',
+        "return 'finished-reject';",
+      ].join('\n'));
+      expect(postCompleteReject.ok).toBe(true);
+      expect(postCompleteReject.finalOutput).toBe('finished-reject');
+      assertHostConstructorsRestored();
+
+      lateResolveGate.resolve({ content: 'too-late', totalLines: 1 });
+      lateRejectGate.reject(new Error('too-late-error'));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(leakedValue).toBeNull();
+      expect(unhandledRejections).toEqual([]);
+      assertHostConstructorsRestored();
+
+      // 4. Concurrent overlapping runs keep activeSandboxLockDepth balanced when one finishes & drains while another is active.
+      const concurrentHoldGate = createDeferred();
+      controlledGates.set('gate-concurrent-balance', concurrentHoldGate.promise);
+      const longRunPromise = executeCustomCodemodeScript([
+        "await tools.read_file({ path: 'gate-concurrent-balance' });",
+        "const k = 'con' + 'structor';",
+        "return (() => {})[k]('return 1')();",
+      ].join('\n'), { timeoutMs: 400 });
+      const fastRun = await executeCustomCodemodeScript("return 'fast-done';");
+      expect(fastRun.ok).toBe(true);
+      expect(fastRun.finalOutput).toBe('fast-done');
+      concurrentHoldGate.resolve({ content: 'go', totalLines: 1 });
+      const longRun = await longRunPromise;
+      expect(longRun.ok).toBe(false);
+      expect(longRun.errorHint).toContain('SecurityError');
+      assertHostConstructorsRestored();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      handlerSpy.mockRestore();
+      delete (globalThis as Record<string, unknown>)[leakKey];
+    }
+  });
+
   it('re-executes instead of returning stale cache when argsKey diverges and matches canonical key order', async () => {
     const readSpy = vi.fn((args: Record<string, unknown>) => ({
       result: { content: `fresh:${String(args.path)}`, totalLines: 1 },

@@ -21,7 +21,7 @@ import {
   seedPriorMessages,
 } from '../src/index.js';
 import { prepareCheckpoint } from '../src/agent-context.js';
-import { IMAGE_OMITTED_PLACEHOLDER } from '../src/agent-loop-helpers.js';
+import { EMPTY_USER_TURN_PLACEHOLDER, IMAGE_OMITTED_PLACEHOLDER } from '../src/agent-loop-helpers.js';
 import * as agentTools from '../src/agent-tools.js';
 
 /**
@@ -443,5 +443,79 @@ describe('text-only model image stripping across prior history, live emitToolExc
     expect(persistedToolResult?.images).toEqual([SHOT]);
     // Prior entry remains unmutated
     expect(priorEntries[0]!.images).toEqual([SHOT]);
+  });
+
+  it.each([
+    { label: 'image-only', prompt: '' },
+    { label: 'whitespace-only', prompt: '   ' },
+  ])('persists user images on text-only runs ($label) so cold reload preserves alternation and vision switch recovers images', async ({ prompt }) => {
+    const priorEntries = [
+      { id: 'u0', parentId: null, timestamp: '2026-12-25T00:00:00Z', harnessMode: 'pi-sovereign' as const, kind: 'user' as const, title: 'User', content: 'Hello' },
+      { id: 'a0', parentId: 'u0', timestamp: '2026-12-25T00:00:01Z', harnessMode: 'pi-sovereign' as const, kind: 'assistant' as const, title: 'Asst', content: 'Hi' },
+    ];
+    const requests: WireTurnRequest[] = [];
+    const decision = routeTaskAndModel(TEXT_ONLY_MODEL, analyzeTaskPrompt('inspect', 'desktop'), DIY_PROFILE, 'pi-sovereign');
+    expect(decision.enabledGuards).toContain('multimodal-context-firewall');
+
+    const streamTurn: WireStreamFn = async (request) => {
+      requests.push({ ...request, messages: request.messages.map((m) => ({ ...m })) });
+      return {
+        ok: true,
+        protocolUsed: TEXT_ONLY_MODEL.preferredWireApi,
+        text: 'Cannot inspect images',
+        thinking: '',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        resolvedModel: TEXT_ONLY_MODEL.id,
+        resolvedProvider: TEXT_ONLY_MODEL.provider,
+        usage: { inputTokens: 60, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        ttftMs: 5,
+      };
+    };
+
+    const result = await runAdaptiveAgentLoop({
+      sessionId: `sess-persist-${prompt.length}`,
+      prompt,
+      images: [SHOT],
+      priorEntries,
+      activeLeafId: 'a0',
+      model: TEXT_ONLY_MODEL,
+      decision,
+      diy: DIY_PROFILE,
+      workspace: createStubWorkspace(),
+      streamTurn,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(requests[0]!.messages.at(-1)).toEqual({ role: 'user', content: IMAGE_OMITTED_PLACEHOLDER });
+    const persistedUser = result.entries.find((e) => e.kind === 'user' && e.id !== 'u0');
+    expect(persistedUser?.content).toBe(prompt);
+    expect(persistedUser?.images).toEqual([SHOT]);
+
+    const leafId = result.entries.at(-1)!.id;
+    const reloadedTextOnly = seedPriorMessages(result.entries, leafId, false);
+    expect(reloadedTextOnly.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(reloadedTextOnly[2]).toEqual({ role: 'user', content: IMAGE_OMITTED_PLACEHOLDER });
+    expect(reloadedTextOnly.every((m) => !('images' in m) || !m.images?.length)).toBe(true);
+
+    const reloadedVision = seedPriorMessages(result.entries, leafId, true);
+    expect(reloadedVision.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(reloadedVision[2]).toEqual({ role: 'user', content: prompt, images: [SHOT] });
+  });
+
+  it('sanitizes legacy empty and whitespace-only counted user entries without images on cold reload', () => {
+    for (const content of ['', '   ']) {
+      const legacyEntries = [
+        { id: 'u0', parentId: null, timestamp: '2026-12-25T00:00:00Z', harnessMode: 'pi-sovereign' as const, kind: 'user' as const, title: 'User', content: 'First' },
+        { id: 'a0', parentId: 'u0', timestamp: '2026-12-25T00:00:01Z', harnessMode: 'pi-sovereign' as const, kind: 'assistant' as const, title: 'Asst', content: 'Reply 1' },
+        { id: 'u1', parentId: 'a0', timestamp: '2026-12-25T00:00:02Z', harnessMode: 'pi-sovereign' as const, kind: 'user' as const, title: 'User Prompt', content },
+        { id: 's1', parentId: 'u1', timestamp: '2026-12-25T00:00:02Z', harnessMode: 'pi-sovereign' as const, kind: 'user' as const, title: 'Live Steer Instruction', content: '   ' },
+        { id: 'a1', parentId: 's1', timestamp: '2026-12-25T00:00:03Z', harnessMode: 'pi-sovereign' as const, kind: 'assistant' as const, title: 'Asst', content: 'Reply 2' },
+      ];
+
+      const reloaded = seedPriorMessages(legacyEntries, 'a1', false);
+      expect(reloaded.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+      expect(reloaded[2]).toEqual({ role: 'user', content: EMPTY_USER_TURN_PLACEHOLDER });
+    }
   });
 });
