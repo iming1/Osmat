@@ -9,6 +9,7 @@ import { visitMarkdownHighlightSegments } from '../components/markdownInlinePars
 import { extractAllToolDiffs } from '../lib/universalDiffParser';
 import { countChatFindMatches, hasChatFindMatch } from './chatFindMatch';
 import type { FindMatchTemplate } from './timelineFindIncremental';
+import { markProgrammaticInnerScroll } from './toolOutputWindow';
 
 export interface TimelineFindMatch {
   blockId: string;
@@ -335,7 +336,29 @@ export function locateActiveFindMark(
   if (!match.toolItemId && !match.inThinking && match.blockKind === 'entry') {
     marks = marks.filter((m) => !m.closest('.ah-thinking-accordion'));
   }
-  if (match.localOccurrenceIndex < 0 || match.localOccurrenceIndex >= marks.length) return null;
+  if (match.localOccurrenceIndex < 0) return null;
+  const targetAttr = String(match.localOccurrenceIndex);
+  let hasIndexedMarks = false;
+  for (let i = 0; i < marks.length; i += 1) {
+    const mark = marks[i]!;
+    const attr = typeof mark.getAttribute === 'function' ? mark.getAttribute('data-find-occurrence') : null;
+    if (attr !== null && attr !== '') {
+      hasIndexedMarks = true;
+      if (attr === targetAttr) return mark;
+    }
+  }
+  if (hasIndexedMarks) {
+    let unindexedIndex = 0;
+    for (let i = 0; i < marks.length; i += 1) {
+      const mark = marks[i]!;
+      const attr = typeof mark.getAttribute === 'function' ? mark.getAttribute('data-find-occurrence') : null;
+      if (attr !== null && attr !== '') break;
+      if (unindexedIndex === match.localOccurrenceIndex) return mark;
+      unindexedIndex += 1;
+    }
+    return null;
+  }
+  if (match.localOccurrenceIndex >= marks.length) return null;
   return marks[match.localOccurrenceIndex] ?? null;
 }
 
@@ -369,6 +392,21 @@ export function scrollFindMarkIntoHost(
   zoom: number,
 ): boolean {
   if (!host.clientHeight) return false;
+  const inner = typeof mark.closest === 'function'
+    ? mark.closest<HTMLElement>('.ah-output-pre, .ah-code-pre')
+    : null;
+  if (inner && inner !== host && inner.clientHeight > 0 && inner.scrollHeight > inner.clientHeight) {
+    const innerRect = inner.getBoundingClientRect();
+    const innerMarkRect = mark.getBoundingClientRect();
+    if (innerMarkRect.height > 0 || innerMarkRect.width > 0) {
+      const innerMaxTop = Math.max(0, inner.scrollHeight - inner.clientHeight);
+      const topInInner = inner.scrollTop + (innerMarkRect.top - innerRect.top) / zoom;
+      const centeredInner = topInInner - Math.max(0, (inner.clientHeight - innerMarkRect.height / zoom) / 2);
+      const nextInnerTop = Math.max(0, Math.min(Math.round(centeredInner), innerMaxTop));
+      markProgrammaticInnerScroll(inner, nextInnerTop);
+      inner.scrollTop = nextInnerTop;
+    }
+  }
   const hostRect = host.getBoundingClientRect();
   const markRect = mark.getBoundingClientRect();
   if (markRect.height <= 0 && markRect.width <= 0) return false;

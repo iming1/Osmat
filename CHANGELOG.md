@@ -34,6 +34,7 @@
 
 ### 修复
 
+- #1183 在原生和远端会话中按未变块或轮次复用查找索引。流式追加不抢回滚动位置、不重开折叠项；主动跳转时刷新索引并按原命中定位。
 - 加固协作 Git 命令策略校验（`packages/harness/src/collab-git-parser.ts`）：在 `hasMainBranchTarget` 中归一化 `refs/heads/` 前缀并新增 `git fetch` `src:dst` 引用规范目标检测以拦截改写 `main`/`master`；扩展 `hasGitAddAll` 覆盖 `-u`/`--update`、含 `u` 组合短参数与 `:/`/`:(top)` 根路径规范；新增变更型 `git symbolic-ref` 检测，并在 `readonly`、`scoped_shared` 与 `isolated_worktree` 三种模式下补齐 `update-ref`（含 `--stdin`）、变更型 `symbolic-ref`、`scoped_shared` 分支变更与 `isolated_worktree` `fetch` 改写主分支的拦截，同时保留只读查询、显式单文件 `git add` 与常规分支内 `git fetch`，补充回归单测。
 - Android 后台 WebView 渲染进程被系统回收重建时，重建前先快照悬浮窗存在与展开状态，并在重新加载回环工作台后、执行后台暂停判定前按原停靠边与高度恢复悬浮把手或展开面板，避免悬浮入口消失及展开态会话加载中断。
 - 修复本地 MCP 发现指纹与 Codex TOML 解析问题：将规范化后的 `env`/`headers` SHA-256 摘要与 `disabled` 状态纳入 `stdio`/`http` 去重指纹，保留多账号与多租户配置且不暴露凭据明文；将 Codex `config.toml` 解析拆分至 `apps/server/src/local-mcp-codex-toml.ts`，支持多行字符串数组与单行内联表（`env`、`http_headers` 映射为 `headers`），并对未闭合数组或非法内联表标记 `skippedMalformed: true`。
@@ -292,6 +293,7 @@
 - 修复活跃运行中禁用、移除或修改本地 MCP 服务后下一次工具调用仍沿用启动快照并复活孤儿进程/会话的问题：将配置加载拆至 `apps/server/src/mcp-config.ts`，并在 `buildLocalMcpToolsRuntime` 的每次配置驱动 `execute` 调用前（保留工作区 `workspace_mcp_unapproved` 信任复验优先，兼容显式 `options.servers`）重新读取实时配置；缺失服务立即驱逐连接池并返回 `mcp_server_disabled`，变更服务同步更新实时配置与连接签名，同步补齐 `apps/server/test/mcp-per-call-trust-and-scope.test.ts` 回归测试。
 - 切往远端会话时同步取消在途本地跨会话搜索跳转，并在 `jumpToMessage` 拦截 `content-visibility: hidden` 隐藏态下的 0 尺寸节点，避免后台分支错切、锁死 `scrollTop = 0` 及返回后高亮目标残留（#949）。
 - 修复原生输入框图片缩略图条（`ComposerImageTray`）与图片预览灯箱（`RemoteMessageImages`）在删除前序附件时丢失稳定标识的问题：透传附件 `id` 与 `name` 以保持缩略图 React `key` 稳定，灯箱按图片 `id` 锚定当前预览项（删除当前预览图时干净关闭，无 `id` 的历史消息图片保留边界下标回退）。
+- 为远端与原生工具输出（`ToolCodeSection`）增加 300 行有界尾部窗口、运行中内层自动跟随底部（用户滚轮/触摸/拖拽/键盘上翻即暂停，回到底部或点"回到底部"恢复）、按批展开更早 300 行（保留完整原文复制/引用）、程序化内层滚动与外层时间线隔离，以及对话内查找 `<mark>` 上限（200 节点）、流式节流高亮与命中更早折叠行自动展开；同步将 `AgentHubMainStage` 的 `lastItemLen` 纳入 `output?.length`。
 - 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
 - 修正 CC Switch 本机代理发现与配置导入时的路由选择，优先使用已启用的代理。
 - 修复远控会话解析（`remote_control_info` 与 `POST /v1/remote-control/session`）将本机或离线 `local-osmat-runner` 泄漏至云端网关、在非 `404/405/501` 终态错误或客户端取消后继续回退请求 `/system` 并将错误折叠为 502 的问题；同步将 `getRemoteControlHostInfo()` 未探测缓存态改为 `running: null`，定期上报仅在持有新鲜遥测快照时携带 `host_running`。

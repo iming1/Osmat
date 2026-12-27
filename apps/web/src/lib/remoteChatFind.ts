@@ -519,7 +519,12 @@ export function useRemoteTimelineFind({
   const getActivityRevealTarget = useCallback(
     (blockKey: string): ToolGroupRevealTarget | undefined =>
       activeFindMatch && activeFindMatch.blockId === blockKey && revealToken > 0
-        ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking }
+        ? {
+            token: revealToken,
+            toolItemId: activeFindMatch.toolItemId,
+            inThinking: activeFindMatch.inThinking,
+            localOccurrenceIndex: activeFindMatch.localOccurrenceIndex,
+          }
         : undefined,
     [activeFindMatch, revealToken],
   );
