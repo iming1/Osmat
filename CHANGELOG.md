@@ -13,6 +13,7 @@
 ### 修复
 
 - 解耦模型网关适配层并按 origin 门控 Magpie 请求头：在 `@osmat/protocol` 新增零依赖 `GatewayModelAdapter` 契约，在 `@osmat/plugins` 抽离厂商中立模型目录（`classifyModel` / `normalizeRawModel` / `getDefaultModelCatalog`）与同构 `wire-headers.ts`，移除非 Magpie 端点的 `X-Magpie-Session`、`X-Magpie-Prices`、`X-Magpie-Drawers` 与 `magpie-osmat` 占位密钥回退，并同步收敛服务端、Web 探测与 Android 直连/探测的 origin 校验门控（内置 Magpie 插件启用且同源时保持兼容）。
+- 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
