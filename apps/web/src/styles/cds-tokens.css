@@ -388,6 +388,18 @@ body {
 .scrollable-code-region:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: -2px; }
 
 code, pre, .mono { font-family: var(--font-mono); }
+:root[data-wrap-code="never"] :is(
+  .ah-code-pre,
+  .ah-output-pre,
+  .remote-code-block,
+  .remote-tool-output,
+  .remote-diff-del,
+  .remote-diff-add
+) {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
 strong, b { font-weight: 600; }
 .tabular { font-variant-numeric: tabular-nums lining-nums; }
 .visually-hidden:where(:not(:focus-within, :active)) {
