@@ -62,7 +62,13 @@ import {
   withAndroidLoopbackAuth,
   type NormalizedRunStreamEvent,
 } from '../src/state/productSseClient';
-import { resolveActiveCaptionPayload } from '../src/utils/tauriHostBridge';
+import {
+  OSMAT_WINDOW_MAXIMIZED_EVENT,
+  broadcastDesktopMaximized,
+  resolveActiveCaptionPayload,
+  toggleMaximizeDesktopWindow,
+  useDesktopWindowMaximized,
+} from '../src/utils/tauriHostBridge';
 import { createAgentHubWakeController, type WakeExecutionContext } from '../src/state/agentHubWake';
 import { registerWakeFreshnessListeners } from '../src/state/useProductStoreAux';
 import { OSMAT_POWER_RESUMED_EVENT, useNetworkStatus } from '../src/utils/experienceContinuity';
@@ -613,6 +619,123 @@ describe('@osmat/web desktop agent UI parity', () => {
       detachWake();
       detachStoreWake();
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it('guards useDesktopWindowMaximized against stale polls across host events, toggles, overlapping polls, and unmount', async () => {
+    vi.useFakeTimers();
+    const pendingPolls: Array<(val: boolean) => void> = [];
+    const pendingToggles: Array<(val: boolean) => void> = [];
+    const win = Object.assign(new EventTarget(), {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      __TAURI_INTERNALS__: {
+        invoke: vi.fn((cmd: string) => {
+          if (cmd === 'osmat_window_is_maximized') {
+            return new Promise<boolean>((resolve) => {
+              pendingPolls.push(resolve);
+            });
+          }
+          if (cmd === 'osmat_window_toggle_maximize') {
+            return new Promise<boolean>((resolve) => {
+              pendingToggles.push(resolve);
+            });
+          }
+          return Promise.resolve(false);
+        }),
+      },
+    });
+    (globalThis as { window?: unknown }).window = win;
+
+    const mountMaximizedHook = () => {
+      const harness: MinimalHookHarness = {
+        state: undefined,
+        initialized: false,
+        cleanup: undefined,
+        pendingEffect: null,
+      };
+      activeHookHarness = harness;
+      const [, setMaximized] = useDesktopWindowMaximized(true);
+      harness.cleanup = harness.pendingEffect?.();
+      harness.pendingEffect = null;
+      return { harness, setMaximized };
+    };
+
+    const flushMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    broadcastDesktopMaximized(false);
+    let mounted = mountMaximizedHook();
+    try {
+      // 1a. Late initial poll must not overwrite a newer OSMAT_WINDOW_MAXIMIZED_EVENT
+      expect(pendingPolls).toHaveLength(1);
+      win.dispatchEvent(
+        new CustomEvent(OSMAT_WINDOW_MAXIMIZED_EVENT, { detail: { maximized: true } }),
+      );
+      expect(mounted.harness.state).toBe(true);
+      pendingPolls.shift()?.(false);
+      await flushMicrotasks();
+      expect(mounted.harness.state).toBe(true);
+
+      // 1b. Same-boolean broadcast (cachedMaximized already true) must still invalidate an earlier in-flight poll
+      win.dispatchEvent(new Event('resize'));
+      await vi.advanceTimersByTimeAsync(120);
+      expect(pendingPolls).toHaveLength(1);
+      win.dispatchEvent(
+        new CustomEvent(OSMAT_WINDOW_MAXIMIZED_EVENT, { detail: { maximized: true } }),
+      );
+      pendingPolls.shift()?.(false);
+      await flushMicrotasks();
+      expect(mounted.harness.state).toBe(true);
+
+      // 1c. Late poll must not overwrite a newer toggleMaximizeDesktopWindow update
+      win.dispatchEvent(new Event('resize'));
+      await vi.advanceTimersByTimeAsync(120);
+      expect(pendingPolls).toHaveLength(1);
+      const togglePromise = toggleMaximizeDesktopWindow().then((next) => {
+        mounted.setMaximized(next);
+      });
+      expect(pendingToggles).toHaveLength(1);
+      pendingToggles.shift()?.(false);
+      await togglePromise;
+      expect(mounted.harness.state).toBe(false);
+      pendingPolls.shift()?.(true);
+      await flushMicrotasks();
+      expect(mounted.harness.state).toBe(false);
+
+      // 2. Older overlapping poll must not overwrite a newer poll
+      win.dispatchEvent(new Event('resize'));
+      await vi.advanceTimersByTimeAsync(120);
+      win.dispatchEvent(new Event('resize'));
+      await vi.advanceTimersByTimeAsync(120);
+      expect(pendingPolls).toHaveLength(2);
+      const [resolveOlder, resolveNewer] = pendingPolls.splice(0, 2);
+      resolveNewer(true);
+      await flushMicrotasks();
+      expect(mounted.harness.state).toBe(true);
+      resolveOlder(false);
+      await flushMicrotasks();
+      expect(mounted.harness.state).toBe(true);
+
+      // 3. Late poll resolving after final unmount must not mutate cachedMaximized
+      win.dispatchEvent(new Event('resize'));
+      await vi.advanceTimersByTimeAsync(120);
+      expect(pendingPolls).toHaveLength(1);
+      mounted.harness.cleanup?.();
+      mounted.harness.cleanup = undefined;
+      pendingPolls.shift()?.(false);
+      await flushMicrotasks();
+      expect(mounted.harness.state).toBe(true);
+
+      // Re-mounting reads preserved cachedMaximized (true) rather than stale false from post-unmount poll
+      mounted = mountMaximizedHook();
+      expect(mounted.harness.state).toBe(true);
+    } finally {
+      mounted.harness.cleanup?.();
+      broadcastDesktopMaximized(false);
+      vi.useRealTimers();
     }
   });
 });
