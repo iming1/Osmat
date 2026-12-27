@@ -9,7 +9,6 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useI18n } from '../i18n/messages';
 import { fetchProductJson, resolveHubApiUrl } from '../state/productApiClient';
 import {
-  DEFAULT_UI_PREFS,
   type OsmatUiPreferences,
   type UpdateUiPrefsFn,
 } from '../state/uiPreferences';
@@ -28,9 +27,20 @@ import {
   SettingsSection,
   SettingsSwitchRow,
 } from './Primitives';
+import {
+  REDACTED_SECRET_PLACEHOLDER,
+  isPlainRecord,
+  mergeRestoredUiPrefs,
+  sanitizeUiPrefsForBackup,
+  type RestoreMode,
+} from './settingsBackupUiPrefs';
 
-export const REDACTED_SECRET_PLACEHOLDER = '[REDACTED]';
-export type RestoreMode = 'merge' | 'replace';
+export {
+  REDACTED_SECRET_PLACEHOLDER,
+  mergeRestoredUiPrefs,
+  sanitizeUiPrefsForBackup,
+  type RestoreMode,
+};
 
 export interface BackupValidationIssue {
   code: string;
@@ -62,106 +72,6 @@ export interface BackupRestorePreview {
   };
   redactedFields: string[];
   warnings: Array<{ code: string; path?: string; message: string; messageZh: string }>;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-/**
- * Produces a portable declarative snapshot of client UI preferences:
- * - Excludes IndexedDB wallpaper blobs (`hasStoredBlob: false`, `mediaRevision: ''`)
- * - Redacts `notifications.ntfyToken` unless `includeSecrets` is explicitly true
- */
-export function sanitizeUiPrefsForBackup(
-  prefs: OsmatUiPreferences,
-  includeSecrets: boolean,
-): Record<string, unknown> {
-  const hasExternalUrl = Boolean(prefs.background.mediaExternalUrl?.trim());
-  const background = {
-    ...prefs.background,
-    hasStoredBlob: false,
-    mediaRevision: '',
-    ...(prefs.background.mode === 'media' && !hasExternalUrl
-      ? { mode: 'none' as const, mediaKind: null }
-      : {}),
-  };
-  const rawToken = (prefs.notifications.ntfyToken ?? '').trim();
-  const notifications = {
-    ...prefs.notifications,
-    ntfyToken: !rawToken ? '' : includeSecrets ? rawToken : REDACTED_SECRET_PLACEHOLDER,
-  };
-  return {
-    locale: prefs.locale,
-    surfaceStyle: prefs.surfaceStyle,
-    accent: prefs.accent,
-    paletteVer: prefs.paletteVer,
-    pureBlack: prefs.pureBlack,
-    textSize: prefs.textSize,
-    background,
-    notifications,
-    chat: { ...prefs.chat },
-    ...(prefs.crossDevice ? { crossDevice: { ...prefs.crossDevice } } : {}),
-  };
-}
-
-/**
- * Applies validated `uiPreferences` from a backup bundle onto current client preferences.
- * Preserves local `ntfyToken` in `merge` mode when incoming token is redacted or empty.
- */
-export function mergeRestoredUiPrefs(
-  prev: OsmatUiPreferences,
-  incoming: Record<string, unknown>,
-  mode: RestoreMode,
-): OsmatUiPreferences {
-  const base = mode === 'replace' ? DEFAULT_UI_PREFS : prev;
-  const rawBg = isPlainRecord(incoming.background) ? incoming.background : {};
-  const rawNotif = isPlainRecord(incoming.notifications) ? incoming.notifications : {};
-  const rawChat = isPlainRecord(incoming.chat) ? incoming.chat : {};
-  const rawCross = isPlainRecord(incoming.crossDevice) ? incoming.crossDevice : {};
-
-  const incomingToken = typeof rawNotif.ntfyToken === 'string' ? rawNotif.ntfyToken.trim() : '';
-  const isRedactedToken = !incomingToken || incomingToken === REDACTED_SECRET_PLACEHOLDER;
-  const resolvedNtfyToken = isRedactedToken
-    ? (mode === 'merge' ? prev.notifications.ntfyToken : '')
-    : incomingToken;
-
-  const incomingBgMode = typeof rawBg.mode === 'string' ? rawBg.mode : base.background.mode;
-  const incomingExtUrl = typeof rawBg.mediaExternalUrl === 'string' ? rawBg.mediaExternalUrl : base.background.mediaExternalUrl;
-  const safeBgMode = incomingBgMode === 'media' && !incomingExtUrl.trim() ? 'none' : incomingBgMode;
-
-  return {
-    ...base,
-    ...(incoming.locale === 'zh' || incoming.locale === 'en' ? { locale: incoming.locale } : {}),
-    ...(incoming.surfaceStyle === 'solid' || incoming.surfaceStyle === 'acrylic' || incoming.surfaceStyle === 'liquid'
-      ? { surfaceStyle: incoming.surfaceStyle }
-      : {}),
-    ...(typeof incoming.accent === 'string' ? { accent: incoming.accent as OsmatUiPreferences['accent'] } : {}),
-    ...(typeof incoming.pureBlack === 'boolean' ? { pureBlack: incoming.pureBlack } : {}),
-    ...(incoming.textSize === 'small' || incoming.textSize === 'default' || incoming.textSize === 'large' || incoming.textSize === 'largest'
-      ? { textSize: incoming.textSize }
-      : {}),
-    background: {
-      ...base.background,
-      ...(rawBg as Partial<OsmatUiPreferences['background']>),
-      mode: safeBgMode as OsmatUiPreferences['background']['mode'],
-      hasStoredBlob: false,
-      mediaRevision: '',
-    },
-    notifications: {
-      ...base.notifications,
-      ...(rawNotif as Partial<OsmatUiPreferences['notifications']>),
-      ntfyToken: resolvedNtfyToken,
-    },
-    chat: {
-      ...base.chat,
-      ...(rawChat as Partial<OsmatUiPreferences['chat']>),
-    },
-    crossDevice: {
-      ...(base.crossDevice ?? DEFAULT_UI_PREFS.crossDevice!),
-      ...(rawCross as Partial<NonNullable<OsmatUiPreferences['crossDevice']>>),
-    },
-  };
 }
 
 function formatBackupFilename(): string {
@@ -199,6 +109,7 @@ export function SettingsBackupCard({
   const dryRunSeqRef = useRef(0);
   const dryRunAbortRef = useRef<AbortController | null>(null);
   const restoreModeRef = useRef<RestoreMode>('merge');
+  const mountedRef = useRef(true);
 
   const [includeSecrets, setIncludeSecrets] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -221,16 +132,20 @@ export function SettingsBackupCard({
     return nextSeq;
   };
 
-  useEffect(() => () => {
-    invalidateDryRunPreview(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invalidateDryRunPreview(false);
+    };
   }, []);
-
   const handleExport = async () => {
     if (exporting) return;
     setExporting(true);
     try {
       const path = includeSecrets ? '/v1/config/backup?includeSecrets=true' : '/v1/config/backup';
       const res = await fetchProductJson(resolveHubApiUrl(path), { method: 'GET' }, 10_000);
+      if (!mountedRef.current) return;
       if (!res.ok || !res.data || res.data.$schema !== 'osmat.backup.v1') {
         const msg = typeof res.data?.message === 'string'
           ? res.data.message
@@ -257,11 +172,14 @@ export function SettingsBackupCard({
           : (isEn ? 'Exported redacted config backup' : '已导出脱敏配置备份'),
       );
     } finally {
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+      }
     }
   };
 
   const runDryRunPreview = async (bundle: Record<string, unknown>, mode: RestoreMode) => {
+    if (!mountedRef.current) return;
     const seq = invalidateDryRunPreview(false);
     const controller = new AbortController();
     dryRunAbortRef.current = controller;
@@ -279,7 +197,7 @@ export function SettingsBackupCard({
         },
         10_000,
       );
-      if (dryRunSeqRef.current !== seq || controller.signal.aborted) return;
+      if (!mountedRef.current || dryRunSeqRef.current !== seq || controller.signal.aborted) return;
       if (!res.ok || !res.data?.ok) {
         const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as BackupValidationIssue[]) : [];
         if (rawIssues.length > 0) {
@@ -299,7 +217,7 @@ export function SettingsBackupCard({
       if (dryRunAbortRef.current === controller) {
         dryRunAbortRef.current = null;
       }
-      if (dryRunSeqRef.current === seq && !controller.signal.aborted) {
+      if (mountedRef.current && dryRunSeqRef.current === seq && !controller.signal.aborted) {
         setPreviewing(false);
       }
     }
@@ -328,10 +246,10 @@ export function SettingsBackupCard({
     let parsed: unknown;
     try {
       const text = await file.text();
-      if (dryRunSeqRef.current !== token) return;
+      if (!mountedRef.current || dryRunSeqRef.current !== token) return;
       parsed = JSON.parse(text);
     } catch {
-      if (dryRunSeqRef.current !== token) return;
+      if (!mountedRef.current || dryRunSeqRef.current !== token) return;
       setIssues([{
         code: 'INVALID_JSON',
         path: '$',
@@ -387,6 +305,7 @@ export function SettingsBackupCard({
         15_000,
       );
       if (!res.ok || !res.data?.ok) {
+        if (!mountedRef.current) return;
         const rawIssues = Array.isArray(res.data?.issues) ? (res.data.issues as BackupValidationIssue[]) : [];
         setIssues(rawIssues.length > 0 ? rawIssues : [{
           code: String(res.data?.error ?? 'RESTORE_FAILED'),
@@ -404,10 +323,13 @@ export function SettingsBackupCard({
         store.refreshBootstrap(),
         store.refreshCommands?.() ?? Promise.resolve(),
       ]);
+      if (!mountedRef.current) return;
       handleCancelRestore();
       store.pushToast(isEn ? 'Configuration restored successfully' : '配置备份已恢复并生效');
     } finally {
-      setApplying(false);
+      if (mountedRef.current) {
+        setApplying(false);
+      }
     }
   };
 
