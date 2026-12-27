@@ -6,6 +6,7 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.IInterface
 import android.os.RemoteException
+import android.os.TransactionTooLargeException
 import dev.tanner.osmat.privilege.ShizukuBinderManager
 import dev.tanner.osmat.privilege.ShizukuController
 import dev.tanner.osmat.privilege.ShizukuRuntimeProbe
@@ -278,6 +279,50 @@ class ShizukuPrivilegeLossTest {
         assertEquals(2, probe.unbindCount)
         assertFalse(manager.refreshState().armed)
         assertFalse(manager.refreshState().serviceBound)
+    }
+
+    @Test
+    fun transactionTooLargeReturnsRecoverableErrorsWithoutDisarmingOrUnbinding() = runTest {
+        val kp = generateEcKeyPair()
+        val tooLargeBinder = FakeShellServiceBinder().apply {
+            execBehavior = { throw TransactionTooLargeException("exec too large") }
+            screencapBehavior = { throw TransactionTooLargeException("screencap too large") }
+            dumpBehavior = { throw TransactionTooLargeException("dump too large") }
+            clipboardBehavior = { throw TransactionTooLargeException("clipboard too large") }
+        }
+        val probe = FakeShizukuRuntimeProbe(binderFactory = { tooLargeBinder })
+        val controller = ShizukuController(hardwarePublicKeyProvider = { kp.public })
+        val manager = ShizukuBinderManager(context = null, controller = controller, probe = probe)
+        var killCount = 0
+        manager.registerKillCallback { killCount++ }
+
+        armWithKey(controller, kp)
+        val activeJob = Job().also { manager.attachActiveStepJob(it) }
+
+        val execRes = manager.execAllowlisted(listOf("uname", "-a"))
+        assertEquals(-1, execRes.exitCode)
+        assertEquals("Binder payload too large", execRes.stderr)
+        assertEquals("TRANSACTION_TOO_LARGE", execRes.binderError)
+        assertEquals(1, tooLargeBinder.execCalls)
+
+        val capBytes = manager.screencap()
+        assertTrue(capBytes.isEmpty())
+        assertEquals(1, tooLargeBinder.screencapCalls)
+
+        val dumpRes = manager.dumpCompactUiXml()
+        assertFalse(dumpRes.ok)
+        assertEquals("TRANSACTION_TOO_LARGE", dumpRes.error)
+        assertEquals(1, tooLargeBinder.dumpCalls)
+
+        val clipOk = manager.setClipboardText("oversized payload")
+        assertFalse(clipOk)
+        assertEquals(1, tooLargeBinder.clipboardCalls)
+
+        assertTrue(controller.isArmed)
+        assertTrue(activeJob.isActive)
+        assertFalse(activeJob.isCancelled)
+        assertEquals(0, killCount)
+        assertEquals(0, probe.unbindCount)
     }
 
     @Test
