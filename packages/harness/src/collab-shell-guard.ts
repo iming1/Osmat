@@ -184,11 +184,16 @@ function inspectCommandMutation(
 
   if (cmd === 'python' || cmd === 'python3') {
     for (let i = 0; i < args.length; i += 1) {
-      const v = args[i]!.value;
+      const tok = args[i]!;
+      const v = tok.value;
       if (v === '--' || v === '-' || !v.startsWith('-')) break;
       const match = matchInlineScriptFlag(cmd, v);
       if (match) {
-        const code = match.attachedCode !== undefined ? match.attachedCode : i + 1 < args.length ? args[i + 1]!.value : undefined;
+        const codeTok = match.attachedCode !== undefined ? tok : args[i + 1];
+        const code = match.attachedCode !== undefined ? match.attachedCode : codeTok?.value;
+        if (codeTok?.dynamic) {
+          return makeMutation('inline_script_write', [], `Inline ${cmd} script uses dynamic expansion.`);
+        }
         if (code !== undefined && PYTHON_WRITE_RE.test(code)) {
           return makeMutation('inline_script_write', [], `Inline ${cmd} script performs file mutation.`);
         }
@@ -203,11 +208,16 @@ function inspectCommandMutation(
   if (cmd === 'node' || cmd === 'ruby') {
     const re = cmd === 'node' ? NODE_WRITE_RE : PERL_RUBY_WRITE_RE;
     for (let i = 0; i < args.length; i += 1) {
-      const v = args[i]!.value;
+      const tok = args[i]!;
+      const v = tok.value;
       if (v === '--') break;
       const match = matchInlineScriptFlag(cmd, v);
       if (!match) continue;
-      const code = match.attachedCode !== undefined ? match.attachedCode : i + 1 < args.length ? args[++i]!.value : undefined;
+      const codeTok = match.attachedCode !== undefined ? tok : i + 1 < args.length ? args[++i]! : undefined;
+      const code = match.attachedCode !== undefined ? match.attachedCode : codeTok?.value;
+      if (codeTok?.dynamic) {
+        return makeMutation('inline_script_write', [], `Inline ${cmd} script uses dynamic expansion.`);
+      }
       if (code !== undefined && re.test(code)) {
         return makeMutation('inline_script_write', [], `Inline ${cmd} script performs file mutation.`);
       }
@@ -249,6 +259,7 @@ function inspectCommandMutation(
   if (cmd === 'perl') {
     let inPlace = false;
     let inlineWrite = false;
+    let inlineDynamic = false;
     const pos: ShellToken[] = [];
     let endOpts = false;
     for (let i = 0; i < args.length; i += 1) {
@@ -262,7 +273,9 @@ function inspectCommandMutation(
         const match = matchInlineScriptFlag('perl', v);
         if (match) {
           if (match.perlInPlace) inPlace = true;
-          const code = match.attachedCode !== undefined ? match.attachedCode : i + 1 < args.length ? args[++i]!.value : undefined;
+          const codeTok = match.attachedCode !== undefined ? tok : i + 1 < args.length ? args[++i]! : undefined;
+          const code = match.attachedCode !== undefined ? match.attachedCode : codeTok?.value;
+          if (codeTok?.dynamic) inlineDynamic = true;
           if (code !== undefined && PERL_RUBY_WRITE_RE.test(code)) inlineWrite = true;
         } else if (v === '-i' || /^-[aclnpstTuUwW]*i/.test(v)) {
           inPlace = true;
@@ -271,7 +284,8 @@ function inspectCommandMutation(
       }
       pos.push(tok);
     }
-    if (!inPlace && !inlineWrite) return NO_MUTATION;
+    if (!inPlace && !inlineWrite && !inlineDynamic) return NO_MUTATION;
+    if (inlineDynamic) return makeMutation('inline_script_write', [], 'Inline perl script uses dynamic expansion.');
     if (inlineWrite) return makeMutation('inline_script_write', [], 'Inline perl script performs file mutation.');
     return makeMutation('perl_in_place', pos, pos.length === 0 || viaXargs ? 'perl -i has dynamic or missing target files.' : undefined);
   }
