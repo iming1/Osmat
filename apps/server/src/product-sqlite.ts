@@ -548,9 +548,8 @@ export class ProductSqliteEngine {
     if (!row || typeof row.v !== 'string') return null;
     try {
       return JSON.parse(row.v) as T;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      console.warn(`[product-sqlite] Malformed kv_store JSON for key "${key}"; returning null (${reason})`);
+    } catch {
+      console.warn(`[product-sqlite] Malformed kv_store JSON for key "${key}"; returning null`);
       return null;
     }
   }
@@ -593,11 +592,8 @@ export class ProductSqliteEngine {
           continue;
         }
         out.push(parsed as SessionTreeEntry);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        console.warn(
-          `[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping entry (${reason})`,
-        );
+      } catch {
+        console.warn(`[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping entry`);
       }
     }
     return out;

@@ -345,9 +345,9 @@ describe('ProductSqliteEngine legacy migration idempotency, optional bindings, a
     const internal = engine as unknown as {
       db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } };
     };
-    internal.db.prepare(`UPDATE session_entries SET payload_json = ? WHERE session_id = ? AND entry_id = ?`).run('{broken-json', 'sess_isolate', 'e1');
+    internal.db.prepare(`UPDATE session_entries SET payload_json = ? WHERE session_id = ? AND entry_id = ?`).run('private-history', 'sess_isolate', 'e1');
     internal.db.prepare(`UPDATE session_entries SET payload_json = ? WHERE session_id = ? AND entry_id = ?`).run('["not-an-object"]', 'sess_isolate', 'e2');
-    internal.db.prepare(`INSERT OR REPLACE INTO kv_store (k, v) VALUES (?, ?)`).run('broken_kv', '{bad-kv');
+    internal.db.prepare(`INSERT OR REPLACE INTO kv_store (k, v) VALUES (?, ?)`).run('broken_kv', 'private-settings');
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -358,5 +358,6 @@ describe('ProductSqliteEngine legacy migration idempotency, optional bindings, a
 
     expect(engine.getKvJson('broken_kv')).toBeNull();
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[product-sqlite] Malformed kv_store JSON for key "broken_kv"'));
+    expect(warnSpy.mock.calls.flat().join('\n')).not.toMatch(/private-history|private-settings/);
   });
 });
