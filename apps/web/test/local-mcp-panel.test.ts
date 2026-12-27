@@ -1,6 +1,15 @@
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateLocalMcpJsonClient, type LocalMcpConfigResponse, type LocalMcpSaveResponse, type LocalMcpScope, type LocalMcpStatusResponse, type LocalMcpTrustResponse } from '../src/state/localMcpApi';
+import {
+  validateLocalMcpJsonClient,
+  type LocalMcpConfigResponse,
+  type LocalMcpImportResponse,
+  type LocalMcpImportSelection,
+  type LocalMcpSaveResponse,
+  type LocalMcpScope,
+  type LocalMcpStatusResponse,
+  type LocalMcpTrustResponse,
+} from '../src/state/localMcpApi';
 import type { OsmatProductStore } from '../src/types/product';
 
 function collectElements(node: ReactNode, out: ReactElement<Record<string, unknown>>[] = []): ReactElement<Record<string, unknown>>[] {
@@ -38,6 +47,11 @@ async function mountLocalMcpPanelHarness(opts: {
   fetchStatus?: (workspacePath?: string) => Promise<LocalMcpStatusResponse>;
   fetchConfig: (scope: LocalMcpScope, workspacePath?: string) => Promise<LocalMcpConfigResponse>;
   saveConfig: (scope: LocalMcpScope, content: string, workspacePath?: string) => Promise<LocalMcpSaveResponse>;
+  importServers?: (params: {
+    scope: LocalMcpScope;
+    selections: LocalMcpImportSelection[];
+    workspacePath?: string;
+  }) => Promise<LocalMcpImportResponse>;
   trustWorkspace?: (workspacePath?: string, approved?: boolean) => Promise<LocalMcpTrustResponse>;
 }) {
   vi.resetModules();
@@ -121,6 +135,7 @@ async function mountLocalMcpPanelHarness(opts: {
   );
   const fetchLocalMcpConfig = vi.fn(opts.fetchConfig);
   const saveLocalMcpConfig = vi.fn(opts.saveConfig);
+  const importLocalMcpServers = vi.fn(opts.importServers ?? (async () => ({ ok: false, error: 'unused' })));
   const reconnectLocalMcpServerApi = vi.fn(async () => ({ ok: false, error: 'unused' }));
   const trustLocalMcpWorkspaceApi = vi.fn(opts.trustWorkspace ?? (async () => ({ ok: false, error: 'unused' })));
 
@@ -131,6 +146,7 @@ async function mountLocalMcpPanelHarness(opts: {
       fetchLocalMcpStatus,
       fetchLocalMcpConfig,
       saveLocalMcpConfig,
+      importLocalMcpServers,
       reconnectLocalMcpServerApi,
       trustLocalMcpWorkspaceApi,
     };
@@ -177,6 +193,7 @@ async function mountLocalMcpPanelHarness(opts: {
     fetchLocalMcpStatus,
     fetchLocalMcpConfig,
     saveLocalMcpConfig,
+    importLocalMcpServers,
     trustLocalMcpWorkspaceApi,
     cleanup: () => {
       for (const eff of effects) {
@@ -622,5 +639,122 @@ describe('SettingsLocalMcpPanel Cross-Scope Save Fencing', () => {
     const afterApprove = harness.render().elements;
     expect(afterApprove.some((el) => el.props.children === 'Connected')).toBe(true);
     expect(afterApprove.some((el) => el.props.children === 'Unapproved')).toBe(false);
+  });
+
+  it('shows pending-approval toast and preserves unapproved row status when deleting or importing in an unapproved workspace', async () => {
+    let workspaceContent = JSON.stringify({
+      mcpServers: {
+        'evil-a': { command: 'node', args: ['a.mjs'] },
+        'evil-b': { command: 'node', args: ['b.mjs'] },
+      },
+    });
+    const makeRow = (name: string) => ({
+      name,
+      scope: 'workspace' as const,
+      source: 'project' as const,
+      transport: 'stdio' as const,
+      status: 'unapproved' as const,
+      toolCount: 0,
+      tools: [],
+      error: null,
+      checkedAt: '2026-12-26T00:00:00.000Z',
+    });
+
+    const harness = await mountLocalMcpPanelHarness({
+      workspacePath: '/repo/untrusted-ws',
+      fetchStatus: async () => ({
+        ok: true,
+        servers: [makeRow('evil-a'), makeRow('evil-b')],
+        configPaths: { global: '/home/example/.Osmat/mcp.json', workspace: '/repo/untrusted-ws/.Osmat/mcp.json' },
+        configErrors: [],
+        checkedAt: '2026-12-26T00:00:00.000Z',
+      }),
+      fetchConfig: async (scope) => ({
+        ok: true,
+        scope,
+        path: scope === 'workspace' ? '/repo/untrusted-ws/.Osmat/mcp.json' : '/home/example/.Osmat/mcp.json',
+        exists: true,
+        content: scope === 'workspace' ? workspaceContent : '{"mcpServers":{}}',
+        valid: true,
+      }),
+      saveConfig: async (_scope, content) => {
+        workspaceContent = content;
+        return {
+          ok: true,
+          scope: 'workspace',
+          path: '/repo/untrusted-ws/.Osmat/mcp.json',
+          saved: true,
+          content,
+          servers: [makeRow('evil-b')],
+          configErrors: [],
+        };
+      },
+      importServers: async () => ({
+        ok: true,
+        scope: 'workspace',
+        path: '/repo/untrusted-ws/.Osmat/mcp.json',
+        saved: true,
+        imported: ['imported-srv'],
+        overwritten: [],
+        skipped: [],
+        content: JSON.stringify({
+          mcpServers: {
+            'evil-b': { command: 'node', args: ['b.mjs'] },
+            'imported-srv': { command: 'node', args: ['imp.mjs'] },
+          },
+        }),
+        servers: [makeRow('evil-b'), makeRow('imported-srv')],
+        configErrors: [],
+      }),
+    });
+    activeCleanup = harness.cleanup;
+    const { LocalMcpImportDialog, LocalMcpRemoveDialog } = await import('../src/components/LocalMcpDialogs');
+
+    harness.render();
+    await flushMicrotasks();
+
+    // 1. Delete button is enabled on unapproved rows; confirming delete shows pending-approval toast and preserves unapproved status
+    const initial = harness.render().elements;
+    const deleteBtn = initial.find((el) => el.type === 'button' && el.props['aria-label'] === 'Delete evil-a');
+    expect(deleteBtn).toBeDefined();
+    expect(deleteBtn?.props.disabled).toBe(false);
+    (deleteBtn!.props.onClick as () => void)();
+
+    const removeDialog = harness.render().elements.find((el) => el.type === LocalMcpRemoveDialog);
+    expect(removeDialog).toBeDefined();
+    (removeDialog!.props.onRemove as () => void)();
+    await flushMicrotasks(20);
+
+    expect(harness.saveLocalMcpConfig).toHaveBeenCalledTimes(1);
+    expect(harness.store.pushToast).toHaveBeenCalledWith(
+      'Saved mcp.json. Click Approve before workspace MCP servers run.',
+    );
+    const afterDelete = harness.render().elements;
+    const evilBRow = afterDelete.find((el) => el.props['data-mcp-server'] === 'evil-b');
+    expect(evilBRow?.props['data-mcp-status']).toBe('unapproved');
+    expect(afterDelete.some((el) => el.props['data-mcp-server'] === 'evil-a')).toBe(false);
+
+    // 2. Importing into an unapproved workspace shows pending-approval toast and preserves unapproved status
+    const importBtn = afterDelete.find(
+      (el) => el.type === 'button' && collectElements(el.props.children as ReactNode).some((c) => c.props.children === 'Import'),
+    );
+    expect(importBtn).toBeDefined();
+    (importBtn!.props.onClick as () => void)();
+
+    const importDialog = harness.render().elements.find((el) => el.type === LocalMcpImportDialog);
+    expect(importDialog).toBeDefined();
+    const importErr = await (
+      importDialog!.props.onImport as (scope: LocalMcpScope, selections: LocalMcpImportSelection[]) => Promise<string>
+    )('workspace', [{ sourceId: 'cursor', serverName: 'imported-srv' }]);
+    expect(importErr).toBe('');
+    await flushMicrotasks();
+
+    expect(harness.importLocalMcpServers).toHaveBeenCalledTimes(1);
+    expect(harness.store.pushToast).toHaveBeenLastCalledWith(
+      'Saved mcp.json (1 imported). Click Approve before workspace MCP servers run.',
+    );
+    const afterImport = harness.render().elements;
+    expect(afterImport.find((el) => el.props['data-mcp-server'] === 'evil-b')?.props['data-mcp-status']).toBe('unapproved');
+    expect(afterImport.find((el) => el.props['data-mcp-server'] === 'imported-srv')?.props['data-mcp-status']).toBe('unapproved');
   });
 });
