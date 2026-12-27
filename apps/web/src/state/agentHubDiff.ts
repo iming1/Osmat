@@ -65,6 +65,7 @@ export interface AgentHubGlobalStore {
   snapshotPartial?: boolean;
   runners: RemoteRunnerInfo[];
   onlineRunners: RemoteRunnerInfo[];
+  fallbackOsmatModels?: ReadonlyArray<{ id: string; displayName?: string; supportedEfforts?: ReadonlyArray<string> }>;
   sessions: RemoteSessionInfo[];
   activeTarget: ActiveRemoteTarget | null;
   activeSession: RemoteSessionInfo | null;
