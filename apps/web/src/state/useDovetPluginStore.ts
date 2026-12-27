@@ -29,6 +29,7 @@ import {
   updateDovetPluginConfig,
   uploadDovetFileRemote,
   upsertDovetChannelRemote,
+  type DovetProbeDraft,
   type DovetRequestOptions,
 } from '../lib/dovetPluginClient';
 import { clearScrollPositions, readMessageAnchor, readScrollPosition } from '../utils/experienceContinuity';
@@ -525,7 +526,7 @@ export function useDovetPluginStore(params: {
 
   const probeConnection = useCallback(
     (
-      draft?: { serverUrl?: string; authCode?: string; clearAuthCode?: boolean },
+      draft?: DovetProbeDraft,
       options?: DovetRequestOptions,
     ) => probeDovetPlugin(draft, options),
     [],
