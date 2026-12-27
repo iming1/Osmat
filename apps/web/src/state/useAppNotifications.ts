@@ -3,7 +3,7 @@
  * Dispatches approval & reply completion alerts for local sessions and AgentHub workstations.
  * Author: Tanner
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { OsmatLocale } from '../i18n/messages';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteFold';
 import { getAgentBrandMeta, isLiveWaitingExecutionState, isRemoteSessionRunning, isTerminalExecutionState } from '../lib/agenthubSessionTree';
@@ -11,6 +11,13 @@ import { collectCurrentTurnTools, extractLivePlanSteps, overlayToolLabel, resolv
 import { androidWorkBridge } from './notificationsBridge';
 import { questionKey } from './agentHubInterventions';
 import { peekRemoteSession } from './agentHubPreload';
+import {
+  buildServerHubFcmSyncKey,
+  getServerHubFcmReadyKey,
+  subscribeServerHubFcmReadiness,
+} from './androidPushSync';
+import { getActiveConnectionInfo } from './productApiClient';
+import { readAndroidFcmBridgeStatus } from './productConfigActions';
 import { approvalKey } from './useVisibleApprovals';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import type { OsmatNotificationPrefs } from './uiPreferences';
@@ -39,6 +46,7 @@ export function resolveWebViewAlertOwnership(params: {
   hasAndroidBridge: boolean;
   hasNativeTaskAlerts?: boolean;
   hasSyncRemoteWork?: boolean;
+  serverHubFcmReady?: boolean;
 }): WebViewAlertOwnership {
   const {
     connectionMode,
@@ -46,13 +54,29 @@ export function resolveWebViewAlertOwnership(params: {
     hasAndroidBridge,
     hasNativeTaskAlerts = hasAndroidBridge,
     hasSyncRemoteWork = false,
+    serverHubFcmReady = false,
   } = params;
   const standaloneNative = connectionMode === 'android-standalone' && hasNativeTaskAlerts;
-  const serverHubFcm = connectionMode === 'server-hub' && hasAndroidBridge && notifications.fcmEnabled !== false;
+  const serverHubFcm = connectionMode === 'server-hub' && hasAndroidBridge && serverHubFcmReady === true;
   return {
     localAlreadyHandled: standaloneNative || serverHubFcm,
     agentHubRemoteAlreadyHandled: hasSyncRemoteWork || (hasAndroidBridge && Boolean(notifications.agentHubFcmEnabled)),
   };
+}
+
+function evaluateServerHubFcmReady(params: {
+  connectionMode: ConnectionRuntimeMode;
+  serverFcmEnabled?: boolean;
+  localFcmEnabled?: boolean;
+  confirmedReadyKey: string;
+}): boolean {
+  if (params.connectionMode !== 'server-hub') return false;
+  if (params.serverFcmEnabled === false || params.localFcmEnabled === false) return false;
+  const androidFcm = readAndroidFcmBridgeStatus();
+  if (!androidFcm?.configured || !androidFcm.hasToken || !androidFcm.token) return false;
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub') return false;
+  return params.confirmedReadyKey === buildServerHubFcmSyncKey(conn.hubOrigin, androidFcm.token);
 }
 
 export function remoteWorkState(session: RemoteSessionInfo): string {
@@ -168,6 +192,13 @@ export function syncAndroidWork(
       tracked.delete(key);
       continue;
     }
+    if (previous && session.online && session.controlConnected === false && session.desktopActive !== true &&
+      !session.currentTurnId && state === 'unknown' && session.executionState.trim().toLowerCase() !== 'releasing_control') {
+      resolveAnchoredRemoteTurnStart(key, turnId, false, session.lastActivityAtMs);
+      send(JSON.stringify({ runnerId, hubSessionId, turnId, state: 'stopped' }));
+      tracked.delete(key);
+      continue;
+    }
     if (!previous && !live) continue;
     const start = !previous || Boolean(live && ((turnId && previous.turnId && turnId !== previous.turnId) ||
       (desktopSessionId && previous.turnId)));
@@ -211,6 +242,17 @@ export function useAppNotifications(params: {
   const hasAndroidBridge = Boolean(bridge?.postAlertNotification || bridge?.setTaskAlerts);
   const hasNativeTaskAlerts = Boolean(bridge?.setTaskAlerts);
   const hasSyncRemoteWork = Boolean(bridge?.syncRemoteWork);
+  const confirmedHubFcmReadyKey = useSyncExternalStore(
+    subscribeServerHubFcmReadiness,
+    getServerHubFcmReadyKey,
+    getServerHubFcmReadyKey,
+  );
+  const serverHubFcmReady = evaluateServerHubFcmReady({
+    connectionMode: store.connectionMode,
+    serverFcmEnabled: store.settings?.fcmEnabled,
+    localFcmEnabled: notifications.fcmEnabled,
+    confirmedReadyKey: confirmedHubFcmReadyKey,
+  });
   const { localAlreadyHandled, agentHubRemoteAlreadyHandled } = useMemo(
     () =>
       resolveWebViewAlertOwnership({
@@ -219,8 +261,9 @@ export function useAppNotifications(params: {
         hasAndroidBridge,
         hasNativeTaskAlerts,
         hasSyncRemoteWork,
+        serverHubFcmReady,
       }),
-    [store.connectionMode, notifications.fcmEnabled, notifications.agentHubFcmEnabled, hasAndroidBridge, hasNativeTaskAlerts, hasSyncRemoteWork],
+    [store.connectionMode, notifications.agentHubFcmEnabled, hasAndroidBridge, hasNativeTaskAlerts, hasSyncRemoteWork, serverHubFcmReady],
   );
   const localNotifPrefs = useMemo(
     () => resolveLocalNotificationPrefs(store.connectionMode, notifications),
@@ -340,26 +383,50 @@ export function useAppNotifications(params: {
     }
   }, [agentHub.allPendingQuestions, onOpenRemoteSession, locale, notifications, agentHubFcmHandled, agentHubRemoteAlreadyHandled]);
 
-  // Reply Completion Notification
+  // Reply Completion & Local Run Error Notification
   const prevRunRef = useRef<{ runId: string; sessionId: string } | null>(null);
   useEffect(() => {
     const curRun = store.streamingRun;
     const prevRun = prevRunRef.current;
     if (prevRun && curRun === null) {
-      if (!store.lastRunAborted && notifications.notifyReplies) {
+      if (!store.lastRunAborted) {
         const finishedSession = store.sessions.find((s) => s.sessionId === prevRun.sessionId);
         if (finishedSession) {
-          const title = finishedSession.title || (locale === 'en' ? 'Reply Ready' : '回复已完成');
           const targetSessionId = prevRun.sessionId;
-          void dispatchOsmatNotification(
-            `Osmat · ${title}`,
-            locale === 'en' ? 'Your task reply has finished.' : '智能体已完成本轮任务回复。',
-            localNotifPrefs,
-            false,
-            onOpenLocalSession ? () => onOpenLocalSession(targetSessionId) : undefined,
-            localAlreadyHandled,
-            { type: 'reply', sessionId: targetSessionId },
-          );
+          const openLocal = onOpenLocalSession ? () => onOpenLocalSession(targetSessionId) : undefined;
+          const expectedId = `${prevRun.runId}_assistant`;
+          const exactEntry = finishedSession.entries?.find((entry) => entry.id === expectedId);
+          const runErrorEntry = exactEntry
+            ? (exactEntry.isError === true ? exactEntry : undefined)
+            : (() => {
+                const last = finishedSession.entries?.at(-1);
+                return last?.kind === 'assistant' && last.isError === true ? last : undefined;
+              })();
+          if (runErrorEntry) {
+            if (notifications.notifyErrors !== false) {
+              const title = finishedSession.title || (locale === 'en' ? 'Run Failed' : '任务执行失败');
+              void dispatchOsmatNotification(
+                locale === 'en' ? `Osmat · Error: ${title}` : `Osmat · 执行失败：${title}`,
+                locale === 'en' ? 'The run ended with an error.' : '本轮任务执行出错，请查看详情。',
+                localNotifPrefs,
+                false,
+                openLocal,
+                localAlreadyHandled,
+                { type: 'error', sessionId: targetSessionId },
+              );
+            }
+          } else if (notifications.notifyReplies) {
+            const title = finishedSession.title || (locale === 'en' ? 'Reply Ready' : '回复已完成');
+            void dispatchOsmatNotification(
+              `Osmat · ${title}`,
+              locale === 'en' ? 'Your task reply has finished.' : '智能体已完成本轮任务回复。',
+              localNotifPrefs,
+              false,
+              openLocal,
+              localAlreadyHandled,
+              { type: 'reply', sessionId: targetSessionId },
+            );
+          }
         }
       }
       prevRunRef.current = null;
@@ -368,5 +435,47 @@ export function useAppNotifications(params: {
     if (curRun) {
       prevRunRef.current = { runId: curRun.runId, sessionId: curRun.sessionId };
     }
-  }, [store.streamingRun, store.lastRunAborted, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, localNotifPrefs, onOpenLocalSession]);
+  }, [store.streamingRun, store.lastRunAborted, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, notifications.notifyErrors, localNotifPrefs, onOpenLocalSession]);
+
+  // Global AgentHub Remote Session Error OS Notifications
+  const liveRemoteSessionsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!agentHub.configured) {
+      liveRemoteSessionsRef.current.clear();
+      return;
+    }
+    if (agentHub.fromCache) return;
+    const prevLive = liveRemoteSessionsRef.current;
+    const nextLive = new Set<string>();
+    const remotePrefs = notifications.agentHubFcmEnabled ? { ...notifications, fcmEnabled: false } : notifications;
+    for (const session of agentHub.sessions) {
+      const key = `ah:${session.runnerId}::${session.hubSessionId}`;
+      const state = (session.executionState ?? '').trim().toLowerCase();
+      const isLive = isRemoteSessionRunning(session) || isLiveWaitingExecutionState(state);
+      if (isLive) {
+        nextLive.add(key);
+        continue;
+      }
+      if ((state === 'failed' || state === 'error') && prevLive.has(key) && notifications.notifyErrors !== false) {
+        triggerTactileFeedback('warning');
+        void dispatchOsmatNotification(
+          locale === 'en'
+            ? `Run Failed · ${session.title || 'Workstation'}`
+            : `任务失败 · ${session.title || '工作站'}`,
+          locale === 'en' ? 'Remote session ended with an error.' : '远端会话执行出错，点击查看详情。',
+          remotePrefs,
+          false,
+          () => onOpenRemoteSession(session.runnerId, session.hubSessionId),
+          agentHubRemoteAlreadyHandled,
+          {
+            type: 'error',
+            sessionId: key,
+            runnerId: session.runnerId,
+            hubSessionId: session.hubSessionId,
+          },
+        );
+      }
+    }
+    liveRemoteSessionsRef.current = nextLive;
+  }, [agentHub.configured, agentHub.fromCache, agentHub.sessions, locale, notifications, agentHubRemoteAlreadyHandled, onOpenRemoteSession]);
 }

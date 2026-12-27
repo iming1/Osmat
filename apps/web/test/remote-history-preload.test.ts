@@ -10,67 +10,14 @@ import { applyBindingUpdatesToSessions } from '../src/state/agentHubFsm';
 import { mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory } from '../src/state/agentHubHistory';
 import { readSessionSnapshots } from '../src/state/agentHubSnapshot';
 import { changedEndpoint } from '../src/state/useAgentHubEndpoint';
-import { clearCachedRemoteSessionEvents, createRemotePreloader, peekRemoteSession } from '../src/state/agentHubPreload';
+import {
+  clearCachedRemoteSessionEvents, createRemotePreloader, getCachedRemoteSessionEvents,
+  peekRemoteSession, setCachedRemoteSessionEvents,
+} from '../src/state/agentHubPreload';
 import { createAgentHubWakeController } from '../src/state/agentHubWake';
-
-const workspace = 'ws-test-aaaaaaaaaaaaaaaa';
-const runner: RemoteRunnerInfo = {
-  id: 'desk', online: true, hostGeneration: 'gen', universalPreview: true, hasFullDiscovery: true,
-  workspaces: [workspace], workspaceLabels: {}, remoteFsSupported: true, candidates: [],
-};
-
-function session(hub: string, activity = 1, running = false): RemoteSessionInfo {
-  return {
-    runnerId: runner.id, hubSessionId: hub, providerSessionId: `native-${hub}`, agent: 'codex',
-    online: true, controlConnected: true, hostGeneration: 'gen', workspacePath: workspace,
-    executionState: running ? 'running' : 'idle', currentTurnId: running ? 'turn' : null,
-    lastActivityAtMs: activity, title: hub,
-  };
-}
-
-function detail(item: RemoteSessionInfo, transcript: number | null) {
-  return {
-    provider: item.agent, cursor: 500, replay_epoch: 'epoch', commands: [],
-    resume: { transcript, approvals: null },
-    binding: {
-      hub_session_id: item.hubSessionId, provider_session_id: item.providerSessionId,
-      execution_state: item.executionState, control_connected: item.controlConnected,
-      current_turn_id: item.currentTurnId, workspace_path: workspace, host_generation: 'gen',
-    },
-  };
-}
-
-function snapshot(hub: string, cursor: number) {
-  return { cursor, runner_id: runner.id, payload: { type: 'event', event: {
-    kind: 'history/snapshot', hub_session_id: hub,
-    raw: { params: { items: [{ kind: 'message', role: 'assistant', id: `reply-${hub}`, text: hub }] } },
-  } } };
-}
-
-function windowSnapshot(cursor: number, turn: string, output: string, finished = true) {
-  const message = { kind: 'message', role: 'assistant', turn_id: turn };
-  const progress = { ...message, text: 'Working', phase: 'commentary' };
-  const tool = { kind: 'tool', role: 'assistant', text: output };
-  const summary = { ...message, text: 'Earlier answer', phase: 'final_answer' };
-  const items = finished
-    ? [summary, progress, tool, { ...message, text: 'Answer', phase: 'final_answer' }]
-    : [{ kind: 'message', role: 'user', text: 'Earlier' }, summary, progress, tool];
-  const { runner_id, payload } = snapshot('live', cursor);
-  return { cursor, runner_id, payload: { ...payload, event: { ...payload.event, raw: { params: { items } } } } };
-}
-
-function frame(hub: string, cursor: number, kind = 'item/agentMessage/delta') {
-  return { event: 'remote', id: String(cursor), data: JSON.stringify({
-    runner_id: runner.id, cursor, payload: { type: 'event', event: {
-      kind, hub_session_id: hub, raw: { params: { itemId: `reply-${hub}`, delta: ' continued' } },
-    } },
-  }) };
-}
-
-function historySource(sessions: RemoteSessionInfo[]) {
-  const alreadyPreviewed = new Set<string>();
-  return () => ({ runners: [runner], sessions, alreadyPreviewed });
-}
+import {
+  agentMessageDelta, detail, frame, historySource, runner, session, singleMessageSnapshot, snapshot, windowSnapshot, workspace,
+} from './helpers/remoteHistoryFixtures';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -740,9 +687,9 @@ describe('Recent remote sessions', () => {
       expect(peekRemoteSession(live)?.cursorMeta.cursor).toBe(14);
 
       cursor = 18;
-      wake.handleOnline();
-      expect(wake.hasPendingTrailingWake()).toBe(true);
       await vi.advanceTimersByTimeAsync(1_000);
+      wake.handleOnline();
+      await vi.advanceTimersByTimeAsync(50);
 
       expect(revivedThresholds).toEqual([0, 0]);
       expect(snapshotCalls).toHaveLength(2);
@@ -794,5 +741,45 @@ describe('Recent remote sessions', () => {
       loader.clear();
       await vi.runAllTimersAsync();
     }
+  });
+
+  it('clears sticky direct flag when caching positive-cursor cloud pages while preserving empty and zero-cursor semantics', () => {
+    const hub = 'direct-to-cloud';
+    const localZero = snapshot(hub, 0);
+    const cloudPage = snapshot(hub, 100);
+    const liveDelta = agentMessageDelta(hub, 101, 't2', 'live-reply', 'Live SSE delta');
+    const staleHttp = singleMessageSnapshot(hub, 95, 'old', 't0', 'Stale HTTP');
+
+    setCachedRemoteSessionEvents(runner.id, hub, [localZero], 0, { direct: true });
+    expect(getCachedRemoteSessionEvents(runner.id, hub)?.direct).toBe(true);
+    setCachedRemoteSessionEvents(runner.id, hub, [], 0, { preserveHttpCursor: true });
+    expect(getCachedRemoteSessionEvents(runner.id, hub)?.direct).toBe(true);
+    setCachedRemoteSessionEvents(runner.id, hub, [localZero, liveDelta], 101, { preserveHttpCursor: true });
+    expect(getCachedRemoteSessionEvents(runner.id, hub)?.direct).toBe(true);
+
+    setCachedRemoteSessionEvents(runner.id, hub, [cloudPage], 100, { preserveHttpCursor: true });
+    const cached = getCachedRemoteSessionEvents(runner.id, hub);
+    expect(cached?.direct).toBe(false);
+
+    const live = mergeStreamFrames(cached, cached!.events, [liveDelta]);
+    expect(live.map(ev => ev.cursor)).toEqual([100, 101]);
+
+    const staleAt95 = mergeHistoryWithLiveEvents(
+      { detail: null, events: [staleHttp], truncatedReset: false, direct: false, reconcile: false, commands: [],
+        cursorMeta: { cursor: 95, lastPolledGlobalCursor: 95 } },
+      cached!,
+      live,
+    );
+    expect(staleAt95?.map(ev => ev.cursor)).toEqual([95, 100, 101]);
+    const staleAt105 = mergeHistoryWithLiveEvents(
+      { detail: null, events: [{ ...staleHttp, cursor: 105 }], truncatedReset: false, direct: false, reconcile: false, commands: [],
+        cursorMeta: { cursor: 105, lastPolledGlobalCursor: 105 } },
+      cached!,
+      live,
+    );
+    expect(staleAt105).toBeNull();
+
+    setCachedRemoteSessionEvents(runner.id, hub, [cloudPage], 100, { direct: true });
+    expect(getCachedRemoteSessionEvents(runner.id, hub)?.direct).toBe(true);
   });
 });

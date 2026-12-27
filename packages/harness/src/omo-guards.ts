@@ -246,9 +246,9 @@ export function verifyClaimReceipt(
 
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
-    // A codemode batch can fail after an earlier write has committed.
+    // Both failed codemode batches and paused writable subagents can commit edits before stopping.
     const hasDiffMutation = entry.diffStat !== undefined && entry.kind === 'tool_result';
-    if (entry.toolStatus === 'blocked' || (entry.toolStatus === 'failed' && !hasDiffMutation)) {
+    if ((entry.toolStatus === 'blocked' || entry.toolStatus === 'failed') && !hasDiffMutation) {
       continue;
     }
     const isEditTool =

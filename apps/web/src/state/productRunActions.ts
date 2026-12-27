@@ -8,6 +8,7 @@ import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { firstPromptTitle } from '../lib/codexTranscript';
 import { formatQuotedPrompt, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
 import { readPromptSuggestionText, type NativePromptSuggestion } from '../lib/promptSuggestion';
+import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
@@ -43,7 +44,7 @@ import {
 import {
   findNativeApprovalById, markNativeApprovalFailed, markNativeApprovalSubmitting, nativeApprovalKey,
   removeNativeApprovalById, removeNativeApprovalByRun, removeNativeApprovalBySession,
-  replaceRunPendingApproval, toPendingRuntimeApproval,
+  replaceRunPendingApproval, stampApprovalSnapshotFence, toPendingRuntimeApproval,
   type ApprovalSnapshotTracker, type NativeApprovalMap,
 } from './nativeApprovalStore';
 import {
@@ -53,6 +54,7 @@ import {
   useProductRunBranchActions,
   type SendPromptOptions,
 } from './productRunBranchActions';
+import { captureGatewayScopeGuard } from './productGatewaySwitch';
 
 export { tagCompiledPromptPreview };
 export type { SendPromptOptions };
@@ -107,6 +109,7 @@ export interface ProductRunActionsDeps {
   manualAbortedRef: MutableRefObject<boolean>;
   startingRunRef: MutableRefObject<boolean>;
   runEpochRef: MutableRefObject<number>;
+  gatewayScopeSeqRef?: MutableRefObject<number>;
   activeRunSettledRef: MutableRefObject<Promise<void> | null>;
   deletedSessionIdsRef: MutableRefObject<Set<string>>;
   sendPromptRef: MutableRefObject<
@@ -125,7 +128,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     setSessions, setStreamingRun, setLastRunAborted, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, onOpenModelSettings, refreshAgentHub,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
-    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, activeRunSettledRef,
+    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
     deletedSessionIdsRef, sendPromptRef, commandsRef,
   } = deps;
 
@@ -155,13 +158,20 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     setPendingApprovals((prev) => replaceRunPendingApproval(prev, approval.runId, approval));
   }, [setPendingApprovals]);
 
+  // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.
+  const fallbackApprovalSnapshotRef = useRef<ApprovalSnapshotTracker>({ issued: 0, settled: new Map() });
+  const approvalSnapshotRef = deps.approvalSnapshotRef ?? fallbackApprovalSnapshotRef;
+  const fallbackSubmittingApprovalIdsRef = useRef<Set<string>>(new Set());
+  const submittingApprovalIdsRef = deps.submittingApprovalIdsRef ?? fallbackSubmittingApprovalIdsRef;
+
   const createStreamEventProcessor = useCallback(
     (ctx: StreamEventProcessorContext) =>
       createRunStreamEventProcessor(
         {
           activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
           deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
-          setCheckpoints, setCompiledPrompt, setPendingApprovals, pushToast, onOpenModelSettings,
+          setCheckpoints, setCompiledPrompt, setPendingApprovals, approvalSnapshotRef, pushToast, onOpenModelSettings,
+          resolveModelPrice: (modelId) => resolveModelPriceFromCatalog(models, modelId),
           onSteerApplied: (sid, runId, ids) => {
             for (const item of queuedBySessionRef.current[sid] ?? []) {
               if (item.steerRunId === runId && ids.includes(item.id)) removeQueuedPrompt(item.id);
@@ -170,14 +180,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         },
         ctx,
       ),
-    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
+    [activeSessionIdRef, approvalSnapshotRef, deletedSessionIdsRef, manualAbortedRef, models, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
   );
-
-  // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.
-  const fallbackApprovalSnapshotRef = useRef<ApprovalSnapshotTracker>({ issued: 0, settled: new Map() });
-  const approvalSnapshotRef = deps.approvalSnapshotRef ?? fallbackApprovalSnapshotRef;
-  const fallbackSubmittingApprovalIdsRef = useRef<Set<string>>(new Set());
-  const submittingApprovalIdsRef = deps.submittingApprovalIdsRef ?? fallbackSubmittingApprovalIdsRef;
 
   const promoting = useRef<Promise<boolean> | null>(null);
   const dequeueAndSendNext = useCallback(async (sid: string, paused: boolean, myEpoch: number) => {
@@ -425,8 +429,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef,
-          signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          connectionMode,
+          resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
+          sessionId: sid, runIds: [processor.getState().effectiveRunId, runId],
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
+          pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
         onEvent: event => {
           if (myEpoch !== runEpochRef.current) return;
@@ -504,6 +512,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const live = activeRuns.find((r) => r.sessionId === cleanId && !r.finished);
     if (!live) {
       clearSessionApproval(cleanId);
+      if (promoting.current) await promoting.current;
+      if (
+        runEpochRef.current !== entryEpoch
+        || deletedSessionIdsRef.current.has(cleanId)
+        || streamingRunRef.current?.sessionId === cleanId
+      ) return false;
       if (queuedBySessionRef.current[cleanId]?.some(item => item.steerRunId && !item.paused)) {
         const { queues } = settleSessionQueue(queuedBySessionRef.current, cleanId, true);
         queuedBySessionRef.current = queues;
@@ -578,8 +592,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: curSession?.modelId || selectedModelId,
         signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, sessionId: cleanId, myEpoch, runEpochRef, deletedSessionIdsRef,
-          signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId],
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
+          pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
         onEvent: (ev) => {
           if (!sawTerminal && ev.type === 'run_done' && ev.turnsExecuted > 0 && myEpoch === runEpochRef.current) {
@@ -660,12 +676,13 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const work = (async (): Promise<boolean> => {
       const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id);
       if (epoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sid)) return false;
-      if (ok !== false || !queuedBySessionRef.current[sid]?.includes(pending)) {
+      const matchesPending = (entry: QueuedFollowUpItem) => entry.id === pending.id && entry.steerRunId === cur.runId;
+      if (ok !== false || !queuedBySessionRef.current[sid]?.some(matchesPending)) {
         opts?.onAccepted?.();
         return true;
       }
       // An explicit rejection can fall back to the normal queue.
-      const restored = queuedBySessionRef.current[sid]!.map(entry => entry === pending ? item : entry);
+      const restored = queuedBySessionRef.current[sid]!.map(entry => matchesPending(entry) ? item : entry);
       queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: restored };
       setQueuedBySession(queuedBySessionRef.current);
       if (!queuedId) opts?.onAccepted?.();
@@ -685,8 +702,22 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const settling = activeRunSettledRef.current;
     manualAbortedRef.current = true;
     setLastRunAborted(true);
-    if (cur) clearRunApproval([cur.runId], cur.sessionId);
-    else if (activeSessionIdRef.current) clearSessionApproval(activeSessionIdRef.current);
+    const abortSessionId = cur ? cur.sessionId : activeSessionIdRef.current;
+    const abortRunIds = cur ? [cur.runId] : [];
+    if (abortRunIds.length > 0 || abortSessionId) {
+      const tracker = approvalSnapshotRef.current;
+      const fenceId = stampApprovalSnapshotFence(tracker, { sessionId: abortSessionId });
+      setPendingApprovals((prev) => {
+        const matchedKeys = Object.entries(prev)
+          .filter(([key, item]) =>
+            (abortRunIds.length > 0 && abortRunIds.includes(item.runId)) ||
+            (Boolean(abortSessionId) && (key === abortSessionId || item.sessionId === abortSessionId)),
+          )
+          .map(([key]) => key);
+        if (matchedKeys.length > 0) stampApprovalSnapshotFence(tracker, { keys: matchedKeys }, fenceId);
+        return removeNativeApprovalByRun(prev, abortRunIds, abortSessionId);
+      });
+    }
     runAbortRef.current?.abort();
     if (cur) {
       const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
@@ -695,14 +726,14 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       pushToast(confirmed ? m.toastGenerationStopped : m.toastGenerationStopUnconfirmed);
     }
     await settling;
-  }, [activeRunSettledRef, activeSessionIdRef, clearRunApproval, clearSessionApproval, connectionMode, manualAbortedRef, pushToast, runAbortRef, setLastRunAborted, streamingRunRef]);
+  }, [activeRunSettledRef, activeSessionIdRef, approvalSnapshotRef, connectionMode, manualAbortedRef, pushToast, runAbortRef, setLastRunAborted, setPendingApprovals, streamingRunRef]);
 
   const resolvePendingApproval = useCallback(async (approved: boolean, allowInSession = false, targetApprovalId?: string) => {
     const cur = findNativeApprovalById(pendingApprovals, targetApprovalId, pendingApproval);
     if (!cur || cur.submitting) return;
     const key = nativeApprovalKey(cur);
     if (!key || submittingApprovalIdsRef.current.has(key)) return;
-    const entryEpoch = runEpochRef.current;
+    const gatewayScope = captureGatewayScopeGuard(gatewayScopeSeqRef);
     submittingApprovalIdsRef.current.add(key);
     const submitting = !approved ? 'decline' : allowInSession ? 'session' : 'allow';
     setPendingApprovals((prev) => markNativeApprovalSubmitting(prev, key, submitting));
@@ -713,14 +744,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         allowInSession,
         { sessionId: cur.sessionId, runId: cur.runId },
       ).catch(() => ({ ok: false, status: 0 }));
-      if (runEpochRef.current !== entryEpoch) return;
-      const clear = res.ok || res.status === 404 || res.status === 409;
-      if (clear) approvalSnapshotRef.current.settled.set(key, ++approvalSnapshotRef.current.issued);
+      if (!gatewayScope.isCurrent()) return;
+      const sessionDeleted = Boolean(cur.sessionId && deletedSessionIdsRef.current.has(cur.sessionId));
+      const clear = sessionDeleted || res.ok || res.status === 404 || res.status === 409;
+      if (clear) stampApprovalSnapshotFence(approvalSnapshotRef.current, { keys: [key] });
       setPendingApprovals((prev) => (clear ? removeNativeApprovalById(prev, key) : markNativeApprovalFailed(prev, key)));
     } finally {
-      if (runEpochRef.current === entryEpoch) submittingApprovalIdsRef.current.delete(key);
+      if (gatewayScope.isCurrent()) submittingApprovalIdsRef.current.delete(key);
     }
-  }, [approvalSnapshotRef, pendingApproval, pendingApprovals, runEpochRef, setPendingApprovals, submittingApprovalIdsRef]);
+  }, [approvalSnapshotRef, deletedSessionIdsRef, gatewayScopeSeqRef, pendingApproval, pendingApprovals, setPendingApprovals, submittingApprovalIdsRef]);
 
   const { regenerateFromEntry, editUserEntryAndRerun, retryLastTurn } = useProductRunBranchActions({
     connectionMode,

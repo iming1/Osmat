@@ -2,13 +2,17 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OsmatRemoteComposer } from '../src/components/OsmatRemoteComposer';
-import { canFinishDictation, visibilityDictationAction } from '../src/components/ComposerToolbar';
+import { AgentHubComposer } from '../src/components/AgentHubComposer';
+import { canFinishDictation, useComposerVoice, visibilityDictationAction } from '../src/components/ComposerToolbar';
 import { I18nProvider, MESSAGES } from '../src/i18n/messages';
+import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import type { OsmatProductStore } from '../src/types/product';
 import { dictationLanguage, insertDictation, startDictation } from '../src/utils/dictation';
+import { createImeCompositionGuard } from '../src/utils/useImeCompositionGuard';
 
 let mockedVoiceActive: boolean | null = null;
 const observedVoiceScopes: Array<string | null> = [];
+const observedVoiceOnInserts: Array<((value: string, cursor: number) => void) | undefined> = [];
 
 vi.mock('../src/components/ComposerToolbar', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/components/ComposerToolbar')>();
@@ -16,6 +20,7 @@ vi.mock('../src/components/ComposerToolbar', async (importOriginal) => {
     ...actual,
     useComposerVoice: (...args: Parameters<typeof actual.useComposerVoice>) => {
       observedVoiceScopes.push(args[0]);
+      observedVoiceOnInserts.push(args[6]);
       if (mockedVoiceActive === null) return actual.useComposerVoice(...args);
       return {
         active: mockedVoiceActive,
@@ -460,5 +465,165 @@ describe('composer dictation', () => {
     expect(MESSAGES.zh.dictation.denied).not.toContain('系统语音识别');
     expect(MESSAGES.en.dictation.denied.toLowerCase()).toContain('microphone');
     expect(MESSAGES.en.dictation.denied.toLowerCase()).not.toContain('speech recognition');
+  });
+
+  it('rescues non-empty preview once when Tauri osmat_finish_dictation rejects and ignores late events and timer expiry', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn((cmd: string) =>
+      cmd === 'osmat_finish_dictation'
+        ? Promise.reject(new Error('ipc-finish-failed'))
+        : Promise.resolve(undefined),
+    );
+    const host = Object.assign(new EventTarget(), { __TAURI_INTERNALS__: { invoke } });
+    vi.stubGlobal('window', host);
+    const notify = vi.fn();
+    const session = startDictation('zh-CN', notify);
+    const { id } = invoke.mock.calls[0]![1] as { id: string };
+    host.dispatchEvent(new CustomEvent('osmat-dictation', {
+      detail: { id, phase: 'partial', text: '请帮我检查这段代码的边界条件' },
+    }));
+    session.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notify.mock.calls.flat()).toEqual([
+      { id, phase: 'partial', text: '请帮我检查这段代码的边界条件' },
+      { phase: 'final', text: '请帮我检查这段代码的边界条件' },
+    ]);
+    await vi.advanceTimersByTimeAsync(7000);
+    host.dispatchEvent(new CustomEvent('osmat-dictation', {
+      detail: { id, phase: 'final', text: '迟到覆盖' },
+    }));
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('emits normalized error once on Tauri stop rejection with empty preview and stays silent on cancel or closed session', async () => {
+    vi.useFakeTimers();
+    const host = Object.assign(new EventTarget(), { __TAURI_INTERNALS__: { invoke: vi.fn() } });
+    vi.stubGlobal('window', host);
+
+    for (const [rejection, expected] of [
+      [new Error('ipc-finish-failed'), 'ipc-finish-failed'],
+      [new Error(''), 'failed'],
+      ['', 'failed'],
+    ] as const) {
+      host.__TAURI_INTERNALS__.invoke = vi.fn((cmd: string) =>
+        cmd === 'osmat_finish_dictation' ? Promise.reject(rejection) : Promise.resolve(undefined),
+      );
+      const notify = vi.fn();
+      const session = startDictation('zh-CN', notify);
+      session.stop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(notify).toHaveBeenCalledExactlyOnceWith({ phase: 'error', text: expected });
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(notify).toHaveBeenCalledTimes(1);
+    }
+
+    // Cancel rejection must remain completely silent
+    host.__TAURI_INTERNALS__.invoke = vi.fn((cmd: string) =>
+      cmd === 'osmat_finish_dictation' ? Promise.reject(new Error('cancel-failed')) : Promise.resolve(undefined),
+    );
+    const cancelNotify = vi.fn();
+    const cancelSession = startDictation('zh-CN', cancelNotify);
+    cancelSession.cancel();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancelNotify).not.toHaveBeenCalled();
+
+    // Late rejection after final event already closed session must not emit a duplicate event
+    let rejectFinish!: (reason: unknown) => void;
+    host.__TAURI_INTERNALS__.invoke = vi.fn((cmd: string) =>
+      cmd === 'osmat_finish_dictation'
+        ? new Promise((_resolve, reject) => { rejectFinish = reject; })
+        : Promise.resolve(undefined),
+    );
+    const closedNotify = vi.fn();
+    const closedSession = startDictation('zh-CN', closedNotify);
+    const { id } = host.__TAURI_INTERNALS__.invoke.mock.calls[0]![1] as { id: string };
+    closedSession.stop();
+    host.dispatchEvent(new CustomEvent('osmat-dictation', { detail: { id, phase: 'final', text: '已完成' } }));
+    rejectFinish(new Error('late-ipc-error'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closedNotify).toHaveBeenCalledExactlyOnceWith({ id, phase: 'final', text: '已完成' });
+  });
+
+  it('resets imeGuard on start and final insertion and routes value and cursor through onInsert with onChange fallback', () => {
+    const recognizer = new TestRecognizer();
+    vi.stubGlobal('window', {
+      webkitSpeechRecognition: function () { return recognizer; },
+      matchMedia: () => ({ matches: false }),
+    });
+    vi.stubGlobal('navigator', { languages: ['zh-CN'] });
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { cb(); return 1; });
+
+    const field = { value: 'hello world', selectionStart: 6, selectionEnd: 11, focus: vi.fn(), setSelectionRange: vi.fn() } as unknown as HTMLTextAreaElement;
+    const textareaRef = { current: field };
+    const imeGuard = createImeCompositionGuard();
+    const onChange = vi.fn();
+    const onInsert = vi.fn();
+    let controls: ReturnType<typeof useComposerVoice>['controls'] | null = null;
+
+    function VoiceHostComponent({ withInsert }: { withInsert: boolean }) {
+      const voice = useComposerVoice('scope:1', textareaRef, 'zh', onChange, vi.fn(), imeGuard, withInsert ? onInsert : undefined);
+      controls = voice.controls;
+      return null;
+    }
+
+    renderToStaticMarkup(createElement(VoiceHostComponent, { withInsert: true }));
+    imeGuard.onCompositionStart();
+    expect(imeGuard.isComposing()).toBe(true);
+    (controls as unknown as { props: { onClick: () => void } }).props.onClick();
+    expect(imeGuard.isComposing()).toBe(false);
+
+    imeGuard.onCompositionStart();
+    expect(imeGuard.isComposing()).toBe(true);
+    recognizer.result('Osmat', true);
+    expect(imeGuard.isComposing()).toBe(false);
+    expect(onInsert).toHaveBeenCalledExactlyOnceWith('hello Osmat', 11);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Omitting onInsert falls back to onChange(value)
+    renderToStaticMarkup(createElement(VoiceHostComponent, { withInsert: false }));
+    (controls as unknown as { props: { onClick: () => void } }).props.onClick();
+    recognizer.result('fallback', true);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('hello fallback');
+
+    // Both AgentHubComposer and OsmatRemoteComposer wire onInsert into useComposerVoice
+    observedVoiceOnInserts.length = 0;
+    const onPromptDraftChange = vi.fn();
+    const session: RemoteSessionInfo = {
+      hubSessionId: 'hub_voice', runnerId: 'dev_1', title: 'Voice', agent: 'codex',
+      workspacePath: 'ws-1', executionState: 'idle', controlConnected: true,
+      hostGeneration: 'gen-1', online: true,
+    };
+    renderToStaticMarkup(createElement(AgentHubComposer, {
+      session, runnerLabel: 'pc', isMobile: false, isEn: false,
+      isRemoteRunning: false, cmdBusy: false, browserOnline: true,
+      promptDraft: '', queuedPrompt: '', attachments: [],
+      setAttachments: vi.fn(), onPromptDraftChange,
+      onSubmitPrompt: vi.fn(async () => {}), onInterrupt: vi.fn(), onFlushQueuedNow: vi.fn(),
+      onEditQueued: vi.fn(), onCancelQueued: vi.fn(),
+    }));
+    const ahOnInsert = observedVoiceOnInserts.at(-1);
+    expect(ahOnInsert).toBeTypeOf('function');
+    ahOnInsert!('/review', 7);
+    expect(onPromptDraftChange).toHaveBeenCalledWith('/review');
+
+    const setComposerText = vi.fn();
+    const mockStore = {
+      activeSession: null, streamingRun: null, sessions: [],
+      models: [{ id: 'openai/codex-fast', displayName: 'Codex Fast', provider: 'openai' }],
+      agents: [{ id: 'osmat', label: 'Osmat', kind: 'builtin', available: true, launchable: true }],
+      workspaces: [], selectedModelId: 'openai/codex-fast', selectedAgentId: 'osmat',
+      selectedWorkspacePath: '', strengthProfile: 'auto', harnessMode: 'auto', effortLevel: 'medium',
+      connectionMode: 'server-hub', hostCapabilities: { platform: 'windows', workspaceRoot: '' },
+      quotes: [], attachedImages: [], queuedPrompt: '', queuedPrompts: [], pendingApproval: null,
+      skills: [], settings: { defaultModelId: 'openai/codex-fast' },
+      setComposerText, clearQuotes: vi.fn(), pushToast: vi.fn(), sendPrompt: vi.fn(async () => {}),
+    } as unknown as OsmatProductStore;
+    renderToStaticMarkup(createElement(I18nProvider, { locale: 'zh', setLocale: () => {} }, createElement(OsmatRemoteComposer, {
+      store: mockStore, isMobile: false, stageVisible: true,
+    })));
+    const orcOnInsert = observedVoiceOnInserts.at(-1);
+    expect(orcOnInsert).toBeTypeOf('function');
+    orcOnInsert!('@src/', 5);
+    expect(setComposerText).toHaveBeenCalledWith('@src/');
   });
 });

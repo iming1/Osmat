@@ -14,8 +14,12 @@ import {
 } from './MarkdownExtras';
 import { extractDisplayMathBody, extractInlineMathBody, INLINE_MATH_TOKEN_SOURCE } from './MarkdownMath';
 
+const BARE_URL_CJK_STOP =
+  '\\u3001\\u3002\\u3008-\\u3011\\u3014-\\u301b\\u301d-\\u301f' +
+  '\\uff01\\uff02\\uff07-\\uff09\\uff0c\\uff0e\\uff1a-\\uff1c\\uff1e\\uff1f\\uff3b\\uff3d\\uff5b\\uff5d\\uff5f-\\uff64' +
+  '\\u2014\\u2018-\\u201f\\u2026';
 const MD_IMAGE_TOKEN_SOURCE = '!\\[([^\\]\\n]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
-const MD_LINK_TOKEN_SOURCE = '\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|(?:\\/?[a-zA-Z]:[\\\\/][^()\\n]+)|(?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
+const MD_LINK_TOKEN_SOURCE = '\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|(?:\\/?[a-zA-Z]:[\\\\/](?:[^()\\n]|\\([^()\\n]*\\))+)|(?:\\/(?!\\/|\\\\|\\s)(?:[^()/\\n]|\\([^()/\\n]*\\))+\\/(?:[^()\\n]|\\([^()\\n]*\\))+)|(?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
 
 function inlineSpanAtom(delimiter: string) {
   return '(?:`[^`\\n]+`|`(?![^`\\n]+`)|\\\\.|[^`\\\\\\n' + delimiter + '])';
@@ -44,7 +48,7 @@ const INLINE_TOKEN_SOURCE = [
   '<((?:https?:\\/\\/|mailto:)[^\\s<>]+)>',
   `(?<!\\*)\\*(?!\\s)${INLINE_SPAN_ATOM}+?(?<!\\s)\\*(?!\\*)`,
   `(?<![A-Za-z0-9_])_(?!\\s)${INLINE_UNDERSCORE_ATOM}+?(?<!\\s)_(?![A-Za-z0-9_])`,
-  '\\bhttps?:\\/\\/[^\\s<>()]+(?:\\([^\\s<>()]*\\)|[^\\s<>().,!?;:\'"\\]}])',
+  `\\bhttps?:\\/\\/[^\\s<>()${BARE_URL_CJK_STOP}]+(?:\\([^\\s<>()${BARE_URL_CJK_STOP}]*\\)|[^\\s<>().,!?;:'"\\]}${BARE_URL_CJK_STOP}])`,
 ].join('|');
 
 const INLINE_TOKEN_POOL: readonly RegExp[] = [
@@ -139,7 +143,9 @@ export function scanInlineMarkdown(
       emit('mark', raw.slice(2, -2));
     } else if (raw.startsWith('[') && match[9] && match[10]) {
       const label = match[9];
-      const href = match[10].replace(/^<(.+)>$/, '$1');
+      const href = match[10].startsWith('<') && match[10].endsWith('>')
+        ? match[10].slice(1, -1).trim()
+        : match[10];
       emit('link', label, href);
     } else if (match[11]) {
       const href = match[11];

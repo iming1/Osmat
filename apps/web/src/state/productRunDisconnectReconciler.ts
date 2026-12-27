@@ -50,6 +50,60 @@ export interface ReconcileDetachedRunResult {
   stillActive?: ActiveRunDescriptor;
 }
 
+export interface ResyncSessionSnapshotOnReplayGapParams {
+  connectionMode: ConnectionRuntimeMode;
+  baseUrl?: string;
+  resolveBaseUrl?: () => string;
+  sessionId: string;
+  runIds?: readonly string[];
+  myEpoch: number;
+  runEpochRef: MutableRefObject<number>;
+  deletedSessionIdsRef: MutableRefObject<Set<string>>;
+  signal: AbortSignal;
+  setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  pausePendingDelta: () => void;
+  resyncFromSnapshot: (canonical: PersistentChatSession) => void;
+  approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotFence>;
+  upsertApproval?: (approval: PendingRuntimeApproval) => void;
+  clearRunApproval?: (runIds: string[], sessionId?: string) => void;
+}
+
+function findMatchingActiveRun(
+  runs: readonly ActiveRunDescriptor[],
+  sessionId: string,
+  runIds: readonly string[],
+): ActiveRunDescriptor | undefined {
+  const idSet = new Set(runIds.filter(Boolean));
+  return runs.find((r) => idSet.has(r.runId) && !r.finished)
+    ?? runs.find((r) => r.sessionId === sessionId && !r.finished);
+}
+
+function applyActiveRunApprovalSnapshot(params: {
+  sessionId: string;
+  runIds: readonly string[];
+  activeRun?: ActiveRunDescriptor;
+  probeSnapshotId: number;
+  snapshots?: ApprovalSnapshotFence;
+  upsertApproval?: (approval: PendingRuntimeApproval) => void;
+  clearRunApproval?: (runIds: string[], sessionId?: string) => void;
+}): void {
+  const { sessionId, runIds, activeRun, probeSnapshotId, snapshots, upsertApproval, clearRunApproval } = params;
+  if (snapshots && probeSnapshotId < (snapshots.settled.get(sessionId) ?? 0)) return;
+  if (activeRun?.pendingApproval) {
+    const nextApproval = toPendingRuntimeApproval(activeRun.runId, sessionId, activeRun.pendingApproval);
+    const approvalKey = nativeApprovalKey(nextApproval);
+    const settledByKey = approvalKey ? (snapshots?.settled.get(approvalKey) ?? 0) : 0;
+    if (!snapshots || probeSnapshotId >= settledByKey) {
+      snapshots?.settled.set(sessionId, probeSnapshotId);
+      if (approvalKey) snapshots?.settled.set(approvalKey, probeSnapshotId);
+      upsertApproval?.(nextApproval);
+    }
+    return;
+  }
+  snapshots?.settled.set(sessionId, probeSnapshotId);
+  clearRunApproval?.(activeRun ? [...runIds, activeRun.runId] : [...runIds], sessionId);
+}
+
 export async function reconcileDetachedRunDisconnect(
   params: ReconcileDetachedRunParams,
 ): Promise<ReconcileDetachedRunResult> {
@@ -72,9 +126,7 @@ export async function reconcileDetachedRunDisconnect(
     try {
       const targetBase = baseUrl ?? resolveBaseUrl?.() ?? '';
       const runs = await fetchActiveProductRuns(targetBase, sessionId, true);
-      const idSet = new Set(runIds.filter(Boolean));
-      stillActive = runs.find((r) => idSet.has(r.runId) && !r.finished)
-        ?? runs.find((r) => r.sessionId === sessionId && !r.finished);
+      stillActive = findMatchingActiveRun(runs, sessionId, runIds);
     } catch {
       probeFailed = true;
     }
@@ -87,7 +139,7 @@ export async function reconcileDetachedRunDisconnect(
   if (keepActiveState) {
     processor.cancelPendingDelta();
   } else {
-    if (streamError != null && !abortedAfterProbe && myEpoch === runEpochRef.current) {
+    if (streamError != null && !sawTerminal && !abortedAfterProbe && myEpoch === runEpochRef.current) {
       const msg = streamError instanceof Error ? streamError.message : String(streamError);
       const interrupted = getActiveStoreMessages().toastConnectionInterrupted(msg);
       pushToast(interrupted);
@@ -103,20 +155,10 @@ export async function reconcileDetachedRunDisconnect(
     setStreamingDeltaSnapshot(null);
     setStreamingRun(null);
     if (keepActiveState) {
-      if (stillActive && (!snapshots || probeSnapshotId >= (snapshots.settled.get(sessionId) ?? 0))) {
-        if (stillActive.pendingApproval) {
-          const nextApproval = toPendingRuntimeApproval(stillActive.runId, sessionId, stillActive.pendingApproval);
-          const approvalKey = nativeApprovalKey(nextApproval);
-          const settledByKey = approvalKey ? (snapshots?.settled.get(approvalKey) ?? 0) : 0;
-          if (!snapshots || probeSnapshotId >= settledByKey) {
-            snapshots?.settled.set(sessionId, probeSnapshotId);
-            if (approvalKey) snapshots?.settled.set(approvalKey, probeSnapshotId);
-            upsertApproval(nextApproval);
-          }
-        } else {
-          snapshots?.settled.set(sessionId, probeSnapshotId);
-          clearRunApproval([...runIds, stillActive.runId], sessionId);
-        }
+      if (stillActive) {
+        applyActiveRunApprovalSnapshot({
+          sessionId, runIds, activeRun: stillActive, probeSnapshotId, snapshots, upsertApproval, clearRunApproval,
+        });
       }
       pushToast(getActiveStoreMessages().toastDisconnectedBackgroundRunning);
     } else {
@@ -127,32 +169,44 @@ export async function reconcileDetachedRunDisconnect(
   return { keepActiveState, abortedAfterProbe, stillActive };
 }
 
-export async function resyncSessionSnapshotOnReplayGap(params: {
-  connectionMode: ConnectionRuntimeMode;
-  sessionId: string;
-  myEpoch: number;
-  runEpochRef: MutableRefObject<number>;
-  deletedSessionIdsRef: MutableRefObject<Set<string>>;
-  signal: AbortSignal;
-  setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
-  pausePendingDelta: () => void;
-  resyncFromSnapshot: (canonical: PersistentChatSession) => void;
-}): Promise<void> {
+export async function resyncSessionSnapshotOnReplayGap(
+  params: ResyncSessionSnapshotOnReplayGapParams,
+): Promise<void> {
   const {
-    connectionMode, sessionId, myEpoch, runEpochRef,
+    connectionMode, baseUrl, resolveBaseUrl, sessionId, runIds = [], myEpoch, runEpochRef,
     deletedSessionIdsRef, signal, setSessions, pausePendingDelta, resyncFromSnapshot,
+    approvalSnapshotRef, upsertApproval, clearRunApproval,
   } = params;
-  if (myEpoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sessionId) || signal.aborted) return;
+  const isStale = () =>
+    myEpoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sessionId) || signal.aborted;
+  if (isStale()) return;
   pausePendingDelta();
   const canonical = await fetchProductSession(sessionId, signal);
-  if (myEpoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sessionId) || signal.aborted) return;
-  if (canonical && canonical.entries.length > 0) {
-    resyncFromSnapshot(canonical);
-    if (connectionMode === 'android-standalone') syncAndroidSessionOverlay(canonical);
-    setSessions((prev) => sortSessionsList(
-      prev.some((s) => s.sessionId === sessionId)
-        ? prev.map((s) => (s.sessionId === sessionId ? canonical : s))
-        : [canonical, ...prev],
-    ));
+  if (isStale()) return;
+  if (!canonical || canonical.entries.length === 0) {
+    throw new Error('Replay-gap snapshot resync failed: canonical session snapshot unavailable');
+  }
+  resyncFromSnapshot(canonical);
+  if (connectionMode === 'android-standalone') syncAndroidSessionOverlay(canonical);
+  setSessions((prev) => sortSessionsList(
+    prev.some((s) => s.sessionId === sessionId)
+      ? prev.map((s) => (s.sessionId === sessionId ? canonical : s))
+      : [canonical, ...prev],
+  ));
+
+  const isRemoteMode = connectionMode === 'server-hub' || connectionMode === 'android-standalone';
+  if (!isRemoteMode || (!upsertApproval && !clearRunApproval)) return;
+  const snapshots = approvalSnapshotRef?.current;
+  const probeSnapshotId = snapshots ? ++snapshots.issued : 0;
+  try {
+    const targetBase = baseUrl ?? resolveBaseUrl?.() ?? '';
+    const runs = await fetchActiveProductRuns(targetBase, sessionId, true);
+    if (isStale()) return;
+    const activeRun = findMatchingActiveRun(runs, sessionId, runIds);
+    applyActiveRunApprovalSnapshot({
+      sessionId, runIds, activeRun, probeSnapshotId, snapshots, upsertApproval, clearRunApproval,
+    });
+  } catch {
+    // Non-fatal: hydrated snapshot is already committed; disconnect/wake reconciliation can retry approvals.
   }
 }

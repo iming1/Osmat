@@ -12,7 +12,7 @@ import type { RemoteControlSessionPlan } from './cross-device-bridge.js';
 import { parseReadSessionCursor, validateAndEnrichReadSessionPage } from './cross-device-session-helpers.js';
 import type { LocalOsmatRunnerDirectClient } from './local-runner-direct.js';
 import { canonicalWorkspacePathKey, REMOTE_WORKSPACE_ID_RE } from './local-runner-merge.js';
-import { isSyntheticLocalRunnerId } from './local-runner-protocol.js';
+import { isSyntheticLocalRunnerId, normalizeCommandReceiptResponse } from './local-runner-protocol.js';
 
 export interface CrossDeviceToolResult {
   ok: boolean;
@@ -37,8 +37,14 @@ export function asObject(val: unknown): Record<string, unknown> | null {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
 }
 
+const FALLBACK_CURSOR_TIMEOUT_MS = 3_000;
+
 export function isIndeterminateCommandStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429 || status === 499;
+}
+
+function parseValidCursor(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function isEphemeralRemoteWorkspace(wsId: string, label?: string): boolean {
@@ -221,6 +227,7 @@ async function submitRunnerCommand(params: {
   };
   const localSession = localCursor !== undefined ? { ...session, cursor: localCursor } : session;
 
+  let fellBackFromLocal = false;
   if (localRunnerDirect) {
     const direct = await localRunnerDirect.executeCommandDirect(runnerId, payload, signal);
     if (direct.handled) {
@@ -265,7 +272,49 @@ async function submitRunnerCommand(params: {
       }
       return { ok: true, data: { ...localSession, status: 'accepted', accepted: true, local: true } };
     }
+    fellBackFromLocal = true;
   }
+
+  const targetsExistingSession = command.action !== 'connect' || command.mode !== 'create';
+  const needsFallbackCursorHydration =
+    fellBackFromLocal && cursor === 0 && (localCursor !== undefined || targetsExistingSession);
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      code: 'CLIENT_ABORTED',
+      status: 499,
+      message: 'Client disconnected.',
+    };
+  }
+
+  let resolvedCloudCursor = cursor;
+  if (needsFallbackCursorHydration) {
+    try {
+      const sessionsProxy = await agentHubClient.proxyJson('GET', '/v3/remote/sessions', undefined, {
+        timeoutMs: FALLBACK_CURSOR_TIMEOUT_MS,
+        maxRetries: 0,
+        ...(signal ? { signal } : {}),
+      });
+      if (sessionsProxy.ok) {
+        const cloudCursor = parseValidCursor(sessionsProxy.body.cursor);
+        if (cloudCursor !== null) resolvedCloudCursor = cloudCursor;
+      }
+    } catch {
+      // Non-fatal: proceed to Cloud command dispatch with cursor 0 if watermark lookup fails.
+    }
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        code: 'CLIENT_ABORTED',
+        status: 499,
+        message: 'Client disconnected.',
+      };
+    }
+  }
+
+  const cloudSession =
+    resolvedCloudCursor === session.cursor ? session : { ...session, cursor: resolvedCloudCursor };
 
   const res = await agentHubClient.proxyJson(
     'POST',
@@ -286,23 +335,66 @@ async function submitRunnerCommand(params: {
       ok: false,
       code: 'COMMAND_OUTCOME_UNKNOWN',
       status: res.status,
-      data: { ...session, status: 'indeterminate' },
+      data: { ...cloudSession, status: 'indeterminate' },
       message: 'Use read_session with this commandId before retrying.',
     };
   }
-  const reportedStatus = typeof res.body.status === 'string' ? res.body.status.trim() : '';
-  const returnedCmdId = typeof res.body.client_cmd_id === 'string' ? res.body.client_cmd_id.trim() : '';
+  const normalized = normalizeCommandReceiptResponse(res.status, res.body, {
+    runnerId,
+    fallbackHubSessionId: hubSessionId,
+    fallbackCommandId: clientCmdId,
+  });
+  if (normalized.body.ok === false) {
+    if (normalized.body.indeterminate === true || normalized.body.error === 'indeterminate') {
+      return {
+        ok: false,
+        code: 'COMMAND_OUTCOME_UNKNOWN',
+        data: { ...session, status: 'indeterminate' },
+        message: 'Use read_session with this commandId before retrying.',
+      };
+    }
+    const normalizedReceipt = asObject(normalized.body.receipt);
+    const receiptStatus =
+      typeof normalizedReceipt?.status === 'string' && normalizedReceipt.status.trim()
+        ? normalizedReceipt.status.trim()
+        : 'rejected';
+    const code =
+      typeof normalized.body.error === 'string' && normalized.body.error.trim()
+        ? normalized.body.error.trim()
+        : 'command_rejected';
+    const message =
+      typeof normalized.body.message === 'string' && normalized.body.message.trim()
+        ? normalized.body.message.trim()
+        : 'Remote PC command rejected.';
+    return {
+      ok: false,
+      code,
+      status: normalized.status >= 400 ? normalized.status : 400,
+      data: { ...session, status: receiptStatus },
+      message,
+    };
+  }
+  const receipt = asObject(normalized.body.receipt) ?? normalized.body;
+  const reportedStatus = typeof receipt.status === 'string' ? receipt.status.trim() : '';
+  const returnedCmdId =
+    typeof receipt.client_cmd_id === 'string' && receipt.client_cmd_id.trim()
+      ? receipt.client_cmd_id.trim()
+      : typeof normalized.body.client_cmd_id === 'string'
+        ? normalized.body.client_cmd_id.trim()
+        : '';
   const validQueued = reportedStatus === 'queued' && returnedCmdId === clientCmdId;
-  const validAccepted = reportedStatus === 'accepted' && (!returnedCmdId || returnedCmdId === clientCmdId);
+  const validAccepted =
+    (reportedStatus === 'accepted' || reportedStatus === 'running' || reportedStatus === 'succeeded') &&
+    (!returnedCmdId || returnedCmdId === clientCmdId);
   if (!validQueued && !validAccepted) {
     return {
       ok: false,
       code: 'COMMAND_OUTCOME_UNKNOWN',
-      data: { ...session, status: 'indeterminate' },
+      data: { ...cloudSession, status: 'indeterminate' },
       message: 'Use read_session with this commandId before retrying.',
     };
   }
-  return { ok: true, data: { ...session, status: reportedStatus } };
+  return { ok: true, data: { ...cloudSession, status: reportedStatus } };
 }
 
 export async function executePcControlAction(params: {
@@ -475,7 +567,13 @@ export async function executePcControlAction(params: {
 
   if (action === 'remote_control_info') {
     const plan = await resolveRemoteControl(runnerId, signal);
-    return { ok: plan.ok, data: plan, message: plan.message };
+    return {
+      ok: plan.ok,
+      data: plan,
+      ...(plan.code ? { code: plan.code } : {}),
+      ...(typeof plan.status === 'number' ? { status: plan.status } : {}),
+      message: plan.message,
+    };
   }
 
   if (action === 'cancel_session' || action === 'interrupt') {

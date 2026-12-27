@@ -16,11 +16,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -392,5 +397,183 @@ class AndroidWireCancelRedactionGeminiParityTest {
         assertTrue(resValid.ok)
         assertEquals("end_turn", resValid.stopReason)
         assertEquals("hello", resValid.text)
+    }
+
+    @Test
+    fun sanitizeSchemaForGemini_preservesPropertyNamesNamedDefaultAdditionalPropertiesAndSchema() {
+        val rawSchema = buildJsonObject {
+            put("\$schema", "https://json-schema.org/draft/2020-12/schema")
+            put("type", "object")
+            put("additionalProperties", false)
+            put(
+                "properties",
+                buildJsonObject {
+                    put(
+                        "default",
+                        buildJsonObject {
+                            put("type", "string")
+                            put("default", "fallback_val")
+                            put("additionalProperties", false)
+                        },
+                    )
+                    put(
+                        "additionalProperties",
+                        buildJsonObject {
+                            put("type", "boolean")
+                            put("\$schema", "http://example.test/sub")
+                        },
+                    )
+                    put(
+                        "\$schema",
+                        buildJsonObject {
+                            put("type", "string")
+                        },
+                    )
+                    put(
+                        "nested",
+                        buildJsonObject {
+                            put("type", "object")
+                            put("additionalProperties", false)
+                            put(
+                                "properties",
+                                buildJsonObject {
+                                    put("default", buildJsonObject { put("type", "integer"); put("default", 1) })
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("default")); add(kotlinx.serialization.json.JsonPrimitive("additionalProperties")) })
+        }
+
+        val sanitized = PhoneWireGeminiAndPayloads.sanitizeSchemaForGemini(rawSchema).jsonObject
+        assertNull(sanitized["\$schema"])
+        assertNull(sanitized["additionalProperties"])
+        val props = sanitized["properties"]!!.jsonObject
+        assertNotNull("Parameter named 'default' must be preserved", props["default"])
+        assertNotNull("Parameter named 'additionalProperties' must be preserved", props["additionalProperties"])
+        assertNotNull("Parameter named '\$schema' must be preserved", props["\$schema"])
+        assertEquals("string", props["default"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertNull("Schema-level 'default' keyword inside property must be stripped", props["default"]!!.jsonObject["default"])
+        assertNull("Schema-level 'additionalProperties' inside property must be stripped", props["default"]!!.jsonObject["additionalProperties"])
+        assertNull("Schema-level '\$schema' inside property must be stripped", props["additionalProperties"]!!.jsonObject["\$schema"])
+
+        val nestedProps = props["nested"]!!.jsonObject["properties"]!!.jsonObject
+        assertNull(props["nested"]!!.jsonObject["additionalProperties"])
+        assertNotNull(nestedProps["default"])
+        assertNull(nestedProps["default"]!!.jsonObject["default"])
+    }
+
+    @Test
+    fun redactErrorText_masksExpandedSensitiveExtraHeadersEchoedPairsAndAuthSchemeTokens() {
+        val wire = PhoneDirectWireClient()
+        val extraHeaders = mapOf(
+            "Authorization" to "Bearer raw_bearer_secret_1234",
+            "Proxy-Authorization" to "Basic cHJveHk6c2VjcmV0OTk=",
+            "Cookie" to "session_id=cookie_val_98765",
+            "Set-Cookie" to "refresh=set_cookie_val_54321",
+            "x-api-key" to "anth_key_abcdef",
+            "x-goog-api-key" to "AIzaSyGeminiKey999",
+            "api-key" to "azure_key_112233",
+            "X-Custom-Token" to "custom_tok_778899",
+            "X-Gateway-Password" to "gw_pass_445566",
+            "X-Short-Key" to "12345",
+            "X-Request-Id" to "req-visible-123456",
+        )
+        val raw = listOf(
+            "leaked raw_bearer_secret_1234",
+            "and cHJveHk6c2VjcmV0OTk=",
+            "and session_id=cookie_val_98765",
+            "and refresh=set_cookie_val_54321",
+            "and anth_key_abcdef",
+            "and AIzaSyGeminiKey999",
+            "and azure_key_112233",
+            "and custom_tok_778899",
+            "and gw_pass_445566",
+            "echo x-api-key: echoed_inline_key",
+            "echo Proxy-Authorization: Basic ZWNob2VkX2Jhc2lj",
+            "echo Cookie: echoed_cookie_val",
+            "port=12345",
+            "req=req-visible-123456",
+        ).joinToString(" | ")
+
+        val redacted = wire.redactErrorText(raw, secretToRedact = null, extraHeaders = extraHeaders)
+        for (secret in listOf(
+            "raw_bearer_secret_1234",
+            "cHJveHk6c2VjcmV0OTk=",
+            "cookie_val_98765",
+            "set_cookie_val_54321",
+            "anth_key_abcdef",
+            "AIzaSyGeminiKey999",
+            "azure_key_112233",
+            "custom_tok_778899",
+            "gw_pass_445566",
+            "echoed_inline_key",
+            "ZWNob2VkX2Jhc2lj",
+            "echoed_cookie_val",
+        )) {
+            assertFalse("Expected '$secret' to be redacted in: $redacted", redacted.contains(secret))
+        }
+        assertTrue("Echoed Basic scheme prefix should remain visible with masked token", redacted.contains("Basic ***"))
+        assertTrue("Short sensitive header (< 6 chars) must not corrupt ordinary error text", redacted.contains("port=12345"))
+        assertTrue("Non-sensitive header value must remain intact", redacted.contains("req-visible-123456"))
+    }
+
+    @Test
+    fun redactErrorText_masksSingleMultiAndQuotedCookiesWhilePreservingDiagnostics() {
+        val wire = PhoneDirectWireClient()
+
+        // 1, 2, and 3 semicolon-separated items configured in extraHeaders and echoed in error text
+        val singleCookie = "sid=syn_cookie_one_111"
+        val twoCookies = "sid=syn_cookie_one_111; csrf=syn_cookie_two_222"
+        val threeCookies = "sid=syn_cookie_one_111; csrf=syn_cookie_two_222; pref=syn_cookie_three_333"
+        val allSyntheticTokens = listOf("syn_cookie_one_111", "syn_cookie_two_222", "syn_cookie_three_333")
+
+        for ((idx, cookieValue) in listOf(singleCookie, twoCookies, threeCookies).withIndex()) {
+            val raw = "HTTP 401 Unauthorized | Cookie: $cookieValue | upstream rejected request #${idx + 1}"
+            val redacted = wire.redactErrorText(
+                rawMessage = raw,
+                secretToRedact = null,
+                extraHeaders = mapOf("Cookie" to cookieValue),
+            )
+            for (token in allSyntheticTokens) {
+                assertFalse("Cookie token '$token' leaked for count=${idx + 1}: $redacted", redacted.contains(token))
+            }
+            assertTrue("Diagnostic prefix must remain intact: $redacted", redacted.contains("HTTP 401 Unauthorized"))
+            assertTrue("Diagnostic suffix must remain intact: $redacted", redacted.contains("upstream rejected request #${idx + 1}"))
+        }
+
+        // Quoted cookie items (including spaces and semicolons inside quotes) both with and without extraHeaders
+        val quotedCookie = """sid="syn_quoted_alpha_1"; csrf="syn quoted beta;2"; theme='syn_quoted_gamma_3'"""
+        val quotedRaw = "SSE failed (status=403): Cookie: $quotedCookie | request_id=diag-9988"
+        for (headers in listOf(mapOf("Cookie" to quotedCookie), emptyMap())) {
+            val redacted = wire.redactErrorText(quotedRaw, secretToRedact = null, extraHeaders = headers)
+            for (token in listOf("syn_quoted_alpha_1", "syn quoted beta;2", "syn_quoted_gamma_3")) {
+                assertFalse("Quoted cookie token '$token' leaked (headers=${headers.isNotEmpty()}): $redacted", redacted.contains(token))
+            }
+            assertTrue("Diagnostic prefix must remain intact: $redacted", redacted.contains("SSE failed (status=403):"))
+            assertTrue("Diagnostic suffix must remain intact: $redacted", redacted.contains("request_id=diag-9988"))
+        }
+
+        // Multi-item echoed Cookie header without extraHeaders, JSON-quoted Cookie header, and partial cookie echo
+        val echoedMulti = wire.redactErrorText(
+            rawMessage = """{"error":"session expired","Cookie":"a=syn_json_111; b=\"syn_json_222\"; c=syn_json_333","code":"AUTH_401"}""",
+            secretToRedact = null,
+        )
+        for (token in listOf("syn_json_111", "syn_json_222", "syn_json_333")) {
+            assertFalse("JSON Cookie token '$token' leaked: $echoedMulti", echoedMulti.contains(token))
+        }
+        assertTrue(echoedMulti.contains("\"error\":\"session expired\""))
+        assertTrue(echoedMulti.contains("\"code\":\"AUTH_401\""))
+
+        val partialEcho = wire.redactErrorText(
+            rawMessage = "Upstream rejected csrf=syn_cookie_two_222 and syn_cookie_three_333; retry later",
+            secretToRedact = null,
+            extraHeaders = mapOf("Cookie" to threeCookies),
+        )
+        assertFalse(partialEcho.contains("syn_cookie_two_222"))
+        assertFalse(partialEcho.contains("syn_cookie_three_333"))
+        assertTrue(partialEcho.contains("retry later"))
     }
 }

@@ -1,5 +1,7 @@
 package dev.tanner.osmat
 
+import android.content.ContextWrapper
+import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
 import dev.tanner.osmat.privilege.ShizukuBinderManager
 import dev.tanner.osmat.privilege.ShizukuController
 import dev.tanner.osmat.privilege.ShizukuStepExecutor
@@ -48,6 +50,8 @@ class ShizukuObserveFailClosedTest {
         xmlProvider: () -> ShizukuBinderManager.ShizukuXmlDumpResult,
         screenshotProvider: (Int) -> ByteArray = { byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0x03) },
         launchComponent: Pair<String, String> = "com.taobao.taobao" to "com.taobao.taobao/.TBMainActivity",
+        activeDisplayIdProvider: () -> Int? = { null },
+        onDisplaySize: (Int) -> Unit = {},
         onExec: (List<String>) -> ShizukuBinderManager.ShizukuExecResult,
     ): ShizukuStepExecutor.StepBackend = object : ShizukuStepExecutor.StepBackend {
         override fun refreshStatus() = ShizukuBinderManager.ShizukuStatusSnapshot(
@@ -61,7 +65,7 @@ class ShizukuObserveFailClosedTest {
             armed = controller.isArmed,
             armMode = controller.armMode,
             keyguardLocked = false,
-            virtualDisplayId = null,
+            virtualDisplayId = activeDisplayIdProvider(),
             lastError = null,
         )
 
@@ -70,7 +74,12 @@ class ShizukuObserveFailClosedTest {
         override suspend fun exec(argv: List<String>, timeoutMs: Long, idempotent: Boolean) = onExec(argv)
         override suspend fun setClipboardText(text: String) = true
         override fun resolveLaunchComponent(query: String) = launchComponent
-        override fun displaySize(displayId: Int) = 1080 to 2400
+        override fun displaySize(displayId: Int): Pair<Int, Int> {
+            onDisplaySize(displayId)
+            return 1080 to 2400
+        }
+
+        override fun activeDisplayId(): Int? = activeDisplayIdProvider()
     }
 
     private val taobaoDumpsys = """
@@ -293,5 +302,195 @@ class ShizukuObserveFailClosedTest {
         assertEquals("WECHAT_PAY_ACTIVITY_BLOCKED", remitRes["reasonCode"]?.jsonPrimitive?.contentOrNull)
         assertNull(remitRes["screenshotBase64"])
         assertEquals(0, screenshotCalls)
+    }
+
+    @Test
+    fun observeScreen_display0HidesOverlayDuringDumpAndSharesWindowWithScreenshot() = runTest {
+        val controller = generateArmedController()
+        val events = ArrayList<Pair<String, Boolean>>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = {
+                events.add("dump" to OsmatWorkOverlayManager.isOverlayHiddenNow())
+                ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml)
+            },
+            screenshotProvider = {
+                events.add("screenshot" to OsmatWorkOverlayManager.isOverlayHiddenNow())
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x10, 0x20)
+            },
+            onDisplaySize = { events.add("displaySize" to OsmatWorkOverlayManager.isOverlayHiddenNow()) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    events.add("dumpsys" to OsmatWorkOverlayManager.isOverlayHiddenNow())
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = taobaoDumpsys)
+                } else {
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(
+            context = ContextWrapper(null),
+            backend = backend,
+            controller = controller,
+            settleDelayMs = 0L,
+        )
+
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+        val noShot = executor.observeScreen(includeScreenshot = false, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        assertEquals(true, noShot["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+        assertEquals(
+            listOf("displaySize" to false, "dumpsys" to false, "dump" to true),
+            events,
+        )
+
+        events.clear()
+        val withShot = executor.observeScreen(includeScreenshot = true, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        assertEquals(true, withShot["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+        assertEquals(
+            listOf("displaySize" to true, "dumpsys" to true, "dump" to true, "screenshot" to true),
+            events,
+        )
+    }
+
+    @Test
+    fun executeActionsAndLaunchApp_display0HidesOverlayDuringEveryDumpAndRestoresAfter() = runTest {
+        val controller = generateArmedController()
+        val dumpHiddenStates = ArrayList<Boolean>()
+        val screenshotHiddenStates = ArrayList<Boolean>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = {
+                dumpHiddenStates.add(OsmatWorkOverlayManager.isOverlayHiddenNow())
+                ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml)
+            },
+            screenshotProvider = {
+                screenshotHiddenStates.add(OsmatWorkOverlayManager.isOverlayHiddenNow())
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x33, 0x44)
+            },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") ShizukuBinderManager.ShizukuExecResult(0, stdout = taobaoDumpsys)
+                else ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+            },
+        )
+        val executor = ShizukuStepExecutor(
+            context = ContextWrapper(null),
+            backend = backend,
+            controller = controller,
+            settleDelayMs = 0L,
+        )
+
+        val launchRes = executor.launchApp(
+            packageName = "com.taobao.taobao",
+            displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN,
+            includeScreenshot = false,
+        )
+        assertEquals(true, launchRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(true), dumpHiddenStates)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+        dumpHiddenStates.clear()
+        val actRes = executor.executeActions(
+            actions = listOf("tap \"搜索\"", "tap 200 240"),
+            includeScreenshot = true,
+        )
+        assertEquals(true, actRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf(true, true, true), dumpHiddenStates)
+        assertEquals(listOf(true), screenshotHiddenStates)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+    }
+
+    @Test
+    fun display0OverlayHidden_restoresToFalseOnFenceBlockDumpErrorAndException() = runTest {
+        val controller = generateArmedController()
+        var dumpsysOutput = """
+            Display #0 (type BUILT_IN):
+              topResumedActivity=ActivityRecord{22b u0 com.eg.android.AlipayGphone/.AlipayLogin t10}
+        """.trimIndent()
+        var xmlAction: () -> ShizukuBinderManager.ShizukuXmlDumpResult = {
+            ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml)
+        }
+        val dumpHiddenStates = ArrayList<Boolean>()
+
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = {
+                dumpHiddenStates.add(OsmatWorkOverlayManager.isOverlayHiddenNow())
+                xmlAction()
+            },
+            onExec = { ShizukuBinderManager.ShizukuExecResult(0, stdout = dumpsysOutput) },
+        )
+        val executor = ShizukuStepExecutor(
+            context = ContextWrapper(null),
+            backend = backend,
+            controller = controller,
+            settleDelayMs = 0L,
+        )
+
+        // 1. CashierHardFence block restores overlay visibility.
+        val fenceRes = executor.observeScreen(includeScreenshot = true, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        assertEquals("CASHIER_HARD_FENCE_BLOCKED", fenceRes["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(listOf(true), dumpHiddenStates)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+        // 2. UI dump error restores overlay visibility.
+        dumpsysOutput = taobaoDumpsys
+        xmlAction = { ShizukuBinderManager.ShizukuXmlDumpResult(error = "UI_DUMP_TIMEOUT") }
+        val errorRes = executor.observeScreen(includeScreenshot = true, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        assertEquals("UNVERIFIED_MAIN_DISPLAY_SURFACE", errorRes["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(listOf(true, true), dumpHiddenStates)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+
+        // 3. Exception thrown during dump restores overlay visibility.
+        xmlAction = { throw IllegalStateException("simulated dump failure") }
+        val thrown = runCatching {
+            executor.observeScreen(includeScreenshot = true, displayMode = ShizukuStepExecutor.MODE_MAIN_SCREEN)
+        }.exceptionOrNull()
+        assertTrue(thrown is IllegalStateException)
+        assertEquals(listOf(true, true, true), dumpHiddenStates)
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
+    }
+
+    @Test
+    fun virtualDisplay_neverHidesOverlayDuringObserveOrExecuteActions() = runTest {
+        val controller = generateArmedController()
+        val vdDumpsys = """
+            Display #2 (type VIRTUAL):
+              topResumedActivity=ActivityRecord{33d u0 com.taobao.taobao/.TBMainActivity t20}
+        """.trimIndent()
+        val observedHiddenFlags = ArrayList<Boolean>()
+        val backend = fakeBackend(
+            controller = controller,
+            xmlProvider = {
+                observedHiddenFlags.add(OsmatWorkOverlayManager.isOverlayHiddenNow())
+                ShizukuBinderManager.ShizukuXmlDumpResult(xml = taobaoXml)
+            },
+            screenshotProvider = {
+                observedHiddenFlags.add(OsmatWorkOverlayManager.isOverlayHiddenNow())
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x55, 0x66)
+            },
+            activeDisplayIdProvider = { 2 },
+            onDisplaySize = { observedHiddenFlags.add(OsmatWorkOverlayManager.isOverlayHiddenNow()) },
+            onExec = { argv ->
+                observedHiddenFlags.add(OsmatWorkOverlayManager.isOverlayHiddenNow())
+                if (argv.firstOrNull() == "dumpsys") ShizukuBinderManager.ShizukuExecResult(0, stdout = vdDumpsys)
+                else ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+            },
+        )
+        val executor = ShizukuStepExecutor(
+            context = ContextWrapper(null),
+            backend = backend,
+            controller = controller,
+            settleDelayMs = 0L,
+        )
+
+        val obsRes = executor.observeScreen(includeScreenshot = true, displayMode = ShizukuStepExecutor.MODE_VIRTUAL_DISPLAY)
+        assertEquals(true, obsRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        val actRes = executor.executeActions(actions = listOf("tap 200 240"), includeScreenshot = true)
+        assertEquals(true, actRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertTrue(observedHiddenFlags.isNotEmpty())
+        assertTrue("VirtualDisplay paths must never hide Display 0 overlay", observedHiddenFlags.all { !it })
+        assertFalse(OsmatWorkOverlayManager.isOverlayHiddenNow())
     }
 }

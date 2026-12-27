@@ -28,7 +28,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--remote-secondary);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -45,7 +45,7 @@
 .sidebar-ws-count {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -65,7 +65,7 @@
   border-radius: 999px;
   background: var(--danger-ink, #c23b3b);
   color: var(--cds-on-danger);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   line-height: 18px;
   text-align: center;
@@ -99,7 +99,7 @@
   border: 1px dashed var(--remote-line-strong);
   background: transparent;
   color: var(--remote-secondary);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   cursor: pointer;
 }
 .sidebar-ws-setup-btn:hover {
@@ -122,7 +122,7 @@
   border-radius: 10px;
   background: var(--remote-surface);
   border: 1px solid var(--danger-border, var(--remote-line));
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.48;
   color: var(--danger-ink, #c23b3b);
   overflow: hidden;
@@ -139,7 +139,7 @@
   border: 0;
   background: transparent;
   color: var(--cds-clay-ink);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -169,7 +169,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--remote-ink);
 }
@@ -188,7 +188,7 @@
   border: 1px solid var(--remote-line);
   background: var(--cds-surface-1);
   color: var(--cds-clay-ink);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
@@ -232,7 +232,7 @@
 .sidebar-ws-session-title {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   font-weight: 500;
   color: var(--remote-ink);
   white-space: nowrap;
@@ -244,7 +244,7 @@
   align-items: center;
   gap: 5px;
   padding-left: 15px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--remote-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -266,7 +266,7 @@
 }
 .sidebar-ws-empty {
   padding: 6px 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--remote-muted);
   line-height: 1.5;
 }
@@ -285,7 +285,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--remote-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 .sidebar-ws-history-toggle:hover {
@@ -313,7 +313,7 @@
   border-color: var(--cds-clay);
 }
 .sidebar-ws-history-title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--remote-ink);
   white-space: nowrap;
@@ -321,7 +321,7 @@
   text-overflow: ellipsis;
 }
 .sidebar-ws-history-sub {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--remote-muted);
 }
 
@@ -367,7 +367,7 @@
   flex: 1 1 0%;
   min-width: 0;
   max-width: 100%;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--remote-secondary);
   overflow: hidden;
 }
@@ -395,12 +395,12 @@
 }
 .ah-empty-stage h3 {
   margin: 0 0 8px;
-  font-size: 17px;
+  font-size: 1.0625rem;
   color: var(--remote-ink);
 }
 .ah-empty-stage p {
   margin: 0;
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.65;
   color: var(--remote-secondary);
 }
@@ -450,7 +450,7 @@
   border: 1px solid rgba(194, 59, 59, 0.32);
   background: rgba(194, 59, 59, 0.08);
   color: var(--danger-ink, #c23b3b);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -465,7 +465,7 @@
   align-items: center;
   gap: 6px;
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: 0.875rem;
   color: var(--remote-secondary);
 }
 .ah-image-notice svg { flex: none; }
@@ -517,13 +517,13 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 14.5px;
+  font-size: 0.90625rem;
   font-weight: 600;
   color: var(--remote-ink);
 }
 .ah-approval-desc {
   margin: 0;
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.55;
   color: var(--remote-secondary);
   overflow-wrap: anywhere;
@@ -589,7 +589,7 @@
   border-radius: 12px;
   background: var(--remote-surface);
   border: 1px solid var(--remote-line);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--remote-secondary);
 }
 .ah-fencing-bar.controlled {
@@ -635,7 +635,7 @@
   background: transparent;
   color: var(--remote-ink);
   font: inherit;
-  font-size: 14.5px;
+  font-size: 0.90625rem;
   line-height: 1.5;
   field-sizing: content;
   resize: none;
@@ -747,7 +747,7 @@
   gap: 12px;
 }
 .ah-image-lightbox-title {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;

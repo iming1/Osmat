@@ -49,7 +49,7 @@ import {
   MAX_TREND_BUCKETS,
 } from './AgentHubInsightsCharts';
 import { SegmentedControl } from './Primitives';
-import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
+import { OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 
 export interface InsightsOutputSpeedSummary {
   label: string;
@@ -85,6 +85,7 @@ export function resolveInsightsOutputSpeed(
 }
 
 export interface AgentHubInsightsPanelProps {
+  endpointKey?: string;
   runners: ReadonlyArray<RemoteRunnerInfo>;
   onToast: (message: string) => void;
 }
@@ -111,7 +112,7 @@ export function formatInsightsFetchedAt(fetchedAt: number | null): string | null
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPanelProps) {
+export function AgentHubInsightsPanel({ endpointKey, runners, onToast }: AgentHubInsightsPanelProps) {
   const { locale, m } = useI18n();
   const [subTab, setSubTab] = useState<InsightsSubTab>('usage');
   const [period, setPeriod] = useState<UsagePeriod>('7d');
@@ -119,7 +120,7 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
   const [rankBy, setRankBy] = useState<'model' | 'agent' | 'provider'>('model');
   const [metric, setMetric] = useState<'cost' | 'tokens' | 'calls'>('cost');
 
-  const initialSummary = getCachedUsageSummaryMeta('7d');
+  const initialSummary = getCachedUsageSummaryMeta('7d', endpointKey);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [usageDigest, setUsageDigest] = useState<RemoteUsageDigest | null>(() => initialSummary?.data.aggregate ?? null);
@@ -167,14 +168,14 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
     };
     if (subTab === 'usage') {
       if (scopeRunnerId === 'all') {
-        const hit = getCachedUsageSummaryMeta(period);
+        const hit = getCachedUsageSummaryMeta(period, endpointKey);
         if (hit) {
           setUsageDigest(hit.data.aggregate);
           setSummaryRunners(Array.isArray(hit.data.runners) ? hit.data.runners : []);
           markCached(hit.fetchedAt, hit.fresh);
         }
       } else {
-        const hit = getCachedRunnerUsageMeta(scopeRunnerId, period);
+        const hit = getCachedRunnerUsageMeta(scopeRunnerId, period, endpointKey);
         if (hit) {
           setUsageDigest(hit.data.usage);
           setSummaryRunners([]);
@@ -182,13 +183,13 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
         }
       }
     } else if (subTab === 'capabilities' && selectedCapRunner) {
-      const hit = getCachedRunnerCapabilitiesMeta(selectedCapRunner);
+      const hit = getCachedRunnerCapabilitiesMeta(selectedCapRunner, endpointKey);
       if (hit) {
         setCaps(hit.data);
         markCached(hit.fetchedAt, hit.fresh);
       }
     } else if (subTab === 'plugins') {
-      const hit = getCachedRemotePluginsMeta(scopeRunnerId === 'all' ? undefined : scopeRunnerId);
+      const hit = getCachedRemotePluginsMeta(scopeRunnerId === 'all' ? undefined : scopeRunnerId, endpointKey);
       if (hit) {
         setPlugins(flattenRemotePlugins(hit.data));
         markCached(hit.fetchedAt, hit.fresh);
@@ -220,14 +221,14 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
     setErrorMsg('');
     try {
       if (subTab === 'usage' && scopeRunnerId === 'all') {
-        const res = await fetchCachedUsageSummary(period, force, signal);
+        const res = await fetchCachedUsageSummary(period, force, signal, endpointKey);
         if (seq !== loadSeqRef.current || signal.aborted || res.superseded || res.aborted) return;
         if (!res.ok || !res.data) return handleFailure(m.ahInsightsFetchSummaryErr, res);
         setUsageDigest(res.data.aggregate);
         setSummaryRunners(Array.isArray(res.data.runners) ? res.data.runners : []);
         markLoaded(res);
       } else if (subTab === 'usage') {
-        const res = await fetchCachedRunnerUsage(scopeRunnerId, period, force, signal);
+        const res = await fetchCachedRunnerUsage(scopeRunnerId, period, force, signal, endpointKey);
         if (seq !== loadSeqRef.current || signal.aborted || res.superseded || res.aborted) return;
         if (!res.ok || !res.data) return handleFailure(m.ahInsightsFetchRunnerUsageErr, res);
         setUsageDigest(res.data.usage);
@@ -241,13 +242,13 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
           setIsStale(false);
           return;
         }
-        const res = await fetchCachedRunnerCapabilities(selectedCapRunner, force, signal);
+        const res = await fetchCachedRunnerCapabilities(selectedCapRunner, force, signal, endpointKey);
         if (seq !== loadSeqRef.current || signal.aborted || res.superseded || res.aborted) return;
         if (!res.ok || !res.data) return handleFailure(m.ahInsightsFetchCapsErr, res);
         setCaps(res.data);
         markLoaded(res);
       } else {
-        const res = await fetchCachedRemotePlugins(scopeRunnerId === 'all' ? undefined : scopeRunnerId, force, signal);
+        const res = await fetchCachedRemotePlugins(scopeRunnerId === 'all' ? undefined : scopeRunnerId, force, signal, endpointKey);
         if (seq !== loadSeqRef.current || signal.aborted || res.superseded || res.aborted) return;
         if (!res.ok || !res.data) return handleFailure(m.ahInsightsFetchPluginsErr, res);
         setPlugins(flattenRemotePlugins(res.data));
@@ -263,7 +264,7 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
         setLoading(false);
       }
     }
-  }, [subTab, period, scopeRunnerId, scopeRunnerExists, selectedCapRunner, m]);
+  }, [endpointKey, subTab, period, scopeRunnerId, scopeRunnerExists, selectedCapRunner, m]);
 
   useEffect(() => {
     void loadData(false);
@@ -274,42 +275,53 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
   }, [loadData]);
 
   useEffect(() => {
-    if (lastFetchedAt === null || isStale) return;
     const checkStale = () => {
-      if (Date.now() - lastFetchedAt > INSIGHTS_FRESH_TTL_MS) {
+      if (lastFetchedAt !== null && Date.now() - lastFetchedAt > INSIGHTS_FRESH_TTL_MS) {
         setIsStale(true);
       }
     };
-    const remainingMs = lastFetchedAt + INSIGHTS_FRESH_TTL_MS - Date.now();
-    if (remainingMs < 0) {
-      setIsStale(true);
-      return;
-    }
-    const timer = setTimeout(checkStale, remainingMs + 1);
-    const onVisibilityChange = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') checkStale();
+    const onOnline = () => {
+      checkStale();
+      if (lastFetchedAt === null || errorMsg !== '') {
+        void loadData(false);
+      }
     };
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let onVisibilityChange: (() => void) | null = null;
+    let powerListenerAttached = false;
+    const hasWindow = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    if (lastFetchedAt !== null && !isStale) {
+      const remainingMs = lastFetchedAt + INSIGHTS_FRESH_TTL_MS - Date.now();
+      if (remainingMs < 0) {
+        setIsStale(true);
+      } else {
+        timer = setTimeout(checkStale, remainingMs + 1);
+        onVisibilityChange = () => {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') checkStale();
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibilityChange);
+        }
+        if (hasWindow) {
+          window.addEventListener(OSMAT_POWER_RESUMED_EVENT, checkStale);
+          powerListenerAttached = true;
+        }
+      }
     }
-    const onPowerResumed = () => {
-      if (isBrowserOnline()) checkStale();
-    };
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('online', checkStale);
-      window.addEventListener(OSMAT_POWER_RESUMED_EVENT, onPowerResumed);
+    if (hasWindow) {
+      window.addEventListener('online', onOnline);
     }
     return () => {
-      clearTimeout(timer);
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      if (timer !== null) clearTimeout(timer);
+      if (onVisibilityChange && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('online', checkStale);
-        window.removeEventListener(OSMAT_POWER_RESUMED_EVENT, onPowerResumed);
+        if (hasWindow) window.removeEventListener('online', onOnline);
+        if (powerListenerAttached) window.removeEventListener(OSMAT_POWER_RESUMED_EVENT, checkStale);
       }
     };
-  }, [lastFetchedAt, isStale]);
+  }, [lastFetchedAt, isStale, errorMsg, loadData]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -335,7 +347,7 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
       const nextEnabled = plugin.enabled === false;
       const res = await toggleRemotePlugin(plugin.id, nextEnabled);
       if (res.ok) {
-        invalidateRemotePluginsCache(mutatedRunnerId);
+        invalidateRemotePluginsCache(mutatedRunnerId, endpointKey);
         if (mountedRef.current) {
           onToast(m.ahInsightsPluginToggled(plugin.label || plugin.name || plugin.id, nextEnabled));
         }
@@ -363,7 +375,7 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
     try {
       const res = await runRemotePluginAction(mutatedRunnerId, { action: 'refresh' });
       if (res.ok) {
-        invalidateRemotePluginsCache(mutatedRunnerId);
+        invalidateRemotePluginsCache(mutatedRunnerId, endpointKey);
         if (mountedRef.current) {
           onToast(m.ahInsightsPluginSynced);
         }
@@ -595,14 +607,14 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
               series={usageDigest.series}
               metric={metric}
               seriesMaxVal={seriesMaxVal}
-              resetKey={`${period}:${metric}:${scopeRunnerId}`}
+              resetKey={`${endpointKey ?? ''}:${period}:${metric}:${scopeRunnerId}`}
             />
 
             {/* Activity Heatmap */}
             <InsightsActivityHeatmap
               heat={usageDigest.heat}
               heatMaxTokens={heatMaxTokens}
-              resetKey={`${period}:${scopeRunnerId}`}
+              resetKey={`${endpointKey ?? ''}:${period}:${scopeRunnerId}`}
             />
 
             {/* Breakdown Ranking */}

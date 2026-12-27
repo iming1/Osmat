@@ -239,6 +239,20 @@ object NativeAgentHubStreamPolicy {
         graceWindowMs: Long = TRANSIENT_GRACE_WINDOW_MS,
     ): Long = (graceWindowMs - elapsedDisconnectedMs).coerceAtLeast(0L)
 
+    /**
+     * Returns ceiling seconds (`>= 1L`) remaining until [deadlineNanos], or `null` when no cooldown
+     * is active or the deadline has elapsed.
+     */
+    fun remainingCooldownSeconds(
+        deadlineNanos: Long,
+        nowNanos: Long = System.nanoTime(),
+    ): Long? {
+        if (deadlineNanos <= 0L) return null
+        val remainingNanos = deadlineNanos - nowNanos
+        if (remainingNanos <= 0L) return null
+        return ((remainingNanos + 999_999_999L) / 1_000_000_000L).coerceAtLeast(1L)
+    }
+
     fun jitteredDelayMs(baseMs: Long): Long = (baseMs * (0.5 + Math.random() * 0.5)).toLong()
 
     fun parseCursorComment(line: String): String? {

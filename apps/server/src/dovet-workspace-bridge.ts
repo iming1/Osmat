@@ -111,11 +111,14 @@ function assertNotInProtectedDataDir(candidatePath: string, dataDir?: string | n
   }
 }
 
-function assertDestIsNotSymlink(destAbs: string): void {
+function assertDestIsNotSymlinkOrDir(destAbs: string): void {
   try {
     const st = lstatSync(destAbs, { throwIfNoEntry: false });
     if (st?.isSymbolicLink()) {
       throw new DovetRelayError('DOVET_SYMLINK_ESCAPE', '目标路径为符号链接，已拒绝覆盖写入。', 403);
+    }
+    if (st?.isDirectory()) {
+      throw new DovetRelayError('DOVET_INVALID_DEST_PATH', '目标保存路径是目录而非文件。', 400);
     }
   } catch (err) {
     if (err instanceof DovetRelayError) throw err;
@@ -217,8 +220,13 @@ export async function pullDovetFileToWorkspace(params: {
     assertSafeDovetRelativeSegments(params.targetPath);
   }
   const room = normalizeDovetRoom(params.room, DOVET_DEFAULT_ROOM);
-  const page = await params.client.listMessages({ room, limit: 100 });
-  const item = page.items.find((m) => m.id === Math.floor(params.messageId));
+  const cleanId = Math.floor(params.messageId);
+  const page = await params.client.listMessages({
+    room,
+    limit: 100,
+    ...(cleanId < Number.MAX_SAFE_INTEGER ? { beforeId: cleanId + 1 } : {}),
+  });
+  const item = page.items.find((m) => m.id === cleanId);
   if (!item) {
     throw new DovetRelayError('DOVET_MESSAGE_NOT_FOUND', `在频道 "${room || '设备互传'}" 未找到消息 #${params.messageId}。`, 404);
   }
@@ -244,7 +252,7 @@ export async function pullDovetFileToWorkspace(params: {
   const relDest = relative(rootReal, destAbs);
   assertSafeDovetRelativeSegments(relDest);
   assertNotInProtectedDataDir(destAbs, params.dataDir);
-  assertDestIsNotSymlink(destAbs);
+  assertDestIsNotSymlinkOrDir(destAbs);
 
   // Verify closest existing ancestor before mkdir so a pre-existing symlink/junction directory cannot create folders outside rootReal.
   let probe = dirname(destAbs);
@@ -291,13 +299,13 @@ export async function pullDovetFileToWorkspace(params: {
     }
     assertSafeDovetRelativeSegments(relative(rootReal, resolvedDestReal));
     assertNotInProtectedDataDir(resolvedDestReal, params.dataDir);
-    assertDestIsNotSymlink(destAbs);
-    assertDestIsNotSymlink(resolvedDestReal);
+    assertDestIsNotSymlinkOrDir(destAbs);
+    assertDestIsNotSymlinkOrDir(resolvedDestReal);
 
     const tmp = `${resolvedDestReal}.dovet.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     try {
       await writeFile(tmp, downloaded.bytes);
-      assertDestIsNotSymlink(resolvedDestReal);
+      assertDestIsNotSymlinkOrDir(resolvedDestReal);
       await rename(tmp, resolvedDestReal);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => undefined);

@@ -123,16 +123,70 @@ export function handleRovingTabKeyDown<T extends string>(
   return true;
 }
 
-export interface UseMenuPopoverKeyboardOptions {
+export type MenuAccessibleName =
+  | { ariaLabel: string; ariaLabelledBy?: string }
+  | { ariaLabel?: string; ariaLabelledBy: string };
+
+export interface MenuContainerProps {
+  readonly role: 'menu';
+  readonly tabIndex: -1;
+  readonly 'aria-label'?: string;
+  readonly 'aria-labelledby'?: string;
+  readonly onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
+}
+
+export type BuildMenuContainerPropsOptions = MenuAccessibleName & {
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void;
+};
+
+export type UseMenuPopoverKeyboardOptions = MenuAccessibleName & {
   open: boolean;
   menuRef: RefObject<HTMLElement | null>;
   triggerRef: RefObject<HTMLElement | null>;
   onClose: () => void;
-}
+};
+
+const MENU_ITEM_SELECTOR =
+  '[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled])';
 
 function getEnabledMenuItems(container: HTMLElement | null): HTMLElement[] {
   if (!container?.querySelectorAll) return [];
-  return Array.from(container.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'));
+  return Array.from(container.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR));
+}
+
+export function handleMenuNavigationKeyDown(
+  event: ReactKeyboardEvent<HTMLElement>,
+  container: HTMLElement | null = event.currentTarget,
+): boolean {
+  if (event.defaultPrevented || isImeComposingEvent(event)) return false;
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
+    return false;
+  }
+  const items = getEnabledMenuItems(container);
+  if (items.length === 0) return false;
+  event.preventDefault();
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  let currentIdx = items.indexOf(active as HTMLElement);
+  if (currentIdx < 0 && event.target) {
+    currentIdx = items.indexOf(event.target as HTMLElement);
+  }
+  let nextIdx = 0;
+  if (event.key === 'ArrowDown') nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0;
+  else if (event.key === 'ArrowUp') nextIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1;
+  else if (event.key === 'End') nextIdx = items.length - 1;
+  items[nextIdx]?.focus({ preventScroll: true });
+  return true;
+}
+
+export function buildMenuContainerProps(options: BuildMenuContainerPropsOptions): MenuContainerProps {
+  const { ariaLabel, ariaLabelledBy, onKeyDown } = options;
+  return {
+    role: 'menu',
+    tabIndex: -1,
+    ...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {}),
+    ...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {}),
+    onKeyDown: onKeyDown ?? ((event) => { handleMenuNavigationKeyDown(event); }),
+  };
 }
 
 export function useMenuPopoverKeyboard({
@@ -140,9 +194,12 @@ export function useMenuPopoverKeyboard({
   menuRef,
   triggerRef,
   onClose,
+  ariaLabel,
+  ariaLabelledBy,
 }: UseMenuPopoverKeyboardOptions): {
   onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
   closeAndRestoreFocus: () => void;
+  menuProps: MenuContainerProps;
 } {
   const wasOpenRef = useRef(false);
   const restoreFocusRef = useRef(false);
@@ -191,20 +248,17 @@ export function useMenuPopoverKeyboard({
       closeAndRestoreFocus();
       return;
     }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
-      return;
-    }
-    const items = getEnabledMenuItems(menuRef.current);
-    if (items.length === 0) return;
-    event.preventDefault();
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const currentIdx = items.indexOf(active as HTMLElement);
-    let nextIdx = 0;
-    if (event.key === 'ArrowDown') nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0;
-    else if (event.key === 'ArrowUp') nextIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1;
-    else if (event.key === 'End') nextIdx = items.length - 1;
-    items[nextIdx]?.focus({ preventScroll: true });
+    handleMenuNavigationKeyDown(event, menuRef.current);
   }, [closeAndRestoreFocus, menuRef]);
 
-  return { onKeyDown, closeAndRestoreFocus };
+  const menuProps = useMemo(
+    () => buildMenuContainerProps(
+      ariaLabel !== undefined
+        ? { ariaLabel, ariaLabelledBy, onKeyDown }
+        : { ariaLabelledBy: ariaLabelledBy!, onKeyDown },
+    ),
+    [ariaLabel, ariaLabelledBy, onKeyDown],
+  );
+
+  return { onKeyDown, closeAndRestoreFocus, menuProps };
 }

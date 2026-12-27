@@ -56,6 +56,7 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       const htmlRes = buildProxyJsonResponse(method, {
         ok: true,
+        contentType: 'text/html',
         status: 200,
         retryAfter: null,
         text: HTML_INTERSTITIAL,
@@ -73,6 +74,7 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
 
       const emptyRes = buildProxyJsonResponse(method, {
         ok: true,
+        contentType: null,
         status: 200,
         retryAfter: null,
         text: '   ',
@@ -90,9 +92,10 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
     }
   });
 
-  it('fails closed with HTTP 502 AGENTHUB_INVALID_JSON for GET 2xx HTML or empty bodies', () => {
+  it('fails closed with HTTP 502 AGENTHUB_INVALID_RESPONSE for GET 2xx HTML or empty bodies', () => {
     const htmlGet = buildProxyJsonResponse('GET', {
       ok: true,
+      contentType: 'text/html',
       status: 200,
       retryAfter: null,
       text: HTML_INTERSTITIAL,
@@ -100,16 +103,17 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
     expect(htmlGet).toMatchObject({
       ok: false,
       status: 502,
-      code: 'AGENTHUB_INVALID_JSON',
+      code: 'AGENTHUB_INVALID_RESPONSE',
       body: {
         ok: false,
-        error: 'AGENTHUB_INVALID_JSON',
+        error: 'AGENTHUB_INVALID_RESPONSE',
       },
     });
     expect(htmlGet.body.indeterminate).toBeUndefined();
 
     const emptyGet = buildProxyJsonResponse('GET', {
       ok: true,
+      contentType: null,
       status: 200,
       retryAfter: null,
       text: '',
@@ -117,10 +121,10 @@ describe('buildProxyJsonResponse strict 2xx JSON validation', () => {
     expect(emptyGet).toMatchObject({
       ok: false,
       status: 502,
-      code: 'AGENTHUB_INVALID_JSON',
+      code: 'AGENTHUB_INVALID_RESPONSE',
       body: {
         ok: false,
-        error: 'AGENTHUB_INVALID_JSON',
+        error: 'AGENTHUB_INVALID_RESPONSE',
       },
     });
   });
@@ -325,12 +329,11 @@ describe('HTTP proxy integration for non-JSON and empty HTTP 200 upstream respon
     }
     expect(mock.getWriteCount()).toBe(20);
 
-    // 3. GET /v3/remote/sessions with HTTP 200 HTML -> HTTP 502 AGENTHUB_INVALID_JSON
     nextOutcome = { status: 200, headers: { 'Content-Type': 'text/html' }, body: HTML_INTERSTITIAL };
     const getRes = await fetch(`${url}/v3/remote/sessions`);
     const getBody = (await getRes.json()) as Record<string, unknown>;
     expect(getRes.status).toBe(502);
-    expect(getBody).toMatchObject({ ok: false, error: 'AGENTHUB_INVALID_JSON' });
+    expect(getBody).toMatchObject({ ok: false, error: 'AGENTHUB_INVALID_RESPONSE' });
 
     // 4. Non-2xx upstream HTML error preserves diagnostic raw snippet
     nextOutcome = { status: 403, headers: { 'Content-Type': 'text/html' }, body: '<html>Forbidden</html>' };

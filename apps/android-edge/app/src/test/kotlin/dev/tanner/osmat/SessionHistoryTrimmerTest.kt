@@ -309,4 +309,55 @@ class SessionHistoryTrimmerTest {
         assertTrue(ctx.tools.containsAll(listOf("pc_control", "grep_search")))
         assertEquals("42", ctx.pcSessions.single()["after"]?.jsonPrimitive?.contentOrNull)
     }
+
+    @Test
+    fun trimMessagesAtTurnBoundaryPreservesLegacyEmptyToolNamePcControlAnchor() {
+        val acctA = PcSessionContextSupport.AgentHubAccountScope("https://hub.example.test", "fp-acct-a")
+        fun toolPair(id: String): List<SecureConfigStore.StoredSessionMessage> = listOf(
+            SecureConfigStore.StoredSessionMessage(
+                role = "assistant",
+                content = "",
+                toolCalls = listOf(SecureConfigStore.StoredToolCall(id, "exec_shell")),
+            ),
+            SecureConfigStore.StoredSessionMessage("tool", "ok-$id", toolCallId = id, toolName = "exec_shell"),
+        )
+        val taggedPc = PcSessionContextSupport.tagPcControlOutputForAccount(
+            """{"runnerId":"pc-legacy-trim","hubSessionId":"hub-legacy-trim","cursor":61,"commandId":"cmd-61","status":"indeterminate","state":"running","has_more":true}""",
+            acctA,
+        )
+
+        val history = listOf(
+            SecureConfigStore.StoredSessionMessage("user", "Delegate long build to PC"),
+            SecureConfigStore.StoredSessionMessage(
+                role = "assistant",
+                content = "",
+                toolCalls = listOf(SecureConfigStore.StoredToolCall("tc_legacy_trim_pc", "pc_control")),
+            ),
+            SecureConfigStore.StoredSessionMessage(
+                role = "tool",
+                content = taggedPc,
+                toolCallId = "tc_legacy_trim_pc",
+                toolName = "",
+            ),
+        ) + (1..79).flatMap { toolPair("lt$it") } + listOf(
+            SecureConfigStore.StoredSessionMessage("user", "continue"),
+            SecureConfigStore.StoredSessionMessage("assistant", "still monitoring"),
+        )
+        assertEquals(163, history.size)
+
+        val trimmed = SessionStoreSupport.trimMessagesAtTurnBoundary(history, activeAccount = acctA)
+        assertTrue("Expected 158..160 retained messages, got ${trimmed.size}", trimmed.size in 158..160)
+        assertEquals("compaction", trimmed.first().role)
+        assertTrue("Trim anchor must be non-foldOnly compaction", !trimmed.first().foldOnly)
+
+        val ctx = sessionContext(trimmed, activeAccount = acctA)
+        assertEquals("Delegate long build to PC", ctx.initialRequest)
+        assertTrue("pc_control tool must be preserved", "pc_control" in ctx.tools)
+        val session = ctx.pcSessions.single()
+        assertEquals("pc-legacy-trim", session["runnerId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("hub-legacy-trim", session["hubSessionId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("61", session["after"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("cmd-61", session["commandId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("indeterminate", session["status"]?.jsonPrimitive?.contentOrNull)
+    }
 }

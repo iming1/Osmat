@@ -63,10 +63,12 @@ import {
   type RemoteAttachmentSizeStatus,
 } from '../lib/agentHubAttachmentIntake';
 import {
+  canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
+import { ComposerFoldedPill } from './ComposerAuxiliaryBars';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import {
   AgentHubComposerPopover,
@@ -78,6 +80,7 @@ import {
   computeAcceptedSlashDismissKey,
   computeOpenSlashDraft,
   hasAvailableSlashCommands,
+  REMOTE_MENTION_CAPABILITIES,
   resolveComposerAutocomplete,
   type ComposerAutocompleteItem,
 } from './ComposerSlashAndFileMenu';
@@ -143,7 +146,7 @@ export interface AgentHubComposerProps {
   hasQuotes?: boolean;
   setAttachments: Dispatch<SetStateAction<RemoteAttachmentPayload[]>>;
   onPromptDraftChange: (next: string) => void;
-  onSubmitPrompt: (payload: AgentHubComposerSubmitPayload, queue?: boolean) => Promise<void>;
+  onSubmitPrompt: (payload: AgentHubComposerSubmitPayload, queue?: boolean, wasSlashCommand?: boolean) => Promise<void>;
   onToggleControl?: (takeControl: boolean) => void;
   onInterrupt: () => void;
   onRetryQueued?: () => void;
@@ -152,6 +155,9 @@ export interface AgentHubComposerProps {
   onCancelQueued: () => void;
   onToast?: (message: string) => void;
   isInputActiveRef?: MutableRefObject<() => boolean>;
+  folded?: boolean;
+  hasSharedDraftConflict?: boolean;
+  onExpandFolded?: () => void;
 }
 
 export { computeOpenSlashDraft };
@@ -205,6 +211,9 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   onCancelQueued,
   onToast,
   isInputActiveRef,
+  folded = false,
+  hasSharedDraftConflict = false,
+  onExpandFolded,
 }: AgentHubComposerProps) {
   const inputId = useId();
   const locale = isEn ? 'en' : 'zh';
@@ -213,10 +222,20 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   const submitting = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const sessionScopeKey = `${session.runnerId}\0${session.hubSessionId}\0${session.agent ?? ''}`;
+  const promptDraftRef = useRef<string>(promptDraft);
+  promptDraftRef.current = promptDraft;
+  const [cursorIndex, setCursorIndex] = useState<number>(promptDraft.length);
+  const [slashIndex, setSlashIndex] = useState<number>(0);
   const imeGuard = useImeCompositionGuard({ scopeKey: stageVisible ? sessionScopeKey : null });
   const voice = useComposerVoice(
     stageVisible ? JSON.stringify([session.runnerId, session.hubSessionId, session.agent]) : null,
     textareaRef, locale, onPromptDraftChange, onToast, imeGuard,
+    (value, cursor) => {
+      promptDraftRef.current = value;
+      setSlashIndex(0);
+      onPromptDraftChange(value);
+      setCursorIndex(cursor);
+    },
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -233,11 +252,23 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   }, [sessionScopeKey]);
   const attachmentsRef = useRef<RemoteAttachmentPayload[]>(attachments);
   attachmentsRef.current = attachments;
-  const promptDraftRef = useRef<string>(promptDraft);
-  promptDraftRef.current = promptDraft;
   const intakeQueueRef = useRef<SerializedAttachmentQueue | null>(null);
   if (!intakeQueueRef.current) intakeQueueRef.current = createSerializedAttachmentQueue();
-  useTextareaAutoResize(textareaRef, promptDraft, stageVisible);
+  const canSend = Boolean(promptDraft.trim() || attachments.length > 0 || hasQuotes);
+  const hasQueuedItem = Boolean(
+    queuedPrompt || queuedAttachmentCount > 0 || queuedState || sendingQueued || queueMutating,
+  );
+  const collapsed = Boolean(
+    folded &&
+      isMobile &&
+      !canSend &&
+      !hasQueuedItem &&
+      !hasSharedDraftConflict &&
+      !isRemoteRunning &&
+      !turnTransition &&
+      !voice.active,
+  );
+  useTextareaAutoResize(textareaRef, promptDraft, stageVisible && !collapsed);
   const voiceActiveRef = useRef(voice.active);
   voiceActiveRef.current = voice.active;
   useEffect(() => {
@@ -252,8 +283,11 @@ export const AgentHubComposer = memo(function AgentHubComposer({
 
   const [openPopover, setOpenPopover] = useState<'attach' | 'perm' | 'model' | 'context' | null>(null);
   useEffect(() => {
-    if (!stageVisible) setOpenPopover(null);
-  }, [stageVisible]);
+    if (!stageVisible || collapsed) {
+      imeGuard.reset();
+      setOpenPopover(null);
+    }
+  }, [stageVisible, collapsed, imeGuard]);
   const popoverStyle = useComposerPopoverStyle({
     open: openPopover === 'attach' || openPopover === 'perm',
     anchorRef: openPopover === 'attach' ? plusBtnRef : permBtnRef,
@@ -274,7 +308,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     [codexGoal, nativeCommands],
   );
   const isGoalDraft = Boolean(codexGoal && isCodexGoalCommand(promptDraft));
-  const allowSteer = canSteer && !promptDraft.trimStart().startsWith('/');
+  const allowSteer = canSteerRemoteDraft({ canSteer, prompt: promptDraft, isGoal: isGoalDraft });
   const queueDefault = runningSendIntent(runningSend) === 'queue';
   const willSendNow = canDeliverNow || (canSendGoalNow && isGoalDraft) || (allowSteer && !queueDefault);
   const writeBlocked = desktopOccupied || controlPending || (!willSendNow && !canEnqueuePrompt);
@@ -286,8 +320,6 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   const removeAttachmentById = (attachmentId: string) => {
     syncRemoveRemoteAttachmentById(attachmentsRef, setAttachments, attachmentId);
   };
-  const [cursorIndex, setCursorIndex] = useState<number>(promptDraft.length);
-  const [slashIndex, setSlashIndex] = useState<number>(0);
   const [dismissedSlashKey, setDismissedSlashKey] = useState<string | null>(null);
   const prevSessionScopeRef = useRef<string>(sessionScopeKey);
   useEffect(() => {
@@ -314,7 +346,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         agentId: session.agent,
         codexGoal,
         nativeCommands, customCommands,
-        disableFileMention: true,
+        mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
       }),
     [effectiveCursor, isEn, promptDraft, session.agent, codexGoal, nativeCommands, customCommands],
   );
@@ -439,6 +471,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     }
     const text = promptDraft.trim();
     if (!text && attachments.length === 0 && !hasQuotes) return;
+    const wasSlashCommand = text.startsWith('/');
     const prompt = text
       ? expandSlashCommandPrompt(text, customCommands ?? [], reservedSlashCommandIds).text
       : (hasQuotes ? '' : (isEn ? 'Inspect the attached file(s).' : '请查看附件内容。'));
@@ -471,13 +504,17 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     imeGuard.reset();
     submitting.current = true;
     setOpenPopover(null);
-    void onSubmitPrompt({
+    const submitPayload: AgentHubComposerSubmitPayload = {
       prompt,
       model: resolvedModel,
       permissionMode,
       effort: resolvedEffort,
       attachments: wireAttachments,
-    }, queueIntent).finally(() => { submitting.current = false; });
+    };
+    void (wasSlashCommand
+      ? onSubmitPrompt(submitPayload, queueIntent, true)
+      : onSubmitPrompt(submitPayload, queueIntent)
+    ).finally(() => { submitting.current = false; });
   };
 
   const handleFormSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -506,13 +543,12 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     }
   };
 
-  const canSend = Boolean(promptDraft.trim() || attachments.length > 0 || hasQuotes);
   const canInterruptTurn =
     !controlPending &&
     session.executionState !== 'releasing_control' &&
     (turnTransition === 'starting' || turnTransition === 'stopping' || (isRemoteRunning && session.controlConnected));
 
-  const hasSlashCommands = hasAvailableSlashCommands({ agentId: session.agent, codexGoal, nativeCommands, customCommands, disableFileMention: true });
+  const hasSlashCommands = hasAvailableSlashCommands({ agentId: session.agent, codexGoal, nativeCommands, customCommands, mentionCapabilities: REMOTE_MENTION_CAPABILITIES });
   const openSlashMenu = () => {
     setOpenPopover(null);
     if (!hasSlashCommands) return;
@@ -532,6 +568,21 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       try { el.setSelectionRange(nextCursor, nextCursor); } catch { /* ignore */ }
     });
   };
+
+  if (collapsed) {
+    return (
+      <div className="composer-folded-row">
+        <ComposerFoldedPill
+          onExpand={() => {
+            onExpandFolded?.();
+            if (typeof window !== 'undefined') {
+              window.requestAnimationFrame(() => textareaRef.current?.focus());
+            }
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="remote-composer-shell ah-composer-shell">
