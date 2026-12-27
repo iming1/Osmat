@@ -235,6 +235,7 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
       suppressImmediateReconnectResync = false;
       backoffAttemptRef.current = 0;
       reviveRemoteStreams(staleThresholdMs);
+      cursorRegressionRef.current.armed = true;
       preloader.resync();
       void refreshSnapshot({ silent: true, forceHello: true });
       if (activeTargetRef.current) {

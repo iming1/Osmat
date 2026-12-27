@@ -4,6 +4,7 @@ export {
   PLUGIN_RELAY_TOOLS,
   analyzeTaskPrompt,
   resolveEffectiveModelTier,
+  resolveEscalatedEffort,
   routeTaskAndModel,
 } from './adaptive-router.js';
 

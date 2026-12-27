@@ -26,6 +26,7 @@ import { createLocalPhoneExecutorAdapter } from './cross-device-local-phone-adap
 import { DesktopActivityTracker, createDesktopPcActivityProvider } from './desktop-activity-tracker.js';
 import { DesktopNativeBridge, type DesktopNativeBridgeOptions, type DriverExecInvocation } from './desktop-bridge.js';
 import { DesktopSystemTelemetryService, probeOpenUuConfigMetadata } from './desktop-system-telemetry.js';
+import { DiagnosticsErrorRingBuffer } from './diagnostics-bundle.js';
 import { StaticAssetCache } from './http-perf.js';
 import { DovetPluginStore } from './dovet-plugin-store.js';
 import { FcmPushService, OSMAT_FCM_CHANNEL_ID, buildSignedGoogleJwtAssertion, type FcmPushServiceOptions } from './fcm-push.js';
@@ -314,8 +315,9 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
     localRunnerDirect,
   );
   let shutdownHubFn: (() => Promise<void>) | undefined;
+  const diagnosticsErrors = new DiagnosticsErrorRingBuffer();
   const productOptions: OsmatProductRouteOptions = {
-    productStore, workspace, desktopBridge, workspaceBrowser,
+    productStore, workspace, desktopBridge, runnerSidecar, diagnosticsErrors, workspaceBrowser,
     collabRuntime: collab,
     magpiePlugin,
     dovetPluginStore,
@@ -638,6 +640,14 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
       }
       const message = err instanceof Error ? err.message : 'Internal server error';
       const isBadBody = err instanceof URIError || message.includes('JSON') || message.includes('1 MiB');
+      if (!isBadBody) {
+        diagnosticsErrors.record({
+          level: 'error',
+          source: 'hub',
+          code: 'INTERNAL_ERROR',
+          message: `${req.method ?? 'GET'} ${req.url?.split('?')[0] ?? '/'}: ${message}`,
+        });
+      }
       sendJson(res, isBadBody ? 400 : 500, { ok: false, error: isBadBody ? 'bad_request' : 'internal_error', message });
     }
   });
