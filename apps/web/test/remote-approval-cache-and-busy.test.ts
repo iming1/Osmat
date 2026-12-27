@@ -137,6 +137,9 @@ const reactHarness = vi.hoisted(() => {
       this.useEffect(() => subscribe(() => scheduleRender()), [subscribe]);
       return snap;
     },
+    useId(): string {
+      return 'test-react-id';
+    },
   };
 });
 
@@ -160,6 +163,7 @@ vi.mock('react', async (importOriginal) => {
     useEffect: reactHarness.useEffect.bind(reactHarness),
     useLayoutEffect: reactHarness.useEffect.bind(reactHarness),
     useSyncExternalStore: reactHarness.useSyncExternalStore.bind(reactHarness),
+    useId: reactHarness.useId.bind(reactHarness),
     useContext: (ctx: { _currentValue?: unknown }) => ctx._currentValue,
   };
 });
@@ -187,11 +191,17 @@ vi.mock('../src/lib/agenthubRemoteClient', async (importOriginal) => {
 });
 
 import { AgentHubApprovalCard } from '../src/components/AgentHubApprovalCard';
+import { AgentHubMainStage, type AgentHubMainStageProps } from '../src/components/AgentHubMainStage';
+import { AgentHubQuestionCard } from '../src/components/AgentHubQuestionCard';
 import type { RemoteCommandRecord, RemoteEventEnvelope, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
-import { approvalAttemptKey, type GlobalRemoteApproval } from '../src/state/agentHubFsm';
+import type { RemotePendingQuestion } from '../src/lib/agenthubRemoteFold';
+import { resolveCodexControlView, type CodexControlViewInput } from '../src/lib/codexControlView';
+import { approvalAttemptKey, questionAttemptKey, type GlobalRemoteApproval } from '../src/state/agentHubFsm';
 import { clearCachedRemoteSessionEvents, setCachedRemoteSessionEvents } from '../src/state/agentHubPreload';
 import { useAgentHubStore, type AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { setupBrowserGlobals } from './helpers/agentHubAuthBrowser';
+
+const RawMainStage = (AgentHubMainStage as unknown as { type: (props: AgentHubMainStageProps) => ReactElement }).type;
 
 function findElements(
   node: unknown,
@@ -243,15 +253,101 @@ function makeApproval(overrides: Partial<GlobalRemoteApproval> = {}): GlobalRemo
   };
 }
 
+function makeQuestion(overrides: Partial<RemotePendingQuestion> = {}): RemotePendingQuestion {
+  return {
+    hubSessionId: 'hub-1',
+    hostGeneration: 'gen-1',
+    turnId: 'turn-1',
+    questionId: 'q-1',
+    header: 'Clarify target',
+    prompt: 'Which target should run?',
+    options: [
+      { label: 'Web', description: 'Run web checks' },
+      { label: 'Server', description: 'Run server checks' },
+    ],
+    multiSelect: false,
+    ...overrides,
+  };
+}
+
+function makeControlInput(overrides: Partial<CodexControlViewInput> = {}): CodexControlViewInput {
+  const session = overrides.session ?? makeSession();
+  return {
+    session,
+    runner: {
+      id: session.runnerId,
+      deviceName: 'pc',
+      online: true,
+      hostGeneration: session.hostGeneration ?? 'gen-1',
+      workspaces: ['/ws/demo'],
+      workspaceLabels: {},
+      remoteFsSupported: false,
+      candidates: [],
+    },
+    sessions: [session],
+    controlPhase: 'controlled',
+    browserOnline: true,
+    fromCache: false,
+    stageVisible: true,
+    isEn: true,
+    waiting: false,
+    isRemoteRunning: false,
+    releasing: false,
+    hasQueued: false,
+    hasPendingOptimisticPrompt: false,
+    cmdBusy: false,
+    launchingKey: '',
+    controlPending: false,
+    controlNotice: '',
+    controlReleased: false,
+    ...overrides,
+  };
+}
+
 function makeAgentHub(overrides: Partial<AgentHubGlobalStore> = {}): AgentHubGlobalStore {
   return {
+    endpointKey: 'test:acct',
+    draftScope: { endpoint: 'test', account: 'acct' },
     browserOnline: true,
+    fromCache: false,
     cmdBusy: false,
+    startingTurn: false,
+    loadingHistory: false,
+    controlPhase: 'controlled',
+    hasPendingOptimisticPrompt: false,
+    launchingKey: '',
+    activeRunner: {
+      id: 'runner-1',
+      deviceName: 'pc',
+      online: true,
+      hostGeneration: 'gen-1',
+      workspaces: ['/ws/demo'],
+      workspaceLabels: {},
+      remoteFsSupported: false,
+      candidates: [],
+    },
+    runners: [{
+      id: 'runner-1',
+      deviceName: 'pc',
+      online: true,
+      hostGeneration: 'gen-1',
+      workspaces: ['/ws/demo'],
+      workspaceLabels: {},
+      remoteFsSupported: false,
+      candidates: [],
+    }],
+    sessions: [],
+    activeItems: [],
+    activePendingApprovals: [],
+    activePendingQuestions: [],
+    queue: { items: [] },
     resolvingIds: new Set<string>(),
     refreshSnapshot: vi.fn(async () => {}),
     refreshActiveHistory: vi.fn(async () => {}),
     sendSessionCommand: vi.fn(async () => true),
     resolveApproval: vi.fn(async () => 'confirmed' as const),
+    answerQuestion: vi.fn(async () => 'confirmed' as const),
+    pushToast: vi.fn(),
     ...overrides,
   } as unknown as AgentHubGlobalStore;
 }
@@ -486,5 +582,137 @@ describe('Remote approval Frame 1 cached switch projection and per-attempt busy 
     expect(blockedButtons).toHaveLength(2);
     expect(blockedButtons.every((btn) => btn.props.disabled === true)).toBe(true);
     blockedMount.unmount();
+  });
+
+  it('decouples resolveCodexControlView.interventionsBlocked from cmdBusy while keeping control-handoff locks and retry/composer gates intact', () => {
+    const busyView = resolveCodexControlView(makeControlInput({ cmdBusy: true }));
+    expect(busyView.interventionsBlocked).toBe(false);
+    expect(busyView.canDeliverNow).toBe(false);
+    expect(busyView.retryBlocked).toBe(true);
+    expect(busyView.canContinueStep).toBe(false);
+
+    expect(resolveCodexControlView(makeControlInput({ controlPending: true })).interventionsBlocked).toBe(true);
+    expect(resolveCodexControlView(makeControlInput({ releasing: true })).interventionsBlocked).toBe(true);
+    expect(resolveCodexControlView(makeControlInput({
+      session: makeSession({ executionState: 'releasing_control' }),
+    })).interventionsBlocked).toBe(true);
+    expect(resolveCodexControlView(makeControlInput({
+      session: makeSession({ agent: 'codex', controlConnected: false, desktopActive: true }),
+    })).interventionsBlocked).toBe(true);
+  });
+
+  it('keeps sibling approval and question cards interactive in AgentHubMainStage when cmdBusy is true and only one attemptKey is resolving', () => {
+    setupBrowserGlobals();
+    const session = makeSession();
+    const approval1 = makeApproval({ approvalId: 'appr-1', commandPreview: 'npm run lint' });
+    const approval2 = makeApproval({ approvalId: 'appr-2', commandPreview: 'npm test' });
+    const question1 = makeQuestion({ questionId: 'q-1', prompt: 'Question 1' });
+    const question2 = makeQuestion({ questionId: 'q-2', prompt: 'Question 2' });
+    const resolvingIds = new Set([
+      approvalAttemptKey(session.runnerId, approval1),
+      questionAttemptKey(session.runnerId, question1),
+    ]);
+
+    const agentHub = makeAgentHub({
+      cmdBusy: true,
+      sessions: [session],
+      activePendingApprovals: [approval1, approval2],
+      activePendingQuestions: [question1, question2],
+      resolvingIds,
+    });
+
+    const stageMount = reactHarness.mount(() => RawMainStage({ agentHub, session, isMobile: false, stageVisible: true }));
+    const approvalCards = findElements(stageMount.get(), (el) => el.type === AgentHubApprovalCard);
+    const questionCards = findElements(stageMount.get(), (el) => el.type === AgentHubQuestionCard);
+    expect(approvalCards).toHaveLength(2);
+    expect(questionCards).toHaveLength(2);
+    expect(approvalCards.map((c) => c.props.busy)).toEqual([false, false]);
+    expect(questionCards.map((c) => ({ busy: c.props.busy, controlBlocked: c.props.controlBlocked }))).toEqual([
+      { busy: true, controlBlocked: false },
+      { busy: false, controlBlocked: false },
+    ]);
+    stageMount.unmount();
+
+    // Render sibling approval 2 and resolving approval 1 with the wired props.
+    const a1Mount = reactHarness.mount(() => AgentHubApprovalCard(approvalCards[0]!.props as Parameters<typeof AgentHubApprovalCard>[0]));
+    expect(findElements(a1Mount.get(), (el) => el.type === 'button').every((b) => b.props.disabled === true)).toBe(true);
+    a1Mount.unmount();
+
+    const a2Mount = reactHarness.mount(() => AgentHubApprovalCard(approvalCards[1]!.props as Parameters<typeof AgentHubApprovalCard>[0]));
+    expect(findElements(a2Mount.get(), (el) => el.type === 'section')[0]!.props['aria-busy']).toBe(false);
+    expect(findElements(a2Mount.get(), (el) => el.type === 'button').every((b) => b.props.disabled === false)).toBe(true);
+    a2Mount.unmount();
+
+    // Render resolving question 1 and sibling question 2 with the wired props.
+    const q1Mount = reactHarness.mount(() => AgentHubQuestionCard({
+      ...(questionCards[0]!.props as Parameters<typeof AgentHubQuestionCard>[0]),
+      isEn: true,
+      draft: { picked: ['Web'], custom: '', preferCustom: false },
+    }));
+    const q1Form = findElements(q1Mount.get(), (el) => el.type === 'form')[0]!;
+    const q1Submit = findElements(q1Mount.get(), (el) => el.type === 'button')[0]!;
+    expect(q1Form.props['aria-busy']).toBe(true);
+    expect(q1Submit.props.disabled).toBe(true);
+    expect(q1Submit.props.children).toBe('Sending…');
+    q1Mount.unmount();
+
+    const q2Mount = reactHarness.mount(() => AgentHubQuestionCard({
+      ...(questionCards[1]!.props as Parameters<typeof AgentHubQuestionCard>[0]),
+      isEn: true,
+      draft: { picked: ['Server'], custom: '', preferCustom: false },
+    }));
+    const q2Form = findElements(q2Mount.get(), (el) => el.type === 'form')[0]!;
+    const q2Inputs = findElements(q2Mount.get(), (el) => el.type === 'input');
+    const q2Submit = findElements(q2Mount.get(), (el) => el.type === 'button')[0]!;
+    expect(q2Form.props['aria-busy']).toBe(false);
+    expect(q2Inputs.every((i) => i.props.disabled === false)).toBe(true);
+    expect(q2Submit.props.disabled).toBe(false);
+    expect(q2Submit.props.children).toBe('Submit');
+    q2Mount.unmount();
+
+    // During releasing_control, AgentHubMainStage propagates interventionsBlocked via controlBlocked (not busy) on questions.
+    const releasingSession = makeSession({ executionState: 'releasing_control' });
+    const releasingStage = reactHarness.mount(() => RawMainStage({
+      agentHub: makeAgentHub({ sessions: [releasingSession], activePendingApprovals: [approval2], activePendingQuestions: [question2] }),
+      session: releasingSession,
+      isMobile: false,
+      stageVisible: true,
+    }));
+    expect(findElements(releasingStage.get(), (el) => el.type === AgentHubApprovalCard)[0]!.props.busy).toBe(true);
+    const blockedQProps = findElements(releasingStage.get(), (el) => el.type === AgentHubQuestionCard)[0]!.props;
+    expect(blockedQProps.busy).toBe(false);
+    expect(blockedQProps.controlBlocked).toBe(true);
+    releasingStage.unmount();
+  });
+
+  it('disables all inputs and submit in AgentHubQuestionCard when controlBlocked is true without setting aria-busy or Sending label', async () => {
+    const onAnswer = vi.fn(async () => 'confirmed' as const);
+    for (const [isEn, expectedLabel, multiSelect] of [
+      [true, 'Submit', false],
+      [false, '提交', true],
+    ] as const) {
+      const cardMount = reactHarness.mount(() => AgentHubQuestionCard({
+        question: makeQuestion({ multiSelect }),
+        session: makeSession(),
+        busy: false,
+        controlBlocked: true,
+        isEn,
+        draft: { picked: ['Web'], custom: 'extra', preferCustom: false },
+        onAnswer,
+      }));
+      const form = findElements(cardMount.get(), (el) => el.type === 'form')[0]!;
+      const inputs = findElements(cardMount.get(), (el) => el.type === 'input');
+      const submitBtn = findElements(cardMount.get(), (el) => el.type === 'button')[0]!;
+
+      expect(form.props['aria-busy']).toBe(false);
+      expect(inputs.length).toBeGreaterThanOrEqual(3);
+      expect(inputs.every((input) => input.props.disabled === true)).toBe(true);
+      expect(submitBtn.props.disabled).toBe(true);
+      expect(submitBtn.props.children).toBe(expectedLabel);
+
+      await (form.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+      expect(onAnswer).not.toHaveBeenCalled();
+      cardMount.unmount();
+    }
   });
 });

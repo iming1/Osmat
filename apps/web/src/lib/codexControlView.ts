@@ -393,7 +393,7 @@ export function resolveCodexControlView(input: CodexControlViewInput): CodexCont
     !isRemoteRunning &&
     !effectiveReleasing &&
     !effectiveCmdBusy;
-  const interventionsBlocked = effectiveCmdBusy || effectiveReleasing || desktopOccupied;
+  const interventionsBlocked = controlPending || effectiveReleasing || desktopOccupied;
   const writeBlockedReason = desktopOccupied
     ? (isEn
       ? 'Active in Codex Desktop. Close or release it on desktop before sending.'
