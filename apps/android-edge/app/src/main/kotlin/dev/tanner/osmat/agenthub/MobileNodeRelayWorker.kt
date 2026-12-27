@@ -205,6 +205,7 @@ internal class MobileNodeRelayWorker(
                 }
                 true to false
             } else if (!prev) {
+                redirectPaused = false
                 false to true
             } else {
                 false to false

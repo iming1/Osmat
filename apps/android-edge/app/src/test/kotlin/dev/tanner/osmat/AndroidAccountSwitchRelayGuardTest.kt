@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.MobileNodeRelayWorker
 import dev.tanner.osmat.agenthub.MobileNodeRelayPowerPolicy
+import dev.tanner.osmat.agenthub.NativeAgentHubStreamPolicy
 import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.OnDeviceToolPersistenceSupport
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
@@ -497,6 +498,7 @@ class AndroidAccountSwitchRelayGuardTest {
             val firstHbRedirect = CountDownLatch(1)
             val recoveredHb = CountDownLatch(1)
             val firstPollRedirect = CountDownLatch(1)
+            val secondPollRedirect = CountDownLatch(1)
             val recoveredPoll = CountDownLatch(1)
 
             server.executor = pool
@@ -521,7 +523,11 @@ class AndroidAccountSwitchRelayGuardTest {
                     ex.responseHeaders.add("Location", "http://captive.local/login")
                     ex.sendResponseHeaders(302, -1)
                     ex.close()
-                    firstPollRedirect.countDown()
+                    if (firstPollRedirect.count > 0) {
+                        firstPollRedirect.countDown()
+                    } else {
+                        secondPollRedirect.countDown()
+                    }
                 } else {
                     val body = """{"command":null}""".toByteArray(StandardCharsets.UTF_8)
                     ex.responseHeaders.add("Content-Type", "application/json")
@@ -550,6 +556,16 @@ class AndroidAccountSwitchRelayGuardTest {
             assertFalse(worker.pauseRedirectIfCurrent(resetGenBefore, expectedNetGen = 0L))
             assertFalse(worker.isRedirectPausedForTest())
 
+            // Offline -> online transition must preserve authPaused
+            val authGen = worker.currentResetGeneration()
+            assertTrue(worker.pauseAuthIfGenerationCurrent(authGen))
+            assertTrue(worker.isAuthPausedForTest())
+            worker.setNetworkAvailable(available = false)
+            worker.setNetworkAvailable(available = true, networkChanged = false)
+            assertTrue("Offline-to-online recovery must preserve authPaused", worker.isAuthPausedForTest())
+            worker.wake()
+            assertFalse(worker.isAuthPausedForTest())
+
             worker.start()
             try {
                 // 1. Heartbeat 302 -> parks in redirectPaused with 0 further requests
@@ -563,11 +579,20 @@ class AndroidAccountSwitchRelayGuardTest {
                 Thread.sleep(400L)
                 assertEquals("Zero idle requests allowed while redirectPaused", hbCountWhenParked, hbCount.get())
 
-                // 2. Network change clears redirectPaused -> heartbeat succeeds, then poll 302 parks again
+                // 2. Offline -> online (onLost -> onAvailable with wasLost=true, and first onCapabilitiesChanged
+                // already validated so previous=null does not trigger networkChanged=true) clears redirectPaused ->
+                // heartbeat recovers, then poll 302 parks again
                 redirectHeartbeat.set(false)
                 redirectPoll.set(true)
-                worker.setNetworkAvailable(available = true, networkChanged = true)
-                assertTrue("Heartbeat must recover after networkChanged=true", recoveredHb.await(3, TimeUnit.SECONDS))
+                worker.setNetworkAvailable(available = false)
+                worker.setNetworkAvailable(available = true, networkChanged = false)
+                val firstValidated = NativeAgentHubStreamPolicy.evaluateNetworkCapabilityTransition(
+                    previous = null,
+                    validated = true,
+                    captivePortal = false,
+                )
+                assertFalse("Initial validated capability after onLost does not trigger handover", firstValidated.shouldTriggerRecovery)
+                assertTrue("Heartbeat must recover after offline-to-online transition", recoveredHb.await(3, TimeUnit.SECONDS))
                 assertTrue("Expected captive-portal 302 on poll", firstPollRedirect.await(3, TimeUnit.SECONDS))
                 val pollParkedDeadline = System.currentTimeMillis() + 2_000L
                 while (!worker.isRedirectPausedForTest() && System.currentTimeMillis() < pollParkedDeadline) {
@@ -578,7 +603,16 @@ class AndroidAccountSwitchRelayGuardTest {
                 Thread.sleep(400L)
                 assertEquals("Zero idle poll requests allowed while redirectPaused", pollCountWhenParked, pollCount.get())
 
-                // 3. wake() clears redirectPaused and resumes healthy polling
+                // 3. Direct network handover (networkChanged=true) also clears redirectPaused and retries poll
+                worker.setNetworkAvailable(available = true, networkChanged = true)
+                assertTrue("Poll must resume after networkChanged=true", secondPollRedirect.await(3, TimeUnit.SECONDS))
+                val secondPollParkedDeadline = System.currentTimeMillis() + 2_000L
+                while (!worker.isRedirectPausedForTest() && System.currentTimeMillis() < secondPollParkedDeadline) {
+                    Thread.sleep(20L)
+                }
+                assertTrue("Worker must park again after second poll 302", worker.isRedirectPausedForTest())
+
+                // 4. wake() clears redirectPaused and resumes healthy polling
                 redirectPoll.set(false)
                 worker.wake()
                 assertTrue("Poll must recover after wake()", recoveredPoll.await(3, TimeUnit.SECONDS))
