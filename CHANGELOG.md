@@ -109,6 +109,7 @@
 - 同步跨标签页 `osmat-gateway-base` 网关切换事件并延后冷启动未水合账号比对：`useProductStore` 与 `useAgentHubEndpoint` 在 `useEffect` 中监听 `window` `storage` 事件（含清空存储），跨标签页切换网关时自动重置网关态、刷新 bootstrap 并重绑远端 SSE 流，且不回写冗余 `localStorage`；`writeCache` 写入 `osmat.v25.agenthub-snapshot-cache` 前校验当前实时网关哈希，阻断切换竞态期缓存污染；冷启动 settings 尚未水合（`account === undefined`）且网关哈希一致时保留热缓存与 `activeTarget`，匹配账号水合零次重置，真实切换账号或登出仍单次重置连接。
 - Magpie 插件的 `pinnedAccount` 现严格绑定 `credentialOrigin`：切换主模型提供商离开已绑定源站时不再向第三方厂商透传 `X-Magpie-Account`，切换回原源站后恢复，更新至新源站且未显式传入时自动清理旧值；模型发现 `resolveConfiguredUpstreamUrl` 在显式传入空字符串时不再静默回退读取 `OSMAT_MAGPIE_URL`/`MAGPIE_BASE_URL`/`MAGPIE_URL` 环境变量；新增隔离的 O3 厂商解耦回归测试套件 `provider-switch-decoupling-o3.test.ts`。
 - 修复 Windows 便携版解压覆盖安装目录后可能执行 `hub/osmat-win-driver.exe` 旧副本的问题：Tauri 宿主（`hub_auth.rs`）与服务端桥接（`desktop-bridge.ts`）统一优先查找根目录 `osmat-win-driver.exe` 再回退 `hub/`，并将 `hub_auth.rs` 的上级 `target/` 目录探测限定为 `cfg!(debug_assertions)` 调试构建。
+- 补充 Codex 桌面预览中子代理独立过期、双向时钟偏差、等待审批和受控会话的回归测试。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 为 `RepoArbiter` 的资源锁（`acquireResourceLock`）和写入租约（`acquireLease`）获取流程加上 SQLite `BEGIN IMMEDIATE` 事务序列化，防止多进程共享 `osmat-collab.db` 并发竞态时互相覆盖有效锁或写入重叠租约。
 - 收到跨端审批完成事件或本地中止运行时推进审批快照围栏，避免旧快照恢复已处理的审批。
