@@ -18,20 +18,26 @@ import {
   SHELL_INTERPRETERS,
 } from './collab-shell-stdin.js';
 import {
+  advanceSegmentCwd,
+  applyDirectCwdBuiltin,
+  createChildCwdTracker,
+  createCwdTracker,
+  invalidateCwdTracker,
+  mergeInProcessCwdTracker,
+  type ShellCwdTracker,
+} from './collab-shell-cwd.js';
+import {
   applyCwdTarget,
   foldCwdTargets,
   inspectFindPredicates,
   joinRelativePrefix,
-  normalizeInitialCwd,
   tokenizeSegments,
   unwrapCommand,
   type CwdState,
 } from './collab-shell-tokenizer.js';
 import {
-  extractWindowsCdTarget,
   hasDotNetFileMutation,
   inspectWindowsCommandMutation,
-  isWindowsCdCommand,
   isWindowsEnvDynamic,
   type MutationExtraction,
   type ShellToken,
@@ -506,199 +512,148 @@ export function detectGitPolicyGuard(command: string, mode: CollabDispatchMode, 
   return { blocked: false };
 }
 
-export function detectShellMutationGuard(
+interface ShellGuardTrackerResult {
+  result: ShellGuardResult;
+  tracker: ShellCwdTracker;
+}
+
+function detectShellMutationGuardWithTracker(
   command: string,
   mode: CollabDispatchMode,
   writeScope: WriteScopeSpec | undefined,
   evaluateScope: ScopeEvaluator,
-  depth = 0,
-  initialCwd?: string,
-): ShellGuardResult {
-  if (mode === 'isolated_worktree') return { blocked: false };
+  depth: number,
+  tracker: ShellCwdTracker,
+): ShellGuardTrackerResult {
+  const done = (result: ShellGuardResult): ShellGuardTrackerResult => ({ result, tracker });
+  const modeCode: ArbiterConflictCode = mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE';
+  if (mode === 'isolated_worktree') return done({ blocked: false });
   if (depth > MAX_NESTED_DEPTH) {
-    return {
+    return done({
       blocked: true,
-      code: mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE',
+      code: modeCode,
       matchedRule: 'nested_shell_depth_exceeded',
       reason: 'Shell command nesting exceeded safe inspection depth and was blocked fail-closed.',
-    };
+    });
   }
 
   const { segments, unclosedQuote } = tokenizeSegments(command);
   if (unclosedQuote && (mode === 'readonly' || writeScope)) {
-    return {
+    return done({
       blocked: true,
-      code: mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE',
+      code: modeCode,
       matchedRule: 'unparseable_shell_quotes',
       reason: 'Shell command contains unclosed quotes and was blocked fail-closed.',
-    };
+    });
   }
-
-  let cwdState = normalizeInitialCwd(initialCwd);
-  let dirStack: CwdState[] = [];
-  let cwdChangedInList = false;
-  let cwdConditional = false;
-  const subshellStack: Array<{
-    cwdState: CwdState;
-    dirStack: CwdState[];
-    cwdChangedInList: boolean;
-    cwdConditional: boolean;
-  }> = [];
 
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
     const seg = segments[segIdx]!;
-    for (let e = 0; e < seg.subshellExits; e += 1) {
-      const parent = subshellStack.pop();
-      if (parent) {
-        cwdState = parent.cwdState;
-        dirStack = parent.dirStack;
-        cwdChangedInList = parent.cwdChangedInList;
-        cwdConditional = parent.cwdConditional;
-      } else {
-        cwdState = { prefix: '', invalid: true };
-        dirStack = [];
-        cwdChangedInList = false;
-        cwdConditional = false;
-      }
-    }
+    advanceSegmentCwd(tracker, seg);
 
-    if (seg.prevOp === '||') {
-      if (cwdChangedInList) {
-        cwdState = { prefix: '', invalid: true };
-        dirStack = [];
-      }
-    } else if (seg.prevOp === ';') {
-      if (cwdConditional) {
-        cwdState = { prefix: '', invalid: true };
-        dirStack = [];
-      }
-      cwdChangedInList = false;
-      cwdConditional = false;
-    }
-
-    for (let n = 0; n < seg.subshellEnters; n += 1) {
-      subshellStack.push({
-        cwdState: { ...cwdState },
-        dirStack: [...dirStack],
-        cwdChangedInList,
-        cwdConditional,
-      });
-      cwdChangedInList = false;
-      cwdConditional = false;
-    }
     for (const sub of seg.nestedCommands) {
-      const nested = detectShellMutationGuard(
+      const nested = detectShellMutationGuardWithTracker(
         sub,
         mode,
         writeScope,
         evaluateScope,
         depth + 1,
-        cwdState.invalid ? '..' : cwdState.prefix,
+        createChildCwdTracker(tracker.cwdState),
       );
-      if (nested.blocked) return nested;
+      if (nested.result.blocked) return done(nested.result);
     }
 
     if (seg.missingRedirTarget) {
       if (mode === 'readonly') {
-        return {
+        return done({
           blocked: true,
           code: 'READONLY_MODE',
           matchedRule: 'readonly_shell_redirect',
           reason: 'This agent is running in readonly mode; shell file redirections are blocked.',
-        };
+        });
       }
       if (writeScope) {
-        return {
+        return done({
           blocked: true,
           code: 'OUT_OF_SCOPE',
           matchedRule: 'scoped_redirect_unparseable',
           reason: 'Shell redirection has a missing or unparseable target path and is blocked fail-closed.',
-        };
+        });
       }
     }
 
     for (const redir of seg.redirections) {
       if (isSafeNullTarget(redir.value) && (!redir.dynamic || redir.value.trim().toLowerCase() === '$null')) continue;
       if (mode === 'readonly') {
-        return {
+        return done({
           blocked: true,
           code: 'READONLY_MODE',
           matchedRule: 'readonly_shell_redirect',
           reason: `This agent is running in readonly mode; redirecting output to "${redir.value}" is blocked.`,
-        };
+        });
       }
       if (writeScope) {
-        const res = validateScopedTargets('shell_redirect', [redir], cwdState.prefix, cwdState.invalid, writeScope, evaluateScope);
-        if (res.blocked) return res;
+        const res = validateScopedTargets('shell_redirect', [redir], tracker.cwdState.prefix, tracker.cwdState.invalid, writeScope, evaluateScope);
+        if (res.blocked) return done(res);
       }
     }
 
     if (hasDotNetFileMutation(seg.tokens)) {
       if (mode === 'readonly') {
-        return {
+        return done({
           blocked: true,
           code: 'READONLY_MODE',
           matchedRule: 'readonly_ps_dotnet_io',
           reason: 'This agent is running in readonly mode; .NET filesystem mutation calls are blocked.',
-        };
+        });
       }
       if (mode === 'scoped_shared' && writeScope) {
-        return {
+        return done({
           blocked: true,
           code: 'OUT_OF_SCOPE',
           matchedRule: 'ps_dotnet_io_unparseable',
           reason: '.NET filesystem mutation call cannot be statically verified against writeScope and is blocked fail-closed.',
-        };
+        });
       }
     }
 
     const unwrapped = unwrapCommand(seg.tokens);
     if (!unwrapped) continue;
 
-    const isPopd = unwrapped.cmd === 'popd' || unwrapped.cmd === 'pop-location';
-    const isPushd = unwrapped.cmd === 'pushd' || unwrapped.cmd === 'push-location';
-    if (unwrapped.cmd === 'cd' || isWindowsCdCommand(unwrapped.cmd) || isPopd) {
-      if (seg.prevOp === '|' || seg.nextOp === '|' || seg.nextOp === '&') {
-        cwdState = { prefix: '', invalid: true };
-        dirStack = [];
-        continue;
-      }
-      cwdChangedInList = true;
-      if (seg.prevOp === '&&' || seg.prevOp === '||') {
-        cwdConditional = true;
-      }
-      if (isPopd) {
-        if (unwrapped.args.length === 0 && dirStack.length > 0) {
-          cwdState = dirStack.pop()!;
-        } else {
-          cwdState = { prefix: '', invalid: true };
-          dirStack = [];
-        }
-        continue;
-      }
-      if (isPushd) {
-        dirStack.push({ ...cwdState });
-      }
-      const target = extractWindowsCdTarget(unwrapped.cmd, unwrapped.args);
-      cwdState = applyCwdTarget(cwdState, target);
-      continue;
-    }
+    if (applyDirectCwdBuiltin(tracker, seg, unwrapped.cmd, unwrapped.args)) continue;
 
-    const segCwd = foldCwdTargets(cwdState, unwrapped.cwdOverrides, unwrapped.cwdOverrideInvalid);
+    const hasCwdOverride = unwrapped.cwdOverrides.length > 0 || unwrapped.cwdOverrideInvalid;
+    const segCwd = foldCwdTargets(tracker.cwdState, unwrapped.cwdOverrides, unwrapped.cwdOverrideInvalid);
     const baseInspection = inspectCommandMutation(unwrapped.cmd, unwrapped.args, unwrapped.viaXargs, unwrapped.xargsReplaceStr);
     const inspection = !baseInspection.mutating
       ? (inspectScriptInterpreterStdin(seg, segments[segIdx - 1], unwrapped.cmd, unwrapped.args) ?? baseInspection)
       : baseInspection;
+
     if (inspection.nestedScript !== undefined) {
-      const nested = detectShellMutationGuard(
+      const isInProcessEval = inspection.rule === 'inline_eval';
+      const childTracker = createChildCwdTracker(segCwd, isInProcessEval && !hasCwdOverride ? tracker.dirStack : []);
+      const nested = detectShellMutationGuardWithTracker(
         inspection.nestedScript,
         mode,
         writeScope,
         evaluateScope,
         depth + 1,
-        segCwd.invalid ? '..' : segCwd.prefix,
+        childTracker,
       );
-      if (nested.blocked) return nested;
+      if (nested.result.blocked) return done(nested.result);
+      if (isInProcessEval) {
+        if (inspection.mutating || hasCwdOverride) {
+          invalidateCwdTracker(tracker);
+          const evalInspection = inspection.mutating
+            ? inspection
+            : makeMutation('inline_eval', [], 'eval with directory override cannot be statically verified.');
+          const res = evaluateMutationInspection(evalInspection, mode, writeScope, evaluateScope, segCwd);
+          if (res.blocked) return done(res);
+          continue;
+        }
+        mergeInProcessCwdTracker(tracker, seg, nested.tracker);
+        continue;
+      }
       if (!inspection.mutating) continue;
     }
 
@@ -709,24 +664,37 @@ export function detectShellMutationGuard(
       unwrapped.args,
       inspection.nestedScript !== undefined,
     );
-    for (const script of stdinScripts.scripts) {
-      const nested = detectShellMutationGuard(
-        script,
-        mode,
-        writeScope,
-        evaluateScope,
-        depth + 1,
-        segCwd.invalid ? '..' : segCwd.prefix,
-      );
-      if (nested.blocked) return nested;
+    const isInProcessSource = unwrapped.cmd === 'source' || unwrapped.cmd === '.';
+    if (stdinScripts.scripts.length > 0) {
+      let childTracker = createChildCwdTracker(segCwd, isInProcessSource && !hasCwdOverride ? tracker.dirStack : []);
+      for (const script of stdinScripts.scripts) {
+        const nested = detectShellMutationGuardWithTracker(
+          script,
+          mode,
+          writeScope,
+          evaluateScope,
+          depth + 1,
+          isInProcessSource ? childTracker : createChildCwdTracker(segCwd),
+        );
+        if (nested.result.blocked) return done(nested.result);
+        if (isInProcessSource) childTracker = nested.tracker;
+      }
+      if (isInProcessSource) {
+        if (hasCwdOverride) invalidateCwdTracker(tracker);
+        else mergeInProcessCwdTracker(tracker, seg, childTracker);
+      }
     }
     if (stdinScripts.opaque) {
-      return {
+      return done({
         blocked: true,
-        code: mode === 'readonly' ? 'READONLY_MODE' : 'OUT_OF_SCOPE',
+        code: modeCode,
         matchedRule: 'unverifiable_shell_stdin',
         reason: 'Shell interpreter reads unverifiable script content from stdin or process substitution and was blocked fail-closed.',
-      };
+      });
+    }
+    if (isInProcessSource && stdinScripts.scripts.length === 0) {
+      invalidateCwdTracker(tracker);
+      tracker.cwdChangedInList = true;
     }
 
     if (unwrapped.cmd === 'find') {
@@ -736,12 +704,30 @@ export function detectShellMutationGuard(
         evaluateMutationInspection,
         detectShellMutationGuard,
       });
-      if (findExecRes.blocked) return findExecRes;
+      if (findExecRes.blocked) return done(findExecRes);
     }
 
     const res = evaluateMutationInspection(inspection, mode, writeScope, evaluateScope, segCwd);
-    if (res.blocked) return res;
+    if (res.blocked) return done(res);
   }
 
-  return { blocked: false };
+  return done({ blocked: false });
+}
+
+export function detectShellMutationGuard(
+  command: string,
+  mode: CollabDispatchMode,
+  writeScope: WriteScopeSpec | undefined,
+  evaluateScope: ScopeEvaluator,
+  depth = 0,
+  initialCwd?: string,
+): ShellGuardResult {
+  return detectShellMutationGuardWithTracker(
+    command,
+    mode,
+    writeScope,
+    evaluateScope,
+    depth,
+    createCwdTracker(initialCwd),
+  ).result;
 }
