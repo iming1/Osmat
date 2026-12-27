@@ -276,9 +276,11 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                   lines={allDiffs[0]!.lines}
                   patch={allDiffs[0]!.patch}
                   resetKey={`${item.id}:${allDiffs[0]!.filePath}`}
+                  filePath={allDiffs[0]!.filePath}
                   maxInitialLines={160}
                   isEn={isEn}
                   compact
+                  onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
                 />
               ) : (
                 allDiffs.length > 1 && <div className="ah-diff-multi-stack">
@@ -295,9 +297,11 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                         lines={d.lines}
                         patch={d.patch}
                         resetKey={`${item.id}:${d.filePath}`}
+                        filePath={d.filePath}
                         maxInitialLines={120}
                         isEn={isEn}
                         compact
+                        onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
                       />
                     </details>
                   ))}

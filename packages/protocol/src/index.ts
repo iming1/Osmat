@@ -1,4 +1,5 @@
 export * from './model.js';
+export * from './gateway-adapter.js';
 export * from './harness.js';
 export * from './mobile.js';
 export * from './plugin.js';

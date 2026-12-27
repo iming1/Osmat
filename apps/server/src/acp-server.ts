@@ -13,9 +13,9 @@ import { isReasoningEffort, parseContextPolicy } from '@osmat/protocol';
 import { analyzeTaskPrompt, routeTaskAndModel, runAdaptiveAgentLoop, DeclarativeMemoryStore, SessionPromptCache } from '@osmat/harness';
 import {
   DEFAULT_DIY_PROFILE,
-  classifyMagpieModel,
+  classifyModel,
   cloneDiyProfile,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
 } from '@osmat/plugins';
 import {
   AcpSessionStore,
@@ -304,7 +304,7 @@ export class OsmatAcpServer {
       }
 
       if (method === 'agenthub/models') {
-        const models = getBuiltinModelCatalog(this.diyProfile.tierOverrides).map((m) => ({
+        const models = getDefaultModelCatalog(this.diyProfile.tierOverrides).map((m) => ({
           id: m.id,
           name: m.id,
           display_name: m.displayName,
@@ -342,7 +342,7 @@ export class OsmatAcpServer {
           emit(formatRpcError(reqId, -32602, `Invalid params: cwd directory does not exist (${explicitCwd}).`));
           return out;
         }
-        const catalog = getBuiltinModelCatalog(this.diyProfile.tierOverrides);
+        const catalog = getDefaultModelCatalog(this.diyProfile.tierOverrides);
         const defaultModel = catalog[0]?.id ?? 'anthropic/claude-opus-4-6';
         const requestedModel = readStringParam(params, 'modelId', 'model') || readAcpMetaString(params, 'model') || defaultModel;
         const now = new Date().toISOString();
@@ -498,10 +498,10 @@ export class OsmatAcpServer {
       requestedModelId,
     };
 
-    const catalog = getBuiltinModelCatalog(this.diyProfile.tierOverrides);
+    const catalog = getDefaultModelCatalog(this.diyProfile.tierOverrides);
     const model =
       catalog.find((m) => m.id === requestedModelId) ??
-      classifyMagpieModel({ id: requestedModelId }, this.diyProfile.tierOverrides[requestedModelId]);
+      classifyModel({ id: requestedModelId }, this.diyProfile.tierOverrides[requestedModelId]);
     const modeOverride =
       typeof params.harnessMode === 'string' ? (params.harnessMode as HarnessMode) : session.harnessMode;
     const profile = analyzeTaskPrompt(promptText, 'desktop');

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModelDescriptor, WireToolSchema } from '@osmat/protocol';
 import {
   buildGeminiGenerateContentBody,
+  createMagpieGatewayAdapter,
   describeFetchError,
   getBuiltinModelCatalog,
   normalizeWireEndpointBase,
@@ -68,6 +69,7 @@ describe('Wire mid-stream partial output, usage, and routing header recovery', (
       sessionId: 'sess_anth_drop',
       model: CLAUDE_MODEL,
       protocolOverride: 'anthropic-messages',
+      gatewayAdapter: createMagpieGatewayAdapter(),
       systemBlocks: [],
       messages: [{ role: 'user', content: 'Inspect' }],
       tools: [],
@@ -125,6 +127,7 @@ describe('Wire mid-stream partial output, usage, and routing header recovery', (
       apiKey: 'AIza-test-key-0001',
       sessionId: 'sess_gem_timeout',
       model: GEMINI_MODEL,
+      gatewayAdapter: createMagpieGatewayAdapter(),
       systemBlocks: [],
       messages: [{ role: 'user', content: 'Search' }],
       tools: [],
@@ -167,6 +170,7 @@ describe('Wire mid-stream partial output, usage, and routing header recovery', (
       sessionId: 'sess_abort_mid',
       model: CLAUDE_MODEL,
       protocolOverride: 'openai-completions',
+      gatewayAdapter: createMagpieGatewayAdapter(),
       signal: ctrl.signal,
       systemBlocks: [],
       messages: [{ role: 'user', content: 'Hi' }],

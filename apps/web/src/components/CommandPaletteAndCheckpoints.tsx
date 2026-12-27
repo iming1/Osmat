@@ -688,13 +688,13 @@ export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
         const lines = parsed?.lines ?? annotateUnifiedLines(patch.split(/\r?\n/)).lines;
         return (
           <UnifiedDiffViewer
-            lines={lines}
-            patch={patch}
-            maxInitialLines={140}
-            isEn={isEn}
-            showCopy
-            compact
+            lines={lines} patch={patch} filePath={cp.filePath}
+            maxInitialLines={140} isEn={isEn} showCopy compact
             ariaLabel={isEn ? `Checkpoint diff for ${cp.filePath}` : `检查点差异：${cp.filePath}`}
+            onCommentLine={(comment) => {
+              store.addQuote(comment.label, comment.quoteText);
+              store.pushToast(isEn ? `Quoted ${comment.label}` : `已添加到引用：${comment.label}`);
+            }}
           />
         );
       })()}

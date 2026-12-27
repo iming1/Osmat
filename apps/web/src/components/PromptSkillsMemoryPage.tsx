@@ -8,7 +8,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { analyzeTaskPrompt, buildHarnessToolSchemas, routeTaskAndModel } from '@osmat/harness';
-import { DEFAULT_DIY_PROFILE, classifyMagpieModel } from '@osmat/plugins';
+import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
 import type { CompiledPromptToolDescriptor, SkillCategory, SkillDocument } from '@osmat/protocol';
 import { WorkspaceMemoryPanel } from './WorkspaceMemoryPanel';
 import { CommandsHubTab } from './CommandsHubTab';
@@ -155,7 +155,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
     if (isAndroidStandalone) return getAndroidNativeToolSchemas(isEn);
     const modelId = store.selectedModelId || store.models[0]?.id || 'default';
     const found = store.models.find((m) => m.id === modelId);
-    const model = found?.modalities?.input ? found : classifyMagpieModel({ id: modelId });
+    const model = found?.modalities?.input ? found : classifyModel({ id: modelId });
     const surface = store.hostCapabilities.platform === 'android' ? 'android' : 'desktop';
     const decision = routeTaskAndModel(
       model,
