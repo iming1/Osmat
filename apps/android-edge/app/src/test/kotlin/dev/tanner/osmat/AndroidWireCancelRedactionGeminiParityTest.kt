@@ -16,11 +16,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -392,5 +397,126 @@ class AndroidWireCancelRedactionGeminiParityTest {
         assertTrue(resValid.ok)
         assertEquals("end_turn", resValid.stopReason)
         assertEquals("hello", resValid.text)
+    }
+
+    @Test
+    fun sanitizeSchemaForGemini_preservesPropertyNamesNamedDefaultAdditionalPropertiesAndSchema() {
+        val rawSchema = buildJsonObject {
+            put("\$schema", "https://json-schema.org/draft/2020-12/schema")
+            put("type", "object")
+            put("additionalProperties", false)
+            put(
+                "properties",
+                buildJsonObject {
+                    put(
+                        "default",
+                        buildJsonObject {
+                            put("type", "string")
+                            put("default", "fallback_val")
+                            put("additionalProperties", false)
+                        },
+                    )
+                    put(
+                        "additionalProperties",
+                        buildJsonObject {
+                            put("type", "boolean")
+                            put("\$schema", "http://example.test/sub")
+                        },
+                    )
+                    put(
+                        "\$schema",
+                        buildJsonObject {
+                            put("type", "string")
+                        },
+                    )
+                    put(
+                        "nested",
+                        buildJsonObject {
+                            put("type", "object")
+                            put("additionalProperties", false)
+                            put(
+                                "properties",
+                                buildJsonObject {
+                                    put("default", buildJsonObject { put("type", "integer"); put("default", 1) })
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("default")); add(kotlinx.serialization.json.JsonPrimitive("additionalProperties")) })
+        }
+
+        val sanitized = PhoneWireGeminiAndPayloads.sanitizeSchemaForGemini(rawSchema).jsonObject
+        assertNull(sanitized["\$schema"])
+        assertNull(sanitized["additionalProperties"])
+        val props = sanitized["properties"]!!.jsonObject
+        assertNotNull("Parameter named 'default' must be preserved", props["default"])
+        assertNotNull("Parameter named 'additionalProperties' must be preserved", props["additionalProperties"])
+        assertNotNull("Parameter named '\$schema' must be preserved", props["\$schema"])
+        assertEquals("string", props["default"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertNull("Schema-level 'default' keyword inside property must be stripped", props["default"]!!.jsonObject["default"])
+        assertNull("Schema-level 'additionalProperties' inside property must be stripped", props["default"]!!.jsonObject["additionalProperties"])
+        assertNull("Schema-level '\$schema' inside property must be stripped", props["additionalProperties"]!!.jsonObject["\$schema"])
+
+        val nestedProps = props["nested"]!!.jsonObject["properties"]!!.jsonObject
+        assertNull(props["nested"]!!.jsonObject["additionalProperties"])
+        assertNotNull(nestedProps["default"])
+        assertNull(nestedProps["default"]!!.jsonObject["default"])
+    }
+
+    @Test
+    fun redactErrorText_masksExpandedSensitiveExtraHeadersEchoedPairsAndAuthSchemeTokens() {
+        val wire = PhoneDirectWireClient()
+        val extraHeaders = mapOf(
+            "Authorization" to "Bearer raw_bearer_secret_1234",
+            "Proxy-Authorization" to "Basic cHJveHk6c2VjcmV0OTk=",
+            "Cookie" to "session_id=cookie_val_98765",
+            "Set-Cookie" to "refresh=set_cookie_val_54321",
+            "x-api-key" to "anth_key_abcdef",
+            "x-goog-api-key" to "AIzaSyGeminiKey999",
+            "api-key" to "azure_key_112233",
+            "X-Custom-Token" to "custom_tok_778899",
+            "X-Gateway-Password" to "gw_pass_445566",
+            "X-Short-Key" to "12345",
+            "X-Request-Id" to "req-visible-123456",
+        )
+        val raw = listOf(
+            "leaked raw_bearer_secret_1234",
+            "and cHJveHk6c2VjcmV0OTk=",
+            "and session_id=cookie_val_98765",
+            "and refresh=set_cookie_val_54321",
+            "and anth_key_abcdef",
+            "and AIzaSyGeminiKey999",
+            "and azure_key_112233",
+            "and custom_tok_778899",
+            "and gw_pass_445566",
+            "echo x-api-key: echoed_inline_key",
+            "echo Proxy-Authorization: Basic ZWNob2VkX2Jhc2lj",
+            "echo Cookie: echoed_cookie_val",
+            "port=12345",
+            "req=req-visible-123456",
+        ).joinToString(" | ")
+
+        val redacted = wire.redactErrorText(raw, secretToRedact = null, extraHeaders = extraHeaders)
+        for (secret in listOf(
+            "raw_bearer_secret_1234",
+            "cHJveHk6c2VjcmV0OTk=",
+            "cookie_val_98765",
+            "set_cookie_val_54321",
+            "anth_key_abcdef",
+            "AIzaSyGeminiKey999",
+            "azure_key_112233",
+            "custom_tok_778899",
+            "gw_pass_445566",
+            "echoed_inline_key",
+            "ZWNob2VkX2Jhc2lj",
+            "echoed_cookie_val",
+        )) {
+            assertFalse("Expected '$secret' to be redacted in: $redacted", redacted.contains(secret))
+        }
+        assertTrue("Echoed Basic scheme prefix should remain visible with masked token", redacted.contains("Basic ***"))
+        assertTrue("Short sensitive header (< 6 chars) must not corrupt ordinary error text", redacted.contains("port=12345"))
+        assertTrue("Non-sensitive header value must remain intact", redacted.contains("req-visible-123456"))
     }
 }
