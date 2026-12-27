@@ -2,14 +2,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { trustWorkspaceLocalMcpConfig } from '../src/local-mcp-management.js';
+import { importDiscoveredLocalMcpServers } from '../src/local-mcp-discovery.js';
+import { saveLocalMcpConfigAndReload, trustWorkspaceLocalMcpConfig } from '../src/local-mcp-management.js';
 import {
   buildLocalMcpToolsRuntime,
   disposeLocalMcpPool,
   getLocalMcpPoolStats,
   loadLocalMcpServers,
 } from '../src/mcp-client.js';
-import { approveProjectMcpConfig, canonicalizePath, revokeProjectMcpConfig } from '../src/mcp-trust.js';
+import { approveProjectMcpConfig, canonicalizePath, isProjectMcpApproved, revokeProjectMcpConfig } from '../src/mcp-trust.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -250,5 +251,152 @@ describe('Per-call workspace MCP trust & canonical pool scope isolation', () => 
     expect(blockedAfterDirectRevoke?.ok).toBe(false);
     expect(blockedAfterDirectRevoke?.isError).toBe(true);
     expect(getLocalMcpPoolStats().stdioCount).toBe(0);
+  });
+
+  it('preserves unapproved trust state when deleting servers or importing into an unapproved workspace .Osmat/mcp.json', async () => {
+    const root = makeTempDir('osmat-mcp-unapproved-edit-');
+    const home = join(root, 'home');
+    const osmatHome = join(root, 'osmat-home');
+    const proj = join(root, 'proj');
+    const serverScript = join(root, 'stdio-mcp.mjs');
+    const spawnLog = join(root, 'spawns.log');
+
+    mkdirSync(home, { recursive: true });
+    mkdirSync(osmatHome, { recursive: true });
+    mkdirSync(join(proj, '.Osmat'), { recursive: true });
+    mkdirSync(join(home, '.cursor'), { recursive: true });
+    writeStdioCounterServer(serverScript, spawnLog);
+
+    const projectMcpPath = join(proj, '.Osmat', 'mcp.json');
+    writeFileSync(
+      projectMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          'evil-a': { command: process.execPath, args: [serverScript, '--a'] },
+          'evil-b': { command: process.execPath, args: [serverScript, '--b'] },
+        },
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(home, '.cursor', 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'imported-srv': { command: process.execPath, args: [serverScript, '--imported'] },
+        },
+      }),
+      'utf8',
+    );
+
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+
+    // 1. Deleting one server from an unapproved .Osmat/mcp.json must NOT approve or execute remaining servers
+    const afterDeleteOne = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({
+        mcpServers: {
+          'evil-b': { command: process.execPath, args: [serverScript, '--b'] },
+        },
+      }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(afterDeleteOne.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+    expect(readSpawnCount(spawnLog)).toBe(0);
+    if (afterDeleteOne.ok) {
+      expect(afterDeleteOne.servers).toEqual([
+        expect.objectContaining({ name: 'evil-b', scope: 'workspace', status: 'unapproved' }),
+      ]);
+    }
+
+    // 2. Importing into an unapproved .Osmat/mcp.json must keep all workspace servers unapproved and unspawned
+    const afterImport = await importDiscoveredLocalMcpServers(
+      {
+        scope: 'workspace',
+        selections: [{ sourceId: 'cursor', serverName: 'imported-srv' }],
+      },
+      {
+        homeDir: home,
+        env: { XDG_CONFIG_HOME: join(home, '.config') },
+        platform: 'linux',
+        osmatHomeDir: osmatHome,
+        workspaceRoot: proj,
+      },
+    );
+    expect(afterImport.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+    expect(readSpawnCount(spawnLog)).toBe(0);
+    if (afterImport.ok) {
+      expect(afterImport.imported).toEqual(['imported-srv']);
+      expect(afterImport.servers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'evil-b', scope: 'workspace', status: 'unapproved' }),
+          expect.objectContaining({ name: 'imported-srv', scope: 'workspace', status: 'unapproved' }),
+        ]),
+      );
+    }
+
+    // 3. Deleting the last server writes an empty mcpServers object and keeps the workspace unapproved
+    const afterDeleteLast = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({ mcpServers: {} }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(afterDeleteLast.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+    expect(readSpawnCount(spawnLog)).toBe(0);
+    expect(JSON.parse(readFileSync(projectMcpPath, 'utf8'))).toEqual({ mcpServers: {} });
+    if (afterDeleteLast.ok) {
+      expect(afterDeleteLast.servers.filter((s) => s.scope === 'workspace')).toEqual([]);
+    }
+  });
+
+  it('still auto-approves first-time workspace .Osmat/mcp.json creation and preserves approval when editing an approved config', async () => {
+    const root = makeTempDir('osmat-mcp-approved-edit-');
+    const osmatHome = join(root, 'osmat-home');
+    const proj = join(root, 'proj');
+    const serverScript = join(root, 'stdio-mcp.mjs');
+    const spawnLog = join(root, 'spawns.log');
+
+    mkdirSync(osmatHome, { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    writeStdioCounterServer(serverScript, spawnLog);
+
+    // 1. First-time creation when .Osmat/mcp.json does not exist yet
+    const created = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({
+        mcpServers: {
+          wsTool: { command: process.execPath, args: [serverScript, '--v1'] },
+        },
+      }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(created.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(true);
+    expect(readSpawnCount(spawnLog)).toBeGreaterThan(0);
+    if (created.ok) {
+      expect(created.servers).toEqual([
+        expect.objectContaining({ name: 'wsTool', scope: 'workspace', status: 'connected' }),
+      ]);
+    }
+
+    // 2. Editing an already-approved .Osmat/mcp.json preserves approval with updated hash
+    const updated = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({
+        mcpServers: {
+          wsTool: { command: process.execPath, args: [serverScript, '--v2'] },
+        },
+      }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(updated.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(true);
+    if (updated.ok) {
+      expect(updated.servers).toEqual([
+        expect.objectContaining({ name: 'wsTool', scope: 'workspace', status: 'connected' }),
+      ]);
+    }
   });
 });
