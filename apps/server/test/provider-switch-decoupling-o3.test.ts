@@ -565,4 +565,105 @@ describe('@osmat/server — O3 provider-switch decoupling matrix', () => {
     expect(assistantEntries.at(-1)?.content).toContain('osmat-o3-local-fact=42');
     expect(result.entries.some((e) => e.kind === 'tool_result')).toBe(true);
   });
+
+  it('6) clears stale pinnedAccount on URL-only change and reusePrimary toggle, while preserving same-origin edits in modelHeaders', () => {
+    const dataDir = makeDir('osmat-o3-form-headers-');
+    const wsDir = makeDir('osmat-o3-form-ws-');
+    const productStore = new ProductStore({ dataDir, workspaceRoot: wsDir });
+    productStores.push(productStore);
+    const ORIGIN_A = 'https://magpie-a.example.invalid';
+    const ORIGIN_B = 'https://magpie-b.example.invalid';
+    productStore.updateSettings({ upstreamBaseUrl: `${ORIGIN_B}/v1`, upstreamApiKey: 'sk-primary-b' });
+
+    const magpieStore = new MagpiePluginStore({ dataDir, productStore });
+
+    // (a) URL-only change (A -> B): form submits loaded public config with new baseUrl B
+    magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_A}/v1`,
+      pinnedAccount: 'acct-origin-a',
+    });
+    expect(magpieStore.modelHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-origin-a');
+
+    const loadedA = magpieStore.getPublicConfig();
+    expect(loadedA.pinnedAccount).toBe('acct-origin-a');
+    // Both legacy form echo (re-submitting loadedA.pinnedAccount) and updated form (omitting pinnedAccount) must clear stale account
+    const afterUrlOnlyEcho = magpieStore.updateConfig({
+      enabled: loadedA.enabled,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_B}/v1`,
+      pinnedAccount: loadedA.pinnedAccount,
+    });
+    expect(afterUrlOnlyEcho.pinnedAccount).toBe('');
+    expect(magpieStore.modelHeaders(`${ORIGIN_B}/v1`)).toBeUndefined();
+
+    // Explicit new account chosen for B binds to B
+    const afterExplicitB = magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_B}/v1`,
+      pinnedAccount: 'acct-origin-b',
+    });
+    expect(afterExplicitB.pinnedAccount).toBe('acct-origin-b');
+    expect(magpieStore.modelHeaders(`${ORIGIN_B}/v1`)?.['X-Magpie-Account']).toBe('acct-origin-b');
+
+    // (b) Toggle reusePrimaryEndpoint (custom A -> primary B, and primary B -> custom A)
+    magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_A}/v1`,
+      pinnedAccount: 'acct-custom-a',
+    });
+    expect(magpieStore.modelHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-custom-a');
+
+    const loadedCustomA = magpieStore.getPublicConfig();
+    const afterToggleToPrimary = magpieStore.updateConfig({
+      enabled: loadedCustomA.enabled,
+      reusePrimaryEndpoint: true,
+      baseUrl: '',
+      pinnedAccount: loadedCustomA.pinnedAccount,
+    });
+    expect(afterToggleToPrimary.pinnedAccount).toBe('');
+    expect(magpieStore.modelHeaders(`${ORIGIN_B}/v1`)).toBeUndefined();
+
+    // Primary B with pinned account -> toggle off reusePrimary to custom A without re-specifying pinnedAccount
+    magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-primary-b',
+    });
+    expect(magpieStore.modelHeaders(`${ORIGIN_B}/v1`)?.['X-Magpie-Account']).toBe('acct-primary-b');
+    const afterToggleToCustom = magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_A}/v1`,
+    });
+    expect(afterToggleToCustom.pinnedAccount).toBe('');
+    expect(magpieStore.modelHeaders(`${ORIGIN_A}/v1`)).toBeUndefined();
+
+    // (c) Same-origin edit preserves pinnedAccount in modelHeaders and allows explicit same-origin updates
+    magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: ORIGIN_A,
+      pinnedAccount: 'acct-same-origin',
+    });
+    const afterSameOriginPathEdit = magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_A}/v1`,
+    });
+    expect(afterSameOriginPathEdit.pinnedAccount).toBe('acct-same-origin');
+    expect(magpieStore.modelHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-same-origin');
+
+    const afterSameOriginRename = magpieStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: `${ORIGIN_A}/v1`,
+      pinnedAccount: 'acct-same-origin-v2',
+    });
+    expect(afterSameOriginRename.pinnedAccount).toBe('acct-same-origin-v2');
+    expect(magpieStore.modelHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-same-origin-v2');
+  });
 });

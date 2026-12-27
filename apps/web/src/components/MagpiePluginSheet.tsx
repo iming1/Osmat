@@ -31,6 +31,15 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function getHttpUrlOrigin(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin.toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function MagpiePluginSheet({
   open,
   inline = false,
@@ -50,6 +59,7 @@ export function MagpiePluginSheet({
   const { running: probing, result: probeResult, run: runProbe, invalidate: invalidateProbe } =
     useAbortableProbe<MagpieProbeOutcome>();
   const dirtyRef = useRef(false);
+  const pinnedAccountEditedRef = useRef(false);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -57,6 +67,7 @@ export function MagpiePluginSheet({
     wasOpenRef.current = open;
     if (!open) {
       dirtyRef.current = false;
+      pinnedAccountEditedRef.current = false;
       setClearApiKey(false);
       invalidateProbe();
       return;
@@ -68,6 +79,7 @@ export function MagpiePluginSheet({
     setApiKeyDraft('');
     setClearApiKey(false);
     setPinnedAccount(config.pinnedAccount);
+    pinnedAccountEditedRef.current = false;
     if (justOpened) invalidateProbe();
   }, [open, config]);
 
@@ -87,10 +99,11 @@ export function MagpiePluginSheet({
         : !reusePrimary && apiKeyDraft.trim()
           ? { apiKey: apiKeyDraft.trim() }
           : {}),
-      pinnedAccount: pinnedAccount.trim(),
+      ...(pinnedAccountEditedRef.current ? { pinnedAccount: pinnedAccount.trim() } : {}),
     });
     if (ok) {
       dirtyRef.current = false;
+      pinnedAccountEditedRef.current = false;
       setApiKeyDraft('');
       setClearApiKey(false);
       onToast(enabled ? m.mpSavedEnabledToast : m.mpSavedDisabledToast);
@@ -142,6 +155,15 @@ export function MagpiePluginSheet({
             dirtyRef.current = true;
             setReusePrimary(next);
             if (next) setClearApiKey(false);
+            if (next !== config.reusePrimaryEndpoint) {
+              pinnedAccountEditedRef.current = false;
+              setPinnedAccount('');
+            } else if (!pinnedAccountEditedRef.current) {
+              const savedOrigin = getHttpUrlOrigin(config.effectiveBaseUrl || config.baseUrl);
+              const currentOrigin = next ? savedOrigin : getHttpUrlOrigin(baseUrl);
+              const sameOrigin = !savedOrigin || !currentOrigin || currentOrigin === savedOrigin;
+              setPinnedAccount(sameOrigin ? config.pinnedAccount : '');
+            }
             invalidateProbe();
           }}
         />
@@ -159,7 +181,30 @@ export function MagpiePluginSheet({
                 className="field-input mono"
                 placeholder={m.mpGatewayUrlPlaceholder}
                 value={baseUrl}
-                onChange={(e) => { dirtyRef.current = true; setBaseUrl(e.target.value); invalidateProbe(); }}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  const prevOrigin = getHttpUrlOrigin(baseUrl);
+                  const nextOrigin = getHttpUrlOrigin(nextVal);
+                  const savedOrigin = getHttpUrlOrigin(config.effectiveBaseUrl || config.baseUrl);
+                  dirtyRef.current = true;
+                  setBaseUrl(nextVal);
+                  if (
+                    nextOrigin &&
+                    savedOrigin &&
+                    nextOrigin === savedOrigin &&
+                    reusePrimary === config.reusePrimaryEndpoint &&
+                    !pinnedAccountEditedRef.current
+                  ) {
+                    setPinnedAccount(config.pinnedAccount);
+                  } else if (
+                    (prevOrigin && nextOrigin && prevOrigin !== nextOrigin) ||
+                    (!pinnedAccountEditedRef.current && savedOrigin && nextOrigin && nextOrigin !== savedOrigin)
+                  ) {
+                    pinnedAccountEditedRef.current = false;
+                    setPinnedAccount('');
+                  }
+                  invalidateProbe();
+                }}
               />
             </div>
           </label>
@@ -211,7 +256,11 @@ export function MagpiePluginSheet({
             className="field-input"
             placeholder={m.mpPinnedAccountPlaceholder}
             value={pinnedAccount}
-            onChange={(e) => { dirtyRef.current = true; setPinnedAccount(e.target.value); }}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              pinnedAccountEditedRef.current = true;
+              setPinnedAccount(e.target.value);
+            }}
           />
         </div>
       </label>

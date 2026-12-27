@@ -297,10 +297,13 @@ export class MagpiePluginStore {
     const cleanPinnedAccount =
       typeof patch.pinnedAccount === 'string' ? stripCredentialCrLf(patch.pinnedAccount).slice(0, 120) : undefined;
     let nextPinnedAccount = this.config.pinnedAccount;
-    if (cleanPinnedAccount !== undefined) {
+    if (clearStaleCreds) {
+      nextPinnedAccount =
+        cleanPinnedAccount !== undefined && cleanPinnedAccount !== this.config.pinnedAccount.trim()
+          ? cleanPinnedAccount
+          : '';
+    } else if (cleanPinnedAccount !== undefined) {
       nextPinnedAccount = cleanPinnedAccount;
-    } else if (clearStaleCreds) {
-      nextPinnedAccount = '';
     }
 
     this.config.enabled = nextEnabled;
