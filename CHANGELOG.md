@@ -29,6 +29,7 @@
 
 ### 修复
 
+- 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `parseGitInvocation` 中显式识别全局 `-c`（含贴附形式 `-c<key>=<val>`、`-c=<key>=<val>`）与 `--config-env`（含 `--config-env=<key>=<env>` 及尾随缺值形式），并在 `evaluateGitCommandPolicy` 中对 `readonly`、`scoped_shared` 与 `isolated_worktree` 全模式统一以 `DESTRUCTIVE_GIT_BLOCKED`（`git_config_override`）失败关闭阻断，同时保留 `-C` 目录覆盖、子命令后置 `-c` 参数（如 `git switch -c`）以及更具体子命令规则（如 `git_commit_all`）的优先级，并在 `packages/harness/test/collab-git-parser.test.ts` 补充回归单测。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
