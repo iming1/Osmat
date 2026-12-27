@@ -153,6 +153,11 @@ export function useProductCommandsState(params: {
   const syncSeqRef = useRef(0);
   const wsPathRef = useRef(selectedWorkspacePath);
   wsPathRef.current = selectedWorkspacePath;
+  const scopeKey = `${connectionMode}\0${selectedWorkspacePath.trim()}\0${bootstrapSeq}`;
+  const scopeRef = useRef({ key: scopeKey, version: 0 });
+  if (scopeRef.current.key !== scopeKey) {
+    scopeRef.current = { key: scopeKey, version: scopeRef.current.version + 1 };
+  }
 
   const refreshCommands = useCallback(async (signal?: AbortSignal) => {
     if (getActiveConnectionInfo().mode !== 'server-hub') {
@@ -174,38 +179,51 @@ export function useProductCommandsState(params: {
     void refreshCommands(ctrl.signal);
     return () => {
       syncSeqRef.current += 1;
+      scopeRef.current.version += 1;
       ctrl.abort();
     };
   }, [connectionMode, selectedWorkspacePath, bootstrapSeq, refreshCommands]);
 
-  const createCommand = useCallback(
-    async (input: { id: string; description?: string; body: string }): Promise<{ ok: boolean; error?: string }> => {
-      const res = await createProductCommand(input, wsPathRef.current || undefined);
-      if (res.commands) setCommands(res.commands);
+  const applyMutationResult = useCallback(
+    (capturedScope: number, res: CommandMutationResult): { ok: boolean; error?: string } => {
+      if (capturedScope !== scopeRef.current.version) {
+        return { ok: res.ok, error: res.error };
+      }
+      if (res.commands) {
+        syncSeqRef.current += 1;
+        setCommands(res.commands);
+      }
       if (!res.ok && res.error) pushToast(res.error);
       return { ok: res.ok, error: res.error };
     },
     [pushToast],
+  );
+
+  const createCommand = useCallback(
+    async (input: { id: string; description?: string; body: string }): Promise<{ ok: boolean; error?: string }> => {
+      const capturedScope = scopeRef.current.version;
+      const res = await createProductCommand(input, wsPathRef.current || undefined);
+      return applyMutationResult(capturedScope, res);
+    },
+    [applyMutationResult],
   );
 
   const patchCommand = useCallback(
     async (id: string, patch: { description?: string; body?: string }): Promise<{ ok: boolean; error?: string }> => {
+      const capturedScope = scopeRef.current.version;
       const res = await patchProductCommand(id, patch, wsPathRef.current || undefined);
-      if (res.commands) setCommands(res.commands);
-      if (!res.ok && res.error) pushToast(res.error);
-      return { ok: res.ok, error: res.error };
+      return applyMutationResult(capturedScope, res);
     },
-    [pushToast],
+    [applyMutationResult],
   );
 
   const deleteCommand = useCallback(
     async (id: string): Promise<{ ok: boolean; error?: string }> => {
+      const capturedScope = scopeRef.current.version;
       const res = await deleteProductCommand(id, wsPathRef.current || undefined);
-      if (res.commands) setCommands(res.commands);
-      if (!res.ok && res.error) pushToast(res.error);
-      return { ok: res.ok, error: res.error };
+      return applyMutationResult(capturedScope, res);
     },
-    [pushToast],
+    [applyMutationResult],
   );
 
   return { commands, refreshCommands, createCommand, patchCommand, deleteCommand };
