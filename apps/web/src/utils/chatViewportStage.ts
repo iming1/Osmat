@@ -14,6 +14,25 @@ export {
 
 export const BOTTOM_EPSILON_PX = 2;
 
+const programmaticScrollTopByHost = new WeakMap<EventTarget, number>();
+
+export function markProgrammaticScrollTop(host: EventTarget | null | undefined, top: number): void {
+  if (!host || !Number.isFinite(top)) return;
+  programmaticScrollTopByHost.set(host, top);
+}
+
+export function consumeProgrammaticScrollTop(host: EventTarget | null | undefined): number | undefined {
+  if (!host) return undefined;
+  const top = programmaticScrollTopByHost.get(host);
+  if (top !== undefined) programmaticScrollTopByHost.delete(host);
+  return top;
+}
+
+export function clearProgrammaticScrollTop(host: EventTarget | null | undefined): void {
+  if (!host) return;
+  programmaticScrollTopByHost.delete(host);
+}
+
 export const DETAIL_CLICK_SELECTOR =
   'summary, button[aria-expanded], .ah-activity-unified [role="tab"], .msg-branch-pager button, .ah-activity-progressive-btn, .ah-diff-more-row button, button[data-code-preview-toggle]';
 

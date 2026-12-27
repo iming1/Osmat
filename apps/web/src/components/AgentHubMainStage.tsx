@@ -140,9 +140,11 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
   const waiting = isLiveWaitingExecutionState(session.executionState) || activePendingApprovals.length > 0 || activePendingQuestions.length > 0;
   const { composerDockRef, interventionsRef } = useRemoteInterventionFocusHandoff(session.runnerId, activePendingApprovals, activePendingQuestions);
+  const getScrollHost = useCallback(() => scrollRef.current, []);
   const composerFold = useMobileComposerFold({
     enabled: isMobile && stageVisible !== false,
     resetKey: sessionScopeKey,
+    getScrollHost,
     isPromptFocused: () => isFocusedTextareaIn(composerDockRef.current),
     onScroll,
   });
@@ -152,7 +154,6 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     [activeTurnKey, isRemoteRunning, session.lastActivityAtMs, sessionScopeKey, waiting],
   );
 
-  const getScrollHost = useCallback(() => scrollRef.current, []);
   const lastItemLen = activeItems.at(-1)?.text.length ?? 0;
   const contentVersion = `${activeItems.length}:${activePendingApprovals.length}:${activePendingQuestions.length}:${isRemoteRunning ? 1 : 0}:${showToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
 

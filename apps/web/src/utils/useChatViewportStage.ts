@@ -10,6 +10,7 @@ import {
   computeAwayFromBottomState,
   DETAIL_SCROLL_SELECTOR,
   isBrowserShrinkClamp,
+  markProgrammaticScrollTop,
   prefersReducedMotion,
   resolveBottomEpsilon,
   resolveReadingTop,
@@ -112,7 +113,11 @@ export function useOsmatChatViewportStage({
       }
     }
     const target = saved === null ? maxTop : Math.min(saved, maxTop);
-    if (Math.abs(top - target) > epsilon) host.scrollTop = target;
+    const didWriteScrollTop = Math.abs(top - target) > epsilon;
+    if (didWriteScrollTop) host.scrollTop = target;
+    if (didWriteScrollTop || shrinkClamped) {
+      markProgrammaticScrollTop(host, host.scrollTop);
+    }
     remember(saved, resolvedFallback);
     if (saved !== null && saved <= maxTop + epsilon && fallbackAnchors.current.length === 0) {
       fallbackAnchors.current = captureVisibleAnchors(host, zoom);
