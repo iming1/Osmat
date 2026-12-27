@@ -602,9 +602,11 @@ class AndroidCrossDeviceBridgeTest {
         val triCases = listOf(
             Triple("pc-omit", """{"device_code":"111222333"}""", null),
             Triple("pc-null", """{"device_code":"111222333","host_running":null}""", null),
+            Triple("pc-string", """{"device_code":"111222333","host_running":"true"}""", null),
             Triple("pc-false", """{"device_code":"111222333","host_running":false}""", false),
             Triple("pc-sys-omit", """{"deviceCode":"444555666"}""", null),
             Triple("pc-sys-null", """{"deviceCode":"444555666","running":null}""", null),
+            Triple("pc-sys-string", """{"deviceCode":"444555666","running":"false"}""", null),
             Triple("pc-sys-false", """{"deviceCode":"444555666","running":false}""", false),
             Triple("pc-sys-true", """{"deviceCode":"444555666","running":true}""", true),
         )

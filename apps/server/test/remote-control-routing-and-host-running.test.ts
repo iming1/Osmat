@@ -445,6 +445,7 @@ describe('Remote control local routing, error propagation, and tri-state host_ru
     const cases: Array<{ label: string; body: Record<string, unknown>; expected: boolean | null }> = [
       { label: 'omitted', body: { device_code: '111-222-333' }, expected: null },
       { label: 'explicit null', body: { device_code: '111-222-333', host_running: null }, expected: null },
+      { label: 'string', body: { device_code: '111-222-333', host_running: 'true' }, expected: null },
       { label: 'explicit false', body: { device_code: '111-222-333', host_running: false }, expected: false },
       { label: 'explicit true', body: { device_code: '111-222-333', host_running: true }, expected: true },
     ];
@@ -496,6 +497,7 @@ describe('Remote control local routing, error propagation, and tri-state host_ru
     const fallbackCases: Array<{ label: string; openuu: Record<string, unknown>; expected: boolean | null }> = [
       { label: 'fallback omitted', openuu: { deviceCode: '444555666' }, expected: null },
       { label: 'fallback null', openuu: { deviceCode: '444555666', running: null }, expected: null },
+      { label: 'fallback string', openuu: { deviceCode: '444555666', running: 'false' }, expected: null },
       { label: 'fallback false', openuu: { deviceCode: '444555666', running: false }, expected: false },
       { label: 'fallback true', openuu: { deviceCode: '444555666', running: true }, expected: true },
     ];
