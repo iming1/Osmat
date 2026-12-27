@@ -7,14 +7,11 @@ import type {
   WorkspaceOperations,
 } from '@osmat/protocol';
 import {
-  DurableParkError,
   compileToolsToTypeDeclarations,
   executeCodemodePreset,
   getDefaultCodemodeTools,
   parkRunOnSignal,
-  resumeParkedRunWithSignal,
   sliceTranscriptWithGap,
-  type DurableParkErrorCode,
 } from '@osmat/harness';
 import {
   evaluateWindowsDesktopAction,
@@ -40,7 +37,9 @@ import {
   resolveEffectiveUpstreamBase,
   type MagpieDiscoveryOutcome,
 } from './magpie-model-discovery.js';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { SERVER_VERSION } from './server-version.js';
 import type { OsmatHubStore } from './store.js';
 
@@ -66,6 +65,7 @@ export interface OsmatV2RouteOptions {
   workspace?: WorkspaceOperations;
   productStore?: { getSettings: () => { upstreamBaseUrl: string; upstreamApiKey: string } };
   magpiePlugin?: MagpiePluginAdapter;
+  magpieLifecycle?: MagpiePluginLifecycleHost;
   fetchImpl?: typeof fetch;
 }
 
@@ -111,12 +111,14 @@ export async function handleOsmatV2Route(
 
   if (req.method === 'GET' && pathname === '/v1/magpie/discover') {
     const saved = options?.productStore?.getSettings();
-    const effectiveUrl = saved?.upstreamBaseUrl || options?.magpieUrl;
+    const allowFallbackMagpie = options?.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options?.magpieUrl);
+    const effectiveUrl = saved?.upstreamBaseUrl?.trim() || (allowFallbackMagpie ? options?.magpieUrl : '') || '';
     const allowCache = reqUrl.searchParams.get('cached') === '1';
-    const extraHeaders = options?.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveUrl));
+    const gatewayAdapter = resolveGatewayAdapter(options?.magpiePlugin, effectiveUrl, options?.magpieLifecycle);
     const discovery = await discoverMagpieModelsReadOnly(store, effectiveUrl, saved?.upstreamApiKey, options?.fetchImpl, {
       useCache: allowCache,
-      extraHeaders,
+      skipEnvFallback: !allowFallbackMagpie,
+      gatewayAdapter,
     });
     sendJson(res, 200, { ok: true, ...discovery, discovery });
     return true;
@@ -178,7 +180,9 @@ export async function handleOsmatV2Route(
       engine: execution.engine,
       journalEntries: execution.journal.length,
     });
-    sendJson(res, 200, { ...execution, result: execution });
+    const publicExecution = { ...execution };
+    delete publicExecution.checkpoints;
+    sendJson(res, 200, { ...publicExecution, result: publicExecution });
     return true;
   }
 
@@ -201,6 +205,18 @@ export async function handleOsmatV2Route(
         ? body.checkpointStep
         : existingRun?.entries.length ?? 1;
     const replaySafety = body.replaySafety === 'unsafe' ? 'unsafe' : 'safe';
+    let ttlMs: number | undefined;
+    if (body.ttlMs !== undefined) {
+      if (typeof body.ttlMs !== 'number' || !Number.isFinite(body.ttlMs) || body.ttlMs <= 0) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_ttl',
+          message: 'ttlMs must be a positive finite number.',
+        });
+        return true;
+      }
+      ttlMs = body.ttlMs;
+    }
 
     const ticket = parkRunOnSignal({
       runId,
@@ -208,17 +224,26 @@ export async function handleOsmatV2Route(
       reason: rawReason as ParkedRunTicket['reason'],
       checkpointStep,
       replaySafety,
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
     });
     const existingTicket = store.getParkedRun(ticket.parkId);
+    if (existingTicket && existingTicket.status !== 'parked') {
+      sendJson(res, 409, {
+        ok: false,
+        error: 'park_already_terminal',
+        message: `Parked ticket ${existingTicket.parkId} is already ${existingTicket.status} and cannot be re-parked.`,
+      });
+      return true;
+    }
+    if (existingRun && (existingRun.status === 'completed' || existingRun.status === 'failed')) {
+      sendJson(res, 409, {
+        ok: false,
+        error: 'run_already_terminal',
+        message: `Run ${runId} is already ${existingRun.status} and cannot be parked.`,
+      });
+      return true;
+    }
     if (existingTicket) {
-      if (existingTicket.status !== 'parked') {
-        sendJson(res, 409, {
-          ok: false,
-          error: 'park_already_terminal',
-          message: `Parked ticket ${existingTicket.parkId} is already ${existingTicket.status} and cannot be re-parked.`,
-        });
-        return true;
-      }
       const sameParams =
         existingTicket.sessionId === ticket.sessionId &&
         existingTicket.reason === ticket.reason &&
@@ -243,29 +268,8 @@ export async function handleOsmatV2Route(
   const signalMatch = req.method === 'POST' ? /^\/v1\/parks\/([^/]+)\/signal$/.exec(pathname) : null;
   if (signalMatch) {
     const parkId = decodeURIComponent(signalMatch[1]!);
-    const existingTicket = store.getParkedRun(parkId);
-    if (!existingTicket) {
-      sendJson(res, 404, { ok: false, error: 'not_found', message: `Parked ticket ${parkId} not found.` });
-      return true;
-    }
     const body = await readJsonBody(req);
-    const wakeSignalKey = typeof body.wakeSignalKey === 'string' ? body.wakeSignalKey.trim() : '';
-    if (!wakeSignalKey) {
-      sendJson(res, 400, {
-        ok: false,
-        error: 'missing_signal_key',
-        message: 'Non-empty wakeSignalKey is required to resume parked run.',
-      });
-      return true;
-    }
-    if (wakeSignalKey !== existingTicket.wakeSignalKey) {
-      sendJson(res, 409, {
-        ok: false,
-        error: 'signal_key_mismatch',
-        message: 'Provided wakeSignalKey does not match parked ticket.',
-      });
-      return true;
-    }
+    const wakeSignalKey = typeof body.wakeSignalKey === 'string' ? body.wakeSignalKey : '';
     const rawPayload =
       typeof body.signalPayload === 'string'
         ? body.signalPayload
@@ -275,27 +279,16 @@ export async function handleOsmatV2Route(
             ? body.payload
             : '';
 
-    const statusByCode: Record<DurableParkErrorCode, number> = {
-      invalid_signal: 400,
-      already_resumed: 409,
-      park_expired: 410,
-    };
-    let resumed: ParkedRunTicket;
-    try {
-      resumed = resumeParkedRunWithSignal(existingTicket, rawPayload.trim());
-    } catch (err) {
-      if (err instanceof DurableParkError) {
-        sendJson(res, statusByCode[err.code], {
-          ok: false,
-          error: err.code,
-          message: err.message,
-        });
-        return true;
-      }
-      throw err;
+    const outcome = store.signalParkedRun(parkId, wakeSignalKey, rawPayload);
+    if (!outcome.ok) {
+      sendJson(res, outcome.statusCode, {
+        ok: false,
+        error: outcome.error,
+        message: outcome.message,
+      });
+      return true;
     }
-    store.saveParkedRun(resumed);
-    sendJson(res, 200, { ok: true, ...resumed, ticket: resumed });
+    sendJson(res, 200, { ok: true, ...outcome.ticket, ticket: outcome.ticket });
     return true;
   }
 

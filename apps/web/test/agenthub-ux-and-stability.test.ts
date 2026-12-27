@@ -56,9 +56,14 @@ import {
   stabilizeSessions,
 } from '../src/state/agentHubDiff';
 import { writeCachedAgentHubSnapshot } from '../src/state/agentHubFsm';
+import { syncAndroidWork } from '../src/state/useAppNotifications';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { makeRemoteTestSession, mountAgentHubActions, stubDeferredCommandFetch } from './helpers/agentHubActionsHarness';
 import { createStubStore, makeRunner } from './helpers/agentHubUxFixtures';
+import { readRemoteSessionQuotes, writeRemoteSessionQuotes } from '../src/components/AgentHubComposerDock';
+import { migrateRemoteHubIdentityState } from '../src/lib/remoteCandidateConnect';
+import { buildSessionDraftScopeKey } from '../src/state/useSharedDraft';
+import { readMessageAnchor, resetScrollMapCacheForTest, saveScrollPosition } from '../src/utils/experienceContinuity';
 import { assertControlStripCssAccessibilityAndGlass } from './helpers/takeoverAndStripTestHelpers';
 
 describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regressions', () => {
@@ -695,5 +700,100 @@ describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regres
 
   it('keeps unified control strip danger contrast >= 4.5:1, glass exclusion, and focus-ring clearance', () => {
     assertControlStripCssAccessibilityAndGlass();
+  });
+
+  it('rebases scoped scroll anchors and migrates composer quotes on hub identity handoff', () => {
+    resetScrollMapCacheForTest();
+    const scope = { endpoint: 'https://gw.example.com', account: 'alice', explicitAccount: true };
+    const fromKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-preview' }, scope);
+    const toKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-owner' }, scope);
+    saveScrollPosition('ah:pc-1::hub-preview', 512, 8, { id: 'pc-1::hub-preview::msg-42', offset: 19 });
+    writeRemoteSessionQuotes(fromKey, [{ id: 'qt-1', label: 'Reply', text: 'preserve quote across takeover' }]);
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-preview',
+        toHubSessionId: 'hub-owner',
+        draftScope: scope,
+      }),
+    ).toBe(true);
+    expect(readMessageAnchor('ah:pc-1::hub-owner')).toEqual({ id: 'pc-1::hub-owner::msg-42', offset: 19 });
+    expect(readRemoteSessionQuotes(toKey).map((q) => q.text)).toEqual(['preserve quote across takeover']);
+    expect(readRemoteSessionQuotes(fromKey)).toEqual([]);
+    writeRemoteSessionQuotes(toKey, []);
+    resetScrollMapCacheForTest();
+  });
+
+  it('clears tracked Android work with stopped on settled Codex release while keeping desktopActive preview tracked', () => {
+    const tracked = new Map();
+    const updates: Array<Record<string, unknown>> = [];
+    const baseSession: RemoteSessionInfo = {
+      ...makeRemoteTestSession('hub-codex-release'),
+      runnerId: 'pc-1',
+      agent: 'codex',
+      online: true,
+      controlConnected: true,
+      executionState: 'running',
+      currentTurnId: 'turn-1',
+      lastActivityAtMs: 1_700_000_000_000,
+    };
+    const sync = (sessions: RemoteSessionInfo[]) =>
+      syncAndroidWork(
+        {
+          configured: true,
+          fromCache: false,
+          sessions,
+          activeSession: sessions[0] ?? null,
+          activeItems: [],
+          activePlanSteps: [],
+          runners: [makeRunner({ id: 'pc-1', deviceName: 'Workstation' })],
+          activeRetry: null,
+          allPendingApprovals: [],
+          allPendingQuestions: [],
+        },
+        tracked,
+        (payload) => updates.push(JSON.parse(payload)),
+      );
+
+    // 1. Controlled running -> releasing_control -> settled unknown clears tracked and emits stopped once
+    sync([baseSession]);
+    expect(tracked.size).toBe(1);
+    expect(updates.at(-1)).toMatchObject({ runnerId: 'pc-1', hubSessionId: 'hub-codex-release', turnId: 'turn-1', state: 'running', start: true });
+
+    sync([{ ...baseSession, executionState: 'releasing_control', controlConnected: false, currentTurnId: null }]);
+    expect(tracked.size).toBe(1);
+    expect(updates.filter((u) => u.state === 'stopped')).toHaveLength(0);
+
+    const settled: RemoteSessionInfo = { ...baseSession, executionState: 'unknown', controlConnected: false, currentTurnId: null };
+    sync([settled]);
+    expect(tracked.size).toBe(0);
+    expect(updates.at(-1)).toEqual({ runnerId: 'pc-1', hubSessionId: 'hub-codex-release', turnId: 'turn-1', state: 'stopped' });
+    expect(updates.filter((u) => u.state === 'stopped')).toHaveLength(1);
+
+    // Repeated settled snapshots remain a no-op
+    sync([settled]);
+    expect(tracked.size).toBe(0);
+    expect(updates.filter((u) => u.state === 'stopped')).toHaveLength(1);
+
+    // 2. Released session with desktopActive: true remains tracked as running preview
+    const desktopRunning: RemoteSessionInfo = {
+      ...baseSession,
+      hubSessionId: 'hub-desktop-preview',
+      providerSessionId: 'codex-native-1',
+      desktopSessionId: 'codex-native-1',
+      executionState: 'unknown',
+      controlConnected: false,
+      currentTurnId: null,
+      desktopActive: true,
+    };
+    sync([desktopRunning]);
+    expect(tracked.size).toBe(1);
+    expect(updates.at(-1)).toMatchObject({
+      runnerId: 'pc-1',
+      hubSessionId: 'hub-desktop-preview',
+      desktopSessionId: 'codex-native-1',
+      state: 'running',
+      start: true,
+    });
   });
 });

@@ -4,8 +4,15 @@
  * whenever an AgentHub workstation/agent target is selected — matching AgentHub Web parity.
  * Author: Tanner
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
+import type { PromptSnippet, SlashCommandDocument } from '@osmat/protocol';
+import type { RemoteContextUsage } from '@xiaoran7/agenthub-remote-core/fold';
+import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
+import type { NativeSlashCommand } from '../lib/agentSlashCommands';
+import type { RunningSendMode } from '../state/uiPreferences';
+import type { RemoteDraft } from '../state/useRemotePromptQueue';
+import type { RemoteAttachmentPayload } from '../lib/agentHubAttachmentIntake';
 import {
   formatRemoteModelTriggerLabel,
   type RemoteAgentModelChoice,
@@ -424,4 +431,62 @@ export function AgentHubComposerPopover({
     ),
     document.body,
   );
+}
+
+export type AgentHubComposerSubmitPayload = RemoteDraft;
+
+export interface AgentHubComposerProps {
+  session: RemoteSessionInfo;
+  runnerLabel: string;
+  contextUsage?: RemoteContextUsage | null;
+  modelOptions?: ReadonlyArray<RemoteAgentModelChoice>;
+  codexGoal?: boolean;
+  nativeCommands?: ReadonlyArray<NativeSlashCommand>;
+  customCommands?: ReadonlyArray<SlashCommandDocument>;
+  promptSnippets?: ReadonlyArray<PromptSnippet>;
+  isMobile: boolean;
+  isEn: boolean;
+  stageVisible?: boolean;
+  isControlled?: boolean;
+  isRemoteRunning: boolean;
+  turnTransition?: 'starting' | 'stopping';
+  cmdBusy: boolean;
+  controlPending?: boolean;
+  browserOnline: boolean;
+  desktopOccupied?: boolean;
+  canDeliverNow?: boolean;
+  canEnqueuePrompt?: boolean;
+  writeBlockedReason?: string;
+  canSteer?: boolean;
+  runningSend?: RunningSendMode;
+  queueLength?: number;
+  sendingQueued?: boolean;
+  queueMutating?: boolean;
+  queuedState?: 'waiting' | 'sending' | 'failed';
+  queuedError?: string;
+  queueHeadPaused?: boolean;
+  retryDisabledReason?: string;
+  queueIndex?: number;
+  onQueueIndexChange?: (index: number) => void;
+  canSendGoalNow?: boolean;
+  promptDraft: string;
+  promptSuggestion?: string;
+  queuedPrompt: string;
+  queuedAttachmentCount?: number;
+  attachments: RemoteAttachmentPayload[];
+  hasQuotes?: boolean;
+  setAttachments: Dispatch<SetStateAction<RemoteAttachmentPayload[]>>;
+  onPromptDraftChange: (next: string) => void;
+  onSubmitPrompt: (payload: AgentHubComposerSubmitPayload, queue?: boolean, wasSlashCommand?: boolean) => Promise<void>;
+  onToggleControl?: (takeControl: boolean) => void;
+  onInterrupt: () => void;
+  onRetryQueued?: () => void;
+  onFlushQueuedNow: () => void;
+  onEditQueued: () => void;
+  onCancelQueued: () => void;
+  onToast?: (message: string) => void;
+  isInputActiveRef?: MutableRefObject<() => boolean>;
+  folded?: boolean;
+  hasSharedDraftConflict?: boolean;
+  onExpandFolded?: () => void;
 }

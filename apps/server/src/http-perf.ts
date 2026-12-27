@@ -290,6 +290,12 @@ export class JsonResponseCache {
     this.totalBytes = Math.max(0, this.totalBytes - jsonEntryByteCost(entry));
   }
 
+  deletePrefix(prefix: string): void {
+    for (const key of this.map.keys()) {
+      if (key.startsWith(prefix)) this.delete(key);
+    }
+  }
+
   clear(): void {
     this.map.clear();
     this.totalBytes = 0;

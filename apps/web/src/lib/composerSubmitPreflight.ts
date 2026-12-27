@@ -133,13 +133,36 @@ function utf8ByteLength(value: string): number {
   return new Blob([value]).size;
 }
 
+export interface CanSteerRemoteDraftOptions {
+  canSteer: boolean;
+  prompt: string;
+  isGoal?: boolean;
+  queueIntent?: boolean;
+  wasSlashCommand?: boolean;
+}
+
+export function canSteerRemoteDraft({
+  canSteer,
+  prompt,
+  isGoal = false,
+  queueIntent = false,
+  wasSlashCommand = false,
+}: CanSteerRemoteDraftOptions): boolean {
+  if (!canSteer || isGoal || queueIntent || wasSlashCommand) return false;
+  return !prompt.trimStart().startsWith('/');
+}
+
 export function formatQuotedPrompt(
   rawBody: string,
   quotes?: ReadonlyArray<Pick<QuotedSnippet, 'label' | 'text'>>,
 ): string {
-  if (!quotes || quotes.length === 0) return rawBody.trim();
-  const quotePrefix = quotes.map((q) => `> **[${q.label}]**\n> ${q.text.replace(/\n/g, '\n> ')}`);
-  return [...quotePrefix, rawBody.trim()].filter(Boolean).join('\n\n');
+  const trimmedBody = rawBody.trim();
+  if (!quotes || quotes.length === 0) return trimmedBody;
+  const quoteBlocks = quotes.map((q) => `> **[${q.label}]**\n> ${q.text.replace(/\n/g, '\n> ')}`);
+  if (trimmedBody.startsWith('/')) {
+    return [trimmedBody, ...quoteBlocks].join('\n\n');
+  }
+  return [...quoteBlocks, trimmedBody].filter(Boolean).join('\n\n');
 }
 
 function serializeRemoteCommandEnvelope(

@@ -22,7 +22,9 @@ import {
   type WorkspaceGitDiffPayload,
 } from '../lib/workspaceGitDiffClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
+import { buildSessionDraftScopeKey } from '../state/useSharedDraft';
 import type { OsmatProductStore } from '../types/product';
+import { addRemoteSessionQuote } from './AgentHubComposerDock';
 import {
   IconLayers,
   IconRefresh,
@@ -31,7 +33,7 @@ import {
   CheckpointRollbackButton,
   useCheckpointRollbackController,
 } from './CheckpointRollbackControl';
-import { UnifiedDiffViewer } from './UnifiedDiffViewer';
+import { UnifiedDiffViewer, type DiffLineCommentPayload } from './UnifiedDiffViewer';
 import { useCheckpointDiffs } from '../state/useCheckpointDiffs';
 
 function statusBadgeLabel(status: string, isEn: boolean): string {
@@ -83,11 +85,14 @@ function areContextReviewPanelPropsEqual(
       prev.store.selectedWorkspacePath !== next.store.selectedWorkspacePath ||
       prev.store.activeSession !== next.store.activeSession ||
       prev.store.checkpoints !== next.store.checkpoints ||
-      prev.store.rollbackCheckpoint !== next.store.rollbackCheckpoint)
+      prev.store.rollbackCheckpoint !== next.store.rollbackCheckpoint ||
+      prev.store.addQuote !== next.store.addQuote ||
+      prev.store.pushToast !== next.store.pushToast)
   ) {
     return false;
   }
   if (prev.agentHub === next.agentHub) return true;
+  if (prev.agentHub?.draftScope !== next.agentHub?.draftScope) return false;
   const prevSession = prev.agentHub?.activeSession ?? null;
   const nextSession = next.agentHub?.activeSession ?? null;
   if (Boolean(prevSession) !== Boolean(nextSession)) return false;
@@ -138,6 +143,19 @@ function ContextReviewPanelImpl({
     activeRemote && agentHub
       ? (agentHub.activeRunner ?? agentHub.runners.find((r) => r.id === activeRemote.runnerId) ?? null)
       : null;
+
+  const handleCommentLine = useCallback(
+    (payload: DiffLineCommentPayload) => {
+      if (activeRemote) {
+        const scopeKey = buildSessionDraftScopeKey(activeRemote, agentHub?.draftScope);
+        addRemoteSessionQuote(scopeKey, payload.label, payload.quoteText, isEn);
+      } else {
+        store.addQuote(payload.label, payload.quoteText);
+      }
+      store.pushToast(isEn ? `Quoted ${payload.label}` : `已添加到引用：${payload.label}`);
+    },
+    [activeRemote, agentHub?.draftScope, isEn, store],
+  );
 
   const targetWorkspacePath = useMemo(
     () =>
@@ -424,10 +442,12 @@ function ContextReviewPanelImpl({
                         <UnifiedDiffViewer
                           lines={parsed.lines}
                           patch={file.patch}
+                          filePath={file.filePath}
                           maxInitialLines={140}
                           isEn={isEn}
                           showCopy
                           compact
+                          onCommentLine={handleCommentLine}
                         />
                       ) : null}
                     </div>
@@ -483,10 +503,12 @@ function ContextReviewPanelImpl({
                     <UnifiedDiffViewer
                       lines={diff.lines}
                       patch={diff.patch}
+                      filePath={diff.filePath}
                       maxInitialLines={140}
                       isEn={isEn}
                       showCopy
                       compact
+                      onCommentLine={handleCommentLine}
                     />
                   ) : null}
                 </div>
@@ -566,10 +588,12 @@ function ContextReviewPanelImpl({
                   <UnifiedDiffViewer
                     lines={parsed.lines}
                     patch={patch}
+                    filePath={cp.filePath}
                     maxInitialLines={140}
                     isEn={isEn}
                     showCopy
                     compact
+                    onCommentLine={handleCommentLine}
                   />
                 ) : open && cp.diffDeferred && !patch ? (
                   diffs.loading ? <span role="status">{isEn ? 'Loading diff…' : '正在加载差异…'}</span> :
@@ -605,10 +629,12 @@ function ContextReviewPanelImpl({
                   <UnifiedDiffViewer
                     lines={diff.lines}
                     patch={diff.patch}
+                    filePath={diff.filePath}
                     maxInitialLines={140}
                     isEn={isEn}
                     showCopy
                     compact
+                    onCommentLine={handleCommentLine}
                   />
                 ) : null}
               </div>

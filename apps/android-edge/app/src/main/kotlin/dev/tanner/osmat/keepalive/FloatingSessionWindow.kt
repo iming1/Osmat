@@ -3,6 +3,7 @@ package dev.tanner.osmat.keepalive
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -106,16 +107,24 @@ internal class FloatingSessionWindow(
         }
     }
 
-    fun show(hidden: Boolean) {
+    fun show(hidden: Boolean, startExpanded: Boolean = false) {
         val startDock = if (initialDock == OsmatWorkOverlayView.Dock.NONE) OsmatWorkOverlayView.Dock.RIGHT else initialDock
-        expanded = false
-        root.setup(controls, startDock, initialHeightFraction)
+        expanded = startExpanded
+        root.setup(controls, startDock, initialHeightFraction, startExpanded = startExpanded)
         applyColors(palette)
         hideForCapture(hidden)
         manager.addView(root, params)
         parent.removeView(browser)
         root.content.addView(browser, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         owner.pushSafeAreaInsetsToWebView()
+    }
+
+    fun collapse() {
+        val runCollapse = {
+            if (root.isAttachedToWindow && expanded) root.collapse()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) runCollapse()
+        else owner.runOnUiThread(runCollapse)
     }
 
     private fun updateFocusFlags() {

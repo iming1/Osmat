@@ -608,6 +608,7 @@ describe('PR #1164 follow-up behavioral regressions', () => {
     expect(onSubmitPrompt).toHaveBeenCalledWith(
       expect.objectContaining({ prompt: 'Fix auth now\n\nnow' }),
       expectedQueue,
+      true,
     );
     unmountHarness(h);
   });
@@ -715,7 +716,7 @@ describe('PR #1164 follow-up behavioral regressions', () => {
     tree = renderConnected();
     const connectedToolbar = findElement(tree, (el) => el.type === ComposerToolbar);
     expect((connectedToolbar!.props.promptPicker as ComposerPromptToolbarConfig).pendingVariableFill).toBeNull();
-    expect(onSubmitPrompt).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/goal ship v2' }), expect.any(Boolean));
+    expect(onSubmitPrompt).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/goal ship v2' }), expect.any(Boolean), true);
     unmountHarness(hConnected);
 
     // 3. Local Osmat mode in OsmatRemoteComposer (no remote launch): `/goal` expands local template & fills variable

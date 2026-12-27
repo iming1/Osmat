@@ -8,7 +8,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { DovetChannelAccent, DovetChannelKind, DovetMessageMeta, WireToolSchema, WorkspaceOperations } from '@osmat/protocol';
-import { DovetRelayClient, DovetRelayError, describeFetchError, normalizeDovetRoom } from '@osmat/plugins';
+import { DovetRelayClient, DovetRelayError, describeFetchError, normalizeDovetRoom, redactSecretsInErrorText } from '@osmat/plugins';
 import { ArbiterWorkspaceOps } from './arbiter-workspace-ops.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import {
@@ -92,10 +92,10 @@ export function buildDovetAgentToolsRuntime(params: {
 }): ExtraToolRuntime | null {
   const store = params.dovetPluginStore;
   if (!store) return null;
-  const raw = store.getRawConfig();
-  if (!raw.enabled || raw.enableAgentTools === false) return null;
-  const eff = store.resolveEffectiveConnection();
-  if (!eff.serverUrl) return null;
+  const initialRaw = store.getRawConfig();
+  if (!initialRaw.enabled || initialRaw.enableAgentTools === false) return null;
+  const initialEff = store.resolveEffectiveConnection();
+  if (!initialEff.serverUrl) return null;
   const writeGuard = params.workspace instanceof ArbiterWorkspaceOps
     ? createArbiterDovetWriteGuard(params.workspace)
     : undefined;
@@ -165,16 +165,39 @@ export function buildDovetAgentToolsRuntime(params: {
 
   const execute: ExtraToolExecutor = async (call, options) => {
     if (!call.name.startsWith('dovet_')) return null;
-    const client = new DovetRelayClient({
-      serverUrl: eff.serverUrl,
-      authCode: eff.authCode,
-      defaultSender: eff.senderId,
-      defaultSenderName: eff.senderName,
-      fetchImpl: createProxyAwareServerFetch(params.fetchImpl),
-    });
+    const liveRaw = store.getRawConfig();
+    if (!liveRaw.enabled) {
+      return {
+        ok: false,
+        isError: true,
+        content: JSON.stringify({ ok: false, code: 'DOVET_PLUGIN_DISABLED', message: 'Dovet plugin is disabled.' }),
+      };
+    }
+    if (liveRaw.enableAgentTools === false) {
+      return {
+        ok: false,
+        isError: true,
+        content: JSON.stringify({ ok: false, code: 'DOVET_AGENT_TOOLS_DISABLED', message: 'Dovet agent tools are disabled.' }),
+      };
+    }
+    const liveEff = store.resolveEffectiveConnection();
+    if (!liveEff.serverUrl) {
+      return {
+        ok: false,
+        isError: true,
+        content: JSON.stringify({ ok: false, code: 'DOVET_NOT_CONFIGURED', message: 'Dovet relay serverUrl is not configured.' }),
+      };
+    }
 
     let partialTextMessageId: number | undefined;
     try {
+      const client = new DovetRelayClient({
+        serverUrl: liveEff.serverUrl,
+        authCode: liveEff.authCode,
+        defaultSender: liveEff.senderId,
+        defaultSenderName: liveEff.senderName,
+        fetchImpl: createProxyAwareServerFetch(params.fetchImpl),
+      });
       if (call.name === 'dovet_deliver') {
         const filePath = typeof call.input.path === 'string' ? call.input.path.trim() : '';
         const text = typeof call.input.text === 'string' ? call.input.text.trim() : '';
@@ -185,7 +208,7 @@ export function buildDovetAgentToolsRuntime(params: {
             content: JSON.stringify({ ok: false, code: 'DOVET_EMPTY_PAYLOAD', message: 'Provide either `path` or `text`.' }),
           };
         }
-        const room = normalizeDovetRoom(typeof call.input.room === 'string' ? call.input.room : eff.defaultRoom, eff.defaultRoom);
+        const room = normalizeDovetRoom(typeof call.input.room === 'string' ? call.input.room : liveEff.defaultRoom, liveEff.defaultRoom);
         const summary = typeof call.input.summary === 'string' ? call.input.summary.trim().slice(0, 64) : undefined;
         const allowSidecar = call.input.allowSidecar === true;
         if (filePath) {
@@ -219,8 +242,8 @@ export function buildDovetAgentToolsRuntime(params: {
                 room,
                 expectedType: 'text',
                 clientMessageId: textClientMsgId,
-                fallbackSender: eff.senderId,
-                fallbackSenderName: eff.senderName,
+                fallbackSender: liveEff.senderId,
+                fallbackSenderName: liveEff.senderName,
               }),
               { signal: options?.signal },
             )
@@ -250,8 +273,8 @@ export function buildDovetAgentToolsRuntime(params: {
                 room,
                 expectedType: 'file',
                 clientMessageId: fileClientMsgId,
-                fallbackSender: eff.senderId,
-                fallbackSenderName: eff.senderName,
+                fallbackSender: liveEff.senderId,
+                fallbackSenderName: liveEff.senderName,
               }),
               { signal: options?.signal },
             )
@@ -266,7 +289,7 @@ export function buildDovetAgentToolsRuntime(params: {
       }
 
       if (call.name === 'dovet_inbox') {
-        const room = typeof call.input.room === 'string' ? call.input.room : eff.defaultRoom;
+        const room = typeof call.input.room === 'string' ? call.input.room : liveEff.defaultRoom;
         const limit = typeof call.input.limit === 'number' && Number.isFinite(call.input.limit)
           ? Math.max(1, Math.min(50, Math.floor(call.input.limit)))
           : 15;
@@ -290,7 +313,7 @@ export function buildDovetAgentToolsRuntime(params: {
 
       if (call.name === 'dovet_pull') {
         const messageId = Number(call.input.messageId);
-        const room = typeof call.input.room === 'string' ? call.input.room : eff.defaultRoom;
+        const room = typeof call.input.room === 'string' ? call.input.room : liveEff.defaultRoom;
         const targetPath = typeof call.input.targetPath === 'string' ? call.input.targetPath : undefined;
         const pulled = await pullDovetFileToWorkspace({
           client,
@@ -329,11 +352,22 @@ export function buildDovetAgentToolsRuntime(params: {
 
       return null;
     } catch (err) {
+      const liveSecrets = [liveEff.authCode, liveRaw.authCode].filter(Boolean);
       const basePayload = err instanceof DovetRelayError
-        ? { ok: false, code: err.code, ...(err.causeCode ? { causeCode: err.causeCode } : {}), message: err.message }
+        ? {
+            ok: false,
+            code: err.code,
+            ...(err.causeCode ? { causeCode: err.causeCode } : {}),
+            message: redactSecretsInErrorText(err.message, liveSecrets),
+          }
         : (() => {
-            const info = describeFetchError(err);
-            return { ok: false, code: 'DOVET_TOOL_ERROR', causeCode: info.code, message: info.detail };
+            const info = describeFetchError(err, undefined, liveEff.authCode);
+            return {
+              ok: false,
+              code: 'DOVET_TOOL_ERROR',
+              causeCode: info.code,
+              message: redactSecretsInErrorText(info.detail, liveSecrets),
+            };
           })();
       const payload = partialTextMessageId !== undefined
         ? { ...basePayload, textMessageId: partialTextMessageId }

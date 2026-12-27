@@ -222,7 +222,7 @@ describe('SSRF hardening, pinned-IP anti-rebinding, and credential isolation reg
     const { url } = await srv.start(0, '127.0.0.1');
     const authHeaders = { ...JSON_HEADERS, Authorization: 'Bearer osmat-hub-master-token-do-not-leak' };
 
-    // 1) Cross-origin override without explicit body apiKey -> falls back to 'magpie-osmat', NEVER Hub Bearer token
+    // 1) Cross-origin override without explicit body apiKey -> omits stored key and never fabricates 'magpie-osmat' or Hub Bearer token
     const crossRes = await fetch(`${url}/v1/runs/stream`, {
       method: 'POST',
       headers: authHeaders,
@@ -262,7 +262,7 @@ describe('SSRF hardening, pinned-IP anti-rebinding, and credential isolation reg
     expect(explicitRes.status).toBe(200);
     await explicitRes.text();
 
-    expect(observedKeys).toEqual(['magpie-osmat', 'sk-stored-upstream-key', 'sk-explicit-overrideinjected']);
+    expect(observedKeys).toEqual(['', 'sk-stored-upstream-key', 'sk-explicit-overrideinjected']);
     expect(observedKeys.some((k) => k.includes('osmat-hub-master-token-do-not-leak'))).toBe(false);
   });
 

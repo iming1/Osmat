@@ -38,8 +38,7 @@ export function AgentHubApprovalCard({ approval, session, agentHub, isEn, busy: 
   const supersededFailure = feedback?.status === 'pending' && status === 'failed';
   const choice = (supersededFailure ? undefined : feedback?.choice) ?? (decision?.approved ? 'allow' : 'decline');
   const attemptKey = approvalAttemptKey(session.runnerId, approval);
-  const busy = externalBusy || status === 'submitting' || agentHub.cmdBusy ||
-    agentHub.resolvingIds.has(attemptKey);
+  const busy = externalBusy || status === 'submitting' || agentHub.resolvingIds.has(attemptKey);
   const offline = !agentHub.browserOnline || !session.online;
   const stale = Boolean((session.currentTurnId && approval.turnId && session.currentTurnId !== approval.turnId) ||
     (approval.hostGeneration && session.hostGeneration && approval.hostGeneration !== session.hostGeneration));

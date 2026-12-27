@@ -19,7 +19,7 @@ import {
   buildAndroidConfigUpdatePayload, buildAndroidHostCapabilities, bumpBootstrapSwrScopeEpoch,
   getAndroidLoopbackToken, getBootstrapSwrScopeEpoch, getDesktopHubToken, isAndroidLoopbackHostRuntime,
   isAndroidLoopbackRequestUrl, isDesktopLocalHubRequestUrl, mapAndroidRecordToSession,
-  patchAndroidSessionOverlay, readBootstrapSwrSnapshot, readLocalJson, removeAndroidSessionOverlay,
+  normalizeSessionRecord, normalizeSessionsList, patchAndroidSessionOverlay, readBootstrapSwrSnapshot, readLocalJson, removeAndroidSessionOverlay,
   resetAndroidLoopbackTokenCacheForTest, resolveBootstrapSwrScopeKey, resolveLoopbackStreamAuthHeaders, runProductTerminalExec, setDesktopHubToken, sortSessionsList, syncAndroidSessionOverlay,
   withAndroidLoopbackAuth, writeBootstrapSwrSnapshot, writeLocalJson,
 } from './productAndroidBridge';
@@ -29,11 +29,14 @@ import {
   normalizeProductSettings, sanitizeSettingsForStorage,
   saveStandaloneSessionTurn, sliceEntriesForBranch,
 } from './productSseClient';
+import { mergeAndroidLiveToolCatalog } from './androidToolCatalog';
 import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 import {
-  getActiveConnectionInfo, primeActiveConnectionFromBootstrap, resetActiveConnectionInfo, setActiveConnectionInfo,
+  buildPlatformGatewayBootstrap, getActiveConnectionInfo, primeActiveConnectionFromBootstrap,
+  resetActiveConnectionInfo, setActiveConnectionInfo,
 } from './productBootstrapConn';
 import { probeDirectModels } from './productModelProbe';
+import { applyLocalSessionPatch, type LocalSessionPatch } from './productSessionTree';
 import { getDesktopLocalHubToken, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { clientVersion } from '../lib/clientRelease';
@@ -194,27 +197,14 @@ async function fetchProductBootstrapInternal(requestScope: string, requestEpoch:
     const localSnippets =
       normalizeProductSettings(readLocalJson<Record<string, unknown> | null>(LS_PRODUCT_KEYS.settings, null)).promptSnippets ?? [];
     if (isScopeCurrent()) notifyPromptSnippetsChanged(localSnippets);
-    return {
+    return buildPlatformGatewayBootstrap({
       serverVersion: clientVersion,
-      connectionMode: 'platform-gateway',
-      connectionLabel: '云端网关已连接',
-      sessions: [],
+      origin,
+      settings: { ...DEFAULT_PRODUCT_SETTINGS, promptSnippets: localSnippets },
       memory: EMPTY_DECLARATIVE_MEMORY,
-      skills: [],
-      checkpoints: [],
-      settings: {
-        ...DEFAULT_PRODUCT_SETTINGS,
-        agentHubBaseUrl: origin,
-        hasAgentHubAuth: true,
-        promptSnippets: localSnippets,
-      },
       hostCapabilities: DEFAULT_HOST_CAPABILITIES,
-      models: [],
-      magpieConnected: false,
-      androidStatus: null,
       agents: DEFAULT_BUILTIN_AGENTS,
-      workspaces: [],
-    };
+    });
   }
   const customBase = getStoredGatewayBaseUrl();
   const onAndroid = isAndroidOrigin();
@@ -501,11 +491,12 @@ export async function fetchProductSession(sessionId: string, signal?: AbortSigna
     if (!res.ok || !res.data?.session) return null;
     return mapAndroidRecordToSession(res.data.session as Record<string, unknown>, readLocalJson(LS_PRODUCT_KEYS.androidOverlay, {}));
   }
-  return readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []).find((s) => s.sessionId === sessionId) ?? null;
+  const found = readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []).find((s) => s && typeof s === 'object' && s.sessionId === sessionId);
+  return found ? normalizeSessionRecord(found) : null;
 }
 
 export async function createProductSession(opts?: {
-  sessionId?: string; title?: string; workspacePath?: string; agentId?: string;
+  sessionId?: string; title?: string; workspacePath?: string; workspaceLabel?: string; agentId?: string;
   effort?: PersistentChatSession['effort'];
   strengthProfile?: ModelStrengthProfile; modelId?: string; harnessMode?: HarnessMode; executionPlane?: ExecutionPlane;
   allowedTools?: string[]; activeLeafId?: string | null; parentSessionId?: string; branchedFromEntryId?: string;
@@ -543,7 +534,7 @@ export async function createProductSession(opts?: {
     return mapped;
   }
   const now = new Date().toISOString();
-  const wsLabel = workspacePath ? workspacePath.split(/[/\\]/).pop() || workspacePath : '';
+  const wsLabel = opts?.workspaceLabel?.trim() || (workspacePath ? workspacePath.split(/[/\\]/).pop() || workspacePath : '');
   const allowedTools = Array.isArray(opts?.allowedTools)
     ? Array.from(new Set(opts.allowedTools.map((t) => String(t).trim()).filter(Boolean)))
     : [];
@@ -557,14 +548,15 @@ export async function createProductSession(opts?: {
     ...(allowedTools.length > 0 ? { allowedTools } : {}),
   };
   if (mode === 'browser-local' && canPersist()) {
-    writeLocalJson(LS_PRODUCT_KEYS.sessions, [created, ...readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []).filter((s) => s.sessionId !== sessionId)]);
+    const existing = normalizeSessionsList(readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []));
+    writeLocalJson(LS_PRODUCT_KEYS.sessions, [created, ...existing.filter((s) => s.sessionId !== sessionId)], { activeSessionId: sessionId });
   }
   return created;
 }
 
 export async function updateProductSession(
   sessionId: string,
-  patch: Partial<Pick<PersistentChatSession, 'title' | 'pinned' | 'archived' | 'workspacePath' | 'workspaceLabel' | 'agentId' | 'strengthProfile' | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'>>,
+  patch: LocalSessionPatch,
 ): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck();
   const mode = getActiveConnectionInfo().mode;
@@ -582,12 +574,14 @@ export async function updateProductSession(
     syncAndroidSessionOverlay(mapped);
     return activeLeafId !== undefined ? { ...mapped, activeLeafId } : mapped;
   }
-  const all = readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []);
+  const all = normalizeSessionsList(readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []));
   const idx = all.findIndex((s) => s.sessionId === sessionId);
   if (idx === -1) return null;
-  all[idx] = { ...all[idx]!, ...patch, updatedAt: new Date().toISOString() };
-  writeLocalJson(LS_PRODUCT_KEYS.sessions, all);
-  return all[idx]!;
+  const updated = applyLocalSessionPatch(all[idx]!, patch);
+  if (!updated) return null;
+  all[idx] = updated;
+  writeLocalJson(LS_PRODUCT_KEYS.sessions, all, { activeSessionId: sessionId });
+  return updated;
 }
 
 export async function deleteProductSession(sessionId: string): Promise<boolean> {
@@ -600,7 +594,8 @@ export async function deleteProductSession(sessionId: string): Promise<boolean> 
     if (confirmed && mode === 'android-standalone' && canPersist()) removeAndroidSessionOverlay(sessionId);
     return confirmed;
   }
-  writeLocalJson(LS_PRODUCT_KEYS.sessions, readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []).filter((s) => s.sessionId !== sessionId));
+  const existing = normalizeSessionsList(readLocalJson<PersistentChatSession[]>(LS_PRODUCT_KEYS.sessions, []));
+  writeLocalJson(LS_PRODUCT_KEYS.sessions, existing.filter((s) => s.sessionId !== sessionId));
   return true;
 }
 
@@ -636,6 +631,10 @@ export async function branchProductSession(
     effort: src.effort,
     harnessMode: src.harnessMode,
     executionPlane: src.executionPlane,
+    ...(src.workspacePath ? { workspacePath: src.workspacePath } : {}),
+    ...(src.workspaceLabel ? { workspaceLabel: src.workspaceLabel } : {}),
+    ...(src.agentId ? { agentId: src.agentId } : {}),
+    ...(src.strengthProfile ? { strengthProfile: src.strengthProfile } : {}),
     parentSessionId: src.sessionId,
     ...(resolvedEntryId ? { branchedFromEntryId: resolvedEntryId, activeLeafId: resolvedEntryId } : {}),
     ...(src.allowedTools && src.allowedTools.length > 0 ? { allowedTools: [...src.allowedTools] } : {}),
@@ -709,7 +708,8 @@ export async function compileProductPrompt(params: {
   memory: DeclarativeMemoryState; skills: SkillDocument[]; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt | null> {
-  if (getActiveConnectionInfo().mode === 'server-hub') {
+  const mode = getActiveConnectionInfo().mode;
+  if (mode === 'server-hub') {
     const res = await fetchJson(resolveHubApiUrl('/v1/prompt/compile'), jsonPost('POST', {
       sessionId: params.sessionId, ...(params.activeLeafId !== undefined ? { activeLeafId: params.activeLeafId } : {}),
       modelId: params.modelId, strengthProfile: params.strengthProfile,
@@ -723,7 +723,11 @@ export async function compileProductPrompt(params: {
         (params.memory.memoryChars && !params.memory.memoryEntries.length) ||
         (params.memory.userChars && !params.memory.userEntries.length)) return null;
   }
-  return compileStandalonePrompt(params);
+  const basePrompt = await compileStandalonePrompt(params);
+  if (mode === 'android-standalone') {
+    return mergeAndroidLiveToolCatalog(basePrompt, params, { resolveAndroidNativeUrl, resolveHubApiUrl, fetchJson });
+  }
+  return basePrompt;
 }
 
 export const execProductTerminal = (params: ProductTerminalExecParams): Promise<TerminalExecResult> =>
