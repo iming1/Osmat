@@ -225,10 +225,10 @@ export class AgentHubGatewayClient {
             this.tailnetRoutes.markCooldown(route, epoch);
             continue;
           }
-          this.tailnetRoutes.markHealthy(route, epoch);
+          this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
           return { response, tailnetRoute: route, reader: first.reader, firstChunk: first.firstChunk };
         }
-        this.tailnetRoutes.markHealthy(route, epoch);
+        this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
         return { response, tailnetRoute: route };
       } catch (err) {
         if (request.signal.aborted) throw err;
@@ -285,14 +285,16 @@ export class AgentHubGatewayClient {
         if (timer) { clearTimeout(timer); timer = undefined; }
         if (response.status >= 300 && response.status < 400) {
           void response.body?.cancel().catch(() => undefined);
-          this.tailnetRoutes.markHealthy(route, epoch);
+          this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
           return { ok: response.ok, status: response.status, retryAfter: null, text: '' };
         }
         const isRetryableGatewayStatus = RETRYABLE_GATEWAY_STATUSES.has(response.status);
-        if (isGet && isRetryableGatewayStatus) {
-          void response.body?.cancel().catch(() => undefined);
+        if (isRetryableGatewayStatus) {
           this.tailnetRoutes.markCooldown(route, epoch);
-          return null;
+          if (isGet) {
+            void response.body?.cancel().catch(() => undefined);
+            return null;
+          }
         }
         if (routeAbort) {
           timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError')), bodyTimeoutMs);
@@ -301,10 +303,8 @@ export class AgentHubGatewayClient {
         const isAuthError = response.status === 401 || response.status === 403;
         try {
           const text = await readResponseTextWithSignal(response, routeSignal);
-          if (isRetryableGatewayStatus) {
-            this.tailnetRoutes.markCooldown(route, epoch);
-          } else {
-            this.tailnetRoutes.markHealthy(route, epoch);
+          if (!isRetryableGatewayStatus) {
+            this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
           }
           return { ok: response.ok, status: response.status, retryAfter: isAuthError ? null : response.headers.get('retry-after'), text };
         } catch (err) {

@@ -447,4 +447,230 @@ describe('AgentHub non-GET write routing and Tailnet 5xx cooldown', () => {
     expect(harness.counts.tailnetWrites).toBe(2);
     expect(harness.duplicateWriteCount()).toBe(0);
   });
+
+  it('does not let a late pre-cooldown 200 clear an active cooldown before a post-cooldown GET probe', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'osmat-write-routing-interleave-'));
+    const store = new ProductStore(root);
+    store.updateSettings({
+      agentHubBaseUrl: publicOrigin,
+      agentHubToken: 'fixture-token',
+      agentHubCookie: '',
+    });
+
+    const writtenIds = new Map<string, number>();
+    let tailnetWrites = 0;
+    let publicWrites = 0;
+    let resolvePostA: ((res: Response) => void) | undefined;
+    let markPostAInFlight: (() => void) | undefined;
+    const postAInFlight = new Promise<void>((resolve) => { markPostAInFlight = resolve; });
+
+    const fetchImpl: typeof fetch = (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      const isTailnet = url.origin === tailnetOriginUrl;
+      if (method !== 'GET') {
+        if (isTailnet) tailnetWrites += 1;
+        else publicWrites += 1;
+        recordWriteId(writtenIds, typeof init?.body === 'string' ? init.body : '');
+      }
+
+      if (isTailnet && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ origin: 'tailnet' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (isTailnet && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { id?: string };
+        if (parsed.id === 'post-a') {
+          markPostAInFlight?.();
+          return new Promise<Response>((resolve) => { resolvePostA = resolve; });
+        }
+        if (parsed.id === 'post-b') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: 'tailnet_503' }), {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ origin: 'tailnet', id: parsed.id }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ origin: 'public' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    };
+
+    const client = new AgentHubGatewayClient(store, fetchImpl, () => [tailnetOriginUrl]);
+    try {
+      // 1. Verify Tailnet with GET
+      const warmup = await client.proxyJson('GET', '/v3/remote/sessions', undefined, { maxRetries: 0 });
+      expect(warmup).toMatchObject({ ok: true, status: 200, body: { origin: 'tailnet' } });
+
+      // 2. Dispatch concurrent POST A (held) and POST B (returns 503 first)
+      const postAPromise = client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'post-a' });
+      await postAInFlight;
+      const postBRes = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'post-b' });
+      expect(postBRes).toMatchObject({ ok: false, status: 503, code: 'tailnet_503' });
+      expect(tailnetWrites).toBe(2);
+      expect(publicWrites).toBe(0);
+
+      // 3. Control write immediately after B's 503 routes to Public
+      const controlWrite = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'control-before-a' });
+      expect(controlWrite).toMatchObject({ ok: true, status: 200, body: { origin: 'public' } });
+      expect(publicWrites).toBe(1);
+
+      // 4. Release delayed 200 for A: A succeeds without replay, but MUST NOT clear cooldown
+      resolvePostA?.(
+        new Response(JSON.stringify({ origin: 'tailnet', id: 'post-a' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+      const postARes = await postAPromise;
+      expect(postARes).toMatchObject({ ok: true, status: 200, body: { origin: 'tailnet', id: 'post-a' } });
+
+      // 5. Next write MUST still route to Public (no recovery probe has occurred)
+      const writeAfterLateA = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'after-late-a' });
+      expect(writeAfterLateA).toMatchObject({ ok: true, status: 200, body: { origin: 'public' } });
+      expect(tailnetWrites).toBe(2);
+      expect(publicWrites).toBe(2);
+
+      // 6. After cooldown expires, writes stay on Public until an approved GET probe succeeds
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+      try {
+        const writeBeforeProbe = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'before-probe' });
+        expect(writeBeforeProbe).toMatchObject({ ok: true, status: 200, body: { origin: 'public' } });
+        expect(tailnetWrites).toBe(2);
+        expect(publicWrites).toBe(3);
+
+        const recoveryGet = await client.proxyJson('GET', '/v3/remote/sessions', undefined, { maxRetries: 0 });
+        expect(recoveryGet).toMatchObject({ ok: true, status: 200, body: { origin: 'tailnet' } });
+
+        const writeAfterProbe = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'after-probe' });
+        expect(writeAfterProbe).toMatchObject({ ok: true, status: 200, body: { origin: 'tailnet', id: 'after-probe' } });
+        expect(tailnetWrites).toBe(3);
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      // Neither A nor B (nor any other write) was replayed
+      for (const [id, count] of writtenIds) {
+        expect(count, `write ${id} should not be replayed`).toBe(1);
+      }
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('registers non-GET 503 cooldown on response headers before a slow response body closes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'osmat-write-routing-slow-503-'));
+    const store = new ProductStore(root);
+    store.updateSettings({
+      agentHubBaseUrl: publicOrigin,
+      agentHubToken: 'fixture-token',
+      agentHubCookie: '',
+    });
+
+    const encoder = new TextEncoder();
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    const writtenIds = new Map<string, number>();
+    let tailnetWrites = 0;
+    let publicWrites = 0;
+    let markHeadersReturned: (() => void) | undefined;
+    const headersReturned = new Promise<void>((resolve) => { markHeadersReturned = resolve; });
+
+    const fetchImpl: typeof fetch = (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      const isTailnet = url.origin === tailnetOriginUrl;
+      if (method !== 'GET') {
+        if (isTailnet) tailnetWrites += 1;
+        else publicWrites += 1;
+        recordWriteId(writtenIds, typeof init?.body === 'string' ? init.body : '');
+      }
+
+      if (isTailnet && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ origin: 'tailnet' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (isTailnet && method === 'POST') {
+        void writer.write(encoder.encode('{"error":"tailnet_503","detail":"'));
+        markHeadersReturned?.();
+        return Promise.resolve(
+          new Response(stream.readable, {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ origin: 'public' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    };
+
+    const client = new AgentHubGatewayClient(store, fetchImpl, () => [tailnetOriginUrl]);
+    try {
+      // 1. Verify Tailnet with GET
+      const warmup = await client.proxyJson('GET', '/v3/remote/sessions', undefined, { maxRetries: 0 });
+      expect(warmup).toMatchObject({ ok: true, status: 200, body: { origin: 'tailnet' } });
+
+      // 2. First POST receives 503 headers while its body stays open with partial JSON
+      const firstPostPromise = client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'slow-503-first' });
+      await headersReturned;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // 3. Before the first POST body closes, a second independent POST must already route to Public
+      const secondPost = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'second-while-open' });
+      expect(secondPost).toMatchObject({ ok: true, status: 200, body: { origin: 'public' } });
+      expect(tailnetWrites).toBe(1);
+      expect(publicWrites).toBe(1);
+
+      // 4. Finish and close the first POST's 503 response body: original response returns without replay
+      await writer.write(encoder.encode('slow body"}'));
+      await writer.close();
+      const firstPost = await firstPostPromise;
+      expect(firstPost).toMatchObject({
+        ok: false,
+        status: 503,
+        code: 'tailnet_503',
+        body: { ok: false, error: 'tailnet_503', detail: 'slow body' },
+      });
+      expect(tailnetWrites).toBe(1);
+      expect(publicWrites).toBe(1);
+
+      // 5. Third POST continues routing to Public during cooldown
+      const thirdPost = await client.proxyJson('POST', '/v3/remote/runners/desk/commands', { id: 'third-after-close' });
+      expect(thirdPost).toMatchObject({ ok: true, status: 200, body: { origin: 'public' } });
+      expect(tailnetWrites).toBe(1);
+      expect(publicWrites).toBe(2);
+
+      for (const [id, count] of writtenIds) {
+        expect(count, `write ${id} should not be replayed`).toBe(1);
+      }
+    } finally {
+      await writer.close().catch(() => undefined);
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

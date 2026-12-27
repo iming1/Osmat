@@ -51,8 +51,9 @@ export class TailnetRouteTracker {
     if (epoch === this.getEpoch()) this.probing.delete(route);
   }
 
-  public markHealthy(route: string, epoch: number): void {
+  public markHealthy(route: string, epoch: number, isProbe = false): void {
     if (epoch !== this.getEpoch()) return;
+    if (this.retryAt.has(route) && !isProbe) return;
     this.retryAt.delete(route);
     this.verifiedRoutes.add(route);
   }
