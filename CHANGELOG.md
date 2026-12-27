@@ -30,6 +30,7 @@
 ### 修复
 
 - 修复 Codex 接管与释放控制权在请求或轮询期间被后台会话快照刷新时间戳误拒的问题：`codexTakeover` 改为在 HTTP 200 受理、HTTP 202 队列回执到达及 `releasing_control` 轮询收敛后记录 `confirmedAt`，保留复用已连接兄弟绑定时的快照起点时间戳与桌面活跃轮次冲突防线。
+- 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
