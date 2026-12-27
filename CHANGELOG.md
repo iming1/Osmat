@@ -68,6 +68,7 @@
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
+- 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - 移除代码审查面板 `resolveReviewGitTarget` 对 `hostCapabilities.workspaceRoot` 的兜底，严格保持"无项目"会话的工作区隔离；使用 `isEnRef` 稳定语言切换避免重复拉取 `/v1/workspaces/diff`，手动刷新失败时保留已展示差异并显示带重试按钮的 `role="alert"` 提示条，同时为 Git 差异加载态补齐 `role="status"` 与 `aria-busy` 语义。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
