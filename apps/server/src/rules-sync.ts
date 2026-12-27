@@ -7,13 +7,14 @@
  * - Computes exact character counts and truncation status via `truncateAgentsMdSmart`.
  * Author: Tanner
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { ProjectRuleItem, ProjectRuleScope, ProjectRulesSummary } from '@osmat/protocol';
 import { AGENTS_MD_MAX_CHARS, truncateAgentsMdSmart } from '@osmat/harness';
 import { resolveDefaultOsmatHomeDir } from './osmat-home.js';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
 import { sameRealPath } from './skill-sync.js';
+import { isPathInsideRoot } from './workspace-path-guard.js';
 
 export const WORKSPACE_ROOT_RULE_FILES = ['AGENTS.md', 'AGENT.md', 'CLAUDE.md'] as const;
 const RESERVED_RULE_FILENAMES = new Set(['memory.md', 'user.md', 'readme.md']);
@@ -47,16 +48,30 @@ function normalizeText(raw: string): string {
   return (raw.indexOf('\r') === -1 ? raw : raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')).trim();
 }
 
-function isRelativeSubpath(rootReal: string, targetReal: string): boolean {
-  const rel = relative(rootReal, targetReal);
-  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
-}
-
 function isWithinDirSync(rootReal: string, targetPath: string): boolean {
   try {
-    return isRelativeSubpath(rootReal, realpathSync(targetPath));
+    return isPathInsideRoot(rootReal, realpathSync.native(targetPath));
   } catch {
     return false;
+  }
+}
+
+function resolveSafeWorkspaceRulesDir(workspaceRoot: string): string | null {
+  try {
+    const realRoot = realpathSync.native(resolve(workspaceRoot));
+    if (!statSync(realRoot).isDirectory()) return null;
+    const osmatDir = join(realRoot, '.Osmat');
+    const osmatStat = lstatSync(osmatDir, { throwIfNoEntry: false });
+    if (!osmatStat || osmatStat.isSymbolicLink() || !osmatStat.isDirectory()) return null;
+    const realOsmatDir = realpathSync.native(osmatDir);
+    if (!isPathInsideRoot(realRoot, realOsmatDir)) return null;
+    const rulesDir = join(realOsmatDir, 'rules');
+    const rulesStat = lstatSync(rulesDir, { throwIfNoEntry: false });
+    if (!rulesStat || rulesStat.isSymbolicLink() || !rulesStat.isDirectory()) return null;
+    const realRulesDir = realpathSync.native(rulesDir);
+    return isPathInsideRoot(realRoot, realRulesDir) ? realRulesDir : null;
+  } catch {
+    return null;
   }
 }
 
@@ -227,21 +242,27 @@ function scanModularRulesDir(
 
 function scanWorkspaceRootRules(workspaceRoot: string, disabled: Set<string>): ProjectRuleItem[] {
   const absRoot = resolve(workspaceRoot);
-  if (!existsSync(absRoot)) return [];
   let rootReal: string;
   try {
-    rootReal = realpathSync(absRoot);
+    rootReal = realpathSync.native(absRoot);
+    if (!statSync(rootReal).isDirectory()) return [];
   } catch {
     return [];
   }
   const items: ProjectRuleItem[] = [];
   for (const filename of WORKSPACE_ROOT_RULE_FILES) {
-    const fullPath = join(absRoot, filename);
-    if (!existsSync(fullPath)) continue;
+    const candidate = join(rootReal, filename);
+    let st;
     try {
-      const st = statSync(fullPath);
-      if (!st.isFile() || !isWithinDirSync(rootReal, fullPath)) continue;
-      const content = readFileSync(fullPath, 'utf8');
+      st = lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      continue;
+    }
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    try {
+      const realCandidate = realpathSync.native(candidate);
+      if (!isPathInsideRoot(rootReal, realCandidate)) continue;
+      const content = readFileSync(realCandidate, 'utf8');
       const id = `workspace-root:${filename}`;
       items.push({
         id,
@@ -289,8 +310,8 @@ export function resolveEnabledProjectRules(
   if (workspaceRoot?.trim()) {
     const absWs = resolve(workspaceRoot.trim());
     rootRules = scanWorkspaceRootRules(absWs, disabled);
-    const wsRulesDir = resolveWorkspaceRulesDir(absWs);
-    if (!sameRealPath(globalRulesDir, wsRulesDir)) {
+    const wsRulesDir = resolveSafeWorkspaceRulesDir(absWs);
+    if (wsRulesDir && !sameRealPath(globalRulesDir, wsRulesDir)) {
       workspaceRules = scanModularRulesDir(wsRulesDir, 'workspace', '.Osmat/rules', disabled);
     }
   }

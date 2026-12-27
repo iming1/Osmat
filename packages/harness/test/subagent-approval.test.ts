@@ -220,7 +220,7 @@ describe('@osmat/harness — subagent session approval & denial audit propagatio
     expect(files.get('a.txt')).toBe('from sub1\n');
     expect(files.get('b.txt')).toBe('from sub2\n');
     expect(files.get('summary.txt')).toBe('from parent\n');
-    expect(promptedTools).toEqual(['write_file']);
+    expect(promptedTools).toEqual(['delegate_subagent', 'write_file', 'delegate_subagent']);
     expect(persistedTools).toEqual(['write_file']);
   });
 
@@ -414,7 +414,11 @@ describe('@osmat/harness — subagent session approval & denial audit propagatio
     });
 
     expect(result.ok).toBe(true);
-    expect(approvalCodes).toEqual(['STRICT_MODE_APPROVAL', 'CATASTROPHIC_SHELL_COMMAND']);
+    expect(approvalCodes).toEqual([
+      'DELEGATE_WRITE_SUBAGENT_APPROVAL',
+      'STRICT_MODE_APPROVAL',
+      'CATASTROPHIC_SHELL_COMMAND',
+    ]);
     expect(shellCalls).toEqual(['echo safe']);
   });
 

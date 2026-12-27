@@ -427,8 +427,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef,
-          signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          connectionMode,
+          resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
+          sessionId: sid, runIds: [processor.getState().effectiveRunId, runId],
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
+          pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
         onEvent: event => {
           if (myEpoch !== runEpochRef.current) return;
@@ -580,8 +584,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         modelId: curSession?.modelId || selectedModelId,
         signal: abortCtrl.signal,
         onReplayGap: () => resyncSessionSnapshotOnReplayGap({
-          connectionMode, sessionId: cleanId, myEpoch, runEpochRef, deletedSessionIdsRef,
-          signal: abortCtrl.signal, setSessions, pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId],
+          myEpoch, runEpochRef, deletedSessionIdsRef, signal: abortCtrl.signal, setSessions,
+          pausePendingDelta: processor.pausePendingDelta, resyncFromSnapshot: processor.resyncFromSnapshot,
+          approvalSnapshotRef, upsertApproval, clearRunApproval,
         }),
         onEvent: (ev) => {
           if (!sawTerminal && ev.type === 'run_done' && ev.turnsExecuted > 0 && myEpoch === runEpochRef.current) {

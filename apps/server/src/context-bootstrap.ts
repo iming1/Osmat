@@ -20,7 +20,7 @@ import {
 import { mergeSeedSkills } from './product-store-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
 import { resolveEnabledProjectRules } from './rules-sync.js';
-import { DiskSkillSynchronizer, sameRealPath } from './skill-sync.js';
+import { DiskSkillSynchronizer, resolveSafeProjectSkillsDir, sameRealPath } from './skill-sync.js';
 
 function cloneSkill(skill: SkillDocument): SkillDocument {
   return {
@@ -81,10 +81,11 @@ export function bootstrapScopedAgentContext(options: {
   let projectById = new Map<string, SkillDocument>();
   const refreshProjectSkills = (targetWorkspaceDir?: string): void => {
     const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
-    const projectSkillsDir = join(effectiveWorkspaceDir, '.Osmat', 'skills');
-    const projectSkills = !sameRealPath(layout.skillsDir, projectSkillsDir)
-      ? loadDiskSkillsFromOsmatHome(projectSkillsDir, 'project')
-      : [];
+    const projectSkillsDir = resolveSafeProjectSkillsDir(effectiveWorkspaceDir);
+    const projectSkills =
+      projectSkillsDir && !sameRealPath(layout.skillsDir, projectSkillsDir)
+        ? loadDiskSkillsFromOsmatHome(projectSkillsDir, 'project')
+        : [];
     projectById = new Map(
       projectSkills.map((s) => [s.id, cloneSkill({ ...s, builtin: false, source: 'project' })]),
     );

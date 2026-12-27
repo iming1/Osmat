@@ -39,7 +39,8 @@ import { useProductRunActions, type SendPromptOptions } from './productRunAction
 import { useProductSessionActions } from './useProductSessionActions';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
-  rememberLocalMode, rememberLocalModel, resolveRestoredSessionModelAndEffort, resolveSelectedModelEffort,
+  rememberLocalMode, rememberLocalModel, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
+  resolveRestoredSessionModelAndEffort, resolveSelectedModelEffort,
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import {
@@ -157,6 +158,7 @@ export function useProductStore(options?: {
   const bootstrapSeqRef = useRef<number>(0);
   const sessionPatchSeqRef = useRef<SessionPatchSequence>(createSessionPatchSequence());
   const settingsRef = useRef<ProductSettingsState>(settings);
+  const catalogSourceBaseUrlRef = useRef<string | null>(resolveInitialCatalogSourceBaseUrl(initialBoot));
   const workspaceExplicitlyClearedRef = useRef<boolean>(false);
   const sendPromptRef = useRef<
     (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
@@ -348,11 +350,11 @@ export function useProductStore(options?: {
     setBootstrapSeq((n) => n + 1);
     setCheckpoints(boot.checkpoints); setSettings(boot.settings); setHostCapabilities(boot.hostCapabilities);
     setOsmatHome(boot.osmatHome ?? null);
-    const isTransientTimeout = boot.models.length === 0 && boot.discoveryErrorCode === 'UPSTREAM_TIMEOUT';
-    const keepPriorCatalog = isTransientTimeout
-      && composerRef.current.models.length > 0
-      && boot.settings.upstreamBaseUrl === settingsRef.current.upstreamBaseUrl;
-    const effectiveModels = keepPriorCatalog ? composerRef.current.models : boot.models;
+    const { effectiveModels, keepPriorCatalog, nextCatalogSourceBaseUrl } = resolveBootstrapModelCatalog({
+      incomingModels: boot.models, priorModels: composerRef.current.models, discoveryErrorCode: boot.discoveryErrorCode,
+      incomingUpstreamBaseUrl: boot.settings.upstreamBaseUrl, catalogSourceBaseUrl: catalogSourceBaseUrlRef.current,
+    });
+    catalogSourceBaseUrlRef.current = nextCatalogSourceBaseUrl;
     composerRef.current.models = effectiveModels;
     setModels(effectiveModels);
     if (!keepPriorCatalog) setMagpieConnected(boot.magpieConnected);
@@ -362,7 +364,7 @@ export function useProductStore(options?: {
       { ...boot, models: effectiveModels },
       undefined,
       undefined,
-      { preserveOnEmptyCatalog: isTransientTimeout },
+      { preserveOnEmptyCatalog: keepPriorCatalog },
     );
     const defaultWs = defaults.workspacePath;
     if (defaultWs) setTerminalCwd(defaultWs);
@@ -381,7 +383,7 @@ export function useProductStore(options?: {
       applyBootstrapModelReconciliation({
         models: effectiveModels,
         fallbackModelId: defaults.modelId,
-        preserveOnEmptyCatalog: isTransientTimeout,
+        preserveOnEmptyCatalog: keepPriorCatalog,
         composerRef,
         activeSessionId: activeId,
         activeSession: activeSess,
@@ -637,7 +639,7 @@ export function useProductStore(options?: {
       submittingApprovalIdsRef, approvalSnapshotRef,
       selectSessionAbortRef, selectSessionSeqRef, promptCompileSeqRef, setActiveSessionId, sessionsRef,
       setSessions, setSessionsUnavailable, settingsRef, setSettings, setWorkspaces, setSelectedWorkspacePathState,
-      workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills, setModels, composerRef,
+      workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills, setModels, catalogSourceBaseUrlRef, composerRef,
       imagesByScopeRef, setImagesByScope, quotesByScopeRef, setQuotesByScope, bootstrappedOnceRef,
       setSelectedAgentIdState, setSelectedModelIdState, setEffortLevelState, setHarnessModeState,
       setStrengthProfileState, setExecutionPlaneState,
@@ -767,8 +769,7 @@ export function useProductStore(options?: {
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
-    commands, refreshCommands, createCommand, patchCommand, deleteCommand,
-    rulesSummary, refreshRules, createRule, patchRule, deleteRule,
+    commands, refreshCommands, createCommand, patchCommand, deleteCommand, rulesSummary, refreshRules, createRule, patchRule, deleteRule,
     terminalEngine, setTerminalEngine, terminalCwd, terminalBusy, terminalHistory, commandHistoryRing,
     execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat, androidStatus, applyShizukuSnapshot, refreshAndroidStatus,
     invokeShizukuAction, invokeTermuxAction, invokeMediaAction, toasts, pushToast, dismissToast, pauseToast, resumeToast,
