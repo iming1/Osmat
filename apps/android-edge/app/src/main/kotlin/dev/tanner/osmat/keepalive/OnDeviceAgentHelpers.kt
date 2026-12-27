@@ -10,6 +10,8 @@ import dev.tanner.osmat.security.PcSessionContextSupport
 import dev.tanner.osmat.security.PcSessionContextSupport.AgentHubAccountScope
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionStoreSupport
+import dev.tanner.osmat.security.SessionTruncateResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -77,6 +79,48 @@ internal object OnDeviceAgentHelpers {
         val dovetClient: DovetGatewayClient?,
         val crossDeviceBridge: AndroidCrossDeviceBridge?,
     )
+
+    sealed interface PreRunTruncateOutcome {
+        data class Proceed(val sessionEpoch: Long) : PreRunTruncateOutcome
+        data class Failed(val summary: OnDeviceAgentRunner.AgentRunSummary) : PreRunTruncateOutcome
+    }
+
+    fun truncateSessionBeforeRun(
+        configStore: SecureConfigStore,
+        params: OnDeviceAgentRunner.AgentRunParams,
+        resolvedModel: String,
+        expectedEpoch: Long,
+        emit: (String, JsonObject) -> Unit,
+    ): PreRunTruncateOutcome {
+        val beforeEntryId = params.truncateBeforeEntryId?.takeIf { it.isNotBlank() }
+            ?: return PreRunTruncateOutcome.Proceed(expectedEpoch)
+        val result = try {
+            configStore.truncateSessionWithEpoch(
+                sessionId = params.sessionId,
+                beforeEntryId = beforeEntryId,
+                expectedEpoch = expectedEpoch,
+            )
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: "Failed to truncate session history."
+            OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, 0, "SESSION_PERSIST_FAILED", msg)
+            return PreRunTruncateOutcome.Failed(
+                OnDeviceAgentRunner.AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, 0, "", JsonArray(emptyList()), msg),
+            )
+        }
+        return when (result) {
+            is SessionTruncateResult.Truncated -> PreRunTruncateOutcome.Proceed(result.newEpoch)
+            is SessionTruncateResult.Fenced -> throw CancellationException("Session mutated before run started.")
+            is SessionTruncateResult.NotFound -> {
+                val msg = "Session or target entry '$beforeEntryId' was not found for truncation."
+                OnDeviceAgentEventSupport.emitRunError(emit, params.runId, params.sessionId, 0, "SESSION_TRUNCATE_FAILED", msg)
+                PreRunTruncateOutcome.Failed(
+                    OnDeviceAgentRunner.AgentRunSummary(false, params.runId, params.sessionId, resolvedModel, 0, "", JsonArray(emptyList()), msg),
+                )
+            }
+        }
+    }
 
     fun sanitizeIncomingImages(rawArray: JsonArray?): List<PhoneDirectWireClient.WireImageAttachment> {
         if (rawArray == null || rawArray.isEmpty()) return emptyList()
@@ -388,6 +432,12 @@ internal object OnDeviceAgentHelpers {
                     }
                     if (protocol == null || protocol == PhoneDirectWireClient.WireProtocol.MESSAGES) {
                         for (tb in m.thinkingBlocks) chars += tb.thinking.length + tb.signature.length + tb.redactedData.length
+                    } else if (protocol == PhoneDirectWireClient.WireProtocol.GEMINI) {
+                        for (tb in m.thinkingBlocks) {
+                            if (tb.redactedData.isEmpty() && tb.signature.isNotBlank()) {
+                                chars += tb.thinking.length + tb.signature.length
+                            }
+                        }
                     }
                     for (tc in m.toolCalls) {
                         chars += tc.id.length + tc.name.length + tc.argumentsJson.length + 24
@@ -414,6 +464,7 @@ internal object OnDeviceAgentHelpers {
         protocol: PhoneDirectWireClient.WireProtocol? = null,
         context: SecureConfigStore.StoredContext? = null,
         activeAgentHubAccount: AgentHubAccountScope? = null,
+        overflowRecovery: Boolean = false,
     ): CompactionOutcome = OnDeviceCompactionSupport.compactConversation(
         systemPrompt = systemPrompt,
         messages = messages,
@@ -425,6 +476,7 @@ internal object OnDeviceAgentHelpers {
         protocol = protocol,
         context = context,
         activeAgentHubAccount = activeAgentHubAccount,
+        overflowRecovery = overflowRecovery,
     )
 
     fun evaluateToolApproval(

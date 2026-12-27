@@ -7,9 +7,11 @@
  *
  * Author: Tanner
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parseCodexTomlMcpServers } from './local-mcp-codex-toml.js';
 import {
   probeLocalMcpServersStatus,
   readLocalMcpConfigFile,
@@ -175,174 +177,21 @@ export function buildLocalMcpSourceDescriptors(
   ];
 }
 
-function unquoteTomlScalar(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed.length < 2) return null;
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      return typeof parsed === 'string' ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1);
-  }
-  return null;
-}
-
-function stripTomlInlineComment(raw: string): string {
-  let inDouble = false;
-  let inSingle = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (inDouble && ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (!inSingle && ch === '"') inDouble = !inDouble;
-    else if (!inDouble && ch === "'") inSingle = !inSingle;
-    else if (!inDouble && !inSingle && ch === '#') return raw.slice(0, i).trim();
-  }
-  return raw.trim();
-}
-
-function parseTomlValue(rawValue: string): unknown {
-  const val = stripTomlInlineComment(rawValue);
-  if (!val) return undefined;
-  if (val === 'true') return true;
-  if (val === 'false') return false;
-  if (/^-?\d+(?:\.\d+)?$/.test(val)) return Number(val);
-  const str = unquoteTomlScalar(val);
-  if (str !== null) return str;
-  if (val.startsWith('[') && val.endsWith(']')) {
-    const inner = val.slice(1, -1).trim();
-    if (!inner) return [];
-    const items: string[] = [];
-    let buf = '';
-    let inDouble = false;
-    let inSingle = false;
-    let escaped = false;
-    for (let i = 0; i < inner.length; i += 1) {
-      const ch = inner[i];
-      if (escaped) { buf += ch; escaped = false; continue; }
-      if (inDouble && ch === '\\') { buf += ch; escaped = true; continue; }
-      if (!inSingle && ch === '"') { inDouble = !inDouble; buf += ch; continue; }
-      if (!inDouble && ch === "'") { inSingle = !inSingle; buf += ch; continue; }
-      if (!inDouble && !inSingle && ch === ',') {
-        const parsed = unquoteTomlScalar(buf);
-        if (parsed !== null) items.push(parsed);
-        buf = '';
-        continue;
-      }
-      buf += ch;
-    }
-    if (buf.trim()) {
-      const parsed = unquoteTomlScalar(buf);
-      if (parsed !== null) items.push(parsed);
-    }
-    return items;
-  }
-  return undefined;
-}
-
-const MCP_SERVERS_ROOT_RE = /^(?:mcp_servers|"mcp_servers"|'mcp_servers')$/;
-const MCP_SERVERS_PREFIX_RE = /^(?:mcp_servers|"mcp_servers"|'mcp_servers')(?:\s*\.|$)/;
-const MCP_SERVERS_TOP_LEVEL_KEY_RE = /^(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*(?:=|\.)/;
-
-function parseCodexTomlMcpServers(rawText: string): {
-  servers: Record<string, Record<string, unknown>>;
-  hasMcpDeclaration: boolean;
-  malformed: boolean;
-} {
-  const servers: Record<string, Record<string, unknown>> = {};
-  let hasMcpDeclaration = false;
-  let malformed = false;
-  let currentServer: string | null = null;
-  let currentSubtable: 'env' | 'http_headers' | 'headers' | null = null;
-  let inRootMcpTable = false;
-  let inOtherTable = false;
-
-  for (const line of rawText.replace(/\r\n/g, '\n').split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-
-    const arrayHeaderMatch = /^\[\[\s*([^\]]+?)\s*\]\]\s*(?:#.*)?$/.exec(trimmed);
-    const headerMatch = !arrayHeaderMatch ? /^\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/.exec(trimmed) : null;
-    if (arrayHeaderMatch || headerMatch) {
-      const pathRaw = (arrayHeaderMatch ?? headerMatch)![1]!.trim();
-      currentServer = null;
-      currentSubtable = null;
-      inRootMcpTable = false;
-      inOtherTable = false;
-      if (headerMatch && MCP_SERVERS_ROOT_RE.test(pathRaw)) {
-        hasMcpDeclaration = true;
-        inRootMcpTable = true;
-        continue;
-      }
-      const subMatch = headerMatch
-        ? /^mcp_servers\.(?:"([^"]+)"|'([^']+)'|([^.\s]+))(?:\.(env|http_headers|headers))?$/.exec(pathRaw)
-        : null;
-      if (subMatch) {
-        const name = (subMatch[1] ?? subMatch[2] ?? subMatch[3] ?? '').trim();
-        const sub = (subMatch[4] as 'env' | 'http_headers' | 'headers' | undefined) ?? null;
-        if (name) {
-          hasMcpDeclaration = true;
-          currentServer = name;
-          currentSubtable = sub;
-          servers[name] ??= {};
-          if (sub) {
-            const targetKey = sub === 'http_headers' ? 'headers' : sub;
-            if (!isPlainRecord(servers[name]![targetKey])) servers[name]![targetKey] = {};
-          }
-          continue;
-        }
-      }
-      if (MCP_SERVERS_PREFIX_RE.test(pathRaw)) {
-        hasMcpDeclaration = true;
-        malformed = true;
-      } else {
-        inOtherTable = true;
-      }
-      continue;
-    }
-
-    if (inRootMcpTable) {
-      malformed = true;
-      continue;
-    }
-    if (!inOtherTable && !currentServer && MCP_SERVERS_TOP_LEVEL_KEY_RE.test(trimmed)) {
-      hasMcpDeclaration = true;
-      const eqIdx = trimmed.indexOf('=');
-      const lhs = eqIdx > 0 ? trimmed.slice(0, eqIdx).trim() : '';
-      const rhs = eqIdx > 0 ? stripTomlInlineComment(trimmed.slice(eqIdx + 1)) : '';
-      if (!MCP_SERVERS_ROOT_RE.test(lhs) || !/^\{\s*\}$/.test(rhs)) {
-        malformed = true;
-      }
-      continue;
-    }
-    if (!currentServer) continue;
-    const eqIdx = trimmed.indexOf('=');
-    if (eqIdx <= 0) continue;
-    const rawKey = trimmed.slice(0, eqIdx).trim();
-    const key = unquoteTomlScalar(rawKey) ?? rawKey;
-    const val = parseTomlValue(trimmed.slice(eqIdx + 1));
-    if (val === undefined) continue;
-    if (currentSubtable) {
-      const targetKey = currentSubtable === 'http_headers' ? 'headers' : currentSubtable;
-      const map = servers[currentServer]![targetKey] as Record<string, unknown>;
-      if (typeof val === 'string') map[key] = val;
-    } else {
-      servers[currentServer]![key] = val;
-    }
-  }
-  return { servers, hasMcpDeclaration, malformed };
+function hashCanonicalMap(
+  rec: Record<string, string> | undefined,
+  caseInsensitiveKeys = false,
+): string {
+  if (!rec) return '';
+  const normalized = caseInsensitiveKeys
+    ? Object.fromEntries(
+        Object.entries(rec)
+          .map(([k, v]) => [k.trim().toLowerCase(), v] as const)
+          .filter(([k]) => Boolean(k)),
+      )
+    : rec;
+  const entries = Object.entries(normalized).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (entries.length === 0) return '';
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
 }
 
 function normalizeServerEntry(rawName: string, rawVal: unknown): NormalizedServerEntry | null {
@@ -404,7 +253,7 @@ function normalizeServerEntry(rawName: string, rawVal: unknown): NormalizedServe
       envKeys: env ? Object.keys(env).sort() : [],
       headerKeys: [],
       disabled,
-      fingerprint: `stdio:${command}\0${JSON.stringify(args)}\0${cwd ?? ''}`,
+      fingerprint: `stdio:${command}\0${JSON.stringify(args)}\0${cwd ?? ''}\0${hashCanonicalMap(env, false)}\0${disabled ? '1' : '0'}`,
     };
   }
 
@@ -428,7 +277,7 @@ function normalizeServerEntry(rawName: string, rawVal: unknown): NormalizedServe
       envKeys: [],
       headerKeys: headers ? Object.keys(headers).sort() : [],
       disabled,
-      fingerprint: `http:${rawUrl}`,
+      fingerprint: `http:${rawUrl}\0${hashCanonicalMap(headers, true)}\0${disabled ? '1' : '0'}`,
     };
   }
 

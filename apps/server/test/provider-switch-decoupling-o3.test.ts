@@ -682,6 +682,15 @@ describe('@osmat/server — O3 provider-switch decoupling matrix', () => {
     });
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
+    expect(
+      (
+        await fetch(`${url}/v1/plugins/magpie/lifecycle/install`, {
+          method: 'POST',
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(200);
     const readHeaders = (endpoint: string) =>
       new MagpiePluginStore({ dataDir, productStore: srv.productStore }).modelHeaders(endpoint);
 
