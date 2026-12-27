@@ -24,6 +24,16 @@ function retainStaleHydratedEntries(entries: SessionEntries): SessionEntries {
   return copy;
 }
 
+function sameAllowedTools(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
 export interface MergeBootstrapSessionsOptions {
   preserveEntriesSessionId?: string;
   streamingSessionId?: string;
@@ -51,6 +61,15 @@ export function mergeBootstrapSessionsPreservingEntries(
     incomingIds.add(item.sessionId);
     const existing = prevById.get(item.sessionId);
     if (streamingSessionId && item.sessionId === streamingSessionId && existing) {
+      if (isServerTimestampNotOlder(existing.updatedAt, item.updatedAt) && !sameAllowedTools(existing.allowedTools, item.allowedTools)) {
+        anyChanged = true;
+        const { allowedTools: _prevAllowed, ...rest } = existing;
+        return {
+          ...rest,
+          ...(item.allowedTools !== undefined ? { allowedTools: item.allowedTools } : {}),
+          updatedAt: item.updatedAt,
+        };
+      }
       if (prev[idx] !== existing) anyChanged = true;
       return existing;
     }
@@ -84,6 +103,7 @@ export function mergeBootstrapSessionsPreservingEntries(
       existing.harnessMode === nextItem.harnessMode &&
       existing.executionPlane === nextItem.executionPlane &&
       existing.strengthProfile === nextItem.strengthProfile &&
+      sameAllowedTools(existing.allowedTools, nextItem.allowedTools) &&
       knownSessionEntryCount(existing) === knownSessionEntryCount(nextItem) &&
       existing.entries === nextItem.entries
     ) {

@@ -9,7 +9,7 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { MagpiePluginConfigPatch, PublicMagpiePluginConfig } from '@osmat/protocol';
+import type { MagpiePluginConfigPatch, PublicMagpiePluginConfig, WireStreamFn } from '@osmat/protocol';
 import type { ExtraToolRuntime } from './dovet-agent-tools.js';
 import { MagpiePluginStore } from './magpie-plugin-store.js';
 import { createMagpieMcpToolRuntime } from './magpie-runtime-tools.js';
@@ -47,6 +47,22 @@ export interface MagpiePluginAdapter {
 }
 
 export type MagpiePluginConfigPort = Pick<MagpiePluginAdapter, 'getPublicConfig' | 'updateConfig'>;
+
+export function wrapStreamTurnWithLiveMagpieHeaders(
+  baseStreamTurn: WireStreamFn,
+  magpiePlugin: Pick<MagpiePluginAdapter, 'modelHeaders'> | undefined,
+  endpointBase: string,
+): WireStreamFn {
+  if (!magpiePlugin) return baseStreamTurn;
+  return (wireReq) => {
+    const liveHeaders = magpiePlugin.modelHeaders(wireReq.endpointBase || endpointBase);
+    if (!liveHeaders) return baseStreamTurn(wireReq);
+    return baseStreamTurn({
+      ...wireReq,
+      extraHeaders: { ...liveHeaders, ...wireReq.extraHeaders },
+    });
+  };
+}
 
 export interface MagpiePluginAdapterFactoryContext {
   dataDir?: string;

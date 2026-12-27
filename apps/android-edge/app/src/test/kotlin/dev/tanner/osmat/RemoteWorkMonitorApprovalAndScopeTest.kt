@@ -614,7 +614,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
             assertFalse(monitor.isWatching(controlled.overlayId))
             assertEquals(null, published.last())
             assertTrue(finished.isEmpty())
-            assertTrue(AgentHubFcmPayloadHandler.approvalNotificationId("ap-release-1") in retracted)
+            assertTrue(AgentHubFcmPayloadHandler.approvalNotificationId("ap-release-1", controlled.key, controlled.turnId) in retracted)
 
             // No further polls occur after watching becomes empty
             advanceTimeBy(RemoteWorkMonitor.MAX_RETRY_MS * 2)
