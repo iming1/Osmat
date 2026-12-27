@@ -210,6 +210,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     const wsDir = await mkdtemp(join(tmpdir(), 'osmat-magpie-ws-'));
     cleanups.push(() => rm(wsDir, { recursive: true, force: true }));
     const hub = createOsmatServer({ port: 0, workspaceDir: wsDir, magpieUrl: mockBase, skipAdbProbe: true });
+    hub.magpieLifecycle.install({ enabled: true });
     cleanups.push(() => hub.shutdown());
     const started = await hub.start(0, '127.0.0.1');
 

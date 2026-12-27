@@ -101,7 +101,21 @@ export async function handleWorkspaceRoute(
     const recursive = reqUrl.searchParams.get('recursive') === '1' || reqUrl.searchParams.get('recursive') === 'true';
     const listed = await workspaceBrowser.listWorkspaceFiles(workspacePath, subPath, recursive);
     if (!listed.ok) {
-      sendJson(res, 403, { ok: false, error: listed.error ?? 'workspace_not_registered', files: [] });
+      const error = listed.error ?? 'workspace_not_registered';
+      const status =
+        error === 'workspace_missing' || error === 'path_not_found'
+          ? 404
+          : error === 'not_a_directory'
+            ? 400
+            : error === 'workspace_not_registered' || error === 'forbidden_path' || error === 'permission_denied'
+              ? 403
+              : 500;
+      sendJson(res, status, {
+        ok: false,
+        error,
+        ...(listed.workspacePath ? { workspacePath: listed.workspacePath } : {}),
+        files: [],
+      });
       return true;
     }
     sendJson(res, 200, { ok: true, workspacePath: listed.workspacePath, files: listed.files, truncated: Boolean(listed.truncated) });
@@ -132,7 +146,8 @@ export async function handleWorkspaceRoute(
       return true;
     }
     const result = await collectWorkspaceGitDiff(resolvedRoot);
-    sendJson(res, 200, result);
+    const status = result.ok ? 200 : result.error === 'workspace_missing' ? 404 : 500;
+    sendJson(res, status, result);
     return true;
   }
 
