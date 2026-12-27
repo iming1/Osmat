@@ -25,18 +25,14 @@ import java.io.BufferedOutputStream
 import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.net.InetAddress
-import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Local-only HTTP/1.1 + SSE v2.0.0 control server bound strictly to `127.0.0.1` (`port = 4391` or `0`).
@@ -105,7 +101,6 @@ class LoopbackControlServer(
     )
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val running = AtomicBoolean(false)
     private val runs: MutableMap<String, String> = Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(64, 0.75f, false) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -181,47 +176,32 @@ class LoopbackControlServer(
         Thread(r, "osmat-native-run").apply { isDaemon = true }
     }
 
-    @Volatile
-    private var serverSocket: ServerSocket? = null
-
-    @Volatile
-    private var acceptThread: Thread? = null
-
     val boundAddress: InetAddress = InetAddress.getByName(LOOPBACK_HOST)
 
+    internal val socketLifecycle = LoopbackSocketLifecycle(
+        requestedPort = requestedPort,
+        boundAddress = boundAddress,
+        onClientAccepted = { client ->
+            connectionPool.execute {
+                try {
+                    handleClient(client)
+                } catch (t: Throwable) {
+                    runCatching { Log.e(LOG_TAG, "Unhandled loopback worker throwable", t) }
+                    runCatching { client.close() }
+                }
+            }
+        },
+    )
+
     val boundPort: Int
-        get() = serverSocket?.localPort ?: 0
+        get() = socketLifecycle.boundPort
 
     val baseUrl: String
         get() = "http://$LOOPBACK_HOST:$boundPort"
 
-    @Synchronized
-    fun start(): Int {
-        if (running.get() && serverSocket?.isClosed == false) {
-            return boundPort
-        }
-        val socket = try {
-            ServerSocket(requestedPort, 64, boundAddress)
-        } catch (_: Exception) {
-            if (requestedPort != 0) ServerSocket(0, 64, boundAddress) else throw IllegalStateException("Loopback bind failed")
-        }
-        serverSocket = socket
-        running.set(true)
-        acceptThread = Thread({ acceptLoop(socket) }, "osmat-loopback-accept").apply {
-            isDaemon = true
-            start()
-        }
-        return socket.localPort
-    }
+    fun start(): Int = socketLifecycle.start()
 
-    @Synchronized
-    fun stop() {
-        running.set(false)
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        acceptThread?.interrupt()
-        acceptThread = null
-    }
+    fun stop() = socketLifecycle.stop()
 
     fun startNativeKeepAliveStream() {
         nativeAgentHubStream.start()
@@ -258,33 +238,6 @@ class LoopbackControlServer(
         stop()
         connectionPool.shutdownNow()
         runWorkerPool.shutdownNow()
-    }
-
-    private fun acceptLoop(socket: ServerSocket) {
-        while (running.get() && !socket.isClosed) {
-            try {
-                val client = socket.accept()
-                try {
-                    connectionPool.execute {
-                        try {
-                            handleClient(client)
-                        } catch (t: Throwable) {
-                            runCatching { Log.e(LOG_TAG, "Unhandled loopback worker throwable", t) }
-                            runCatching { client.close() }
-                        }
-                    }
-                } catch (_: RejectedExecutionException) {
-                    runCatching { client.close() }
-                } catch (t: Throwable) {
-                    runCatching { client.close() }
-                    if (!running.get()) break
-                }
-            } catch (_: SocketException) {
-                break
-            } catch (_: Exception) {
-                if (!running.get()) break
-            }
-        }
     }
 
     private class TrackingOutputStream(out: OutputStream) : FilterOutputStream(out) {
@@ -338,7 +291,7 @@ class LoopbackControlServer(
             val input = BufferedInputStream(sock.getInputStream(), 16 * 1024)
             val trackedOut = TrackingOutputStream(BufferedOutputStream(sock.getOutputStream(), 16 * 1024))
             var handled = 0
-            while (running.get() && handled < MAX_KEEPALIVE_REQUESTS) {
+            while (socketLifecycle.isRunning && handled < MAX_KEEPALIVE_REQUESTS) {
                 trackedOut.resetTurn()
                 sock.soTimeout = if (handled == 0) 30_000 else KEEPALIVE_IDLE_TIMEOUT_MS
                 val keepAlive = try {
@@ -466,7 +419,7 @@ class LoopbackControlServer(
                     headers = safeHeaders,
                     output = output,
                     streamHub = streamHub,
-                    running = running,
+                    running = socketLifecycle.running,
                     loopbackHost = LOOPBACK_HOST,
                     boundPort = boundPort,
                 )

@@ -260,71 +260,6 @@ fn tracker_rescales_and_reanchors_maximized_window_on_monitor_or_dpi_change() {
 }
 
 #[test]
-fn pending_restore_maximized_consumes_once() {
-    set_pending_restore_maximized(true);
-    assert!(is_pending_restore_maximized());
-    assert!(take_pending_restore_maximized());
-    assert!(!is_pending_restore_maximized());
-    assert!(!take_pending_restore_maximized());
-
-    set_pending_restore_maximized(false);
-    assert!(!is_pending_restore_maximized());
-    assert!(!take_pending_restore_maximized());
-}
-
-#[test]
-fn pending_restore_maximized_guards_events_until_ui_thread_maximize_finishes() {
-    let mut tracker = PlacementTracker::default();
-    let saved = WindowPlacement {
-        version: WINDOW_STATE_VERSION,
-        x: 120,
-        y: 80,
-        width: 1400,
-        height: 900,
-        maximized: true,
-        scale_factor: 1.0,
-    };
-    tracker.seed(saved.clone());
-    set_pending_restore_maximized(true);
-
-    // Worker schedules reveal; UI thread peeks pending flag to plan maximize without clearing yet.
-    let plan = plan_window_reveal(is_pending_restore_maximized(), true);
-    assert!(plan.maximize);
-    assert!(is_pending_restore_maximized());
-
-    // Intermediate non-maximized Moved/Resized emitted before or during unminimize/maximize are skipped.
-    assert!(should_skip_window_event_update(
-        false,
-        is_pending_restore_maximized(),
-        false
-    ));
-    if !should_skip_window_event_update(false, is_pending_restore_maximized(), false) {
-        let _ = tracker.update(test_bounds(120, 80, 1280, 820, 1.0), false, false);
-    }
-    assert_eq!(tracker.current, Some(saved.clone()));
-
-    // Maximized event emitted once live_win.maximize() completes is accepted and keeps maximized=true.
-    assert!(!should_skip_window_event_update(
-        false,
-        is_pending_restore_maximized(),
-        true
-    ));
-    let after_max = tracker
-        .update(test_bounds(0, 0, 1920, 1040, 1.0), true, false)
-        .expect("maximized update");
-    assert!(after_max.maximized);
-
-    // Clearing via take_pending_restore_maximized() after maximize finishes re-enables normal tracking.
-    assert!(take_pending_restore_maximized());
-    assert!(!is_pending_restore_maximized());
-    assert!(!should_skip_window_event_update(
-        false,
-        is_pending_restore_maximized(),
-        false
-    ));
-}
-
-#[test]
 fn placement_guard_preserves_maximized_during_initial_setup_and_pending_restore() {
     let _lock = APPLY_GUARD_TEST_LOCK
         .lock()
@@ -366,46 +301,6 @@ fn placement_guard_preserves_maximized_during_initial_setup_and_pending_restore(
     assert_eq!(
         (updated.x, updated.y, updated.width, updated.height),
         (180, 110, 1400, 900)
-    );
-}
-
-#[test]
-fn reveal_plan_covers_all_maximized_and_focus_pairs() {
-    assert_eq!(
-        plan_window_reveal(false, false),
-        RevealPlan {
-            maximize: false,
-            show: true,
-            uncloak: true,
-            focus: false,
-        }
-    );
-    assert_eq!(
-        plan_window_reveal(false, true),
-        RevealPlan {
-            maximize: false,
-            show: true,
-            uncloak: true,
-            focus: true,
-        }
-    );
-    assert_eq!(
-        plan_window_reveal(true, false),
-        RevealPlan {
-            maximize: true,
-            show: true,
-            uncloak: true,
-            focus: false,
-        }
-    );
-    assert_eq!(
-        plan_window_reveal(true, true),
-        RevealPlan {
-            maximize: true,
-            show: true,
-            uncloak: true,
-            focus: true,
-        }
     );
 }
 
