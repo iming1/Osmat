@@ -396,7 +396,7 @@ export async function signInAgentHubGateway(params: {
   if (getActiveConnectionInfo().mode === 'browser-local') {
     if (isTauriDesktopHost()) {
       const hubStatus = await ensureDesktopLocalHub();
-      if (hubStatus && !hubStatus.healthy && hubStatus.error) {
+      if (hubStatus && (!hubStatus.ok || !hubStatus.healthy) && hubStatus.error) {
         desktopHubError = hubStatus.error;
       }
     }

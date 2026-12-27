@@ -148,12 +148,17 @@ function resolveConfiguredUpstreamUrl(configuredMagpieUrl?: string): string {
   ).trim();
 }
 
-export function resolveEffectiveUpstreamBase(configuredMagpieUrl?: string): string {
-  return resolveConfiguredUpstreamUrl(configuredMagpieUrl)
+export function normalizeUpstreamBaseUrl(rawUrl?: string): string {
+  return (rawUrl ?? '')
+    .trim()
     .replace(/\/+$/, '')
     .replace(/\/v1beta\/models$/i, '/v1beta')
     .replace(/\/v1(?:\/(?:models|chat\/completions|responses|messages))?$/i, '')
     .replace(/\/+$/, '');
+}
+
+export function resolveEffectiveUpstreamBase(configuredMagpieUrl?: string): string {
+  return normalizeUpstreamBaseUrl(resolveConfiguredUpstreamUrl(configuredMagpieUrl));
 }
 
 export type MagpieDiscoveryOutcome = MagpieDiscoveryResult & {

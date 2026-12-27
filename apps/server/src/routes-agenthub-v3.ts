@@ -40,7 +40,11 @@ import {
 } from './routes-agenthub-v3-helpers.js';
 import { discoverMagpieModelsReadOnly, hasSameUrlOrigin, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import { handleWorkspaceRoute } from './routes-workspaces.js';
-import { doesBindOutcomeMatchTarget, resolveAutoBindPreflightFailure } from './runner-status-probe.js';
+import {
+  handleDesktopRunnerAutoBindRoute,
+  sendLoginSuperseded,
+  tryAutoBindRunnerAfterLogin,
+} from './runner-bind-helpers.js';
 import type { OsmatHubStore } from './store.js';
 import type { RegisteredWorkspaceBrowser } from './workspace-browser.js';
 
@@ -212,72 +216,7 @@ export async function handleEmbeddedAgentHubRoute(
     method === 'POST' &&
     (pathname === '/v1/desktop/osmat-runner/auto-bind' || pathname === '/v1/desktop/agenthub-runner/auto-bind')
   ) {
-    const body = await readJsonBody(req);
-    const forceRebind = body.forceRebind === true;
-    const summary = agentHubClient.getStatusSummary();
-    if (!summary.configured || !summary.hasAuth) {
-      sendJson(res, 401, {
-        ok: false,
-        error: 'AGENTHUB_UNAUTHENTICATED',
-        message: '请先使用 AgentHub 账号登录，再一键绑定本机 osmat-runner。',
-      });
-      return true;
-    }
-    if (!forceRebind) {
-      const confirmed = runnerSidecar.hasConfirmedBindingFor(summary.baseUrl, summary.authFingerprint);
-      if (confirmed.bound && confirmed.deviceId) {
-        const st = await runnerSidecar.getStatus(false);
-        runnerSidecar.syncGatewayHint(summary.baseUrl, summary.authFingerprint);
-        await ctx.crossDeviceBridge?.announceLocalRemoteControl(confirmed.deviceId).catch(() => { /* best effort */ });
-        sendJson(res, 200, {
-          ok: true,
-          alreadyBound: true,
-          deviceId: confirmed.deviceId,
-          boundGateway: confirmed.boundGateway,
-          status: st,
-          message: '本机 osmat-runner 已绑定至同一平台网关',
-        });
-        return true;
-      }
-    }
-    const runnerState = await runnerSidecar.getStatus(true);
-    const preflightFailure = resolveAutoBindPreflightFailure(runnerState);
-    if (preflightFailure) {
-      sendJson(res, preflightFailure.statusCode, preflightFailure);
-      return true;
-    }
-    if (!runnerState.running && !runnerState.binaryFound) {
-      sendJson(res, 502, {
-        ok: false,
-        status: runnerState,
-        error: 'RUNNER_BINARY_MISSING',
-        message: '未检测到本机 osmat-runner 程序，无法自动绑定。',
-      });
-      return true;
-    }
-    const codeRes = await agentHubClient.createDeviceBindingCode(300);
-    if (!codeRes.ok || !codeRes.bindingCode) {
-      sendJson(res, codeRes.status || 502, {
-        ok: false,
-        error: codeRes.code ?? 'BINDING_CODE_FAILED',
-        message: codeRes.message ?? '向平台申请一次性设备绑定码失败。',
-      });
-      return true;
-    }
-    const targetGateway = codeRes.baseUrl || summary.baseUrl;
-    const bindRes = await runnerSidecar.autoBindToGateway(targetGateway, codeRes.bindingCode, {
-      forceRebind,
-      authFingerprint: summary.authFingerprint,
-    });
-    if (doesBindOutcomeMatchTarget(bindRes, targetGateway, summary.authFingerprint)) {
-      runnerSidecar.syncGatewayHint(targetGateway, summary.authFingerprint);
-      ctx.localRunnerDirect?.invalidateAccountCaches();
-      if (bindRes.deviceId) {
-        await ctx.crossDeviceBridge?.announceLocalRemoteControl(bindRes.deviceId).catch(() => { /* best effort */ });
-      }
-    }
-    sendJson(res, bindRes.statusCode ?? (bindRes.ok ? 200 : 502), bindRes);
-    return true;
+    return handleDesktopRunnerAutoBindRoute(req, res, ctx);
   }
 
   if (await handleCrossDeviceRoute(req, res, pathname, method, ctx)) return true;
@@ -360,45 +299,14 @@ export async function handleEmbeddedAgentHubRoute(
       if (boundBaseUrl) {
         // Best-effort single-sign-on auto-bind of local osmat-runner when installed on desktop
         try {
-          const confirmed = runnerSidecar.hasConfirmedBindingFor(boundBaseUrl, summary.authFingerprint);
-          if (confirmed.bound) {
-            outcome.body.runnerBinding = { attempted: false, bound: true, alreadyBound: true, deviceId: confirmed.deviceId };
-            runnerSidecar.syncGatewayHint(boundBaseUrl, summary.authFingerprint);
-            if (confirmed.deviceId) {
-              await ctx.crossDeviceBridge?.announceLocalRemoteControl(confirmed.deviceId).catch(() => { /* best effort */ });
-            }
-          } else {
-            const st = await runnerSidecar.getStatus(false);
-            if (current() && (st.running || st.binaryFound)) {
-              const codeRes = await agentHubClient.createDeviceBindingCode(300);
-              if (current() && codeRes.ok && codeRes.bindingCode) {
-                const targetGateway = codeRes.baseUrl || boundBaseUrl;
-                const bindRes = await runnerSidecar.autoBindToGateway(targetGateway, codeRes.bindingCode, { authFingerprint: summary.authFingerprint, isCurrent: current });
-                const matchedTarget = doesBindOutcomeMatchTarget(bindRes, targetGateway, summary.authFingerprint);
-                outcome.body.runnerBinding = {
-                  attempted: true,
-                  bound: matchedTarget,
-                  alreadyBound: matchedTarget && Boolean(bindRes.alreadyBound),
-                  deviceId: matchedTarget ? (bindRes.deviceId ?? null) : null,
-                  ...(bindRes.error ? { reason: bindRes.error } : (!matchedTarget ? { reason: 'BIND_TARGET_MISMATCH' } : {})),
-                };
-                if (current() && matchedTarget) {
-                  runnerSidecar.syncGatewayHint(targetGateway, summary.authFingerprint);
-                  ctx.localRunnerDirect?.invalidateAccountCaches();
-                  if (bindRes.deviceId) {
-                    await ctx.crossDeviceBridge?.announceLocalRemoteControl(bindRes.deviceId).catch(() => { /* best effort */ });
-                  }
-                }
-              }
-            }
-          }
+          await tryAutoBindRunnerAfterLogin(ctx, outcome.body, boundBaseUrl, summary.authFingerprint, current);
         } catch {
           /* best-effort single-sign-on runner sync never fails login */
         }
       }
     }
     if (current()) sendJson(res, outcome.status, outcome.body, mergeProxyHeaders(outcome));
-    else sendJson(res, 409, { ok: false, error: 'LOGIN_SUPERSEDED', message: '登录已被后续操作取代。' });
+    else sendLoginSuperseded(res);
     return true;
   }
 

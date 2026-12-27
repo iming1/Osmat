@@ -130,11 +130,13 @@ function createReleaseWorkspace(opts: {
   version: string;
   hubVersion?: string;
   hubBody?: string;
+  controlVersion?: string;
   desktopVersion?: string;
   desktopOmitPe?: boolean;
   desktopExtraUtf8?: string;
   driverVersion?: string;
   driverPeVersion?: string;
+  runnerNativeVersion?: string;
   arm64ApkVersion?: string;
   x86ApkVersion?: string;
   arm64Utf16?: boolean;
@@ -142,26 +144,44 @@ function createReleaseWorkspace(opts: {
   const rootDir = makeTempDir('osmat-release-fixture-');
   const deliverablesDir = join(rootDir, 'deliverables');
   mkdirSync(deliverablesDir, { recursive: true });
+  const releaseDir = join(rootDir, 'apps/desktop-win/target/release');
 
   writeFixtureFile(join(rootDir, 'package.json'), `${JSON.stringify({ version: opts.version }, null, 2)}\n`);
   const hubStamp = formatHubBundleVersionStamp(opts.hubVersion ?? opts.version);
   writeFixtureFile(
-    join(rootDir, 'apps/desktop-win/target/release/hub/osmat-hub.mjs'),
+    join(releaseDir, 'hub/osmat-hub.mjs'),
     `${hubStamp}\n${opts.hubBody ?? `export const SERVER_VERSION = "${opts.hubVersion ?? opts.version}";`}\n`,
   );
+  const controlStamp = formatHubBundleVersionStamp(opts.controlVersion ?? opts.version);
+  writeFixtureFile(join(releaseDir, 'hub/osmat-control.mjs'), `${controlStamp}\nexport {};\n`);
   writeFixtureFile(
-    join(rootDir, 'apps/desktop-win/target/release/osmat-desktop.exe'),
+    join(releaseDir, 'osmat-desktop.exe'),
     createFakePeExe(opts.desktopVersion ?? opts.version, {
       omitVersionInfo: opts.desktopOmitPe,
       extraUtf8: opts.desktopExtraUtf8,
     }),
   );
   writeFixtureFile(
-    join(rootDir, 'apps/desktop-win/target/release/osmat-win-driver.exe'),
+    join(releaseDir, 'osmat-win-driver.exe'),
     opts.driverPeVersion
       ? createFakePeExe(opts.driverPeVersion)
       : Buffer.from(`osmat-win-driver\0${opts.driverVersion ?? opts.version}\0`, 'utf8'),
   );
+  writeFixtureFile(
+    join(releaseDir, 'osmat-runner-native.exe'),
+    Buffer.from(`osmat-runner-native ${opts.runnerNativeVersion ?? opts.version}\0`, 'utf8'),
+  );
+  for (const [rel, content] of [
+    ['icon.ico', 'fake-ico'],
+    ['hub/quickjs.wasm', 'fake-wasm'],
+    ['hub/node.exe', 'fake-node'],
+    ['hub/NODE-LICENSE.txt', 'MIT'],
+    ['runner/osmat-runner.exe', 'fake-runner'],
+    ['runner/AGENTHUB-LICENSE.txt', 'MIT'],
+    ['hub/node_modules/playwright-core/package.json', '{"name":"playwright-core","version":"1.0.0"}\n'],
+  ] as const) {
+    writeFixtureFile(join(releaseDir, rel), content);
+  }
   writeFixtureFile(
     join(rootDir, 'apps/android-edge/app/build/outputs/apk/arm64/release/app-arm64-release.apk'),
     createFakeApk(opts.arm64ApkVersion ?? opts.version, { utf16le: opts.arm64Utf16 ?? false, compress: true }),

@@ -183,7 +183,9 @@ export async function handleOsmatV2Route(
       engine: execution.engine,
       journalEntries: execution.journal.length,
     });
-    sendJson(res, 200, { ...execution, result: execution });
+    const publicExecution = { ...execution };
+    delete publicExecution.checkpoints;
+    sendJson(res, 200, { ...publicExecution, result: publicExecution });
     return true;
   }
 

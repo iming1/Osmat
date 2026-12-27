@@ -135,7 +135,13 @@ class RemoteWorkMonitorApprovalAndScopeTest {
             ),
         )
         assertEquals(
-            listOf(Triple<Int, String, String?>(AgentHubFcmPayloadHandler.approvalNotificationId("ap-99"), "Deploy", "ah:pc-1::hub-7")),
+            listOf(
+                Triple<Int, String, String?>(
+                    AgentHubFcmPayloadHandler.approvalNotificationId("ap-99", work.key, work.turnId),
+                    "Deploy",
+                    "ah:pc-1::hub-7",
+                ),
+            ),
             posted,
         )
 
@@ -152,7 +158,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
                 postNotification = { _, id, title, _, sessionKey -> posted.add(Triple(id, title, sessionKey)); true },
             ),
         )
-        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-99"))
+        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-99", sessionKey = work.key, turnId = work.turnId))
         assertEquals(1, posted.size)
 
         // 5. Cancel tombstone blocks stale polled approval (DEDUPED)
@@ -235,7 +241,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
         assertEquals(0, retryCount, metrics)
         assertEquals(1, soundAttempts, metrics)
         assertEquals(0, bannerCount, metrics)
-        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-bg"), metrics)
+        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-bg", sessionKey = "ah:pc-1::hub-1", turnId = "t-1"), metrics)
 
         val directWork = RemoteWork("pc-1", "hub-7", "turn-1", 100L, title = "Build", state = "waiting")
         val directApproval = WorkApproval("ap-fg-silent", "exec_shell", "npm test", "")
@@ -255,7 +261,7 @@ class RemoteWorkMonitorApprovalAndScopeTest {
         )
         assertEquals(1, directSounds)
         assertEquals(0, directBanners)
-        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-silent"))
+        assertTrue(AgentHubFcmPayloadHandler.duplicateApproval("ap-fg-silent", sessionKey = directWork.key, turnId = directWork.turnId))
     }
 
     @Test

@@ -260,7 +260,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
     setEditError('');
     setDeleteError('');
     return () => editRequest.current?.abort();
-  }, [activeTab, selectedSkillId, store.connectionMode, store.gatewayBaseUrl]);
+  }, [activeTab, selectedSkillId, store.connectionMode, store.gatewayBaseUrl, store.selectedWorkspacePath]);
 
   const visibleSkills = useMemo(
     () => (showMobileCapabilities ? store.skills : store.skills.filter((s) => s.category !== 'mobile')),
