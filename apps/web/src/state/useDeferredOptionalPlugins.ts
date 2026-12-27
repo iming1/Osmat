@@ -10,6 +10,14 @@ import type { DovetMessageItem } from '@osmat/protocol';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { dispatchOsmatNotification, type OsmatUiPreferences } from './uiPreferences';
 import { createDormantDovetPluginStore, createDormantMagpiePluginStore } from './deferredPluginStubs';
+import {
+  hasPersistedOptionalPluginHint,
+  isOptionalPluginHostSupported,
+  isSettingsPluginTrigger,
+  readOptionalPluginActivationHint,
+  writeOptionalPluginActivationHint,
+  type OptionalPluginActivationHint,
+} from './pluginAvailability';
 import type { DovetPluginStore } from './useDovetPluginStore';
 import type { MagpiePluginStore } from './useMagpiePluginStore';
 
@@ -18,6 +26,8 @@ export function useDeferredOptionalPlugins({
   primaryStage,
   connectionMode,
   settingsOpen,
+  settingsCategory,
+  hostOptionalPlugins,
   refreshCompiledPrompt,
   prefsRef,
 }: {
@@ -25,11 +35,17 @@ export function useDeferredOptionalPlugins({
   primaryStage: PrimaryStageId;
   connectionMode: string;
   settingsOpen: boolean;
+  settingsCategory?: string | null;
+  hostOptionalPlugins?: OptionalPluginActivationHint | null;
   refreshCompiledPrompt: (force?: boolean) => Promise<void> | void;
   prefsRef: RefObject<OsmatUiPreferences>;
 }) {
   const [runtimeRequested, setRuntimeRequested] = useState<boolean>(
-    () => initialStage === 'dovet' || initialStage === 'magpie',
+    () =>
+      initialStage === 'dovet' ||
+      initialStage === 'magpie' ||
+      hasPersistedOptionalPluginHint(readOptionalPluginActivationHint()) ||
+      hasPersistedOptionalPluginHint(hostOptionalPlugins),
   );
   const activateRuntime = useCallback(() => setRuntimeRequested(true), []);
   const [liveMagpiePlugin, setLiveMagpiePlugin] = useState<MagpiePluginStore | null>(null);
@@ -44,16 +60,39 @@ export function useDeferredOptionalPlugins({
     [connectionMode, activateRuntime],
   );
 
-  const canLoadOptionalPlugins = connectionMode !== 'platform-gateway' && connectionMode !== 'browser-local';
+  const canLoadOptionalPlugins = isOptionalPluginHostSupported(connectionMode);
+  const settingsPluginTrigger = isSettingsPluginTrigger(settingsOpen, settingsCategory);
+  const stagePluginTrigger = primaryStage === 'dovet' || primaryStage === 'magpie';
+  const hostPluginTrigger = hasPersistedOptionalPluginHint(hostOptionalPlugins);
   const shouldMountPluginRuntimes =
     canLoadOptionalPlugins &&
-    (runtimeRequested || primaryStage === 'dovet' || primaryStage === 'magpie' || settingsOpen);
+    (runtimeRequested || stagePluginTrigger || settingsPluginTrigger || hostPluginTrigger);
 
   useEffect(() => {
     if (!canLoadOptionalPlugins || runtimeRequested) return;
-    const timer = window.setTimeout(() => setRuntimeRequested(true), 120);
-    return () => window.clearTimeout(timer);
-  }, [canLoadOptionalPlugins, runtimeRequested]);
+    if (stagePluginTrigger || settingsPluginTrigger || hostPluginTrigger) {
+      setRuntimeRequested(true);
+    }
+  }, [canLoadOptionalPlugins, runtimeRequested, stagePluginTrigger, settingsPluginTrigger, hostPluginTrigger]);
+
+  useEffect(() => {
+    if (!canLoadOptionalPlugins) return;
+    if (!liveMagpiePlugin?.configLoaded && !liveDovetPlugin?.configLoaded) return;
+    const current = readOptionalPluginActivationHint();
+    const next: OptionalPluginActivationHint = {
+      magpie: liveMagpiePlugin?.configLoaded ? Boolean(liveMagpiePlugin.config.enabled) : current.magpie,
+      dovet: liveDovetPlugin?.configLoaded ? Boolean(liveDovetPlugin.config.enabled) : current.dovet,
+    };
+    if (next.magpie !== current.magpie || next.dovet !== current.dovet) {
+      writeOptionalPluginActivationHint(next);
+    }
+  }, [
+    canLoadOptionalPlugins,
+    liveMagpiePlugin?.configLoaded,
+    liveMagpiePlugin?.config.enabled,
+    liveDovetPlugin?.configLoaded,
+    liveDovetPlugin?.config.enabled,
+  ]);
 
   const handleToolsChanged = useCallback(() => {
     void refreshCompiledPrompt(true);
@@ -73,6 +112,7 @@ export function useDeferredOptionalPlugins({
     magpiePlugin: liveMagpiePlugin ?? dormantMagpiePlugin,
     dovetPlugin: liveDovetPlugin ?? dormantDovetPlugin,
     shouldMountPluginRuntimes,
+    activateRuntime,
     setLiveMagpiePlugin,
     setLiveDovetPlugin,
     handleToolsChanged,
