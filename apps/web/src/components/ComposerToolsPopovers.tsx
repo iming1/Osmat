@@ -20,6 +20,7 @@ import {
   localComposerPermission,
 } from '../lib/composerPermissions';
 import { useI18n } from '../i18n/messages';
+import { captureGatewayScopeGuard, type GatewayScopeGuard } from '../state/productGatewaySwitch';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
@@ -316,7 +317,8 @@ export function ComposerPermissionPopover({
   const persistedAutoApproveRef = useRef<AutoApproveSettings>(persistedAutoApprove);
   const autoApproveDraftRef = useRef<AutoApproveSettings>(persistedAutoApprove);
   const savingRef = useRef(false);
-  const pendingSaveRef = useRef(false);
+  const activeSaveScopeGuardRef = useRef<GatewayScopeGuard | null>(null);
+  const pendingSaveRef = useRef<{ snapshot: AutoApproveSettings; scopeGuard: GatewayScopeGuard } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -326,11 +328,18 @@ export function ComposerPermissionPopover({
   useEffect(() => {
     const nextPersisted = normalizeAutoApproveSettings(store.settings?.autoApprove);
     persistedAutoApproveRef.current = nextPersisted;
-    if (!savingRef.current && !pendingSaveRef.current) {
+    if (pendingSaveRef.current && !pendingSaveRef.current.scopeGuard.isCurrent()) {
+      pendingSaveRef.current = null;
+    }
+    const hasCurrentSave =
+      (savingRef.current && Boolean(activeSaveScopeGuardRef.current?.isCurrent())) ||
+      Boolean(pendingSaveRef.current);
+    if (!hasCurrentSave) {
       autoApproveDraftRef.current = nextPersisted;
       setAutoApproveDraft(nextPersisted);
     }
   }, [
+    store.gatewayBaseUrl,
     store.settings?.autoApprove?.readOnlyFiles,
     store.settings?.autoApprove?.workspaceEdits,
     store.settings?.autoApprove?.safeShellCommands,
@@ -356,16 +365,35 @@ export function ComposerPermissionPopover({
     savingRef.current = true;
     try {
       while (pendingSaveRef.current) {
-        pendingSaveRef.current = false;
-        const snapshot = autoApproveDraftRef.current;
+        const nextSave = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        if (!nextSave.scopeGuard.isCurrent()) {
+          if (mountedRef.current) {
+            const persisted = persistedAutoApproveRef.current;
+            autoApproveDraftRef.current = persisted;
+            setAutoApproveDraft(persisted);
+          }
+          continue;
+        }
+        activeSaveScopeGuardRef.current = nextSave.scopeGuard;
         let saved = false;
         try {
-          saved = await store.updateSettings({ autoApprove: snapshot });
+          saved = await store.updateSettings({ autoApprove: nextSave.snapshot });
         } catch {
           saved = false;
+        } finally {
+          activeSaveScopeGuardRef.current = null;
+        }
+        if (!nextSave.scopeGuard.isCurrent()) {
+          if (!pendingSaveRef.current && mountedRef.current) {
+            const persisted = persistedAutoApproveRef.current;
+            autoApproveDraftRef.current = persisted;
+            setAutoApproveDraft(persisted);
+          }
+          continue;
         }
         if (saved) {
-          persistedAutoApproveRef.current = snapshot;
+          persistedAutoApproveRef.current = nextSave.snapshot;
           continue;
         }
         if (!pendingSaveRef.current && mountedRef.current) {
@@ -375,6 +403,7 @@ export function ComposerPermissionPopover({
         }
       }
     } finally {
+      activeSaveScopeGuardRef.current = null;
       savingRef.current = false;
     }
   };
@@ -386,7 +415,10 @@ export function ComposerPermissionPopover({
     };
     autoApproveDraftRef.current = next;
     setAutoApproveDraft(next);
-    pendingSaveRef.current = true;
+    pendingSaveRef.current = {
+      snapshot: next,
+      scopeGuard: captureGatewayScopeGuard(),
+    };
     void flushAutoApproveSaves();
   };
 

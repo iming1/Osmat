@@ -149,6 +149,8 @@ import {
 } from '../src/lib/composerPermissions';
 import { ComposerPermissionButton } from '../src/components/ComposerToolbar';
 import { ComposerPermissionPopover } from '../src/components/ComposerToolsPopovers';
+import { resolveHubApiUrl, setStoredGatewayBaseUrl } from '../src/state/productApiClient';
+import { captureGatewayScopeGuard } from '../src/state/productGatewaySwitch';
 import type { OsmatProductStore } from '../src/types/product';
 
 /**
@@ -286,6 +288,7 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
   const originalWindow = globalThis.window;
 
   afterEach(() => {
+    setStoredGatewayBaseUrl('');
     if (originalDocument === undefined) {
       delete (globalThis as { document?: unknown }).document;
     } else {
@@ -302,6 +305,13 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
     initialAutoApprove: AutoApproveSettings,
     updateSettings: (patch: { autoApprove?: AutoApproveSettings }) => Promise<boolean>,
   ) {
+    const storage = new Map<string, string>();
+    const existingStorage = (globalThis.window as { localStorage?: Storage } | undefined)?.localStorage;
+    const localStorage = existingStorage ?? {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, String(value)); },
+      removeItem: (key: string) => { storage.delete(key); },
+    };
     (globalThis as { document?: unknown }).document = {
       body: {},
       documentElement: { style: {} },
@@ -311,6 +321,8 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
     (globalThis as { window?: unknown }).window = {
       innerWidth: 1280,
       innerHeight: 800,
+      location: { origin: 'https://web.osmat.test', hostname: 'web.osmat.test', protocol: 'https:', port: '', pathname: '/' },
+      localStorage,
       addEventListener: () => {},
       removeEventListener: () => {},
     };
@@ -539,5 +551,55 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
     rejected.reject(new Error('gateway unreachable'));
     await flushMicrotasks();
     expect(unmountReject.harness.setStateAfterUnmountCount).toBe(0);
+  });
+
+  it('drops queued auto-approve writes after switching from gateway A to gateway B', async () => {
+    const gatewayA = 'https://gateway-a.example';
+    const gatewayB = 'https://gateway-b.example';
+    const gatewayScopeSeqRef = { current: 1 };
+    const firstSave = createDeferred<boolean>();
+    const writes: Array<{ url: string; autoApprove: AutoApproveSettings }> = [];
+
+    const updateSettings = vi.fn(async (patch: { autoApprove?: AutoApproveSettings }) => {
+      const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+      const url = resolveHubApiUrl('/v1/product/settings');
+      writes.push({ url, autoApprove: { ...patch.autoApprove! } });
+      const ok = writes.length === 1 ? await firstSave.promise : true;
+      return scopeGuard.isCurrent() ? ok : false;
+    });
+
+    const initialOnA: AutoApproveSettings = {
+      readOnlyFiles: true,
+      workspaceEdits: true,
+      safeShellCommands: true,
+      webAccess: false,
+      mcpTools: false,
+    };
+
+    const { harness, render } = mountPopover(initialOnA, updateSettings);
+    setStoredGatewayBaseUrl(gatewayA);
+    let tree = render();
+
+    findSwitchButton(tree, 'webAccess')?.props.onClick?.();
+    findSwitchButton(tree, 'mcpTools')?.props.onClick?.();
+    tree = render();
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toEqual({
+      url: `${gatewayA}/v1/product/settings`,
+      autoApprove: { ...initialOnA, webAccess: true, mcpTools: false },
+    });
+
+    unmountHarness(harness);
+    gatewayScopeSeqRef.current += 1;
+    setStoredGatewayBaseUrl(gatewayB);
+
+    firstSave.resolve(true);
+    await flushMicrotasks();
+
+    const gatewayBWrites = writes.filter((w) => w.url.startsWith(gatewayB));
+    expect(gatewayBWrites).toHaveLength(0);
+    expect(writes).toHaveLength(1);
+    expect(harness.setStateAfterUnmountCount).toBe(0);
   });
 });
