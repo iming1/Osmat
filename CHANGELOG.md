@@ -29,6 +29,7 @@
 
 ### 修复
 
+- 加固协作 Git 命令策略校验（`packages/harness/src/collab-git-parser.ts`）：在 `hasMainBranchTarget` 中归一化 `refs/heads/` 前缀并新增 `git fetch` `src:dst` 引用规范目标检测以拦截改写 `main`/`master`；扩展 `hasGitAddAll` 覆盖 `-u`/`--update`、含 `u` 组合短参数与 `:/`/`:(top)` 根路径规范；新增变更型 `git symbolic-ref` 检测，并在 `readonly`、`scoped_shared` 与 `isolated_worktree` 三种模式下补齐 `update-ref`（含 `--stdin`）、变更型 `symbolic-ref`、`scoped_shared` 分支变更与 `isolated_worktree` `fetch` 改写主分支的拦截，同时保留只读查询、显式单文件 `git add` 与常规分支内 `git fetch`，补充回归单测。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。

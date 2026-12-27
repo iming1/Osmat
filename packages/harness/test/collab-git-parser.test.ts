@@ -107,4 +107,140 @@ describe('collab-git-parser branch and update-ref hardening', () => {
       expect(res.blocked, cmd).toBe(false);
     }
   });
+
+  it('blocks full-refname main/master targets, update-ref, mutating symbolic-ref, and main-targeting fetch in isolated_worktree mode', () => {
+    const cases: Array<[string, string]> = [
+      ['git checkout refs/heads/main', 'git_switch_main_from_slot'],
+      ['git checkout refs/heads/master', 'git_switch_main_from_slot'],
+      ['git switch refs/heads/main', 'git_switch_main_from_slot'],
+      ['git branch -f refs/heads/main HEAD~1', 'git_delete_main_branch'],
+      ['git branch -D refs/heads/master', 'git_delete_main_branch'],
+      ['git update-ref refs/heads/main HEAD', 'git_update_ref_from_slot'],
+      ['git update-ref -d refs/heads/main', 'git_update_ref_from_slot'],
+      ['git update-ref --stdin', 'git_update_ref_from_slot'],
+      ['git symbolic-ref HEAD refs/heads/main', 'git_symbolic_ref_from_slot'],
+      ['git symbolic-ref -m "repoint" HEAD refs/heads/main', 'git_symbolic_ref_from_slot'],
+      ['git symbolic-ref -d HEAD', 'git_symbolic_ref_from_slot'],
+      ['git symbolic-ref --delete HEAD', 'git_symbolic_ref_from_slot'],
+      ['git symbolic-ref -qd HEAD', 'git_symbolic_ref_from_slot'],
+      ['git fetch . HEAD:main', 'git_fetch_main_from_slot'],
+      ['git fetch . HEAD:refs/heads/main', 'git_fetch_main_from_slot'],
+      ['git fetch . +HEAD:refs/heads/main', 'git_fetch_main_from_slot'],
+      ['git fetch origin +feature:refs/heads/master', 'git_fetch_main_from_slot'],
+      ['git fetch --force -- origin HEAD:master', 'git_fetch_main_from_slot'],
+      ['git fetch --refmap=refs/heads/main:refs/heads/main origin', 'git_fetch_main_from_slot'],
+      ['git fetch --refmap refs/heads/main:refs/heads/main origin', 'git_fetch_main_from_slot'],
+    ];
+
+    for (const [cmd, expectedRule] of cases) {
+      const res = detectDestructiveGitCommand(cmd, 'isolated_worktree');
+      expect(res.blocked, cmd).toBe(true);
+      expect(res.code, cmd).toBe('DESTRUCTIVE_GIT_BLOCKED');
+      expect(res.matchedRule, cmd).toBe(expectedRule);
+    }
+  });
+
+  it('allows normal branch-local fetch and read-only symbolic-ref in isolated_worktree mode', () => {
+    const allowedCases = [
+      'git fetch',
+      'git fetch origin',
+      'git fetch origin main',
+      'git fetch origin feat:slot-a',
+      'git fetch origin +HEAD:refs/heads/slot-a',
+      'git symbolic-ref HEAD',
+      'git symbolic-ref --short HEAD',
+      'git symbolic-ref -q --short -- HEAD',
+      'git add -u',
+      'git add :/',
+    ];
+
+    for (const cmd of allowedCases) {
+      const res = detectDestructiveGitCommand(cmd, 'isolated_worktree');
+      expect(res.blocked, cmd).toBe(false);
+    }
+  });
+
+  it('blocks whole-tree git add, update-ref, mutating symbolic-ref, and branch mutations in scoped_shared mode', () => {
+    const cases: Array<[string, string]> = [
+      ['git add -u', 'git_add_all'],
+      ['git add --update', 'git_add_all'],
+      ['git add -vu', 'git_add_all'],
+      ['git add -uv', 'git_add_all'],
+      ['git add :/', 'git_add_all'],
+      ['git add -- :/', 'git_add_all'],
+      ["git add ':(top)'", 'git_add_all'],
+      ["git add ':(top)/'", 'git_add_all'],
+      ['git update-ref refs/heads/main HEAD', 'git_update_ref'],
+      ['git update-ref --stdin', 'git_update_ref'],
+      ['git symbolic-ref HEAD refs/heads/other', 'git_symbolic_ref'],
+      ['git symbolic-ref -m "msg" HEAD refs/heads/other', 'git_symbolic_ref'],
+      ['git symbolic-ref -d HEAD', 'git_symbolic_ref'],
+      ['git symbolic-ref --delete HEAD', 'git_symbolic_ref'],
+      ['git branch new-branch', 'git_branch_mutation'],
+      ['git branch -f main HEAD~1', 'git_branch_mutation'],
+      ['git branch -D slot-a', 'git_branch_mutation'],
+      ['git branch -m slot-a slot-b', 'git_branch_mutation'],
+      ['git branch -u origin/main', 'git_branch_mutation'],
+    ];
+
+    for (const [cmd, expectedRule] of cases) {
+      const res = detectDestructiveGitCommand(cmd, 'scoped_shared');
+      expect(res.blocked, cmd).toBe(true);
+      expect(res.code, cmd).toBe('DESTRUCTIVE_GIT_BLOCKED');
+      expect(res.matchedRule, cmd).toBe(expectedRule);
+    }
+  });
+
+  it('allows explicit file staging and read-only branch/symbolic-ref queries in scoped_shared mode', () => {
+    const allowedCases = [
+      'git add src/a.ts',
+      'git add -- src/a.ts',
+      'git add -- -u',
+      'git add :/src/a.ts',
+      "git add ':(top)src/a.ts'",
+      'git symbolic-ref HEAD',
+      'git symbolic-ref --short HEAD',
+      'git branch',
+      'git branch -a',
+      'git branch --show-current',
+      'git branch --list "feat/*"',
+      'git branch --merged main',
+    ];
+
+    for (const cmd of allowedCases) {
+      const res = detectDestructiveGitCommand(cmd, 'scoped_shared');
+      expect(res.blocked, cmd).toBe(false);
+    }
+  });
+
+  it('blocks mutating symbolic-ref while allowing read-only symbolic-ref queries in readonly mode', () => {
+    const blockedCases = [
+      'git symbolic-ref HEAD refs/heads/other',
+      'git symbolic-ref -m "repoint" HEAD refs/heads/other',
+      'git symbolic-ref -- HEAD refs/heads/other',
+      'git symbolic-ref -d HEAD',
+      'git symbolic-ref --delete HEAD',
+      'git symbolic-ref -qd HEAD',
+    ];
+
+    for (const cmd of blockedCases) {
+      const res = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(res.blocked, cmd).toBe(true);
+      expect(res.code, cmd).toBe('DESTRUCTIVE_GIT_BLOCKED');
+      expect(res.matchedRule, cmd).toBe('readonly_git_mutation');
+    }
+
+    const allowedCases = [
+      'git symbolic-ref HEAD',
+      'git symbolic-ref --short HEAD',
+      'git symbolic-ref -q --short HEAD',
+      'git symbolic-ref --no-recurse HEAD',
+      'git symbolic-ref -- HEAD',
+    ];
+
+    for (const cmd of allowedCases) {
+      const res = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(res.blocked, cmd).toBe(false);
+    }
+  });
 });
