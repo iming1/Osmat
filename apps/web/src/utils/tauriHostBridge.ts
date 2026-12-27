@@ -538,13 +538,8 @@ export function useTauriDesktopLifecycle(layoutKey?: string): void {
         bindDprMediaListener();
         forceResync();
       };
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', onDprChange, { once: true });
-        removeDprListener = () => mql.removeEventListener('change', onDprChange);
-      } else if (typeof mql.addListener === 'function') {
-        mql.addListener(onDprChange);
-        removeDprListener = () => mql.removeListener(onDprChange);
-      }
+      mql.addEventListener('change', onDprChange, { once: true });
+      removeDprListener = () => mql.removeEventListener('change', onDprChange);
     };
 
     const resizeObserver = new ResizeObserver(scheduleSync);
