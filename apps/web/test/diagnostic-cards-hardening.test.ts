@@ -671,13 +671,16 @@ describe('PlatformDevicesPanel hardening and useNativeModalDialog', () => {
       return d1.promise;
     }) as typeof fetch;
 
-    // Direct signal forwarding check
+    // Direct signal forwarding check (combined with AUTH_TIMEOUT_MS)
     const ctrl = new AbortController();
     const directPromise = fetchPlatformDevices(ctrl.signal);
-    expect(signals[0]).toBe(ctrl.signal);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[0]?.aborted).toBe(false);
     d1.resolve(jsonRes({ devices: [{ device_id: 'd-1', created_at: '', last_seen_at: '', online: true, revoked: false }] }));
     const directRes = await directPromise;
     expect(directRes).toHaveLength(1);
+    ctrl.abort();
+    expect(signals[0]?.aborted).toBe(true);
 
     // Unmount while in-flight -> aborts request and suppresses error toast
     const pending = createDeferred<Response>();

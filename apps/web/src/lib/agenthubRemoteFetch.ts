@@ -20,6 +20,11 @@ export interface RemoteJsonResult<T> {
 
 const DEFAULT_REMOTE_TIMEOUT_MS = 30_000;
 
+export function remoteRequestSignal(signal?: AbortSignal, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS): AbortSignal {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
+
 function isErrorNamed(err: unknown, name: string): boolean {
   if (!err || typeof err !== 'object') return false;
   return (err as { name?: unknown }).name === name;
