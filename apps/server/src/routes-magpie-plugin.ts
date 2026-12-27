@@ -139,6 +139,7 @@ export async function handleMagpiePluginRoute(
         ...(rawCfSecret && !isMaskedApiKeyPlaceholder(rawCfSecret) ? { cfClientSecret: rawCfSecret } : {}),
         ...(body.clearCfSecret === true ? { clearCfSecret: true } : {}),
         ...(typeof body.pinnedAccount === 'string' ? { pinnedAccount: body.pinnedAccount } : {}),
+        ...(body.pinnedAccountExplicit === true ? { pinnedAccountExplicit: true } : {}),
         ...(Array.isArray(body.enabledMcpServers) ? { enabledMcpServers: body.enabledMcpServers as string[] } : {}),
       };
       const updated = ctx.magpiePluginStore.updateConfig(patch);
