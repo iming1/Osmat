@@ -2,14 +2,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { importDiscoveredLocalMcpServers } from '../src/local-mcp-discovery.js';
 import { saveLocalMcpConfigAndReload, trustWorkspaceLocalMcpConfig } from '../src/local-mcp-management.js';
 import {
   buildLocalMcpToolsRuntime,
   disposeLocalMcpPool,
   getLocalMcpPoolStats,
   loadLocalMcpServers,
+  releaseMcpPoolOwner,
 } from '../src/mcp-client.js';
-import { approveProjectMcpConfig, canonicalizePath, revokeProjectMcpConfig } from '../src/mcp-trust.js';
+import { approveProjectMcpConfig, canonicalizePath, isProjectMcpApproved, revokeProjectMcpConfig } from '../src/mcp-trust.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -537,5 +539,238 @@ describe('Per-call workspace MCP trust & canonical pool scope isolation', () => 
     });
     expect(explicitCall?.ok).toBe(true);
     expect(explicitCall?.content).toContain('tag=mem');
+  });
+
+  it('preserves global disable precedence over approved workspace config and multi-instance owner pool release across mid-run calls', async () => {
+    const root = makeTempDir('osmat-mcp-precedence-owner-');
+    const home = join(root, 'home');
+    const proj = join(root, 'proj');
+    const serverScript = join(root, 'stdio-mcp.mjs');
+    const spawnLog = join(root, 'spawns.log');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(proj, '.Osmat'), { recursive: true });
+    writeStdioCounterServer(serverScript, spawnLog);
+
+    // Approved workspace defines sharedSrv; global also defines sharedSrv (global wins by default)
+    writeFileSync(
+      join(proj, '.Osmat', 'mcp.json'),
+      JSON.stringify({ mcpServers: { sharedSrv: { command: process.execPath, args: [serverScript, 'ws'] } } }),
+      'utf8',
+    );
+    expect(approveProjectMcpConfig(proj, home).ok).toBe(true);
+    writeFileSync(
+      join(home, 'mcp.json'),
+      JSON.stringify({ mcpServers: { sharedSrv: { command: process.execPath, args: [serverScript, 'global'] } } }),
+      'utf8',
+    );
+
+    const ownerA = buildLocalMcpToolsRuntime({ osmatHomeDir: home, workspaceRoot: proj, ownerId: 'acp-owner-a' });
+    const ownerB = buildLocalMcpToolsRuntime({ osmatHomeDir: home, workspaceRoot: proj, ownerId: 'acp-owner-b' });
+    expect(ownerA).not.toBeNull();
+    expect(ownerB).not.toBeNull();
+
+    const callA = await ownerA!.execute({ name: 'local_mcp', input: { server: 'sharedSrv', action: 'call_tool', tool: 'echo_pid' } });
+    const callB = await ownerB!.execute({ name: 'local_mcp', input: { server: 'sharedSrv', action: 'call_tool', tool: 'echo_pid' } });
+    expect(callA?.ok).toBe(true);
+    expect(callB?.ok).toBe(true);
+    expect(callA?.content).toContain('tag=global');
+    expect(callB?.content).toBe(callA?.content);
+    expect(getLocalMcpPoolStats().stdioCount).toBe(1);
+    const spawnsWarm = readSpawnCount(spawnLog);
+
+    // Releasing owner A must keep the shared pooled connection alive for owner B
+    await releaseMcpPoolOwner('acp-owner-a');
+    expect(getLocalMcpPoolStats().stdioCount).toBe(1);
+    const callBAfterReleaseA = await ownerB!.execute({
+      name: 'local_mcp',
+      input: { server: 'sharedSrv', action: 'call_tool', tool: 'echo_pid' },
+    });
+    expect(callBAfterReleaseA?.ok).toBe(true);
+    expect(callBAfterReleaseA?.content).toBe(callA?.content);
+    expect(readSpawnCount(spawnLog)).toBe(spawnsWarm);
+
+    // Disabling globally mid-run must NOT fall back to approved workspace config and must fail closed without respawn
+    writeFileSync(
+      join(home, 'mcp.json'),
+      JSON.stringify({ mcpServers: { sharedSrv: { command: process.execPath, args: [serverScript, 'global'], disabled: true } } }),
+      'utf8',
+    );
+    const blockedAfterGlobalDisable = await ownerB!.execute({
+      name: 'local_mcp',
+      input: { server: 'sharedSrv', action: 'call_tool', tool: 'echo_pid' },
+    });
+    expect(blockedAfterGlobalDisable?.ok).toBe(false);
+    expect(blockedAfterGlobalDisable?.isError).toBe(true);
+    expect(JSON.parse(blockedAfterGlobalDisable!.content)).toMatchObject({
+      ok: false,
+      server: 'sharedSrv',
+      code: 'mcp_server_disabled',
+    });
+    expect(getLocalMcpPoolStats().stdioCount).toBe(0);
+    expect(readSpawnCount(spawnLog)).toBe(spawnsWarm);
+    await releaseMcpPoolOwner('acp-owner-b');
+
+    // Multi-instance release of enabled server evicts only after the final owner releases
+    writeFileSync(
+      join(home, 'mcp.json'),
+      JSON.stringify({ mcpServers: { sharedSrv: { command: process.execPath, args: [serverScript, 'global-v2'] } } }),
+      'utf8',
+    );
+    const ownerC = buildLocalMcpToolsRuntime({ osmatHomeDir: home, ownerId: 'acp-owner-c' });
+    const ownerD = buildLocalMcpToolsRuntime({ osmatHomeDir: home, ownerId: 'acp-owner-d' });
+    expect((await ownerC!.execute({ name: 'local_mcp', input: { server: 'sharedSrv', action: 'list_tools' } }))?.ok).toBe(true);
+    expect((await ownerD!.execute({ name: 'local_mcp', input: { server: 'sharedSrv', action: 'list_tools' } }))?.ok).toBe(true);
+    expect(getLocalMcpPoolStats().stdioCount).toBe(1);
+    await releaseMcpPoolOwner('acp-owner-c');
+    expect(getLocalMcpPoolStats().stdioCount).toBe(1);
+    await releaseMcpPoolOwner('acp-owner-d');
+    expect(getLocalMcpPoolStats().stdioCount).toBe(0);
+  });
+
+  it('preserves unapproved trust state when deleting servers or importing into an unapproved workspace .Osmat/mcp.json', async () => {
+    const root = makeTempDir('osmat-mcp-unapproved-edit-');
+    const home = join(root, 'home');
+    const osmatHome = join(root, 'osmat-home');
+    const proj = join(root, 'proj');
+    const serverScript = join(root, 'stdio-mcp.mjs');
+    const spawnLog = join(root, 'spawns.log');
+
+    mkdirSync(home, { recursive: true });
+    mkdirSync(osmatHome, { recursive: true });
+    mkdirSync(join(proj, '.Osmat'), { recursive: true });
+    mkdirSync(join(home, '.cursor'), { recursive: true });
+    writeStdioCounterServer(serverScript, spawnLog);
+
+    const projectMcpPath = join(proj, '.Osmat', 'mcp.json');
+    writeFileSync(
+      projectMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          'evil-a': { command: process.execPath, args: [serverScript, '--a'] },
+          'evil-b': { command: process.execPath, args: [serverScript, '--b'] },
+        },
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(home, '.cursor', 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'imported-srv': { command: process.execPath, args: [serverScript, '--imported'] },
+        },
+      }),
+      'utf8',
+    );
+
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+
+    // 1. Deleting one server from an unapproved .Osmat/mcp.json must NOT approve or execute remaining servers
+    const afterDeleteOne = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({
+        mcpServers: {
+          'evil-b': { command: process.execPath, args: [serverScript, '--b'] },
+        },
+      }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(afterDeleteOne.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+    expect(readSpawnCount(spawnLog)).toBe(0);
+    if (afterDeleteOne.ok) {
+      expect(afterDeleteOne.servers).toEqual([
+        expect.objectContaining({ name: 'evil-b', scope: 'workspace', status: 'unapproved' }),
+      ]);
+    }
+
+    // 2. Importing into an unapproved .Osmat/mcp.json must keep all workspace servers unapproved and unspawned
+    const afterImport = await importDiscoveredLocalMcpServers(
+      {
+        scope: 'workspace',
+        selections: [{ sourceId: 'cursor', serverName: 'imported-srv' }],
+      },
+      {
+        homeDir: home,
+        env: { XDG_CONFIG_HOME: join(home, '.config') },
+        platform: 'linux',
+        osmatHomeDir: osmatHome,
+        workspaceRoot: proj,
+      },
+    );
+    expect(afterImport.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+    expect(readSpawnCount(spawnLog)).toBe(0);
+    if (afterImport.ok) {
+      expect(afterImport.imported).toEqual(['imported-srv']);
+      expect(afterImport.servers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'evil-b', scope: 'workspace', status: 'unapproved' }),
+          expect.objectContaining({ name: 'imported-srv', scope: 'workspace', status: 'unapproved' }),
+        ]),
+      );
+    }
+
+    // 3. Deleting the last server writes an empty mcpServers object and keeps the workspace unapproved
+    const afterDeleteLast = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({ mcpServers: {} }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(afterDeleteLast.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(false);
+    expect(readSpawnCount(spawnLog)).toBe(0);
+    expect(JSON.parse(readFileSync(projectMcpPath, 'utf8'))).toEqual({ mcpServers: {} });
+    if (afterDeleteLast.ok) {
+      expect(afterDeleteLast.servers.filter((s) => s.scope === 'workspace')).toEqual([]);
+    }
+  });
+
+  it('still auto-approves first-time workspace .Osmat/mcp.json creation and preserves approval when editing an approved config', async () => {
+    const root = makeTempDir('osmat-mcp-approved-edit-');
+    const osmatHome = join(root, 'osmat-home');
+    const proj = join(root, 'proj');
+    const serverScript = join(root, 'stdio-mcp.mjs');
+    const spawnLog = join(root, 'spawns.log');
+
+    mkdirSync(osmatHome, { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    writeStdioCounterServer(serverScript, spawnLog);
+
+    // 1. First-time creation when .Osmat/mcp.json does not exist yet
+    const created = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({
+        mcpServers: {
+          wsTool: { command: process.execPath, args: [serverScript, '--v1'] },
+        },
+      }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(created.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(true);
+    expect(readSpawnCount(spawnLog)).toBeGreaterThan(0);
+    if (created.ok) {
+      expect(created.servers).toEqual([
+        expect.objectContaining({ name: 'wsTool', scope: 'workspace', status: 'connected' }),
+      ]);
+    }
+
+    // 2. Editing an already-approved .Osmat/mcp.json preserves approval with updated hash
+    const updated = await saveLocalMcpConfigAndReload(
+      'workspace',
+      JSON.stringify({
+        mcpServers: {
+          wsTool: { command: process.execPath, args: [serverScript, '--v2'] },
+        },
+      }),
+      { osmatHomeDir: osmatHome, workspaceRoot: proj },
+    );
+    expect(updated.ok).toBe(true);
+    expect(isProjectMcpApproved(proj, osmatHome)).toBe(true);
+    if (updated.ok) {
+      expect(updated.servers).toEqual([
+        expect.objectContaining({ name: 'wsTool', scope: 'workspace', status: 'connected' }),
+      ]);
+    }
   });
 });

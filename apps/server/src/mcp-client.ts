@@ -35,6 +35,9 @@ import {
   isMcpJsonRpcResponse,
   isPlainRecord,
   normalizeMcpCallResponse,
+  parseSseJsonRpcMessages,
+  registerMcpPoolOwnerSignatures,
+  releaseMcpPoolOwner,
   setHttpSessionEntry,
   terminateMcpChildTree,
   validateMcpInitializeResponse,
@@ -49,30 +52,13 @@ export {
   disposeLocalMcpPool,
   getLocalMcpPoolStats,
   loadLocalMcpServers,
+  releaseMcpPoolOwner,
   resolveLocalMcpConfigPath,
 };
 
 export type { LocalMcpConfigSource, LocalMcpLoadOptions, LocalMcpServerConfig, LocalMcpToolDescriptor };
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
-
-function parseSseJsonRpcMessages(rawSse: string): Record<string, unknown>[] {
-  const out: Record<string, unknown>[] = [];
-  for (const block of rawSse.split(/\r?\n\r?\n/)) {
-    const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
-    }
-    if (dataLines.length === 0) continue;
-    const payload = dataLines.join('\n').trim();
-    if (!payload || payload === '[DONE]') continue;
-    try {
-      const parsed = JSON.parse(payload);
-      if (isPlainRecord(parsed)) out.push(parsed);
-    } catch { /* ignore non-JSON SSE frames */ }
-  }
-  return out;
-}
 
 async function invokeOneShotStdioMcp(
   cfg: LocalMcpServerConfig,
@@ -505,19 +491,25 @@ export function buildLocalMcpToolsRuntime(options?: {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   pooled?: boolean;
+  ownerId?: string;
 }): {
   runtimeId: string;
   tools: WireToolSchema[];
   execute: (call: { name: string; input: Record<string, unknown> }) => Promise<{ ok: boolean; content: string; isError?: boolean } | null>;
 } | null {
+  const ownerId = options?.ownerId?.trim() || undefined;
   const loadOptions: LocalMcpLoadOptions = {
     configPath: options?.configPath,
     osmatHomeDir: options?.osmatHomeDir,
     workspaceRoot: options?.workspaceRoot,
+    ownerId,
   };
   const hasExplicitServers = options?.servers !== undefined;
   const servers = options?.servers ?? loadLocalMcpServers(loadOptions);
   if (servers.length === 0) return null;
+  if (ownerId && options?.servers && options?.pooled !== false) {
+    registerMcpPoolOwnerSignatures(ownerId, servers.map((s) => buildMcpServerSignature(s)));
+  }
   const byName = new Map(servers.map((s) => [s.name, s]));
   const names = servers.map((s) => s.name);
 
@@ -580,6 +572,9 @@ export function buildLocalMcpToolsRuntime(options?: {
       byName.set(liveCfg.name, liveCfg);
     }
     const action = typeof call.input.action === 'string' ? call.input.action.trim() : 'call_tool';
+    if (ownerId && options?.pooled !== false) {
+      registerMcpPoolOwnerSignatures(ownerId, [buildMcpServerSignature(cfg)]);
+    }
     if (action === 'list_tools') {
       const res = await invokeLocalMcpServer(cfg, 'tools/list', {}, {
         fetchImpl: options?.fetchImpl,
