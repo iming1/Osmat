@@ -30,6 +30,7 @@ import {
   type MagpieProbeOutcome,
   type MagpieRequestOptions,
 } from '../lib/magpiePluginClient';
+import { setClientMagpieProbeState } from './productModelProbe';
 
 export type MagpieUsageWindow = '24h' | '7d' | '30d';
 
@@ -198,7 +199,15 @@ export function useMagpiePluginStore(params: {
     setDashboard(null);
     setStatusline(null);
     if (!config.enabled || isMagpieModeBlocked(connectionMode)) setSheetOpen(false);
-  }, [config.enabled, config.effectiveBaseUrl, connectionMode, abortAndInvalidateTelemetry]);
+    if (isMagpieModeBlocked(connectionMode)) {
+      setClientMagpieProbeState(null);
+    } else if (configLoaded) {
+      setClientMagpieProbeState({
+        enabled: config.enabled === true,
+        origin: config.effectiveBaseUrl || config.baseUrl || null,
+      });
+    }
+  }, [config.enabled, config.effectiveBaseUrl, config.baseUrl, configLoaded, connectionMode, abortAndInvalidateTelemetry]);
 
   // Abort everything on unmount
   useEffect(() => () => {

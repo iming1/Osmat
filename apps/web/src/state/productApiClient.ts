@@ -142,8 +142,9 @@ export function probeDirectModelsIfConfigured(
     const conn = getActiveConnectionInfo();
     return conn.mode === 'android-standalone' ? conn.hubOrigin : null;
   })(),
+  options?: { includeMagpieHeaders?: boolean; magpieOrigin?: string | null },
 ): Promise<ModelDescriptor[]> {
-  return probeDirectModels(settings, { androidOrigin, fetchJson, resolveHubApiUrl });
+  return probeDirectModels(settings, { androidOrigin, fetchJson, resolveHubApiUrl, ...options });
 }
 
 export function readCachedProductBootstrap(): ProductBootstrapPayload | null {

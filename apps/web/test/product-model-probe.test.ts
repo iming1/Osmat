@@ -3,9 +3,15 @@
  * Author: Tanner
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { writeOptionalPluginActivationHint } from '../src/state/pluginAvailability';
+import { parseAndroidProbedModels } from '../src/state/productAndroidBridge';
 import { fetchProductBootstrap, probeDirectModelsIfConfigured } from '../src/state/productApiClient';
-import { probeEndpointModels } from '../src/state/productConfigActions';
-import { buildDirectModelProbeHeaders } from '../src/state/productModelProbe';
+import { extractModelsFromProbePayload, probeEndpointModels } from '../src/state/productConfigActions';
+import {
+  buildDirectModelProbeHeaders,
+  resolveClientProbeGatewayAdapter,
+  setClientMagpieProbeState,
+} from '../src/state/productModelProbe';
 import { DEFAULT_PRODUCT_SETTINGS } from '../src/state/productSseClient';
 
 describe('Browser-local direct model probe & Anthropic/Gemini header isolation', () => {
@@ -13,6 +19,7 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
   const originalWindow = (globalThis as { window?: unknown }).window;
 
   afterEach(() => {
+    setClientMagpieProbeState(null);
     globalThis.fetch = originalFetch;
     if (originalWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;
@@ -343,5 +350,250 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     expect(failRes.ok).toBe(false);
     expect(failRes.error).toContain('HTTP 401');
     expect(failRes.error).not.toContain('sk-secret-direct-999');
+  });
+
+  it('unifies parseAndroidProbedModels and extractModelsFromProbePayload on parseDiscoveredModelsPayload with conditional Magpie gating', () => {
+    const rawPayload = {
+      ok: true,
+      endpoint: 'https://magpie.example.com/v1/models',
+      data: [
+        {
+          id: 'anthropic/claude-opus-4-6',
+          owned_by: 'anthropic',
+          magpie_price: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+        },
+        {
+          id: 'fast-flash',
+          owned_by: 'magpie-group',
+          magpie_price: { input: 0.08, output: 0.3, cache_read: 0.02 },
+        },
+        { id: 'text-embedding-3-large', owned_by: 'openai' },
+      ],
+    };
+
+    // Without gatewayAdapter: filters non-chat models, backfills builtin capabilities, keeps provider neutrality
+    const neutral = parseAndroidProbedModels(rawPayload);
+    expect(neutral.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(neutral[0]).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 64_000,
+      reasoning: true,
+    });
+    expect(neutral[0]?.price).toBeUndefined();
+    expect(neutral[1]?.isVirtualGroup).toBeFalsy();
+
+    // With verified Magpie origin match: preserves price and virtual-group flags
+    const matchedAdapter = resolveClientProbeGatewayAdapter({
+      baseUrl: 'https://magpie.example.com/v1/models',
+      magpieOrigin: 'https://magpie.example.com',
+    });
+    expect(matchedAdapter).toBeDefined();
+    const enriched = parseAndroidProbedModels(rawPayload, { gatewayAdapter: matchedAdapter });
+    expect(enriched.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(enriched[0]?.price).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 });
+    expect(enriched[1]?.isVirtualGroup).toBe(true);
+    expect(enriched[1]?.price).toEqual({ input: 0.08, output: 0.3, cacheRead: 0.02 });
+
+    // Mismatched origin or Gemini native endpoint never receives Magpie adapter
+    expect(
+      resolveClientProbeGatewayAdapter({
+        enableMagpie: true,
+        baseUrl: 'https://api.openai.com/v1',
+        magpieOrigin: 'https://magpie.example.com',
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveClientProbeGatewayAdapter({
+        enableMagpie: true,
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      }),
+    ).toBeUndefined();
+
+    // extractModelsFromProbePayload mirrors the same conditional Magpie enrichment
+    const extractedEnriched = extractModelsFromProbePayload(rawPayload, 'https://magpie.example.com/v1', {
+      magpieOrigin: 'https://magpie.example.com',
+    });
+    expect(extractedEnriched.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(extractedEnriched[0]?.price).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 });
+    expect(extractedEnriched[1]?.isVirtualGroup).toBe(true);
+  });
+
+  it('preserves Magpie pricing & virtual groups on Android standalone GET and POST /v1/models/probe when enabled and stays neutral when disabled or mismatched', async () => {
+    const storage = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      location: {
+        hostname: '127.0.0.1',
+        port: '4391',
+        protocol: 'http:',
+        origin: 'http://127.0.0.1:4391',
+        pathname: '/',
+        search: '',
+      },
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => storage.set(k, v),
+        removeItem: (k: string) => storage.delete(k),
+      },
+      OsmatAndroidBridge: { getLoopbackToken: () => 'android-tok-magpie' },
+    };
+
+    const probeModels = [
+      {
+        id: 'anthropic/claude-opus-4-6',
+        owned_by: 'anthropic',
+        magpie_price: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+      },
+      {
+        id: 'fast-flash',
+        owned_by: 'magpie-group',
+        magpie_price: { input: 0.08, output: 0.3, cache_read: 0.02 },
+      },
+      { id: 'text-embedding-3-large', owned_by: 'openai' },
+    ];
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1/android/status')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            version: '2.11.7',
+            config: { apiBaseUrl: 'https://magpie.example.com/v1', hasApiKey: true },
+            terminal: { workspaceRoot: '/ws' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/sessions')) {
+        return new Response(JSON.stringify({ ok: true, sessions: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/v1/memory')) {
+        return new Response(JSON.stringify({ ok: true, memoryMd: '', userMd: '' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/v1/skills')) {
+        return new Response(JSON.stringify({ ok: true, skills: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/v1/models/probe')) {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { baseUrl?: string }) : {};
+        const endpoint = body.baseUrl ? `${body.baseUrl}/v1/models` : 'https://magpie.example.com/v1/models';
+        return new Response(
+          JSON.stringify({ ok: true, connected: true, endpoint, count: probeModels.length, data: probeModels, models: probeModels }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    // 1. Cold-start Android GET /v1/models/probe with persisted Magpie activation hint
+    writeOptionalPluginActivationHint({ magpie: true, dovet: false });
+    const boot = await fetchProductBootstrap();
+    expect(boot.connectionMode).toBe('android-standalone');
+    expect(boot.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(boot.models[0]).toMatchObject({
+      contextWindow: 1_000_000,
+      reasoning: true,
+      price: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    });
+    expect(boot.models[1]?.isVirtualGroup).toBe(true);
+
+    // 2. Android POST /v1/models/probe with runtime Magpie origin state: matches Magpie origin, stays neutral on OpenAI origin
+    setClientMagpieProbeState({ enabled: true, origin: 'https://magpie.example.com' });
+    const postMagpie = await probeEndpointModels({ baseUrl: 'https://magpie.example.com/v1' });
+    expect(postMagpie.ok).toBe(true);
+    expect(postMagpie.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(postMagpie.models[0]?.price).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 });
+    expect(postMagpie.models[1]?.isVirtualGroup).toBe(true);
+
+    const postOtherOrigin = await probeEndpointModels({ baseUrl: 'https://api.openai.com/v1' });
+    expect(postOtherOrigin.ok).toBe(true);
+    expect(postOtherOrigin.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(postOtherOrigin.models[0]?.price).toBeUndefined();
+    expect(postOtherOrigin.models[1]?.isVirtualGroup).toBeFalsy();
+
+    // 3. Android GET /v1/models/probe when Magpie is disabled stays provider-neutral
+    setClientMagpieProbeState({ enabled: false, origin: 'https://magpie.example.com' });
+    const getDisabled = await probeDirectModelsIfConfigured(
+      { ...DEFAULT_PRODUCT_SETTINGS, upstreamBaseUrl: 'https://magpie.example.com/v1' },
+      '',
+    );
+    expect(getDisabled.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(getDisabled[0]?.price).toBeUndefined();
+    expect(getDisabled[1]?.isVirtualGroup).toBeFalsy();
+  });
+
+  it('preserves Magpie pricing & headers on browser-direct probes only when Magpie enrichment is enabled for the probed origin', async () => {
+    mockBrowserLocalWindow();
+    const seenHeaders: Array<{ url: string; headers: Record<string, string> }> = [];
+    const payload = {
+      data: [
+        {
+          id: 'anthropic/claude-opus-4-6',
+          owned_by: 'anthropic',
+          magpie_price: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+        },
+        { id: 'fast-flash', owned_by: 'magpie-group' },
+        { id: 'text-embedding-3-large', owned_by: 'openai' },
+      ],
+    };
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/product/bootstrap')) {
+        throw new Error('local hub offline');
+      }
+      const hdrs = new Headers(init?.headers);
+      const flat: Record<string, string> = {};
+      hdrs.forEach((v, k) => { flat[k] = v; });
+      seenHeaders.push({ url, headers: flat });
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await fetchProductBootstrap();
+    seenHeaders.length = 0;
+
+    // 1. Browser-direct probeDirectModelsIfConfigured with Magpie enabled for matching origin
+    const directMagpie = await probeDirectModelsIfConfigured(
+      {
+        ...DEFAULT_PRODUCT_SETTINGS,
+        upstreamBaseUrl: 'https://magpie.example.com/v1',
+        upstreamApiKey: 'mp-key-direct',
+      },
+      null,
+      { includeMagpieHeaders: true, magpieOrigin: 'https://magpie.example.com' },
+    );
+    expect(directMagpie.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(directMagpie[0]?.price).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 });
+    expect(directMagpie[1]?.isVirtualGroup).toBe(true);
+    expect(seenHeaders[0]?.headers['x-magpie-prices']).toBe('1');
+    expect(seenHeaders[0]?.headers['x-magpie-drawers']).toBe('1');
+
+    // 2. Browser-direct probeEndpointModels with mismatched Magpie origin omits X-Magpie-* headers & enrichment
+    const mismatched = await probeEndpointModels({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-openai-neutral',
+      includeMagpieHeaders: true,
+      magpieOrigin: 'https://magpie.example.com',
+    });
+    expect(mismatched.ok).toBe(true);
+    expect(mismatched.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'fast-flash']);
+    expect(mismatched.models[0]?.price).toBeUndefined();
+    expect(mismatched.models[1]?.isVirtualGroup).toBeFalsy();
+    expect(seenHeaders[1]?.headers['x-magpie-prices']).toBeUndefined();
+    expect(seenHeaders[1]?.headers['x-magpie-drawers']).toBeUndefined();
+
+    // 3. Browser-direct probeEndpointModels with Magpie enabled preserves price & headers
+    const directEndpointMagpie = await probeEndpointModels({
+      baseUrl: 'https://magpie.example.com/v1',
+      apiKey: 'mp-key-settings',
+      includeMagpieHeaders: true,
+    });
+    expect(directEndpointMagpie.ok).toBe(true);
+    expect(directEndpointMagpie.models[0]?.price).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 });
+    expect(directEndpointMagpie.models[1]?.isVirtualGroup).toBe(true);
+    expect(seenHeaders[2]?.headers['x-magpie-prices']).toBe('1');
+    expect(seenHeaders[2]?.headers['x-magpie-drawers']).toBe('1');
   });
 });
