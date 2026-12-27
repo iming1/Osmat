@@ -21,6 +21,7 @@
 | [10-DEVICE-TELEMETRY-AND-REMOTE-DESKTOP.md](10-DEVICE-TELEMETRY-AND-REMOTE-DESKTOP.md) | 硬件遥测与远程操控 | `@osmat/web`、`win-driver`、`@osmat/server` | 按需硬件快照（零 `ready` 膨胀）、Runner 隧道 H.264 推流远控（旧端 JPEG 增量回退）与后端公共中继校验 |
 | [11-OSMAT-RUNNER-AND-SUPERSET-ROADMAP.md](11-OSMAT-RUNNER-AND-SUPERSET-ROADMAP.md) | Osmat 超集演进与 `osmat-runner` 集成 | `desktop-win`、`server`、`android-edge` | PC/手机单应用闭环、8 大实测缺口、P0–P4 随启内置 `osmat-runner` 与平滑替代 AgentHub 路线 |
 | [12-MULTI-AGENT-COLLABORATION.md](12-MULTI-AGENT-COLLABORATION.md) | 多 Agent 并行协作与双轨防撞仲裁 | `protocol`、`harness`、`server`、`web` | 双轨智能分流、WriteScope 领地、Intent-CAS 防回滚、Worktree 槽位/冲突雷达与顺序合并台 |
+| [13-PLUGIN-MIGRATION-ACCEPTANCE.md](13-PLUGIN-MIGRATION-ACCEPTANCE.md) | O4 跨端插件迁移、回滚与验收指南 | `plugins`、`desktop-win`、`web`、`android-edge` | A1–A3/P2/O1–O3 契约先行门禁、Windows/Web/Android 全旅程验收、只读 `:3425` 红线、安全回滚清单与六层验证边界报告模板 |
 
 ---
 
