@@ -6,7 +6,7 @@ import android.net.Uri
 import android.os.Looper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Coordinates external `http`, `https`, and `mailto` launches so an expanded floating session
@@ -16,6 +16,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object OverlayExternalLinkHandoff {
     private val ALLOWED_SCHEMES = setOf("https", "http", "mailto")
     internal const val EXTERNAL_INTENT_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK
+
+    internal enum class DispatchResult {
+        LAUNCHED,
+        PENDING,
+        FAILED,
+    }
 
     internal fun isAllowedExternalUrl(url: String, scheme: String?, host: String?): Boolean {
         val normalized = scheme?.lowercase() ?: return false
@@ -50,7 +56,7 @@ internal object OverlayExternalLinkHandoff {
             runOnUiThread = { action -> activity.runOnUiThread(action) },
             collapseOverlay = { OsmatWorkOverlayManager.collapseSessionWindow() },
             launch = { activity.startActivity(buildLaunchIntent(uri, choose)) },
-        )
+        ) == DispatchResult.LAUNCHED
     }
 
     internal fun dispatchOnUiThread(
@@ -59,30 +65,35 @@ internal object OverlayExternalLinkHandoff {
         collapseOverlay: () -> Unit,
         launch: () -> Unit,
         awaitTimeoutMs: Long = 1_000L,
-    ): Boolean {
+    ): DispatchResult {
         if (isMainThread()) {
             return runCatching {
                 collapseOverlay()
                 launch()
-                true
-            }.getOrDefault(false)
+                DispatchResult.LAUNCHED
+            }.getOrDefault(DispatchResult.FAILED)
         }
-        val outcome = AtomicBoolean(false)
+        val outcome = AtomicReference(DispatchResult.PENDING)
         val completed = CountDownLatch(1)
         runCatching {
             runOnUiThread(Runnable {
                 try {
                     collapseOverlay()
                     launch()
-                    outcome.set(true)
+                    outcome.set(DispatchResult.LAUNCHED)
                 } catch (_: Throwable) {
-                    outcome.set(false)
+                    outcome.set(DispatchResult.FAILED)
                 } finally {
                     completed.countDown()
                 }
             })
-        }.onFailure { return false }
-        val finished = runCatching { completed.await(awaitTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        return if (finished) outcome.get() else true
+        }.onFailure { return DispatchResult.FAILED }
+        val finished = try {
+            completed.await(awaitTimeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        return if (finished) outcome.get() else DispatchResult.PENDING
     }
 }

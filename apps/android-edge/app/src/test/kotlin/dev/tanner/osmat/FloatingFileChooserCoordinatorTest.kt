@@ -7,6 +7,8 @@ import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayView
 import dev.tanner.osmat.keepalive.OverlayExternalLinkHandoff
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -328,7 +330,7 @@ class FloatingFileChooserCoordinatorTest {
             collapseOverlay = { mainEvents.add("collapse") },
             launch = { mainEvents.add("launch") },
         )
-        assertTrue(mainOk)
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.LAUNCHED, mainOk)
         assertEquals(listOf("collapse", "launch"), mainEvents)
 
         val mainFailed = OverlayExternalLinkHandoff.dispatchOnUiThread(
@@ -337,7 +339,7 @@ class FloatingFileChooserCoordinatorTest {
             collapseOverlay = { mainEvents.add("collapse_fail") },
             launch = { throw IllegalStateException("no browser") },
         )
-        assertFalse(mainFailed)
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.FAILED, mainFailed)
         assertEquals(listOf("collapse", "launch", "collapse_fail"), mainEvents)
 
         val bgEvents = mutableListOf<String>()
@@ -350,7 +352,7 @@ class FloatingFileChooserCoordinatorTest {
             collapseOverlay = { bgEvents.add("collapse") },
             launch = { bgEvents.add("launch") },
         )
-        assertTrue(bgOk)
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.LAUNCHED, bgOk)
         assertEquals(listOf("collapse", "launch"), bgEvents)
 
         val bgFailed = OverlayExternalLinkHandoff.dispatchOnUiThread(
@@ -359,12 +361,76 @@ class FloatingFileChooserCoordinatorTest {
             collapseOverlay = { bgEvents.add("collapse_bg_fail") },
             launch = { throw SecurityException("blocked") },
         )
-        assertFalse(bgFailed)
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.FAILED, bgFailed)
         assertEquals(listOf("collapse", "launch", "collapse_bg_fail"), bgEvents)
+
+        val postFailed = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { false },
+            runOnUiThread = { throw IllegalStateException("looper dead") },
+            collapseOverlay = { error("must not run") },
+            launch = { error("must not run") },
+        )
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.FAILED, postFailed)
     }
 
     @Test
-    fun `startExpanded recovery and external link collapse allow normal re-expansion on return`() {
+    fun `external link handoff reports PENDING rather than LAUNCHED on timeout with delayed success or failure`() {
+        val releaseDelayedSuccess = CountDownLatch(1)
+        val delayedSuccessDone = CountDownLatch(1)
+        val delayedSuccess = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { false },
+            runOnUiThread = { runnable ->
+                Thread({
+                    releaseDelayedSuccess.await(5, TimeUnit.SECONDS)
+                    runnable.run()
+                    delayedSuccessDone.countDown()
+                }, "test-ui-delayed-ok").start()
+            },
+            collapseOverlay = {},
+            launch = {},
+            awaitTimeoutMs = 15L,
+        )
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.PENDING, delayedSuccess)
+        assertFalse(delayedSuccess == OverlayExternalLinkHandoff.DispatchResult.LAUNCHED)
+        releaseDelayedSuccess.countDown()
+        assertTrue(delayedSuccessDone.await(5, TimeUnit.SECONDS))
+
+        val releaseDelayedFailure = CountDownLatch(1)
+        val delayedFailureDone = CountDownLatch(1)
+        val delayedFailure = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { false },
+            runOnUiThread = { runnable ->
+                Thread({
+                    releaseDelayedFailure.await(5, TimeUnit.SECONDS)
+                    runnable.run()
+                    delayedFailureDone.countDown()
+                }, "test-ui-delayed-fail").start()
+            },
+            collapseOverlay = {},
+            launch = { throw SecurityException("late activity launch failure") },
+            awaitTimeoutMs = 15L,
+        )
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.PENDING, delayedFailure)
+        assertFalse(delayedFailure == OverlayExternalLinkHandoff.DispatchResult.LAUNCHED)
+        releaseDelayedFailure.countDown()
+        assertTrue(delayedFailureDone.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `startExpanded merges WebView recovery with one-shot picker restore and keeps normal background docked`() {
+        // Normal background entry with no pending picker restore starts docked (not expanded).
+        assertFalse(OsmatWorkOverlayManager.consumeRestoreExpandedOnNextBackground())
+        assertFalse(OsmatWorkOverlayManager.resolveStartExpanded(requestedStartExpanded = false))
+        val normalDocked = OsmatWorkOverlayView.resolveInitialOverlayState(
+            initialDock = OsmatWorkOverlayView.Dock.RIGHT,
+            startExpanded = false,
+        )
+        assertEquals(OsmatWorkOverlayView.Dock.RIGHT, normalDocked.dock)
+        assertEquals(1f, normalDocked.collapseProgress)
+
+        // WebView recovery startExpanded=true stays expanded even without a pending picker flag.
+        assertTrue(OsmatWorkOverlayManager.resolveStartExpanded(requestedStartExpanded = true))
+
         // #1240 recovery startExpanded=true stays expanded and also consumes any pending picker flag.
         OsmatWorkOverlayManager.requestRestoreExpandedOnNextBackground()
         assertTrue(OsmatWorkOverlayManager.resolveStartExpanded(requestedStartExpanded = true))
@@ -410,7 +476,7 @@ class FloatingFileChooserCoordinatorTest {
             },
             launch = { events.add("launch") },
         )
-        assertTrue(launched)
+        assertEquals(OverlayExternalLinkHandoff.DispatchResult.LAUNCHED, launched)
         assertEquals(listOf("collapse:LEFT", "launch"), events)
         assertEquals(OsmatWorkOverlayView.Dock.LEFT, currentDock)
         assertEquals(1f, currentProgress)
