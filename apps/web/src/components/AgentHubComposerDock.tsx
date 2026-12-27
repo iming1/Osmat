@@ -34,6 +34,7 @@ interface ActiveDockHandle {
   flush: () => void;
   markMigrated: () => void;
   syncAcceptedSubmit: (originalDraft: string, submittedQuoteIds: ReadonlySet<string> | null) => void;
+  appendQueuedDraft: (text: string, attachments?: AgentHubComposerSubmitPayload['attachments']) => boolean;
 }
 
 const activeDockByScope = new Map<string, ActiveDockHandle>();
@@ -266,6 +267,25 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       draftRef.current = '';
     }
   }, [draftPersistence, sessionScopeKey]);
+  const appendLocalDraft = useCallback((
+    text: string,
+    attachments?: AgentHubComposerSubmitPayload['attachments'],
+  ): boolean => {
+    if (activeScopeKeyRef.current !== sessionScopeKey) return false;
+    if (text) {
+      const nextDraft = draftRef.current ? `${draftRef.current}\n${text}` : text;
+      draftRef.current = nextDraft;
+      setPromptDraft(nextDraft);
+      writeSessionDraft(sessionScopeKey, nextDraft);
+    }
+    if (attachments?.length) {
+      queue.setAttachments(files => [...files, ...attachments], {
+        runnerId: session.runnerId,
+        hubSessionId: session.hubSessionId,
+      });
+    }
+    return true;
+  }, [queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     const handle: ActiveDockHandle = {
       flush: flushDraftNow,
@@ -285,6 +305,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
           clearSharedDraft();
         }
       },
+      appendQueuedDraft: appendLocalDraft,
     };
     activeDockByScope.set(sessionScopeKey, handle);
     return () => {
@@ -292,7 +313,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         activeDockByScope.delete(sessionScopeKey);
       }
     };
-  }, [clearSharedDraft, draftScope, flushDraftNow, markDraftMigrated, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [appendLocalDraft, clearSharedDraft, draftScope, flushDraftNow, markDraftMigrated, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     if (!draftHandoffRef) return;
     draftHandoffRef.current = {
@@ -413,28 +434,20 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     },
     targetDraftScope: DraftScopeIdentity | undefined = draftScope,
   ) => {
-    const isSameActiveScope = mountedRef.current && activeScopeKeyRef.current === targetScopeKey;
-    if (!isSameActiveScope) {
-      if (text) {
-        const persisted = readSessionDraft(targetScopeKey);
-        writeSessionDraft(targetScopeKey, persisted ? `${persisted}\n${text}` : text);
-        markSharedDraftDirty(targetSession, targetDraftScope, syncDrafts);
-      }
-      if (attachments?.length) {
-        queue.setAttachments(files => [...files, ...attachments], targetSession);
-      }
+    const activeDock = activeDockByScope.get(targetScopeKey);
+    if (activeDock?.appendQueuedDraft(text, attachments)) return;
+    if (mountedRef.current && activeScopeKeyRef.current === targetScopeKey && appendLocalDraft(text, attachments)) {
       return;
     }
     if (text) {
-      const nextDraft = draftRef.current ? `${draftRef.current}\n${text}` : text;
-      draftRef.current = nextDraft;
-      setPromptDraft(nextDraft);
-      writeSessionDraft(targetScopeKey, nextDraft);
+      const persisted = readSessionDraft(targetScopeKey);
+      writeSessionDraft(targetScopeKey, persisted ? `${persisted}\n${text}` : text);
+      markSharedDraftDirty(targetSession, targetDraftScope, syncDrafts);
     }
     if (attachments?.length) {
-      queue.setAttachments(files => [...files, ...attachments]);
+      queue.setAttachments(files => [...files, ...attachments], targetSession);
     }
-  }, [draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey, syncDrafts]);
+  }, [appendLocalDraft, draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey, syncDrafts]);
   const handleFlushQueuedNow = useCallback(() => {
     if (bufferedPayload && canSteer && session.currentTurnId) void queue.steer(bufferedPayload.id, session.currentTurnId);
   }, [bufferedPayload, canSteer, queue, session.currentTurnId]);

@@ -604,7 +604,7 @@ export function App() {
                         isMobile,
                         visible: isVisible,
                         onBack: backStage,
-                        onOpenSettings: () => store.setSettingsOpen(true),
+                        onOpenSettings: () => openSettingsAt('plugins', entry.manifest.id),
                         onScroll: handleChatScroll,
                         onBringToChat: handleBringDovetToChat,
                       })}

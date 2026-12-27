@@ -12,13 +12,12 @@ import {
   buildWorkspacePathToIdMap,
   localWorkspaces,
   mergeLocalRunnerHelloCapabilities,
-  mergeModelCatalogs,
   mergeRunnerWorkspaces,
-  normalizeModelsPayload,
   projectLocalRunnerCapabilities,
   sanitizeCloudWorkspaceLabels,
   unwrapDaemonResult,
 } from './local-runner-merge.js';
+import { mergeModelCatalogs, normalizeModelsPayload } from './local-runner-models.js';
 import {
   detectBindingHostGenerationMismatch,
   isLocalBindingTurnActive,

@@ -6,6 +6,7 @@
  */
 import { Suspense, lazy, useMemo, type ReactNode } from 'react';
 import { getMessages } from '../i18n/messages';
+import { deriveMagpieHealthStatus } from '../lib/magpieStageHelpers';
 import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -60,29 +61,26 @@ export function resolvePluginIcon(iconKey?: string, size = 15): ReactNode {
 }
 
 function getMagpieUsageBadge(magpiePlugin: MagpiePluginStore, isEn: boolean): HostPluginBadge {
-  const { config, dashboard, statusline, dashboardError, statuslineError } = magpiePlugin;
-  if (!config?.enabled) {
+  if (!magpiePlugin.config?.enabled) {
     return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
   }
-  if (!config.effectiveBaseUrl) {
-    return { value: isEn ? 'Unconfigured' : '未配置', badgeTone: 'warn' };
+  const health = deriveMagpieHealthStatus(magpiePlugin);
+  switch (health) {
+    case 'disabled':
+      return { value: isEn ? 'Off' : '未启用', badgeTone: 'muted' };
+    case 'unconfigured':
+      return { value: isEn ? 'Unconfigured' : '未配置', badgeTone: 'warn' };
+    case 'sync_failed':
+      return { value: isEn ? 'Sync Failed' : '同步失败', badgeTone: 'warn' };
+    case 'stale':
+      return { value: isEn ? 'Stale' : '数据过期', badgeTone: 'warn' };
+    case 'degraded':
+      return { value: isEn ? 'Degraded' : '部分降级', badgeTone: 'warn' };
+    case 'connected':
+      return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
+    case 'pending':
+      return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
   }
-  const hasHealthySnapshot = Boolean(dashboard?.ok || statusline?.ok);
-  const hasError = Boolean(
-    dashboardError ||
-      statuslineError ||
-      (dashboard && !dashboard.ok) ||
-      (statusline && !statusline.ok),
-  );
-  if (hasError) {
-    const stale = isEn ? 'Stale' : '数据过期';
-    const failed = isEn ? 'Sync Failed' : '同步失败';
-    return { value: hasHealthySnapshot ? stale : failed, badgeTone: 'warn' };
-  }
-  if (hasHealthySnapshot) {
-    return { value: isEn ? 'Connected' : '已接入', badgeTone: 'ok' };
-  }
-  return { value: isEn ? 'Pending' : '待同步', badgeTone: 'muted' };
 }
 
 export function createMagpieHostPluginEntry(
@@ -164,7 +162,7 @@ export function createMagpieHostPluginEntry(
     }),
     getUsageBadge: (isEn) => getMagpieUsageBadge(magpiePlugin, isEn),
     getHeaderIndicator: () =>
-      magpiePlugin.statusline?.ok && !magpiePlugin.statuslineError && !magpiePlugin.dashboardError
+      magpiePlugin.config && deriveMagpieHealthStatus(magpiePlugin) === 'connected'
         ? { show: true, urgent: false }
         : null,
     preloadStage: preloadMagpieStage,
