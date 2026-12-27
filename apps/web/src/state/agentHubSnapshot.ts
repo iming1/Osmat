@@ -38,14 +38,29 @@ export function resolveVerifiedLocalDeviceProof(
   };
 }
 
+function applyRetainedSnapshot(
+  base: Snapshot,
+  retained: ReturnType<typeof retainMissingSessions>,
+  gateway = base.gateway,
+): Snapshot {
+  return {
+    ...base,
+    runners: retained.runners,
+    sessions: retained.sessions,
+    cursor: retained.snapshotCursor,
+    ...(gateway ? { gateway } : {}),
+  };
+}
+
 function buildPreloadRateLimitSnapshot(
   current: SessionList,
   info: { retryAfterMs?: number; errorCode?: string; errorMessage?: string },
 ): Snapshot {
-  const offline = retainMissingSessions({ cursor: 0, runners: [], sessions: [] }, current, 'unavailable');
-  return {
+  const base: Snapshot = {
     configured: true,
-    ...offline,
+    cursor: 0,
+    runners: [],
+    sessions: [],
     error: info.errorMessage ?? info.errorCode ?? 'HTTP_429',
     gateway: {
       state: 'unavailable',
@@ -55,6 +70,8 @@ function buildPreloadRateLimitSnapshot(
       ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
     },
   };
+  const offline = retainMissingSessions(base, current, 'unavailable');
+  return applyRetainedSnapshot(base, offline);
 }
 
 export async function readSessionSnapshots(
@@ -71,7 +88,7 @@ export async function readSessionSnapshots(
       if (signal.aborted) return;
       if (preloaded?.ok && preloaded.data) {
         const parsed = parseRemoteSessionsSnapshotData(preloaded.data);
-        apply(parsed.gateway ? { ...parsed, ...retainMissingSessions(parsed, current(), parsed.gateway.state) } : parsed);
+        apply(parsed.gateway ? applyRetainedSnapshot(parsed, retainMissingSessions(parsed, current(), parsed.gateway.state)) : parsed);
         return;
       }
       if (preloaded && !preloaded.ok && preloaded.status === 429) {
@@ -90,7 +107,7 @@ export async function readSessionSnapshots(
   let finished = false;
   const local = localFirst ? fetchRemoteSessionsSnapshot(undefined, true, signal).then(snap => {
     if (signal.aborted || finished || snap.gateway?.state !== 'pending') return;
-    apply({ ...snap, ...retainMissingSessions(snap, current(), 'pending') });
+    apply(applyRetainedSnapshot(snap, retainMissingSessions(snap, current(), 'pending')));
     return snap;
   }, () => undefined) : undefined;
   const response = await fetchRemoteSessionsSnapshot(undefined, false, signal).catch((err): Snapshot => ({
@@ -104,11 +121,11 @@ export async function readSessionSnapshots(
     if (signal.aborted) return;
     const offline = retainMissingSessions(preview ?? response, current(), 'unavailable');
     const gateway = response.gateway?.state === 'unavailable' ? response.gateway : { state: 'unavailable' as const };
-    apply({ ...response, ...offline, gateway });
+    apply(applyRetainedSnapshot(response, offline, gateway));
     return;
   }
   finished = true;
-  apply(response.gateway ? { ...response, ...retainMissingSessions(response, current(), response.gateway.state) } : response);
+  apply(response.gateway ? applyRetainedSnapshot(response, retainMissingSessions(response, current(), response.gateway.state)) : response);
 }
 
 export function createSnapshotRequestRunner(getEpoch: () => number) {
