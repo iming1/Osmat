@@ -162,7 +162,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');
   const hasUserImages = Boolean(images?.length);
   const validUserImages = hasUserImages && allowImages ? images : undefined;
-  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(validUserImages ? { images: validUserImages } : {}) });
+  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}) });
 
   onLoopEvent?.({
     type: 'run_start',
