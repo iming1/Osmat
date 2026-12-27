@@ -15,6 +15,7 @@ import { computeRetryDelayMs, delayWithAbort, RETRYABLE_TRANSIENT_HTTP_STATUSES 
 import {
   type AgentHubProxyResponse,
   type BufferedRemoteResponse,
+  buildProxyJsonResponse,
   buildAgentHubHeaders,
   buildLoginErrorResponse,
   describeGatewayFetchError,
@@ -28,7 +29,6 @@ import {
   isValidJsonProxyResponse,
   normalizeRemoteV3Path,
   parseJsonObject,
-  parseRetryAfterMeta,
   readBoundedErrorBody,
   readFirstStreamChunkWithSignal,
   readResponseTextWithSignal,
@@ -567,19 +567,7 @@ export class AgentHubGatewayClient {
             if (waitMs > 0) await delayWithAbort(waitMs, effectiveSignal);
             continue;
           }
-          if (response.ok && !isValidJsonProxyResponse(response.status, response.contentType, response.text)) {
-            return this.fail(502, 'AGENTHUB_INVALID_RESPONSE', `AgentHub Gateway returned an invalid response (${host}${safePath}).`, {
-              host, path: safePath, ...(response.contentType ? { contentType: response.contentType } : {}),
-            });
-          }
-          const parsed = parseJsonObject(response.text, 1024);
-          return {
-            ok: response.ok,
-            status: response.status,
-            code: response.ok ? undefined : (typeof parsed.error === 'string' ? parsed.error : `HTTP_${response.status}`),
-            ...parseRetryAfterMeta(response.retryAfter),
-            body: response.ok ? { ok: true, ...parsed } : { ok: false, ...parsed },
-          };
+          return buildProxyJsonResponse(method, response);
         } catch (err) {
           if (effectiveSignal?.aborted || (method === 'GET' && sessionEpoch !== this.accountEpoch)) {
             return this.fail(499, 'CLIENT_ABORTED', 'Client disconnected.');
