@@ -315,7 +315,8 @@ export function ComposerPermissionPopover({
   const mountedRef = useRef(true);
   const persistedAutoApproveRef = useRef<AutoApproveSettings>(persistedAutoApprove);
   const autoApproveDraftRef = useRef<AutoApproveSettings>(persistedAutoApprove);
-  const saveSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const pendingSaveRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -325,8 +326,10 @@ export function ComposerPermissionPopover({
   useEffect(() => {
     const nextPersisted = normalizeAutoApproveSettings(store.settings?.autoApprove);
     persistedAutoApproveRef.current = nextPersisted;
-    autoApproveDraftRef.current = nextPersisted;
-    setAutoApproveDraft(nextPersisted);
+    if (!savingRef.current && !pendingSaveRef.current) {
+      autoApproveDraftRef.current = nextPersisted;
+      setAutoApproveDraft(nextPersisted);
+    }
   }, [
     store.settings?.autoApprove?.readOnlyFiles,
     store.settings?.autoApprove?.workspaceEdits,
@@ -348,25 +351,43 @@ export function ComposerPermissionPopover({
 
   if (typeof document === 'undefined') return null;
 
-  const handleToggleCategory = async (category: AutoApproveCategory) => {
+  const flushAutoApproveSaves = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try {
+      while (pendingSaveRef.current) {
+        pendingSaveRef.current = false;
+        const snapshot = autoApproveDraftRef.current;
+        let saved = false;
+        try {
+          saved = await store.updateSettings({ autoApprove: snapshot });
+        } catch {
+          saved = false;
+        }
+        if (saved) {
+          persistedAutoApproveRef.current = snapshot;
+          continue;
+        }
+        if (!pendingSaveRef.current && mountedRef.current) {
+          const rollback = persistedAutoApproveRef.current;
+          autoApproveDraftRef.current = rollback;
+          setAutoApproveDraft(rollback);
+        }
+      }
+    } finally {
+      savingRef.current = false;
+    }
+  };
+
+  const handleToggleCategory = (category: AutoApproveCategory) => {
     const next: AutoApproveSettings = {
       ...autoApproveDraftRef.current,
       [category]: !autoApproveDraftRef.current[category],
     };
-    const saveSeq = ++saveSeqRef.current;
     autoApproveDraftRef.current = next;
     setAutoApproveDraft(next);
-    let saved = false;
-    try {
-      saved = await store.updateSettings({ autoApprove: next });
-    } catch {
-      saved = false;
-    }
-    if (!saved && mountedRef.current && saveSeq === saveSeqRef.current) {
-      const rollback = persistedAutoApproveRef.current;
-      autoApproveDraftRef.current = rollback;
-      setAutoApproveDraft(rollback);
-    }
+    pendingSaveRef.current = true;
+    void flushAutoApproveSaves();
   };
 
   return createPortal(
@@ -432,7 +453,7 @@ export function ComposerPermissionPopover({
                     aria-label={label}
                     data-auto-approve-toggle={item.key}
                     className={`composer-auto-approve-switch${checked ? ' is-on' : ''}`}
-                    onClick={() => void handleToggleCategory(item.key)}
+                    onClick={() => handleToggleCategory(item.key)}
                   >
                     <span className="composer-auto-approve-thumb" />
                   </button>

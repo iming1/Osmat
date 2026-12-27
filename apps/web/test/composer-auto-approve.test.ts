@@ -400,11 +400,13 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
     tree = render();
     expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(false);
     expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(false);
-    expect(calls[1]).toEqual({ ...allEnabled, webAccess: false, mcpTools: false });
+    expect(calls).toHaveLength(1);
 
     deferred1.resolve(false);
     await flushMicrotasks();
     tree = render();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual({ ...allEnabled, webAccess: false, mcpTools: false });
     expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(false);
     expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(false);
 
@@ -412,6 +414,106 @@ describe('@osmat/web — ComposerPermissionPopover auto-approve rollback', () =>
     await flushMicrotasks();
     tree = render();
     expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(true);
+    expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(true);
+  });
+
+  it('keeps in-flight toggles disabled across three sequential saves with real store backfill', async () => {
+    const deferreds = [createDeferred<boolean>(), createDeferred<boolean>(), createDeferred<boolean>()];
+    const calls: AutoApproveSettings[] = [];
+    let storeRef!: OsmatProductStore;
+    const updateSettings = vi.fn(async (patch: { autoApprove?: AutoApproveSettings }) => {
+      const snapshot = { ...patch.autoApprove! };
+      const idx = calls.length;
+      calls.push(snapshot);
+      const ok = await deferreds[idx].promise;
+      if (ok && storeRef.settings) {
+        storeRef.settings = { ...storeRef.settings, autoApprove: snapshot };
+      }
+      return ok;
+    });
+
+    const { store, render } = mountPopover(allEnabled, updateSettings);
+    storeRef = store;
+    let tree = render();
+
+    findSwitchButton(tree, 'webAccess')?.props.onClick?.();
+    findSwitchButton(tree, 'mcpTools')?.props.onClick?.();
+    tree = render();
+    expect(calls).toHaveLength(1);
+    expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(false);
+
+    deferreds[0].resolve(true);
+    await flushMicrotasks();
+    tree = render();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual({ ...allEnabled, webAccess: false, mcpTools: false });
+    expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(false);
+
+    findSwitchButton(tree, 'safeShellCommands')?.props.onClick?.();
+    tree = render();
+    expect(findSwitchButton(tree, 'safeShellCommands')?.props['aria-checked']).toBe(false);
+
+    deferreds[1].resolve(true);
+    await flushMicrotasks();
+    tree = render();
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual({
+      ...allEnabled,
+      webAccess: false,
+      mcpTools: false,
+      safeShellCommands: false,
+    });
+    expect(findSwitchButton(tree, 'safeShellCommands')?.props['aria-checked']).toBe(false);
+
+    deferreds[2].resolve(true);
+    await flushMicrotasks();
+    tree = render();
+    expect(store.settings?.autoApprove).toEqual({
+      ...allEnabled,
+      webAccess: false,
+      mcpTools: false,
+      safeShellCommands: false,
+    });
+    expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(false);
+    expect(findSwitchButton(tree, 'safeShellCommands')?.props['aria-checked']).toBe(false);
+  });
+
+  it('rolls back only the failed follow-up toggle after an earlier save succeeded and backfilled store', async () => {
+    const deferred1 = createDeferred<boolean>();
+    const deferred2 = createDeferred<boolean>();
+    const calls: AutoApproveSettings[] = [];
+    let storeRef!: OsmatProductStore;
+    const updateSettings = vi.fn(async (patch: { autoApprove?: AutoApproveSettings }) => {
+      const snapshot = { ...patch.autoApprove! };
+      const idx = calls.length;
+      calls.push(snapshot);
+      const ok = await (idx === 0 ? deferred1.promise : deferred2.promise);
+      if (ok && storeRef.settings) {
+        storeRef.settings = { ...storeRef.settings, autoApprove: snapshot };
+      }
+      return ok;
+    });
+
+    const { store, render } = mountPopover(allEnabled, updateSettings);
+    storeRef = store;
+    let tree = render();
+
+    findSwitchButton(tree, 'webAccess')?.props.onClick?.();
+    findSwitchButton(tree, 'mcpTools')?.props.onClick?.();
+    tree = render();
+
+    deferred1.resolve(true);
+    await flushMicrotasks();
+    tree = render();
+    expect(calls[1]).toEqual({ ...allEnabled, webAccess: false, mcpTools: false });
+
+    deferred2.resolve(false);
+    await flushMicrotasks();
+    tree = render();
+    expect(findSwitchButton(tree, 'webAccess')?.props['aria-checked']).toBe(false);
     expect(findSwitchButton(tree, 'mcpTools')?.props['aria-checked']).toBe(true);
   });
 
