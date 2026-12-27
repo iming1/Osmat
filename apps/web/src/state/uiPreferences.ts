@@ -88,6 +88,11 @@ export interface OsmatNotificationPrefs {
   notifSchemaVer?: number;
   notifyApprovals: boolean;
   notifyReplies: boolean;
+  notifyErrors?: boolean;
+  soundEnabled?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
   inAppBanner: boolean;
   haptics: boolean;
   fcmEnabled: boolean;
@@ -223,6 +228,11 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     notifSchemaVer: CURRENT_NOTIF_SCHEMA_VER,
     notifyApprovals: true,
     notifyReplies: true,
+    notifyErrors: true,
+    soundEnabled: true,
+    quietHoursEnabled: false,
+    quietHoursStart: '22:00',
+    quietHoursEnd: '08:00',
     inAppBanner: true,
     haptics: true,
     fcmEnabled: true,
