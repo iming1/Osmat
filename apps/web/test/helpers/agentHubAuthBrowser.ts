@@ -49,3 +49,19 @@ export function setupBrowserGlobals() {
   vi.stubGlobal('navigator', { onLine: true });
   return mockWin;
 }
+
+export async function flapNetworkOnline(
+  mockWin: { dispatchEvent: (event: Event) => boolean },
+  navState: { onLine: boolean },
+  count: number,
+  stepMs: number,
+): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    navState.onLine = false;
+    mockWin.dispatchEvent(new Event('offline'));
+    await vi.advanceTimersByTimeAsync(stepMs);
+    navState.onLine = true;
+    mockWin.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(stepMs);
+  }
+}
