@@ -463,9 +463,14 @@ export async function executePcControlAction(params: {
             message: String(localSys.body.message ?? 'Local osmat-runner does not expose system telemetry.'),
           };
         }
+        const localError =
+          typeof localSys.body.error === 'string' && localSys.body.error.trim()
+            ? localSys.body.error.trim()
+            : undefined;
         return {
           ok: false,
-          code: String(localSys.body.code ?? localSys.body.error ?? `HTTP_${localSys.status}`),
+          code: String(localSys.body.code ?? localError ?? `HTTP_${localSys.status}`),
+          ...(localError ? { error: localError } : {}),
           status: localSys.status,
           message: String(localSys.body.message ?? 'Unable to read local runner telemetry.'),
         };
