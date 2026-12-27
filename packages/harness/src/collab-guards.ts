@@ -19,7 +19,14 @@ import type {
   WorkspaceDecisionRecord,
   WriteScopeSpec,
 } from '@osmat/protocol';
-import { detectGitPolicyGuard, detectShellMutationGuard, type ScopeEvaluator } from './collab-shell-guard.js';
+import {
+  detectGitPolicyGuard,
+  detectShellMutationGuard,
+  extractStaticShellMutatingTargets,
+  type ScopeEvaluator,
+} from './collab-shell-guard.js';
+
+export { extractStaticShellMutatingTargets };
 
 export const DEFAULT_PROTECTED_HOTSPOTS: readonly string[] = [
   'package.json',

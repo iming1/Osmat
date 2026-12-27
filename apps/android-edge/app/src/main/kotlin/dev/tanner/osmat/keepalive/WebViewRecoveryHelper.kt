@@ -242,6 +242,26 @@ internal object WebViewRecoveryHelper {
     ): String? = listOf(pendingDeepLinkSessionKey, floatingSessionKey, activeSessionKey)
         .firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotEmpty) }
 
+    data class OverlayRecoverySnapshot(
+        val hadOverlay: Boolean,
+        val wasShowingOverlay: Boolean,
+    )
+
+    data class OverlayRecoveryAction(
+        val shouldReopen: Boolean,
+        val expand: Boolean,
+    )
+
+    fun resolveOverlayRecoveryAction(
+        lifecycleState: Lifecycle.State,
+        snapshot: OverlayRecoverySnapshot,
+    ): OverlayRecoveryAction {
+        if (lifecycleState != Lifecycle.State.CREATED || !snapshot.hadOverlay) {
+            return OverlayRecoveryAction(shouldReopen = false, expand = false)
+        }
+        return OverlayRecoveryAction(shouldReopen = true, expand = snapshot.wasShowingOverlay)
+    }
+
     fun shouldPauseRecoveredWebView(
         lifecycleState: Lifecycle.State,
         showingFloatingSession: Boolean,

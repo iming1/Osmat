@@ -440,7 +440,7 @@ fn start_osmat_runner_locked(
     let exe = env::current_exe().ok();
     let exe_dir = exe.as_deref().and_then(Path::parent);
     let inherited_node = env::var_os("NODE_BINARY");
-    let bundled_node = crate::host_runtime::resolve_node_binary(exe_dir);
+    let bundled_node = crate::host_runtime::resolve_node_binary(exe_dir, Some(&APP_SHUTTING_DOWN));
     apply_runner_launch_env_hygiene(
         &mut cmd,
         inherited_node.as_deref(),

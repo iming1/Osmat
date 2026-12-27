@@ -3,6 +3,7 @@ package dev.tanner.osmat.keepalive
 import dev.tanner.osmat.agenthub.FailFastSseQueue
 import dev.tanner.osmat.agenthub.NativeAgentHubStreamPolicy
 import dev.tanner.osmat.security.BranchSessionResult
+import dev.tanner.osmat.security.PcSessionContextSupport
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionCapacityExceededException
 import kotlinx.serialization.json.Json
@@ -33,8 +34,11 @@ internal class LoopbackSessionAndRunRoutes(
     private val runRegistry: AndroidRunRegistry,
     private val onRunWakeAcquire: (() -> Unit)?,
     private val onRunWakeRelease: (() -> Unit)?,
-    private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?) -> Unit)? = null,
+    private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
 ) {
+
+    private fun activeAccountScope(): PcSessionContextSupport.AgentHubAccountScope =
+        PcSessionContextSupport.AgentHubAccountScope.fromConfig(configStore.getAgentHubConfig())
 
     fun tryHandle(
         sock: Socket,
@@ -63,11 +67,12 @@ internal class LoopbackSessionAndRunRoutes(
                 val list = configStore.listSessions()
                     .let { records -> if (includeArchived) records else records.filterNot { it.archived } }
                     .sortedWith(compareByDescending<SecureConfigStore.StoredSessionRecord> { it.pinned }.thenByDescending { it.updatedAt })
+                val activeAccount = activeAccountScope()
                 respond(
                     200,
                     buildJsonObject {
                         put("ok", true)
-                        put("sessions", buildJsonArray { list.forEach { add(it.toJson(includeEntries = !summary)) } })
+                        put("sessions", buildJsonArray { list.forEach { add(it.toJson(includeEntries = !summary, activeAccount = activeAccount)) } })
                     }.toString(),
                 )
                 return true
@@ -126,9 +131,7 @@ internal class LoopbackSessionAndRunRoutes(
                 val offset = req.query["offset"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                 val includeArchived = req.query["includeArchived"] == "1" ||
                     req.query["includeArchived"].equals("true", ignoreCase = true)
-                val activeAccount = dev.tanner.osmat.security.PcSessionContextSupport.AgentHubAccountScope.fromConfig(
-                    configStore.getAgentHubConfig(),
-                )
+                val activeAccount = activeAccountScope()
                 val hits = configStore.searchSessions(
                     q,
                     limit,
@@ -250,7 +253,7 @@ internal class LoopbackSessionAndRunRoutes(
                 "GET" -> {
                     val found = configStore.getSession(sessionId)
                     if (found == null) respond(404, """{"ok":false,"error":"session_not_found"}""")
-                    else respond(200, buildJsonObject { put("ok", true); put("session", found.toJson()) }.toString())
+                    else respond(200, buildJsonObject { put("ok", true); put("session", found.toJson(activeAccount = activeAccountScope())) }.toString())
                     return true
                 }
                 "PATCH" -> {
@@ -281,7 +284,7 @@ internal class LoopbackSessionAndRunRoutes(
                         return true
                     }
                     if (updated == null) respond(404, """{"ok":false,"error":"session_not_found"}""")
-                    else respond(200, buildJsonObject { put("ok", true); put("session", updated.toJson()) }.toString())
+                    else respond(200, buildJsonObject { put("ok", true); put("session", updated.toJson(activeAccount = activeAccountScope())) }.toString())
                     return true
                 }
                 "DELETE" -> {
@@ -325,7 +328,7 @@ internal class LoopbackSessionAndRunRoutes(
                 if (updated == null) {
                     respond(404, """{"ok":false,"error":"not_found","message":"Session or entry not found."}""")
                 } else {
-                    respond(200, buildJsonObject { put("ok", true); put("session", updated.toJson()) }.toString())
+                    respond(200, buildJsonObject { put("ok", true); put("session", updated.toJson(activeAccount = activeAccountScope())) }.toString())
                 }
                 true
             }
@@ -365,14 +368,14 @@ internal class LoopbackSessionAndRunRoutes(
                         )
                     }
                     is BranchSessionResult.Success -> {
-                        respond(200, buildJsonObject { put("ok", true); put("session", result.session.toJson()) }.toString())
+                        respond(200, buildJsonObject { put("ok", true); put("session", result.session.toJson(activeAccount = activeAccountScope())) }.toString())
                     }
                 }
                 true
             }
 
             method == "GET" && subAction == "export" -> {
-                val exported = configStore.exportSessionMarkdown(sessionId)
+                val exported = configStore.exportSessionMarkdown(sessionId, activeAccount = activeAccountScope())
                 if (exported == null) {
                     respond(404, """{"ok":false,"error":"session_not_found"}""")
                 } else {
@@ -608,7 +611,7 @@ internal class LoopbackSessionAndRunRoutes(
                             reason = reason,
                             risk = risk,
                             onInlineNotify = onInlineApprovalNeeded?.let { cb ->
-                                { approvalId, summary -> cb(approvalId, summary, sessionId) }
+                                { approvalId, summary -> cb(approvalId, summary, sessionId, handle.runId) }
                             },
                         )
                     }

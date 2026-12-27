@@ -9,6 +9,7 @@ import { isCodexGoalCommand } from '../lib/agentSlashCommands';
 import { useSlashCommands } from '../state/productCommandsApi';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
 import {
+  canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
   formatQuotedPrompt,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
@@ -22,6 +23,7 @@ import { buildSessionDraftScopeKey, clearScopedSessionDraft, markSharedDraftDirt
 import type { QuotedSnippet } from '../types/product';
 import { readSessionDraft, useDraftPersistence, writeSessionDraft } from '../utils/experienceContinuity';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
+import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { AgentHubComposer, type AgentHubComposerSubmitPayload } from './AgentHubComposer';
 import { ComposerQuotesTray } from './ComposerAuxiliaryBars';
 
@@ -29,6 +31,8 @@ const MAX_REMOTE_QUOTE_SCOPES = 24;
 const remoteQuotesByScope = new Map<string, QuotedSnippet[]>();
 
 interface ActiveDockHandle {
+  flush: () => void;
+  markMigrated: () => void;
   syncAcceptedSubmit: (originalDraft: string, submittedQuoteIds: ReadonlySet<string> | null) => void;
   appendQueuedDraft: (text: string, attachments?: AgentHubComposerSubmitPayload['attachments']) => boolean;
 }
@@ -36,11 +40,18 @@ interface ActiveDockHandle {
 const activeDockByScope = new Map<string, ActiveDockHandle>();
 const inFlightSubmitScopes = new Set<string>();
 
-function readRemoteSessionQuotes(scopeKey: string): QuotedSnippet[] {
+export function getActiveComposerDockHandoff(
+  scopeKey: string,
+): Pick<ComposerDraftHandoff, 'flush' | 'markMigrated'> | null {
+  const handle = activeDockByScope.get(scopeKey);
+  return handle ? { flush: handle.flush, markMigrated: handle.markMigrated } : null;
+}
+
+export function readRemoteSessionQuotes(scopeKey: string): QuotedSnippet[] {
   return remoteQuotesByScope.get(scopeKey) ?? [];
 }
 
-function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void {
+export function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void {
   if (next.length === 0) {
     remoteQuotesByScope.delete(scopeKey);
     return;
@@ -51,6 +62,21 @@ function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]): void
   }
   remoteQuotesByScope.set(scopeKey, next);
 }
+
+export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: string): boolean {
+  if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey) return false;
+  const source = remoteQuotesByScope.get(fromScopeKey);
+  if (!source || source.length === 0) return false;
+  const target = remoteQuotesByScope.get(toScopeKey);
+  if (target && target.length > 0) return false;
+  remoteQuotesByScope.delete(fromScopeKey);
+  writeRemoteSessionQuotes(toScopeKey, source);
+  return true;
+}
+
+registerPlatformTenantCacheResetHook(() => {
+  remoteQuotesByScope.clear();
+});
 
 type ComposerProps = ComponentProps<typeof AgentHubComposer>;
 
@@ -117,6 +143,8 @@ export interface AgentHubComposerDockProps {
   canSteer: boolean;
   runningSend?: OsmatChatUiPrefs['runningSend'];
   syncDrafts: boolean;
+  folded?: boolean;
+  onExpandFolded?: () => void;
   onDispatchPayload: (payload: AgentHubComposerSubmitPayload, steer?: boolean) => Promise<boolean>;
 }
 
@@ -154,6 +182,8 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   canSteer,
   runningSend,
   syncDrafts,
+  folded = false,
+  onExpandFolded,
   onDispatchPayload,
 }: AgentHubComposerDockProps) {
   const [promptDraft, setPromptDraft] = useState<string>(() => readScopedSessionDraft(session, draftScope));
@@ -205,7 +235,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   const queueHeadPaused = queued[0]?.state === 'failed';
   const bufferedText = bufferedPayload?.command.text ?? '';
   const bufferedGoal = canSendGoalNow && isCodexGoalCommand(bufferedText);
-  const bufferedAllowSteerNow = !bufferedGoal && canSteer && !bufferedText.startsWith('/');
+  const bufferedAllowSteerNow = canSteerRemoteDraft({ canSteer, prompt: bufferedText, isGoal: bufferedGoal });
   const canRetryHeadDirectNow = selectedIndex === 0 && canRetryQueueHeadNow;
   const canRetryDirectNow = bufferedGoal || canRetryHeadDirectNow || bufferedAllowSteerNow;
   const retryBlockedByFifo = bufferedPayload?.state === 'failed' && !canRetryDirectNow && queued.length > 1;
@@ -227,7 +257,16 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
     session, syncDrafts, promptDraft, setPromptDraft, draftScope, () => isInputActiveRef.current(),
   );
   const clearSharedDraft = sharedDraft.clear;
-  useDraftPersistence(sessionScopeKey, promptDraft, draftRef);
+  const draftPersistence = useDraftPersistence(sessionScopeKey, promptDraft, draftRef);
+  const flushDraftNow = useCallback(() => {
+    writeSessionDraft(sessionScopeKey, draftRef.current);
+  }, [sessionScopeKey]);
+  const markDraftMigrated = useCallback(() => {
+    draftPersistence.markMigrated();
+    if (!readSessionDraft(sessionScopeKey)) {
+      draftRef.current = '';
+    }
+  }, [draftPersistence, sessionScopeKey]);
   const appendLocalDraft = useCallback((
     text: string,
     attachments?: AgentHubComposerSubmitPayload['attachments'],
@@ -249,6 +288,8 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
   }, [queue, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     const handle: ActiveDockHandle = {
+      flush: flushDraftNow,
+      markMigrated: markDraftMigrated,
       syncAcceptedSubmit: (originalDraft, submittedQuoteIds) => {
         if (activeScopeKeyRef.current !== sessionScopeKey) return;
         if (submittedQuoteIds && submittedQuoteIds.size > 0) {
@@ -272,16 +313,12 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         activeDockByScope.delete(sessionScopeKey);
       }
     };
-  }, [appendLocalDraft, clearSharedDraft, draftScope, session.hubSessionId, session.runnerId, sessionScopeKey]);
+  }, [appendLocalDraft, clearSharedDraft, draftScope, flushDraftNow, markDraftMigrated, session.hubSessionId, session.runnerId, sessionScopeKey]);
   useEffect(() => {
     if (!draftHandoffRef) return;
     draftHandoffRef.current = {
-      flush: () => writeSessionDraft(sessionScopeKey, draftRef.current),
-      markMigrated: () => {
-        if (!readSessionDraft(sessionScopeKey)) {
-          draftRef.current = '';
-        }
-      },
+      flush: flushDraftNow,
+      markMigrated: markDraftMigrated,
       clearIfMatches: (
         submittedText: string,
         expectedScopeKey: string,
@@ -302,10 +339,10 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       addQuote,
     };
     return () => { draftHandoffRef.current = null; };
-  }, [activeDraftScopeKey, addQuote, clearSharedDraft, draftHandoffRef, queue, sessionScopeKey]);
+  }, [activeDraftScopeKey, addQuote, clearSharedDraft, draftHandoffRef, flushDraftNow, markDraftMigrated, queue, sessionScopeKey]);
 
   const handleComposerSubmit = useCallback(
-    async (payload: AgentHubComposerSubmitPayload, shouldQueue = true) => {
+    async (payload: AgentHubComposerSubmitPayload, shouldQueue = true, wasSlashCommand = false) => {
       const original = draftRef.current;
       const capturedScopeKey = sessionScopeKey;
       if (inFlightSubmitScopes.has(capturedScopeKey)) return;
@@ -341,7 +378,13 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         ? payload
         : { ...payload, prompt: mergedPrompt };
       const goal = canSendGoalNow && isCodexGoalCommand(nextPayload.prompt);
-      const allowSteerNow = !goal && canSteer && !shouldQueue && !nextPayload.prompt.startsWith('/');
+      const allowSteerNow = canSteerRemoteDraft({
+        canSteer,
+        prompt: nextPayload.prompt,
+        isGoal: goal,
+        queueIntent: shouldQueue,
+        wasSlashCommand,
+      });
       if (desktopOccupied || (!goal && !canDeliverNow && !allowSteerNow && !canEnqueuePrompt)) {
         if (writeBlockedReason) pushToast?.(writeBlockedReason);
         return;
@@ -350,7 +393,9 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       inFlightSubmitScopes.add(capturedScopeKey);
       let accepted = false;
       try {
-        accepted = defer ? await queue.enqueue(nextPayload) : await onDispatchPayload(nextPayload, !goal && canSteer);
+        accepted = defer
+          ? await queue.enqueue(nextPayload)
+          : await onDispatchPayload(nextPayload, !goal && allowSteerNow);
       } finally {
         inFlightSubmitScopes.delete(capturedScopeKey);
       }
@@ -444,7 +489,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         : {}),
     };
     const goal = canSendGoalNow && isCodexGoalCommand(payload.prompt);
-    const allowSteerNow = !goal && canSteer && !payload.prompt.startsWith('/');
+    const allowSteerNow = canSteerRemoteDraft({ canSteer, prompt: payload.prompt, isGoal: goal });
     const canDirectNow = goal || (selectedIndex === 0 && canRetryQueueHeadNow) || allowSteerNow;
     if (!canDirectNow && queued.length > 1) {
       pushToast?.(fifoRetryBlockedReason);
@@ -565,6 +610,9 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         onCancelQueued={handleCancelQueued}
         onToast={handleToast}
         isInputActiveRef={isInputActiveRef}
+        folded={folded}
+        hasSharedDraftConflict={Boolean(sharedDraft.conflict)}
+        onExpandFolded={onExpandFolded}
       />
     </>
   );
