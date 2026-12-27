@@ -217,13 +217,15 @@ function pickNonEmptyString(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback;
 }
 
-function resolveNormalizedNtfyOrigin(raw: unknown): string | null {
+function resolveNormalizedNtfyTarget(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const candidate = raw.trim() ? raw : DEFAULT_UI_PREFS.notifications.ntfyServer;
   const checked = validateNtfyServerUrl(candidate);
   if (!checked.ok) return null;
   try {
-    return new URL(checked.normalizedUrl).origin;
+    const parsed = new URL(checked.normalizedUrl);
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.origin}${normalizedPath}`;
   } catch {
     return null;
   }
@@ -379,9 +381,9 @@ export function mergeRestoredUiPrefs(
   if (!isRedactedToken) {
     resolvedNtfyToken = incomingToken;
   } else if (mode === 'merge' && !incomingServerFailed) {
-    const prevOrigin = resolveNormalizedNtfyOrigin(prev.notifications.ntfyServer);
-    const nextOrigin = resolveNormalizedNtfyOrigin(resolvedNtfyServer);
-    if (prevOrigin !== null && nextOrigin !== null && prevOrigin === nextOrigin) {
+    const prevTarget = resolveNormalizedNtfyTarget(prev.notifications.ntfyServer);
+    const nextTarget = resolveNormalizedNtfyTarget(resolvedNtfyServer);
+    if (prevTarget !== null && nextTarget !== null && prevTarget === nextTarget) {
       resolvedNtfyToken = prev.notifications.ntfyToken;
     }
   }

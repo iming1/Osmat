@@ -130,10 +130,11 @@ export function SettingsBackupCard({
     };
   }, []);
 
-  const abortPendingPreview = () => {
-    previewSeqRef.current += 1;
+  const abortPendingPreview = (): number => {
+    const nextSeq = ++previewSeqRef.current;
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
+    return nextSeq;
   };
 
   const handleExport = async () => {
@@ -175,11 +176,14 @@ export function SettingsBackupCard({
     }
   };
 
-  const runDryRunPreview = async (bundle: Record<string, unknown>, mode: RestoreMode) => {
+  const runDryRunPreview = async (bundle: Record<string, unknown>, mode: RestoreMode, boundSeq?: number) => {
+    if (!mountedRef.current || (boundSeq !== undefined && boundSeq !== previewSeqRef.current)) {
+      return;
+    }
     previewAbortRef.current?.abort();
     const ctrl = new AbortController();
     previewAbortRef.current = ctrl;
-    const seq = ++previewSeqRef.current;
+    const seq = boundSeq ?? ++previewSeqRef.current;
 
     setPreviewing(true);
     setIssues([]);
@@ -227,7 +231,7 @@ export function SettingsBackupCard({
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    abortPendingPreview();
+    const seq = abortPendingPreview();
     setPreviewing(false);
     setSelectedFileName(file.name);
     setIssues([]);
@@ -247,10 +251,10 @@ export function SettingsBackupCard({
     let parsed: unknown;
     try {
       const text = await file.text();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       parsed = JSON.parse(text);
     } catch {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       setIssues([{
         code: 'INVALID_JSON',
         path: '$',
@@ -271,7 +275,7 @@ export function SettingsBackupCard({
     }
 
     setPendingBundle(parsed);
-    await runDryRunPreview(parsed, restoreMode);
+    await runDryRunPreview(parsed, restoreMode, seq);
   };
 
   const handleModeChange = (nextMode: RestoreMode) => {

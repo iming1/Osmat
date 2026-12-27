@@ -152,10 +152,12 @@ function makePreview(mode: 'merge' | 'replace'): BackupRestorePreview {
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((r, j) => {
     resolve = r;
+    reject = j;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 afterEach(() => {
@@ -369,7 +371,46 @@ describe('SettingsBackupCard helpers & bilingual UI', () => {
     );
     expect(defaultOriginMerged.notifications.ntfyToken).toBe('tk_default_origin');
 
-    // 5. Replace mode never keeps literal [REDACTED] URLs or local ntfyToken
+    // 5. Same origin with different pathname does not inherit ntfyToken, while trailing slash on same pathname matches
+    const subpathPrev: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        ntfyServer: 'https://ntfy.example.test/team-a',
+        ntfyToken: 'tk_team_a_secret',
+      },
+    };
+    const sameOriginDiffPathRedacted = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-b', ntfyToken: REDACTED_SECRET_PLACEHOLDER } },
+      'merge',
+    );
+    expect(sameOriginDiffPathRedacted.notifications.ntfyServer).toBe('https://ntfy.example.test/team-b');
+    expect(sameOriginDiffPathRedacted.notifications.ntfyToken).toBe('');
+
+    const sameOriginDiffPathOmitted = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-b' } },
+      'merge',
+    );
+    expect(sameOriginDiffPathOmitted.notifications.ntfyToken).toBe('');
+
+    const samePathTrailingSlash = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-a/', ntfyToken: REDACTED_SECRET_PLACEHOLDER } },
+      'merge',
+    );
+    expect(samePathTrailingSlash.notifications.ntfyServer).toBe('https://ntfy.example.test/team-a');
+    expect(samePathTrailingSlash.notifications.ntfyToken).toBe('tk_team_a_secret');
+
+    const samePathQueryTrailingSlash = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-a/?fmt=json' } },
+      'merge',
+    );
+    expect(samePathQueryTrailingSlash.notifications.ntfyToken).toBe('tk_team_a_secret');
+
+    // 6. Replace mode never keeps literal [REDACTED] URLs or local ntfyToken
     const replaced = mergeRestoredUiPrefs(
       current,
       {
@@ -542,6 +583,108 @@ describe('SettingsBackupCard helpers & bilingual UI', () => {
     await Promise.resolve();
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(store.pushToast).not.toHaveBeenCalled();
+  });
+
+  it('discards stale out-of-order file.text() success and failure so a late file A cannot overwrite file B preview or restore payload', async () => {
+    const h = createHookHarness();
+    harnessRef.current = h;
+    const store = makeStoreStub();
+    const updateUiPrefs = vi.fn();
+    const render = () => {
+      h.cursor = 0;
+      const tree = SettingsBackupCard({ store, prefs: { ...DEFAULT_UI_PREFS, locale: 'en' }, updateUiPrefs });
+      flushEffects(h);
+      return tree;
+    };
+
+    const bundleA = { $schema: 'osmat.backup.v1', schemaVersion: 1, settings: { defaultModelId: 'model-a' } };
+    const bundleB = { $schema: 'osmat.backup.v1', schemaVersion: 1, settings: { defaultModelId: 'model-b' } };
+    const slowFileAText = createDeferred<string>();
+    const fastFileBText = createDeferred<string>();
+    const previewB = makePreview('merge');
+
+    fetchProductJsonMock
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, preview: previewB } })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true } });
+
+    let tree = render();
+    const fileInput = findElements(tree, (el) => el.type === 'input' && el.props.type === 'file')[0]!;
+    const onFileChange = (fileInput.props as { onChange: (e: ChangeEvent<HTMLInputElement>) => Promise<void> }).onChange;
+
+    // 1. Select slow file A first, then fast file B
+    const promiseA = onFileChange({
+      target: {
+        files: [{ name: 'slow-a.json', size: 128, text: () => slowFileAText.promise }],
+        value: 'slow-a.json',
+      },
+    } as unknown as ChangeEvent<HTMLInputElement>);
+    const promiseB = onFileChange({
+      target: {
+        files: [{ name: 'fast-b.json', size: 128, text: () => fastFileBText.promise }],
+        value: 'fast-b.json',
+      },
+    } as unknown as ChangeEvent<HTMLInputElement>);
+
+    // 2. File B finishes reading and dry-run preview first
+    fastFileBText.resolve(JSON.stringify(bundleB));
+    await promiseB;
+
+    // 3. Slow file A resolves late -> must be ignored without replacing pendingBundle or triggering another dry-run
+    slowFileAText.resolve(JSON.stringify(bundleA));
+    await promiseA;
+
+    expect(fetchProductJsonMock).toHaveBeenCalledTimes(1);
+    tree = render();
+    expect(JSON.stringify(tree)).toContain('fast-b.json');
+    expect(JSON.stringify(tree)).not.toContain('slow-a.json');
+    expect(findElements(tree, (el) => el.props?.role === 'alert')).toHaveLength(0);
+
+    // 4. Confirm restore sends bundle B (not stale bundle A)
+    const confirmBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && /Confirm|确认/.test(String((el.props as { children?: unknown }).children)),
+    )[0]!;
+    await (confirmBtn.props as { onClick: () => void }).onClick();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchProductJsonMock).toHaveBeenCalledTimes(2);
+    const confirmBody = JSON.parse(String((fetchProductJsonMock.mock.calls[1]?.[1] as RequestInit).body));
+    expect(confirmBody.bundle).toEqual(bundleB);
+    expect(confirmBody.dryRun).toBe(false);
+
+    // 5. Stale file.text() rejection after a newer file succeeds must not overwrite issues or preview
+    const failingSlowText = createDeferred<string>();
+    const okFastText = createDeferred<string>();
+    fetchProductJsonMock.mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, preview: previewB } });
+
+    tree = render();
+    const nextInput = findElements(tree, (el) => el.type === 'input' && el.props.type === 'file')[0]!;
+    const onNextChange = (nextInput.props as { onChange: (e: ChangeEvent<HTMLInputElement>) => Promise<void> }).onChange;
+
+    const failPromise = onNextChange({
+      target: {
+        files: [{ name: 'bad-slow.json', size: 64, text: () => failingSlowText.promise }],
+        value: 'bad-slow.json',
+      },
+    } as unknown as ChangeEvent<HTMLInputElement>);
+    const okPromise = onNextChange({
+      target: {
+        files: [{ name: 'good-fast.json', size: 128, text: () => okFastText.promise }],
+        value: 'good-fast.json',
+      },
+    } as unknown as ChangeEvent<HTMLInputElement>);
+
+    okFastText.resolve(JSON.stringify(bundleB));
+    await okPromise;
+    failingSlowText.reject(new Error('disk read failed'));
+    await failPromise;
+
+    tree = render();
+    expect(JSON.stringify(tree)).toContain('good-fast.json');
+    expect(JSON.stringify(tree)).not.toContain('bad-slow.json');
+    expect(findElements(tree, (el) => el.props?.role === 'alert')).toHaveLength(0);
+    expect(findElements(tree, (el) => el.props?.['aria-live'] === 'polite')).toHaveLength(1);
   });
 
   it('renders clean bilingual EN and ZH UI with zero Chinese leakage in EN and zero color emojis', () => {
