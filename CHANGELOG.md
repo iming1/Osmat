@@ -8,12 +8,15 @@
 
 ### 新增
 
+- 本地 MCP 设置新增内置精选目录与引导安装流程（`packages/protocol/src/local-mcp-catalog.ts`、`LocalMcpCatalogDialog.tsx`、`LocalMcpDialogs.tsx`、`SettingsLocalMcpPanel.tsx`）：支持关键词搜索、分类筛选、作用域重复检测、精确命令/URL 预览、必填环境变量/请求头校验与明文保存/执行风险提示，可直接通过既有 `PUT /v1/mcp/local/config` 写入或预填至添加弹窗自定义，保留工作区 `.Osmat/mcp.json` SHA-256 信任授权边界。
 - 为桌面端与 Web 端新增轻量 Web Audio 提醒提示音、免打扰时段与任务失败提醒：新增 `desktopAlertSound.ts` 在首次指针或键盘交互时按需解锁共享 `AudioContext`，支持跨午夜免打扰时段（如 `22:00`–`08:00`）并为 `reply`/`approval`/`error` 合成不同提示音；在 `notificationsBridge.ts` 聚焦与后台场景均播放非 Android 桌面/Web 提示音；在 `useAppNotifications.ts` 为本地失败轮次（`isError && !lastRunAborted`）与实时 AgentHub 会话转入 `failed`/`error` 分发 `type: "error"` 提醒；在 `SettingsNotificationsPanel.tsx` 与 `SettingsDesktopSoundRows.tsx` 暴露 `notifyErrors`、提示音与免打扰时段开关（保持 Android 微信式默认态不变）。
 - 服务端新增 Magpie 插件适配器边界 `apps/server/src/magpie-plugin-adapter.ts`（`MagpiePluginAdapter` 与内置适配器 `createBuiltinMagpiePluginAdapter`），并在 `apps/server/src/index.ts` 组合根向 `routes-product*`、`routes-agenthub-v3`、`routes-v2`、`routes-workspace-dreams`、`routes-config-backup` 与 `local-integrations` 统一注入适配器接口；同步补充三项切换门禁清单（`MAGPIE_CUTOVER_GATE_CHECKLIST`）及可复用的四生命周期状态兼容契约测试套件 `apps/server/test/magpie-plugin-adapter-parity.test.ts`（未安装、旧配置迁移、运行中禁用、重装与 `:3425` 只读/同源凭据隔离守卫），内置 Magpie 实现待上游 A1/A2/A3 与 P2 合并并通过全部门禁后再切换移除。
 
 ### 性能优化
 
+- 优化 `@osmat/harness` 中 Myers 统一 diff 引擎（`packages/harness/src/unified-diff.ts`）的回溯轨迹内存分配：`computeMyersOps` 每步仅切片保存活跃对角线窗口 `[-d .. +d]`（长度 `2 * d + 1`）并按 `d` 偏移回溯索引，输出补丁字节与既有契约保持完全一致，补充单行编辑、极端对角线及 `maxEditDistance` 边界回归测试。
 - 优化远端与原生会话流式输出性能：新增增量尾轮构建缓存与记忆化历史轮次列表，收窄 `AgentHubSwarmPanel` 与 `AgentHubComposerDock` 属性并缓存设备标签与内联图片数组引用，将隐藏时间戳格式化延迟至展开消息更多菜单时执行，显著降低长对话逐 token 渲染开销。
+- 优化页内查找（Find-in-Chat）索引性能（`apps/web/src/utils/timelineFindIndex.ts`、`apps/web/src/components/TimelineFindBar.tsx`、`apps/web/src/components/TimelineFindController.tsx`、`apps/web/src/lib/remoteChatFind.ts`）：在 `countMarkdownOccurrences` 中为不含反斜杠且查询不含换行的块增加基于 `hasChatFindMatch` 的原文预过滤，并以带条目与总字符预算（1,024 条 / 100 万 UTF-16 code units）的槽位感知 LRU 缓存复用 `visitMarkdownHighlightSegments` 抽取结果——流式增长按消息槽位原地替换、通过共享 `useTimelineFindCacheCleanup` 统一关闭查找、切换会话与卸载时的缓存清理入口，使 Osmat 原生与 AgentHub 远端时间线共同受益；在 `collectToolItemOccurrenceCount` 中以 `WeakMap` 缓存非 diff 工具参数的 `JSON.stringify` 结果，保持与 DOM `<mark>` 1:1 一致，并在 `apps/web/test/find-in-chat-diff-and-ime.test.ts` 补充转义 Markdown、Unicode 大小写折叠、工具参数缓存、流式连续增长预算淘汰与释放回归测试。
 
 ### 文档
 
@@ -27,11 +30,14 @@
 ### 修复
 
 - 修复 `control_status`（`apps/server/src/control-mcp.ts` 的 `probeDesktop`）在 `listWindows()` 因锁屏（`DESKTOP_LOCKED:`）、会话断开（`DESKTOP_DISCONNECTED:`）、会话状态未知（`DESKTOP_SESSION_UNKNOWN:`）或驱动缺失失败时丢弃具体错误并误报为通用 `unavailable` 的问题，保留结构化 `state` 与原样驱动错误提示，且不改变 `desktopSession()` 超时语义与隔离浏览器独立检测。
+- 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
+- 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
@@ -41,6 +47,7 @@
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
+- Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
 - 会话绑定的工作区失效后，Hub 在运行、提示词预览和终端执行前返回 403。定时任务历史保留拒绝原因。分支重试先核对父消息，保留从根节点重试的能力。
@@ -66,8 +73,10 @@
 - 设备页锁屏媒体控制在接口返回 `{ ok: false, error }` 传输或服务错误时改为在 `role="alert"` 告警区和 Toast 中提示中英文错误信息并保留上次播放回执，不再覆盖为"未检出活动播放会话"；同时为 `HostTelemetryModal` 顶部"在设置中管理"按钮补齐 `aria-label` 与 `title`，确保移动端窄屏隐藏文字后仍具备可访问名称。
 
 - 修复原生与远端时间线阅读控件的键盘焦点丢失与 `Escape` 泄漏问题（`readingControlFocus.ts`、`TimelineFindBar.tsx`、`TimelineFindController.tsx`、`remoteChatFind.ts`、`useChatViewportStage.ts`、`TimelineMessageActions.tsx`、`OsmatRemoteTimeline.tsx`）：将 `TimelineFindBar` 的 `Escape` 拦截上移至 `.timeline-find-bar` 容器并守卫 IME 组合态，清空搜索后无滚动重聚焦输入框，关闭时按 `focus({ preventScroll: true })` 还原原焦点或回退至时间线地标；`JumpToLatest` 卸载前将焦点移交至输入框或时间线地标；`.msg-branch-pager` 切换分支后按同向优先、边界回退反向的策略无滚动还原焦点且保持阅读锚点稳定；`MessageMoreMenu` 的 `Escape` 补充 IME 守卫、`preventDefault()`/`stopPropagation()` 与无滚动还原触发器焦点。
+- 修复多工作站并行运行时，延迟到达的 `partial`、`pending` 或 `unavailable` 远端会话快照借用全局游标覆盖活跃会话状态并阻塞后续 SSE 更新的问题：`retainMissingSessions` 与 `readSessionSnapshots` 将快照真实因果游标与保留的全局游标分离（`partial` 保留服务端游标，`pending`/`unavailable` 使用 `0`），同时在 `reconcileSessionSnapshot` 中复用 `isPassiveDowngrade` 拦截同游标与零游标被动降级，并在无游标非降级快照到达时保留原 `bindingCursor`。
 
 - 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
+- 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
 
 ## [2.11.7] - 2026-12-26
 
