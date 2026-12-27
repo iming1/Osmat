@@ -1,12 +1,18 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ControlBrowser } from '../src/control-browser.js';
 import { parseControlStatusReply } from '../src/control-entry.js';
-import { classifyListWindowsFailure, probeDesktopWith, type DesktopProbeBridge } from '../src/control-mcp.js';
+import {
+  classifyListWindowsFailure,
+  handleControlMcpLine,
+  probeDesktopWith,
+  type DesktopProbeBridge,
+} from '../src/control-mcp.js';
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const CONTROL_MCP_DIST = resolve(MODULE_DIR, '../dist/control-mcp.js');
@@ -19,6 +25,8 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     try {
@@ -271,21 +279,26 @@ describe('control_status over real stdio MCP', () => {
   });
 
   it('reports browser ready independently when desktop list-windows fails with DESKTOP_LOCKED', async () => {
-    const linuxChrome = process.platform === 'linux' && existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : null;
-    if (!linuxChrome) return;
-
     const dir = makeTempDir('osmat-control-mcp-browser-');
     const lockedError = 'DESKTOP_LOCKED: 请在电脑上解锁 Windows 后重试。';
     const driverPath = writeSyntheticDriver(dir, lockedError);
-    const chromeWrapper = join(dir, 'chrome.exe');
-    writeFileSync(chromeWrapper, `#!/bin/sh\nexec ${linuxChrome} --no-sandbox "$@"\n`, 'utf8');
-    chmodSync(chromeWrapper, 0o755);
+    vi.stubEnv('OSMAT_WIN_DRIVER_BIN', driverPath);
+    const probeSpy = vi.spyOn(ControlBrowser.prototype, 'probe').mockResolvedValueOnce({ ok: true, state: 'ready' });
 
-    const { payload, parsed } = await callControlStatusOverStdio({
-      OSMAT_WIN_DRIVER_BIN: driverPath,
-      OSMAT_CONTROL_BROWSER: chromeWrapper,
-    });
+    const reply = await handleControlMcpLine(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'control_status', arguments: {} },
+    }));
+    const result = reply?.result as { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
+    const payload = JSON.parse(result?.content?.[0]?.text ?? '') as {
+      desktop: { ok: boolean; state: string; error?: string; windowCount?: number };
+      browser: { ok: boolean; state: string; error?: string };
+    };
+    const parsed = parseControlStatusReply({ ok: true, result });
 
+    expect(probeSpy).toHaveBeenCalledTimes(1);
     expect(payload.desktop).toEqual({
       ok: false,
       state: 'locked',
