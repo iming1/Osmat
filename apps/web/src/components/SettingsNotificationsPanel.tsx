@@ -46,6 +46,7 @@ import {
   SettingsSwitchRow,
   registerOverlayBackHandler,
 } from './Primitives';
+import { SettingsDesktopSoundRows } from './SettingsDesktopSoundRows';
 import { SettingsFcmPushPanel } from './SettingsFcmPushPanel';
 import { SettingsKeepAliveSubPanel } from './SettingsKeepAliveSubPanel';
 import { SettingsNtfySubPanel } from './SettingsNtfySubPanel';
@@ -77,7 +78,7 @@ export function SettingsNotificationsPanel({
   const busyRef = useRef<boolean>(false);
   const [permState, setPermState] = useState<NotificationPermissionState>(() => readNotificationPermissionState());
   const [batteryIgnored, setBatteryIgnored] = useState<boolean | null>(() => readBatteryOptimizationIgnored());
-  const pendingEnableFieldRef = useRef<'master' | 'notifyApprovals' | 'notifyReplies' | null>(null);
+  const pendingEnableFieldRef = useRef<'master' | 'notifyApprovals' | 'notifyReplies' | 'notifyErrors' | null>(null);
   const readHeadsUpReady = (): boolean => {
     if (typeof window === 'undefined') return true;
     const bridge = (window as unknown as { OsmatAndroidBridge?: { isAlertChannelHeadsUpReady?: () => boolean } }).OsmatAndroidBridge;
@@ -124,6 +125,7 @@ export function SettingsNotificationsPanel({
             enabled: true,
             ...(pending === 'notifyApprovals' ? { notifyApprovals: true } : {}),
             ...(pending === 'notifyReplies' ? { notifyReplies: true } : {}),
+            ...(pending === 'notifyErrors' ? { notifyErrors: true } : {}),
           },
         }));
         syncNativeAlertsEnabled(true);
@@ -242,7 +244,7 @@ export function SettingsNotificationsPanel({
     void handleToggleMasterNotifications(true);
   };
 
-  const handleSubNotifToggle = async (field: 'notifyApprovals' | 'notifyReplies', on: boolean) => {
+  const handleSubNotifToggle = async (field: 'notifyApprovals' | 'notifyReplies' | 'notifyErrors', on: boolean) => {
     if (!on) {
       updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, [field]: false } }));
       return;
@@ -615,11 +617,22 @@ export function SettingsNotificationsPanel({
         <SettingsDivider />
         <SettingsSwitchRow
           icon={<IconAlertFence size={15} />}
+          title={isEn ? 'Task Error Alerts' : '任务失败提醒'}
+          detail={isEn ? 'Alert when a local or remote run fails unexpectedly' : '本地或远端任务执行出错时立即提醒'}
+          checked={masterNotifChecked && prefs.notifications.notifyErrors !== false}
+          onChange={(on) => void handleSubNotifToggle('notifyErrors', on)}
+        />
+        <SettingsDivider />
+        <SettingsSwitchRow
+          icon={<IconAlertFence size={15} />}
           title={t.rowNotifyBanner}
           detail={t.rowNotifyBannerDetail}
           checked={prefs.notifications.inAppBanner}
           onChange={(on) => updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, inAppBanner: on } }))}
         />
+        {!showMobileOnly ? (
+          <SettingsDesktopSoundRows baseId={baseId} prefs={prefs} updateUiPrefs={updateUiPrefs} isEn={isEn} />
+        ) : null}
         {showMobileOnly ? (
           <>
             <SettingsDivider />
