@@ -207,11 +207,11 @@ export class DesktopStream {
         this.gotPicture = false;
         const code = await this.connectOnce();
         if (this.opts.signal.aborted) break;
+        if (this.gotPicture) mediaTimeouts = 0;
         if (code === 'hidden') continue;
         if (UNSUPPORTED_CODES.has(code)) return { kind: 'unsupported', reason: code };
-        if (code === 'media_connect_timeout' && ++mediaTimeouts >= MAX_MEDIA_TIMEOUTS) {
-          return { kind: 'unsupported', reason: code };
-        }
+        mediaTimeouts = code === 'media_connect_timeout' && !this.gotPicture ? mediaTimeouts + 1 : 0;
+        if (mediaTimeouts >= MAX_MEDIA_TIMEOUTS) return { kind: 'unsupported', reason: code };
         if (code === 'access_revoked' || code === 'device_revoked' || code === 'auth_expired') return { kind: 'failed', code };
         if (WINDOW_LOST_CODES.has(code.toLowerCase()) && this.config.hwnd > 0) {
           this.config = { ...this.config, hwnd: 0 };
@@ -297,11 +297,21 @@ export class DesktopStream {
 
   /** One request at a time: concurrent ones may arrive reversed and leave the runner on an old window. */
   private syncConfig(): void {
-    if (!this.streamId || this.configInFlight || this.config === this.sentConfig) return;
+    const connection = this.connection;
+    if (!connection || !this.streamId || this.configInFlight || this.config === this.sentConfig) return;
     this.configInFlight = true;
-    this.sentConfig = this.config;
-    void this.post({ config: this.config }).then(() => {
+    const target = this.config;
+    void this.post({ config: target }).then((ok) => {
       this.configInFlight = false;
+      if (this.connection !== connection) {
+        this.syncConfig();
+        return;
+      }
+      if (!ok) {
+        if (!connection.signal.aborted) connection.abort('control_lost');
+        return;
+      }
+      this.sentConfig = target;
       this.syncConfig();
     });
   }

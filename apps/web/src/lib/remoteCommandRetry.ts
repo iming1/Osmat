@@ -110,6 +110,10 @@ export function classifyRemoteCommandResult<TData extends {
   };
   hub_session_id?: string;
   status?: string;
+  queued?: boolean;
+  session?: unknown;
+  command?: unknown;
+  raw?: string;
   client_cmd_id?: string;
   indeterminate?: boolean;
   error?: string;
@@ -175,6 +179,26 @@ export function classifyRemoteCommandResult<TData extends {
       ((command.action === 'resolve_approval' || command.action === 'answer_question') && receipt?.result?.response_sent === false)) {
     const errorCode = receipt?.code || 'command_rejected';
     return { ...result, ok: false, errorCode, errorMessage: formatRemoteErrorCode(errorCode), outcome: 'failed', clientCmdId };
+  }
+  const dataRecord = result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : null;
+  const hasValidReceipt = Boolean(receipt && typeof receipt.status === 'string' && receipt.status.trim().length > 0);
+  const hasRawText = typeof dataRecord?.raw === 'string';
+  const hasStructuredAck =
+    hasValidReceipt ||
+    (typeof dataRecord?.status === 'string' && dataRecord.status.trim().length > 0) ||
+    dataRecord?.queued === true ||
+    (dataRecord?.session !== undefined && dataRecord.session !== null) ||
+    (dataRecord?.command !== undefined && dataRecord.command !== null);
+  if (!dataRecord || (hasRawText && !hasValidReceipt) || (result.status !== 202 && !hasStructuredAck)) {
+    return {
+      ok: false,
+      status: result.status,
+      data: null,
+      errorCode: 'command_outcome_unknown',
+      errorMessage: UNKNOWN_OUTCOME_MESSAGE,
+      outcome: 'indeterminate',
+      clientCmdId,
+    };
   }
   if (command.action === 'resolve_approval' &&
       ((result.data?.hub_session_id && result.data.hub_session_id !== hubSessionId) ||
@@ -247,8 +271,35 @@ export function clearMatchingSessionDraft(scopeKey: string, submittedText?: stri
 
 type ApprovalDispatchOutcome = 'confirmed' | 'pending' | 'already_resolved' | false;
 
+type ApprovalDispatchResult = Pick<
+  Awaited<ReturnType<typeof dispatchRemoteCommand>>,
+  'ok' | 'data' | 'errorCode'
+> & {
+  errorPayload?: Record<string, unknown> | null;
+};
+
+const pendingApprovalCmdIds = new WeakMap<Map<string, string>, Map<string, string>>();
+
 function approvalDecisionKey(key: string, approved: boolean): string {
   return `${key}:${approved ? 'allow' : 'decline'}`;
+}
+
+function recordPendingApprovalCmdId(cmdIds: Map<string, string>, decisionKey: string, clientCmdId: string): void {
+  let pending = pendingApprovalCmdIds.get(cmdIds);
+  if (!pending) {
+    pending = new Map<string, string>();
+    pendingApprovalCmdIds.set(cmdIds, pending);
+  }
+  pending.set(decisionKey, clientCmdId);
+}
+
+function hasTerminalApprovalReceipt(res: ApprovalDispatchResult, activeCmdId?: string): boolean {
+  const receipt = extractRemoteCommandReceipt(res);
+  const status = receipt?.status?.trim().toLowerCase();
+  return (
+    (status === 'rejected' || status === 'failed') &&
+    (!receipt?.client_cmd_id || !activeCmdId || receipt.client_cmd_id === activeCmdId)
+  );
 }
 
 export function getOrCreateApprovalCmdId(
@@ -260,18 +311,26 @@ export function getOrCreateApprovalCmdId(
   const decisionKey = approvalDecisionKey(key, approved);
   const existing = cmdIds.get(decisionKey);
   if (existing) return existing;
+  pendingApprovalCmdIds.get(cmdIds)?.delete(decisionKey);
   const created = createId();
   cmdIds.set(decisionKey, created);
   return created;
 }
 
 function clearApprovalCmdIds(cmdIds: Map<string, string>, key: string, approved?: boolean): void {
+  const pending = pendingApprovalCmdIds.get(cmdIds);
   if (approved === undefined) {
-    cmdIds.delete(approvalDecisionKey(key, true));
-    cmdIds.delete(approvalDecisionKey(key, false));
+    const allowKey = approvalDecisionKey(key, true);
+    const declineKey = approvalDecisionKey(key, false);
+    cmdIds.delete(allowKey);
+    cmdIds.delete(declineKey);
+    pending?.delete(allowKey);
+    pending?.delete(declineKey);
     return;
   }
-  cmdIds.delete(approvalDecisionKey(key, approved));
+  const decisionKey = approvalDecisionKey(key, approved);
+  cmdIds.delete(decisionKey);
+  pending?.delete(decisionKey);
 }
 
 interface ApprovalSettlement {
@@ -282,9 +341,7 @@ interface ApprovalSettlement {
   toast?: string;
 }
 
-function classifyApprovalDispatchResult(
-  res: Pick<Awaited<ReturnType<typeof dispatchRemoteCommand>>, 'ok' | 'data' | 'errorCode'>,
-): ApprovalDispatchOutcome {
+function classifyApprovalDispatchResult(res: ApprovalDispatchResult): ApprovalDispatchOutcome {
   if (res.errorCode === 'approval_not_pending') return 'already_resolved';
   if (res.ok) return res.data?.receipt?.status === 'accepted' ? 'confirmed' : 'pending';
   if (isUnknownOutcomeError(res.errorCode)) return 'pending';
@@ -295,10 +352,13 @@ export function settleApprovalDispatch(
   cmdIds: Map<string, string>,
   key: string,
   approved: boolean,
-  res: Pick<Awaited<ReturnType<typeof dispatchRemoteCommand>>, 'ok' | 'data' | 'errorCode'>,
+  res: ApprovalDispatchResult,
 ): ApprovalSettlement {
+  const decisionKey = approvalDecisionKey(key, approved);
+  const activeCmdId = cmdIds.get(decisionKey);
   const outcome = classifyApprovalDispatchResult(res);
   if (outcome === 'pending') {
+    if (activeCmdId) recordPendingApprovalCmdId(cmdIds, decisionKey, activeCmdId);
     return { outcome, succeeded: false, tactile: 'tick', removeApproval: false };
   }
   if (outcome === 'already_resolved') {
@@ -309,7 +369,10 @@ export function settleApprovalDispatch(
     clearApprovalCmdIds(cmdIds, key);
     return { outcome, succeeded: true, tactile: approved ? 'confirm' : 'light', removeApproval: true };
   }
-  clearApprovalCmdIds(cmdIds, key, approved);
+  const hasPendingAttempt = Boolean(activeCmdId && pendingApprovalCmdIds.get(cmdIds)?.get(decisionKey) === activeCmdId);
+  if (!hasPendingAttempt || hasTerminalApprovalReceipt(res, activeCmdId)) {
+    clearApprovalCmdIds(cmdIds, key, approved);
+  }
   return { outcome: false, succeeded: false, tactile: 'reject', removeApproval: false };
 }
 
@@ -325,7 +388,7 @@ export interface ExecuteUnknownOutcomeRetryParams {
   onHaptic?: (kind: 'confirm' | 'reject') => void;
   onToast?: (message: string) => void;
   onResentAccepted?: (turnId?: string) => void;
-  onReconciled?: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string) => void;
+  onReconciled?: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => void;
   fetchDetail?: typeof fetchRemoteSessionDetail;
   dispatchCommand?: typeof dispatchRemoteCommand;
   makeCmdId?: () => string;
@@ -417,11 +480,8 @@ export async function executeUnknownOutcomeRetry(
       );
       onHaptic?.('confirm');
       const binding = detail.ok ? detail.data?.binding : undefined;
-      if (!binding && decision.status === 'succeeded') {
-        onReconciled?.(decision.turnId, binding, decision.status);
-      } else {
-        onReconciled?.(decision.turnId, binding);
-      }
+      const cursor = detail.ok ? detail.data?.cursor : undefined;
+      onReconciled?.(decision.turnId, binding, decision.status, cursor);
       if (isConnectionCurrent() && canRefreshActiveHistory()) {
         await refreshActiveHistory(true);
       }
@@ -574,7 +634,7 @@ export interface UnknownOutcomeRetryCallbacksParams {
   setControlPhase: (updater: (prev: AgentHubControlPhase) => AgentHubControlPhase) => void;
   applyBindingUpdates: (
     prev: RemoteSessionInfo[],
-    updates: ReadonlyArray<{ runnerId: string; binding: NonNullable<RemoteSessionDetail['binding']> }>,
+    updates: ReadonlyArray<{ runnerId: string; binding: NonNullable<RemoteSessionDetail['binding']>; cursor?: number }>,
     runners: readonly RemoteRunnerInfo[],
     observedAtMs: number,
   ) => RemoteSessionInfo[];
@@ -584,7 +644,7 @@ export interface UnknownOutcomeRetryCallbacksParams {
 
 export function createUnknownOutcomeRetryCallbacks(params: UnknownOutcomeRetryCallbacksParams): {
   onResentAccepted: (turnId?: string) => void;
-  onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string) => void;
+  onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => void;
 } {
   const {
     prompt, draftScopeKey, hostGen, startedAt, runners, isConnectionCurrent,
@@ -604,11 +664,11 @@ export function createUnknownOutcomeRetryCallbacks(params: UnknownOutcomeRetryCa
       applyTurnStartFallback(turnId);
       scheduleSnapshot();
     },
-    onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string) => {
+    onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => {
       if (!isConnectionCurrent()) return;
       clearMatchingSessionDraft(draftScopeKey, prompt.rawText ?? prompt.text);
       if (binding) {
-        setSessions((prev) => applyBindingUpdates(prev, [{ runnerId: prompt.runnerId, binding }], runners, Date.now()));
+        setSessions((prev) => applyBindingUpdates(prev, [{ runnerId: prompt.runnerId, binding, ...(cursor !== undefined ? { cursor } : {}) }], runners, Date.now()));
         if (canRefreshActiveHistory()) {
           setControlPhase((p) => (
             p === 'interrupting'
