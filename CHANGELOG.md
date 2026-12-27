@@ -2,8 +2,6 @@
 
 本文件记录 **Osmat**（`dev.tanner.osmat`）的版本演进与可验证交付事实。版本号遵循语义化版本规范，公开署名统一为 **Tanner**。
 
----
-
 ## [Unreleased]
 
 ### 新增
@@ -28,6 +26,7 @@
 
 ### 测试
 
+- 桌面 Rust 门禁也覆盖工作台和随包依赖的变更：`apps/web/`、`packages/harness/`、`packages/mobile-bridge/` 与 `packages/plugins/`。
 - 新增 Android JVM 独立无 PC 迁移回归测试（`apps/android-edge/app/src/test/kotlin/dev/tanner/osmat/AndroidO4MigrationRegressionTest.kt`），验证空 `agentHubBaseUrl` 与禁用 Magpie 下的本机直连 Agent 运行及 `403 MAGPIE_PLUGIN_DISABLED` 门禁、启用本地只读 Magpie 夹具返回归一化遥测并拒绝 `:3430` 控制面（`400`）、关闭 Magpie 后零上游流量与直连对话连续性，以及重启 `LoopbackControlServer` 后 `SecureConfigStore` 配置与本地会话持久化。
 - 新增隔离服务端回归测试 `apps/server/test/o4-plugin-migration-lifecycle.test.ts`，锁定 O4 无插件冷启动、启用只读 `:3425` Magpie 数据并拦截 `:3430` 写入、禁用后非 Magpie 模型连续运行，以及同目录跨重启保留 `productStore` 模型配置、`startInstruction` 与 `magpie-plugin.json` 脱敏凭据和开关状态的契约。
 
@@ -40,6 +39,7 @@
 - Android `AgentHubGatewayClient` 在 `GET` 响应体读取完成后复核账号代次与取消状态，并在合并 `GET` 主请求失配或跟随者异常回退时返回 `499 CLIENT_ABORTED`（保持 `POST`/`PUT`/`DELETE` 仅写一次）；`POST`/`PUT /v1/config` 在保存 AgentHub 配置后立即再次失效活跃传输；`MobileNodeRelayWorker` 用 `stateLock` 原子同步 `authPaused`/`redirectPaused` 与代次计数，并在命中门户 3xx（`AGENTHUB_REDIRECT_BLOCKED`）时暂停轮询直至网络切换或账号唤醒。
 - 修复本地会话费用估算漏匹配模型与残缺 Magpie 定价伪造 `$0.00` 的问题：在 `apps/web/src/lib/usageCost.ts` 新增 `resolveModelPriceFromCatalog`（按精确 ID、去日期快照后缀、去服务商前缀逐级唯一匹配，避免多条目歧义与跨型号误配）并在 `productRunStreamProcessor.ts` 的 `run_done`/`run_error` 中补充 `ctx.initialModel` 回退；`packages/plugins/src/magpie-plugin.ts` 的 `normalizeMagpiePrice` 改为要求 `input` 与 `output` 均为有限非负数，缺失或非法时返回 `undefined`（展示为 `--`）并保留显式 `{ input: 0, output: 0 }` 免费模型语义。
 - 修复 Remote v3 未知结果重试在非 2xx 终态拒绝时遗漏 `errorPayload.receipt` 及 HTTP 400 `turn_changed`/`turn_not_active` 误判导致卡死在 `command_outcome_unknown` 循环的问题；服务端协议转换将 `turn_changed`/`turn_not_active` 统一映射为 HTTP 409 且不触发多余的 Runner 状态缓存失效，同时允许进行中的未知结果重试对账被迟到 SSE 回执翻为 `failed` 的同 `clientCmdId` 乐观消息，避免残留重复失败卡片。
+- 统一 Web 客户端模型探测解析管线（`productModelProbe.ts`、`productAndroidBridge.ts`、`productConfigActions.ts`、`productApiClient.ts`、`useMagpiePluginStore.ts`）：将 `parseAndroidProbedModels`、`probeDirectModels` 与 `extractModelsFromProbePayload` 全部收口至 `@osmat/plugins` 的 `parseDiscoveredModelsPayload`，并按显式开关或同源校验按需注入 `createMagpieGatewayAdapter()`，修复 Android 独立模式与浏览器直连模式丢弃 `magpie_price` 定价、虚拟分组标记（`isVirtualGroup`）、内置能力补全及漏出非对话模型（如 `text-embedding-3-large`）的问题，同时在未启用 Magpie 或跨源/原生 Gemini 探测时严格保持零 `X-Magpie-*` 请求头与服务商中立性。
 - 修复 Web 端在同标签页清空自定义网关后 `useAgentHubEndpoint` 未重置远端会话并持续丢弃快照缓存的问题：移除滞后的 `storedGateway` 本地副本改在渲染期直读 `getStoredGatewayBaseUrl()`，收紧 `storageOverride` 校验以防止历史跨标签页覆盖值在同标签页重置后复活，并对齐 `writeCache` 防污染守卫依赖，补充同标签页重置与跨标签页混合切换回归测试。
 - 抽离移动端输入框自动折叠共享 Hook `useMobileComposerFold` 并接入 AgentHub 远程会话与 Osmat 原生会话双轨；手机竖屏上翻远程会话时自动收起为 `ComposerFoldedPill` 恢复阅读高度，草稿/引用/附件/排队/草稿冲突/运行中/语音听写或输入框聚焦时保持展开，审批与提问卡片在折叠态下持续可见并在结束后将焦点交接至折叠胶囊。
 - 通过设置切换 AgentHub 账号或恢复配置备份时立即重置 `AgentHubGatewayClient` 会话状态，中止旧账号 SSE 流与在途远端读取并递增登录代次以拦截迟到登录；在 `/v3/remote/sessions`、`/v3/remote/runners/:id/hello`、`/v3/remote/events` 及本机 Runner 补全入口对 HTTP `499 CLIENT_ABORTED` 短路透传，避免已取消请求被改写为 `200 OK`。
@@ -58,6 +58,7 @@
 - Streamable HTTP MCP 客户端在收到 `text/event-stream` 响应时改为通过 `res.body.getReader()` 增量解析 SSE 帧：通知请求立即取消响应流并返回，普通请求匹配到目标 JSON-RPC `id` 后立刻取消流并返回（避免服务端保持长连接时等待 EOF 直至超时），同时兼容多行 `data:`、跨分片 UTF-8、前置通知、流异常关闭与无 `res.body` 自定义 `fetch` 回退。
 - 修复 `agentHubSnapshotGuard` 在无 `turn_id` 迟到快照仅新增用户消息或工具项时跳过 `snapshotConfirmsStreamingTail` 导致擦除活跃流式回复，以及无关 `item/completed`（如工具完成）误确认或切片跳过更早无 `itemId` 的 `item/agentMessage/delta` 的问题，并补充回归测试 `apps/web/test/snapshot-guard-streaming-tail.test.ts`。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- AgentHub 网关拆分 `TailnetRouteTracker`（`agenthub-tailnet-router.ts`），冷启动或切换账号后在 Tailnet 尚未经 GET 验证前将非 GET 写入直连健康的 Public 网关；已验证 Tailnet 的非 GET 写入收到 502/503/504 时不重放请求（`duplicateWriteCount = 0`）并立即进入冷却，保留 401/403 不绕过与 429 `Retry-After` 透传。
 - 修复远程排队消息直接重试在已生成失败乐观卡片后再次回填输入框草稿并重复弹窗的问题：区分乐观卡片创建前后的派发失败，仅在未生成失败卡片时回滚至草稿，保留 `command_outcome_unknown` 与跨会话切换场景下的单一失败卡片语义。
 - 修复 Web 端从 Hub 模式切至 `browser-local` 或 `platform-gateway` 后可选插件仍持有卸载前 Magpie/Dovet 句柄并继续发起受阻请求的问题：`useDeferredOptionalPlugins` 在 `shouldMountPluginRuntimes` 为 `false` 时立即回退休眠桩并在副作用中清空在线句柄，`DeferredPluginRuntimes` 卸载时调用 `onStoreChange(null)`；同时将休眠桩的 `configLoaded` 与在线 Store 对齐为仅 `platform-gateway` 为 `true`，避免冷启动 `browser-local` 阶段误清空已持久化的 Magpie/Dovet 舞台，并在受阻模式下诚实返回不可用而不触发运行时激活。
 - 禁用 Magpie 插件时自动退出设置中的遥测子页（`magpie-telemetry`）与用量账本子页（`usageView: magpie`），并对外部 `usage/magpie` 跳转按启用状态门控；确认禁用 Magpie / Dovet 时同步重置页面挂载锁存，避免重新启用后在后台意外挂载；为 `MagpieStage` 补齐受叠加层与输入框状态保护的 `Escape` 返回行为，并加固 `.mp-telemetry-host` 与 `.mp-row-between` 的窄屏换行防溢出样式。
@@ -65,6 +66,7 @@
 - Windows 桌面端外部链接打开命令（`osmat_open_external`）改为异步派发：默认打开在阻塞工作线程初始化 STA COM 后调用 `ShellExecuteW`，右键选择打开方式通过 `run_on_main_thread` 脱离 WebView2 回调后再弹出 `SHOpenWithDialog`，并将内联单元测试拆出至 `desktop_actions_tests.rs`。
 - 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
 - 修复 SQLite 辅助存储打开时跳过 `PRAGMA quick_check(1)` 完整性校验与关闭时未截断 WAL 文件的问题：`openSqliteWithCorruptRecovery` 在文件库初始化后执行 `PRAGMA quick_check(1)`，检测到非 `ok` 结果即触发隔离备份与干净重建；新增 `closeSqliteWithWalTruncate` 并在 `RepoArbiter`、`WorktreeSlotManager` 与 `AcpSessionStore` 的 `close()` 中关闭前执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
+- 主库初始化后执行 `PRAGMA quick_check(1)`，损坏时隔离重建并跳过旧 JSON 自动导入。迁移时过滤无效条目、更新重复 ID 对应的全文索引；读取会话时跳过损坏行，键值 JSON 无法解析时返回空值。告警不再附带可能含会话或配置原文的解析错误。
 - 为远控推流文本输入（`DesktopStream`）补齐单条 10 秒确认超时（`TEXT_ACK_TIMEOUT_MS`）：在保活 `ping` 维持连接但缺失 `input_result` 时自动以 `false` 结束等待并上报 `input_unconfirmed`（不中断实时视频流，同时解锁移动端输入并保留草稿），在正常回执、`cancelInputs`、失败 POST 与断连/中止时统一清理计时器并忽略迟到的 `input_result`。
 - SSE 遇到 HTTP 410 `replay_gap` 触发快照重同步时，若拉取会话快照失败或返回空条目则按失败关闭抛出异常，避免在缺失历史事件的情况下推进游标与拼接陈旧增量；重同步成功后在远端模式同步探测 `/v1/runs/active` 对账待处理审批。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
@@ -197,7 +199,7 @@
 - 运行中追加的消息按 ID 等待 Hub 或 Android 的消费回执。任务结束仍未确认时，消息和附件留在当前页面的暂停队列，可手动发送或取消。
 - 为硬件遥测客户端补充结构化错误元数据（`errorKind`、`httpStatus`、`errorCode`、`serverMessage`）与双语格式化函数 `formatTelemetryError`：`useHostTelemetry` 不再被硬编码中文 `res.error` 短路，英文界面下正确展示英文诊断文案，并在远端工作站离线手动重试遇到通用 HTTP/网络错误时优先展示离线恢复提示；同步将设备详情抽屉中的版本行标签在英文模式下本地化为 `osmat-runner version` / `Osmat version`。
 - 抽离同构模型发现管线 `packages/plugins/src/model-discovery-pipeline.ts` 并从 `@osmat/plugins` 导出，统一 Web 浏览器直连探测（`productConfigActions.ts`、`productModelProbe.ts`）与服务端 Hub 发现（`magpie-model-discovery.ts`）的载荷解析、非对话模型过滤（含 Gemini `supportedGenerationMethods`）、Gemini 元数据补全、内置模型目录能力回填与非 Gemini 端点 Anthropic 中继请求头，同时保留浏览器跨域安全与密钥脱敏。
-- 配置备份恢复预览增加单调序号与 `AbortController` 取消保护：切换恢复策略、重新选择文件、取消或卸载组件时中止并丢弃过期干跑响应（不误闪校验失败横幅），仅当预览模式与当前恢复策略一致且无进行中预览时允许确认恢复，执行恢复期间锁定策略切换。
+- 配置备份恢复预览与界面偏好加固：恢复预览增加单调序号与 `AbortController` 取消保护（切换恢复策略、重新选择文件、取消或卸载组件时中止并丢弃过期干跑响应、仅模式一致且无进行中预览时允许确认恢复、恢复期间锁定策略切换），并为 `SettingsBackupCard` 导出/预览/恢复补充 `mountedRef` 卸载守卫；导出脱敏备份时同步对 `notifications.ntfyServer` 与 `background.mediaExternalUrl` 的内嵌凭据和敏感查询参数脱敏；合并恢复仅在同源且同路径 `ntfyServer` 时继承本机 `ntfyToken` 与脱敏 URL（跨源、无效地址或替换模式一律清空），并补齐服务端与前端 `uiPreferences` 逐字段类型/范围校验及非字符串 `ntfyServer` 保护。
 - 修复移动端窄屏（`<= 700px`）下 `CommandPaletteModal`、`KeyboardShortcutsModal` 与 `CheckpointsModal` 未全宽贴底且未跟随软键盘可视视口定位的问题：在 `apps/web/src/styles/product-v2.css` 将桌面变体选择器降权为 `dialog.v2-dialog:where(.checkpoints-dialog/.cmdk-dialog/.shortcuts-dialog)`（保持 `(0,1,1)` 权重、零新增 `!important`），移动端 `dialog.v2-dialog` 改用 `calc(0.9 * var(--vvh, calc(100dvh / var(--osmat-css-zoom, 1))))` 限高并以 `margin: auto 0 var(--vv-bottom-inset, 0px)` 对齐 `visualViewport` 底边，同时在 `useMobileGesturesAndViewport.ts` 同步计算 `--vv-bottom-inset` 并监听 `visualViewport.scroll`，覆盖 Chrome Android `resizes-visual` 模式，同步补充回归测试。
 - AgentHub 登录和退出按请求顺序生效。桌面与 Android 丢弃迟到的登录结果，桌面绑定 Runner 前复核当前登录。
 - 修复多 Agent 协作下的 Shell 目录目标展开与 Intent-CAS 门禁：`cp`/`mv`/`git mv`/`ln`/`install` 针对 `-t`、目录尾斜杠、多源文件及歧义目录目标展开校验 `<dest>/<basename(src)>`，防止绕过同树文件认领与受保护热点；`ArbiterWorkspaceOps.execShell` 在执行含静态写目标的 Shell 命令前统一校验 `checkWrite`（含过期读取与未读本地未提交 Git 改动保护），并在退出后将内容哈希变化或 `DELETED` 状态写入 `file_change_ledger`，只读命令零额外磁盘校验。

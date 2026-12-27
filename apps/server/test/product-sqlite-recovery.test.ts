@@ -636,19 +636,17 @@ describe('SQLite corruption quarantine and server startup recovery', () => {
     }
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    // First ProductSqliteEngine open succeeds (kv_store intact); ProductStore hits B-tree corruption,
-    // quarantines DB, and reopen fails with SQLITE_FULL before legacy_json_migrated is written.
+    // Quarantine succeeds on corrupt B-tree page; post-quarantine reopen (skip === true)
+    // fails with SQLITE_FULL before legacy_json_migrated is written.
     const realMigrate = (ProductSqliteEngine.prototype as unknown as {
       migrateLegacyJsonIfNeeded: (maxCheckpoints: number, skip?: boolean) => void;
     }).migrateLegacyJsonIfNeeded;
-    let migrateCalls = 0;
     const migrateSpy = vi
       .spyOn(ProductSqliteEngine.prototype as unknown as {
         migrateLegacyJsonIfNeeded: (maxCheckpoints: number, skip?: boolean) => void;
       }, 'migrateLegacyJsonIfNeeded')
       .mockImplementation(function (this: ProductSqliteEngine, maxCheckpoints: number, skip?: boolean) {
-        migrateCalls += 1;
-        if (migrateCalls === 2) {
+        if (skip) {
           throw Object.assign(new Error('database or disk is full'), { errcode: 13 });
         }
         return realMigrate.call(this, maxCheckpoints, skip);

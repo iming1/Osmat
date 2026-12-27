@@ -14,6 +14,7 @@ import type {
   FcmPushSendResult,
   FcmPushStatusResponse,
   FcmRegisteredDeviceSummary,
+  GatewayModelAdapter,
   LocalIntegrationConnectResult,
   LocalIntegrationId,
   LocalIntegrationsDiscoveryResult,
@@ -26,7 +27,13 @@ import {
   updateProductSettings,
   withAndroidLoopbackAuth,
 } from './productApiClient';
-import { buildDirectModelProbeHeaders } from './productModelProbe';
+import {
+  buildDirectModelProbeHeaders,
+  resolveAndroidMagpieProbeOptions,
+  resolveClientProbeGatewayAdapter,
+  shouldEnableClientMagpieProbe,
+  type ClientProbeMagpieOptions,
+} from './productModelProbe';
 import { ensureDesktopLocalHub, isTauriDesktopHost } from '../utils/tauriHostBridge';
 
 export function normalizeModelEndpointBase(rawUrl: string): string {
@@ -66,8 +73,19 @@ export function createDeduplicatedToastPusher(
   };
 }
 
-export function extractModelsFromProbePayload(payload: unknown, baseUrl?: string): ModelDescriptor[] {
-  return parseDiscoveredModelsPayload(payload, { baseUrl });
+export function extractModelsFromProbePayload(
+  payload: unknown,
+  baseUrl?: string,
+  options?: { enableMagpie?: boolean; magpieOrigin?: string | null; gatewayAdapter?: GatewayModelAdapter },
+): ModelDescriptor[] {
+  const gatewayAdapter =
+    options?.gatewayAdapter ??
+    resolveClientProbeGatewayAdapter({
+      baseUrl,
+      enableMagpie: options?.enableMagpie,
+      magpieOrigin: options?.magpieOrigin,
+    });
+  return parseDiscoveredModelsPayload(payload, { baseUrl, gatewayAdapter });
 }
 
 function extractProbeErrorDetail(
@@ -184,6 +202,8 @@ export async function probeEndpointModels(params: {
   savedMaskedKey?: string;
   profileId?: string;
   signal?: AbortSignal;
+  includeMagpieHeaders?: boolean;
+  magpieOrigin?: string | null;
 }): Promise<{ ok: boolean; models: ModelDescriptor[]; error?: string; aborted?: boolean }> {
   const conn = getActiveConnectionInfo();
   const cleanBase = normalizeModelEndpointBase(params.baseUrl ?? '');
@@ -207,7 +227,19 @@ export async function probeEndpointModels(params: {
       10_000,
     );
     if (res.aborted) return { ok: false, models: [], aborted: true };
-    const models = extractModelsFromProbePayload(res.data ?? res.rawJson);
+    const payloadEndpoint =
+      typeof res.data?.endpoint === 'string' && res.data.endpoint.trim()
+        ? res.data.endpoint.trim()
+        : '';
+    const effectiveBase = cleanBase || payloadEndpoint || undefined;
+    const androidMagpieOpts =
+      conn.mode === 'android-standalone'
+        ? resolveAndroidMagpieProbeOptions(effectiveBase, {
+            enableMagpie: params.includeMagpieHeaders,
+            magpieOrigin: params.magpieOrigin,
+          })
+        : undefined;
+    const models = extractModelsFromProbePayload(res.data ?? res.rawJson, effectiveBase, androidMagpieOpts);
     if (res.ok && res.data?.ok !== false && models.length > 0) {
       return { ok: true, models };
     }
@@ -239,11 +271,20 @@ export async function probeEndpointModels(params: {
   if (!cleanBase) {
     return { ok: false, models: [], error: '请先填写模型接口地址' };
   }
-  const headers = buildDirectModelProbeHeaders(cleanBase, cleanKey);
+  const directMagpieOpts: ClientProbeMagpieOptions = {
+    baseUrl: cleanBase,
+    enableMagpie: params.includeMagpieHeaders,
+    magpieOrigin: params.magpieOrigin,
+  };
+  const headers = buildDirectModelProbeHeaders(
+    cleanBase,
+    cleanKey,
+    shouldEnableClientMagpieProbe(directMagpieOpts),
+  );
   const res = await fetchJsonWithTimeout(resolveModelListUrl(cleanBase), { headers, signal: params.signal }, 8_000);
   if (res.aborted) return { ok: false, models: [], aborted: true };
   if (res.ok) {
-    const list = extractModelsFromProbePayload(res.rawJson ?? res.data, cleanBase);
+    const list = extractModelsFromProbePayload(res.rawJson ?? res.data, cleanBase, directMagpieOpts);
     return {
       ok: list.length > 0,
       models: list,
