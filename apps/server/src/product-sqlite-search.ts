@@ -99,10 +99,6 @@ export function buildSearchSessionsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 
 `;
 }
 
-export const SQL_SEARCH_SESSIONS_FTS_LIKE = buildSearchSessionsFtsLikeSql();
-
-export const SQL_SEARCH_SESSIONS_LIKE = buildSearchSessionsLikeSql();
-
 export function tokenizeForFts(raw: string): string {
   // Insert spaces around CJK unified ideographs so SQLite unicode61 indexes CJK fast without heavy trigram write amplification
   return /[\u3400-\u9fff\uf900-\ufaff]/.test(raw)
