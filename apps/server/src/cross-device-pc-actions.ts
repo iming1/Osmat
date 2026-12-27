@@ -279,6 +279,43 @@ async function submitRunnerCommand(params: {
   const needsFallbackCursorHydration =
     fellBackFromLocal && cursor === 0 && (localCursor !== undefined || targetsExistingSession);
 
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      code: 'CLIENT_ABORTED',
+      status: 499,
+      message: 'Client disconnected.',
+    };
+  }
+
+  let resolvedCloudCursor = cursor;
+  if (needsFallbackCursorHydration) {
+    try {
+      const sessionsProxy = await agentHubClient.proxyJson('GET', '/v3/remote/sessions', undefined, {
+        timeoutMs: FALLBACK_CURSOR_TIMEOUT_MS,
+        maxRetries: 0,
+        ...(signal ? { signal } : {}),
+      });
+      if (sessionsProxy.ok) {
+        const cloudCursor = parseValidCursor(sessionsProxy.body.cursor);
+        if (cloudCursor !== null) resolvedCloudCursor = cloudCursor;
+      }
+    } catch {
+      // Non-fatal: proceed to Cloud command dispatch with cursor 0 if watermark lookup fails.
+    }
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        code: 'CLIENT_ABORTED',
+        status: 499,
+        message: 'Client disconnected.',
+      };
+    }
+  }
+
+  const cloudSession =
+    resolvedCloudCursor === session.cursor ? session : { ...session, cursor: resolvedCloudCursor };
+
   const res = await agentHubClient.proxyJson(
     'POST',
     `/v3/remote/runners/${encodeURIComponent(runnerId)}/commands`,
@@ -293,32 +330,6 @@ async function submitRunnerCommand(params: {
       message: String(res.body.message ?? 'Remote PC command rejected.'),
     };
   }
-
-  const hydrateFallbackCloudCursor = async (): Promise<number> => {
-    if (!needsFallbackCursorHydration) return cursor;
-    if (!res.ok && signal?.aborted) return cursor;
-    const responseCursor = parseValidCursor(res.body.cursor);
-    if (responseCursor !== null) return responseCursor;
-    if (signal?.aborted) return cursor;
-    try {
-      const sessionsProxy = await agentHubClient.proxyJson('GET', '/v3/remote/sessions', undefined, {
-        timeoutMs: FALLBACK_CURSOR_TIMEOUT_MS,
-        maxRetries: 0,
-        ...(signal ? { signal } : {}),
-      });
-      if (sessionsProxy.ok) {
-        const cloudCursor = parseValidCursor(sessionsProxy.body.cursor);
-        if (cloudCursor !== null) return cloudCursor;
-      }
-    } catch {
-      // Non-fatal: keep the accepted or indeterminate Cloud command receipt.
-    }
-    return cursor;
-  };
-
-  const resolvedCloudCursor = await hydrateFallbackCloudCursor();
-  const cloudSession =
-    resolvedCloudCursor === session.cursor ? session : { ...session, cursor: resolvedCloudCursor };
   if (!res.ok) {
     return {
       ok: false,
