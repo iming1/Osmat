@@ -40,8 +40,10 @@ internal object PhoneWireSseProcessors {
         val onFirstDelta: () -> Unit,
         val onThinkingDelta: (String) -> Unit,
         val onTextDelta: (String) -> Unit,
+        val baseUrl: String = "",
         val finalizeCall: (id: String, name: String, rawArgs: String, fallbackObj: JsonObject?, thoughtSignature: String) -> Unit,
     ) {
+        val openRouterReasoning = PhoneWireOpenRouterReasoning.Accumulator(baseUrl)
         val thinkingBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
         val textBuf = StringBuilder()

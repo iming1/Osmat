@@ -61,6 +61,7 @@ open class PhoneDirectWireClient(
                 if (path.endsWith("/openai") || path.contains("/openai/")) {
                     return CHAT_COMPLETIONS
                 }
+                if (PhoneWireOpenRouterReasoning.isOpenRouterHost(host)) return CHAT_COMPLETIONS
                 if (host == "generativelanguage.googleapis.com" || path.endsWith("/v1beta")) {
                     return GEMINI
                 }
@@ -109,6 +110,8 @@ open class PhoneDirectWireClient(
         val thinking: String = "",
         val signature: String = "",
         val redactedData: String = "",
+        val reasoningDetail: JsonObject? = null,
+        val reasoningDetailOrigin: String = "",
     )
 
     data class AgentTokenUsage(
@@ -291,7 +294,7 @@ open class PhoneDirectWireClient(
                     }
                 }
                 val parsed = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8), 16 * 1024).use { reader ->
-                    parseSseReader(reader, request.protocol, code, { firstDeltaEmitted = true }, onThinkingDelta, onTextDelta, request.tools, isAttemptCancelled)
+                    parseSseReader(reader, request.protocol, code, { firstDeltaEmitted = true }, onThinkingDelta, onTextDelta, request.tools, isAttemptCancelled, request.baseUrl)
                 }
                 closeConn()
                 return if (parsed.errorMessage != null) {
@@ -362,8 +365,9 @@ open class PhoneDirectWireClient(
         onThinkingDelta: (String) -> Unit = {},
         onTextDelta: (String) -> Unit = {},
         isCancelled: (() -> Boolean)? = null,
+        baseUrl: String = "",
     ): AgentWireOutcome = BufferedReader(StringReader(rawSseText)).use { reader ->
-        parseSseReader(reader, protocol, 200, {}, onThinkingDelta, onTextDelta, isCancelled = isCancelled)
+        parseSseReader(reader, protocol, 200, {}, onThinkingDelta, onTextDelta, isCancelled = isCancelled, baseUrl = baseUrl)
     }
 
     internal fun parseSseReaderForTest(
@@ -383,6 +387,7 @@ open class PhoneDirectWireClient(
         onTextDelta: (String) -> Unit,
         tools: List<AgentToolSpec> = emptyList(),
         isCancelled: (() -> Boolean)? = null,
+        baseUrl: String = "",
     ): AgentWireOutcome {
         val slotsById = mutableMapOf<String, Int>()
         val slotsByIndex = mutableMapOf<Int, Int>()
@@ -417,7 +422,7 @@ open class PhoneDirectWireClient(
                 AgentToolCall(cleanId, name, if (rawArgs.isBlank()) parsedObj.toString() else rawArgs, parsedObj, parseErr, thoughtSignature),
             )
         }
-        st = PhoneWireSseProcessors.SseParseState(onFirstDelta, onThinkingDelta, onTextDelta) { id, name, rawArgs, fallback, thoughtSig ->
+        st = PhoneWireSseProcessors.SseParseState(onFirstDelta, onThinkingDelta, onTextDelta, baseUrl) { id, name, rawArgs, fallback, thoughtSig ->
             finalizeCall(id, name, rawArgs, fallback, thoughtSig)
         }
         var currentEvent: String? = null
@@ -538,7 +543,7 @@ open class PhoneDirectWireClient(
                     if (firstChoice != null) st.sawAnyChatChoice = true
                     val delta = firstChoice?.get("delta").objOrNull()
                     if (delta != null) {
-                        (delta["reasoning_content"].strOrNull()?.takeIf(String::isNotEmpty) ?: delta["reasoning"].strOrNull())?.let { st.emitThinking(it, trackReasoning = true) }
+                        PhoneWireOpenRouterReasoning.processChatDeltaThinking(st, delta)
                         delta["content"].strOrNull()?.let(st::emitText)
                         delta["refusal"].strOrNull()?.let(st::emitText)
                         val calls = delta["tool_calls"].arrOrNull()
@@ -723,6 +728,7 @@ open class PhoneDirectWireClient(
             st.indexedThinkingBlocks.sortWith(compareBy<PhoneWireSseProcessors.IndexedThinkingBlock> { it.index }.thenBy { it.seq })
             st.indexedThinkingBlocks.forEach { st.thinkingBlocks.add(it.block) }
         }
+        st.thinkingBlocks.addAll(st.openRouterReasoning.finalize())
         val remainingResponses = st.pendingResponses.values.distinct()
         if (st.streamError == null) {
             st.streamError = when (protocol) {

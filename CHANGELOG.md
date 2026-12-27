@@ -32,6 +32,7 @@
 
 ### 修复
 
+- 修复 Android 端 OpenRouter 网关（`openrouter.ai` 与 `*.openrouter.ai`）按模型族误路由至 Gemini `/v1beta`、Anthropic `/v1/messages` 或 OpenAI `/v1/responses` 且丢弃 `delta.reasoning_details` 的问题：在 `PhoneDirectWireClient` 协议解析中识别 OpenRouter 主机统一走 `CHAT_COMPLETIONS`（保留显式非默认协议覆写并拒绝仿冒域名），新增 `PhoneWireOpenRouterReasoning` 按 origin 归属累积 `reasoning.summary`/`reasoning.text`/`reasoning.encrypted`（不与 `delta.reasoning`/`reasoning_content` 重复计数），并在同源 OpenRouter 助手工具轮次中回放 `reasoning_details`（含 `google/gemini-*`）同时隔离 Anthropic 与原生 Gemini 负载。
 - Android 后台 WebView 渲染进程被系统回收重建时，重建前先快照悬浮窗存在与展开状态，并在重新加载回环工作台后、执行后台暂停判定前按原停靠边与高度恢复悬浮把手或展开面板，避免悬浮入口消失及展开态会话加载中断。
 - 修复本地 MCP 发现指纹与 Codex TOML 解析问题：将规范化后的 `env`/`headers` SHA-256 摘要与 `disabled` 状态纳入 `stdio`/`http` 去重指纹，保留多账号与多租户配置且不暴露凭据明文；将 Codex `config.toml` 解析拆分至 `apps/server/src/local-mcp-codex-toml.ts`，支持多行字符串数组与单行内联表（`env`、`http_headers` 映射为 `headers`），并对未闭合数组或非法内联表标记 `skippedMalformed: true`。
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
