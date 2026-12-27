@@ -8,6 +8,7 @@ import { Suspense, lazy } from 'react';
 import '../i18n/registerMagpieMessages';
 import { useI18n } from '../i18n/messages';
 import { knownSessionEntryCount } from '../state/productSessionTree';
+import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
@@ -29,6 +30,7 @@ export interface SettingsUsagePanelProps {
   store: OsmatProductStore;
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
+  magpieAvailable?: boolean;
   subView: UsageSubView;
   onNavigate: (view: UsageSubView) => void;
   onOpenPlatformLogin?: () => void;
@@ -70,6 +72,7 @@ export function SettingsUsagePanel({
   store,
   agentHub,
   magpiePlugin,
+  magpieAvailable,
   subView,
   onNavigate,
   onOpenPlatformLogin,
@@ -77,6 +80,11 @@ export function SettingsUsagePanel({
 }: SettingsUsagePanelProps) {
   const { locale, m } = useI18n();
   const isEn = locale === 'en';
+  const showMagpie = Boolean(
+    magpiePlugin &&
+      (magpieAvailable ??
+        resolveOptionalPluginAvailability({ connectionMode: store.connectionMode, magpiePlugin }).magpieAvailable),
+  );
 
   const runners = agentHub?.runners ?? [];
   const onlineRunners = runners.filter((r) => r.online).length;
@@ -118,7 +126,7 @@ export function SettingsUsagePanel({
     );
   }
 
-  if (subView === 'magpie' && magpiePlugin) {
+  if (subView === 'magpie' && showMagpie && magpiePlugin) {
     return (
       <div className="settings-pane-stack">
         {!magpiePlugin.config.enabled ? (
@@ -203,7 +211,7 @@ export function SettingsUsagePanel({
           badgeTone={agentHubConnected ? 'ok' : 'muted'}
           onClick={() => onNavigate('workstations')}
         />
-        {magpiePlugin ? (() => {
+        {showMagpie && magpiePlugin ? (() => {
           const magpieBadge = getMagpieRowBadge(magpiePlugin, isEn, m);
           return (
             <>
