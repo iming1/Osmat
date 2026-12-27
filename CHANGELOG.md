@@ -8,6 +8,7 @@
 
 ### 修复
 
+- 修复 Windows 桌面端关闭到托盘释放 WebView2 期间点击系统通知时，通知点击脚本直接注入即将销毁窗口导致待跳转目标被提前清空的问题：新增 `WindowRevealMachine::can_eval_live_toast`，将通知脚本投递收口至 `window_create_lock()` 保护下的 `open_or_focus_main_window_with_script` 与后台 `wake_workbench_and_hub_with_script`，仅在窗口处于非释放态 `Revealed` 时实时执行 `win.eval`，释放中或重建窗口保留待跳转目标由新窗口挂载后消费。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。

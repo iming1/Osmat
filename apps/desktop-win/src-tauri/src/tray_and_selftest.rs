@@ -4,8 +4,8 @@
 use crate::host_runtime::ensure_local_hub_online;
 use crate::runner_runtime::{ensure_osmat_runner_online_if_enabled, restart_osmat_runner};
 use crate::{
-    mark_quit_requested, open_or_focus_main_window, release_main_webview, request_app_quit,
-    spawn_release_main_webview,
+    mark_quit_requested, open_or_focus_main_window, open_or_focus_main_window_with_script,
+    release_main_webview, request_app_quit, spawn_release_main_webview,
 };
 use osmat_win_driver::{count_descendant_processes_by_name, get_own_memory_mb};
 use serde::Serialize;
@@ -137,8 +137,15 @@ pub(crate) fn spawn_embedded_runner_tray_suppressor(child_pid: u32) {
 /// Opens or focuses the main workbench immediately (<10ms) and ensures the local Hub (:4390)
 /// and `osmat-runner` are also woken off-thread — critical when the host was booted with `--headless-tray`.
 pub(crate) fn wake_workbench_and_hub(app_handle: AppHandle) {
+    wake_workbench_and_hub_with_script(app_handle, None);
+}
+
+pub(crate) fn wake_workbench_and_hub_with_script(
+    app_handle: AppHandle,
+    eval_script: Option<String>,
+) {
     thread::spawn(move || {
-        let _ = open_or_focus_main_window(&app_handle, true);
+        let _ = open_or_focus_main_window_with_script(&app_handle, true, eval_script);
     });
     thread::spawn(|| {
         let _ = ensure_local_hub_online();
