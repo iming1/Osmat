@@ -347,6 +347,7 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
+- 修复 Remote v3 回放边界的两处对话损坏问题（`agentHubHistory.ts`、`agentHubDiff.ts`）：在 `mergeHistoryWithLiveEvents` 中，同代次（`replayEpoch` 存在且与 `detail.replay_epoch` 一致且 `cursorMeta.cursor > 0`）的 `truncatedReset` 回放改由 `mergeTranscriptEvents` 合并 `cursor > cursorMeta.cursor` 的实时 SSE 尾帧，同时对跨代次或未知代次 `truncatedReset` 仍直接返回权威历史；在 `historyFetchWindow` 中将 `cursor === 0` 的非直连缓存（如 `migrateCachedRemoteSessionEvents` 改写后的云端缓存）视为 `existingEvents: []`，避免在 `resume === 0` 时将零游标迁移事件前置拼接到权威服务端事件之前（保留首次 HTTP 返回前的乐观展示），并补充回归测试 `apps/web/test/remote-replay-boundary.test.ts`。
 
 ## [2.11.7] - 2026-12-26
 
