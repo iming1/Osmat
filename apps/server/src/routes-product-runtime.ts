@@ -48,6 +48,7 @@ import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { maskSecretKey } from './product-store.js';
 import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
 import { resolvePreviewPrompt } from './prompt-preview.js';
+import { resolvePromptMentions } from './prompt-mention-resolver.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor } from './magpie-model-discovery.js';
@@ -649,15 +650,25 @@ export async function handleProductRuntimeRoute(
         const discovered = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: resolveMagpieHeaders() }).catch(() => null));
         availableModels = discovered && discovered.models.length > 0 ? discovered.models : [model];
       }
+      const mentionRes = !manual
+        ? await waitSetup(resolvePromptMentions({
+            prompt: effectivePrompt, workspaceRoot: effectiveWsRoot, hasWorkspace: Boolean(requestedWsPath),
+            signal: runSignal, fetchImpl: options.fetchImpl,
+          }))
+        : null;
       if (runSignal.aborted) {
         writeSse({ type: 'run_error', sessionId: session.sessionId, turn: 0, message: PRE_LOOP_ABORT_MESSAGE, aborted: true });
         return true;
+      }
+      if (mentionRes && mentionRes.unresolvedNotices.length > 0) {
+        activeSink?.publishEvent({ type: 'mention_warning', sessionId: session.sessionId, notices: mentionRes.unresolvedNotices } as never);
       }
 
       const useDreams = !manual && endpointBase === resolveEffectiveUpstreamBase(configuredStoredBase) && !hasExplicitRunKey
         && !requestedSlotId && (!session.workspacePath || !!requestedWsPath);
       const coordinationContext = [
-        collabPrep?.coordinationContext, lead?.context, useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
+        collabPrep?.coordinationContext, lead?.context, mentionRes?.contextBlock,
+        useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
       ].filter(Boolean).join('\n\n');
       const loopRes = await runAdaptiveAgentLoop({
         prompt: effectivePrompt, images: attachedImages, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
