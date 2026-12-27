@@ -18,17 +18,16 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.concurrent.Callable
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -43,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MagpieCloudGatewayClient(
     private val configStore: SecureConfigStore,
     private val json: Json = Json { ignoreUnknownKeys = true },
+    internal val coalescedWaitTimeoutMs: Long = DEFAULT_COALESCED_WAIT_TIMEOUT_MS,
 ) {
     data class ResolvedConnection(
         val baseUrl: String,
@@ -64,24 +64,19 @@ class MagpieCloudGatewayClient(
         val heldKey: Boolean = false,
         val errorCode: String? = null,
         val rawText: String = "",
+        val upstreamStatus: Int? = null,
     )
 
     private class PayloadTooLargeException : Exception("Upstream response exceeded 512 KiB limit.")
+    private class RequestAbortedException : Exception("Magpie Gateway request cancelled by caller.")
 
-    private data class CachedDashboard(val atMs: Long, val result: GatewayCallResult)
+    private val dashboardCache = MagpieFanoutCoordinator.DashboardCache(
+        ttlMs = DASHBOARD_CACHE_TTL_MS,
+        maxEntries = MAX_DASHBOARD_CACHE_ENTRIES,
+        coalescedWaitTimeoutMs = coalescedWaitTimeoutMs,
+    )
 
-    private val dashboardCacheLock = Any()
-    private val dashboardCache = LinkedHashMap<String, CachedDashboard>(16, 0.75f, true)
-    private val dashboardInFlight = HashMap<String, CompletableFuture<GatewayCallResult>>()
-    private var cacheGeneration = 0L
-
-    fun clearDashboardCache() {
-        synchronized(dashboardCacheLock) {
-            dashboardCache.clear()
-            dashboardInFlight.clear()
-            cacheGeneration++
-        }
-    }
+    fun clearDashboardCache() = dashboardCache.clear()
 
     fun resolveEffectiveConnection(reusePrimaryEndpointOverride: Boolean? = null): ResolvedConnection =
         resolveEffectiveConnectionFromSnapshots(
@@ -302,11 +297,12 @@ class MagpieCloudGatewayClient(
         val validated = validateEndpoint(conn.baseUrl, conn.cfClientId.isNotBlank() || conn.cfClientSecret.isNotBlank())
             ?: return invalidEndpointResult(conn.baseUrl)
 
-        val results = runConcurrentCalls(
+        val probeHandle = MagpieFanoutCoordinator.FanoutHandle()
+        val results = MagpieFanoutCoordinator.SHARED.execute(
             mapOf(
-                "hello" to Callable { executeRaw(validated, conn, "GET", "/api/hello", null, emptyMap(), 3_500) },
-                "limit" to Callable { executeRaw(validated, conn, "GET", "/v1/magpie/limit", null, emptyMap(), 3_500) },
-                "statusline" to Callable { executeRaw(validated, conn, "GET", "/v1/magpie/statusline?format=json", null, emptyMap(), 3_500, allowPlainText = true) },
+                "hello" to Callable { executeRaw(validated, conn, "GET", "/api/hello", null, emptyMap(), 3_500, isCancelled = probeHandle::isCancelled, onAbortableConnection = probeHandle.newCallAbortHookRegistrar()) },
+                "limit" to Callable { executeRaw(validated, conn, "GET", "/v1/magpie/limit", null, emptyMap(), 3_500, isCancelled = probeHandle::isCancelled, onAbortableConnection = probeHandle.newCallAbortHookRegistrar()) },
+                "statusline" to Callable { executeRaw(validated, conn, "GET", "/v1/magpie/statusline?format=json", null, emptyMap(), 3_500, allowPlainText = true, isCancelled = probeHandle::isCancelled, onAbortableConnection = probeHandle.newCallAbortHookRegistrar()) },
                 "models" to Callable {
                     executeRaw(
                         validated,
@@ -316,10 +312,13 @@ class MagpieCloudGatewayClient(
                         null,
                         mapOf("X-Magpie-Prices" to "1", "X-Magpie-Drawers" to "1"),
                         3_500,
+                        isCancelled = probeHandle::isCancelled,
+                        onAbortableConnection = probeHandle.newCallAbortHookRegistrar(),
                     )
                 },
             ),
             4_500L,
+            probeHandle,
         )
         val hello = results["hello"]!!
         val limit = results["limit"]!!
@@ -338,8 +337,14 @@ class MagpieCloudGatewayClient(
             limitObj?.get("held").boolOrNull() == true ||
             limitObj?.get("full").boolOrNull() == false
         val reachable = hello.ok || limit.ok || statusline.ok || models.ok
-        val invalidResp = !reachable && listOf(hello, limit, statusline, models).any { it.errorCode == "MAGPIE_INVALID_RESPONSE" }
+        val probeResults = listOf(hello, limit, statusline, models)
+        val invalidResp = !reachable && probeResults.any { it.errorCode == "MAGPIE_INVALID_RESPONSE" }
         val errCode = if (invalidResp) "MAGPIE_INVALID_RESPONSE" else if (!reachable) "MAGPIE_GATEWAY_UNREACHABLE" else null
+        val failureSummary = if (!reachable) {
+            MagpieErrorRedactionSupport.summarizeProbeFailure(json, probeResults, listOf(conn.apiKey, conn.cfClientSecret))
+        } else {
+            null
+        }
 
         val out = buildJsonObject {
             put("ok", reachable)
@@ -352,13 +357,25 @@ class MagpieCloudGatewayClient(
             if (!reachable) {
                 put("error", errCode!!)
                 if (invalidResp) put("code", errCode)
-                put(
-                    "message",
-                    if (invalidResp) "Magpie Gateway returned non-JSON response." else "无法连通该 Magpie 网关地址，请检查网络或鉴权。",
-                )
+                failureSummary?.causeCode?.let { put("causeCode", it) }
+                failureSummary?.upstreamStatus?.let { put("upstreamStatus", it) }
+                val failureDetail = failureSummary?.detail
+                val message = when {
+                    invalidResp -> "Magpie Gateway returned non-JSON response."
+                    !failureDetail.isNullOrBlank() -> "无法连通该 Magpie 网关地址：$failureDetail"
+                    else -> "无法连通该 Magpie 网关地址，请检查网络或鉴权。"
+                }
+                put("message", message)
             }
         }
-        return GatewayCallResult(reachable, if (reachable) 200 else 502, out.toString(), heldKey, errorCode = errCode)
+        return GatewayCallResult(
+            ok = reachable,
+            status = if (reachable) 200 else 502,
+            bodyJson = out.toString(),
+            heldKey = heldKey,
+            errorCode = errCode,
+            upstreamStatus = failureSummary?.upstreamStatus,
+        )
     }
 
     fun getKeyLimit(): GatewayCallResult {
@@ -394,52 +411,8 @@ class MagpieCloudGatewayClient(
             ?: return invalidEndpointResult(eff.baseUrl)
         val normWin = window.trim().ifEmpty { "24h" }
         val cacheKey = "${validated.baseUrl}|${credentialDigest(eff)}|$normWin|${if (pluginCfg.enabled) 1 else 0}"
-        var existingFuture: CompletableFuture<GatewayCallResult>? = null
-        var ownedFuture: CompletableFuture<GatewayCallResult>? = null
-        var startGen = 0L
-        synchronized(dashboardCacheLock) {
-            if (forceRefresh) {
-                cacheGeneration++
-                dashboardCache.remove(cacheKey)
-                dashboardInFlight.clear()
-            } else {
-                val now = System.currentTimeMillis()
-                val hit = dashboardCache[cacheKey]
-                if (hit != null && now - hit.atMs < DASHBOARD_CACHE_TTL_MS) return hit.result
-                if (hit != null) dashboardCache.remove(cacheKey)
-                val pending = dashboardInFlight[cacheKey]
-                if (pending != null) existingFuture = pending
-            }
-            if (existingFuture == null) {
-                val created = CompletableFuture<GatewayCallResult>()
-                dashboardInFlight[cacheKey] = created
-                ownedFuture = created
-                startGen = cacheGeneration
-            }
-        }
-        existingFuture?.let { pending ->
-            return runCatching { pending.get() }.getOrElse { fetchDashboardUncached(validated, eff, pluginCfg.enabled, normWin).first }
-        }
-        val future = ownedFuture!!
-        return try {
-            val (result, anyOk) = fetchDashboardUncached(validated, eff, pluginCfg.enabled, normWin)
-            synchronized(dashboardCacheLock) {
-                if (anyOk && cacheGeneration == startGen) {
-                    dashboardCache[cacheKey] = CachedDashboard(System.currentTimeMillis(), result)
-                    if (dashboardCache.size > MAX_DASHBOARD_CACHE_ENTRIES) {
-                        dashboardCache.keys.firstOrNull()?.let { dashboardCache.remove(it) }
-                    }
-                }
-                if (dashboardInFlight[cacheKey] === future) dashboardInFlight.remove(cacheKey)
-            }
-            future.complete(result)
-            result
-        } catch (t: Throwable) {
-            synchronized(dashboardCacheLock) {
-                if (dashboardInFlight[cacheKey] === future) dashboardInFlight.remove(cacheKey)
-            }
-            future.completeExceptionally(t)
-            throw t
+        return dashboardCache.getOrFetch(cacheKey, forceRefresh) { handle ->
+            fetchDashboardUncached(validated, eff, pluginCfg.enabled, normWin, handle)
         }
     }
 
@@ -448,6 +421,7 @@ class MagpieCloudGatewayClient(
         eff: ResolvedConnection,
         enabled: Boolean,
         normWin: String,
+        handle: MagpieFanoutCoordinator.FanoutHandle,
     ): Pair<GatewayCallResult, Boolean> {
         val encWin = URLEncoder.encode(normWin, StandardCharsets.UTF_8.name())
         val endpoints = linkedMapOf(
@@ -463,9 +437,22 @@ class MagpieCloudGatewayClient(
             "mcp" to "/v1/magpie/mcp",
         )
         val tasks = endpoints.mapValues { (name, path) ->
-            Callable { executeRaw(validated, eff, "GET", path, null, emptyMap(), 4_500, allowPlainText = name == "statusline") }
+            Callable {
+                executeRaw(
+                    validated,
+                    eff,
+                    "GET",
+                    path,
+                    null,
+                    emptyMap(),
+                    4_500,
+                    allowPlainText = name == "statusline",
+                    isCancelled = handle::isCancelled,
+                    onAbortableConnection = handle.newCallAbortHookRegistrar(),
+                )
+            }
         }
-        val resMap = runConcurrentCalls(tasks, 6_000L)
+        val resMap = MagpieFanoutCoordinator.SHARED.execute(tasks, 6_000L, handle)
         return MagpiePayloadNormalizer.buildDashboardSnapshot(json, resMap, validated.baseUrl, enabled, normWin)
     }
 
@@ -478,6 +465,9 @@ class MagpieCloudGatewayClient(
         if (!clean.matches(SAFE_MCP_SERVER_REGEX)) {
             return GatewayCallResult(false, 400, """{"ok":false,"server":"","tools":[],"error":"invalid_mcp_server"}""")
         }
+        val eff = resolveEffectiveConnection()
+        val validated = validateEndpoint(eff.baseUrl, eff.cfClientId.isNotBlank() || eff.cfClientSecret.isNotBlank())
+            ?: return invalidEndpointResult(eff.baseUrl)
         val requestId = "osmat_list_${System.currentTimeMillis()}"
         val rpcBody = buildJsonObject {
             put("jsonrpc", "2.0")
@@ -485,7 +475,9 @@ class MagpieCloudGatewayClient(
             put("method", "tools/list")
             put("params", buildJsonObject {})
         }.toString()
-        val res = proxyJson(
+        val res = executeRaw(
+            validated,
+            eff,
             "POST",
             "/v1/magpie/mcp/$clean",
             rpcBody,
@@ -494,7 +486,13 @@ class MagpieCloudGatewayClient(
             isCancelled = isCancelled,
             onAbortableConnection = onAbortableConnection,
         )
-        return MagpiePayloadNormalizer.normalizeMcpToolsResult(json, clean, res, requestId)
+        return MagpiePayloadNormalizer.normalizeMcpToolsResult(
+            json,
+            clean,
+            res,
+            requestId,
+            secretsToRedact = listOf(eff.apiKey, eff.cfClientSecret),
+        )
     }
 
     fun callMcpTool(
@@ -509,6 +507,10 @@ class MagpieCloudGatewayClient(
         if (!cleanServer.matches(SAFE_MCP_SERVER_REGEX) || cleanTool.isEmpty()) {
             return GatewayCallResult(false, 400, """{"ok":false,"server":"","tool":"","contentText":"","error":"invalid_mcp_call"}""")
         }
+        val eff = resolveEffectiveConnection()
+        val validated = validateEndpoint(eff.baseUrl, eff.cfClientId.isNotBlank() || eff.cfClientSecret.isNotBlank())
+            ?: return invalidEndpointResult(eff.baseUrl)
+        val secrets = listOf(eff.apiKey, eff.cfClientSecret)
         val requestId = "osmat_${System.currentTimeMillis()}"
         val rpcBody = buildJsonObject {
             put("jsonrpc", "2.0")
@@ -519,7 +521,9 @@ class MagpieCloudGatewayClient(
                 put("arguments", arguments)
             })
         }.toString()
-        val res = proxyJson(
+        val res = executeRaw(
+            validated,
+            eff,
             "POST",
             "/v1/magpie/mcp/$cleanServer",
             rpcBody,
@@ -529,6 +533,7 @@ class MagpieCloudGatewayClient(
             onAbortableConnection = onAbortableConnection,
         )
         if (!res.ok) {
+            val safeErr = MagpieErrorRedactionSupport.redactText(res.errorCode ?: "HTTP_${res.status}", secrets)
             return GatewayCallResult(
                 false,
                 res.status,
@@ -537,13 +542,13 @@ class MagpieCloudGatewayClient(
                     put("server", cleanServer)
                     put("tool", cleanTool)
                     put("contentText", "")
-                    put("error", res.errorCode ?: "HTTP_${res.status}")
+                    put("error", safeErr)
                 }.toString(),
-                errorCode = res.errorCode,
+                errorCode = res.errorCode?.let { MagpieErrorRedactionSupport.redactText(it, secrets) },
             )
         }
         val rpcObj = MagpiePayloadNormalizer.parseMcpRpcEnvelope(json, res.rawText.ifBlank { res.bodyJson }, requestId)
-        return MagpiePayloadNormalizer.normalizeMcpCallResult(cleanServer, cleanTool, rpcObj, res.bodyJson)
+        return MagpiePayloadNormalizer.normalizeMcpCallResult(cleanServer, cleanTool, rpcObj, res.bodyJson, secrets)
     }
 
     fun proxyJson(
@@ -573,32 +578,6 @@ class MagpieCloudGatewayClient(
         )
     }
 
-    private fun runConcurrentCalls(
-        tasks: Map<String, Callable<GatewayCallResult>>,
-        totalTimeoutMs: Long,
-    ): Map<String, GatewayCallResult> {
-        val futures = tasks.mapValues { (_, task) -> fanoutPool.submit(task) }
-        val deadline = System.currentTimeMillis() + totalTimeoutMs
-        val out = LinkedHashMap<String, GatewayCallResult>(tasks.size)
-        for ((name, fut) in futures) {
-            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
-            out[name] = try {
-                if (remaining == 0L && !fut.isDone) {
-                    fut.cancel(true)
-                    GatewayCallResult(false, 504, """{"ok":false,"error":"TIMEOUT"}""", errorCode = "TIMEOUT")
-                } else {
-                    fut.get(remaining, TimeUnit.MILLISECONDS)
-                }
-            } catch (_: Exception) {
-                fut.cancel(true)
-                GatewayCallResult(false, 504, """{"ok":false,"error":"TIMEOUT"}""", errorCode = "TIMEOUT")
-            }
-        }
-        return out
-    }
-
-    private class RequestAbortedException : RuntimeException()
-
     private fun executeRaw(
         validated: ValidatedEndpoint,
         connCfg: ResolvedConnection,
@@ -612,16 +591,14 @@ class MagpieCloudGatewayClient(
         isCancelled: (() -> Boolean)? = null,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): GatewayCallResult {
-        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
-            return MagpiePayloadNormalizer.clientAbortedResult()
-        }
+        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) return abortedCallResult()
+        val secrets = listOf(connCfg.apiKey, connCfg.cfClientSecret)
+        val abortedByHook = AtomicBoolean(false)
         var conn: HttpURLConnection? = null
         var shouldDisconnect = false
-        val abortedByHook = AtomicBoolean(false)
-        var abortHookRegistered = false
         return try {
             val targetUrl = "${validated.baseUrl}${if (upstreamPath.startsWith("/")) upstreamPath else "/$upstreamPath"}"
-            conn = (URI(targetUrl).toURL().openConnection() as HttpURLConnection).apply {
+            val opened = (URI(targetUrl).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 instanceFollowRedirects = false
                 connectTimeout = timeoutMs.coerceAtMost(5_000)
@@ -635,20 +612,20 @@ class MagpieCloudGatewayClient(
                 }
                 for ((k, v) in extraHeaders) setRequestProperty(k, v)
             }
-            abortHookRegistered = true
-            if (!AgentHubHttpCancelSupport.registerAbortableConnection(conn, isCancelled, onAbortableConnection, abortedByHook)) {
+            conn = opened
+            if (!AgentHubHttpCancelSupport.registerAbortableConnection(opened, isCancelled, onAbortableConnection, abortedByHook)) {
                 shouldDisconnect = true
-                return MagpiePayloadNormalizer.clientAbortedResult()
+                return abortedCallResult()
             }
             if (bodyJson != null && method == "POST") {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.outputStream.use { it.write(bodyJson.toByteArray(StandardCharsets.UTF_8)) }
+                opened.doOutput = true
+                opened.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                opened.outputStream.use { it.write(bodyJson.toByteArray(StandardCharsets.UTF_8)) }
             }
-            val code = LoopbackHttpSupport.readResponseCodeSafely(conn)
+            val code = LoopbackHttpSupport.readResponseCodeSafely(opened)
             if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
                 shouldDisconnect = true
-                return MagpiePayloadNormalizer.clientAbortedResult()
+                return abortedCallResult()
             }
             if (code in 300..399) {
                 shouldDisconnect = true
@@ -657,36 +634,44 @@ class MagpieCloudGatewayClient(
                     status = 502,
                     bodyJson = """{"ok":false,"error":"MAGPIE_REDIRECT_BLOCKED","message":"Upstream redirect blocked."}""",
                     errorCode = "MAGPIE_REDIRECT_BLOCKED",
+                    upstreamStatus = code,
                 )
             }
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val stream = if (code in 200..299) opened.inputStream else opened.errorStream
             val rawText = stream?.use { readBoundedUtf8(it, isCancelled = isCancelled, abortedByHook = abortedByHook) }.orEmpty()
-            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
-                shouldDisconnect = true
-                return MagpiePayloadNormalizer.clientAbortedResult()
-            }
             val ok = code in 200..299
             if (ok) {
                 val allowMcpSse = extraHeaders["Accept"]?.contains("text/event-stream", ignoreCase = true) == true
-                MagpiePayloadNormalizer.validateSuccessBody(json, rawText, conn.contentType.orEmpty(), allowMcpSse, allowPlainText)
+                MagpiePayloadNormalizer.validateSuccessBody(json, rawText, opened.contentType.orEmpty(), allowMcpSse, allowPlainText)
                     ?.let { return it }
-                return GatewayCallResult(ok = true, status = code, bodyJson = rawText, rawText = rawText)
+                return GatewayCallResult(ok = true, status = code, bodyJson = rawText, rawText = rawText, upstreamStatus = code)
             }
-            val errCode = MagpieModelProbeSupport.extractErrorCode(json, rawText)
+            val safeRawText = MagpieErrorRedactionSupport.redactText(rawText, secrets)
+            val redactedBody = MagpieErrorRedactionSupport.redactErrorBody(json, rawText, secrets)
+            val errCode = extractErrorCode(redactedBody)?.let { MagpieErrorRedactionSupport.redactText(it, secrets) }
             val heldKey = code == 403 && errCode == "gateway_key_held"
-            val normalizedBody = if (rawText.trim().startsWith("{") || rawText.trim().startsWith("[")) {
-                rawText
+            val trimmedRedacted = redactedBody.trim()
+            val normalizedBody = if (trimmedRedacted.startsWith("{") || trimmedRedacted.startsWith("[")) {
+                redactedBody
             } else {
                 buildJsonObject {
                     put("ok", false)
-                    put("text", rawText.take(2_000))
+                    put("text", safeRawText.take(2_000))
                     put("error", errCode ?: "HTTP_$code")
                 }.toString()
             }
-            GatewayCallResult(ok = false, status = code, bodyJson = normalizedBody, heldKey = heldKey, errorCode = errCode, rawText = rawText)
+            GatewayCallResult(
+                ok = false,
+                status = code,
+                bodyJson = normalizedBody,
+                heldKey = heldKey,
+                errorCode = errCode,
+                rawText = safeRawText,
+                upstreamStatus = code,
+            )
         } catch (_: RequestAbortedException) {
             shouldDisconnect = true
-            MagpiePayloadNormalizer.clientAbortedResult()
+            abortedCallResult()
         } catch (_: PayloadTooLargeException) {
             shouldDisconnect = true
             GatewayCallResult(
@@ -698,14 +683,45 @@ class MagpieCloudGatewayClient(
         } catch (err: Exception) {
             shouldDisconnect = true
             if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
-                return MagpiePayloadNormalizer.clientAbortedResult()
+                return abortedCallResult()
             }
-            MagpieModelProbeSupport.mapNetworkExceptionResult(err, validated.baseUrl)
+            val (errCode, rawMsg) = when (err) {
+                is UnknownHostException -> "UPSTREAM_DNS_ERROR" to "无法解析模型网关域名（${err.message ?: validated.baseUrl}），请检查接口地址是否拼写正确。"
+                is SocketTimeoutException -> "UPSTREAM_TIMEOUT" to "连接模型网关超时，请检查网络或代理设置。"
+                is ConnectException -> "UPSTREAM_CONNECTION_REFUSED" to "无法连接到模型网关（${err.message ?: "连接被拒绝"}），请确认目标服务已启动。"
+                else -> "MAGPIE_GATEWAY_UNREACHABLE" to (err.message ?: "Magpie gateway request failed")
+            }
+            val msg = MagpieErrorRedactionSupport.redactText(rawMsg, secrets)
+            GatewayCallResult(
+                ok = false,
+                status = 502,
+                bodyJson = buildJsonObject {
+                    put("ok", false)
+                    put("error", errCode)
+                    put("message", msg)
+                }.toString(),
+                errorCode = errCode,
+            )
         } finally {
-            if (abortHookRegistered) AgentHubHttpCancelSupport.clearAbortableConnection(onAbortableConnection)
-            // Only disconnect on error/redirect so HttpURLConnection reuses pooled TLS Keep-Alive sockets.
+            AgentHubHttpCancelSupport.clearAbortableConnection(onAbortableConnection)
+            // Only disconnect on error/redirect/cancel so HttpURLConnection reuses pooled TLS Keep-Alive sockets.
             if (shouldDisconnect) runCatching { conn?.disconnect() }
         }
+    }
+
+    private fun abortedCallResult(): GatewayCallResult = GatewayCallResult(
+        ok = false,
+        status = 499,
+        bodyJson = """{"ok":false,"error":"MAGPIE_REQUEST_ABORTED","code":"MAGPIE_REQUEST_ABORTED","message":"Magpie Gateway request cancelled by caller."}""",
+        errorCode = "MAGPIE_REQUEST_ABORTED",
+    )
+
+    private fun extractErrorCode(raw: String): String? {
+        val obj = parseObj(raw) ?: return null
+        val errEl = obj["error"]
+        val nested = errEl.objOrNull()?.get("code").strOrNull()
+        if (!nested.isNullOrBlank()) return nested
+        return obj["code"].strOrNull() ?: errEl.strOrNull()
     }
 
     private fun parseObj(raw: String): JsonObject? = json.parseObjectOrNull(raw)
@@ -721,9 +737,13 @@ class MagpieCloudGatewayClient(
         var total = 0
         val limit = maxBytes + 1
         while (total < limit) {
-            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) throw RequestAbortedException()
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                throw RequestAbortedException()
+            }
             val n = stream.read(buf, 0, minOf(buf.size, limit - total))
-            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) throw RequestAbortedException()
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                throw RequestAbortedException()
+            }
             if (n <= 0) break
             total += n
             if (total > maxBytes) throw PayloadTooLargeException()
@@ -738,23 +758,30 @@ class MagpieCloudGatewayClient(
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
-    private fun invalidEndpointResult(rawUrl: String): GatewayCallResult =
-        MagpieModelProbeSupport.invalidEndpointResult(rawUrl)
+    private fun invalidEndpointResult(rawUrl: String): GatewayCallResult {
+        val notConfigured = rawUrl.isBlank()
+        val code = if (notConfigured) "MAGPIE_NOT_CONFIGURED" else "MAGPIE_INVALID_OR_INSECURE_URL"
+        return GatewayCallResult(
+            ok = false,
+            status = if (notConfigured) 503 else 400,
+            bodyJson = buildJsonObject {
+                put("ok", false)
+                put("error", code)
+                put("code", code)
+                put("message", "Configure a valid HTTPS (or LAN/Tailnet HTTP) Magpie Gateway URL.")
+            }.toString(),
+            errorCode = code,
+        )
+    }
 
     companion object {
         const val DASHBOARD_CACHE_TTL_MS = 8_000L
+        const val DEFAULT_COALESCED_WAIT_TIMEOUT_MS = 7_500L
         private const val MAX_DASHBOARD_CACHE_ENTRIES = 8
         private const val MAX_RESPONSE_BYTES = 512 * 1024
         internal const val DISABLED_PLUGIN_BODY =
             """{"ok":false,"code":"MAGPIE_PLUGIN_DISABLED","error":"MAGPIE_PLUGIN_DISABLED","enabled":false,"message":"Magpie 云网关插件尚未启用，请先在「设置 -> Magpie 网关」开启。"}"""
         private val SAFE_MCP_SERVER_REGEX = Regex("^[A-Za-z0-9_-]{1,48}$")
-        private val TRAILING_MODEL_PATH_REGEX =
-            Regex("/(?:v1(?:/(?:models|chat/completions|responses|messages))?|v1beta(?:/models)?)$", RegexOption.IGNORE_CASE)
-        private val fanoutPool = ThreadPoolExecutor(
-            10, 10, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(),
-        ) { r ->
-            Thread(r, "osmat-magpie-fanout").apply { isDaemon = true }
-        }.apply { allowCoreThreadTimeOut(true) }
 
         internal fun disabledPluginResult(): GatewayCallResult =
             GatewayCallResult(false, 403, DISABLED_PLUGIN_BODY, errorCode = "MAGPIE_PLUGIN_DISABLED")
@@ -762,21 +789,7 @@ class MagpieCloudGatewayClient(
         fun isMaskedApiKeyPlaceholder(rawKey: String, savedMasked: String = ""): Boolean =
             MagpieModelProbeSupport.isMaskedApiKeyPlaceholder(rawKey, savedMasked)
 
-        fun validateEndpoint(rawUrl: String, hasCfAccess: Boolean = false): ValidatedEndpoint? {
-            val trimmed = rawUrl.trim()
-            if (trimmed.isEmpty()) return null
-            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
-            val scheme = uri.scheme?.lowercase() ?: return null
-            if (scheme != "https" && scheme != "http") return null
-            if (!uri.userInfo.isNullOrEmpty()) return null
-            if (uri.port == 3430) return null
-            val host = uri.host?.lowercase() ?: return null
-            val isHttps = scheme == "https"
-            if (hasCfAccess && !isHttps) return null
-            if (!isHttps && !MagpiePayloadNormalizer.isLocalLanOrTailnetHost(host)) return null
-            val portPart = if (uri.port > 0) ":${uri.port}" else ""
-            val cleanPath = (uri.rawPath ?: "").trimEnd('/').replace(TRAILING_MODEL_PATH_REGEX, "").trimEnd('/')
-            return ValidatedEndpoint("$scheme://$host$portPart$cleanPath", isHttps)
-        }
+        fun validateEndpoint(rawUrl: String, hasCfAccess: Boolean = false): ValidatedEndpoint? =
+            MagpieModelProbeSupport.validateEndpoint(rawUrl, hasCfAccess)
     }
 }

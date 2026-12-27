@@ -167,12 +167,12 @@ class AndroidPluginHttpAbortTest {
             val (ok1, body1) = fut1.get(3, TimeUnit.SECONDS)
             val elapsed1 = System.currentTimeMillis() - start1
             assertFalse(ok1)
-            assertTrue("Expected CLIENT_ABORTED in list_tools body, got: $body1", body1.contains("CLIENT_ABORTED"))
+            assertTrue("Expected MAGPIE_REQUEST_ABORTED in list_tools body, got: $body1", body1.contains("MAGPIE_REQUEST_ABORTED"))
             assertTrue("Expected prompt list_tools abort (< 2500ms), took ${elapsed1}ms", elapsed1 < 2_500L)
             assertTrue("Expected abort hook cleared in finally", hookClr1.await(2, TimeUnit.SECONDS))
             assertNull(activeHook1.get())
 
-            // 2. Direct callMcpTool returns HTTP 499 + CLIENT_ABORTED and clears hook
+            // 2. Direct callMcpTool returns HTTP 499 + MAGPIE_REQUEST_ABORTED and clears hook
             val cancelled2 = AtomicBoolean(false)
             val hookReg2 = CountDownLatch(1)
             val hookClr2 = CountDownLatch(1)
@@ -199,8 +199,8 @@ class AndroidPluginHttpAbortTest {
             val elapsed2 = System.currentTimeMillis() - start2
             assertFalse(res2.ok)
             assertEquals(499, res2.status)
-            assertEquals("CLIENT_ABORTED", res2.errorCode)
-            assertTrue("Expected CLIENT_ABORTED in call_tool body, got: ${res2.bodyJson}", res2.bodyJson.contains("CLIENT_ABORTED"))
+            assertEquals("MAGPIE_REQUEST_ABORTED", res2.errorCode)
+            assertTrue("Expected MAGPIE_REQUEST_ABORTED in call_tool body, got: ${res2.bodyJson}", res2.bodyJson.contains("MAGPIE_REQUEST_ABORTED"))
             assertTrue("Expected prompt call_tool abort (< 2500ms), took ${elapsed2}ms", elapsed2 < 2_500L)
             assertTrue("Expected abort hook cleared in finally", hookClr2.await(2, TimeUnit.SECONDS))
             assertNull(activeHook2.get())
@@ -539,6 +539,88 @@ class AndroidPluginHttpAbortTest {
             assertNull("Expected abort hook cleared in finally", activeHook.get())
             assertEquals("Must abort before uploading chunk 2", 1, chunkCount.get())
             assertEquals("Must never call POST /upload/finish after abort", 0, finishCount.get())
+        } finally {
+            alive.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000)
+            pool.shutdownNow()
+            wsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun dovetDeduplicatedDeliverIsolatesCallerCancelFromSharedInFlightRequest() {
+        val textHits = AtomicInteger(0)
+        val firstHitLatch = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val alive = AtomicBoolean(true)
+        val serverThread = Thread {
+            while (alive.get() && !server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    sock.use { s ->
+                        val (target, len) = readHttpRequestHeaders(s.getInputStream())
+                        drainRequestBody(s.getInputStream(), len)
+                        if (target.startsWith("/text")) {
+                            textHits.incrementAndGet()
+                            firstHitLatch.countDown()
+                            releaseResponse.await(5, TimeUnit.SECONDS)
+                            writeJsonResponse(s.getOutputStream(), "200 OK", """{"code":200,"result":{"id":91,"url":"/text/91"}}""")
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val wsDir = Files.createTempDirectory("osmat-dovet-dedup-cancel-").toFile()
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey())
+            val dovetClient = DovetGatewayClient(store, json)
+            dovetClient.saveConfig(
+                enabled = true,
+                serverUrl = "http://127.0.0.1:${server.localPort}",
+                authCode = "test-pass",
+                defaultRoom = "osmat",
+                enableAgentTools = true,
+            )
+
+            val caller1Cancelled = AtomicBoolean(false)
+            val caller1HookSet = AtomicBoolean(false)
+            val fut1 = pool.submit<DovetGatewayClient.CallResult> {
+                dovetClient.deliver(
+                    workspaceRoot = wsDir,
+                    relPath = null,
+                    text = "deduplicated payload",
+                    room = "osmat",
+                    clientMessageId = "dedup-cancel-isolation-1",
+                    isCancelled = { caller1Cancelled.get() },
+                    onAbortableConnection = { hook -> if (hook != null) caller1HookSet.set(true) },
+                )
+            }
+            assertTrue("Expected shared /text request to reach server", firstHitLatch.await(3, TimeUnit.SECONDS))
+
+            // Second caller joins the same in-flight deduplicated key while caller 1 attempts to cancel
+            val fut2 = pool.submit<DovetGatewayClient.CallResult> {
+                dovetClient.deliver(
+                    workspaceRoot = wsDir,
+                    relPath = null,
+                    text = "deduplicated payload",
+                    room = "osmat",
+                    clientMessageId = "dedup-cancel-isolation-1",
+                )
+            }
+            caller1Cancelled.set(true)
+            releaseResponse.countDown()
+
+            val res1 = fut1.get(3, TimeUnit.SECONDS)
+            val res2 = fut2.get(3, TimeUnit.SECONDS)
+            assertFalse("Shared deduplicated send must not bind caller 1 abort hook", caller1HookSet.get())
+            assertTrue("Caller 2 must succeed without being aborted by caller 1: ${res2.bodyJson}", res2.ok)
+            assertEquals(200, res2.status)
+            assertTrue("Caller 1 receives shared committed result: ${res1.bodyJson}", res1.ok)
+            assertEquals("Only one upstream /text POST should be sent for deduplicated key", 1, textHits.get())
         } finally {
             alive.set(false)
             runCatching { server.close() }

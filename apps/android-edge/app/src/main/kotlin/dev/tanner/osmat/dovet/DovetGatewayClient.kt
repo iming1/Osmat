@@ -13,6 +13,7 @@ import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
@@ -327,7 +328,7 @@ class DovetGatewayClient(
         val rawItems = resultObj?.get("items").arrOrNull() ?: JsonArray(emptyList())
         val hasMore = resultObj?.get("hasMore").boolOrNull() ?: false
         val total = resultObj?.get("total").intOrNull() ?: rawItems.size
-        val enriched = DovetHttpTransport.enrichMessageItems(rawItems, targetRoom, base)
+        val enriched = DovetHttpTransport.enrichInboxItems(rawItems, targetRoom, base)
         val roomsEl = if (includeRooms) {
             if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) return abortedResult()
             val r = httpRequest(
@@ -498,12 +499,7 @@ class DovetGatewayClient(
         val committedTextMsgId = textMsgId
         val committedTextUrl = textUrl
         if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
-            val abortedBody = if (committedTextMsgId != null) {
-                DovetSendDeduplicator.attachPartialTextReceipt(json, DovetHttpTransport.abortedErrorBody(), committedTextMsgId, committedTextUrl)
-            } else {
-                DovetHttpTransport.abortedErrorBody()
-            }
-            return CallResult(false, 499, abortedBody)
+            return CallResult(false, 499, DovetHttpTransport.abortedDeliverBody(json, committedTextMsgId, committedTextUrl))
         }
         val safeName = DovetGuards.sanitizeFileName(file.name)
         val fileKeyId = normClientMsgId?.let { if (cleanText.isNotEmpty()) DovetSendDeduplicator.derivePartClientMessageId(it, ":file") else it }
@@ -521,7 +517,7 @@ class DovetGatewayClient(
                 file.inputStream().use { input ->
                     while (true) {
                         if (AgentHubHttpCancelSupport.isRequestCancelled(fileCancel)) {
-                            return@uploadChunkedStream 499 to DovetHttpTransport.abortedErrorBody()
+                            return@uploadChunkedStream 499 to DovetHttpTransport.errorBody("DOVET_ABORTED", "上传 Dovet 文件已取消 (DOVET_ABORTED)")
                         }
                         val read = input.read(buf)
                         if (read <= 0) break
@@ -614,6 +610,9 @@ class DovetGatewayClient(
         }
         if (!dl.ok) {
             runCatching { tmp.delete() }
+            if (dl.status == 499 || dl.errorMessage == "DOVET_ABORTED") {
+                return errorResult(499, "DOVET_ABORTED", "从 Dovet 下载文件已取消。")
+            }
             if (dl.status == 413) return errorResult(413, "DOVET_FILE_TOO_LARGE", "下载文件超过 256 MB 限制。")
             return mapUpstreamError(DovetHttpTransport.RawHttpResp(false, dl.status, "", dl.errorMessage), "从 Dovet 下载文件失败")
         }
@@ -621,7 +620,20 @@ class DovetGatewayClient(
             return errorResult(403, "DOVET_SYMLINK_ESCAPE", "目标路径为符号链接，已拒绝覆盖写入。")
         }
         val relSaved = destFile.relativeTo(rootCanon).path.replace('\\', '/')
-        val payload = DovetHttpTransport.buildPullSuccessPayload(targetRoom, messageId, safeName, relSaved, dl, wantPreview)
+        val textPreview = if (wantPreview > 0 && dl.previewBytes.isNotEmpty()) {
+            String(dl.previewBytes, StandardCharsets.UTF_8)
+        } else {
+            null
+        }
+        val payload = DovetHttpTransport.buildPullSuccessPayload(
+            targetRoom = targetRoom,
+            messageId = messageId,
+            safeName = safeName,
+            relSaved = relSaved,
+            bytesWritten = dl.bytesWritten,
+            textPreview = textPreview,
+            maxPreviewBytes = MAX_TEXT_PREVIEW_BYTES,
+        )
         return CallResult(true, 200, payload)
     }
 
@@ -724,16 +736,10 @@ class DovetGatewayClient(
         bodyBytes: ByteArray? = null,
         isCancelled: (() -> Boolean)? = null,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): DovetHttpTransport.RawHttpResp = DovetHttpTransport.requestText(
-        method,
-        urlStr,
-        headers,
-        bodyBytes,
-        isCancelled,
-        onAbortableConnection,
-    )
+    ): DovetHttpTransport.RawHttpResp =
+        DovetHttpTransport.requestText(method, urlStr, headers, bodyBytes, isCancelled, onAbortableConnection)
 
-    private fun abortedResult(): CallResult = CallResult(false, 499, DovetHttpTransport.abortedErrorBody())
+    private fun abortedResult(): CallResult = errorResult(499, "DOVET_ABORTED", "Dovet 请求已取消。")
 
     private fun buildHeaders(
         authCode: String,

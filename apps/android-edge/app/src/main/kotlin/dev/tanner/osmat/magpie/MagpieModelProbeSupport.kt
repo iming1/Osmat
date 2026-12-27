@@ -20,14 +20,6 @@ import java.net.URI
  * Author: Tanner
  */
 internal object MagpieModelProbeSupport {
-    private val URL_QUERY_SECRET_REGEX =
-        Regex("""([?&](?:auth|token|osmat_token|api_key|key|password|secret)=)[^&\s)'"]+""", RegexOption.IGNORE_CASE)
-    private val URL_USERINFO_SECRET_REGEX =
-        Regex("""(https?://|wss?://)[^@\s/]+@""", RegexOption.IGNORE_CASE)
-    private val BEARER_TOKEN_REGEX =
-        Regex("""\b(Bearer[ \t]+)[^\s'",;)}\]]+""", RegexOption.IGNORE_CASE)
-    private val CF_ACCESS_SECRET_HEADER_REGEX =
-        Regex("""(CF-Access-Client-Secret["']?\s*[:=]\s*["']?)[^\s,;'"}\]]+""", RegexOption.IGNORE_CASE)
     private val MODELS_PREFIX_REGEX = Regex("^models/", RegexOption.IGNORE_CASE)
 
     data class ModelProbeSpec(
@@ -148,20 +140,8 @@ internal object MagpieModelProbeSupport {
             !lower.startsWith("tts-")
     }
 
-    private fun redactSecrets(raw: String, vararg secrets: String): String {
-        var redacted = raw
-            .replace(URL_QUERY_SECRET_REGEX, "$1***")
-            .replace(URL_USERINFO_SECRET_REGEX, "$1***@")
-            .replace(BEARER_TOKEN_REGEX, "$1***")
-            .replace(CF_ACCESS_SECRET_HEADER_REGEX, "$1***")
-        for (secret in secrets) {
-            val trimmed = secret.trim()
-            if (trimmed.length >= 6) {
-                redacted = redacted.replace(trimmed, "***")
-            }
-        }
-        return redacted
-    }
+    private fun redactSecrets(raw: String, vararg secrets: String): String =
+        MagpieErrorRedactionSupport.redactText(raw, *secrets)
 
     fun formatModelProbeFailure(
         json: Json,
@@ -207,6 +187,40 @@ internal object MagpieModelProbeSupport {
         return redactSecrets(extracted, secretToRedact, cfClientSecretToRedact).take(180)
     }
 
+    private val TRAILING_MODEL_PATH_REGEX =
+        Regex("/(?:v1(?:/(?:models|chat/completions|responses|messages))?|v1beta(?:/models)?)$", RegexOption.IGNORE_CASE)
+
+    fun validateEndpoint(rawUrl: String, hasCfAccess: Boolean = false): MagpieCloudGatewayClient.ValidatedEndpoint? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+        if (uri.port == 3430) return null
+        val host = uri.host?.lowercase() ?: return null
+        val isHttps = scheme == "https"
+        if (hasCfAccess && !isHttps) return null
+        if (!isHttps && !isLocalLanOrTailnetHost(host)) return null
+        val portPart = if (uri.port > 0) ":${uri.port}" else ""
+        val cleanPath = (uri.rawPath ?: "").trimEnd('/').replace(TRAILING_MODEL_PATH_REGEX, "").trimEnd('/')
+        return MagpieCloudGatewayClient.ValidatedEndpoint("$scheme://$host$portPart$cleanPath", isHttps)
+    }
+
+    private fun isLocalLanOrTailnetHost(host: String): Boolean {
+        val h = host.trim('[', ']').lowercase()
+        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.endsWith(".ts.net") || h.endsWith(".local")) {
+            return true
+        }
+        val parts = h.split('.')
+        if (parts.size != 4) return false
+        val nums = parts.map { it.toIntOrNull() ?: return false }
+        if (nums.any { it < 0 || it > 255 }) return false
+        val a = nums[0]
+        val b = nums[1]
+        return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
+    }
+
     fun describeInvalidEndpoint(rawUrl: String): String {
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull()
         if (uri?.port == 3430) return "禁止连接 Magpie :3430 控制面端口，请填写推理网关地址。"
@@ -214,48 +228,5 @@ internal object MagpieModelProbeSupport {
             return "公网模型接口必须使用 https://（仅本机、局域网或 Tailnet 允许 http://）。"
         }
         return "模型接口地址格式无效，请输入完整的 https:// 接口地址。"
-    }
-
-    fun extractErrorCode(json: Json, raw: String): String? {
-        val obj = json.parseObjectOrNull(raw) ?: return null
-        val errEl = obj["error"]
-        val nested = errEl.objOrNull()?.get("code").strOrNull()
-        if (!nested.isNullOrBlank()) return nested
-        return obj["code"].strOrNull() ?: errEl.strOrNull()
-    }
-
-    fun invalidEndpointResult(rawUrl: String): MagpieCloudGatewayClient.GatewayCallResult {
-        val notConfigured = rawUrl.isBlank()
-        val code = if (notConfigured) "MAGPIE_NOT_CONFIGURED" else "MAGPIE_INVALID_OR_INSECURE_URL"
-        return MagpieCloudGatewayClient.GatewayCallResult(
-            ok = false,
-            status = if (notConfigured) 503 else 400,
-            bodyJson = buildJsonObject {
-                put("ok", false)
-                put("error", code)
-                put("code", code)
-                put("message", "Configure a valid HTTPS (or LAN/Tailnet HTTP) Magpie Gateway URL.")
-            }.toString(),
-            errorCode = code,
-        )
-    }
-
-    fun mapNetworkExceptionResult(err: Exception, baseUrl: String): MagpieCloudGatewayClient.GatewayCallResult {
-        val (errCode, msg) = when (err) {
-            is java.net.UnknownHostException -> "UPSTREAM_DNS_ERROR" to "无法解析模型网关域名（${err.message ?: baseUrl}），请检查接口地址是否拼写正确。"
-            is java.net.SocketTimeoutException -> "UPSTREAM_TIMEOUT" to "连接模型网关超时，请检查网络或代理设置。"
-            is java.net.ConnectException -> "UPSTREAM_CONNECTION_REFUSED" to "无法连接到模型网关（${err.message ?: "连接被拒绝"}），请确认目标服务已启动。"
-            else -> "MAGPIE_GATEWAY_UNREACHABLE" to (err.message ?: "Magpie gateway request failed")
-        }
-        return MagpieCloudGatewayClient.GatewayCallResult(
-            ok = false,
-            status = 502,
-            bodyJson = buildJsonObject {
-                put("ok", false)
-                put("error", errCode)
-                put("message", msg)
-            }.toString(),
-            errorCode = errCode,
-        )
     }
 }
