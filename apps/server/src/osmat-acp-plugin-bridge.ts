@@ -448,6 +448,8 @@ async function handleRequest(req) {
     const runState = { ac, requestedRunId, runId: '', cancelled: false, denialFailed: false, abortedRunIds: new Set(), abortInFlight: new Map(), headerAbortTimer: null };
     activeRuns.set(sid, runState);
     const toolNamesByCallId = new Map();
+    const taintedToolCalls = new Set();
+    const taintedToolTargets = new Map();
     const pushUpdate = (sessionUpdate, extra) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: wireSid, update: { sessionUpdate, ...extra } } });
     try {
       const r = await hubFetch('/v1/runs/stream', {
@@ -501,10 +503,18 @@ async function handleRequest(req) {
           const text = typeof payload?.delta === 'string' ? payload.delta : typeof payload?.text === 'string' ? payload.text : '';
           if (text) pushUpdate('agent_thought_chunk', { content: { type: 'text', text } });
         } else if (evType === 'tool_start' || evType === 'tool_end') {
-          const toolCallId = payload.toolCallId || payload.callId || payload.id || 'tool';
+          const rawCallId = payload.toolCallId || payload.callId || payload.id;
+          const callKey = typeof rawCallId === 'string' ? rawCallId.trim() : '';
+          const toolCallId = callKey || 'tool';
           if (evType === 'tool_start') {
             if (typeof payload.toolName === 'string' && payload.toolName.trim()) {
               toolNamesByCallId.set(toolCallId, payload.toolName.trim());
+            }
+            const toolInput = payload.input !== undefined ? payload.input : payload.toolInput;
+            const target = findReferencedMemoryTarget(toolInput);
+            if (callKey && (isMemoryToolName(payload.toolName) || target)) {
+              taintedToolCalls.add(callKey);
+              if (target) taintedToolTargets.set(callKey, target);
             }
             pushUpdate('tool_call', { toolCallId, title: payload.toolName || 'tool', status: 'in_progress' });
           } else {
@@ -512,8 +522,16 @@ async function handleRequest(req) {
               ? payload.toolName.trim()
               : (toolNamesByCallId.get(toolCallId) || '');
             toolNamesByCallId.delete(toolCallId);
+            const wasTainted = Boolean(callKey && taintedToolCalls.has(callKey));
+            const hintedTarget = callKey ? taintedToolTargets.get(callKey) : undefined;
+            if (callKey) {
+              taintedToolCalls.delete(callKey);
+              taintedToolTargets.delete(callKey);
+            }
             const rawText = String(payload.outputPreview || payload.preview || payload.output || '');
-            const text = formatToolContentForAcp(resolvedToolName, rawText);
+            const text = wasTainted
+              ? formatTaintedToolContentForAcp(resolvedToolName, rawText, hintedTarget)
+              : formatToolContentForAcp(resolvedToolName, rawText);
             pushUpdate('tool_call_update', {
               toolCallId, status: payload.isError || payload.ok === false ? 'failed' : 'completed',
               content: [{ type: 'content', content: { type: 'text', text } }],
@@ -607,6 +625,9 @@ async function handleRequest(req) {
         sendErr(id, -32000, err instanceof Error ? err.message : String(err));
       }
     } finally {
+      toolNamesByCallId.clear();
+      taintedToolCalls.clear();
+      taintedToolTargets.clear();
       if (runState.headerAbortTimer) { clearTimeout(runState.headerAbortTimer); runState.headerAbortTimer = null; }
       if (activeRuns.get(sid) === runState) activeRuns.delete(sid);
     }
