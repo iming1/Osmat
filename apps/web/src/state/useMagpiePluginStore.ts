@@ -5,6 +5,8 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../i18n/registerMagpieMessages';
+import { useI18n } from '../i18n/messages';
 import type {
   MagpieDashboardSnapshot,
   MagpieMcpCallResult,
@@ -97,6 +99,9 @@ export function useMagpiePluginStore(params: {
   onToolsChanged?: () => void;
 }): MagpiePluginStore {
   const { connectionMode, primaryBaseUrl, onToast, onToolsChanged } = params;
+  const { m } = useI18n();
+  const saveFailedFallbackRef = useRef(m.mpSaveFailedFallback);
+  saveFailedFallbackRef.current = m.mpSaveFailedFallback;
   const [config, setConfig] = useState<PublicMagpiePluginConfig>(DEFAULT_MAGPIE_PUBLIC_CONFIG);
   const [configLoaded, setConfigLoaded] = useState<boolean>(() => connectionMode === 'platform-gateway');
   const [statusline, setStatusline] = useState<MagpieStatuslinePayload | null>(null);
@@ -298,14 +303,16 @@ export function useMagpiePluginStore(params: {
     abortPendingConfigLoad();
     try {
       const prevConfig = configRef.current;
-      const updated = await updateMagpiePluginConfig(patch);
+      const outcome = await updateMagpiePluginConfig(patch);
       if (seq !== saveSeqRef.current) {
         return false;
       }
-      if (!updated) {
-        onToastRef.current('保存 Magpie 插件配置失败');
+      if (!outcome.ok || !outcome.config) {
+        const detail = outcome.message?.trim() || outcome.error?.trim();
+        onToastRef.current(detail || saveFailedFallbackRef.current);
         return false;
       }
+      const updated = outcome.config;
       abortPendingConfigLoad();
       configRef.current = updated;
       setConfig(updated);

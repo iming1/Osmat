@@ -257,6 +257,52 @@ pub fn allow_host_set_foreground(host_pid: Option<u32>) -> bool {
     unsafe { AllowSetForegroundWindow(target_pid).is_ok() }
 }
 
+pub fn select_cloaked_pump_show_cmd(
+    cloak_verified: bool,
+    expected_gen: u64,
+    current_gen: u64,
+) -> Option<SHOW_WINDOW_CMD> {
+    if cloak_verified && expected_gen > 0 && current_gen == expected_gen {
+        Some(SW_SHOWNA)
+    } else {
+        None
+    }
+}
+
+/// Marks a verified cloaked HWND as `WS_VISIBLE` with `SW_SHOWNA` without activating focus
+/// or clearing `DWMWA_CLOAK`, allowing WebView2 to pump `requestAnimationFrame` while hidden.
+pub fn show_cloaked_hwnd_no_activate(
+    hwnd: HWND,
+    cloak_verified: bool,
+    expected_gen: u64,
+    current_gen: u64,
+) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let Some(cmd) = select_cloaked_pump_show_cmd(cloak_verified, expected_gen, current_gen) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(hwnd, cmd);
+    }
+    true
+}
+
+pub fn show_cloaked_hwnd_no_activate_raw(
+    hwnd_raw: usize,
+    cloak_verified: bool,
+    expected_gen: u64,
+    current_gen: u64,
+) -> bool {
+    show_cloaked_hwnd_no_activate(
+        HWND(hwnd_raw as *mut c_void),
+        cloak_verified,
+        expected_gen,
+        current_gen,
+    )
+}
+
 pub fn select_show_window_cmd(
     is_iconic: bool,
     is_zoomed: bool,
@@ -550,6 +596,25 @@ mod tests {
         assert_eq!(select_show_window_cmd(false, true, false), Some(SW_SHOWNA));
         assert_eq!(select_show_window_cmd(true, false, false), None);
         assert_eq!(select_show_window_cmd(true, true, false), None);
+    }
+
+    #[test]
+    fn select_cloaked_pump_show_cmd_requires_verified_cloak_and_matching_generation() {
+        assert_eq!(select_cloaked_pump_show_cmd(true, 1, 1), Some(SW_SHOWNA));
+        assert_eq!(select_cloaked_pump_show_cmd(true, 42, 42), Some(SW_SHOWNA));
+
+        // Uncloaked windows must never be shown early before first-frame reveal.
+        assert_eq!(select_cloaked_pump_show_cmd(false, 1, 1), None);
+        // Zero or mismatched generations must be rejected.
+        assert_eq!(select_cloaked_pump_show_cmd(true, 0, 0), None);
+        assert_eq!(select_cloaked_pump_show_cmd(true, 1, 2), None);
+        assert_eq!(select_cloaked_pump_show_cmd(true, 2, 1), None);
+
+        // Raw helper short-circuits before Win32 ShowWindow when gating or HWND is invalid.
+        assert!(!show_cloaked_hwnd_no_activate_raw(0, true, 1, 1));
+        assert!(!show_cloaked_hwnd_no_activate_raw(0x1234, false, 1, 1));
+        assert!(!show_cloaked_hwnd_no_activate_raw(0x1234, true, 1, 2));
+        assert!(!show_cloaked_hwnd_no_activate_raw(0x1234, true, 0, 0));
     }
 
     #[test]

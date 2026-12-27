@@ -166,7 +166,8 @@ export function useRemoteInterventionFocusHandoff(
   useInterventionFocusHandoff({
     activeKeys,
     getContainer: () => interventionsRef.current,
-    getFallbackTarget: () => composerDockRef.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
+    getFallbackTarget: () =>
+      composerDockRef.current?.querySelector<HTMLElement>('textarea, .remote-composer-folded') ?? null,
   });
   return { composerDockRef, interventionsRef };
 }

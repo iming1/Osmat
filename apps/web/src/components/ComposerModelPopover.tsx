@@ -9,6 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import type { ModelStrengthProfile } from '@osmat/protocol';
 import { getModelProviderPreset } from '../constants/modelProviderPresets';
 import { useI18n } from '../i18n/messages';
+import { applyPostBootstrapModelSelection } from '../state/composerPreferences';
 import type { ModelProviderProfile } from '../state/modelProviderProfiles';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
@@ -471,13 +472,7 @@ export function ComposerModelList({
       });
       if (!saved) return;
       const result = await storeRef.current.refreshBootstrap();
-      if (
-        target.defaultModelId
-        && result?.ok === true
-        && result.models.some((item) => item.id === target.defaultModelId)
-      ) {
-        storeRef.current.setSelectedModelId(target.defaultModelId);
-      }
+      applyPostBootstrapModelSelection(result, target.defaultModelId, storeRef.current.setSelectedModelId);
     } catch {
       // Preserve current state; store layer handles error surfacing.
     } finally {
