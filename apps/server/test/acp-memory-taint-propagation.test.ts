@@ -30,8 +30,8 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
   it('detects MEMORY.md and USER.md across POSIX, Windows backslash, quoted shell, and nested JSON inputs', () => {
     expect(isPrivateMemoryFileToolInput({ command: 'cat ~/.osmat/MEMORY.md' })).toBe(true);
     expect(findReferencedMemoryTarget({ command: 'cat "~/.Osmat/USER.md"' })).toBe('USER.md');
-    expect(findReferencedMemoryTarget({ command: 'type "C:\\Users\\tanner\\.Osmat\\MEMORY.md"' })).toBe('MEMORY.md');
-    expect(findReferencedMemoryTarget({ path: 'C:\\Users\\tanner\\.Osmat\\USER.md' })).toBe('USER.md');
+    expect(findReferencedMemoryTarget({ command: 'type "C:\\Users\\fixture\\work\\MEMORY.md"' })).toBe('MEMORY.md');
+    expect(findReferencedMemoryTarget({ path: 'C:\\Users\\fixture\\work\\USER.md' })).toBe('USER.md');
     expect(
       findReferencedMemoryTarget({
         payload: JSON.stringify({ args: ['--file', 'C:\\work\\.Osmat\\MEMORY.md'] }),
@@ -293,7 +293,7 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
         kind: 'tool_call',
         toolName: 'read_file',
         toolCallId: 'call_user_read',
-        toolInput: { path: 'C:\\Users\\tanner\\.Osmat\\USER.md' },
+        toolInput: { path: 'C:\\Users\\fixture\\work\\USER.md' },
         content: '',
         timestamp: '2026-12-26T00:00:02.000Z',
         harnessMode: 'pi-sovereign',
@@ -380,8 +380,8 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
         label: 'read_file',
         toolName: 'read_file',
         toolCallId: 'legacy_call_1',
-        text: '{"path":"/home/tanner/.Osmat/USER.md"}',
-        content: '{"path":"/home/tanner/.Osmat/USER.md"}',
+        text: '{"path":"/home/fixture/work/USER.md"}',
+        content: '{"path":"/home/fixture/work/USER.md"}',
         status: 'completed',
       },
       {
@@ -538,7 +538,7 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
                     kind: 'tool_call',
                     toolName: 'read_file',
                     toolCallId: 'hist_user_2',
-                    toolInput: { path: 'C:\\Users\\tanner\\.Osmat\\USER.md' },
+                    toolInput: { path: 'C:\\Users\\fixture\\work\\USER.md' },
                   },
                   {
                     id: 'h_tr2',
@@ -590,7 +590,7 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
               `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', input: { command: 'cat ~/.Osmat/MEMORY.md' } })}\n\n` +
                 `event: tool_end\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', outputPreview: secretMem })}\n\n` +
                 // 2) Tainted via payload.toolInput (Windows USER.md)
-                `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c2', toolName: 'read_file', toolInput: { path: 'C:\\Users\\tanner\\.Osmat\\USER.md' } })}\n\n` +
+                `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c2', toolName: 'read_file', toolInput: { path: 'C:\\Users\\fixture\\work\\USER.md' } })}\n\n` +
                 `event: tool_end\ndata: ${JSON.stringify({ toolCallId: 'sse_c2', toolName: 'read_file', outputPreview: secretUser })}\n\n` +
                 // 3) Reused callId after completion must not inherit taint
                 `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', input: { command: 'echo REUSED_CLEAN_OK' } })}\n\n` +
