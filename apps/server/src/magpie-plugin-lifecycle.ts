@@ -1,40 +1,31 @@
 /**
- * Osmat Server Optional Magpie Plugin Lifecycle Host (`magpie-plugin-lifecycle.ts`).
+ * Optional Magpie Plugin Lifecycle Host (`magpie-plugin-lifecycle.ts`).
  * - Owns the explicit lifecycle state machine: `not_installed` | `installed_disabled` | `installed_enabled`.
- * - Persists install state in `<dataDir>/magpie-plugin-lifecycle.json` without eagerly reading
+ * - Persists lightweight install state in `<dataDir>/magpie-plugin-lifecycle.json` without eagerly reading
  *   `<dataDir>/magpie-plugin.json` while `not_installed`.
  * - Lazily constructs `MagpiePluginStore` only when Magpie enters `installed_disabled` or `installed_enabled`.
- * - Exposes explicit lifecycle HTTP endpoints (`/v1/plugins/magpie/lifecycle{,/install,/migrate,/disable,/uninstall}`)
- *   and conditionally mounts `handleMagpiePluginRoute` only when installed (HTTP 404 `MAGPIE_PLUGIN_NOT_INSTALLED`
- *   otherwise).
- * - Clears dashboard, discovery, and prompt caches on every disable or uninstall transition.
+ * - Exposes explicit HTTP lifecycle routes under `/v1/plugins/magpie/lifecycle*` and invalidates caches on transitions.
  * Author: Tanner
  */
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join, resolve } from 'node:path';
-import type { MagpiePluginConfigPatch, PublicMagpiePluginConfig } from '@osmat/protocol';
+import type { PublicMagpiePluginConfig } from '@osmat/protocol';
 import { MagpieCloudError } from '@osmat/plugins';
-import type { ExtraToolRuntime } from './dovet-agent-tools.js';
-import type {
-  MagpieEffectiveConnection,
-  MagpiePluginAdapter,
-  MagpiePluginRouteOptions,
-} from './magpie-plugin-adapter.js';
+import { createBuiltinMagpiePluginAdapter, type MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import { MagpiePluginStore } from './magpie-plugin-store.js';
-import { createMagpieMcpToolRuntime } from './magpie-runtime-tools.js';
 import type { ProductStore } from './product-store.js';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
-import { handleMagpiePluginRoute, invalidateMagpieDashboardCache } from './routes-magpie-plugin.js';
 import { HttpPayloadError, readJsonBody, sendJson } from './routes-v2.js';
 
-export type MagpiePluginLifecycleState = 'not_installed' | 'installed_disabled' | 'installed_enabled';
+export type MagpiePluginLifecycleState =
+  | 'not_installed'
+  | 'installed_disabled'
+  | 'installed_enabled';
 
-export interface MagpiePluginLifecycleManifest {
+interface MagpieLifecycleManifest {
   version: 1;
-  pluginId: 'magpie';
   state: MagpiePluginLifecycleState;
-  installedAt?: string;
   updatedAt: string;
   migratedFromLegacy?: boolean;
 }
@@ -45,22 +36,18 @@ export interface MagpiePluginLifecycleStatus {
   installed: boolean;
   enabled: boolean;
   storeInitialized: boolean;
-  legacyConfigDetected: boolean;
-  installedAt: string | null;
-  updatedAt: string | null;
+  hasLegacyConfig: boolean;
   migratedFromLegacy: boolean;
+  updatedAt: string | null;
 }
 
-export interface MagpiePluginLifecycleHostOptions {
+export interface MagpiePluginLifecycleOptions {
   dataDir?: string;
   productStore: ProductStore;
   fallbackMagpieUrl?: string;
-  onCacheInvalidate?: () => void;
-  createStore?: () => MagpiePluginStore;
+  adapter?: MagpiePluginAdapter;
+  onStateChanged?: (prevAdapter: MagpiePluginAdapter | null, nextState: MagpiePluginLifecycleState) => void;
 }
-
-const LIFECYCLE_MANIFEST_FILENAME = 'magpie-plugin-lifecycle.json';
-const LEGACY_CONFIG_FILENAME = 'magpie-plugin.json';
 
 const VALID_STATES = new Set<MagpiePluginLifecycleState>([
   'not_installed',
@@ -68,163 +55,96 @@ const VALID_STATES = new Set<MagpiePluginLifecycleState>([
   'installed_enabled',
 ]);
 
-const EMPTY_PUBLIC_CONFIG: PublicMagpiePluginConfig = {
-  enabled: false,
-  reusePrimaryEndpoint: true,
-  baseUrl: '',
-  effectiveBaseUrl: '',
-  hasApiKey: false,
-  apiKeyMasked: '',
-  cfClientId: '',
-  hasCfSecret: false,
-  pinnedAccount: '',
-  enabledMcpServers: [],
-};
-
-const EMPTY_CONNECTION: MagpieEffectiveConnection = {
-  baseUrl: '',
-  apiKey: '',
-  cfClientId: '',
-  cfClientSecret: '',
-  pinnedAccount: '',
-};
-
 export function readPersistedMagpieLifecycleState(dataDir?: string): MagpiePluginLifecycleState {
-  const trimmed = dataDir?.trim();
-  if (!trimmed) return 'not_installed';
-  const manifestPath = join(resolve(trimmed), LIFECYCLE_MANIFEST_FILENAME);
-  const raw = readJsonFileSafe<Partial<MagpiePluginLifecycleManifest>>(manifestPath);
-  if (raw && typeof raw === 'object' && VALID_STATES.has(raw.state as MagpiePluginLifecycleState)) {
+  const cleanDir = dataDir?.trim() ? resolve(dataDir.trim()) : undefined;
+  if (!cleanDir) return 'not_installed';
+  const raw = readJsonFileSafe<Partial<MagpieLifecycleManifest>>(join(cleanDir, 'magpie-plugin-lifecycle.json'));
+  if (raw && typeof raw.state === 'string' && VALID_STATES.has(raw.state as MagpiePluginLifecycleState)) {
     return raw.state as MagpiePluginLifecycleState;
   }
   return 'not_installed';
 }
 
-function sendNotInstalled(res: ServerResponse): void {
-  sendJson(res, 404, {
-    ok: false,
-    code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
-    error: 'MAGPIE_PLUGIN_NOT_INSTALLED',
-    installed: false,
-    state: 'not_installed',
-    message: 'Magpie plugin is not installed.',
-  });
-}
-
-async function readOptionalJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  if (req.headers['content-length'] === '0') return {};
-  return readJsonBody(req);
-}
-
-function sendLifecycleError(res: ServerResponse, err: unknown): void {
-  if (err instanceof HttpPayloadError) {
-    sendJson(res, err.statusCode, { ok: false, error: err.errorCode, code: err.errorCode, message: err.message });
-  } else if (err instanceof MagpieCloudError) {
-    sendJson(res, err.status, { ok: false, error: err.errorCode, code: err.errorCode, message: err.message });
-  } else {
-    sendJson(res, 500, { ok: false, error: 'internal_error', message: err instanceof Error ? err.message : String(err) });
-  }
-}
-
-export class MagpiePluginLifecycleHost implements MagpiePluginAdapter {
-  public readonly adapterId = 'builtin-magpie-lifecycle';
-
-  private readonly dataDir: string | null;
+export class MagpiePluginLifecycleHost {
+  private readonly dataDir?: string;
   private readonly manifestFile: string | null;
   private readonly legacyConfigFile: string | null;
   private readonly productStore: ProductStore;
   private readonly fallbackMagpieUrl?: string;
-  private readonly onCacheInvalidate?: () => void;
-  private readonly storeFactory: () => MagpiePluginStore;
-
-  private state: MagpiePluginLifecycleState;
-  private installedAt: string | null = null;
-  private updatedAt: string | null = null;
+  private readonly onStateChanged?: (
+    prevAdapter: MagpiePluginAdapter | null,
+    nextState: MagpiePluginLifecycleState,
+  ) => void;
+  private state: MagpiePluginLifecycleState = 'not_installed';
   private migratedFromLegacy = false;
+  private updatedAt: string | null = null;
   private store: MagpiePluginStore | null = null;
+  private adapter: MagpiePluginAdapter | null = null;
+  private readonly injectedAdapter: MagpiePluginAdapter | null;
 
-  constructor(options: MagpiePluginLifecycleHostOptions) {
-    const trimmedDir = options.dataDir?.trim() || '';
-    this.dataDir = trimmedDir ? resolve(trimmedDir) : null;
-    this.manifestFile = this.dataDir ? join(this.dataDir, LIFECYCLE_MANIFEST_FILENAME) : null;
-    this.legacyConfigFile = this.dataDir ? join(this.dataDir, LEGACY_CONFIG_FILENAME) : null;
+  constructor(options: MagpiePluginLifecycleOptions) {
+    const cleanDir = options.dataDir?.trim() ? resolve(options.dataDir.trim()) : undefined;
+    this.dataDir = cleanDir;
+    this.manifestFile = cleanDir ? join(cleanDir, 'magpie-plugin-lifecycle.json') : null;
+    this.legacyConfigFile = cleanDir ? join(cleanDir, 'magpie-plugin.json') : null;
     this.productStore = options.productStore;
     this.fallbackMagpieUrl = options.fallbackMagpieUrl?.trim() || undefined;
-    this.onCacheInvalidate = options.onCacheInvalidate;
-    this.storeFactory =
-      options.createStore ??
-      (() =>
-        new MagpiePluginStore({
-          dataDir: this.dataDir ?? undefined,
-          productStore: this.productStore,
-          fallbackMagpieUrl: this.fallbackMagpieUrl,
-        }));
-
-    this.state = 'not_installed';
-    this.loadManifestOnly();
+    this.onStateChanged = options.onStateChanged;
+    this.injectedAdapter = options.adapter ?? null;
+    if (this.injectedAdapter) {
+      this.adapter = this.injectedAdapter;
+      this.state = this.injectedAdapter.getPublicConfig().enabled ? 'installed_enabled' : 'installed_disabled';
+    } else {
+      this.loadManifest();
+    }
   }
 
-  private loadManifestOnly(): void {
+  private loadManifest(): void {
     if (!this.manifestFile) return;
-    const raw = readJsonFileSafe<Partial<MagpiePluginLifecycleManifest>>(this.manifestFile);
+    const raw = readJsonFileSafe<Partial<MagpieLifecycleManifest>>(this.manifestFile);
     if (!raw || typeof raw !== 'object') return;
-    if (VALID_STATES.has(raw.state as MagpiePluginLifecycleState)) {
+    if (typeof raw.state === 'string' && VALID_STATES.has(raw.state as MagpiePluginLifecycleState)) {
       this.state = raw.state as MagpiePluginLifecycleState;
     }
-    if (typeof raw.installedAt === 'string' && raw.installedAt.trim()) {
-      this.installedAt = raw.installedAt;
-    }
-    if (typeof raw.updatedAt === 'string' && raw.updatedAt.trim()) {
-      this.updatedAt = raw.updatedAt;
-    }
-    if (typeof raw.migratedFromLegacy === 'boolean') {
-      this.migratedFromLegacy = raw.migratedFromLegacy;
-    }
+    this.migratedFromLegacy = raw.migratedFromLegacy === true;
+    this.updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : null;
   }
 
   private persistManifest(): void {
-    const now = new Date().toISOString();
-    this.updatedAt = now;
+    this.updatedAt = new Date().toISOString();
     if (!this.manifestFile) return;
-    const manifest: MagpiePluginLifecycleManifest = {
+    mkdirSync(dirname(this.manifestFile), { recursive: true });
+    const manifest: MagpieLifecycleManifest = {
       version: 1,
-      pluginId: 'magpie',
       state: this.state,
-      ...(this.installedAt ? { installedAt: this.installedAt } : {}),
-      updatedAt: now,
+      updatedAt: this.updatedAt,
       ...(this.migratedFromLegacy ? { migratedFromLegacy: true } : {}),
     };
     writeAtomicUtf8Sync(this.manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
   }
 
   private ensureStore(): MagpiePluginStore {
-    if (this.state === 'not_installed') {
-      throw new MagpieCloudError(404, 'MAGPIE_PLUGIN_NOT_INSTALLED', 'Magpie plugin is not installed.');
-    }
     if (!this.store) {
-      this.store = this.storeFactory();
+      this.store = new MagpiePluginStore({
+        dataDir: this.dataDir,
+        productStore: this.productStore,
+        fallbackMagpieUrl: this.fallbackMagpieUrl,
+      });
+      this.adapter = createBuiltinMagpiePluginAdapter({
+        dataDir: this.dataDir,
+        productStore: this.productStore,
+        fallbackMagpieUrl: this.fallbackMagpieUrl,
+        store: this.store,
+      });
     }
     return this.store;
   }
 
-  private clearAllCaches(): void {
-    if (this.store) {
-      invalidateMagpieDashboardCache(this.store);
-    }
-    this.onCacheInvalidate?.();
-  }
-
-  private syncStateFromStore(): void {
-    if (this.state === 'not_installed' || !this.store) return;
-    const enabled = this.store.getRawConfig().enabled;
-    const nextState: MagpiePluginLifecycleState = enabled ? 'installed_enabled' : 'installed_disabled';
-    if (nextState !== this.state) {
-      this.state = nextState;
-      this.persistManifest();
-    }
-    if (nextState === 'installed_disabled') {
-      this.clearAllCaches();
-    }
+  public getAdapterIfInstalled(): MagpiePluginAdapter | undefined {
+    if (!this.isInstalled()) return undefined;
+    if (this.injectedAdapter) return this.injectedAdapter;
+    this.getStoreIfInstalled();
+    return this.adapter ?? undefined;
   }
 
   public getState(): MagpiePluginLifecycleState {
@@ -243,8 +163,17 @@ export class MagpiePluginLifecycleHost implements MagpiePluginAdapter {
     return this.store !== null;
   }
 
-  public hasLegacyConfig(): boolean {
+  public hasLegacyConfigFile(): boolean {
     return Boolean(this.legacyConfigFile && existsSync(this.legacyConfigFile));
+  }
+
+  public getStoreIfInstalled(): MagpiePluginStore | undefined {
+    if (!this.isInstalled()) return undefined;
+    const store = this.ensureStore();
+    if (this.state === 'installed_disabled' && store.getRawConfig().enabled) {
+      store.updateConfig({ enabled: false });
+    }
+    return store;
   }
 
   public getStatus(): MagpiePluginLifecycleStatus {
@@ -254,236 +183,192 @@ export class MagpiePluginLifecycleHost implements MagpiePluginAdapter {
       installed: this.isInstalled(),
       enabled: this.isEnabled(),
       storeInitialized: this.store !== null,
-      legacyConfigDetected: this.hasLegacyConfig(),
-      installedAt: this.installedAt,
-      updatedAt: this.updatedAt,
+      hasLegacyConfig: this.hasLegacyConfigFile(),
       migratedFromLegacy: this.migratedFromLegacy,
+      updatedAt: this.updatedAt,
     };
   }
 
-  public install(options?: { enable?: boolean }): {
-    status: MagpiePluginLifecycleStatus;
+  public install(options?: { enabled?: boolean }): {
+    lifecycle: MagpiePluginLifecycleStatus;
     config: PublicMagpiePluginConfig;
   } {
-    const wantEnabled = Boolean(options?.enable);
-    const wasInstalled = this.isInstalled();
-    if (!wasInstalled) {
-      this.installedAt = new Date().toISOString();
-      this.state = wantEnabled ? 'installed_enabled' : 'installed_disabled';
+    const store = this.ensureStore();
+    const targetEnabled = options?.enabled === true;
+    if (options?.enabled !== undefined && store.getRawConfig().enabled !== targetEnabled) {
+      store.updateConfig({ enabled: targetEnabled });
+    }
+    const effectiveEnabled = store.getRawConfig().enabled;
+    this.state = effectiveEnabled ? 'installed_enabled' : 'installed_disabled';
+    this.persistManifest();
+    this.onStateChanged?.(this.adapter, this.state);
+    return { lifecycle: this.getStatus(), config: store.getPublicConfig() };
+  }
+
+  public migrateLegacy(options?: { enabled?: boolean }): {
+    lifecycle: MagpiePluginLifecycleStatus;
+    config: PublicMagpiePluginConfig;
+  } {
+    if (!this.hasLegacyConfigFile()) {
+      throw new MagpieCloudError(
+        404,
+        'MAGPIE_LEGACY_CONFIG_NOT_FOUND',
+        'No legacy magpie-plugin.json found in dataDir to migrate.',
+      );
     }
     const store = this.ensureStore();
-    if (store.getRawConfig().enabled !== wantEnabled) {
-      store.updateConfig({ enabled: wantEnabled });
-    }
-    this.state = store.getRawConfig().enabled ? 'installed_enabled' : 'installed_disabled';
-    this.persistManifest();
-    this.clearAllCaches();
-    return {
-      status: this.getStatus(),
-      config: store.getPublicConfig(),
-    };
-  }
-
-  public migrateLegacyConfig(options?: { enable?: boolean }): {
-    ok: true;
-    status: MagpiePluginLifecycleStatus;
-    config: PublicMagpiePluginConfig;
-  } | {
-    ok: false;
-    code: 'MAGPIE_LEGACY_CONFIG_NOT_FOUND';
-    message: string;
-  } {
-    if (!this.hasLegacyConfig()) {
-      return {
-        ok: false,
-        code: 'MAGPIE_LEGACY_CONFIG_NOT_FOUND',
-        message: 'No legacy magpie-plugin.json file was found in dataDir.',
-      };
-    }
-    if (!this.installedAt) {
-      this.installedAt = new Date().toISOString();
+    if (typeof options?.enabled === 'boolean' && store.getRawConfig().enabled !== options.enabled) {
+      store.updateConfig({ enabled: options.enabled });
     }
     this.migratedFromLegacy = true;
-    if (this.state === 'not_installed') {
-      this.state = 'installed_disabled';
-    }
-    const store = this.ensureStore();
-    if (typeof options?.enable === 'boolean' && store.getRawConfig().enabled !== options.enable) {
-      store.updateConfig({ enabled: options.enable });
-    }
     this.state = store.getRawConfig().enabled ? 'installed_enabled' : 'installed_disabled';
     this.persistManifest();
-    this.clearAllCaches();
-    return {
-      ok: true,
-      status: this.getStatus(),
-      config: store.getPublicConfig(),
-    };
+    this.onStateChanged?.(this.adapter, this.state);
+    return { lifecycle: this.getStatus(), config: store.getPublicConfig() };
+  }
+
+  public enable(): {
+    lifecycle: MagpiePluginLifecycleStatus;
+    config: PublicMagpiePluginConfig;
+  } {
+    if (!this.isInstalled()) {
+      throw new MagpieCloudError(404, 'MAGPIE_PLUGIN_NOT_INSTALLED', 'Magpie plugin is not installed.');
+    }
+    const store = this.ensureStore();
+    if (!store.getRawConfig().enabled) {
+      store.updateConfig({ enabled: true });
+    }
+    this.state = 'installed_enabled';
+    this.persistManifest();
+    this.onStateChanged?.(this.adapter, this.state);
+    return { lifecycle: this.getStatus(), config: store.getPublicConfig() };
   }
 
   public disable(): {
-    ok: true;
-    status: MagpiePluginLifecycleStatus;
+    lifecycle: MagpiePluginLifecycleStatus;
     config: PublicMagpiePluginConfig;
-  } | {
-    ok: false;
-    code: 'MAGPIE_PLUGIN_NOT_INSTALLED';
-    message: string;
   } {
     if (!this.isInstalled()) {
-      return {
-        ok: false,
-        code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
-        message: 'Magpie plugin is not installed.',
-      };
+      throw new MagpieCloudError(404, 'MAGPIE_PLUGIN_NOT_INSTALLED', 'Magpie plugin is not installed.');
     }
     const store = this.ensureStore();
-    const config = store.getRawConfig().enabled
-      ? store.updateConfig({ enabled: false })
-      : store.getPublicConfig();
+    if (store.getRawConfig().enabled) {
+      store.updateConfig({ enabled: false });
+    }
     this.state = 'installed_disabled';
     this.persistManifest();
-    this.clearAllCaches();
-    return {
-      ok: true,
-      status: this.getStatus(),
-      config,
-    };
+    this.onStateChanged?.(this.adapter, this.state);
+    return { lifecycle: this.getStatus(), config: store.getPublicConfig() };
   }
 
-  public uninstall(): { status: MagpiePluginLifecycleStatus } {
-    if (this.store) {
-      invalidateMagpieDashboardCache(this.store);
-      this.store = null;
+  public uninstall(): MagpiePluginLifecycleStatus {
+    const prevStore = this.store;
+    const prevAdapter = this.adapter;
+    if (prevStore && prevStore.getRawConfig().enabled) {
+      try {
+        prevStore.updateConfig({ enabled: false });
+      } catch {
+        // Ignore validation errors during teardown
+      }
+    }
+    this.store = null;
+    this.adapter = null;
+    if (this.legacyConfigFile && existsSync(this.legacyConfigFile)) {
+      rmSync(this.legacyConfigFile, { force: true });
     }
     this.state = 'not_installed';
-    this.installedAt = null;
+    this.migratedFromLegacy = false;
     this.persistManifest();
-    this.onCacheInvalidate?.();
-    return { status: this.getStatus() };
+    this.onStateChanged?.(prevAdapter, this.state);
+    return this.getStatus();
   }
 
-  // --- MagpiePluginAdapter implementation ---
-
-  public getPublicConfig(): PublicMagpiePluginConfig {
-    if (!this.isInstalled()) {
-      return { ...EMPTY_PUBLIC_CONFIG, enabledMcpServers: [] };
+  public syncStateFromStore(): void {
+    if (!this.isInstalled()) return;
+    if (this.injectedAdapter) {
+      this.state = this.injectedAdapter.getPublicConfig().enabled ? 'installed_enabled' : 'installed_disabled';
+      return;
     }
-    return this.ensureStore().getPublicConfig();
-  }
-
-  public updateConfig(patch: MagpiePluginConfigPatch): PublicMagpiePluginConfig {
-    const store = this.ensureStore();
-    const updated = store.updateConfig(patch);
-    this.syncStateFromStore();
-    return updated;
-  }
-
-  public resolveEffectiveConnection(override?: { reusePrimaryEndpoint?: boolean }): MagpieEffectiveConnection {
-    if (!this.isInstalled()) {
-      return { ...EMPTY_CONNECTION };
-    }
-    return this.ensureStore().resolveEffectiveConnection(override);
-  }
-
-  public modelHeaders(endpointBase: string): Record<string, string> | undefined {
-    if (!this.isEnabled()) return undefined;
-    return this.ensureStore().modelHeaders(endpointBase);
-  }
-
-  public invalidateDashboardCache(): void {
-    if (this.store) {
-      invalidateMagpieDashboardCache(this.store);
+    if (!this.store) return;
+    const nextState: MagpiePluginLifecycleState = this.store.getRawConfig().enabled
+      ? 'installed_enabled'
+      : 'installed_disabled';
+    if (nextState !== this.state) {
+      this.state = nextState;
+      this.persistManifest();
     }
   }
+}
 
-  public createMcpToolRuntime(fetchImpl?: typeof fetch): ExtraToolRuntime | null {
-    if (!this.isEnabled()) return null;
-    return createMagpieMcpToolRuntime(this.ensureStore(), fetchImpl);
+export async function handleMagpieLifecycleRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  reqUrl: URL,
+  lifecycle: MagpiePluginLifecycleHost,
+): Promise<boolean> {
+  const { pathname } = reqUrl;
+  if (pathname !== '/v1/plugins/magpie/lifecycle' && !pathname.startsWith('/v1/plugins/magpie/lifecycle/')) {
+    return false;
   }
+  const method = (req.method ?? 'GET').toUpperCase();
 
-  public async handleRoute(
-    req: IncomingMessage,
-    res: ServerResponse,
-    reqUrl: URL,
-    routeOptions?: MagpiePluginRouteOptions,
-  ): Promise<boolean> {
-    const { pathname } = reqUrl;
-    if (!pathname.startsWith('/v1/plugins/magpie')) return false;
-    const method = (req.method ?? 'GET').toUpperCase();
-
-    // 1. Explicit lifecycle endpoints (reachable in all states)
+  try {
     if (method === 'GET' && pathname === '/v1/plugins/magpie/lifecycle') {
-      sendJson(res, 200, { ok: true, ...this.getStatus() });
+      sendJson(res, 200, { ok: true, lifecycle: lifecycle.getStatus() });
       return true;
     }
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/lifecycle/install') {
-      try {
-        const body = await readOptionalJsonBody(req);
-        const result = this.install({ enable: body.enable === true });
-        routeOptions?.onConfigChanged?.();
-        sendJson(res, 200, { ok: true, ...result });
-      } catch (err) {
-        sendLifecycleError(res, err);
-      }
+      const body = await readJsonBody(req);
+      const result = lifecycle.install({
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      });
+      sendJson(res, 200, { ok: true, ...result });
       return true;
     }
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/lifecycle/migrate') {
-      try {
-        const body = await readOptionalJsonBody(req);
-        const enableOpt = typeof body.enable === 'boolean' ? body.enable : undefined;
-        const result = this.migrateLegacyConfig({ enable: enableOpt });
-        if (!result.ok) {
-          sendJson(res, 404, { ok: false, code: result.code, error: result.code, message: result.message });
-          return true;
-        }
-        routeOptions?.onConfigChanged?.();
-        sendJson(res, 200, { ok: true, status: result.status, config: result.config });
-      } catch (err) {
-        sendLifecycleError(res, err);
-      }
+      const body = await readJsonBody(req);
+      const result = lifecycle.migrateLegacy({
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      });
+      sendJson(res, 200, { ok: true, ...result });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/v1/plugins/magpie/lifecycle/enable') {
+      const result = lifecycle.enable();
+      sendJson(res, 200, { ok: true, ...result });
       return true;
     }
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/lifecycle/disable') {
-      const result = this.disable();
-      if (!result.ok) {
-        sendNotInstalled(res);
-        return true;
-      }
-      routeOptions?.onConfigChanged?.();
-      sendJson(res, 200, { ok: true, status: result.status, config: result.config });
+      const result = lifecycle.disable();
+      sendJson(res, 200, { ok: true, ...result });
       return true;
     }
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/lifecycle/uninstall') {
-      const result = this.uninstall();
-      routeOptions?.onConfigChanged?.();
-      sendJson(res, 200, { ok: true, status: result.status });
+      const status = lifecycle.uninstall();
+      sendJson(res, 200, { ok: true, lifecycle: status });
       return true;
     }
-
-    // 2. Conditional plugin route mounting: reject all operational plugin routes when uninstalled
-    if (!this.isInstalled()) {
-      sendNotInstalled(res);
+  } catch (err) {
+    if (err instanceof HttpPayloadError) {
+      sendJson(res, err.statusCode, { ok: false, error: err.errorCode, code: err.errorCode, message: err.message });
       return true;
     }
-
-    return handleMagpiePluginRoute(req, res, reqUrl, {
-      magpiePluginStore: this.ensureStore(),
-      fetchImpl: routeOptions?.fetchImpl,
-      onConfigChanged: () => {
-        this.syncStateFromStore();
-        routeOptions?.onConfigChanged?.();
-      },
-    });
+    if (err instanceof MagpieCloudError) {
+      sendJson(res, err.status, {
+        ok: false,
+        error: err.errorCode,
+        code: err.errorCode,
+        message: err.message,
+      });
+      return true;
+    }
+    throw err;
   }
-}
 
-export function createMagpiePluginLifecycleHost(
-  options: MagpiePluginLifecycleHostOptions,
-): MagpiePluginLifecycleHost {
-  return new MagpiePluginLifecycleHost(options);
+  return false;
 }

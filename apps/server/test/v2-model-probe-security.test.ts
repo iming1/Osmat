@@ -178,7 +178,7 @@ describe('@osmat/server /v1/models/probe security & discovery cache epoch guard'
       { useCache: false },
     );
     expect(resV1Beta.connected).toBe(true);
-    expect(seenRequests[0]?.url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(seenRequests[0]?.url).toBe('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100');
     expect(seenRequests[0]?.headers['x-goog-api-key']).toBe('AIza-server-test-key');
     expect(seenRequests[0]?.headers.authorization).toBeUndefined();
     expect(seenRequests[0]?.headers['x-api-key']).toBeUndefined();
@@ -202,7 +202,7 @@ describe('@osmat/server /v1/models/probe security & discovery cache epoch guard'
       { useCache: false },
     );
     expect(resRoot.connected).toBe(true);
-    expect(seenRequests[1]?.url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(seenRequests[1]?.url).toBe('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100');
     expect(seenRequests[1]?.headers['x-goog-api-key']).toBe('AIza-root-key');
   });
 
@@ -305,8 +305,8 @@ describe('@osmat/server /v1/models/probe security & discovery cache epoch guard'
         );
       }) as typeof fetch,
     });
+    srv.magpieLifecycle.install();
     activeServers.push(srv);
-    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     const cfgRes = await fetch(`${url}/v1/plugins/magpie/config`, {

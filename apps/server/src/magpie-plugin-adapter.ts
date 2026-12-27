@@ -27,12 +27,11 @@ export interface MagpieEffectiveConnection {
 export interface MagpiePluginRouteOptions {
   fetchImpl?: typeof fetch;
   onConfigChanged?: () => void;
+  getCurrentStore?: () => MagpiePluginStore | undefined;
 }
 
 export interface MagpiePluginAdapter {
   readonly adapterId: string;
-  isInstalled?(): boolean;
-  isEnabled?(): boolean;
   getPublicConfig(): PublicMagpiePluginConfig;
   updateConfig(patch: MagpiePluginConfigPatch): PublicMagpiePluginConfig;
   resolveEffectiveConnection(override?: { reusePrimaryEndpoint?: boolean }): MagpieEffectiveConnection;
@@ -118,6 +117,7 @@ export function createBuiltinMagpiePluginAdapter(
     handleRoute: (req, res, reqUrl, routeOptions) =>
       handleMagpiePluginRoute(req, res, reqUrl, {
         magpiePluginStore: store,
+        getCurrentStore: routeOptions?.getCurrentStore,
         fetchImpl: routeOptions?.fetchImpl,
         onConfigChanged: routeOptions?.onConfigChanged,
       }),

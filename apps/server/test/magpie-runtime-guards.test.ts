@@ -181,8 +181,8 @@ describe('@osmat/server Magpie runtime guards, MCP raw redaction, and live confi
       skipAdbProbe: true,
       fetchImpl: stubFetch,
     });
+    srv.magpieLifecycle.install();
     servers.push(srv);
-    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     const cfgRes = await fetch(`${url}/v1/plugins/magpie/config`, {

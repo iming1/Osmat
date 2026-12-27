@@ -48,7 +48,7 @@ describe('@osmat/server /v1/plugins/magpie/* secret, endpoint, cache, and JSON p
     }) as typeof fetch;
 
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true, fetchImpl: mockFetch });
-    srv.magpieLifecycle?.install();
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -122,7 +122,7 @@ describe('@osmat/server /v1/plugins/magpie/* secret, endpoint, cache, and JSON p
     }) as typeof fetch;
 
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true, fetchImpl: mockFetch });
-    srv.magpieLifecycle?.install();
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -182,7 +182,7 @@ describe('@osmat/server /v1/plugins/magpie/* secret, endpoint, cache, and JSON p
     }) as typeof fetch;
 
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true, fetchImpl: mockFetch });
-    srv.magpieLifecycle?.install();
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -216,7 +216,7 @@ describe('@osmat/server /v1/plugins/magpie/* secret, endpoint, cache, and JSON p
       skipAdbProbe: true,
       fetchImpl: (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch,
     });
-    srv.magpieLifecycle?.install();
+    srv.magpieLifecycle.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
