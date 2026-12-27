@@ -1,17 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { useI18n } from '../i18n/messages';
-import { codexDisplayItem } from '../lib/codexTranscript';
 import { buildRunnerDeviceLabelMap } from '../lib/agenthubRunnerLabels';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
-import { splitThinkingContent } from '../lib/agenthubRemoteFold';
 import { stabilizeLiveProgressItems } from '../lib/remoteFoldLineage';
-import { buildTurnRenderBlocks, isStreamingTailAssistantBlock, type TurnRenderBlock } from '../lib/agenthubTurnBlocks';
+import { buildTurnRenderBlocks } from '../lib/agenthubTurnBlocks';
+import { buildIncrementalAgentHubTurns, createAgentHubTurnCache, type AgentHubTurnCache } from '../lib/agenthubTurnCache';
 import { useRemoteTimelineFind } from '../lib/remoteChatFind';
 import { isLiveWaitingExecutionState, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { AgentHubControlStrip, useSessionControl } from './AgentHubControlStrip';
 import { resolveCodexControlView } from '../lib/codexControlView';
 import { resolveAnchoredRemoteTurnStart } from '../lib/liveTurnProgress';
-import { isUnknownOutcomeError } from '../lib/remoteCommandRetry';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
 import {
   isOpaqueWorkspaceId,
@@ -22,7 +20,6 @@ import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { buildSessionDraftScopeKey } from '../state/useSharedDraft';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
-import { groupVisibleIntoTurns } from '../utils/chatViewportStage';
 import { readHistoryStart } from '../utils/experienceContinuity';
 import { useRemoteInterventionFocusHandoff } from '../utils/interventionFocus';
 import { approvalAttemptKey, questionAttemptKey, type MergedRemoteTranscriptItem } from '../state/agentHubFsm';
@@ -30,32 +27,17 @@ import { setQuestionDraft, useQuestionDrafts } from '../state/questionDraftStore
 import { localPageUrl } from '../utils/externalLinks';
 import { resolveHubApiUrl } from '../state/productApiClient';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
-import { AgentHubActivityGroup } from './AgentHubActivityGroup';
 import type { AgentHubComposerSubmitPayload } from './AgentHubComposer';
 import { AgentHubComposerDock, type ComposerDraftHandoff } from './AgentHubComposerDock';
-import { AgentHubMessageCard } from './AgentHubMessageCard';
 import { AgentHubSwarmPanel } from './AgentHubSwarmPanel';
 import { AgentHubApprovalCard } from './AgentHubApprovalCard';
 import { AgentHubQuestionCard } from './AgentHubQuestionCard';
-import { IconAlertFence, IconPlay } from './Icons';
+import { AgentHubTurnList } from './AgentHubTurnList';
 import { LiveTurnProgress } from './LiveTurnProgress';
-import { RemoteLinkContext, highlightFind } from './MarkdownCodeAndBlocks';
+import { RemoteLinkContext } from './MarkdownCodeAndBlocks';
 import { RemotePageDialog } from './RemotePageDialog';
 import { TimelineFindBar } from './TimelineFindBar';
 import { JumpToLatest } from './TimelineMessageActions';
-import { buildContextualFollowups, formatEntryTime } from './TimelineToolGroupCard';
-
-function retryPayload(prompt?: MergedRemoteTranscriptItem): AgentHubComposerSubmitPayload | undefined {
-  if (!prompt || prompt.missingImageCount || prompt.text.startsWith('[附件: ')) return;
-  const text = prompt.text.trim();
-  if (!text && !prompt.images?.length) return;
-  return {
-    prompt: text,
-    attachments: prompt.images?.map((image, index) => ({
-      ...image, name: image.name || `image-${index + 1}.${image.media_type.split('/')[1]}`, encoding: 'base64',
-    })),
-  };
-}
 
 export interface AgentHubMainStageProps {
   agentHub: AgentHubGlobalStore;
@@ -72,14 +54,6 @@ export interface AgentHubMainStageProps {
 }
 
 const INITIAL_WINDOW_TURNS = 24;
-const codexDisplayCache = new WeakMap<MergedRemoteTranscriptItem, MergedRemoteTranscriptItem>();
-function getCachedCodexDisplayItem(item: MergedRemoteTranscriptItem): MergedRemoteTranscriptItem {
-  const hit = codexDisplayCache.get(item);
-  if (hit) return hit;
-  const next = codexDisplayItem(item);
-  codexDisplayCache.set(item, next);
-  return next;
-}
 
 export { buildTurnRenderBlocks };
 
@@ -116,12 +90,10 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   const [submission, setSubmission] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stageInnerRef = useRef<HTMLDivElement | null>(null);
-  const turnBlocksCacheRef = useRef<Map<string, {
-    items: readonly MergedRemoteTranscriptItem[];
-    optsKey: string;
-    blocks: TurnRenderBlock[];
-    retryPayload?: AgentHubComposerSubmitPayload;
-  }>>(new Map());
+  const turnCacheRef = useRef<AgentHubTurnCache | null>(null);
+  if (turnCacheRef.current === null) {
+    turnCacheRef.current = createAgentHubTurnCache();
+  }
 
   const {
     activeItems,
@@ -144,44 +116,15 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   }, [activeItems, showToolActivity]);
 
   const allTurns = useMemo(
-    () => {
-      const items = session.agent === 'codex' ? activeItems.map(getCachedCodexDisplayItem) : activeItems;
-      const grouped = groupVisibleIntoTurns(items, 0, (item) => item.kind === 'user');
-      const baseOptsKey = `${mergeAdjacentTools ? 1 : 0}${showReasoning ? 1 : 0}${showToolActivity ? 1 : 0}`;
-      const prevCache = turnBlocksCacheRef.current;
-      const nextCache = new Map<string, {
-        items: readonly MergedRemoteTranscriptItem[];
-        optsKey: string;
-        blocks: TurnRenderBlock[];
-        retryPayload?: AgentHubComposerSubmitPayload;
-      }>();
-      const built = grouped.turns.map((turn, turnIdx) => {
-        const isTailStreaming = turnIdx === grouped.turns.length - 1 && isRemoteRunning;
-        const optsKey = `${baseOptsKey}${isTailStreaming ? 1 : 0}`;
-        const hit = prevCache.get(turn.key);
-        const sameItems = Boolean(
-          hit &&
-          hit.items.length === turn.items.length &&
-          hit.items.every((it, i) => it === turn.items[i]),
-        );
-        const blocks = sameItems && hit!.optsKey === optsKey
-          ? hit!.blocks
-          : buildTurnRenderBlocks(turn.items, {
-              mergeAdjacentTools,
-              showReasoning,
-              showToolActivity,
-              isStreaming: isTailStreaming,
-              previousBlocks: hit?.blocks,
-            });
-        const cachedRetry = sameItems
-          ? hit!.retryPayload
-          : retryPayload(turn.items.find(item => item.kind === 'user'));
-        nextCache.set(turn.key, { items: turn.items, optsKey, blocks, retryPayload: cachedRetry });
-        return { ...turn, blocks, retryPayload: cachedRetry };
-      }).filter(turn => turn.blocks.length > 0);
-      turnBlocksCacheRef.current = nextCache;
-      return built;
-    },
+    () =>
+      buildIncrementalAgentHubTurns(turnCacheRef.current!, {
+        activeItems,
+        agent: session.agent,
+        mergeAdjacentTools,
+        showReasoning,
+        showToolActivity,
+        isRemoteRunning,
+      }),
     [activeItems, session.agent, mergeAdjacentTools, showReasoning, showToolActivity, isRemoteRunning],
   );
   const hiddenEarlierCount = Math.min(
@@ -358,9 +301,24 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   const handleQuote = useCallback((label: string, text: string) => {
     composerDraftHandoffRef.current?.addQuote?.(label, text);
   }, []);
+  const handleDispatchFollowup = useCallback((prompt: string) => {
+    if (latestActionRef.current.canDeliverNow) void dispatchPayload({ prompt });
+  }, [dispatchPayload]);
+  const handleContinueStep = useCallback(() => {
+    void dispatchPayload({
+      prompt: isEn ? 'Continue from the last interrupted step.' : '继续上一步未完成的工作。',
+    });
+  }, [dispatchPayload, isEn]);
 
-  const runnerLabel = buildRunnerDeviceLabelMap([...(agentHub.runners ?? []), ...(resolvedRunner?.id === session.runnerId ? [resolvedRunner] : [])],
-    isEn, agentHub.verifiedLocalRunnerId).get(session.runnerId) || session.runnerId;
+  const runnerLabel = useMemo(
+    () =>
+      buildRunnerDeviceLabelMap(
+        [...(agentHub.runners ?? []), ...(resolvedRunner?.id === session.runnerId ? [resolvedRunner] : [])],
+        isEn,
+        agentHub.verifiedLocalRunnerId,
+      ).get(session.runnerId) || session.runnerId,
+    [agentHub.runners, agentHub.verifiedLocalRunnerId, isEn, resolvedRunner, session.runnerId],
+  );
   const sameDevice = resolvedRunner?.id === session.runnerId && resolvedRunner.localDirect && typeof window !== 'undefined' &&
     localPageUrl(new URL(resolveHubApiUrl('/'), window.location.href).href);
   const remoteLinks = useMemo(() => sameDevice ? null : { runnerId: session.runnerId, showPage: setPageUrl },
@@ -458,7 +416,13 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
   const isRenderingEmpty = !turns.length && (loadingHistory || isSessionLaunching ||
     (isRemoteRunning && !agentHub.historyFailed && !activeItems.length && !agentHub.activePlanSteps.length));
-  const waitingForReply = activeItems.at(-1)?.optimisticStatus === 'sent';
+  const lastActiveItem = activeItems.at(-1);
+  const waitingForReply = lastActiveItem?.optimisticStatus === 'sent';
+  const isLastItemOptimisticSent = Boolean(
+    lastActiveItem?.optimisticStatus === 'sent' &&
+    (!lastActiveItem.turnId || session.executionState === 'connecting'),
+  );
+  const lastItemIsAssistant = lastActiveItem?.kind === 'assistant';
   const localOnline = resolvedRunner?.localDirect && resolvedRunner.online;
   const disconnected = agentHub.streamState === 'disconnected' && isRemoteRunning;
   const retryingText = isRemoteRunning && !waiting ? reconnectLabel(agentHub, isEn) : null;
@@ -493,7 +457,10 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           busy={cmdBusy} statusNote={slimStatusNote} workspace={readableWsPath} isEn={isEn}
           connected={agentHub.streamState === 'connected' || !!localOnline} offline={!agentHub.browserOnline || !session.online} />}
         <AgentHubSwarmPanel
-          agentHub={agentHub}
+          runners={agentHub.runners}
+          sessions={agentHub.sessions}
+          selectRemoteSession={agentHub.selectRemoteSession}
+          resumeCandidate={agentHub.resumeCandidate}
           session={session}
           runner={resolvedRunner}
           isRemoteRunning={isRemoteRunning}
@@ -549,173 +516,42 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
                     )}
                   </div>
                 ) : null}
-                {turns.map((turn, turnIdx) => {
-                  const isLastTurn = turnIdx === turns.length - 1;
-                  const turnBlocks = turn.blocks;
-                  let firstAssistantBlockIdx = -1;
-                  let lastAssistantBlockIdx = -1;
-                  for (let idx = 0; idx < turnBlocks.length; idx += 1) {
-                    const tb = turnBlocks[idx];
-                    if (tb?.kind === 'message' && tb.item.kind === 'assistant') {
-                      if (firstAssistantBlockIdx < 0) firstAssistantBlockIdx = idx;
-                      lastAssistantBlockIdx = idx;
-                    }
-                  }
-                  const lastBlock = turnBlocks.at(-1);
-                  const active = isLastTurn && (isRemoteRunning || waiting || waitingForReply);
-                  const turnPrompt = turn.items.find(item => item.kind === 'user');
-                  const continued = turnPrompt?.turnId && turnPrompt.turnId === turns[turnIdx + 1]?.items[0]?.turnId;
-                  const retry = !active && !continued ? turn.retryPayload : undefined;
-                  const hasStreamingTailAssistant = isStreamingTailAssistantBlock(lastBlock, turnBlocks, {
-                    isLastTurn,
-                    isRemoteRunning,
-                    retryingText,
-                  });
-                  const isStreamingAssistant =
-                    isLastTurn && isRemoteRunning && lastBlock?.kind === 'message' &&
-                    lastBlock.item.kind === 'assistant' && lastBlock.optimisticMeta?.phase === 'final_answer' &&
-                    activeItems.at(-1)?.kind === 'assistant' &&
-                    Boolean(splitThinkingContent(lastBlock.answerText ?? lastBlock.item.text, true).cleanText.trim());
-                  const lastAssistantBlock = lastAssistantBlockIdx >= 0 ? turnBlocks[lastAssistantBlockIdx] : undefined;
-                  const followupBodyText =
-                    showSuggestedReplies &&
-                    !find.findQuery &&
-                    isLastTurn &&
-                    !active &&
-                    !hasStreamingTailAssistant &&
-                    !canOfferContinue &&
-                    lastAssistantBlock?.kind === 'message' &&
-                    lastAssistantBlock.item.kind === 'assistant' &&
-                    lastAssistantBlock.optimisticMeta?.phase !== 'commentary'
-                      ? splitThinkingContent(lastAssistantBlock.answerText ?? lastAssistantBlock.item.text, false).cleanText.trim()
-                      : '';
-
-                  return (
-                    <div
-                      key={turnPrompt?.id ?? turn.key}
-                      className="ah-turn-group"
-                      data-turn-index={turn.turnIndex}
-                    >
-                      {turnBlocks.map((block, blockIdx) => {
-                        if (block.kind === 'system') {
-                          const systemHasFindMatch = Boolean(find.findQuery && find.findIndex.matchingBlockIds.has(block.id));
-                          return (
-                            <div key={block.id} data-message-id={block.id} className={`ah-system-notice${block.informational ? ' is-info' : ''}`}>
-                              <IconAlertFence size={15} />
-                              <span>{systemHasFindMatch ? highlightFind(block.text, find.findQuery, `ahs-${block.id}`) : block.text}</span>
-                            </div>
-                          );
-                        }
-                        if (block.kind === 'activity') {
-                          const activityHasFindMatch = Boolean(find.findQuery && find.findIndex.matchingBlockIds.has(block.key));
-                          return (
-                            <AgentHubActivityGroup
-                              key={block.key}
-                              anchorId={block.key}
-                              blockId={block.key}
-                              entries={block.entries}
-                              isEn={isEn}
-                              showReasoning={showReasoning}
-                              showToolActivity={showToolActivity}
-                              unwrapSingle={!mergeAdjacentTools}
-                              isTurnActive={isLastTurn && isRemoteRunning && block === lastBlock}
-                              findQuery={activityHasFindMatch ? find.findQuery : ''}
-                              revealTarget={find.getActivityRevealTarget(block.key)}
-                              onQuote={handleQuote}
-                            />
-                          );
-                        }
-                        const meta = block.optimisticMeta;
-                        const timestampLabel = formatEntryTime(meta?.timestamp);
-                        const progress = Boolean(continued) || meta?.phase === 'commentary' || blockIdx !== lastAssistantBlockIdx ||
-                          (active && meta?.phase !== 'final_answer');
-                        const isContinuationAssistant =
-                          block.item.kind === 'assistant' &&
-                          firstAssistantBlockIdx >= 0 &&
-                          blockIdx > firstAssistantBlockIdx;
-                        const msgHasFindMatch = Boolean(find.findQuery && find.findIndex.matchingBlockIds.has(block.key));
-                        return (
-                          <AgentHubMessageCard
-                            key={block.key}
-                            item={block.item}
-                            missingImageCount={meta?.missingImageCount}
-                            imageNames={meta?.imageNames}
-                            progress={progress}
-                            answerTextOverride={block.answerText}
-                            agent={session.agent}
-                            runnerLabel={runnerLabel}
-                            timestampLabel={timestampLabel || undefined}
-                            showTimestamp={showTimestamps}
-                            isStreaming={isStreamingTailAssistantBlock(block, turnBlocks, {
-                              isLastTurn,
-                              isRemoteRunning,
-                              retryingText,
-                            })}
-                            isMobile={isMobile}
-                            isEn={isEn}
-                            showReasoning={showReasoning}
-                            findQuery={msgHasFindMatch ? find.findQuery : undefined}
-                            thinkingRevealToken={find.getThinkingRevealToken(block.key)}
-                            isContinuation={isContinuationAssistant}
-                            showFooterActions={!progress && !active}
-                            optimisticStatus={meta?.optimisticStatus}
-                            optimisticId={meta?.optimisticId}
-                            optimisticError={meta?.optimisticError}
-                            indeterminate={isUnknownOutcomeError(meta?.optimisticErrorCode)}
-                            durationMs={meta?.durationMs}
-                            recoveryStatus={meta?.optimisticErrorCode === 'native_writer_busy' ? writerStatusText : undefined}
-                            recoveryAction={meta?.optimisticErrorCode === 'native_writer_busy' ? writerRecoveryAction : undefined}
-                            onRetryOptimistic={handleRetryOptimistic}
-                            onDismissOptimistic={handleDismissOptimistic}
-                            retryPayload={retry}
-                            onRetryPrompt={retry ? handleRetryPrompt : undefined}
-                            retryDisabled={meta?.optimisticStatus ? retryBlocked : !canDeliverNow}
-                            onQuote={handleQuote}
-                          />
-                        );
-                      })}
-                      {isLastTurn ? (
-                        <>
-                          {renderProgress(isStreamingAssistant)}
-                          {canOfferContinue ? (
-                            <div className="ah-continue-chip-row">
-                              <button
-                                type="button"
-                                className="ah-continue-chip"
-                                disabled={!canContinueStep}
-                                onClick={() =>
-                                  void dispatchPayload({
-                                    prompt: isEn ? 'Continue from the last interrupted step.' : '继续上一步未完成的工作。',
-                                  })
-                                }
-                              >
-                                <IconPlay size={12} />
-                                <span>{isEn ? 'Continue this step' : '继续这一步'}</span>
-                              </button>
-                            </div>
-                          ) : null}
-                          {followupBodyText ? (
-                            <div className="timeline-followup-row">
-                              {buildContextualFollowups(followupBodyText, locale, t.suggestedFollowups).map((chip) => (
-                                <button
-                                  key={chip}
-                                  type="button"
-                                  className="timeline-followup-chip"
-                                  disabled={!canDeliverNow}
-                                  onClick={() => {
-                                    if (latestActionRef.current.canDeliverNow) void dispatchPayload({ prompt: chip });
-                                  }}
-                                >
-                                  {chip}
-                                </button>
-                              ))}
-                            </div>
-                          ) : null}
-                        </>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                <AgentHubTurnList
+                  turns={turns}
+                  isRemoteRunning={isRemoteRunning}
+                  waiting={waiting}
+                  waitingForReply={waitingForReply}
+                  lastItemIsAssistant={lastItemIsAssistant}
+                  retryingText={retryingText}
+                  canOfferContinue={canOfferContinue}
+                  canContinueStep={canContinueStep}
+                  showSuggestedReplies={showSuggestedReplies}
+                  agent={session.agent}
+                  runnerLabel={runnerLabel}
+                  isMobile={isMobile}
+                  isEn={isEn}
+                  locale={locale}
+                  suggestedFollowups={t.suggestedFollowups}
+                  showReasoning={showReasoning}
+                  showToolActivity={showToolActivity}
+                  mergeAdjacentTools={mergeAdjacentTools}
+                  showTimestamps={showTimestamps}
+                  findQuery={find.findQuery}
+                  matchingBlockIds={find.findIndex.matchingBlockIds}
+                  getActivityRevealTarget={find.getActivityRevealTarget}
+                  getThinkingRevealToken={find.getThinkingRevealToken}
+                  writerStatusText={writerStatusText}
+                  writerRecoveryAction={writerRecoveryAction}
+                  retryBlocked={retryBlocked}
+                  canDeliverNow={canDeliverNow}
+                  onRetryOptimistic={handleRetryOptimistic}
+                  onDismissOptimistic={handleDismissOptimistic}
+                  onRetryPrompt={handleRetryPrompt}
+                  onQuote={handleQuote}
+                  onDispatchFollowup={handleDispatchFollowup}
+                  onContinueStep={handleContinueStep}
+                  renderProgress={renderProgress}
+                />
               </div>
             )}
 
@@ -756,7 +592,14 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
         </div>
         <AgentHubComposerDock
           key={`${agentHub.endpointKey ?? '0'}:${draftScopeKey}`}
-          agentHub={agentHub}
+          queue={agentHub.queue}
+          startingTurn={agentHub.startingTurn}
+          controlPhase={controlPhase}
+          hasPendingOptimisticPrompt={agentHub.hasPendingOptimisticPrompt}
+          activePromptSuggestion={agentHub.activePromptSuggestion}
+          isLastItemOptimisticSent={isLastItemOptimisticSent}
+          pushToast={agentHub.pushToast}
+          sendSessionCommand={agentHub.sendSessionCommand}
           session={session}
           sessionScopeKey={draftScopeKey}
           draftScope={agentHub.draftScope}

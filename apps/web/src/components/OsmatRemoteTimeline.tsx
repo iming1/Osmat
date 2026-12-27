@@ -5,10 +5,9 @@
  * Author: Tanner
  */
 import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { classifyRunError, isModelSettingsRecoverableError, type MagpieSessionRouteResponse } from '@osmat/protocol';
+import type { MagpieSessionRouteResponse } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { buildSiblingBranchIndex, getSessionActiveBranchEntries, type BranchSiblingInfo } from '../state/productSessionTree';
-import { isMissingModelErrorText } from '../state/productRunStreamProcessor';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -16,29 +15,17 @@ import type { OsmatProductStore } from '../types/product';
 import { countChatFindMatches } from '../utils/chatFindMatch';
 import { groupVisibleIntoTurns } from '../utils/chatViewportStage';
 import { readHistoryStart } from '../utils/experienceContinuity';
-import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
-import { IconAlertFence, IconChevronRight, IconRefresh, IconSliders } from './Icons';
-import { LiveTurnProgress, TurnDuration } from './LiveTurnProgress';
-import { MarkdownView } from './MarkdownView';
-import { RemoteMessageImages } from './RemoteMessageImages';
-import { SearchHitBadge } from './SearchHitBadge';
+import { LiveTurnProgress } from './LiveTurnProgress';
+import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
 import type { TimelineFindActiveState } from './TimelineFindController';
 import { JumpToLatest } from './TimelineMessageActions';
 import {
-  buildContextualFollowups,
   buildTimelineBlocks,
-  formatEntryTime,
-  highlightMatch,
-  isAssistantEntryVisible,
   LiveStreamingTurn,
   mapTodosToPlanSteps,
-  MessageActionRow,
-  ThinkingBlock,
-  ToolGroupCard,
   type MergedToolItem,
   type TimelineBlock,
-  type ToolGroupRevealTarget,
 } from './TimelineToolGroupCard';
 
 const INITIAL_WINDOW_BLOCKS = 48;
@@ -301,6 +288,9 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     setEditingDraft(content);
   }, []);
   const stableStartEditEntry = editUserEntryAndRerun ? handleStartEditEntry : undefined;
+  const handleCancelEditEntry = useCallback(() => {
+    setEditingEntryId(null);
+  }, []);
 
   const submitInlineEdit = useCallback(async (entryId: string, rawDraft: string) => {
     const nextText = rawDraft.trim();
@@ -341,294 +331,6 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const stableRetryLastTurn = retryLastTurn ? handleRetryLastTurn : undefined;
 
   if (!session) return null;
-
-  const renderSearchHitBadge = () => (
-    <SearchHitBadge
-      isEn={locale === 'en'}
-      onDismiss={store.clearSearchJumpTarget}
-    />
-  );
-
-  const renderBlock = (block: TimelineBlock, showActions: boolean, durationMs?: number) => {
-    if (block.kind === 'tool_group') {
-      const matchedToolHit = activeJumpTarget && block.items.some((i) => i.id === activeJumpTarget.entryId);
-      const groupHasFindMatch = Boolean(findQuery && matchingBlockIds.has(block.id));
-      const groupRevealTarget: ToolGroupRevealTarget | undefined =
-        activeFindMatch && activeFindMatch.blockId === block.id && revealToken > 0
-          ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking, localOccurrenceIndex: activeFindMatch.localOccurrenceIndex }
-          : undefined;
-      const card = (
-        <ToolGroupCard
-          key={block.id}
-          blockId={block.id}
-          anchorId={block.id}
-          items={block.items}
-          thinkingSegments={block.thinkingSegments}
-          showReasoning={showReasoning}
-          showToolActivity={showToolActivity}
-          unwrapSingle={!mergeAdjacentTools}
-          findQuery={groupHasFindMatch ? findQuery : ''}
-          revealTarget={groupRevealTarget}
-          onQuote={store.addQuote}
-        />
-      );
-      if (matchedToolHit) {
-        return (
-          <div key={block.id} data-message-id={activeJumpTarget.entryId} className="search-hit-target search-hit-tool-wrap">
-            {card}
-            {renderSearchHitBadge()}
-          </div>
-        );
-      }
-      return card;
-    }
-    const entry = block.entry;
-    const isJumpHit = activeJumpTarget?.entryId === entry.id;
-    const entryHasFindMatch = Boolean(findQuery && matchingBlockIds.has(entry.id));
-    const entryHighlightQuery = entryHasFindMatch
-      ? findQuery
-      : (isJumpHit ? (activeJumpTarget?.query || '') : '');
-    const thinkingRevealToken =
-      activeFindMatch && activeFindMatch.blockId === entry.id && activeFindMatch.inThinking && revealToken > 0
-        ? revealToken
-        : undefined;
-    const timeText = showTimestamps ? formatEntryTime(entry.timestamp) : '';
-
-    if (entry.kind === 'user') {
-      const text = entry.content ?? '';
-      const isEditing = editingEntryId === entry.id;
-      const images = entry.images ?? [];
-      const wireImages = images.length > 0
-        ? images.map((img) => ({ media_type: img.mediaType, data: img.dataBase64, name: img.name }))
-        : undefined;
-      return (
-        <div key={entry.id} data-message-id={entry.id} className="remote-user-row">
-          {timeText ? <div className="user-msg-time tabular">{timeText}</div> : null}
-          {wireImages ? (
-            <div className="user-msg-media-row">
-              <RemoteMessageImages images={wireImages} align="user" isEn={locale === 'en'} />
-            </div>
-          ) : null}
-          {isEditing || Boolean(text.trim()) || isJumpHit ? (
-            <article className={`remote-message user${isJumpHit ? ' search-hit-target' : ''}`}>
-              {isEditing ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
-                  <textarea
-                    className="field-textarea"
-                    rows={3}
-                    value={editingDraft}
-                    onChange={(e) => setEditingDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setEditingEntryId(null);
-                      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isAnySessionStreaming && editingDraft.trim()) {
-                        e.preventDefault();
-                        void submitInlineEdit(entry.id, editingDraft);
-                      }
-                    }}
-                    aria-label={locale === 'en' ? 'Edit message' : '编辑消息'}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button type="button" className="btn btn-compact btn-subtle" onClick={() => setEditingEntryId(null)}>
-                      {t.cancelBtn}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-compact btn-primary"
-                      disabled={isAnySessionStreaming || !editingDraft.trim()}
-                      onClick={() => {
-                        void submitInlineEdit(entry.id, editingDraft);
-                      }}
-                    >
-                      {locale === 'en' ? 'Save & Resend' : '保存并重发'}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {Boolean(text.trim()) ? (
-                    <div className="remote-message-body" style={{ whiteSpace: 'pre-wrap' }}>{highlightMatch(text, entryHighlightQuery)}</div>
-                  ) : null}
-                  {isJumpHit ? renderSearchHitBadge() : null}
-                </>
-              )}
-            </article>
-          ) : null}
-          {!isEditing ? (
-            <MessageActionRow
-              content={text}
-              quoteLabel={locale === 'en' ? 'User' : '用户消息'}
-              entryId={entry.id}
-              onQuote={store.addQuote}
-              align="end"
-              compact={isMobile || siblingBranches.has(entry.id)}
-              timestampLabel={formatEntryTime(entry.timestamp)}
-              retryDisabled={isAnySessionStreaming}
-              branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
-              onSwitchBranch={stableSwitchBranch}
-              onEditResend={stableStartEditEntry}
-              onBranchEntry={stableBranchEntry}
-              onRetryEntry={text.trim() ? stableUserRetryEntry : undefined}
-            />
-          ) : null}
-        </div>
-      );
-    }
-
-    if (entry.kind === 'compaction') {
-      const c = entry.compaction;
-      const detail = c
-        ? `${locale === 'en' ? 'Goal' : '阶段目标'}：${c.goal}\n${locale === 'en' ? 'Done' : '已完成'}：${c.done.join('；')}\n${locale === 'en' ? 'Next' : '下一步'}：${c.nextSteps.join('；')}`
-        : (entry.content ?? (locale === 'en' ? 'Earlier context safely compacted.' : '早期工具回执与长上下文已安全折叠为结构化摘要。'));
-      return (
-        <details key={entry.id} data-message-id={entry.id} className="compaction-checkpoint">
-          <summary>
-            <span>{locale === 'en' ? 'Context compacted automatically' : '上下文已自动折叠压缩'}</span>
-            {c ? <span className="pill tabular">{c.tokensBefore} -&gt; {c.tokensAfter} tok</span> : <IconChevronRight size={13} />}
-          </summary>
-          <div style={{ padding: '8px 12px 10px', borderTop: '1px solid var(--remote-line)', fontSize: 12.5, color: 'var(--remote-secondary)', whiteSpace: 'pre-wrap' }}>{detail}</div>
-        </details>
-      );
-    }
-
-    if (entry.kind === 'system_delta' || entry.kind === 'mode_handoff' || entry.kind === 'context_edit') return null;
-
-    const modelObj = modelById.get(entry.modelId ?? session.modelId) ?? store.models[0];
-    const modelName = modelObj?.displayName ?? entry.modelId ?? 'Osmat Agent';
-    const bodyText = entry.content ?? '';
-    const isLatestAssistant = !isStreamingSession && entry.id === lastAssistantEntryId;
-    const isFailedEntry = Boolean(
-      entry.isError || entry.toolStatus === 'failed' || isMissingModelErrorText(bodyText),
-    );
-    const resolvedErrorCode = isFailedEntry
-      ? classifyRunError({ code: entry.errorCode, message: bodyText })
-      : null;
-    const diagnosis = resolvedErrorCode ? t.runErrorDiagnosis[resolvedErrorCode] : null;
-    const inlineRetry = stableAssistantRegenerateEntry
-      ? () => stableAssistantRegenerateEntry(entry.id)
-      : isLatestAssistant && stableRetryLastTurn
-        ? stableRetryLastTurn
-        : undefined;
-    const showModelSettings = Boolean(
-      onOpenModelSettings && resolvedErrorCode && isModelSettingsRecoverableError(resolvedErrorCode),
-    );
-
-    const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
-    if (!isAssistantEntryVisible(entry, { showInlineThinking, isFailedEntry })) {
-      return null;
-    }
-
-    return (
-      <article key={entry.id} data-message-id={entry.id} className={`remote-message assistant${isJumpHit ? ' search-hit-target' : ''}`}>
-        {timeText ? (
-          <div className="remote-turn-tag tabular">{modelName} · {timeText}</div>
-        ) : null}
-        <div className="remote-message-body">
-          {showInlineThinking && entry.thinking ? (
-            <ThinkingBlock
-              title={locale === 'en' ? 'Reasoning' : '思考过程'}
-              text={entry.thinking}
-              findQuery={entryHasFindMatch ? findQuery : ''}
-              revealToken={thinkingRevealToken}
-            />
-          ) : null}
-          {bodyText.trim() ? <MarkdownView content={bodyText} findQuery={entryHighlightQuery} keyPrefix={entry.id} /> : null}
-          {diagnosis && resolvedErrorCode ? (
-            <div className="run-error-recovery" data-error-code={resolvedErrorCode} role="status">
-              <div className="run-error-diagnosis">
-                <span className="run-error-title">
-                  <IconAlertFence size={14} className="run-error-icon" />
-                  <span>{diagnosis.label}</span>
-                </span>
-                <span className="run-error-hint">{diagnosis.hint}</span>
-              </div>
-              {inlineRetry || showModelSettings ? (
-                <div className="run-error-actions">
-                  {inlineRetry ? (
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${showModelSettings && resolvedErrorCode === 'no_model' ? 'btn-subtle' : 'btn-primary'}`}
-                      disabled={isAnySessionStreaming}
-                      onClick={inlineRetry}
-                    >
-                      <IconRefresh size={13} />
-                      <span>{t.runErrorRetryAction}</span>
-                    </button>
-                  ) : null}
-                  {showModelSettings && onOpenModelSettings ? (
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${resolvedErrorCode === 'no_model' || !inlineRetry ? 'btn-primary' : 'btn-subtle'}`}
-                      onClick={onOpenModelSettings}
-                    >
-                      <IconSliders size={13} />
-                      <span>{t.openModelSettingsAction}</span>
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {entry.dagSnapshot && entry.dagSnapshot.length > 0 ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-              {entry.dagSnapshot.map((node) => <span key={node.id} className="pill">{labelDagCategory(node.category)} · {node.title} · {labelDagStatus(node.status)}</span>)}
-            </div>
-          ) : null}
-          {entry.receiptCheck?.passed ? (
-            <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--remote-green)' }}>
-              {locale === 'en' ? 'Changes verified automatically' : '修改已通过自动核验'}
-            </div>
-          ) : null}
-          {(showActions || isJumpHit) && <footer className="message-footer">
-            {showActions ? (
-              <MessageActionRow
-                content={bodyText}
-                quoteLabel={modelName}
-                entryId={entry.id}
-                onQuote={store.addQuote}
-                compact={isMobile}
-                timestampLabel={formatEntryTime(entry.timestamp)}
-                modelLabel={modelName}
-                retryDisabled={isAnySessionStreaming}
-                branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
-                onSwitchBranch={stableSwitchBranch}
-                onBranchEntry={stableBranchEntry}
-                onRetryEntry={stableAssistantRegenerateEntry}
-                retryModels={store.models}
-                onRetryWithModel={stableAssistantRegenerateWithModel}
-                onRetry={!stableAssistantRegenerateEntry && isLatestAssistant ? stableRetryLastTurn : undefined}
-              />
-            ) : siblingBranches.has(entry.id) ? (
-              <MessageActionRow
-                content={bodyText}
-                quoteLabel={modelName}
-                entryId={entry.id}
-                onQuote={store.addQuote}
-                compact
-                timestampLabel={formatEntryTime(entry.timestamp)}
-                modelLabel={modelName}
-                retryDisabled={isAnySessionStreaming}
-                branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
-                onSwitchBranch={stableSwitchBranch}
-              />
-            ) : null}
-            {durationMs !== undefined && showActions ? <TurnDuration durationMs={durationMs} isEn={locale === 'en'} /> : null}
-            {isJumpHit ? renderSearchHitBadge() : null}
-          </footer>}
-          {showSuggestedReplies && isLatestAssistant && !isFailedEntry && !findQuery ? (
-            <div className="timeline-followup-row">
-              {buildContextualFollowups(bodyText, locale, t.suggestedFollowups).map((chip) => (
-                <button key={chip} type="button" className="timeline-followup-chip" onClick={() => void store.sendPrompt(chip)}>
-                  {chip}
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </article>
-    );
-  };
 
   const renderTurnTail = () => (
     <>
@@ -734,21 +436,44 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           </div>
         ) : null}
 
-        {turns.map((turn, turnIdx) => {
-          const isLastTurn = turnIdx === turns.length - 1;
-          const start = turn.items[0];
-          const answer = turn.items.findLast(block => block.kind === 'entry' && block.entry.kind === 'assistant');
-          const durationMs = !findQuery && !(isLastTurn && isStreamingSession) &&
-            start?.kind === 'entry' && start.entry.kind === 'user' && answer?.kind === 'entry'
-            ? Date.parse(answer.entry.timestamp) - Date.parse(start.entry.timestamp) : undefined;
-          return (
-            <div key={start?.kind === 'entry' ? start.entry.id : start?.id ?? turn.key} className="osmat-turn-group" data-turn-index={turn.turnIndex}>
-              {turn.items.map(block => renderBlock(block, block === answer && !(isLastTurn && isStreamingSession), durationMs))}
-              {isLastTurn ? renderTurnTail() : null}
-            </div>
-          );
-        })}
-        {turns.length === 0 ? renderTurnTail() : null}
+        <OsmatHistoricalTurns
+          turns={turns}
+          sessionModelId={session.modelId}
+          models={store.models}
+          modelById={modelById}
+          siblingBranches={siblingBranches}
+          isStreamingSession={isStreamingSession}
+          isAnySessionStreaming={isAnySessionStreaming}
+          isMobile={isMobile}
+          showReasoning={showReasoning}
+          showToolActivity={showToolActivity}
+          mergeAdjacentTools={mergeAdjacentTools}
+          showTimestamps={showTimestamps}
+          showSuggestedReplies={showSuggestedReplies}
+          lastAssistantEntryId={lastAssistantEntryId}
+          activeJumpTarget={activeJumpTarget}
+          findQuery={findQuery}
+          matchingBlockIds={matchingBlockIds}
+          activeFindMatch={activeFindMatch}
+          revealToken={revealToken}
+          editingEntryId={editingEntryId}
+          editingDraft={editingDraft}
+          onEditingDraftChange={setEditingDraft}
+          onCancelEditEntry={handleCancelEditEntry}
+          onSubmitInlineEdit={submitInlineEdit}
+          onAddQuote={store.addQuote}
+          onSendPrompt={store.sendPrompt}
+          onClearSearchJumpTarget={store.clearSearchJumpTarget}
+          onOpenModelSettings={onOpenModelSettings}
+          onSwitchBranch={stableSwitchBranch}
+          onBranchEntry={stableBranchEntry}
+          onStartEditEntry={stableStartEditEntry}
+          onUserRetryEntry={stableUserRetryEntry}
+          onAssistantRegenerateEntry={stableAssistantRegenerateEntry}
+          onAssistantRegenerateWithModel={stableAssistantRegenerateWithModel}
+          onRetryLastTurn={stableRetryLastTurn}
+        />
+        {renderTurnTail()}
       </div>
 
       {viewportStage.showScrollToBottom && entries.length > 0 ? (

@@ -354,15 +354,26 @@ export function useRemoteTimelineFind({
     onClose: closeFindInChat,
   };
 
-  const getActivityRevealTarget = (blockKey: string): ToolGroupRevealTarget | undefined =>
-    activeFindMatch && activeFindMatch.blockId === blockKey && revealToken > 0
-      ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking, localOccurrenceIndex: activeFindMatch.localOccurrenceIndex }
-      : undefined;
+  const getActivityRevealTarget = useCallback(
+    (blockKey: string): ToolGroupRevealTarget | undefined =>
+      activeFindMatch && activeFindMatch.blockId === blockKey && revealToken > 0
+        ? {
+            token: revealToken,
+            toolItemId: activeFindMatch.toolItemId,
+            inThinking: activeFindMatch.inThinking,
+            localOccurrenceIndex: activeFindMatch.localOccurrenceIndex,
+          }
+        : undefined,
+    [activeFindMatch, revealToken],
+  );
 
-  const getThinkingRevealToken = (blockKey: string): number | undefined =>
-    activeFindMatch && activeFindMatch.blockId === blockKey && activeFindMatch.inThinking && revealToken > 0
-      ? revealToken
-      : undefined;
+  const getThinkingRevealToken = useCallback(
+    (blockKey: string): number | undefined =>
+      activeFindMatch && activeFindMatch.blockId === blockKey && activeFindMatch.inThinking && revealToken > 0
+        ? revealToken
+        : undefined,
+    [activeFindMatch, revealToken],
+  );
 
   return {
     findQuery,
