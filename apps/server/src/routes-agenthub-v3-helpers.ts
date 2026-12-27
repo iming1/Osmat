@@ -186,7 +186,8 @@ export async function handleCrossDeviceRoute(
         isLocalHost: body.isLocalHost === true,
         signal,
       });
-      if (!res.writableEnded && !res.destroyed && !signal.aborted) sendJson(res, 200, plan);
+      const httpStatus = !plan.ok && typeof plan.status === 'number' && plan.status >= 400 ? plan.status : 200;
+      if (!res.writableEnded && !res.destroyed && !signal.aborted) sendJson(res, httpStatus, plan);
       return true;
     });
   }

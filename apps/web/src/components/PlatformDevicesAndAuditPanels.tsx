@@ -11,6 +11,13 @@ import {
   formatPlatformAuditMetadata,
 } from '../lib/platformAuditFormat';
 import {
+  clearRevokedWorkstationState,
+  evaluateBindingDeadline,
+  evaluateBindingExpiry,
+  formatLocalClockTime,
+  type BindingExpiryState,
+} from '../lib/platformDeviceHelpers';
+import {
   createPlatformDeviceBinding,
   fetchPlatformAudit,
   fetchPlatformDevices,
@@ -56,41 +63,12 @@ import {
   SettingsSwitchRow,
 } from './Primitives';
 
-export interface BindingExpiryState {
-  expired: boolean;
-  remainingMs: number | null;
-}
-
-export function evaluateBindingExpiry(expiresAt: string, nowMs = Date.now()): BindingExpiryState {
-  const expiresMs = Date.parse(expiresAt);
-  if (!Number.isFinite(expiresMs)) {
-    return { expired: false, remainingMs: null };
-  }
-  const remainingMs = Math.max(0, expiresMs - nowMs);
-  return { expired: remainingMs <= 0, remainingMs };
-}
-
-export function evaluateBindingDeadline(
-  deadlineMonoMs: number | null,
-  nowMonoMs = performance.now(),
-): BindingExpiryState {
-  if (deadlineMonoMs === null || !Number.isFinite(deadlineMonoMs) || !Number.isFinite(nowMonoMs)) {
-    return { expired: false, remainingMs: null };
-  }
-  const remainingMs = Math.max(0, deadlineMonoMs - nowMonoMs);
-  return { expired: remainingMs <= 0, remainingMs };
-}
+export { evaluateBindingDeadline, evaluateBindingExpiry, type BindingExpiryState };
 
 interface ActiveDeviceBinding {
   binding_code: string;
   deadlineMonoMs: number | null;
   displayExpiresAt: string;
-}
-
-function formatLocalClockTime(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function PlatformDevicesPanel({
@@ -117,6 +95,10 @@ export function PlatformDevicesPanel({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const agentHubRef = useRef(agentHub);
+  agentHubRef.current = agentHub;
+  const remoteDesktopRef = useRef(remoteDesktop);
+  remoteDesktopRef.current = remoteDesktop;
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -215,6 +197,11 @@ export function PlatformDevicesPanel({
     }
   };
 
+  const handleRefreshDevices = () => {
+    void loadDevices();
+    void agentHubRef.current?.refreshSnapshot({ silent: true, forceHello: true });
+  };
+
   const handleConfirmRevoke = async () => {
     if (!pendingRevoke) return;
     const target = pendingRevoke;
@@ -222,8 +209,10 @@ export function PlatformDevicesPanel({
     await runWithBusyKey(target.device_id, async () => {
       try {
         await revokePlatformDevice(target.device_id);
-        void agentHub?.refreshSnapshot({ silent: true, forceHello: true });
+        const currentHub = agentHubRef.current;
+        void currentHub?.refreshSnapshot({ silent: true, forceHello: true });
         if (!mountedRef.current) return;
+        clearRevokedWorkstationState(target.device_id, currentHub, remoteDesktopRef.current);
         storeRef.current.pushToast(isEn ? 'Device revoked' : '设备已撤销');
         void loadDevices();
       } catch (err) {
@@ -261,7 +250,7 @@ export function PlatformDevicesPanel({
               type="button"
               className="btn btn-compact btn-subtle"
               aria-label={isEn ? 'Refresh devices' : '刷新设备列表'}
-              onClick={() => void loadDevices()}
+              onClick={handleRefreshDevices}
             >
               <IconRefresh size={14} />
             </button>

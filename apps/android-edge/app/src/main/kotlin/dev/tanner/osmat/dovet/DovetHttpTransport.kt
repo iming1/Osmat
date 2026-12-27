@@ -1,5 +1,6 @@
 package dev.tanner.osmat.dovet
 
+import dev.tanner.osmat.agenthub.AgentHubHttpCancelSupport
 import dev.tanner.osmat.keepalive.LoopbackHttpSupport
 import dev.tanner.osmat.keepalive.intOrNull
 import dev.tanner.osmat.keepalive.objOrNull
@@ -12,6 +13,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -19,6 +21,13 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToLong
+import kotlin.random.Random
 
 /**
  * Pure-JDK HTTP transport & header builder for Android Edge Dovet Relay v2.1 client.
@@ -28,11 +37,54 @@ import java.nio.charset.StandardCharsets
  */
 internal object DovetHttpTransport {
     private const val MAX_JSON_RESP_BYTES = 4 * 1024 * 1024
-    private val RETRYABLE_GET_STATUS = setOf(502, 503, 504)
+    private const val DEFAULT_RETRY_AFTER_CAP_MS = 300_000L
+    private const val MAX_GET_RETRY_DELAY_MS = 10_000L
+    private const val DEFAULT_GET_RETRY_BASE_MS = 200L
+    private val RETRYABLE_GET_STATUS = setOf(429, 502, 503, 504)
     private val UPLOAD_UUID_RE = Regex("^[A-Za-z0-9._-]{1,64}$")
+    private val NUMERIC_RETRY_AFTER_RE = Regex("^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)$")
+
+    private class ResponseTooLargeException : IOException("DOVET_RESPONSE_TOO_LARGE")
+    private class RequestAbortedException : IOException("DOVET_ABORTED")
 
     internal fun isValidUploadUuid(uuid: String): Boolean =
         uuid != "." && uuid != ".." && UPLOAD_UUID_RE.matches(uuid)
+
+    internal fun parseRetryAfterMs(
+        retryAfterHeader: String?,
+        maxDelayMs: Long = DEFAULT_RETRY_AFTER_CAP_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? {
+        val trimmed = retryAfterHeader?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val cap = maxDelayMs.coerceAtLeast(0L)
+        if (NUMERIC_RETRY_AFTER_RE.matches(trimmed)) {
+            val secs = trimmed.toDoubleOrNull() ?: return null
+            if (!secs.isFinite() || secs < 0.0) return null
+            return minOf(cap, (secs * 1000.0).roundToLong())
+        }
+        val whenMs = runCatching {
+            ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+        }.getOrNull() ?: return null
+        val delta = whenMs - nowMs
+        if (delta <= 0L) return 0L
+        return minOf(cap, delta)
+    }
+
+    internal fun computeRetryDelayMs(
+        attempt: Int,
+        baseDelayMs: Long = DEFAULT_GET_RETRY_BASE_MS,
+        retryAfterHeader: String? = null,
+        maxDelayMs: Long = MAX_GET_RETRY_DELAY_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val parsed = parseRetryAfterMs(retryAfterHeader, maxDelayMs, nowMs)
+        if (parsed != null) return minOf(maxDelayMs, maxOf(50L, parsed))
+        if (baseDelayMs <= 0L) return 0L
+        val exp = 1L shl attempt.coerceIn(0, 10)
+        val cap = minOf(maxDelayMs, baseDelayMs * exp)
+        return (cap * (0.5 + Random.nextDouble() * 0.5)).roundToLong()
+    }
 
     data class RawHttpResp(
         val ok: Boolean,
@@ -70,8 +122,10 @@ internal object DovetHttpTransport {
         urlStr: String,
         headers: Map<String, String> = emptyMap(),
         bodyBytes: ByteArray? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): RawHttpResp {
-        val res = requestRaw(method, urlStr, headers, bodyBytes, MAX_JSON_RESP_BYTES)
+        val res = requestRaw(method, urlStr, headers, bodyBytes, MAX_JSON_RESP_BYTES, isCancelled, onAbortableConnection)
         return RawHttpResp(res.ok, res.status, String(res.bytes, StandardCharsets.UTF_8), res.errorMessage)
     }
 
@@ -81,7 +135,12 @@ internal object DovetHttpTransport {
         headers: Map<String, String> = emptyMap(),
         bodyBytes: ByteArray? = null,
         maxResponseBytes: Int = MAX_JSON_RESP_BYTES,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): BinaryHttpResp {
+        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+            return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+        }
         val uri = try {
             validateFullRequestUrl(urlStr)
         } catch (e: DovetGuards.DovetUrlException) {
@@ -91,42 +150,59 @@ internal object DovetHttpTransport {
         val maxAttempts = if (allowRetry) 2 else 1
         var lastResp: BinaryHttpResp? = null
         var lastErr: Exception? = null
+        var nextRetryDelayMs = DEFAULT_GET_RETRY_BASE_MS
 
         for (attempt in 0 until maxAttempts) {
-            if (attempt > 0) runCatching { Thread.sleep(200L) }
+            if (attempt > 0) {
+                if (!AgentHubHttpCancelSupport.sleepWithCancel(nextRetryDelayMs, isCancelled)) {
+                    return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+                }
+            }
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+                return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+            }
+            val abortedByHook = AtomicBoolean(false)
             var conn: HttpURLConnection? = null
             var shouldDisconnect = true
             try {
-                conn = (uri.toURL().openConnection() as HttpURLConnection).apply {
+                val opened = (uri.toURL().openConnection() as HttpURLConnection).apply {
                     requestMethod = method
                     connectTimeout = 8_000
                     readTimeout = 30_000
                     instanceFollowRedirects = false
                     if (attempt > 0) setRequestProperty("Connection", "close")
                     for ((k, v) in headers) setRequestProperty(k, v)
-                    if (bodyBytes != null) {
-                        doOutput = true
-                        setFixedLengthStreamingMode(bodyBytes.size)
-                        outputStream.use { it.write(bodyBytes) }
-                    }
                 }
-                val code = LoopbackHttpSupport.readResponseCodeSafely(conn)
+                conn = opened
+                if (!AgentHubHttpCancelSupport.registerAbortableConnection(opened, isCancelled, onAbortableConnection, abortedByHook)) {
+                    return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+                }
+                if (bodyBytes != null) {
+                    opened.doOutput = true
+                    opened.setFixedLengthStreamingMode(bodyBytes.size)
+                    opened.outputStream.use { it.write(bodyBytes) }
+                }
+                val code = LoopbackHttpSupport.readResponseCodeSafely(opened)
+                if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                    return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+                }
                 if (code in 300..399) {
                     return BinaryHttpResp(false, 502, ByteArray(0), "DOVET_REDIRECT_BLOCKED")
                 }
-                if (conn.contentLengthLong > maxResponseBytes.toLong()) {
+                if (opened.contentLengthLong > maxResponseBytes.toLong()) {
                     return BinaryHttpResp(false, 413, ByteArray(0), "Response exceeds $maxResponseBytes byte limit")
                 }
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val bytes = stream?.use { readBoundedBytes(it, maxResponseBytes) } ?: ByteArray(0)
+                val stream = if (code in 200..299) opened.inputStream else opened.errorStream
+                val bytes = stream?.use { readBoundedBytes(it, maxResponseBytes, isCancelled, abortedByHook) } ?: ByteArray(0)
                 val resp = BinaryHttpResp(
                     code in 200..299,
                     code,
                     bytes,
                     if (code in 200..299) null else "HTTP $code",
-                    conn.contentType,
+                    opened.contentType,
                 )
                 if (allowRetry && code in RETRYABLE_GET_STATUS && attempt + 1 < maxAttempts) {
+                    nextRetryDelayMs = computeRetryDelayMs(attempt, DEFAULT_GET_RETRY_BASE_MS, opened.getHeaderField("Retry-After"))
                     lastResp = resp
                     continue
                 }
@@ -134,14 +210,26 @@ internal object DovetHttpTransport {
                 return resp
             } catch (e: DovetGuards.DovetUrlException) {
                 return BinaryHttpResp(false, 400, ByteArray(0), e.message)
+            } catch (_: RequestAbortedException) {
+                return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+            } catch (_: ResponseTooLargeException) {
+                return BinaryHttpResp(false, 413, ByteArray(0), "DOVET_RESPONSE_TOO_LARGE")
             } catch (err: IOException) {
+                if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                    return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+                }
                 lastErr = err
+                nextRetryDelayMs = computeRetryDelayMs(attempt, DEFAULT_GET_RETRY_BASE_MS)
                 if (!allowRetry || attempt + 1 >= maxAttempts) break
             } catch (err: Exception) {
+                if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                    return BinaryHttpResp(false, 499, ByteArray(0), "DOVET_ABORTED")
+                }
                 lastErr = err
                 break
             } finally {
-                if (shouldDisconnect) conn?.disconnect()
+                AgentHubHttpCancelSupport.clearAbortableConnection(onAbortableConnection)
+                if (shouldDisconnect) runCatching { conn?.disconnect() }
             }
         }
         if (lastResp != null) return lastResp
@@ -154,38 +242,60 @@ internal object DovetHttpTransport {
         headers: Map<String, String> = emptyMap(),
         maxBytes: Long = DovetGuards.MAX_FILE_BYTES,
         previewLimitBytes: Int = 0,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
         openSink: (contentType: String?, contentLength: Long) -> OutputStream,
     ): StreamDownloadResp {
+        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+            return StreamDownloadResp(false, 499, errorMessage = "DOVET_ABORTED")
+        }
+        val abortedByHook = AtomicBoolean(false)
         var conn: HttpURLConnection? = null
         var shouldDisconnect = true
+        var total = 0L
         return try {
             val uri = validateFullRequestUrl(urlStr)
-            conn = (uri.toURL().openConnection() as HttpURLConnection).apply {
+            val opened = (uri.toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8_000
                 readTimeout = 60_000
                 instanceFollowRedirects = false
                 for ((k, v) in headers) setRequestProperty(k, v)
             }
-            val code = LoopbackHttpSupport.readResponseCodeSafely(conn)
+            conn = opened
+            if (!AgentHubHttpCancelSupport.registerAbortableConnection(opened, isCancelled, onAbortableConnection, abortedByHook)) {
+                return StreamDownloadResp(false, 499, errorMessage = "DOVET_ABORTED")
+            }
+            val code = LoopbackHttpSupport.readResponseCodeSafely(opened)
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                return StreamDownloadResp(false, 499, errorMessage = "DOVET_ABORTED")
+            }
             if (code in 300..399) {
                 return StreamDownloadResp(false, 502, errorMessage = "DOVET_REDIRECT_BLOCKED")
             }
             if (code !in 200..299) {
-                conn.errorStream?.use { readBoundedBytes(it, 4096) }
+                runCatching { opened.errorStream?.use { readBoundedBytes(it, 4096, isCancelled, abortedByHook) } }
+                if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                    return StreamDownloadResp(false, 499, errorMessage = "DOVET_ABORTED")
+                }
                 return StreamDownloadResp(false, code, errorMessage = "HTTP $code")
             }
-            val declaredLen = conn.contentLengthLong
+            val declaredLen = opened.contentLengthLong
             if (declaredLen > maxBytes) {
                 return StreamDownloadResp(false, 413, errorMessage = "DOVET_FILE_TOO_LARGE")
             }
-            val sink = openSink(conn.contentType, declaredLen)
+            val sink = openSink(opened.contentType, declaredLen)
             val buf = ByteArray(DovetGuards.STREAM_CHUNK_BYTES)
             val preview = if (previewLimitBytes > 0) ByteArrayOutputStream(minOf(previewLimitBytes, 8192)) else null
-            var total = 0L
-            conn.inputStream.use { input ->
+            opened.inputStream.use { input ->
                 while (true) {
+                    if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                        return StreamDownloadResp(false, 499, bytesWritten = total, errorMessage = "DOVET_ABORTED")
+                    }
                     val n = input.read(buf)
+                    if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                        return StreamDownloadResp(false, 499, bytesWritten = total, errorMessage = "DOVET_ABORTED")
+                    }
                     if (n < 0) break
                     if (n == 0) continue
                     total += n
@@ -208,29 +318,45 @@ internal object DovetHttpTransport {
                 ok = true,
                 status = 200,
                 bytesWritten = total,
-                contentType = conn.contentType,
+                contentType = opened.contentType,
                 previewBytes = preview?.toByteArray() ?: ByteArray(0),
             )
         } catch (e: DovetGuards.DovetUrlException) {
             StreamDownloadResp(false, 400, errorMessage = e.message)
         } catch (err: Exception) {
-            StreamDownloadResp(false, 502, errorMessage = err.message ?: "Network error")
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                StreamDownloadResp(false, 499, bytesWritten = total, errorMessage = "DOVET_ABORTED")
+            } else {
+                StreamDownloadResp(false, 502, errorMessage = err.message ?: "Network error")
+            }
         } finally {
-            if (shouldDisconnect) conn?.disconnect()
+            AgentHubHttpCancelSupport.clearAbortableConnection(onAbortableConnection)
+            if (shouldDisconnect) runCatching { conn?.disconnect() }
         }
     }
 
-    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
+    private fun readBoundedBytes(
+        input: InputStream,
+        maxBytes: Int,
+        isCancelled: (() -> Boolean)? = null,
+        abortedByHook: AtomicBoolean? = null,
+    ): ByteArray {
         val out = ByteArrayOutputStream(minOf(maxBytes, 8192))
         val buf = ByteArray(16 * 1024)
         var total = 0
         while (true) {
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                throw RequestAbortedException()
+            }
             val n = input.read(buf)
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled, abortedByHook)) {
+                throw RequestAbortedException()
+            }
             if (n < 0) break
             if (n == 0) continue
             total += n
             if (total > maxBytes) {
-                throw IllegalStateException("DOVET_RESPONSE_TOO_LARGE")
+                throw ResponseTooLargeException()
             }
             out.write(buf, 0, n)
         }
@@ -283,11 +409,17 @@ internal object DovetHttpTransport {
     }
 
     fun mapUpstreamErrorPair(resp: RawHttpResp, fallback: String): Pair<Int, String> {
+        if (resp.status == 499 || resp.errorMessage == "DOVET_ABORTED") {
+            return 499 to errorBody("DOVET_ABORTED", "$fallback (DOVET_ABORTED)")
+        }
         if (resp.status == 401 || resp.status == 403) {
             return resp.status to errorBody("DOVET_AUTH_FAILED", "Dovet 访问密码错误或未授权。")
         }
         if (resp.errorMessage == "DOVET_REDIRECT_BLOCKED") {
             return 502 to errorBody("DOVET_REDIRECT_BLOCKED", "$fallback (DOVET_REDIRECT_BLOCKED)")
+        }
+        if (resp.status == 413 || resp.errorMessage == "DOVET_RESPONSE_TOO_LARGE") {
+            return 413 to errorBody("DOVET_RESPONSE_TOO_LARGE", "$fallback (DOVET_RESPONSE_TOO_LARGE)")
         }
         val status = if (resp.status in 400..599) resp.status else 502
         return status to errorBody("DOVET_UPSTREAM_ERROR", "$fallback (${resp.errorMessage ?: "HTTP $status"})")
@@ -299,6 +431,15 @@ internal object DovetHttpTransport {
         put("error", message)
         put("message", message)
     }.toString()
+
+    fun abortedDeliverBody(json: Json, committedTextMsgId: Int?, committedTextUrl: String?): String {
+        val body = errorBody("DOVET_ABORTED", "上传 Dovet 文件已取消 (DOVET_ABORTED)")
+        return if (committedTextMsgId != null) {
+            DovetSendDeduplicator.attachPartialTextReceipt(json, body, committedTextMsgId, committedTextUrl)
+        } else {
+            body
+        }
+    }
 
     fun probeErrorBody(
         serverUrl: String,
@@ -342,13 +483,20 @@ internal object DovetHttpTransport {
         safeName: String,
         totalBytes: Long,
         extraTextMsgId: Int? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
         feedChunks: ((ByteArray) -> Pair<Int, String>?) -> Pair<Int, String>?,
     ): Pair<Int, String> {
+        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+            return 499 to errorBody("DOVET_ABORTED", "上传 Dovet 文件已取消 (DOVET_ABORTED)")
+        }
         val initResp = requestText(
             "POST",
             "$baseUrl/upload/chunk",
             headers = buildHeaders(authCode, senderId, senderName, "text/plain; charset=utf-8", metaJson),
             bodyBytes = safeName.toByteArray(StandardCharsets.UTF_8),
+            isCancelled = isCancelled,
+            onAbortableConnection = onAbortableConnection,
         )
         val (initObj, initErr) = parseEnvelope(json, initResp, "初始化 Dovet 分片上传失败")
         if (initErr != null) return initErr
@@ -357,21 +505,31 @@ internal object DovetHttpTransport {
         if (!isValidUploadUuid(uuid)) return 502 to errorBody("DOVET_UPLOAD_INIT_FAILED", "上传会话 UUID 格式无效。")
 
         val chunkFailure = feedChunks { slice ->
+            if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+                return@feedChunks 499 to errorBody("DOVET_ABORTED", "上传 Dovet 文件分片已取消 (DOVET_ABORTED)")
+            }
             val chunkResp = requestText(
                 "POST",
                 "$baseUrl/upload/chunk/$uuid",
                 headers = buildHeaders(authCode, senderId, senderName, "application/octet-stream", metaJson),
                 bodyBytes = slice,
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
             )
             parseEnvelope(json, chunkResp, "上传 Dovet 文件分片失败").second
         }
         if (chunkFailure != null) return chunkFailure
+        if (AgentHubHttpCancelSupport.isRequestCancelled(isCancelled)) {
+            return 499 to errorBody("DOVET_ABORTED", "完成 Dovet 文件上传已取消 (DOVET_ABORTED)")
+        }
 
         val finResp = requestText(
             "POST",
             DovetGuards.withRoom(baseUrl, "/upload/finish/$uuid", targetRoom),
             headers = buildHeaders(authCode, senderId, senderName, metaJson = metaJson),
             bodyBytes = ByteArray(0),
+            isCancelled = isCancelled,
+            onAbortableConnection = onAbortableConnection,
         )
         val (finObj, finErr) = parseEnvelope(json, finResp, "完成 Dovet 文件上传失败")
         if (finErr != null) return finErr
@@ -401,6 +559,108 @@ internal object DovetHttpTransport {
         }.toString()
         return 200 to payload
     }
+
+    fun enrichInboxItems(rawItems: JsonArray, targetRoom: String, baseUrl: String): JsonArray = buildJsonArray {
+        for (el in rawItems) {
+            val obj = el as? JsonObject ?: continue
+            add(
+                buildJsonObject {
+                    for ((k, v) in obj) put(k, v)
+                    val type = obj["type"].strOrNull()
+                    val content = obj["content"].strOrNull()
+                    val existingText = obj["text"].strOrNull()
+                    if (type == "text") {
+                        val decoded = existingText ?: content?.let(DovetGuards::decodeHtmlText).orEmpty()
+                        put("text", decoded)
+                        put("plainText", decoded)
+                    }
+                    if ("room" !in obj) put("room", targetRoom)
+                    val cache = obj["cache"].strOrNull()?.trim()
+                    val name = obj["name"].strOrNull()
+                    if (type == "file" && !cache.isNullOrBlank()) {
+                        val safeName = DovetGuards.sanitizeFileName(name ?: "$cache.bin")
+                        val encName = URLEncoder.encode(safeName, StandardCharsets.UTF_8.name()).replace("+", "%20")
+                        val resolvedUrl = if (DovetGuards.CACHE_UUID_RE.matches(cache)) {
+                            "/v1/plugins/dovet/file/${cache.lowercase()}/$encName"
+                        } else {
+                            val encCache = URLEncoder.encode(cache, StandardCharsets.UTF_8.name()).replace("+", "%20")
+                            "$baseUrl/file/$encCache/$encName"
+                        }
+                        put("fileUrl", resolvedUrl)
+                    }
+                },
+            )
+        }
+    }
+
+    fun buildProbeSuccessPayload(
+        targetBase: String,
+        latencyMs: Long,
+        authRequired: Boolean,
+        authValid: Boolean,
+        protoVer: Int,
+        caps: JsonArray,
+        configSource: String,
+        roomsCount: Int?,
+    ): String = buildJsonObject {
+        put("ok", authValid)
+        put("serverUrl", targetBase)
+        put("baseUrl", targetBase)
+        put("latencyMs", latencyMs)
+        put("authRequired", authRequired)
+        put("authValid", authValid)
+        put("protocolVersion", protoVer)
+        put("capabilities", caps)
+        put("configSource", configSource)
+        roomsCount?.let { put("roomsCount", it) }
+        if (!authValid) {
+            put("error", "DOVET_AUTH_FAILED")
+            put("message", "访问密码错误或未填写。")
+        }
+    }.toString()
+
+    fun movePulledTempFile(tmp: File, destFile: File): Boolean {
+        if (Files.isSymbolicLink(destFile.toPath())) {
+            runCatching { tmp.delete() }
+            return false
+        }
+        var symlinkEscape = false
+        runCatching {
+            Files.move(tmp.toPath(), destFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.onFailure {
+            if (Files.isSymbolicLink(destFile.toPath())) {
+                runCatching { tmp.delete() }
+                symlinkEscape = true
+                return@onFailure
+            }
+            tmp.inputStream().use { ins -> destFile.outputStream().use { outs -> ins.copyTo(outs, DovetGuards.STREAM_CHUNK_BYTES) } }
+            runCatching { tmp.delete() }
+        }
+        return !symlinkEscape
+    }
+
+    fun buildPullSuccessPayload(
+        targetRoom: String,
+        messageId: Int,
+        safeName: String,
+        relSaved: String,
+        bytesWritten: Long,
+        textPreview: String?,
+        maxPreviewBytes: Int,
+    ): String = buildJsonObject {
+        put("ok", true)
+        put("room", targetRoom)
+        put("messageId", messageId)
+        put("fileName", safeName)
+        put("relativePath", relSaved)
+        put("savedPath", relSaved)
+        put("bytesWritten", bytesWritten)
+        put("mimeHint", DovetGuards.mimeHintForName(safeName))
+        if (textPreview != null) {
+            put("textPreview", textPreview)
+            put("textTruncated", bytesWritten > maxPreviewBytes.toLong())
+        }
+    }.toString()
 
     fun builtinChannelsJson(defaultRoom: String): JsonArray = buildJsonArray {
         add(

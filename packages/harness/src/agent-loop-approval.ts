@@ -21,6 +21,17 @@ export const CATASTROPHIC_SHELL_RE =
 export const HIGH_RISK_SHELL_RE =
   /(?:\b(?:rm\s+-[a-z]*r[a-z]*|remove-item\b[^\n]*-recurse|del\s+\/s|rmdir\s+\/s|git\s+push\b|git\s+reset\s+--hard\b|git\s+clean\s+-[a-z]*f[a-z]*|reg\s+(?:add|delete)|sc(?:\.exe)?\s+(?:stop|delete|config)|stop-process\b|taskkill\b|netsh\b|icacls\b|takeown\b|schtasks\b|curl\b[^\n]*(?:-X\s*(?:POST|PUT|DELETE|PATCH)|--data|-d\s)|invoke-webrequest\b[^\n]*-method\s+(?:post|put|delete|patch))\b)/i;
 
+export const NON_SESSION_BYPASSABLE_APPROVAL_CODES: ReadonlySet<string> = new Set([
+  'CATASTROPHIC_SHELL_COMMAND',
+  'HIGH_RISK_SHELL_APPROVAL',
+  'DELETE_FILE_APPROVAL',
+  'DESKTOP_ACT_APPROVAL',
+  'DELEGATE_WRITE_SUBAGENT_APPROVAL',
+  'SCHEDULE_TASK_APPROVAL',
+  'TEAM_MEMBER_APPROVAL',
+  'BOARD_CARD_APPROVAL',
+]);
+
 const STRICT_READONLY_TOOLS = new Set([
   // Built-in read-only tools
   'list_files',
@@ -237,42 +248,68 @@ export function evaluateToolApprovalRequirement(params: {
     };
   }
 
+  if (policy !== 'full') {
+    if (canonicalName === 'delegate_subagent' && call.input.readonly === false) {
+      return {
+        code: 'DELEGATE_WRITE_SUBAGENT_APPROVAL',
+        risk: 'high',
+        reason: `Confirm delegating writable subagent "${String(call.input.role ?? 'Specialist')}": ${String(call.input.task ?? '').slice(0, 120)}`,
+      };
+    }
+
+    if (canonicalName === 'schedule_manage' && ['create', 'update', 'delete', 'run'].includes(action)) {
+      return {
+        code: 'SCHEDULE_TASK_APPROVAL',
+        risk: 'high',
+        reason: `Confirm unattended task "${String(call.input.name ?? call.input.id ?? '')}" (${String(call.input.schedule ?? action)}): ${String(call.input.prompt ?? '').slice(0, 120)}`,
+      };
+    }
+
+    if (canonicalName === 'team' && action === 'spawn') {
+      return {
+        code: 'TEAM_MEMBER_APPROVAL',
+        risk: 'high',
+        reason: `Confirm background team member "${String(call.input.name ?? '')}": ${String(call.input.task ?? '').slice(0, 120)}`,
+      };
+    }
+
+    // Cards run unattended, and with automatic runs on an added card starts at once.
+    if (canonicalName === 'board' && action !== 'list') {
+      const cards = Array.isArray(call.input.cards) ? call.input.cards.map((card) => String(card?.title ?? '')).join(', ') : '';
+      return {
+        code: 'BOARD_CARD_APPROVAL',
+        risk: 'high',
+        reason: `Confirm task board ${action || String(call.input.action ?? '')}: ${(cards || String(call.input.text ?? call.input.title ?? call.input.id ?? '')).slice(0, 160)}`,
+      };
+    }
+
+    if (canonicalName === 'delete_file') {
+      return {
+        code: 'DELETE_FILE_APPROVAL',
+        risk: 'high',
+        reason: `Confirm deleting workspace file "${String(call.input.path ?? '')}".`,
+      };
+    }
+
+    if (canonicalName === 'desktop_act') {
+      return {
+        code: 'DESKTOP_ACT_APPROVAL',
+        risk: 'high',
+        reason: `Confirm Windows desktop actuation "${action || String(call.input.action ?? '')}" on window ${String(call.input.hwnd ?? '')}.`,
+      };
+    }
+
+    if (cmd && HIGH_RISK_SHELL_RE.test(cmd)) {
+      return {
+        code: 'HIGH_RISK_SHELL_APPROVAL',
+        risk: 'high',
+        reason: `Confirm high-risk command: ${cmd.slice(0, 140)}`,
+      };
+    }
+  }
+
   if (sessionAllowedTools.has(call.name) || sessionAllowedTools.has(canonicalName)) {
     return null;
-  }
-
-  if (canonicalName === 'delegate_subagent' && call.input.readonly === false && (policy === 'strict' || policy === 'auto')) {
-    return {
-      code: 'DELEGATE_WRITE_SUBAGENT_APPROVAL',
-      risk: 'high',
-      reason: `Confirm delegating writable subagent "${String(call.input.role ?? 'Specialist')}": ${String(call.input.task ?? '').slice(0, 120)}`,
-    };
-  }
-
-  if (canonicalName === 'schedule_manage' && policy !== 'full' && ['create', 'update', 'delete', 'run'].includes(action)) {
-    return {
-      code: 'SCHEDULE_TASK_APPROVAL',
-      risk: 'high',
-      reason: `Confirm unattended task "${String(call.input.name ?? call.input.id ?? '')}" (${String(call.input.schedule ?? action)}): ${String(call.input.prompt ?? '').slice(0, 120)}`,
-    };
-  }
-
-  if (canonicalName === 'team' && policy !== 'full' && action === 'spawn') {
-    return {
-      code: 'TEAM_MEMBER_APPROVAL',
-      risk: 'high',
-      reason: `Confirm background team member "${String(call.input.name ?? '')}": ${String(call.input.task ?? '').slice(0, 120)}`,
-    };
-  }
-
-  // Cards run unattended, and with automatic runs on an added card starts at once.
-  if (canonicalName === 'board' && policy !== 'full' && action !== 'list') {
-    const cards = Array.isArray(call.input.cards) ? call.input.cards.map((card) => String(card?.title ?? '')).join(', ') : '';
-    return {
-      code: 'BOARD_CARD_APPROVAL',
-      risk: 'high',
-      reason: `Confirm task board ${action || String(call.input.action ?? '')}: ${(cards || String(call.input.text ?? call.input.title ?? call.input.id ?? '')).slice(0, 160)}`,
-    };
   }
 
   if (policy === 'strict') {
@@ -282,30 +319,6 @@ export function evaluateToolApprovalRequirement(params: {
         code: 'STRICT_MODE_APPROVAL',
         risk: HIGH_RISK_STRICT_TOOLS.has(canonicalName) ? 'high' : 'medium',
         reason: `Strict mode requires confirmation before ${canonicalName}: ${target}`,
-      };
-    }
-  }
-
-  if (policy === 'auto') {
-    if (canonicalName === 'delete_file') {
-      return {
-        code: 'DELETE_FILE_APPROVAL',
-        risk: 'high',
-        reason: `Confirm deleting workspace file "${String(call.input.path ?? '')}".`,
-      };
-    }
-    if (canonicalName === 'desktop_act') {
-      return {
-        code: 'DESKTOP_ACT_APPROVAL',
-        risk: 'high',
-        reason: `Confirm Windows desktop actuation "${action || String(call.input.action ?? '')}" on window ${String(call.input.hwnd ?? '')}.`,
-      };
-    }
-    if (cmd && HIGH_RISK_SHELL_RE.test(cmd)) {
-      return {
-        code: 'HIGH_RISK_SHELL_APPROVAL',
-        risk: 'high',
-        reason: `Confirm high-risk command: ${cmd.slice(0, 140)}`,
       };
     }
   }

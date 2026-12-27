@@ -15,6 +15,7 @@ import {
   remoteSessionPriorityScore,
   shouldReplaceDedupedBaseSession,
 } from './local-runner-session-dedup.js';
+import { normalizeUpstreamBaseUrl } from './magpie-model-discovery.js';
 import type { ProductStore } from './product-store.js';
 
 export const REMOTE_WORKSPACE_ID_RE = /^ws-[A-Za-z0-9_-]{1,24}-[0-9a-f]{16}$/u;
@@ -108,6 +109,29 @@ export function canonicalWorkspacePathKey(raw: string): string {
     return norm.toLowerCase();
   }
   return norm;
+}
+
+export function sanitizeCloudWorkspaceLabels(
+  cloudWorkspacesRaw: unknown,
+  cloudLabelsRaw: Record<string, string> | null | undefined,
+): Record<string, string> | null {
+  if (!cloudLabelsRaw || !Array.isArray(cloudWorkspacesRaw)) return null;
+  const activeIds = new Set<string>();
+  for (const item of cloudWorkspacesRaw) {
+    if (typeof item !== 'string') continue;
+    const ws = item.trim();
+    if (ws) activeIds.add(ws);
+  }
+  if (activeIds.size === 0) return null;
+  const sanitized: Record<string, string> = {};
+  let count = 0;
+  for (const [id, label] of Object.entries(cloudLabelsRaw)) {
+    const cleanId = id.trim();
+    if (!cleanId || typeof label !== 'string' || !activeIds.has(cleanId)) continue;
+    sanitized[cleanId] = label;
+    count += 1;
+  }
+  return count > 0 ? sanitized : null;
 }
 
 export function mergeRunnerWorkspaces(
@@ -241,8 +265,10 @@ export function withLocalClaudeEfforts(
   const env = asObj(settings?.env);
   const capabilities = env?.CLAUDE_CODE_MODEL_CAPABILITIES;
   const base = env?.ANTHROPIC_BASE_URL;
-  if (!Array.isArray(entries) || typeof capabilities !== 'string' || typeof base !== 'string'
-    || !upstreamBase || base.trim().replace(/\/+$/, '') !== upstreamBase) return body;
+  const normalizedBase = typeof base === 'string' ? normalizeUpstreamBaseUrl(base) : '';
+  const normalizedUpstream = normalizeUpstreamBaseUrl(upstreamBase);
+  if (!Array.isArray(entries) || typeof capabilities !== 'string'
+    || !normalizedBase || !normalizedUpstream || normalizedBase !== normalizedUpstream) return body;
 
   const flagsById = new Map<string, Set<string>>();
   for (const entry of capabilities.split(';')) {
@@ -277,7 +303,7 @@ export function mergeModelCatalogs(
   for (const [key, val] of Object.entries(overlayAgents)) {
     if (Array.isArray(val) && val.length > 0) mergedAgents[key] = val;
   }
-  if (osmatModels.length > 0 && (!Array.isArray(mergedAgents.osmat) || mergedAgents.osmat.length === 0)) {
+  if (osmatModels.length > 0) {
     mergedAgents.osmat = osmatModels;
   }
   const mergedData = Array.isArray(overlay?.data) && overlay.data.length > 0

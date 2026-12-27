@@ -29,6 +29,7 @@ import {
   updateDovetPluginConfig,
   uploadDovetFileRemote,
   upsertDovetChannelRemote,
+  type DovetProbeDraft,
   type DovetRequestOptions,
 } from '../lib/dovetPluginClient';
 import { clearScrollPositions, readMessageAnchor, readScrollPosition } from '../utils/experienceContinuity';
@@ -445,8 +446,9 @@ export function useDovetPluginStore(params: {
           }
         }
       },
-      onError: () => {
-        setStreamState('reconnecting');
+      onError: ({ closed }) => {
+        if (streamStopped || revision !== serviceRevision.current) return;
+        setStreamState(closed ? 'error' : 'reconnecting');
       },
     });
 
@@ -524,7 +526,7 @@ export function useDovetPluginStore(params: {
 
   const probeConnection = useCallback(
     (
-      draft?: { serverUrl?: string; authCode?: string; clearAuthCode?: boolean },
+      draft?: DovetProbeDraft,
       options?: DovetRequestOptions,
     ) => probeDovetPlugin(draft, options),
     [],
