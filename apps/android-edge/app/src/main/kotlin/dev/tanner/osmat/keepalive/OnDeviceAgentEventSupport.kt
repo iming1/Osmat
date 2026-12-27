@@ -42,6 +42,49 @@ internal object OnDeviceAgentEventSupport {
         })
     }
 
+    internal class RunUsageAccumulator {
+        private var inputTokens: Int? = null
+        private var outputTokens: Int? = null
+        private var cacheReadTokens: Int? = null
+        private var cacheWriteTokens: Int? = null
+        private var cacheInputTokens: Int? = null
+        private var totalInputTokens: Int? = null
+
+        var lastTurnUsage: PhoneDirectWireClient.AgentTokenUsage? = null
+            private set
+
+        var hasRecordedUsage: Boolean = false
+            private set
+
+        fun record(usage: PhoneDirectWireClient.AgentTokenUsage) {
+            inputTokens = addOpt(inputTokens, usage.inputTokens)
+            outputTokens = addOpt(outputTokens, usage.outputTokens)
+            cacheInputTokens = addOpt(cacheInputTokens, usage.cacheInputTokens)
+            cacheReadTokens = addOpt(cacheReadTokens, usage.cacheReadTokens)
+            cacheWriteTokens = addOpt(cacheWriteTokens, usage.cacheWriteTokens)
+            totalInputTokens = addOpt(totalInputTokens, usage.totalInputTokens)
+            if (hasUsageMetrics(usage)) {
+                hasRecordedUsage = true
+                lastTurnUsage = usage
+            }
+        }
+
+        fun totalUsage(): PhoneDirectWireClient.AgentTokenUsage = PhoneDirectWireClient.AgentTokenUsage(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            cacheReadTokens = cacheReadTokens,
+            cacheWriteTokens = cacheWriteTokens,
+            cacheInputTokens = cacheInputTokens,
+            totalInputTokens = totalInputTokens,
+        )
+
+        private fun addOpt(acc: Int?, delta: Int?): Int? = when {
+            delta == null -> acc
+            acc == null -> delta
+            else -> acc + delta
+        }
+    }
+
     fun emitRunError(
         emit: (String, JsonObject) -> Unit,
         runId: String,
@@ -49,10 +92,16 @@ internal object OnDeviceAgentEventSupport {
         turn: Int,
         code: String,
         message: String,
+        usage: PhoneDirectWireClient.AgentTokenUsage? = null,
+        lastTurnUsage: PhoneDirectWireClient.AgentTokenUsage? = null,
+        aborted: Boolean = false,
     ) {
         emit("run_error", buildJsonObject {
             put("type", "run_error"); put("ok", false); put("runId", runId); put("sessionId", sessionId)
             put("turn", turn); put("code", code); put("message", message); put("error", message)
+            if (aborted) put("aborted", true)
+            if (usage != null) put("usage", usageToJson(usage))
+            if (lastTurnUsage != null) put("lastTurnUsage", usageToJson(lastTurnUsage))
         })
     }
 
