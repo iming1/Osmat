@@ -208,9 +208,12 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           }]);
         };
         const openedEarly = Boolean(firstPrompt && supportsAtomicInitialPrompt && opts?.onOpen);
+        let cleared = false;
         if (openedEarly) {
           showPrompt();
           open();
+          opts?.onPromptDispatched?.();
+          cleared = true;
         }
         const openedEpoch = navigationEpochRef.current;
         const created = await dispatch(runner.id, newHubId, hostGeneration, command, launchCmdId);
@@ -228,7 +231,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         if (firstPrompt) {
           const separate = !supportsAtomicInitialPrompt && created.ok;
           const promptCommand = separate ? initialPromptCommand : command;
-          if (separate || (supportsAtomicInitialPrompt && succeeded)) opts?.onPromptDispatched?.();
+          if (!cleared && (separate || (supportsAtomicInitialPrompt && succeeded))) opts?.onPromptDispatched?.();
           const result = separate
             ? await dispatch(runner.id, newHubId, hostGeneration, promptCommand, firstId) : created;
           if (connEpoch !== activeConnectionEpochRef.current) return null;

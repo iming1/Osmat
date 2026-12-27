@@ -53,6 +53,7 @@ import {
   matchesLocalRunnerIdentity,
   parseLocalLiveSnapshot,
   selectFreshCachedLightSnapshot,
+  syncCachedCloudWorkspaceLabels,
   upsertLocalRunnerEntry,
   type InFlightSnapshotEntry,
   type LocalRunnerLightSnapshot,
@@ -109,10 +110,6 @@ export class LocalOsmatRunnerDirectClient {
     (this.runnerSidecar as { invalidateStatusCache?: () => void }).invalidateStatusCache?.();
     this.invalidateSnapshotCaches();
     this.replyDeltaCache.clear();
-  }
-
-  private rememberCloudWorkspaceLabels(labels?: Record<string, string> | null): void {
-    for (const [path, id] of buildWorkspacePathToIdMap(labels)) this.cachedPathToWsId.set(path, id);
   }
 
   public async authorizeWorkspaceDirect(runnerId: string, workspace: string) {
@@ -463,8 +460,10 @@ export class LocalOsmatRunnerDirectClient {
         }))
       : [];
 
-    const { prevCloudLabels } = upsertLocalRunnerEntry({ baseRunners, live, local, fresh });
-    if (prevCloudLabels) this.rememberCloudWorkspaceLabels(prevCloudLabels);
+    const { prevCloudLabels, prevCloudWorkspaces } = upsertLocalRunnerEntry({ baseRunners, live, local, fresh });
+    if (prevCloudWorkspaces !== null) {
+      syncCachedCloudWorkspaceLabels(this.cachedPathToWsId, prevCloudWorkspaces, prevCloudLabels);
+    }
 
     const pathToWsId = new Map([...buildWorkspacePathToIdMap(local?.workspaceLabels), ...this.cachedPathToWsId]);
     // Sidebar deduplication can hide a busy binding behind an idle preview of the same thread.
@@ -522,11 +521,13 @@ export class LocalOsmatRunnerDirectClient {
       live.workspaces,
       live.workspaceLabels,
     );
-    this.rememberCloudWorkspaceLabels(cloudLabels);
+    const sanitizedCloudLabels = cloudOk
+      ? syncCachedCloudWorkspaceLabels(this.cachedPathToWsId, cloudHello.workspaces, cloudLabels)
+      : null;
     const pathToWsId = new Map([
       ...buildWorkspacePathToIdMap(live.workspaceLabels),
       ...this.cachedPathToWsId,
-      ...buildWorkspacePathToIdMap(cloudLabels, cloudCandidates),
+      ...buildWorkspacePathToIdMap(sanitizedCloudLabels, cloudCandidates),
     ]);
     const osmatCandidates = buildLiveOsmatCandidates(this.productStore);
     const localComplete = live.candidates !== null && !live.discoveryPartial;
