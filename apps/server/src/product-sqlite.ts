@@ -248,9 +248,9 @@ export class ProductSqliteEngine {
 
     this.stInsertCheckpoint = this.db.prepare(`
       INSERT OR REPLACE INTO checkpoints (
-        checkpoint_id, session_id, workspace_path, file_path, existed_before, exists_after,
+        checkpoint_id, session_id, workspace_path, turn_id, entry_id, file_path, existed_before, exists_after,
         additions, deletions, diff_patch, created_at, rolled_back, truncated
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.stUpsertCheckpointBlob = this.db.prepare(`
       INSERT OR REPLACE INTO checkpoint_blobs (
@@ -501,6 +501,8 @@ export class ProductSqliteEngine {
       cp.checkpointId,
       cp.sessionId ?? '',
       cp.workspacePath ?? null,
+      cp.turnId ?? null,
+      cp.entryId ?? null,
       cp.filePath ?? '',
       cp.existedBefore ? 1 : 0,
       cp.existsAfter === undefined ? null : Number(cp.existsAfter),
