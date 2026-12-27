@@ -37,7 +37,7 @@ import type { ActiveDeviceDetailTarget } from '../state/useRemoteDesktopStore';
 import { registerOverlayBackHandler } from './Primitives';
 import { useRemoteLandscape } from './useRemoteLandscape';
 import { RemoteDesktopCanvasSurface, type RemoteDesktopSurfaceHandle } from './RemoteDesktopCanvasSurface';
-import { RemoteDesktopMobileDock, RemoteDesktopStatusCard, RemoteDesktopTopbar, RemoteDesktopWindowsDrawer } from './RemoteDesktopStageChrome';
+import { RemoteDesktopMobileDock, RemoteDesktopStageBanners, RemoteDesktopStatusCard, RemoteDesktopTopbar, RemoteDesktopWindowsDrawer } from './RemoteDesktopStageChrome';
 
 export interface RemoteDesktopStageProps {
   target: ActiveDeviceDetailTarget;
@@ -739,11 +739,12 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
           />
         ) : (
           <>
-            {inputError ? (
-              <button type="button" className="rd-input-error" onClick={() => setInputError('')} aria-live="polite">
-                {inputError}
-              </button>
-            ) : null}
+            <RemoteDesktopStageBanners
+              inputError={inputError}
+              reconnecting={reconnecting}
+              isEn={isEn}
+              onDismissInputError={() => setInputError('')}
+            />
             {windowsDrawerOpen ? (
               <RemoteDesktopWindowsDrawer
                 windows={windows}
@@ -753,11 +754,6 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
                 onSelectFullScreen={handleSelectFullScreen}
                 onSelectWindow={(win) => void handleSelectWindow(win)}
               />
-            ) : null}
-            {reconnecting ? (
-              <div className="rd-input-error" role="status">
-                {isEn ? 'Connection lost, reconnecting…' : '连接中断，正在自动重连…'}
-              </div>
             ) : null}
             <RemoteDesktopCanvasSurface
               streaming={streaming}
