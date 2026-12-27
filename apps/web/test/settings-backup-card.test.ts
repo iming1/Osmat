@@ -690,4 +690,3 @@ describe('SettingsBackupCard dry-run sequencing, abort, and confirmation guards'
     await flushMicrotasks();
   });
 });
-
