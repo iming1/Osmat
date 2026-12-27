@@ -277,7 +277,7 @@ class MagpieRedactionAndFanoutTest {
     }
 
     @Test
-    fun `forceRefresh cancels superseded fanout tasks and disconnects sockets promptly`() {
+    fun `forceRefresh cancels same-window superseded fanout and preserves fresh cache entry`() {
         val firstArrived = CountDownLatch(1)
         val blockFirst = CountDownLatch(1)
         val helloCalls = AtomicInteger(0)
@@ -287,11 +287,19 @@ class MagpieRedactionAndFanoutTest {
         try {
             server.executor = serverExec
             server.createContext("/") { ex ->
-                if (ex.requestURI.path == "/api/hello" && helloCalls.incrementAndGet() == 1) {
-                    firstArrived.countDown()
-                    blockFirst.await(5, TimeUnit.SECONDS)
+                val payload = if (ex.requestURI.path == "/api/hello") {
+                    val callNum = helloCalls.incrementAndGet()
+                    if (callNum == 1) {
+                        firstArrived.countDown()
+                        blockFirst.await(5, TimeUnit.SECONDS)
+                        """{"service":"magpie","version":"stale-v1"}"""
+                    } else {
+                        """{"service":"magpie","version":"fresh-v2"}"""
+                    }
+                } else {
+                    """{"ok":true}"""
                 }
-                val b = """{"service":"magpie","fresh":true}""".toByteArray(StandardCharsets.UTF_8)
+                val b = payload.toByteArray(StandardCharsets.UTF_8)
                 ex.responseHeaders.add("Content-Type", "application/json")
                 ex.sendResponseHeaders(200, b.size.toLong())
                 ex.responseBody.use { it.write(b) }
@@ -302,21 +310,120 @@ class MagpieRedactionAndFanoutTest {
             val firstFuture = callerExec.submit<MagpieCloudGatewayClient.GatewayCallResult> {
                 client.dashboard("24h", forceRefresh = false)
             }
-            assertTrue("First dashboard should reach /api/hello", firstArrived.await(3, TimeUnit.SECONDS))
+            assertTrue("First 24h dashboard should reach /api/hello", firstArrived.await(3, TimeUnit.SECONDS))
 
             val refreshStarted = System.nanoTime()
             val freshRes = client.dashboard("24h", forceRefresh = true)
             assertTrue(freshRes.ok)
             val freshObj = json.parseToJsonElement(freshRes.bodyJson).jsonObject
             assertEquals(true, freshObj["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("fresh-v2", freshObj["hello"]?.jsonObject?.get("version")?.jsonPrimitive?.content)
 
-            // Superseded first dashboard should unblock promptly due to fanout handle cancellation
+            // Superseded same-window dashboard should unwind promptly due to fanout handle cancellation
             val firstRes = firstFuture.get(2, TimeUnit.SECONDS)
             val totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - refreshStarted)
             assertNotNull(firstRes)
+            val firstDegraded = json.parseToJsonElement(firstRes.bodyJson).jsonObject["degradedEndpoints"]!!.jsonArray
+            assertTrue("Superseded 24h fanout should record degraded endpoints on cancel", firstDegraded.isNotEmpty())
             assertTrue("Superseded fanout should unwind promptly, took ${totalMs}ms", totalMs < 2_000L)
+
+            // Subsequent non-forceRefresh read must hit the fresh cache entry rather than stale data or network
+            val cachedRes = client.dashboard("24h", forceRefresh = false)
+            assertTrue(cachedRes.ok)
+            val cachedObj = json.parseToJsonElement(cachedRes.bodyJson).jsonObject
+            assertEquals("fresh-v2", cachedObj["hello"]?.jsonObject?.get("version")?.jsonPrimitive?.content)
+            assertEquals("Expected cached 24h response without extra /api/hello call", 2, helloCalls.get())
         } finally {
             blockFirst.countDown()
+            callerExec.shutdownNow()
+            server.stop(0)
+            serverExec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `forceRefresh on 7d does not cancel or invalidate an in-flight 24h request while clearDashboardCache cancels all`() {
+        val window24hArrived = CountDownLatch(1)
+        val release24h = CountDownLatch(1)
+        val clearArrived = CountDownLatch(1)
+        val releaseClear = CountDownLatch(1)
+        val usage24hCalls = AtomicInteger(0)
+        val usage7dCalls = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val serverExec = Executors.newFixedThreadPool(32)
+        val callerExec = Executors.newFixedThreadPool(2)
+        try {
+            server.executor = serverExec
+            server.createContext("/") { ex ->
+                val path = ex.requestURI.path
+                val query = ex.requestURI.rawQuery.orEmpty()
+                val payload = when {
+                    path == "/v1/magpie/usage" && query.contains("window=24h") -> {
+                        val n = usage24hCalls.incrementAndGet()
+                        if (n == 1) {
+                            window24hArrived.countDown()
+                            release24h.await(5, TimeUnit.SECONDS)
+                        } else if (n == 2) {
+                            clearArrived.countDown()
+                            releaseClear.await(5, TimeUnit.SECONDS)
+                        }
+                        """{"requests":24,"input_tokens":240,"output_tokens":24}"""
+                    }
+                    path == "/v1/magpie/usage" && query.contains("window=7d") -> {
+                        usage7dCalls.incrementAndGet()
+                        """{"requests":77,"input_tokens":700,"output_tokens":70}"""
+                    }
+                    else -> """{"ok":true}"""
+                }
+                val b = payload.toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, b.size.toLong())
+                ex.responseBody.use { it.write(b) }
+            }
+            server.start()
+
+            val (_, client) = configuredClient(server.address.port)
+            val future24h = callerExec.submit<MagpieCloudGatewayClient.GatewayCallResult> {
+                client.dashboard("24h", forceRefresh = false)
+            }
+            assertTrue("24h dashboard should reach /v1/magpie/usage", window24hArrived.await(3, TimeUnit.SECONDS))
+
+            // Force-refreshing 7d must complete cleanly without cancelling or invalidating the in-flight 24h query
+            val res7d = client.dashboard("7d", forceRefresh = true)
+            assertTrue(res7d.ok)
+            val obj7d = json.parseToJsonElement(res7d.bodyJson).jsonObject
+            assertEquals(0, obj7d["degradedEndpoints"]!!.jsonArray.size)
+            assertEquals(77, obj7d["usage"]?.jsonObject?.get("requests")?.jsonPrimitive?.intOrNull)
+            assertFalse("In-flight 24h dashboard must not be cancelled by 7d forceRefresh", future24h.isDone)
+
+            release24h.countDown()
+            val res24h = future24h.get(3, TimeUnit.SECONDS)
+            assertTrue(res24h.ok)
+            val obj24h = json.parseToJsonElement(res24h.bodyJson).jsonObject
+            assertEquals(0, obj24h["degradedEndpoints"]!!.jsonArray.size)
+            assertEquals(24, obj24h["usage"]?.jsonObject?.get("requests")?.jsonPrimitive?.intOrNull)
+
+            // 24h completion should still populate its own cache entry
+            val cached24h = client.dashboard("24h", forceRefresh = false)
+            assertTrue(cached24h.ok)
+            assertEquals(1, usage24hCalls.get())
+            assertEquals(1, usage7dCalls.get())
+
+            // Whole-config invalidation via clearDashboardCache() must cancel all in-flight windows
+            val clearedFuture = callerExec.submit<MagpieCloudGatewayClient.GatewayCallResult> {
+                client.dashboard("24h", forceRefresh = true)
+            }
+            assertTrue("Second 24h dashboard should reach /v1/magpie/usage", clearArrived.await(3, TimeUnit.SECONDS))
+            val clearStarted = System.nanoTime()
+            client.clearDashboardCache()
+            val clearedRes = clearedFuture.get(2, TimeUnit.SECONDS)
+            val clearElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - clearStarted)
+            val clearedDegraded = json.parseToJsonElement(clearedRes.bodyJson).jsonObject["degradedEndpoints"]!!.jsonArray
+            assertTrue("clearDashboardCache should cancel in-flight fanout", clearedDegraded.isNotEmpty())
+            assertTrue("clearDashboardCache should unwind promptly, took ${clearElapsedMs}ms", clearElapsedMs < 2_000L)
+        } finally {
+            release24h.countDown()
+            releaseClear.countDown()
             callerExec.shutdownNow()
             server.stop(0)
             serverExec.shutdownNow()

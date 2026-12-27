@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Replaces the fixed 10-thread `fanoutPool` so overlapping 10-call dashboard refreshes and
  * 4-call `/probe` requests never starve each other, uses monotonic deadlines, and tracks active
- * tasks + abortable sockets so `forceRefresh` immediately cancels superseded fanouts.
+ * tasks + abortable sockets so `forceRefresh` cancels same-key superseded fanouts and `clear()`
+ * cancels all active fanouts on whole-config invalidation.
  *
  * Author: Tanner
  */
@@ -31,19 +32,19 @@ internal class MagpieFanoutCoordinator(
         private val coalescedWaitTimeoutMs: Long,
     ) {
         private data class CachedEntry(val atMs: Long, val result: MagpieCloudGatewayClient.GatewayCallResult)
+        private data class InFlightEntry(
+            val future: CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>,
+            val handle: FanoutHandle,
+        )
 
         private val lock = Any()
         private val cache = LinkedHashMap<String, CachedEntry>(16, 0.75f, true)
-        private val inFlight = HashMap<String, CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>>()
-        private val activeFanouts = HashSet<FanoutHandle>()
-        private var generation = 0L
+        private val inFlight = HashMap<String, InFlightEntry>()
 
         fun clear() {
             val toCancel = synchronized(lock) {
                 cache.clear()
-                inFlight.clear()
-                generation++
-                activeFanouts.toList().also { activeFanouts.clear() }
+                inFlight.values.map { it.handle }.also { inFlight.clear() }
             }
             toCancel.forEach { it.cancel() }
         }
@@ -56,34 +57,28 @@ internal class MagpieFanoutCoordinator(
             var existingFuture: CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>? = null
             var ownedFuture: CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>? = null
             var ownedHandle: FanoutHandle? = null
-            var supersededHandles: List<FanoutHandle> = emptyList()
-            var startGen = 0L
+            var supersededHandle: FanoutHandle? = null
             synchronized(lock) {
                 if (forceRefresh) {
-                    generation++
                     cache.remove(cacheKey)
-                    inFlight.clear()
-                    supersededHandles = activeFanouts.toList()
-                    activeFanouts.clear()
+                    supersededHandle = inFlight.remove(cacheKey)?.handle
                 } else {
                     val now = System.currentTimeMillis()
                     val hit = cache[cacheKey]
                     if (hit != null && now - hit.atMs < ttlMs) return hit.result
                     if (hit != null) cache.remove(cacheKey)
                     val pending = inFlight[cacheKey]
-                    if (pending != null) existingFuture = pending
+                    if (pending != null) existingFuture = pending.future
                 }
                 if (existingFuture == null) {
                     val created = CompletableFuture<MagpieCloudGatewayClient.GatewayCallResult>()
                     val handle = FanoutHandle()
-                    inFlight[cacheKey] = created
-                    activeFanouts.add(handle)
+                    inFlight[cacheKey] = InFlightEntry(created, handle)
                     ownedFuture = created
                     ownedHandle = handle
-                    startGen = generation
                 }
             }
-            supersededHandles.forEach { it.cancel() }
+            supersededHandle?.cancel()
             existingFuture?.let { pending ->
                 return try {
                     pending.get(coalescedWaitTimeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
@@ -103,21 +98,22 @@ internal class MagpieFanoutCoordinator(
             return try {
                 val (result, anyOk) = fetch(handle)
                 synchronized(lock) {
-                    activeFanouts.remove(handle)
-                    if (anyOk && generation == startGen) {
-                        cache[cacheKey] = CachedEntry(System.currentTimeMillis(), result)
-                        if (cache.size > maxEntries) {
-                            cache.keys.firstOrNull()?.let { cache.remove(it) }
+                    val isCurrentOwner = inFlight[cacheKey]?.future === future
+                    if (isCurrentOwner) {
+                        inFlight.remove(cacheKey)
+                        if (anyOk && !handle.isCancelled()) {
+                            cache[cacheKey] = CachedEntry(System.currentTimeMillis(), result)
+                            if (cache.size > maxEntries) {
+                                cache.keys.firstOrNull()?.let { cache.remove(it) }
+                            }
                         }
                     }
-                    if (inFlight[cacheKey] === future) inFlight.remove(cacheKey)
                 }
                 future.complete(result)
                 result
             } catch (t: Throwable) {
                 synchronized(lock) {
-                    activeFanouts.remove(handle)
-                    if (inFlight[cacheKey] === future) inFlight.remove(cacheKey)
+                    if (inFlight[cacheKey]?.future === future) inFlight.remove(cacheKey)
                 }
                 future.completeExceptionally(t)
                 throw t
