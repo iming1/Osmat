@@ -62,6 +62,7 @@
 - 加固服务端 AgentHub 网关代理校验、账号切换清理与本机快照回退：切账号或恢复配置备份时同步重置 `AgentHubGatewayClient` 会话态与登录代次，中断旧 SSE 流、清除 Tailnet 冷却并拦截迟到登录；拒绝 200 HTML 认证/拦截页作为健康 JSON 或流响应（Tailnet 仅对 GET 安全回退公网并冷却，非 GET 写入严禁重放，公网返回 `502 AGENTHUB_INVALID_RESPONSE`）；为非 2xx SSE 错误体读取增加有界超时；云端 503 且目录拉取失败时保留经代次校验的本机轻量快照；`GET /v1/agenthub/overview` 同步透传 HTTP 429 的 `statusCode`、`retryAfterMs` 与 `Retry-After` 响应头。
 
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
+- 修复旧版扁平会话（所有消息 `parentId` 为 `null`）在编辑重发、重新生成与重试时丢失前文上下文并合并分支的问题：客户端通过 `resolveBranchParentIdForEntry` 推导有效父节点，`POST /v1/runs/stream` 仅在首次分支写入时按需物化前导扁平消息的线性 `parentId` 链路，`projectActiveBranchEntries` 收紧根节点 `user` 子树投影以避免拼回旧扁平前缀，保留兄弟分支切换与只读旧会话兼容。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 - 清理 Web 与 Server 中 5 个零调用方死导出及 1 处级联未使用导入（移除 `productRunStreamProcessor.ts` 中的 `isMissingModelRunError`、`productRunDisconnectReconciler.ts` 中的 `BACKGROUND_RUN_DISCONNECT_TOAST` 及 `STORE_TOAST_MESSAGES_ZH` 导入、`i18n/messages.ts` 中的 `isCoreLocaleLoaded`，以及 `product-sqlite-search.ts` 中模块加载时预构建但未被使用的 `SQL_SEARCH_SESSIONS_FTS_LIKE` 和 `SQL_SEARCH_SESSIONS_LIKE`）。
