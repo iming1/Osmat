@@ -714,7 +714,7 @@ export function useAgentHubStore(params: {
     [activeTarget, allPendingApprovals],
   );
   return useMemo<AgentHubGlobalStore>(() => ({
-    queue, endpointKey, draftScope,
+    queue, endpointKey, draftScope, fallbackOsmatModels: params.fallbackOsmatModels,
     configured, loading, hydratingRunnerIds, error, streamState, browserOnline: network.online, gatewayPhase, controlPhase,
     lastSyncedAt, fromCache, verifiedLocalRunnerId, snapshotPartial, runners: titledRunners, onlineRunners, sessions: hydratedSessions, activeTarget, activeSession, activeRunner,
     activeItems, activeContext, activePromptSuggestion, activePlanSteps: activeFolded.planSteps, activeRetry: activeFolded.retry,
@@ -731,7 +731,7 @@ export function useAgentHubStore(params: {
     dismissOptimisticPrompt: actions.dismissOptimisticPrompt, resolveApproval: actions.resolveApproval,
     answerQuestion: actions.answerQuestion, delegateOsmatToRunner: actions.delegateOsmatToRunner, pushToast,
   }), [
-    queue, endpointKey, draftScope, actions, activeContext, activePromptSuggestion, activeFolded, activeItems, activePendingApprovals, activeRunner, activeSession, activeTarget,
+    queue, endpointKey, draftScope, params.fallbackOsmatModels, actions, activeContext, activePromptSuggestion, activeFolded, activeItems, activePendingApprovals, activeRunner, activeSession, activeTarget,
     allPendingApprovals, titledRunners, allPendingQuestions, clearRemoteTarget, configured, controlPhase, error, fromCache, verifiedLocalRunnerId, snapshotPartial, gatewayPhase,
     hasPendingOptimisticPrompt, hydratedSessions, hydratingRunnerIds, lastSyncedAt, loading, loadingHistory, historyState, historyError, network.online, onlineRunners, switching,
     pendingCountForSession, pushToast, refreshActiveHistory, refreshSnapshot, selectRemoteSession, warmRemoteSession, streamState,
