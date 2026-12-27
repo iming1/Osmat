@@ -488,4 +488,54 @@ describe('config backup restore hardening', () => {
     const reValidated = validateConfigBackupBundle(reExported);
     expect(reValidated.ok).toBe(true);
   });
+
+  it('rejects non-boolean and unknown settings.autoApprove leaves with bilingual diagnostics', () => {
+    const invalid = validateConfigBackupBundle(
+      makeMinimalBundle({
+        settings: {
+          autoApprove: {
+            readOnlyFiles: true,
+            workspaceEdits: 'false',
+            safeShellCommands: 1,
+            mcpTools: null,
+            unknownToggle: true,
+          },
+        },
+      }),
+    );
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'INVALID_BOOLEAN', path: 'settings.autoApprove.workspaceEdits' }),
+          expect.objectContaining({ code: 'INVALID_BOOLEAN', path: 'settings.autoApprove.safeShellCommands' }),
+          expect.objectContaining({ code: 'INVALID_BOOLEAN', path: 'settings.autoApprove.mcpTools' }),
+          expect.objectContaining({ code: 'UNKNOWN_AUTO_APPROVE_KEY', path: 'settings.autoApprove.unknownToggle' }),
+        ]),
+      );
+      for (const issue of invalid.issues) {
+        expect(issue.messageZh.length).toBeGreaterThan(0);
+      }
+    }
+
+    const validPartial = validateConfigBackupBundle(
+      makeMinimalBundle({
+        settings: {
+          autoApprove: {
+            workspaceEdits: false,
+          },
+        },
+      }),
+    );
+    expect(validPartial.ok).toBe(true);
+    if (validPartial.ok) {
+      expect(validPartial.bundle.settings.autoApprove).toEqual({
+        readOnlyFiles: true,
+        workspaceEdits: false,
+        safeShellCommands: true,
+        webAccess: true,
+        mcpTools: true,
+      });
+    }
+  });
 });

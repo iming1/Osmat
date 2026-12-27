@@ -283,3 +283,64 @@
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
 }
+.composer-prompt-suggestion-wrap {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--remote-line-strong);
+  border-radius: 12px;
+  background: var(--remote-hover);
+}
+.composer-prompt-suggestion {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 11px 0 0 11px;
+  background: transparent;
+  color: var(--remote-ink);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.composer-prompt-suggestion:only-child {
+  border-radius: 11px;
+}
+.composer-prompt-suggestion span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.composer-prompt-suggestion-dismiss {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--remote-line);
+  border-radius: 0 11px 11px 0;
+  background: transparent;
+  color: var(--remote-secondary);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.composer-prompt-suggestion:hover,
+.composer-prompt-suggestion-dismiss:hover {
+  background: var(--remote-active);
+  color: var(--remote-ink);
+}
+.composer-prompt-suggestion:focus-visible,
+.composer-prompt-suggestion-dismiss:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: -2px;
+}

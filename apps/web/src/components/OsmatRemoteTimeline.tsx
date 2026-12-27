@@ -8,6 +8,7 @@ import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState
 import type { MagpieSessionRouteResponse } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { buildSiblingBranchIndex, getSessionActiveBranchEntries, type BranchSiblingInfo } from '../state/productSessionTree';
+import { hasNativePromptSuggestion } from '../lib/promptSuggestion';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -83,6 +84,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const mergeAdjacentTools = chatPrefs?.mergeAdjacentTools !== false;
   const showTimestamps = Boolean(chatPrefs?.showTimestamps);
   const showSuggestedReplies = Boolean(chatPrefs?.suggestedReplies);
+  const hasModelSuggestion = hasNativePromptSuggestion(store.activeSession, store.promptSuggestion);
 
   const session = store.activeSession;
   const sessionId = session?.sessionId ?? '';
@@ -480,7 +482,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           showToolActivity={showToolActivity}
           mergeAdjacentTools={mergeAdjacentTools}
           showTimestamps={showTimestamps}
-          showSuggestedReplies={showSuggestedReplies}
+          showSuggestedReplies={showSuggestedReplies && !hasModelSuggestion}
           lastAssistantEntryId={lastAssistantEntryId}
           activeJumpTarget={activeJumpTarget}
           findQuery={findQuery}
