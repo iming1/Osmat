@@ -83,6 +83,7 @@
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
+- 调整旧版 JPEG 回退远程桌面在静止画面下的空闲退避阶梯 `IDLE_BACKOFF_STEPS_MS`（`apps/web/src/lib/remoteDesktopInput.ts`）由 `[340, 600, 1200, 2000]` 为 `[1500, 2500, 3000]`，将 3.5 秒静止窗口轮询率降至 0.286 req/s、稳态降至 0.333 req/s（均 <= 0.5 req/s），并在抓帧期间收到输入 `applied` 确认时让旧 `unchanged` 帧跳过空闲退避、立即重抓，避免首档加长放大输入延迟。
 - 移除代码审查面板 `resolveReviewGitTarget` 对 `hostCapabilities.workspaceRoot` 的兜底，严格保持"无项目"会话的工作区隔离；使用 `isEnRef` 稳定语言切换避免重复拉取 `/v1/workspaces/diff`，手动刷新失败时保留已展示差异并显示带重试按钮的 `role="alert"` 提示条，同时为 Git 差异加载态补齐 `role="status"` 与 `aria-busy` 语义。
 - 修复原生工具审批横幅连续审批时的键盘焦点复用与队列计数问题：按复合 `nativeApprovalKey` 为 `ComposerApprovalBanner` 设置 React `key` 与 `data-intervention-key` 并交给焦点移交器，连续审批时将焦点重置到 `#osmat-approval-banner` 防止误连批；侧栏会话列表与审批横幅改为展示各会话真实待审批数量；侧栏原生审批卡片补充所属会话标题，并在远端舞台下保留"查看审批"入口与切回后的横幅聚焦。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
