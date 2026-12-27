@@ -436,7 +436,11 @@ describe('remote draft scope resolution, focus sync deferral, queue dirty flag, 
 
     const dockHarness = createHarness();
     const dockTree = renderWithHarness(dockHarness, DockFn, {
-      agentHub: hub,
+      queue: hub.queue,
+      startingTurn: hub.startingTurn,
+      controlPhase: hub.controlPhase,
+      pushToast: hub.pushToast,
+      sendSessionCommand: hub.sendSessionCommand,
       session: sessionA,
       sessionScopeKey: scopeKeyA,
       draftScope: scope,
