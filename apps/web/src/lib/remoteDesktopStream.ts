@@ -174,6 +174,7 @@ export class DesktopStream {
   private clockOffsetMs: number | null = null;
   private ackedSeq = 0;
   private decoder: VideoDecoder | null = null;
+  private decoderGeneration = 0;
   private decoderConfig: VideoDecoderConfig | null = null;
   private decoderErrors = 0;
   private awaitingKey = true;
@@ -399,16 +400,25 @@ export class DesktopStream {
     try {
       if (!this.decoder) {
         if (!this.decoderConfig) return null;
-        this.decoder = new VideoDecoder({
-          output: (frame) => this.show(frame),
+        const gen = ++this.decoderGeneration;
+        const decoder = new VideoDecoder({
+          output: (frame) => {
+            if (gen !== this.decoderGeneration || this.decoder !== decoder) {
+              frame.close();
+              return;
+            }
+            this.show(frame);
+          },
           error: () => {
+            if (gen !== this.decoderGeneration || this.decoder !== decoder) return;
             this.closeDecoder();
             this.decoderErrors += 1;
             if (this.decoderErrors >= MAX_DECODER_ERRORS) this.connection?.abort('h264_decoder_unavailable');
             else this.requestKeyframe();
           },
         });
-        this.decoder.configure(this.decoderConfig);
+        this.decoder = decoder;
+        decoder.configure(this.decoderConfig);
       }
       this.awaitingKey = false;
       this.decoder.decode(
@@ -428,9 +438,11 @@ export class DesktopStream {
   }
 
   private closeDecoder(): void {
-    if (this.decoder && this.decoder.state !== 'closed') this.decoder.close();
+    this.decoderGeneration += 1;
+    const decoder = this.decoder;
     this.decoder = null;
     this.awaitingKey = true;
+    if (decoder && decoder.state !== 'closed') decoder.close();
   }
 
   private isInactive(): boolean {
