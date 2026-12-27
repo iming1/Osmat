@@ -6,11 +6,25 @@
 
 ## [Unreleased]
 
+### 性能优化
+
+- 优化远端与原生会话流式输出性能：新增增量尾轮构建缓存与记忆化历史轮次列表，收窄 `AgentHubSwarmPanel` 与 `AgentHubComposerDock` 属性并缓存设备标签与内联图片数组引用，将隐藏时间戳格式化延迟至展开消息更多菜单时执行，显著降低长对话逐 token 渲染开销。
+
+### 测试
+
+- 新增 Android JVM 独立无 PC 迁移回归测试（`apps/android-edge/app/src/test/kotlin/dev/tanner/osmat/AndroidO4MigrationRegressionTest.kt`），验证空 `agentHubBaseUrl` 与禁用 Magpie 下的本机直连 Agent 运行及 `403 MAGPIE_PLUGIN_DISABLED` 门禁、启用本地只读 Magpie 夹具返回归一化遥测并拒绝 `:3430` 控制面（`400`）、关闭 Magpie 后零上游流量与直连对话连续性，以及重启 `LoopbackControlServer` 后 `SecureConfigStore` 配置与本地会话持久化。
+
 ### 修复
 
 - 原生审批提交改由网关作用域守卫（`captureGatewayScopeGuard`）校验，避免其他会话启动、重连或中断推进 `runEpochRef` 后跳过审批状态结算与提交锁释放，导致审批卡死在提交中；切换网关时仍丢弃旧网关迟到响应。
+- 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
+- 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
+- 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
+- 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
+- 修复 `OsmatAcpServer.dispose()` 误清理同进程全局后台任务与 MCP 连接池的问题：为每个 ACP 实例分配独立的 `BackgroundProcessManager` 与 `mcpOwnerId`，关闭时仅停止当前实例名下的后台任务并按引用计数释放无剩余引用的 MCP 服务，保留多实例热连接复用及 HTTP Hub 整进程退出清理逻辑。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
+- 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
@@ -26,6 +40,12 @@
 - 修复 AgentHub 附件与快捷入口浮层的无障碍语义与键盘滚动问题：将 `attach` 浮层改为 `role="dialog"` 并移除菜单项角色，记忆摘要预览改用带中英文 `aria-label` 的 `ScrollableCodeRegion`，支持键盘聚焦滚动与 `Escape` 焦点还原。
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
+- 清理 Web 与 Server 中 5 个零调用方死导出及 1 处级联未使用导入（移除 `productRunStreamProcessor.ts` 中的 `isMissingModelRunError`、`productRunDisconnectReconciler.ts` 中的 `BACKGROUND_RUN_DISCONNECT_TOAST` 及 `STORE_TOAST_MESSAGES_ZH` 导入、`i18n/messages.ts` 中的 `isCoreLocaleLoaded`，以及 `product-sqlite-search.ts` 中模块加载时预构建但未被使用的 `SQL_SEARCH_SESSIONS_FTS_LIKE` 和 `SQL_SEARCH_SESSIONS_LIKE`）。
+- 修复本地 MCP 全局禁用优先级被工作区配置绕过的问题：`mergeMcpConfigLayer` 记录全部全局声明服务名（含 `disabled: true` / `enabled: false` 与 `OSMAT_MCP_CONFIG`），在默认 `allowProjectOverride: false` 下阻止已信任工作区的同名服务静默复活；`collectConfigErrorsAndDisabled` 同步支持 `allowProjectOverride`，在显式开启覆写时于授权前将冲突工作区服务展示为 `unapproved`，使授权前后状态一致。
+
+- 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
+
+- 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
 
 ## [2.11.7] - 2026-12-26
 
