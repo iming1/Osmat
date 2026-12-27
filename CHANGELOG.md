@@ -72,6 +72,7 @@
 - 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
+- 修复设置页 AgentHub 退出登录忽略非 2xx HTTP 状态与网络异常而误报退出成功的问题，并补充本机控制面 "恢复自动连接" 按钮的 `busy` 禁用、并发串行保护与在途编辑草稿防覆盖保护；为 `CdsSelect` 增加可选 `id` 透传并绑定默认模型下拉框标签。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
