@@ -36,20 +36,22 @@ export interface MagpieGatewayAdapterOptions {
   resolveBaseHeaders?: (endpointBase: string) => Record<string, string> | undefined;
 }
 
+function parseNonNegativeRate(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function normalizeMagpiePrice(rawPrice: RawMagpieModel['magpie_price']): ModelPricePerMillion | undefined {
   if (!rawPrice) return undefined;
-  const input = typeof rawPrice.input === 'number' && Number.isFinite(rawPrice.input) ? rawPrice.input : undefined;
-  const output = typeof rawPrice.output === 'number' && Number.isFinite(rawPrice.output) ? rawPrice.output : undefined;
-  const cacheRead =
-    typeof rawPrice.cache_read === 'number' && Number.isFinite(rawPrice.cache_read) ? rawPrice.cache_read : undefined;
-  const cacheWrite =
-    typeof rawPrice.cache_write === 'number' && Number.isFinite(rawPrice.cache_write) ? rawPrice.cache_write : undefined;
-  if (input === undefined && output === undefined && cacheRead === undefined && cacheWrite === undefined) {
+  const input = parseNonNegativeRate(rawPrice.input);
+  const output = parseNonNegativeRate(rawPrice.output);
+  if (input === undefined || output === undefined) {
     return undefined;
   }
+  const cacheRead = parseNonNegativeRate(rawPrice.cache_read);
+  const cacheWrite = parseNonNegativeRate(rawPrice.cache_write);
   return {
-    input: input ?? 0,
-    output: output ?? 0,
+    input,
+    output,
     ...(cacheRead !== undefined ? { cacheRead } : {}),
     ...(cacheWrite !== undefined ? { cacheWrite } : {}),
   };
