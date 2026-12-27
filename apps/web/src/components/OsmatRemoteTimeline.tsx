@@ -15,6 +15,7 @@ import type { OsmatProductStore } from '../types/product';
 import { countChatFindMatches } from '../utils/chatFindMatch';
 import { groupVisibleIntoTurns } from '../utils/chatViewportStage';
 import { readHistoryStart } from '../utils/experienceContinuity';
+import { useBranchPagerFocusRestore } from '../utils/readingControlFocus';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
 import { LiveTurnProgress } from './LiveTurnProgress';
 import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
@@ -204,6 +205,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     submission: liveRun?.submittedEntryId,
     historyStart: hiddenEarlierCount,
   });
+  useBranchPagerFocusRestore(timelineRef, sessionId, session?.activeLeafId);
 
   useEffect(() => {
     if (!activeJumpTarget) return;
@@ -397,7 +399,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           />
         </Suspense>
       ) : null}
-      <div ref={timelineRef} className="remote-timeline" aria-label="Timeline">
+      <div ref={timelineRef} className="remote-timeline" tabIndex={-1} aria-label="Timeline">
         <div role="status" aria-live="polite" aria-atomic="true" className="visually-hidden">{announcedFindStatus}</div>
         {!entries.length && !liveRun && store.sessionHistory === 'loading' ? (
           <div className="ah-rendering-stage" role="status" aria-busy="true">
