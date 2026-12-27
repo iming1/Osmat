@@ -11,6 +11,8 @@ import { validateAndEnrichReadSessionPage } from './cross-device-session-helpers
 import { asObj, unwrapDaemonResult } from './local-runner-merge.js';
 import {
   extractReceiptsFromRawEvents,
+  isIndeterminateHttpStatus,
+  normalizeReceiptStatus,
   PRE_DELIVERY_LOCAL_ERROR_CODES,
   translateLocalEventsResponse,
   translateLocalExecuteResponse,
@@ -59,6 +61,16 @@ export interface LocalCommandReceiptRecord {
 
 const DEFAULT_RECEIPT_BUFFER_CAPACITY = 200;
 const READ_SESSION_EVENTS_LIMIT = 200;
+const TERMINAL_RECEIPT_RANK = 3;
+const RECEIPT_STATUS_RANK: Record<LocalReceiptStatus, number> = {
+  indeterminate: 0,
+  accepted: 1,
+  running: 2,
+  succeeded: 3,
+  failed: 3,
+  rejected: 3,
+  cancelled: 3,
+};
 
 export class LocalCommandReceiptBuffer {
   private readonly maxEntries: number;
@@ -73,12 +85,18 @@ export class LocalCommandReceiptBuffer {
     return `${runnerId}\0${commandId}`;
   }
 
-  public record(entry: Omit<LocalCommandReceiptRecord, 'recorded_at'> & { recorded_at?: number }): void {
+  public record(entry: Omit<LocalCommandReceiptRecord, 'recorded_at'> & { recorded_at?: number }): boolean {
     const cmdId = entry.client_cmd_id.trim();
     const cleanRunner = entry.runner_id.trim();
-    if (!cmdId || !cleanRunner) return;
+    if (!cmdId || !cleanRunner) return false;
     const key = this.makeKey(cleanRunner, cmdId);
     const existing = this.byCmdId.get(key);
+    if (existing) {
+      const existingRank = RECEIPT_STATUS_RANK[existing.status];
+      const incomingRank = RECEIPT_STATUS_RANK[entry.status];
+      if (incomingRank < existingRank) return false;
+      if (existingRank >= TERMINAL_RECEIPT_RANK && entry.status !== existing.status) return false;
+    }
     const incomingAnchor =
       typeof entry.anchor_cursor === 'number' && Number.isSafeInteger(entry.anchor_cursor) && entry.anchor_cursor >= 0
         ? entry.anchor_cursor
@@ -120,6 +138,7 @@ export class LocalCommandReceiptBuffer {
       if (oldestKey === undefined) break;
       this.byCmdId.delete(oldestKey);
     }
+    return true;
   }
 
   public get(runnerId: string, commandId: string): LocalCommandReceiptRecord | null {
@@ -147,10 +166,12 @@ export class LocalCommandReceiptBuffer {
       const receiptMessage =
         rec.message ??
         (typeof receiptObj?.message === 'string' && receiptObj.message.trim() ? receiptObj.message.trim() : undefined);
+      const isNonErrorStatus =
+        rec.status === 'accepted' || rec.status === 'running' || rec.status === 'succeeded';
       const receiptError =
         rec.error ??
         (typeof receiptObj?.error === 'string' && receiptObj.error.trim() ? receiptObj.error.trim() : undefined) ??
-        (rec.status !== 'accepted' ? receiptCode : undefined);
+        (!isNonErrorStatus ? receiptCode : undefined);
       out.push({
         command: {
           client_cmd_id: rec.client_cmd_id,
@@ -215,11 +236,7 @@ export class LocalCommandReceiptBuffer {
     const extracted = extractReceiptsFromRawEvents(rawEvents, fallbackHubSessionId);
     let ingested = 0;
     for (const item of extracted) {
-      const existing = this.byCmdId.get(this.makeKey(cleanRunner, item.client_cmd_id));
-      if (existing && existing.status !== 'indeterminate' && item.status === 'indeterminate') {
-        continue;
-      }
-      this.record({
+      const recorded = this.record({
         client_cmd_id: item.client_cmd_id,
         hub_session_id: item.hub_session_id,
         runner_id: cleanRunner,
@@ -229,7 +246,7 @@ export class LocalCommandReceiptBuffer {
         ...(item.error ? { error: item.error } : {}),
         receipt: item.receipt,
       });
-      ingested += 1;
+      if (recorded) ingested += 1;
     }
     return ingested;
   }
@@ -274,12 +291,13 @@ export function recordTranslatedLocalExecuteReceipt(params: {
     ...(commandObj ? { command: { ...commandObj } } : {}),
   };
 
+  const receiptStatus = normalizeReceiptStatus(receiptObj?.status);
   if (body.ok === true) {
     params.buffer.record({
       client_cmd_id: cmdId,
       hub_session_id: hubSessionId,
       runner_id: params.runnerId,
-      status: 'accepted',
+      status: receiptStatus === 'running' || receiptStatus === 'succeeded' ? receiptStatus : 'accepted',
       ...meta,
       ...(receiptObj ? { receipt: receiptObj } : {}),
     });
@@ -292,8 +310,12 @@ export function recordTranslatedLocalExecuteReceipt(params: {
     (body.indeterminate === true ||
       body.error === 'indeterminate' ||
       body.error === 'command_outcome_unknown' ||
-      params.result.status === 499 ||
-      params.result.status >= 500);
+      isIndeterminateHttpStatus(params.result.status));
+  const nonOkStatus: LocalReceiptStatus = isIndeterminate
+    ? 'indeterminate'
+    : receiptStatus === 'failed' || receiptStatus === 'cancelled'
+      ? receiptStatus
+      : 'rejected';
   const code =
     typeof receiptObj?.code === 'string' && receiptObj.code.trim()
       ? receiptObj.code.trim()
@@ -317,7 +339,7 @@ export function recordTranslatedLocalExecuteReceipt(params: {
     client_cmd_id: cmdId,
     hub_session_id: hubSessionId,
     runner_id: params.runnerId,
-    status: isIndeterminate ? 'indeterminate' : 'rejected',
+    status: nonOkStatus,
     ...(isIndeterminate &&
     typeof params.anchorCursor === 'number' &&
     Number.isSafeInteger(params.anchorCursor) &&

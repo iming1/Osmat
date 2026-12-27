@@ -12,7 +12,11 @@ import type { RemoteControlSessionPlan } from './cross-device-bridge.js';
 import { parseReadSessionCursor, validateAndEnrichReadSessionPage } from './cross-device-session-helpers.js';
 import type { LocalOsmatRunnerDirectClient } from './local-runner-direct.js';
 import { canonicalWorkspacePathKey, REMOTE_WORKSPACE_ID_RE } from './local-runner-merge.js';
-import { isSyntheticLocalRunnerId, normalizeCommandReceiptResponse } from './local-runner-protocol.js';
+import {
+  isIndeterminateHttpStatus,
+  isSyntheticLocalRunnerId,
+  normalizeCommandReceiptResponse,
+} from './local-runner-protocol.js';
 
 export interface CrossDeviceToolResult {
   ok: boolean;
@@ -40,7 +44,7 @@ export function asObject(val: unknown): Record<string, unknown> | null {
 const FALLBACK_CURSOR_TIMEOUT_MS = 3_000;
 
 export function isIndeterminateCommandStatus(status: number): boolean {
-  return status >= 500 || status === 408 || status === 429 || status === 499;
+  return isIndeterminateHttpStatus(status);
 }
 
 function parseValidCursor(value: unknown): number | null {
