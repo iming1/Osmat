@@ -251,7 +251,7 @@ internal class RemoteWorkMonitor(
                 work.approval?.id?.trim() == cleanId
         }
         if (matching.isEmpty()) return
-        if (cleanSession.isEmpty() && matching.size > 1) {
+        if (matching.size > 1) {
             refreshAuthoritativeState()
             return
         }
@@ -287,8 +287,12 @@ internal class RemoteWorkMonitor(
                 work.approval == null
         }
         if (eligible.isEmpty()) return
-        if (cleanSession.isEmpty()) {
-            val exactMatches = eligible.filter { (_, work) -> work.questionId.trim() == cleanId }
+        if (cleanSession.isEmpty() || isRunnerlessAgentHubSessionKey(cleanSession)) {
+            val exactMatches = if (cleanId.isNotEmpty()) {
+                eligible.filter { (_, work) -> work.questionId.trim() == cleanId }
+            } else {
+                emptyList()
+            }
             val hasBlankQuestionId = eligible.any { (_, work) -> work.questionId.trim().isEmpty() }
             if (exactMatches.size == 1 && !hasBlankQuestionId) {
                 val (key, work) = exactMatches.single()
@@ -296,7 +300,7 @@ internal class RemoteWorkMonitor(
                 watching[key] = updated
                 retractClearedInterventions(work, updated)
                 sync()
-            } else if (exactMatches.size > 1 || hasBlankQuestionId) {
+            } else if (cleanId.isEmpty() || exactMatches.size > 1 || hasBlankQuestionId) {
                 refreshAuthoritativeState()
             }
             return

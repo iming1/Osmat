@@ -11,6 +11,7 @@ import dev.tanner.osmat.R
 import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.keepalive.OsmatNotificationHelper
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
+import dev.tanner.osmat.keepalive.isRunnerlessAgentHubSessionKey
 import dev.tanner.osmat.keepalive.matchesAgentHubSessionKey
 
 /**
@@ -631,7 +632,7 @@ internal object AgentHubFcmPayloadHandler {
                     if (resolution.ambiguousEntries.isNotEmpty()) {
                         ambiguousQuestionEntries = resolution.ambiguousEntries
                     } else {
-                        if (tombstoneSessionKey.isNullOrBlank() && !resolution.matchedSessionKey.isNullOrBlank()) {
+                        if ((tombstoneSessionKey.isNullOrBlank() || isRunnerlessAgentHubSessionKey(tombstoneSessionKey)) && !resolution.matchedSessionKey.isNullOrBlank()) {
                             tombstoneSessionKey = resolution.matchedSessionKey
                         }
                         if (tombstoneTurnId.isEmpty() && !resolution.matchedTurnId.isNullOrBlank()) {
