@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import dev.tanner.osmat.keepalive.FloatingFileChooserCoordinator
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
+import dev.tanner.osmat.keepalive.OsmatWorkOverlayView
 import dev.tanner.osmat.keepalive.OverlayExternalLinkHandoff
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -360,5 +361,72 @@ class FloatingFileChooserCoordinatorTest {
         )
         assertFalse(bgFailed)
         assertEquals(listOf("collapse", "launch", "collapse_bg_fail"), bgEvents)
+    }
+
+    @Test
+    fun `startExpanded recovery and external link collapse allow normal re-expansion on return`() {
+        // #1240 recovery startExpanded=true stays expanded and also consumes any pending picker flag.
+        OsmatWorkOverlayManager.requestRestoreExpandedOnNextBackground()
+        assertTrue(OsmatWorkOverlayManager.resolveStartExpanded(requestedStartExpanded = true))
+        assertFalse(OsmatWorkOverlayManager.consumeRestoreExpandedOnNextBackground())
+
+        // Normal backgrounding (startExpanded=false) honors and consumes pending picker restore once.
+        OsmatWorkOverlayManager.requestRestoreExpandedOnNextBackground()
+        assertTrue(OsmatWorkOverlayManager.resolveStartExpanded(requestedStartExpanded = false))
+        assertFalse(OsmatWorkOverlayManager.resolveStartExpanded(requestedStartExpanded = false))
+
+        // Overlay opened expanded (via #1240 recovery or picker restore) collapses on external link
+        // and transitions cleanly back to expanded when the user returns and taps the handle.
+        val initial = OsmatWorkOverlayView.resolveInitialOverlayState(
+            initialDock = OsmatWorkOverlayView.Dock.LEFT,
+            startExpanded = true,
+        )
+        assertEquals(OsmatWorkOverlayView.Dock.NONE, initial.dock)
+        assertEquals(OsmatWorkOverlayView.Dock.LEFT, initial.visualEdge)
+        assertEquals(0f, initial.collapseProgress)
+
+        var currentDock = initial.dock
+        var currentEdge = initial.visualEdge
+        var currentProgress = initial.collapseProgress
+        val events = mutableListOf<String>()
+
+        val launched = OverlayExternalLinkHandoff.dispatchOnUiThread(
+            isMainThread = { true },
+            runOnUiThread = { error("inline on main") },
+            collapseOverlay = {
+                val collapsePlan = checkNotNull(
+                    OsmatWorkOverlayView.computeInterruptibleTransition(
+                        currentDock = currentDock,
+                        nextDock = currentEdge,
+                        currentEdge = currentEdge,
+                        currentProgress = currentProgress,
+                    ),
+                )
+                assertFalse(collapsePlan.opening)
+                currentDock = collapsePlan.nextDock
+                currentEdge = collapsePlan.visualEdge
+                currentProgress = collapsePlan.targetProgress
+                events.add("collapse:${currentDock.name}")
+            },
+            launch = { events.add("launch") },
+        )
+        assertTrue(launched)
+        assertEquals(listOf("collapse:LEFT", "launch"), events)
+        assertEquals(OsmatWorkOverlayView.Dock.LEFT, currentDock)
+        assertEquals(1f, currentProgress)
+
+        // Returning from external app and tapping the docked handle expands normally.
+        val expandPlan = checkNotNull(
+            OsmatWorkOverlayView.computeInterruptibleTransition(
+                currentDock = currentDock,
+                nextDock = OsmatWorkOverlayView.Dock.NONE,
+                currentEdge = currentEdge,
+                currentProgress = currentProgress,
+            ),
+        )
+        assertTrue(expandPlan.opening)
+        assertEquals(OsmatWorkOverlayView.Dock.NONE, expandPlan.nextDock)
+        assertEquals(OsmatWorkOverlayView.Dock.LEFT, expandPlan.visualEdge)
+        assertEquals(0f, expandPlan.targetProgress)
     }
 }
