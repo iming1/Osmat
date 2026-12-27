@@ -460,9 +460,7 @@ class NativeAgentHubKeepAliveStream(
 
     private fun updateCursorLocked(rawId: String?, cursorVal: Long? = rawId?.toLongOrNull()?.takeIf { it >= 0L }) {
         if (rawId != null) lastUpstreamEventId = rawId
-        if (cursorVal != null && (lastNumericCursor == null || cursorVal >= lastNumericCursor!!)) {
-            lastNumericCursor = cursorVal
-        }
+        if (cursorVal != null) lastNumericCursor = maxOf(lastNumericCursor ?: 0L, cursorVal)
     }
 
     private fun recordAndBroadcast(
@@ -552,7 +550,6 @@ class NativeAgentHubKeepAliveStream(
                 conn = NativeAgentHubStreamPolicy.openUpstreamSseConnection(
                     targetUrl = targetUrl,
                     connectTimeoutMs = CONNECT_TIMEOUT_MS,
-                    readTimeoutMs = AgentHubGatewayClient.SSE_PRE_HEADER_READ_TIMEOUT_MS,
                     sentCursor = sentCursor,
                 ) { c -> agentHubClient.attachCredentials(c, validated.isHttps, cfg) }
                 if (!assignActiveConnectionIfCurrent(conn, loopGeneration)) {
@@ -567,11 +564,10 @@ class NativeAgentHubKeepAliveStream(
                     val retryAfterHeader = runCatching { conn.getHeaderField("Retry-After") }.getOrNull()
                     resetFailedConnectState(conn, loopGeneration)
                     transientFailedRetries = 0
-                    val maxRetryAfterMs = backoffPolicy.maxRetryAfterMs
                     val result = NativeAgentHubStreamPolicy.applyFencedNon2xxDirective(
                         code = code,
                         retryAfterHeader = retryAfterHeader,
-                        maxRetryAfterMs = maxRetryAfterMs,
+                        maxRetryAfterMs = backoffPolicy.maxRetryAfterMs,
                         hadCursorOrEpoch = hadCursorOrEpoch,
                         isCurrentGeneration = { sessionGeneration.get() == loopGeneration },
                         withStateLock = { block -> synchronized(ringLock) { block() } },
