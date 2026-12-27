@@ -267,18 +267,21 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   };
 
   const dispatchPayload = useCallback(
-    async (payload: AgentHubComposerSubmitPayload, steer = false) => {
+    async (payload: AgentHubComposerSubmitPayload, steer = false): Promise<boolean | 'failed_optimistic'> => {
       const { agentHub: hub, currentTurnId, desktopOccupied: occupied, releasing: isReleasing } = latestActionRef.current;
       if (occupied || isReleasing) return false;
       setSubmission(count => count + 1);
-      return hub.sendOptimisticPrompt(payload.prompt, {
+      let optimisticFailed = false;
+      const accepted = await hub.sendOptimisticPrompt(payload.prompt, {
         acquireControl: !steer,
         expectedTurnId: steer ? currentTurnId ?? undefined : undefined,
         model: payload.model,
         permissionMode: payload.permissionMode,
         effort: payload.effort,
         attachments: payload.attachments,
+        onOptimisticFailed: () => { optimisticFailed = true; },
       });
+      return accepted ? true : optimisticFailed ? 'failed_optimistic' : false;
     },
     [],
   );

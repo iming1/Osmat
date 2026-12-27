@@ -14,8 +14,10 @@ import { inferToolCategory, ToolActivityGroup, ToolCodeSection, ToolGlyph, toolP
 import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { formatFriendlyToolLabel } from './AgentHubToolCard';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
-import { highlightFind } from './MarkdownCodeAndBlocks';
+import { highlightFind } from './highlightText';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
+
+export { highlightMatch } from './highlightText';
 
 export { LiveStreamingTurn, MessageActionRow } from './TimelineMessageActions';
 
@@ -62,10 +64,6 @@ export function formatEntryTime(ts?: string | number): string {
   }
   formattedTimeCache.set(ts, formatted);
   return formatted;
-}
-
-export function highlightMatch(text: string, query: string): ReactNode {
-  return highlightFind(text, query, 'hm');
 }
 
 function mergeToolRun(run: SessionTreeEntry[]): MergedToolItem[] {
