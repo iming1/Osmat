@@ -169,7 +169,12 @@ internal object AgentHubHttpCancelSupport {
 
     private const val HEX_CHARS = "0123456789abcdef"
 
-    fun buildFlightKey(targetUrl: String, cfg: SecureConfigStore.AgentHubGatewayConfig): String {
+    fun buildFlightKey(
+        targetUrl: String,
+        cfg: SecureConfigStore.AgentHubGatewayConfig,
+        transportGeneration: Long = 0L,
+        accountGeneration: Long = 0L,
+    ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(targetUrl.toByteArray(StandardCharsets.UTF_8))
         digest.update(0)
@@ -180,6 +185,10 @@ internal object AgentHubHttpCancelSupport {
         digest.update(cfg.cfClientId.toByteArray(StandardCharsets.UTF_8))
         digest.update(0)
         digest.update(cfg.cfClientSecret.toByteArray(StandardCharsets.UTF_8))
+        digest.update(0)
+        digest.update(transportGeneration.toString().toByteArray(StandardCharsets.UTF_8))
+        digest.update(0)
+        digest.update(accountGeneration.toString().toByteArray(StandardCharsets.UTF_8))
         val bytes = digest.digest()
         val sb = StringBuilder(32)
         for (i in 0 until 16) {

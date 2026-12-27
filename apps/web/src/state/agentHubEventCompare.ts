@@ -16,3 +16,100 @@ export function sameEventValue(a: unknown, b: unknown): boolean {
   if (keys.length !== Object.keys(right).length) return false;
   return keys.every(key => Object.hasOwn(right, key) && sameEventValue(left[key], right[key]));
 }
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+}
+
+function normalizeArgsString(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        if (!Array.isArray(parsed) && Object.keys(parsed).length === 0) return null;
+        return canonicalJson(parsed);
+      }
+    } catch {
+      // Fall through to raw trimmed string when not valid JSON.
+    }
+  }
+  return trimmed;
+}
+
+function toolNameTokens(value: Record<string, unknown>): Set<string> {
+  const names = new Set<string>();
+  const push = (v: unknown) => {
+    if (typeof v === 'string' && v.trim()) names.add(v.trim());
+  };
+  push(value.label);
+  push(value.title);
+  push(value.toolName);
+  push(value.name);
+  push(value.tool);
+  const server = typeof value.server === 'string' && value.server.trim() ? value.server.trim() : '';
+  const toolPart = [value.tool, value.name, value.toolName].find(
+    (part): part is string => typeof part === 'string' && part.trim().length > 0,
+  )?.trim();
+  if (server && toolPart) names.add(`${server} · ${toolPart}`);
+  return names;
+}
+
+function toolArgsSignature(value: Record<string, unknown>, isSnapshotEntry: boolean): string | null {
+  if (typeof value.command === 'string' && value.command.trim()) {
+    return normalizeArgsString(value.command);
+  }
+  if (typeof value.input === 'string' && value.input.trim()) {
+    return normalizeArgsString(value.input);
+  }
+  if (value.input && typeof value.input === 'object') {
+    const inputObj = value.input as Record<string, unknown>;
+    if (typeof inputObj.command === 'string' && inputObj.command.trim()) {
+      return normalizeArgsString(inputObj.command);
+    }
+    if (Array.isArray(value.input) ? value.input.length > 0 : Object.keys(inputObj).length > 0) {
+      return canonicalJson(value.input);
+    }
+  }
+  if (typeof value.arguments === 'string' && value.arguments.trim()) {
+    return normalizeArgsString(value.arguments);
+  }
+  if (value.arguments && typeof value.arguments === 'object') {
+    if (Array.isArray(value.arguments) ? value.arguments.length > 0 : Object.keys(value.arguments as Record<string, unknown>).length > 0) {
+      return canonicalJson(value.arguments);
+    }
+  }
+  if (typeof value.path === 'string' && value.path.trim()) {
+    return value.path.trim();
+  }
+  if (isSnapshotEntry && typeof value.text === 'string' && value.text.trim()) {
+    const text = value.text.trim();
+    const markerIdx = text.indexOf('\n--- ');
+    if (markerIdx > 0) return normalizeArgsString(text.slice(0, markerIdx));
+    if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+      return normalizeArgsString(text);
+    }
+  }
+  return null;
+}
+
+export function toolIdentityMatches(item: Record<string, unknown>, entry: Record<string, unknown>): boolean {
+  const itemArgs = toolArgsSignature(item, false);
+  const entryArgs = toolArgsSignature(entry, true);
+  if (itemArgs !== entryArgs) return false;
+  const itemNames = toolNameTokens(item);
+  const entryNames = toolNameTokens(entry);
+  if (itemNames.size > 0 && entryNames.size > 0) {
+    for (const name of itemNames) {
+      if (entryNames.has(name)) return true;
+    }
+    return false;
+  }
+  return itemArgs !== null;
+}
