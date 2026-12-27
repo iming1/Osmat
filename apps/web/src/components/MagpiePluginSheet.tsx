@@ -99,7 +99,9 @@ export function MagpiePluginSheet({
         : !reusePrimary && apiKeyDraft.trim()
           ? { apiKey: apiKeyDraft.trim() }
           : {}),
-      ...(pinnedAccountEditedRef.current ? { pinnedAccount: pinnedAccount.trim() } : {}),
+      ...(pinnedAccountEditedRef.current
+        ? { pinnedAccount: pinnedAccount.trim(), pinnedAccountExplicit: true }
+        : {}),
     });
     if (ok) {
       dirtyRef.current = false;

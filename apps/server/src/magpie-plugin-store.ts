@@ -299,7 +299,8 @@ export class MagpiePluginStore {
     let nextPinnedAccount = this.config.pinnedAccount;
     if (clearStaleCreds) {
       nextPinnedAccount =
-        cleanPinnedAccount !== undefined && cleanPinnedAccount !== this.config.pinnedAccount.trim()
+        cleanPinnedAccount !== undefined &&
+        (patch.pinnedAccountExplicit === true || cleanPinnedAccount !== this.config.pinnedAccount.trim())
           ? cleanPinnedAccount
           : '';
     } else if (cleanPinnedAccount !== undefined) {

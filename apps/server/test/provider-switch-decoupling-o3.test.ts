@@ -666,4 +666,86 @@ describe('@osmat/server — O3 provider-switch decoupling matrix', () => {
     expect(afterSameOriginRename.pinnedAccount).toBe('acct-same-origin-v2');
     expect(magpieStore.modelHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-same-origin-v2');
   });
+
+  it('7) distinguishes legacy same-name pinnedAccount echo from explicit new-form re-selection across origins A -> B', async () => {
+    const dataDir = makeDir('osmat-o3-same-name-data-');
+    const wsDir = makeDir('osmat-o3-same-name-ws-');
+    const ORIGIN_A = 'https://magpie-a.example.invalid';
+    const ORIGIN_B = 'https://magpie-b.example.invalid';
+
+    const srv = createOsmatServer({
+      port: 0,
+      dataDir,
+      workspaceDir: wsDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    servers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+    const readHeaders = (endpoint: string) =>
+      new MagpiePluginStore({ dataDir, productStore: srv.productStore }).modelHeaders(endpoint);
+
+    // Bind same-name route 'acct-shared' to Origin A
+    const bindA = await fetch(`${url}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        enabled: true,
+        reusePrimaryEndpoint: false,
+        baseUrl: `${ORIGIN_A}/v1`,
+        pinnedAccount: 'acct-shared',
+        pinnedAccountExplicit: true,
+      }),
+    });
+    expect(bindA.status).toBe(200);
+    expect(readHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-shared');
+
+    // Legacy form echo: submits same 'acct-shared' without pinnedAccountExplicit when changing origin A -> B -> must clear
+    const legacyEcho = await fetch(`${url}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        enabled: true,
+        reusePrimaryEndpoint: false,
+        baseUrl: `${ORIGIN_B}/v1`,
+        pinnedAccount: 'acct-shared',
+      }),
+    });
+    expect(legacyEcho.status).toBe(200);
+    const legacyJson = (await legacyEcho.json()) as { config: { pinnedAccount: string } };
+    expect(legacyJson.config.pinnedAccount).toBe('');
+    expect(readHeaders(`${ORIGIN_B}/v1`)).toBeUndefined();
+
+    // Reset back to Origin A with 'acct-shared'
+    await fetch(`${url}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        enabled: true,
+        reusePrimaryEndpoint: false,
+        baseUrl: `${ORIGIN_A}/v1`,
+        pinnedAccount: 'acct-shared',
+        pinnedAccountExplicit: true,
+      }),
+    });
+    expect(readHeaders(`${ORIGIN_A}/v1`)?.['X-Magpie-Account']).toBe('acct-shared');
+
+    // New form explicit re-selection: user switches A -> B and manually re-enters 'acct-shared' (pinnedAccountExplicit: true) -> must bind to B
+    const explicitReselect = await fetch(`${url}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        enabled: true,
+        reusePrimaryEndpoint: false,
+        baseUrl: `${ORIGIN_B}/v1`,
+        pinnedAccount: 'acct-shared',
+        pinnedAccountExplicit: true,
+      }),
+    });
+    expect(explicitReselect.status).toBe(200);
+    const explicitJson = (await explicitReselect.json()) as { config: { pinnedAccount: string } };
+    expect(explicitJson.config.pinnedAccount).toBe('acct-shared');
+    expect(readHeaders(`${ORIGIN_B}/v1`)?.['X-Magpie-Account']).toBe('acct-shared');
+    expect(readHeaders(`${ORIGIN_A}/v1`)).toBeUndefined();
+  });
 });
