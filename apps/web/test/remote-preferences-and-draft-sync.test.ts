@@ -577,16 +577,17 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
       workspacePath: 'ws-demo-123',
       title: 'Draft check',
     });
-    const fakeAgentHub = {
-      queue: { items: [], busy: false, attachments: [], setAttachments: vi.fn(), enqueue: vi.fn(), remove: vi.fn(), steer: vi.fn() },
-      activeItems: [],
-      sendSessionCommand: vi.fn(),
+    const dockDeps = {
+      queue: { items: [], busy: false, attachments: [], setAttachments: vi.fn(), enqueue: vi.fn(), remove: vi.fn(), steer: vi.fn() } as unknown as AgentHubGlobalStore['queue'],
+      startingTurn: false,
+      controlPhase: 'controlled' as const,
+      sendSessionCommand: vi.fn(async () => true),
       pushToast: vi.fn(),
-    } as unknown as AgentHubGlobalStore;
+    };
 
     setDraftEndpointCapability(endpoint, 'unsupported');
     const dockProps = {
-      agentHub: fakeAgentHub,
+      ...dockDeps,
       session,
       sessionScopeKey: 'ah:test',
       draftScope: { endpoint, account: 'user:alice', explicitAccount: true },
