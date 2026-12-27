@@ -37,8 +37,14 @@ export function asObject(val: unknown): Record<string, unknown> | null {
   return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
 }
 
+const FALLBACK_CURSOR_TIMEOUT_MS = 3_000;
+
 export function isIndeterminateCommandStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429 || status === 499;
+}
+
+function parseValidCursor(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function isEphemeralRemoteWorkspace(wsId: string, label?: string): boolean {
@@ -221,6 +227,7 @@ async function submitRunnerCommand(params: {
   };
   const localSession = localCursor !== undefined ? { ...session, cursor: localCursor } : session;
 
+  let fellBackFromLocal = false;
   if (localRunnerDirect) {
     const direct = await localRunnerDirect.executeCommandDirect(runnerId, payload, signal);
     if (direct.handled) {
@@ -265,7 +272,49 @@ async function submitRunnerCommand(params: {
       }
       return { ok: true, data: { ...localSession, status: 'accepted', accepted: true, local: true } };
     }
+    fellBackFromLocal = true;
   }
+
+  const targetsExistingSession = command.action !== 'connect' || command.mode !== 'create';
+  const needsFallbackCursorHydration =
+    fellBackFromLocal && cursor === 0 && (localCursor !== undefined || targetsExistingSession);
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      code: 'CLIENT_ABORTED',
+      status: 499,
+      message: 'Client disconnected.',
+    };
+  }
+
+  let resolvedCloudCursor = cursor;
+  if (needsFallbackCursorHydration) {
+    try {
+      const sessionsProxy = await agentHubClient.proxyJson('GET', '/v3/remote/sessions', undefined, {
+        timeoutMs: FALLBACK_CURSOR_TIMEOUT_MS,
+        maxRetries: 0,
+        ...(signal ? { signal } : {}),
+      });
+      if (sessionsProxy.ok) {
+        const cloudCursor = parseValidCursor(sessionsProxy.body.cursor);
+        if (cloudCursor !== null) resolvedCloudCursor = cloudCursor;
+      }
+    } catch {
+      // Non-fatal: proceed to Cloud command dispatch with cursor 0 if watermark lookup fails.
+    }
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        code: 'CLIENT_ABORTED',
+        status: 499,
+        message: 'Client disconnected.',
+      };
+    }
+  }
+
+  const cloudSession =
+    resolvedCloudCursor === session.cursor ? session : { ...session, cursor: resolvedCloudCursor };
 
   const res = await agentHubClient.proxyJson(
     'POST',
@@ -286,7 +335,7 @@ async function submitRunnerCommand(params: {
       ok: false,
       code: 'COMMAND_OUTCOME_UNKNOWN',
       status: res.status,
-      data: { ...session, status: 'indeterminate' },
+      data: { ...cloudSession, status: 'indeterminate' },
       message: 'Use read_session with this commandId before retrying.',
     };
   }
@@ -298,11 +347,11 @@ async function submitRunnerCommand(params: {
     return {
       ok: false,
       code: 'COMMAND_OUTCOME_UNKNOWN',
-      data: { ...session, status: 'indeterminate' },
+      data: { ...cloudSession, status: 'indeterminate' },
       message: 'Use read_session with this commandId before retrying.',
     };
   }
-  return { ok: true, data: { ...session, status: reportedStatus } };
+  return { ok: true, data: { ...cloudSession, status: reportedStatus } };
 }
 
 export async function executePcControlAction(params: {
