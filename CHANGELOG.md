@@ -26,6 +26,10 @@
 
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 
+### 测试
+
+- 新增隔离服务端回归测试 `apps/server/test/o4-plugin-migration-lifecycle.test.ts`，锁定 O4 无插件冷启动、启用只读 `:3425` Magpie 数据并拦截 `:3430` 写入、禁用后非 Magpie 模型连续运行，以及同目录跨重启保留 `productStore` 模型配置、`startInstruction` 与 `magpie-plugin.json` 脱敏凭据和开关状态的契约。
+
 ## [2.11.7] - 2026-12-26
 
 - Windows 桌面收到脚本的 `--quit` 时先检查托管 Runner 的会话快照。有任务执行、等待授权或回答、受控会话状态不明、快照读取失败时拒绝退出，避免安装脚本同时中断多个会话。已断开且没有活动轮次的历史记录允许退出。命令未收到退出确认时返回退出码 2。
