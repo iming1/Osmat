@@ -41,6 +41,7 @@ export function useComposerVoice(
   scope: string | null, textareaRef: RefObject<HTMLTextAreaElement | null>, locale: OsmatLocale,
   onChange: (value: string) => void, onToast?: (message: string) => void,
   imeGuard?: ImeCompositionGuard,
+  onInsert?: (value: string, cursor: number) => void,
 ) {
   const copy = MESSAGES[locale].dictation;
   const session = useRef<DictationSession | null>(null);
@@ -117,6 +118,7 @@ export function useComposerVoice(
 
   const start = () => {
     if (!scope || session.current) return;
+    imeGuard?.reset();
     const token = ++sessionToken.current;
     setPhase('starting');
     try {
@@ -137,10 +139,12 @@ export function useComposerVoice(
             onToast?.(copy.empty);
             return;
           }
+          imeGuard?.reset();
           const end = typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length;
           const start = typeof field.selectionStart === 'number' ? field.selectionStart : end;
           const { value, cursor } = insertDictation(field.value, start, event.text, end);
-          onChange(value);
+          if (onInsert) onInsert(value, cursor);
+          else onChange(value);
           requestAnimationFrame(() => {
             if (textareaRef.current !== field || field.value !== value) return;
             if (window.matchMedia('(pointer: fine)').matches) field.focus({ preventScroll: true });
