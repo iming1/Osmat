@@ -37,6 +37,7 @@
 
 - 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
 
+- 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
 - 加固配置备份的界面偏好脱敏、校验与恢复预览状态机：导出脱敏备份时同步对 `notifications.ntfyServer` 与 `background.mediaExternalUrl` 中的内嵌凭据和敏感查询参数脱敏；合并恢复仅在同源 `ntfyServer` 且同路径时继承本机 `ntfyToken` 与脱敏 URL，跨源、无效地址或替换模式一律清空；补齐服务端与前端逐字段类型/范围校验及非字符串 `ntfyServer` 保护；为 `SettingsBackupCard` 干跑预览增加 `AbortController`、序号防乱序与卸载守卫，预览或恢复期间禁用恢复策略切换并校验预览模式一致。
 
 ## [2.11.7] - 2026-12-26
