@@ -6,7 +6,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { classifyRunError, isModelSettingsRecoverableError } from '@osmat/protocol';
 import type {
-  CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelStrengthProfile,
+  CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelPricePerMillion, ModelStrengthProfile,
   PermissionPolicy, PersistentChatSession, ResolvedHarnessMode, RunErrorCode, SessionTreeEntry,
   TodoChecklistItem,
 } from '@osmat/protocol';
@@ -170,6 +170,7 @@ export interface StreamEventProcessorDeps {
   onSteerApplied?: (sessionId: string, runId: string, ids: string[]) => void;
   onOpenModelSettings?: () => void;
   getLocale?: () => OsmatLocale;
+  resolveModelPrice?: (modelId: string) => ModelPricePerMillion | undefined;
 }
 
 export interface StreamEventProcessorContext {
@@ -525,15 +526,18 @@ export function createRunStreamEventProcessor(
       flushStreamDelta();
       resolvedModel = ev.resolvedModel || resolvedModel;
       if (!accText && ev.finalText) accText = ev.finalText;
-      recordSessionRunUsage(ctx.sid, ev);
+      const price = resolvedModel ? deps.resolveModelPrice?.(resolvedModel) : undefined;
+      recordSessionRunUsage(ctx.sid, { ...ev, ...(price ? { price } : {}) });
     } else if (ev.type === 'run_error') {
       resetToolSummaries();
       flushStreamDelta();
       if (ev.usage) {
+        const price = resolvedModel ? deps.resolveModelPrice?.(resolvedModel) : undefined;
         recordSessionRunUsage(ctx.sid, {
           turnsExecuted: Math.max(1, ev.turn),
           usage: ev.usage,
           ...(ev.lastTurnUsage ? { lastTurnUsage: ev.lastTurnUsage } : {}),
+          ...(price ? { price } : {}),
         });
       }
       if (streamingRunRef.current?.sessionId === ctx.sid && streamingRunRef.current.activeTools.some((t) => t.status === 'running')) {
