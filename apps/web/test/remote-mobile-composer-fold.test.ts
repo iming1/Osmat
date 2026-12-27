@@ -429,7 +429,12 @@ describe('AgentHubComposer folded pill and active-state guards', () => {
         I18nProvider,
         { locale: 'zh', setLocale: () => {} },
         createElement(AgentHubComposerDock, {
-          agentHub,
+          queue: agentHub.queue,
+          startingTurn: agentHub.startingTurn,
+          controlPhase: agentHub.controlPhase,
+          hasPendingOptimisticPrompt: agentHub.hasPendingOptimisticPrompt,
+          pushToast: agentHub.pushToast,
+          sendSessionCommand: agentHub.sendSessionCommand,
           session,
           sessionScopeKey: `ah:${session.runnerId}::${session.hubSessionId}`,
           runnerLabel: 'MacBook',
