@@ -556,6 +556,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
               aria-label={isEn ? 'Clear search' : '清空搜索'}
               onClick={() => {
                 setSearchQuery('');
+                setExpandedOverrides(new Map());
                 resetListSelection();
                 searchInputRef.current?.focus({ preventScroll: true });
               }}
@@ -728,7 +729,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                 const expanded = resolveParentExpanded(entry, expandedOverrides, Boolean(selected || rowCtx.searchLower));
                 return (
                   <SidebarClusterRow key={entry.key} group={entry} selected={selected} expanded={expanded}
-                    isEn={isEn} showDevice={showDeviceTagOnRow} onToggle={handleToggleExpandParent} renderRow={renderRow} />
+                    isEn={isEn} showDevice={showDeviceTagOnRow} showArchived={showArchived}
+                    onToggle={handleToggleExpandParent} renderRow={renderRow} />
                 );
               };
               return (
