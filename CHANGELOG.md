@@ -32,9 +32,11 @@
 
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
+- 修复远程交接（`ComposerDelegateFolderModal` -> `delegateOsmatToRunner`）在发起前同步清空本地输入框草稿导致启动失败丢字的问题：将 `onPromptDispatched` 经 `delegateOsmatToRunner` 透传至 `launchWorkspaceSession`，待派发受理后再通过 `clearSubmittedComposerText` 按提交时的草稿与会话作用域条件清理（保护在途编辑、跨会话切换与仅上下文交接场景）。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
+- 修复 Markdown 列表解析（`buildListTree`）中 1 空格递增缩进清空祖先栈导致嵌套列表与后续同级项被拆散的问题，并保留 `0.` / `0)` 有序列表的 `start="0"` 起始编号（覆盖原生聊天、远端会话、思考过程折叠区与页内查找索引）。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - 修复远程桌面在 H.264 断连且存在未确认文本输入时，重连提示与可点击输入错误横幅在顶部重叠并拦截点击的问题：抽离 `RemoteDesktopStageBanners` 并以 `.rd-stage-banners` 纵向排布，空态不挂载且保留画布两侧点击穿透。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
@@ -43,13 +45,18 @@
 - 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
 - 修复 Android 特殊用途前台服务（`OsmatKeepAliveService`）触发系统 `onTimeout` 时未先降级前台态、未清理常驻通知且仅调用带 `startId` 的 `stopSelf(startId)` 的问题：超时后按序停止原生保活流、重置状态锁存器、释放唤醒锁、调用 `ServiceCompat.stopForeground(..., STOP_FOREGROUND_REMOVE)` 降级前台、取消常驻通知并无条件 `stopSelf()`，避免 `MainActivity` 绑定期间触发 `ForegroundServiceDidNotStopInTimeException`。
 - Android CI（`test-android-jvm`）在执行 Gradle 前先安装 Node 24 并构建 `apps/web/dist` 前端产物，将校验范围扩展为 `:app:testArm64DebugUnitTest`、`:app:assembleArm64Debug` 与 `:app:lintArm64Debug`（覆盖 `verifyWebWorkbenchAssetsFresh` 与资源同步），失败时自动上传 `android-lint-reports` 诊断报告，同步修复暴露的 Android Lint 问题（Android 11 `Rect.inset` 兼容、`OsmatWorkOverlayManager` `@AnyThread` 线程约束标注、`values-zh-rCN` 缺失的 `work_*` 字符串）并更新 `AGENTS.md` 本地复现说明。
+- 修复 Web 端入口（`apps/web/src/AppEntry.tsx`）在模块顶层 `await ensureCoreLocaleMessages(readStoredLocale())` 导致语言分包加载失败时中断 `main.tsx` 模块求值、`OsmatErrorBoundary` 无法挂载并出现白屏的问题：改为在 `React.lazy` 与 `<Suspense fallback={null}>` 内并行加载 `App` 与核心语言包，并在加载失败时重置惰性包装引用，确保 `OsmatErrorBoundary` 自动重试与手动重试能够重新触发加载，同时保留网关入口拆分不变量并新增行为回归测试（`apps/web/test/app-entry-error-boundary.test.ts`）。
 - Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复远端轮次计时锚点（`resolveAnchoredRemoteTurnStart`）：连续 `turn-1` 切换 `turn-2` 时直接锚定当前时间不再复用上一轮旧活动时间；首次观测到等待审批/输入状态的会话按近期活动时间预置起点，恢复执行时保留真实耗时；允许空 `turnKey` 经短时空闲抖动后过渡到有值 `turnKey` 时延续起点，同时保持有值到空值的重置约束。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
+- Magpie 插件的 `pinnedAccount` 现严格绑定 `credentialOrigin`：切换主模型提供商离开已绑定源站时不再向第三方厂商透传 `X-Magpie-Account`，切换回原源站后恢复，更新至新源站且未显式传入时自动清理旧值；模型发现 `resolveConfiguredUpstreamUrl` 在显式传入空字符串时不再静默回退读取 `OSMAT_MAGPIE_URL`/`MAGPIE_BASE_URL`/`MAGPIE_URL` 环境变量；新增隔离的 O3 厂商解耦回归测试套件 `provider-switch-decoupling-o3.test.ts`。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
+- 修复 `.Osmat` 技能与诊断边界问题：技能 frontmatter 改为按严格 `---` 分隔行解析（正确处理空 frontmatter 与正文分隔线、`----` 行、BOM/CRLF 及未闭合分隔符）；同步/异步技能扫描统一忽略大小写剥离 `.md` 后缀，避免 `.MD`/`.Md` 文件生成 `-md` ID 并在编辑时重复落盘；`config.json` 校验与写回仅刷新配置诊断，保留 `MEMORY_PATH_NOT_FILE` 等记忆告警。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
+- 原生工具审批提交改为按网关作用域代次（gatewayScopeSeqRef）防串台，不再因其他会话启动、重连或删除推进 runEpochRef 而遗漏提交锁释放；请求失败或遇到 200/404/409 及会话删除时均可正常收敛并支持立即手动重试，切换网关时仍丢弃旧网关迟到响应。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
+- 修复 Android 插件网关（Magpie / Dovet）的密钥脱敏、扇出并发与取消透传问题：统一脱敏 HTTP/MCP 错误响应与网络异常中的 API Key、CF-Access 密钥、Bearer Token 和 URL 凭据；将 Magpie 仪表盘扇出升级为 32 线程有界线程池，在 `forceRefresh` 时按 `cacheKey` 仅取消同窗口被取代的在途请求（整体配置失效 `clearDashboardCache()` 仍全量取消），并对合并等待超时返回 504；为 `/probe` 失败响应补齐 `causeCode` 与上游 HTTP 状态码；将端侧工具取消信号与连接中断钩子透传至 `magpie_mcp` 与 `dovet_*`（含分片上传）；修复分块超限响应误报 502（改为 413）并为幂等 Dovet GET 补齐 HTTP 429 与 RFC 9110 `Retry-After` 可取消重试。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
 - 修复 `OsmatAcpServer.dispose()` 误清理同进程全局后台任务与 MCP 连接池的问题：为每个 ACP 实例分配独立的 `BackgroundProcessManager` 与 `mcpOwnerId`，关闭时仅停止当前实例名下的后台任务并按引用计数释放无剩余引用的 MCP 服务，保留多实例热连接复用及 HTTP Hub 整进程退出清理逻辑。
 - 修复远端 Osmat 会话在 Runner 未上报 `models.agents.osmat` 时丢失可选模型与推理强度选项的问题：在 `AgentHubGlobalStore` 与 `useAgentHubStore` 暴露可选 `fallbackOsmatModels`，并在 `AgentHubMainStage` 调用 `resolveRemoteAgentModelOptions` 时透传，补充回归单测。
@@ -61,6 +68,7 @@
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
+- 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - 移除代码审查面板 `resolveReviewGitTarget` 对 `hostCapabilities.workspaceRoot` 的兜底，严格保持"无项目"会话的工作区隔离；使用 `isEnRef` 稳定语言切换避免重复拉取 `/v1/workspaces/diff`，手动刷新失败时保留已展示差异并显示带重试按钮的 `role="alert"` 提示条，同时为 Git 差异加载态补齐 `role="status"` 与 `aria-busy` 语义。
 - Android 主屏（Display 0）在执行 UI 树转储时自动隐藏工作悬浮窗，并在 `observeScreen` 同时截屏时复用同一次隐藏窗口，避免悬浮窗节点遮挡底层界面导致 `CashierHardFence` 漏检或二次闪烁；虚拟屏（`displayId > 0`）路径保持不变。
@@ -70,6 +78,7 @@
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
 - 远端网关缺少 `composer` 同步能力（`unsupported`）时清空滞留的待同步偏好队列并保留本机缓存，避免网关升级后旧待办补丁覆盖服务端较新版本。
 - 会话绑定的工作区失效后，Hub 在运行、提示词预览和终端执行前返回 403。定时任务历史保留拒绝原因。分支重试先核对父消息，保留从根节点重试的能力。
+- 本机 `osmat-runner` 轻量与完整快照缓存及在途请求去重强制校验 `runnerId`、`hostGeneration` 与 `port` 身份一致，防止 2 秒 TTL 内重启、端口切换或绑定设备时复用旧代次快照导致运行中会话回退为空闲或出现重复工作站条目。
 - Android 独立模式重试、换模型重答和编辑重发时，从问题之前创建新会话分支。原会话保留完整历史，单轮换模型只记录本次回答使用的模型。
 - 工作树槽位路径查找与默认工作区授权统一使用原生 `realpath` 规范化比较，修复符号链接目录或 Windows 短路径下槽位失配、403 `workspace_not_registered` 与 `INVALID_WORKTREE_SLOT` 误报。
 - 运行中追加的消息按 ID 等待 Hub 或 Android 的消费回执。任务结束仍未确认时，消息和附件留在当前页面的暂停队列，可手动发送或取消。
@@ -78,9 +87,11 @@
 - 定时任务和看板先保存再启动，写入失败后可重试。创建定时任务时校验首次执行时间。
 - Android 授予通知权限时去重 AgentHub FCM 注册请求（`OsmatPushManager` 已有缓存令牌时仅首次强制同步，后续 Firebase 刷新按指纹变更或失败重试触发，并合并同代次同指纹的在途强制请求；WebView 在独立模式原生同步已启用时跳过重复强制注册，保留 `server-hub` 强制同步、令牌轮换与切换账号重注册），单次授权注册请求由 3 次降至 1 次。
 - Windows 脚本退出同时检查托管 Runner 和本地 Hub，原生任务运行中或等待审批时返回退出码 2。
+- 修复 Web 网关模式切换工作区时若 `/v1/auth/me` 瞬时失败导致客户端仍停留在旧工作区作用域并污染旧工作区本地缓存、以及正常切换遗留远控浮层与重复触发快照请求的问题（`PlatformAccountPanel.tsx`、`PlatformGatewayShell.tsx`、`OsmatSettingsPage.tsx`）：`handleSwitchWorkspace` 在 `POST /v1/team/workspace` 成功后立即清空租户缓存、提交目标工作区与列表到 `account` 并触发浮层与远端目标清理（`PlatformGatewayShell` 的函数式 `setAccount` 同步调用 `applyAccountScope` 以立即推进 `endpointKey` 并重置连接），移除 `OsmatSettingsPage` 中冗余的同步 `refreshSnapshot` 调用，重试路径继续安全清缓存且仅在 `refreshAccount()` 返回非空账号后弹出切换成功提示，补充回归测试 `apps/web/test/platform-workspace-switch-isolation.test.ts`。
 - Windows 工作区根目录使用 8.3 短路径时，文件读写和协作检查统一解析为原生路径，避免把工作区内的普通文件误判为越界。
 - 修复 Codex 接管与释放控制权在请求或轮询期间被后台会话快照刷新时间戳误拒的问题：`codexTakeover` 改为在 HTTP 200 受理、HTTP 202 队列回执到达及 `releasing_control` 轮询收敛后记录 `confirmedAt`，保留复用已连接兄弟绑定时的快照起点时间戳与桌面活跃轮次冲突防线。
 - Windows CI 增加 SQLite、资源释放、MCP 发现与取消、工作区读写和多工作树协作回归。MCP 测试单独等待进程启动，远控测试在网关收到请求后触发取消，Android SSE 游标测试在完整事件帧到达后计数。
+- 修复 Android 独立模式下 `OsmatKeepAliveService` 重启轮换回环令牌后跨会话搜索（`GET /v1/sessions/search`）直接返回 HTTP 401 的问题：`searchProductSessions` 改用 `fetchWithLoopbackTokenRetry` 在 `401 LOOPBACK_TOKEN_REQUIRED` 时刷新令牌并沿用同一超时与取消信号重试一次，并补充 Vitest 回归测试。
 - 加固服务端 AgentHub 网关代理校验、账号切换清理与本机快照回退：切账号或恢复配置备份时同步重置 `AgentHubGatewayClient` 会话态与登录代次，中断旧 SSE 流、清除 Tailnet 冷却并拦截迟到登录；拒绝 200 HTML 认证/拦截页作为健康 JSON 或流响应（Tailnet 仅对 GET 安全回退公网并冷却，非 GET 写入严禁重放，公网返回 `502 AGENTHUB_INVALID_RESPONSE`）；为非 2xx SSE 错误体读取增加有界超时；云端 503 且目录拉取失败时保留经代次校验的本机轻量快照；`GET /v1/agenthub/overview` 同步透传 HTTP 429 的 `statusCode`、`retryAfterMs` 与 `Retry-After` 响应头。
 - 修复 `control_status`（`apps/server/src/control-mcp.ts` 的 `probeDesktop`）在 `listWindows()` 因锁屏（`DESKTOP_LOCKED:`）、会话断开（`DESKTOP_DISCONNECTED:`）、会话状态未知（`DESKTOP_SESSION_UNKNOWN:`）或驱动缺失失败时丢弃具体错误并误报为通用 `unavailable` 的问题，保留结构化 `state` 与原样驱动错误提示，且不改变 `desktopSession()` 超时语义与隔离浏览器独立检测。
 
@@ -95,6 +106,7 @@
 - 修复本地 MCP 全局禁用优先级被工作区配置绕过的问题：`mergeMcpConfigLayer` 记录全部全局声明服务名（含 `disabled: true` / `enabled: false` 与 `OSMAT_MCP_CONFIG`），在默认 `allowProjectOverride: false` 下阻止已信任工作区的同名服务静默复活；`collectConfigErrorsAndDisabled` 同步支持 `allowProjectOverride`，在显式开启覆写时于授权前将冲突工作区服务展示为 `unapproved`，使授权前后状态一致。
 - 修复远端提问回执在 `status: "accepted"` 且 `response_sent: false` 时被误判为待确认并触发 15 秒锁定与轮询的问题；在不确定回执后修改回复内容时轮换 `client_cmd_id`（未修改重试沿用原 ID 并保留草稿）；`turn/completed` 清理审批与提问卡片时改用可选围栏匹配并在提问分支补齐空 `evRunnerId` 兼容。
 - 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
+- 为 `@osmat/harness` 新增共享同构私密记忆守卫 `memory-privacy-guard.ts`，在上下文压缩摘要（`checkpoint-extractor.ts`）、失败工具结果折叠与 `recallSession` 历史召回（`agent-context.ts`）中统一拦截 `memory_manage`、`memoryTainted`/`memoryTargets` 标记结果及关联 `USER.md`/`MEMORY.md` 的 `toolCallId` 输出，防止私密记忆正文外泄并保留正常非记忆工具的错误摘要与召回。
 - 统一 Markdown 告警块、Dovet 状态与发送者标签及已结束 Swarm 成员卡的颜色语义令牌（新增 `--info-ink` 与 `--violet-ink`，移除 `.ah-swarm-member.is-killed` 的整卡透明度衰减），修复浅/深色主题下 WCAG 2.2 AA（>= 4.5:1）对比度不足问题并补充令牌对比度回归测试。
 - 修复远控桌面流（`DesktopStream`）切窗或重建 `VideoDecoder` 时旧解码器延迟 `output`/`error` 回调导致旧帧串台、提前解锁 `sendInput` 及误关新解码器的问题，为解码器回调补齐代次与实例校验并增加回归单测。
 - 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
