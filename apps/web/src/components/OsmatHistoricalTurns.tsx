@@ -1,0 +1,425 @@
+/**
+ * Osmat — Memoized Historical Turns for Native Timeline (`OsmatHistoricalTurns.tsx`).
+ * Extracted from `OsmatRemoteTimeline.tsx` so per-token `streamingRun` deltas never
+ * re-render historical native turns or inline `RemoteMessageImages`.
+ * Author: Tanner
+ */
+import { memo } from 'react';
+import { classifyRunError, isModelSettingsRecoverableError } from '@osmat/protocol';
+import { useI18n } from '../i18n/messages';
+import { toCachedWireImages } from '../lib/remoteImageWireCache';
+import { isMissingModelErrorText } from '../state/productRunStreamProcessor';
+import type { BranchSiblingInfo } from '../state/productSessionTree';
+import type { OsmatProductStore, SearchJumpTarget } from '../types/product';
+import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
+import type { TimelineFindMatch } from '../utils/timelineFindIndex';
+import { IconAlertFence, IconChevronRight, IconRefresh, IconSliders } from './Icons';
+import { TurnDuration } from './LiveTurnProgress';
+import { MarkdownView } from './MarkdownView';
+import { RemoteMessageImages } from './RemoteMessageImages';
+import { SearchHitBadge } from './SearchHitBadge';
+import {
+  buildContextualFollowups,
+  formatEntryTime,
+  highlightMatch,
+  isAssistantEntryVisible,
+  MessageActionRow,
+  ThinkingBlock,
+  ToolGroupCard,
+  type TimelineBlock,
+  type ToolGroupRevealTarget,
+} from './TimelineToolGroupCard';
+
+export interface NativeTurnSlice {
+  turnIndex: number;
+  key: string;
+  isUserTurn: boolean;
+  items: TimelineBlock[];
+}
+
+export interface OsmatHistoricalTurnsProps {
+  turns: readonly NativeTurnSlice[];
+  sessionModelId?: string;
+  models: OsmatProductStore['models'];
+  modelById: ReadonlyMap<string, OsmatProductStore['models'][number]>;
+  siblingBranches: ReadonlyMap<string, BranchSiblingInfo>;
+  isStreamingSession: boolean;
+  isAnySessionStreaming: boolean;
+  isMobile: boolean;
+  showReasoning: boolean;
+  showToolActivity: boolean;
+  mergeAdjacentTools: boolean;
+  showTimestamps: boolean;
+  showSuggestedReplies: boolean;
+  lastAssistantEntryId: string;
+  activeJumpTarget: SearchJumpTarget | null;
+  findQuery: string;
+  matchingBlockIds: ReadonlySet<string>;
+  activeFindMatch: TimelineFindMatch | null;
+  revealToken: number;
+  editingEntryId: string | null;
+  editingDraft: string;
+  onEditingDraftChange: (value: string) => void;
+  onCancelEditEntry: () => void;
+  onSubmitInlineEdit: (entryId: string, rawDraft: string) => Promise<void>;
+  onAddQuote: OsmatProductStore['addQuote'];
+  onSendPrompt: OsmatProductStore['sendPrompt'];
+  onClearSearchJumpTarget?: OsmatProductStore['clearSearchJumpTarget'];
+  onOpenModelSettings?: () => void;
+  onSwitchBranch?: (leafId: string, forkEntryId?: string, targetEntryId?: string) => void;
+  onBranchEntry?: (entryId: string) => void;
+  onRestoreEntry?: (entryId: string) => void;
+  onStartEditEntry?: (entryId: string, content: string) => void;
+  onUserRetryEntry?: (entryId: string, content: string) => void;
+  onAssistantRegenerateEntry?: (entryId: string) => void;
+  onAssistantRegenerateWithModel?: (entryId: string, modelId: string) => void;
+  onRetryLastTurn?: () => void;
+}
+
+export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
+  turns,
+  sessionModelId,
+  models,
+  modelById,
+  siblingBranches,
+  isStreamingSession,
+  isAnySessionStreaming,
+  isMobile,
+  showReasoning,
+  showToolActivity,
+  mergeAdjacentTools,
+  showTimestamps,
+  showSuggestedReplies,
+  lastAssistantEntryId,
+  activeJumpTarget,
+  findQuery,
+  matchingBlockIds,
+  activeFindMatch,
+  revealToken,
+  editingEntryId,
+  editingDraft,
+  onEditingDraftChange,
+  onCancelEditEntry,
+  onSubmitInlineEdit,
+  onAddQuote,
+  onSendPrompt,
+  onClearSearchJumpTarget,
+  onOpenModelSettings,
+  onSwitchBranch,
+  onBranchEntry,
+  onRestoreEntry,
+  onStartEditEntry,
+  onUserRetryEntry,
+  onAssistantRegenerateEntry,
+  onAssistantRegenerateWithModel,
+  onRetryLastTurn,
+}: OsmatHistoricalTurnsProps) {
+  const { locale, t } = useI18n();
+  if (turns.length === 0) return null;
+
+  const renderSearchHitBadge = () => (
+    <SearchHitBadge isEn={locale === 'en'} onDismiss={onClearSearchJumpTarget} />
+  );
+
+  const renderBlock = (block: TimelineBlock, showActions: boolean, durationMs?: number) => {
+    if (block.kind === 'tool_group') {
+      const matchedToolHit = activeJumpTarget && block.items.some((i) => i.id === activeJumpTarget.entryId);
+      const groupHasFindMatch = Boolean(findQuery && matchingBlockIds.has(block.id));
+      const groupRevealTarget: ToolGroupRevealTarget | undefined =
+        activeFindMatch && activeFindMatch.blockId === block.id && revealToken > 0
+          ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking }
+          : undefined;
+      const card = (
+        <ToolGroupCard
+          key={block.id}
+          blockId={block.id}
+          anchorId={block.id}
+          items={block.items}
+          thinkingSegments={block.thinkingSegments}
+          showReasoning={showReasoning}
+          showToolActivity={showToolActivity}
+          unwrapSingle={!mergeAdjacentTools}
+          findQuery={groupHasFindMatch ? findQuery : ''}
+          revealTarget={groupRevealTarget}
+          onQuote={onAddQuote}
+        />
+      );
+      if (matchedToolHit) {
+        return (
+          <div key={block.id} data-message-id={activeJumpTarget.entryId} className="search-hit-target search-hit-tool-wrap">
+            {card}
+            {renderSearchHitBadge()}
+          </div>
+        );
+      }
+      return card;
+    }
+
+    const entry = block.entry;
+    const isJumpHit = activeJumpTarget?.entryId === entry.id;
+    const entryHasFindMatch = Boolean(findQuery && matchingBlockIds.has(entry.id));
+    const entryHighlightQuery = entryHasFindMatch
+      ? findQuery
+      : (isJumpHit ? (activeJumpTarget?.query || '') : '');
+    const thinkingRevealToken =
+      activeFindMatch && activeFindMatch.blockId === entry.id && activeFindMatch.inThinking && revealToken > 0
+        ? revealToken
+        : undefined;
+    const timeText = showTimestamps ? formatEntryTime(entry.timestamp) : '';
+
+    if (entry.kind === 'user') {
+      const text = entry.content ?? '';
+      const isEditing = editingEntryId === entry.id;
+      const wireImages = toCachedWireImages(entry.images);
+      return (
+        <div key={entry.id} data-message-id={entry.id} className="remote-user-row">
+          {timeText ? <div className="user-msg-time tabular">{timeText}</div> : null}
+          {wireImages ? (
+            <div className="user-msg-media-row">
+              <RemoteMessageImages images={wireImages} align="user" isEn={locale === 'en'} />
+            </div>
+          ) : null}
+          {isEditing || Boolean(text.trim()) || isJumpHit ? (
+            <article className={`remote-message user${isJumpHit ? ' search-hit-target' : ''}`}>
+              {isEditing ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+                  <textarea
+                    className="field-textarea"
+                    rows={3}
+                    value={editingDraft}
+                    onChange={(e) => onEditingDraftChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        onCancelEditEntry();
+                      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isAnySessionStreaming && editingDraft.trim()) {
+                        e.preventDefault();
+                        void onSubmitInlineEdit(entry.id, editingDraft);
+                      }
+                    }}
+                    aria-label={locale === 'en' ? 'Edit message' : '编辑消息'}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="button" className="btn btn-compact btn-subtle" onClick={onCancelEditEntry}>
+                      {t.cancelBtn}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-compact btn-primary"
+                      disabled={isAnySessionStreaming || !editingDraft.trim()}
+                      onClick={() => {
+                        void onSubmitInlineEdit(entry.id, editingDraft);
+                      }}
+                    >
+                      {locale === 'en' ? 'Save & Resend' : '保存并重发'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {Boolean(text.trim()) ? (
+                    <div className="remote-message-body" style={{ whiteSpace: 'pre-wrap' }}>{highlightMatch(text, entryHighlightQuery)}</div>
+                  ) : null}
+                  {isJumpHit ? renderSearchHitBadge() : null}
+                </>
+              )}
+            </article>
+          ) : null}
+          {!isEditing ? (
+            <MessageActionRow
+              content={text}
+              quoteLabel={locale === 'en' ? 'User' : '用户消息'}
+              entryId={entry.id}
+              onQuote={onAddQuote}
+              align="end"
+              compact={isMobile || siblingBranches.has(entry.id)}
+              timestamp={entry.timestamp}
+              timestampLabel={timeText || undefined}
+              retryDisabled={isAnySessionStreaming}
+              branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
+              onSwitchBranch={onSwitchBranch}
+              onEditResend={onStartEditEntry}
+              onBranchEntry={onBranchEntry}
+              onRestoreEntry={onRestoreEntry}
+              onRetryEntry={text.trim() ? onUserRetryEntry : undefined}
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    if (entry.kind === 'compaction') {
+      const c = entry.compaction;
+      const detail = c
+        ? `${locale === 'en' ? 'Goal' : '阶段目标'}：${c.goal}\n${locale === 'en' ? 'Done' : '已完成'}：${c.done.join('；')}\n${locale === 'en' ? 'Next' : '下一步'}：${c.nextSteps.join('；')}`
+        : (entry.content ?? (locale === 'en' ? 'Earlier context safely compacted.' : '早期工具回执与长上下文已安全折叠为结构化摘要。'));
+      return (
+        <details key={entry.id} data-message-id={entry.id} className="compaction-checkpoint">
+          <summary>
+            <span>{locale === 'en' ? 'Context compacted automatically' : '上下文已自动折叠压缩'}</span>
+            {c ? <span className="pill tabular">{c.tokensBefore} -&gt; {c.tokensAfter} tok</span> : <IconChevronRight size={13} />}
+          </summary>
+          <div style={{ padding: '8px 12px 10px', borderTop: '1px solid var(--remote-line)', fontSize: 12.5, color: 'var(--remote-secondary)', whiteSpace: 'pre-wrap' }}>{detail}</div>
+        </details>
+      );
+    }
+
+    if (entry.kind === 'system_delta' || entry.kind === 'mode_handoff' || entry.kind === 'context_edit') return null;
+
+    const modelObj = modelById.get(entry.modelId ?? sessionModelId ?? '') ?? models[0];
+    const modelName = modelObj?.displayName ?? entry.modelId ?? 'Osmat Agent';
+    const bodyText = entry.content ?? '';
+    const isLatestAssistant = !isStreamingSession && entry.id === lastAssistantEntryId;
+    const isFailedEntry = Boolean(
+      entry.isError || entry.toolStatus === 'failed' || isMissingModelErrorText(bodyText),
+    );
+    const resolvedErrorCode = isFailedEntry
+      ? classifyRunError({ code: entry.errorCode, message: bodyText })
+      : null;
+    const diagnosis = resolvedErrorCode ? t.runErrorDiagnosis[resolvedErrorCode] : null;
+    const inlineRetry = onAssistantRegenerateEntry
+      ? () => onAssistantRegenerateEntry(entry.id)
+      : isLatestAssistant && onRetryLastTurn
+        ? onRetryLastTurn
+        : undefined;
+    const showModelSettings = Boolean(
+      onOpenModelSettings && resolvedErrorCode && isModelSettingsRecoverableError(resolvedErrorCode),
+    );
+
+    const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
+    if (!isAssistantEntryVisible(entry, { showInlineThinking, isFailedEntry })) {
+      return null;
+    }
+
+    return (
+      <article key={entry.id} data-message-id={entry.id} className={`remote-message assistant${isJumpHit ? ' search-hit-target' : ''}`}>
+        {timeText ? (
+          <div className="remote-turn-tag tabular">{modelName} · {timeText}</div>
+        ) : null}
+        <div className="remote-message-body">
+          {showInlineThinking && entry.thinking ? (
+            <ThinkingBlock
+              title={locale === 'en' ? 'Reasoning' : '思考过程'}
+              text={entry.thinking}
+              findQuery={entryHasFindMatch ? findQuery : ''}
+              revealToken={thinkingRevealToken}
+            />
+          ) : null}
+          {bodyText.trim() ? <MarkdownView content={bodyText} findQuery={entryHighlightQuery} keyPrefix={entry.id} /> : null}
+          {diagnosis && resolvedErrorCode ? (
+            <div className="run-error-recovery" data-error-code={resolvedErrorCode} role="status">
+              <div className="run-error-diagnosis">
+                <span className="run-error-title">
+                  <IconAlertFence size={14} className="run-error-icon" />
+                  <span>{diagnosis.label}</span>
+                </span>
+                <span className="run-error-hint">{diagnosis.hint}</span>
+              </div>
+              {inlineRetry || showModelSettings ? (
+                <div className="run-error-actions">
+                  {inlineRetry ? (
+                    <button
+                      type="button"
+                      className={`btn btn-compact ${showModelSettings && resolvedErrorCode === 'no_model' ? 'btn-subtle' : 'btn-primary'}`}
+                      disabled={isAnySessionStreaming}
+                      onClick={inlineRetry}
+                    >
+                      <IconRefresh size={13} />
+                      <span>{t.runErrorRetryAction}</span>
+                    </button>
+                  ) : null}
+                  {showModelSettings && onOpenModelSettings ? (
+                    <button
+                      type="button"
+                      className={`btn btn-compact ${resolvedErrorCode === 'no_model' || !inlineRetry ? 'btn-primary' : 'btn-subtle'}`}
+                      onClick={onOpenModelSettings}
+                    >
+                      <IconSliders size={13} />
+                      <span>{t.openModelSettingsAction}</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {entry.dagSnapshot && entry.dagSnapshot.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {entry.dagSnapshot.map((node) => <span key={node.id} className="pill">{labelDagCategory(node.category)} · {node.title} · {labelDagStatus(node.status)}</span>)}
+            </div>
+          ) : null}
+          {entry.receiptCheck?.passed ? (
+            <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--remote-green)' }}>
+              {locale === 'en' ? 'Changes verified automatically' : '修改已通过自动核验'}
+            </div>
+          ) : null}
+          {(showActions || isJumpHit) && <footer className="message-footer">
+            {showActions ? (
+              <MessageActionRow
+                content={bodyText}
+                quoteLabel={modelName}
+                entryId={entry.id}
+                onQuote={onAddQuote}
+                compact={isMobile}
+                timestamp={entry.timestamp}
+                timestampLabel={timeText || undefined}
+                modelLabel={modelName}
+                retryDisabled={isAnySessionStreaming}
+                branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
+                onSwitchBranch={onSwitchBranch}
+                onBranchEntry={onBranchEntry}
+                onRestoreEntry={onRestoreEntry}
+                onRetryEntry={onAssistantRegenerateEntry}
+                retryModels={models}
+                onRetryWithModel={onAssistantRegenerateWithModel}
+                onRetry={!onAssistantRegenerateEntry && isLatestAssistant ? onRetryLastTurn : undefined}
+              />
+            ) : siblingBranches.has(entry.id) ? (
+              <MessageActionRow
+                content={bodyText}
+                quoteLabel={modelName}
+                entryId={entry.id}
+                onQuote={onAddQuote}
+                compact
+                timestamp={entry.timestamp}
+                timestampLabel={timeText || undefined}
+                modelLabel={modelName}
+                retryDisabled={isAnySessionStreaming}
+                branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
+                onSwitchBranch={onSwitchBranch}
+              />
+            ) : null}
+            {durationMs !== undefined && showActions ? <TurnDuration durationMs={durationMs} isEn={locale === 'en'} /> : null}
+            {isJumpHit ? renderSearchHitBadge() : null}
+          </footer>}
+          {showSuggestedReplies && isLatestAssistant && !isFailedEntry && !findQuery ? (
+            <div className="timeline-followup-row">
+              {buildContextualFollowups(bodyText, locale, t.suggestedFollowups).map((chip) => (
+                <button key={chip} type="button" className="timeline-followup-chip" onClick={() => void onSendPrompt(chip)}>
+                  {chip}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </article>
+    );
+  };
+
+  return (
+    <>
+      {turns.map((turn, turnIdx) => {
+        const isLastTurn = turnIdx === turns.length - 1;
+        const start = turn.items[0];
+        const answer = turn.items.findLast((block) => block.kind === 'entry' && block.entry.kind === 'assistant');
+        const durationMs = !findQuery && !(isLastTurn && isStreamingSession) &&
+          start?.kind === 'entry' && start.entry.kind === 'user' && answer?.kind === 'entry'
+          ? Date.parse(answer.entry.timestamp) - Date.parse(start.entry.timestamp) : undefined;
+        return (
+          <div key={start?.kind === 'entry' ? start.entry.id : start?.id ?? turn.key} className="osmat-turn-group" data-turn-index={turn.turnIndex}>
+            {turn.items.map((block) => renderBlock(block, block === answer && !(isLastTurn && isStreamingSession), durationMs))}
+          </div>
+        );
+      })}
+    </>
+  );
+});
