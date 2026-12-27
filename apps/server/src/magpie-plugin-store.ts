@@ -9,6 +9,7 @@
  */
 import { join, resolve } from 'node:path';
 import type {
+  GatewayHeaderPurpose,
   MagpiePluginConfig,
   WireToolSchema,
   MagpiePluginConfigPatch,
@@ -144,7 +145,14 @@ export class MagpiePluginStore {
     };
   }
 
-  public modelHeaders(endpointBase: string): Record<string, string> | undefined {
+  public modelHeaders(
+    endpointBase: string,
+    options?: {
+      purpose?: GatewayHeaderPurpose;
+      sessionId?: string;
+      isGeminiNative?: boolean;
+    },
+  ): Record<string, string> | undefined {
     if (!this.config.enabled) return;
     const connection = this.resolveEffectiveConnection();
     if (!connection.baseUrl || !hasSameUrlOrigin(endpointBase, connection.baseUrl)) return;
@@ -153,6 +161,13 @@ export class MagpiePluginStore {
     if (endpointBase.toLowerCase().startsWith('https://') && connection.cfClientId && connection.cfClientSecret) {
       headers['CF-Access-Client-Id'] = connection.cfClientId;
       headers['CF-Access-Client-Secret'] = connection.cfClientSecret;
+    }
+    if (options?.purpose === 'wire') {
+      const cleanSession = options.sessionId?.trim();
+      if (cleanSession) headers['X-Magpie-Session'] = cleanSession;
+    } else if (options?.purpose === 'discovery' && !options.isGeminiNative) {
+      headers['X-Magpie-Prices'] = '1';
+      headers['X-Magpie-Drawers'] = '1';
     }
     return Object.keys(headers).length ? headers : undefined;
   }

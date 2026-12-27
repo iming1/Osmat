@@ -36,12 +36,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
-import dev.tanner.osmat.keepalive.FloatingFileChooserCoordinator
 import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.keepalive.OsmatNotificationHelper
 import dev.tanner.osmat.keepalive.OsmatProactivePermissionCoordinator
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
+import dev.tanner.osmat.keepalive.OverlayExternalLinkHandoff
 import dev.tanner.osmat.keepalive.WebViewRecoveryHelper
 import dev.tanner.osmat.keepalive.WebViewSecurityPolicy
 import dev.tanner.osmat.push.OsmatPushManager
@@ -77,9 +77,7 @@ class MainActivity : FragmentActivity() {
     @Volatile internal var floatingSessionKey = ""
     @Volatile private var currentMainFrameUrl: String? = null
     private var backPressedCallback: OnBackPressedCallback? = null
-    private val fileChooser = FloatingFileChooserCoordinator { hidden ->
-        OsmatWorkOverlayManager.setFileChooserHidden(hidden)
-    }
+    private val fileChooser = OsmatWorkOverlayManager.createFileChooserCoordinator(this)
     @Volatile private var safeTopDp: Int = 0
     @Volatile private var safeBottomDp: Int = 0
     @Volatile private var safeLeftDp: Int = 0
@@ -198,7 +196,7 @@ class MainActivity : FragmentActivity() {
         }
         rootContainer = container
         setContentView(container)
-        OsmatWorkOverlayManager.attachActivity(this)
+        OsmatWorkOverlayManager.attachActivity(this, fileChooser)
         ViewCompat.requestApplyInsets(container)
 
         val callback = object : OnBackPressedCallback(true) {
@@ -481,9 +479,7 @@ class MainActivity : FragmentActivity() {
                     return false
                 }
                 if (scheme == "https" || scheme == "http" || scheme == "mailto") {
-                    runCatching {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
+                    OverlayExternalLinkHandoff.openUri(this@MainActivity, uri)
                 }
                 return true
             }

@@ -183,8 +183,8 @@ export function useAgentHubStore(params: {
       timersRef.current.cancel(`pending-hist:${pendingHistoryRetryRef.current.key}`);
     }
   }, []);
-  const recordRateLimit = useCallback((retryAfterMs: number) => {
-    rateLimitRef.current.record(endpointKey, retryAfterMs);
+  const recordRateLimit = useCallback((retryAfterMs?: number) => {
+    bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
   }, [endpointKey]);
   const historySource = useCallback(() => ({
     sessions: sessionsRef.current, runners: runnersRef.current, alreadyPreviewed: autoPreviewedKeysRef.current,
@@ -248,6 +248,7 @@ export function useAgentHubStore(params: {
       shouldSkipRemote: () => authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey),
       onAuthError: pauseAuth,
       onRateLimited: recordRateLimit,
+      onHeaderlessRateLimited: () => recordRateLimit(undefined),
       setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
     });
   }, [endpointKey, pauseAuth, recordRateLimit, writeCache]);
@@ -414,6 +415,7 @@ export function useAgentHubStore(params: {
         if (hasLoadedHistory(activeEventsRef.current)) outcome = 'ready';
         return;
       }
+      const reqEpoch = connectionEpochRef.current;
       let partialPageDisplayed = false;
       const result = await readRemoteHistory(target, forceFull ? null : cachedHit, request.signal, historySource, (events, cursor) => {
         if (activeTargetRef.current !== target || !hasLoadedHistory(events)) return;
@@ -429,8 +431,9 @@ export function useAgentHubStore(params: {
         outcome = 'ready';
       }, opts?.preferLocal, false, opts?.reconcileGap, {
         localOnly,
-        onAuthError: pauseAuth,
-        onRateLimited: recordRateLimit,
+        onAuthError: () => { if (connectionEpochRef.current === reqEpoch) pauseAuth(); },
+        onRateLimited: (retryAfterMs) => { if (connectionEpochRef.current === reqEpoch) recordRateLimit(retryAfterMs); },
+        onHeaderlessRateLimited: () => { if (connectionEpochRef.current === reqEpoch) recordRateLimit(undefined); },
       });
       if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
       const applyRetry = (decision: HistoryRetryDecision) => {
