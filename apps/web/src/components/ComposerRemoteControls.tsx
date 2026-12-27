@@ -51,10 +51,11 @@ function RemoteModelList({
   const [query, setQuery] = useState('');
   const menu = useRef<HTMLDivElement>(null);
   const imeGuard = useImeCompositionGuard({ scopeKey: agentLabel });
+  const optionsKey = useMemo(() => options.map((opt) => opt.id).join('\0'), [options]);
 
   useEffect(() => {
     setQuery('');
-  }, [agentLabel, options]);
+  }, [agentLabel, optionsKey]);
 
   const trimmed = query.trim();
   const filtered = useMemo(() => {
