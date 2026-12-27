@@ -587,4 +587,114 @@ describe('desktop stream control path', () => {
     expect(raw.onInputError).toHaveBeenCalledTimes(1);
     expect(raw.onWindowLost).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores stale VideoDecoder output and error callbacks after switching windows 101 -> 202', async () => {
+    const abort = new AbortController();
+    const posts: Array<Record<string, unknown>> = [];
+    const drawn: unknown[] = [];
+    const decoders: Array<{
+      state: string;
+      close: ReturnType<typeof vi.fn>;
+      emitOutput: (frame: unknown) => void;
+      emitError: (err: Error) => void;
+    }> = [];
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const meta = (value: object) => wire(0, 0, 0, [...new TextEncoder().encode(JSON.stringify(value))]);
+
+    stubBrowser((method, init) => {
+      if (method === 'POST') {
+        posts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return new Response('{}');
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+          init.signal?.addEventListener('abort', () => controller.error(new Error('aborted')));
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'application/octet-stream' } });
+    });
+    vi.stubGlobal('requestAnimationFrame', (fn: () => void) => {
+      queueMicrotask(fn);
+      return 1;
+    });
+    vi.stubGlobal('VideoDecoder', class {
+      state = 'configured';
+      decodeQueueSize = 0;
+      close = vi.fn(() => { this.state = 'closed'; });
+      constructor(init: { output: (frame: unknown) => void; error: (err: Error) => void }) {
+        decoders.push({
+          get state() { return self.state; },
+          close: this.close,
+          emitOutput: init.output,
+          emitError: init.error,
+        });
+        const self = this;
+      }
+      configure() {}
+      decode() {}
+    });
+
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: (frame: unknown) => { drawn.push(frame); } }),
+    } as unknown as HTMLCanvasElement;
+    const stream = new DesktopStream({
+      ...options(abort.signal),
+      config: { hwnd: 101, max_width: 1280, fps: 60 },
+      getCanvas: () => canvas,
+    });
+    const done = stream.run();
+
+    await vi.waitFor(() => expect(streamController).toBeDefined(), { timeout: 3_000 });
+    streamController!.enqueue(meta({ type: 'stream', stream_id: 'dst_switch' }));
+    streamController!.enqueue(meta({ type: 'config', codec: 'avc1.4d402a', width: 800, height: 600, hwnd: 101 }));
+    streamController!.enqueue(wire(1, 1, 1_000, [1]));
+    await vi.waitFor(() => expect(decoders).toHaveLength(1), { timeout: 3_000 });
+
+    const frame101 = { tag: 'win101', displayWidth: 800, displayHeight: 600, close: vi.fn() };
+    decoders[0]!.emitOutput(frame101);
+    await vi.waitFor(() => expect(drawn).toEqual([frame101]), { timeout: 3_000 });
+    expect(await stream.sendInput(click)).toBe(true);
+
+    // Switch window 101 -> 202: runner sends new config (closes decoder 0) and then a keyframe (creates decoder 1).
+    stream.updateConfig({ hwnd: 202 });
+    streamController!.enqueue(meta({ type: 'config', codec: 'avc1.4d402a', width: 1024, height: 768, hwnd: 202 }));
+    await vi.waitFor(() => expect(decoders[0]!.state).toBe('closed'), { timeout: 3_000 });
+
+    // Stale output from decoder 0 before decoder 1 is created must be closed, not drawn, and must not unlock sendInput.
+    const staleBeforeNew = { tag: 'stale101_before_new', displayWidth: 800, displayHeight: 600, close: vi.fn() };
+    decoders[0]!.emitOutput(staleBeforeNew);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(staleBeforeNew.close).toHaveBeenCalledTimes(1);
+    expect(drawn).toEqual([frame101]);
+    expect(await stream.sendInput(click)).toBe(false);
+
+    // Keyframe for window 202 creates active decoder 1.
+    streamController!.enqueue(wire(1, 2, 2_000, [2]));
+    await vi.waitFor(() => expect(decoders).toHaveLength(2), { timeout: 3_000 });
+
+    // Delayed output and error from stale decoder 0 must not draw, unlock input, close decoder 1, or request keyframe.
+    const staleAfterNew = { tag: 'stale101_after_new', displayWidth: 800, displayHeight: 600, close: vi.fn() };
+    decoders[0]!.emitOutput(staleAfterNew);
+    decoders[0]!.emitError(new Error('stale_decoder_error'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(staleAfterNew.close).toHaveBeenCalledTimes(1);
+    expect(drawn).toEqual([frame101]);
+    expect(await stream.sendInput(click)).toBe(false);
+    expect(decoders[1]!.close).not.toHaveBeenCalled();
+    expect(decoders[1]!.state).toBe('configured');
+    expect(posts.some((body) => body.keyframe === true)).toBe(false);
+
+    // Active decoder 1 frame paints and unlocks sendInput for window 202.
+    const frame202 = { tag: 'win202', displayWidth: 1024, displayHeight: 768, close: vi.fn() };
+    decoders[1]!.emitOutput(frame202);
+    await vi.waitFor(() => expect(drawn).toEqual([frame101, frame202]), { timeout: 3_000 });
+    expect(await stream.sendInput(click)).toBe(true);
+
+    abort.abort();
+    expect(await done).toEqual({ kind: 'aborted' });
+  });
 });
