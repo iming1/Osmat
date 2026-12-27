@@ -47,12 +47,23 @@ function summarizeInput(input?: Record<string, unknown>): string {
 
 const CACHED_TIME_FMT =
   typeof Intl !== 'undefined' ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }) : null;
+const MAX_FORMATTED_TIME_CACHE = 512;
+const formattedTimeCache = new Map<string | number, string>();
 
 export function formatEntryTime(ts?: string | number): string {
   if (!ts) return '';
+  const cached = formattedTimeCache.get(ts);
+  if (cached !== undefined) return cached;
   const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return '';
-  return CACHED_TIME_FMT ? CACHED_TIME_FMT.format(d) : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const formatted = Number.isNaN(d.getTime())
+    ? ''
+    : (CACHED_TIME_FMT ? CACHED_TIME_FMT.format(d) : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  if (formattedTimeCache.size >= MAX_FORMATTED_TIME_CACHE) {
+    const oldest = formattedTimeCache.keys().next().value;
+    if (oldest !== undefined) formattedTimeCache.delete(oldest);
+  }
+  formattedTimeCache.set(ts, formatted);
+  return formatted;
 }
 
 function mergeToolRun(run: SessionTreeEntry[]): MergedToolItem[] {
