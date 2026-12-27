@@ -363,11 +363,31 @@ export function finishTouchGesture(
   ];
 }
 
-export const IDLE_BACKOFF_STEPS_MS = [340, 600, 1200, 2000] as const;
+export const IDLE_BACKOFF_STEPS_MS = [1500, 2500, 3000] as const;
 
 export function computeIdleBackoffMs(idleStreak: number): number {
   const idx = Math.max(0, Math.min(IDLE_BACKOFF_STEPS_MS.length - 1, Math.floor(idleStreak) - 1));
   return IDLE_BACKOFF_STEPS_MS[idx]!;
+}
+
+export function computeCaptureLoopDelay(
+  unchanged: boolean,
+  decodeFailed: boolean,
+  elapsedMs: number,
+  idleStreak: number,
+  inputAckedDuringCapture: boolean,
+): { nextIdleStreak: number; delayMs: number } {
+  if (unchanged && !decodeFailed) {
+    if (inputAckedDuringCapture) {
+      return { nextIdleStreak: 0, delayMs: 0 };
+    }
+    const nextIdleStreak = idleStreak + 1;
+    return { nextIdleStreak, delayMs: computeIdleBackoffMs(nextIdleStreak) };
+  }
+  return {
+    nextIdleStreak: 0,
+    delayMs: decodeFailed ? 60 : Math.max(60, Math.min(220, Math.round(elapsedMs * 0.45))),
+  };
 }
 
 export function pruneAndComputeHudFps(

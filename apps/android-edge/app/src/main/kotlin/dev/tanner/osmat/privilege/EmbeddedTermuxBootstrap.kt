@@ -474,28 +474,7 @@ class EmbeddedTermuxBootstrap(
         secondStage: File,
         env: Map<String, String>,
         timeoutSeconds: Long = SECOND_STAGE_TIMEOUT_SECONDS,
-    ): String? = try {
-        val pb = ProcessBuilder(bash.absolutePath, secondStage.absolutePath)
-        pb.directory(homeDir)
-        pb.redirectErrorStream(true)
-        val devNull = File("/dev/null")
-        if (devNull.exists()) pb.redirectOutput(devNull)
-        pb.environment().putAll(env)
-        val proc = pb.start()
-        if (!devNull.exists()) {
-            runCatching { proc.inputStream.use { it.readBytes() } }
-        }
-        val finished = proc.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
-        if (!finished) {
-            proc.destroyForcibly()
-            "Termux second-stage setup timed out after ${timeoutSeconds}s."
-        } else {
-            val exitCode = proc.exitValue()
-            if (exitCode != 0) "Termux second-stage setup failed with exit code $exitCode." else null
-        }
-    } catch (e: Exception) {
-        "Termux second-stage setup failed: ${e.message ?: e::class.java.simpleName}"
-    }
+    ): String? = TermuxSecondStageRunner.run(bash, secondStage, homeDir, env, timeoutSeconds)
 
     private fun ensureHomeAndTmp() {
         runCatching {

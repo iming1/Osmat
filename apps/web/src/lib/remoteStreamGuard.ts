@@ -9,6 +9,7 @@
 import { parseRetryAfterMs } from '@osmat/plugins';
 import { parseDirectSseBatch as parseCoreSseBatch, type DirectSseBatchResult, type StreamFrame } from '@xiaoran7/agenthub-remote-core/transport';
 import { dispatchPlatformAuthExpired, isPlatformGatewayBuild } from './platformGateway';
+import { fetchWithLoopbackTokenRetry } from '../state/productSseReplayRecovery';
 
 const STREAM_CONNECT_TIMEOUT_MS = 25_000;
 const AUTH_RETRY_WAIT_MS = 45_000;
@@ -308,10 +309,16 @@ export function createGuardedStreamFetch(
       connectCtrl.abort(new DOMException('Stream connect timed out', 'TimeoutError'));
     }, STREAM_CONNECT_TIMEOUT_MS);
     const mergedSignal = init?.signal ? AbortSignal.any([init.signal, connectCtrl.signal]) : connectCtrl.signal;
+    const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const reqInit: RequestInit = { ...init, credentials: init?.credentials ?? 'same-origin', signal: mergedSignal };
+    let effectiveSig = sig;
     try {
-      const res = await baseFetch(input, { ...init, credentials: init?.credentials ?? 'same-origin', signal: mergedSignal });
+      const res = await fetchWithLoopbackTokenRetry(requestUrl, reqInit, (_targetUrl, attemptInit) => {
+        effectiveSig = authHeaderSignature(attemptInit.headers);
+        return baseFetch(input, attemptInit);
+      });
       if (res.status === 401 || res.status === 403) {
-        blockedAuthSig = sig;
+        blockedAuthSig = effectiveSig;
         blockedAuthUntilMs = Date.now() + AUTH_RETRY_WAIT_MS;
         rateLimitUntilMs = 0;
         rateLimitAuthSig = null;
@@ -322,7 +329,7 @@ export function createGuardedStreamFetch(
         const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
         if (retryAfterMs !== null && retryAfterMs > 0) {
           rateLimitUntilMs = Date.now() + retryAfterMs;
-          rateLimitAuthSig = sig;
+          rateLimitAuthSig = effectiveSig;
         } else {
           rateLimitUntilMs = 0;
           rateLimitAuthSig = null;

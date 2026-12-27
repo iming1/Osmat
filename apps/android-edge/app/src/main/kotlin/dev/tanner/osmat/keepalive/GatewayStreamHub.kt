@@ -49,6 +49,9 @@ class GatewayStreamHub(
         val effectiveAfterSeq: Long,
         val frames: List<StreamFrame>,
         val cursorReset: Boolean,
+        val replayGap: Boolean = false,
+        val oldestRetainedSeq: Long? = null,
+        val latestSeq: Long = 0L,
     )
 
     private val lock = Any()
@@ -85,12 +88,18 @@ class GatewayStreamHub(
 
     fun replayAfter(afterSeq: Long): ReplaySnapshot = synchronized(lock) {
         val currentLatest = latestSeqAtomic.get()
+        val oldestRetainedSeq = ring.firstOrNull()?.seq
         val cursorReset = afterSeq > currentLatest
         val effectiveAfterSeq = if (cursorReset || afterSeq < 0L) 0L else afterSeq
+        val replayGap = !cursorReset && effectiveAfterSeq > 0L &&
+            oldestRetainedSeq != null && oldestRetainedSeq > effectiveAfterSeq + 1L
         ReplaySnapshot(
             effectiveAfterSeq = effectiveAfterSeq,
-            frames = collectFramesAfterLocked(effectiveAfterSeq),
+            frames = if (replayGap) emptyList() else collectFramesAfterLocked(effectiveAfterSeq),
             cursorReset = cursorReset,
+            replayGap = replayGap,
+            oldestRetainedSeq = oldestRetainedSeq,
+            latestSeq = currentLatest,
         )
     }
 

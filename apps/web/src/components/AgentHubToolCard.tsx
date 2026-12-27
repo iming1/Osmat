@@ -275,6 +275,7 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                 <UnifiedDiffViewer
                   lines={allDiffs[0]!.lines}
                   patch={allDiffs[0]!.patch}
+                  resetKey={`${item.id}:${allDiffs[0]!.filePath}`}
                   maxInitialLines={160}
                   isEn={isEn}
                   compact
@@ -293,6 +294,7 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                       <UnifiedDiffViewer
                         lines={d.lines}
                         patch={d.patch}
+                        resetKey={`${item.id}:${d.filePath}`}
                         maxInitialLines={120}
                         isEn={isEn}
                         compact

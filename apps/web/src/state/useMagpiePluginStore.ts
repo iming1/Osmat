@@ -5,10 +5,13 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../i18n/registerMagpieMessages';
+import { useI18n } from '../i18n/messages';
 import type {
   MagpieDashboardSnapshot,
   MagpieMcpCallResult,
   MagpiePluginConfigPatch,
+  MagpieQuotaCard,
   MagpieStatuslinePayload,
   PublicMagpiePluginConfig,
 } from '@osmat/protocol';
@@ -97,6 +100,9 @@ export function useMagpiePluginStore(params: {
   onToolsChanged?: () => void;
 }): MagpiePluginStore {
   const { connectionMode, primaryBaseUrl, onToast, onToolsChanged } = params;
+  const { m } = useI18n();
+  const saveFailedFallbackRef = useRef(m.mpSaveFailedFallback);
+  saveFailedFallbackRef.current = m.mpSaveFailedFallback;
   const [config, setConfig] = useState<PublicMagpiePluginConfig>(DEFAULT_MAGPIE_PUBLIC_CONFIG);
   const [configLoaded, setConfigLoaded] = useState<boolean>(() => connectionMode === 'platform-gateway');
   const [statusline, setStatusline] = useState<MagpieStatuslinePayload | null>(null);
@@ -134,6 +140,8 @@ export function useMagpiePluginStore(params: {
   const dashboardAbortRef = useRef<AbortController | null>(null);
   const quotasGenRef = useRef<number>(0);
   const quotasAbortRef = useRef<AbortController | null>(null);
+  const quotasSeqRef = useRef<number>(0);
+  const latestQuotasRef = useRef<{ seq: number; updatedAt: string; cards: MagpieQuotaCard[] } | null>(null);
 
   const abortAndInvalidateTelemetry = useCallback(() => {
     statuslineGenRef.current += 1;
@@ -145,6 +153,8 @@ export function useMagpiePluginStore(params: {
     quotasGenRef.current += 1;
     quotasAbortRef.current?.abort();
     quotasAbortRef.current = null;
+    quotasSeqRef.current += 1;
+    latestQuotasRef.current = null;
     setLoadingDashboard(false);
     setRefreshingQuotas(false);
     setStatuslineError(null);
@@ -257,6 +267,7 @@ export function useMagpiePluginStore(params: {
       return;
     }
     const win = winOverride ?? windowRef.current;
+    const dashQuotaSeq = quotasSeqRef.current;
     dashboardGenRef.current += 1;
     dashboardAbortRef.current?.abort();
     const gen = dashboardGenRef.current;
@@ -270,17 +281,31 @@ export function useMagpiePluginStore(params: {
       });
       if (gen !== dashboardGenRef.current || controller.signal.aborted || !enabledRef.current) return;
       if (snap && snap.ok) {
-        setDashboard(snap);
+        const newerQuotas =
+          latestQuotasRef.current && latestQuotasRef.current.seq > dashQuotaSeq
+            ? latestQuotasRef.current
+            : null;
+        const mergedSnap = newerQuotas
+          ? {
+              ...snap,
+              degradedEndpoints: (snap.degradedEndpoints ?? []).filter((ep) => ep !== 'quotas'),
+              quotas: { ok: true, updatedAt: newerQuotas.updatedAt, cards: newerQuotas.cards },
+            }
+          : snap;
+        setDashboard(mergedSnap);
         setDashboardError(null);
-        if (snap.statusline) {
-          setStatusline(snap.statusline);
-          if (snap.statusline.ok) setStatuslineError(null);
+        if (mergedSnap.statusline) {
+          setStatusline(mergedSnap.statusline);
+          if (mergedSnap.statusline.ok) setStatuslineError(null);
         }
       } else {
         setDashboardError(snap?.error?.trim() || '网关遥测刷新失败，当前显示可能已过期');
       }
     } finally {
       if (gen === dashboardGenRef.current) {
+        if (dashboardAbortRef.current === controller) {
+          dashboardAbortRef.current = null;
+        }
         setLoadingDashboard(false);
       }
     }
@@ -298,14 +323,16 @@ export function useMagpiePluginStore(params: {
     abortPendingConfigLoad();
     try {
       const prevConfig = configRef.current;
-      const updated = await updateMagpiePluginConfig(patch);
+      const outcome = await updateMagpiePluginConfig(patch);
       if (seq !== saveSeqRef.current) {
         return false;
       }
-      if (!updated) {
-        onToastRef.current('保存 Magpie 插件配置失败');
+      if (!outcome.ok || !outcome.config) {
+        const detail = outcome.message?.trim() || outcome.error?.trim();
+        onToastRef.current(detail || saveFailedFallbackRef.current);
         return false;
       }
+      const updated = outcome.config;
       abortPendingConfigLoad();
       configRef.current = updated;
       setConfig(updated);
@@ -344,10 +371,6 @@ export function useMagpiePluginStore(params: {
     if (!enabledRef.current || !effectiveBaseUrlRef.current || isMagpieModeBlocked(connectionModeRef.current)) {
       return;
     }
-    dashboardGenRef.current += 1;
-    dashboardAbortRef.current?.abort();
-    dashboardAbortRef.current = null;
-    setLoadingDashboard(false);
     quotasGenRef.current += 1;
     quotasAbortRef.current?.abort();
     const gen = quotasGenRef.current;
@@ -359,40 +382,51 @@ export function useMagpiePluginStore(params: {
       if (gen !== quotasGenRef.current || controller.signal.aborted || !enabledRef.current) return;
       if (cards) {
         const nowIso = new Date().toISOString();
-        setDashboard((prev) =>
-          prev
-            ? {
-                ...prev,
-                probedAt: nowIso,
-                degradedEndpoints: (prev.degradedEndpoints ?? []).filter((ep) => ep !== 'quotas'),
-                quotas: { ok: true, updatedAt: nowIso, cards },
-              }
-            : {
-                ok: true,
-                configured: true,
-                enabled: enabledRef.current,
-                probedAt: nowIso,
-                effectiveBaseUrl: effectiveBaseUrlRef.current,
-                heldKeyMode: false,
-                degradedEndpoints: [],
-                hello: null,
-                statusline: null,
-                limit: null,
-                quotas: { ok: true, updatedAt: nowIso, cards },
-                accounts: [],
-                usage: null,
-                recentRequests: [],
-                concurrency: null,
-                trace: [],
-                mcpServers: [],
-              },
+        quotasSeqRef.current += 1;
+        latestQuotasRef.current = { seq: quotasSeqRef.current, updatedAt: nowIso, cards };
+        const dashboardInFlight = Boolean(
+          dashboardAbortRef.current && !dashboardAbortRef.current.signal.aborted,
         );
+        setDashboard((prev) => {
+          if (prev) {
+            return {
+              ...prev,
+              degradedEndpoints: (prev.degradedEndpoints ?? []).filter((ep) => ep !== 'quotas'),
+              quotas: { ok: true, updatedAt: nowIso, cards },
+            };
+          }
+          if (dashboardInFlight) {
+            return prev;
+          }
+          return {
+            ok: true,
+            configured: true,
+            enabled: enabledRef.current,
+            probedAt: '',
+            effectiveBaseUrl: effectiveBaseUrlRef.current,
+            heldKeyMode: false,
+            degradedEndpoints: [],
+            hello: null,
+            statusline: null,
+            limit: null,
+            quotas: { ok: true, updatedAt: nowIso, cards },
+            accounts: [],
+            usage: null,
+            recentRequests: [],
+            concurrency: null,
+            trace: [],
+            mcpServers: [],
+          };
+        });
         onToastRef.current('已刷新 Magpie 配额快照');
       } else {
         onToastRef.current('刷新配额失败（若当前为受限 Caller Key，仅支持查看个人额度）');
       }
     } finally {
       if (gen === quotasGenRef.current) {
+        if (quotasAbortRef.current === controller) {
+          quotasAbortRef.current = null;
+        }
         setRefreshingQuotas(false);
       }
     }

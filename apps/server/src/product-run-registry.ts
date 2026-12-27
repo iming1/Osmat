@@ -296,8 +296,8 @@ export class ProductRunRegistry {
     const key = runId.trim();
     const ctrl = this.getGuardedActiveRun(key, expectedCtrl);
     if (!ctrl) return;
-    this.activeRuns.delete(key);
     this.cancelPendingApproval(ctrl, 'Run finished.');
+    this.activeRuns.delete(key);
     if (this.activeRunsBySession.get(ctrl.sessionId) === ctrl) {
       this.activeRunsBySession.delete(ctrl.sessionId);
     }
