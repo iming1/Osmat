@@ -50,10 +50,6 @@ export const MESSAGES: { readonly zh: MessageCatalog; readonly en: MessageCatalo
 
 const inFlightCoreLoads = new Map<OsmatLocale, Promise<void>>();
 
-export function isCoreLocaleLoaded(locale: OsmatLocale): boolean {
-  return loadedCoreLocales.has(locale);
-}
-
 export function ensureCoreLocaleMessages(locale: OsmatLocale): Promise<void> {
   if (loadedCoreLocales.has(locale)) return Promise.resolve();
   const existing = inFlightCoreLoads.get(locale);
