@@ -22,6 +22,7 @@ import { LiveTurnProgress } from './LiveTurnProgress';
 import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
 import type { TimelineFindActiveState } from './TimelineFindController';
 import { JumpToLatest } from './TimelineMessageActions';
+import { TurnRestoreDialog } from './TurnRestoreDialog';
 import {
   buildTimelineBlocks,
   LiveStreamingTurn,
@@ -71,6 +72,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const [expandClicks, setExpandClicks] = useState<number>(0);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
+  const [restoreTarget, setRestoreTarget] = useState<{ entryId: string; label?: string } | null>(null);
   const [findState, setFindState] = useState<TimelineFindActiveState>(EMPTY_FIND_STATE);
   useEffect(() => {
     if (!store.findInChatOpen) setFindState(EMPTY_FIND_STATE);
@@ -269,6 +271,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     prevSessionIdRef.current = sessionId;
     setEditingEntryId(null);
     setEditingDraft('');
+    setRestoreTarget(null);
     setFindState(EMPTY_FIND_STATE);
   }, [sessionId]);
 
@@ -301,6 +304,14 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     [sessionId, branchFromEntry],
   );
   const stableBranchEntry = typeof branchFromEntry === 'function' ? handleBranchEntry : undefined;
+
+  const canRestoreTurn = Boolean(store.restoreTurn && store.previewTurnRestore && store.connectionMode === 'server-hub');
+  const handleRestoreEntry = useCallback((entryId: string) => {
+    const target = entriesRef.current.find((e) => e.id === entryId);
+    const label = target?.content?.replace(/\s+/g, ' ').trim().slice(0, 72) || undefined;
+    setRestoreTarget({ entryId, label });
+  }, []);
+  const stableRestoreEntry = canRestoreTurn ? handleRestoreEntry : undefined;
 
   const handleStartEditEntry = useCallback((entryId: string, content: string) => {
     setEditingEntryId(entryId);
@@ -486,6 +497,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           onOpenModelSettings={onOpenModelSettings}
           onSwitchBranch={stableSwitchBranch}
           onBranchEntry={stableBranchEntry}
+          onRestoreEntry={stableRestoreEntry}
           onStartEditEntry={stableStartEditEntry}
           onUserRetryEntry={stableUserRetryEntry}
           onAssistantRegenerateEntry={stableAssistantRegenerateEntry}
@@ -497,6 +509,18 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
 
       {viewportStage.showScrollToBottom && entries.length > 0 ? (
         <JumpToLatest isEn={locale === 'en'} running={isStreamingSession} onClick={viewportStage.scrollToBottom} />
+      ) : null}
+
+      {sessionId && restoreTarget ? (
+        <TurnRestoreDialog
+          open
+          sessionId={sessionId}
+          turnId={restoreTarget.entryId}
+          turnLabel={restoreTarget.label}
+          isStreaming={isAnySessionStreaming}
+          store={store}
+          onClose={() => setRestoreTarget(null)}
+        />
       ) : null}
     </>
   );

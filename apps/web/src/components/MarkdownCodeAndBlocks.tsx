@@ -408,6 +408,7 @@ export const FencedCodeBlock = memo(function FencedCodeBlock({
               type="button"
               className={`remote-card-mini-copy${showPreview ? ' is-active' : ''}`}
               aria-pressed={showPreview}
+              data-code-preview-toggle="true"
               onClick={() => setPreviewOverride(!previewMode)}
             >
               <span>{showPreview ? t.codeBtn : t.previewBtn}</span>

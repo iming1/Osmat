@@ -362,6 +362,7 @@ export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
   images?: WireImageAttachment[];
   sessionId: string;
   runId?: string;
+  turnId?: string;
   model: ModelDescriptor;
   decision: HarnessDecision;
   diy: OsmatDiyProfile;
@@ -420,6 +421,7 @@ export interface LiveAgentLoopResult {
   resolvedProvider: string;
   ttftMs: number;
   totalUsage: WireTokenUsage;
+  lastTurnUsage?: WireTokenUsage;
   entries: SessionTreeEntry[];
   compactionsTriggered: number;
   guardsTriggered: string[];
