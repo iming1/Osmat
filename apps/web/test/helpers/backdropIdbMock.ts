@@ -25,7 +25,7 @@ export function createMemoryIndexedDb(options?: {
   deferPut?: (
     blob: Blob,
     commit: () => void,
-    controls: { beginCommit: () => void },
+    controls: { beginCommit: () => void; fail: (err?: Error) => void },
   ) => void;
 }) {
   let storedBlob: Blob | undefined = options?.initialBlob;
@@ -82,8 +82,14 @@ export function createMemoryIndexedDb(options?: {
                   state = 'finished';
                   queueMicrotask(() => tx.oncomplete?.());
                 };
+                const fail = (err?: Error) => {
+                  if (state === 'finished') return;
+                  state = 'finished';
+                  tx.error = err ?? new Error('QuotaExceededError');
+                  queueMicrotask(() => tx.onerror?.());
+                };
                 if (options?.deferPut) {
-                  options.deferPut(value as Blob, commit, { beginCommit });
+                  options.deferPut(value as Blob, commit, { beginCommit, fail });
                 } else {
                   commit();
                 }

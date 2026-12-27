@@ -10,16 +10,19 @@ const IDB_STORE = 'wallpapers';
 const IDB_KEY = 'custom_backdrop_blob';
 const IDB_OPEN_TIMEOUT_MS = 4000;
 
-let backdropBlobGeneration = 0;
+let nextBackdropMutationSeq = 0;
+let lastCommittedBackdropMutationSeq = 0;
 
-/** Returns the current monotonic mutation generation of the shared IndexedDB backdrop blob store. */
+/** Returns the monotonic sequence number of the latest committed backdrop blob store mutation. */
 export function getBackdropBlobGeneration(): number {
-  return backdropBlobGeneration;
+  return lastCommittedBackdropMutationSeq;
 }
 
 export interface SaveBackdropBlobOptions {
   /** Aborts a pending open or active write transaction so a cancelled upload never overwrites committed media. */
   signal?: AbortSignal;
+  /** Invoked when the write transaction commits; receives the committed mutation sequence number. */
+  onCommit?: (committedSeq: number) => void;
 }
 
 function createAbortError(message = 'IndexedDB save aborted'): Error {
@@ -87,7 +90,6 @@ export async function saveCustomBackdropBlob(
   if (signal?.aborted) {
     throw createAbortError();
   }
-  backdropBlobGeneration += 1;
   const db = await openMediaDb(signal);
   if (signal?.aborted) {
     if (typeof db.close === 'function') db.close();
@@ -125,7 +127,14 @@ export async function saveCustomBackdropBlob(
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.oncomplete = () => finish();
+      const mutationSeq = ++nextBackdropMutationSeq;
+      tx.oncomplete = () => {
+        if (mutationSeq > lastCommittedBackdropMutationSeq) {
+          lastCommittedBackdropMutationSeq = mutationSeq;
+        }
+        options?.onCommit?.(mutationSeq);
+        finish();
+      };
       tx.onerror = () => finish(tx?.error ?? new Error('IDB transaction error'));
       tx.onabort = () =>
         finish(signal?.aborted ? createAbortError() : (tx?.error ?? new Error('IDB transaction aborted')));
@@ -160,7 +169,7 @@ export async function loadCustomBackdropBlob(): Promise<Blob | null> {
 }
 
 export async function clearCustomBackdropBlob(): Promise<void> {
-  backdropBlobGeneration += 1;
+  lastCommittedBackdropMutationSeq = ++nextBackdropMutationSeq;
   try {
     const db = await openMediaDb();
     await new Promise<void>((resolve) => {

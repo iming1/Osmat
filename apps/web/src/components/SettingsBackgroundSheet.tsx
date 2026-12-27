@@ -257,12 +257,16 @@ export function SettingsBackgroundSheet({
       );
       return;
     }
+    let committedGen: number | null = null;
     const saveController = new AbortController();
     blobSaveAbortRef.current = saveController;
-    const savePromise = saveCustomBackdropBlob(file, { signal: saveController.signal });
-    const blobGen = getBackdropBlobGeneration();
     try {
-      await savePromise;
+      await saveCustomBackdropBlob(file, {
+        signal: saveController.signal,
+        onCommit: (gen) => {
+          committedGen = gen;
+        },
+      });
     } catch {
       URL.revokeObjectURL(objectUrl);
       if (blobSaveAbortRef.current === saveController) {
@@ -281,9 +285,10 @@ export function SettingsBackgroundSheet({
     if (blobSaveAbortRef.current === saveController) {
       blobSaveAbortRef.current = null;
     }
-    if (!mountedRef.current || seq !== probeSeqRef.current || blobGen !== getBackdropBlobGeneration()) {
+    const isLatestCommitted = committedGen !== null && committedGen === getBackdropBlobGeneration();
+    if (!mountedRef.current || seq !== probeSeqRef.current || !isLatestCommitted) {
       URL.revokeObjectURL(objectUrl);
-      if (blobGen === getBackdropBlobGeneration()) {
+      if (isLatestCommitted) {
         updateUiPrefs((prev) => ({
           ...prev,
           background: {

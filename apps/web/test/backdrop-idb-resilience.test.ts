@@ -679,4 +679,70 @@ describe('SettingsBackgroundSheet blocked-open recovery and stale-save cancellat
     expect(sharedPrefs.current.background.mediaExternalUrl).toBe(externalUrl);
     expect(await loadCustomBackdropBlob()).toBeNull();
   });
+
+  it('syncs prefs to an earlier committed video when a reopened sheet upload fails', async () => {
+    let fireOldComplete: (() => void) | null = null;
+    let putIndex = 0;
+    const memIdb = createMemoryIndexedDb({
+      initialBlob: new Blob(['old-image.png'], { type: 'image/png' }),
+      deferPut: (_blob, commit, { beginCommit, fail }) => {
+        putIndex += 1;
+        if (putIndex === 1) {
+          beginCommit();
+          fireOldComplete = commit;
+        } else {
+          fail(new Error('QuotaExceededError'));
+        }
+      },
+    });
+    vi.stubGlobal('indexedDB', memIdb.indexedDB);
+
+    const sharedPrefs = {
+      current: {
+        ...makeMediaPrefs(),
+        background: {
+          ...makeMediaPrefs().background,
+          mediaKind: 'image' as const,
+          mediaRevision: 'rev-old',
+        },
+      },
+    };
+    const revokedUrls: string[] = [];
+    const instanceA = mountSheetHandlers({ inline: false, prefsStore: sharedPrefs, revokedUrls });
+
+    // Instance A uploads a video that enters committing state before closing
+    instanceA.triggerFileUpload('committed-video.mp4', 'video/mp4');
+    await flushMicrotasks(12);
+    expect(fireOldComplete).not.toBeNull();
+
+    instanceA.triggerClose();
+    await flushMicrotasks(12);
+    expect(memIdb.getAbortThrowCount()).toBe(1);
+
+    // Reopen as instance B and attempt a new image save that fails (e.g. QuotaExceededError)
+    const instanceB = mountSheetHandlers({
+      inline: false,
+      prefsStore: sharedPrefs,
+      revokedUrls,
+      skipGlobalStubs: true,
+    });
+    instanceB.triggerFileUpload('failed-image.png', 'image/png');
+    await flushMicrotasks(16);
+    expect(instanceB.toasts).toEqual(['Failed to save local media (browser storage quota or private mode)']);
+    expect(sharedPrefs.current.background.mediaKind).toBe('image');
+    expect(sharedPrefs.current.background.mediaRevision).toBe('rev-old');
+
+    // Late oncomplete from instance A confirms the video is the latest committed blob; prefs must sync to A
+    fireOldComplete!();
+    await flushMicrotasks(16);
+
+    expect(revokedUrls).toEqual(['blob:test-2', 'blob:test-1']);
+    expect(sharedPrefs.current.background.mode).toBe('media');
+    expect(sharedPrefs.current.background.mediaKind).toBe('video');
+    expect(sharedPrefs.current.background.hasStoredBlob).toBe(true);
+    expect(sharedPrefs.current.background.mediaExternalUrl).toBe('');
+    expect(sharedPrefs.current.background.mediaRevision).toBeTruthy();
+    expect(sharedPrefs.current.background.mediaRevision).not.toBe('rev-old');
+    expect(await (await loadCustomBackdropBlob())?.text()).toBe('committed-video.mp4');
+  });
 });
