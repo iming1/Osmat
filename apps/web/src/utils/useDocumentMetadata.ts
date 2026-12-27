@@ -82,11 +82,13 @@ export function resolveGatewayDocumentTitle(view: GatewayDocumentView, locale: D
 
 export function resolveWorkspaceDocumentTitle(input: {
   locale: DocumentLocale; settingsOpen: boolean; primaryStage: PrimaryStageId;
+  stageTitle?: string | null;
   remoteSessionTitle?: string | null; localSessionTitle?: string | null; connectionMode?: string;
 }): string {
   const isEn = input.locale === 'en';
   if (input.settingsOpen) return isEn ? 'Settings | Osmat' : '设置 | Osmat';
   if (input.primaryStage === 'local' && input.remoteSessionTitle) return `${input.remoteSessionTitle} | Osmat`;
+  if (input.primaryStage !== 'local' && input.stageTitle) return input.stageTitle;
   if (input.primaryStage === 'dovet') return isEn ? 'Dovet Transfer | Osmat' : 'Dovet 跨端互传 | Osmat';
   if (input.primaryStage === 'magpie') return isEn ? 'Magpie Gateway | Osmat' : 'Magpie 控制台 | Osmat';
   if (input.localSessionTitle) return `${input.localSessionTitle} | Osmat`;

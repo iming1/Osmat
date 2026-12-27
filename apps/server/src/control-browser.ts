@@ -172,7 +172,7 @@ function invalidInput(message: string) {
 
 function hasPostDispatchSignal(error: unknown, action: string): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  if (/click action done|press action done|fill action done|waiting for scheduled navigations to finish/i.test(message)) {
+  if (/performing click action|click action done|press action done|fill action done|waiting for scheduled navigations to finish/i.test(message)) {
     return true;
   }
   return action === 'press' && /elementHandle\.press\(/i.test(message);

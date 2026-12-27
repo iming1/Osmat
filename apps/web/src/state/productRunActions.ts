@@ -16,7 +16,7 @@ import type {
   ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
+  ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
   PendingRuntimeApproval, ProductEffortLevel, ProductSettingsState, QueuedFollowUpItem,
   QuotedSnippet,
 } from '../types/product';
@@ -43,7 +43,7 @@ import {
 } from './productRunStreamProcessor';
 import {
   findNativeApprovalById, markNativeApprovalFailed, markNativeApprovalSubmitting, nativeApprovalKey,
-  removeNativeApprovalById, removeNativeApprovalByRun, removeNativeApprovalBySession,
+  clearAbortedRunApprovals, removeNativeApprovalById, removeNativeApprovalByRun, removeNativeApprovalBySession,
   replaceRunPendingApproval, stampApprovalSnapshotFence, toPendingRuntimeApproval,
   type ApprovalSnapshotTracker, type NativeApprovalMap,
 } from './nativeApprovalStore';
@@ -95,6 +95,7 @@ export interface ProductRunActionsDeps {
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
   setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
   setLastRunAborted: Dispatch<SetStateAction<boolean>>;
+  setLastRunOutcome?: Dispatch<SetStateAction<LastRunOutcome | undefined>>;
   setQueuedBySession: Dispatch<SetStateAction<Record<string, QueuedFollowUpItem[]>>>;
   setCheckpoints: Dispatch<SetStateAction<FileCheckpointRecord[]>>;
   setCompiledPrompt: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
@@ -131,7 +132,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
-    setSessions, setStreamingRun, setLastRunAborted, setQueuedBySession, setCheckpoints,
+    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, onOpenModelSettings, refreshAgentHub,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
     runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
@@ -374,6 +375,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       runAbortRef.current = abortCtrl;
       manualAbortedRef.current = false;
       setLastRunAborted(false);
+      setLastRunOutcome?.(undefined);
       runSettledPromise = new Promise<void>((r) => { resolveRunSettled = r; });
       activeRunSettledRef.current = runSettledPromise;
       const initialRunTodos = (() => {
@@ -462,14 +464,14 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     } catch (err) {
       streamError = err;
     } finally {
-      const { effectiveRunId } = processor.getState();
+      const { effectiveRunId, sawRunError: processorSawRunError } = processor.getState();
       const { keepActiveState, abortedAfterProbe } = await reconcileDetachedRunDisconnect({
         connectionMode,
         resolveBaseUrl: () => getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, ''),
         sessionId: sid, runIds: [effectiveRunId, runId],
         myEpoch, runEpochRef, manualAbortedRef, deletedSessionIdsRef, signal: abortCtrl.signal,
-        sawTerminal, streamError, processor, streamingRunRef, runAbortRef, setStreamingRun,
-        setLastRunAborted, approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
+        sawTerminal, sawRunError: processorSawRunError, streamError, processor, streamingRunRef, runAbortRef, setStreamingRun,
+        setLastRunAborted, setLastRunOutcome, approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
       });
       const { liveEntries, accTodos, mutatedStateTools, sawRunError, adoptedUserEntryId } = processor.getState();
       try {
@@ -495,7 +497,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath,
     selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     connectionMode, settings, hostCapabilities, models, setActiveSessionId, setActivePageState,
-    setSessions, setStreamingRun, setLastRunAborted, clearRunApproval, upsertApproval,
+    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, clearRunApproval, upsertApproval,
     refreshAgentHub, refreshBootstrap, createStreamEventProcessor, activeSessionIdRef, sessionsRef,
     streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, fetchPromptSuggestion,
     activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
@@ -568,6 +570,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     runAbortRef.current = abortCtrl;
     manualAbortedRef.current = false;
     setLastRunAborted(false);
+    setLastRunOutcome?.(undefined);
     let resolveRunSettled!: () => void;
     const runSettledPromise = new Promise<void>((r) => { resolveRunSettled = r; });
     activeRunSettledRef.current = runSettledPromise;
@@ -636,8 +639,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       const { keepActiveState, abortedAfterProbe } = await reconcileDetachedRunDisconnect({
         connectionMode, baseUrl: base, sessionId: cleanId, runIds: [live.runId],
         myEpoch, runEpochRef, manualAbortedRef, deletedSessionIdsRef, signal: abortCtrl.signal,
-        sawTerminal, processor, streamingRunRef, runAbortRef, setStreamingRun,
-        approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
+        sawTerminal, sawRunError: processor.getState().sawRunError, processor, streamingRunRef, runAbortRef, setStreamingRun,
+        setLastRunAborted, setLastRunOutcome, approvalSnapshotRef, upsertApproval, clearRunApproval, pushToast,
       });
       try {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(cleanId)) {
@@ -663,7 +666,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     return true;
   }, [
     activeSessionIdRef, approvalSnapshotRef, clearRunApproval, clearSessionApproval, connectionMode, createStreamEventProcessor, deletedSessionIdsRef, dequeueAndSendNext, executionPlane, harnessMode, pushToast,
-    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setPendingApprovals, setSessions,
+    fetchPromptSuggestion, refreshBootstrap, runAbortRef, runEpochRef, selectedModelId, selectedWorkspacePath, sessionsRef, setLastRunAborted, setLastRunOutcome, setPendingApprovals, setSessions,
     queuedBySessionRef, setQueuedBySession, setStreamingRun, startingRunRef, streamingRunRef, strengthProfile, upsertApproval, activeRunSettledRef, manualAbortedRef,
   ]);
 
@@ -726,22 +729,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const settling = activeRunSettledRef.current;
     manualAbortedRef.current = true;
     setLastRunAborted(true);
-    const abortSessionId = cur ? cur.sessionId : activeSessionIdRef.current;
-    const abortRunIds = cur ? [cur.runId] : [];
-    if (abortRunIds.length > 0 || abortSessionId) {
-      const tracker = approvalSnapshotRef.current;
-      const fenceId = stampApprovalSnapshotFence(tracker, { sessionId: abortSessionId });
-      setPendingApprovals((prev) => {
-        const matchedKeys = Object.entries(prev)
-          .filter(([key, item]) =>
-            (abortRunIds.length > 0 && abortRunIds.includes(item.runId)) ||
-            (Boolean(abortSessionId) && (key === abortSessionId || item.sessionId === abortSessionId)),
-          )
-          .map(([key]) => key);
-        if (matchedKeys.length > 0) stampApprovalSnapshotFence(tracker, { keys: matchedKeys }, fenceId);
-        return removeNativeApprovalByRun(prev, abortRunIds, abortSessionId);
-      });
-    }
+    setLastRunOutcome?.('aborted');
+    clearAbortedRunApprovals(approvalSnapshotRef.current, setPendingApprovals, cur?.sessionId ?? activeSessionIdRef.current, cur?.runId);
     runAbortRef.current?.abort();
     if (cur) {
       const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
@@ -750,7 +739,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       pushToast(confirmed ? m.toastGenerationStopped : m.toastGenerationStopUnconfirmed);
     }
     await settling;
-  }, [activeRunSettledRef, activeSessionIdRef, approvalSnapshotRef, connectionMode, manualAbortedRef, pushToast, runAbortRef, setLastRunAborted, setPendingApprovals, streamingRunRef]);
+  }, [activeRunSettledRef, activeSessionIdRef, approvalSnapshotRef, connectionMode, manualAbortedRef, pushToast, runAbortRef, setLastRunAborted, setLastRunOutcome, setPendingApprovals, streamingRunRef]);
 
   const resolvePendingApproval = useCallback(async (approved: boolean, allowInSession = false, targetApprovalId?: string) => {
     const cur = findNativeApprovalById(pendingApprovals, targetApprovalId, pendingApproval);
