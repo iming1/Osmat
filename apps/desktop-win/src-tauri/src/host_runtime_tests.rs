@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+static HUB_STOP_FLAG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn make_temp_test_dir(label: &str) -> PathBuf {
     let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -278,4 +279,88 @@ fn hub_readiness_probe_rejects_outdated_and_unversioned_hubs() {
     assert!(
         msg_without_ver.contains("did not report a version") && msg_without_ver.contains("2.11.2")
     );
+}
+
+#[test]
+fn hub_token_mismatch_status_reports_unhealthy_with_diagnostic_error() {
+    let _stop_flag_guard = HUB_STOP_FLAG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev_stop = HUB_STOP_REQUESTED.swap(true, Ordering::SeqCst);
+    let status = hub_token_mismatch_status(
+        Some("node.exe".to_string()),
+        Some("hub/osmat-hub.mjs".to_string()),
+    );
+    HUB_STOP_REQUESTED.store(prev_stop, Ordering::SeqCst);
+
+    assert!(!status.ok);
+    assert!(!status.healthy);
+    assert_eq!(status.port, LOCAL_HUB_PORT);
+    assert_eq!(status.api_token, None);
+    assert_eq!(status.error.as_deref(), Some(HUB_TOKEN_MISMATCH_ERROR));
+}
+
+#[test]
+fn stop_managed_hub_child_does_not_deadlock_during_in_progress_node_probe() {
+    use std::sync::mpsc;
+
+    let _stop_flag_guard = HUB_STOP_FLAG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    HUB_STOP_REQUESTED.store(false, Ordering::SeqCst);
+    let dir = make_temp_test_dir("stop-during-probe");
+    let hung_shim = dir.join("hung-node.cmd");
+    fs::write(&hung_shim, "@echo off\r\nping.exe -n 30 127.0.0.1 >nul\r\n")
+        .expect("write hung shim");
+
+    let (probe_started_tx, probe_started_rx) = mpsc::channel();
+    let shim_for_thread = hung_shim.clone();
+    let boot_thread = thread::spawn(move || {
+        // Phase 1: acquire and release hub_boot_lock before external Node probes.
+        let boot_guard = hub_boot_lock().lock().unwrap_or_else(|e| e.into_inner());
+        drop(boot_guard);
+
+        let _ = probe_started_tx.send(());
+
+        // Phase 2: run stalled Node probe outside hub_boot_lock with &HUB_STOP_REQUESTED.
+        let mut cmd = Command::new(&shim_for_thread);
+        cmd.arg("-v");
+        let probe_out = crate::node_probe::run_bounded_probe_stdout(
+            &mut cmd,
+            Duration::from_secs(5),
+            Some(&HUB_STOP_REQUESTED),
+        );
+
+        // Phase 3: re-acquire hub_boot_lock and re-check HUB_STOP_REQUESTED before spawning.
+        let _boot_guard = hub_boot_lock().lock().unwrap_or_else(|e| e.into_inner());
+        (probe_out, HUB_STOP_REQUESTED.load(Ordering::SeqCst))
+    });
+
+    probe_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("boot thread must enter unlocked probe phase");
+    // Give the probe subprocess a brief moment to spawn before triggering app quit.
+    thread::sleep(Duration::from_millis(80));
+
+    let stop_started = Instant::now();
+    stop_managed_hub_child();
+    let stop_elapsed = stop_started.elapsed();
+    assert!(
+        stop_elapsed < Duration::from_secs(1),
+        "stop_managed_hub_child() must not deadlock on hub_boot_lock while probing Node, took {stop_elapsed:?}"
+    );
+
+    let (probe_out, stop_seen_before_spawn) =
+        boot_thread.join().expect("boot thread must finish cleanly");
+    assert!(
+        probe_out.is_none(),
+        "in-flight Node probe must abort early on HUB_STOP_REQUESTED"
+    );
+    assert!(
+        stop_seen_before_spawn,
+        "Phase 3 must observe HUB_STOP_REQUESTED before spawning hub"
+    );
+
+    HUB_STOP_REQUESTED.store(false, Ordering::SeqCst);
+    let _ = fs::remove_dir_all(&dir);
 }

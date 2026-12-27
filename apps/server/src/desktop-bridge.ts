@@ -7,7 +7,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname, extname, resolve } from 'node:path';
+import { basename, dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopActError } from '@osmat/harness';
 import type {
@@ -84,6 +84,56 @@ function tryParseDriverJson(stdout: string): Record<string, unknown> | null {
   }
 }
 
+export interface WinDriverCandidateOptions {
+  explicitBin?: string;
+  envBin?: string;
+  moduleDir?: string;
+  repoRoot?: string;
+  execPath?: string;
+}
+
+const isHubDir = (dir: string): boolean => basename(dir).toLowerCase() === 'hub';
+
+export function buildWinDriverCandidatePaths(options: WinDriverCandidateOptions = {}): string[] {
+  const out: string[] = [];
+  const pushUnique = (candidate: string): void => {
+    if (!out.includes(candidate)) out.push(candidate);
+  };
+  const explicitBin = options.explicitBin?.trim();
+  if (explicitBin) pushUnique(resolve(explicitBin));
+  const envBin = options.envBin?.trim();
+  if (envBin) pushUnique(resolve(envBin));
+
+  const moduleDir = resolve(options.moduleDir?.trim() || MODULE_DIR);
+  const repoRoot = resolve(options.repoRoot?.trim() || DEFAULT_REPO_ROOT);
+  const execDir = dirname(resolve(options.execPath?.trim() || process.execPath));
+
+  if (isHubDir(moduleDir)) {
+    pushUnique(resolve(moduleDir, '..', 'osmat-win-driver.exe'));
+    pushUnique(resolve(moduleDir, 'osmat-win-driver.exe'));
+  } else {
+    pushUnique(resolve(moduleDir, 'osmat-win-driver.exe'));
+    pushUnique(resolve(moduleDir, 'hub/osmat-win-driver.exe'));
+    pushUnique(resolve(moduleDir, '..', 'osmat-win-driver.exe'));
+    pushUnique(resolve(moduleDir, '..', 'hub/osmat-win-driver.exe'));
+  }
+  pushUnique(resolve(moduleDir, '..', '..', 'osmat-win-driver.exe'));
+
+  pushUnique(resolve(repoRoot, 'apps/desktop-win/target/release/osmat-win-driver.exe'));
+  pushUnique(resolve(repoRoot, 'apps/desktop-win/target/debug/osmat-win-driver.exe'));
+
+  if (isHubDir(execDir)) {
+    pushUnique(resolve(execDir, '..', 'osmat-win-driver.exe'));
+    pushUnique(resolve(execDir, 'osmat-win-driver.exe'));
+  } else {
+    pushUnique(resolve(execDir, 'osmat-win-driver.exe'));
+    pushUnique(resolve(execDir, 'hub/osmat-win-driver.exe'));
+  }
+  pushUnique(resolve(execDir, 'resources/osmat-win-driver.exe'));
+  pushUnique(resolve(execDir, 'bin/osmat-win-driver.exe'));
+  return out;
+}
+
 export class DesktopNativeBridge {
   private readonly explicitBin?: string;
   private readonly repoRoot: string;
@@ -100,25 +150,13 @@ export class DesktopNativeBridge {
   }
 
   getCandidatePaths(): string[] {
-    const out: string[] = [];
-    if (this.explicitBin) out.push(this.explicitBin);
-    const envBin = process.env.OSMAT_WIN_DRIVER_BIN?.trim();
-    if (envBin) out.push(resolve(envBin));
-    const execDir = dirname(process.execPath);
-    out.push(
-      resolve(MODULE_DIR, 'osmat-win-driver.exe'),
-      resolve(MODULE_DIR, 'hub/osmat-win-driver.exe'),
-      resolve(MODULE_DIR, '..', 'osmat-win-driver.exe'),
-      resolve(MODULE_DIR, '..', 'hub/osmat-win-driver.exe'),
-      resolve(MODULE_DIR, '..', '..', 'osmat-win-driver.exe'),
-      resolve(this.repoRoot, 'apps/desktop-win/target/release/osmat-win-driver.exe'),
-      resolve(this.repoRoot, 'apps/desktop-win/target/debug/osmat-win-driver.exe'),
-      resolve(execDir, 'osmat-win-driver.exe'),
-      resolve(execDir, 'hub/osmat-win-driver.exe'),
-      resolve(execDir, 'resources/osmat-win-driver.exe'),
-      resolve(execDir, 'bin/osmat-win-driver.exe'),
-    );
-    return out;
+    return buildWinDriverCandidatePaths({
+      explicitBin: this.explicitBin,
+      envBin: process.env.OSMAT_WIN_DRIVER_BIN,
+      moduleDir: MODULE_DIR,
+      repoRoot: this.repoRoot,
+      execPath: process.execPath,
+    });
   }
 
   private cachedDriverPath: { at: number; envVal: string; value: string | null } | null = null;

@@ -12,6 +12,9 @@ export const MODAL_MESSAGES_ZH = {
   cmdkCloseAria: '关闭命令面板',
   cmdkResultsAria: '命令结果列表',
   cmdkEmptyResult: (query: string) => `未找到与 "${query}" 匹配的命令或会话`,
+  cmdkSearchLoading: '正在检索历史消息…',
+  cmdkSearchError: '历史消息检索失败，请重试',
+  cmdkSearchRetry: '重试',
 
   cmdkGroupAgentHub: 'AgentHub',
   cmdkGroupWorkstation: '工作站',
@@ -88,6 +91,9 @@ export const MODAL_MESSAGES_EN = {
   cmdkCloseAria: 'Close command palette',
   cmdkResultsAria: 'Command results',
   cmdkEmptyResult: (query: string) => `No commands or sessions matching "${query}"`,
+  cmdkSearchLoading: 'Searching messages…',
+  cmdkSearchError: 'Failed to search messages. Try again.',
+  cmdkSearchRetry: 'Retry',
 
   cmdkGroupAgentHub: 'AgentHub',
   cmdkGroupWorkstation: 'Workstations',
