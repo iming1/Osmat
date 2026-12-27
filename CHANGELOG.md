@@ -149,6 +149,7 @@
 - 修复本机 Runner 合并云端会话与发现候选时的字段优先级：更新的候选显式返回 `subagents: []` 时清除旧云端子代理列表（省略字段仍保留兜底），远程会话合并按新鲜度与非 `[附件...]` 占位偏好选择 `binding.title`。
 - 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
 - 修复行内问号帮助提示（`DetailHelpToggletip`）在页面滚动后残留悬浮遮挡吸顶标题栏，以及非锚点回退定位未按 `getActiveCssZoom()` 缩放且将离屏触发器钳制在顶部 14px 的问题：在锚点定位规则补齐 `position-visibility: anchors-visible`，在锚点模式下监听捕获期外部滚动关闭浮层（忽略浮层内部滚动），并在回退定位中按 CSS 缩放归一化坐标、触发器滚出上下视口边距时自动关闭。
+- 修复浏览器在无打开页面或仅停留在认证子路由时后台轮换 PWA Web Push 订阅（`pushsubscriptionchange`）导致客户端 `PLATFORM_PUSH_OWNER_STORAGE_KEY` 停留在旧端点、设置页误显示未开启的问题（`apps/web/public/sw.js`、`apps/web/src/lib/platformPush.ts`）：Service Worker 在 `POST /v1/push/subscriptions` 成功后将轮换交接记录持久化到仅存元数据的同源 Cache Storage（零 `fetch` 拦截），多跳连续轮换自动折叠保留最早 `oldEndpoint`；前端在 `inspectPlatformWebPush` 与 `attachPlatformWebPushSubscriptionSync` 中按严格账号归属与当前活跃订阅校验对账并在对账、过期、启用及登出/401 清理时清除交接记录，补充零标签页单次与多跳轮换、一键关闭、跨账号隔离与登出清理回归测试。
 
 ## [2.11.7] - 2026-12-26
 
