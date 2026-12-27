@@ -26,15 +26,10 @@ import {
   isRunAuthoritativeForSession, materializeLegacyFlatSessionParents,
 } from './product-store-helpers.js';
 import {
-  createDetachedRunEventSink,
-  dispatchRunOutcomeFcmPush,
-  handleDetachedRunControlRoute,
-  sanitizeIncomingImages,
+  createDetachedRunEventSink, dispatchRunOutcomeFcmPush, handleDetachedRunControlRoute, sanitizeIncomingImages,
 } from './product-run-stream.js';
 import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
-import {
-  createMultiProtocolWireStreamer, createServerHostToolHandlers, executeInteractiveTerminal,
-} from './production-executors.js';
+import { createMultiProtocolWireStreamer, createServerHostToolHandlers, executeInteractiveTerminal } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
 import { leadRunLimits } from './routes-teams.js';
 import { parseDispatchMode, parseWriteScopeInput } from './routes-collab.js';
@@ -66,9 +61,7 @@ function conversationDate(createdAt?: string): string {
 }
 
 export function getOrCreateWorkspaceOps(
-  rootDir: string,
-  defaultWorkspace: NodeWorkspaceOperations,
-  dataDir?: string | null,
+  rootDir: string, defaultWorkspace: NodeWorkspaceOperations, dataDir?: string | null,
 ): NodeWorkspaceOperations {
   const absRoot = resolve(rootDir);
   const normKey = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
@@ -609,6 +602,8 @@ export async function handleProductRuntimeRoute(
       const isRunStillAuthoritative = (): boolean =>
         isRunAuthoritativeForSession(productStore, session!.sessionId, runEpoch, runCtrl);
 
+      let activeTurnId: string | undefined;
+      let activeEntryId: string | undefined;
       const hostHandlers = createServerHostToolHandlers({
         workspace: effectiveWorkspace, desktopBridge, sessionId: session.sessionId, sessionCwds: options.sessionCwds,
         skipAdbProbe: options.skipAdbProbe, adbBinPath: options.adbBinPath, adbRunner: options.adbRunner,
@@ -616,6 +611,7 @@ export async function handleProductRuntimeRoute(
         shellError: collabPrep?.shellError,
         onCheckpointCreated: createRunCheckpointHandler({
           store: productStore, sessionId: session.sessionId, runEpoch, runCtrl, workspacePath: effectiveWsRoot,
+          currentEntry: () => ({ turnId: activeTurnId, entryId: activeEntryId ?? activeTurnId }),
         }),
         onTodoUpdate: (todos) => {
           if (isRunStillAuthoritative()) productStore.updateSessionTodosFast(session!.sessionId, todos, runEpoch);
@@ -701,6 +697,8 @@ export async function handleProductRuntimeRoute(
         startInstruction: own.startInstruction, ...(coordinationContext ? { coordinationContext } : {}), agentsMdContent, hostCapabilities, hostHandlers,
         signal: runCtrl.abortController.signal,
         onEntry: (entry) => {
+          if (isRealUserTurnEntry(entry) || entry.title === 'Live Steer Instruction') activeTurnId = entry.id;
+          activeEntryId = entry.id;
           if (isRunStillAuthoritative()) {
             if (isRealUserTurnEntry(entry)) entry.memoryWorkspace = useDreams ? effectiveWsRoot : null;
             productStore.appendSessionEntriesFast(session!.sessionId, [entry], undefined, runEpoch);

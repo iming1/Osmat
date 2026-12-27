@@ -10,6 +10,7 @@ export * from './m3.js';
 export * from './m4.js';
 export * from './skill-install.js';
 export * from './v2-product.js';
+export * from './turn-restore.js';
 export * from './magpie-cloud.js';
 export * from './dovet.js';
 export * from './device-telemetry.js';

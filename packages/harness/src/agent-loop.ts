@@ -164,6 +164,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const hasUserImages = Boolean(images?.length);
   const validUserImages = hasUserImages && allowImages ? images : undefined;
   const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}) });
+  let activeTurnId = options.turnId ?? currentPrompt.id;
 
   onLoopEvent?.({
     type: 'run_start',
@@ -290,7 +291,8 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     const normalized = normalizeSteerMessagesForWire(cleaned, allowImages);
     for (const item of normalized) {
       const attachment = item.images ? { images: item.images } : {};
-      appendEntry({ kind: 'user', title: 'Live Steer Instruction', content: item.content, ...attachment });
+      const steerEntry = appendEntry({ kind: 'user', title: 'Live Steer Instruction', content: item.content, ...attachment });
+      if (!options.turnId) activeTurnId = steerEntry.id;
       messages.push({ role: 'user', content: item.content, ...attachment });
     }
     const steerIds = cleaned.flatMap((item) => item.steerId ? [item.steerId] : []);
@@ -661,7 +663,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       } else if (call.name === 'delegate_subagent') {
         const sub = await executeDelegatedSubagentForLoop({
           call, callIdx, prefetchedSub, consumedSubagentIndices,
-          parentOptions: options, parentHostHandlers: hostHandlers,
+          parentOptions: options, parentHostHandlers: hostHandlers, parentTurnId: activeTurnId,
           sessionAllowedTools, subagentDepth, maxTurns, runLoop: runAdaptiveAgentLoop,
           lastKnownContentByPath, readTokensByPath, totalUsage,
           recordModified, recordGuard, checkpoints, appendEntry,
@@ -700,7 +702,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
           } else {
             outcome = await dispatchWorkspaceOrCodemodeTool({
               call, decision, workspace, codemodeRunner, readTokensByPath, lastKnownContentByPath,
-              sessionId, nextCheckpointId,
+              sessionId, turnId: activeTurnId, entryId: toolCallEntryId, nextCheckpointId,
               hostHandlers, memoryStore, skillsRegistry, signal,
               onShellOutputDelta: (stream, delta) => {
                 onLoopEvent?.({ type: 'tool_output_delta', sessionId, turn, toolCallId: call.id, toolName: call.name, stream, delta });

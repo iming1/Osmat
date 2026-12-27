@@ -364,6 +364,7 @@ export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
   images?: WireImageAttachment[];
   sessionId: string;
   runId?: string;
+  turnId?: string;
   model: ModelDescriptor;
   decision: HarnessDecision;
   diy: OsmatDiyProfile;

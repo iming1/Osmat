@@ -168,10 +168,12 @@
 - 修复远端 SSE 兜底守卫（`endsUnknownSession`）误将嵌套元数据中的 `"hub_session_id"` 识别为会话归属的问题：遇到 JSON 转义字符（`\`）时绕过原文预筛直接走结构化解析，并按与上游 `resolveFrameHubSessionId` 对齐的 5 个规范会话 ID 字段判定归属（空串/纯空白/非字符串视为缺失），确保无规范会话 ID（含 `turn\/completed`、`turn\u002fcompleted` 等合法转义）的 `turn/completed` 与 `receipt` 帧稳定触发 HTTP 对账。
 - 修复侧栏构建会话列表时被 `discoveryPending` 或归档守卫跳过的绑定会话提前写入 `boundProviderKeys`，导致同 `providerKey` 的活跃或已命名发现候选会话被误隐藏的问题。
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
+- Windows 桌面端将 WebView2 窗口创建重试预算限定在单次打开调用内（1 次首建 + 120ms 后 1 次重试），移除进程级 `RECOVERY_RETRIES_USED` 锁死计数器；托盘唤醒、单实例唤醒与冷启动打开窗口失败时通过带冷却限流的桌面通知与托盘提示暴露错误，打开成功后恢复默认托盘提示。
 - Android 回环 `/v1/events` SSE 改为快速失败：复用 `FailFastSseQueue` 与序列连续性检查，慢消费溢出时立即断连而不推进游标越过丢帧；重连游标已滚出环形缓冲时在写入 SSE 响应头前返回 HTTP `410` 与 `replay_gap` JSON，同时保留 `after=0`、负游标与重启过期游标重置行为。
 - 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
 - 抽离 Android AgentHub 网关状态探测辅助模块（`AgentHubStatusProbe.kt`），将 `GET /v1/agenthub/status` 探测收紧为单次 2,500ms 有界超时与零重试（避免慢网关/503 阻塞长达 60 秒及三倍重试放大），并对齐 Node 服务端返回 `code`、`causeCode`、`message`、`retryAfterMs`、`runnersCount`、`sessionsCount` 诊断字段及 `Retry-After` 响应头透传。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
+- 文件检查点记录关联来源轮次与时间线节点（`turnId` / `entryId`，兼容旧检查点，SQLite 与 JSON 存储及 `checkpoint_created` SSE 事件同步持久化），新增 `POST /v1/sessions/:id/turns/:turnId/restore` 支持干跑预览（受影响文件、统一差异、外部修改冲突检测）及按逆序批量回滚工作区文件、仅恢复对话或同时恢复两者，并在时间线消息菜单与检查点弹窗提供确认弹窗与按轮次分组恢复。
 - 工作区文件浏览（`/v1/workspaces/files`）与 Git 差异检查（`/v1/workspaces/diff`）在工作区缺失、子路径不存在、目标非目录、目录无读取权限或 `git status` 失败时不再静默返回空列表或干净状态，改为返回结构化错误码与语义化 HTTP 状态码（`404`/`400`/`403`/`500`），Web 端文件树与 Git 审查面板同步展示本地化错误提示与重试按钮。
 - 远端网关缺少 `composer` 同步能力（`unsupported`）时清空滞留的待同步偏好队列并保留本机缓存，避免网关升级后旧待办补丁覆盖服务端较新版本。
 - 协作命令检查对脚本解释器（`node`/`python`/`python3`/`perl`/`ruby`）的不可验证标准输入、进程替换及动态展开内联脚本改为默认拦截（fail-closed），保留向显式脚本文件或静态只读内联脚本输送数据的正常用法。
@@ -293,6 +295,7 @@
 - 修复桌面端 Codex 会话处于等待审批/等待输入（`awaiting_permission`、`waiting_approval`、`awaiting_input`、`waiting_input`）时 `enrichSessionsWithRunners` 误清空 `desktopActive` 导致移动端解锁写入、以及侧栏绑定去重未按 `hostGeneration` 优先排序导致重启后旧代次会话遮蔽当前活跃会话的问题（`apps/web/src/lib/agenthubSessionTree.ts`）：统一使用 `isAnyLiveExecutionState` 保持等待态桌面占用与候选预览语义，新增共享 `hostGenerationRank` 并在 `scoreExistingCandidateSibling` 与 `isBetterBoundItem` 中优先按代次排序，补充回归单测。
 - 远端会话在队列写入或编辑/重试排队消息期间发生 `A → B → A` 快速切换时，按作用域键复用队列状态并同步忙态与 FIFO 串行写队列，避免丢弃 200 快照、图片缓存记录和超时对账，同时将恢复的草稿与附件直接回填到重新挂载的输入框（跨会话与切换网关保持隔离）。
 - 修复代码块切换"预览/代码"时未暂停贴底跟随导致预览被流式输出顶出视口，以及消息内异步展开 Mermaid 图表导致阅读行下移的问题：为预览按钮标记 `data-code-preview-toggle` 并纳入点击暂停选择器（保留自动换行按钮的实时跟随），同时在 `useOsmatChatViewportStage` 与滚动持久化中增加消息内子块锚点（`blockIndex`）以在原生与远端时间线补偿块级高度增长。
+- 为 `UnifiedDiffViewer` 新增响应式单栏/双栏（Unified / Split）差异切换与行内引用评论浮层（`diffSplitLayout.ts`、`SplitDiffTable.tsx`、`DiffLineCommentPopover.tsx`、`diff-viewer-split.css`）：桌面宽屏（视口 `>= 768px` 且容器 `>= 640px`）支持双栏并排对比，窄屏自动回退单栏并保留桌面偏好；点击任意变更或上下文行可在行内锚定浮层填写批注并按 `<filePath>:L<lineNumber>` 结构化引用至输入框，统一覆盖 Osmat 原生与 AgentHub 远端全部 5 处差异视图（右侧 Review、工具卡片、活动汇总与检查点弹窗）。
 
 ## [2.11.7] - 2026-12-26
 
