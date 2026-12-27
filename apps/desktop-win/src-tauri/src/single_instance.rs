@@ -373,6 +373,7 @@ enum DispatchState {
 pub struct SingleInstanceServer {
     state: Arc<Mutex<DispatchState>>,
     shutdown: Arc<AtomicBool>,
+    listener_released: Arc<AtomicBool>,
     local_addr: Option<SocketAddr>,
     accept_thread: Mutex<Option<thread::JoinHandle<()>>>,
 }
@@ -395,9 +396,11 @@ impl SingleInstanceServer {
             quit_pending: false,
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let listener_released = Arc::new(AtomicBool::new(false));
         let local_addr = listener.local_addr().ok();
         let accept_state = Arc::clone(&state);
         let accept_shutdown = Arc::clone(&shutdown);
+        let accept_listener_released = Arc::clone(&listener_released);
 
         let handle = thread::spawn(move || {
             loop {
@@ -448,6 +451,7 @@ impl SingleInstanceServer {
                     // an immediate relaunch can bind :4392 without racing against quit teardown,
                     // and concurrent `shutdown()` will not probe a newly rebound port.
                     accept_shutdown.store(true, Ordering::SeqCst);
+                    accept_listener_released.store(true, Ordering::SeqCst);
                     drop(listener);
 
                     let ack = format_single_instance_ack(std::process::id());
@@ -474,20 +478,28 @@ impl SingleInstanceServer {
                 let _ = stream.write_all(ack.as_bytes());
                 let _ = stream.flush();
             }
+            accept_listener_released.store(true, Ordering::SeqCst);
         });
 
         Self {
             state,
             shutdown,
+            listener_released,
             local_addr,
             accept_thread: Mutex::new(Some(handle)),
         }
     }
 
+    /// Signals the accept loop to stop replying with `OSMAT_ACK` without blocking the caller.
+    /// Follow up with `shutdown()` off-thread to wake `accept()`, release the port, and join `accept_thread`.
+    pub fn begin_shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+    }
+
     /// Stops accepting single-instance IPC immediately so an exiting host never sends `OSMAT_ACK`
     /// to `PING`/`SHOW` probes and releases the bound loopback port before off-thread teardown.
     pub fn shutdown(&self) {
-        let already_shutdown = self.shutdown.swap(true, Ordering::SeqCst);
+        self.shutdown.store(true, Ordering::SeqCst);
         let handle = self
             .accept_thread
             .lock()
@@ -495,7 +507,7 @@ impl SingleInstanceServer {
             .take();
         if let Some(handle) = handle {
             if handle.thread().id() != thread::current().id() {
-                if !already_shutdown {
+                if !self.listener_released.load(Ordering::SeqCst) {
                     if let Some(addr) = self.local_addr {
                         let _ = TcpStream::connect_timeout(&addr, IPC_IO_TIMEOUT);
                     }
@@ -562,6 +574,18 @@ pub fn register_active_single_instance_server(server: Arc<SingleInstanceServer>)
     *active_single_instance_server()
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some(server);
+}
+
+pub fn mark_active_single_instance_server_shutting_down() {
+    let server = {
+        active_single_instance_server()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    };
+    if let Some(server) = server {
+        server.begin_shutdown();
+    }
 }
 
 pub fn shutdown_active_single_instance_server() {

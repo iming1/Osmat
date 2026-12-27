@@ -507,3 +507,74 @@ fn wait_for_process_exit_handles_live_exiting_and_nonexistent_pids() {
         Duration::from_millis(50)
     ));
 }
+
+#[test]
+fn begin_shutdown_returns_immediately_stops_acks_and_allows_deferred_shutdown() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let port = listener.local_addr().expect("local_addr").port();
+    let tok = generate_instance_token();
+    let server = SingleInstanceServer::start(listener, tok.clone());
+
+    assert!(send_authenticated_command_to_port(port, "PING", &tok).is_some());
+
+    // Hold an open socket without writing a newline so accept_thread blocks in read_line.
+    let mut peer =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).expect("connect open peer");
+    let _ = peer.set_read_timeout(Some(Duration::from_secs(1)));
+
+    let started = std::time::Instant::now();
+    server.begin_shutdown();
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "begin_shutdown must return immediately without waiting for accept_thread"
+    );
+
+    // Writing a valid PING on the held peer must not receive OSMAT_ACK after begin_shutdown.
+    let _ = peer.write_all(format!("PING {tok}\n").as_bytes());
+    let _ = peer.flush();
+    let mut peer_reply = String::new();
+    let _ = BufReader::new(&peer).read_line(&mut peer_reply);
+    assert_eq!(parse_single_instance_ack(&peer_reply), None);
+    drop(peer);
+
+    // Subsequent probes must also never receive OSMAT_ACK.
+    assert_eq!(send_authenticated_command_to_port(port, "PING", &tok), None);
+
+    // Deferred shutdown must complete cleanly and release the bound port.
+    server.shutdown();
+    let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .expect("port should be released after deferred shutdown");
+    drop(rebound);
+}
+
+#[test]
+fn begin_shutdown_then_shutdown_wakes_idle_accept_and_releases_port() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let port = listener.local_addr().expect("local_addr").port();
+    let tok = generate_instance_token();
+    let server = Arc::new(SingleInstanceServer::start(listener, tok.clone()));
+
+    assert!(send_authenticated_command_to_port(port, "PING", &tok).is_some());
+
+    // Signal shutdown while accept_thread is idle in listener.accept().
+    server.begin_shutdown();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let server_for_shutdown = Arc::clone(&server);
+    let shutdown_thread = thread::spawn(move || {
+        server_for_shutdown.shutdown();
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("deferred shutdown must wake idle accept() and join accept_thread");
+    shutdown_thread
+        .join()
+        .expect("shutdown worker thread should exit cleanly");
+
+    assert_eq!(send_authenticated_command_to_port(port, "PING", &tok), None);
+    let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .expect("port should be immediately rebindable after deferred shutdown");
+    drop(rebound);
+}
