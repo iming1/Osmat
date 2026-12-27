@@ -106,6 +106,7 @@
 - 修复 Windows 便携版解压覆盖安装目录后可能执行 `hub/osmat-win-driver.exe` 旧副本的问题：Tauri 宿主（`hub_auth.rs`）与服务端桥接（`desktop-bridge.ts`）统一优先查找根目录 `osmat-win-driver.exe` 再回退 `hub/`，并将 `hub_auth.rs` 的上级 `target/` 目录探测限定为 `cfg!(debug_assertions)` 调试构建。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 为 `RepoArbiter` 的资源锁（`acquireResourceLock`）和写入租约（`acquireLease`）获取流程加上 SQLite `BEGIN IMMEDIATE` 事务序列化，防止多进程共享 `osmat-collab.db` 并发竞态时互相覆盖有效锁或写入重叠租约。
+- 收到跨端审批完成事件或本地中止运行时推进审批快照围栏，避免旧快照恢复已处理的审批。
 - 修复 `.Osmat` 技能与诊断边界问题：技能 frontmatter 改为按严格 `---` 分隔行解析（正确处理空 frontmatter 与正文分隔线、`----` 行、BOM/CRLF 及未闭合分隔符）；同步/异步技能扫描统一忽略大小写剥离 `.md` 后缀，避免 `.MD`/`.Md` 文件生成 `-md` ID 并在编辑时重复落盘；`config.json` 校验与写回仅刷新配置诊断，保留 `MEMORY_PATH_NOT_FILE` 等记忆告警。
 - Windows 桌面退出时在 UI 线程仅原子标记单实例 IPC 停止响应 `OSMAT_ACK`，将回环唤醒与 `accept_thread.join()` 移至后台清理线程执行，避免退出路径阻塞 Win32 UI 线程，同时保留 IPC `QUIT` 释放端口后不误探测重绑端口的保护。
 - 快捷键弹窗支持自定义快捷键录制、单项启用/停用开关、按键冲突实时提示、单项重置与全部恢复默认；全局快捷键守卫、模型与思考强度按钮（`ComposerModelControl`）及设置页快捷键入口同步按自定义映射动态解析，录制期间暂停全局快捷键并支持按 `Esc` 取消录制而不关闭弹窗。
