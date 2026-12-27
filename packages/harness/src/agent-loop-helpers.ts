@@ -667,6 +667,7 @@ export function findFirstKeptEntryId(
   let keptUsers = 0;
   let keptAssistants = 0;
   let assistantCut: string | undefined;
+  let assistantCutBeforeUser = false;
   let hasOlderAssistant = false;
   let accumTokens = 0;
   let lastUserCandidate: string | null = null;
@@ -679,9 +680,12 @@ export function findFirstKeptEntryId(
     if (isManualCompactMetaEntry(e) || e.kind === 'compaction') continue;
     accumTokens += estimateCutEntryTokens(e);
     if (isCuttableAssistantEntry(e)) {
-      if (assistantCut) hasOlderAssistant = true;
+      if (assistantCut && (!lastUserCandidate || assistantCutBeforeUser)) hasOlderAssistant = true;
       keptAssistants++;
-      if (!assistantCut && enough(keptAssistants)) assistantCut = e.id;
+      if (!assistantCut && enough(keptAssistants)) {
+        assistantCut = e.id;
+        assistantCutBeforeUser = lastUserCandidate !== null;
+      }
     }
     if (isCountedUserTurnEntry(e)) {
       if (userCutCandidate) return userCutCandidate;
