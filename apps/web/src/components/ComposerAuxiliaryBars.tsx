@@ -32,7 +32,7 @@ import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 import type { RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
-import { nativeApprovalKey } from '../state/nativeApprovalStore';
+import { nativeApprovalKey, supportsSessionApproval } from '../state/nativeApprovalStore';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
 import {
   resetComposerDraftScope as resetComposerDraftScopeForTest,
@@ -485,6 +485,7 @@ export function ComposerApprovalBanner({
           ? approval.input.action
           : '';
   const pendingTotal = typeof queueCount === 'number' && Number.isFinite(queueCount) && queueCount > 1 ? Math.floor(queueCount) : 0;
+  const allowSessionOption = supportsSessionApproval(approval);
   return (
     <section
       id="osmat-approval-banner"
@@ -525,9 +526,11 @@ export function ComposerApprovalBanner({
         <button type="button" className="remote-approval-btn-decline" disabled={!!approval.submitting} onClick={() => onResolve(false, false)}>
           {approval.submitting === 'decline' ? (isEn ? 'Declining…' : '拒绝中…') : t.decline}
         </button>
-        <button type="button" className="btn btn-compact btn-subtle" disabled={!!approval.submitting} onClick={() => onResolve(true, true)}>
-          {approval.submitting === 'session' ? (isEn ? 'Allowing…' : '允许中…') : (isEn ? 'Allow tool for session' : '本会话允许此工具')}
-        </button>
+        {allowSessionOption ? (
+          <button type="button" className="btn btn-compact btn-subtle" disabled={!!approval.submitting} onClick={() => onResolve(true, true)}>
+            {approval.submitting === 'session' ? (isEn ? 'Allowing…' : '允许中…') : (isEn ? 'Allow tool for session' : '本会话允许此工具')}
+          </button>
+        ) : null}
         <button type="button" className="remote-approval-btn-approve" disabled={!!approval.submitting} onClick={() => onResolve(true, false)}>
           {approval.submitting === 'allow' ? (isEn ? 'Allowing…' : '允许中…') : (isEn ? 'Allow once' : '允许一次')}
         </button>
