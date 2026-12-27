@@ -24,6 +24,7 @@
     "check:versions": "node scripts/check-version-sync.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "smoke:viewport": "node scripts/smoke-viewport.mjs",
+    "smoke:plugin-migration": "node scripts/smoke-plugin-migration.mjs",
     "release:sync": "node scripts/release-sync.mjs",
     "verify:agenthub-compat": "node scripts/stage-agenthub-runner.mjs --verify-only",
     "sync:agenthub": "node scripts/sync-agenthub.mjs",
