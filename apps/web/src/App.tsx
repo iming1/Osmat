@@ -264,6 +264,7 @@ export function App() {
 
   const openRemoteSessionWithTransition = useCallback(
     (runnerId: string, hubSessionId: string) => {
+      store.clearSearchJumpTarget?.();
       store.setSettingsOpen(false);
       remoteDesktop.dismissAllOverlays();
       stageTrail.current = [];
