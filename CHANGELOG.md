@@ -113,6 +113,7 @@
 - 补充含 Basic Auth 的 MCP 配置备份往返测试，覆盖目标绑定、脱敏占位符、禁用端口及非 MCP 地址的凭据校验。
 - 修复 Windows 便携版解压覆盖安装目录后可能执行 `hub/osmat-win-driver.exe` 旧副本的问题：Tauri 宿主（`hub_auth.rs`）与服务端桥接（`desktop-bridge.ts`）统一优先查找根目录 `osmat-win-driver.exe` 再回退 `hub/`，并将 `hub_auth.rs` 的上级 `target/` 目录探测限定为 `cfg!(debug_assertions)` 调试构建。
 - 补充 Codex 桌面预览中子代理独立过期、双向时钟偏差、等待审批和受控会话的回归测试。
+- 修复 Android 从后台休眠/Doze 恢复时已绑定 `OsmatKeepAliveService` 的回环端口归零（`boundPort == 0`）未自动重启及已销毁 `WebView` 迟到回调污染活跃状态的问题：在 `WebViewRecoveryHelper` 新增 `resolvePostRestartDecision` 与带在途去重锁的 `LoopbackRestartCoordinator`，由 `MainActivity.onResume` 与 `onServiceConnected` 在后台线程按需重启回环服务（同端口热同步 `loopbackToken` 并保留未发送草稿与 DOM 探测，换端口重载新来源，重启失败渲染内置重试页），并为 `onPageStarted`、`onPageFinished` 与 `onReceivedError` 补齐顶层 `wv !== webView` 守卫及 JVM 单元测试。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 为 `RepoArbiter` 的资源锁（`acquireResourceLock`）和写入租约（`acquireLease`）获取流程加上 SQLite `BEGIN IMMEDIATE` 事务序列化，防止多进程共享 `osmat-collab.db` 并发竞态时互相覆盖有效锁或写入重叠租约。
 - 收到跨端审批完成事件或本地中止运行时推进审批快照围栏，避免旧快照恢复已处理的审批。
