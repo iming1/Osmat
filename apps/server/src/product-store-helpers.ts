@@ -408,10 +408,14 @@ export function createRunCheckpointHandler(params: {
   runEpoch: number;
   runCtrl: ActiveRunController;
   workspacePath: string;
+  currentEntry?: () => { turnId?: string; entryId?: string };
 }): (cp: FileCheckpointRecord) => void {
   const { store, sessionId, runEpoch, runCtrl, workspacePath } = params;
   return (cp) => {
     if (!isRunAuthoritativeForSession(store, sessionId, runEpoch, runCtrl)) return;
+    const current = params.currentEntry?.();
+    if (!cp.turnId && current?.turnId) cp.turnId = current.turnId;
+    if (!cp.entryId && current?.entryId) cp.entryId = current.entryId;
     cp.checkpointId = store.addCheckpoint({ ...cp, workspacePath }).checkpointId;
   };
 }

@@ -611,4 +611,166 @@ describe('LocalOsmatRunnerDirectClient event recovery and verified host_generati
     expect(previewSnap.cursor).toBe(120);
     expect(previewSnap.events[0]?.payload.event.kind).toBe('history/snapshot');
   });
+
+  const makeFetchClient = (runnerId: string, fetchImpl: typeof fetch) =>
+    new LocalOsmatRunnerDirectClient({
+      runnerSidecar: {
+        getStatus: async () => ({ running: true, port: 4200, deviceId: runnerId, hostGeneration: 'gen-1' }),
+        getCandidateLocalWebTokens: () => [],
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['runnerSidecar'],
+      productStore: {} as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['productStore'],
+      fetchImpl,
+    });
+
+  it('clamps /api/events limit to 256 and drains >256 events without runner has_more', async () => {
+    const runnerId = 'runner_cap_256';
+    const seenQueries: string[] = [];
+    const totalEvents = 300;
+    const client = makeFetchClient(runnerId, async (url) => {
+      const u = new URL(String(url));
+      seenQueries.push(`${u.pathname}${u.search}`);
+      const after = Number(u.searchParams.get('after') ?? '0');
+      const reqLimit = Math.max(1, Math.min(256, Number(u.searchParams.get('limit') ?? '256')));
+      const events = [];
+      for (let c = after + 1; c <= Math.min(totalEvents, after + reqLimit); c += 1) {
+        events.push({ cursor: c, payload: { type: 'event', event: { kind: 'item/delta', hub_session_id: 'hub_300', delta: `e${c}` } } });
+      }
+      const cursor = events.length ? events[events.length - 1]!.cursor : after;
+      return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor, events } }), { status: 200, headers: JSON_HEADERS });
+    });
+
+    let accumulated: Array<{ cursor: number; payload: Record<string, unknown> }> = [];
+    const syncRes = await fetchSessionEventsSince({
+      startCursor: 0,
+      pageLimit: 1000,
+      getAccumulated: () => accumulated as never,
+      setAccumulated: (next) => { accumulated = next as never; },
+      requestPage: async (pageAfter) => {
+        const res = await client.fetchLocalEventsFallback(runnerId, pageAfter, 1000, 'hub_300');
+        return {
+          events: (res.body.events as Array<{ cursor: number; payload: Record<string, unknown> }>) ?? [],
+          truncated: res.body.truncated === true,
+          has_more: res.body.has_more === true,
+        } as never;
+      },
+    });
+
+    expect(seenQueries).toEqual(['/api/events?after=0&limit=256', '/api/events?after=256&limit=256']);
+    expect(syncRes.nextHttpCursor).toBe(300);
+    expect(accumulated).toHaveLength(300);
+    expect(accumulated[299]?.cursor).toBe(300);
+  });
+
+  it('skips empty cross-session 256-event pages server-side and caps at 8 raw pages without stalling', async () => {
+    const runnerId = 'runner_skip_empty';
+    const seenAfter: number[] = [];
+    let matchAtCursor = 520;
+    const client = makeFetchClient(runnerId, async (url) => {
+      const u = new URL(String(url));
+      const after = Number(u.searchParams.get('after') ?? '0');
+      seenAfter.push(after);
+      const end = Math.min(matchAtCursor > 0 ? matchAtCursor : 2560, after + 256);
+      const events = [];
+      for (let c = after + 1; c <= end; c += 1) {
+        events.push({ cursor: c, payload: { type: 'event', event: { kind: 'item/delta', hub_session_id: c === matchAtCursor ? 'hub_target' : 'hub_other' } } });
+      }
+      return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: end, events } }), { status: 200, headers: JSON_HEADERS });
+    });
+
+    // 1) Skips 2 empty cross-session pages (1..256, 257..512) and returns matching event at 520
+    const found = await client.fetchLocalEventsFallback(runnerId, 0, 1000, 'hub_target');
+    expect(found.status).toBe(200);
+    expect(seenAfter).toEqual([0, 256, 512]);
+    expect((found.body.events as Array<{ cursor: number }>).map((e) => e.cursor)).toEqual([520]);
+    expect(found.body.cursor).toBe(520);
+    expect(found.body.has_more).toBe(false);
+
+    // 2) 9 empty pages before target at cursor 2310 -> first call stops at 8 raw pages (2048) with has_more: false,
+    //    and the next fetch resumes from returned cursor 2048 to recover cursor 2310
+    matchAtCursor = 2310;
+    seenAfter.length = 0;
+    const capped = await client.fetchLocalEventsFallback(runnerId, 0, 1000, 'hub_target');
+    expect(capped.status).toBe(200);
+    expect(seenAfter).toEqual([0, 256, 512, 768, 1024, 1280, 1536, 1792]);
+    expect(capped.body.events).toEqual([]);
+    expect(capped.body.cursor).toBe(2048);
+    expect(capped.body.server_cursor).toBe(2048);
+    expect(capped.body.has_more).toBe(false);
+
+    seenAfter.length = 0;
+    const resumed = await client.fetchLocalEventsFallback(runnerId, capped.body.cursor as number, 1000, 'hub_target');
+    expect(resumed.status).toBe(200);
+    expect(seenAfter).toEqual([2048, 2304]);
+    expect((resumed.body.events as Array<{ cursor: number }>).map((e) => e.cursor)).toEqual([2310]);
+    expect(resumed.body.cursor).toBe(2310);
+    expect(resumed.body.server_cursor).toBe(2310);
+    expect(resumed.body.has_more).toBe(false);
+  });
+
+  it('reconciles tail indeterminate receipts past cursor 200/256, drains forward pages, and handles snapshot_required', async () => {
+    const runnerId = 'runner_tail_receipts';
+    const seenPaths: string[] = [];
+    let snapshotCursor = 220;
+    let eventsMode: 'c205' | 'c405_forward' | 'snapshot_required' = 'c205';
+    const client = makeFetchClient(runnerId, async (url, init) => {
+      const u = new URL(String(url));
+      seenPaths.push(`${u.pathname}${u.search}`);
+      if (u.pathname === '/') return new Response('', { status: 200, headers: { 'X-AgentHub-Csrf': '0123456789abcdef0123456789abcdef' } });
+      if (u.pathname === '/api/execute') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { client_cmd_id: string; hub_session_id: string };
+        return new Response(JSON.stringify({ type: 'receipt', result: { status: 'indeterminate', client_cmd_id: body.client_cmd_id, hub_session_id: body.hub_session_id } }), { status: 200, headers: JSON_HEADERS });
+      }
+      if (u.pathname === '/api/snapshot') {
+        return new Response(JSON.stringify({ type: 'snapshot', result: { cursor: snapshotCursor, sessions: [{ hub_session_id: 'hub_tail', agent: 'codex', execution_state: 'idle' }] } }), { status: 200, headers: JSON_HEADERS });
+      }
+      if (u.pathname === '/api/events') {
+        const after = Number(u.searchParams.get('after') ?? '0');
+        if (eventsMode === 'snapshot_required') {
+          return new Response(JSON.stringify({ type: 'events', result: { status: 'snapshot_required', snapshot: { cursor: snapshotCursor } } }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (eventsMode === 'c205') {
+          return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: 220, events: [{ cursor: 205, payload: { type: 'receipt', receipt: { client_cmd_id: 'cmd-takeover-205', hub_session_id: 'hub_tail', status: 'accepted' } } }] } }), { status: 200, headers: JSON_HEADERS });
+        }
+        if (after < 400) {
+          const filler = Array.from({ length: 200 }, (_, i) => ({ cursor: after + 1 + i, payload: { type: 'event', event: { kind: 'item/delta', hub_session_id: 'hub_tail' } } }));
+          return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: after + 200, events: filler } }), { status: 200, headers: JSON_HEADERS });
+        }
+        return new Response(JSON.stringify({ type: 'events', result: { status: 'events', cursor: 405, events: [{ cursor: 405, payload: { type: 'receipt', receipt: { client_cmd_id: 'cmd-post-snap-405', hub_session_id: 'hub_tail', status: 'accepted' } } }] } }), { status: 200, headers: JSON_HEADERS });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    // 1) Receipt at cursor 205 (past old 200 cap) reconciled via cursor-anchored tail lookup
+    await client.executeCommandDirect(runnerId, { client_cmd_id: 'cmd-takeover-205', hub_session_id: 'hub_tail', command: { action: 'takeover' } });
+    seenPaths.length = 0;
+    const d1 = await client.fetchLocalSessionDetailFallback(runnerId, 'hub_tail');
+    expect(d1.status).toBe(200);
+    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=200']);
+    expect((d1.body.commands as Array<{ receipt: { client_cmd_id: string; status: string } }>).find((c) => c.receipt.client_cmd_id === 'cmd-takeover-205')?.receipt.status).toBe('accepted');
+
+    // 2) Snapshot at cursor 400 -> starts from anchor lookback (220-20=200), drains forward page after=400, reconciles cursor 405
+    snapshotCursor = 400;
+    eventsMode = 'c405_forward';
+    await client.executeCommandDirect(runnerId, { client_cmd_id: 'cmd-post-snap-405', hub_session_id: 'hub_tail', command: { action: 'release' } });
+    seenPaths.length = 0;
+    const d2 = await client.fetchLocalSessionDetailFallback(runnerId, 'hub_tail');
+    expect(d2.status).toBe(200);
+    expect(seenPaths).toEqual(['/api/snapshot', '/api/events?after=200&limit=200', '/api/events?after=400&limit=200']);
+    expect((d2.body.commands as Array<{ receipt: { client_cmd_id: string; status: string } }>).find((c) => c.receipt.client_cmd_id === 'cmd-post-snap-405')?.receipt.status).toBe('accepted');
+
+    // 3) snapshot_required stops gracefully after bounded tail retries without failing session detail
+    snapshotCursor = 600;
+    eventsMode = 'snapshot_required';
+    await client.executeCommandDirect(runnerId, { client_cmd_id: 'cmd-snap-req', hub_session_id: 'hub_tail', command: { action: 'takeover' } });
+    seenPaths.length = 0;
+    const d3 = await client.fetchLocalSessionDetailFallback(runnerId, 'hub_tail');
+    expect(d3.status).toBe(200);
+    expect(d3.body.ok).toBe(true);
+    expect(seenPaths).toEqual([
+      '/api/snapshot',
+      '/api/events?after=385&limit=200',
+      '/api/events?after=400&limit=200',
+      '/api/events?after=550&limit=200',
+    ]);
+  });
 });

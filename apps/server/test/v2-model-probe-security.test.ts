@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { parseDiscoveredModelsPayload } from '@osmat/plugins';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { resolveModelDescriptor } from '../src/magpie-model-discovery.js';
 import { discoverMagpieModelsReadOnly, invalidateMagpieDiscoveryCache } from '../src/routes-v2.js';
@@ -343,5 +344,65 @@ describe('@osmat/server /v1/models/probe security & discovery cache epoch guard'
     expect(seenHeaders[1]?.headers['x-magpie-account']).toBeUndefined();
     expect(seenHeaders[1]?.headers['cf-access-client-id']).toBeUndefined();
     expect(seenHeaders[1]?.headers['cf-access-client-secret']).toBeUndefined();
+  });
+
+  it('produces identical model descriptors to @osmat/plugins parseDiscoveredModelsPayload across Gemini and OpenRouter payloads', async () => {
+    const hubStore = new OsmatHubStore();
+    const geminiPayload = {
+      models: [
+        {
+          name: 'models/gemini-2.5-pro',
+          displayName: 'Gemini 2.5 Pro',
+          inputTokenLimit: 1_048_576,
+          outputTokenLimit: 65_536,
+          thinking: true,
+          supportedGenerationMethods: ['generateContent'],
+        },
+        {
+          name: 'models/aqa',
+          supportedGenerationMethods: ['generateAnswer'],
+        },
+      ],
+    };
+    const openRouterPayload = {
+      data: [
+        { id: 'claude-opus-4-6' },
+        {
+          id: 'deepseek/deepseek-r1',
+          context_length: 163_840,
+          architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+          supported_parameters: ['reasoning'],
+        },
+        { id: 'text-embedding-3-small' },
+      ],
+    };
+
+    const serverGemini = await discoverMagpieModelsReadOnly(
+      hubStore,
+      'https://generativelanguage.googleapis.com/v1beta',
+      'AIza-parity-key',
+      (async () => new Response(JSON.stringify(geminiPayload), { status: 200 })) as typeof fetch,
+      { useCache: false },
+    );
+    expect(serverGemini.connected).toBe(true);
+    expect(serverGemini.models).toEqual(
+      parseDiscoveredModelsPayload(geminiPayload, {
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      }),
+    );
+
+    const serverOpenRouter = await discoverMagpieModelsReadOnly(
+      hubStore,
+      'https://openrouter.ai/api/v1',
+      'sk-or-parity-key',
+      (async () => new Response(JSON.stringify(openRouterPayload), { status: 200 })) as typeof fetch,
+      { useCache: false },
+    );
+    expect(serverOpenRouter.connected).toBe(true);
+    expect(serverOpenRouter.models).toEqual(
+      parseDiscoveredModelsPayload(openRouterPayload, {
+        baseUrl: 'https://openrouter.ai/api/v1',
+      }),
+    );
   });
 });
