@@ -11,6 +11,7 @@ import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import '../i18n/registerModalMessages';
 import { useI18n } from '../i18n/messages';
 import { getAgentBrandMeta } from '../lib/agenthubSessionTree';
+import { buildExportPaletteEntries } from '../lib/commandPaletteExportEntries';
 import { buildModelPaletteEntries } from '../lib/commandPaletteModelEntries';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import { selectModelProfile } from '../state/modelProviderProfiles';
@@ -376,18 +377,18 @@ export function CommandPaletteModal({
         }
       };
       list.push(
-        {
-          id: 'act-export', group: 'actions', label: t.cmdkExportMarkdown, keywords: 'export markdown md 导出',
-          run: () => runExport('markdown'),
-        },
-        {
-          id: 'act-export-json', group: 'actions', label: t.cmdkExportJson, keywords: 'export json backup archive 导出 备份',
-          run: () => runExport('json'),
-        },
-        {
-          id: 'act-export-copy', group: 'actions', label: t.cmdkCopyMarkdown, keywords: 'copy markdown clipboard export 复制 剪贴板 导出',
-          run: () => runExport('copy-markdown'),
-        },
+        ...buildExportPaletteEntries({
+          canExport: true,
+          labels: {
+            exportMarkdown: t.cmdkExportMarkdown,
+            exportJson: t.cmdkExportJson,
+            copyMarkdown: t.cmdkCopyMarkdown,
+            exportHtml: t.cmdkExportHtml,
+            exportPrintPdf: t.cmdkExportPrintPdf,
+            exportPng: t.cmdkExportPng,
+          },
+          onExport: runExport,
+        }),
       );
     }
 

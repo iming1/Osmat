@@ -125,6 +125,18 @@ export function LocalSessionActions({ session, store, onRename }: SessionProps &
             {t.copyAsMarkdown}
           </button>
           <button type="button" role="menuitem" className="session-menu-item"
+            onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'html'); }}>
+            {t.exportHtml}
+          </button>
+          <button type="button" role="menuitem" className="session-menu-item"
+            onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'print'); }}>
+            {t.exportPrintPdf}
+          </button>
+          <button type="button" role="menuitem" className="session-menu-item"
+            onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'png'); }}>
+            {t.exportPng}
+          </button>
+          <button type="button" role="menuitem" className="session-menu-item"
             onClick={event => { event?.stopPropagation?.(); closeMenu(); void store.archiveSession(id, !session.archived); }}>
             {session.archived ? t.unarchiveChat : t.archiveChat}
           </button>

@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 为本地 Osmat 与远端 AgentHub 会话及单条消息新增独立 HTML、打印 / 另存为 PDF 与原生 Canvas 2D PNG 长图导出（`apps/web/src/lib/sessionVisualExport.ts`、`apps/web/src/lib/sessionExport.ts`、`apps/web/src/lib/commandPaletteExportEntries.ts`、`SessionExportMenu.tsx`、`LocalSessionActions.tsx`、`TimelineMessageActions.tsx`）：独立 HTML 对全部用户、助手、思考与工具文本执行 HTML 转义并内嵌 `@media print` 样式；打印通过隐藏 iframe 触发；PNG 长图固定 `1080px` 宽度并设 `10800px` 高度上限，超长时绘制明确截断提示而非空白图；在无打印或 Canvas 能力环境中诚实返回 `{ ok: false }` 并提示失败原因，补充单测覆盖。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。

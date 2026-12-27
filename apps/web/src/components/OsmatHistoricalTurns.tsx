@@ -242,6 +242,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
               onBranchEntry={onBranchEntry}
               onRestoreEntry={onRestoreEntry}
               onRetryEntry={text.trim() ? onUserRetryEntry : undefined}
+              exportSource="local"
             />
           ) : null}
         </div>
@@ -372,6 +373,8 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
                 retryModels={models}
                 onRetryWithModel={onAssistantRegenerateWithModel}
                 onRetry={!onAssistantRegenerateEntry && isLatestAssistant ? onRetryLastTurn : undefined}
+                exportSource="local"
+                thinking={entry.thinking}
               />
             ) : siblingBranches.has(entry.id) ? (
               <MessageActionRow
@@ -386,6 +389,8 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
                 retryDisabled={isAnySessionStreaming}
                 branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
                 onSwitchBranch={onSwitchBranch}
+                exportSource="local"
+                thinking={entry.thinking}
               />
             ) : null}
             {durationMs !== undefined && showActions ? <TurnDuration durationMs={durationMs} isEn={locale === 'en'} /> : null}
