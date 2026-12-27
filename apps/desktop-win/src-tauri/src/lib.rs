@@ -159,16 +159,15 @@ pub(crate) fn open_or_focus_main_window_with_seq(
     let attempt_seq = OPEN_ATTEMPT_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = init_theme_preference();
     if let Some(win) = app.get_webview_window("main") {
-        let eval_allowed = window_lifecycle::can_eval_live_toast();
         if let ExistingWindowAction::RevealNow {
             generation,
             activate_focus: focus,
         } = window_lifecycle::on_open_or_focus_existing(activate_focus)
         {
             let _ = uncloak_and_reveal_main(app, generation, focus);
-        }
-        if let Some(script) = eval_script.filter(|_| eval_allowed) {
-            let _ = win.eval(&script);
+            if let Some(script) = eval_script {
+                let _ = win.eval(&script);
+            }
         }
         return (attempt_seq, Ok(true));
     }

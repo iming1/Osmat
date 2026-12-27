@@ -300,6 +300,7 @@
 - 修复代码块切换"预览/代码"时未暂停贴底跟随导致预览被流式输出顶出视口，以及消息内异步展开 Mermaid 图表导致阅读行下移的问题：为预览按钮标记 `data-code-preview-toggle` 并纳入点击暂停选择器（保留自动换行按钮的实时跟随），同时在 `useOsmatChatViewportStage` 与滚动持久化中增加消息内子块锚点（`blockIndex`）以在原生与远端时间线补偿块级高度增长。
 - 为 `UnifiedDiffViewer` 新增响应式单栏/双栏（Unified / Split）差异切换与行内引用评论浮层（`diffSplitLayout.ts`、`SplitDiffTable.tsx`、`DiffLineCommentPopover.tsx`、`diff-viewer-split.css`）：桌面宽屏（视口 `>= 768px` 且容器 `>= 640px`）支持双栏并排对比，窄屏自动回退单栏并保留桌面偏好；点击任意变更或上下文行可在行内锚定浮层填写批注并按 `<filePath>:L<lineNumber>` 结构化引用至输入框，统一覆盖 Osmat 原生与 AgentHub 远端全部 5 处差异视图（右侧 Review、工具卡片、活动汇总与检查点弹窗）。
 - 修复 `WorktreeSlotManager.createSlot` 并发创建工作树竞态与建后失败泄漏孤儿目录/分支的问题：抽离 `apps/server/src/worktree-create-helpers.ts`，将工作树创建、端口偏移分配、落库与租约获取按仓库经 `runQueuedPerRepo` 串行化，改为仅在 `git worktree add` 报陈旧/已注册元数据错误时执行 `git worktree prune` 并重试一次，且在后续配置、落库或领租抛错时自动删除已写入槽位记录并最佳努力回滚目录与 `osmat/slot/*` 分支（不掩盖原始错误，保持 `onRegisterSlotWorkspace` 最佳努力语义不变），补充并发与失败注入回归测试。
+- 修复 Windows 桌面端关闭到托盘释放挂起期间点击系统通知时，已有窗口被取消释放并重新显示但通知跳转脚本被跳过的问题：`open_or_focus_main_window_with_seq` 改为先执行 `window_lifecycle::on_open_or_focus_existing` 清除 `pending_release_generation`，并仅在其返回 `ExistingWindowAction::RevealNow` 时立即执行 `win.eval(&script)` 消费待跳转目标（`Cloaked` 窗口仍返回 `MergedIntoPendingReveal` 交由首次挂载消费），补充 `WindowRevealMachine` 状态转移单测。
 
 ## [2.11.7] - 2026-12-26
 
