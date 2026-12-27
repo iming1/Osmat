@@ -114,14 +114,14 @@ describe('discoverLocalMcpConfigs', () => {
       },
     });
 
-    // Cursor has an identical fingerprint to Claude Desktop's filesystem (should deduplicate)
+    // Cursor has an identical fingerprint to Claude Desktop's filesystem (different env key order, should deduplicate)
     // plus an HTTP server with secret Authorization header
     writeJson(join(home, '.cursor', 'mcp.json'), {
       mcpServers: {
         'fs-dup': {
           command: 'npx',
           args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'],
-          env: { FS_TOKEN: 'different-value-same-cmd' },
+          env: { MODE: 'ro', FS_TOKEN: 'super-secret-fs-value' },
         },
         docs: {
           url: 'https://mcp.example.com/v1',
@@ -479,6 +479,137 @@ describe('discoverLocalMcpConfigs', () => {
       const withWsByName = new Map(withWs.candidates.map((c) => [c.name, c]));
       expect(withWsByName.get('global_only')?.conflict).toEqual({ global: true, workspace: false });
       expect(withWsByName.get('ws_only')?.conflict).toEqual({ global: false, workspace: true });
+    } finally {
+      if (prevEnvMcp !== undefined) process.env.OSMAT_MCP_CONFIG = prevEnvMcp;
+    }
+  });
+
+  it('keeps multi-tenant stdio/http profiles and disabled variants distinct while deduplicating case-insensitive headers and masking secrets', () => {
+    const home = makeTempDir('osmat-mt-home-');
+    const osmatHome = makeTempDir('osmat-mt-osmat-');
+    const env = { XDG_CONFIG_HOME: join(home, '.config') };
+
+    writeJson(join(home, '.config', 'Claude', 'claude_desktop_config.json'), {
+      mcpServers: {
+        'github-personal': { command: 'npx', args: ['-y', '@mcp/github'], env: { GITHUB_TOKEN: 'ghp_personal_secret' } },
+        'github-work': { command: 'npx', args: ['-y', '@mcp/github'], env: { GITHUB_TOKEN: 'ghp_work_secret' } },
+        'github-work-off': { command: 'npx', args: ['-y', '@mcp/github'], env: { GITHUB_TOKEN: 'ghp_work_secret' }, disabled: true },
+        'tenant-a': { url: 'https://mcp.example.com/api', headers: { Authorization: 'Bearer secret-tenant-a', 'X-Tenant': 'a' } },
+        'tenant-b': { url: 'https://mcp.example.com/api', headers: { Authorization: 'Bearer secret-tenant-b', 'X-Tenant': 'b' } },
+        'tenant-a-off': { url: 'https://mcp.example.com/api', headers: { Authorization: 'Bearer secret-tenant-a', 'X-Tenant': 'a' }, disabled: true },
+      },
+    });
+    // Cursor duplicates tenant-a with different header key casing and order -> should deduplicate
+    writeJson(join(home, '.cursor', 'mcp.json'), {
+      mcpServers: {
+        'tenant-a-dup': { url: 'https://mcp.example.com/api', headers: { 'x-tenant': 'a', authorization: 'Bearer secret-tenant-a' } },
+      },
+    });
+
+    const prevEnvMcp = process.env.OSMAT_MCP_CONFIG;
+    delete process.env.OSMAT_MCP_CONFIG;
+    try {
+      const result = discoverLocalMcpConfigs({ homeDir: home, env, platform: 'linux', osmatHomeDir: osmatHome });
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain('ghp_personal_secret');
+      expect(serialized).not.toContain('ghp_work_secret');
+      expect(serialized).not.toContain('secret-tenant-a');
+      expect(serialized).not.toContain('secret-tenant-b');
+
+      const names = result.candidates.map((c) => c.name);
+      expect(names).toEqual(['github-personal', 'github-work', 'github-work-off', 'tenant-a', 'tenant-b', 'tenant-a-off']);
+      expect(result.candidates.find((c) => c.name === 'github-work-off')?.disabled).toBe(true);
+      expect(result.candidates.find((c) => c.name === 'tenant-a-off')?.disabled).toBe(true);
+    } finally {
+      if (prevEnvMcp !== undefined) process.env.OSMAT_MCP_CONFIG = prevEnvMcp;
+    }
+  });
+
+  it('parses Codex multi-line arrays and inline tables, round-trips secrets on import, and flags malformed MCP fields', async () => {
+    const home = makeTempDir('osmat-codex-toml-home-');
+    const osmatHome = makeTempDir('osmat-codex-toml-osmat-');
+    const env = { XDG_CONFIG_HOME: join(home, '.config') };
+    const codexDir = join(home, '.codex');
+    mkdirSync(codexDir, { recursive: true });
+
+    writeFileSync(
+      join(codexDir, 'config.toml'),
+      [
+        '[other]',
+        'ignored = { a = 1 }',
+        '[mcp_servers.codex_cli]',
+        'command = "npx"',
+        'args = [ # multi-line args',
+        '  "-y", # auto-yes',
+        '  "@example/codex-cli",',
+        ']',
+        'env = { API_KEY = "k=1,2#3", "ALT_TOKEN" = \'lit=a,b#c\' } # inline comment',
+        '[mcp_servers.codex_api]',
+        'url = "https://codex-inline.example.com/mcp"',
+        'http_headers = { Authorization = "Bearer tok=x,y#z", "X-Org" = "osmat" }',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const prevEnvMcp = process.env.OSMAT_MCP_CONFIG;
+    delete process.env.OSMAT_MCP_CONFIG;
+    try {
+      const disc = discoverLocalMcpConfigs({ homeDir: home, env, platform: 'linux', osmatHomeDir: osmatHome });
+      const serialized = JSON.stringify(disc);
+      expect(serialized).not.toContain('k=1,2#3');
+      expect(serialized).not.toContain('lit=a,b#c');
+      expect(serialized).not.toContain('tok=x,y#z');
+
+      const cli = disc.candidates.find((c) => c.sourceId === 'codex' && c.name === 'codex_cli');
+      const api = disc.candidates.find((c) => c.sourceId === 'codex' && c.name === 'codex_api');
+      expect(cli?.args).toEqual(['-y', '@example/codex-cli']);
+      expect(cli?.envKeys).toEqual(['ALT_TOKEN', 'API_KEY']);
+      expect(api?.headerKeys).toEqual(['Authorization', 'X-Org']);
+
+      const imp = await importDiscoveredLocalMcpServers(
+        {
+          scope: 'global',
+          selections: [
+            { sourceId: 'codex', serverName: 'codex_cli' },
+            { sourceId: 'codex', serverName: 'codex_api' },
+          ],
+        },
+        { homeDir: home, env, platform: 'linux', osmatHomeDir: osmatHome },
+      );
+      expect(imp.ok).toBe(true);
+      const saved = JSON.parse(readFileSync(join(osmatHome, 'mcp.json'), 'utf8')) as {
+        mcpServers: Record<string, Record<string, unknown>>;
+      };
+      expect(saved.mcpServers.codex_cli).toEqual({
+        command: 'npx',
+        args: ['-y', '@example/codex-cli'],
+        env: { API_KEY: 'k=1,2#3', ALT_TOKEN: 'lit=a,b#c' },
+      });
+      expect(saved.mcpServers.codex_api).toEqual({
+        url: 'https://codex-inline.example.com/mcp',
+        headers: { Authorization: 'Bearer tok=x,y#z', 'X-Org': 'osmat' },
+      });
+
+      // Unclosed multi-line array must flag skippedMalformed: true
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        ['[mcp_servers.broken_arr]', 'command = "npx"', 'args = [', '  "-y",', ''].join('\n'),
+        'utf8',
+      );
+      const badArr = discoverLocalMcpConfigs({ homeDir: home, env, platform: 'linux', osmatHomeDir: osmatHome });
+      expect(badArr.sources.find((s) => s.sourceId === 'codex')?.skippedMalformed).toBe(true);
+      expect(badArr.candidates.filter((c) => c.sourceId === 'codex')).toEqual([]);
+
+      // Malformed inline table must flag skippedMalformed: true
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        ['[mcp_servers.broken_tbl]', 'command = "npx"', 'env = { API_KEY = broken }', ''].join('\n'),
+        'utf8',
+      );
+      const badTbl = discoverLocalMcpConfigs({ homeDir: home, env, platform: 'linux', osmatHomeDir: osmatHome });
+      expect(badTbl.sources.find((s) => s.sourceId === 'codex')?.skippedMalformed).toBe(true);
+      expect(badTbl.candidates.filter((c) => c.sourceId === 'codex')).toEqual([]);
     } finally {
       if (prevEnvMcp !== undefined) process.env.OSMAT_MCP_CONFIG = prevEnvMcp;
     }

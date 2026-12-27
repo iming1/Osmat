@@ -18,12 +18,11 @@ import type {
   WorktreeSlotDiffPayload,
   WorktreeSlotRecord,
 } from '@osmat/protocol';
-import { openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
+import { closeSqliteWithWalTruncate, openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
 import { resolveCanonicalRepoIdentity, type RepoArbiter } from './repo-arbiter.js';
 import {
   applySlotProbeUpdates,
   collectConflictIntents,
-  copyWorktreeIncludes,
   ensureSlotsSchema,
   execGit,
   mapWithConcurrency,
@@ -38,6 +37,7 @@ import {
   tryLinkNodeModules,
   verifyWorktreeGitState,
 } from './worktree-git-helpers.js';
+import { copyGitIgnoredWorktreeIncludes, isSlotManagedLocalPath } from './worktree-include-guard.js';
 
 const MAX_DIFF_PATCH_CHARS = 160 * 1024;
 const SLOT_SCAN_CONCURRENCY = 4;
@@ -109,7 +109,7 @@ export class WorktreeSlotManager {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.db.close(); } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db);
   }
 
   private saveSlot(slot: WorktreeSlotRecord): void {
@@ -250,7 +250,7 @@ export class WorktreeSlotManager {
       };
     }
 
-    const copiedIncludes = copyWorktreeIncludes(identity.repoRoot, worktreePath);
+    const copiedIncludes = await copyGitIgnoredWorktreeIncludes(identity.repoRoot, worktreePath);
     const linkedNodeModules = input.linkNodeModules === false ? false : tryLinkNodeModules(identity.repoRoot, worktreePath);
     const nowIso = new Date().toISOString();
     const slot: WorktreeSlotRecord = {
@@ -592,7 +592,7 @@ export class WorktreeSlotManager {
     // 2. Stage & commit dirty changes inside the slot (skipping linked node_modules!)
     const slotPorcelain = await execGit(slot.worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
     if (!slotPorcelain.ok) throw new Error(slotPorcelain.stderr.trim());
-    const include = (file: string) => !(slot.linkedNodeModules && (file === 'node_modules' || file.startsWith('node_modules/')));
+    const include = (file: string) => !isSlotManagedLocalPath(slot, file);
     const dirtyInSlot = parsePorcelainPaths(slotPorcelain.stdout).filter(include);
     if (dirtyInSlot.length > 0) {
       if (opts?.autoCommitSlot === false) {

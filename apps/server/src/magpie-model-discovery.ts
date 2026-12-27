@@ -148,12 +148,17 @@ function resolveConfiguredUpstreamUrl(configuredMagpieUrl?: string): string {
   ).trim();
 }
 
-export function resolveEffectiveUpstreamBase(configuredMagpieUrl?: string): string {
-  return resolveConfiguredUpstreamUrl(configuredMagpieUrl)
+export function normalizeUpstreamBaseUrl(rawUrl?: string): string {
+  return (rawUrl ?? '')
+    .trim()
     .replace(/\/+$/, '')
     .replace(/\/v1beta\/models$/i, '/v1beta')
     .replace(/\/v1(?:\/(?:models|chat\/completions|responses|messages))?$/i, '')
     .replace(/\/+$/, '');
+}
+
+export function resolveEffectiveUpstreamBase(configuredMagpieUrl?: string): string {
+  return normalizeUpstreamBaseUrl(resolveConfiguredUpstreamUrl(configuredMagpieUrl));
 }
 
 export type MagpieDiscoveryOutcome = MagpieDiscoveryResult & {
@@ -287,9 +292,12 @@ export async function discoverMagpieModelsReadOnly(
     timeoutMs?: number;
     extraHeaders?: Record<string, string>;
     omitDefaultPlaceholderKey?: boolean;
+    skipEnvFallback?: boolean;
   },
 ): Promise<MagpieDiscoveryOutcome> {
-  const magpieBase = resolveEffectiveUpstreamBase(configuredMagpieUrl);
+  const magpieBase = cacheOptions?.skipEnvFallback
+    ? (configuredMagpieUrl?.trim() ? resolveEffectiveUpstreamBase(configuredMagpieUrl) : '')
+    : resolveEffectiveUpstreamBase(configuredMagpieUrl);
   if (!magpieBase) {
     return {
       connected: false,
@@ -553,6 +561,8 @@ export async function discoverMagpieModelsReadOnly(
   }
   if (isDefaultFetch && cacheOptions?.useCache === false) {
     const cacheState = getMagpieDiscoveryCacheState(store);
+    cacheState.epoch += 1;
+    cacheState.inFlight.clear();
     const capturedEpoch = cacheState.epoch;
     const capturedGlobalEpoch = globalMagpieDiscoveryEpoch;
     return storeCacheResult(cacheState, await runProbe(), capturedEpoch, capturedGlobalEpoch, true);
