@@ -324,6 +324,7 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
+- 修复 Windows 桌面端关闭到托盘释放挂起期间点击系统通知时，已有窗口被取消释放并重新显示但通知跳转脚本被跳过的问题：`open_or_focus_main_window_with_seq` 改为先执行 `window_lifecycle::on_open_or_focus_existing` 清除 `pending_release_generation`，并仅在其返回 `ExistingWindowAction::RevealNow` 时立即执行 `win.eval(&script)` 消费待跳转目标（`Cloaked` 窗口仍返回 `MergedIntoPendingReveal` 交由首次挂载消费），补充 `WindowRevealMachine` 状态转移单测。
 
 ## [2.11.7] - 2026-12-26
 
