@@ -9,7 +9,6 @@ import { LazyStageSlot } from './components/LazyStageSlot';
 import { OsmatRemoteComposer } from './components/OsmatRemoteComposer';
 import { OsmatRemoteHeader } from './components/OsmatRemoteHeader';
 import { OsmatRemoteSidebar } from './components/OsmatRemoteSidebar';
-import { OsmatRemoteTimeline } from './components/OsmatRemoteTimeline';
 import { OsmatWelcome } from './components/OsmatWelcome';
 import { ProductToastViewport } from './components/ProductToastViewport';
 import { SettingsLoadingShell } from './components/SettingsLoadingShell';
@@ -73,6 +72,7 @@ const CommandPaletteModal = lazy(() => preloadCommandPalette().then((m) => ({ de
 const CheckpointsModal = lazy(() => preloadCommandPalette().then((m) => ({ default: m.CheckpointsModal })));
 const KeyboardShortcutsModal = lazy(() => preloadKeyboardShortcuts().then((m) => ({ default: m.KeyboardShortcutsModal })));
 const OsmatSettingsPage = lazy(() => preloadSettingsPage().then((m) => ({ default: m.OsmatSettingsPage })));
+const OsmatRemoteTimeline = lazy(() => import('./components/OsmatRemoteTimeline').then((m) => ({ default: m.OsmatRemoteTimeline })));
 
 export function resolveEffectiveDesktopZoom(
   hostPlatform: string | undefined,
@@ -595,7 +595,7 @@ export function App() {
                       store={store}
                       dovetPlugin={dovetPlugin}
                       isMobile={isMobile}
-                      onOpenSettings={() => store.setSettingsOpen(true)}
+                      onOpenSettings={() => openSettingsAt('plugins', 'dovet')}
                       onBringToChat={handleBringDovetToChat}
                     />
                   </LazyStageSlot>
@@ -649,7 +649,9 @@ export function App() {
                         }
                       />
                     ) : (
-                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      <LazyStageSlot scope="local-timeline" locale={prefs.locale} fallbackVariant="stage" resetKey={store.activeSession.sessionId}>
+                        <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      </LazyStageSlot>
                     )}
                   </div>
                 </div>

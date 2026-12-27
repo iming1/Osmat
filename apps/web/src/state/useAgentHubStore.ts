@@ -84,7 +84,7 @@ export function useAgentHubStore(params: {
   const authGuardRef = useRef(createAuthPauseGuard());
   const authPaused = useSyncExternalStore(authGuardRef.current.subscribe, authGuardRef.current.isPaused);
   const rateLimitRef = useRef(createRateLimitCooldownTracker());
-  const { initial, endpointKey, draftScope, writeCache } = useAgentHubEndpoint(params, () => {
+  const { initial, endpointKey, draftScope, writeCache, platformTenantScope } = useAgentHubEndpoint(params, () => {
     connectionEpochRef.current += 1;
     helloEpochRef.current += 1;
     snapshotRunner.current.abort();
@@ -93,6 +93,7 @@ export function useAgentHubStore(params: {
     rateLimitRef.current.clear();
   });
   const draftScopeRef = useRef(draftScope); draftScopeRef.current = draftScope;
+  const platformTenantScopeRef = useRef(platformTenantScope); platformTenantScopeRef.current = platformTenantScope;
   const cached = initial.cache;
 
   const [configured, setConfigured] = useState<boolean>(
@@ -344,7 +345,7 @@ export function useAgentHubStore(params: {
       if (needHelloIds.length > 0) {
         void hydrateRunnerHello(needHelloIds, forceHello, pending || offline);
       }
-    }, () => setLoading(false));
+    }, () => setLoading(false), platformTenantScopeRef.current);
   }, [endpointKey, hydrateRunnerHello, resetConnection, writeCache]);
 
   const applyBindings = useCallback((updates: Parameters<typeof applyBindingUpdatesToSessions>[1], observedAtMs?: number) => {

@@ -50,8 +50,9 @@ export {
 } from './notificationsBridge';
 export { triggerOsmatHaptic };
 
+import type { AccentPresetId } from '../utils/accentTokens';
 export type SurfaceMaterialStyle = 'solid' | 'acrylic' | 'liquid';
-export type AccentPresetId = 'osmanthus' | 'forest' | 'teal' | 'blue' | 'violet' | 'amber' | 'rose';
+export type { AccentPresetId };
 export type TextScaleStop = 'small' | 'default' | 'large' | 'largest';
 export type RunningSendMode = 'steer' | 'queue';
 export type BackgroundMode = 'default' | 'none' | 'preset' | 'diy' | 'media';

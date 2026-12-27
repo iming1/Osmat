@@ -12,7 +12,7 @@ import {
   supportsCrossSessionSearch,
   type SessionSearchHit,
 } from '../state/sessionSearchClient';
-import { highlightMatch } from './TimelineToolGroupCard';
+import { highlightMatch } from './highlightText';
 
 const SEARCH_DEBOUNCE_MS = 200;
 const SNIPPET_LEAD_CONTEXT = 36;

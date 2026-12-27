@@ -353,7 +353,7 @@ export function prepareCheckpoint(params: {
   const previousFull = activeEntries.findLast(entry => entry.kind === 'compaction' && !entry.compaction?.foldOnly);
   const history = activeEntries.filter(entry => entry.kind !== 'compaction' && !isManualCompactMetaEntry(entry));
   const firstKeptEntryId = request.foldOnly ? history[0]?.id ?? null
-    : findFirstKeptEntryId(history, request.keepRecentTurns, params.keepRecentTokens);
+    : findFirstKeptEntryId(history, request.keepRecentTurns, params.keepRecentTokens, undefined, protocol);
   const first = branch.find(isCountedUserTurnEntry) ?? branch.find(entry => entry.kind === 'user' && !isManualCompactMetaEntry(entry));
   const primaryGoal = first?.content?.trim() || previous?.compaction?.goal?.trim() || request.goal.trim() || 'Continue the current task';
   const effectiveGoal = request.trigger === 'model-self-checkpoint' && request.goal.trim() ? request.goal.trim() : primaryGoal;
@@ -469,7 +469,7 @@ export function prepareCheckpoint(params: {
   };
 
   const tightestAssistantCutId = () => {
-    const assistantCutId = findAssistantCutEntryId(history, request.keepRecentTurns, params.keepRecentTokens);
+    const assistantCutId = findAssistantCutEntryId(history, request.keepRecentTurns, params.keepRecentTokens, undefined, protocol);
     const initialCutIdx = Math.max(0, history.findIndex(entry => entry.id === firstKeptEntryId));
     const assistantCutIdx = assistantCutId ? history.findIndex(entry => entry.id === assistantCutId) : -1;
     return assistantCutId && assistantCutIdx > initialCutIdx ? assistantCutId : firstKeptEntryId;

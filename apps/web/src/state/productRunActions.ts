@@ -43,7 +43,7 @@ import {
 import {
   findNativeApprovalById, markNativeApprovalFailed, markNativeApprovalSubmitting, nativeApprovalKey,
   removeNativeApprovalById, removeNativeApprovalByRun, removeNativeApprovalBySession,
-  replaceRunPendingApproval, toPendingRuntimeApproval,
+  replaceRunPendingApproval, stampApprovalSnapshotFence, toPendingRuntimeApproval,
   type ApprovalSnapshotTracker, type NativeApprovalMap,
 } from './nativeApprovalStore';
 import {
@@ -157,13 +157,19 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     setPendingApprovals((prev) => replaceRunPendingApproval(prev, approval.runId, approval));
   }, [setPendingApprovals]);
 
+  // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.
+  const fallbackApprovalSnapshotRef = useRef<ApprovalSnapshotTracker>({ issued: 0, settled: new Map() });
+  const approvalSnapshotRef = deps.approvalSnapshotRef ?? fallbackApprovalSnapshotRef;
+  const fallbackSubmittingApprovalIdsRef = useRef<Set<string>>(new Set());
+  const submittingApprovalIdsRef = deps.submittingApprovalIdsRef ?? fallbackSubmittingApprovalIdsRef;
+
   const createStreamEventProcessor = useCallback(
     (ctx: StreamEventProcessorContext) =>
       createRunStreamEventProcessor(
         {
           activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
           deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
-          setCheckpoints, setCompiledPrompt, setPendingApprovals, pushToast, onOpenModelSettings,
+          setCheckpoints, setCompiledPrompt, setPendingApprovals, approvalSnapshotRef, pushToast, onOpenModelSettings,
           resolveModelPrice: (modelId) => models.find((m) => m.id === modelId)?.price,
           onSteerApplied: (sid, runId, ids) => {
             for (const item of queuedBySessionRef.current[sid] ?? []) {
@@ -173,14 +179,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         },
         ctx,
       ),
-    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, models, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
+    [activeSessionIdRef, approvalSnapshotRef, deletedSessionIdsRef, manualAbortedRef, models, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
   );
-
-  // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.
-  const fallbackApprovalSnapshotRef = useRef<ApprovalSnapshotTracker>({ issued: 0, settled: new Map() });
-  const approvalSnapshotRef = deps.approvalSnapshotRef ?? fallbackApprovalSnapshotRef;
-  const fallbackSubmittingApprovalIdsRef = useRef<Set<string>>(new Set());
-  const submittingApprovalIdsRef = deps.submittingApprovalIdsRef ?? fallbackSubmittingApprovalIdsRef;
 
   const promoting = useRef<Promise<boolean> | null>(null);
   const dequeueAndSendNext = useCallback(async (sid: string, paused: boolean, myEpoch: number) => {
@@ -701,8 +701,22 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const settling = activeRunSettledRef.current;
     manualAbortedRef.current = true;
     setLastRunAborted(true);
-    if (cur) clearRunApproval([cur.runId], cur.sessionId);
-    else if (activeSessionIdRef.current) clearSessionApproval(activeSessionIdRef.current);
+    const abortSessionId = cur ? cur.sessionId : activeSessionIdRef.current;
+    const abortRunIds = cur ? [cur.runId] : [];
+    if (abortRunIds.length > 0 || abortSessionId) {
+      const tracker = approvalSnapshotRef.current;
+      const fenceId = stampApprovalSnapshotFence(tracker, { sessionId: abortSessionId });
+      setPendingApprovals((prev) => {
+        const matchedKeys = Object.entries(prev)
+          .filter(([key, item]) =>
+            (abortRunIds.length > 0 && abortRunIds.includes(item.runId)) ||
+            (Boolean(abortSessionId) && (key === abortSessionId || item.sessionId === abortSessionId)),
+          )
+          .map(([key]) => key);
+        if (matchedKeys.length > 0) stampApprovalSnapshotFence(tracker, { keys: matchedKeys }, fenceId);
+        return removeNativeApprovalByRun(prev, abortRunIds, abortSessionId);
+      });
+    }
     runAbortRef.current?.abort();
     if (cur) {
       const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
@@ -711,7 +725,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       pushToast(confirmed ? m.toastGenerationStopped : m.toastGenerationStopUnconfirmed);
     }
     await settling;
-  }, [activeRunSettledRef, activeSessionIdRef, clearRunApproval, clearSessionApproval, connectionMode, manualAbortedRef, pushToast, runAbortRef, setLastRunAborted, streamingRunRef]);
+  }, [activeRunSettledRef, activeSessionIdRef, approvalSnapshotRef, connectionMode, manualAbortedRef, pushToast, runAbortRef, setLastRunAborted, setPendingApprovals, streamingRunRef]);
 
   const resolvePendingApproval = useCallback(async (approved: boolean, allowInSession = false, targetApprovalId?: string) => {
     const cur = findNativeApprovalById(pendingApprovals, targetApprovalId, pendingApproval);
@@ -732,7 +746,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       if (!gatewayScope.isCurrent()) return;
       const sessionDeleted = Boolean(cur.sessionId && deletedSessionIdsRef.current.has(cur.sessionId));
       const clear = sessionDeleted || res.ok || res.status === 404 || res.status === 409;
-      if (clear) approvalSnapshotRef.current.settled.set(key, ++approvalSnapshotRef.current.issued);
+      if (clear) stampApprovalSnapshotFence(approvalSnapshotRef.current, { keys: [key] });
       setPendingApprovals((prev) => (clear ? removeNativeApprovalById(prev, key) : markNativeApprovalFailed(prev, key)));
     } finally {
       if (gatewayScope.isCurrent()) submittingApprovalIdsRef.current.delete(key);
