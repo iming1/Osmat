@@ -16,8 +16,12 @@ internal object PhoneWireUrlAndRedaction {
         Regex("""(https?://|wss?://)[^@\s/]+@""", RegexOption.IGNORE_CASE)
     private val AUTH_SCHEME_TOKEN_REGEX =
         Regex("""\b((?:Bearer|Basic)[ \t]+)[^\s'",;)}\]]+""", RegexOption.IGNORE_CASE)
+    private val COOKIE_HEADER_REGEX = Regex(
+        """(\b(?:Set-Cookie|Cookie)["']?\s*[:=][ \t]*)(?:[A-Za-z0-9!#$%&'*+\-.^_`|~]+=(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;'"}\]&|]*)|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;'"}\]&|]+)(?:(?:[ \t]*;[ \t]*)+[A-Za-z0-9!#$%&'*+\-.^_`|~]+=(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;'"}\]&|]*))*""",
+        RegexOption.IGNORE_CASE,
+    )
     private val SENSITIVE_HEADER_KV_REGEX = Regex(
-        """(\b(?:Proxy-Authorization|Authorization|Set-Cookie|Cookie|x-api-key|x-goog-api-key|api-key|CF-Access-Client-Secret|[A-Za-z0-9_-]*(?:secret|token|key|auth|password)[A-Za-z0-9_-]*)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)[ \t]+)?)[^\s,;'"}\]&]+""",
+        """(\b(?:Proxy-Authorization|Authorization|x-api-key|x-goog-api-key|api-key|CF-Access-Client-Secret|[A-Za-z0-9_-]*(?:secret|token|key|auth|password)[A-Za-z0-9_-]*)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic)[ \t]+)?)[^\s,;'"}\]&]+""",
         RegexOption.IGNORE_CASE,
     )
     private val AUTH_SCHEME_VALUE_REGEX = Regex("""^(?:Bearer|Basic)\s+(.+)$""", RegexOption.IGNORE_CASE)
@@ -85,16 +89,73 @@ internal object PhoneWireUrlAndRedaction {
         return SENSITIVE_HEADER_SUBSTRINGS.any { lower.contains(it) }
     }
 
+    private fun redactLiteralSecret(text: String, value: String): String =
+        if (value.length >= 6) text.replace(value, "***") else text
+
     private fun redactSecretValue(text: String, rawValue: String?): String {
         val trimmed = rawValue?.trim().orEmpty()
         if (trimmed.isEmpty()) return text
-        var result = text
-        if (trimmed.length >= 6) {
-            result = result.replace(trimmed, "***")
-        }
         val schemeToken = AUTH_SCHEME_VALUE_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (schemeToken.length >= 6) {
-            result = result.replace(schemeToken, "***")
+            return text.replace(schemeToken, "***")
+        }
+        return redactLiteralSecret(text, trimmed)
+    }
+
+    private fun splitCookieItems(raw: String): List<String> {
+        val items = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var escaped = false
+        for (ch in raw) {
+            if (escaped) {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && quote != null) {
+                current.append(ch)
+                escaped = true
+                continue
+            }
+            if (quote != null) {
+                current.append(ch)
+                if (ch == quote) quote = null
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch
+                current.append(ch)
+            } else if (ch == ';') {
+                val item = current.toString().trim()
+                if (item.isNotEmpty()) items += item
+                current.clear()
+            } else {
+                current.append(ch)
+            }
+        }
+        val tail = current.toString().trim()
+        if (tail.isNotEmpty()) items += tail
+        return items
+    }
+
+    private fun redactCookieHeaderValue(text: String, rawValue: String?, isSetCookie: Boolean): String {
+        val trimmed = rawValue?.trim().orEmpty()
+        if (trimmed.isEmpty()) return text
+        var result = redactLiteralSecret(text, trimmed)
+        val items = splitCookieItems(trimmed)
+        val itemsToRedact = if (isSetCookie) items.take(1) else items
+        for (item in itemsToRedact) {
+            result = redactLiteralSecret(result, item)
+            val eqIdx = item.indexOf('=')
+            if (eqIdx > 0) {
+                val value = item.substring(eqIdx + 1).trim()
+                result = redactLiteralSecret(result, value)
+                if (
+                    value.length >= 2 &&
+                    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith('\'') && value.endsWith('\'')))
+                ) {
+                    result = redactLiteralSecret(result, value.substring(1, value.length - 1).trim())
+                }
+            }
         }
         return result
     }
@@ -104,17 +165,21 @@ internal object PhoneWireUrlAndRedaction {
         secretToRedact: String?,
         extraHeaders: Map<String, String> = emptyMap(),
     ): String {
-        var redacted = rawMessage
-            .replace(URL_QUERY_SECRET_REGEX, "$1***")
-            .replace(URL_USERINFO_SECRET_REGEX, "$1***@")
-            .replace(AUTH_SCHEME_TOKEN_REGEX, "$1***")
-            .replace(SENSITIVE_HEADER_KV_REGEX, "$1***")
-        redacted = redactSecretValue(redacted, secretToRedact)
+        var redacted = redactSecretValue(rawMessage, secretToRedact)
         for ((k, v) in extraHeaders) {
-            if (isSensitiveHeaderName(k)) {
-                redacted = redactSecretValue(redacted, v)
+            val lower = k.trim().lowercase()
+            if (!isSensitiveHeaderName(lower)) continue
+            redacted = when (lower) {
+                "cookie" -> redactCookieHeaderValue(redacted, v, isSetCookie = false)
+                "set-cookie" -> redactCookieHeaderValue(redacted, v, isSetCookie = true)
+                else -> redactSecretValue(redacted, v)
             }
         }
         return redacted
+            .replace(URL_QUERY_SECRET_REGEX, "$1***")
+            .replace(URL_USERINFO_SECRET_REGEX, "$1***@")
+            .replace(AUTH_SCHEME_TOKEN_REGEX, "$1***")
+            .replace(COOKIE_HEADER_REGEX, "$1***")
+            .replace(SENSITIVE_HEADER_KV_REGEX, "$1***")
     }
 }

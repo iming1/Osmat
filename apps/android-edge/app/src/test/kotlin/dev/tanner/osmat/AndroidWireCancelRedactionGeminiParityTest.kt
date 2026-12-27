@@ -519,4 +519,61 @@ class AndroidWireCancelRedactionGeminiParityTest {
         assertTrue("Short sensitive header (< 6 chars) must not corrupt ordinary error text", redacted.contains("port=12345"))
         assertTrue("Non-sensitive header value must remain intact", redacted.contains("req-visible-123456"))
     }
+
+    @Test
+    fun redactErrorText_masksSingleMultiAndQuotedCookiesWhilePreservingDiagnostics() {
+        val wire = PhoneDirectWireClient()
+
+        // 1, 2, and 3 semicolon-separated items configured in extraHeaders and echoed in error text
+        val singleCookie = "sid=syn_cookie_one_111"
+        val twoCookies = "sid=syn_cookie_one_111; csrf=syn_cookie_two_222"
+        val threeCookies = "sid=syn_cookie_one_111; csrf=syn_cookie_two_222; pref=syn_cookie_three_333"
+        val allSyntheticTokens = listOf("syn_cookie_one_111", "syn_cookie_two_222", "syn_cookie_three_333")
+
+        for ((idx, cookieValue) in listOf(singleCookie, twoCookies, threeCookies).withIndex()) {
+            val raw = "HTTP 401 Unauthorized | Cookie: $cookieValue | upstream rejected request #${idx + 1}"
+            val redacted = wire.redactErrorText(
+                rawMessage = raw,
+                secretToRedact = null,
+                extraHeaders = mapOf("Cookie" to cookieValue),
+            )
+            for (token in allSyntheticTokens) {
+                assertFalse("Cookie token '$token' leaked for count=${idx + 1}: $redacted", redacted.contains(token))
+            }
+            assertTrue("Diagnostic prefix must remain intact: $redacted", redacted.contains("HTTP 401 Unauthorized"))
+            assertTrue("Diagnostic suffix must remain intact: $redacted", redacted.contains("upstream rejected request #${idx + 1}"))
+        }
+
+        // Quoted cookie items (including spaces and semicolons inside quotes) both with and without extraHeaders
+        val quotedCookie = """sid="syn_quoted_alpha_1"; csrf="syn quoted beta;2"; theme='syn_quoted_gamma_3'"""
+        val quotedRaw = "SSE failed (status=403): Cookie: $quotedCookie | request_id=diag-9988"
+        for (headers in listOf(mapOf("Cookie" to quotedCookie), emptyMap())) {
+            val redacted = wire.redactErrorText(quotedRaw, secretToRedact = null, extraHeaders = headers)
+            for (token in listOf("syn_quoted_alpha_1", "syn quoted beta;2", "syn_quoted_gamma_3")) {
+                assertFalse("Quoted cookie token '$token' leaked (headers=${headers.isNotEmpty()}): $redacted", redacted.contains(token))
+            }
+            assertTrue("Diagnostic prefix must remain intact: $redacted", redacted.contains("SSE failed (status=403):"))
+            assertTrue("Diagnostic suffix must remain intact: $redacted", redacted.contains("request_id=diag-9988"))
+        }
+
+        // Multi-item echoed Cookie header without extraHeaders, JSON-quoted Cookie header, and partial cookie echo
+        val echoedMulti = wire.redactErrorText(
+            rawMessage = """{"error":"session expired","Cookie":"a=syn_json_111; b=\"syn_json_222\"; c=syn_json_333","code":"AUTH_401"}""",
+            secretToRedact = null,
+        )
+        for (token in listOf("syn_json_111", "syn_json_222", "syn_json_333")) {
+            assertFalse("JSON Cookie token '$token' leaked: $echoedMulti", echoedMulti.contains(token))
+        }
+        assertTrue(echoedMulti.contains("\"error\":\"session expired\""))
+        assertTrue(echoedMulti.contains("\"code\":\"AUTH_401\""))
+
+        val partialEcho = wire.redactErrorText(
+            rawMessage = "Upstream rejected csrf=syn_cookie_two_222 and syn_cookie_three_333; retry later",
+            secretToRedact = null,
+            extraHeaders = mapOf("Cookie" to threeCookies),
+        )
+        assertFalse(partialEcho.contains("syn_cookie_two_222"))
+        assertFalse(partialEcho.contains("syn_cookie_three_333"))
+        assertTrue(partialEcho.contains("retry later"))
+    }
 }
