@@ -464,4 +464,39 @@ describe('ProductRunRegistry controller-identity guards and immutable replay', (
       productStore.close();
     }
   });
+
+  it('falls back to FIFO eviction when no delta exists within the eviction prefix', () => {
+    const registry = new ProductRunRegistry();
+    const ctrl = registry.registerRun('run_bounded_prefix', 'sess_bounded');
+
+    for (let i = 1; i <= 900; i += 1) {
+      registry.pushRunEvent(
+        ctrl.runId,
+        { type: 'turn_start', sessionId: 'sess_bounded', turn: i, maxTurns: 2000 },
+        ctrl,
+      );
+    }
+    for (let i = 0; i < 125; i += 1) {
+      registry.pushRunEvent(
+        ctrl.runId,
+        { type: 'text_delta', sessionId: 'sess_bounded', turn: 900, delta: `tail-${i}` },
+        ctrl,
+      );
+    }
+
+    expect(ctrl.maxEvictedSeq).toBe(1);
+    expect(ctrl.events.filter((item) => item.seq < ctrl.maxEvictedSeq)).toHaveLength(0);
+    expect(ctrl.events.filter((item) => item.seq > ctrl.maxEvictedSeq)).toHaveLength(1024);
+
+    const sub = registry.subscribeRun(ctrl.runId, 800, () => {});
+    try {
+      expect(sub.found).toBe(true);
+      expect(sub.replayGap).toBe(false);
+      expect(sub.oldestRetainedSeq).toBe(2);
+      expect(sub.latestSeq).toBe(1025);
+      expect(sub.replay).toHaveLength(225);
+    } finally {
+      sub.unsubscribe();
+    }
+  });
 });
