@@ -87,7 +87,11 @@ vi.mock('react', async () => {
   };
 });
 
-import type { TimelineFindBarProps } from '../src/components/TimelineFindBar';
+import {
+  TimelineFindBar,
+  useTimelineFindController,
+  type TimelineFindBarProps,
+} from '../src/components/TimelineFindBar';
 import {
   EMPTY_TIMELINE_FIND_STATE,
   TimelineFindController,
@@ -224,6 +228,7 @@ describe('shared TimelineFindController hook and match accumulator parity', () =
   afterEach(() => {
     activeHarness = null;
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -526,5 +531,213 @@ describe('shared TimelineFindController hook and match accumulator parity', () =
     expect(onQueryChange).toHaveBeenCalledWith('');
     expect(onOpenChange).toHaveBeenCalledWith(false);
     unmountHarness(remoteHarness);
+  });
+
+  it('preserves fallbackFocusRef focus handoff, IME Escape/Enter guards, and preventScroll reading anchor across native and remote tracks', () => {
+    const nativeLandmarkFocusCalls: Array<FocusOptions | undefined> = [];
+    const nativeLandmark = {
+      isConnected: true,
+      querySelector: () => null,
+      focus: (opts?: FocusOptions) => nativeLandmarkFocusCalls.push(opts),
+    } as unknown as HTMLDivElement;
+    const remoteLandmarkFocusCalls: Array<FocusOptions | undefined> = [];
+    const remoteLandmark = {
+      isConnected: true,
+      querySelector: () => null,
+      focus: (opts?: FocusOptions) => remoteLandmarkFocusCalls.push(opts),
+    } as unknown as HTMLDivElement;
+
+    const disconnectedTrigger = {
+      isConnected: false,
+      focus: vi.fn(),
+    };
+    const mockDoc = {
+      body: { tagName: 'BODY' },
+      documentElement: { tagName: 'HTML', style: { zoom: '' } },
+      activeElement: disconnectedTrigger as unknown,
+    };
+    vi.stubGlobal('document', mockDoc);
+    vi.stubGlobal('window', {
+      innerWidth: 1440,
+      innerHeight: 900,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const nativeTimelineRef = { current: nativeLandmark };
+    const nativeClose = vi.fn();
+    const nativeHarness = createHarness();
+    const nativeBarEl = runRender(nativeHarness, () =>
+      renderNativeController({
+        visibleBlocks: makeNativeBlocks(),
+        showReasoning: true,
+        storeFindQuery: 'alpha',
+        sessionId: 'sess-focus',
+        locale: 'en',
+        findLabel: 'Find',
+        clearLabel: 'Clear',
+        closeLabel: 'Close',
+        timelineRef: nativeTimelineRef,
+        hiddenEarlierCount: 0,
+        getScrollContainer: () => null,
+        jumpToMessage: () => false,
+        keepAnchorPosition: () => {},
+        notifyStreamingFrame: () => {},
+        onExpandHistoryForMatch: () => {},
+        onFindStateChange: () => {},
+        onClose: nativeClose,
+      }),
+    );
+    expect(nativeBarEl.props.fallbackFocusRef).toBe(nativeTimelineRef);
+
+    // Render TimelineFindBar with native controller props and verify IME guard + Escape focus handoff.
+    const renderFindBar = (
+      TimelineFindBar as unknown as { type: (props: TimelineFindBarProps) => ReactElement }
+    ).type;
+    const barHarness = createHarness();
+    const renderedBar = runRender(barHarness, () => renderFindBar(nativeBarEl.props));
+    const slotProps = renderedBar.props as { children: ReactElement };
+    const containerProps = slotProps.children.props as {
+      onKeyDown: (e: Record<string, unknown>) => void;
+      children: Array<ReactElement | null>;
+    };
+    const inputProps = (containerProps.children[0] as ReactElement).props as {
+      onKeyDown: (e: Record<string, unknown>) => void;
+    };
+
+    const imeEnter = { key: 'Enter', isComposing: true, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    inputProps.onKeyDown(imeEnter);
+    expect(imeEnter.preventDefault).not.toHaveBeenCalled();
+
+    const imeEsc = { key: 'Escape', keyCode: 229, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    containerProps.onKeyDown(imeEsc);
+    expect(nativeClose).not.toHaveBeenCalled();
+    expect(nativeLandmarkFocusCalls).toHaveLength(0);
+
+    const realEsc = { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    containerProps.onKeyDown(realEsc);
+    expect(realEsc.preventDefault).toHaveBeenCalledTimes(1);
+    expect(realEsc.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(nativeClose).toHaveBeenCalledTimes(1);
+    expect(disconnectedTrigger.focus).not.toHaveBeenCalled();
+    expect(nativeLandmarkFocusCalls).toEqual([{ preventScroll: true }]);
+    unmountHarness(barHarness);
+    unmountHarness(nativeHarness);
+
+    // Remote track wires stageInnerRef as fallbackFocusRef with identical preventScroll restoration.
+    const stageInnerRef = { current: remoteLandmark };
+    const onOpenChange = vi.fn();
+    const remoteHarness = createHarness();
+    const remote = runRender(remoteHarness, () =>
+      useRemoteTimelineFind({
+        turns: makeRemoteTurns(),
+        findInChatOpen: true,
+        findInChatQuery: 'alpha',
+        showReasoning: true,
+        showToolActivity: true,
+        locale: 'en',
+        findLabel: 'Find',
+        clearLabel: 'Clear',
+        closeLabel: 'Close',
+        sessionScopeKey: 'remote-focus',
+        hiddenEarlierCount: 0,
+        stageInnerRef,
+        getScrollHost: () => null,
+        viewportStage: {
+          jumpToMessage: () => false,
+          keepAnchorPosition: () => {},
+          keepHistoryPosition: () => {},
+          notifyStreamingFrame: () => {},
+        },
+        setWindowLimit: () => {},
+        onFindInChatOpenChange: onOpenChange,
+      }),
+    );
+    expect(remote.findBarProps.fallbackFocusRef).toBe(stageInnerRef);
+
+    const remoteBarHarness = createHarness();
+    const remoteBar = runRender(remoteBarHarness, () => renderFindBar(remote.findBarProps));
+    const remoteContainer = (remoteBar.props as { children: ReactElement }).children.props as {
+      onKeyDown: (e: Record<string, unknown>) => void;
+    };
+    const remoteEsc = { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    remoteContainer.onKeyDown(remoteEsc);
+    expect(remoteEsc.preventDefault).toHaveBeenCalledTimes(1);
+    expect(remoteEsc.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(remoteLandmarkFocusCalls).toEqual([{ preventScroll: true }]);
+    unmountHarness(remoteBarHarness);
+    unmountHarness(remoteHarness);
+  });
+
+  it('invokes unified onCleanupCache on close, isOpen false, scope switch, and unmount without firing during typing or stepping', () => {
+    vi.useFakeTimers();
+    const blocks = makeNativeBlocks();
+    const onCleanupCache = vi.fn();
+    const onClose = vi.fn();
+    let isOpen = true;
+    let scopeKey = 'sess-1';
+    const harness = createHarness();
+
+    const renderCtrl = () =>
+      runRender(harness, () =>
+        useTimelineFindController({
+          isOpen,
+          externalQuery: '',
+          scopeKey,
+          locale: 'en',
+          findLabel: 'Find',
+          clearLabel: 'Clear',
+          closeLabel: 'Close',
+          timelineRef: { current: null },
+          hiddenEarlierCount: 0,
+          getScrollContainer: () => null,
+          jumpToMessage: () => false,
+          keepAnchorPosition: () => {},
+          notifyStreamingFrame: () => {},
+          buildIndex: (q) => buildTimelineFindIndex(blocks, q, true),
+          onExpandHistoryForMatch: () => {},
+          onCleanupCache,
+          onClose,
+        }),
+      );
+
+    let ctrl = renderCtrl();
+    expect(onCleanupCache).toHaveBeenCalledTimes(0);
+
+    // Typing, debounce, stepping, and clear must not evict cache prematurely.
+    ctrl.findBarProps.onQueryChange('alpha');
+    ctrl = renderCtrl();
+    vi.advanceTimersByTime(120);
+    ctrl = renderCtrl();
+    ctrl.findBarProps.onStep(1);
+    ctrl = renderCtrl();
+    ctrl.findBarProps.onClear();
+    ctrl = renderCtrl();
+    expect(onCleanupCache).toHaveBeenCalledTimes(0);
+
+    // 1. Scope switch triggers cache cleanup.
+    scopeKey = 'sess-2';
+    ctrl = renderCtrl();
+    expect(onCleanupCache).toHaveBeenCalledTimes(1);
+
+    // 2. External close (isOpen: true -> false) triggers cache cleanup.
+    isOpen = false;
+    ctrl = renderCtrl();
+    expect(onCleanupCache).toHaveBeenCalledTimes(2);
+
+    // Reopen does not trigger cleanup.
+    isOpen = true;
+    ctrl = renderCtrl();
+    expect(onCleanupCache).toHaveBeenCalledTimes(2);
+
+    // 3. Explicit onClose triggers cache cleanup.
+    ctrl.findBarProps.onClose();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCleanupCache).toHaveBeenCalledTimes(3);
+
+    // 4. Unmount triggers cache cleanup.
+    unmountHarness(harness);
+    expect(onCleanupCache).toHaveBeenCalledTimes(4);
   });
 });
