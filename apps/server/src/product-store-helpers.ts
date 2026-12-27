@@ -467,7 +467,7 @@ export class InvalidActiveLeafIdError extends Error {
   readonly activeLeafId: string;
 
   constructor(activeLeafId: string) {
-    super(`Active leaf entry "${activeLeafId}" does not exist in session.`);
+    super(activeLeafId ? `Active leaf entry "${activeLeafId}" does not exist in session.` : 'Active leaf must be a non-empty entry ID or null.');
     this.name = 'InvalidActiveLeafIdError';
     this.activeLeafId = activeLeafId;
   }
@@ -485,31 +485,26 @@ export function assertValidPatchActiveLeafId(
   }
 }
 
-export interface ResolveStreamRunLeafValidationInput {
+export function resolveAndValidateStreamRunLeaf(input: {
   entries: readonly SessionTreeEntry[];
   hasBranchParent: boolean;
   branchParent: string | null;
   truncateBefore: string;
-  hasActiveLeafId: boolean;
   rawActiveLeafId: unknown;
-}
-
-export function resolveAndValidateStreamRunLeaf(
-  input: ResolveStreamRunLeafValidationInput,
-): { explicitActiveLeaf: string | null | undefined } {
+}): string | null | undefined {
   const retained = input.truncateBefore
     ? (truncateSessionTreeEntries(input.entries, { beforeEntryId: input.truncateBefore })?.entries ?? input.entries)
     : input.entries;
-  assertValidPatchActiveLeafId(retained, input.branchParent);
-  const explicitActiveLeaf: string | null | undefined = !input.hasBranchParent && input.hasActiveLeafId
-    ? (input.rawActiveLeafId === null
-      ? null
-      : typeof input.rawActiveLeafId === 'string' && input.rawActiveLeafId.trim()
-        ? input.rawActiveLeafId.trim()
-        : undefined)
-    : undefined;
-  assertValidPatchActiveLeafId(retained, explicitActiveLeaf);
-  return { explicitActiveLeaf };
+  if (input.hasBranchParent) {
+    assertValidPatchActiveLeafId(retained, input.branchParent);
+    return undefined;
+  }
+  const raw = input.rawActiveLeafId;
+  if (raw === undefined || raw === null) return raw;
+  if (typeof raw !== 'string' || !raw.trim()) throw new InvalidActiveLeafIdError('');
+  const leaf = raw.trim();
+  assertValidPatchActiveLeafId(retained, leaf);
+  return leaf;
 }
 
 export function syncBranchTodosToSessionAndMeta(

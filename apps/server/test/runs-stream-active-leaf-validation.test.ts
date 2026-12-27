@@ -104,7 +104,7 @@ describe('POST /v1/runs/stream pre-mutation activeLeafId & truncation validation
     expect(reloadedStore.getSession('sess_should_not_exist')).toBeUndefined();
   });
 
-  it('rejects truncateBeforeEntryId paired with a pruned activeLeafId with HTTP 400 and preserves all 4 SQLite entries after cold-start reload', async () => {
+  it.each(['e4', '   ', 42])('rejects truncated or malformed leaf %j before any SQLite writes', async (activeLeafId) => {
     const { dataDir, hub, url, sessionId, closeHub } = await bootSeededServer();
 
     const res = await fetch(`${url}/v1/runs/stream`, {
@@ -114,7 +114,7 @@ describe('POST /v1/runs/stream pre-mutation activeLeafId & truncation validation
         sessionId,
         prompt: 'Edit turn 2 with stale pruned activeLeafId',
         truncateBeforeEntryId: 'e3',
-        activeLeafId: 'e4',
+        activeLeafId,
       }),
     });
     const payload = (await res.json()) as { ok: boolean; error?: string; message?: string };

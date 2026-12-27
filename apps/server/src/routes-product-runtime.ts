@@ -287,14 +287,13 @@ export async function handleProductRuntimeRoute(
     }
     let explicitActiveLeaf: string | null | undefined;
     try {
-      ({ explicitActiveLeaf } = resolveAndValidateStreamRunLeaf({
+      explicitActiveLeaf = resolveAndValidateStreamRunLeaf({
         entries: session?.entries ?? [],
         hasBranchParent,
         branchParent,
         truncateBefore,
-        hasActiveLeafId: Object.hasOwn(body, 'activeLeafId'),
         rawActiveLeafId: body.activeLeafId,
-      }));
+      });
     } catch (err) {
       if (!(err instanceof InvalidActiveLeafIdError)) throw err;
       sendJson(res, 400, { ok: false, error: err.code, message: err.message });
