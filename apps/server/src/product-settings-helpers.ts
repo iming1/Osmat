@@ -7,10 +7,12 @@ import { createHash } from 'node:crypto';
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS,
   normalizeAutoApproveSettings,
+  normalizeSessionGroups,
   type AutoApproveSettings,
   type ExecutionPlane,
   type HarnessMode,
   type ModelStrengthProfile,
+  type SessionGroup,
 } from '@osmat/protocol';
 import {
   extractValidProfileOrigin,
@@ -48,6 +50,7 @@ export interface ProductSettings {
   fcmEnabled: boolean;
   notificationsEnabled: boolean;
   autoApprove?: AutoApproveSettings;
+  sessionGroups?: SessionGroup[];
 }
 
 export interface PublicProductSettings extends Omit<ProductSettings, 'upstreamApiKey' | 'modelProfiles' | 'agentHubToken' | 'agentHubCookie' | 'agentHubCfClientSecret'> {
@@ -122,6 +125,9 @@ export function normalizeProductSettings(base: ProductSettings, patch: Partial<P
     fcmEnabled: typeof patch.fcmEnabled === 'boolean' ? patch.fcmEnabled : base.fcmEnabled,
     notificationsEnabled: typeof patch.notificationsEnabled === 'boolean' ? patch.notificationsEnabled : base.notificationsEnabled,
     autoApprove: normalizeAutoApproveSettings(patch.autoApprove, normalizeAutoApproveSettings(base.autoApprove)),
+    sessionGroups: patch.sessionGroups !== undefined
+      ? normalizeSessionGroups(patch.sessionGroups)
+      : normalizeSessionGroups(base.sessionGroups),
   };
 }
 
@@ -156,6 +162,7 @@ export function buildDefaultProductSettings(magpieUrl?: string): {
       fcmEnabled: true,
       notificationsEnabled: true,
       autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
+      sessionGroups: [],
     },
   };
 }
@@ -175,6 +182,7 @@ export function toPublicProductSettings(settings: ProductSettings): PublicProduc
   return {
     ...rest,
     autoApprove: normalizeAutoApproveSettings(settings.autoApprove),
+    sessionGroups: normalizeSessionGroups(settings.sessionGroups),
     upstreamBaseUrl: cleanBaseUrl(unified.upstreamBaseUrl),
     defaultModelId: unified.defaultModelId,
     sidebarPages: [...rest.sidebarPages],

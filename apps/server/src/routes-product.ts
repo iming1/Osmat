@@ -399,6 +399,9 @@ export async function handleOsmatProductRoute(
       ...(body.autoApprove && typeof body.autoApprove === 'object' && !Array.isArray(body.autoApprove)
         ? { autoApprove: body.autoApprove as ProductSettings['autoApprove'] }
         : {}),
+      ...(Array.isArray(body.sessionGroups)
+        ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] }
+        : {}),
     };
     productStore.updateSettings(patch);
     const updated = productStore.getSettings();
@@ -568,6 +571,7 @@ export async function handleOsmatProductRoute(
           ...(typeof body.title === 'string' ? { title: body.title } : {}),
           ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
           ...(typeof body.archived === 'boolean' ? { archived: body.archived } : {}),
+          ...(body.groupId === null ? { groupId: null } : typeof body.groupId === 'string' ? { groupId: body.groupId } : {}),
           ...(typeof body.workspaceLabel === 'string' ? { workspaceLabel: body.workspaceLabel } : {}),
           ...(clearWorkspace ? { workspacePath: '', workspaceLabel: '' } : validatedWorkspacePath ? { workspacePath: validatedWorkspacePath } : {}),
           ...(typeof body.agentId === 'string' ? { agentId: body.agentId } : {}),

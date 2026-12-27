@@ -7,7 +7,7 @@ import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset'
 import { readStoredUiPrefs } from './uiPreferences';
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS, hasTodoWriteEntries, isHarnessMode, normalizeAutoApproveSettings,
-  parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries,
+  normalizeSessionGroups, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries,
 } from '@osmat/protocol';
 import type {
   DeclarativeMemoryStore, SessionPromptCache, SkillsRegistry,
@@ -263,6 +263,9 @@ export function normalizeProductSettings(raw: Record<string, unknown> | Partial<
     fcmEnabled: typeof src.fcmEnabled === 'boolean' ? src.fcmEnabled : (typeof saved.fcmEnabled === 'boolean' ? saved.fcmEnabled : true),
     notificationsEnabled: typeof src.notificationsEnabled === 'boolean' ? src.notificationsEnabled : (typeof saved.notificationsEnabled === 'boolean' ? saved.notificationsEnabled : true),
     autoApprove: normalizeAutoApproveSettings(src.autoApprove, normalizeAutoApproveSettings(saved.autoApprove)),
+    sessionGroups: src.sessionGroups !== undefined
+      ? normalizeSessionGroups(src.sessionGroups)
+      : normalizeSessionGroups(saved.sessionGroups),
   };
 }
 

@@ -624,4 +624,3 @@
   font-size: 0.71875rem; color: var(--remote-secondary); font-weight: 400;
 }
 .composer-rules-row-sub > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-

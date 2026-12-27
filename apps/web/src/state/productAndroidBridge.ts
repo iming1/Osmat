@@ -93,6 +93,7 @@ export interface AndroidSessionOverlay {
   title?: string;
   pinned?: boolean;
   archived?: boolean;
+  groupId?: string | null;
   agentId?: string;
   modelId?: string;
   harnessMode?: HarnessMode;
@@ -559,11 +560,15 @@ export function mapAndroidRecordToSession(
   const entryCount = typeof raw.entryCount === 'number' && Number.isFinite(raw.entryCount) ? raw.entryCount : undefined;
   const lastPreview = typeof raw.lastPreview === 'string' ? raw.lastPreview : undefined;
 
+  const rawGroupId = typeof raw.groupId === 'string' && raw.groupId.trim() ? raw.groupId.trim() : undefined;
+  const metaGroupId = typeof meta.groupId === 'string' && meta.groupId.trim() ? meta.groupId.trim() : undefined;
+  const groupId = raw.groupId === null ? undefined : (rawGroupId ?? metaGroupId);
   return {
     sessionId,
     title,
     pinned: typeof raw.pinned === 'boolean' ? raw.pinned : Boolean(meta.pinned),
     archived: typeof raw.archived === 'boolean' ? raw.archived : Boolean(meta.archived),
+    ...(groupId ? { groupId } : {}),
     workspaceLabel: (typeof raw.workspaceLabel === 'string' && raw.workspaceLabel) || (meta.workspaceLabel ?? ''),
     ...(workspacePath ? { workspacePath } : {}),
     ...(agentId ? { agentId } : {}),
@@ -594,6 +599,7 @@ export function syncAndroidSessionOverlay(session: PersistentChatSession): void 
     title: session.title,
     pinned: session.pinned,
     archived: session.archived,
+    ...(session.groupId ? { groupId: session.groupId } : { groupId: null }),
     ...(session.agentId ? { agentId: session.agentId } : {}),
     ...(session.modelId ? { modelId: session.modelId } : {}),
     harnessMode: session.harnessMode,

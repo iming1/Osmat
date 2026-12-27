@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PersistentChatSession } from '@osmat/protocol';
+import type { PersistentChatSession, SessionGroup } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import type { OsmatProductStore } from '../types/product';
 import { isImeComposingEvent, useMenuPopoverKeyboard } from '../utils/useAccessibleOverlay';
 import { IconMoreHorizontal } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
+import { SessionMoveToGroupMenu } from './SidebarGroupSection';
 
 export type LocalSessionStoreActions = Pick<
   OsmatProductStore,
@@ -62,7 +63,19 @@ export function SessionRenameInput({ store, session, onClose }: SessionProps & {
   );
 }
 
-export function LocalSessionActions({ session, store, onRename }: SessionProps & { onRename: () => void }) {
+export function LocalSessionActions({
+  session,
+  store,
+  onRename,
+  groups,
+  onMoveToGroup,
+  onCreateGroup,
+}: SessionProps & {
+  onRename: () => void;
+  groups?: readonly SessionGroup[];
+  onMoveToGroup?: (groupId: string | null) => void;
+  onCreateGroup?: () => void;
+}) {
   const { locale, t } = useI18n();
   const menu = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -124,6 +137,16 @@ export function LocalSessionActions({ session, store, onRename }: SessionProps &
             onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'copy-markdown'); }}>
             {t.copyAsMarkdown}
           </button>
+          {onMoveToGroup ? (
+            <SessionMoveToGroupMenu
+              groups={groups ?? []}
+              currentGroupId={session.groupId}
+              isEn={locale === 'en'}
+              onMoveToGroup={onMoveToGroup}
+              onCreateGroup={onCreateGroup}
+              onAfterSelect={closeAndRestoreFocus}
+            />
+          ) : null}
           <button type="button" role="menuitem" className="session-menu-item"
             onClick={event => { event?.stopPropagation?.(); closeMenu(); void store.archiveSession(id, !session.archived); }}>
             {session.archived ? t.unarchiveChat : t.archiveChat}

@@ -65,11 +65,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   } = useProductLayoutState();
   // Route legacy page switches (`prompts` / `devices`; retired `terminal` -> `overview`) into the Right Context Sidebar
   const setActivePage = useCallback((page: MainPageId) => {
-    if (page === 'chat') {
-      setActivePageState('chat');
-      return;
-    }
     setActivePageState('chat');
+    if (page === 'chat') return;
     setRightSidebarTab(page === 'terminal' ? 'overview' : page);
     setRightSidebarOpen(true);
   }, [setRightSidebarOpen]);
@@ -693,6 +690,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     renameSession, applySessionPatch,
     togglePinSession,
     archiveSession,
+    assignSessionGroup,
     deleteSession,
     branchFromEntry,
     exportSessionMarkdown,
@@ -721,17 +719,17 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     pushToast(m.toastCheckpointRestored(res.checkpoint.filePath));
   }, [pushToast]);
 
-  const updateSettings = useCallback(async (patch: ProductSettingsPatch): Promise<boolean> => {
+  const updateSettings = useCallback(async (patch: ProductSettingsPatch, opts?: { silent?: boolean }): Promise<boolean> => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const outcome = await updateProductSettings(patch, settingsRef.current, scopeGuard.isCurrent);
     if (!scopeGuard.isCurrent()) return false;
     setSettings(outcome.settings);
     const m = getActiveStoreMessages();
     if (outcome.ok) {
-      pushToast(m.toastSettingsSaved);
+      if (!opts?.silent) pushToast(m.toastSettingsSaved);
       return true;
     }
-    pushToast(outcome.error ?? m.toastSettingsSaveFailed);
+    if (!opts?.silent) pushToast(outcome.error ?? m.toastSettingsSaveFailed);
     return false;
   }, [pushToast]);
 
@@ -749,7 +747,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
-    archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
+    archiveSession, assignSessionGroup, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel, setEffortLevel,
     get composerText() { return getComposerText(); },
@@ -773,7 +771,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
-    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
+    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession, assignSessionGroup,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,

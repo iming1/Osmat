@@ -7,7 +7,7 @@ import type {
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities,
   ProjectRuleCreateInput, ProjectRulePatchInput, ProjectRulesSummary, ReasoningEffort,
-  SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
@@ -64,6 +64,7 @@ export interface ProductSettingsState {
   fcmEnabled?: boolean;
   notificationsEnabled?: boolean;
   autoApprove?: AutoApproveSettings;
+  sessionGroups?: SessionGroup[];
 }
 
 export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelProfiles'> & {
@@ -242,6 +243,7 @@ export interface OsmatProductStore {
   ) => void;
   togglePinSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
+  assignSessionGroup?: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   branchFromEntry: (sessionId: string, entryId: string) => Promise<void>;
   switchSessionBranchLeaf?: (sessionId: string, leafId: string) => Promise<boolean | void>;
@@ -323,7 +325,7 @@ export interface OsmatProductStore {
 
   // Prompt, Skills & Memory
   settings: ProductSettingsState;
-  updateSettings: (patch: ProductSettingsPatch) => Promise<boolean>;
+  updateSettings: (patch: ProductSettingsPatch, opts?: { silent?: boolean }) => Promise<boolean>;
   compiledPrompt: CompiledSystemPrompt | null;
   refreshCompiledPrompt: (invalidate?: boolean) => Promise<void>;
   memory: DeclarativeMemoryState;
