@@ -32,7 +32,7 @@ use single_instance::{
     should_notify_handoff_failure, shutdown_active_single_instance_server,
     SingleInstanceBindOutcome, SingleInstanceServer, SINGLE_INSTANCE_PORT,
 };
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -57,11 +57,15 @@ static QUIT_CLEANUP_STARTED: AtomicBool = AtomicBool::new(false);
 static QUIT_CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
 static CLOSE_TO_TRAY_ENABLED: AtomicBool = AtomicBool::new(true);
 static FIRST_FRAME_SEQ: AtomicU64 = AtomicU64::new(0);
-static RECOVERY_RETRIES_USED: AtomicU32 = AtomicU32::new(0);
+static OPEN_ATTEMPT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn window_create_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub(crate) fn is_quit_requested() -> bool {
+    QUIT_REQUESTED.load(Ordering::SeqCst)
 }
 
 pub(crate) fn mark_quit_requested() {
@@ -135,23 +139,24 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
 }
 
 pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Result<bool, String> {
-    open_or_focus_main_window_with_script(app, activate_focus, None)
+    open_or_focus_main_window_with_seq(app, activate_focus, None).1
 }
 
-pub(crate) fn open_or_focus_main_window_with_script(
+pub(crate) fn open_or_focus_main_window_with_seq(
     app: &AppHandle,
     activate_focus: bool,
     eval_script: Option<String>,
-) -> Result<bool, String> {
+) -> (u64, Result<bool, String>) {
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
-        return Ok(false);
+        return (0, Ok(false));
     }
     let _guard = window_create_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
-        return Ok(false);
+        return (0, Ok(false));
     }
+    let attempt_seq = OPEN_ATTEMPT_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = init_theme_preference();
     if let Some(win) = app.get_webview_window("main") {
         let eval_allowed = window_lifecycle::can_eval_live_toast();
@@ -165,7 +170,7 @@ pub(crate) fn open_or_focus_main_window_with_script(
         if let Some(script) = eval_script.filter(|_| eval_allowed) {
             let _ = win.eval(&script);
         }
-        return Ok(true);
+        return (attempt_seq, Ok(true));
     }
 
     let gen = window_lifecycle::begin_window_create(activate_focus);
@@ -197,29 +202,19 @@ pub(crate) fn open_or_focus_main_window_with_script(
         builder.build()
     };
 
-    let win = match build_once() {
+    let win = match window_lifecycle::try_build_window_with_retry(
+        build_once,
+        thread::sleep,
+        window_lifecycle::WEBVIEW_CREATE_RETRY_DELAY,
+    ) {
         Ok(w) => w,
-        Err(first_err) => {
-            let prev = RECOVERY_RETRIES_USED.fetch_add(1, Ordering::SeqCst);
-            if prev >= 1 {
-                window_lifecycle::on_release_window();
-                let msg = format!("WebView2 create failed after retry: {first_err}");
-                write_recovery_crash_log(&msg);
-                return Err(msg);
-            }
-            thread::sleep(Duration::from_millis(120));
-            match build_once() {
-                Ok(w) => w,
-                Err(second_err) => {
-                    window_lifecycle::on_release_window();
-                    let msg = format!("WebView2 retry failed: {second_err}");
-                    write_recovery_crash_log(&msg);
-                    return Err(msg);
-                }
-            }
+        Err(err) => {
+            window_lifecycle::on_release_window();
+            let msg = format!("WebView2 create failed after retry: {err}");
+            write_recovery_crash_log(&msg);
+            return (attempt_seq, Err(msg));
         }
     };
-    RECOVERY_RETRIES_USED.store(0, Ordering::SeqCst);
 
     let saved_zoom = get_zoom_factor();
     if (saved_zoom - 1.0).abs() > 0.001 && win.set_zoom(saved_zoom).is_err() {
@@ -290,7 +285,7 @@ pub(crate) fn open_or_focus_main_window_with_script(
         }
     });
 
-    Ok(cloak_verified)
+    (attempt_seq, Ok(cloak_verified))
 }
 
 pub(crate) fn spawn_release_main_webview(app: AppHandle) {
@@ -627,7 +622,9 @@ pub fn run_desktop_host() {
                 server.attach_callbacks(
                     move || {
                         // Show/focus window immediately (<10ms) and ensure hub & runner health off-thread to prevent 2.7s wake stalls.
-                        let _ = open_or_focus_main_window(&show_app, true);
+                        tray_and_selftest::open_or_focus_main_window_with_feedback(
+                            &show_app, true, None,
+                        );
                         thread::spawn(|| {
                             let _ = ensure_local_hub_online();
                         });
