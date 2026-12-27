@@ -123,14 +123,21 @@ object OsmatWorkOverlayManager {
                 body = body,
                 sessionKey = sessionKey,
                 isIntervention = true,
+                approvalId = approval.id.trim(),
+                turnId = work.turnId.trim().ifEmpty { approval.turnId.trim() },
             )
         },
     ): PolledApprovalResult {
         val approvalId = approval.id.trim()
         if (approvalId.isEmpty()) return PolledApprovalResult.RETRY
-        if (AgentHubFcmPayloadHandler.isCanceledTombstone("approval", approvalId)) return PolledApprovalResult.DEDUPED
+        val effectiveTurnId = work.turnId.trim().ifEmpty { approval.turnId.trim() }
+        if (AgentHubFcmPayloadHandler.isCanceledTombstone("approval", approvalId, sessionKey = work.key, turnId = effectiveTurnId)) {
+            return PolledApprovalResult.DEDUPED
+        }
         if (!shouldNotify(ctx)) return PolledApprovalResult.RETRY
-        if (AgentHubFcmPayloadHandler.duplicateApproval(approvalId)) return PolledApprovalResult.DEDUPED
+        if (AgentHubFcmPayloadHandler.duplicateApproval(approvalId, sessionKey = work.key, turnId = effectiveTurnId)) {
+            return PolledApprovalResult.DEDUPED
+        }
         val delivered = if (isForeground(work.key)) {
             playSound(ctx)
             true
@@ -146,11 +153,11 @@ object OsmatWorkOverlayManager {
             val body = detail.ifBlank {
                 runCatching { ctx.getString(R.string.work_waiting) }.getOrNull().orEmpty().ifBlank { "等待你确认" }
             }
-            val notifId = AgentHubFcmPayloadHandler.approvalNotificationId(approvalId)
+            val notifId = AgentHubFcmPayloadHandler.approvalNotificationId(approvalId, work.key, effectiveTurnId)
             postNotification(ctx, notifId, title, body, work.key)
         }
         if (!delivered) {
-            AgentHubFcmPayloadHandler.clearApprovalDedup(approvalId)
+            AgentHubFcmPayloadHandler.clearApprovalDedup(approvalId, sessionKey = work.key, turnId = effectiveTurnId)
             return PolledApprovalResult.RETRY
         }
         return PolledApprovalResult.NOTIFIED
@@ -575,14 +582,14 @@ object OsmatWorkOverlayManager {
         mainHandler?.post { remote.finishFromPush(key, turnId, sentAtMs) }
     }
 
-    fun onRemoteApprovalCancelled(approvalId: String, sessionKey: String? = null) {
+    fun onRemoteApprovalCancelled(approvalId: String, sessionKey: String? = null, turnId: String = "") {
         val cleanId = approvalId.trim()
         if (cleanId.isEmpty()) return
         val handler = mainHandler
         if (handler != null) {
-            handler.post { remote.cancelApprovalFromPush(cleanId, sessionKey) }
+            handler.post { remote.cancelApprovalFromPush(cleanId, sessionKey, turnId) }
         } else {
-            remote.cancelApprovalFromPush(cleanId, sessionKey)
+            remote.cancelApprovalFromPush(cleanId, sessionKey, turnId)
         }
     }
 

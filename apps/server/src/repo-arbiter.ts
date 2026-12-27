@@ -24,7 +24,7 @@ import {
   normalizeCollabGlob,
   normalizeCollabRelPath,
 } from '@osmat/harness';
-import { openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
+import { closeSqliteWithWalTruncate, openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
 import {
   defaultIsPidAlive,
   ensureCollabSchema,
@@ -144,7 +144,7 @@ export class RepoArbiter {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.db.close(); } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db);
   }
 
   async withRepoPathLock<T>(

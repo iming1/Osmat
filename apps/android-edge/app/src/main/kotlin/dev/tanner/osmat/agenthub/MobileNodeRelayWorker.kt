@@ -286,12 +286,12 @@ internal class MobileNodeRelayWorker(
                     continue
                 }
                 if (hbRes.status == 404 || hbRes.status == 501) {
-                    waitInterruptibly(unsupportedBackoffMs, seqBefore)
+                    waitInterruptibly(unsupportedBackoffMs, currentWakeSeq())
                     unsupportedBackoffMs = (unsupportedBackoffMs * 2).coerceAtMost(MAX_UNSUPPORTED_BACKOFF_MS)
                     continue
                 }
                 if (!hbRes.ok) {
-                    waitInterruptibly(computeFailureDelayMs(hbRes, errorBackoffMs), seqBefore)
+                    waitInterruptibly(computeFailureDelayMs(hbRes, errorBackoffMs), currentWakeSeq())
                     errorBackoffMs = powerPolicy.nextErrorBackoffMs(errorBackoffMs, screenInteractive.get())
                     continue
                 }
@@ -346,12 +346,12 @@ internal class MobileNodeRelayWorker(
                 continue
             }
             if (pollRes.status == 404 || pollRes.status == 501) {
-                waitInterruptibly(unsupportedBackoffMs, seqBefore)
+                waitInterruptibly(unsupportedBackoffMs, currentWakeSeq())
                 unsupportedBackoffMs = (unsupportedBackoffMs * 2).coerceAtMost(MAX_UNSUPPORTED_BACKOFF_MS)
                 continue
             }
             if (!pollRes.ok) {
-                waitInterruptibly(computeFailureDelayMs(pollRes, errorBackoffMs), seqBefore)
+                waitInterruptibly(computeFailureDelayMs(pollRes, errorBackoffMs), currentWakeSeq())
                 errorBackoffMs = powerPolicy.nextErrorBackoffMs(errorBackoffMs, screenInteractive.get())
                 continue
             }
@@ -365,7 +365,7 @@ internal class MobileNodeRelayWorker(
             if (!dispatched) {
                 val elapsed = System.currentTimeMillis() - pollStart
                 if (elapsed < FAST_POLL_FLOOR_MS) {
-                    waitInterruptibly(FAST_POLL_SLEEP_MS, seqBefore)
+                    waitInterruptibly(FAST_POLL_SLEEP_MS, currentWakeSeq())
                 }
             }
         }

@@ -1,10 +1,12 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AcpSessionStore } from '../src/acp-session-store.js';
 import { createOsmatServer } from '../src/index.js';
 import {
+  closeSqliteWithWalTruncate,
   getSqliteRecoveryMarkerPath,
   openSqliteWithCorruptRecovery,
   quarantineCorruptSqliteFiles,
@@ -487,5 +489,244 @@ describe('Collab & Worktree SQLite corruption quarantine and recovery', () => {
     expect(files.has(walPath)).toBe(false);
     expect(files.get(`${walPath}.corrupt.${suffix}`)).toBe('pre-close-wal');
     expect(files.get(backupPath)).toBe('corrupt-main');
+  });
+
+  it('quarantines and recovers when PRAGMA quick_check(1) returns a non-ok row, and skips quick_check on :memory:', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-sqlite-quickcheck-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const dbPath = join(dataDir, 'osmat-acp-sessions.db');
+    writeFileSync(dbPath, Buffer.from('corrupt-quick-check-db'));
+    writeFileSync(`${dbPath}-wal`, Buffer.from('corrupt-quick-check-wal'));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let opens = 0;
+    const quickCheckCalls: string[] = [];
+    const fakeSqlite: NodeSqliteModule = {
+      DatabaseSync: class implements SqliteDatabaseLike {
+        private readonly id: number;
+        constructor(path: string) {
+          if (path !== ':memory:') opens += 1;
+          this.id = opens;
+        }
+        exec() {}
+        prepare(sql: string) {
+          return {
+            run: () => ({}),
+            get: () => {
+              if (sql === 'PRAGMA quick_check(1)') {
+                quickCheckCalls.push(this.id === 0 ? ':memory:' : `attempt-${this.id}`);
+                return { quick_check: this.id === 1 ? 'Page 4: btreeInitPage() returns error code 11' : 'ok' };
+              }
+              return undefined;
+            },
+            all: () => [],
+          };
+        }
+        close() {}
+      } as unknown as NodeSqliteModule['DatabaseSync'],
+    };
+
+    const memDb = openSqliteWithCorruptRecovery({
+      sqlite: fakeSqlite,
+      dbPath: ':memory:',
+      label: 'QuickCheckMemTest',
+      init: () => {},
+    });
+    memDb.close();
+    expect(quickCheckCalls).toEqual([]);
+
+    const fileDb = openSqliteWithCorruptRecovery({
+      sqlite: fakeSqlite,
+      dbPath,
+      label: 'QuickCheckFileTest',
+      init: () => {},
+    });
+    fileDb.close();
+
+    expect(opens).toBe(2);
+    expect(quickCheckCalls).toEqual(['attempt-1', 'attempt-2']);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('SQLITE_CORRUPT: PRAGMA quick_check(1) returned'));
+    const files = readdirSync(dataDir);
+    expect(files.filter((f) => f.startsWith('osmat-acp-sessions.db.corrupt.'))).toHaveLength(1);
+    expect(files.filter((f) => f.startsWith('osmat-acp-sessions.db-wal.corrupt.'))).toHaveLength(1);
+  });
+
+  it('detects corrupt data pages in AcpSessionStore via PRAGMA quick_check(1) and recovers cleanly', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-acp-corrupt-pages-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const seed = new AcpSessionStore(dataDir);
+    const now = new Date().toISOString();
+    const sessionId = 'osmat_corrupt_page_test';
+    seed.createSession({
+      sessionId,
+      cwd: dataDir,
+      title: 'Corrupt data page seed',
+      modelId: 'test-model',
+      harnessMode: 'full',
+      cancelled: false,
+      createdAt: now,
+      updatedAt: now,
+      lastAccessedAt: now,
+      historyCount: 0,
+    });
+    seed.commitTurn({
+      sessionId,
+      title: 'Corrupt data page seed',
+      modelId: 'test-model',
+      harnessMode: 'full',
+      cancelled: false,
+      updatedAt: now,
+      lastAccessedAt: now,
+      historyCount: 1,
+      entrySeqStart: 0,
+      newEntries: [
+        {
+          id: 'entry_1',
+          type: 'message',
+          role: 'user',
+          content: 'x'.repeat(12_000),
+          createdAt: now,
+        } as never,
+      ],
+      historySeqStart: 0,
+      newHistoryItems: [
+        {
+          id: 'hist_1',
+          role: 'user',
+          kind: 'user_message',
+          content: 'y'.repeat(12_000),
+          timestamp: now,
+        },
+      ],
+    });
+    seed.close();
+
+    const dbPath = join(dataDir, 'osmat-acp-sessions.db');
+    const raw = Buffer.from(readFileSync(dbPath));
+    expect(raw.length).toBeGreaterThan(8192);
+    // Corrupt the last data page while keeping page 1 (SQLite header & schema) intact.
+    raw.fill(0xff, raw.length - 4096, raw.length);
+    writeFileSync(dbPath, raw);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const recovered = new AcpSessionStore(dataDir);
+    cleanups.push(() => { recovered.close(); });
+
+    const backups = readdirSync(dataDir).filter((f) => f.startsWith('osmat-acp-sessions.db.corrupt.'));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(dataDir, backups[0]!))).toEqual(raw);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('[AcpSessionStore] Quarantined corrupt SQLite database'));
+    expect(recovered.listSessions()).toEqual([]);
+
+    recovered.createSession({
+      sessionId: 'osmat_after_recovery',
+      cwd: dataDir,
+      title: 'Recovered session',
+      modelId: 'test-model',
+      harnessMode: 'full',
+      cancelled: false,
+      createdAt: now,
+      updatedAt: now,
+      lastAccessedAt: now,
+      historyCount: 0,
+    });
+    expect(recovered.loadSession('osmat_after_recovery')?.title).toBe('Recovered session');
+  });
+
+  it('closeSqliteWithWalTruncate checkpoints WAL before closing and still closes if checkpoint throws', () => {
+    const calls: string[] = [];
+    const fakeDb: SqliteDatabaseLike = {
+      exec(sql: string) {
+        calls.push(`exec:${sql}`);
+        throw new Error('SQLITE_BUSY');
+      },
+      prepare() {
+        return { run: () => ({}), get: () => undefined, all: () => [] };
+      },
+      close() {
+        calls.push('close');
+      },
+    };
+    closeSqliteWithWalTruncate(fakeDb);
+    expect(calls).toEqual(['exec:PRAGMA wal_checkpoint(TRUNCATE);', 'close']);
+  });
+
+  it('truncates -wal files on close() for RepoArbiter, WorktreeSlotManager, and AcpSessionStore', async () => {
+    const sqlite = tryLoadNodeSqlite();
+    if (!sqlite) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-wal-truncate-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+
+    const expectWalTruncatedOrRemoved = (dbPath: string): void => {
+      const walPath = `${dbPath}-wal`;
+      if (existsSync(walPath)) {
+        expect(statSync(walPath).size).toBe(0);
+      }
+    };
+
+    // 1. RepoArbiter (hold an idle secondary handle so plain db.close() would leave -wal non-empty)
+    const arbiter = new RepoArbiter(dataDir);
+    const arbiterIdle = new sqlite.DatabaseSync(arbiter.dbPath);
+    cleanups.push(() => { try { arbiterIdle.close(); } catch { /* ignore */ } });
+    arbiter.acquireLease({
+      runId: 'run_wal_1',
+      repoKey: 'repo_wal',
+      workspacePath: dataDir,
+      mode: 'shared',
+      agentLabel: 'coder',
+      taskTitle: 'wal truncate test',
+    });
+    expect(existsSync(`${arbiter.dbPath}-wal`)).toBe(true);
+    expect(statSync(`${arbiter.dbPath}-wal`).size).toBeGreaterThan(0);
+    arbiter.close();
+    expectWalTruncatedOrRemoved(arbiter.dbPath);
+    arbiterIdle.close();
+    expectWalTruncatedOrRemoved(arbiter.dbPath);
+
+    // 2. WorktreeSlotManager
+    const memArbiter = new RepoArbiter(null);
+    cleanups.push(() => { memArbiter.close(); });
+    const manager = new WorktreeSlotManager({ dataDir, arbiter: memArbiter });
+    const managerIdle = new sqlite.DatabaseSync(manager.dbPath);
+    cleanups.push(() => { try { managerIdle.close(); } catch { /* ignore */ } });
+    expect(existsSync(`${manager.dbPath}-wal`)).toBe(true);
+    expect(statSync(`${manager.dbPath}-wal`).size).toBeGreaterThan(0);
+    manager.close();
+    expectWalTruncatedOrRemoved(manager.dbPath);
+    managerIdle.close();
+    expectWalTruncatedOrRemoved(manager.dbPath);
+
+    // 3. AcpSessionStore
+    const acpStore = new AcpSessionStore(dataDir);
+    const acpIdle = new sqlite.DatabaseSync(acpStore.dbPath);
+    cleanups.push(() => { try { acpIdle.close(); } catch { /* ignore */ } });
+    const now = new Date().toISOString();
+    acpStore.createSession({
+      sessionId: 'osmat_wal_1',
+      cwd: dataDir,
+      title: 'WAL truncate session',
+      modelId: 'test-model',
+      harnessMode: 'full',
+      cancelled: false,
+      createdAt: now,
+      updatedAt: now,
+      lastAccessedAt: now,
+      historyCount: 0,
+    });
+    expect(existsSync(`${acpStore.dbPath}-wal`)).toBe(true);
+    expect(statSync(`${acpStore.dbPath}-wal`).size).toBeGreaterThan(0);
+    acpStore.close();
+    expectWalTruncatedOrRemoved(acpStore.dbPath);
+    acpIdle.close();
+    expectWalTruncatedOrRemoved(acpStore.dbPath);
+
+    // Reopen healthy WAL-truncated stores to confirm quick_check passes without quarantine and preserves data.
+    const reopenedAcp = new AcpSessionStore(dataDir);
+    cleanups.push(() => { reopenedAcp.close(); });
+    expect(reopenedAcp.loadSession('osmat_wal_1')?.title).toBe('WAL truncate session');
+    expect(readdirSync(dataDir).filter((f) => f.includes('.corrupt.'))).toEqual([]);
   });
 });
