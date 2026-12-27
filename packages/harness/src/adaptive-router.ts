@@ -254,6 +254,31 @@ function selectRecommendedEffort(
   return model.supportedEfforts[0] ?? 'none';
 }
 
+export function resolveEscalatedEffort(
+  model: ModelDescriptor,
+  currentEffort: ReasoningEffort,
+  resolvedMode: ResolvedHarnessMode,
+): ReasoningEffort {
+  if (!model.reasoning || model.supportedEfforts.length === 0) {
+    return 'none';
+  }
+  if (currentEffort !== 'none' && model.supportedEfforts.includes(currentEffort)) {
+    return currentEffort;
+  }
+  const preferenceOrder: ReasoningEffort[] =
+    resolvedMode === 'omo-dag'
+      ? ['high', 'xhigh', 'max', 'medium', 'low', 'minimal', 'none']
+      : resolvedMode === 'omo-guarded'
+        ? ['low', 'medium', 'high', 'minimal', 'none']
+        : ['medium', 'high', 'low', 'xhigh', 'minimal', 'none'];
+  for (const candidate of preferenceOrder) {
+    if (model.supportedEfforts.includes(candidate)) {
+      return candidate;
+    }
+  }
+  return model.supportedEfforts.find((effort) => effort !== 'none') ?? model.supportedEfforts[0] ?? 'none';
+}
+
 function collectDeferredPluginTools(diy: OsmatDiyProfile): string[] {
   const seen = new Set<string>();
   const tools: string[] = [];
