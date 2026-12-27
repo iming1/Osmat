@@ -72,7 +72,7 @@ export function validateAndEnrichReadSessionPage(
   };
 }
 
-const PRESERVED_UPSTREAM_ERROR_STATUSES = new Set([400, 401, 403, 404, 429, 499, 501, 503, 504]);
+const PRESERVED_UPSTREAM_ERROR_STATUSES = new Set([400, 401, 403, 404, 409, 429, 499, 501, 503, 504]);
 
 export function crossDeviceToolErrorStatus(result: { ok: boolean; code?: string; status?: number }): number {
   if (result.ok) return 200;

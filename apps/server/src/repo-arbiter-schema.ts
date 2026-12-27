@@ -39,6 +39,18 @@ export function prepareCachedStatement(db: SqliteDatabaseLike, sql: string): Sql
   return stmt;
 }
 
+export function runInImmediateTransaction<T>(db: SqliteDatabaseLike, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
 export interface RepoIdentity {
   repoKey: string;
   repoRoot: string;
