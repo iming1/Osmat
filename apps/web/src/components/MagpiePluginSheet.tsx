@@ -31,6 +31,21 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function getHttpUrlOrigin(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin.toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function resolvePinnedTarget(reusePrimary: boolean, baseUrl: string): string {
+  if (reusePrimary) return 'primary';
+  const origin = getHttpUrlOrigin(baseUrl);
+  return origin ? `custom:${origin}` : '';
+}
+
 export function MagpiePluginSheet({
   open,
   inline = false,
@@ -50,13 +65,37 @@ export function MagpiePluginSheet({
   const { running: probing, result: probeResult, run: runProbe, invalidate: invalidateProbe } =
     useAbortableProbe<MagpieProbeOutcome>();
   const dirtyRef = useRef(false);
+  const pinnedAccountEditTargetRef = useRef<string | null>(null);
   const wasOpenRef = useRef(false);
+  const savedPinnedTarget = resolvePinnedTarget(
+    config.reusePrimaryEndpoint,
+    config.reusePrimaryEndpoint ? '' : config.effectiveBaseUrl || config.baseUrl,
+  );
+
+  const syncPinnedAccountForTarget = (nextTarget: string, clearOnEmptyTarget: boolean) => {
+    if (!nextTarget) {
+      if (clearOnEmptyTarget) {
+        pinnedAccountEditTargetRef.current = null;
+        setPinnedAccount('');
+      }
+      return;
+    }
+    if (pinnedAccountEditTargetRef.current !== null) {
+      if (pinnedAccountEditTargetRef.current !== nextTarget) {
+        pinnedAccountEditTargetRef.current = null;
+        setPinnedAccount(nextTarget === savedPinnedTarget ? config.pinnedAccount : '');
+      }
+      return;
+    }
+    setPinnedAccount(nextTarget === savedPinnedTarget ? config.pinnedAccount : '');
+  };
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!open) {
       dirtyRef.current = false;
+      pinnedAccountEditTargetRef.current = null;
       setClearApiKey(false);
       invalidateProbe();
       return;
@@ -68,6 +107,7 @@ export function MagpiePluginSheet({
     setApiKeyDraft('');
     setClearApiKey(false);
     setPinnedAccount(config.pinnedAccount);
+    pinnedAccountEditTargetRef.current = null;
     if (justOpened) invalidateProbe();
   }, [open, config]);
 
@@ -78,6 +118,10 @@ export function MagpiePluginSheet({
       onToast(m.mpInvalidUrlToast);
       return;
     }
+    const currentTarget = resolvePinnedTarget(reusePrimary, trimmedBaseUrl);
+    const hasExplicitPinnedAccount = Boolean(
+      currentTarget && pinnedAccountEditTargetRef.current === currentTarget,
+    );
     const ok = await magpiePlugin.saveConfig({
       enabled,
       reusePrimaryEndpoint: reusePrimary,
@@ -87,10 +131,13 @@ export function MagpiePluginSheet({
         : !reusePrimary && apiKeyDraft.trim()
           ? { apiKey: apiKeyDraft.trim() }
           : {}),
-      pinnedAccount: pinnedAccount.trim(),
+      ...(hasExplicitPinnedAccount
+        ? { pinnedAccount: pinnedAccount.trim(), pinnedAccountExplicit: true }
+        : {}),
     });
     if (ok) {
       dirtyRef.current = false;
+      pinnedAccountEditTargetRef.current = null;
       setApiKeyDraft('');
       setClearApiKey(false);
       onToast(enabled ? m.mpSavedEnabledToast : m.mpSavedDisabledToast);
@@ -133,7 +180,7 @@ export function MagpiePluginSheet({
           icon={<IconShieldKey size={15} />}
           title={m.mpReusePrimaryTitle}
           detail={
-            config.effectiveBaseUrl
+            config.reusePrimaryEndpoint && config.effectiveBaseUrl
               ? m.mpReusePrimaryEffective(config.effectiveBaseUrl)
               : m.mpReusePrimaryDetail
           }
@@ -142,6 +189,7 @@ export function MagpiePluginSheet({
             dirtyRef.current = true;
             setReusePrimary(next);
             if (next) setClearApiKey(false);
+            syncPinnedAccountForTarget(resolvePinnedTarget(next, baseUrl), true);
             invalidateProbe();
           }}
         />
@@ -159,7 +207,13 @@ export function MagpiePluginSheet({
                 className="field-input mono"
                 placeholder={m.mpGatewayUrlPlaceholder}
                 value={baseUrl}
-                onChange={(e) => { dirtyRef.current = true; setBaseUrl(e.target.value); invalidateProbe(); }}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  dirtyRef.current = true;
+                  setBaseUrl(nextVal);
+                  syncPinnedAccountForTarget(resolvePinnedTarget(reusePrimary, nextVal), false);
+                  invalidateProbe();
+                }}
               />
             </div>
           </label>
@@ -211,7 +265,11 @@ export function MagpiePluginSheet({
             className="field-input"
             placeholder={m.mpPinnedAccountPlaceholder}
             value={pinnedAccount}
-            onChange={(e) => { dirtyRef.current = true; setPinnedAccount(e.target.value); }}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              pinnedAccountEditTargetRef.current = resolvePinnedTarget(reusePrimary, baseUrl);
+              setPinnedAccount(e.target.value);
+            }}
           />
         </div>
       </label>

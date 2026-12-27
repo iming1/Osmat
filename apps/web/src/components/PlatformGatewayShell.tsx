@@ -661,7 +661,7 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
     await performPlatformSignOut();
     syncRemoteDeepLinkTargetToWindow(null);
     forgetAccountScope();
-    setLocaleState(readStoredLocale());
+    setLocaleState(readStoredLocale({ includeQuery: false }));
     setThemeMode(readStoredOsmatTheme());
     setAuthNoticeKey('');
     setBootError(null);
@@ -675,7 +675,7 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
       .then((expired) => {
         if (expired) {
           forgetAccountScope();
-          setLocaleState(readStoredLocale());
+          setLocaleState(readStoredLocale({ includeQuery: false }));
           setThemeMode(readStoredOsmatTheme());
           setAuthNoticeKey('expired');
           setBootError(null);
@@ -701,7 +701,11 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
         next: PlatformAccountView | null | ((prev: PlatformAccountView | null) => PlatformAccountView | null),
       ) => {
         if (typeof next === 'function') {
-          setAccount((prev) => next(prev ?? null));
+          setAccount((prev) => {
+            const resolved = next(prev ?? null);
+            applyAccountScope(resolved);
+            return resolved;
+          });
           return;
         }
         applyAccountScope(next);

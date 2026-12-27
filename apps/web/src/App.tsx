@@ -29,7 +29,7 @@ import { useAgentHubStore } from './state/useAgentHubStore';
 import { useDeferredOptionalPlugins } from './state/useDeferredOptionalPlugins';
 import { useProductStore } from './state/useProductStore';
 import { useRemoteDesktopStore } from './state/useRemoteDesktopStore';
-import { resolveMobileComposerFolded } from './utils/chatViewportStage';
+import { useMobileComposerFold } from './utils/useMobileComposerFold';
 import {
   readPersistedStageState,
   writePersistedStageState,
@@ -156,10 +156,8 @@ export function App() {
   const isArtifactEmbed =
     typeof window !== 'undefined' &&
     (window.location.origin === 'null' || window.location.pathname.startsWith('/a/'));
-  const [composerFolded, setComposerFolded] = useState<boolean>(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [settingsWarmed, setSettingsWarmed] = useState<boolean>(isSettingsChunkReady);
-  const lastScrollTopRef = useRef<number>(0);
   const headerLatchRef = useRef(createHysteresisLatch(12, 4, false));
 
   const setLocale = useCallback(
@@ -180,7 +178,7 @@ export function App() {
     agentHub.clearRemoteTarget();
     store.openWelcome();
     return true;
-  });
+  }, isCompactOverlay);
   useEffect(() => bindExternalLinks(() => store.pushToast(
     prefs.locale === 'en' ? 'Could not open this link.' : '无法打开此链接，请检查默认应用',
   )), [prefs.locale, store.pushToast]);
@@ -267,6 +265,7 @@ export function App() {
 
   const openRemoteSessionWithTransition = useCallback(
     (runnerId: string, hubSessionId: string) => {
+      store.clearSearchJumpTarget?.();
       store.setSettingsOpen(false);
       remoteDesktop.dismissAllOverlays();
       stageTrail.current = [];
@@ -406,10 +405,8 @@ export function App() {
   }, [inTauriHost]);
 
   useEffect(() => {
-    setComposerFolded(false);
     headerLatchRef.current.reset(false);
     setHeaderScrolledFast(false);
-    lastScrollTopRef.current = 0;
   }, [isMobile, store.activeSessionId, primaryStage, agentHub.activeTarget?.hubSessionId]);
 
   const toggleQuickTheme = useCallback(() => {
@@ -427,27 +424,10 @@ export function App() {
     setThemeMode(next);
   }, []);
 
-  const handleChatScroll = useCallback(
-    (event: UIEvent<HTMLDivElement>) => {
-      const el = event.currentTarget;
-      const curTop = el.scrollTop;
-      const nextScrolled = headerLatchRef.current.update(curTop);
-      setHeaderScrolledFast(nextScrolled);
-      if (!isMobile || effectivePrimaryStage !== 'local' || !store.activeSession || el.classList.contains('ah-stage-scroll')) return;
-      const prevTop = lastScrollTopRef.current;
-      lastScrollTopRef.current = curTop;
-
-      const nextFolded = resolveMobileComposerFolded({
-        folded: composerFolded,
-        prevTop,
-        curTop,
-        distToBottom: el.scrollHeight - curTop - el.clientHeight,
-        promptFocused: document.activeElement?.id === 'osmat-remote-prompt',
-      });
-      if (nextFolded !== composerFolded) setComposerFolded(nextFolded);
-    },
-    [composerFolded, isMobile, effectivePrimaryStage, store.activeSession],
-  );
+  const handleChatScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    const nextScrolled = headerLatchRef.current.update(event.currentTarget.scrollTop);
+    setHeaderScrolledFast(nextScrolled);
+  }, []);
 
   const storeRef = useRef(store);
   storeRef.current = store;
@@ -484,6 +464,12 @@ export function App() {
   const showDovetStage = !showRemoteSession && effectivePrimaryStage === 'dovet';
   const showMagpieStage = !showRemoteSession && effectivePrimaryStage === 'magpie';
   const isLocalStageVisible = !showRemoteSession && !showDovetStage && !showMagpieStage && !store.settingsOpen;
+  const nativeComposerFold = useMobileComposerFold({
+    enabled: isMobile && isLocalStageVisible && Boolean(store.activeSession),
+    resetKey: store.activeSessionId ?? '',
+    isPromptFocused: () => typeof document !== 'undefined' && document.activeElement?.id === 'osmat-remote-prompt',
+    onScroll: handleChatScroll,
+  });
   const handleBringDovetToChat = useCallback((label: string, text: string) => {
     store.addQuote(label, text);
     switchPrimaryStage('local', { clearRemote: true });
@@ -597,7 +583,7 @@ export function App() {
                       stageVisible={showRemoteSession && !store.settingsOpen}
                       agentHub={agentHub} session={agentHub.activeSession}
                       onOpenDesktop={remoteDesktop.openRemoteDesktop}
-                      isMobile={isMobile} chatPrefs={prefs.chat} onScroll={handleChatScroll}
+                      isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onScroll={handleChatScroll}
                       findInChatOpen={store.findInChatOpen} findInChatQuery={store.findInChatQuery}
                       onFindInChatOpenChange={store.setFindInChatOpen} onFindInChatQueryChange={store.setFindInChatQuery}
                     />
@@ -645,7 +631,7 @@ export function App() {
                 inert={(showRemoteSession || showDovetStage || showMagpieStage) || undefined}
               >
                 <div className="remote-session-view">
-                  <div className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={handleChatScroll}>
+                  <div className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={nativeComposerFold.onScroll}>
                     {store.activeSession === null ? (
                       <OsmatWelcome
                         store={store}
@@ -671,7 +657,7 @@ export function App() {
                         }
                       />
                     ) : (
-                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
                     )}
                   </div>
                 </div>
@@ -688,9 +674,9 @@ export function App() {
                       onOpenRemoteSession={openRemoteSessionWithTransition}
                       isMobile={isMobile}
                       stageVisible={isLocalStageVisible}
-                      folded={composerFolded}
+                      folded={nativeComposerFold.folded}
                       runningSend={prefs.chat.runningSend}
-                      onExpandFolded={() => setComposerFolded(false)}
+                      onExpandFolded={nativeComposerFold.expand}
                     />
                   </div>
                 ) : null}

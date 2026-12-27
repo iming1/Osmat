@@ -1,7 +1,7 @@
 import { extractEventTurnId } from '@xiaoran7/agenthub-remote-core/fold';
 import { toCoreRemoteEvent, type RemoteEventEnvelope } from '../lib/agenthubRemoteFold';
 import { isCodexInterruptContext } from '../lib/codexTranscript';
-import { sameEventValue } from './agentHubEventCompare';
+import { sameEventValue, toolIdentityMatches } from './agentHubEventCompare';
 
 export type HistoryItem = {
   id?: string;
@@ -59,18 +59,28 @@ export function isToolItemPayload(value: Record<string, unknown>): boolean {
   return value.kind === 'tool' || (typeof value.type === 'string' && TOOL_ITEM_TYPES.has(value.type));
 }
 
+function extractCompletedMessageText(item: Record<string, unknown>): string {
+  if (typeof item.text === 'string' && item.text.length > 0) return item.text;
+  if (typeof item.content === 'string') return item.content;
+  if (Array.isArray(item.content)) {
+    return item.content
+      .map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+        ? (part as { text: string }).text
+        : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 function hasMessageBody(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const item = value as Record<string, unknown>;
   if (Array.isArray(item.images) && item.images.length) return true;
-  if (item.role === 'user' || item.type === 'userMessage') {
-    const content = Array.isArray(item.content) && item.content.length === 1 ? item.content[0]?.text : item.content;
-    const text = item.text || content;
-    if (typeof text === 'string' && isCodexInterruptContext(text)) return false;
-  }
+  const text = extractCompletedMessageText(item);
+  if ((item.role === 'user' || item.type === 'userMessage') && isCodexInterruptContext(text)) return false;
   return isToolItemPayload(item) || Boolean(
-    (typeof item.text === 'string' && item.text.trim()) ||
-    (typeof item.content === 'string' && item.content.trim()) ||
+    text.trim() ||
     (Array.isArray(item.content) && item.content.length),
   );
 }
@@ -228,103 +238,6 @@ function extractFrameItemId(params: Record<string, unknown> | undefined): string
   return undefined;
 }
 
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
-}
-
-function normalizeArgsString(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') {
-        if (!Array.isArray(parsed) && Object.keys(parsed).length === 0) return null;
-        return canonicalJson(parsed);
-      }
-    } catch {
-      // Fall through to raw trimmed string when not valid JSON.
-    }
-  }
-  return trimmed;
-}
-
-function toolNameTokens(value: Record<string, unknown>): Set<string> {
-  const names = new Set<string>();
-  const push = (v: unknown) => {
-    if (typeof v === 'string' && v.trim()) names.add(v.trim());
-  };
-  push(value.label);
-  push(value.title);
-  push(value.toolName);
-  push(value.name);
-  push(value.tool);
-  const server = typeof value.server === 'string' && value.server.trim() ? value.server.trim() : '';
-  const toolPart = [value.tool, value.name, value.toolName].find(
-    (part): part is string => typeof part === 'string' && part.trim().length > 0,
-  )?.trim();
-  if (server && toolPart) names.add(`${server} · ${toolPart}`);
-  return names;
-}
-
-function toolArgsSignature(value: Record<string, unknown>, isSnapshotEntry: boolean): string | null {
-  if (typeof value.command === 'string' && value.command.trim()) {
-    return normalizeArgsString(value.command);
-  }
-  if (typeof value.input === 'string' && value.input.trim()) {
-    return normalizeArgsString(value.input);
-  }
-  if (value.input && typeof value.input === 'object') {
-    const inputObj = value.input as Record<string, unknown>;
-    if (typeof inputObj.command === 'string' && inputObj.command.trim()) {
-      return normalizeArgsString(inputObj.command);
-    }
-    if (Array.isArray(value.input) ? value.input.length > 0 : Object.keys(inputObj).length > 0) {
-      return canonicalJson(value.input);
-    }
-  }
-  if (typeof value.arguments === 'string' && value.arguments.trim()) {
-    return normalizeArgsString(value.arguments);
-  }
-  if (value.arguments && typeof value.arguments === 'object') {
-    if (Array.isArray(value.arguments) ? value.arguments.length > 0 : Object.keys(value.arguments as Record<string, unknown>).length > 0) {
-      return canonicalJson(value.arguments);
-    }
-  }
-  if (typeof value.path === 'string' && value.path.trim()) {
-    return value.path.trim();
-  }
-  if (isSnapshotEntry && typeof value.text === 'string' && value.text.trim()) {
-    const text = value.text.trim();
-    const markerIdx = text.indexOf('\n--- ');
-    if (markerIdx > 0) return normalizeArgsString(text.slice(0, markerIdx));
-    if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
-      return normalizeArgsString(text);
-    }
-  }
-  return null;
-}
-
-function toolIdentityMatches(item: Record<string, unknown>, entry: HistoryItem): boolean {
-  const itemArgs = toolArgsSignature(item, false);
-  const entryArgs = toolArgsSignature(entry as Record<string, unknown>, true);
-  if (itemArgs !== entryArgs) return false;
-  const itemNames = toolNameTokens(item);
-  const entryNames = toolNameTokens(entry as Record<string, unknown>);
-  if (itemNames.size > 0 && entryNames.size > 0) {
-    for (const name of itemNames) {
-      if (entryNames.has(name)) return true;
-    }
-    return false;
-  }
-  return itemArgs !== null;
-}
-
 function matchesEntryIdForTurn(
   entry: HistoryItem,
   itemId: string,
@@ -350,11 +263,37 @@ function extractFrameTurnId(
   return currentTurnId;
 }
 
+type StreamFrameCategory = 'assistant' | 'user' | 'tool' | 'other';
+
+function streamFrameCategory(
+  event: ReturnType<typeof toCoreRemoteEvent>['payload']['event'],
+): StreamFrameCategory {
+  const kind = event?.kind;
+  if (!kind) return 'other';
+  if (kind.startsWith('item/agentMessage/') || kind.startsWith('item/reasoning/')) return 'assistant';
+  if (kind.startsWith('item/userMessage/')) return 'user';
+  if (kind === 'item/started') {
+    const item = event.raw?.params?.item as Record<string, unknown> | undefined;
+    if (item?.type === 'agentMessage') return 'assistant';
+    if (item?.type === 'userMessage') return 'user';
+    if (item && isToolItemPayload(item)) return 'tool';
+    return 'other';
+  }
+  if (kind.startsWith('item/') && kind !== 'item/completed') return 'tool';
+  return 'other';
+}
+
+interface ConfirmedCompletedRecord {
+  index: number;
+  category: 'assistant' | 'user' | 'tool';
+  turn: string | undefined;
+}
+
 interface ConfirmedEventAnalysis {
   confirmedCompletedIndices: Set<number>;
   confirmedIndexByItemId: Map<string, number>;
   turnByIndex: Array<string | undefined>;
-  lastConfirmedCompleted: number;
+  confirmedCompleted: ConfirmedCompletedRecord[];
 }
 
 // Legacy snapshots may omit message/tool IDs. Match only within the same turn,
@@ -397,12 +336,17 @@ function analyzeConfirmedEvents(
   const confirmedCompletedIndices = new Set<number>();
   const confirmedIndexByItemId = new Map<string, number>();
   const turnByIndex: Array<string | undefined> = new Array(events.length);
-  let lastConfirmedCompleted = -1;
+  const confirmedCompleted: ConfirmedCompletedRecord[] = [];
   let currentTurnId: string | undefined;
-  const markConfirmed = (index: number, itemId: string | undefined, turn: string | undefined) => {
+  const markConfirmed = (
+    index: number,
+    itemId: string | undefined,
+    turn: string | undefined,
+    category: 'assistant' | 'user' | 'tool',
+  ) => {
     confirmedCompletedIndices.add(index);
     if (itemId) confirmedIndexByItemId.set(scopedItemKey(itemId, turn), index);
-    lastConfirmedCompleted = index;
+    confirmedCompleted.push({ index, category, turn });
   };
 
   for (let i = 0; i < events.length; i++) {
@@ -426,10 +370,10 @@ function analyzeConfirmedEvents(
     const itemId = extractFrameItemId(params);
     if (isCompletedMessageItem(item)) {
       const role = item.type === 'agentMessage' ? 'assistant' : 'user';
-      const text = typeof item.text === 'string' ? item.text : '';
+      const text = extractCompletedMessageText(item);
       const matched = items.some(entry => (itemId && matchesEntryIdForTurn(entry, itemId, turn)) ||
         (turn && entry.turn_id === turn && entry.role === role && text && entry.text === text));
-      if (matched) markConfirmed(i, itemId, turn);
+      if (matched) markConfirmed(i, itemId, turn, role);
       continue;
     }
     if (!isToolItemPayload(item)) continue;
@@ -439,7 +383,7 @@ function analyzeConfirmedEvents(
       );
       if (byId >= 0) {
         claimedToolIndices.add(byId);
-        markConfirmed(i, itemId, turn);
+        markConfirmed(i, itemId, turn, 'tool');
         continue;
       }
     }
@@ -454,10 +398,10 @@ function analyzeConfirmedEvents(
     );
     if (byFallback >= 0) {
       claimedToolIndices.add(byFallback);
-      markConfirmed(i, itemId, turn);
+      markConfirmed(i, itemId, turn, 'tool');
     }
   }
-  return { confirmedCompletedIndices, confirmedIndexByItemId, turnByIndex, lastConfirmedCompleted };
+  return { confirmedCompletedIndices, confirmedIndexByItemId, turnByIndex, confirmedCompleted };
 }
 
 function isFrameConfirmed(
@@ -467,12 +411,22 @@ function isFrameConfirmed(
 ): boolean {
   const event = toCoreRemoteEvent(frame).payload.event;
   if (event?.kind === 'item/completed') return analysis.confirmedCompletedIndices.has(index);
+  const frameTurn = analysis.turnByIndex[index];
   const itemId = extractFrameItemId(event?.raw?.params);
   if (itemId) {
-    const confirmedIdx = analysis.confirmedIndexByItemId.get(scopedItemKey(itemId, analysis.turnByIndex[index]));
+    const confirmedIdx = analysis.confirmedIndexByItemId.get(scopedItemKey(itemId, frameTurn));
     return confirmedIdx !== undefined && index <= confirmedIdx;
   }
-  return index <= analysis.lastConfirmedCompleted;
+  const category = streamFrameCategory(event);
+  for (let i = analysis.confirmedCompleted.length - 1; i >= 0; i--) {
+    const record = analysis.confirmedCompleted[i]!;
+    if (record.index < index) break;
+    if (frameTurn && record.turn && record.turn !== frameTurn) return true;
+    if (category !== 'other' && record.category === category && (!frameTurn || !record.turn || record.turn === frameTurn)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Advance only across a prefix where all earlier transcript-bearing items are confirmed,
@@ -494,8 +448,8 @@ export function confirmedMessageIndex(
   return lastConfirmed;
 }
 
-function hasNonEmptyBody(entry: HistoryItem): boolean {
-  if (entry.kind === 'tool') return true;
+function hasNonEmptyBody(entry: HistoryItem, requireToolBody = false): boolean {
+  if (entry.kind === 'tool' && !requireToolBody) return true;
   const hasText = typeof entry.text === 'string' && entry.text.trim().length > 0;
   const hasOutput = typeof entry.output === 'string' && entry.output.trim().length > 0;
   return hasText || hasOutput;
@@ -505,6 +459,7 @@ function hasTurnProgression(
   before: HistoryItem[] | null,
   after: HistoryItem[],
   turnId: string,
+  requireAssistant = false,
 ): boolean {
   const afterTurnAssistants = after.filter(item => item.turn_id === turnId && item.role === 'assistant' && item.text?.trim());
   if (afterTurnAssistants.length) {
@@ -514,6 +469,7 @@ function hasTurnProgression(
     const lastBefore = beforeTurnAssistants.at(-1);
     if (lastAfter && lastBefore && !sameEventValue(lastAfter, lastBefore)) return true;
   }
+  if (requireAssistant) return false;
   const afterTurnTools = after.filter(item => item.turn_id === turnId && item.kind === 'tool');
   if (afterTurnTools.length) {
     const beforeTurnTools = before?.filter(item => item.turn_id === turnId && item.kind === 'tool') ?? [];
@@ -529,10 +485,11 @@ function hasSameTurnProgression(
   before: HistoryItem[] | null,
   after: HistoryItem[],
   streamTurns: ReadonlySet<string>,
+  assistantTurns?: ReadonlySet<string>,
 ): boolean {
   if (streamTurns.size === 0) return false;
   for (const turnId of streamTurns) {
-    if (!hasTurnProgression(before, after, turnId)) return false;
+    if (!hasTurnProgression(before, after, turnId, assistantTurns?.has(turnId) ?? false)) return false;
   }
   return true;
 }
@@ -579,6 +536,29 @@ interface ScopedTailFrame {
   turnId: string | undefined;
 }
 
+function hasTurnlessOutputProgression(
+  before: HistoryItem[] | null,
+  after: HistoryItem[],
+  streamDeltaText: string,
+  assistantOnly: boolean,
+): boolean {
+  const trimmedDelta = streamDeltaText.trim();
+  if (!before) {
+    return Boolean(trimmedDelta && after.some(item =>
+      (item.role === 'assistant' && item.text?.includes(trimmedDelta)) ||
+      (!assistantOnly && item.kind === 'tool' && (item.output?.includes(trimmedDelta) || item.text?.includes(trimmedDelta))),
+    ));
+  }
+  const matchesOutput = (item: HistoryItem) =>
+    (item.role === 'assistant' && Boolean(item.text?.trim())) || (!assistantOnly && item.kind === 'tool');
+  const beforeOutputs = before.filter(matchesOutput);
+  const afterOutputs = after.filter(matchesOutput);
+  if (afterOutputs.length > beforeOutputs.length) return true;
+  const lastBefore = beforeOutputs.at(-1);
+  const lastAfter = afterOutputs.at(-1);
+  return Boolean(lastAfter && (!lastBefore || !sameEventValue(lastAfter, lastBefore)));
+}
+
 function snapshotConfirmsStreamingTail(
   before: HistoryItem[] | null,
   after: HistoryItem[],
@@ -586,70 +566,84 @@ function snapshotConfirmsStreamingTail(
 ): boolean {
   const streamTurns = new Set<string>();
   const itemlessStreamTurns = new Set<string>();
-  const streamItems = new Map<string, { itemId: string; turnId: string | undefined }>();
+  const itemlessAssistantTurns = new Set<string>();
+  let hasTurnlessItemlessAssistant = false;
+  let itemlessAssistantDeltaText = '';
+  const streamItems = new Map<string, { itemId: string; turnId: string | undefined; hasStreamedOutput: boolean }>();
   let streamDeltaText = '';
   for (const { frame, turnId } of missing) {
-    const params = toCoreRemoteEvent(frame).payload.event?.raw?.params;
+    const event = toCoreRemoteEvent(frame).payload.event;
+    const params = event?.raw?.params;
     if (!params) continue;
     const itemId = extractFrameItemId(params);
+    const isAssistantStream = streamFrameCategory(event) === 'assistant';
     if (turnId) {
       streamTurns.add(turnId);
-      if (!itemId) itemlessStreamTurns.add(turnId);
+      if (!itemId) {
+        itemlessStreamTurns.add(turnId);
+        if (isAssistantStream) itemlessAssistantTurns.add(turnId);
+      }
+    } else if (!itemId && isAssistantStream) {
+      hasTurnlessItemlessAssistant = true;
+      if (typeof params.delta === 'string') itemlessAssistantDeltaText += params.delta;
     }
-    if (itemId) streamItems.set(scopedItemKey(itemId, turnId), { itemId, turnId });
+    if (itemId) {
+      const key = scopedItemKey(itemId, turnId);
+      const hasDelta = typeof params.delta === 'string' && params.delta.trim().length > 0;
+      const prev = streamItems.get(key);
+      streamItems.set(key, { itemId, turnId, hasStreamedOutput: Boolean(prev?.hasStreamedOutput || hasDelta) });
+    }
     if (typeof params.delta === 'string') streamDeltaText += params.delta;
   }
 
   if (streamItems.size > 0) {
     let allConfirmed = true;
     let allUnconfirmedAreTrimmedTools = true;
-    for (const { itemId, turnId } of streamItems.values()) {
+    for (const { itemId, turnId, hasStreamedOutput } of streamItems.values()) {
       const entry = after.find(item => matchesEntryIdForTurn(item, itemId, turnId));
       const prior = before?.find(item => matchesEntryIdForTurn(item, itemId, turnId));
+      const emptyRunningTool = Boolean(
+        hasStreamedOutput && entry?.kind === 'tool' && entry.status === 'running' && !hasNonEmptyBody(entry, true),
+      );
       const confirmed = Boolean(
-        entry && (!prior ? hasNonEmptyBody(entry) : !sameEventValue(entry, prior)),
+        entry && !emptyRunningTool && (!prior ? hasNonEmptyBody(entry) : !sameEventValue(entry, prior)),
       );
       if (!confirmed) {
         allConfirmed = false;
         const isTrimmedTool = Boolean(
           entry && prior && entry.kind === 'tool' && prior.kind === 'tool' &&
+          entry.status !== 'running' &&
           (entry.output ?? '') === '' && (prior.output ?? '') === '',
         );
         if (!isTrimmedTool) allUnconfirmedAreTrimmedTools = false;
       }
     }
     if (allConfirmed) {
-      if (itemlessStreamTurns.size === 0) return true;
-      return hasSameTurnProgression(before, after, itemlessStreamTurns) ||
-        hasAdvancedToNewerTurn(before, after, itemlessStreamTurns);
+      if (itemlessStreamTurns.size > 0 &&
+          !hasSameTurnProgression(before, after, itemlessStreamTurns, itemlessAssistantTurns) &&
+          !hasAdvancedToNewerTurn(before, after, itemlessStreamTurns)) {
+        return false;
+      }
+      if (hasTurnlessItemlessAssistant && !hasTurnlessOutputProgression(before, after, itemlessAssistantDeltaText, true)) {
+        return false;
+      }
+      return true;
     }
     if (streamTurns.size > 0 && hasAdvancedToNewerTurn(before, after, streamTurns)) return true;
     // Gateway-trimmed tools keep output: "" across snapshots. Allow same-turn progression
     // only when every unconfirmed streamItem is already present as a trimmed tool.
     if (allUnconfirmedAreTrimmedTools && streamTurns.size > 0) {
-      return hasSameTurnProgression(before, after, streamTurns);
+      return hasSameTurnProgression(before, after, streamTurns, itemlessAssistantTurns);
     }
     return false;
   }
 
   if (streamTurns.size > 0) {
-    if (hasSameTurnProgression(before, after, streamTurns)) return true;
+    if (hasSameTurnProgression(before, after, streamTurns, itemlessAssistantTurns)) return true;
     return hasAdvancedToNewerTurn(before, after, streamTurns);
   }
 
-  const trimmedDelta = streamDeltaText.trim();
-  if (!before) {
-    return Boolean(trimmedDelta && after.some(item =>
-      (item.role === 'assistant' && item.text?.includes(trimmedDelta)) ||
-      (item.kind === 'tool' && (item.output?.includes(trimmedDelta) || item.text?.includes(trimmedDelta))),
-    ));
-  }
-  const beforeOutputs = before.filter(item => (item.role === 'assistant' && item.text?.trim()) || item.kind === 'tool');
-  const afterOutputs = after.filter(item => (item.role === 'assistant' && item.text?.trim()) || item.kind === 'tool');
-  if (afterOutputs.length > beforeOutputs.length) return true;
-  const lastBefore = beforeOutputs.at(-1);
-  const lastAfter = afterOutputs.at(-1);
-  return Boolean(lastAfter && (!lastBefore || !sameEventValue(lastAfter, lastBefore)));
+  return hasTurnlessOutputProgression(before, after, streamDeltaText, hasTurnlessItemlessAssistant);
 }
 
 function historyEntryKey(item: HistoryItem): string {
@@ -682,6 +676,7 @@ export function missingStreamContent(events: RemoteEventEnvelope[], snapshot: Re
   const lastTurnIndex = findLastTurnIndex(after);
   const lastTurn = lastTurnIndex >= 0 ? after[lastTurnIndex]!.turn_id : undefined;
   if (lastTurn && before.some(item => item.turn_id === lastTurn)) return true;
+  let streamingToCheck = streamingMissing;
   if (lastTurn) {
     const completedTurns = new Set<string>();
     for (const { turnId } of completedFrames) {
@@ -689,7 +684,6 @@ export function missingStreamContent(events: RemoteEventEnvelope[], snapshot: Re
     }
     if (completedTurns.has(lastTurn)) return true;
     if (completedTurns.size > 0 && !allTurnsAppearBeforeIndex(after, completedTurns, lastTurnIndex)) return true;
-    if (streamingMissing.length > 0 && !snapshotConfirmsStreamingTail(before, after, streamingMissing)) return true;
   } else {
     let hasCompletedMessage = false;
     let hasCompletedAssistantMessage = false;
@@ -717,6 +711,20 @@ export function missingStreamContent(events: RemoteEventEnvelope[], snapshot: Re
       }
     }
     if (!hasNewEntry) return true;
+    if (streamingMissing.length > 0) {
+      const completedItemKeys = new Set<string>();
+      for (const { frame, turnId } of completedFrames) {
+        const id = extractFrameItemId(toCoreRemoteEvent(frame).payload.event?.raw?.params);
+        if (id) completedItemKeys.add(scopedItemKey(id, turnId));
+      }
+      if (completedItemKeys.size > 0) {
+        streamingToCheck = streamingMissing.filter(({ frame, turnId }) => {
+          const id = extractFrameItemId(toCoreRemoteEvent(frame).payload.event?.raw?.params);
+          return !id || !completedItemKeys.has(scopedItemKey(id, turnId));
+        });
+      }
+    }
   }
+  if (streamingToCheck.length > 0 && !snapshotConfirmsStreamingTail(before, after, streamingToCheck)) return true;
   return false;
 }
