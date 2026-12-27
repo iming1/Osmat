@@ -27,11 +27,14 @@
 
 ### 修复
 
+- 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
+- 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
@@ -63,6 +66,7 @@
 - 移除 Web 端 `DynamicBackdrop`、`SettingsBackgroundSheet` 与 `tauriHostBridge` 中已废弃的 `MediaQueryList.addListener` / `removeListener` 兼容分支及冗余能力判断，统一直接调用 `addEventListener` / `removeEventListener`（保留外层 `window.matchMedia` 守卫），并补齐 `appearance-cross-tab-sync.test.ts` 中两处 `matchMedia` 桩方法。
 - 将 Swarm 协同/子代理面板（`AgentHubSwarmPanel` 的 `.ah-swarm-body` 与 `.ah-swarm-board-list`）、文件/远端本地网页弹窗路径与地址框（`MarkdownFileLink`、`RemotePageDialog`，保留 `dir="ltr"`）以及远端/原生审批详情区（`AgentHubApprovalCard`、`ComposerAuxiliaryBars` 的 `.approval-details`）共 7 处受限滚动容器统一迁移至 `ScrollableCodeRegion`（`as="div"`），补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并扩展双语无障碍回归测试。
 - 移除可选插件运行时首屏 120ms 无条件预启定时器，改为仅在兼容宿主下由显式触发（打开设置 "插件"/"用量" 页、进入 Magpie/Dovet 舞台、调用 `activateRuntime` 或读取本地已启用提示）按需挂载；并按显式可用性标志门控设置/用量面板中的 Magpie、Dovet 入口、摘要与搜索关键词。
+- 设备页锁屏媒体控制在接口返回 `{ ok: false, error }` 传输或服务错误时改为在 `role="alert"` 告警区和 Toast 中提示中英文错误信息并保留上次播放回执，不再覆盖为"未检出活动播放会话"；同时为 `HostTelemetryModal` 顶部"在设置中管理"按钮补齐 `aria-label` 与 `title`，确保移动端窄屏隐藏文字后仍具备可访问名称。
 
 - 修复原生与远端时间线阅读控件的键盘焦点丢失与 `Escape` 泄漏问题（`readingControlFocus.ts`、`TimelineFindBar.tsx`、`TimelineFindController.tsx`、`remoteChatFind.ts`、`useChatViewportStage.ts`、`TimelineMessageActions.tsx`、`OsmatRemoteTimeline.tsx`）：将 `TimelineFindBar` 的 `Escape` 拦截上移至 `.timeline-find-bar` 容器并守卫 IME 组合态，清空搜索后无滚动重聚焦输入框，关闭时按 `focus({ preventScroll: true })` 还原原焦点或回退至时间线地标；`JumpToLatest` 卸载前将焦点移交至输入框或时间线地标；`.msg-branch-pager` 切换分支后按同向优先、边界回退反向的策略无滚动还原焦点且保持阅读锚点稳定；`MessageMoreMenu` 的 `Escape` 补充 IME 守卫、`preventDefault()`/`stopPropagation()` 与无滚动还原触发器焦点。
 
