@@ -119,6 +119,7 @@
 - 前台唤醒刷新远端快照前先启用游标回退确认（`cursorRegressionRef`），修复后台挂起期间网关重启导致游标滞留旧高水位、重启后 SSE 绑定帧被丢弃的问题，同时保留 5 秒唤醒去重窗口。
 - 阻止高风险技能包在 `sealSkillShareBundle` 中被签名封包及在 `verifySealedSkillShareEnvelope` 中通过验签（严格要求 `blockedHighRisk === false`），并在 `runEndToEndSkillClosedLoop` 命中高风险凭据时跳过封包、省略可选的 `exportEnvelope` 返回。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
+- 修复平台设备面板撤销工作站后未清理当前匹配的远端活跃会话目标与远控浮层、手动点击刷新设备列表未同步刷新远端快照，以及英文界面连接占位会话标题硬编码中文的问题（`PlatformDevicesAndAuditPanels.tsx`、`platformDeviceHelpers.ts`、`agentHubDiff.ts`、`useAgentHubStore.ts`）：在 `PlatformDevicesPanel` 保留卸载守卫（`mountedRef`）与最新 ref 读取，确认撤销成功后按 `device_id` 精确清理匹配的 `activeTarget`、`detailTarget` 与 `activeDesktopTarget`（保留非匹配目标、已卸载面板守卫及失败撤销状态，维持离线目标保留语义）；将刷新设备按钮统一接入 `handleRefreshDevices` 同步调用 `loadDevices()` 与 `agentHub.refreshSnapshot({ silent: true, forceHello: true })`；为 `buildConnectingSessionPlaceholder` 增加可选 `isEn` 参数并在 `useAgentHubStore` 透传 `params.isEn`，同步补充行为回归单测。
 - 右侧工作区文件面板刷新或切换子目录时保持文件列表挂载并标记 `aria-busy` 与柔和加载态，切目录加载期间禁用旧行打开与交付操作以防误交付同名文件，同目录刷新失败时在重试提示下方保留当前条目，切换工作区或远端会话时自动重置子目录路径并清空旧条目。
 - 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 远端归档同步仅在同一网关与作用域的有效版本为 `revision === 0`（首次迁移）时将本机旧版归档键入队上传；当服务端已有权威版本（`revision > 0`，含同一作用域已接受更高版本后收到迟到的 `revision === 0` 快照）时仅清理当前工作站对应的旧版键并保留无关工作站键，避免旧端重连复活已在桌面端恢复的会话。

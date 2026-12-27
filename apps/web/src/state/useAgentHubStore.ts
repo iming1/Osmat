@@ -603,7 +603,7 @@ export function useAgentHubStore(params: {
   }, [configured, endpointKey, network.online, preloader, streamState]);
   const activeSession = useMemo<RemoteSessionInfo | null>(() => !activeTarget ? null
     : hydratedSessions.find((s) => s.runnerId === activeTarget.runnerId && s.hubSessionId === activeTarget.hubSessionId) ??
-      buildConnectingSessionPlaceholder(activeTarget, titledRunners), [activeTarget, hydratedSessions, titledRunners]);
+      buildConnectingSessionPlaceholder(activeTarget, titledRunners, params.isEn), [activeTarget, hydratedSessions, params.isEn, titledRunners]);
   const controlSessionKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const prevKey = controlSessionKeyRef.current;
