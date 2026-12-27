@@ -504,9 +504,9 @@ describe('@osmat/web useOsmatChatViewportStage shrink-clamp restoration & releas
     mounted.unmount();
   });
 
-  it('releases saved readingTop to live follow when a shrink clamp pulls the anchor to the bottom edge', () => {
+  it('clamps saved readingTop to maxTop instead of hijacking to live follow on shrink clamp', () => {
     (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
-    const scope = 'local:shrink-bottom-release';
+    const scope = 'local:shrink-bottom-clamp';
     saveScrollPosition(scope, 5639, 0, { id: 'a_29', offset: -287 });
     const host = createMockScrollHost({
       clientHeight: 900,
@@ -517,20 +517,21 @@ describe('@osmat/web useOsmatChatViewportStage shrink-clamp restoration & releas
     const mounted = mountViewportStage(() => host, scope);
     mounted.render();
 
-    // Collapsing disclosures shrinks maxTop to 3905 and leaves a_29 at -148px (restoredTop = 4044 >= 3903).
+    // Collapsing disclosures shrinks maxTop to 3905 and leaves a_29 at -148px (restoredTop = 4044 > 3905).
     host.shrinkLayout(4805, [{ id: 'a_29', docTop: 3757, height: 600 }]);
     const clamped = mounted.render({ contentVersion: 2 });
-    expect(readScrollPosition(scope)).toBeNull();
+    expect(readScrollPosition(scope)).toBe(3905);
     expect(clamped.showScrollToBottom).toBe(false);
 
-    // Subsequent 220px append auto-follows to the new bottom with 0px bottom distance.
+    // Subsequent 220px append keeps detached reading position and surfaces JumpToLatest.
     host.scrollHeight = 5025;
-    mounted.render({ contentVersion: 3 });
-    expect(host.scrollHeight - host.clientHeight - host.scrollTop).toBe(0);
+    const afterAppend = mounted.render({ contentVersion: 3 });
+    expect(host.scrollTop).toBe(3905);
+    expect(afterAppend.showScrollToBottom).toBe(true);
     mounted.unmount();
   });
 
-  it('releases stale readingTop when a visibility toggle removes the anchored card on a shrink clamp', () => {
+  it('retains clamp-safe detached reading when a visibility toggle removes the anchored card on a shrink clamp', () => {
     (globalThis as { CSS?: unknown }).CSS = { escape: (v: string) => v };
     const scope = 'local:shrink-removed-anchor';
     saveScrollPosition(scope, 5639, 0, { id: 'tool_28', offset: -120 });
@@ -549,12 +550,13 @@ describe('@osmat/web useOsmatChatViewportStage shrink-clamp restoration & releas
     // Toggling off showToolActivity removes tool_28 while a_29 remains rendered.
     host.shrinkLayout(4805, [{ id: 'a_29', docTop: 4200, height: 500 }]);
     const clamped = mounted.render({ contentVersion: 2 });
-    expect(readScrollPosition(scope)).toBeNull();
+    expect(readScrollPosition(scope)).toBe(3905);
     expect(clamped.showScrollToBottom).toBe(false);
 
     host.scrollHeight = 5025;
-    mounted.render({ contentVersion: 3 });
-    expect(host.scrollHeight - host.clientHeight - host.scrollTop).toBe(0);
+    const afterAppend = mounted.render({ contentVersion: 3 });
+    expect(host.scrollTop).toBe(3905);
+    expect(afterAppend.showScrollToBottom).toBe(true);
     mounted.unmount();
   });
 

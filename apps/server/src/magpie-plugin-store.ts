@@ -115,7 +115,9 @@ export class MagpiePluginStore {
       enabledMcpServers: sanitizeMcpServers(raw.enabledMcpServers),
       credentialOrigin: '',
     };
-    const hasStoredCreds = Boolean(loaded.apiKey || loaded.cfClientId || loaded.cfClientSecret);
+    const hasStoredCreds = Boolean(
+      loaded.apiKey || loaded.cfClientId || loaded.cfClientSecret || loaded.pinnedAccount,
+    );
     if (typeof raw.credentialOrigin === 'string') {
       loaded.credentialOrigin = extractNormalizedOrigin(raw.credentialOrigin);
     } else if (hasStoredCreds) {
@@ -199,7 +201,7 @@ export class MagpiePluginStore {
       apiKey,
       cfClientId: storedCredsMatchOrigin ? this.config.cfClientId.trim() : '',
       cfClientSecret: storedCredsMatchOrigin ? this.config.cfClientSecret.trim() : '',
-      pinnedAccount: this.config.pinnedAccount.trim(),
+      pinnedAccount: storedCredsMatchOrigin ? this.config.pinnedAccount.trim() : '',
     };
   }
 
@@ -214,7 +216,7 @@ export class MagpiePluginStore {
       apiKeyMasked: maskSecretKey(eff.apiKey),
       cfClientId: eff.cfClientId,
       hasCfSecret: Boolean(eff.cfClientSecret),
-      pinnedAccount: this.config.pinnedAccount,
+      pinnedAccount: eff.pinnedAccount,
       enabledMcpServers: [...this.config.enabledMcpServers],
     };
   }
@@ -292,21 +294,35 @@ export class MagpiePluginStore {
       }
     }
 
+    const cleanPinnedAccount =
+      typeof patch.pinnedAccount === 'string' ? stripCredentialCrLf(patch.pinnedAccount).slice(0, 120) : undefined;
+    let nextPinnedAccount = this.config.pinnedAccount;
+    if (clearStaleCreds) {
+      nextPinnedAccount =
+        cleanPinnedAccount !== undefined &&
+        (patch.pinnedAccountExplicit === true || cleanPinnedAccount !== this.config.pinnedAccount.trim())
+          ? cleanPinnedAccount
+          : '';
+    } else if (cleanPinnedAccount !== undefined) {
+      nextPinnedAccount = cleanPinnedAccount;
+    }
+
     this.config.enabled = nextEnabled;
     this.config.reusePrimaryEndpoint = nextReusePrimary;
     this.config.baseUrl = nextBaseUrl;
     this.config.apiKey = nextApiKey;
     this.config.cfClientId = nextCfClientId;
     this.config.cfClientSecret = nextCfClientSecret;
+    this.config.pinnedAccount = nextPinnedAccount;
 
     const hasStoredCreds = Boolean(
-      this.config.apiKey.trim() || this.config.cfClientId.trim() || this.config.cfClientSecret.trim(),
+      this.config.apiKey.trim() ||
+        this.config.cfClientId.trim() ||
+        this.config.cfClientSecret.trim() ||
+        this.config.pinnedAccount.trim(),
     );
     this.config.credentialOrigin = hasStoredCreds ? nextOrigin : '';
 
-    if (typeof patch.pinnedAccount === 'string') {
-      this.config.pinnedAccount = stripCredentialCrLf(patch.pinnedAccount).slice(0, 120);
-    }
     if (patch.enabledMcpServers !== undefined) {
       this.config.enabledMcpServers = sanitizeMcpServers(patch.enabledMcpServers);
     }

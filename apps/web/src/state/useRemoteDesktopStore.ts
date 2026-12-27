@@ -18,6 +18,8 @@ export interface ActiveDeviceDetailTarget {
 export interface RemoteDesktopStore {
   detailTarget: ActiveDeviceDetailTarget | null;
   activeDesktopTarget: ActiveDeviceDetailTarget | null;
+  localHostname?: string;
+  setLocalHostname?: (hostname: string) => void;
   openDeviceDetail: (target: ActiveDeviceDetailTarget) => void;
   closeDeviceDetail: () => void;
   openRemoteDesktop: (target: ActiveDeviceDetailTarget) => void;
@@ -28,6 +30,11 @@ export interface RemoteDesktopStore {
 export function useRemoteDesktopStore(): RemoteDesktopStore {
   const [detailTarget, setDetailTarget] = useState<ActiveDeviceDetailTarget | null>(null);
   const [activeDesktopTarget, setActiveDesktopTarget] = useState<ActiveDeviceDetailTarget | null>(null);
+  const [localHostname, setLocalHostnameState] = useState<string>('');
+
+  const setLocalHostname = useCallback((hostname: string) => {
+    setLocalHostnameState(hostname.trim());
+  }, []);
 
   const openDeviceDetail = useCallback((target: ActiveDeviceDetailTarget) => {
     setDetailTarget(target);
@@ -54,6 +61,8 @@ export function useRemoteDesktopStore(): RemoteDesktopStore {
   return {
     detailTarget,
     activeDesktopTarget,
+    localHostname,
+    setLocalHostname,
     openDeviceDetail,
     closeDeviceDetail,
     openRemoteDesktop,

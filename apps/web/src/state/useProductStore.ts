@@ -39,7 +39,8 @@ import { useProductRunActions, type SendPromptOptions } from './productRunAction
 import { useProductSessionActions } from './useProductSessionActions';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
-  rememberLocalMode, rememberLocalModel, resolveRestoredSessionModelAndEffort, resolveSelectedModelEffort,
+  rememberLocalMode, rememberLocalModel, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
+  resolveRestoredSessionModelAndEffort, resolveSelectedModelEffort,
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
 import {
@@ -157,6 +158,7 @@ export function useProductStore(options?: {
   const bootstrapSeqRef = useRef<number>(0);
   const sessionPatchSeqRef = useRef<SessionPatchSequence>(createSessionPatchSequence());
   const settingsRef = useRef<ProductSettingsState>(settings);
+  const catalogSourceBaseUrlRef = useRef<string | null>(resolveInitialCatalogSourceBaseUrl(initialBoot));
   const workspaceExplicitlyClearedRef = useRef<boolean>(false);
   const sendPromptRef = useRef<
     (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
@@ -318,6 +320,7 @@ export function useProductStore(options?: {
     const requestEpoch = getBootstrapSwrScopeEpoch();
     const startSkillsSeq = skillsSyncSeqRef.current;
     const startConnectionMode = connectionModeRef.current;
+    const beforeSessionIds = new Set(sessionsRef.current.map((s) => s.sessionId));
     const isCurrentBootstrap = () =>
       seq === bootstrapSeqRef.current
       && resolveBootstrapSwrScopeKey() === requestScope
@@ -336,6 +339,7 @@ export function useProductStore(options?: {
         preserveEntriesSessionId: currentActiveId || undefined,
         streamingSessionId: streamingRunRef.current?.sessionId,
         deletedSessionIds: deletedSessionIdsRef.current,
+        knownSessionIdsBeforeFetch: beforeSessionIds,
       }));
     }
     setMemory(boot.memory);
@@ -345,11 +349,11 @@ export function useProductStore(options?: {
     setBootstrapSeq((n) => n + 1);
     setCheckpoints(boot.checkpoints); setSettings(boot.settings); setHostCapabilities(boot.hostCapabilities);
     setOsmatHome(boot.osmatHome ?? null);
-    const isTransientTimeout = boot.models.length === 0 && boot.discoveryErrorCode === 'UPSTREAM_TIMEOUT';
-    const keepPriorCatalog = isTransientTimeout
-      && composerRef.current.models.length > 0
-      && boot.settings.upstreamBaseUrl === settingsRef.current.upstreamBaseUrl;
-    const effectiveModels = keepPriorCatalog ? composerRef.current.models : boot.models;
+    const { effectiveModels, keepPriorCatalog, nextCatalogSourceBaseUrl } = resolveBootstrapModelCatalog({
+      incomingModels: boot.models, priorModels: composerRef.current.models, discoveryErrorCode: boot.discoveryErrorCode,
+      incomingUpstreamBaseUrl: boot.settings.upstreamBaseUrl, catalogSourceBaseUrl: catalogSourceBaseUrlRef.current,
+    });
+    catalogSourceBaseUrlRef.current = nextCatalogSourceBaseUrl;
     composerRef.current.models = effectiveModels;
     setModels(effectiveModels);
     if (!keepPriorCatalog) setMagpieConnected(boot.magpieConnected);
@@ -359,7 +363,7 @@ export function useProductStore(options?: {
       { ...boot, models: effectiveModels },
       undefined,
       undefined,
-      { preserveOnEmptyCatalog: isTransientTimeout },
+      { preserveOnEmptyCatalog: keepPriorCatalog },
     );
     const defaultWs = defaults.workspacePath;
     if (defaultWs) setTerminalCwd(defaultWs);
@@ -378,7 +382,7 @@ export function useProductStore(options?: {
       applyBootstrapModelReconciliation({
         models: effectiveModels,
         fallbackModelId: defaults.modelId,
-        preserveOnEmptyCatalog: isTransientTimeout,
+        preserveOnEmptyCatalog: keepPriorCatalog,
         composerRef,
         activeSessionId: activeId,
         activeSession: activeSess,
@@ -621,7 +625,7 @@ export function useProductStore(options?: {
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, refreshAgentHub,
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
-    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, activeRunSettledRef,
+    runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, gatewayScopeSeqRef, activeRunSettledRef,
     deletedSessionIdsRef, sendPromptRef, commandsRef,
   });
 
@@ -634,7 +638,7 @@ export function useProductStore(options?: {
       submittingApprovalIdsRef, approvalSnapshotRef,
       selectSessionAbortRef, selectSessionSeqRef, promptCompileSeqRef, setActiveSessionId, sessionsRef,
       setSessions, setSessionsUnavailable, settingsRef, setSettings, setWorkspaces, setSelectedWorkspacePathState,
-      workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills, setModels, composerRef,
+      workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills, setModels, catalogSourceBaseUrlRef, composerRef,
       imagesByScopeRef, setImagesByScope, quotesByScopeRef, setQuotesByScope, bootstrappedOnceRef,
       setSelectedAgentIdState, setSelectedModelIdState, setEffortLevelState, setHarnessModeState,
       setStrengthProfileState, setExecutionPlaneState,
@@ -694,7 +698,7 @@ export function useProductStore(options?: {
 
   const {
     createNewSession,
-    renameSession,
+    renameSession, applySessionPatch,
     togglePinSession,
     archiveSession,
     deleteSession,
@@ -751,7 +755,7 @@ export function useProductStore(options?: {
     refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
-    setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession,
+    setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane,
@@ -777,7 +781,7 @@ export function useProductStore(options?: {
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
-    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, togglePinSession, archiveSession,
+    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,

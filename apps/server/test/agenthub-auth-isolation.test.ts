@@ -298,7 +298,7 @@ describe('AgentHub same-gateway credential isolation & SHA-256 auth fingerprint'
       dataDir: join(root, 'data'),
       workspaceDir: join(root, 'ws'),
       agentHubHomeDir: join(root, 'legacy'),
-      magpieUrl: 'http://127.0.0.1:3430',
+      magpieUrl: 'http://127.0.0.1:3425',
       skipAdbProbe: true,
       autoStartRunner: false,
     });
@@ -309,9 +309,9 @@ describe('AgentHub same-gateway credential isolation & SHA-256 auth fingerprint'
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({
-        upstreamBaseUrl: 'http://127.0.0.1:3430/v1',
+        upstreamBaseUrl: 'http://127.0.0.1:3425/v1',
         upstreamApiKey: 'sk-origin-a-secret',
-        agentHubBaseUrl: 'hub-a.example.com',
+        agentHubBaseUrl: 'https://hub-a.example.com',
         agentHubToken: 'tok-origin-a',
         agentHubCfClientId: 'cf-id-origin-a',
         agentHubCfClientSecret: 'cf-sec-origin-a',
@@ -334,13 +334,29 @@ describe('AgentHub same-gateway credential isolation & SHA-256 auth fingerprint'
     expect(clearUrlRes.status).toBe(200);
     expect(server.productStore.getSettings().upstreamApiKey).toBe('');
 
-    // Switching scheme-less agentHubBaseUrl to another host must clear token, cookie, cfClientId, and cfClientSecret
+    // Switching agentHubBaseUrl to another host must clear token, cookie, cfClientId, and cfClientSecret
     const switchHubRes = await fetch(`${started.url}/v1/product/settings`, {
       method: 'POST',
       headers: JSON_HEADERS,
-      body: JSON.stringify({ agentHubBaseUrl: 'hub-b.example.com' }),
+      body: JSON.stringify({ agentHubBaseUrl: 'https://hub-b.example.com' }),
     });
     expect(switchHubRes.status).toBe(200);
+    expect(server.productStore.getSettings()).toMatchObject({
+      agentHubBaseUrl: 'https://hub-b.example.com',
+      agentHubToken: '',
+      agentHubCookie: '',
+      agentHubCfClientId: '',
+      agentHubCfClientSecret: '',
+    });
+
+    // Store-level patch still handles legacy scheme-less agentHubBaseUrl origin changes safely
+    server.productStore.updateSettings({
+      agentHubBaseUrl: 'hub-a.example.com',
+      agentHubToken: 'tok-legacy-a',
+      agentHubCfClientId: 'cf-id-legacy-a',
+      agentHubCfClientSecret: 'cf-sec-legacy-a',
+    });
+    server.productStore.updateSettings({ agentHubBaseUrl: 'hub-b.example.com' });
     expect(server.productStore.getSettings()).toMatchObject({
       agentHubBaseUrl: 'hub-b.example.com',
       agentHubToken: '',
@@ -399,6 +415,7 @@ describe('AgentHub same-gateway credential isolation & SHA-256 auth fingerprint'
       autoStartRunner: false,
       fetchImpl: fetchMock,
     });
+    server.magpieLifecycle.install({ enabled: true });
     // Simulate persisted legacy settings where upstreamBaseUrl is empty but a stale upstreamApiKey remains
     server.productStore.updateSettings({ upstreamBaseUrl: '', upstreamApiKey: 'sk-leaked-from-other-origin' });
     const started = await server.start(0);

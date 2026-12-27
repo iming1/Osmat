@@ -71,10 +71,9 @@ export function MagpieTelemetrySheet({
   const {
     telemetryVersion,
     canRefresh,
-    hasHealthySnapshot,
     errorMessage,
+    healthStatus,
     isConnected,
-    hasErrorState,
     cards,
     unreadCards,
     activeQuotaCards,
@@ -132,12 +131,16 @@ export function MagpieTelemetrySheet({
           <div className="mp-telemetry-host">
             <span className={`remote-status-dot ${isConnected ? 'online' : ''}`} />
             <span className="mono">{config.effectiveBaseUrl || m.mpUnconfiguredAddress}</span>
-            {!config.enabled ? (
+            {healthStatus === 'disabled' ? (
               <span className="pill pill-muted">{locale === 'en' ? 'Disabled' : '未启用'}</span>
-            ) : !canRefresh ? (
+            ) : healthStatus === 'unconfigured' ? (
               <span className="pill pill-warn">{m.mpUnconfiguredStatus}</span>
-            ) : hasErrorState ? (
-              <span className="pill pill-warn">{hasHealthySnapshot ? m.mpStaleData : m.mpSyncFailed}</span>
+            ) : healthStatus === 'degraded' ? (
+              <span className="pill pill-warn">{m.mpDegradedStatus}</span>
+            ) : healthStatus === 'stale' ? (
+              <span className="pill pill-warn">{m.mpStaleData}</span>
+            ) : healthStatus === 'sync_failed' ? (
+              <span className="pill pill-warn">{m.mpSyncFailed}</span>
             ) : null}
             {dashboard?.hello?.version ? <span className="pill pill-muted mono">v{dashboard.hello.version}</span> : null}
             {dashboard?.probedAt ? <span className="muted-text tabular" style={{ fontSize: 11.5 }}>{m.mpSyncedAt(formatMagpieProbedAt(dashboard.probedAt))}</span> : null}

@@ -23,6 +23,8 @@ export interface WorkspaceGitFileDiff {
 
 export interface WorkspaceGitDiffResponse {
   ok: boolean;
+  error?: string;
+  message?: string;
   workspacePath: string;
   isGitRepo: boolean;
   branch?: string;
@@ -62,17 +64,18 @@ function execGit(
   cwd: string,
   args: string[],
   timeoutMs = 4_000,
-): Promise<{ ok: boolean; stdout: string; maxBufferExceeded?: boolean }> {
+): Promise<{ ok: boolean; stdout: string; stderr?: string; maxBufferExceeded?: boolean }> {
   return new Promise((done) => {
     execFile(
       'git',
       ['-c', 'core.quotepath=false', ...args],
       { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout) => {
+      (err, stdout, stderr) => {
         const code = err ? (err as NodeJS.ErrnoException).code : undefined;
         done({
           ok: !err,
           stdout: String(stdout ?? ''),
+          ...(err && stderr ? { stderr: String(stderr) } : {}),
           ...(code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { maxBufferExceeded: true } : {}),
         });
       },
@@ -485,7 +488,15 @@ async function readRecreatedFileDiff(
 
 export async function collectWorkspaceGitDiff(workspaceDir: string): Promise<WorkspaceGitDiffResponse> {
   if (!workspaceDir || !(await pathExists(workspaceDir))) {
-    return { ok: true, workspacePath: workspaceDir, isGitRepo: false, totalAdded: 0, totalRemoved: 0, files: [] };
+    return {
+      ok: false,
+      error: 'workspace_missing',
+      workspacePath: workspaceDir,
+      isGitRepo: false,
+      totalAdded: 0,
+      totalRemoved: 0,
+      files: [],
+    };
   }
   const probe = await execGit(workspaceDir, ['rev-parse', '--show-toplevel']);
   if (!probe.ok || !probe.stdout.trim()) {
@@ -514,6 +525,20 @@ export async function collectWorkspaceGitDiff(workspaceDir: string): Promise<Wor
     execGit(gitRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all', ...pathspecArgs]),
     execGit(gitRoot, ['rev-parse', '--verify', 'HEAD']),
   ]);
+  if (!statusRes.ok) {
+    const error = statusRes.maxBufferExceeded ? 'git_status_truncated' : 'git_status_failed';
+    const message = statusRes.stderr?.trim().split(/\r?\n/)[0]?.slice(0, 240) || undefined;
+    return {
+      ok: false,
+      error,
+      ...(message ? { message } : {}),
+      workspacePath: workspaceDir,
+      isGitRepo: true,
+      totalAdded: 0,
+      totalRemoved: 0,
+      files: [],
+    };
+  }
   const branch = branchRes.ok && branchRes.stdout.trim() ? branchRes.stdout.trim() : undefined;
 
   const baseRef = headCheck.ok ? 'HEAD' : EMPTY_TREE_SHA;
@@ -546,7 +571,7 @@ export async function collectWorkspaceGitDiff(workspaceDir: string): Promise<Wor
   const consumedDiffPaths = new Set<string>();
   let truncatedFiles = 0;
 
-  const statusEntries = statusRes.ok ? parseGitStatusZ(statusRes.stdout) : [];
+  const statusEntries = parseGitStatusZ(statusRes.stdout);
   const pending: Array<{
     xy: string;
     gitPath: string;

@@ -638,3 +638,115 @@ describe('WorktreeSlotManager merge persistence and contained rmSync fallback', 
     }
   });
 });
+
+describe('Worktree include gitignore guard and copiedIncludes merge filter', () => {
+  it('skips unignored .env and .worktreeinclude files on slot creation', async () => {
+    const repo = initGitRepo();
+    writeFileSync(join(repo, '.env'), 'UNIGNORED_SECRET=1\n', 'utf8');
+    writeFileSync(join(repo, '.env.local'), 'UNIGNORED_LOCAL=1\n', 'utf8');
+    writeFileSync(join(repo, 'local-secret.txt'), 'TOP_SECRET=1\n', 'utf8');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env\nlocal-secret.txt\n', 'utf8');
+
+    const arbiter = new RepoArbiter();
+    const worktreesRoot = makeTempDir('osmat-inc-unignored-');
+    const mgr = new WorktreeSlotManager({ arbiter, worktreesRoot });
+    closables.push(arbiter, mgr);
+
+    const created = await mgr.createSlot({ repoPath: repo, taskTitle: 'Unignored Include Skip' });
+    expect(created.ok).toBe(true);
+    const slot = created.slot!;
+    expect(slot.copiedIncludes).toEqual([]);
+    expect(existsSync(join(slot.worktreePath, '.env'))).toBe(false);
+    expect(existsSync(join(slot.worktreePath, '.env.local'))).toBe(false);
+    expect(existsSync(join(slot.worktreePath, 'local-secret.txt'))).toBe(false);
+
+    // Also verify default include files (without .worktreeinclude) fail closed when not gitignored
+    rmSync(join(repo, '.worktreeinclude'), { force: true });
+    const createdDefault = await mgr.createSlot({ repoPath: repo, taskTitle: 'Unignored Default Skip' });
+    expect(createdDefault.ok).toBe(true);
+    expect(createdDefault.slot!.copiedIncludes).toEqual([]);
+    expect(existsSync(join(createdDefault.slot!.worktreePath, '.env'))).toBe(false);
+    expect(existsSync(join(createdDefault.slot!.worktreePath, '.env.local'))).toBe(false);
+  });
+
+  it('copies gitignored include files while skipping unignored siblings and never commits them on merge', async () => {
+    const repo = initGitRepo();
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    writeFileSync(join(repo, '.gitignore'), '.env\nconfig/local.env\n', 'utf8');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env\nconfig/local.env\nconfig/unignored.env\n', 'utf8');
+    git(['add', '.gitignore', '.worktreeinclude']);
+    git(['commit', '-m', 'chore: add gitignore and worktreeinclude']);
+
+    writeFileSync(join(repo, '.env'), 'API_KEY=ignored-secret\n', 'utf8');
+    mkdirSync(join(repo, 'config'), { recursive: true });
+    writeFileSync(join(repo, 'config', 'local.env'), 'LOCAL_KEY=ignored-nested\n', 'utf8');
+    writeFileSync(join(repo, 'config', 'unignored.env'), 'SHOULD_NOT_COPY=1\n', 'utf8');
+
+    const arbiter = new RepoArbiter();
+    const worktreesRoot = makeTempDir('osmat-inc-ignored-');
+    const mgr = new WorktreeSlotManager({ arbiter, worktreesRoot });
+    closables.push(arbiter, mgr);
+
+    const slot = (await mgr.createSlot({ repoPath: repo, taskTitle: 'Ignored Include Merge' })).slot!;
+    expect(slot.copiedIncludes).toEqual(['.env', 'config/local.env']);
+    expect(readFileSync(join(slot.worktreePath, '.env'), 'utf8')).toBe('API_KEY=ignored-secret\n');
+    expect(readFileSync(join(slot.worktreePath, 'config', 'local.env'), 'utf8')).toBe('LOCAL_KEY=ignored-nested\n');
+    expect(existsSync(join(slot.worktreePath, 'config', 'unignored.env'))).toBe(false);
+    rmSync(join(repo, 'config', 'unignored.env'), { force: true });
+
+    writeFileSync(join(slot.worktreePath, 'src', 'feature.ts'), 'export const feature = 1;\n', 'utf8');
+    const inspected = await mgr.inspectSlotChanges(slot);
+    expect(inspected.changedFiles).toEqual(['src/feature.ts']);
+
+    const merged = await mgr.mergeSlot(slot.slotId);
+    expect(merged.ok).toBe(true);
+    const trackedFiles = git(['ls-files']).split(/\r?\n/).filter(Boolean);
+    expect(trackedFiles).toContain('src/feature.ts');
+    expect(trackedFiles).not.toContain('.env');
+    expect(trackedFiles).not.toContain('config/local.env');
+    expect(trackedFiles).not.toContain('config/unignored.env');
+  });
+
+  it('excludes pre-recorded slot.copiedIncludes from probeSlotChanges and commitAndMerge even when unignored', async () => {
+    const repo = initGitRepo();
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    const dataDir = makeTempDir('osmat-inc-legacy-data-');
+    const worktreesRoot = makeTempDir('osmat-inc-legacy-wt-');
+    const arbiter = new RepoArbiter();
+    const mgr = new WorktreeSlotManager({ dataDir, arbiter, worktreesRoot });
+    closables.push(arbiter, mgr);
+
+    const slot = (await mgr.createSlot({ repoPath: repo, taskTitle: 'Legacy Copied Includes' })).slot!;
+    // Simulate a legacy SQLite slot record created before the gitignore guard (or after .gitignore changed)
+    writeFileSync(join(slot.worktreePath, '.env'), 'LEGACY_SECRET=must-never-commit\n', 'utf8');
+    const db = new DatabaseSync(mgr.dbPath);
+    try {
+      db.prepare('UPDATE worktree_slots SET copied_includes_json = ? WHERE slot_id = ?')
+        .run(JSON.stringify(['.env']), slot.slotId);
+    } finally {
+      db.close();
+    }
+
+    const legacySlot = mgr.getSlot(slot.slotId)!;
+    expect(legacySlot.copiedIncludes).toEqual(['.env']);
+
+    // Only the legacy copied include exists -> probe reports clean, merge commits nothing
+    const cleanProbe = await mgr.inspectSlotChanges(legacySlot);
+    expect(cleanProbe.changedFiles).toEqual([]);
+
+    // Adding a real code change must stage and merge only the code change, never .env
+    writeFileSync(join(slot.worktreePath, 'src', 'real-change.ts'), 'export const ok = true;\n', 'utf8');
+    const dirtyProbe = await mgr.inspectSlotChanges(legacySlot);
+    expect(dirtyProbe.changedFiles).toEqual(['src/real-change.ts']);
+
+    const merged = await mgr.mergeSlot(slot.slotId);
+    expect(merged.ok).toBe(true);
+    expect(existsSync(join(repo, 'src', 'real-change.ts'))).toBe(true);
+    expect(existsSync(join(repo, '.env'))).toBe(false);
+    const trackedFiles = git(['ls-files']).split(/\r?\n/).filter(Boolean);
+    expect(trackedFiles).toContain('src/real-change.ts');
+    expect(trackedFiles).not.toContain('.env');
+  });
+});
