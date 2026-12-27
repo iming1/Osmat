@@ -34,6 +34,7 @@ export function HostTelemetryModal({
 }: HostTelemetryModalProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
+  const openSettingsLabel = isEn ? 'Open in Settings' : '在设置中管理';
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   useNativeModalDialog(dialogRef, open, onClose);
@@ -76,13 +77,15 @@ export function HostTelemetryModal({
               <button
                 type="button"
                 className="btn btn-compact btn-subtle"
+                aria-label={openSettingsLabel}
+                title={openSettingsLabel}
                 onClick={() => {
                   onClose();
                   onOpenSettingsHost();
                 }}
               >
                 <IconSliders size={13} />
-                <span>{isEn ? 'Open in Settings' : '在设置中管理'}</span>
+                <span>{openSettingsLabel}</span>
               </button>
             ) : null}
             <button
