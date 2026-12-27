@@ -4,7 +4,8 @@
  * so parallel approvals and cross-session toolCallIds never overwrite or collide.
  * Author: Tanner
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import type { ActiveStreamingRun, ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval } from '../types/product';
 import { getActiveConnectionInfo, resolveHubApiUrl } from './productApiClient';
 import { fetchActiveProductRuns, type ActiveRunDescriptor } from './productSseClient';
@@ -245,11 +246,25 @@ export function selectSessionNativeApproval(
   approvals: readonly PendingRuntimeApproval[],
   sessionId?: string | null,
   fallback?: PendingRuntimeApproval | null,
+  preferredKey?: string | null,
 ): PendingRuntimeApproval | null {
+  const cleanPreferred = preferredKey?.trim() ?? '';
   if (approvals.length > 0) {
     if (sessionId) {
+      if (cleanPreferred) {
+        const preferred = approvals.find(
+          (a) => a.sessionId === sessionId && nativeApprovalKey(a) === cleanPreferred,
+        );
+        if (preferred) return preferred;
+      }
       const exact = approvals.find((a) => a.sessionId === sessionId);
       if (exact) return exact;
+    }
+    if (cleanPreferred) {
+      const preferredUnscoped = approvals.find(
+        (a) => !a.sessionId && nativeApprovalKey(a) === cleanPreferred,
+      );
+      if (preferredUnscoped) return preferredUnscoped;
     }
     const unscoped = approvals.find((a) => !a.sessionId);
     if (unscoped) return unscoped;
@@ -259,6 +274,64 @@ export function selectSessionNativeApproval(
     return fallback;
   }
   return null;
+}
+
+let reviewedNativeApprovalKey: string | null = null;
+const reviewedApprovalListeners = new Set<() => void>();
+
+function getReviewedNativeApprovalKey(): string | null {
+  return reviewedNativeApprovalKey;
+}
+
+export function setReviewedNativeApprovalKey(next: string | null): void {
+  const normalized = next?.trim() || null;
+  if (reviewedNativeApprovalKey === normalized) return;
+  reviewedNativeApprovalKey = normalized;
+  for (const listener of reviewedApprovalListeners) listener();
+}
+
+function subscribeReviewedNativeApprovalKey(listener: () => void): () => void {
+  reviewedApprovalListeners.add(listener);
+  return () => {
+    reviewedApprovalListeners.delete(listener);
+  };
+}
+
+export function useReviewedNativeApprovalKey(): string | null {
+  return useSyncExternalStore(
+    subscribeReviewedNativeApprovalKey,
+    getReviewedNativeApprovalKey,
+    getReviewedNativeApprovalKey,
+  );
+}
+
+registerPlatformTenantCacheResetHook(() => setReviewedNativeApprovalKey(null));
+
+export function countNativeApprovalsBySession(
+  approvals: readonly PendingRuntimeApproval[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of approvals) {
+    const sid = item.sessionId?.trim();
+    if (!sid) continue;
+    counts.set(sid, (counts.get(sid) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function countSessionNativeApprovals(
+  approvals: readonly PendingRuntimeApproval[],
+  sessionId?: string | null,
+  fallback?: PendingRuntimeApproval | null,
+): number {
+  if (approvals.length > 0) {
+    if (sessionId) {
+      const exactCount = approvals.filter((a) => a.sessionId === sessionId).length;
+      if (exactCount > 0) return exactCount;
+    }
+    return approvals.filter((a) => !a.sessionId).length;
+  }
+  return fallback && (!fallback.sessionId || fallback.sessionId === sessionId) ? 1 : 0;
 }
 
 export function findNativeApprovalById(
@@ -405,7 +478,10 @@ export function useNativeApprovalState(activeSessionId: string) {
     () => selectPrimaryNativeApproval(pendingApprovals, activeSessionId),
     [pendingApprovals, activeSessionId],
   );
-  const clearAllApprovals = useCallback(() => setPendingApprovals({}), []);
+  const clearAllApprovals = useCallback(() => {
+    setPendingApprovals({});
+    setReviewedNativeApprovalKey(null);
+  }, []);
   const clearSessionApproval = useCallback((sessionId: string) => {
     setPendingApprovals((prev) => removeNativeApprovalBySession(prev, sessionId));
   }, []);

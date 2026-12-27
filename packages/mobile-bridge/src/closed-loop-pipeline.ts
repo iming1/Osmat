@@ -266,6 +266,9 @@ export function replaySkillWithBoundedRepair(
 
 /** Seals a PII-scrubbed SkillShareBundle into a deterministic authenticated NIP-44 simulation envelope. */
 export function sealSkillShareBundle(bundle: SkillShareBundle, secretSalt: string = sessionSalt): SealedSkillShareEnvelope {
+  if ((bundle.blockedHighRisk as unknown) !== false) {
+    throw new Error('Refused to seal high-risk SkillShareBundle: blockedHighRisk must be false.');
+  }
   const canonicalJson = JSON.stringify(bundle);
   const payloadSha256 = sha256Hex(canonicalJson);
   const nonceHex = sha256Hex(`osmat:nip44:nonce:${secretSalt}:${payloadSha256}`).slice(0, 24);
@@ -274,7 +277,7 @@ export function sealSkillShareBundle(bundle: SkillShareBundle, secretSalt: strin
   return { bundle, cipherSuite: 'osmat-nip44-sim-hmac-sha256-v1', sealedEnvelope: `osmat.nip44.v1.${nonceHex}.${base64Payload}.${macHex}`, payloadSha256 };
 }
 
-/** Verifies integrity, keyed MAC, and non-executable invariant (`canRunImmediately === false`) of a sealed envelope. */
+/** Verifies integrity, keyed MAC, and non-executable / non-high-risk invariants of a sealed envelope. */
 export function verifySealedSkillShareEnvelope(
   envelope: SealedSkillShareEnvelope,
   secretSalt: string = sessionSalt,
@@ -282,6 +285,7 @@ export function verifySealedSkillShareEnvelope(
   if (envelope.cipherSuite !== 'osmat-nip44-sim-hmac-sha256-v1') return false;
   if ((envelope.bundle.canRunImmediately as unknown) !== false) return false;
   if ((envelope.bundle.includesRawTraceOrCoords as unknown) !== false) return false;
+  if ((envelope.bundle.blockedHighRisk as unknown) !== false) return false;
   const [p0, p1, p2, nonceHex, base64Payload, macHex, ...extra] = envelope.sealedEnvelope.split('.');
   if (extra.length > 0 || p0 !== 'osmat' || p1 !== 'nip44' || p2 !== 'v1' || !nonceHex || !base64Payload || !macHex) {
     return false;
@@ -346,17 +350,19 @@ export function runEndToEndSkillClosedLoop(input?: ClosedLoopRequestInput): Skil
   });
 
   const defaultNotes = '录制备注：联系人 13800138000，回调 https://shop.example.com/cb?token=sec_demo_9981，邮箱 buyer@example.org';
-  const exportEnvelope = sealSkillShareBundle(
-    scrubSkillForSharing({
-      skillName: inducedSkill.name,
-      appPackage: inducedSkill.targetPackage,
-      entryTexts: ['首页', '搜索', '张老师采购群_内部备注', '比价', '加入购物车', '确认'],
-      rawNotes: input?.rawNotes ?? defaultNotes,
-      maskPrivatePackage: input?.maskPrivatePackage,
-    }),
-  );
+  const scrubbedBundle = scrubSkillForSharing({
+    skillName: inducedSkill.name,
+    appPackage: inducedSkill.targetPackage,
+    entryTexts: ['首页', '搜索', '张老师采购群_内部备注', '比价', '加入购物车', '确认'],
+    rawNotes: input?.rawNotes ?? defaultNotes,
+    maskPrivatePackage: input?.maskPrivatePackage,
+  });
+  if ((scrubbedBundle.blockedHighRisk as unknown) !== false) {
+    return { ok: false, inducedSkill, replay };
+  }
+  const exportEnvelope = sealSkillShareBundle(scrubbedBundle);
 
-  return { ok: replay.ok && !exportEnvelope.bundle.blockedHighRisk, inducedSkill, replay, exportEnvelope };
+  return { ok: replay.ok, inducedSkill, replay, exportEnvelope };
 }
 
 /** Verifies signed offline migration bundle (`dev.tanner.hermesmobile -> dev.tanner.osmat`) and immutable `local_only=true`. */

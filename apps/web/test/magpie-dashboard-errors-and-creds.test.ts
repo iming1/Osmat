@@ -564,8 +564,11 @@ describe('Magpie dashboard error guards, quota recovery, and credential invalida
 
       vi.spyOn(magpiePluginClient, 'fetchMagpiePluginConfig').mockResolvedValue(baseCfg);
       vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig')
-        .mockResolvedValueOnce(makeConfig({ apiKeyMasked: 'mp-***1', enabledMcpServers: ['web-search', 'vision'] }))
-        .mockResolvedValueOnce(rotatedCfg);
+        .mockResolvedValueOnce({
+          ok: true,
+          config: makeConfig({ apiKeyMasked: 'mp-***1', enabledMcpServers: ['web-search', 'vision'] }),
+        })
+        .mockResolvedValueOnce({ ok: true, config: rotatedCfg });
       const statusSpy = vi
         .spyOn(magpiePluginClient, 'fetchMagpieStatusline')
         .mockResolvedValue({ ok: true, text: 'ok', compact: 'ok' });

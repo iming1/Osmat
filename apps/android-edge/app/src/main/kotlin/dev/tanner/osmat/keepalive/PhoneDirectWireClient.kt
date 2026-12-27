@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.StringReader
 import java.net.HttpURLConnection
@@ -292,6 +293,7 @@ open class PhoneDirectWireClient(
                 val parsed = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8), 16 * 1024).use { reader ->
                     parseSseReader(reader, request.protocol, code, { firstDeltaEmitted = true }, onThinkingDelta, onTextDelta, request.tools, isAttemptCancelled)
                 }
+                closeConn()
                 return if (parsed.errorMessage != null) {
                     parsed.copy(errorMessage = redactErrorText(parsed.errorMessage, request.apiKey, request.extraHeaders))
                 } else {
@@ -364,6 +366,14 @@ open class PhoneDirectWireClient(
     ): AgentWireOutcome = BufferedReader(StringReader(rawSseText)).use { reader ->
         parseSseReader(reader, protocol, 200, {}, onThinkingDelta, onTextDelta, isCancelled = isCancelled)
     }
+
+    internal fun parseSseReaderForTest(
+        reader: BufferedReader,
+        protocol: WireProtocol = WireProtocol.CHAT_COMPLETIONS,
+        onThinkingDelta: (String) -> Unit = {},
+        onTextDelta: (String) -> Unit = {},
+        isCancelled: (() -> Boolean)? = null,
+    ): AgentWireOutcome = parseSseReader(reader, protocol, 200, {}, onThinkingDelta, onTextDelta, isCancelled = isCancelled)
 
     private fun parseSseReader(
         reader: BufferedReader,
@@ -646,10 +656,34 @@ open class PhoneDirectWireClient(
         }
 
         var isFirstLine = true
+        var cancelledMidStream = false
+        fun isAborted(): Boolean = isCancelled?.invoke() == true || Thread.currentThread().isInterrupted
         while (true) {
-            if (isCancelled?.invoke() == true || Thread.currentThread().isInterrupted) return cancelledOutcome(protocol)
-            val rawLine = reader.readLine()
-            if (isCancelled?.invoke() == true || Thread.currentThread().isInterrupted) return cancelledOutcome(protocol)
+            if (isAborted()) {
+                if (!st.sawAnyFrame) return cancelledOutcome(protocol)
+                cancelledMidStream = true
+                if (st.streamError == null) st.streamError = "Wire request cancelled."
+                break
+            }
+            val rawLine = try {
+                reader.readLine()
+            } catch (e: IOException) {
+                if (isAborted()) {
+                    if (!st.sawAnyFrame) return cancelledOutcome(protocol)
+                    cancelledMidStream = true
+                    if (st.streamError == null) st.streamError = "Wire request cancelled."
+                    break
+                }
+                if (!st.sawAnyFrame) throw e
+                if (st.streamError == null) st.streamError = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+                break
+            }
+            if (isAborted()) {
+                if (!st.sawAnyFrame) return cancelledOutcome(protocol)
+                cancelledMidStream = true
+                if (st.streamError == null) st.streamError = "Wire request cancelled."
+                break
+            }
             if (rawLine == null) {
                 dispatchFrame()
                 break
@@ -734,7 +768,8 @@ open class PhoneDirectWireClient(
         val cacheInput = if (!st.cacheReported) null else totalInput
         val usage = AgentTokenUsage(st.inTokens, st.outTokens, st.cacheReadTokens, st.cacheWriteTokens, cacheInput, totalInput)
         return if (st.streamError != null) {
-            AgentWireOutcome(false, statusCode, protocol, st.thinkingBuf.toString(), st.textBuf.toString(), st.emittedCalls, "error", st.streamError, st.thinkingBlocks, st.reasoningBuf.toString(), usage)
+            val stopReason = if (cancelledMidStream) "cancelled" else "error"
+            AgentWireOutcome(false, statusCode, protocol, st.thinkingBuf.toString(), st.textBuf.toString(), st.emittedCalls, stopReason, st.streamError, st.thinkingBlocks, st.reasoningBuf.toString(), usage)
         } else {
             val finalStop = st.explicitStopReason ?: if (st.emittedCalls.isNotEmpty()) "tool_use" else "end_turn"
             AgentWireOutcome(true, statusCode, protocol, st.thinkingBuf.toString(), st.textBuf.toString(), st.emittedCalls, finalStop, null, st.thinkingBlocks, st.reasoningBuf.toString(), usage)

@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const SINGLE_INSTANCE_PORT: u16 = 4392;
 pub const DEFAULT_PROBE_BACKOFF_MS: &[u64] = &[150, 200, 250];
 const IPC_IO_TIMEOUT: Duration = Duration::from_millis(500);
+const QUIT_EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn instance_token_path_in(dir: &Path) -> PathBuf {
     dir.join("instance.token")
@@ -220,9 +221,56 @@ where
     None
 }
 
+#[cfg(windows)]
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    let handle = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        Ok(h) => h,
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return true,
+        Err(_) => return false,
+    };
+    let timeout_ms = timeout.as_millis().min((u32::MAX - 1) as u128) as u32;
+    let wait_res = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    wait_res == WAIT_OBJECT_0
+}
+
+#[cfg(not(windows))]
+fn wait_for_process_exit(_pid: u32, _timeout: Duration) -> bool {
+    true
+}
+
+fn send_quit_once_to_port_with_waiter<W>(
+    port: u16,
+    token: &str,
+    timeout: Duration,
+    mut wait_for_exit: W,
+) -> bool
+where
+    W: FnMut(u32, Duration) -> bool,
+{
+    let Some(ack) = send_authenticated_command_to_port(port, "QUIT", token) else {
+        return false;
+    };
+    match ack.host_pid {
+        Some(pid) => wait_for_exit(pid, timeout),
+        None => true,
+    }
+}
+
 pub fn send_quit_once() -> bool {
     read_instance_token().is_some_and(|token| {
-        send_authenticated_command_to_port(SINGLE_INSTANCE_PORT, "QUIT", &token).is_some()
+        send_quit_once_to_port_with_waiter(
+            SINGLE_INSTANCE_PORT,
+            &token,
+            QUIT_EXIT_WAIT_TIMEOUT,
+            wait_for_process_exit,
+        )
     })
 }
 
@@ -325,6 +373,7 @@ enum DispatchState {
 pub struct SingleInstanceServer {
     state: Arc<Mutex<DispatchState>>,
     shutdown: Arc<AtomicBool>,
+    listener_released: Arc<AtomicBool>,
     local_addr: Option<SocketAddr>,
     accept_thread: Mutex<Option<thread::JoinHandle<()>>>,
 }
@@ -347,9 +396,11 @@ impl SingleInstanceServer {
             quit_pending: false,
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let listener_released = Arc::new(AtomicBool::new(false));
         let local_addr = listener.local_addr().ok();
         let accept_state = Arc::clone(&state);
         let accept_shutdown = Arc::clone(&shutdown);
+        let accept_listener_released = Arc::clone(&listener_released);
 
         let handle = thread::spawn(move || {
             loop {
@@ -400,6 +451,7 @@ impl SingleInstanceServer {
                     // an immediate relaunch can bind :4392 without racing against quit teardown,
                     // and concurrent `shutdown()` will not probe a newly rebound port.
                     accept_shutdown.store(true, Ordering::SeqCst);
+                    accept_listener_released.store(true, Ordering::SeqCst);
                     drop(listener);
 
                     let ack = format_single_instance_ack(std::process::id());
@@ -426,20 +478,28 @@ impl SingleInstanceServer {
                 let _ = stream.write_all(ack.as_bytes());
                 let _ = stream.flush();
             }
+            accept_listener_released.store(true, Ordering::SeqCst);
         });
 
         Self {
             state,
             shutdown,
+            listener_released,
             local_addr,
             accept_thread: Mutex::new(Some(handle)),
         }
     }
 
+    /// Signals the accept loop to stop replying with `OSMAT_ACK` without blocking the caller.
+    /// Follow up with `shutdown()` off-thread to wake `accept()`, release the port, and join `accept_thread`.
+    pub fn begin_shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+    }
+
     /// Stops accepting single-instance IPC immediately so an exiting host never sends `OSMAT_ACK`
     /// to `PING`/`SHOW` probes and releases the bound loopback port before off-thread teardown.
     pub fn shutdown(&self) {
-        let already_shutdown = self.shutdown.swap(true, Ordering::SeqCst);
+        self.shutdown.store(true, Ordering::SeqCst);
         let handle = self
             .accept_thread
             .lock()
@@ -447,7 +507,7 @@ impl SingleInstanceServer {
             .take();
         if let Some(handle) = handle {
             if handle.thread().id() != thread::current().id() {
-                if !already_shutdown {
+                if !self.listener_released.load(Ordering::SeqCst) {
                     if let Some(addr) = self.local_addr {
                         let _ = TcpStream::connect_timeout(&addr, IPC_IO_TIMEOUT);
                     }
@@ -514,6 +574,18 @@ pub fn register_active_single_instance_server(server: Arc<SingleInstanceServer>)
     *active_single_instance_server()
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some(server);
+}
+
+pub fn mark_active_single_instance_server_shutting_down() {
+    let server = {
+        active_single_instance_server()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    };
+    if let Some(server) = server {
+        server.begin_shutdown();
+    }
 }
 
 pub fn shutdown_active_single_instance_server() {

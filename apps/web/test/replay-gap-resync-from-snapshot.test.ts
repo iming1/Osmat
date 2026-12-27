@@ -166,6 +166,25 @@ function createHarness(initialSession: PersistentChatSession, initialEntries: Se
   };
 }
 
+function invokeResync(
+  h: ReturnType<typeof createHarness>,
+  signal: AbortSignal,
+  extra: Partial<Parameters<typeof resyncSessionSnapshotOnReplayGap>[0]> = {},
+) {
+  return resyncSessionSnapshotOnReplayGap({
+    connectionMode: 'server-hub',
+    sessionId: 'sess-gap',
+    myEpoch: 1,
+    runEpochRef: h.runEpochRef,
+    deletedSessionIdsRef: h.deletedSessionIdsRef,
+    signal,
+    setSessions: h.setSessions,
+    pausePendingDelta: h.processor.pausePendingDelta,
+    resyncFromSnapshot: h.processor.resyncFromSnapshot,
+    ...extra,
+  });
+}
+
 afterEach(() => {
   setStreamingDeltaSnapshot(null);
   resetActiveConnectionInfo();
@@ -280,17 +299,7 @@ describe('replay_gap mid-run resyncFromSnapshot recovery', () => {
       onReplayGap: async () => {
         // Before resync: a rAF was scheduled for pre-gap deltas
         expect(raf.pending.size).toBeGreaterThan(0);
-        await resyncSessionSnapshotOnReplayGap({
-          connectionMode: 'server-hub',
-          sessionId: 'sess-gap',
-          myEpoch: 1,
-          runEpochRef: h.runEpochRef,
-          deletedSessionIdsRef: h.deletedSessionIdsRef,
-          signal: ctrl.signal,
-          setSessions: h.setSessions,
-          pausePendingDelta: h.processor.pausePendingDelta,
-          resyncFromSnapshot: h.processor.resyncFromSnapshot,
-        });
+        await invokeResync(h, ctrl.signal);
         resyncedMidRun = true;
         // Pending rAF cancelled, delta buffers cleared, activeTools reconciled, liveEntriesRef still attached
         expect(raf.pending.size).toBe(0);
@@ -373,7 +382,7 @@ describe('replay_gap mid-run resyncFromSnapshot recovery', () => {
     expect(h.liveEntriesRef.current[0]).toMatchObject({ id: 'tc_after', parentId: 'e2' });
   });
 
-  it('handles raw HTTP 304 snapshot response without detaching liveEntriesRef or throwing', async () => {
+  it('fails closed on raw HTTP 304 null snapshot response without detaching liveEntriesRef', async () => {
     const raf = installRafHarness();
     setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://127.0.0.1:4390', androidOrigin: null });
 
@@ -392,17 +401,8 @@ describe('replay_gap mid-run resyncFromSnapshot recovery', () => {
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 304, headers: { ETag: '"rev-1"' } })));
 
-    await resyncSessionSnapshotOnReplayGap({
-      connectionMode: 'server-hub',
-      sessionId: 'sess-gap',
-      myEpoch: 1,
-      runEpochRef: h.runEpochRef,
-      deletedSessionIdsRef: h.deletedSessionIdsRef,
-      signal: new AbortController().signal,
-      setSessions: h.setSessions,
-      pausePendingDelta: h.processor.pausePendingDelta,
-      resyncFromSnapshot: h.processor.resyncFromSnapshot,
-    });
+    await expect(invokeResync(h, new AbortController().signal))
+      .rejects.toThrow('canonical session snapshot unavailable');
 
     // Pending rAF was paused, liveEntriesRef remained attached, and setSessions was not clobbered
     expect(raf.pending.size).toBe(0);
@@ -430,17 +430,7 @@ describe('replay_gap mid-run resyncFromSnapshot recovery', () => {
         return Response.json({ ok: true, session: canonical }, { status: 200 });
       }));
 
-      await resyncSessionSnapshotOnReplayGap({
-        connectionMode: 'server-hub',
-        sessionId: 'sess-gap',
-        myEpoch: 1,
-        runEpochRef: h.runEpochRef,
-        deletedSessionIdsRef: h.deletedSessionIdsRef,
-        signal: ctrl.signal,
-        setSessions: h.setSessions,
-        pausePendingDelta: h.processor.pausePendingDelta,
-        resyncFromSnapshot: h.processor.resyncFromSnapshot,
-      });
+      await invokeResync(h, ctrl.signal);
 
       expect(resyncSpy).not.toHaveBeenCalled();
       expect(h.setSessions).not.toHaveBeenCalled();
@@ -666,5 +656,128 @@ describe('replay_gap mid-run resyncFromSnapshot recovery', () => {
     h.deletedSessionIdsRef.current.add('sess-gap');
     h.processor.resyncFromSnapshot(canonical);
     expect(h.streamingRunRef.current?.activeTools[0]?.status).toBe('running');
+  });
+
+  it('fails closed on null or empty snapshot during HTTP 410 replay_gap without advancing cursor or corrupting deltas', async () => {
+    for (const mode of ['null', 'empty'] as const) {
+      installRafHarness();
+      setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://127.0.0.1:4390', androidOrigin: null });
+
+      const userEntry = makeEntry('u1', null, 'user', 'diagnose');
+      const h = createHarness(makeSession({ activeLeafId: 'u1', entries: [userEntry] }), [userEntry]);
+      let streamCalls = 0;
+      const seenSeqs: number[] = [];
+
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('/v1/sessions/sess-gap')) {
+          return mode === 'null'
+            ? Response.json({ ok: false, error: 'upstream_down' }, { status: 500 })
+            : Response.json({ ok: true, session: makeSession({ entries: [] }) }, { status: 200 });
+        }
+        streamCalls += 1;
+        if (streamCalls === 1) {
+          return makeSseResponse([
+            sseFrame(1, 'text_delta', {
+              type: 'text_delta', runId: 'run-gap', sessionId: 'sess-gap', turn: 1, delta: 'stale pre-gap ',
+            }),
+          ]);
+        }
+        if (streamCalls === 2) {
+          return Response.json(
+            { ok: false, error: 'replay_gap', resyncRequired: true, runId: 'run-gap', latestSeq: 500 },
+            { status: 410 },
+          );
+        }
+        return makeSseResponse([
+          sseFrame(501, 'text_delta', {
+            type: 'text_delta', runId: 'run-gap', sessionId: 'sess-gap', turn: 2, delta: 'post-gap splice',
+          }),
+        ]);
+      }));
+
+      const ctrl = new AbortController();
+      const attached = await attachActiveProductRunStream({
+        eventsUrl: 'http://127.0.0.1:4390/v1/runs/run-gap/events?after=0',
+        sessionId: 'sess-gap',
+        modelId: 'gpt-5.4',
+        signal: ctrl.signal,
+        onEventId: (seq) => seenSeqs.push(seq),
+        onReplayGap: () => invokeResync(h, ctrl.signal, {
+          baseUrl: 'http://127.0.0.1:4390',
+          runIds: ['run-gap'],
+        }),
+        onEvent: (ev) => h.processor.handleEvent(ev),
+      });
+
+      expect(attached).toBe(false);
+      expect(streamCalls).toBe(2);
+      expect(seenSeqs).toEqual([1]);
+      expect(h.setSessions).not.toHaveBeenCalled();
+      expect(h.streamingRunRef.current?.assistantText).toBe('');
+    }
+  });
+
+  it('reconciles pending approvals (upsert, fence, clear, and non-fatal probe failure) after valid replay_gap resync', async () => {
+    installRafHarness();
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://127.0.0.1:4390', androidOrigin: null });
+    const canonical = makeSession({
+      activeLeafId: 'e1',
+      entries: [makeEntry('e1', null, 'user', 'run command')],
+    });
+    const pendingApproval = {
+      approvalId: 'apr-1',
+      toolCallId: 'tc-1',
+      toolName: 'exec_shell',
+      reason: 'Need confirmation',
+      risk: 'high',
+      code: 'SHELL_EXEC',
+    };
+
+    const runCase = async (activeResponder: (snapshotRef: { current: { issued: number; settled: Map<string, number> } }) => Response) => {
+      const h = createHarness(makeSession({ entries: [] }));
+      const approvalSnapshotRef = { current: { issued: 0, settled: new Map<string, number>() } };
+      const upsertApproval = vi.fn();
+      const clearRunApproval = vi.fn();
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('/v1/sessions/sess-gap')) return Response.json({ ok: true, session: canonical }, { status: 200 });
+        return activeResponder(approvalSnapshotRef);
+      }));
+      await invokeResync(h, new AbortController().signal, {
+        baseUrl: 'http://127.0.0.1:4390',
+        runIds: ['run-gap'],
+        approvalSnapshotRef,
+        upsertApproval,
+        clearRunApproval,
+      });
+      return { h, upsertApproval, clearRunApproval };
+    };
+
+    const upserted = await runCase(() =>
+      Response.json({ ok: true, runs: [{ runId: 'run-gap', sessionId: 'sess-gap', finished: false, pendingApproval }] }),
+    );
+    expect(upserted.upsertApproval).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'apr-1', approvalId: 'apr-1', runId: 'run-gap', sessionId: 'sess-gap', toolName: 'exec_shell',
+    }));
+    expect(upserted.clearRunApproval).not.toHaveBeenCalled();
+
+    const fenced = await runCase((ref) => {
+      ref.current.settled.set('sess-gap', ref.current.issued + 1);
+      return Response.json({ ok: true, runs: [{ runId: 'run-gap', sessionId: 'sess-gap', finished: false, pendingApproval }] });
+    });
+    expect(fenced.upsertApproval).not.toHaveBeenCalled();
+    expect(fenced.clearRunApproval).not.toHaveBeenCalled();
+
+    const cleared = await runCase(() =>
+      Response.json({ ok: true, runs: [{ runId: 'run-gap', sessionId: 'sess-gap', finished: false }] }),
+    );
+    expect(cleared.upsertApproval).not.toHaveBeenCalled();
+    expect(cleared.clearRunApproval).toHaveBeenCalledWith(['run-gap', 'run-gap'], 'sess-gap');
+
+    const probeError = await runCase(() => Response.json({ ok: false }, { status: 503 }));
+    expect(probeError.h.setSessions).toHaveBeenCalledTimes(1);
+    expect(probeError.upsertApproval).not.toHaveBeenCalled();
+    expect(probeError.clearRunApproval).not.toHaveBeenCalled();
   });
 });

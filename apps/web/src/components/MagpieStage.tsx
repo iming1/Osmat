@@ -29,6 +29,7 @@ import {
 } from '../lib/magpieStageHelpers';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
+import { isEditableShortcutTarget } from '../utils/globalShortcutGuard';
 import { useAbortableProbe } from '../utils/useAbortableProbe';
 import {
   IconAlertFence,
@@ -42,6 +43,7 @@ import { MagpieMcpServerList } from './MagpieMcpServerList';
 import { MagpiePluginSheet } from './MagpiePluginSheet';
 import { MagpieStageQuotasTab, MagpieStageUsageTab } from './MagpieStageTabs';
 import { ModelVendorIcon } from './ModelVendorIcon';
+import { hasActiveOverlayBack } from './Primitives';
 
 export interface MagpieStageProps {
   store: OsmatProductStore;
@@ -190,6 +192,23 @@ export function MagpieStage({
         ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   };
+
+  const onBackToChatRef = useRef(onBackToChat);
+  onBackToChatRef.current = onBackToChat;
+
+  useEffect(() => {
+    if (!visible || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (isEditableShortcutTarget(e.target)) return;
+      if (typeof document !== 'undefined' && isEditableShortcutTarget(document.activeElement)) return;
+      if (hasActiveOverlayBack()) return;
+      e.preventDefault();
+      onBackToChatRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener?.('keydown', onKeyDown);
+  }, [visible]);
 
   const handleStageTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
     const nextIdx = resolveRovingTabIndex(e.key, idx, stageTabs.length);

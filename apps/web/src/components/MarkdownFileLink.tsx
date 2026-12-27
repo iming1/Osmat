@@ -6,7 +6,7 @@ import { IconChevronDown, IconCopy, IconFileText } from './Icons';
 import { ModalDialog } from './Primitives';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
-const LOCATION_SUFFIX_RE = /(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/i;
+const LOCATION_SUFFIX_RE = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i;
 const INVALID_PATH_CHARS_RE = /[\x00-\x1f\x7f<>:"|?*]/;
 const FILE_EXT_RE = /\.[a-z0-9]{1,8}$/i;
 
@@ -44,6 +44,21 @@ export function windowsFilePath(href: string): string | null {
   const parts = path.slice(3).split('\\');
   if (parts.some(part => !part || /[\x00-\x1f\x7f<>:"|?*]|[. ]$/.test(part))) return null;
   return path;
+}
+
+export function posixFilePath(href: string): string | null {
+  if (!href || !href.startsWith('/') || /^\/(?:\/|\\|[a-z]:[\\/])/i.test(href)) return null;
+  if (/[\x00-\x1f\x7f]/.test(href) || href !== href.trim()) return null;
+  const raw = href.replace(LOCATION_SUFFIX_RE, '');
+  const path = decodeValidPercentRuns(raw);
+  if (/[\x00-\x1f\x7f\\]/.test(path)) return null;
+  const parts = path.slice(1).split('/');
+  if (parts.length < 2) return null;
+  if (parts.some(part => !part || part !== part.trim())) return null;
+  const file = parts[parts.length - 1]!;
+  if (!FILE_EXT_RE.test(file)) return null;
+  const dot = file.lastIndexOf('.');
+  return dot > 0 && !/^\.+$/.test(file.slice(0, dot)) ? path : null;
 }
 
 export function MarkdownFileLink({ path, runnerId, copy, children }: {

@@ -74,6 +74,7 @@ describe('GET /v1/product/bootstrap ETag invalidation', () => {
       skipAdbProbe: true,
       fetchImpl,
     });
+    srv.magpieLifecycle.install({ enabled: true });
     activeServers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 

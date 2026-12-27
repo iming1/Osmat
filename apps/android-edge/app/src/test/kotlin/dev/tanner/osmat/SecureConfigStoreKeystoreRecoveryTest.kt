@@ -551,4 +551,104 @@ class SecureConfigStoreKeystoreRecoveryTest {
             storageDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun saveAgentHubConfig_recoversOnceFromPermanentKeyInvalidationAndPreservesSessions() {
+        val freshKey = SecureConfigStore.generateJvmTestKey()
+        val backingMap = linkedMapOf(
+            "agenthub_base_url" to "v1:stale:hub",
+            "agenthub_token" to "v1:stale:tok",
+        )
+        val storageDir = Files.createTempDirectory("osmat-agenthub-recovery").toFile()
+        try {
+            var activeKey: SecretKey? = null
+            val resetCount = AtomicInteger(0)
+            val store = SecureConfigStore(
+                keyProvider = { activeKey ?: throw KeyPermanentlyInvalidatedException() },
+                keyResetter = {
+                    resetCount.incrementAndGet()
+                    activeKey = freshKey
+                    freshKey
+                },
+                backingMap = backingMap,
+                storageDir = storageDir,
+            )
+            store.appendSessionTurn("sess-hub-keep", "gpt-5", "hi", "there")
+
+            val saved = store.saveAgentHubConfig(
+                baseUrl = "https://hub.example.com",
+                token = "tok-recovered",
+                cfClientId = "cf-id",
+                cfClientSecret = "cf-secret",
+            )
+            assertEquals(1, resetCount.get())
+            assertEquals("https://hub.example.com", saved.baseUrl)
+            assertEquals("tok-recovered", saved.token)
+            assertEquals("cf-id", saved.cfClientId)
+            assertEquals("cf-secret", saved.cfClientSecret)
+            assertNotNull("Local session files in storageDir must remain intact", store.getSession("sess-hub-keep"))
+            assertEquals(2, store.getSession("sess-hub-keep")?.messages?.size)
+
+            // Failed keyResetter during read leaves stored entries untouched so requireReadable aborts safely
+            val failingMap = linkedMapOf("agenthub_base_url" to "v1:stale:hub")
+            val failingStore = SecureConfigStore(
+                keyProvider = { throw KeyPermanentlyInvalidatedException() },
+                keyResetter = { throw ProviderException("hardware keystore unavailable") },
+                backingMap = failingMap,
+                storageDir = storageDir,
+            )
+            try {
+                failingStore.saveAgentHubConfig(baseUrl = "https://hub-new.example.com")
+                fail("Expected IllegalStateException when keyResetter fails during read recovery")
+            } catch (_: IllegalStateException) {
+            }
+            assertEquals("v1:stale:hub", failingMap["agenthub_base_url"])
+        } finally {
+            storageDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saveMagpiePluginConfig_recoversOnceFromPermanentKeyInvalidationAndPreservesSessions() {
+        val freshKey = SecureConfigStore.generateJvmTestKey()
+        val backingMap = linkedMapOf(
+            "gateway_api_base_url" to "v1:stale:primary",
+            "magpie_plugin_api_key" to "v1:stale:magpie",
+        )
+        val storageDir = Files.createTempDirectory("osmat-magpie-recovery").toFile()
+        try {
+            var activeKey: SecretKey? = null
+            val resetCount = AtomicInteger(0)
+            val store = SecureConfigStore(
+                keyProvider = { activeKey ?: throw KeyPermanentlyInvalidatedException() },
+                keyResetter = {
+                    resetCount.incrementAndGet()
+                    activeKey = freshKey
+                    freshKey
+                },
+                backingMap = backingMap,
+                storageDir = storageDir,
+            )
+            store.appendSessionTurn("sess-magpie-keep", "gpt-5", "ping", "pong")
+
+            val saved = store.saveMagpiePluginConfig(
+                enabled = true,
+                reusePrimaryEndpoint = false,
+                baseUrl = "https://magpie.example.com",
+                apiKey = "mk-recovered",
+                pinnedAccount = "acct-recovered",
+            )
+            assertEquals(1, resetCount.get())
+            assertTrue(saved.enabled)
+            assertFalse(saved.reusePrimaryEndpoint)
+            assertEquals("https://magpie.example.com", saved.baseUrl)
+            assertEquals("mk-recovered", saved.apiKey)
+            assertEquals("acct-recovered", saved.pinnedAccount)
+            assertFalse("Stale undecryptable primary entry must be cleared on reset", backingMap.containsKey("gateway_api_base_url"))
+            assertNotNull("Local session files in storageDir must remain intact", store.getSession("sess-magpie-keep"))
+            assertEquals(2, store.getSession("sess-magpie-keep")?.messages?.size)
+        } finally {
+            storageDir.deleteRecursively()
+        }
+    }
 }

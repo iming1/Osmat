@@ -646,9 +646,10 @@ describe('Web usage unknown metrics, ledger cache reads, and scope race guards',
       return win === '24h' ? req24h.promise : req7d.promise;
     });
     vi.spyOn(magpiePluginClient, 'fetchMagpiePluginConfig').mockResolvedValue(makeBaseConfig());
-    vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig').mockResolvedValue(
-      makeBaseConfig({ apiKeyMasked: 'mp-***2' }),
-    );
+    vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig').mockResolvedValue({
+      ok: true,
+      config: makeBaseConfig({ apiKeyMasked: 'mp-***2' }),
+    });
 
     const renderStore = () => {
       harness.stateIdx = 0;

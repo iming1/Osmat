@@ -590,7 +590,7 @@ describe('@osmat/plugins MagpieCloudClient (cloud-only read-only :3425)', () => 
       key: 'claude-opus-4-6', requests: 3, inputTokens: 1500, outputTokens: 300, cacheReadTokens: 400, totalTokens: 2200, errors: 3,
     });
     expect(usage.byAccount[0]).toMatchObject({
-      key: 'acc-main', requests: 4, inputTokens: 1700, outputTokens: 400, cacheReadTokens: 400, totalTokens: 2100, errors: 1,
+      key: 'acc-main', requests: 4, inputTokens: 1700, outputTokens: 400, cacheReadTokens: 400, totalTokens: 2500, errors: 1,
     });
 
     // 2. Non-ISO series falls back to totals/summary

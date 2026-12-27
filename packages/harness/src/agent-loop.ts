@@ -61,6 +61,7 @@ import {
   planConcurrentReadonlyPrefetch,
   recordAssistantTurn,
   recordInterruptedAssistantTurn,
+  recordOutcomeCheckpoints,
   skipRemainingBatchToolCalls,
   type PostTurnGuardState,
   type PrefetchedToolMap,
@@ -71,7 +72,7 @@ import { cloneDagNodes, finalizeDagNodes } from './omo-dag.js';
 import { buildPiSystemDelta, estimateEntryTokens } from './pi-sovereign.js';
 import { createBranchPromptSlotTracker } from './prompt-branch-slot.js';
 import { canResumeInterruptedTurn, describeTurnFailure, FINAL_REPORT_NUDGE, STREAM_RESUME_NUDGE } from './turn-continuation.js';
-import { getOrCompileSessionPrompt, SessionPromptCache } from './system-prompt-engine.js';
+import { SessionPromptCache } from './system-prompt-engine.js';
 
 export { estimateTranscriptTokens, runCompressionCommitFence, type CompressionCommitOutcome } from './agent-loop-helpers.js';
 
@@ -151,18 +152,18 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     baseOnSkillMutated?.(nextSkills);
   };
   const branchSlot = createBranchPromptSlotTracker({ promptCache, sessionId, entries, startLeafId: lastEntryId });
-  const resolveSystemPrompt = () => getOrCompileSessionPrompt(promptCache, sessionId, {
+  const resolveSystemPrompt = (detachOnMiss = false) => branchSlot.resolvePrompt({
     model: activeModel, decision, diy, strengthProfile: options.strengthProfile,
     capabilities: options.hostCapabilities ?? { platform: 'browser', workspaceRoot: workspace.rootDir },
     agentsMdContent: options.agentsMdContent, skills: frozenSkills, memory: frozenMemory,
     startInstruction: options.startInstruction, activeToolNames: currentToolNames(), toolSchemas: activeTools,
     conversationDate: options.conversationDate,
-  }, branchSlot.currentKey());
+  }, detachOnMiss ? { entries, currentLeafId: lastEntryId } : undefined);
 
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');
   const hasUserImages = Boolean(images?.length);
   const validUserImages = hasUserImages && allowImages ? images : undefined;
-  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(validUserImages ? { images: validUserImages } : {}) });
+  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}) });
 
   onLoopEvent?.({
     type: 'run_start',
@@ -175,7 +176,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     timestamp: new Date().toISOString(),
   });
 
-  const initialPromptState = resolveSystemPrompt();
+  const initialPromptState = resolveSystemPrompt(true);
   let activePrompt = initialPromptState.prompt;
   onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: initialPromptState.fromCache });
 
@@ -194,7 +195,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     content: `Activated ${decision.resolvedMode} with ${activeTools.length} tools (prefix=${activePrompt.stablePrefixHash}).`,
   });
 
-  const wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
+  let wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
   const messages: WireConversationMessage[] = [
     ...seedPriorMessages(options.priorEntries, options.activeLeafId, allowImages),
     { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}) },
@@ -414,6 +415,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     });
     if (dagOut) {
       liveDagNodes = dagOut.nodes;
+      if (dagOut.wirePromptContent) wirePromptContent = dagOut.wirePromptContent;
       if (dagOut.modelChanged) {
         activeModel = dagOut.activeModel;
         activeEffort = resolveEscalatedEffort(activeModel, activeEffort, decision.resolvedMode);
@@ -423,9 +425,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
         branchSlot.detachForPromptChange(entries, lastEntryId);
         const refreshed = resolveSystemPrompt();
         activePrompt = refreshed.prompt;
-        if (!refreshed.fromCache) {
-          onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: false });
-        }
+        if (!refreshed.fromCache) onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: false });
       }
     }
   }
@@ -720,11 +720,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
           if (outcome.modifiedPaths) {
             for (const mp of outcome.modifiedPaths) recordModified(mp);
           }
-          if (outcome.checkpoint) {
-            checkpoints.push(outcome.checkpoint);
-            const sseCheckpoint = { ...outcome.checkpoint, beforeContent: '', afterContent: '' };
-            onLoopEvent?.({ type: 'checkpoint_created', sessionId, checkpoint: sseCheckpoint });
-          }
+          recordOutcomeCheckpoints({ sessionId, outcome, checkpoints, onLoopEvent });
           if (outcome.todosUpdated) {
             postTurnGuardState.activeRunTodosUpdated = true;
             todos = outcome.todosUpdated;

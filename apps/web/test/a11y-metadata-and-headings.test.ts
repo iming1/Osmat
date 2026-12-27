@@ -15,6 +15,7 @@ import { CommandPaletteModal } from '../src/components/CommandPaletteAndCheckpoi
 import { MagpieStage } from '../src/components/MagpieStage';
 import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
 import { OsmatWelcome } from '../src/components/OsmatWelcome';
+import { PlatformGatewayShell } from '../src/components/PlatformGatewayShell';
 import { ModalDialog } from '../src/components/Primitives';
 import { DEFAULT_UI_PREFS, readStoredUiPrefs } from '../src/state/uiPreferences';
 import type { MagpiePluginStore } from '../src/state/useMagpiePluginStore';
@@ -23,6 +24,7 @@ import {
   LEGACY_GATEWAY_LOCALE_KEY,
   UI_PREFS_STORAGE_KEY,
   persistStoredLocale,
+  readQueryLocale,
   readStoredLocale,
   resolveDocumentLang,
   resolveGatewayDocumentTitle,
@@ -72,7 +74,10 @@ describe('Pre-paint language synchronization (theme-boot.js)', () => {
 });
 
 describe('Document metadata helpers & locale storage reconciliation', () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
 
   it('syncs document.documentElement.lang for en and zh locales', () => {
     const fakeDoc = { documentElement: { lang: 'zh-CN' } };
@@ -99,6 +104,66 @@ describe('Document metadata helpers & locale storage reconciliation', () => {
     expect(persisted.locale).toBe('en');
     expect(persisted.accent).toBe('blue');
     expect(readStoredLocale()).toBe('en');
+  });
+
+  it('resolves ?lang=en|zh synchronously across readQueryLocale, readStoredLocale, and readStoredUiPrefs without writing localStorage', () => {
+    const emptyStorage = createMockStorage();
+    const setItemSpy = vi.spyOn(emptyStorage, 'setItem');
+    vi.stubGlobal('window', { location: { search: '?lang=en&theme=dark' }, localStorage: emptyStorage });
+
+    expect(readQueryLocale()).toBe('en');
+    expect(readStoredLocale()).toBe('en');
+    expect(readStoredUiPrefs().locale).toBe('en');
+    expect(readStoredLocale({ includeQuery: false })).toBe('zh');
+    expect(readStoredUiPrefs({ includeQuery: false }).locale).toBe('zh');
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    // Stored zh is overridden by ?lang=en by default, but preserved when includeQuery is false
+    const zhStorage = createMockStorage({ [UI_PREFS_STORAGE_KEY]: JSON.stringify({ locale: 'zh' }) });
+    vi.stubGlobal('window', { location: { search: '?lang=en' }, localStorage: zhStorage });
+    expect(readStoredLocale()).toBe('en');
+    expect(readStoredUiPrefs().locale).toBe('en');
+    expect(readStoredLocale({ includeQuery: false })).toBe('zh');
+    expect(readStoredUiPrefs({ includeQuery: false }).locale).toBe('zh');
+
+    // Unsupported ?lang value falls back to stored locale
+    vi.stubGlobal('window', {
+      location: { search: '?lang=fr' },
+      localStorage: createMockStorage({ [UI_PREFS_STORAGE_KEY]: JSON.stringify({ locale: 'en' }) }),
+    });
+    expect(readQueryLocale()).toBeNull();
+    expect(readStoredLocale()).toBe('en');
+
+    // Restricted/throwing localStorage still honors ?lang=en
+    const throwingStorage = {
+      getItem: () => { throw new DOMException('Blocked', 'SecurityError'); },
+      setItem: () => { throw new DOMException('Blocked', 'SecurityError'); },
+      removeItem: () => { throw new DOMException('Blocked', 'SecurityError'); },
+    };
+    vi.stubGlobal('window', { location: { search: '?lang=en' }, localStorage: throwingStorage });
+    expect(readStoredLocale()).toBe('en');
+    expect(readStoredUiPrefs().locale).toBe('en');
+  });
+
+  it('renders PlatformGatewayShell in English on frame 0 for /, /verify-email?lang=en, and /reset-password?lang=en', () => {
+    vi.stubEnv('VITE_OSMAT_PLATFORM_MODE', 'gateway');
+    const emptyStorage = createMockStorage();
+
+    for (const [pathname, expectedCopy] of [
+      ['/', 'Connecting to Osmat'],
+      ['/verify-email', 'Switch to Chinese'],
+      ['/reset-password', 'Link unavailable'],
+    ] as const) {
+      vi.stubGlobal('window', {
+        location: { pathname, search: '?lang=en', hash: '' },
+        localStorage: emptyStorage,
+        matchMedia: () => ({ matches: false }),
+      });
+      const html = renderToStaticMarkup(createElement(PlatformGatewayShell, null, createElement('div', null, 'child')));
+      expect(html, `route ${pathname}?lang=en`).toContain(expectedCopy);
+      expect(html, `route ${pathname}?lang=en`).not.toContain('正在连接 Osmat');
+      expect(html, `route ${pathname}?lang=en`).not.toContain('重置链接无效');
+    }
   });
 
   it('resolves localized gateway and workspace titles (using Magpie Gateway, not Magpie Console)', () => {
