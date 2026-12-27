@@ -451,7 +451,6 @@ export async function readSessionDirect(params: {
       : typeof eventsObj?.cursor === 'number' && Number.isSafeInteger(eventsObj.cursor)
         ? eventsObj.cursor
         : null;
-  const snapCursor = typeof snapObj?.cursor === 'number' && Number.isSafeInteger(snapObj.cursor) ? snapObj.cursor : null;
   let maxRawCursor: number | null = null;
   for (const raw of rawEvents) {
     const cur = asObj(raw)?.cursor;
@@ -464,9 +463,7 @@ export async function readSessionDirect(params: {
       ? (maxRawCursor !== null ? Math.max(eventsCursor, maxRawCursor) : eventsCursor)
       : maxRawCursor !== null
         ? maxRawCursor
-        : snapCursor !== null
-          ? snapCursor
-          : after;
+        : after;
 
   const pageBody: Record<string, unknown> = {
     cursor,
