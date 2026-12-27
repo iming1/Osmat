@@ -18,9 +18,10 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PublicMagpiePluginConfig, WireStreamRequest, WireStreamResult } from '@osmat/protocol';
+import type { PublicMagpiePluginConfig, WireStreamFn } from '@osmat/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createOsmatServer, type OsmatServerHandle, type PublicProductSettings } from '../src/index.js';
+import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
+import type { PublicProductSettings } from '../src/product-settings-helpers.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 const MAGPIE_FIXTURE_URL = 'https://magpie-fixture.example.test:3425';
@@ -105,8 +106,8 @@ function createReadOnlyMagpieFixture(calls: UpstreamCall[]): typeof fetch {
   }) as typeof fetch;
 }
 
-function createNonMagpieStreamOverride(captured: CapturedTurn[]) {
-  return async (req: WireStreamRequest): Promise<WireStreamResult> => {
+function createNonMagpieStreamOverride(captured: CapturedTurn[]): WireStreamFn {
+  return async (req) => {
     captured.push({
       modelId: req.model.id,
       toolNames: req.tools.map((t) => t.name),
@@ -116,7 +117,7 @@ function createNonMagpieStreamOverride(captured: CapturedTurn[]) {
     req.onEvent?.({ type: 'text_delta', delta: reply });
     return {
       ok: true,
-      protocolUsed: 'openai-chat-completions',
+      protocolUsed: 'openai-completions',
       stopReason: 'end_turn',
       text: reply,
       thinking: '',
