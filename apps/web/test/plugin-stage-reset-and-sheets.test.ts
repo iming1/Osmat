@@ -480,6 +480,163 @@ describe('MagpiePluginSheet probe invalidation, primary key mask hiding, and cle
       clearApiKey: true,
     }));
   });
+
+  it('clears stale pinnedAccount on URL origin change and reusePrimary toggle while preserving same-origin edits', async () => {
+    const setupSheet = (configOverrides: Partial<PublicMagpiePluginConfig>) => {
+      const h = createHarness();
+      harnessBox.current = h;
+      const saveConfig = vi.fn(async () => true);
+      const store = makeMagpieStore({
+        config: makeMagpieConfig(configOverrides),
+        saveConfig,
+      });
+      const props: MagpiePluginSheetProps = {
+        open: true,
+        inline: true,
+        onClose: () => {},
+        magpiePlugin: store,
+        onToast: () => {},
+        onOpenTelemetry: () => {},
+      };
+      const render = () => {
+        h.stateIdx = 0;
+        h.refIdx = 0;
+        h.effectIdx = 0;
+        const t = MagpiePluginSheet(props);
+        flushEffects(h);
+        return t;
+      };
+      return { h, saveConfig, render };
+    };
+
+    // 1) URL-only change (origin A -> origin B): clears pinnedAccount input and omits pinnedAccount from saveConfig
+    const case1 = setupSheet({
+      reusePrimaryEndpoint: false,
+      baseUrl: 'https://magpie-a.example.invalid/v1',
+      effectiveBaseUrl: 'https://magpie-a.example.invalid/v1',
+      pinnedAccount: 'acct-a',
+    });
+    let tree = case1.render();
+    const urlInput1 = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput1.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'https://magpie-b.example.invalid/v1' },
+    });
+    tree = case1.render();
+    const pinnedInput1 = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    expect(pinnedInput1.props.value).toBe('');
+    const form1 = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form1.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case1.saveConfig).toHaveBeenCalledTimes(1);
+    expect(case1.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccount');
+    // Explicitly entering a new account for origin B submits pinnedAccount
+    (pinnedInput1.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'acct-b' } });
+    tree = case1.render();
+    const form1b = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form1b.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case1.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      baseUrl: 'https://magpie-b.example.invalid/v1',
+      pinnedAccount: 'acct-b',
+      pinnedAccountExplicit: true,
+    }));
+    unmountHarness(case1.h);
+
+    // 1c) Origin A -> B where B has the same route name: auto-cleared input re-filled manually with 'acct-a' sends pinnedAccountExplicit: true
+    const case1c = setupSheet({
+      reusePrimaryEndpoint: false,
+      baseUrl: 'https://magpie-a.example.invalid/v1',
+      effectiveBaseUrl: 'https://magpie-a.example.invalid/v1',
+      pinnedAccount: 'acct-a',
+    });
+    tree = case1c.render();
+    const urlInput1c = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput1c.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'https://magpie-b.example.invalid/v1' },
+    });
+    tree = case1c.render();
+    const pinnedInput1c = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    expect(pinnedInput1c.props.value).toBe('');
+    (pinnedInput1c.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'acct-a' } });
+    tree = case1c.render();
+    const form1c = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form1c.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case1c.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      baseUrl: 'https://magpie-b.example.invalid/v1',
+      pinnedAccount: 'acct-a',
+      pinnedAccountExplicit: true,
+    }));
+    unmountHarness(case1c.h);
+
+    // 1d) Edit pinnedAccount on A -> clear URL to '' -> paste B -> save without re-selecting on B must NOT submit A's value
+    const case1d = setupSheet({
+      reusePrimaryEndpoint: false,
+      baseUrl: 'https://magpie-a.example.invalid/v1',
+      effectiveBaseUrl: 'https://magpie-a.example.invalid/v1',
+      pinnedAccount: 'acct-a',
+    });
+    tree = case1d.render();
+    const pinnedInput1d = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    (pinnedInput1d.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'acct-a-edited' } });
+    tree = case1d.render();
+    const urlInput1d = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput1d.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '' } });
+    tree = case1d.render();
+    const urlInput1dEmpty = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput1dEmpty.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'https://magpie-b.example.invalid/v1' },
+    });
+    tree = case1d.render();
+    const pinnedInput1dOnB = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    expect(pinnedInput1dOnB.props.value).toBe('');
+    const form1d = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form1d.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case1d.saveConfig).toHaveBeenCalledTimes(1);
+    expect(case1d.saveConfig.mock.calls[0]?.[0]).toMatchObject({ baseUrl: 'https://magpie-b.example.invalid/v1' });
+    expect(case1d.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccount');
+    expect(case1d.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccountExplicit');
+    unmountHarness(case1d.h);
+
+    // 2) Toggle reusePrimary switch: clears stale pinnedAccount and omits it unless explicitly re-entered
+    const case2 = setupSheet({
+      reusePrimaryEndpoint: false,
+      baseUrl: 'https://magpie-a.example.invalid/v1',
+      effectiveBaseUrl: 'https://magpie-a.example.invalid/v1',
+      pinnedAccount: 'acct-a',
+    });
+    tree = case2.render();
+    const switches2 = findElements(tree, (el) => typeof el.props.onChange === 'function' && 'checked' in el.props);
+    (switches2[1]!.props.onChange as (next: boolean) => void)(true);
+    tree = case2.render();
+    const pinnedInput2 = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    expect(pinnedInput2.props.value).toBe('');
+    const form2 = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form2.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case2.saveConfig).toHaveBeenCalledTimes(1);
+    expect(case2.saveConfig.mock.calls[0]?.[0]).toMatchObject({ reusePrimaryEndpoint: true, baseUrl: '' });
+    expect(case2.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccount');
+    unmountHarness(case2.h);
+
+    // 3) Same-origin edit (path change only): retains pinnedAccount in input and omits it so server preserves it
+    const case3 = setupSheet({
+      reusePrimaryEndpoint: false,
+      baseUrl: 'https://magpie-a.example.invalid',
+      effectiveBaseUrl: 'https://magpie-a.example.invalid',
+      pinnedAccount: 'acct-a',
+    });
+    tree = case3.render();
+    const urlInput3 = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput3.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'https://magpie-a.example.invalid/v1' },
+    });
+    tree = case3.render();
+    const pinnedInput3 = findElements(tree, (el) => el.type === 'input' && el.props.type === 'text')[0]!;
+    expect(pinnedInput3.props.value).toBe('acct-a');
+    const form3 = findElements(tree, (el) => el.type === 'form')[0]!;
+    await (form3.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => {} });
+    expect(case3.saveConfig).toHaveBeenCalledTimes(1);
+    expect(case3.saveConfig.mock.calls[0]?.[0]).toMatchObject({ baseUrl: 'https://magpie-a.example.invalid/v1' });
+    expect(case3.saveConfig.mock.calls[0]?.[0]).not.toHaveProperty('pinnedAccount');
+    unmountHarness(case3.h);
+  });
 });
 
 describe('DovetPluginSheet noValidate, dirtyRef reload guard, probe abort, and ARIA alert role', () => {
