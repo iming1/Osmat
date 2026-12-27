@@ -25,6 +25,7 @@ import {
   buildAttachEventsHeaders, fetchWithHeaderTimeout, fetchWithLoopbackTokenRetry, runAttachActiveRunLoop,
   type OnReplayGapCallback, type ReplayGapInfo,
 } from './productSseReplayRecovery';
+import { normalizeWireTokenUsage } from './productSseUsage';
 import {
   LS_PRODUCT_KEYS, type AndroidSessionOverlay,
   getAndroidLoopbackToken, getDesktopHubToken, isAndroidLoopbackHostRuntime,
@@ -448,41 +449,27 @@ export function normalizeIncomingFrame(
   } else if (type === 'dag_update' && Array.isArray(raw.nodes)) {
     emit({ type: 'dag_update', runId, sessionId, nodes: raw.nodes as DagNodeState[] });
   } else if (type === 'run_done') {
-    const normalizeUsage = (u: Partial<WireTokenUsage>, inferUnreported: boolean): WireTokenUsage => {
-      const inferredUnreported =
-        inferUnreported &&
-        u.reported === undefined &&
-        typeof u.inputTokens !== 'number' &&
-        typeof u.outputTokens !== 'number' &&
-        typeof u.totalInputTokens !== 'number' &&
-        typeof u.cacheInputTokens !== 'number';
-      const reported =
-        typeof u.reported === 'boolean' ? u.reported : inferredUnreported ? false : undefined;
-      return {
-        inputTokens: u.inputTokens ?? 0,
-        outputTokens: u.outputTokens ?? 0,
-        ...(typeof u.totalInputTokens === 'number' ? { totalInputTokens: u.totalInputTokens } : {}),
-        cacheInputTokens: u.cacheInputTokens,
-        cacheReadTokens: u.cacheReadTokens ?? 0,
-        cacheWriteTokens: u.cacheWriteTokens ?? 0,
-        ...(reported !== undefined ? { reported } : {}),
-      };
-    };
     const rawUsage = (raw.usage ?? {}) as Partial<WireTokenUsage>;
     const rawLastTurn = raw.lastTurnUsage && typeof raw.lastTurnUsage === 'object'
-      ? normalizeUsage(raw.lastTurnUsage as Partial<WireTokenUsage>, false) : undefined;
+      ? normalizeWireTokenUsage(raw.lastTurnUsage as Partial<WireTokenUsage>, false) : undefined;
     emit({
       type: 'run_done', runId, sessionId, turnsExecuted: Number(raw.turnsExecuted ?? raw.turns ?? 1),
       resolvedModel: String(raw.resolvedModel ?? raw.modelId ?? fallbackModel),
-      usage: normalizeUsage(rawUsage, true),
+      usage: normalizeWireTokenUsage(rawUsage, true),
       ...(rawLastTurn ? { lastTurnUsage: rawLastTurn } : {}),
       finalText: typeof raw.text === 'string' ? raw.text : undefined,
     });
   } else if (type === 'run_error') {
+    const usage = raw.usage && typeof raw.usage === 'object'
+      ? normalizeWireTokenUsage(raw.usage as Partial<WireTokenUsage>, true) : undefined;
+    const lastTurnUsage = raw.lastTurnUsage && typeof raw.lastTurnUsage === 'object'
+      ? normalizeWireTokenUsage(raw.lastTurnUsage as Partial<WireTokenUsage>, false) : undefined;
     emit({
       type: 'run_error', runId, sessionId, turn, message: String(raw.message ?? raw.error ?? 'Run failed.'),
       ...(typeof raw.code === 'string' && raw.code.trim() ? { code: raw.code.trim() } : {}),
       ...(raw.aborted === true ? { aborted: true } : {}),
+      ...(usage ? { usage } : {}),
+      ...(lastTurnUsage ? { lastTurnUsage } : {}),
     });
   }
 }
