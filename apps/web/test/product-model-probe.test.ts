@@ -267,4 +267,68 @@ describe('Browser-local direct model probe & Anthropic/Gemini header isolation',
     expect(requests[1]?.headers['x-magpie-prices']).toBeUndefined();
     expect(requests[1]?.headers['x-magpie-drawers']).toBeUndefined();
   });
+
+  it('uses CORS-safe headers and reports HTTP 401 clearly in browser-local mode', async () => {
+    mockBrowserLocalWindow();
+    const seenHeaders: Array<Record<string, string>> = [];
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/product/bootstrap')) {
+        throw new Error('local hub offline');
+      }
+      const hdrs = new Headers(init?.headers);
+      const flat: Record<string, string> = {};
+      hdrs.forEach((v, k) => { flat[k] = v; });
+      seenHeaders.push(flat);
+      if (url === 'https://direct-ok.example.com/v1/models') {
+        const models = [
+          { id: 'openai/gpt-5.4' },
+          { id: 'claude-opus-4-6' },
+          {
+            id: 'openrouter/deepseek-r1',
+            context_length: 163_840,
+            architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+            supported_parameters: ['reasoning'],
+          },
+          { id: 'flux-image', architecture: { output_modalities: ['image'] } },
+        ];
+        return new Response(JSON.stringify({ models }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify({ error: { message: 'bad key sk-secret-direct-999' } }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const boot = await fetchProductBootstrap();
+    expect(boot.connectionMode).toBe('browser-local');
+
+    const okRes = await probeEndpointModels({ baseUrl: 'https://direct-ok.example.com/v1/', apiKey: 'sk-direct-1' });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.models.map((m) => m.id)).toEqual(['openai/gpt-5.4', 'claude-opus-4-6', 'openrouter/deepseek-r1']);
+    expect(okRes.models[1]).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 64_000,
+      reasoning: true,
+      supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+    });
+    expect(okRes.models[2]).toMatchObject({
+      contextWindow: 163_840,
+      reasoning: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
+    expect(seenHeaders[0]).toMatchObject({
+      authorization: 'Bearer sk-direct-1',
+      'x-api-key': 'sk-direct-1',
+      'anthropic-version': '2023-06-01',
+    });
+    expect(seenHeaders[0]?.['x-magpie-prices']).toBeUndefined();
+    expect(seenHeaders[0]?.['x-magpie-drawers']).toBeUndefined();
+
+    const failRes = await probeEndpointModels({ baseUrl: 'https://direct-401.example.com/v1', apiKey: 'sk-secret-direct-999' });
+    expect(failRes.ok).toBe(false);
+    expect(failRes.error).toContain('HTTP 401');
+    expect(failRes.error).not.toContain('sk-secret-direct-999');
+  });
 });
