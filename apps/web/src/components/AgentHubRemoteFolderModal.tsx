@@ -62,11 +62,18 @@ export function AgentHubRemoteFolderModal({
   const [newDirName, setNewDirName] = useState('');
 
   const pending = useRef<AbortController | null>(null);
+  const i18nRef = useRef({ m, isEn });
+  i18nRef.current = { m, isEn };
+  const lastTargetPathRef = useRef<string | undefined>(undefined);
+  const scopeRef = useRef({ open, runnerId });
+  scopeRef.current = { open, runnerId };
   const imeGuard = useImeCompositionGuard({ scopeKey: open ? runnerId : 'closed' });
   const canAct = !loading && !busy && Boolean(listing?.current_path);
+  const entries = listing?.entries ?? [];
 
   const loadDir = useCallback(async (targetPath?: string) => {
     if (!runnerId) return;
+    lastTargetPathRef.current = targetPath;
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
@@ -77,21 +84,24 @@ export function AgentHubRemoteFolderModal({
       const res = await browseRemoteFsDirs(runnerId, targetPath, request.signal);
       if (request.signal.aborted) return;
       if (!res.ok || !res.data || res.data.ok === false) {
-        setErrorMsg(folderError(res.data?.error ?? res.errorCode, m.ahFolderFallbackRead, m, isEn));
+        const { m: msg, isEn: en } = i18nRef.current;
+        setErrorMsg(folderError(res.data?.error ?? res.errorCode, msg.ahFolderFallbackRead, msg, en));
         return;
       }
       setListing(res.data);
     } catch (error) {
-      if (!request.signal.aborted) setErrorMsg(requestError(error, m));
+      if (!request.signal.aborted) setErrorMsg(requestError(error, i18nRef.current.m));
     } finally {
       if (!request.signal.aborted) {
-        pending.current = null;
+        if (pending.current === request) pending.current = null;
         setLoading(false);
       }
     }
-  }, [runnerId, m, isEn]);
+  }, [runnerId]);
 
   useLayoutEffect(() => {
+    scopeRef.current = { open, runnerId };
+    lastTargetPathRef.current = undefined;
     setListing(null);
     setNewDirName('');
     setErrorMsg('');
@@ -99,10 +109,11 @@ export function AgentHubRemoteFolderModal({
     setLoading(false);
     if (open) void loadDir();
     return () => {
+      scopeRef.current = { open: false, runnerId: '' };
       pending.current?.abort();
       pending.current = null;
     };
-  }, [open, loadDir]);
+  }, [open, runnerId, loadDir]);
 
   const handleMkdir = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -112,20 +123,25 @@ export function AgentHubRemoteFolderModal({
     const cleanName = newDirName.trim();
     const current = listing?.current_path;
     if (!cleanName || !current || cleanName.includes('/') || cleanName.includes('\\') || cleanName === '.' || cleanName === '..') {
-      onToast(m.ahFolderEnterValidName);
+      onToast(i18nRef.current.m.ahFolderEnterValidName);
       return;
     }
-    await runAction(async (signal) => {
-      const res = await createRemoteFsDir(runnerId, current, cleanName, signal);
-      if (signal.aborted) return;
+    const targetRunnerId = runnerId;
+    const createdTarget = await runAction(async (signal) => {
+      const res = await createRemoteFsDir(targetRunnerId, current, cleanName, signal);
+      if (signal.aborted) return undefined;
       if (res.ok && res.data?.ok) {
-        onToast(m.ahFolderCreated(cleanName));
+        onToast(i18nRef.current.m.ahFolderCreated(cleanName));
         setNewDirName('');
-        void loadDir(res.data.created_path || current);
-      } else {
-        onToast(folderError(res.data?.error ?? res.errorCode, m.ahFolderCreateFailed, m, isEn));
+        return res.data.created_path || current;
       }
+      const { m: msg, isEn: en } = i18nRef.current;
+      onToast(folderError(res.data?.error ?? res.errorCode, msg.ahFolderCreateFailed, msg, en));
+      return undefined;
     });
+    if (createdTarget && scopeRef.current.open && scopeRef.current.runnerId === targetRunnerId) {
+      void loadDir(createdTarget);
+    }
   };
 
   const handleAuthorizeCurrent = async () => {
@@ -138,26 +154,28 @@ export function AgentHubRemoteFolderModal({
       if (res.ok && res.data?.ok && res.data.workspace_id) {
         const displayPath = normalizeReadableWorkspacePath(res.data.display_path || current);
         const label = extractWorkspaceBasename(displayPath) || res.data.label || displayPath;
-        onToast(m.ahFolderAuthorized(label));
+        onToast(i18nRef.current.m.ahFolderAuthorized(label));
         onSelected({ workspacePath: res.data.workspace_id, displayPath, label });
         onClose();
       } else {
-        onToast(folderError(res.data?.error ?? res.errorCode, m.ahFolderAuthorizeFailed, m, isEn));
+        const { m: msg, isEn: en } = i18nRef.current;
+        onToast(folderError(res.data?.error ?? res.errorCode, msg.ahFolderAuthorizeFailed, msg, en));
       }
     });
   };
 
-  async function runAction(action: (signal: AbortSignal) => Promise<void>) {
+  async function runAction<T>(action: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
     try {
-      await action(request.signal);
+      return await action(request.signal);
     } catch (error) {
-      if (!request.signal.aborted) onToast(requestError(error, m));
+      if (!request.signal.aborted) onToast(requestError(error, i18nRef.current.m));
+      return undefined;
     } finally {
       if (!request.signal.aborted) {
-        pending.current = null;
+        if (pending.current === request) pending.current = null;
         setBusy(false);
       }
     }
@@ -194,26 +212,60 @@ export function AgentHubRemoteFolderModal({
           <span className="mono muted-text" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
             {listing?.display_path || listing?.current_path || (loading ? m.ahFolderLoadingShort : m.ahFolderUnavailable)}
           </span>
-          <button type="button" className="btn btn-compact btn-subtle" aria-label={m.ahFolderRefreshAria} disabled={loading || busy} onClick={() => void loadDir(listing?.current_path)}>
+          {loading && entries.length > 0 ? (
+            <span className="composer-ws-loading-inline" role="status" style={{ flexShrink: 0 }}>
+              <IconRefresh size={12} className="is-spinning" />
+              <span>{m.ahFolderLoadingShort}</span>
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-compact btn-subtle"
+            aria-label={m.ahFolderRefreshAria}
+            disabled={loading || busy}
+            onClick={() => void loadDir(errorMsg ? lastTargetPathRef.current : listing?.current_path)}
+          >
             <IconRefresh size={13} />
           </button>
         </div>
 
         {errorMsg ? (
           <div className="stat-tile" role="alert" style={{ gap: 6, minWidth: 0, overflow: 'hidden' }}>
-            <span className="pill pill-danger"><IconAlertFence size={12} /><span>{m.ahFolderRestrictedBadge}</span></span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span className="pill pill-danger"><IconAlertFence size={12} /><span>{m.ahFolderRestrictedBadge}</span></span>
+              <button
+                type="button"
+                className="btn btn-compact btn-subtle"
+                disabled={loading || busy}
+                onClick={() => void loadDir(lastTargetPathRef.current)}
+              >
+                <IconRefresh size={12} className={loading ? 'is-spinning' : undefined} />
+                <span>{m.ahRetry}</span>
+              </button>
+            </div>
             <span className="muted-text mono" style={{ fontSize: 12, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{errorMsg}</span>
           </div>
         ) : null}
 
         {listing || !errorMsg ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 240, overflowY: 'auto' }}>
-            {(listing?.entries ?? []).length === 0 ? (
-              <div className="muted-text" style={{ fontSize: 12.5, padding: '12px 4px' }}>
+          <div
+            aria-busy={loading}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              maxHeight: 240,
+              overflowY: 'auto',
+              opacity: loading && entries.length > 0 ? 0.65 : 1,
+              transition: 'opacity 0.14s ease',
+            }}
+          >
+            {entries.length === 0 ? (
+              <div className="muted-text" role={loading ? 'status' : undefined} style={{ fontSize: 12.5, padding: '12px 4px' }}>
                 {loading ? m.ahFolderReading : m.ahFolderEmpty}
               </div>
             ) : (
-              (listing?.entries ?? []).map((entry) => (
+              entries.map((entry) => (
                 <button
                   key={entry.path}
                   type="button"
