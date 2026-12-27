@@ -336,6 +336,7 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
       setStatusText(isEn ? 'Loading first desktop frame…' : '正在拉取首帧桌面画面…');
       void refreshWindows();
 
+      let streamOpened = false;
       const stream = new DesktopStream({
         runnerId,
         signal: ctrl.signal,
@@ -343,6 +344,7 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
         getCanvas: () => canvasRef.current,
         ...guardDesktopStreamCallbacks(() => !cancelled, {
           onReady: () => {
+            streamOpened = true;
             setConnecting(false);
             setConnected(true);
             setStreaming(true);
@@ -374,8 +376,10 @@ export function RemoteDesktopStage({ target, isMobile, isEn, onClose, onToast }:
       }
 
       // Older runners and browsers without WebCodecs keep the per-frame JPEG path.
+      frameTimestampsRef.current = [];
+      setHudFps(0);
       let consecutiveErrors = 0;
-      let didOpen = false;
+      let didOpen = streamOpened;
       let emaRttMs = 0;
       let autoDownscaled = false;
 
