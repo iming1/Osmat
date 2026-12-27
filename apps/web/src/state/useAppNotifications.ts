@@ -389,7 +389,7 @@ export function useAppNotifications(params: {
     const curRun = store.streamingRun;
     const prevRun = prevRunRef.current;
     if (prevRun && curRun === null) {
-      if (!store.lastRunAborted) {
+      if (!store.lastRunAborted && store.lastRunOutcome !== 'detached' && store.lastRunOutcome !== 'aborted') {
         const finishedSession = store.sessions.find((s) => s.sessionId === prevRun.sessionId);
         if (finishedSession) {
           const targetSessionId = prevRun.sessionId;
@@ -415,7 +415,7 @@ export function useAppNotifications(params: {
                 { type: 'error', sessionId: targetSessionId },
               );
             }
-          } else if (notifications.notifyReplies) {
+          } else if (notifications.notifyReplies && (store.lastRunOutcome === undefined || store.lastRunOutcome === 'completed')) {
             const title = finishedSession.title || (locale === 'en' ? 'Reply Ready' : '回复已完成');
             void dispatchOsmatNotification(
               `Osmat · ${title}`,
@@ -435,7 +435,7 @@ export function useAppNotifications(params: {
     if (curRun) {
       prevRunRef.current = { runId: curRun.runId, sessionId: curRun.sessionId };
     }
-  }, [store.streamingRun, store.lastRunAborted, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, notifications.notifyErrors, localNotifPrefs, onOpenLocalSession]);
+  }, [store.streamingRun, store.lastRunAborted, store.lastRunOutcome, store.sessions, localAlreadyHandled, locale, notifications.notifyReplies, notifications.notifyErrors, localNotifPrefs, onOpenLocalSession]);
 
   // Global AgentHub Remote Session Error OS Notifications
   const liveRemoteSessionsRef = useRef<Set<string>>(new Set());

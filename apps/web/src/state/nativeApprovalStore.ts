@@ -192,6 +192,24 @@ export function removeNativeApprovalByRun(
   );
 }
 
+export function clearAbortedRunApprovals(
+  tracker: ApprovalSnapshotTracker,
+  setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>,
+  sessionId: string,
+  runId?: string,
+): void {
+  if (!sessionId && !runId) return;
+  const fenceId = stampApprovalSnapshotFence(tracker, { sessionId });
+  setPendingApprovals((prev) => {
+    const next = removeNativeApprovalByRun(prev, runId ? [runId] : [], sessionId);
+    if (prev !== next) {
+      const keys = Object.keys(prev).filter((key) => !Object.hasOwn(next, key));
+      stampApprovalSnapshotFence(tracker, { keys }, fenceId);
+    }
+    return next;
+  });
+}
+
 export function removeNativeApprovalById(map: NativeApprovalMap, target: NativeApprovalTarget): NativeApprovalMap {
   if (typeof target === 'string' && !target.trim()) return map;
   return removeNativeApprovalWhere(map, (item, key) => matchesNativeApprovalTarget(item, key, target));
@@ -450,6 +468,29 @@ export interface PollActiveRunsApprovalsDeps {
   setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>;
   fetchActiveRuns?: (baseUrl: string) => Promise<ActiveRunDescriptor[]>;
   getHubBaseUrl?: () => string;
+  onActiveRunsSnapshot?: (runs: readonly ActiveRunDescriptor[]) => unknown;
+}
+
+export interface ActiveRunsSnapshotHandoffDeps {
+  connectionMode: ConnectionRuntimeMode;
+  activeSessionIdRef: MutableRefObject<string>;
+  streamingRunRef: MutableRefObject<ActiveStreamingRun | null>;
+  startingRunRef: MutableRefObject<boolean>;
+  deletedSessionIdsRef: MutableRefObject<Set<string>>;
+  reattachWithSnapshot: (sessionId: string, runs: readonly ActiveRunDescriptor[]) => Promise<unknown>;
+}
+
+/** Hand off a shared unfiltered active-runs snapshot to idle active-session reattachment in server-hub mode. */
+export function handoffActiveRunsSnapshot(
+  runs: readonly ActiveRunDescriptor[],
+  deps: ActiveRunsSnapshotHandoffDeps,
+): boolean {
+  if (deps.connectionMode !== 'server-hub') return false;
+  const sid = deps.activeSessionIdRef.current.trim();
+  if (!sid || deps.deletedSessionIdsRef.current.has(sid)) return false;
+  if (deps.streamingRunRef.current || deps.startingRunRef.current) return false;
+  void deps.reattachWithSnapshot(sid, runs);
+  return true;
 }
 
 export async function pollActiveRunsApprovals(deps: PollActiveRunsApprovalsDeps): Promise<boolean> {
@@ -477,6 +518,7 @@ export async function pollActiveRunsApprovals(deps: PollActiveRunsApprovalsDeps)
       streamingSessionId: deps.streamingRunRef.current?.sessionId ?? null,
     }),
   );
+  if (deps.onActiveRunsSnapshot) void deps.onActiveRunsSnapshot(runs);
   return true;
 }
 
