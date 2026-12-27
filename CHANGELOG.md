@@ -50,6 +50,7 @@
 - Magpie 插件的 `pinnedAccount` 现严格绑定 `credentialOrigin`：切换主模型提供商离开已绑定源站时不再向第三方厂商透传 `X-Magpie-Account`，切换回原源站后恢复，更新至新源站且未显式传入时自动清理旧值；模型发现 `resolveConfiguredUpstreamUrl` 在显式传入空字符串时不再静默回退读取 `OSMAT_MAGPIE_URL`/`MAGPIE_BASE_URL`/`MAGPIE_URL` 环境变量；新增隔离的 O3 厂商解耦回归测试套件 `provider-switch-decoupling-o3.test.ts`。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
+- 原生工具审批提交改为按网关作用域代次（gatewayScopeSeqRef）防串台，不再因其他会话启动、重连或删除推进 runEpochRef 而遗漏提交锁释放；请求失败或遇到 200/404/409 及会话删除时均可正常收敛并支持立即手动重试，切换网关时仍丢弃旧网关迟到响应。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Android 插件网关（Magpie / Dovet）的密钥脱敏、扇出并发与取消透传问题：统一脱敏 HTTP/MCP 错误响应与网络异常中的 API Key、CF-Access 密钥、Bearer Token 和 URL 凭据；将 Magpie 仪表盘扇出升级为 32 线程有界线程池，在 `forceRefresh` 时按 `cacheKey` 仅取消同窗口被取代的在途请求（整体配置失效 `clearDashboardCache()` 仍全量取消），并对合并等待超时返回 504；为 `/probe` 失败响应补齐 `causeCode` 与上游 HTTP 状态码；将端侧工具取消信号与连接中断钩子透传至 `magpie_mcp` 与 `dovet_*`（含分片上传）；修复分块超限响应误报 502（改为 413）并为幂等 Dovet GET 补齐 HTTP 429 与 RFC 9110 `Retry-After` 可取消重试。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
