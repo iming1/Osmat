@@ -210,7 +210,7 @@ export function handleRovingSelectionKeyDown(
 
   event.preventDefault();
   const nextEl = items[nextIdx]!;
-  nextEl.focus?.({ preventScroll: true });
+  nextEl.focus?.();
   if (options.mode === 'radiogroup' && (nextIdx !== currentIdx || nextEl.getAttribute?.('aria-checked') !== 'true')) {
     if (options.onSelect) options.onSelect(nextEl, nextIdx);
     else nextEl.click?.();
