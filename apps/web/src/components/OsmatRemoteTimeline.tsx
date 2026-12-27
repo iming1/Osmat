@@ -20,6 +20,7 @@ import { readHistoryStart } from '../utils/experienceContinuity';
 import { useBranchPagerFocusRestore } from '../utils/readingControlFocus';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
 import { LiveTurnProgress } from './LiveTurnProgress';
+import { buildCompareSiblingMap, MultiModelCompareGroup } from './MultiModelCompareGroup';
 import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
 import type { TimelineFindActiveState } from './TimelineFindController';
 import { JumpToLatest } from './TimelineMessageActions';
@@ -95,13 +96,15 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     prevSiblingBranchesRef.current = next;
     return next;
   }, [allEntries]);
+  const compareSiblingMap = useMemo(() => buildCompareSiblingMap(allEntries), [allEntries]);
   const entries = useMemo(
     () => getSessionActiveBranchEntries(allEntries, session?.activeLeafId),
     [allEntries, session?.activeLeafId],
   );
   const liveRun = session && store.streamingRun?.sessionId === session.sessionId ? store.streamingRun : null;
-  const isStreamingSession = liveRun !== null;
-  const isAnySessionStreaming = store.streamingRun !== null;
+  const liveCompareRun = session && store.activeCompareRun?.sessionId === session.sessionId ? store.activeCompareRun : null;
+  const isStreamingSession = liveRun !== null || liveCompareRun !== null;
+  const isAnySessionStreaming = store.streamingRun !== null || store.activeCompareRun != null;
   const activeTodos = liveRun && liveRun.todos.length > 0 ? liveRun.todos : (session?.todos ?? []);
 
   const magpieEnabled = Boolean(magpiePlugin?.config.enabled);
@@ -362,6 +365,24 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   }, [retryLastTurn]);
   const stableRetryLastTurn = retryLastTurn ? handleRetryLastTurn : undefined;
 
+  const { retryCompareTarget, abortCompareTarget, abortCompareGroup } = store;
+  const handlePromoteCompareEntry = useCallback(
+    (entryId: string) => {
+      if (!sessionId || !switchSessionBranchLeaf) return;
+      const sib = siblingBranches.get(entryId);
+      const targetLeafId = sib?.siblings.find((s) => s.entryId === entryId)?.leafId ?? entryId;
+      void switchSessionBranchLeaf(sessionId, targetLeafId);
+    },
+    [sessionId, siblingBranches, switchSessionBranchLeaf],
+  );
+  const handleRetryCompareTarget = useCallback(
+    (modelId: string, userEntryId: string, compareGroupId?: string) => {
+      if (!sessionId || !retryCompareTarget) return;
+      void retryCompareTarget({ sessionId, userEntryId, modelId, compareGroupId });
+    },
+    [sessionId, retryCompareTarget],
+  );
+
   if (!session) return null;
 
   const renderTurnTail = () => (
@@ -387,6 +408,21 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
         <LiveStreamingTurn
           sessionId={session.sessionId} liveRun={liveRun} showReasoning={showReasoning}
           showToolActivity={showToolActivity} findQuery={findQuery} onStreamingFrame={viewportStage.notifyStreamingFrame}
+        />
+      ) : null}
+      {liveCompareRun ? (
+        <MultiModelCompareGroup
+          mode="live"
+          liveRun={liveCompareRun}
+          activeEntryId={session.activeLeafId}
+          modelById={modelById}
+          isMobile={isMobile}
+          showReasoning={showReasoning}
+          findQuery={findQuery}
+          onPromoteEntry={handlePromoteCompareEntry}
+          onStopTarget={abortCompareTarget ? (rid) => { void abortCompareTarget(rid); } : undefined}
+          onStopAll={abortCompareGroup ? (gid) => { void abortCompareGroup(gid); } : undefined}
+          onRetryTarget={handleRetryCompareTarget}
         />
       ) : null}
     </>
@@ -474,6 +510,9 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           models={store.models}
           modelById={modelById}
           siblingBranches={siblingBranches}
+          compareSiblingMap={compareSiblingMap}
+          onPromoteCompareEntry={handlePromoteCompareEntry}
+          onRetryCompareTarget={retryCompareTarget ? handleRetryCompareTarget : undefined}
           isStreamingSession={isStreamingSession}
           isAnySessionStreaming={isAnySessionStreaming}
           isMobile={isMobile}

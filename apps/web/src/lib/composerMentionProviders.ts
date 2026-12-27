@@ -4,15 +4,16 @@
  * with local workspace vs remote capability flags and typed-argument autocomplete helpers.
  * Author: Tanner
  */
-import type { WorkspaceTreeFileItem } from '@osmat/protocol';
+import type { ModelDescriptor, WorkspaceTreeFileItem } from '@osmat/protocol';
 
-export type MentionProviderId = 'git' | 'url' | 'terminal' | 'file' | 'dir';
+export type MentionProviderId = 'model' | 'git' | 'url' | 'terminal' | 'file' | 'dir';
 
 export interface ComposerMentionCapabilities {
   workspaceFiles: boolean;
   git: boolean;
   terminal: boolean;
   url: boolean;
+  models?: boolean;
 }
 
 export const LOCAL_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
@@ -20,6 +21,7 @@ export const LOCAL_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
   git: true,
   terminal: true,
   url: true,
+  models: true,
 };
 
 export const REMOTE_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
@@ -27,6 +29,7 @@ export const REMOTE_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
   git: false,
   terminal: false,
   url: true,
+  models: false,
 };
 
 export const NO_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
@@ -34,6 +37,7 @@ export const NO_MENTION_CAPABILITIES: ComposerMentionCapabilities = {
   git: false,
   terminal: false,
   url: false,
+  models: false,
 };
 
 export function resolveMentionCapabilities(params: {
@@ -45,7 +49,7 @@ export function resolveMentionCapabilities(params: {
 }
 
 export function hasAnyMentionCapability(caps: ComposerMentionCapabilities): boolean {
-  return caps.workspaceFiles || caps.git || caps.terminal || caps.url;
+  return caps.workspaceFiles || caps.git || caps.terminal || caps.url || Boolean(caps.models);
 }
 
 export interface MentionProviderDescriptor {
@@ -122,12 +126,24 @@ export const COMPOSER_MENTION_PROVIDERS: readonly MentionProviderDescriptor[] = 
     badgeZh: '目录',
     capability: 'workspaceFiles',
   },
+  {
+    id: 'model',
+    token: '@model:',
+    insertText: '@model:',
+    labelEn: '@model:',
+    labelZh: '@model:',
+    descEn: 'Target a model for parallel side-by-side comparison',
+    descZh: '指定模型参与并行并排对比',
+    badgeEn: 'Model',
+    badgeZh: '模型',
+    capability: 'models',
+  },
 ] as const;
 
 export function getEnabledMentionProviders(
   capabilities: ComposerMentionCapabilities,
 ): MentionProviderDescriptor[] {
-  return COMPOSER_MENTION_PROVIDERS.filter((provider) => capabilities[provider.capability]);
+  return COMPOSER_MENTION_PROVIDERS.filter((provider) => Boolean(capabilities[provider.capability]));
 }
 
 export interface MentionProviderSuggestionItem {
@@ -158,14 +174,46 @@ export function providerToAutocompleteItem(
 }
 
 export function parseTypedMentionPrefix(query: string): {
-  provider: 'url' | 'terminal' | 'file' | 'dir';
+  provider: 'model' | 'url' | 'terminal' | 'file' | 'dir';
   argument: string;
 } | null {
-  const match = /^(url|terminal|file|dir):(.*)$/i.exec(query);
+  const match = /^(model|url|terminal|file|dir):(.*)$/i.exec(query);
   if (!match) return null;
   return {
-    provider: match[1]!.toLowerCase() as 'url' | 'terminal' | 'file' | 'dir',
+    provider: match[1]!.toLowerCase() as 'model' | 'url' | 'terminal' | 'file' | 'dir',
     argument: match[2] ?? '',
+  };
+}
+
+export function parseModelMentionsFromPrompt(
+  text: string,
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
+): { mentionedModelIds: string[]; cleanedPrompt: string } {
+  if (!text.includes('@model:') && !text.includes('@MODEL:')) {
+    return { mentionedModelIds: [], cleanedPrompt: text };
+  }
+  const byId = new Map<string, string>();
+  const byName = new Map<string, string>();
+  for (const m of models) {
+    byId.set(m.id.toLowerCase(), m.id);
+    if (m.displayName) byName.set(m.displayName.toLowerCase(), m.id);
+  }
+  const seen = new Set<string>();
+  const mentionedModelIds: string[] = [];
+  const cleaned = text.replace(/(^|\s)@model:([^\s]+)/gi, (full, prefix: string, rawToken: string) => {
+    const token = rawToken.trim();
+    const lower = token.toLowerCase();
+    const resolved = byId.get(lower) ?? byName.get(lower) ?? (models.length === 0 ? token : undefined);
+    if (!resolved) return full;
+    if (!seen.has(resolved) && mentionedModelIds.length < 4) {
+      seen.add(resolved);
+      mentionedModelIds.push(resolved);
+    }
+    return prefix;
+  });
+  return {
+    mentionedModelIds,
+    cleanedPrompt: mentionedModelIds.length > 0 ? cleaned.replace(/[ \t]{2,}/g, ' ').trim() : text,
   };
 }
 

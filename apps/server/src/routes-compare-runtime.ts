@@ -1,0 +1,632 @@
+/**
+ * Osmat — In-Session Parallel Model Comparison SSE Route (`routes-compare-runtime.ts`).
+ * - `POST /v1/runs/compare`: Writes one shared user entry, launches 2–4 parallel read-only/chat-only
+ *   model runs anchored to that user entry ID, and multiplexes tagged SSE events over one HTTP stream.
+ * - `POST /v1/runs/compare/:compareGroupId/abort`: Aborts all active runs in a compare group.
+ * Author: Tanner
+ */
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  classifyRunError,
+  isReasoningEffort,
+  parseContextPolicy,
+  resolveBranchTodos,
+} from '@osmat/protocol';
+import type {
+  ExecutionPlane,
+  HarnessMode,
+  ModelStrengthProfile,
+  RunStreamSseEvent,
+  SessionTreeEntry,
+  WireTokenUsage,
+} from '@osmat/protocol';
+import {
+  READONLY_SUBAGENT_TOOLS,
+  analyzeTaskPrompt,
+  formatShanghaiDate,
+  routeTaskAndModel,
+  runAdaptiveAgentLoop,
+} from '@osmat/harness';
+import { validateMagpieEndpoint } from '@osmat/plugins';
+import { getOrCreateWorkspaceOps, probeHostCapabilities } from './host-capabilities.js';
+import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
+import {
+  assertValidPatchActiveLeafId,
+  InvalidActiveLeafIdError,
+  isRunAuthoritativeForSession,
+  materializeLegacyFlatSessionParents,
+} from './product-store-helpers.js';
+import { sanitizeIncomingImages } from './product-run-stream.js';
+import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
+import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
+import { botRunContext } from './routes-bots.js';
+import { readWorkspaceAgentsMd } from './context-bootstrap.js';
+import { attachGatewayAdapterToStreamTurn, resolveGatewayAdapter, resolveUpstreamApiKey } from './gateway-adapter-resolver.js';
+import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
+import { resolvePromptMentions } from './prompt-mention-resolver.js';
+import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
+import { resolveModelDescriptor } from './magpie-model-discovery.js';
+import { readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
+import type { OsmatHubStore } from './store.js';
+
+const MIN_COMPARE_MODELS = 2;
+const MAX_COMPARE_MODELS = 4;
+const MAX_COMPARE_TURNS = 8;
+
+function conversationDate(createdAt?: string): string {
+  const start = createdAt ? Date.parse(createdAt) : NaN;
+  return formatShanghaiDate(Number.isFinite(start) ? new Date(start) : undefined);
+}
+
+function resolveEffectiveHarnessMode(baseMode: HarnessMode, strengthProfile?: ModelStrengthProfile): HarnessMode {
+  if (strengthProfile === 'strong-pi') return 'pi-sovereign';
+  if (strengthProfile === 'weak-omo') return baseMode === 'omo-dag' ? 'omo-dag' : 'omo-guarded';
+  return baseMode;
+}
+
+function writeTaggedSse(res: ServerResponse, payload: Record<string, unknown>): void {
+  if (res.writableEnded || res.destroyed) return;
+  try {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  } catch { /* ignore closed client socket */ }
+}
+
+function parseDistinctModelIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeUsageOrNull(usage: WireTokenUsage | undefined): WireTokenUsage | null {
+  if (!usage || usage.reported === false) return null;
+  if (usage.inputTokens === 0 && usage.outputTokens === 0 && usage.cacheReadTokens === 0 && usage.cacheWriteTokens === 0) {
+    return null;
+  }
+  return usage;
+}
+
+export async function handleCompareRuntimeRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  method: string,
+  store: OsmatHubStore,
+  options: OsmatProductRouteOptions,
+): Promise<boolean> {
+  const { productStore, workspace, desktopBridge } = options;
+
+  const abortGroupMatch = method === 'POST' ? /^\/v1\/runs\/compare\/([^/]+)\/abort$/.exec(pathname) : null;
+  if (abortGroupMatch) {
+    const compareGroupId = decodeURIComponent(abortGroupMatch[1]!);
+    const result = productStore.abortCompareGroup(compareGroupId);
+    if (!result.ok) {
+      sendJson(res, 404, {
+        ok: false,
+        error: 'compare_group_not_active',
+        message: `Active compare group "${compareGroupId}" not found.`,
+      });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      compareGroupId,
+      sessionId: result.sessionId,
+      abortedRunIds: result.abortedRunIds,
+    });
+    return true;
+  }
+
+  if (method !== 'POST' || pathname !== '/v1/runs/compare') {
+    return false;
+  }
+
+  const body = await readJsonBody(req, 30_000, MAX_RUN_BODY_BYTES);
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+  const attachedImages = sanitizeIncomingImages(body.images);
+  if (body.images !== undefined && (!Array.isArray(body.images) || body.images.length !== (attachedImages?.length ?? 0))) {
+    sendJson(res, 400, { ok: false, error: 'invalid_images' });
+    return true;
+  }
+  const sharedUserEntryIdReq = typeof body.sharedUserEntryId === 'string' && body.sharedUserEntryId.trim()
+    ? body.sharedUserEntryId.trim()
+    : undefined;
+  const modelIds = parseDistinctModelIds(body.modelIds);
+  const minModels = sharedUserEntryIdReq ? 1 : MIN_COMPARE_MODELS;
+  if (modelIds.length < minModels || modelIds.length > MAX_COMPARE_MODELS) {
+    sendJson(res, 400, {
+      ok: false,
+      error: 'invalid_compare_models',
+      message: `Parallel comparison requires ${minModels} to ${MAX_COMPARE_MODELS} distinct models.`,
+    });
+    return true;
+  }
+
+  const settings = productStore.getSettings();
+  const requestedSessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
+  let session = requestedSessionId ? productStore.getSession(requestedSessionId) : undefined;
+
+  const existingSharedUser = sharedUserEntryIdReq && session
+    ? session.entries.find((e) => e.id === sharedUserEntryIdReq && e.kind === 'user')
+    : undefined;
+  if (sharedUserEntryIdReq && !existingSharedUser) {
+    sendJson(res, 400, {
+      ok: false,
+      error: 'invalid_shared_user_entry',
+      message: `Shared user entry "${sharedUserEntryIdReq}" was not found in session.`,
+    });
+    return true;
+  }
+
+  const effectivePrompt = prompt || existingSharedUser?.content?.trim() || (attachedImages ? '请分析附带的图片。' : '');
+  const effectiveImages = attachedImages ?? existingSharedUser?.images;
+  if (!effectivePrompt && !effectiveImages?.length) {
+    sendJson(res, 400, { ok: false, error: 'prompt_required', message: 'Non-empty prompt or image attachment is required.' });
+    return true;
+  }
+
+  const requestedAgentId = typeof body.agentId === 'string' && body.agentId.trim()
+    ? body.agentId.trim()
+    : (session?.agentId ?? 'osmat');
+  if (requestedAgentId !== 'osmat') {
+    sendJson(res, 400, {
+      ok: false,
+      error: 'compare_unsupported_agent',
+      message: `Parallel model comparison is only supported on the native Osmat runtime (received "${requestedAgentId}").`,
+    });
+    return true;
+  }
+
+  const requestedWsPathRaw = (typeof body.workspacePath === 'string' && body.workspacePath.trim()) || session?.workspacePath;
+  let requestedWsPath: string | undefined;
+  if (requestedWsPathRaw) {
+    const registered = resolveStrictRegisteredWorkspace(requestedWsPathRaw, options);
+    if (!registered) {
+      sendJson(res, 403, { ok: false, error: 'workspace_not_registered', message: '工作区未登记或已不可用，请重新选择工作区。' });
+      return true;
+    }
+    requestedWsPath = registered;
+  }
+
+  const strengthProfile: ModelStrengthProfile =
+    body.strengthProfile === 'strong-pi' || body.strengthProfile === 'weak-omo' || body.strengthProfile === 'auto'
+      ? body.strengthProfile
+      : (session?.strengthProfile ?? 'auto');
+  const rawMode: HarnessMode = typeof body.harnessMode === 'string'
+    ? (body.harnessMode as HarnessMode)
+    : (session?.harnessMode ?? settings.defaultHarnessMode);
+  const requestedMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
+  const explicitBodyEffort = body.effort === '' ? '' : isReasoningEffort(body.effort) ? body.effort : undefined;
+  const requestedEffort = explicitBodyEffort !== undefined
+    ? explicitBodyEffort
+    : (isReasoningEffort(session?.effort) ? session.effort : '');
+  const requestedPlane: ExecutionPlane = typeof body.executionPlane === 'string'
+    ? (body.executionPlane as ExecutionPlane)
+    : (session?.executionPlane ?? settings.defaultExecutionPlane);
+
+  const hasBranchParent = Object.hasOwn(body, 'branchParentId');
+  const branchParent = typeof body.branchParentId === 'string' ? body.branchParentId.trim() : null;
+  if (hasBranchParent && body.branchParentId !== null && !branchParent) {
+    sendJson(res, 400, { ok: false, error: 'invalid_branch_parent', message: '分支父节点须为有效消息 ID 或 null。' });
+    return true;
+  }
+  try {
+    assertValidPatchActiveLeafId(session?.entries ?? [], branchParent);
+  } catch (err) {
+    if (!(err instanceof InvalidActiveLeafIdError)) throw err;
+    sendJson(res, 400, { ok: false, error: err.code, message: err.message });
+    return true;
+  }
+
+  const requestedBaseOverride = typeof body.upstreamBaseUrl === 'string' && body.upstreamBaseUrl.trim()
+    ? body.upstreamBaseUrl.trim()
+    : typeof body.apiBaseUrl === 'string' && body.apiBaseUrl.trim()
+      ? body.apiBaseUrl.trim()
+      : undefined;
+  const configuredStoredBase = settings.upstreamBaseUrl || options.magpieUrl;
+  const configuredBase = requestedBaseOverride || configuredStoredBase;
+  const endpointBase = resolveEffectiveUpstreamBase(configuredBase);
+  if (endpointBase) {
+    const endpointValidation = validateMagpieEndpoint(endpointBase);
+    if (!endpointValidation.ok) {
+      sendJson(res, 400, {
+        ok: false,
+        error: endpointValidation.code,
+        message: endpointValidation.message,
+      });
+      return true;
+    }
+  }
+  const rawRunKey = typeof body.upstreamApiKey === 'string' && body.upstreamApiKey.trim()
+    ? body.upstreamApiKey
+    : typeof body.apiKey === 'string' && body.apiKey.trim()
+      ? body.apiKey
+      : '';
+  const { apiKey } = resolveUpstreamApiKey({
+    endpointBase,
+    storedBaseUrl: configuredStoredBase,
+    storedApiKey: settings.upstreamApiKey,
+    requestedBaseOverride,
+    rawExplicitKey: rawRunKey,
+  });
+
+  const autoTitle = effectivePrompt.replace(/\s+/g, ' ').slice(0, 64);
+  if (!session) {
+    session = productStore.createSession({
+      sessionId: requestedSessionId,
+      title: autoTitle,
+      workspacePath: requestedWsPath,
+      agentId: 'osmat',
+      strengthProfile,
+      modelId: settings.defaultModelId || modelIds[0]!,
+      harnessMode: requestedMode,
+      executionPlane: requestedPlane,
+    });
+  } else {
+    // persistModel: false — never mutate session.modelId or session.effort on compare runs.
+    const shouldRetitle = !session.title.trim() || session.title === 'New Session' || session.title === '新建对话' || session.title === 'Untitled';
+    session = productStore.updateSession(session.sessionId, {
+      ...(shouldRetitle ? { title: autoTitle } : {}),
+      ...(requestedWsPath ? { workspacePath: requestedWsPath } : {}),
+      agentId: 'osmat',
+      strengthProfile,
+      harnessMode: requestedMode,
+      executionPlane: requestedPlane,
+    }) ?? session;
+  }
+
+  session = materializeLegacyFlatSessionParents(productStore, session);
+  const compareGroupId = (typeof body.compareGroupId === 'string' && body.compareGroupId.trim())
+    || existingSharedUser?.compareGroupId
+    || `cmp_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+
+  const runEpoch = productStore.getSessionEpoch(session.sessionId);
+  const priorEntriesSnapshot = existingSharedUser
+    ? session.entries.slice(0, session.entries.findIndex((e) => e.id === existingSharedUser.id))
+    : [...session.entries];
+  const priorActiveLeafId: string | null | undefined = existingSharedUser
+    ? existingSharedUser.parentId
+    : (hasBranchParent ? branchParent : session.activeLeafId);
+
+  const resolvedFallbackMode = requestedMode === 'auto' ? 'pi-sovereign' : requestedMode;
+  const sharedUserEntryId = existingSharedUser
+    ? existingSharedUser.id
+    : `${compareGroupId}_user`;
+
+  if (!existingSharedUser) {
+    const sharedUserParentId = priorActiveLeafId !== undefined
+      ? priorActiveLeafId
+      : (priorEntriesSnapshot.at(-1)?.id ?? null);
+    const sharedUserEntry: SessionTreeEntry = {
+      id: sharedUserEntryId,
+      parentId: sharedUserParentId,
+      compareGroupId,
+      timestamp: new Date().toISOString(),
+      kind: 'user',
+      title: 'User Prompt',
+      content: effectivePrompt,
+      ...(effectiveImages?.length ? { images: effectiveImages } : {}),
+      harnessMode: resolvedFallbackMode,
+      modelId: modelIds[0],
+    };
+    productStore.appendSessionEntriesFast(session.sessionId, [sharedUserEntry], undefined, runEpoch, false);
+  }
+
+  // Register all N target runs under compareGroupId before launching so they execute concurrently.
+  const targetCtrls: Array<{ runCtrl: ActiveRunController; modelId: string; targetIndex: number }> = modelIds.map(
+    (modelId, targetIndex) => ({
+      runCtrl: productStore.registerRun(`${compareGroupId}_m${targetIndex}_${randomUUID().slice(0, 6)}`, session!.sessionId, { compareGroupId }),
+      modelId,
+      targetIndex,
+    }),
+  );
+
+  res.socket?.setNoDelay(true);
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+    'X-Osmat-Session-Id': session.sessionId,
+    'X-Osmat-Compare-Group-Id': compareGroupId,
+  });
+  res.flushHeaders?.();
+
+  writeTaggedSse(res, {
+    type: 'compare_start',
+    sessionId: session.sessionId,
+    compareGroupId,
+    userEntryId: sharedUserEntryId,
+    targets: targetCtrls.map(({ runCtrl, modelId, targetIndex }) => ({
+      runId: runCtrl.runId,
+      modelId,
+      targetIndex,
+    })),
+  });
+
+  const effectiveWsRoot = requestedWsPath ?? workspace?.rootDir ?? process.cwd();
+  const effectiveWorkspace = getOrCreateWorkspaceOps(effectiveWsRoot, workspace, productStore.dataDir);
+  const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, endpointBase, options.magpieLifecycle);
+  const baseStreamTurn = createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl);
+  const streamTurnWithAdapter = attachGatewayAdapterToStreamTurn(baseStreamTurn, gatewayAdapter, endpointBase);
+  const maxTurns = typeof body.maxTurns === 'number' && Number.isFinite(body.maxTurns)
+    ? Math.max(1, Math.min(MAX_COMPARE_TURNS, Math.floor(body.maxTurns)))
+    : MAX_COMPARE_TURNS;
+  const own = botRunContext(options, session.sessionId, settings.startInstruction);
+  const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot);
+  const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
+
+  const [hostCapabilities, scopedSkills, mentionRes] = await Promise.all([
+    probeHostCapabilities(options, effectiveWsRoot),
+    resolveWorkspaceSkillsAsync(productStore, effectiveWsRoot),
+    resolvePromptMentions({
+      prompt: effectivePrompt,
+      workspaceRoot: effectiveWsRoot,
+      hasWorkspace: Boolean(requestedWsPath),
+      fetchImpl: options.fetchImpl,
+    }).catch(() => null),
+  ]);
+
+  let claimedInitialLeaf = Boolean(existingSharedUser);
+  const sessionId = session.sessionId;
+  const sessionCreatedAt = session.createdAt;
+  const sessionInitialTodos = resolveBranchTodos(priorEntriesSnapshot, priorActiveLeafId, session.todos);
+
+  await Promise.allSettled(
+    targetCtrls.map(async ({ runCtrl, modelId: requestedModelId, targetIndex }) => {
+      const startedAtMs = Date.now();
+      const runSignal = runCtrl.abortController.signal;
+      runCtrl.steerClosed = true;
+      let localUserEntryId: string | null = null;
+      let localSystemDeltaId: string | null = null;
+      let lastAssistantEntryId: string | undefined;
+
+      const emitTargetEvent = (ev: RunStreamSseEvent) => {
+        productStore.pushRunEvent(runCtrl.runId, ev, runCtrl);
+        writeTaggedSse(res, {
+          ...ev,
+          compareGroupId,
+          runId: runCtrl.runId,
+          modelId: requestedModelId,
+          targetIndex,
+        });
+      };
+
+      const isStillAuthoritative = () =>
+        isRunAuthoritativeForSession(productStore, sessionId, runEpoch, runCtrl);
+
+      const remapAndPersistEntries = (rawEntries: SessionTreeEntry[], isFinal = false): void => {
+        if (!isStillAuthoritative()) return;
+        const toPersist: SessionTreeEntry[] = [];
+        for (const entry of rawEntries) {
+          if (entry.kind === 'user') {
+            localUserEntryId ??= entry.id;
+            continue;
+          }
+          if (entry.kind === 'system_delta') {
+            localSystemDeltaId ??= entry.id;
+            continue;
+          }
+          const remappedParentId =
+            entry.parentId === localUserEntryId || entry.parentId === localSystemDeltaId
+              ? sharedUserEntryId
+              : entry.parentId;
+          const stamped: SessionTreeEntry = {
+            ...entry,
+            parentId: remappedParentId ?? sharedUserEntryId,
+            compareGroupId,
+            modelId: entry.modelId || requestedModelId,
+          };
+          if (stamped.kind === 'assistant') {
+            lastAssistantEntryId = stamped.id;
+          }
+          toPersist.push(stamped);
+        }
+        if (toPersist.length === 0) return;
+        const hasAssistant = toPersist.some((e) => e.kind === 'assistant');
+        let preserveActiveLeaf = true;
+        if (hasAssistant && !claimedInitialLeaf && isFinal) {
+          const currentSession = productStore.getSession(sessionId);
+          if (currentSession?.activeLeafId === sharedUserEntryId) {
+            claimedInitialLeaf = true;
+            preserveActiveLeaf = false;
+          }
+        }
+        productStore.appendSessionEntriesFast(sessionId, toPersist, undefined, runEpoch, preserveActiveLeaf);
+      };
+
+      try {
+        const model = await raceWithDetachedAbort(
+          resolveModelDescriptor({
+            requestedModelId,
+            store,
+            upstreamBaseUrl: configuredBase ?? '',
+            upstreamApiKey: apiKey,
+            probeLiveMagpie: Boolean(configuredBase),
+            gatewayAdapter,
+            fetchImpl: options.fetchImpl,
+          }),
+          runSignal,
+        );
+        const taskProfile = analyzeTaskPrompt(effectivePrompt, requestedPlane === 'phone-direct-api' ? 'android' : 'desktop');
+        if (effectiveImages?.length) taskProfile.hasVisualInput = true;
+        const decision = routeTaskAndModel(model, taskProfile, effectiveDiy, requestedMode);
+        if (isReasoningEffort(requestedEffort) && model.supportedEfforts.includes(requestedEffort)) {
+          decision.recommendedEffort = requestedEffort;
+        }
+        const hostHandlers = createServerHostToolHandlers({
+          workspace: effectiveWorkspace,
+          desktopBridge,
+          sessionId,
+          sessionCwds: options.sessionCwds,
+          skipAdbProbe: options.skipAdbProbe,
+          adbBinPath: options.adbBinPath,
+          adbRunner: options.adbRunner,
+          signal: runSignal,
+          fetchImpl: options.fetchImpl,
+        });
+        const priorCount = priorEntriesSnapshot.length;
+        const loopRes = await runAdaptiveAgentLoop({
+          prompt: effectivePrompt,
+          images: effectiveImages,
+          sessionId,
+          runId: runCtrl.runId,
+          model,
+          decision,
+          diy: effectiveDiy,
+          strengthProfile,
+          tieredTools: false,
+          contextPolicy: parseContextPolicy(body.contextPolicy),
+          permissionPolicy: 'strict',
+          allowedToolNames: READONLY_SUBAGENT_TOOLS,
+          ...(priorActiveLeafId !== undefined ? { activeLeafId: priorActiveLeafId } : {}),
+          streamTurn: streamTurnWithAdapter,
+          workspace: effectiveWorkspace,
+          endpointBase,
+          apiKey,
+          maxTurns,
+          priorEntries: priorEntriesSnapshot,
+          initialTodos: sessionInitialTodos,
+          conversationDate: conversationDate(sessionCreatedAt),
+          promptCache: productStore.promptCache,
+          memoryStore: own.memoryStore,
+          skillsRegistry: scopedSkills.registry,
+          startInstruction: own.startInstruction,
+          ...(mentionRes?.contextBlock ? { coordinationContext: mentionRes.contextBlock } : {}),
+          agentsMdContent,
+          hostCapabilities,
+          hostHandlers,
+          signal: runSignal,
+          onEntry: (entry) => {
+            if (entry.kind === 'user') { localUserEntryId ??= entry.id; return; }
+            if (entry.kind === 'system_delta') { localSystemDeltaId ??= entry.id; return; }
+            remapAndPersistEntries([entry], false);
+          },
+          onLoopEvent: emitTargetEvent,
+        });
+
+        const deltaEntries = loopRes.entries.length > priorCount
+          ? loopRes.entries.slice(priorCount)
+          : loopRes.entries;
+        remapAndPersistEntries(deltaEntries, true);
+
+        const aborted = runSignal.aborted;
+        const errCode = !loopRes.ok && !aborted
+          ? classifyRunError({ message: loopRes.errorMessage || 'Model run failed.' })
+          : undefined;
+        if (!loopRes.ok && !aborted && !lastAssistantEntryId && isStillAuthoritative()) {
+          const errEntryId = `${runCtrl.runId}_err`;
+          lastAssistantEntryId = errEntryId;
+          productStore.appendSessionEntriesFast(
+            sessionId,
+            [{
+              id: errEntryId,
+              parentId: sharedUserEntryId,
+              compareGroupId,
+              timestamp: new Date().toISOString(),
+              kind: 'assistant',
+              harnessMode: decision.resolvedMode,
+              modelId: model.id || requestedModelId,
+              content: loopRes.errorMessage || 'Model run failed.',
+              isError: true,
+              errorCode: errCode,
+            }],
+            undefined,
+            runEpoch,
+            true,
+          );
+        }
+
+        writeTaggedSse(res, {
+          type: 'compare_target_done',
+          sessionId,
+          compareGroupId,
+          runId: runCtrl.runId,
+          modelId: requestedModelId,
+          resolvedModel: loopRes.resolvedModel || requestedModelId,
+          targetIndex,
+          entryId: lastAssistantEntryId ?? null,
+          ok: loopRes.ok && !aborted,
+          aborted,
+          ...(errCode ? { errorCode: errCode } : {}),
+          ...(loopRes.errorMessage ? { errorMessage: loopRes.errorMessage } : {}),
+          durationMs: Date.now() - startedAtMs,
+          ttftMs: loopRes.ttftMs > 0 ? loopRes.ttftMs : null,
+          usage: normalizeUsageOrNull(loopRes.totalUsage),
+        });
+      } catch (err) {
+        const aborted = runSignal.aborted || err instanceof PreLoopAbortError;
+        const errMsg = aborted
+          ? PRE_LOOP_ABORT_MESSAGE
+          : (err instanceof Error ? err.message : String(err));
+        const errCode = aborted ? undefined : classifyRunError({ message: errMsg });
+        emitTargetEvent({
+          type: 'run_error',
+          sessionId,
+          turn: 0,
+          message: errMsg,
+          ...(aborted ? { aborted: true } : { code: errCode }),
+        });
+        if (!aborted && !lastAssistantEntryId && isStillAuthoritative()) {
+          const errEntryId = `${runCtrl.runId}_err`;
+          lastAssistantEntryId = errEntryId;
+          productStore.appendSessionEntriesFast(
+            sessionId,
+            [{
+              id: errEntryId,
+              parentId: sharedUserEntryId,
+              compareGroupId,
+              timestamp: new Date().toISOString(),
+              kind: 'assistant',
+              harnessMode: resolvedFallbackMode,
+              modelId: requestedModelId,
+              content: errMsg,
+              isError: true,
+              errorCode: errCode,
+            }],
+            undefined,
+            runEpoch,
+            true,
+          );
+        }
+        writeTaggedSse(res, {
+          type: 'compare_target_done',
+          sessionId,
+          compareGroupId,
+          runId: runCtrl.runId,
+          modelId: requestedModelId,
+          targetIndex,
+          entryId: lastAssistantEntryId ?? null,
+          ok: false,
+          aborted,
+          ...(errCode ? { errorCode: errCode } : {}),
+          errorMessage: errMsg,
+          durationMs: Date.now() - startedAtMs,
+          ttftMs: null,
+          usage: null,
+        });
+      } finally {
+        productStore.finishRun(runCtrl.runId, runCtrl);
+      }
+    }),
+  );
+
+  writeTaggedSse(res, {
+    type: 'compare_done',
+    sessionId,
+    compareGroupId,
+    userEntryId: sharedUserEntryId,
+  });
+  if (!res.writableEnded && !res.destroyed) {
+    res.end();
+  }
+  return true;
+}
