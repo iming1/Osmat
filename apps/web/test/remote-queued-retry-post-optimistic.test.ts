@@ -5,7 +5,6 @@ import type { AgentHubComposerDockProps, ComposerDraftHandoff } from '../src/com
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import type { OptimisticRemotePrompt } from '../src/state/agentHubFsm';
 import { createTimerBag } from '../src/state/ephemeralStores';
-import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { RemoteQueueEntry } from '../src/state/useRemotePromptQueue';
 import { createIdempotencyGuard } from '../src/utils/experienceContinuity';
 
@@ -228,14 +227,11 @@ async function setupIntegratedHarness(opts: {
   };
 
   const baseProps: AgentHubComposerDockProps = {
-    agentHub: {
-      startingTurn: false,
-      controlPhase: 'controlling',
-      activeItems: [],
-      queue,
-      sendSessionCommand: vi.fn(async () => true),
-      pushToast,
-    } as unknown as AgentHubGlobalStore,
+    queue,
+    startingTurn: false,
+    controlPhase: 'controlling',
+    sendSessionCommand: vi.fn(async () => true),
+    pushToast,
     session,
     sessionScopeKey: `ah:${session.runnerId}::${session.hubSessionId}`,
     draftHandoffRef,
