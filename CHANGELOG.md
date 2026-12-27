@@ -87,6 +87,7 @@
 - Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
 - Android 通知栏审批透传 `sessionId` 与 `runId` 作用域并拒绝空白 `approvalId`，避免并发会话同名工具调用串台；锁屏拦截与解析失败（`scope_mismatch`、`ambiguous_tool_call_id`、`service_unavailable`、`not_found`）改为在 `osmat_alerts_v3` 渠道更新中文反馈提示并按可恢复性保留重试或打开应用入口，仅在审批成功解析后立即清除通知。
 - 修复 Web 端解析内联文本附件时被附件内部 Markdown 代码块提前截断的问题：`codexTranscript.ts` 改用感知嵌套代码围栏（反引号与波浪线）的线性扫描器剥离附件外层包装，避免附件正文泄漏到消息气泡、破坏侧栏首句标题或导致 Codex 接管回放出现重复用户消息。
+- 运行中追加消息在轮次刚结束收到显式 4xx 拒绝时，轮询补接先等待进行中的 steer 请求完成，并按条目 ID 与 runId 匹配恢复到普通待发队列；5xx 或网络异常等不确定结果仍保留暂停态避免盲重放。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复通用 Diff 解析器对空 `SEARCH`/`REPLACE` 块丢弃或跨块串台、以及 Claude Code `structuredPatch` 真实行号被合成补丁覆盖的问题：在 `unifiedDiffHunkHelpers.ts` 抽离按行状态机 `extractSearchReplacePairs`（支持纯新增、纯删除、LF/CRLF 多块及未闭合标记隔离），并在 `universalDiffParser.ts` 解析有效 `structuredPatch` 后直接返回，保留缺失或无效时的 `edits`/`old_string` 回退。
 - 修复 Android 回环令牌轮换后远端拉取、唤醒摘要同步与受保护 SSE 连接误触发登录失效或返回空摘要的问题：统一经 `fetchWithLoopbackTokenRetry` 强制刷新一次回环令牌并重试，令牌未变或为空时立即按 401 失败，流重试后仍 401 时按刷新后的鉴权签名进入退避。
