@@ -26,6 +26,7 @@ import {
   normalizeCommandReceiptResponse,
   syntheticRunnerUnavailableResult,
 } from './local-runner-protocol.js';
+import { resolveGatewayAdapter, type GatewayAdapterLifecycleSource } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { ProductStore } from './product-store.js';
 import { readJsonFileSafe } from './product-store-io.js';
@@ -68,6 +69,7 @@ export interface AgentHubRouteContext {
   productStore: ProductStore;
   store?: OsmatHubStore;
   magpiePlugin?: MagpiePluginAdapter;
+  magpieLifecycle?: GatewayAdapterLifecycleSource;
   magpieUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -85,9 +87,9 @@ async function resolveLiveOsmatModels(ctx: AgentHubRouteContext): Promise<Array<
     const sameOriginWithSaved = Boolean(
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(endpointBase, settings.upstreamBaseUrl),
     );
-    const apiKey = (sameOriginWithSaved ? settings.upstreamApiKey : '') || 'magpie-osmat';
-    const extraHeaders = ctx.magpiePlugin?.modelHeaders(endpointBase);
-    const discovered = await discoverMagpieModelsReadOnly(ctx.store, baseRaw, apiKey, ctx.fetchImpl, { extraHeaders });
+    const apiKey = sameOriginWithSaved ? settings.upstreamApiKey.trim() : '';
+    const gatewayAdapter = resolveGatewayAdapter(ctx.magpiePlugin, endpointBase, ctx.magpieLifecycle);
+    const discovered = await discoverMagpieModelsReadOnly(ctx.store, baseRaw, apiKey, ctx.fetchImpl, { gatewayAdapter });
     if (!discovered.fallbackUsed && discovered.models.length > 0) {
       return discovered.models.map((m) => ({
         id: m.id,
@@ -452,6 +454,10 @@ export async function handleEmbeddedAgentHubRoute(
           : { signal };
         const proxied = await agentHubClient.proxyJson('GET', `${safePath}${forwardSearch}`, undefined, proxyOpts);
         if (signal.aborted) return true;
+        if (proxied.status === 499) {
+          if (!res.writableEnded && !res.destroyed) sendJson(res, proxied.status, proxied.body);
+          return true;
+        }
         const enriched = await localDirect.enrichRemoteSessionsResponse(proxied.status, proxied.body, false, proxied.retryAfterMs);
         if (!res.writableEnded && !res.destroyed && !signal.aborted) {
           sendJson(
@@ -486,6 +492,10 @@ export async function handleEmbeddedAgentHubRoute(
           ...(localMatches ? [localDirect.fetchLiveSnapshot().catch(() => null)] : []),
         ]);
         if (signal.aborted) return true;
+        if (proxied.status === 499) {
+          if (!res.writableEnded && !res.destroyed) sendJson(res, proxied.status, proxied.body);
+          return true;
+        }
         const retryAfterMs = 'retryAfterMs' in proxied ? proxied.retryAfterMs : undefined;
         const enriched = await localDirect.enrichRemoteRunnerHelloResponse(
           targetRunnerId, proxied.status, proxied.body, osmatModels, isSyntheticLocal, retryAfterMs,
@@ -612,7 +622,7 @@ export async function handleEmbeddedAgentHubRoute(
             ? { timeoutMs: LOCAL_FALLBACK_CLOUD_TIMEOUT_MS, maxRetries: 0, signal }
             : { signal },
         );
-        const useEmptyFallback = Boolean(emptyLocalFallback && !proxied.ok && proxied.status !== 401 && proxied.status !== 403);
+        const useEmptyFallback = Boolean(emptyLocalFallback && !proxied.ok && proxied.status !== 401 && proxied.status !== 403 && proxied.status !== 499);
         const degradationMeta = useEmptyFallback
           ? buildGatewayDegradationMeta(proxied.status, proxied.body, false, proxied.retryAfterMs)
           : null;

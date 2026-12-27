@@ -5,13 +5,13 @@
  * Zero `node:*` imports and zero DOM globals.
  * Author: Tanner
  */
-import type { ModelCapabilityTier, ModelDescriptor } from '@osmat/protocol';
+import type { GatewayModelAdapter, ModelCapabilityTier, ModelDescriptor } from '@osmat/protocol';
 import {
-  classifyMagpieModel,
-  getBuiltinModelCatalog,
-  normalizeRawMagpieModel,
-  type RawMagpieModel,
-} from './magpie-plugin.js';
+  classifyModel,
+  getDefaultModelCatalog,
+  normalizeRawModel,
+  type RawModelMetadata,
+} from './model-catalog.js';
 import { isGeminiEndpointBase } from './wire-protocol-helpers.js';
 
 export interface BuildModelProbeHeadersOptions {
@@ -19,6 +19,7 @@ export interface BuildModelProbeHeadersOptions {
   apiKey?: string;
   bearerFallback?: string;
   includeMagpieHeaders?: boolean;
+  gatewayAdapter?: GatewayModelAdapter;
   userAgent?: string;
   extraHeaders?: Record<string, string>;
 }
@@ -28,6 +29,7 @@ export interface ParseDiscoveredModelsOptions {
   isGeminiEndpoint?: boolean;
   tierOverrides?: Record<string, ModelCapabilityTier>;
   builtinCatalog?: readonly ModelDescriptor[];
+  gatewayAdapter?: GatewayModelAdapter;
   preservePreclassified?: boolean;
 }
 
@@ -43,8 +45,8 @@ export function extractRawModelsPayload(payload: unknown): unknown[] | null {
 export function normalizeDiscoveredRawModel(
   item: unknown,
   isGeminiEndpoint = false,
-): RawMagpieModel | null {
-  const normalized = normalizeRawMagpieModel(item);
+): RawModelMetadata | null {
+  const normalized = normalizeRawModel(item);
   if (!normalized || !isGeminiEndpoint) return normalized;
   return {
     ...normalized,
@@ -53,7 +55,7 @@ export function normalizeDiscoveredRawModel(
   };
 }
 
-export function isChatCapableDiscoveredModel(item: unknown): item is RawMagpieModel {
+export function isChatCapableDiscoveredModel(item: unknown): item is RawModelMetadata {
   if (!item || typeof item !== 'object') return false;
   const candidate = item as Record<string, unknown>;
   if (typeof candidate.id !== 'string' || !candidate.id.trim()) return false;
@@ -177,12 +179,17 @@ export function parseDiscoveredModelsPayload(
     }
     const normalized = normalizeDiscoveredRawModel(item, isGemini);
     if (!normalized || !isChatCapableDiscoveredModel(normalized)) continue;
-    const classified = classifyMagpieModel(normalized, options?.tierOverrides?.[normalized.id]);
+    const classified = classifyModel(normalized, options?.tierOverrides?.[normalized.id]);
+    const enriched =
+      options?.gatewayAdapter?.enrichModelDescriptor?.(
+        classified,
+        normalized as unknown as Record<string, unknown>,
+      ) ?? classified;
     if (!builtinCatalog) {
-      builtinCatalog = getBuiltinModelCatalog(options?.tierOverrides);
+      builtinCatalog = getDefaultModelCatalog(options?.tierOverrides);
     }
-    const builtin = findBuiltinModelMatch(builtinCatalog, classified.id);
-    out.push(builtin ? backfillModelDescriptorFromBuiltin(classified, builtin) : classified);
+    const builtin = findBuiltinModelMatch(builtinCatalog, enriched.id);
+    out.push(builtin ? backfillModelDescriptorFromBuiltin(enriched, builtin) : enriched);
   }
   return out;
 }
@@ -193,12 +200,18 @@ export function buildModelProbeHeaders(
   const isGemini = isGeminiEndpointBase(options.baseUrl);
   const explicitKey = (options.apiKey ?? '').replace(/[\r\n]+/g, '').trim();
   const bearerKey = explicitKey || (options.bearerFallback ?? '').replace(/[\r\n]+/g, '').trim();
+  const adapterHeaders = options.gatewayAdapter?.buildRequestHeaders?.({
+    endpointBase: options.baseUrl,
+    purpose: 'discovery',
+    isGeminiNative: isGemini,
+  });
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(options.userAgent ? { 'User-Agent': options.userAgent } : {}),
     ...(!isGemini && options.includeMagpieHeaders
       ? { 'X-Magpie-Prices': '1', 'X-Magpie-Drawers': '1' }
       : {}),
+    ...(adapterHeaders ?? {}),
     ...(options.extraHeaders ?? {}),
   };
   if (isGemini) {

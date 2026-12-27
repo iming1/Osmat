@@ -37,6 +37,7 @@ import {
   resolveEffectiveUpstreamBase,
   type MagpieDiscoveryOutcome,
 } from './magpie-model-discovery.js';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { SERVER_VERSION } from './server-version.js';
@@ -113,11 +114,11 @@ export async function handleOsmatV2Route(
     const allowFallbackMagpie = options?.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options?.magpieUrl);
     const effectiveUrl = saved?.upstreamBaseUrl?.trim() || (allowFallbackMagpie ? options?.magpieUrl : '') || '';
     const allowCache = reqUrl.searchParams.get('cached') === '1';
-    const extraHeaders = options?.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveUrl));
+    const gatewayAdapter = resolveGatewayAdapter(options?.magpiePlugin, effectiveUrl, options?.magpieLifecycle);
     const discovery = await discoverMagpieModelsReadOnly(store, effectiveUrl, saved?.upstreamApiKey, options?.fetchImpl, {
       useCache: allowCache,
       skipEnvFallback: !allowFallbackMagpie,
-      extraHeaders,
+      gatewayAdapter,
     });
     sendJson(res, 200, { ok: true, ...discovery, discovery });
     return true;

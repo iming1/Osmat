@@ -7,7 +7,6 @@
  * - Serializes merges per repository via Single Integrator rebase-and-merge with automatic `doNotRevert` decision capture
  * Author: Tanner
  */
-import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -21,6 +20,13 @@ import type {
 import { closeSqliteWithWalTruncate, openSqliteWithCorruptRecovery, tryLoadNodeSqlite, type SqliteDatabaseLike } from './product-sqlite-schema.js';
 import { resolveCanonicalRepoIdentity, type RepoArbiter } from './repo-arbiter.js';
 import {
+  addWorktreeBranchWithPruneRetry,
+  buildCreatedWorktreeSlotRecord,
+  prepareWorktreeSlotTarget,
+  rollbackCreatedWorktree,
+  type CreateWorktreeSlotInput,
+} from './worktree-create-helpers.js';
+import {
   applySlotProbeUpdates,
   collectConflictIntents,
   ensureSlotsSchema,
@@ -33,25 +39,15 @@ import {
   removeWorktreeDirectory,
   rowToSlot,
   safeUnlinkJunctionOrSymlink,
-  sanitizeBranchSlug,
   tryLinkNodeModules,
   verifyWorktreeGitState,
 } from './worktree-git-helpers.js';
-import { copyGitIgnoredWorktreeIncludes, isSlotManagedLocalPath } from './worktree-include-guard.js';
+import { isSlotManagedLocalPath } from './worktree-include-guard.js';
 
 const MAX_DIFF_PATCH_CHARS = 160 * 1024;
 const SLOT_SCAN_CONCURRENCY = 4;
 
-export interface CreateWorktreeSlotInput {
-  repoPath: string;
-  taskTitle: string;
-  intentSummary?: string;
-  baseBranch?: string;
-  ownerRunId?: string;
-  ownerSessionId?: string;
-  agentId?: string;
-  linkNodeModules?: boolean;
-}
+export type { CreateWorktreeSlotInput };
 
 export interface WorktreeSlotManagerOptions {
   dataDir?: string | null;
@@ -224,80 +220,79 @@ export class WorktreeSlotManager {
       };
     }
 
-    let baseBranch = input.baseBranch?.trim() || '';
-    if (!baseBranch) {
-      const br = await execGit(identity.repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-      baseBranch = br.ok ? br.stdout.trim() : 'HEAD';
-      if (!baseBranch || baseBranch === 'HEAD') baseBranch = headCheck.stdout.trim();
-    }
+    const created = await this.runQueuedPerRepo(identity.repoKey, async () => {
+      if (this.listSlots(identity.repoKey, false).some((s) => !existsSync(s.worktreePath))) {
+        await execGit(identity.repoRoot, ['worktree', 'prune']);
+      }
+      const target = await prepareWorktreeSlotTarget(
+        identity.repoRoot,
+        identity.repoKey,
+        this.worktreesRoot,
+        headCheck.stdout.trim(),
+        input,
+      );
+      const addRes = await addWorktreeBranchWithPruneRetry(
+        identity.repoRoot,
+        target.branchName,
+        target.worktreePath,
+        target.baseBranch,
+      );
+      if (!addRes.ok) {
+        return {
+          ok: false as const,
+          code: 'WORKTREE_ADD_FAILED',
+          error: `git worktree add failed: ${addRes.stderr.trim() || addRes.stdout.trim()}`,
+        };
+      }
 
-    const shortId = randomUUID().replace(/-/g, '').slice(0, 8);
-    const slotId = `slot_${shortId}`;
-    const taskTitle = input.taskTitle.trim().slice(0, 120) || 'Parallel Task';
-    const intentSummary = (input.intentSummary ?? taskTitle).trim().slice(0, 320);
-    const branchName = `osmat/slot/${sanitizeBranchSlug(taskTitle)}-${shortId}`;
-    const repoWorktreeContainer = join(this.worktreesRoot, identity.repoKey);
-    mkdirSync(repoWorktreeContainer, { recursive: true });
-    const worktreePath = join(repoWorktreeContainer, slotId);
+      try {
+        const slot = await buildCreatedWorktreeSlotRecord(
+          identity.repoRoot,
+          identity.repoKey,
+          target,
+          input,
+          this.allocatePortOffset(identity.repoKey),
+        );
+        this.saveSlot(slot);
 
-    await execGit(identity.repoRoot, ['worktree', 'prune']);
-    const addRes = await execGit(identity.repoRoot, ['worktree', 'add', '-b', branchName, worktreePath, baseBranch]);
-    if (!addRes.ok) {
-      return {
-        ok: false,
-        code: 'WORKTREE_ADD_FAILED',
-        error: `git worktree add failed: ${addRes.stderr.trim() || addRes.stdout.trim()}`,
-      };
-    }
+        if (input.ownerRunId) {
+          this.arbiter.acquireLease({
+            runId: input.ownerRunId,
+            sessionId: input.ownerSessionId,
+            repoKey: identity.repoKey,
+            workspacePath: target.worktreePath,
+            slotId: target.slotId,
+            mode: 'isolated_worktree',
+            agentLabel: input.agentId || 'osmat',
+            taskTitle: target.taskTitle,
+            intentSummary: target.intentSummary,
+            writeScope: { allowGlobs: ['**'], allowHotspots: true },
+            force: true,
+          });
+        }
+        return { ok: true as const, slot };
+      } catch (err) {
+        try {
+          this.db.prepare('DELETE FROM worktree_slots WHERE slot_id = ?').run(target.slotId);
+        } catch { /* best effort DB cleanup */ }
+        await rollbackCreatedWorktree({
+          mainRepoPath: identity.repoRoot,
+          worktreesRoot: this.worktreesRoot,
+          worktreePath: target.worktreePath,
+          branchName: target.branchName,
+          expectedBranchCommit: addRes.createdBranchCommit,
+        });
+        throw err;
+      }
+    });
 
-    const copiedIncludes = await copyGitIgnoredWorktreeIncludes(identity.repoRoot, worktreePath);
-    const linkedNodeModules = input.linkNodeModules === false ? false : tryLinkNodeModules(identity.repoRoot, worktreePath);
-    const nowIso = new Date().toISOString();
-    const slot: WorktreeSlotRecord = {
-      slotId,
-      repoKey: identity.repoKey,
-      mainRepoPath: identity.repoRoot,
-      worktreePath,
-      branchName,
-      baseBranch,
-      taskTitle,
-      intentSummary,
-      ...(input.ownerRunId ? { ownerRunId: input.ownerRunId } : {}),
-      ...(input.ownerSessionId ? { ownerSessionId: input.ownerSessionId } : {}),
-      ...(input.agentId ? { agentId: input.agentId } : {}),
-      status: 'active',
-      portOffset: this.allocatePortOffset(identity.repoKey),
-      linkedNodeModules,
-      copiedIncludes,
-      changedFiles: [],
-      additions: 0,
-      deletions: 0,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    this.saveSlot(slot);
-
-    if (input.ownerRunId) {
-      this.arbiter.acquireLease({
-        runId: input.ownerRunId,
-        sessionId: input.ownerSessionId,
-        repoKey: identity.repoKey,
-        workspacePath: worktreePath,
-        slotId,
-        mode: 'isolated_worktree',
-        agentLabel: input.agentId || 'osmat',
-        taskTitle,
-        intentSummary,
-        writeScope: { allowGlobs: ['**'], allowHotspots: true },
-        force: true,
-      });
-    }
+    if (!created.ok) return created;
 
     try {
-      await this.onRegisterSlotWorkspace?.(worktreePath);
+      await this.onRegisterSlotWorkspace?.(created.slot.worktreePath);
     } catch { /* best effort registration */ }
 
-    return { ok: true, slot };
+    return created;
   }
 
   async inspectSlotChanges(slot: WorktreeSlotRecord): Promise<WorktreeSlotRecord> {
