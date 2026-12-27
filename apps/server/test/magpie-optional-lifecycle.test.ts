@@ -719,7 +719,11 @@ describe('@osmat/server optional Magpie plugin lifecycle invariants', () => {
     const freshPatchRes = await fetch(`${url}/v1/plugins/magpie/config`, {
       method: 'PATCH',
       headers: JSON_HEADERS,
-      body: JSON.stringify({ pinnedAccount: 'fresh-reinstalled-account' }),
+      body: JSON.stringify({
+        reusePrimaryEndpoint: false,
+        baseUrl: 'https://magpie-fresh.example.invalid/v1',
+        pinnedAccount: 'fresh-reinstalled-account',
+      }),
     });
     expect(freshPatchRes.status).toBe(200);
 
