@@ -139,6 +139,7 @@ export interface AgentHubComposerProps {
   onQueueIndexChange?: (index: number) => void;
   canSendGoalNow?: boolean;
   promptDraft: string;
+  draftScopeKey?: string;
   promptSuggestion?: string;
   queuedPrompt: string;
   queuedAttachmentCount?: number;
@@ -195,6 +196,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   queueIndex = 0,
   onQueueIndexChange,
   promptDraft,
+  draftScopeKey,
   promptSuggestion,
   queuedPrompt,
   queuedAttachmentCount = 0,
@@ -236,6 +238,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       onPromptDraftChange(value);
       setCursorIndex(cursor);
     },
+    draftScopeKey,
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);

@@ -625,6 +625,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         queueIndex={selectedIndex}
         onQueueIndexChange={setQueueIndex}
         promptDraft={promptDraft}
+        draftScopeKey={sessionScopeKey}
         promptSuggestion={!hasPendingOptimisticPrompt ? activePromptSuggestion : undefined}
         queuedPrompt={bufferedPayload?.command.text ?? ''}
         queuedAttachmentCount={bufferedPayload?.command.attachments?.length ?? 0}
