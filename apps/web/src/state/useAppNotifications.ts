@@ -192,6 +192,13 @@ export function syncAndroidWork(
       tracked.delete(key);
       continue;
     }
+    if (previous && session.online && session.controlConnected === false && session.desktopActive !== true &&
+      !session.currentTurnId && state === 'unknown' && session.executionState.trim().toLowerCase() !== 'releasing_control') {
+      resolveAnchoredRemoteTurnStart(key, turnId, false, session.lastActivityAtMs);
+      send(JSON.stringify({ runnerId, hubSessionId, turnId, state: 'stopped' }));
+      tracked.delete(key);
+      continue;
+    }
     if (!previous && !live) continue;
     const start = !previous || Boolean(live && ((turnId && previous.turnId && turnId !== previous.turnId) ||
       (desktopSessionId && previous.turnId)));

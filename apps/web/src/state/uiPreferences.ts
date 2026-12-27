@@ -9,7 +9,12 @@ import { applyOsmatTheme, type OsmatThemeMode } from '../components/Primitives';
 import type { OsmatLocale } from '../i18n/messages';
 import { setCachedHapticsEnabled } from './notificationsBridge';
 import { triggerTactileFeedback as triggerOsmatHaptic } from '../utils/interactionPhysics';
-import { LEGACY_GATEWAY_LOCALE_KEY, UI_PREFS_STORAGE_KEY, isPlainObject, readStoredLocale } from '../utils/useDocumentMetadata';
+import { LEGACY_GATEWAY_LOCALE_KEY, UI_PREFS_STORAGE_KEY, isPlainObject, readQueryLocale, readStoredLocale } from '../utils/useDocumentMetadata';
+import {
+  sanitizeShortcutKeybindings,
+  syncShortcutKeybindingsSnapshot,
+  type ShortcutKeybindingsMap,
+} from '../utils/shortcutKeybindings';
 import { publicAssetUrl } from '../lib/platformGateway';
 import {
   ACCENT_PALETTES,
@@ -45,8 +50,9 @@ export {
 } from './notificationsBridge';
 export { triggerOsmatHaptic };
 
+import type { AccentPresetId } from '../utils/accentTokens';
 export type SurfaceMaterialStyle = 'solid' | 'acrylic' | 'liquid';
-export type AccentPresetId = 'osmanthus' | 'forest' | 'teal' | 'blue' | 'violet' | 'amber' | 'rose';
+export type { AccentPresetId };
 export type TextScaleStop = 'small' | 'default' | 'large' | 'largest';
 export type RunningSendMode = 'steer' | 'queue';
 export type BackgroundMode = 'default' | 'none' | 'preset' | 'diy' | 'media';
@@ -142,6 +148,7 @@ export interface OsmatUiPreferences {
   notifications: OsmatNotificationPrefs;
   chat: OsmatChatUiPrefs;
   crossDevice?: OsmatCrossDevicePrefs;
+  keybindings?: ShortcutKeybindingsMap;
 }
 
 export interface UpdateUiPrefsOptions {
@@ -263,6 +270,7 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     allowRemoteDeviceControl: false,
     reuseRunnerForRemoteControl: true,
   },
+  keybindings: {},
 };
 
 export function applySurfaceMaterialChoice(
@@ -313,23 +321,24 @@ export function getCachedHapticsEnabled(): boolean {
   return enabled;
 }
 
-function readFallbackUiPrefs(): OsmatUiPreferences {
+function readFallbackUiPrefs(options?: { includeQuery?: boolean }): OsmatUiPreferences {
   cachedHapticsEnabled = DEFAULT_UI_PREFS.notifications.haptics;
   setCachedHapticsEnabled(DEFAULT_UI_PREFS.notifications.haptics);
-  const fallbackLocale = readStoredLocale();
+  syncShortcutKeybindingsSnapshot(DEFAULT_UI_PREFS.keybindings);
+  const fallbackLocale = readStoredLocale(options);
   return fallbackLocale === DEFAULT_UI_PREFS.locale ? DEFAULT_UI_PREFS : { ...DEFAULT_UI_PREFS, locale: fallbackLocale };
 }
 
-export function readStoredUiPrefs(): OsmatUiPreferences {
+export function readStoredUiPrefs(options?: { includeQuery?: boolean }): OsmatUiPreferences {
   if (typeof window === 'undefined') return DEFAULT_UI_PREFS;
   let parsedRaw: unknown = null;
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     parsedRaw = raw ? JSON.parse(raw) : null;
   } catch {
-    return readFallbackUiPrefs();
+    return readFallbackUiPrefs(options);
   }
-  if (!isPlainObject(parsedRaw)) return readFallbackUiPrefs();
+  if (!isPlainObject(parsedRaw)) return readFallbackUiPrefs(options);
   const parsed = parsedRaw as Partial<OsmatUiPreferences>;
   const rawBg: Partial<OsmatBackgroundPrefs> = isPlainObject(parsed.background) ? parsed.background : {};
     const schemaVer = typeof rawBg.glassSchemaVer === 'number' ? rawBg.glassSchemaVer : 0;
@@ -373,8 +382,11 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       DEFAULT_UI_PREFS.chat,
       CURRENT_CHAT_SCHEMA_VER,
     );
+    const queryLocale = options?.includeQuery !== false ? readQueryLocale() : null;
+    const keybindings = sanitizeShortcutKeybindings(parsed.keybindings);
+    syncShortcutKeybindingsSnapshot(keybindings);
     return {
-      locale: parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(),
+      locale: queryLocale ?? (parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(options)),
       surfaceStyle,
       accent: migratedAccent,
       paletteVer: CURRENT_PALETTE_VER,
@@ -396,12 +408,14 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       notifications,
       chat,
       crossDevice: { ...DEFAULT_UI_PREFS.crossDevice!, ...(isPlainObject(parsed.crossDevice) ? parsed.crossDevice : {}) },
+      keybindings,
     };
 }
 
 function writeStoredUiPrefs(prefs: OsmatUiPreferences): void {
   cachedHapticsEnabled = prefs.notifications.haptics;
   setCachedHapticsEnabled(prefs.notifications.haptics);
+  syncShortcutKeybindingsSnapshot(prefs.keybindings);
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
@@ -540,11 +554,13 @@ export function useUiPreferences(
       const qSurface = params.get('surface');
       const qPreset = params.get('bg') as DynamicPresetId | null;
       const qAlpha = params.get('alpha');
-      if (qLang === 'en' || qLang === 'zh' || qSurface === 'acrylic' || qSurface === 'liquid' || qSurface === 'solid' || qPreset || qAlpha) {
+      const hasLang = qLang === 'en' || qLang === 'zh';
+      const hasStyleQuery = qSurface === 'acrylic' || qSurface === 'liquid' || qSurface === 'solid' || Boolean(qPreset) || Boolean(qAlpha);
+      if (hasStyleQuery) {
         updateUiPrefs((prev) => {
           let next: OsmatUiPreferences = {
             ...prev,
-            ...(qLang === 'en' || qLang === 'zh' ? { locale: qLang } : {}),
+            ...(hasLang ? { locale: qLang } : {}),
           };
           if (qSurface === 'acrylic' || qSurface === 'liquid' || qSurface === 'solid') {
             next = applySurfaceMaterialChoice(next, qSurface);
@@ -560,9 +576,15 @@ export function useUiPreferences(
           }
           return next;
         });
+      } else if (hasLang) {
+        if (latestPrefsRef.current.locale !== qLang) {
+          updateUiPrefs((prev) => ({ ...prev, locale: qLang }));
+        } else if (readStoredLocale({ includeQuery: false }) !== qLang) {
+          persisterRef.current?.persistImmediate(latestPrefsRef.current);
+        }
       }
     } catch { /* ignore */ }
-  }, [updateUiPrefs]);
+  }, []);
 
   useEffect(() => {
     applyOsmatTheme(themeMode);
@@ -584,7 +606,7 @@ export function useUiPreferences(
 
       if (isPrefs) {
         persisterRef.current?.cancel();
-        const synced = readStoredUiPrefs();
+        const synced = readStoredUiPrefs({ includeQuery: false });
         latestPrefsRef.current = synced;
         setPrefs(synced);
       }
