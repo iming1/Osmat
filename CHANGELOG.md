@@ -14,6 +14,7 @@
 
 ### 性能优化
 
+- 优化 `@osmat/harness` 中 Myers 统一 diff 引擎（`packages/harness/src/unified-diff.ts`）的回溯轨迹内存分配：`computeMyersOps` 每步仅切片保存活跃对角线窗口 `[-d .. +d]`（长度 `2 * d + 1`）并按 `d` 偏移回溯索引，输出补丁字节与既有契约保持完全一致，补充单行编辑、极端对角线及 `maxEditDistance` 边界回归测试。
 - 优化远端与原生会话流式输出性能：新增增量尾轮构建缓存与记忆化历史轮次列表，收窄 `AgentHubSwarmPanel` 与 `AgentHubComposerDock` 属性并缓存设备标签与内联图片数组引用，将隐藏时间戳格式化延迟至展开消息更多菜单时执行，显著降低长对话逐 token 渲染开销。
 
 ### 文档
