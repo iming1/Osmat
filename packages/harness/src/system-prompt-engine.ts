@@ -580,6 +580,7 @@ function compileForSessionCache(
     : params.frozenRuntimeSnapshot;
   const prompt = compileThreeTierSystemPrompt({
     ...params,
+    registeredTools: undefined,
     memory,
     frozenRuntimeSnapshot,
     previousStablePrefixHash: params.previousStablePrefixHash ?? cache.getLastPrefixHash?.(sessionId, branchKey),

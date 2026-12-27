@@ -655,6 +655,11 @@ internal class RemoteWorkMonitor(
                         }
                         desktopState(hello, nativeId, checkControlledTurn)
                     }
+                    work.desktopSessionId.isBlank() &&
+                        binding.flag("control_connected") == false &&
+                        turn.isBlank() &&
+                        raw == "unknown" &&
+                        session.flag("desktop_active") != true -> "stopped"
                     preview && raw == "unknown" && session.flag("desktop_active") != null ->
                         if (session.flag("desktop_active") == true) "running" else "idle"
                     else -> raw

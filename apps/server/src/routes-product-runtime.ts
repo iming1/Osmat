@@ -6,12 +6,10 @@
  * - `POST /v1/runs/:runId/steer` & `POST /v1/runs/:runId/abort`
  * Author: Tanner
  */
-import { execFile } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
 import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
 import type {
-  ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy, ProductHostCapabilities,
+  ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy,
   TerminalEngineKind,
 } from '@osmat/protocol';
 import {
@@ -19,9 +17,12 @@ import {
   parseManualCompactSlashCommand, routeTaskAndModel, runAdaptiveAgentLoop,
 } from '@osmat/harness';
 import { validateMagpieEndpoint } from '@osmat/plugins';
-import { listConnectedAdbDevicesFast } from './android-apk-inspector.js';
+import { getOrCreateWorkspaceOps, probeHostCapabilities } from './host-capabilities.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
-import { assertValidPatchActiveLeafId, InvalidActiveLeafIdError, materializeLegacyFlatSessionParents } from './product-store-helpers.js';
+import {
+  assertValidPatchActiveLeafId, createRunCheckpointHandler, InvalidActiveLeafIdError,
+  isRunAuthoritativeForSession, materializeLegacyFlatSessionParents,
+} from './product-store-helpers.js';
 import {
   createDetachedRunEventSink,
   dispatchRunOutcomeFcmPush,
@@ -39,135 +40,30 @@ import { readWorkspaceAgentsMd } from './context-bootstrap.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
 import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
+import { wrapStreamTurnWithLiveMagpieHeaders } from './magpie-plugin-adapter.js';
 import { isRealUserTurnEntry } from './workspace-dreams.js';
 import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { maskSecretKey } from './product-store.js';
 import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
 import { resolvePreviewPrompt } from './prompt-preview.js';
+import { resolvePromptMentions } from './prompt-mention-resolver.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
 import { discoverMagpieModelsReadOnly, hasSameUrlOrigin, isMaskedApiKeyPlaceholder, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import type { OsmatHubStore } from './store.js';
-import { NodeWorkspaceOperations } from './workspace-ops.js';
 
-const HOST_CAPS_TTL_MS = 3_000;
-const hostCapsCache = new Map<string, { at: number; value: ProductHostCapabilities }>();
-const hostCapsInFlight = new Map<string, Promise<ProductHostCapabilities>>();
-const customWorkspacePool = new Map<string, NodeWorkspaceOperations>();
+export { getOrCreateWorkspaceOps, probeHostCapabilities };
 
 function conversationDate(createdAt?: string): string {
   const start = createdAt ? Date.parse(createdAt) : NaN;
   return formatShanghaiDate(Number.isFinite(start) ? new Date(start) : undefined);
 }
 
-export function getOrCreateWorkspaceOps(
-  rootDir: string,
-  defaultWorkspace: NodeWorkspaceOperations,
-  dataDir?: string | null,
-): NodeWorkspaceOperations {
-  const absRoot = resolve(rootDir);
-  const normKey = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
-  const defKey = process.platform === 'win32' ? resolve(defaultWorkspace.rootDir).toLowerCase() : resolve(defaultWorkspace.rootDir);
-  if (normKey === defKey) return defaultWorkspace;
-  const cached = customWorkspacePool.get(normKey);
-  if (cached) return cached;
-  const created = new NodeWorkspaceOperations(absRoot, { dataDir });
-  if (customWorkspacePool.size >= 24) {
-    const oldest = customWorkspacePool.keys().next().value;
-    if (oldest !== undefined) customWorkspacePool.delete(oldest);
-  }
-  customWorkspacePool.set(normKey, created);
-  return created;
-}
-
 function resolveEffectiveHarnessMode(baseMode: HarnessMode, strengthProfile?: ModelStrengthProfile): HarnessMode {
   if (strengthProfile === 'strong-pi') return 'pi-sovereign';
   if (strengthProfile === 'weak-omo') return baseMode === 'omo-dag' ? 'omo-dag' : 'omo-guarded';
   return baseMode;
-}
-
-function execGitReadOnly(cwd: string, args: string[]): Promise<string | null> {
-  return new Promise((resolveOut) => {
-    execFile('git', args, { cwd, windowsHide: true, timeout: 1_500, maxBuffer: 256 * 1024 }, (err, stdout) => {
-      resolveOut(err ? null : typeof stdout === 'string' ? stdout : String(stdout ?? ''));
-    });
-  });
-}
-
-export async function probeHostCapabilities(
-  options: OsmatProductRouteOptions,
-  workspaceRootOverride?: string,
-): Promise<ProductHostCapabilities> {
-  const targetRoot = workspaceRootOverride?.trim() || options.workspace.rootDir;
-  const cacheKey = `${targetRoot}::${options.skipAdbProbe ? '1' : '0'}`;
-  if (!options.adbRunner) {
-    const cached = hostCapsCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < HOST_CAPS_TTL_MS) return { ...cached.value };
-    const inFlight = hostCapsInFlight.get(cacheKey);
-    if (inFlight) return { ...(await inFlight) };
-  }
-
-  const runProbe = async (): Promise<ProductHostCapabilities> => {
-    const platform: ProductHostCapabilities['platform'] =
-      process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'browser';
-
-    // Single `git status --porcelain=v1 -b` replaces 2 separate git spawns (branch + dirty count).
-    const [gitStatusRaw, adbDevices] = await Promise.all([
-      execGitReadOnly(targetRoot, ['status', '--porcelain=v1', '-b']),
-      options.skipAdbProbe && !options.adbRunner
-        ? Promise.resolve([])
-        : listConnectedAdbDevicesFast({
-            skipAdbProbe: false,
-            adbBinPath: options.adbBinPath,
-            adbRunner: options.adbRunner,
-          }),
-    ]);
-
-    let gitBranch: string | undefined;
-    let gitDirtyCount: number | undefined;
-    if (gitStatusRaw !== null) {
-      const lines = gitStatusRaw.split(/\r?\n/);
-      let dirty = 0;
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i]!;
-        if (i === 0 && line.startsWith('## ')) {
-          const rest = line.slice(3).trim();
-          const dots = rest.indexOf('...');
-          const rawBranch = (dots === -1 ? rest : rest.slice(0, dots)).replace(/^No commits yet on /, '').trim();
-          if (rawBranch && !rawBranch.startsWith('HEAD (')) gitBranch = rawBranch;
-          else if (rawBranch.startsWith('HEAD (')) gitBranch = 'HEAD';
-        } else if (line.trim().length > 0) {
-          dirty += 1;
-        }
-      }
-      gitDirtyCount = dirty;
-    }
-
-    const result: ProductHostCapabilities = {
-      platform,
-      workspaceRoot: targetRoot,
-      ...(gitBranch ? { gitBranch } : {}),
-      ...(gitDirtyCount !== undefined ? { gitDirtyCount } : {}),
-      desktopDriverAvailable: options.desktopBridge.resolveDriverBinaryPath() !== null,
-      adbDevicesCount: adbDevices.filter((d) => d.state === 'device').length,
-    };
-    if (!options.adbRunner) {
-      hostCapsCache.set(cacheKey, { at: Date.now(), value: result });
-      if (hostCapsCache.size > 32) {
-        const oldestKey = hostCapsCache.keys().next().value;
-        if (oldestKey) hostCapsCache.delete(oldestKey);
-      }
-    }
-    return result;
-  };
-
-  if (!options.adbRunner) {
-    const p = runProbe().finally(() => { hostCapsInFlight.delete(cacheKey); });
-    hostCapsInFlight.set(cacheKey, p);
-    return { ...(await p) };
-  }
-  return { ...(await runProbe()) };
 }
 
 export async function handleProductRuntimeRoute(
@@ -250,7 +146,7 @@ export async function handleProductRuntimeRoute(
       model, decision, diy, strengthProfile, capabilities, agentsMdContent,
       skills: scopedSkills.skills,
       memory: own.memoryStore.getState(),
-      startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, conversationDate: conversationDate(existingSession?.createdAt),
+      startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, registeredTools, conversationDate: conversationDate(existingSession?.createdAt),
     };
     const branchKey = deriveBranchPromptKey(existingSession?.entries ?? [], effectiveActiveLeafId);
     const { prompt: basePrompt, fromCache } = resolvePreviewPrompt({
@@ -559,7 +455,7 @@ export async function handleProductRuntimeRoute(
         ? rawRunKey
         : ((allowStoredKey ? settings.upstreamApiKey : '') || 'magpie-osmat');
 
-      const magpieExtraHeaders = options.magpiePlugin?.modelHeaders(endpointBase);
+      const resolveMagpieHeaders = () => options.magpiePlugin?.modelHeaders(endpointBase);
       const manual = parseManualCompactSlashCommand(effectivePrompt);
       // Setup can await model discovery before the first turn starts.
       runCtrl.steerClosed = maxTurns === 1 || Boolean(manual);
@@ -567,7 +463,7 @@ export async function handleProductRuntimeRoute(
       let preDiscoveredModel: ModelDescriptor | undefined;
       let liveDiscovery: MagpieDiscoveryOutcome | null = null;
       if (!manual && !effectiveModelId) {
-        liveDiscovery = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }));
+        liveDiscovery = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: resolveMagpieHeaders() }));
         preDiscoveredModel = liveDiscovery.models[0];
         effectiveModelId = preDiscoveredModel?.id ?? '';
       }
@@ -588,7 +484,7 @@ export async function handleProductRuntimeRoute(
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
               probeLiveMagpie: !manual && Boolean(configuredBase),
-              extraHeaders: magpieExtraHeaders, fetchImpl: options.fetchImpl,
+              extraHeaders: resolveMagpieHeaders(), fetchImpl: options.fetchImpl,
               onDiscovery: (outcome) => { liveDiscovery = outcome; },
             }),
         probeHostCapabilities(options, effectiveWsRoot),
@@ -607,15 +503,16 @@ export async function handleProductRuntimeRoute(
       const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot);
 
       const isRunStillAuthoritative = (): boolean =>
-        productStore.getSessionEpoch(session!.sessionId) === runEpoch &&
-        productStore.getActiveRun(session!.sessionId) === runCtrl;
+        isRunAuthoritativeForSession(productStore, session!.sessionId, runEpoch, runCtrl);
 
       const hostHandlers = createServerHostToolHandlers({
         workspace: effectiveWorkspace, desktopBridge, sessionId: session.sessionId, sessionCwds: options.sessionCwds,
         skipAdbProbe: options.skipAdbProbe, adbBinPath: options.adbBinPath, adbRunner: options.adbRunner,
         signal: runCtrl.abortController.signal, fetchImpl: options.fetchImpl,
         shellError: collabPrep?.shellError,
-        onCheckpointCreated: (cp) => { cp.checkpointId = productStore.addCheckpoint({ ...cp, workspacePath: effectiveWsRoot }).checkpointId; },
+        onCheckpointCreated: createRunCheckpointHandler({
+          store: productStore, sessionId: session.sessionId, runEpoch, runCtrl, workspacePath: effectiveWsRoot,
+        }),
         onTodoUpdate: (todos) => {
           if (isRunStillAuthoritative()) productStore.updateSessionTodosFast(session!.sessionId, todos, runEpoch);
         },
@@ -624,10 +521,7 @@ export async function handleProductRuntimeRoute(
       });
 
       const baseStreamTurn = createMultiProtocolWireStreamer(options.streamTurnOverride, options.fetchImpl);
-      const streamTurnWithMagpie = magpieExtraHeaders
-        ? (wireReq: Parameters<typeof baseStreamTurn>[0]) =>
-            baseStreamTurn({ ...wireReq, extraHeaders: { ...magpieExtraHeaders, ...wireReq.extraHeaders } })
-        : baseStreamTurn;
+      const streamTurnWithMagpie = wrapStreamTurnWithLiveMagpieHeaders(baseStreamTurn, options.magpiePlugin, endpointBase);
 
       const composedExtras = composeExtraToolRuntimes([
         options.magpiePlugin?.createMcpToolRuntime(options.fetchImpl) ?? null,
@@ -649,18 +543,28 @@ export async function handleProductRuntimeRoute(
       let availableModels: ModelDescriptor[] | undefined;
       if (!manual && decision.resolvedMode === 'omo-dag') {
         const discovered = liveDiscovery
-          ?? await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: magpieExtraHeaders }).catch(() => null));
+          ?? await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { extraHeaders: resolveMagpieHeaders() }).catch(() => null));
         availableModels = discovered && discovered.models.length > 0 ? discovered.models : [model];
       }
+      const mentionRes = !manual
+        ? await waitSetup(resolvePromptMentions({
+            prompt: effectivePrompt, workspaceRoot: effectiveWsRoot, hasWorkspace: Boolean(requestedWsPath),
+            signal: runSignal, fetchImpl: options.fetchImpl,
+          }))
+        : null;
       if (runSignal.aborted) {
         writeSse({ type: 'run_error', sessionId: session.sessionId, turn: 0, message: PRE_LOOP_ABORT_MESSAGE, aborted: true });
         return true;
+      }
+      if (mentionRes && mentionRes.unresolvedNotices.length > 0) {
+        activeSink?.publishEvent({ type: 'mention_warning', sessionId: session.sessionId, notices: mentionRes.unresolvedNotices } as never);
       }
 
       const useDreams = !manual && endpointBase === resolveEffectiveUpstreamBase(configuredStoredBase) && !hasExplicitRunKey
         && !requestedSlotId && (!session.workspacePath || !!requestedWsPath);
       const coordinationContext = [
-        collabPrep?.coordinationContext, lead?.context, useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
+        collabPrep?.coordinationContext, lead?.context, mentionRes?.contextBlock,
+        useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
       ].filter(Boolean).join('\n\n');
       const loopRes = await runAdaptiveAgentLoop({
         prompt: effectivePrompt, images: attachedImages, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
@@ -745,8 +649,7 @@ export async function handleProductRuntimeRoute(
       const runSignal = runCtrl.abortController.signal;
       const stillAuth =
         !runSignal.aborted &&
-        productStore.getSessionEpoch(session.sessionId) === runEpoch &&
-        productStore.getActiveRun(session.sessionId) === runCtrl;
+        isRunAuthoritativeForSession(productStore, session.sessionId, runEpoch, runCtrl);
       if (stillAuth && streamedPersistCount === 0) {
         productStore.appendSessionEntriesFast(
           session.sessionId,

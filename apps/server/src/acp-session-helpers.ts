@@ -640,3 +640,66 @@ export function attachAcpStdioServer(
   rl.on('close', () => shutdown());
   return rl;
 }
+
+/**
+ * Generates the zero-dependency JS hub endpoint discovery helpers embedded into
+ * the standalone ACP plugin bridge (`index.mjs`), validating `pid` liveness before
+ * trusting `local-hub-runtime.json` without ever unlinking runtime files.
+ */
+export function buildAcpBridgeHubDiscoverySnippet(): string {
+  return `function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function sameOrigin(a, b) {
+  if (!a || !b) return false;
+  try {
+    return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function readHubEndpoint() {
+  const envUrl = (process.env.OSMAT_LOCAL_HUB_URL || '').trim().replace(/\\/+$/, '');
+  const envToken = (process.env.OSMAT_LOCAL_HUB_TOKEN || '').trim();
+  if (envUrl && envToken) return { url: envUrl, token: envToken };
+  const osmatDataDir = (process.env.OSMAT_DATA_DIR || '').trim();
+  const osmatHome = (process.env.OSMAT_HOME || '').trim();
+  const hasExplicitHome = Boolean(osmatDataDir || osmatHome);
+  const candidates = (hasExplicitHome
+    ? [
+        osmatDataDir ? join(osmatDataDir, 'local-hub-runtime.json') : '',
+        osmatHome ? join(osmatHome, 'local-hub-runtime.json') : '',
+      ]
+    : [
+        DEFAULT_DATA_DIR ? join(DEFAULT_DATA_DIR, 'local-hub-runtime.json') : '',
+        join(homedir(), '.Osmat', 'local-hub-runtime.json'),
+      ]
+  ).filter(Boolean);
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (!isPidAlive(parsed?.pid)) continue;
+      const url = typeof parsed?.url === 'string' && parsed.url.trim() ? parsed.url.trim().replace(/\\/+$/, '') : '';
+      const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+      if (!url) continue;
+      if (envUrl) {
+        if (sameOrigin(envUrl, url)) return { url: envUrl, token: envToken || token };
+        continue;
+      }
+      return { url, token: envToken || token };
+    } catch { /* ignore */ }
+  }
+  if (envUrl) return { url: envUrl, token: envToken };
+  if (hasExplicitHome) return { url: '', token: '' };
+  return { url: 'http://127.0.0.1:4390', token: envToken };
+}`;
+}

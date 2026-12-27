@@ -528,6 +528,7 @@ fn live_probe_unmasks_port_conflict_with_other_runner_pid_and_classifies_401() {
         classify_runner_lifecycle_state(
             None,
             live_conflict.http_reachable,
+            live_conflict.http_starting,
             live_conflict.http_unauthorized,
             live_conflict.running_pid,
             live_conflict.port_occupied_by_other,
@@ -536,7 +537,7 @@ fn live_probe_unmasks_port_conflict_with_other_runner_pid_and_classifies_401() {
         "stopped"
     );
     assert_eq!(
-        classify_runner_lifecycle_state(None, false, false, Some(4242), true, false),
+        classify_runner_lifecycle_state(None, false, false, false, Some(4242), true, false),
         "binary_missing"
     );
 
@@ -557,6 +558,7 @@ fn live_probe_unmasks_port_conflict_with_other_runner_pid_and_classifies_401() {
         classify_runner_lifecycle_state(
             None,
             live_401.http_reachable,
+            live_401.http_starting,
             live_401.http_unauthorized,
             live_401.running_pid,
             live_401.port_occupied_by_other,
@@ -686,4 +688,74 @@ fn doctor_ok_turns_false_on_port_conflict_or_duplicate_runners() {
     );
     assert!(duplicate.duplicate_runners_detected);
     assert!(!compute_osmat_runner_doctor_ok(true, true, &duplicate));
+}
+
+#[test]
+fn unmanaged_http_starting_classifies_as_external_running_and_defers_watchdog_restart() {
+    let live_starting = build_local_runner_live_probe(
+        4200,
+        RunnerHttpStatusProbe {
+            starting: true,
+            status_code: Some(200),
+            ..RunnerHttpStatusProbe::default()
+        },
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        classify_runner_lifecycle_state(
+            None,
+            live_starting.http_reachable,
+            live_starting.http_starting,
+            live_starting.http_unauthorized,
+            live_starting.running_pid,
+            live_starting.port_occupied_by_other,
+            true,
+        ),
+        "external_running"
+    );
+    assert_eq!(
+        classify_unmanaged_watchdog_probe(&live_starting),
+        UnmanagedProbeDisposition::ExternalActive
+    );
+
+    let live_conflict = build_local_runner_live_probe(
+        4200,
+        RunnerHttpStatusProbe {
+            starting: true,
+            port_occupied_by_other: true,
+            ..RunnerHttpStatusProbe::default()
+        },
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        classify_unmanaged_watchdog_probe(&live_conflict),
+        UnmanagedProbeDisposition::ProceedRestart
+    );
+
+    let live_host_down = build_local_runner_live_probe(
+        4200,
+        RunnerHttpStatusProbe {
+            host_not_running: true,
+            ..RunnerHttpStatusProbe::default()
+        },
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        classify_unmanaged_watchdog_probe(&live_host_down),
+        UnmanagedProbeDisposition::DeferIdle
+    );
+
+    let live_absent = build_local_runner_live_probe(
+        4200,
+        RunnerHttpStatusProbe::default(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        classify_unmanaged_watchdog_probe(&live_absent),
+        UnmanagedProbeDisposition::ProceedRestart
+    );
 }

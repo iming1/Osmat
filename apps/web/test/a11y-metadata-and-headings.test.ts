@@ -232,7 +232,7 @@ describe('Modal dialog headings, view heading outlines & lightweight live region
       expect(src).not.toMatch(/<h1[\s>]/);
     }
     const promptPageSrc = readFileSync(resolve(WEB_ROOT, 'src/components/PromptSkillsMemoryPage.tsx'), 'utf8');
-    expect(promptPageSrc).toMatch(/<h2[^>]*>\{groupName\}（\{items\.length\}）<\/h2>/);
+    expect(promptPageSrc).toMatch(/<h2[^>]*>\s*\{isEn \? `\$\{groupName\} \(\$\{items\.length\}\)` : `\$\{groupName\}（\$\{items\.length\}）`\}\s*<\/h2>/);
     expect(promptPageSrc).not.toMatch(/<h3[\s>]/);
 
     const shellCss = readFileSync(resolve(WEB_ROOT, 'src/styles/shell-settings-v26.css'), 'utf8');
