@@ -9,15 +9,16 @@ import { estimateEntryPayloadTokens } from '@osmat/harness';
 import type { ContextEditPayload, SessionTreeEntry, WireTokenUsage } from '@osmat/protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { ESTIMATED_TOKENS_PER_IMAGE, estimateTextTokens } from '@osmat/protocol';
+import { ESTIMATED_TOKENS_PER_IMAGE, estimateTextTokens, parseContextPolicy } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { formatOptionalUsd } from '../lib/usageCost';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
 import { getSessionRunUsage, getStreamingDeltaSnapshot, subscribeStreamingDelta } from '../state/ephemeralStores';
+import { readStoredUiPrefs } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
 import { HoverTooltip, useHoverTooltip } from './HoverTooltip';
-import { IconClose } from './Icons';
+import { IconClose, IconCompress } from './Icons';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
 export interface ContextBreakdownSegment {
@@ -328,7 +329,7 @@ function useThrottledStreamingTokens(sessionId: string | undefined, isRunning: b
 }
 
 export function ContextUsageButton({
-  open, onToggle, isEn, isMobile, card, value, pct, model, icon, hasQuotes, footnote, children,
+  open, onToggle, isEn, isMobile, card, value, pct, model, icon, hasQuotes, footnote, footerActions, children,
 }: {
   open: boolean;
   onToggle: () => void;
@@ -341,6 +342,7 @@ export function ContextUsageButton({
   icon?: ReactNode;
   hasQuotes?: boolean;
   footnote: string;
+  footerActions?: ReactNode;
   children: ReactNode;
 }) {
   const tooltip = useHoverTooltip({ disabled: open });
@@ -401,13 +403,28 @@ export function ContextUsageButton({
           </div>
           {children}
           <div className="ctx-ring-pop-foot">
-            <span>{footnote}</span>
-            <button type="button" className="remote-card-mini-copy" onClick={onToggle}>{isEn ? 'Close' : '收起'}</button>
+            <span className="tabular">{footnote}</span>
+            <div className="ctx-ring-pop-foot-actions">
+              {footerActions}
+              <button type="button" className="remote-card-mini-copy" onClick={onToggle}>{isEn ? 'Close' : '收起'}</button>
+            </div>
           </div>
         </div>, document.body,
       )}
     </div>
   );
+}
+
+const DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 78;
+
+export function formatContextFootnote(pct: number, thresholdPct: number, isEn: boolean): string {
+  const thresholdLabel = thresholdPct > 0
+    ? (isEn ? `Auto-compact at ${thresholdPct}%` : `自动压缩 ${thresholdPct}%`)
+    : (isEn ? 'Auto-compact: Agent only' : '自动压缩：模型决定');
+  if (thresholdPct > 0 && pct >= thresholdPct) {
+    return isEn ? `Near limit · ${thresholdLabel}` : `接近上限 · ${thresholdLabel}`;
+  }
+  return isEn ? `Estimated · ${thresholdLabel}` : `估算值 · ${thresholdLabel}`;
 }
 
 export function ComposerContextRing({
@@ -459,13 +476,40 @@ export function ComposerContextRing({
     [store.models, store.selectedModelId],
   );
 
-  const footnote = summary.pct >= 75
-    ? isEn ? 'Near the context limit. Older messages may be compressed.' : '接近上下文上限，系统可能会压缩较早的消息。'
-    : isEn ? 'Context size is estimated.' : '上下文占用为估算值。';
+  const hasConversationMessages = useMemo(() => {
+    const branchEntries = getSessionActiveBranchEntries(
+      store.activeSession?.entries ?? [],
+      store.activeSession?.activeLeafId,
+    );
+    return branchEntries.some((entry) => entry.kind === 'user' || entry.kind === 'assistant');
+  }, [store.activeSession?.entries, store.activeSession?.activeLeafId]);
+
+  const contextPolicy = parseContextPolicy(readStoredUiPrefs().chat.contextPolicy);
+  const thresholdPct = contextPolicy.thresholdPct ?? DEFAULT_AUTO_COMPACT_THRESHOLD_PCT;
+  const footnote = formatContextFootnote(summary.pct, thresholdPct, isEn);
+
+  const isLocalSession = store.connectionMode !== 'platform-gateway';
+  const compactDisabled = isStreamingActive || !hasConversationMessages;
+  const footerActions = isLocalSession ? (
+    <button
+      type="button"
+      className="remote-card-mini-copy"
+      data-composer-popover="context-compact"
+      disabled={compactDisabled}
+      onClick={() => {
+        onToggle();
+        void store.sendPrompt('/compact');
+      }}
+    >
+      <IconCompress size={12} />
+      <span>{isEn ? 'Compact now' : '立即压缩'}</span>
+    </button>
+  ) : undefined;
 
   return (
     <ContextUsageButton open={open} onToggle={onToggle} isEn={isEn} isMobile={isMobile} card={composerCardRef}
       value={compactLabel} pct={summary.pct} hasQuotes={store.quotes.length > 0} footnote={footnote}
+      footerActions={footerActions}
       model={summary.modelLabel} icon={<ModelVendorIcon modelId={activeModel?.id || store.selectedModelId}
         provider={activeModel?.provider} displayName={summary.modelLabel} size={13} />}>
       <ContextBreakdown store={store} summary={summary} isEn={isEn} />

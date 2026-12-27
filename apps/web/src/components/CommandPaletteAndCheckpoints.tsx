@@ -24,7 +24,7 @@ import { isImeComposingEvent, useComboboxAria } from '../utils/useAccessibleOver
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
 import {
   IconCpu, IconKeyboard,
-  IconChat, IconClose, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
+  IconChat, IconClose, IconCompress, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
   IconPlus, IconRefresh, IconSliders, IconSpark, IconSun,
 } from './Icons';
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
@@ -359,6 +359,7 @@ export function CommandPaletteModal({
                       : item.id === 'act-refresh' ? <IconRefresh size={14} />
                       : item.id === 'act-export' ? <IconDownload size={14} />
                       : item.id === 'act-checkpoints' ? <IconLayers size={14} />
+                      : item.id === 'act-compact-context' ? <IconCompress size={14} />
                       : <IconPlus size={14} />}
                       {item.snippet ? (
                         <span className="cmdk-item-text-col">

@@ -41,6 +41,7 @@ export const MODAL_MESSAGES_ZH = {
   cmdkSwitchTierPi: '切换为：强模型 · Pi 极简分层',
   cmdkSwitchTierOmo: '切换为：弱模型 · OMO 护栏分层',
   cmdkOpenCheckpoints: '查看文件检查点与一键回滚',
+  cmdkCompactContext: '压缩当前会话上下文 (/compact)',
   cmdkToggleThemeLabel: (theme: 'dark' | 'light') =>
     `切换明暗主题（当前：${theme === 'dark' ? '深色' : '浅色'}）`,
   cmdkRefreshGateway: '刷新工作站与会话状态',
@@ -139,6 +140,7 @@ export const MODAL_MESSAGES_EN = {
   cmdkSwitchTierPi: 'Switch to: Strong Model · Minimal Pi Tier',
   cmdkSwitchTierOmo: 'Switch to: Lightweight Model · Guarded OMO Tier',
   cmdkOpenCheckpoints: 'View file checkpoints & one-click rollback',
+  cmdkCompactContext: 'Compact conversation context (/compact)',
   cmdkToggleThemeLabel: (theme: 'dark' | 'light') =>
     `Toggle light/dark theme (Current: ${theme === 'dark' ? 'Dark' : 'Light'})`,
   cmdkRefreshGateway: 'Refresh workstation & session status',
