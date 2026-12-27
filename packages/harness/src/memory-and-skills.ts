@@ -26,20 +26,67 @@ type SecretPattern = {
   replace: string | ((match: string, ...args: string[]) => string);
 };
 
+const REDACTED_PLACEHOLDER_RE =
+  /^(?:(?:sk-|gh_|github_pat_|AIza|AKIA|xox-)?\[REDACTED\]|\[REDACTED_(?:JWT|PRIVATE_KEY)\])$/;
+
+function splitBareSecretValue(raw: string): { value: string; trailing: string } {
+  let tailStart = raw.length;
+  while (tailStart > 0 && (raw[tailStart - 1] === ']' || raw[tailStart - 1] === '}')) {
+    tailStart -= 1;
+  }
+  if (tailStart === raw.length) return { value: raw, trailing: '' };
+
+  let openSquare = 0;
+  let openCurly = 0;
+  for (let i = 0; i < tailStart; i += 1) {
+    const ch = raw[i];
+    if (ch === '[') openSquare += 1;
+    else if (ch === ']' && openSquare > 0) openSquare -= 1;
+    else if (ch === '{') openCurly += 1;
+    else if (ch === '}' && openCurly > 0) openCurly -= 1;
+  }
+
+  let end = tailStart;
+  while (end < raw.length) {
+    const ch = raw[end];
+    if (ch === ']' && openSquare > 0) {
+      openSquare -= 1;
+      end += 1;
+    } else if (ch === '}' && openCurly > 0) {
+      openCurly -= 1;
+      end += 1;
+    } else {
+      break;
+    }
+  }
+  return { value: raw.slice(0, end), trailing: raw.slice(end) };
+}
+
 const SECRET_PATTERNS: SecretPattern[] = [
   { re: /\bsk-[A-Za-z0-9_-]{10,}\b/g, replace: 'sk-[REDACTED]' },
-  { re: /\bBearer\s+[A-Za-z0-9._\-+/=]{10,}\b/gi, replace: 'Bearer [REDACTED]' },
+  { re: /\bBearer\s+[A-Za-z0-9._\-+/=]{10,}/gi, replace: 'Bearer [REDACTED]' },
   { re: /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, replace: 'gh_[REDACTED]' },
+  { re: /\bgithub_pat_[A-Za-z0-9_]{16,}\b/g, replace: 'github_pat_[REDACTED]' },
   { re: /\bAIza[A-Za-z0-9_-]{16,}\b/g, replace: 'AIza[REDACTED]' },
   { re: /\bAKIA[0-9A-Z]{16}\b/g, replace: 'AKIA[REDACTED]' },
   { re: /\bxox[baprs]-[A-Za-z0-9-]+\b/g, replace: 'xox-[REDACTED]' },
+  { re: /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, replace: '[REDACTED_JWT]' },
   {
     re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*)/g,
     replace: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    re: /((?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)\s*[:=]\s*['"]?)([A-Za-z0-9._\-+/=]{8,})(['"]?)/gi,
-    replace: (_m, g1 = '', _g2 = '', g3 = '') => `${g1}[REDACTED]${g3}`,
+    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"((?:\\[^\s]|[^\s"\\]){8,})"|'((?:\\[^\s]|[^\s'\\]){8,})'|([^\s"',;]+))/gi,
+    replace: (match, g1 = '', dq = '', sq = '', uq = '') => {
+      if (dq || sq) {
+        const value = dq || sq;
+        if (REDACTED_PLACEHOLDER_RE.test(value)) return match;
+        return dq ? `${g1}"[REDACTED]"` : `${g1}'[REDACTED]'`;
+      }
+      const { value, trailing } = splitBareSecretValue(uq);
+      if (value.length < 8 || REDACTED_PLACEHOLDER_RE.test(value)) return match;
+      return `${g1}[REDACTED]${trailing}`;
+    },
   },
 ];
 
@@ -55,8 +102,10 @@ export function redactMemorySecrets(raw: string): { sanitized: string; redactedC
   for (const { re, replace } of SECRET_PATTERNS) {
     re.lastIndex = 0;
     current = current.replace(re, (match, ...args: string[]) => {
+      const next = typeof replace === 'function' ? replace(match, ...args) : replace;
+      if (next === match) return match;
       redactedCount += 1;
-      return typeof replace === 'function' ? replace(match, ...args) : replace;
+      return next;
     });
   }
   return { sanitized: current, redactedCount };
