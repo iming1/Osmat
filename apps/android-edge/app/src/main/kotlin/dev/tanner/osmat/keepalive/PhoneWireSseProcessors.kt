@@ -256,6 +256,10 @@ internal object PhoneWireSseProcessors {
                 st.streamError = extractResponsesError(resp, payload, "OpenAI Responses stream cancelled")
             }
             "response.failed", "error" -> {
+                st.sawResponsesTerminal = true
+                st.pendingResponses.clear()
+                val resp = payload["response"].objOrNull() ?: payload
+                recordResponsesUsage(st, resp)
                 st.streamError = extractResponsesError(payload["response"].objOrNull(), payload, "Responses stream error")
             }
         }

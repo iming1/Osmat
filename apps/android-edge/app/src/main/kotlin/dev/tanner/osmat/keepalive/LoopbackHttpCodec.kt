@@ -176,7 +176,7 @@ internal object LoopbackHttpCodec {
     ) {
         val reason = reasonPhrase(status)
         val payload = if (status == 204) ByteArray(0) else body.toByteArray(StandardCharsets.UTF_8)
-        val safeRetryAfter = if (status == 429 || status == 503) {
+        val safeRetryAfter = if (status == 200 || status == 429 || status == 503) {
             NativeAgentHubStreamPolicy.sanitizeRetryAfterHeader(retryAfter)
         } else {
             null
