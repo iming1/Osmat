@@ -253,22 +253,19 @@ function createDockHarness(options: {
   const onDispatchPayload = vi.fn(async (_payload: AgentHubComposerSubmitPayload, _steer?: boolean) => true);
 
   const dockProps: AgentHubComposerDockProps = {
-    agentHub: {
-      activeItems: [],
-      startingTurn: false,
-      controlPhase: 'idle',
-      pushToast,
-      sendSessionCommand: vi.fn(async () => true),
-      queue: {
-        items: options.queueItems ?? [],
-        busy: false,
-        attachments: [],
-        setAttachments: vi.fn(),
-        enqueue,
-        remove,
-        steer,
-      },
-    } as unknown as AgentHubComposerDockProps['agentHub'],
+    startingTurn: false,
+    controlPhase: 'idle',
+    pushToast,
+    sendSessionCommand: vi.fn(async () => true),
+    queue: {
+      items: options.queueItems ?? [],
+      busy: false,
+      attachments: [],
+      setAttachments: vi.fn(),
+      enqueue,
+      remove,
+      steer,
+    } as unknown as AgentHubComposerDockProps['queue'],
     session,
     sessionScopeKey: buildSessionDraftScopeKey(session),
     draftHandoffRef: handoffRef,
@@ -493,6 +490,26 @@ describe('Quoted slash steer guard and slash-first quote formatting', () => {
     expect(ctx.pushToast).toHaveBeenCalledWith('Send quotes in a separate message.');
     expect(ctx.onDispatchPayload).toHaveBeenCalledTimes(1);
     expect(ctx.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('dispatches quoted slash commands directly with steer=false when canDeliverNow is true', async () => {
+    installFakeDom();
+    const ctx = createDockHarness({ hubSessionId: 'hub_direct_slash', canDeliverNow: true });
+    activeHarnesses.push(ctx.dockH, ctx.compH);
+
+    let view = ctx.renderBoth();
+    ctx.handoffRef.current!.addQuote!('trace.log', 'direct context');
+    view.composerProps.onPromptDraftChange('/compact');
+    view = ctx.renderBoth();
+
+    (view.form.props.onSubmit as (e: FormEvent<HTMLFormElement>) => void)({ preventDefault: vi.fn() } as unknown as FormEvent<HTMLFormElement>);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(ctx.enqueue).not.toHaveBeenCalled();
+    expect(ctx.onDispatchPayload).toHaveBeenCalledTimes(1);
+    expect(ctx.onDispatchPayload.mock.calls[0]?.[0]?.prompt).toBe('/compact\n\n> **[trace.log]**\n> direct context');
+    expect(ctx.onDispatchPayload.mock.calls[0]?.[1]).toBe(false);
   });
 
   it('hides Send Now in AgentHubQueuedBanner for quoted slash prompts and handles queued retry cleanly', async () => {
