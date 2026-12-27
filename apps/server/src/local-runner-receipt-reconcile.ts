@@ -7,6 +7,7 @@
  * Author: Tanner
  */
 import { asObj, unwrapDaemonResult } from './local-runner-merge.js';
+import { LOCAL_RUNNER_EVENTS_MAX_LIMIT } from './local-runner-protocol.js';
 import type { LocalApiRequester, LocalCommandReceiptBuffer } from './local-runner-readback.js';
 
 const RECONCILE_EVENTS_PAGE_LIMIT = 200;
@@ -153,7 +154,10 @@ export async function reconcilePendingLocalReceipts(params: {
   }
 
   const maxPages = Math.max(1, Math.trunc(params.maxPages ?? RECONCILE_MAX_PAGES));
-  const pageLimit = Math.max(1, Math.min(256, Math.trunc(params.pageLimit ?? RECONCILE_EVENTS_PAGE_LIMIT)));
+  const pageLimit = Math.max(
+    1,
+    Math.min(LOCAL_RUNNER_EVENTS_MAX_LIMIT, Math.trunc(params.pageLimit ?? RECONCILE_EVENTS_PAGE_LIMIT)),
+  );
   const safeLight = readNonNegativeSafeInt(lightCursor) ?? 0;
   const { earliest: earliestAnchor, latest: latestAnchor } = receiptBuffer.getPendingAnchorRange(runnerId, hubSessionId);
   const earliestStart = computeInitialCursor(earliestAnchor, safeLight);
