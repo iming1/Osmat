@@ -202,6 +202,7 @@ export async function executeRemoteQueueRequest(
   body: RemoteQueueActionBody,
   deps: {
     isCurrentScope: () => boolean;
+    isScopeValid?: () => boolean;
     onSnapshot: (items: RemoteQueueEntry[]) => void;
     onMutatingChange?: (writing: boolean) => void;
     onBeforeDispatch?: () => void;
@@ -212,6 +213,7 @@ export async function executeRemoteQueueRequest(
 ): Promise<boolean> {
   const write = body.action !== 'list';
   if (!path) return false;
+  const isScopeValid = deps.isScopeValid ?? deps.isCurrentScope;
   const requestJson = deps.requestJson ?? requestRemoteV3Json;
   if (!write) {
     if (scope.writing || scope.loading || (scope.pendingWrites ?? 0) > 0) return false;
@@ -239,7 +241,7 @@ export async function executeRemoteQueueRequest(
     }
   }
 
-  if (!deps.isCurrentScope()) return false;
+  if (!isScopeValid()) return false;
   scope.pendingWrites = (scope.pendingWrites ?? 0) + 1;
   if (!scope.writing) {
     scope.writing = true;
@@ -248,7 +250,7 @@ export async function executeRemoteQueueRequest(
 
   const executeWrite = async (): Promise<boolean> => {
     try {
-      if (!deps.isCurrentScope()) return false;
+      if (!isScopeValid()) return false;
       const beforeDispatch = deps.onBeforeDispatch ?? (body as QueueActionBodyWithHook)[ON_BEFORE_DISPATCH];
       beforeDispatch?.();
       const revision = scope.revision;
@@ -262,7 +264,7 @@ export async function executeRemoteQueueRequest(
           true,
         );
         validateQueueSnapshot(result, revision);
-        if (deps.isCurrentScope() && result.items) {
+        if (isScopeValid() && result.items) {
           scope.revision = result.revision;
           deps.onSnapshot(result.items);
         }
@@ -272,7 +274,7 @@ export async function executeRemoteQueueRequest(
         const isConflict = code === 'queue_conflict';
         const isQueueFull = code === 'queue_full';
         const isIndeterminate = !isConflict && !isDeterministicQueueError(code);
-        if ((isConflict || isQueueFull || isIndeterminate) && deps.isCurrentScope()) {
+        if ((isConflict || isQueueFull || isIndeterminate) && isScopeValid()) {
           try {
             const refreshed = await requestJson<RemoteQueueSnapshot>(
               path,
@@ -283,7 +285,7 @@ export async function executeRemoteQueueRequest(
               false,
             );
             validateQueueSnapshot(refreshed, undefined);
-            if (deps.isCurrentScope() && refreshed.items) {
+            if (isScopeValid() && refreshed.items) {
               scope.revision = refreshed.revision;
               deps.onSnapshot(refreshed.items);
               if (isIndeterminate && body.id) {
@@ -307,7 +309,7 @@ export async function executeRemoteQueueRequest(
                     const accepted = body.action === 'steer'
                       ? hasAcceptedSteerReceipt(detail, body.id, body.turn!, sessionTarget.hubSessionId)
                       : hasAcceptedEnqueueReceipt(detail, body.id, sessionTarget.hubSessionId);
-                    if (deps.isCurrentScope() && (checkRemove ? !accepted : accepted)) {
+                    if (isScopeValid() && (checkRemove ? !accepted : accepted)) {
                       return true;
                     }
                   }
@@ -445,18 +447,23 @@ export function useRemotePromptQueue(
   const migrateAttachments = useCallback((fromTarget: Target, toTarget: Target) => {
     setFiles(previous => migrateStagedAttachmentsMap(previous, endpoint, fromTarget, toTarget));
   }, [endpoint]);
+  const isScopeValid = useCallback(
+    () => endpointRef.current === endpoint && scopesByKey.current.get(scope.key) === scope,
+    [endpoint, scope],
+  );
   const request = useCallback((body: RemoteQueueActionBody, onBeforeDispatch?: () => void) => {
     const isCurrentScope = () =>
       current.current === scope && current.current.key === scope.key && endpointRef.current === endpoint;
     return executeRemoteQueueRequest(path, scope, body, {
       isCurrentScope,
-      onSnapshot: (items) => setSaved(previous => (endpointRef.current === endpoint ? { ...previous, [key]: items } : previous)),
+      isScopeValid,
+      onSnapshot: (items) => setSaved(previous => (isScopeValid() ? { ...previous, [key]: items } : previous)),
       onMutatingChange: () => setMutatingVersion(v => v + 1),
       onBeforeDispatch,
-      toast: (message) => { if (isCurrentScope()) toast(message); },
+      toast: (message) => { if (isScopeValid()) toast(message); },
       isEn: isEnRef.current,
     });
-  }, [endpoint, key, path, scope, toast]);
+  }, [endpoint, isScopeValid, key, path, scope, toast]);
   const items = key ? (saved[key] ?? EMPTY_ITEMS) : EMPTY_ITEMS;
   const idle = active && canStartQueuedTurn(active, prompts);
   const online = Boolean(active?.online);
@@ -477,15 +484,15 @@ export function useRemotePromptQueue(
     };
   }, [idle, items.length, online, path, ready, request]);
   const enqueue = useCallback(async (draft: RemoteDraft) => {
+    const origin = activeRef.current
+      ? { runnerId: activeRef.current.runnerId, hubSessionId: activeRef.current.hubSessionId }
+      : null;
     const { ok, id } = await enqueueRemoteQueueDraft(draft, key, retry.current, request, makeClientCmdId, inFlightEnqueue.current);
-    if (ok) {
-      const cur = activeRef.current;
-      if (cur && current.current === scope && current.current.key === scope.key && endpointRef.current === endpoint) {
-        rememberSentImages(cur.runnerId, cur.hubSessionId, id, draft.attachments);
-      }
+    if (ok && origin && isScopeValid()) {
+      rememberSentImages(origin.runnerId, origin.hubSessionId, id, draft.attachments);
     }
     return ok;
-  }, [endpoint, key, request, scope]);
+  }, [isScopeValid, key, request]);
   const remove = useCallback((id: string) => request({ action: 'remove', id }), [request]);
   const steer = useCallback((id: string, turn: string) => request({ action: 'steer', id, turn }), [request]);
   const attachments = files[key] ?? EMPTY_ATTACHMENTS;
