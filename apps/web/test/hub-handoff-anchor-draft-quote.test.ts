@@ -131,6 +131,7 @@ import {
   migrateRemoteSessionQuotes,
   readRemoteSessionQuotes,
   writeRemoteSessionQuotes,
+  type AgentHubComposerDockProps,
   type ComposerDraftHandoff,
 } from '../src/components/AgentHubComposerDock';
 import { AgentHubComposer } from '../src/components/AgentHubComposer';
@@ -177,19 +178,27 @@ function findComposerElement(node: ReactNode): ReactElement<Record<string, unkno
   return null;
 }
 
-const DockFn = (AgentHubComposerDock as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
+const DockFn = (AgentHubComposerDock as unknown as { type: (p: AgentHubComposerDockProps) => ReactNode }).type;
 const SCOPE: DraftScopeIdentity = { endpoint: 'https://gw.example.com', account: 'alice', explicitAccount: true };
 
 function makeDockProps(
   session: RemoteSessionInfo,
   sessionScopeKey: string,
   draftHandoffRef?: { current: ComposerDraftHandoff | null },
-) {
+): AgentHubComposerDockProps {
   return {
-    agentHub: {
-      queue: { items: [], attachments: [], busy: false, setAttachments: vi.fn(), enqueue: vi.fn(), remove: vi.fn(), steer: vi.fn() },
-      activeItems: [],
-    },
+    queue: {
+      items: [],
+      attachments: [],
+      busy: false,
+      setAttachments: vi.fn(),
+      enqueue: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      steer: vi.fn(async () => true),
+    } as unknown as AgentHubComposerDockProps['queue'],
+    startingTurn: false,
+    controlPhase: 'idle',
+    sendSessionCommand: vi.fn(async () => true),
     session,
     sessionScopeKey,
     draftScope: SCOPE,
