@@ -232,22 +232,19 @@ function makeDockProps(
 ): AgentHubComposerDockProps {
   const scopeKey = buildSessionDraftScopeKey(session);
   return {
-    agentHub: {
-      activeItems: [],
-      startingTurn: false,
-      controlPhase: 'idle',
-      pushToast: vi.fn(),
-      sendSessionCommand: vi.fn(async () => true),
-      queue: {
-        items: [],
-        busy: false,
-        attachments: [],
-        setAttachments: vi.fn(),
-        enqueue: vi.fn(async () => true),
-        remove: vi.fn(async () => true),
-        steer: vi.fn(async () => true),
-      },
-    } as unknown as AgentHubComposerDockProps['agentHub'],
+    startingTurn: false,
+    controlPhase: 'idle',
+    pushToast: vi.fn(),
+    sendSessionCommand: vi.fn(async () => true),
+    queue: {
+      items: [],
+      busy: false,
+      attachments: [],
+      setAttachments: vi.fn(),
+      enqueue: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      steer: vi.fn(async () => true),
+    } as unknown as AgentHubComposerDockProps['queue'],
     session,
     sessionScopeKey: scopeKey,
     draftHandoffRef: handoffRef,
