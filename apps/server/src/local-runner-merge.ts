@@ -110,6 +110,29 @@ export function canonicalWorkspacePathKey(raw: string): string {
   return norm;
 }
 
+export function sanitizeCloudWorkspaceLabels(
+  cloudWorkspacesRaw: unknown,
+  cloudLabelsRaw: Record<string, string> | null | undefined,
+): Record<string, string> | null {
+  if (!cloudLabelsRaw || !Array.isArray(cloudWorkspacesRaw)) return null;
+  const activeIds = new Set<string>();
+  for (const item of cloudWorkspacesRaw) {
+    if (typeof item !== 'string') continue;
+    const ws = item.trim();
+    if (ws) activeIds.add(ws);
+  }
+  if (activeIds.size === 0) return null;
+  const sanitized: Record<string, string> = {};
+  let count = 0;
+  for (const [id, label] of Object.entries(cloudLabelsRaw)) {
+    const cleanId = id.trim();
+    if (!cleanId || typeof label !== 'string' || !activeIds.has(cleanId)) continue;
+    sanitized[cleanId] = label;
+    count += 1;
+  }
+  return count > 0 ? sanitized : null;
+}
+
 export function mergeRunnerWorkspaces(
   cloudWorkspacesRaw: unknown,
   cloudLabelsRaw: Record<string, string> | null | undefined,
@@ -277,7 +300,7 @@ export function mergeModelCatalogs(
   for (const [key, val] of Object.entries(overlayAgents)) {
     if (Array.isArray(val) && val.length > 0) mergedAgents[key] = val;
   }
-  if (osmatModels.length > 0 && (!Array.isArray(mergedAgents.osmat) || mergedAgents.osmat.length === 0)) {
+  if (osmatModels.length > 0) {
     mergedAgents.osmat = osmatModels;
   }
   const mergedData = Array.isArray(overlay?.data) && overlay.data.length > 0
@@ -354,7 +377,7 @@ function mergeCandidateRecord(
   const maxTs = Math.max(prevTs, itemTs);
   const preferredSubs = incomingStale ? prev.subagents : item.subagents;
   const fallbackSubs = incomingStale ? item.subagents : prev.subagents;
-  const subagents = Array.isArray(preferredSubs) && preferredSubs.length > 0
+  const subagents = Array.isArray(preferredSubs)
     ? preferredSubs
     : Array.isArray(fallbackSubs) && fallbackSubs.length > 0
       ? fallbackSubs
@@ -364,7 +387,7 @@ function mergeCandidateRecord(
     ...(maxTs > 0 ? { last_activity_at_ms: maxTs } : {}),
     ...(title !== undefined ? { title } : {}),
     ...(wsPath ? { workspace_path: wsPath } : {}),
-    ...(subagents ? { subagents } : {}),
+    ...(subagents !== undefined ? { subagents } : {}),
   };
 }
 
@@ -687,6 +710,9 @@ export function mergeDedupedRemoteSessions(
       const resolvedExecState = effectiveIncomingStale
         ? (prev.execution_state ?? prevBinding.execution_state ?? binding.execution_state)
         : (binding.execution_state ?? prev.execution_state);
+      const resolvedTitle = effectiveIncomingStale
+        ? pickPreferredCandidateTitle(prevBinding, binding)
+        : pickPreferredCandidateTitle(binding, prevBinding);
       const clearStaleTurnId =
         !effectiveIncomingStale &&
         binding.current_turn_id === undefined &&
@@ -725,7 +751,7 @@ export function mergeDedupedRemoteSessions(
               ? { current_turn_id: null }
               : {}),
           ...(maxActivityMs > 0 ? { last_activity_at_ms: maxActivityMs } : {}),
-          ...(prevBinding.title ? { title: prevBinding.title } : {}),
+          ...(resolvedTitle !== undefined ? { title: resolvedTitle } : {}),
           ...(safeWsPath ? { workspace_path: safeWsPath } : {}),
         },
       });

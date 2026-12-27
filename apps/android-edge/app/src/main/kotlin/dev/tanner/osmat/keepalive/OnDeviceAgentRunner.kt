@@ -257,7 +257,7 @@ class OnDeviceAgentRunner(
         fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy)
         var systemPrompt = buildPrompt()
         var checkpointNumber = 0
-        fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
+        fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false, overflowRecovery: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
             sanitizeLiveConversation()
             val accountScope = activeAgentHubAccount()
             val snapshot = sessionContext(
@@ -273,6 +273,7 @@ class OnDeviceAgentRunner(
                 protocol = resolvedProtocol,
                 context = snapshot,
                 activeAgentHubAccount = accountScope,
+                overflowRecovery = overflowRecovery,
             )
         }
         fun commitCheckpoint(
@@ -288,7 +289,7 @@ class OnDeviceAgentRunner(
                 isCancelled = isWireCancelled,
             ) ?: return null
             checkpointNumber += 1
-            systemPrompt = buildPrompt()
+            if (!staged.foldOnly) systemPrompt = buildPrompt()
             OnDeviceAgentEventSupport.emitCompaction(emit, params.runId, params.sessionId, trigger, committed)
             return committed
         }
@@ -419,7 +420,7 @@ class OnDeviceAgentRunner(
                 var turnOutcome = invokeTurn()
                 checkCancelled()
                 if (!turnOutcome.ok && OnDeviceAgentHelpers.isContextOverflowError(turnOutcome.statusCode, turnOutcome.errorMessage)) {
-                    val staged = stageCheckpoint("Context limit", 1)
+                    val staged = stageCheckpoint("Context limit", 1, overflowRecovery = true)
                     if (OnDeviceCompactionSupport.canCommitStagedCompaction(staged, isWireCancelled)) {
                         turnOutcome = invokeTurn(staged.projected)
                         checkCancelled()

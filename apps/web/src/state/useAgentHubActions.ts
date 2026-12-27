@@ -44,6 +44,7 @@ import {
 import {
   createOptimisticCandidateSession,
   executeCandidateConnect,
+  migrateCandidateHubWithDockHandoff,
   migrateRemoteHubIdentityState,
   prunePendingCandidateSessions,
   resolvePendingCandidatePlan,
@@ -217,9 +218,12 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           }]);
         };
         const openedEarly = Boolean(firstPrompt && supportsAtomicInitialPrompt && opts?.onOpen);
+        let cleared = false;
         if (openedEarly) {
           showPrompt();
           open();
+          opts?.onPromptDispatched?.();
+          cleared = true;
         }
         const openedEpoch = navigationEpochRef.current;
         const created = await dispatch(runner.id, newHubId, hostGeneration, command, launchCmdId);
@@ -237,7 +241,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         if (firstPrompt) {
           const separate = !supportsAtomicInitialPrompt && created.ok;
           const promptCommand = separate ? initialPromptCommand : command;
-          if (separate || (supportsAtomicInitialPrompt && succeeded)) opts?.onPromptDispatched?.();
+          if (!cleared && (separate || (supportsAtomicInitialPrompt && succeeded))) opts?.onPromptDispatched?.();
           const result = separate
             ? await dispatch(runner.id, newHubId, hostGeneration, promptCommand, firstId) : created;
           if (connEpoch !== activeConnectionEpochRef.current) return null;
@@ -337,7 +341,13 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           succeeded = true;
           triggerTactileFeedback('confirm');
           updateSessions((prev) => upsertCandidateSession(prev, outcome.resolvedSession, targetHubId, candPidLower));
-          migrateRemoteHubIdentityState({ runnerId: runner.id, fromHubSessionId: targetHubId, toHubSessionId: outcome.authoritativeHubId, draftScope, migrateAttachments });
+          migrateCandidateHubWithDockHandoff({
+            runnerId: runner.id,
+            fromHubSessionId: targetHubId,
+            toHubSessionId: outcome.authoritativeHubId,
+            draftScope,
+            migrateAttachments,
+          });
           scheduleSnap();
           if (navEpoch !== navigationEpochRef.current) return null;
           if (outcome.authoritativeHubId !== targetHubId) {
@@ -761,16 +771,12 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
   );
 
   const delegateOsmatToRunner = useCallback(
-    async (runner: RemoteRunnerInfo, workspacePath: string, label: string, handoffPrompt: string) => {
-      const cleanPrompt = handoffPrompt.trim();
-      const hubId = await launchWorkspaceSession(
-        runner,
-        workspacePath,
-        label,
-        { initialPrompt: cleanPrompt },
-      );
-      return Boolean(hubId);
-    },
+    async (
+      runner: RemoteRunnerInfo, workspacePath: string, label: string, handoffPrompt: string,
+      opts?: Pick<LaunchWorkspaceOptions, 'onPromptDispatched'>,
+    ) => Boolean(await launchWorkspaceSession(runner, workspacePath, label, {
+      initialPrompt: handoffPrompt.trim(), onPromptDispatched: opts?.onPromptDispatched,
+    })),
     [launchWorkspaceSession],
   );
 
@@ -779,16 +785,8 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
     cmdBusy: activeCommands.length > 0,
     startingTurn: !!start && activeCommands.length === 1,
     resolvingIds,
-    resetActionState,
-    launchWorkspaceSession,
-    resumeCandidate,
-    changeSessionControl,
-    sendSessionCommand,
-    sendOptimisticPrompt,
-    retryOptimisticPrompt,
-    dismissOptimisticPrompt,
-    resolveApproval,
-    answerQuestion,
-    delegateOsmatToRunner,
+    resetActionState, launchWorkspaceSession, resumeCandidate, changeSessionControl,
+    sendSessionCommand, sendOptimisticPrompt, retryOptimisticPrompt, dismissOptimisticPrompt,
+    resolveApproval, answerQuestion, delegateOsmatToRunner,
   };
 }

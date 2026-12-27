@@ -25,7 +25,7 @@ export function isTerminalTurnMismatchResult(result: {
   status: number;
   errorCode?: string;
 }): boolean {
-  if (result.ok || result.status !== 409) return false;
+  if (result.ok || (result.status !== 400 && result.status !== 409)) return false;
   return TERMINAL_TURN_MISMATCH_CODES.has((result.errorCode ?? '').trim().toLowerCase());
 }
 
@@ -76,6 +76,25 @@ export function buildOptimisticSendPromptEntry(params: {
     ...(params.effort ? { effort: params.effort } : {}),
     ...(params.attachments?.length ? { attachments: params.attachments } : {}),
   };
+}
+
+type ExtractedRemoteCommandReceipt = NonNullable<RemoteCommandRecord['receipt']> & {
+  client_cmd_id?: string;
+};
+
+export function extractRemoteCommandReceipt(result: {
+  data?: { receipt?: ExtractedRemoteCommandReceipt } | null;
+  errorPayload?: Record<string, unknown> | null;
+} | null | undefined): ExtractedRemoteCommandReceipt | undefined {
+  if (!result) return undefined;
+  if (result.data?.receipt && typeof result.data.receipt === 'object') {
+    return result.data.receipt;
+  }
+  const raw = result.errorPayload?.receipt;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.status !== 'string') return undefined;
+  return candidate as unknown as ExtractedRemoteCommandReceipt;
 }
 
 export function retainUnreconciled(prompts: OptimisticRemotePrompt[], excludeId?: string): OptimisticRemotePrompt[] {
@@ -220,6 +239,21 @@ export function canReconcileOptimisticPrompt(
   if (item.status !== 'sending' && item.status !== 'sent') return false;
   if (clientCmdId && item.clientCmdId && item.clientCmdId !== clientCmdId) return false;
   return true;
+}
+
+/**
+ * Returns true when an active unknown-outcome retry is allowed to update an optimistic prompt:
+ * permits normal `canReconcileOptimisticPrompt` states plus a prompt whose `status` was flipped
+ * to `failed` by a delayed SSE receipt during the in-flight retry, provided `clientCmdId` matches
+ * `activeClientCmdId` (never overwriting a confirmed `sent` prompt with a `turnId`).
+ */
+export function canReconcileActiveRetryPrompt(
+  item: Pick<OptimisticRemotePrompt, 'status' | 'turnId' | 'clientCmdId'>,
+  activeClientCmdId: string,
+): boolean {
+  if (canReconcileOptimisticPrompt(item, activeClientCmdId)) return true;
+  if (item.status !== 'failed') return false;
+  return Boolean(activeClientCmdId) && item.clientCmdId === activeClientCmdId;
 }
 
 export function applyDispatchOutcomeToOptimisticPrompt(
