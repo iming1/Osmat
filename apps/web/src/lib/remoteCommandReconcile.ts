@@ -29,6 +29,55 @@ export function isTerminalTurnMismatchResult(result: {
   return TERMINAL_TURN_MISMATCH_CODES.has((result.errorCode ?? '').trim().toLowerCase());
 }
 
+export function findRemoteSession(
+  sessions: readonly RemoteSessionInfo[],
+  runnerId: string,
+  hubSessionId: string,
+): RemoteSessionInfo | undefined {
+  return sessions.find((s) => s.runnerId === runnerId && s.hubSessionId === hubSessionId);
+}
+
+export function isNonAtomicConnectOnlyRetry(prompt: Pick<OptimisticRemotePrompt, 'retryCommand'>): boolean {
+  return prompt.retryCommand?.command.action === 'connect' && !prompt.retryCommand.command.initial_prompt;
+}
+
+export function buildOptimisticSendPromptEntry(params: {
+  id: string;
+  runnerId: string;
+  hubSessionId: string;
+  text: string;
+  clientCmdId: string;
+  createdAt: number;
+  hostGeneration: string;
+  command: Record<string, unknown>;
+  acquireControl: boolean;
+  expectedTurnId?: string;
+  priorUserKeys?: Set<string>;
+  permissionMode?: OptimisticRemotePrompt['permissionMode'];
+  model?: string;
+  effort?: string;
+  attachments?: OptimisticRemotePrompt['attachments'];
+}): OptimisticRemotePrompt {
+  return {
+    id: params.id,
+    runnerId: params.runnerId,
+    hubSessionId: params.hubSessionId,
+    text: params.text,
+    rawText: params.text,
+    clientCmdId: params.clientCmdId,
+    createdAt: params.createdAt,
+    status: 'sending',
+    retryCommand: { hostGeneration: params.hostGeneration, command: params.command },
+    acquireControl: params.acquireControl,
+    expectedTurnId: params.expectedTurnId,
+    priorUserKeys: params.priorUserKeys,
+    ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+    ...(params.model ? { model: params.model } : {}),
+    ...(params.effort ? { effort: params.effort } : {}),
+    ...(params.attachments?.length ? { attachments: params.attachments } : {}),
+  };
+}
+
 export function retainUnreconciled(prompts: OptimisticRemotePrompt[], excludeId?: string): OptimisticRemotePrompt[] {
   return prompts.filter(
     (prompt, index) =>

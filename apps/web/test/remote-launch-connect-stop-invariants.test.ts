@@ -265,6 +265,209 @@ describe('Non-atomic launch unknown connect reconciliation', () => {
     expect(posted[1]?.hub).toBe(hubId2);
     expect(posted[2]?.hub).toBe(hubId2);
   });
+
+  it('holds session lock during non-atomic connect retry, releases before chained send_prompt, and allows consecutive sends', async () => {
+    const runner = makeRunner({ connectInitialPrompt: false });
+    const session = makeSession({ hubSessionId: 'hub-chain-lock', runnerId: runner.id });
+    const sessionsRef = { current: [session] };
+    const navigationEpochRef = { current: 1 };
+    const connectionEpochRef = { current: 1 };
+    const idempotencyRef = { current: createIdempotencyGuard() };
+    const timersRef = { current: createTimerBag() };
+    const onToast = vi.fn();
+    let prompts: OptimisticRemotePrompt[] = [{
+      id: 'opt_connect_chain',
+      runnerId: runner.id,
+      hubSessionId: session.hubSessionId,
+      text: 'first prompt',
+      rawText: 'first prompt',
+      clientCmdId: 'launch-cmd-chain',
+      createdAt: 1000,
+      status: 'failed',
+      errorCode: 'command_outcome_unknown',
+      errorMessage: '未收到工作站回执',
+      acquireControl: true,
+      launch: { workspacePath: '/repo', label: 'repo', agentType: 'codex' },
+      retryCommand: { hostGeneration: 'gen-1', command: { action: 'connect', mode: 'create', workspace_path: '/repo' } },
+    }];
+    let resolveDetail!: (res: Response) => void;
+    const postedTexts: string[] = [];
+
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        return new Promise<Response>((resolve) => { resolveDetail = resolve; });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { client_cmd_id: string; command: { action: string; text?: string } };
+      postedTexts.push(`${body.command.action}:${body.command.text ?? ''}`);
+      return Promise.resolve(Response.json({
+        receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted', result: { turn: { id: `turn-${postedTexts.length}` } } },
+      }));
+    }));
+
+    let actions!: ReturnType<typeof useAgentHubActions>;
+    function Harness() {
+      actions = useAgentHubActions({
+        runners: [runner],
+        sessionsRef,
+        navigationEpochRef,
+        connectionEpochRef,
+        activeSession: session,
+        activeRunner: runner,
+        canonicalItems: [],
+        optimisticPrompts: prompts,
+        setOptimisticPrompts: (u) => { prompts = typeof u === 'function' ? u(prompts) : u; },
+        setSessions: (u) => { sessionsRef.current = typeof u === 'function' ? u(sessionsRef.current) : u; },
+        setActiveTarget: vi.fn(),
+        setControlPhase: vi.fn(),
+        setGlobalApprovals: vi.fn(),
+        setGlobalQuestions: vi.fn(),
+        refreshSnapshot: vi.fn(async () => {}),
+        refreshActiveHistory: vi.fn(async () => {}),
+        idempotencyRef,
+        timersRef,
+        onToastRef: { current: onToast },
+      });
+      return null;
+    }
+    renderToStaticMarkup(createElement(Harness));
+
+    const retryPromise = actions.retryOptimisticPrompt('opt_connect_chain');
+    expect(await actions.sendOptimisticPrompt('blocked during retry')).toBe(false);
+    expect(onToast).toHaveBeenCalledWith('当前会话正在发送指令，请稍候重试');
+    expect(postedTexts).toEqual([]);
+
+    resolveDetail(Response.json({
+      binding: { hub_session_id: session.hubSessionId, workspace_path: '/repo', execution_state: 'idle', control_connected: true },
+      commands: [{
+        command: { client_cmd_id: 'launch-cmd-chain', hub_session_id: session.hubSessionId },
+        receipt: { client_cmd_id: 'launch-cmd-chain', status: 'succeeded' },
+      }],
+      events: [],
+      cursor: 1,
+    }));
+
+    expect(await retryPromise).toBe(true);
+    expect(postedTexts).toEqual(['send_prompt:first prompt']);
+
+    // Consecutive send immediately after retry completes must succeed without lock leak
+    expect(await actions.sendOptimisticPrompt('consecutive follow-up')).toBe(true);
+    expect(postedTexts).toEqual(['send_prompt:first prompt', 'send_prompt:consecutive follow-up']);
+  });
+
+  it('does not dispatch stale chained send_prompt or unlock a newer epoch after switching Runner during non-atomic connect retry', async () => {
+    const runnerA = makeRunner({ id: 'runner-a', hostGeneration: 'gen-a', connectInitialPrompt: false });
+    const runnerB = makeRunner({ id: 'runner-b', hostGeneration: 'gen-b', connectInitialPrompt: true });
+    const sessionA = makeSession({ hubSessionId: 'hub-switch', runnerId: runnerA.id, hostGeneration: 'gen-a' });
+    const sessionB = makeSession({ hubSessionId: 'hub-switch', runnerId: runnerB.id, hostGeneration: 'gen-b' });
+    const sessionsRef = { current: [sessionA, sessionB] };
+    const navigationEpochRef = { current: 1 };
+    const connectionEpochRef = { current: 1 };
+    const idempotencyRef = { current: createIdempotencyGuard() };
+    const timersRef = { current: createTimerBag() };
+    const onToast = vi.fn();
+    let prompts: OptimisticRemotePrompt[] = [{
+      id: 'opt_connect_switch',
+      runnerId: runnerA.id,
+      hubSessionId: sessionA.hubSessionId,
+      text: 'stale runner A prompt',
+      rawText: 'stale runner A prompt',
+      clientCmdId: 'launch-cmd-a',
+      createdAt: 1000,
+      status: 'failed',
+      errorCode: 'command_outcome_unknown',
+      errorMessage: '未收到工作站回执',
+      acquireControl: true,
+      launch: { workspacePath: '/repo', label: 'repo', agentType: 'codex' },
+      retryCommand: { hostGeneration: 'gen-a', command: { action: 'connect', mode: 'create', workspace_path: '/repo' } },
+    }];
+    let resolveDetailA!: (res: Response) => void;
+    let resolveSendB!: () => void;
+    const postedUrls: string[] = [];
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        return new Promise<Response>((resolve) => { resolveDetailA = resolve; });
+      }
+      postedUrls.push(String(url));
+      const body = JSON.parse(String(init?.body ?? '{}')) as { client_cmd_id: string };
+      if (postedUrls.length === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveSendB = () => resolve(Response.json({
+            receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted', result: { turn: { id: 'turn-b-1' } } },
+          }));
+        });
+      }
+      return Promise.resolve(Response.json({
+        receipt: { client_cmd_id: body.client_cmd_id, status: 'accepted', result: { turn: { id: 'turn-b-2' } } },
+      }));
+    }));
+
+    const renderWith = (activeSession: RemoteSessionInfo, activeRunner: RemoteRunnerInfo) => {
+      let actions!: ReturnType<typeof useAgentHubActions>;
+      function Harness() {
+        actions = useAgentHubActions({
+          runners: [runnerA, runnerB],
+          sessionsRef,
+          navigationEpochRef,
+          connectionEpochRef,
+          activeSession,
+          activeRunner,
+          canonicalItems: [],
+          optimisticPrompts: prompts,
+          setOptimisticPrompts: (u) => { prompts = typeof u === 'function' ? u(prompts) : u; },
+          setSessions: (u) => { sessionsRef.current = typeof u === 'function' ? u(sessionsRef.current) : u; },
+          setActiveTarget: vi.fn(),
+          setControlPhase: vi.fn(),
+          setGlobalApprovals: vi.fn(),
+          setGlobalQuestions: vi.fn(),
+          refreshSnapshot: vi.fn(async () => {}),
+          refreshActiveHistory: vi.fn(async () => {}),
+          idempotencyRef,
+          timersRef,
+          onToastRef: { current: onToast },
+        });
+        return null;
+      }
+      renderToStaticMarkup(createElement(Harness));
+      return actions;
+    };
+
+    const actionsA = renderWith(sessionA, runnerA);
+    const staleRetry = actionsA.retryOptimisticPrompt('opt_connect_switch');
+
+    // Switch Runner: reset action state and advance connectionEpoch
+    actionsA.resetActionState();
+    connectionEpochRef.current += 1;
+    navigationEpochRef.current += 1;
+
+    const actionsB = renderWith(sessionB, runnerB);
+    const sendB = actionsB.sendOptimisticPrompt('runner B prompt', true, sessionB);
+
+    // Stale Runner A detail resolves as committed — must neither dispatch on Runner A nor clear Runner B's lock
+    resolveDetailA(Response.json({
+      binding: { hub_session_id: sessionA.hubSessionId, workspace_path: '/repo', execution_state: 'idle', control_connected: true },
+      commands: [{
+        command: { client_cmd_id: 'launch-cmd-a', hub_session_id: sessionA.hubSessionId },
+        receipt: { client_cmd_id: 'launch-cmd-a', status: 'succeeded' },
+      }],
+      events: [],
+      cursor: 1,
+    }));
+    await staleRetry;
+
+    expect(postedUrls).toHaveLength(1);
+    expect(postedUrls[0]).toContain('runner-b');
+    expect(await actionsB.sendOptimisticPrompt('blocked on runner B', true, sessionB)).toBe(false);
+    expect(onToast).toHaveBeenCalledWith('当前会话正在发送指令，请稍候重试');
+
+    resolveSendB();
+    expect(await sendB).toBe(true);
+    expect(await actionsB.sendOptimisticPrompt('runner B next', true, sessionB)).toBe(true);
+    expect(postedUrls).toHaveLength(2);
+    expect(postedUrls.every((u) => u.includes('runner-b'))).toBe(true);
+  });
 });
 
 describe('Candidate connect pendingMap preservation, cmdBusy, and draft flush', () => {

@@ -22,6 +22,7 @@ import {
   applyDispatchOutcomeToOptimisticPrompt,
   applyLaunchDispatchOutcomeToOptimisticPrompt,
   buildLaunchWorkspaceCommands,
+  buildOptimisticSendPromptEntry,
   buildSendPromptCommand,
   canApplyTurnStart,
   canInterruptAfterStart,
@@ -29,9 +30,11 @@ import {
   createUnknownOutcomeRetryCallbacks,
   createUnknownOutcomeRetryFences,
   executeUnknownOutcomeRetry,
+  findRemoteSession,
   getOrCreateApprovalCmdId,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
+  isNonAtomicConnectOnlyRetry,
   isUnknownOutcomeError,
   resolveLiveRetryHostGeneration,
   resolveRetryPromptOptions,
@@ -462,6 +465,10 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           return true;
         }
         triggerTactileFeedback('reject');
+        if (interrupt && isUnknownOutcomeError(res.errorCode)) {
+          timersRef.current.schedule('snap', () => { void refreshSnapshot({ silent: true }); }, 600);
+          if (epoch === navigationEpochRef.current) void refreshActiveHistory(true, { background: true });
+        }
         if (epoch === navigationEpochRef.current) {
           const current = sessionsRef.current.find(s => s.runnerId === runnerId && s.hubSessionId === hubSessionId);
           setControlPhase(p => transitionControlFsm(p, { type: 'CMD_FAIL', action: interrupt ? 'interrupt' : 'command', fallbackControlled: Boolean(current?.controlConnected) }));
@@ -474,7 +481,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         }
       }
     },
-    [activeConnectionEpochRef, activeRunner?.hostGeneration, activeSession, dispatch, idempotencyRef, navigationEpochRef, onToastRef, optimisticPrompts, refreshSnapshot, sessionsRef, setControlPhase, start, timersRef],
+    [activeConnectionEpochRef, activeRunner?.hostGeneration, activeSession, dispatch, idempotencyRef, navigationEpochRef, onToastRef, optimisticPrompts, refreshActiveHistory, refreshSnapshot, sessionsRef, setControlPhase, start, timersRef],
   );
 
   const sendOptimisticPrompt = useCallback(
@@ -515,25 +522,13 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         rememberSentImages(runnerId, hubSessionId, clientCmdId, opts.attachments);
         setOptimisticPrompts((prev) => [
           ...retainUnreconciled(prev, opts.replaceOptimisticId),
-          {
-            id: optId,
-            runnerId,
-            hubSessionId,
-            text,
-            rawText: text,
-            clientCmdId,
-            createdAt: startedAt,
-            status: 'sending',
-            retryCommand: { hostGeneration: hostGen, command },
-            acquireControl,
-            expectedTurnId: opts.expectedTurnId,
+          buildOptimisticSendPromptEntry({
+            id: optId, runnerId, hubSessionId, text, clientCmdId, createdAt: startedAt,
+            hostGeneration: hostGen, command, acquireControl, expectedTurnId: opts.expectedTurnId,
             priorUserKeys: selected ? new Set(canonicalItems.filter(item => item.kind === 'user')
               .map(item => opts.expectedTurnId ? item.id : remoteUserKey(item))) : undefined,
-            ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
-            ...(opts.model ? { model: opts.model } : {}),
-            ...(effort ? { effort } : {}),
-            ...(hasAttachments ? { attachments: opts.attachments } : {}),
-          },
+            permissionMode: opts.permissionMode, model: opts.model, effort, attachments: opts.attachments,
+          }),
         ]);
         if (selected && acquireControl && !target.controlConnected) {
           setControlPhase((p) => transitionControlFsm(p, { type: 'BEGIN_ACQUIRE' }));
@@ -582,36 +577,52 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       const found = optimisticPrompts.find((it) => it.id === optimisticId);
       if (!found || found.status !== 'failed' || found.hubSessionId !== activeSession?.hubSessionId ||
           found.runnerId !== activeSession.runnerId) return false;
+      const liveSession = findRemoteSession(sessionsRef.current, found.runnerId, found.hubSessionId) ?? activeSession;
       if (isUnknownOutcomeError(found.errorCode) && found.clientCmdId) {
+        const sessionLockKey = `${found.runnerId}::${found.hubSessionId}`;
+        const hostGen = resolveLiveRetryHostGeneration(
+          found.runnerId, runners, activeRunner, liveSession.hostGeneration, found.retryCommand?.hostGeneration,
+        );
+        const blockReason = getSendPromptBlockReason(
+          liveSession.executionState, hostGen, sendingPromptSessionsRef.current.has(sessionLockKey),
+        );
+        if (blockReason) {
+          onToastRef.current(blockReason);
+          return false;
+        }
+        const connEpoch = activeConnectionEpochRef.current;
+        sendingPromptSessionsRef.current.add(sessionLockKey);
         const { isConnectionCurrent, canRefreshActiveHistory } = createUnknownOutcomeRetryFences({
           connectionEpochRef: activeConnectionEpochRef, navigationEpochRef, activeTargetRef: currentTargetRef, target: found,
         });
-        const startedAt = Date.now();
-        const hostGen = resolveLiveRetryHostGeneration(
-          found.runnerId, runners, activeRunner, activeSession.hostGeneration, found.retryCommand?.hostGeneration,
-        );
-        const { onResentAccepted, onReconciled } = createUnknownOutcomeRetryCallbacks({
-          prompt: found, draftScopeKey: buildSessionDraftScopeKey(found, draftScope), hostGen, startedAt, runners,
-          isConnectionCurrent, canRefreshActiveHistory, setSessions, setControlPhase,
-          applyBindingUpdates: applyBindingUpdatesToSessions, transitionControl: transitionControlFsm,
-          scheduleSnapshot: () => timersRef.current.schedule('snap', () => { void refreshSnapshot({ silent: true }); }, 600),
-        });
-        const outcome = await executeUnknownOutcomeRetry({
-          prompt: found, currentHostGeneration: hostGen, inFlightIds: retryingPromptIdsRef.current, setOptimisticPrompts,
-          refreshActiveHistory, isConnectionCurrent, canRefreshActiveHistory, dispatchCommand: dispatch, onHaptic: triggerTactileFeedback,
-          onToast: (message) => onToastRef.current(message), onResentAccepted, onReconciled,
-        });
+        let outcome: Awaited<ReturnType<typeof executeUnknownOutcomeRetry>>;
+        try {
+          const startedAt = Date.now();
+          const { onResentAccepted, onReconciled } = createUnknownOutcomeRetryCallbacks({
+            prompt: found, draftScopeKey: buildSessionDraftScopeKey(found, draftScope), hostGen, startedAt, runners,
+            isConnectionCurrent, canRefreshActiveHistory, setSessions, setControlPhase,
+            applyBindingUpdates: applyBindingUpdatesToSessions, transitionControl: transitionControlFsm,
+            scheduleSnapshot: () => timersRef.current.schedule('snap', () => { void refreshSnapshot({ silent: true }); }, 600),
+          });
+          outcome = await executeUnknownOutcomeRetry({
+            prompt: found, currentHostGeneration: hostGen, inFlightIds: retryingPromptIdsRef.current, setOptimisticPrompts,
+            refreshActiveHistory, isConnectionCurrent, canRefreshActiveHistory,
+            getResendBlockReason: () => getSendPromptBlockReason(
+              findRemoteSession(sessionsRef.current, found.runnerId, found.hubSessionId)?.executionState, hostGen, false,
+            ),
+            dispatchCommand: dispatch, onHaptic: triggerTactileFeedback,
+            onToast: (message) => onToastRef.current(message), onResentAccepted, onReconciled,
+          });
+        } finally {
+          if (connEpoch === activeConnectionEpochRef.current) sendingPromptSessionsRef.current.delete(sessionLockKey);
+        }
         if (outcome === 'reconciled' || outcome === 'resent_ok') {
-          const isNonAtomicConnectOnly =
-            found.retryCommand?.command.action === 'connect' && !found.retryCommand.command.initial_prompt;
-          if (isNonAtomicConnectOnly && isConnectionCurrent()) {
-            const liveSession = sessionsRef.current.find(
-              (s) => s.runnerId === found.runnerId && s.hubSessionId === found.hubSessionId,
-            ) ?? activeSession;
+          if (isNonAtomicConnectOnlyRetry(found) && isConnectionCurrent()) {
+            const latestSession = findRemoteSession(sessionsRef.current, found.runnerId, found.hubSessionId) ?? liveSession;
             return await sendOptimisticPrompt(found.rawText ?? found.text, {
-              ...resolveRetryPromptOptions(found, liveSession),
+              ...resolveRetryPromptOptions(found, latestSession),
               replaceOptimisticId: optimisticId,
-            }, liveSession);
+            }, latestSession);
           }
           return true;
         }
@@ -637,9 +648,6 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
             ? { ...item, status: 'failed', errorCode: found.errorCode, errorMessage: found.errorMessage } : item));
           return Boolean(hubId);
         }
-        const liveSession = sessionsRef.current.find(
-          (s) => s.runnerId === found.runnerId && s.hubSessionId === found.hubSessionId,
-        ) ?? activeSession;
         return await sendOptimisticPrompt(found.rawText ?? found.text, {
           ...resolveRetryPromptOptions(found, liveSession),
           replaceOptimisticId: optimisticId,
