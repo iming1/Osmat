@@ -381,6 +381,7 @@ const PARITY_DATASET_KEYS = [
   'glassActive',
   'hasBackdrop',
   'backdropKind',
+  'backdropInk',
   'pureBlack',
   'ultraGlass',
   'glassBlurZero',
