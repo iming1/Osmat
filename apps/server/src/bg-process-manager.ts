@@ -14,8 +14,10 @@ import { CATASTROPHIC_SHELL_RE } from '@osmat/harness';
 import { killProcessTreeSafe } from './process-tree.js';
 import { decodeUtf8Tail } from './utf8-output.js';
 
-const MAX_CONCURRENT_TASKS = 6;
-const MAX_RETAINED_TASKS = 24;
+const MAX_CONCURRENT_TASKS_PER_WORKSPACE = 6;
+const MAX_GLOBAL_CONCURRENT_TASKS = 24;
+const MAX_RETAINED_TASKS_PER_WORKSPACE = 24;
+const MAX_GLOBAL_RETAINED_TASKS = 96;
 const MAX_LOG_BYTES = 256 * 1024;
 const FORBIDDEN_CWD_SEGMENTS = new Set(['.git', '.osmat', '.osmat-data', '.ssh']);
 // Lightweight POSIX group guardian: owns the detached PGID until the inner shell and all
@@ -28,6 +30,8 @@ const POSIX_GROUP_GUARDIAN_SCRIPT = [
 
 export interface BackgroundProcessManagerOptions {
   spawnProcess?: typeof spawn;
+  maxConcurrentPerWorkspace?: number;
+  maxGlobalConcurrent?: number;
 }
 
 interface PosixProcessGroupHandle {
@@ -171,21 +175,56 @@ function toSnapshot(t: ManagedBackgroundTask): BackgroundTaskSnapshot {
   };
 }
 
+function isTaskActive(task: ManagedBackgroundTask): boolean {
+  return task.status === 'running' || Boolean(task.groupHandle?.isActive());
+}
+
+function normalizePositiveLimit(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+}
+
 export class BackgroundProcessManager {
   private readonly tasks = new Map<string, ManagedBackgroundTask>();
   private readonly spawnProcess: typeof spawn;
+  private readonly maxConcurrentPerWorkspace: number;
+  private readonly maxGlobalConcurrent: number;
   private seq = 0;
 
   constructor(options?: BackgroundProcessManagerOptions) {
     this.spawnProcess = options?.spawnProcess ?? spawn;
+    this.maxConcurrentPerWorkspace = normalizePositiveLimit(
+      options?.maxConcurrentPerWorkspace,
+      MAX_CONCURRENT_TASKS_PER_WORKSPACE,
+    );
+    this.maxGlobalConcurrent = normalizePositiveLimit(options?.maxGlobalConcurrent, MAX_GLOBAL_CONCURRENT_TASKS);
   }
 
   private pruneHistory(): void {
-    if (this.tasks.size <= MAX_RETAINED_TASKS) return;
+    const inactiveByWorkspace = new Map<string, string[]>();
+    let inactiveTotal = 0;
     for (const [id, t] of this.tasks) {
-      if (this.tasks.size <= MAX_RETAINED_TASKS) break;
-      if (t.status === 'running' || t.groupHandle?.isActive()) continue;
+      if (isTaskActive(t)) continue;
+      inactiveTotal += 1;
+      let ids = inactiveByWorkspace.get(t.workspaceRoot);
+      if (!ids) {
+        ids = [];
+        inactiveByWorkspace.set(t.workspaceRoot, ids);
+      }
+      ids.push(id);
+    }
+    for (const ids of inactiveByWorkspace.values()) {
+      const excess = ids.length - MAX_RETAINED_TASKS_PER_WORKSPACE;
+      for (let i = 0; i < excess; i += 1) {
+        this.tasks.delete(ids[i]!);
+        inactiveTotal -= 1;
+      }
+    }
+    if (inactiveTotal <= MAX_GLOBAL_RETAINED_TASKS) return;
+    for (const [id, t] of this.tasks) {
+      if (inactiveTotal <= MAX_GLOBAL_RETAINED_TASKS) break;
+      if (isTaskActive(t)) continue;
       this.tasks.delete(id);
+      inactiveTotal -= 1;
     }
   }
 
@@ -200,14 +239,31 @@ export class BackgroundProcessManager {
     if (CATASTROPHIC_SHELL_RE.test(command)) {
       return { ok: false, error: 'Refused catastrophic command in background task runner.' };
     }
-    const activeCount = Array.from(this.tasks.values()).filter((t) => t.status === 'running').length;
-    if (activeCount >= MAX_CONCURRENT_TASKS) {
-      return { ok: false, error: `Maximum ${MAX_CONCURRENT_TASKS} concurrent background processes reached. Stop an existing task first.` };
-    }
     const workspaceRoot = normalizeWorkspaceRoot(params.workspaceRoot);
     if (!workspaceRoot) return { ok: false, error: 'Invalid workspace root.' };
     const cwdCheck = resolveConfinedCwd(workspaceRoot, params.cwd);
     if (!cwdCheck.cwd) return { ok: false, error: cwdCheck.error ?? 'Invalid working directory.' };
+
+    let workspaceActiveCount = 0;
+    let globalActiveCount = 0;
+    for (const task of this.tasks.values()) {
+      if (!isTaskActive(task)) continue;
+      globalActiveCount += 1;
+      if (task.workspaceRoot === workspaceRoot) workspaceActiveCount += 1;
+    }
+    if (workspaceActiveCount >= this.maxConcurrentPerWorkspace) {
+      return {
+        ok: false,
+        error: `Maximum ${this.maxConcurrentPerWorkspace} concurrent background processes reached for this workspace (${workspaceActiveCount} active). Stop an existing task in this workspace first.`,
+      };
+    }
+    if (globalActiveCount >= this.maxGlobalConcurrent) {
+      const otherActiveCount = globalActiveCount - workspaceActiveCount;
+      return {
+        ok: false,
+        error: `Global limit of ${this.maxGlobalConcurrent} concurrent background processes reached (${workspaceActiveCount} active in this workspace, ${otherActiveCount} active in other workspaces). Stop an existing background task first.`,
+      };
+    }
 
     const isWin = process.platform === 'win32';
     const shellBin = isWin ? 'powershell.exe' : '/bin/sh';
@@ -282,6 +338,7 @@ export class BackgroundProcessManager {
         managed.endedAt = managed.endedAt ?? new Date().toISOString();
       }
       managed.groupHandle?.release();
+      this.pruneHistory();
     });
 
     this.tasks.set(taskId, managed);
@@ -362,7 +419,7 @@ export class BackgroundProcessManager {
 
   private async stopRunning(root?: string): Promise<void> {
     const targets = Array.from(this.tasks.values()).filter(
-      (task) => (task.status === 'running' || Boolean(task.groupHandle?.isActive())) && (!root || task.workspaceRoot === root),
+      (task) => isTaskActive(task) && (!root || task.workspaceRoot === root),
     );
     const results = await Promise.all(targets.map((task) => this.stopTask(task.taskId)));
     for (const result of results) if (!result.ok) throw new Error(result.error);
