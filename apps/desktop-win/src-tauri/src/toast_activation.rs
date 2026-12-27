@@ -4,7 +4,9 @@
 use crate::desktop_actions::{
     desktop_notification_click_script, store_pending_notification_target, DesktopNotificationTarget,
 };
-use crate::tray_and_selftest::{open_or_focus_main_window_with_feedback, wake_workbench_and_hub_with_script};
+use crate::tray_and_selftest::{
+    open_or_focus_main_window_with_feedback, wake_workbench_and_hub_with_script,
+};
 use serde::Deserialize;
 use std::env;
 use std::ffi::c_void;

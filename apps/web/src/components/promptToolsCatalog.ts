@@ -3,7 +3,7 @@
  * and tool group classifier for `PromptSkillsMemoryPage.tsx`.
  * Author: Tanner
  */
-import type { CompiledPromptToolDescriptor } from '@osmat/protocol';
+import type { CompiledPromptToolDescriptor, CompiledSystemPrompt } from '@osmat/protocol';
 
 interface BilingualToolCopy {
   readonly zh: string;
@@ -278,4 +278,11 @@ export function classifyToolGroup(name: string, isEn: boolean): string {
     return isEn ? 'Cloud & Transfer' : '云端与互传';
   }
   return isEn ? 'Capabilities & Context' : '能力与上下文';
+}
+
+export function hasLiveAndroidToolCatalog(
+  isAndroidStandalone: boolean,
+  compiledPrompt: CompiledSystemPrompt | null | undefined,
+): boolean {
+  return isAndroidStandalone && Boolean(compiledPrompt?.registeredTools?.length);
 }

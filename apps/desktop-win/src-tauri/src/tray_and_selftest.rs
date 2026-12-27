@@ -161,7 +161,8 @@ pub(crate) fn open_or_focus_main_window_with_feedback(
     activate_focus: bool,
     eval_script: Option<String>,
 ) {
-    let (attempt_seq, result) = open_or_focus_main_window_with_seq(app, activate_focus, eval_script);
+    let (attempt_seq, result) =
+        open_or_focus_main_window_with_seq(app, activate_focus, eval_script);
     window_feedback_coordinator().commit_outcome(
         attempt_seq,
         result.map(|_| ()),

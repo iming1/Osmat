@@ -596,6 +596,7 @@ describe('Secondary panels English render guard (locale="en")', () => {
 
     const androidStore = makeProductStore({
       connectionMode: 'android-standalone',
+      compiledPrompt: null,
       hostCapabilities: { platform: 'android', workspaceRoot: '/data/workspace' } as OsmatProductStore['hostCapabilities'],
     });
     const androidEn = renderInLocale('en', createElement(PromptSkillsMemoryPage, { store: androidStore, initialTab: 'tools' }));

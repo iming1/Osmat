@@ -622,7 +622,9 @@ pub fn run_desktop_host() {
                 server.attach_callbacks(
                     move || {
                         // Show/focus window immediately (<10ms) and ensure hub & runner health off-thread to prevent 2.7s wake stalls.
-                        tray_and_selftest::open_or_focus_main_window_with_feedback(&show_app, true, None);
+                        tray_and_selftest::open_or_focus_main_window_with_feedback(
+                            &show_app, true, None,
+                        );
                         thread::spawn(|| {
                             let _ = ensure_local_hub_online();
                         });
