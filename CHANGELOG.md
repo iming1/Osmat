@@ -300,6 +300,7 @@
 - 修复代码块切换"预览/代码"时未暂停贴底跟随导致预览被流式输出顶出视口，以及消息内异步展开 Mermaid 图表导致阅读行下移的问题：为预览按钮标记 `data-code-preview-toggle` 并纳入点击暂停选择器（保留自动换行按钮的实时跟随），同时在 `useOsmatChatViewportStage` 与滚动持久化中增加消息内子块锚点（`blockIndex`）以在原生与远端时间线补偿块级高度增长。
 - 为 `UnifiedDiffViewer` 新增响应式单栏/双栏（Unified / Split）差异切换与行内引用评论浮层（`diffSplitLayout.ts`、`SplitDiffTable.tsx`、`DiffLineCommentPopover.tsx`、`diff-viewer-split.css`）：桌面宽屏（视口 `>= 768px` 且容器 `>= 640px`）支持双栏并排对比，窄屏自动回退单栏并保留桌面偏好；点击任意变更或上下文行可在行内锚定浮层填写批注并按 `<filePath>:L<lineNumber>` 结构化引用至输入框，统一覆盖 Osmat 原生与 AgentHub 远端全部 5 处差异视图（右侧 Review、工具卡片、活动汇总与检查点弹窗）。
 - 修复 `WorktreeSlotManager.createSlot` 并发创建工作树竞态与建后失败泄漏孤儿目录/分支的问题：抽离 `apps/server/src/worktree-create-helpers.ts`，将工作树创建、端口偏移分配、落库与租约获取按仓库经 `runQueuedPerRepo` 串行化，改为仅在 `git worktree add` 报陈旧/已注册元数据错误时执行 `git worktree prune` 并重试一次，且在后续配置、落库或领租抛错时自动删除已写入槽位记录并最佳努力回滚目录与 `osmat/slot/*` 分支（不掩盖原始错误，保持 `onRegisterSlotWorkspace` 最佳努力语义不变），补充并发与失败注入回归测试。
+- 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 ## [2.11.7] - 2026-12-26
 
