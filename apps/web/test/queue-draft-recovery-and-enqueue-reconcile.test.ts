@@ -189,11 +189,9 @@ const renderDock = (
     onDispatchPayload?: AgentHubComposerDockProps['onDispatchPayload'];
   } = {},
 ) => findComposerProps(runHarness(h, () => DockComp({
-  agentHub: {
-    startingTurn: false, controlPhase: 'controlled', activeItems: [],
-    queue: { ...queue, items },
-    sendSessionCommand: async () => true,
-  } as unknown as AgentHubGlobalStore,
+  startingTurn: false, controlPhase: 'controlled',
+  queue: { ...queue, items },
+  sendSessionCommand: async () => true,
   session,
   sessionScopeKey: buildSessionDraftScopeKey(session, opts.draftScope),
   draftScope: opts.draftScope,
