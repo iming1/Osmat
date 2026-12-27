@@ -426,6 +426,7 @@ export async function handleCollabRoute(
     const isConflict =
       out.code === 'REBASE_CONFLICT' ||
       out.code === 'MAIN_WORKING_TREE_DIRTY' ||
+      out.code === 'MAIN_GIT_OPERATION_IN_PROGRESS' ||
       out.code === 'SLOT_BRANCH_MISMATCH' ||
       out.code === 'SLOT_GIT_OPERATION_IN_PROGRESS';
     sendJson(res, out.ok ? 200 : isConflict ? 409 : 400, out);
