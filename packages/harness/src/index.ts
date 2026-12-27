@@ -12,6 +12,7 @@ export {
   ESTIMATED_TOKENS_PER_IMAGE,
   buildPiSovereignSections,
   buildPiSystemDelta,
+  estimateEntryPayloadTokens,
   estimateEntryTokens,
   projectSessionBranch,
   sessionBranch,
