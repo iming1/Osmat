@@ -30,6 +30,7 @@ import {
   type DraftScopeIdentity,
 } from '../state/useSharedDraft';
 import { migrateScrollPosition, migrateSessionDraft, readSessionDraft } from '../utils/experienceContinuity';
+import { migrateRemoteSessionQuotes, readRemoteSessionQuotes } from '../components/AgentHubComposerDock';
 
 export function createOptimisticCandidateSession(
   runner: RemoteRunnerInfo,
@@ -118,32 +119,58 @@ export function buildResolvedCandidateSession(params: {
   };
 }
 
+export function resolveRemoteHubDraftKey(
+  runnerId: string,
+  hubSessionId: string,
+  draftScope?: DraftScopeIdentity,
+): string {
+  return draftScope ? buildSessionDraftScopeKey({ runnerId, hubSessionId }, draftScope) : `ah:${runnerId}::${hubSessionId}`;
+}
+
 export function migrateRemoteHubIdentityState(params: {
   runnerId: string;
   fromHubSessionId: string;
   toHubSessionId: string;
   draftScope?: DraftScopeIdentity;
   flushDraft?: () => void;
+  migrateQuotes?: (fromScopeKey: string, toScopeKey: string) => void;
   migrateAttachments?: (
     fromTarget: { runnerId: string; hubSessionId: string },
     toTarget: { runnerId: string; hubSessionId: string },
   ) => void;
 }): boolean {
-  const { runnerId, fromHubSessionId, toHubSessionId, draftScope, flushDraft, migrateAttachments } = params;
+  const {
+    runnerId,
+    fromHubSessionId,
+    toHubSessionId,
+    draftScope,
+    flushDraft,
+    migrateQuotes = migrateRemoteSessionQuotes,
+    migrateAttachments,
+  } = params;
   if (!fromHubSessionId || !toHubSessionId || fromHubSessionId === toHubSessionId) return false;
   migrateCachedRemoteSessionEvents(runnerId, fromHubSessionId, toHubSessionId);
   flushDraft?.();
-  const draftKey = (id: string) =>
-    draftScope ? buildSessionDraftScopeKey({ runnerId, hubSessionId: id }, draftScope) : `ah:${runnerId}::${id}`;
-  const fromDraftKey = draftKey(fromHubSessionId);
-  const toDraftKey = draftKey(toHubSessionId);
+  const fromDraftKey = resolveRemoteHubDraftKey(runnerId, fromHubSessionId, draftScope);
+  const toDraftKey = resolveRemoteHubDraftKey(runnerId, toHubSessionId, draftScope);
   const hasTargetDraft = Boolean(readSessionDraft(toDraftKey));
-  migrateSessionDraft(fromDraftKey, toDraftKey);
-  if (!hasTargetDraft) {
+  const hasTargetQuotes = readRemoteSessionQuotes(toDraftKey).length > 0;
+  if (!hasTargetDraft && !hasTargetQuotes) {
+    migrateSessionDraft(fromDraftKey, toDraftKey);
     migrateSharedDraftSyncState(runnerId, fromHubSessionId, toHubSessionId, draftScope);
+    migrateQuotes(fromDraftKey, toDraftKey);
   }
   migrateRemoteSessionPreference(runnerId, fromHubSessionId, toHubSessionId, draftScope);
-  migrateScrollPosition(`ah:${runnerId}::${fromHubSessionId}`, `ah:${runnerId}::${toHubSessionId}`);
+  const fromAnchorToken = `::${fromHubSessionId}::`;
+  const toAnchorToken = `::${toHubSessionId}::`;
+  migrateScrollPosition(
+    `ah:${runnerId}::${fromHubSessionId}`,
+    `ah:${runnerId}::${toHubSessionId}`,
+    (anchor) =>
+      typeof anchor.id === 'string' && anchor.id.includes(fromAnchorToken)
+        ? { ...anchor, id: anchor.id.replace(fromAnchorToken, () => toAnchorToken) }
+        : anchor,
+  );
   migrateAttachments?.(
     { runnerId, hubSessionId: fromHubSessionId },
     { runnerId, hubSessionId: toHubSessionId },

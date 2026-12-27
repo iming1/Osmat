@@ -357,21 +357,27 @@ export async function flushArchiveChanges(): Promise<ArchiveFlushStatus> {
   return 'synced';
 }
 
-function importLegacyKeysFrom(sourceKey: string, runners: readonly { id: string }[]): void {
+function importLegacyKeysFrom(
+  sourceKey: string,
+  runners: readonly { id: string }[],
+  enqueue: boolean,
+): void {
   if (!sourceKey || sourceKey === storageKey) return;
   const legacy = readLocalJson<string[]>(sourceKey, []);
   if (!Array.isArray(legacy) || !legacy.length) return;
-  const imported = legacy.filter(
+  const matched = legacy.filter(
     (key) => typeof key === 'string' && runners.some((r) => key.startsWith('h:' + r.id + ':') || key.startsWith('p:' + r.id + ':')),
   );
-  if (!imported.length) return;
-  const importedSet = new Set(imported);
-  const changes = readPendingMap();
-  for (const key of imported) {
-    if (!changes[key]) changes[key] = { archived: true, seq: allocateSeq(changes) };
+  if (!matched.length) return;
+  const matchedSet = new Set(matched);
+  if (enqueue) {
+    const changes = readPendingMap();
+    for (const key of matched) {
+      if (!changes[key]) changes[key] = { archived: true, seq: allocateSeq(changes) };
+    }
+    writeLocalJson(pendingKey(), changes);
   }
-  writeLocalJson(pendingKey(), changes);
-  writeLocalJson(sourceKey, legacy.filter((key) => !importedSet.has(key)));
+  writeLocalJson(sourceKey, legacy.filter((key) => !matchedSet.has(key)));
 }
 
 export function syncRemoteArchives(
@@ -435,10 +441,16 @@ export function syncRemoteArchives(
     refreshCapabilitySnapshot(true);
     return Promise.resolve('unsupported');
   }
-  // Import only legacy marks belonging to a runner in this account.
-  importLegacyKeysFrom(LEGACY_KEY, runners);
-  if (nextOrigin || nextAccount) {
-    importLegacyKeysFrom(LEGACY_KEY + '.' + legacyScopedKey(nextOrigin, nextAccount), runners);
+  // Import legacy marks only for an uninitialized server scope (effective revision === 0);
+  // once authoritative state exists (revision > 0, including an already-accepted higher revision
+  // on the same gateway and scope), prune superseded legacy keys without re-queueing.
+  const effectiveRevision = shared ? Math.max(shared.revision, snapshot.revision) : snapshot.revision;
+  if (effectiveRevision >= 0) {
+    const enqueueLegacy = effectiveRevision === 0;
+    importLegacyKeysFrom(LEGACY_KEY, runners, enqueueLegacy);
+    if (nextOrigin || nextAccount) {
+      importLegacyKeysFrom(LEGACY_KEY + '.' + legacyScopedKey(nextOrigin, nextAccount), runners, enqueueLegacy);
+    }
   }
   const initial = !shared;
   applyShared(snapshot);

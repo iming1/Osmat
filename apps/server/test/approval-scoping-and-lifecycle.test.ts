@@ -247,4 +247,86 @@ describe('Native approval scoping, terminal cleanup, and strict 400/409 semantic
     const orphanJson = (await orphanRes.json()) as { error: string };
     expect(orphanJson.error).toBe('approval_no_active_waiter');
   });
+
+  it('rejects orphaned run-bound StrongBox_EC_P256 approvals across restart with HTTP 409 and keeps them unsigned', async () => {
+    const dir = makeTmp();
+    const wsDir = join(dir, 'ws');
+    const dataDir = join(dir, 'data');
+    mkdirSync(wsDir, { recursive: true });
+
+    const srv1 = createOsmatServer({ dataDir, workspaceDir: wsDir, skipAdbProbe: true });
+    activeServers.push(srv1);
+    const { createDetachedRunEventSink } = await import('../src/product-run-stream.js');
+
+    const ctrl = srv1.productStore.registerRun('run_cashier_orphan', 'sess_cashier_orphan');
+    const fakeRes = { writableEnded: false, write: () => true, end: () => {}, on: () => {}, off: () => {} } as unknown as import('node:http').ServerResponse;
+    const sink = createDetachedRunEventSink({
+      runId: 'run_cashier_orphan',
+      runCtrl: ctrl,
+      sessionId: 'sess_cashier_orphan',
+      res: fakeRes,
+      store: srv1.store,
+      options: { productStore: srv1.productStore, workspaceDir: wsDir },
+    });
+    const waiter = sink.createApprovalWaiter(() => 1, ctrl.abortController.signal);
+    const pendingPromise = waiter({
+      toolCallId: 'tc_cashier_1',
+      toolName: 'mobile_tap',
+      input: { x: 100, y: 200 },
+      code: 'CASHIER_HARD_FENCE',
+      reason: 'Confirm payment handoff',
+      risk: 'critical',
+    });
+    await Promise.resolve();
+    const approvalId = srv1.productStore.getActiveRun('run_cashier_orphan')!.pendingApproval!.approvalId;
+    expect(srv1.store.getApproval(approvalId)?.signer).toBe('StrongBox_EC_P256');
+    expect(srv1.store.getApproval(approvalId)?.status).toBe('pending');
+
+    // Flush state.json while the waiter is still pending to simulate a crash/restart
+    await srv1.store.flush();
+    sink.cleanup();
+    // Clean up srv1 without overwriting the flushed pending record by removing srv1 from activeServers after shutdown
+    srv1.productStore.finishRun('run_cashier_orphan', ctrl);
+    await pendingPromise;
+    await srv1.shutdown();
+    activeServers.pop();
+
+    // Restore the pending waiter-backed record into a fresh server instance (simulating restart with persisted pending approval)
+    const srv2 = createOsmatServer({ dataDir, workspaceDir: wsDir, skipAdbProbe: true });
+    activeServers.push(srv2);
+    const { url } = await srv2.start(0, '127.0.0.1');
+    const persisted = srv2.store.getApproval(approvalId);
+    expect(persisted).toBeDefined();
+    srv2.store.upsertApproval({ ...persisted!, status: 'pending', signatureHex: undefined });
+
+    const orphanRes = await fetch(`${url}/v1/approvals/${encodeURIComponent(approvalId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approved: true }),
+    });
+    expect(orphanRes.status).toBe(409);
+    const orphanJson = (await orphanRes.json()) as { ok: boolean; error: string };
+    expect(orphanJson).toMatchObject({ ok: false, error: 'approval_no_active_waiter' });
+    expect(srv2.store.getApproval(approvalId)?.status).toBe('pending');
+    expect(srv2.store.getApproval(approvalId)?.signatureHex).toBeUndefined();
+
+    // Scoped POST for an orphaned StrongBox_EC_P256 record without requiresWaiter also returns 409
+    const scopedOrphan = createHardwareApprovalRequest({
+      runId: 'run_scoped_gone',
+      action: 'mobile_tap',
+      detail: 'CASHIER_HARD_FENCE: confirm',
+      risk: 'critical',
+      signer: 'StrongBox_EC_P256',
+      nonce: 'scoped-orphan:1',
+    });
+    srv2.store.upsertApproval(scopedOrphan);
+    const scopedRes = await fetch(`${url}/v1/approvals/${encodeURIComponent(scopedOrphan.approvalId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approved: true, runId: 'run_scoped_gone', sessionId: 'sess_scoped_gone' }),
+    });
+    expect(scopedRes.status).toBe(409);
+    expect(((await scopedRes.json()) as { error: string }).error).toBe('approval_no_active_waiter');
+    expect(srv2.store.getApproval(scopedOrphan.approvalId)?.status).toBe('pending');
+  });
 });
