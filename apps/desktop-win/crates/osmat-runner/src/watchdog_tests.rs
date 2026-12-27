@@ -166,14 +166,38 @@ fn external_runner_stop_rejection_preserves_watchdog_and_stop_flags() {
 
     assert!(!try_disarm_watchdog_for_stop(
         "external_running",
+        false,
         &stop_requested,
         &watchdog_armed
     ));
     assert!(!stop_requested.load(Ordering::SeqCst));
     assert!(watchdog_armed.load(Ordering::SeqCst));
 
+    // Unresponsive external runner (state == "stopped", host_not_running && !managed_by_osmat)
+    assert!(!try_disarm_watchdog_for_stop(
+        "stopped",
+        true,
+        &stop_requested,
+        &watchdog_armed
+    ));
+    assert!(!stop_requested.load(Ordering::SeqCst));
+    assert!(watchdog_armed.load(Ordering::SeqCst));
+
+    // Idle or managed unresponsive runner (external_host_not_running == false) can still be stopped
+    assert!(try_disarm_watchdog_for_stop(
+        "stopped",
+        false,
+        &stop_requested,
+        &watchdog_armed
+    ));
+    assert!(stop_requested.load(Ordering::SeqCst));
+    assert!(!watchdog_armed.load(Ordering::SeqCst));
+
+    stop_requested.store(false, Ordering::SeqCst);
+    watchdog_armed.store(true, Ordering::SeqCst);
     assert!(try_disarm_watchdog_for_stop(
         "managed_running",
+        false,
         &stop_requested,
         &watchdog_armed
     ));

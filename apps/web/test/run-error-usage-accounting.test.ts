@@ -202,6 +202,17 @@ describe('run_error usage normalization and recording', () => {
     expect(getSessionRunUsage(sidFail)).toEqual({
       totalUsage: { inputTokens: 3200, outputTokens: 400, cacheReadTokens: 1000, cacheWriteTokens: 0, reported: true },
       lastTurnUsage: { inputTokens: 1700, outputTokens: 210, cacheReadTokens: 800, cacheWriteTokens: 0, reported: true },
+      lastRunCostUsd: null,
+      sessionUsage: {
+        inputTokens: 3200,
+        outputTokens: 400,
+        cacheReadTokens: 1000,
+        cacheWriteTokens: 0,
+        runCount: 1,
+        pricedRunCount: 0,
+        hasUnpricedRuns: true,
+        totalCostUsd: null,
+      },
     });
 
     const sidAbort = 'sess-proc-abort-usage';
@@ -218,6 +229,17 @@ describe('run_error usage normalization and recording', () => {
     expect(getSessionRunUsage(sidAbort)).toEqual({
       totalUsage: { inputTokens: 900, outputTokens: 60, cacheReadTokens: 0, cacheWriteTokens: 0, reported: true },
       lastTurnUsage: undefined,
+      lastRunCostUsd: null,
+      sessionUsage: {
+        inputTokens: 900,
+        outputTokens: 60,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        runCount: 1,
+        pricedRunCount: 0,
+        hasUnpricedRuns: true,
+        totalCostUsd: null,
+      },
     });
 
     const sidPreTurn = 'sess-proc-pre-turn-error';

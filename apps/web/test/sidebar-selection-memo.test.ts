@@ -14,6 +14,7 @@ import {
   LOCAL_DEVICE,
   partitionConversationsByTab,
   pickVisibleBatchItems,
+  resolveBatchSelection,
 } from '../src/lib/conversationList';
 import { createRunnerHelloTracker } from '../src/state/agentHubHelloTracker';
 import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
@@ -430,6 +431,77 @@ describe('Sidebar tab-scoped agent counts, visible batch actions & promotion-sta
     const selected = new Set([conversationSelectionKey(cand), conversationSelectionKey(noProvider)]);
     const picked = pickVisibleBatchItems([promoted, noProvider], selected);
     expect(picked.map((it) => it.key)).toEqual([promoted.key, noProvider.key]);
+  });
+
+  it('resolveBatchSelection keeps checked rows promoted past index 23, excludes removed items, and tracks allVisibleSelected', () => {
+    const makeLocal = (idx: number) => ({
+      kind: 'local' as const,
+      key: `local:loc-${idx}`,
+      runnerId: 'local:',
+      runnerLabel: 'This device',
+      title: `Local ${idx}`,
+      agent: 'osmat',
+      normalizedAgent: 'osmat',
+      workspacePath: '/repo',
+      workspaceLeaf: 'repo',
+      lastActivityAtMs: 10_000 - idx,
+      status: { dotClass: 'idle' as const, badgeKind: 'none' as const, badgeLabel: '' },
+      pendingCount: 0,
+      canOpen: true,
+      session: {
+        sessionId: `loc-${idx}`,
+        title: `Local ${idx}`,
+        workspacePath: '/repo',
+        workspaceLabel: 'repo',
+        createdAt: '2026-12-23T00:00:00.000Z',
+        updatedAt: '2026-12-23T00:00:00.000Z',
+        pinned: false,
+        archived: false,
+        messageCount: 1,
+        entries: [],
+      },
+    });
+
+    const pool = Array.from({ length: 25 }, (_, i) => (i === 23 ? makeLocal(23) : makeRemoteItem(i, 'codex')));
+    const selectedKeys = new Set([
+      conversationSelectionKey(pool[0]!),
+      conversationSelectionKey(pool[23]!),
+    ]);
+
+    // Promoting an idle remote session to running inserts it at index 0, pushing checked local row 23 to index 24.
+    const promotedRunning = {
+      ...makeRemoteItem(99, 'codex'),
+      executionState: 'running' as const,
+      status: { dotClass: 'running' as const, badgeKind: 'running' as const, badgeLabel: 'Running' },
+    };
+    const shiftedPool = [promotedRunning, ...pool];
+    const visible24 = shiftedPool.slice(0, 24);
+
+    const summary = resolveBatchSelection(shiftedPool, visible24, selectedKeys);
+    expect(summary.selectedItems.map((it) => it.key)).toEqual([pool[0]!.key, pool[23]!.key]);
+    expect(summary.selectedCount).toBe(2);
+    expect(summary.localSelectedCount).toBe(1);
+    expect(summary.remoteSelectedCount).toBe(1);
+    expect(summary.allVisibleSelected).toBe(false);
+
+    // Selecting all visible rows while keeping off-page row 24 checked sets allVisibleSelected = true.
+    const allVisiblePlusOffPage = new Set([
+      ...selectedKeys,
+      ...visible24.map((it) => conversationSelectionKey(it)),
+    ]);
+    const fullSummary = resolveBatchSelection(shiftedPool, visible24, allVisiblePlusOffPage);
+    expect(fullSummary.allVisibleSelected).toBe(true);
+    expect(fullSummary.selectedCount).toBe(25);
+    expect(fullSummary.localSelectedCount).toBe(1);
+    expect(fullSummary.remoteSelectedCount).toBe(24);
+
+    // If a checked session leaves model.items before the modal opens, it is excluded from counts and targets.
+    const afterRemoval = shiftedPool.filter((it) => it.key !== pool[23]!.key);
+    const removedSummary = resolveBatchSelection(afterRemoval, afterRemoval.slice(0, 24), selectedKeys);
+    expect(removedSummary.selectedItems.map((it) => it.key)).toEqual([pool[0]!.key]);
+    expect(removedSummary.selectedCount).toBe(1);
+    expect(removedSummary.localSelectedCount).toBe(0);
+    expect(removedSummary.remoteSelectedCount).toBe(1);
   });
 });
 

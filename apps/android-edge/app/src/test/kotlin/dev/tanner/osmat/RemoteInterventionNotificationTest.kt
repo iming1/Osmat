@@ -258,13 +258,13 @@ class RemoteInterventionNotificationTest {
         assertTrue(retracted.isEmpty())
 
         monitor.update(approvalTask.copy(start = false, state = "waiting", approval = WorkApproval("ap-2")), fromSnapshot = true)
-        assertEquals(listOf(AgentHubFcmPayloadHandler.approvalNotificationId("ap-1")), retracted)
+        assertEquals(listOf(AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", approvalTask.key, "turn-1")), retracted)
 
         monitor.update(approvalTask.copy(start = false, state = "running", approval = null), fromSnapshot = true)
         assertEquals(
             listOf(
-                AgentHubFcmPayloadHandler.approvalNotificationId("ap-1"),
-                AgentHubFcmPayloadHandler.approvalNotificationId("ap-2"),
+                AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", approvalTask.key, "turn-1"),
+                AgentHubFcmPayloadHandler.approvalNotificationId("ap-2", approvalTask.key, "turn-1"),
             ),
             retracted,
         )
@@ -287,13 +287,14 @@ class RemoteInterventionNotificationTest {
 
         // 3. resetForAccountSwitch retracts remaining watched approval & question cards
         retracted.clear()
+        val resetA = RemoteWork("pc-1", "hub-x", "turn-3", 3_000L, state = "waiting", start = true, approval = WorkApproval("ap-3"))
         val resetQ = RemoteWork("pc-2", "hub-y", "turn-4", 4_000L, state = "waiting_input", start = true, questionId = "q-3")
-        monitor.update(RemoteWork("pc-1", "hub-x", "turn-3", 3_000L, state = "waiting", start = true, approval = WorkApproval("ap-3")))
+        monitor.update(resetA)
         monitor.update(resetQ)
         monitor.resetForAccountSwitch()
         assertEquals(
             listOf(
-                AgentHubFcmPayloadHandler.approvalNotificationId("ap-3"),
+                AgentHubFcmPayloadHandler.approvalNotificationId("ap-3", resetA.key, "turn-3"),
                 AgentHubFcmPayloadHandler.questionNotificationId("q-3", resetQ.key, "turn-4"),
             ),
             retracted,

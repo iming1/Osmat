@@ -202,6 +202,29 @@ internal object PcSessionContextSupport {
         }
     }
 
+    fun sanitizeStoredToolResultForAccount(
+        msg: SecureConfigStore.StoredSessionMessage,
+        activeAccount: AgentHubAccountScope?,
+        toolCallNames: Map<String, String> = emptyMap(),
+    ): SanitizedToolResult {
+        if (!SessionStoreSupport.isToolRole(msg.role) || activeAccount == null) {
+            return SanitizedToolResult(msg.content, msg.isError, redacted = false)
+        }
+        val resolvedName = resolveStoredToolName(msg, toolCallNames)
+        if (isContextCheckpointToolName(resolvedName)) {
+            return sanitizeContextCheckpointContentForAccount(msg.content, msg.isError, activeAccount)
+        }
+        if (isToolMessageVisibleForAccount(msg, activeAccount, toolCallNames)) {
+            return SanitizedToolResult(msg.content, msg.isError, redacted = false)
+        }
+        return SanitizedToolResult(
+            content = redactedCrossAccountToolContent(resolvedName),
+            isError = true,
+            redacted = true,
+            fullyRedacted = true,
+        )
+    }
+
     fun visibleToolContentForAccount(
         msg: SecureConfigStore.StoredSessionMessage,
         activeAccount: AgentHubAccountScope?,
@@ -303,8 +326,10 @@ internal object PcSessionContextSupport {
     private fun parsePcControlObject(
         msg: SecureConfigStore.StoredSessionMessage,
         activeAccount: AgentHubAccountScope? = null,
+        toolCallNames: Map<String, String> = emptyMap(),
     ): JsonObject? {
-        if (!SessionStoreSupport.isToolRole(msg.role) || msg.toolName != "pc_control") return null
+        if (!SessionStoreSupport.isToolRole(msg.role)) return null
+        if (!resolveStoredToolName(msg, toolCallNames).equals("pc_control", ignoreCase = true)) return null
         val obj = runCatching { json.parseToJsonElement(msg.content) as? JsonObject }.getOrNull() ?: return null
         if (activeAccount != null && !pcSessionMatchesAccount(obj, activeAccount)) return null
         val runner = obj["runnerId"].strOrNull()?.trim().orEmpty()
@@ -319,11 +344,14 @@ internal object PcSessionContextSupport {
         fromIndex: Int,
         toIndex: Int,
         activeAccount: AgentHubAccountScope? = null,
+        toolCallNames: Map<String, String>? = null,
     ): Boolean {
         val safeFrom = fromIndex.coerceAtLeast(0)
         val safeTo = toIndex.coerceAtMost(messages.size)
+        if (safeFrom >= safeTo) return false
+        val resolvedToolCallNames = toolCallNames ?: buildToolCallNameIndex(messages)
         for (i in safeFrom until safeTo) {
-            if (parsePcControlObject(messages[i], activeAccount) != null) return true
+            if (parsePcControlObject(messages[i], activeAccount, resolvedToolCallNames) != null) return true
         }
         return false
     }
@@ -333,6 +361,7 @@ internal object PcSessionContextSupport {
         messages: List<SecureConfigStore.StoredSessionMessage>,
         cap: Int = MAX_RETAINED_PC_SESSIONS,
         activeAccount: AgentHubAccountScope? = null,
+        toolCallNames: Map<String, String>? = null,
     ): MergeResult {
         val sessionMap = LinkedHashMap<Pair<String, String>, PcSessionMergeState>()
         for (saved in filterPcSessionsForAccount(seed, activeAccount)) {
@@ -356,9 +385,10 @@ internal object PcSessionContextSupport {
             )
         }
 
+        val resolvedToolCallNames = toolCallNames ?: buildToolCallNameIndex(messages)
         var sawPcControl = false
         for (entry in messages) {
-            val page = parsePcControlObject(entry, activeAccount) ?: continue
+            val page = parsePcControlObject(entry, activeAccount, resolvedToolCallNames) ?: continue
             val runner = page["runnerId"].strOrNull()?.trim().orEmpty()
             val hub = page["hubSessionId"].strOrNull()?.trim().orEmpty()
             val rawCursor = page["cursor"].nonNegativeLongOrNull() ?: continue
@@ -469,7 +499,13 @@ internal object PcSessionContextSupport {
     ): SecureConfigStore.StoredSessionMessage {
         val prevCtx = existingAnchor?.checkpointContext
         val dropped = messages.subList(droppedFrom.coerceAtLeast(0), droppedTo.coerceAtMost(messages.size))
-        val merged = mergePcSessions(prevCtx?.pcSessions.orEmpty(), dropped, activeAccount = activeAccount)
+        val toolCallNames = buildToolCallNameIndex(messages)
+        val merged = mergePcSessions(
+            prevCtx?.pcSessions.orEmpty(),
+            dropped,
+            activeAccount = activeAccount,
+            toolCallNames = toolCallNames,
+        )
         val initialRequest = prevCtx?.initialRequest?.takeIf { it.isNotEmpty() }
             ?: messages.firstOrNull { it.role == "user" }?.content?.take(220).orEmpty()
         val tools = (prevCtx?.tools.orEmpty() + "pc_control").distinct()

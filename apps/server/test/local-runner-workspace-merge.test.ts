@@ -12,6 +12,7 @@ import {
   normalizePathSlashes,
   resolvePreferredWorkspacePath,
   runnerWorkspaceId,
+  sanitizeCloudWorkspaceLabels,
 } from '../src/local-runner-merge.js';
 
 describe('local-direct complete discovery & workspace merge', () => {
@@ -285,5 +286,236 @@ describe('local-direct complete discovery & workspace merge', () => {
     );
     expect(merged.workspaces).toEqual([wsId]);
     expect(merged.workspaceLabels).toEqual({ [wsId]: plain });
+  });
+
+  it('sanitizes orphan cloud workspace_labels so hello and follow-up sessions keep fresh local workspace IDs', async () => {
+    const orphanWs = 'ws-orphan-0000000000000000';
+    const freshPath = '/work/fresh';
+    const freshWs = runnerWorkspaceId(freshPath);
+
+    expect(sanitizeCloudWorkspaceLabels([], { [orphanWs]: freshPath })).toBeNull();
+    expect(sanitizeCloudWorkspaceLabels(['  ws-keep-1111111111111111  '], {
+      ' ws-keep-1111111111111111 ': '/work/keep',
+      [orphanWs]: freshPath,
+    })).toEqual({ 'ws-keep-1111111111111111': '/work/keep' });
+
+    const client = new LocalOsmatRunnerDirectClient({
+      runnerSidecar: {
+        getStatus: async () => ({ running: true, port: 4200, deviceId: 'dev_1', deviceName: 'Local PC', hostGeneration: 'gen-1' }),
+        getCandidateLocalWebTokens: () => [],
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['runnerSidecar'],
+      productStore: {
+        getSettings: () => ({ defaultModelId: '' }),
+        listSessionSummaries: () => [],
+        getActiveRun: () => undefined,
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['productStore'],
+      fetchImpl: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/api/status') {
+          return Response.json({ result: { host_generation: 'gen-1', workspaces: [freshPath] } });
+        }
+        if (path === '/api/snapshot') {
+          return Response.json({
+            result: {
+              cursor: 1,
+              sessions: [{
+                hub_session_id: 'hub-fresh-1',
+                provider: 'codex',
+                provider_session_id: 'codex-fresh-1',
+                workspace_path: freshPath,
+                execution_state: 'idle',
+                control_connected: false,
+              }],
+            },
+          });
+        }
+        if (path === '/api/discover') {
+          return Response.json({
+            result: {
+              candidates: [{
+                provider: 'codex',
+                provider_session_id: 'cand-fresh-1',
+                workspace_path: freshPath,
+                title: 'Fresh Candidate',
+                last_activity_at_ms: 2000,
+              }],
+              has_more: false,
+              truncated: false,
+              available_agents: [],
+            },
+          });
+        }
+        return Response.json({});
+      },
+    });
+
+    const helloRes = await client.enrichRemoteRunnerHelloResponse('dev_1', 200, {
+      ok: true,
+      hello: {
+        workspaces: [],
+        workspace_labels: { [orphanWs]: freshPath },
+        discovery: { candidates: [] },
+      },
+    }, []);
+    const helloObj = helloRes.body.hello as Record<string, unknown>;
+    const candidates = (helloObj.discovery as Record<string, unknown>).candidates as Array<Record<string, unknown>>;
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.workspace_path).toBe(freshWs);
+
+    // Follow-up /sessions call must not be poisoned by the earlier orphan label
+    const sessionsRes = await client.enrichRemoteSessionsResponse(200, {
+      ok: true,
+      runners: [{ runner_id: 'dev_1', online: true, hello: { workspaces: [], workspace_labels: {} } }],
+      sessions: [],
+    }, 'catalog');
+    const sessions = sessionsRes.body.sessions as Array<Record<string, unknown>>;
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.workspace_path).toBe(freshWs);
+    expect((sessions[0]?.binding as Record<string, unknown>)?.workspace_path).toBe(freshWs);
+  });
+
+  it('ignores orphan cloud workspace_labels in sessions response and preserves active cloud mappings alongside fresh local ones', async () => {
+    const activeCloudWs = 'ws-active-1111111111111111';
+    const orphanCloudWs = 'ws-orphan-0000000000000000';
+    const activePath = '/work/existing';
+    const freshPath = '/work/fresh';
+    const freshLocalWs = runnerWorkspaceId(freshPath);
+
+    const client = new LocalOsmatRunnerDirectClient({
+      runnerSidecar: {
+        getStatus: async () => ({ running: true, port: 4200, deviceId: 'dev_1', deviceName: 'Local PC', hostGeneration: 'gen-1' }),
+        getCandidateLocalWebTokens: () => [],
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['runnerSidecar'],
+      productStore: {
+        getSettings: () => ({ defaultModelId: '' }),
+        listSessionSummaries: () => [],
+        getActiveRun: () => undefined,
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['productStore'],
+      fetchImpl: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/api/status') {
+          return Response.json({ result: { host_generation: 'gen-1', workspaces: [activePath, freshPath] } });
+        }
+        if (path === '/api/snapshot') {
+          return Response.json({
+            result: {
+              cursor: 2,
+              sessions: [
+                {
+                  hub_session_id: 'hub-existing',
+                  provider: 'codex',
+                  provider_session_id: 'codex-existing',
+                  workspace_path: activePath,
+                  execution_state: 'idle',
+                  control_connected: false,
+                },
+                {
+                  hub_session_id: 'hub-fresh',
+                  provider: 'codex',
+                  provider_session_id: 'codex-fresh',
+                  workspace_path: freshPath,
+                  execution_state: 'idle',
+                  control_connected: false,
+                },
+              ],
+            },
+          });
+        }
+        if (path === '/api/discover') {
+          return Response.json({ result: { candidates: [], available_agents: [] } });
+        }
+        return Response.json({});
+      },
+    });
+
+    const sessionsRes = await client.enrichRemoteSessionsResponse(200, {
+      ok: true,
+      runners: [{
+        runner_id: 'dev_1',
+        online: true,
+        hello: {
+          workspaces: [activeCloudWs],
+          workspace_labels: {
+            [activeCloudWs]: activePath,
+            [orphanCloudWs]: freshPath,
+          },
+        },
+      }],
+      sessions: [],
+    }, 'catalog');
+    const sessions = sessionsRes.body.sessions as Array<Record<string, unknown>>;
+    expect(sessions.find((s) => s.hub_session_id === 'hub-existing')?.workspace_path).toBe(activeCloudWs);
+    expect(sessions.find((s) => s.hub_session_id === 'hub-fresh')?.workspace_path).toBe(freshLocalWs);
+  });
+
+  it('prunes revoked cloud workspace IDs on authoritative updates while preserving cached IDs across Cloud 404 failover', async () => {
+    const cloudWs = 'ws-cloud-1111111111111111';
+    const workPath = '/work/shared';
+    const localWs = runnerWorkspaceId(workPath);
+
+    const client = new LocalOsmatRunnerDirectClient({
+      runnerSidecar: {
+        getStatus: async () => ({ running: true, port: 4200, deviceId: 'dev_1', deviceName: 'Local PC', hostGeneration: 'gen-1' }),
+        getCandidateLocalWebTokens: () => [],
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['runnerSidecar'],
+      productStore: {
+        getSettings: () => ({ defaultModelId: '' }),
+        listSessionSummaries: () => [],
+        getActiveRun: () => undefined,
+      } as unknown as ConstructorParameters<typeof LocalOsmatRunnerDirectClient>[0]['productStore'],
+      fetchImpl: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/api/status') {
+          return Response.json({ result: { host_generation: 'gen-1', workspaces: [workPath] } });
+        }
+        if (path === '/api/snapshot') {
+          return Response.json({
+            result: {
+              cursor: 3,
+              sessions: [{
+                hub_session_id: 'hub-shared',
+                provider: 'codex',
+                provider_session_id: 'codex-shared',
+                workspace_path: workPath,
+                execution_state: 'idle',
+                control_connected: false,
+              }],
+            },
+          });
+        }
+        if (path === '/api/discover') {
+          return Response.json({ result: { candidates: [], available_agents: [] } });
+        }
+        return Response.json({});
+      },
+    });
+
+    // 1. Prime cache with an active Cloud workspace mapping
+    const primed = await client.enrichRemoteSessionsResponse(200, {
+      ok: true,
+      runners: [{
+        runner_id: 'dev_1',
+        online: true,
+        hello: { workspaces: [cloudWs], workspace_labels: { [cloudWs]: workPath } },
+      }],
+      sessions: [],
+    }, 'catalog');
+    expect((primed.body.sessions as Array<Record<string, unknown>>)[0]?.workspace_path).toBe(cloudWs);
+
+    // 2. Cloud 404 failover must preserve the cached Cloud workspace ID
+    const failover = await client.enrichRemoteSessionsResponse(404, { ok: false, error: 'not_found' }, 'live');
+    expect((failover.body.sessions as Array<Record<string, unknown>>)[0]?.workspace_path).toBe(cloudWs);
+
+    // 3. Authoritative Cloud update revoking the workspace must prune the cached ID
+    const revoked = await client.enrichRemoteSessionsResponse(200, {
+      ok: true,
+      runners: [{
+        runner_id: 'dev_1',
+        online: true,
+        hello: { workspaces: [], workspace_labels: { [cloudWs]: workPath } },
+      }],
+      sessions: [],
+    }, 'catalog');
+    expect((revoked.body.sessions as Array<Record<string, unknown>>)[0]?.workspace_path).toBe(localWs);
   });
 });

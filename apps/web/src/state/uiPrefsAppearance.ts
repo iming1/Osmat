@@ -9,7 +9,7 @@ import {
   applyAccentTokensToStyle,
   type AccentPaletteTokens,
 } from '../utils/accentTokens';
-import type { BackgroundMode, OsmatUiPreferences, TextScaleStop } from './uiPreferences';
+import type { BackgroundMode, OsmatUiPreferences, SurfaceMaterialStyle, TextScaleStop } from './uiPreferences';
 
 export { ACCENT_PALETTES, type AccentPaletteTokens };
 
@@ -136,6 +136,22 @@ export function computeEffectiveGlassBlurPx(
   return Math.round(baseBlur * alphaFactor * veilFactor);
 }
 
+export function isLightUltraGlassActive(
+  isDark: boolean,
+  surfaceStyle: SurfaceMaterialStyle,
+  bg: Pick<OsmatUiPreferences['background'], 'mode' | 'glassAlpha' | 'veilPct'>,
+): boolean {
+  const clampedAlpha = Math.min(1, Math.max(0, bg.glassAlpha));
+  const clampedVeil = Math.min(0.75, Math.max(0, (bg.veilPct ?? 14) / 100));
+  return (
+    !isDark &&
+    surfaceStyle !== 'solid' &&
+    bg.mode === 'default' &&
+    clampedAlpha < 0.36 &&
+    clampedVeil < 0.35
+  );
+}
+
 export function applyUiPrefsToDom(prefs: OsmatUiPreferences): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -158,12 +174,7 @@ export function applyUiPrefsToDom(prefs: OsmatUiPreferences): void {
   const clampedAlpha = Math.min(1, Math.max(0, prefs.background.glassAlpha));
   const effectiveBlur = prefs.surfaceStyle === 'solid' ? 0 : computeEffectiveGlassBlurPx(prefs.background);
   const clampedVeil = Math.min(0.75, Math.max(0, (prefs.background.veilPct ?? 14) / 100));
-  const isUltraGlass =
-    !isDark &&
-    prefs.surfaceStyle !== 'solid' &&
-    prefs.background.mode === 'default' &&
-    clampedAlpha < 0.36 &&
-    clampedVeil < 0.35;
+  const isUltraGlass = isLightUltraGlassActive(isDark, prefs.surfaceStyle, prefs.background);
   const { accentId, palette: pal } = applyAccentTokensToStyle(
     root.style,
     isDark ? 'dark' : 'light',

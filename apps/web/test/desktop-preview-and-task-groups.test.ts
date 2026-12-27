@@ -57,9 +57,10 @@ vi.mock('react', async (importOriginal) => {
 import { SidebarAgentHubPanel } from '../src/components/SidebarAgentHubPanel';
 import { SidebarClusterRow } from '../src/components/SidebarSessionRow';
 import { SidebarVirtualList } from '../src/components/SidebarVirtualList';
-import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteFold';
+import type { RemoteDiscoveryCandidate, RemoteRunnerInfo, RemoteSessionInfo, RemoteSubagentInfo } from '../src/lib/agenthubRemoteFold';
 import { buildAgentHubSidebarModel, enrichSessionsWithRunners, isRemoteSessionRunning } from '../src/lib/agenthubSessionTree';
 import { subagentLabels } from '../src/lib/agenthubSubagentHelpers';
+import { resolveRemoteSubagentFamily } from '../src/lib/agenthubSubagentTree';
 import { resolveCodexControlView } from '../src/lib/codexControlView';
 import { filterConversations, groupClusterTasks, type ClusterGroup } from '../src/lib/conversationList';
 import { resolveDesktopPreviews } from '../src/state/desktopPreviewActivity';
@@ -88,7 +89,7 @@ describe('desktop previews without a turn ID', () => {
     const runners = [{ ...runner, candidates: [candidate, recent, { ...candidate, providerSessionId: 'unbound' }] }];
     const sessions = enrichSessionsWithRunners([binding, { ...binding, hubSessionId: 'other', providerSessionId: 'live' }], runners);
     const view = resolveDesktopPreviews(runners, sessions, now);
-    expect(view.nextExpiry).toBe(now + 29 * minute);
+    expect(view.nextExpiry).toBe(now + 30 * minute);
     expect(view.sessions.map(isRemoteSessionRunning)).toEqual([false, true]);
     expect(view.sessions[0]).toMatchObject({ executionState: 'unknown', desktopActive: false });
     expect(view.runners[0]!.candidates[0]!.desktopActive).toBeUndefined();
@@ -96,17 +97,18 @@ describe('desktop previews without a turn ID', () => {
     const sidebar = buildAgentHubSidebarModel({ ...filters, ...view });
     expect(sidebar.activeCount).toBe(1);
     expect(sidebar.items[0]!.providerSessionId).toBe('live');
-    expect(resolveDesktopPreviews(runners, sessions, view.nextExpiry).sessions.some(isRemoteSessionRunning)).toBe(false);
+    expect(resolveDesktopPreviews(runners, sessions, view.nextExpiry, view.observations).sessions.some(isRemoteSessionRunning)).toBe(false);
     expect(candidate.desktopActive).toBe(true);
     const updated = [{ ...runner, candidates: [{ ...candidate, lastActivityAtMs: now }] }];
-    expect(resolveDesktopPreviews(updated, enrichSessionsWithRunners([binding], updated), now).sessions[0]!.desktopActive).toBe(true);
+    expect(resolveDesktopPreviews(updated, enrichSessionsWithRunners([binding], updated), now, view.observations).sessions[0]!.desktopActive).toBe(true);
   });
 
   it('opening a stale desktop preview does not restart the timer or lock the composer', () => {
+    const initial = resolveDesktopPreviews([runner], [], now - 30 * minute);
     const reopened = { ...binding, desktopActive: true, lastActivityAtMs: now };
     const sessions = enrichSessionsWithRunners([reopened], [runner]);
     expect(sessions[0]!.desktopSessionId).toBe(candidate.providerSessionId);
-    const view = resolveDesktopPreviews([runner], sessions, now);
+    const view = resolveDesktopPreviews([runner], sessions, now, initial.observations);
     const session = view.sessions[0]!;
     const control = resolveCodexControlView({
       session, sessions: view.sessions, runner: view.runners[0]!, controlPhase: 'readonly',
@@ -119,6 +121,140 @@ describe('desktop previews without a turn ID', () => {
     expect(view.nextExpiry).toBe(Infinity);
   });
 
+  it('keeps live Codex preview running under +31 min positive clock skew and expires after 30 min of client observation', () => {
+    const skewedCandidate: RemoteDiscoveryCandidate = {
+      ...candidate, providerSessionId: 'skew-pos', lastActivityAtMs: now - 31 * minute,
+    };
+    const skewedRunners = [{ ...runner, candidates: [skewedCandidate] }];
+    const skewedSessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'skew-pos' }], skewedRunners);
+    const first = resolveDesktopPreviews(skewedRunners, skewedSessions, now);
+    const session = first.sessions[0]!;
+    const control = resolveCodexControlView({
+      session, sessions: first.sessions, runner: first.runners[0]!, controlPhase: 'readonly',
+      browserOnline: true, fromCache: false, isEn: false, waiting: false,
+      isRemoteRunning: isRemoteSessionRunning(session), releasing: false, hasQueued: false,
+      hasPendingOptimisticPrompt: false, cmdBusy: false, controlPending: false, controlNotice: '', controlReleased: false,
+    });
+    expect(isRemoteSessionRunning(session)).toBe(true);
+    expect(control.desktopOccupied).toBe(true);
+    expect(first.nextExpiry).toBe(now + 30 * minute);
+
+    const repeated = resolveDesktopPreviews(skewedRunners, skewedSessions, now + 10 * minute, first.observations);
+    expect(isRemoteSessionRunning(repeated.sessions[0]!)).toBe(true);
+    expect(repeated.nextExpiry).toBe(now + 30 * minute);
+
+    const expired = resolveDesktopPreviews(skewedRunners, skewedSessions, now + 30 * minute, repeated.observations);
+    expect(isRemoteSessionRunning(expired.sessions[0]!)).toBe(false);
+    expect(expired.nextExpiry).toBe(Infinity);
+  });
+
+  it('anchors expiry to client clock under -20 min negative clock skew so dead sessions do not run past 30 min', () => {
+    const futureCandidate: RemoteDiscoveryCandidate = {
+      ...candidate, providerSessionId: 'skew-neg', lastActivityAtMs: now + 20 * minute,
+    };
+    const skewedRunners = [{ ...runner, candidates: [futureCandidate] }];
+    const skewedSessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'skew-neg' }], skewedRunners);
+    const first = resolveDesktopPreviews(skewedRunners, skewedSessions, now);
+    expect(isRemoteSessionRunning(first.sessions[0]!)).toBe(true);
+    expect(first.nextExpiry).toBe(now + 30 * minute);
+
+    const expired = resolveDesktopPreviews(skewedRunners, skewedSessions, now + 30 * minute, first.observations);
+    expect(isRemoteSessionRunning(expired.sessions[0]!)).toBe(false);
+    expect(expired.runners[0]!.candidates[0]!.desktopActive).toBeUndefined();
+    expect(expired.nextExpiry).toBe(Infinity);
+  });
+
+  it('expires an older sibling immediately on the same runner clock even under negative clock skew', () => {
+    const newer: RemoteDiscoveryCandidate = { ...candidate, providerSessionId: 'newer', lastActivityAtMs: now + 20 * minute };
+    const stale: RemoteDiscoveryCandidate = { ...candidate, providerSessionId: 'stale', lastActivityAtMs: now - 10 * minute };
+    const runners = [{ ...runner, candidates: [stale, newer] }];
+    const sessions = enrichSessionsWithRunners([
+      { ...binding, hubSessionId: 'hub-stale', providerSessionId: 'stale' },
+      { ...binding, hubSessionId: 'hub-newer', providerSessionId: 'newer' },
+    ], runners);
+    const view = resolveDesktopPreviews(runners, sessions, now);
+    expect(view.sessions.map(isRemoteSessionRunning)).toEqual([false, true]);
+    expect(view.runners[0]!.candidates[0]!.desktopActive).toBeUndefined();
+    expect(view.runners[0]!.candidates[1]!.desktopActive).toBe(true);
+    expect(view.nextExpiry).toBe(now + 30 * minute);
+  });
+
+  it('keeps an expired preview expired after a newer sibling disappears and only recovers when its own activity advances', () => {
+    const candidateA: RemoteDiscoveryCandidate = { ...candidate, providerSessionId: 'cand-a', lastActivityAtMs: now - 31 * minute };
+    const candidateB: RemoteDiscoveryCandidate = { ...candidate, providerSessionId: 'cand-b', lastActivityAtMs: now };
+    const bindingA: RemoteSessionInfo = { ...binding, hubSessionId: 'hub-a', providerSessionId: 'cand-a' };
+
+    const frame1Runners = [{ ...runner, candidates: [candidateA, candidateB] }];
+    const frame1Sessions = enrichSessionsWithRunners([bindingA], frame1Runners);
+    const frame1 = resolveDesktopPreviews(frame1Runners, frame1Sessions, now);
+    expect(frame1.runners[0]!.candidates[0]).toMatchObject({ executionState: 'unknown', desktopActive: undefined });
+    expect(frame1.sessions[0]).toMatchObject({ executionState: 'unknown', desktopActive: false });
+    expect(isRemoteSessionRunning(frame1.sessions[0]!)).toBe(false);
+
+    // 1 minute later: B disappears from the candidate list while A's timestamp is unchanged.
+    const frame2Runners = [{ ...runner, candidates: [candidateA] }];
+    const frame2Sessions = enrichSessionsWithRunners([bindingA], frame2Runners);
+    const frame2 = resolveDesktopPreviews(frame2Runners, frame2Sessions, now + minute, frame1.observations);
+    expect(frame2.runners[0]!.candidates[0]).toMatchObject({ executionState: 'unknown', desktopActive: undefined });
+    expect(frame2.sessions[0]).toMatchObject({ executionState: 'unknown', desktopActive: false });
+    expect(isRemoteSessionRunning(frame2.sessions[0]!)).toBe(false);
+    expect(frame2.nextExpiry).toBe(Infinity);
+
+    // 2 minutes later: A reports newer activity and recovers with a fresh 30-minute client window.
+    const refreshedA: RemoteDiscoveryCandidate = { ...candidateA, lastActivityAtMs: candidateA.lastActivityAtMs! + minute };
+    const frame3Runners = [{ ...runner, candidates: [refreshedA] }];
+    const frame3Sessions = enrichSessionsWithRunners([bindingA], frame3Runners);
+    const frame3 = resolveDesktopPreviews(frame3Runners, frame3Sessions, now + 2 * minute, frame2.observations);
+    expect(frame3.runners[0]!.candidates[0]).toMatchObject({ executionState: 'running', desktopActive: true });
+    expect(frame3.sessions[0]).toMatchObject({ executionState: 'running', desktopActive: true });
+    expect(isRemoteSessionRunning(frame3.sessions[0]!)).toBe(true);
+    expect(frame3.nextExpiry).toBe(now + 32 * minute);
+  });
+
+  it('advances observedAtMs only when remote lastActivityAtMs increases and prunes inactive keys without mutating inputs', () => {
+    const base = { ...candidate, providerSessionId: 'active', lastActivityAtMs: now - 5 * minute };
+    const runners = [{ ...runner, candidates: [base] }];
+    const sessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'active' }], runners);
+    const first = resolveDesktopPreviews(runners, sessions, now);
+    const firstSnapshot = new Map(first.observations);
+    expect(first.nextExpiry).toBe(now + 30 * minute);
+
+    const samePoll = resolveDesktopPreviews(runners, sessions, now + 10 * minute, first.observations);
+    expect(samePoll.nextExpiry).toBe(now + 30 * minute);
+    expect(first.observations).toEqual(firstSnapshot);
+
+    const advancedRunners = [{ ...runner, candidates: [{ ...base, lastActivityAtMs: now }] }];
+    const advancedSessions = enrichSessionsWithRunners([{ ...binding, providerSessionId: 'active' }], advancedRunners);
+    const refreshed = resolveDesktopPreviews(advancedRunners, advancedSessions, now + 15 * minute, samePoll.observations);
+    expect(refreshed.nextExpiry).toBe(now + 45 * minute);
+    expect(isRemoteSessionRunning(
+      resolveDesktopPreviews(advancedRunners, advancedSessions, now + 35 * minute, refreshed.observations).sessions[0]!,
+    )).toBe(true);
+
+    const pruned = resolveDesktopPreviews([{ ...runner, candidates: [] }], [], now + 40 * minute, refreshed.observations);
+    expect(pruned.observations.size).toBe(0);
+    expect(refreshed.observations.size).toBe(1);
+  });
+
+  it('reopening an observed preview mid-window does not reset its client-clock expiry', () => {
+    const activeCandidate: RemoteDiscoveryCandidate = {
+      ...candidate, providerSessionId: 'reopen', lastActivityAtMs: now - 31 * minute,
+    };
+    const runners = [{ ...runner, candidates: [activeCandidate] }];
+    const first = resolveDesktopPreviews(runners, [], now);
+    expect(first.nextExpiry).toBe(now + 30 * minute);
+
+    const reopenedBinding = { ...binding, providerSessionId: 'reopen', desktopActive: true, lastActivityAtMs: now + 20 * minute };
+    const sessions = enrichSessionsWithRunners([reopenedBinding], runners);
+    const reopened = resolveDesktopPreviews(runners, sessions, now + 20 * minute, first.observations);
+    expect(isRemoteSessionRunning(reopened.sessions[0]!)).toBe(true);
+    expect(reopened.nextExpiry).toBe(now + 30 * minute);
+
+    const expired = resolveDesktopPreviews(runners, sessions, now + 30 * minute, reopened.observations);
+    expect(isRemoteSessionRunning(expired.sessions[0]!)).toBe(false);
+    expect(expired.nextExpiry).toBe(Infinity);
+  });
+
   it('does not time out an owned turn, explicit turn ID or pending question', () => {
     const session = { ...binding, executionState: 'running', desktopActive: true, lastActivityAtMs: now - 60 * minute };
     const sessions = [
@@ -126,6 +262,70 @@ describe('desktop previews without a turn ID', () => {
       { ...session, executionState: 'awaiting_input' }, { ...session, agent: 'claude' }, { ...session, desktopActive: false },
     ];
     expect(resolveDesktopPreviews([], sessions, now).sessions).toEqual(sessions);
+  });
+
+  it('expires stale Codex subagents while keeping live siblings active and reactivates only when new activity arrives', () => {
+    const staleAt = now - 35 * minute;
+    const staleSub: RemoteSubagentInfo = {
+      id: 'sub-stale', providerSessionId: 'sub-stale-1', title: 'Stale Worker',
+      executionState: 'running', lastActivityAtMs: staleAt,
+    };
+    const liveSub: RemoteSubagentInfo = {
+      id: 'sub-live', providerSessionId: 'sub-live-1', title: 'Live Worker',
+      executionState: 'running', lastActivityAtMs: now,
+    };
+    const waitingSub: RemoteSubagentInfo = {
+      id: 'sub-wait', providerSessionId: 'sub-wait-1', title: 'Approval Worker',
+      executionState: 'awaiting_permission', lastActivityAtMs: staleAt,
+    };
+    const parentCand: RemoteDiscoveryCandidate = {
+      ...candidate, providerSessionId: 'parent-sub-combo', lastActivityAtMs: staleAt,
+      subagents: [staleSub, liveSub, waitingSub],
+    };
+    const parentBinding: RemoteSessionInfo = { ...binding, hubSessionId: 'hub-sub-combo', providerSessionId: 'parent-sub-combo' };
+
+    // Frame 1: stale parent and staleSub expire via same-runner delta against liveSub, while liveSub and waitingSub stay active.
+    const frame1Runners = [{ ...runner, candidates: [parentCand] }];
+    const frame1Sessions = enrichSessionsWithRunners([parentBinding], frame1Runners);
+    const frame1 = resolveDesktopPreviews(frame1Runners, frame1Sessions, now);
+    expect(frame1.runners[0]!.candidates[0]!.executionState).toBe('unknown');
+    expect(frame1.runners[0]!.candidates[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'running', 'awaiting_permission']);
+    expect(frame1.sessions[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'running', 'awaiting_permission']);
+    expect(frame1.nextExpiry).toBe(now + 30 * minute);
+    expect(resolveRemoteSubagentFamily(frame1.runners, frame1.sessions, frame1.sessions[0]!)?.runningCount).toBe(1);
+    expect(buildAgentHubSidebarModel({ ...filters, ...frame1, isEn: true }).activeCount).toBe(1);
+
+    // Frame 1b: liveSub remains active with unchanged timestamp -> keeps original +30m expiry while staleSub stays expired.
+    const frame1b = resolveDesktopPreviews(frame1Runners, frame1Sessions, now + 2 * minute, frame1.observations);
+    expect(frame1b.runners[0]!.candidates[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'running', 'awaiting_permission']);
+    expect(frame1b.nextExpiry).toBe(now + 30 * minute);
+
+    // Frame 2: liveSub disappears (finished) while staleSub's timestamp is unchanged -> staleSub stays expired (no resurrection).
+    const frame2Runners = [{ ...runner, candidates: [{ ...parentCand, subagents: [staleSub, waitingSub] }] }];
+    const frame2Sessions = enrichSessionsWithRunners([parentBinding], frame2Runners);
+    const frame2 = resolveDesktopPreviews(frame2Runners, frame2Sessions, now + 5 * minute, frame1b.observations);
+    expect(frame2.runners[0]!.candidates[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'awaiting_permission']);
+    expect(frame2.sessions[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'awaiting_permission']);
+    expect(frame2.nextExpiry).toBe(Infinity);
+    expect(resolveRemoteSubagentFamily(frame2.runners, frame2.sessions, frame2.sessions[0]!)?.runningCount).toBe(0);
+
+    // Frame 3: staleSub receives strictly newer activity while liveSub is active -> staleSub reactivates with a fresh 30m window; parent stays expired.
+    const revivedSub: RemoteSubagentInfo = { ...staleSub, lastActivityAtMs: now + 6 * minute };
+    const frame3Runners = [{ ...runner, candidates: [{ ...parentCand, subagents: [revivedSub, liveSub, waitingSub] }] }];
+    const frame3Sessions = enrichSessionsWithRunners([parentBinding], frame3Runners);
+    const frame3 = resolveDesktopPreviews(frame3Runners, frame3Sessions, now + 6 * minute, frame2.observations);
+    expect(frame3.runners[0]!.candidates[0]!.executionState).toBe('unknown');
+    expect(frame3.runners[0]!.candidates[0]!.subagents!.map(s => s.executionState)).toEqual(['running', 'running', 'awaiting_permission']);
+    expect(frame3.sessions[0]!.subagents!.map(s => s.executionState)).toEqual(['running', 'running', 'awaiting_permission']);
+    expect(frame3.nextExpiry).toBe(now + 36 * minute);
+    expect(resolveRemoteSubagentFamily(frame3.runners, frame3.sessions, frame3.sessions[0]!)?.runningCount).toBe(2);
+
+    // Frame 4: at +36m both subagents reach client-clock expiry, while awaiting_permission subagent remains intact.
+    const frame4 = resolveDesktopPreviews(frame3Runners, frame3Sessions, now + 36 * minute, frame3.observations);
+    expect(frame4.runners[0]!.candidates[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'unknown', 'awaiting_permission']);
+    expect(frame4.sessions[0]!.subagents!.map(s => s.executionState)).toEqual(['unknown', 'unknown', 'awaiting_permission']);
+    expect(frame4.nextExpiry).toBe(Infinity);
+    expect(resolveRemoteSubagentFamily(frame4.runners, frame4.sessions, frame4.sessions[0]!)?.runningCount).toBe(0);
   });
 });
 
