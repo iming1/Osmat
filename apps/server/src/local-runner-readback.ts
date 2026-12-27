@@ -23,13 +23,31 @@ import {
   type LocalReplyDeltaCache,
 } from './local-runner-reply-assembler.js';
 
-export type { LocalReceiptStatus };
+import {
+  clientAbortedHttpResult,
+  combineAbortSignals,
+  fetchLocalCsrfToken,
+  parseCsrfTokenFromHtml,
+  requestLocalApiWithTokens,
+  type LocalApiRequester,
+  type LocalApiResponse,
+} from './local-runner-http.js';
+
+export type { LocalApiRequester, LocalApiResponse, LocalReceiptStatus };
+export {
+  clientAbortedHttpResult,
+  combineAbortSignals,
+  fetchLocalCsrfToken,
+  parseCsrfTokenFromHtml,
+  requestLocalApiWithTokens,
+};
 
 export interface LocalCommandReceiptRecord {
   client_cmd_id: string;
   hub_session_id: string;
   runner_id: string;
   status: LocalReceiptStatus;
+  anchor_cursor?: number;
   host_generation?: string | null;
   command?: Record<string, unknown>;
   code?: string;
@@ -39,61 +57,48 @@ export interface LocalCommandReceiptRecord {
   receipt?: Record<string, unknown>;
 }
 
-export interface LocalApiResponse {
-  ok: boolean;
-  status: number;
-  json: unknown | null;
-}
-
-export type LocalApiRequester = (
-  port: number,
-  method: 'GET' | 'POST',
-  path: string,
-  body?: Record<string, unknown>,
-  timeoutMs?: number,
-  signal?: AbortSignal,
-) => Promise<LocalApiResponse>;
-
 const DEFAULT_RECEIPT_BUFFER_CAPACITY = 200;
 const READ_SESSION_EVENTS_LIMIT = 200;
-
-export function combineAbortSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-}
-
-export function clientAbortedHttpResult(preSendAbort = false): LocalDirectHttpResult {
-  return {
-    handled: true,
-    status: 499,
-    body: {
-      ok: false,
-      local_direct: true,
-      code: 'CLIENT_ABORTED',
-      error: 'CLIENT_ABORTED',
-      ...(preSendAbort ? { pre_send_abort: true } : {}),
-      message: 'Client disconnected.',
-    },
-  };
-}
 
 export class LocalCommandReceiptBuffer {
   private readonly maxEntries: number;
   private readonly byCmdId = new Map<string, LocalCommandReceiptRecord>();
+  private clearEpoch = 0;
 
   constructor(maxEntries = DEFAULT_RECEIPT_BUFFER_CAPACITY) {
     this.maxEntries = Math.max(1, Math.trunc(maxEntries));
   }
 
+  private makeKey(runnerId: string, commandId: string): string {
+    return `${runnerId}\0${commandId}`;
+  }
+
   public record(entry: Omit<LocalCommandReceiptRecord, 'recorded_at'> & { recorded_at?: number }): void {
     const cmdId = entry.client_cmd_id.trim();
-    if (!cmdId) return;
-    const existing = this.byCmdId.get(cmdId);
+    const cleanRunner = entry.runner_id.trim();
+    if (!cmdId || !cleanRunner) return;
+    const key = this.makeKey(cleanRunner, cmdId);
+    const existing = this.byCmdId.get(key);
+    const incomingAnchor =
+      typeof entry.anchor_cursor === 'number' && Number.isSafeInteger(entry.anchor_cursor) && entry.anchor_cursor >= 0
+        ? entry.anchor_cursor
+        : undefined;
+    const existingAnchor =
+      typeof existing?.anchor_cursor === 'number' && Number.isSafeInteger(existing.anchor_cursor) && existing.anchor_cursor >= 0
+        ? existing.anchor_cursor
+        : undefined;
+    const anchorCursor =
+      entry.status === 'indeterminate'
+        ? incomingAnchor !== undefined && existingAnchor !== undefined
+          ? Math.min(incomingAnchor, existingAnchor)
+          : (incomingAnchor ?? existingAnchor)
+        : undefined;
     const normalized: LocalCommandReceiptRecord = {
       ...entry,
       client_cmd_id: cmdId,
       hub_session_id: entry.hub_session_id.trim() || existing?.hub_session_id || '',
-      runner_id: entry.runner_id.trim(),
+      runner_id: cleanRunner,
+      anchor_cursor: anchorCursor,
       ...(entry.host_generation !== undefined
         ? { host_generation: entry.host_generation }
         : existing?.host_generation !== undefined
@@ -107,9 +112,9 @@ export class LocalCommandReceiptBuffer {
       recorded_at: entry.recorded_at ?? Date.now(),
     };
     if (existing) {
-      this.byCmdId.delete(cmdId);
+      this.byCmdId.delete(key);
     }
-    this.byCmdId.set(cmdId, normalized);
+    this.byCmdId.set(key, normalized);
     while (this.byCmdId.size > this.maxEntries) {
       const oldestKey = this.byCmdId.keys().next().value;
       if (oldestKey === undefined) break;
@@ -117,10 +122,13 @@ export class LocalCommandReceiptBuffer {
     }
   }
 
-  public get(commandId: string): LocalCommandReceiptRecord | null {
+  public get(runnerId: string, commandId: string): LocalCommandReceiptRecord | null {
+    const cleanRunner = runnerId.trim();
     const cmdId = commandId.trim();
-    if (!cmdId) return null;
-    return this.byCmdId.get(cmdId) ?? null;
+    if (!cleanRunner || !cmdId) return null;
+    const buffered = this.byCmdId.get(this.makeKey(cleanRunner, cmdId));
+    if (!buffered || buffered.runner_id !== cleanRunner) return null;
+    return buffered;
   }
 
   public listForSession(runnerId: string, hubSessionId: string): Array<Record<string, unknown>> {
@@ -176,16 +184,38 @@ export class LocalCommandReceiptBuffer {
     return false;
   }
 
+  public getPendingAnchorRange(runnerId: string, hubSessionId: string): { earliest: number | null; latest: number | null } {
+    const cleanRunner = runnerId.trim();
+    const cleanHub = hubSessionId.trim();
+    if (!cleanHub) return { earliest: null, latest: null };
+    let earliest: number | null = null;
+    let latest: number | null = null;
+    for (const rec of this.byCmdId.values()) {
+      if (rec.status !== 'indeterminate' || rec.hub_session_id !== cleanHub) continue;
+      if (cleanRunner && rec.runner_id && rec.runner_id !== cleanRunner) continue;
+      if (typeof rec.anchor_cursor === 'number' && Number.isSafeInteger(rec.anchor_cursor) && rec.anchor_cursor >= 0) {
+        earliest = earliest === null ? rec.anchor_cursor : Math.min(earliest, rec.anchor_cursor);
+        latest = latest === null ? rec.anchor_cursor : Math.max(latest, rec.anchor_cursor);
+      }
+    }
+    return { earliest, latest };
+  }
+
+  public getEarliestPendingAnchorCursor(runnerId: string, hubSessionId: string): number | null {
+    return this.getPendingAnchorRange(runnerId, hubSessionId).earliest;
+  }
+
   public ingestRawEventReceipts(
     runnerId: string,
     rawEvents: unknown[],
     fallbackHubSessionId?: string,
   ): number {
     const cleanRunner = runnerId.trim();
+    if (!cleanRunner) return 0;
     const extracted = extractReceiptsFromRawEvents(rawEvents, fallbackHubSessionId);
     let ingested = 0;
     for (const item of extracted) {
-      const existing = this.byCmdId.get(item.client_cmd_id);
+      const existing = this.byCmdId.get(this.makeKey(cleanRunner, item.client_cmd_id));
       if (existing && existing.status !== 'indeterminate' && item.status === 'indeterminate') {
         continue;
       }
@@ -206,6 +236,11 @@ export class LocalCommandReceiptBuffer {
 
   public clear(): void {
     this.byCmdId.clear();
+    this.clearEpoch += 1;
+  }
+
+  public getClearEpoch(): number {
+    return this.clearEpoch;
   }
 }
 
@@ -216,6 +251,7 @@ export function recordTranslatedLocalExecuteReceipt(params: {
   clientCmdId: unknown;
   hostGeneration?: unknown;
   command?: unknown;
+  anchorCursor?: number;
   result: LocalDirectHttpResult;
 }): void {
   const cmdId = typeof params.clientCmdId === 'string' ? params.clientCmdId.trim() : '';
@@ -282,6 +318,12 @@ export function recordTranslatedLocalExecuteReceipt(params: {
     hub_session_id: hubSessionId,
     runner_id: params.runnerId,
     status: isIndeterminate ? 'indeterminate' : 'rejected',
+    ...(isIndeterminate &&
+    typeof params.anchorCursor === 'number' &&
+    Number.isSafeInteger(params.anchorCursor) &&
+    params.anchorCursor >= 0
+      ? { anchor_cursor: params.anchorCursor }
+      : {}),
     ...meta,
     ...(code ? { code } : {}),
     ...(message ? { message } : {}),
@@ -382,7 +424,7 @@ export async function readSessionDirect(params: {
 
   let receiptMatch: { status: LocalReceiptStatus; code?: string } | null = null;
   if (cleanCmdId) {
-    const buffered = receiptBuffer.get(cleanCmdId);
+    const buffered = receiptBuffer.get(runnerId, cleanCmdId);
     if (buffered && (!buffered.hub_session_id || buffered.hub_session_id === cleanHub)) {
       receiptMatch = { status: buffered.status, ...(buffered.code ? { code: buffered.code } : {}) };
     }
@@ -439,7 +481,12 @@ export async function readSessionDirect(params: {
           status: receiptMatch.status,
           ...(receiptMatch.code ? { code: receiptMatch.code } : {}),
         }
-      : {}),
+      : cleanCmdId && hasMore
+        ? {
+            commandId: cleanCmdId,
+            status: 'pending',
+          }
+        : {}),
   };
 
   const validated = validateAndEnrichReadSessionPage({
@@ -459,6 +506,9 @@ export async function readSessionDirect(params: {
         code: validated.code,
         error: validated.code,
         message: validated.message,
+        ...(validated.code === 'COMMAND_STATUS_UNAVAILABLE'
+          ? { cursor, has_more: hasMore }
+          : {}),
       },
     };
   }
@@ -571,59 +621,6 @@ export async function systemStatusDirect(params: {
   };
 }
 
-export function parseCsrfTokenFromHtml(html: string): string | null {
-  let token = '';
-  const layoutMatch = /<script[^>]*id=["']app-layout-data["'][^>]*>([\s\S]*?)<\/script>/i.exec(html);
-  if (layoutMatch?.[1]) {
-    try {
-      const parsed = JSON.parse(layoutMatch[1]) as { csrfToken?: unknown };
-      if (typeof parsed?.csrfToken === 'string' && parsed.csrfToken.trim()) {
-        token = parsed.csrfToken.trim();
-      }
-    } catch {
-      /* fall through to regex */
-    }
-  }
-  if (!token) {
-    const match =
-      /["']?csrfToken["']?\s*[:=]\s*["']([^"']+)["']|name=["']csrf-token["']\s+content=["']([^"']+)["']/i.exec(html);
-    token = (match?.[1] ?? match?.[2] ?? '').trim();
-  }
-  return token || null;
-}
-
-export async function fetchLocalCsrfToken(params: {
-  fetchImpl: typeof fetch;
-  port: number;
-  localWebToken: string | null;
-  signal?: AbortSignal;
-}): Promise<string | null> {
-  const { fetchImpl, port, localWebToken, signal } = params;
-  if (signal?.aborted) return null;
-  try {
-    const headers: Record<string, string> = { Accept: 'text/html' };
-    if (localWebToken) headers.Authorization = `Bearer ${localWebToken}`;
-    const resp = await fetchImpl(`http://127.0.0.1:${port}/`, {
-      method: 'GET',
-      headers,
-      redirect: 'manual',
-      signal: combineAbortSignals(2_500, signal),
-    });
-    if (!resp.ok) {
-      await resp.body?.cancel().catch(() => undefined);
-      return null;
-    }
-    const hdrToken = resp.headers.get('x-agenthub-csrf')?.trim();
-    if (hdrToken && /^[a-fA-F0-9_-]{16,128}$/.test(hdrToken)) {
-      return hdrToken;
-    }
-    const html = await resp.text();
-    return parseCsrfTokenFromHtml(html);
-  } catch {
-    return null;
-  }
-}
-
 export function finalizeLocalExecuteResult(params: {
   res: LocalApiResponse;
   localId: string;
@@ -631,9 +628,11 @@ export function finalizeLocalExecuteResult(params: {
   clientCmdId: unknown;
   hostGeneration?: unknown;
   command?: unknown;
+  anchorCursor?: number;
   buffer: LocalCommandReceiptBuffer;
+  onInvalidateRunnerStatus?: () => void;
 }): LocalExecuteTranslation {
-  const { res, localId, hubSessionId, clientCmdId, hostGeneration, command, buffer } = params;
+  const { res, localId, hubSessionId, clientCmdId, hostGeneration, command, anchorCursor, buffer, onInvalidateRunnerStatus } = params;
   const resObj = asObj(res.json);
   if (res.status === 499 && resObj?.pre_send_abort === true) {
     return {
@@ -665,11 +664,15 @@ export function finalizeLocalExecuteResult(params: {
       clientCmdId,
       hostGeneration,
       command,
+      anchorCursor,
       result,
     });
     return { result, invalidateRunnerStatus: false, invalidateSnapshots: true };
   }
   const translated = translateLocalExecuteResponse(res, localId, hubSessionId, clientCmdId);
+  if (translated.invalidateRunnerStatus) {
+    onInvalidateRunnerStatus?.();
+  }
   recordTranslatedLocalExecuteReceipt({
     buffer,
     runnerId: localId,
@@ -677,80 +680,8 @@ export function finalizeLocalExecuteResult(params: {
     clientCmdId,
     hostGeneration,
     command,
+    anchorCursor,
     result: translated.result,
   });
   return translated;
-}
-
-export async function requestLocalApiWithTokens(params: {
-  fetchImpl: typeof fetch;
-  candidateTokens: string[];
-  fetchCsrf: (port: number, localWebToken: string | null, force: boolean, signal?: AbortSignal) => Promise<string | null>;
-  port: number;
-  method: 'GET' | 'POST';
-  path: string;
-  body?: Record<string, unknown>;
-  timeoutMs: number;
-  signal?: AbortSignal;
-}): Promise<LocalApiResponse> {
-  const { fetchImpl, candidateTokens, fetchCsrf, port, method, path, body, timeoutMs, signal } = params;
-  const preSendAbort = (): LocalApiResponse => ({ ok: false, status: 499, json: clientAbortedHttpResult(true).body });
-  if (signal?.aborted) return preSendAbort();
-  const attempts = candidateTokens.length > 0 ? candidateTokens : [null];
-  for (let i = 0; i < attempts.length; i += 1) {
-    if (signal?.aborted) return preSendAbort();
-    const tok = attempts[i] ?? null;
-    let sentHttp = false;
-    const runAttempt = async (forceCsrf: boolean): Promise<Response | null> => {
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (tok) headers.Authorization = `Bearer ${tok}`;
-      if (method === 'POST') {
-        headers['Content-Type'] = 'application/json';
-        headers.Origin = `http://127.0.0.1:${port}`;
-        const csrf = await fetchCsrf(port, tok, forceCsrf, signal);
-        if (csrf) headers['X-AgentHub-Csrf'] = csrf;
-      }
-      if (signal?.aborted) return null;
-      sentHttp = true;
-      try {
-        return await fetchImpl(`http://127.0.0.1:${port}${path}`, {
-          method,
-          headers,
-          ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
-          redirect: 'manual',
-          signal: combineAbortSignals(timeoutMs, signal),
-        });
-      } catch {
-        return null;
-      }
-    };
-
-    let resp = await runAttempt(false);
-    if (resp && method === 'POST' && resp.status === 403 && !signal?.aborted) {
-      await resp.body?.cancel().catch(() => undefined);
-      sentHttp = false;
-      resp = await runAttempt(true);
-    }
-    if (!resp) {
-      if (signal?.aborted) return sentHttp ? { ok: false, status: 499, json: null } : preSendAbort();
-      return { ok: false, status: 0, json: null };
-    }
-    if (resp.status >= 300 && resp.status < 400) {
-      await resp.body?.cancel().catch(() => undefined);
-      return { ok: false, status: resp.status, json: null };
-    }
-    if ((resp.status === 401 || resp.status === 403) && i < attempts.length - 1) {
-      await resp.body?.cancel().catch(() => undefined);
-      continue;
-    }
-    const text = await resp.text().catch(() => '');
-    let parsed: unknown = null;
-    try {
-      parsed = text ? (JSON.parse(text) as unknown) : null;
-    } catch {
-      parsed = null;
-    }
-    return { ok: resp.ok, status: resp.status, json: parsed };
-  }
-  return { ok: false, status: 0, json: null };
 }
