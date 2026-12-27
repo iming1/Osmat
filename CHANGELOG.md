@@ -63,6 +63,7 @@
 - 修复在线 Runner 下离线 `gatewayHistory` 父会话的合成子代理与未绑定子代理仍误报运行态的问题：在 `agenthubSubagentTree.ts` 将离线 `gatewayHistory` 边界向下传播至侧栏合成子代理与未绑定候选子级（含二级及以上孙节点）及 Swarm 家族未绑定/仅候选子节点，避免父会话被误提升为运行中，同时保留真实在线绑定子会话与待审批徽标，并在 `subagent-family-resolution.test.ts` 补充回归测试。
 - 修复 Windows Tauri 桌面端语音听写停止接口报错时丢弃已捕获预览文本的问题，统一与 Android/浏览器行为一致（有非空预览时落盘为终态文本，无预览且非取消时返回规范化错误，取消报错静默忽略）；在语音听写启动与插入终态文本前重置共享 `imeGuard`，并通过 `onInsert` 同步 `AgentHubComposer` 与 `OsmatRemoteComposer` 的草稿引用、光标位置与自动补全索引。
 - 统一 Android 跨设备客户端（`AndroidCrossDevicePcClient`）的网关错误归一化逻辑：`pc_control` 的 `system_status` 对所有非 2xx 响应返回 `<= 12,000` 字符的合法 JSON（含数值 `status`、`code`、`error` 与截断 `message`，保留 501 `UNSUPPORTED_GATEWAY_FEATURE` 与 404 自定义错误码/默认 `RUNNER_NOT_FOUND`）以在 `/v1/cross-device/invoke` 透传上游状态码；`resolveRemoteControlSession` 回退 `GET /system` 失败时保留 `status`/`code`/`message`；`GET /v1/cross-device/peers` 在网关失败时对齐桌面端补充 `warning` 字段并保持 `ok: true` 与 `pcs`/`phones` 结构，新增对应 JVM 单元测试。
+- 前台唤醒刷新远端快照前先启用游标回退确认（`cursorRegressionRef`），修复后台挂起期间网关重启导致游标滞留旧高水位、重启后 SSE 绑定帧被丢弃的问题，同时保留 5 秒唤醒去重窗口。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
