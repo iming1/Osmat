@@ -75,7 +75,10 @@ function phaseLabel(member: SwarmMemberInfo, isEn: boolean): string {
 }
 
 export interface AgentHubSwarmPanelProps {
-  agentHub: AgentHubGlobalStore;
+  runners: AgentHubGlobalStore['runners'];
+  sessions: AgentHubGlobalStore['sessions'];
+  selectRemoteSession: AgentHubGlobalStore['selectRemoteSession'];
+  resumeCandidate: AgentHubGlobalStore['resumeCandidate'];
   session: RemoteSessionInfo;
   runner: RemoteRunnerInfo | null;
   isRemoteRunning: boolean;
@@ -83,7 +86,10 @@ export interface AgentHubSwarmPanelProps {
 }
 
 export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
-  agentHub,
+  runners,
+  sessions,
+  selectRemoteSession,
+  resumeCandidate,
   session,
   runner,
   isRemoteRunning,
@@ -150,18 +156,18 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
       if (!normTarget || normTarget === currentNormId) return;
       triggerTactileFeedback('tick');
       if (explicitHubSessionId) {
-        agentHub.selectRemoteSession(session.runnerId, explicitHubSessionId);
+        selectRemoteSession(session.runnerId, explicitHubSessionId);
         return;
       }
       const targetKeys = new Set(canonicalSubagentLookupKeys(session.runnerId, targetConversationId, session.agent));
-      const existing = agentHub.sessions.find(
+      const existing = sessions.find(
         (s) =>
           s.runnerId === session.runnerId &&
           (stripAgentPrefix(s.providerSessionId) === normTarget ||
             canonicalSubagentLookupKeys(s.runnerId, s.providerSessionId, s.agent).some((k) => targetKeys.has(k))),
       );
       if (existing) {
-        agentHub.selectRemoteSession(existing.runnerId, existing.hubSessionId);
+        selectRemoteSession(existing.runnerId, existing.hubSessionId);
         return;
       }
       if (!runner) return;
@@ -180,20 +186,20 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
             provider: session.agent || 'antigravity',
             resumable: true,
           } satisfies RemoteDiscoveryCandidate);
-        const hubId = await agentHub.resumeCandidate(runner, cand);
+        const hubId = await resumeCandidate(runner, cand);
         if (hubId) {
-          agentHub.selectRemoteSession(runner.id, hubId);
+          selectRemoteSession(runner.id, hubId);
         }
       } finally {
         setOpeningId(null);
       }
     },
-    [agentHub, currentNormId, runner, session.agent, session.runnerId, session.workspacePath],
+    [currentNormId, resumeCandidate, runner, selectRemoteSession, session.agent, session.runnerId, session.workspacePath, sessions],
   );
 
   const family = useMemo(
-    () => resolveRemoteSubagentFamily(agentHub.runners, agentHub.sessions, session),
-    [agentHub.runners, agentHub.sessions, session],
+    () => resolveRemoteSubagentFamily(runners, sessions, session),
+    [runners, sessions, session],
   );
   if (!swarm && !family) return null;
 
