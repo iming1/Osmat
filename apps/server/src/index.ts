@@ -31,6 +31,13 @@ import { DovetPluginStore } from './dovet-plugin-store.js';
 import { FcmPushService, OSMAT_FCM_CHANNEL_ID, buildSignedGoogleJwtAssertion, type FcmPushServiceOptions } from './fcm-push.js';
 import { LocalOsmatRunnerDirectClient } from './local-runner-direct.js';
 import { createHubLifecycle, isMatchingEntryPath } from './hub-lifecycle.js';
+import {
+  MagpiePluginLifecycleHost,
+  handleMagpieLifecycleRoute,
+  readPersistedMagpieLifecycleState,
+  type MagpiePluginLifecycleState,
+  type MagpiePluginLifecycleStatus,
+} from './magpie-plugin-lifecycle.js';
 import { MagpiePluginStore } from './magpie-plugin-store.js';
 import { OsmatDiskPersistence, type PersistedHubSnapshot } from './persistence.js';
 import { migrateLegacyRunnerConfig, resolveDefaultOsmatHomeDir, syncRunnerGatewayHint, type LegacyRunnerMigrationResult, type OsmatHomeLayout } from './osmat-home.js';
@@ -44,7 +51,7 @@ import {
 import { executeQuickJsWasiCodemode, type QuickJsCodemodeOptions } from './quickjs-runner.js';
 import { handleEmbeddedAgentHubRoute } from './routes-agenthub-v3.js';
 import { handleDovetPluginRoute } from './routes-dovet-plugin.js';
-import { handleMagpiePluginRoute } from './routes-magpie-plugin.js';
+import { handleMagpiePluginRoute, invalidateMagpieDashboardCache } from './routes-magpie-plugin.js';
 import { handleLiveRunBody, handleOsmatM1Route } from './routes-m1.js';
 import { handleOsmatM2Route } from './routes-m2.js';
 import { handleOsmatM3Route } from './routes-m3.js';
@@ -64,7 +71,7 @@ export {
 };
 export { createAdbPhoneHandlers, parseUiAutomatorXml };
 export { AgentHubGatewayClient, AgentHubRunnerSidecarManager };
-export { DovetPluginStore, FcmPushService, OSMAT_FCM_CHANNEL_ID, buildSignedGoogleJwtAssertion, killProcessTreeSafe, MagpiePluginStore, RegisteredWorkspaceBrowser, type FcmPushServiceOptions };
+export { DovetPluginStore, FcmPushService, OSMAT_FCM_CHANNEL_ID, buildSignedGoogleJwtAssertion, killProcessTreeSafe, MagpiePluginLifecycleHost, MagpiePluginStore, RegisteredWorkspaceBrowser, type FcmPushServiceOptions, type MagpiePluginLifecycleState, type MagpiePluginLifecycleStatus };
 export { DesktopNativeBridge, type DesktopNativeBridgeOptions, type DriverExecInvocation };
 export { DesktopSystemTelemetryService, probeOpenUuConfigMetadata };
 export { connectLocalIntegration, discoverLocalIntegrations, type LocalIntegrationDiscoveryOptions } from './local-integrations.js';
@@ -113,6 +120,7 @@ export interface OsmatServerHandle extends Server {
   readonly collab: CollabRuntime;
   readonly desktopBridge: DesktopNativeBridge;
   readonly runnerSidecar: AgentHubRunnerSidecarManager;
+  readonly magpieLifecycle: MagpiePluginLifecycleHost;
   readonly fcmPush: FcmPushService;
   readonly configuredPort: number;
   readonly staticDir: string;
@@ -237,10 +245,11 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
   const workspaceRoot = resolve(options.workspaceDir?.trim() || process.env.OSMAT_WORKSPACE_DIR || resolve(process.cwd(), '.osmat-workspace'));
   const workspace = new NodeWorkspaceOperations(workspaceRoot, { dataDir: options.dataDir });
   if (!options.workspaceDir) workspace.ensureSeedReadme();
+  const initialMagpieInstalled = readPersistedMagpieLifecycleState(options.dataDir) !== 'not_installed';
   const productStore = new ProductStore({
     dataDir: options.dataDir,
     workspaceRoot: workspace.rootDir,
-    magpieUrl: options.magpieUrl,
+    magpieUrl: initialMagpieInstalled ? options.magpieUrl : undefined,
   });
   const desktopBridge = new DesktopNativeBridge({ driverBinPath: options.winDriverBin });
   const workspaceBrowser = new RegisteredWorkspaceBrowser({
@@ -248,8 +257,19 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
     dataDir: options.dataDir,
   });
   const collab = new CollabRuntime({ dataDir: options.dataDir, workspace, workspaceBrowser, isRunActive: (runId) => Boolean(productStore.getActiveRun(runId)) });
-  const magpiePluginStore = new MagpiePluginStore({
-    dataDir: options.dataDir, productStore, fallbackMagpieUrl: options.magpieUrl,
+  const invalidatePromptCache = () => {
+    productStore.promptCache.invalidateAll();
+    invalidatePreviewPromptCache(productStore.promptCache);
+  };
+  const magpieLifecycle = new MagpiePluginLifecycleHost({
+    dataDir: options.dataDir,
+    productStore,
+    fallbackMagpieUrl: options.magpieUrl,
+    onStateChanged: (prevStore) => {
+      invalidateMagpieDashboardCache(prevStore ?? undefined);
+      invalidateMagpieDiscoveryCache(store);
+      invalidatePromptCache();
+    },
   });
   const dovetPluginStore = new DovetPluginStore({
     dataDir: options.dataDir,
@@ -293,7 +313,8 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
   const productOptions: OsmatProductRouteOptions = {
     productStore, workspace, desktopBridge, workspaceBrowser,
     collabRuntime: collab,
-    magpiePluginStore,
+    get magpiePluginStore() { return magpieLifecycle.getStoreIfInstalled(); },
+    magpieLifecycle,
     dovetPluginStore,
     crossDeviceBridge,
     fcmPush,
@@ -386,10 +407,13 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
       if (req.method === 'GET' && pathname === '/v1/capabilities') {
         const diyProfile = store.getDiyProfile();
         const arm = store.getMobileArmState();
+        const effectiveEnabledPlugins = diyProfile.enabledPlugins.filter((id) => id !== 'magpie' && id !== 'magpie-gateway');
+        if (magpieLifecycle.isEnabled()) effectiveEnabledPlugins.push('magpie');
         sendJson(res, 200, {
           ok: true,
           models: getBuiltinModelCatalog(diyProfile.tierOverrides),
-          plugins: getDefaultPluginManifests(diyProfile.enabledPlugins),
+          plugins: getDefaultPluginManifests(effectiveEnabledPlugins),
+          magpieLifecycle: magpieLifecycle.getStatus(),
           mobileCapabilities: getDefaultMobileCapabilities(arm.shizukuArmed, arm.termuxPaired),
           fleet: getUnconnectedAgentHubFleet(),
           skills: store.listSkills(),
@@ -441,17 +465,38 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
         return;
       }
 
-      const invalidatePromptCache = () => { productStore.promptCache.invalidateAll(); invalidatePreviewPromptCache(productStore.promptCache); };
-      if (await handleMagpiePluginRoute(req, res, reqUrl, { magpiePluginStore, fetchImpl: options.fetchImpl, onConfigChanged: () => { invalidatePromptCache(); invalidateMagpieDiscoveryCache(store); } })) return;
+      if (await handleMagpieLifecycleRoute(req, res, reqUrl, magpieLifecycle)) return;
+      if (pathname.startsWith('/v1/plugins/magpie')) {
+        const activeMagpieStore = magpieLifecycle.getStoreIfInstalled();
+        if (!activeMagpieStore) {
+          sendJson(res, 404, {
+            ok: false,
+            code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+            error: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+            state: magpieLifecycle.getState(),
+            message: 'Magpie plugin is not installed.',
+          });
+          return;
+        }
+        if (await handleMagpiePluginRoute(req, res, reqUrl, {
+          magpiePluginStore: activeMagpieStore,
+          fetchImpl: options.fetchImpl,
+          onConfigChanged: () => {
+            magpieLifecycle.syncStateFromStore();
+            invalidatePromptCache();
+            invalidateMagpieDiscoveryCache(store);
+          },
+        })) return;
+      }
       if (await handleCollabRoute(req, res, reqUrl, collab)) return;
       if (await handleDovetPluginRoute(req, res, reqUrl, { dovetPluginStore, workspace, workspaceBrowser, dataDir: options.dataDir, sseCleanups, fetchImpl: options.fetchImpl, onConfigChanged: invalidatePromptCache })) return;
-      if (await handleEmbeddedAgentHubRoute(req, res, reqUrl, { workspaceBrowser, agentHubClient, runnerSidecar, localRunnerDirect, systemTelemetry, desktopActivity, crossDeviceBridge, productStore, store, magpiePluginStore, magpieUrl: options.magpieUrl, fetchImpl: options.fetchImpl })) return;
+      if (await handleEmbeddedAgentHubRoute(req, res, reqUrl, { workspaceBrowser, agentHubClient, runnerSidecar, localRunnerDirect, systemTelemetry, desktopActivity, crossDeviceBridge, productStore, store, magpiePluginStore: magpieLifecycle.getStoreIfInstalled(), magpieUrl: options.magpieUrl, fetchImpl: options.fetchImpl })) return;
       if (await handleOsmatProductRoute(req, res, reqUrl, store, productOptions)) return;
       if (await handleOsmatM4Route(req, res, reqUrl, store, { workspaceRoot: workspace.rootDir })) return;
       if (await handleOsmatM3Route(req, res, reqUrl, store, m3Options)) return;
       if (await handleOsmatM2Route(req, res, reqUrl, store, m2Options)) return;
       if (await handleOsmatM1Route(req, res, reqUrl, store, m1Options)) return;
-      if (await handleOsmatV2Route(req, res, reqUrl, store, { magpieUrl: options.magpieUrl, workspace, productStore, magpiePluginStore, fetchImpl: options.fetchImpl })) return;
+      if (await handleOsmatV2Route(req, res, reqUrl, store, { magpieUrl: options.magpieUrl, workspace, productStore, magpiePluginStore: magpieLifecycle.getStoreIfInstalled(), magpieLifecycle, fetchImpl: options.fetchImpl })) return;
 
       if (req.method === 'GET' && pathname === '/v1/runs') {
         sendJson(res, 200, { ok: true, runs: store.listRuns(), sessions: store.listSessionSummaries() });
@@ -650,6 +695,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
     collab,
     desktopBridge,
     runnerSidecar,
+    magpieLifecycle,
     dovetPluginStore,
     fcmPush,
     configuredPort,

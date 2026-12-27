@@ -154,10 +154,21 @@ export async function handleMagpiePluginRoute(
   // 2. Live Connectivity Probe (supports draft URL/key override with strict same-origin secret isolation)
   if (method === 'POST' && pathname === '/v1/plugins/magpie/probe') {
     const body = await readJsonBody(req);
+    const rawCfg = ctx.magpiePluginStore.getRawConfig();
+    const rawDraftBase = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : undefined;
+    if (!rawCfg.enabled && !rawDraftBase) {
+      sendJson(res, 403, {
+        ok: false,
+        code: 'MAGPIE_PLUGIN_DISABLED',
+        error: 'MAGPIE_PLUGIN_DISABLED',
+        enabled: false,
+        message: 'Magpie 云网关插件尚未启用，请先启用插件或显式提供探测地址。',
+      });
+      return true;
+    }
     const hasReuseOverride = typeof body.reusePrimaryEndpoint === 'boolean';
     const reuseOverride = hasReuseOverride ? { reusePrimaryEndpoint: body.reusePrimaryEndpoint as boolean } : undefined;
     const eff = ctx.magpiePluginStore.resolveEffectiveConnection(reuseOverride);
-    const rawDraftBase = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : undefined;
     const targetBase =
       body.reusePrimaryEndpoint === true
         ? eff.baseUrl

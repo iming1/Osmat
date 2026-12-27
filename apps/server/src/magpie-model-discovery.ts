@@ -248,9 +248,12 @@ export async function discoverMagpieModelsReadOnly(
     timeoutMs?: number;
     extraHeaders?: Record<string, string>;
     omitDefaultPlaceholderKey?: boolean;
+    skipEnvFallback?: boolean;
   },
 ): Promise<MagpieDiscoveryOutcome> {
-  const magpieBase = resolveEffectiveUpstreamBase(configuredMagpieUrl);
+  const magpieBase = cacheOptions?.skipEnvFallback
+    ? (configuredMagpieUrl?.trim() ? resolveEffectiveUpstreamBase(configuredMagpieUrl) : '')
+    : resolveEffectiveUpstreamBase(configuredMagpieUrl);
   if (!magpieBase) {
     return {
       connected: false,
