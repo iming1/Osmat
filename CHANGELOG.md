@@ -249,6 +249,7 @@
 - 修复 `ProductStore.appendSessionEntriesFast` 在省略 `todos` 追加分支条目时未同步重算 `meta.todos` 与 `existing.todos`，导致侧栏摘要与冷启动 SQLite 分页读取串出旧分支待办的问题（保留 O(1) 摘要投影、冷分页直读与现有表结构），并补充回归测试 `apps/server/test/branch-todos-consistency.test.ts`。
 
 - 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
+- Windows 桌面端自动唤醒保护仍在存活的托管 `osmat-runner` 子进程及 `FloorJobCage`，改为唤醒看门狗按启动宽限与 3 次探测策略接管（保留手动启动强杀恢复）；同时将未托管 `daemon_starting` 探测与清理后检出的外部 Runner 统一识别为只读复用，避免在 4200 端口重复拉起实例。
 - 修复欢迎页经 `openedEarly` 发起首条远端会话且首次派发失败时，`newHubId` 与 `local:welcome` 同时残留消息草稿、引用和图片附件的问题：在 `useAgentHubActions` 的 `openedEarly` 分支完成乐观提示词插入与目标会话打开后立即触发一次 `onPromptDispatched` 清理欢迎页输入并避免成功路径重复调用，非 `openedEarly` 分支保持仅在派发成功后清理。
 - QuickJS `codemode` 的 `write_file`/`edit_file` 统一回传已落库检查点并经 Harness 循环推送脱敏 `checkpoint_created` SSE 事件，公开 `/v1/codemode/run-custom` 响应移除内部 `checkpoints` 快照字段，同时对齐直连工具的 8 MiB 体积上限与非 `ENOENT` 预读保护，避免回滚误删已有文件。
 - 修复本机 Runner 合并云端会话与发现候选时的字段优先级：更新的候选显式返回 `subagents: []` 时清除旧云端子代理列表（省略字段仍保留兜底），远程会话合并按新鲜度与非 `[附件...]` 占位偏好选择 `binding.title`。
