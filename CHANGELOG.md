@@ -95,6 +95,7 @@
 - 修复快照守卫（`apps/web/src/state/agentHubSnapshotGuard.ts`）将空输出 `running` 工具快照误判为已确认而清空实时流式 `outputDelta` 输出的问题：区分已完成工具（保留网关裁剪 `output: ""` 合法放行）与仍在运行且本地已累积非空流式输出的工具，在 SSE（`mergeStreamFrames`）与 HTTP/本机直连（`reconcileHistoryRefresh`）恢复路径均保留完整实时工具输出，补充回归测试 `apps/web/test/remote-history-tool-recovery.test.ts`。
 - 移除 Web 端 `DynamicBackdrop`、`SettingsBackgroundSheet` 与 `tauriHostBridge` 中已废弃的 `MediaQueryList.addListener` / `removeListener` 兼容分支及冗余能力判断，统一直接调用 `addEventListener` / `removeEventListener`（保留外层 `window.matchMedia` 守卫），并补齐 `appearance-cross-tab-sync.test.ts` 中两处 `matchMedia` 桩方法。
 - 将 Swarm 协同/子代理面板（`AgentHubSwarmPanel` 的 `.ah-swarm-body` 与 `.ah-swarm-board-list`）、文件/远端本地网页弹窗路径与地址框（`MarkdownFileLink`、`RemotePageDialog`，保留 `dir="ltr"`）以及远端/原生审批详情区（`AgentHubApprovalCard`、`ComposerAuxiliaryBars` 的 `.approval-details`）共 7 处受限滚动容器统一迁移至 `ScrollableCodeRegion`（`as="div"`），补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并扩展双语无障碍回归测试。
+- 修复本地存储中通知与聊天偏好单字段类型损坏（如 `ntfyTopic` 为 `null`、`ntfyServer`/`ntfyToken` 为数字、`zoomPct` 非法值或非普通对象 `contextPolicy`）在水合阶段原样透传导致设置页与通知渠道校验抛出 `TypeError` 的问题：抽离 `uiPrefsSanitize.ts` 逐字段校验并按项回退默认值，保留同级有效偏好与既有 schema v2 迁移语义，并过滤未知多余字段。
 - 移除可选插件运行时首屏 120ms 无条件预启定时器，改为仅在兼容宿主下由显式触发（打开设置 "插件"/"用量" 页、进入 Magpie/Dovet 舞台、调用 `activateRuntime` 或读取本地已启用提示）按需挂载；并按显式可用性标志门控设置/用量面板中的 Magpie、Dovet 入口、摘要与搜索关键词。
 - 设备页锁屏媒体控制在接口返回 `{ ok: false, error }` 传输或服务错误时改为在 `role="alert"` 告警区和 Toast 中提示中英文错误信息并保留上次播放回执，不再覆盖为"未检出活动播放会话"；同时为 `HostTelemetryModal` 顶部"在设置中管理"按钮补齐 `aria-label` 与 `title`，确保移动端窄屏隐藏文字后仍具备可访问名称。
 
