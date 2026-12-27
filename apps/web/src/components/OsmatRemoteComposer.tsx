@@ -252,6 +252,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       store.setComposerText(value);
       syncVoiceCursorRef.current(cursor);
     },
+    draftScopeKey,
   );
   const collapsed = folded && isMobile && !canSendIdle && !isCurrentSessionRunning && !voice.active;
   useEffect(() => {

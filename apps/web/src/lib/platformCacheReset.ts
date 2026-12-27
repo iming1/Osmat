@@ -26,6 +26,7 @@ const TENANT_LOCAL_STORAGE_KEYS: readonly string[] = [
   'osmat.v25.stage-state',
   'osmat.v25.session-drafts',
   'osmat.draft-sync-lru',
+  'osmat.remote-inflight-cmds.v1',
   'osmat.v26.remote-launch-agent',
   'osmat.v2.settings',
   'osmat.v2.sessions',

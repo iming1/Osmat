@@ -3,9 +3,32 @@ import { ClipboardList, Mic, ShieldAlert, ShieldOff } from 'lucide-react';
 import { MESSAGES, type OsmatLocale } from '../i18n/messages';
 import { composerPermission, type ComposerPermission } from '../lib/composerPermissions';
 import { dictationLanguage, insertDictation, startDictation, type DictationPhase, type DictationSession } from '../utils/dictation';
+import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
 import type { ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconArrowUp, IconCheck, IconChevronDown, IconClose, IconShieldKey, IconStop } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
+
+interface DictationOrigin {
+  token: number;
+  draftScopeKey: string;
+  snapshot: string;
+  selectionStart: number;
+  selectionEnd: number;
+  committed: boolean;
+}
+
+function mergeRescuedDictation(
+  baseDraft: string,
+  snapshot: string,
+  selectionStart: number,
+  selectionEnd: number,
+  transcript: string,
+) {
+  if (baseDraft === snapshot) {
+    return insertDictation(baseDraft, selectionStart, transcript, selectionEnd);
+  }
+  return insertDictation(baseDraft, baseDraft.length, transcript, baseDraft.length);
+}
 
 function voiceError(code: string) {
   switch (code) {
@@ -42,32 +65,98 @@ export function useComposerVoice(
   onChange: (value: string) => void, onToast?: (message: string) => void,
   imeGuard?: ImeCompositionGuard,
   onInsert?: (value: string, cursor: number) => void,
+  draftScopeKey?: string,
 ) {
   const copy = MESSAGES[locale].dictation;
   const session = useRef<DictationSession | null>(null);
   const sessionToken = useRef(0);
+  const originRef = useRef<DictationOrigin | null>(null);
+  const draftScopeKeyRef = useRef(draftScopeKey ?? '');
+  draftScopeKeyRef.current = draftScopeKey ?? '';
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onInsertRef = useRef(onInsert);
+  onInsertRef.current = onInsert;
+  const mountedRef = useRef(true);
+  const phaseRef = useRef<DictationPhase | null>(null);
   const previewRef = useRef<HTMLSpanElement | null>(null);
   const previewTextRef = useRef('');
   const [phase, setPhase] = useState<DictationPhase | null>(null);
   const [preview, setPreview] = useState('');
   const active = phase !== null;
 
+  const updatePhase = useCallback((next: DictationPhase | null) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
   const reset = useCallback(() => {
     sessionToken.current += 1;
     const current = session.current;
     session.current = null;
+    originRef.current = null;
     previewTextRef.current = '';
-    setPhase(null);
+    updatePhase(null);
     setPreview('');
     return current;
-  }, []);
+  }, [updatePhase]);
   const cancel = useCallback(() => reset()?.cancel(), [reset]);
+  const cleanup = useCallback(() => {
+    const origin = originRef.current;
+    const previewText = previewTextRef.current;
+    const activePhase = phaseRef.current;
+    if (
+      origin &&
+      origin.token === sessionToken.current &&
+      !origin.committed &&
+      (activePhase === 'listening' || activePhase === 'processing') &&
+      previewText.trim()
+    ) {
+      origin.committed = true;
+      const isSameDraftScope = Boolean(
+        mountedRef.current &&
+        origin.draftScopeKey &&
+        draftScopeKeyRef.current === origin.draftScopeKey,
+      );
+      if (isSameDraftScope) {
+        const field = textareaRef.current;
+        const end = field && typeof field.selectionEnd === 'number'
+          ? field.selectionEnd
+          : (field ? field.value.length : origin.selectionEnd);
+        const startPos = field && typeof field.selectionStart === 'number'
+          ? field.selectionStart
+          : (field ? end : origin.selectionStart);
+        const { value, cursor } = field
+          ? insertDictation(field.value, startPos, previewText, end)
+          : insertDictation(origin.snapshot, origin.selectionStart, previewText, origin.selectionEnd);
+        if (onInsertRef.current) onInsertRef.current(value, cursor);
+        else onChangeRef.current(value);
+        writeSessionDraft(origin.draftScopeKey, value);
+      } else if (origin.draftScopeKey) {
+        const stored = readSessionDraft(origin.draftScopeKey);
+        const baseDraft = stored || origin.snapshot;
+        const { value } = mergeRescuedDictation(
+          baseDraft,
+          origin.snapshot,
+          origin.selectionStart,
+          origin.selectionEnd,
+          previewText,
+        );
+        writeSessionDraft(origin.draftScopeKey, value);
+      }
+    }
+    reset()?.cancel();
+  }, [reset, textareaRef]);
   const finish = useCallback(() => {
     if (!session.current) return;
-    setPhase('processing');
+    updatePhase('processing');
     session.current.stop();
+  }, [updatePhase]);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
   }, []);
-  useLayoutEffect(() => cancel, [scope, locale, cancel]);
+  useLayoutEffect(() => cleanup, [scope, locale, cleanup]);
   useLayoutEffect(() => {
     const label = previewRef.current;
     if (label) label.scrollLeft = label.scrollWidth;
@@ -120,14 +209,28 @@ export function useComposerVoice(
     if (!scope || session.current) return;
     imeGuard?.reset();
     const token = ++sessionToken.current;
-    setPhase('starting');
+    const startField = textareaRef.current;
+    const snapshot = startField?.value ?? '';
+    const selectionEnd = startField && typeof startField.selectionEnd === 'number' ? startField.selectionEnd : snapshot.length;
+    const selectionStart = startField && typeof startField.selectionStart === 'number' ? startField.selectionStart : selectionEnd;
+    const origin: DictationOrigin = {
+      token,
+      draftScopeKey: draftScopeKeyRef.current,
+      snapshot,
+      selectionStart,
+      selectionEnd,
+      committed: false,
+    };
+    originRef.current = origin;
+    updatePhase('starting');
     try {
       const current = startDictation(dictationLanguage(locale, navigator.languages), event => {
-        if (sessionToken.current !== token) return;
+        if (sessionToken.current !== token || origin.committed) return;
         if (event.phase === 'partial') {
           previewTextRef.current = event.text;
           setPreview(event.text);
         } else if (event.phase === 'final' || event.phase === 'error') {
+          if (event.phase === 'final') origin.committed = true;
           reset();
           if (event.phase === 'error') {
             if (event.text === 'unsupported') textareaRef.current?.focus();
@@ -143,15 +246,16 @@ export function useComposerVoice(
           const end = typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length;
           const start = typeof field.selectionStart === 'number' ? field.selectionStart : end;
           const { value, cursor } = insertDictation(field.value, start, event.text, end);
-          if (onInsert) onInsert(value, cursor);
-          else onChange(value);
+          if (onInsertRef.current) onInsertRef.current(value, cursor);
+          else onChangeRef.current(value);
+          if (origin.draftScopeKey) writeSessionDraft(origin.draftScopeKey, value);
           requestAnimationFrame(() => {
             if (textareaRef.current !== field || field.value !== value) return;
             if (window.matchMedia('(pointer: fine)').matches) field.focus({ preventScroll: true });
             field.setSelectionRange(cursor, cursor);
           });
         } else {
-          setPhase(event.phase);
+          updatePhase(event.phase);
         }
       });
       if (sessionToken.current === token) {

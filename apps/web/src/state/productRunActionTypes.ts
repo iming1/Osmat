@@ -1,0 +1,85 @@
+/**
+ * Osmat — Type definitions for `productRunActions.ts` (`productRunActionTypes.ts`).
+ * Split from `productRunActions.ts` to keep every file well below the 800-line gate.
+ * Author: Tanner
+ */
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import type {
+  CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
+  ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
+} from '@osmat/protocol';
+import type {
+  ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
+  PendingRuntimeApproval, ProductEffortLevel, ProductSettingsState, QueuedFollowUpItem,
+  QuotedSnippet,
+} from '../types/product';
+import type { ActiveRunDescriptor } from './productSseClient';
+import type { ApprovalSnapshotTracker, NativeApprovalMap } from './nativeApprovalStore';
+import type { SendPromptOptions } from './productRunBranchActions';
+
+export interface SteerActiveRunOptions {
+  queuedId?: string;
+  targetSessionId?: string;
+  onAccepted?: () => void;
+}
+
+export interface ReattachActiveSessionRunOptions {
+  prefetchedRuns?: readonly ActiveRunDescriptor[];
+  approvalsAlreadyReconciled?: boolean;
+}
+
+export interface ProductRunActionsDeps {
+  connectionMode: ConnectionRuntimeMode;
+  settings: ProductSettingsState;
+  hostCapabilities: ProductHostCapabilities;
+  models: ModelDescriptor[];
+  selectedWorkspacePath: string;
+  selectedAgentId: string;
+  strengthProfile: ModelStrengthProfile;
+  selectedModelId: string;
+  harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy | null;
+  executionPlane: ExecutionPlane;
+  effortLevel: ProductEffortLevel;
+  quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
+  imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
+  clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
+  clearImageAttachments: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
+  pendingApproval: PendingRuntimeApproval | null;
+  pendingApprovals: PendingRuntimeApproval[];
+  setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>;
+  approvalSnapshotRef?: MutableRefObject<ApprovalSnapshotTracker>;
+  submittingApprovalIdsRef?: MutableRefObject<Set<string>>;
+  setActivePageState: Dispatch<SetStateAction<MainPageId>>;
+  setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
+  setLastRunAborted: Dispatch<SetStateAction<boolean>>;
+  setLastRunOutcome?: Dispatch<SetStateAction<LastRunOutcome | undefined>>;
+  setQueuedBySession: Dispatch<SetStateAction<Record<string, QueuedFollowUpItem[]>>>;
+  setCheckpoints: Dispatch<SetStateAction<FileCheckpointRecord[]>>;
+  setCompiledPrompt: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
+  setActiveSessionId: (id: string) => void;
+  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[]) => void;
+  removeQueuedPrompt: (id: string) => void;
+  pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
+  onOpenModelSettings?: () => void;
+  refreshAgentHub: (force?: boolean) => Promise<void>;
+  refreshBootstrap: () => Promise<unknown>;
+  activeSessionIdRef: MutableRefObject<string>;
+  promptCompileSeqRef?: MutableRefObject<number>;
+  sessionsRef: MutableRefObject<PersistentChatSession[]>;
+  streamingRunRef: MutableRefObject<ActiveStreamingRun | null>;
+  queuedBySessionRef: MutableRefObject<Record<string, QueuedFollowUpItem[]>>;
+  runAbortRef: MutableRefObject<AbortController | null>;
+  manualAbortedRef: MutableRefObject<boolean>;
+  startingRunRef: MutableRefObject<boolean>;
+  runEpochRef: MutableRefObject<number>;
+  gatewayScopeSeqRef?: MutableRefObject<number>;
+  activeRunSettledRef: MutableRefObject<Promise<void> | null>;
+  deletedSessionIdsRef: MutableRefObject<Set<string>>;
+  sendPromptRef: MutableRefObject<
+    (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
+  >;
+  commandsRef?: MutableRefObject<ReadonlyArray<{ id: string; body: string }>>;
+  suggestedReplies?: boolean;
+}

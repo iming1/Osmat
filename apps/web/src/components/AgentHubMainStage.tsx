@@ -153,7 +153,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
 
   const getScrollHost = useCallback(() => scrollRef.current, []);
-  const lastItemLen = activeItems.at(-1)?.text.length ?? 0;
+  const lastItemLen = (activeItems.at(-1)?.text.length ?? 0) + (activeItems.at(-1)?.output?.length ?? 0);
   const contentVersion = `${activeItems.length}:${activePendingApprovals.length}:${activePendingQuestions.length}:${isRemoteRunning ? 1 : 0}:${showToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
 
   const viewportStage = useOsmatChatViewportStage({
@@ -215,6 +215,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     canDeliverNow,
     canEnqueuePrompt,
     retryBlocked,
+    retryBlockedReason,
     canContinueStep,
     interventionsBlocked,
     writeBlockedReason,
@@ -630,6 +631,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           desktopOccupied={desktopOccupied}
           canDeliverNow={canDeliverNow}
           canRetryQueueHeadNow={!retryBlocked}
+          retryBlockedReason={retryBlockedReason}
           canEnqueuePrompt={canEnqueuePrompt}
           writeBlockedReason={writeBlockedReason}
           canSteer={canSteer}
