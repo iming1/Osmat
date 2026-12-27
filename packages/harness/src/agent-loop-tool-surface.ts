@@ -29,6 +29,15 @@ import { rankDeferredTools } from './tool-search.js';
  * Author: Tanner
  */
 
+function shouldSkipSystemDeltaHydration(entry: SessionTreeEntry): boolean {
+  const delta = entry.systemDelta;
+  if (!delta) return true;
+  if (delta.toolSurfaceMode === 'full') return true;
+  if (delta.toolSurfaceMode === 'tiered') return false;
+  return entry.harnessMode !== 'pi-sovereign'
+    && Boolean(delta.sectionsChanged && Object.keys(delta.sectionsChanged).length > 0);
+}
+
 export function initializeLoopToolSurface(params: {
   options: Pick<LiveAgentLoopOptions, 'tieredTools' | 'allowedToolNames' | 'extraTools' | 'extraToolExecutor' | 'priorEntries' | 'activeLeafId'>;
   decision: HarnessDecision;
@@ -43,6 +52,7 @@ export function initializeLoopToolSurface(params: {
   extraToolNames: Set<string>;
   extraToolAliases: Map<string, string>;
   hasCatchAllExtraExecutor: boolean;
+  toolSurfaceMode: 'tiered' | 'full';
 } {
   const { options, decision, surface, adbConnected, subagentDepth, readonlySubagent } = params;
   const tiered = options.tieredTools ?? decision.resolvedMode === 'pi-sovereign';
@@ -105,6 +115,7 @@ export function initializeLoopToolSurface(params: {
     for (let i = 0; i < branch.length; i += 1) {
       const entry = branch[i]!;
       if (entry.kind === 'system_delta') {
+        if (shouldSkipSystemDeltaHydration(entry)) continue;
         const next = branch[i + 1];
         const pairedResult = next?.kind === 'tool_call' && next.toolName === 'tool_search'
           ? (branch[i + 2]?.toolCallId && next.toolCallId && branch[i + 2]!.toolCallId !== next.toolCallId ? undefined : branch[i + 2])
@@ -149,7 +160,8 @@ export function initializeLoopToolSurface(params: {
   }
   const extraToolNames = new Set(extraResolved.map(t => t.name));
   const hasCatchAllExtraExecutor = Boolean(options.extraToolExecutor && !options.extraTools?.length && !options.allowedToolNames && !readonlySubagent);
-  return { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor };
+  const toolSurfaceMode: 'tiered' | 'full' = tiered ? 'tiered' : 'full';
+  return { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor, toolSurfaceMode };
 }
 
 export function executeProgressiveToolSearch(params: {
@@ -177,6 +189,7 @@ export function executeProgressiveToolSearch(params: {
       systemDelta: {
         ...buildPiSystemDelta(nextSections, nextSections, prevNames, activeTools.map((t) => t.name)),
         toolsAdded: addedNames,
+        toolSurfaceMode: 'tiered',
       },
       content: `Progressively activated tools: ${addedNames.join(', ')}`,
     });
@@ -214,7 +227,10 @@ export function maybeAutoActivateDeferredTool(params: {
   params.appendEntry({
     kind: 'system_delta',
     title: `Auto-Activated Deferred Tool (${deferredSchema.name})`,
-    systemDelta: buildPiSystemDelta(params.nextSections, params.nextSections, prevNames, params.activeTools.map((t) => t.name)),
+    systemDelta: {
+      ...buildPiSystemDelta(params.nextSections, params.nextSections, prevNames, params.activeTools.map((t) => t.name)),
+      toolSurfaceMode: 'tiered',
+    },
     content: `Auto-activated deferred tool on direct call: ${deferredSchema.name}`,
   });
 }
