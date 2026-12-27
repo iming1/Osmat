@@ -207,6 +207,13 @@ function writePendingStore(scopeKey: string, store: PendingStore) {
   writeLocalJson(pendingStorageKey(scopeKey), store);
 }
 
+function clearPendingStore(scopeKey: string) {
+  const store = readPendingStore(scopeKey);
+  if (Object.keys(store.entries).length > 0) {
+    writePendingStore(scopeKey, { seq: store.seq, entries: {} });
+  }
+}
+
 export function isUnsupportedComposerGatewayError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const err = error as { status?: unknown; code?: unknown; message?: unknown };
@@ -257,6 +264,7 @@ export function rememberRemoteSession(
   if (options?.observeCapability) {
     if (options.composer === undefined) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
+      clearPendingStore(scopeKey);
     } else if (options.composer !== null) {
       setRemoteComposerCapability(scopeKey, 'supported');
     }
@@ -418,10 +426,7 @@ export async function syncSessionChoice(
     if (resetGen !== capabilityResetGen) return;
     if (isUnsupportedComposerGatewayError(error)) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
-      const store = readPendingStore(scopeKey);
-      if (Object.keys(store.entries).length > 0) {
-        writePendingStore(scopeKey, { seq: store.seq, entries: {} });
-      }
+      clearPendingStore(scopeKey);
       return;
     }
     onFailure?.();
@@ -444,10 +449,12 @@ export function syncPendingChoices(sessions: readonly RemoteSessionInfo[], scope
       setRemoteComposerCapability(scopeKey, 'supported');
     } else if (sessions.every((session) => session.composer === undefined)) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
-      return;
     }
   }
-  if (capabilityByScope.get(scopeKey) === 'unsupported') return;
+  if (capabilityByScope.get(scopeKey) === 'unsupported') {
+    clearPendingStore(scopeKey);
+    return;
+  }
   const { entries } = readPendingStore(scopeKey);
   if (!Object.keys(entries).length) return;
   for (const session of sessions) {
