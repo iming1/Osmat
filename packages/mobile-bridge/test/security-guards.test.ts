@@ -6,6 +6,7 @@ import {
   runEndToEndSkillClosedLoop,
   scrubSkillForSharing,
   sealSkillShareBundle,
+  sha256Hex,
   verifySealedSkillShareEnvelope,
 } from '../src/index.js';
 
@@ -318,6 +319,8 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
   it('seals deterministic HMAC-SHA256 NIP-44 envelope and rejects wrong salt, MAC tamper, or runnable mutation', () => {
     const closedLoop = runEndToEndSkillClosedLoop({ maskPrivatePackage: true });
     const { exportEnvelope } = closedLoop;
+    expect(exportEnvelope).toBeDefined();
+    if (!exportEnvelope) throw new Error('expected exportEnvelope to be defined');
     expect(exportEnvelope.cipherSuite).toBe('osmat-nip44-sim-hmac-sha256-v1');
     expect(exportEnvelope.sealedEnvelope).toMatch(
       /^osmat\.nip44\.v1\.[0-9a-f]{24}\.[A-Za-z0-9+/=]+\.[0-9a-f]{64}$/,
@@ -358,6 +361,60 @@ describe('@osmat/mobile-bridge — Deterministic SkillPiiScrubber & NIP-44 Seale
       bundle: { ...customSealed.bundle, sanitizedNotes: 'injected unauthenticated note' },
     };
     expect(verifySealedSkillShareEnvelope(tamperedNotes, 'owner-salt-2026')).toBe(false);
+  });
+
+  it('refuses to seal or verify high-risk bundles and omits exportEnvelope in closed-loop high-risk runs', () => {
+    const highRiskBundle = scrubSkillForSharing({
+      skillName: '高危凭据技能',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: '-----BEGIN EC PRIVATE KEY-----\nsecret-material\n-----END EC PRIVATE KEY-----',
+    });
+    expect(highRiskBundle.blockedHighRisk).toBe(true);
+    expect(() => sealSkillShareBundle(highRiskBundle, 'owner-salt-2026')).toThrow(/blockedHighRisk/i);
+
+    const lowRiskBundle = scrubSkillForSharing({
+      skillName: '常规比价技能',
+      appPackage: 'com.demo.shop',
+      entryTexts: ['首页'],
+      rawNotes: '无敏感备注',
+    });
+    for (const invalidFlag of [undefined, null, 0, 'false'] as const) {
+      const malformedBundle = { ...lowRiskBundle, blockedHighRisk: invalidFlag as never };
+      expect(() => sealSkillShareBundle(malformedBundle, 'owner-salt-2026')).toThrow(/blockedHighRisk/i);
+    }
+
+    const salt = 'owner-salt-2026';
+    const forgeSignedEnvelope = (bundle: typeof lowRiskBundle) => {
+      const canonicalJson = JSON.stringify(bundle);
+      const payloadSha256 = sha256Hex(canonicalJson);
+      const nonceHex = sha256Hex(`osmat:nip44:nonce:${salt}:${payloadSha256}`).slice(0, 24);
+      const base64Payload = Buffer.from(canonicalJson, 'utf8').toString('base64');
+      const ipad = sha256Hex(`osmat:hmac:ipad:${salt}`);
+      const opad = sha256Hex(`osmat:hmac:opad:${salt}`);
+      const macHex = sha256Hex(`${opad}|${sha256Hex(`${ipad}|osmat.nip44.v1.${nonceHex}.${base64Payload}.${payloadSha256}`)}`);
+      return {
+        bundle,
+        cipherSuite: 'osmat-nip44-sim-hmac-sha256-v1' as const,
+        sealedEnvelope: `osmat.nip44.v1.${nonceHex}.${base64Payload}.${macHex}`,
+        payloadSha256,
+      };
+    };
+
+    expect(verifySealedSkillShareEnvelope(forgeSignedEnvelope(lowRiskBundle), salt)).toBe(true);
+    expect(verifySealedSkillShareEnvelope(forgeSignedEnvelope(highRiskBundle), salt)).toBe(false);
+    for (const invalidFlag of [undefined, null, 0, 'false'] as const) {
+      const forged = forgeSignedEnvelope({ ...lowRiskBundle, blockedHighRisk: invalidFlag as never });
+      expect(verifySealedSkillShareEnvelope(forged, salt)).toBe(false);
+    }
+
+    const blockedClosedLoop = runEndToEndSkillClosedLoop({
+      rawNotes: '支付密码：123456 -----BEGIN RSA PRIVATE KEY-----',
+    });
+    expect(blockedClosedLoop.ok).toBe(false);
+    expect(blockedClosedLoop.exportEnvelope).toBeUndefined();
+    expect(blockedClosedLoop.inducedSkill).toBeDefined();
+    expect(blockedClosedLoop.replay.ok).toBe(true);
   });
 });
 

@@ -319,7 +319,8 @@ export async function runAttachActiveRunLoop<TEvent extends { type: string }>(pa
       await waitAttachRetry(params.signal, consecutiveFailures - 1);
     } catch (err) {
       if (params.signal.aborted) return false;
-      if (sawTerminal || consecutiveFailures >= 2 || totalAttempts >= 7) throw err;
+      if (sawTerminal) return true;
+      if (consecutiveFailures >= 2 || totalAttempts >= 7) throw err;
       consecutiveFailures += 1;
       await waitAttachRetry(params.signal, consecutiveFailures - 1);
     }
