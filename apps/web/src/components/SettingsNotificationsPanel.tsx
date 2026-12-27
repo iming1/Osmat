@@ -31,6 +31,7 @@ import {
 } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext, isTauriDesktopHost } from '../utils/tauriHostBridge';
+import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import {
   IconAlertFence,
   IconBell,
@@ -70,6 +71,7 @@ export function SettingsNotificationsPanel({
   const showMobileOnly = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
   const inTauriDesktop = !showMobileOnly && isTauriDesktopHost();
   const [subView, setSubView] = useState<'main' | 'keepalive' | 'ntfy' | 'fcm'>('main');
+  const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'main', settingsOpen });
   const [ntfyServerDraft, setNtfyServerDraft] = useState<string>(prefs.notifications.ntfyServer);
   const [ntfyTopicDraft, setNtfyTopicDraft] = useState<string>(prefs.notifications.ntfyTopic);
   const [ntfyTokenDraft, setNtfyTokenDraft] = useState<string>(prefs.notifications.ntfyToken);
@@ -283,6 +285,8 @@ export function SettingsNotificationsPanel({
     setNtfyTokenDraft(prefs.notifications.ntfyToken);
     setNtfyDirty(false);
   };
+  const resetNtfyDraftsRef = useRef(resetNtfyDrafts);
+  resetNtfyDraftsRef.current = resetNtfyDrafts;
 
   useEffect(() => {
     const justOpened = settingsOpen && !prevOpenRef.current;
@@ -299,10 +303,10 @@ export function SettingsNotificationsPanel({
   useEffect(() => {
     if (!settingsOpen || subView === 'main') return;
     return registerOverlayBackHandler(() => {
-      if (subView === 'ntfy') resetNtfyDrafts();
+      if (subView === 'ntfy') resetNtfyDraftsRef.current();
       setSubView('main');
     });
-  }, [settingsOpen, subView, prefs.notifications.ntfyServer, prefs.notifications.ntfyTopic, prefs.notifications.ntfyToken]);
+  }, [settingsOpen, subView]);
 
   const handleSaveNtfy = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -410,30 +414,35 @@ export function SettingsNotificationsPanel({
 
   if (subView === 'keepalive' && showMobileOnly) {
     return (
-      <SettingsKeepAliveSubPanel
-        store={store}
-        persistentKeepAlive={persistentKeepAlive}
-        onTogglePersistentKeepAlive={handleTogglePersistentKeepAlive}
-        batteryIgnored={batteryIgnored}
-        onBack={() => setSubView('main')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsKeepAliveSubPanel
+          store={store}
+          persistentKeepAlive={persistentKeepAlive}
+          onTogglePersistentKeepAlive={handleTogglePersistentKeepAlive}
+          batteryIgnored={batteryIgnored}
+          onBack={() => setSubView('main')}
+        />
+      </div>
     );
   }
 
   if (subView === 'fcm' && showMobileOnly) {
     return (
-      <SettingsFcmPushPanel
-        store={store}
-        prefs={prefs}
-        updateUiPrefs={updateUiPrefs}
-        onBack={() => setSubView('main')}
-      />
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsFcmPushPanel
+          store={store}
+          prefs={prefs}
+          updateUiPrefs={updateUiPrefs}
+          onBack={() => setSubView('main')}
+        />
+      </div>
     );
   }
 
   if (subView === 'ntfy') {
     return (
-      <SettingsNtfySubPanel
+      <div ref={containerRef} tabIndex={-1}>
+        <SettingsNtfySubPanel
         baseId={baseId}
         ntfyEnabled={prefs.notifications.ntfyEnabled}
         ntfyServerDraft={ntfyServerDraft}
@@ -477,6 +486,7 @@ export function SettingsNotificationsPanel({
         onSave={handleSaveNtfy}
         onSendTest={() => void handleSendTestPush('ntfy')}
       />
+      </div>
     );
   }
 
@@ -530,7 +540,7 @@ export function SettingsNotificationsPanel({
     : (isEn ? 'Notify when a reply finishes while the window is in the background' : '窗口切至后台期间，任务完成时立即提醒');
 
   return (
-    <div className="settings-pane-stack">
+    <div ref={containerRef} className="settings-pane-stack">
       <SettingsSection title={inTauriDesktop ? (isEn ? 'Desktop Alerts' : '桌面提醒') : t.secNotifications}>
         <SettingsSwitchRow
           icon={<IconBell size={15} />}
@@ -704,7 +714,7 @@ export function SettingsNotificationsPanel({
                 : (batteryIgnored === true ? (isEn ? 'Push Ready' : '不常驻 · 已放行') : (isEn ? 'Push-only' : '不常驻（推荐）'))
             }
             badgeTone="ok"
-            onClick={() => setSubView('keepalive')}
+            onClick={() => { captureOpener(); setSubView('keepalive'); }}
           />
         </SettingsSection>
       ) : null}
@@ -754,7 +764,7 @@ export function SettingsNotificationsPanel({
                   : (fcmConfigured && !masterEnabled ? (isEn ? 'Paused' : '已暂停') : (isEn ? 'Off' : '已关闭'))
               }
               badgeTone={fcmActive ? 'ok' : 'muted'}
-              onClick={() => setSubView('fcm')}
+              onClick={() => { captureOpener(); setSubView('fcm'); }}
             />
             <SettingsDivider />
           </>
@@ -773,7 +783,7 @@ export function SettingsNotificationsPanel({
               : (ntfyConfigured && !masterEnabled ? (isEn ? 'Paused' : '已暂停') : (isEn ? 'Off' : '未开启'))
           }
           badgeTone={ntfyActive ? 'ok' : 'muted'}
-          onClick={() => setSubView('ntfy')}
+          onClick={() => { captureOpener(); setSubView('ntfy'); }}
         />
       </SettingsSection>
     </div>
