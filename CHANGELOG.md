@@ -46,6 +46,7 @@
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复远端轮次计时锚点（`resolveAnchoredRemoteTurnStart`）：连续 `turn-1` 切换 `turn-2` 时直接锚定当前时间不再复用上一轮旧活动时间；首次观测到等待审批/输入状态的会话按近期活动时间预置起点，恢复执行时保留真实耗时；允许空 `turnKey` 经短时空闲抖动后过渡到有值 `turnKey` 时延续起点，同时保持有值到空值的重置约束。
 - 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
+- Magpie 插件的 `pinnedAccount` 现严格绑定 `credentialOrigin`：切换主模型提供商离开已绑定源站时不再向第三方厂商透传 `X-Magpie-Account`，切换回原源站后恢复，更新至新源站且未显式传入时自动清理旧值；模型发现 `resolveConfiguredUpstreamUrl` 在显式传入空字符串时不再静默回退读取 `OSMAT_MAGPIE_URL`/`MAGPIE_BASE_URL`/`MAGPIE_URL` 环境变量；新增隔离的 O3 厂商解耦回归测试套件 `provider-switch-decoupling-o3.test.ts`。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
