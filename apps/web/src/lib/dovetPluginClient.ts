@@ -115,12 +115,15 @@ export async function updateDovetPluginConfig(
   });
 }
 
+export interface DovetProbeDraft {
+  serverUrl?: string;
+  autoDiscoverLocalConfig?: boolean;
+  authCode?: string;
+  clearAuthCode?: boolean;
+}
+
 export async function probeDovetPlugin(
-  draft?: {
-    serverUrl?: string;
-    authCode?: string;
-    clearAuthCode?: boolean;
-  },
+  draft?: DovetProbeDraft,
   options?: DovetRequestOptions,
 ): Promise<DovetProbeResult> {
   const res = await fetchDovetJson<DovetProbeResult>('/v1/plugins/dovet/probe', {

@@ -68,6 +68,7 @@ import {
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
+import { ComposerFoldedPill } from './ComposerAuxiliaryBars';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import {
   AgentHubComposerPopover,
@@ -153,6 +154,9 @@ export interface AgentHubComposerProps {
   onCancelQueued: () => void;
   onToast?: (message: string) => void;
   isInputActiveRef?: MutableRefObject<() => boolean>;
+  folded?: boolean;
+  hasSharedDraftConflict?: boolean;
+  onExpandFolded?: () => void;
 }
 
 export { computeOpenSlashDraft };
@@ -206,6 +210,9 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   onCancelQueued,
   onToast,
   isInputActiveRef,
+  folded = false,
+  hasSharedDraftConflict = false,
+  onExpandFolded,
 }: AgentHubComposerProps) {
   const inputId = useId();
   const locale = isEn ? 'en' : 'zh';
@@ -246,7 +253,21 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   attachmentsRef.current = attachments;
   const intakeQueueRef = useRef<SerializedAttachmentQueue | null>(null);
   if (!intakeQueueRef.current) intakeQueueRef.current = createSerializedAttachmentQueue();
-  useTextareaAutoResize(textareaRef, promptDraft, stageVisible);
+  const canSend = Boolean(promptDraft.trim() || attachments.length > 0 || hasQuotes);
+  const hasQueuedItem = Boolean(
+    queuedPrompt || queuedAttachmentCount > 0 || queuedState || sendingQueued || queueMutating,
+  );
+  const collapsed = Boolean(
+    folded &&
+      isMobile &&
+      !canSend &&
+      !hasQueuedItem &&
+      !hasSharedDraftConflict &&
+      !isRemoteRunning &&
+      !turnTransition &&
+      !voice.active,
+  );
+  useTextareaAutoResize(textareaRef, promptDraft, stageVisible && !collapsed);
   const voiceActiveRef = useRef(voice.active);
   voiceActiveRef.current = voice.active;
   useEffect(() => {
@@ -261,8 +282,11 @@ export const AgentHubComposer = memo(function AgentHubComposer({
 
   const [openPopover, setOpenPopover] = useState<'attach' | 'perm' | 'model' | 'context' | null>(null);
   useEffect(() => {
-    if (!stageVisible) setOpenPopover(null);
-  }, [stageVisible]);
+    if (!stageVisible || collapsed) {
+      imeGuard.reset();
+      setOpenPopover(null);
+    }
+  }, [stageVisible, collapsed, imeGuard]);
   const popoverStyle = useComposerPopoverStyle({
     open: openPopover === 'attach' || openPopover === 'perm',
     anchorRef: openPopover === 'attach' ? plusBtnRef : permBtnRef,
@@ -518,7 +542,6 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     }
   };
 
-  const canSend = Boolean(promptDraft.trim() || attachments.length > 0 || hasQuotes);
   const canInterruptTurn =
     !controlPending &&
     session.executionState !== 'releasing_control' &&
@@ -544,6 +567,21 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       try { el.setSelectionRange(nextCursor, nextCursor); } catch { /* ignore */ }
     });
   };
+
+  if (collapsed) {
+    return (
+      <div className="composer-folded-row">
+        <ComposerFoldedPill
+          onExpand={() => {
+            onExpandFolded?.();
+            if (typeof window !== 'undefined') {
+              window.requestAnimationFrame(() => textareaRef.current?.focus());
+            }
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="remote-composer-shell ah-composer-shell">

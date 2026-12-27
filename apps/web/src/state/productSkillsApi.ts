@@ -47,12 +47,13 @@ export async function loadSkillForEdit(
   signal: AbortSignal,
   workspacePath?: string,
 ): Promise<SkillDocument | null> {
+  if (skill.builtin || skill.source === 'project') return null;
   if (skill.content?.trim()) return skill;
   if (getActiveConnectionInfo().mode !== 'server-hub') return null;
   const res = await fetchProductJson(resolveHubApiUrl(withWorkspacePath('/v1/skills', workspacePath)), { signal }, 8_000);
   if (!res.ok || signal.aborted || !Array.isArray(res.data?.skills)) return null;
   return (res.data.skills as SkillDocument[]).find(item =>
-    item?.id === skill.id && !item.builtin && typeof item.content === 'string' && item.content.trim()) ?? null;
+    item?.id === skill.id && !item.builtin && item.source !== 'project' && typeof item.content === 'string' && item.content.trim()) ?? null;
 }
 
 async function sendHubSkillMutation(path: string, init: RequestInit): Promise<{ ok: boolean; skills: SkillDocument[]; error?: string } | null> {
