@@ -21,6 +21,7 @@ export interface ParsedGitInvocation {
   subcommandArgs: ShellToken[];
   cwdOverrides: ShellToken[];
   cwdOverrideInvalid: boolean;
+  hasConfigOverride: boolean;
 }
 
 const GIT_VALUELESS_GLOBAL_FLAGS = new Set([
@@ -48,12 +49,10 @@ const GIT_VALUELESS_GLOBAL_FLAGS = new Set([
 ]);
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
-  '-c',
   '--git-dir',
   '--work-tree',
   '--namespace',
   '--super-prefix',
-  '--config-env',
   '--attr-source',
 ]);
 
@@ -145,6 +144,7 @@ function blockedGit(matchedRule: string, reason: string): GitGuardResult {
 export function parseGitInvocation(args: readonly ShellToken[]): ParsedGitInvocation {
   const cwdOverrides: ShellToken[] = [];
   let cwdOverrideInvalid = false;
+  let hasConfigOverride = false;
   let i = 0;
 
   while (i < args.length) {
@@ -180,12 +180,18 @@ export function parseGitInvocation(args: readonly ShellToken[]): ParsedGitInvoca
       i += 1;
       continue;
     }
-    if (GIT_VALUE_GLOBAL_FLAGS.has(v)) {
+    if (v === '-c' || v === '--config-env') {
+      hasConfigOverride = true;
       i += i + 1 < args.length ? 2 : 1;
       continue;
     }
-    if (v.startsWith('-c') && v.length > 2) {
+    if ((v.startsWith('-c') && v.length > 2) || v.startsWith('--config-env=')) {
+      hasConfigOverride = true;
       i += 1;
+      continue;
+    }
+    if (GIT_VALUE_GLOBAL_FLAGS.has(v)) {
+      i += i + 1 < args.length ? 2 : 1;
       continue;
     }
     if (v.startsWith('--') && v.includes('=')) {
@@ -206,6 +212,7 @@ export function parseGitInvocation(args: readonly ShellToken[]): ParsedGitInvoca
     subcommandArgs: subcommand ? args.slice(i + 1) : [],
     cwdOverrides,
     cwdOverrideInvalid,
+    hasConfigOverride,
   };
 }
 
@@ -405,7 +412,7 @@ function hasGitCommitAll(args: readonly ShellToken[]): boolean {
   return false;
 }
 
-export function evaluateGitCommandPolicy(parsed: ParsedGitInvocation, mode: CollabDispatchMode): GitGuardResult {
+function evaluateGitSubcommandPolicy(parsed: ParsedGitInvocation, mode: CollabDispatchMode): GitGuardResult {
   const sub = parsed.subcommand;
   if (!sub) return { blocked: false };
   const args = parsed.subcommandArgs;
@@ -526,6 +533,18 @@ export function evaluateGitCommandPolicy(parsed: ParsedGitInvocation, mode: Coll
     return blockedGit(
       'git_fetch_main_from_slot',
       'Updating main/master via git fetch refspecs from a worktree slot is forbidden.',
+    );
+  }
+  return { blocked: false };
+}
+
+export function evaluateGitCommandPolicy(parsed: ParsedGitInvocation, mode: CollabDispatchMode): GitGuardResult {
+  const subcommandResult = evaluateGitSubcommandPolicy(parsed, mode);
+  if (subcommandResult.blocked) return subcommandResult;
+  if (parsed.hasConfigOverride) {
+    return blockedGit(
+      'git_config_override',
+      'git -c and --config-env config overrides are blocked in collaborative modes because they can execute arbitrary commands via aliases, hooks, or external helpers.',
     );
   }
   return { blocked: false };
