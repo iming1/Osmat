@@ -428,3 +428,278 @@ describe('passive unified diff preview preserves final hunk whitespace', () => {
     expect(result[1]?.lines.at(-1)).toEqual({ kind: 'ctx', text: ' ', oldLine: 2, newLine: 2 });
   });
 });
+
+describe('SEARCH/REPLACE block parsing edge cases', () => {
+  it('parses pure deletions (empty REPLACE) and pure insertions (empty SEARCH)', () => {
+    const deletionBlock = [
+      '<<<<<<< SEARCH',
+      'const legacy = true;',
+      'const unused = 42;',
+      '=======',
+      '>>>>>>> REPLACE',
+    ].join('\n');
+    const delResult = parseSearchReplaceBlocks(deletionBlock, 'Edit: src/cleanup.ts');
+    expect(delResult).toHaveLength(1);
+    expect(delResult[0]).toMatchObject({
+      filePath: 'src/cleanup.ts',
+      added: 0,
+      removed: 2,
+      status: 'modified',
+    });
+    expect(delResult[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual([
+      '-const legacy = true;',
+      '-const unused = 42;',
+    ]);
+
+    const insertionBlock = [
+      '<<<<<<< SEARCH',
+      '=======',
+      'export const added = 1;',
+      '>>>>>>> REPLACE',
+    ].join('\n');
+    const addResult = parseSearchReplaceBlocks(insertionBlock, 'Edit: src/insert.ts');
+    expect(addResult).toHaveLength(1);
+    expect(addResult[0]).toMatchObject({
+      filePath: 'src/insert.ts',
+      added: 1,
+      removed: 0,
+      status: 'modified',
+    });
+    expect(addResult[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual([
+      '+export const added = 1;',
+    ]);
+  });
+
+  it('skips empty SEARCH+REPLACE blocks and parses multi-block LF/CRLF without marker bleed', () => {
+    for (const eol of ['\n', '\r\n']) {
+      const multi = [
+        '<<<<<<< SEARCH',
+        '=======',
+        '>>>>>>> REPLACE',
+        '<<<<<<< SEARCH',
+        'removeMe();',
+        '=======',
+        '>>>>>>> REPLACE',
+        '<<<<<<< SEARCH',
+        'const a = 1;',
+        '=======',
+        'const a = 2;',
+        '>>>>>>> REPLACE',
+        '<<<<<<< SEARCH',
+        '=======',
+        'const inserted = true;',
+        '>>>>>>> REPLACE',
+      ].join(eol);
+
+      const parsed = parseSearchReplaceBlocks(multi, 'search_replace: src/multi.ts');
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]).toMatchObject({
+        filePath: 'src/multi.ts',
+        added: 2,
+        removed: 2,
+      });
+      expect(parsed[0]!.patch).not.toContain('<<<<<<< SEARCH');
+      expect(parsed[0]!.patch).not.toContain('>>>>>>> REPLACE');
+      expect(parsed[0]!.patch).not.toContain('=======');
+      expect(parsed[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual([
+        '-removeMe();',
+        '-const a = 1;',
+      ]);
+      expect(parsed[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual([
+        '+const a = 2;',
+        '+const inserted = true;',
+      ]);
+    }
+  });
+
+  it('resets state on malformed or unclosed SEARCH blocks so markers never bleed into later blocks', () => {
+    const malformed = [
+      '=======',
+      '>>>>>>> REPLACE',
+      '<<<<<<< SEARCH',
+      'unclosed without separator',
+      '<<<<<<< SEARCH',
+      'unclosed after separator',
+      '=======',
+      'dangling replacement',
+      '<<<<<<< SEARCH',
+      'const before = 1;',
+      '=======',
+      'const after = 2;',
+      '>>>>>>> REPLACE',
+      '<<<<<<< SEARCH',
+      'trailing unclosed',
+    ].join('\n');
+
+    const parsed = parseSearchReplaceBlocks(malformed, 'Edit: src/recover.ts');
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      filePath: 'src/recover.ts',
+      added: 1,
+      removed: 1,
+    });
+    expect(parsed[0]!.patch).not.toContain('unclosed');
+    expect(parsed[0]!.patch).not.toContain('dangling');
+    expect(parsed[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(['-const before = 1;']);
+    expect(parsed[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual(['+const after = 2;']);
+  });
+});
+
+describe('Claude Code structuredPatch precedence over synthetic edits', () => {
+  it('preserves real hunk line numbers and context for Edit and MultiEdit across native and AgentHub shapes', () => {
+    const editPayload = {
+      file_path: 'src/app.ts',
+      old_string: 'const count = 1;',
+      new_string: 'const count = 2;',
+      structuredPatch: [
+        {
+          oldStart: 141,
+          oldLines: 3,
+          newStart: 141,
+          newLines: 3,
+          lines: [' function render() {', '-const count = 1;', '+const count = 2;', '   return count;'],
+        },
+      ],
+    };
+
+    const multiEditPayload = {
+      file_path: 'src/multi.ts',
+      edits: [
+        { old_string: 'alpha()', new_string: 'alphaV2()' },
+        { old_string: 'beta()', new_string: 'betaV2()' },
+      ],
+      structuredPatch: [
+        {
+          oldStart: 42,
+          oldLines: 2,
+          newStart: 42,
+          newLines: 2,
+          lines: ['-alpha()', '+alphaV2()', ' keepA()'],
+        },
+        {
+          oldStart: 210,
+          oldLines: 2,
+          newStart: 210,
+          newLines: 2,
+          lines: [' keepB()', '-beta()', '+betaV2()'],
+        },
+      ],
+    };
+
+    // Native rawInput shape
+    const nativeEdit = extractAllToolDiffs({
+      kind: 'tool',
+      toolName: 'Edit',
+      rawInput: editPayload,
+    });
+    expect(nativeEdit?.diffs).toHaveLength(1);
+    expect(nativeEdit?.diffs[0]!.patch).toContain('@@ -141,3 +141,3 @@');
+    expect(nativeEdit?.diffs[0]!.lines.find((l) => l.text === '-const count = 1;')).toEqual({
+      kind: 'del',
+      text: '-const count = 1;',
+      oldLine: 142,
+    });
+    expect(nativeEdit?.diffs[0]!.lines.find((l) => l.text === '+const count = 2;')).toEqual({
+      kind: 'add',
+      text: '+const count = 2;',
+      newLine: 142,
+    });
+
+    // AgentHub output/text JSON shape
+    const agentHubMulti = extractAllToolDiffs({
+      kind: 'tool',
+      title: 'MultiEdit: src/multi.ts',
+      outputText: JSON.stringify(multiEditPayload),
+    });
+    expect(agentHubMulti?.diffs).toHaveLength(1);
+    expect(agentHubMulti?.diffs[0]!.patch).toContain('@@ -42,2 +42,2 @@');
+    expect(agentHubMulti?.diffs[0]!.patch).toContain('@@ -210,2 +210,2 @@');
+    expect(agentHubMulti?.diffs[0]!.lines.find((l) => l.text === '-beta()')).toEqual({
+      kind: 'del',
+      text: '-beta()',
+      oldLine: 211,
+    });
+    expect(agentHubMulti?.diffs[0]!.lines.find((l) => l.text === '+betaV2()')).toEqual({
+      kind: 'add',
+      text: '+betaV2()',
+      newLine: 211,
+    });
+  });
+
+  it('falls back to edits and old_string/new_string when structuredPatch is missing, empty, or invalid', () => {
+    const emptyStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-single.ts',
+        structuredPatch: [],
+        old_string: 'oldVal',
+        new_string: 'newVal',
+      },
+      'Edit: src/fallback-single.ts',
+    );
+    expect(emptyStructured).toHaveLength(1);
+    expect(emptyStructured[0]).toMatchObject({ filePath: 'src/fallback-single.ts', added: 1, removed: 1 });
+
+    const invalidStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-multi.ts',
+        structuredPatch: [{ invalid: true }],
+        edits: [{ old_string: 'a', new_string: 'b' }],
+      },
+      'MultiEdit: src/fallback-multi.ts',
+    );
+    expect(invalidStructured).toHaveLength(1);
+    expect(invalidStructured[0]).toMatchObject({ filePath: 'src/fallback-multi.ts', added: 1, removed: 1 });
+
+    // Empty hunk lines array with non-zero header counts must fall back to old_string/new_string
+    const emptyLinesStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-empty-lines.ts',
+        structuredPatch: [{ oldStart: 42, oldLines: 1, newStart: 42, newLines: 1, lines: [] }],
+        old_string: 'old',
+        new_string: 'new',
+      },
+      'Edit: src/fallback-empty-lines.ts',
+    );
+    expect(emptyLinesStructured).toHaveLength(1);
+    expect(emptyLinesStructured[0]).toMatchObject({
+      filePath: 'src/fallback-empty-lines.ts',
+      added: 1,
+      removed: 1,
+    });
+    expect(emptyLinesStructured[0]!.lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(['-old']);
+    expect(emptyLinesStructured[0]!.lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual(['+new']);
+
+    // Truncated hunk whose body line counts do not match declared oldLines/newLines must fall back
+    const truncatedStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-truncated.ts',
+        structuredPatch: [{ oldStart: 10, oldLines: 2, newStart: 10, newLines: 2, lines: ['-old'] }],
+        old_string: 'old',
+        new_string: 'new',
+      },
+      'Edit: src/fallback-truncated.ts',
+    );
+    expect(truncatedStructured).toHaveLength(1);
+    expect(truncatedStructured[0]).toMatchObject({
+      filePath: 'src/fallback-truncated.ts',
+      added: 1,
+      removed: 1,
+    });
+
+    // Context-only structuredPatch (0+/0-) must fall back to valid edits
+    const contextOnlyStructured = parseJsonToolDiff(
+      {
+        file_path: 'src/fallback-context-only.ts',
+        structuredPatch: [{ oldStart: 5, oldLines: 1, newStart: 5, newLines: 1, lines: [' const same = true;'] }],
+        edits: [{ old_string: 'before', new_string: 'after' }],
+      },
+      'MultiEdit: src/fallback-context-only.ts',
+    );
+    expect(contextOnlyStructured).toHaveLength(1);
+    expect(contextOnlyStructured[0]).toMatchObject({
+      filePath: 'src/fallback-context-only.ts',
+      added: 1,
+      removed: 1,
+    });
+  });
+});
