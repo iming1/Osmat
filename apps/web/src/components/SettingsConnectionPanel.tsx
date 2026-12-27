@@ -78,6 +78,7 @@ export function SettingsConnectionPanel({
   const prevOpenRef = useRef<boolean>(settingsOpen);
   const busyRef = useRef<boolean>(false);
   const checkingConnRef = useRef<boolean>(false);
+  const gatewayDraftRevRef = useRef<number>(0);
   const storeRef = useRef<OsmatProductStore>(store);
   storeRef.current = store;
   const pushUniqueToastRef = useRef<((msg: string) => boolean) | null>(null);
@@ -100,6 +101,7 @@ export function SettingsConnectionPanel({
     }
     if (!justOpened) return;
     setSubView('root');
+    gatewayDraftRevRef.current += 1;
     setGatewayDraft(store.gatewayBaseUrl);
     setGatewayDirty(false);
     setAgentHubUrlDraft(store.settings.agentHubBaseUrl || '');
@@ -229,9 +231,12 @@ export function SettingsConnectionPanel({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const startRev = gatewayDraftRevRef.current;
     try {
       await store.saveGatewayBaseUrl(gatewayDraft);
-      setGatewayDirty(false);
+      if (gatewayDraftRevRef.current === startRev) {
+        setGatewayDirty(false);
+      }
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -242,10 +247,13 @@ export function SettingsConnectionPanel({
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
+    const startRev = gatewayDraftRevRef.current;
     try {
       await store.saveGatewayBaseUrl('');
-      setGatewayDraft('');
-      setGatewayDirty(false);
+      if (gatewayDraftRevRef.current === startRev) {
+        setGatewayDraft('');
+        setGatewayDirty(false);
+      }
     } catch {
       pushUniqueToast(
         isEn
@@ -471,6 +479,7 @@ export function SettingsConnectionPanel({
                   spellCheck={false}
                   value={gatewayDraft}
                   onChange={(e) => {
+                    gatewayDraftRevRef.current += 1;
                     setGatewayDraft(e.target.value);
                     setGatewayDirty(true);
                   }}

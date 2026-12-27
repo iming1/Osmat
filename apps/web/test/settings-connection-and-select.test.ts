@@ -15,7 +15,14 @@ type HookHarness = {
   states: unknown[];
   refs: Array<{ current: unknown }>;
   memos: Array<{ value: unknown; deps?: unknown[] }>;
+  effects?: Array<{ deps?: unknown[]; cleanup?: void | (() => void) }>;
+  pendingEffects?: Array<() => void>;
 };
+
+function flushEffects(h: HookHarness): void {
+  const queue = h.pendingEffects?.splice(0) ?? [];
+  for (const run of queue) run();
+}
 
 const harnessRef = vi.hoisted(() => ({ current: null as HookHarness | null }));
 
@@ -74,7 +81,17 @@ vi.mock('react', async (importOriginal) => {
       return prev.value as T;
     },
     useEffect(create: () => void | (() => void), deps?: unknown[]) {
-      if (!harnessRef.current) return actual.useEffect(create, deps);
+      const h = harnessRef.current;
+      if (!h) return actual.useEffect(create, deps);
+      if (!h.effects) return;
+      const idx = h.cursor++;
+      const prev = h.effects[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        (h.pendingEffects ??= []).push(() => {
+          if (typeof prev?.cleanup === 'function') prev.cleanup();
+          h.effects![idx] = { deps, cleanup: create() };
+        });
+      }
     },
     useId() {
       if (!harnessRef.current) return actual.useId();
@@ -167,6 +184,9 @@ function createDeferred<T = void>() {
 }
 
 afterEach(() => {
+  for (const eff of harnessRef.current?.effects ?? []) {
+    if (typeof eff?.cleanup === 'function') eff.cleanup();
+  }
   harnessRef.current = null;
   vi.restoreAllMocks();
 });
@@ -344,6 +364,68 @@ describe('SettingsConnectionPanel Auto Discover busy guard', () => {
     );
     expect(recoveredAutoBtn).toBeDefined();
     expect(recoveredAutoBtn?.props.disabled).toBe(false);
+  });
+
+  it('preserves a newly edited gateway URL when Auto Discover resolves after a delay', async () => {
+    const deferred = createDeferred<void>();
+    const { store, saveGatewayBaseUrl } = createMockStore();
+    saveGatewayBaseUrl.mockReturnValueOnce(deferred.promise).mockResolvedValueOnce(undefined);
+    const h: HookHarness = { cursor: 0, states: [], refs: [], memos: [], effects: [], pendingEffects: [] };
+    harnessRef.current = h;
+
+    const renderPanel = () => {
+      h.cursor = 0;
+      const tree = SettingsConnectionPanel({ store, settingsOpen: true, initialSubView: 'gateway' });
+      flushEffects(h);
+      return tree;
+    };
+
+    const initialTree = renderPanel();
+    const autoBtn = collectElements(initialTree).find(
+      (el) => el.type === 'button' && /恢复自动连接|Auto Discover/.test(getText(el)),
+    );
+    expect(autoBtn).toBeDefined();
+
+    const resetPromise = (autoBtn!.props.onClick as () => Promise<void>)();
+
+    // While saveGatewayBaseUrl('') is still pending, user types a new URL into the input.
+    const busyTree = renderPanel();
+    const urlInput = collectElements(busyTree).find((el) => el.type === 'input' && el.props.type === 'url');
+    expect(urlInput).toBeDefined();
+    (urlInput!.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'https://hub-next.example.com' },
+    });
+    renderPanel();
+
+    // Delayed reset succeeds and store clears gatewayBaseUrl.
+    store.gatewayBaseUrl = '';
+    deferred.resolve();
+    await resetPromise;
+
+    // Render twice so any useEffect syncing store.gatewayBaseUrl when !gatewayDirty would run.
+    renderPanel();
+    const doneTree = renderPanel();
+    const doneInput = collectElements(doneTree).find((el) => el.type === 'input' && el.props.type === 'url');
+    const doneAutoBtn = collectElements(doneTree).find(
+      (el) => el.type === 'button' && /恢复自动连接|Auto Discover/.test(getText(el)),
+    );
+    const doneSubmitBtn = collectElements(doneTree).find(
+      (el) => el.type === 'button' && el.props.type === 'submit',
+    );
+    const doneForm = collectElements(doneTree).find((el) => el.type === 'form');
+
+    expect(doneInput?.props.value).toBe('https://hub-next.example.com');
+    expect(doneAutoBtn).toBeDefined();
+    expect(doneAutoBtn?.props.disabled).toBe(false);
+    expect(doneSubmitBtn?.props.disabled).toBe(false);
+
+    // User can immediately submit the preserved new URL.
+    await (doneForm!.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    expect(saveGatewayBaseUrl).toHaveBeenCalledTimes(2);
+    expect(saveGatewayBaseUrl).toHaveBeenNthCalledWith(1, '');
+    expect(saveGatewayBaseUrl).toHaveBeenNthCalledWith(2, 'https://hub-next.example.com');
   });
 });
 
