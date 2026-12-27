@@ -26,6 +26,7 @@
 ### 修复
 
 - Codex 释放控制权并收敛为 `control_connected: false`、`execution_state: "unknown"` 且无活动轮次时，Web Android 桥接（`syncAndroidWork`）与 Android 后台轮询（`RemoteWorkMonitor.reconcile`）统一按 `stopped` 静默清理跟踪状态、撤回已解除的审批/提问通知并停止轮询，不触发完成提醒，同时保留 `desktop_active: true` 桌面预览与断网降级行为。
+- 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
