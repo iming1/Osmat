@@ -1,7 +1,7 @@
 /**
  * Pure builder for CommandPaletteModal model & provider profile entries (`commandPaletteModelEntries.ts`).
  * Maps `store.models` and `store.settings.modelProfiles` into searchable `PaletteEntry` items
- * gated by `!isPlatformGateway`, with bilingual keywords and no decorative subtitles or emoji.
+ * gated by `!isPlatformGateway && !hasActiveRemoteSession`, with bilingual keywords and no decorative subtitles or emoji.
  * Author: Tanner
  */
 import type { ModelDescriptor } from '@osmat/protocol';
@@ -18,6 +18,7 @@ export interface ModelPaletteLabels {
 
 export interface BuildModelPaletteEntriesParams {
   isPlatformGateway: boolean;
+  hasActiveRemoteSession?: boolean;
   models: ReadonlyArray<ModelDescriptor>;
   selectedModelId: string;
   profiles?: ReadonlyArray<ModelProviderProfile>;
@@ -29,6 +30,7 @@ export interface BuildModelPaletteEntriesParams {
 
 export function buildModelPaletteEntries({
   isPlatformGateway,
+  hasActiveRemoteSession = false,
   models,
   selectedModelId,
   profiles,
@@ -37,7 +39,7 @@ export function buildModelPaletteEntries({
   onSelectModel,
   onSelectProfile,
 }: BuildModelPaletteEntriesParams): PaletteEntry[] {
-  if (isPlatformGateway) return [];
+  if (isPlatformGateway || hasActiveRemoteSession) return [];
 
   const entries: PaletteEntry[] = [];
   const currentModelId = selectedModelId || models[0]?.id || '';

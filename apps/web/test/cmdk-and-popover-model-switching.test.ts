@@ -314,6 +314,19 @@ describe('buildModelPaletteEntries & CommandPaletteModal model switching', () =>
     });
     expect(gatewayEntries).toEqual([]);
 
+    const remoteSessionEntries = buildModelPaletteEntries({
+      isPlatformGateway: false,
+      hasActiveRemoteSession: true,
+      models: MODELS,
+      selectedModelId: 'openai/gpt-4.1',
+      profiles: PROFILES,
+      activeProfileId: 'p-openai',
+      labels,
+      onSelectModel: vi.fn(),
+      onSelectProfile: vi.fn(),
+    });
+    expect(remoteSessionEntries).toEqual([]);
+
     const entries = buildModelPaletteEntries({
       isPlatformGateway: false,
       models: MODELS,
@@ -401,6 +414,41 @@ describe('buildModelPaletteEntries & CommandPaletteModal model switching', () =>
     const gwOptions = collectElements(gwTree, (el) => el.type === 'button' && el.props.role === 'option');
     expect(gwOptions.some((opt) => extractText(opt).includes('Claude Sonnet 4'))).toBe(false);
     expect(gwOptions.some((opt) => extractText(opt).includes('DeepSeek Direct'))).toBe(false);
+
+    // Non-gateway host viewing an active AgentHub remote session also hides local models/profiles
+    const hRemote = createHookHarness();
+    harnesses.push(hRemote);
+    const remoteAgentHub = {
+      activeSession: {
+        runnerId: 'runner-1',
+        hubSessionId: 'hub-sess-1',
+        title: 'Remote Codex Session',
+        agent: 'codex',
+        workspacePath: '/workspace/app',
+        online: true,
+      },
+      runners: [{ id: 'runner-1', deviceName: 'Workstation', online: true }],
+      sessions: [],
+      verifiedLocalRunnerId: null,
+      activeTarget: { runnerId: 'runner-1', hubSessionId: 'hub-sess-1' },
+      activeItems: [],
+      activePlanSteps: [],
+      streamState: 'connected',
+      refreshSnapshot: vi.fn(),
+    } as unknown as Parameters<typeof CommandPaletteModal>[0]['agentHub'];
+    const remoteStore = makeStore({ connectionMode: 'server-hub' });
+    const remoteTree = renderWithHarness(hRemote, () =>
+      CommandPaletteModal({
+        store: remoteStore,
+        agentHub: remoteAgentHub,
+        themeMode: 'light',
+        onToggleQuickTheme: () => {},
+      }),
+    );
+    const remoteOptions = collectElements(remoteTree, (el) => el.type === 'button' && el.props.role === 'option');
+    expect(remoteOptions.some((opt) => extractText(opt).includes('Claude Sonnet 4'))).toBe(false);
+    expect(remoteOptions.some((opt) => extractText(opt).includes('DeepSeek Direct'))).toBe(false);
+    expect(remoteOptions.some((opt) => extractText(opt).includes('GPT-4.1'))).toBe(false);
   });
 });
 

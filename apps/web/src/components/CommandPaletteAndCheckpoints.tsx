@@ -370,6 +370,7 @@ export function CommandPaletteModal({
     list.push(
       ...buildModelPaletteEntries({
         isPlatformGateway,
+        hasActiveRemoteSession: Boolean(activeRemote),
         models: store.models ?? [],
         selectedModelId: store.selectedModelId ?? '',
         profiles: store.settings?.modelProfiles,

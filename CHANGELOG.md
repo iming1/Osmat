@@ -74,8 +74,7 @@
 
 - 修复输入框与侧栏 4 处自定义菜单的 WCAG 2.2 SC 4.1.2 无障碍语义与命名问题：在 `useAccessibleOverlay.ts` 新增要求 `ariaLabel` 或 `ariaLabelledBy` 的共享菜单容器属性契约 `buildMenuContainerProps` / `menuProps`，统一支持 `menuitem` / `menuitemradio` / `menuitemcheckbox` 的方向键与 `Home`/`End` 导航（不与 `useComposerPopoverFocus` 重复处理 `Escape`）；为 `LocalSessionActions` 与 `RemoteSessionRowMenu` 的 `role="menu"` 浮层补齐双语会话级 `aria-label`（并与 `SessionExportMenu` 统一接入共享契约）；将 `RemoteModelList` 的空列表提示 `.composer-ctx-empty` 移出 `role="menu"` 作为同级 `role="note"`，为 `ComposerRemoteLaunchPermissionControl` 内层 `.composer-ws-list` 补充 `role="none"` 并移除重复 `navigateMenu`，同步新增双语无障碍回归测试。
 - 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
-
-- 命令面板（Ctrl/Cmd+K）新增"模型与服务商"分组（紧跟操作组、排在会话列表之前，仅本地模式显示），支持中英文关键词检索并一键切换模型或已保存的服务商配置；本地输入框模型浮层新增与远端一致的搜索过滤、IME 组合防误触、`ArrowDown`/`Enter` 键盘切换与切换服务商自动清空筛选，并抽离共享的 `selectModelProfile` 逻辑。
+- 命令面板（Ctrl/Cmd+K）新增"模型与服务商"分组（紧跟操作组、排在会话列表之前，仅非网关的本机会话视角显示，平台网关及远端会话下自动隐藏），支持中英文关键词检索并一键切换模型或已保存的服务商配置；本地输入框模型浮层新增与远端一致的搜索过滤、IME 组合防误触、`ArrowDown`/`Enter` 键盘切换与切换服务商自动清空筛选，并抽离共享的 `selectModelProfile` 逻辑。
 
 ## [2.11.7] - 2026-12-26
 
