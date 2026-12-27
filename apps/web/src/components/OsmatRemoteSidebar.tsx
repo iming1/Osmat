@@ -12,7 +12,7 @@ import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { formatGatewayPhaseLabel, formatLocalizedConnectionLabel } from '../utils/copyLabels';
-import { scheduleRemoteInterventionFocus } from '../utils/interventionFocus';
+import { jumpToUrgentIntervention } from '../utils/interventionFocus';
 import { handleDesktopDragMouseDown, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { intentPreloadHandlers, preloadCommandPalette, preloadSettingsPage } from '../utils/viewPreloader';
 import { BrandLogo } from './BrandLogo';
@@ -200,11 +200,12 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                     <button
                       type="button"
                       className="remote-attention-decline"
-                      onClick={() => {
-                        openLocal(approval.sessionId);
-                        setReviewedNativeApprovalKey(approvalKey);
-                        scheduleRemoteInterventionFocus('native-approval', approvalKey);
-                      }}
+                      onClick={() =>
+                        jumpToUrgentIntervention(
+                          { kind: 'native-approval', item: approval },
+                          { openLocalSession: openLocal },
+                        )
+                      }
                     >
                       {isEn ? 'Review' : '查看审批'}
                     </button>
