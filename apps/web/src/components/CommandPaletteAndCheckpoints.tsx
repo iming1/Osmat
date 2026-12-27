@@ -7,13 +7,8 @@ import {
   useEffect, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import '../i18n/registerModalMessages';
 import { useI18n } from '../i18n/messages';
-import { getAgentBrandMeta } from '../lib/agenthubSessionTree';
-import { buildModelPaletteEntries } from '../lib/commandPaletteModelEntries';
-import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
-import { selectModelProfile } from '../state/modelProviderProfiles';
 import {
   DEFAULT_SESSION_SEARCH_LIMIT,
   searchProductSessions,
@@ -23,6 +18,7 @@ import {
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
+import type { ShortcutKeybindingsMap } from '../utils/shortcutKeybindings';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { isImeComposingEvent, useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
@@ -33,61 +29,32 @@ import {
 } from './Icons';
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { highlightMatch } from './TimelineToolGroupCard';
+import {
+  buildCommandPaletteItems,
+  clampPaletteActiveIndex,
+  filterPaletteEntries,
+  MAX_LOCAL_SESSION_RESULTS,
+  MAX_REMOTE_SESSION_RESULTS,
+  PALETTE_GROUP_ORDER,
+  type PaletteCapBucket,
+  type PaletteEntry,
+  type PaletteGroupKey,
+} from './commandPaletteItems';
 
-export type PaletteGroupKey = 'remote' | 'pages' | 'actions' | 'models' | 'sessions' | 'messages' | 'skills';
-export type PaletteCapBucket = 'remoteSessions' | 'localSessions';
+export {
+  clampPaletteActiveIndex,
+  filterPaletteEntries,
+  MAX_LOCAL_SESSION_RESULTS,
+  MAX_REMOTE_SESSION_RESULTS,
+  PALETTE_GROUP_ORDER,
+  type PaletteCapBucket,
+  type PaletteEntry,
+  type PaletteGroupKey,
+};
+
 type PaletteMessageSearchState = 'idle' | 'loading' | 'success' | 'error';
 
-export const PALETTE_GROUP_ORDER: readonly PaletteGroupKey[] = ['remote', 'pages', 'actions', 'models', 'sessions', 'messages', 'skills'];
-export const MAX_REMOTE_SESSION_RESULTS = 8;
-export const MAX_LOCAL_SESSION_RESULTS = 15;
 const CMDK_SEARCH_DEBOUNCE_MS = 200;
-
-export interface PaletteEntry {
-  id: string;
-  group: PaletteGroupKey;
-  capBucket?: PaletteCapBucket;
-  label: string;
-  snippet?: string;
-  badge?: string;
-  keywords: string;
-  run: () => void;
-}
-
-export function clampPaletteActiveIndex(activeIndex: number, itemCount: number): number {
-  if (itemCount <= 0) return -1;
-  return activeIndex >= 0 && activeIndex < itemCount ? activeIndex : 0;
-}
-
-export function filterPaletteEntries(entries: readonly PaletteEntry[], query: string): PaletteEntry[] {
-  const q = query.trim().toLowerCase();
-  const matched = q
-    ? entries.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(q))
-    : entries;
-
-  const buckets: Record<PaletteGroupKey, PaletteEntry[]> = {
-    remote: [],
-    pages: [],
-    actions: [],
-    models: [],
-    sessions: [],
-    messages: [],
-    skills: [],
-  };
-  let remoteCount = 0;
-  let localCount = 0;
-  for (const item of matched) {
-    if (item.capBucket === 'remoteSessions') {
-      if (remoteCount >= MAX_REMOTE_SESSION_RESULTS) continue;
-      remoteCount += 1;
-    } else if (item.capBucket === 'localSessions') {
-      if (localCount >= MAX_LOCAL_SESSION_RESULTS) continue;
-      localCount += 1;
-    }
-    buckets[item.group].push(item);
-  }
-  return PALETTE_GROUP_ORDER.flatMap((group) => buckets[group]);
-}
 
 export function CommandPaletteModal({
   store,
@@ -96,6 +63,7 @@ export function CommandPaletteModal({
   agentHub,
   isMobile = false,
   themeMode,
+  keybindings,
   onSwitchStage,
   onOpenAgentHubSidebar,
   onOpenSettingsUsage,
@@ -110,6 +78,7 @@ export function CommandPaletteModal({
   agentHub?: AgentHubGlobalStore;
   isMobile?: boolean;
   themeMode: OsmatThemeMode;
+  keybindings?: ShortcutKeybindingsMap;
   onSwitchStage?: (next: PrimaryStageId, opts?: { clearRemote?: boolean }) => void;
   onOpenAgentHubSidebar?: () => void;
   onOpenSettingsUsage?: () => void;
@@ -216,225 +185,48 @@ export function CommandPaletteModal({
     [isPlatformGateway, t],
   );
 
-  const allItems = useMemo<PaletteEntry[]>(() => {
-    const close = () => dialogRef.current?.close();
-    const list: PaletteEntry[] = [
-      ...(onOpenSettingsUsage
-        ? ([
-            {
-              id: 'ah-insights',
-              group: 'remote',
-              label: t.cmdkOpenUsageInsights,
-              keywords: 'agenthub osmat insights usage token cost heatmap mcp skills hooks 用量 统计 洞察',
-              run: () => { close(); onOpenSettingsUsage(); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      ...(onOpenSettingsRunner && !showMobileOnly && !isPlatformGateway
-        ? ([
-            {
-              id: 'ah-runner',
-              group: 'remote',
-              label: t.cmdkOpenLocalRunner,
-              keywords: 'agenthub osmat runner sidecar desktop local start stop 本机 托管 启动 执行器',
-              run: () => { close(); onOpenSettingsRunner(); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      ...(agentHub && onOpenRemoteSession
-        ? agentHub.sessions.map((sess): PaletteEntry => {
-            const runnerName = agentHub.runners.find((r) => r.id === sess.runnerId)?.deviceName || '';
-            return {
-              id: `ah-sess-${sess.runnerId}-${sess.hubSessionId}`,
-              group: 'remote',
-              capBucket: 'remoteSessions',
-              label: t.cmdkRemoteSessionLabel(sess.title),
-              badge: getAgentBrandMeta(sess.agent).label,
-              keywords: `agenthub osmat remote session 远端 会话 ${sess.title} ${runnerName} ${sess.runnerId} ${sess.agent} ${sess.workspacePath}`,
-              run: () => { close(); onOpenRemoteSession(sess.runnerId, sess.hubSessionId); },
-            };
-          })
-        : []),
-      ...(onOpenAgentHubSidebar
-        ? ([
-            {
-              id: 'ah-sidebar',
-              group: 'pages',
-              label: t.cmdkOpenAllChats,
-              badge: formatShortcutLabel(['Alt', '1']),
-              keywords: 'agenthub workstation runner remote pc conversations chats 工作站 电脑 远端 列表 全部对话',
-              run: () => { close(); onOpenAgentHubSidebar(); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      {
-        id: 'nav-overview', group: 'pages',
-        label: isPlatformGateway ? t.cmdkOverviewGateway : showMobileOnly ? t.cmdkOverviewMobile : t.cmdkOverviewDesktop,
-        badge: formatShortcutLabel(['Mod', 'I']), keywords: 'overview sidebar context panel 概览 侧栏 右侧',
-        run: () => { close(); store.openContextSidebar('overview'); },
-      },
-      ...(!isPlatformGateway
-        ? ([
-            {
-              id: 'nav-prompts', group: 'pages', label: t.cmdkOpenSkillsMemory,
-              badge: t.cmdkSkillsCountBadge(store.skills.filter((s) => s.enabled).length),
-              keywords: 'prompt skill memory 技能 记忆',
-              run: () => { close(); store.openContextSidebar('prompts'); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      ...(showMobileOnly
-        ? ([
-            {
-              id: 'nav-devices', group: 'pages', label: t.cmdkOpenDevices,
-              keywords: 'device phone screen desktop agenthub runner workstation 设备 手机 控屏 桌面 工作站',
-              run: () => { close(); store.openContextSidebar('devices'); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      {
-        id: 'act-welcome', group: 'actions', label: t.cmdkNewBlankChat, keywords: 'new chat welcome 新建 对话',
-        run: () => { close(); onSwitchStage?.('local', { clearRemote: true }); store.openWelcome(); },
-      },
-      ...(!isPlatformGateway
-        ? ([
-            {
-              id: 'act-tier-pi', group: 'actions', label: t.cmdkSwitchTierPi, keywords: 'strong pi tier 强模型 极简',
-              run: () => { close(); store.setStrengthProfile('strong-pi'); },
-            },
-            {
-              id: 'act-tier-omo', group: 'actions', label: t.cmdkSwitchTierOmo, keywords: 'weak omo tier 弱模型 护栏',
-              run: () => { close(); store.setStrengthProfile('weak-omo'); },
-            },
-            {
-              id: 'act-checkpoints', group: 'actions', label: t.cmdkOpenCheckpoints,
-              badge: `${store.checkpoints.length}`, keywords: 'checkpoint diff rollback 检查点 回滚 补丁',
-              run: () => { close(); store.setCheckpointsModalOpen(true); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      {
-        id: 'act-theme', group: 'actions', label: t.cmdkToggleThemeLabel(resolvedTheme),
-        keywords: 'theme dark light 主题 深色 浅色 外观',
-        run: () => { close(); onToggleQuickTheme(); },
-      },
-      {
-        id: 'act-refresh', group: 'actions', label: isPlatformGateway ? t.cmdkRefreshGateway : t.cmdkRefreshLocal,
-        keywords: 'refresh sync bootstrap 刷新 同步 重连',
-        run: () => { close(); void (isPlatformGateway && agentHub ? agentHub.refreshSnapshot({ forceHello: true }) : store.refreshBootstrap()); },
-      },
-      ...(onOpenShortcuts
-        ? ([
-            {
-              id: 'act-shortcuts',
-              group: 'actions',
-              label: t.cmdkKeyboardShortcuts,
-              badge: formatShortcutLabel(['Mod', '/']),
-              keywords: 'keyboard shortcuts hotkeys keybinding cheatsheet help 快捷键 键盘 热键 帮助',
-              run: () => { close(); onOpenShortcuts(); },
-            },
-          ] as PaletteEntry[])
-        : []),
-      {
-        id: 'act-settings', group: 'actions', label: t.cmdkOpenSettings, keywords: 'settings api key magpie 设置 网关',
-        run: () => { close(); store.setSettingsOpen(true); },
-      },
-    ];
-
-    const canFindInChat = hasActiveChat ?? Boolean(localChatId);
-    if (canFindInChat) {
-      list.push({
-        id: 'act-find', group: 'actions', label: t.cmdkFindInChat, badge: formatShortcutLabel(['Mod', 'F']), keywords: 'find search 查找 搜索',
-        run: () => { close(); store.setFindInChatOpen(true); },
-      });
-    }
-    const activeRemote = agentHub?.activeSession ?? null;
-    if (localChatId || activeRemote) {
-      const runExport = (action: SessionExportAction) => {
-        close();
-        if (localChatId) {
-          if (store.exportSession) void store.exportSession(localChatId, action);
-          else if (action === 'markdown') void store.exportSessionMarkdown(localChatId);
-          return;
-        }
-        if (activeRemote && agentHub) {
-          const runner = agentHub.runners.find((r) => r.id === activeRemote.runnerId);
-          void runRemoteSessionExport(action, {
-            session: activeRemote,
-            runnerId: activeRemote.runnerId,
-            runnerOnline: Boolean(runner?.online ?? activeRemote.online),
-            runners: agentHub.runners,
-            sessions: agentHub.sessions,
-            verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId,
-            activeTarget: agentHub.activeTarget,
-            activeItems: agentHub.activeItems,
-            activePlanSteps: agentHub.activePlanSteps,
-            streamConnected: agentHub.streamState === 'connected',
-            pushToast: store.pushToast,
-            isEn,
-          });
-        }
-      };
-      list.push(
-        {
-          id: 'act-export', group: 'actions', label: t.cmdkExportMarkdown, keywords: 'export markdown md 导出',
-          run: () => runExport('markdown'),
-        },
-        {
-          id: 'act-export-json', group: 'actions', label: t.cmdkExportJson, keywords: 'export json backup archive 导出 备份',
-          run: () => runExport('json'),
-        },
-        {
-          id: 'act-export-copy', group: 'actions', label: t.cmdkCopyMarkdown, keywords: 'copy markdown clipboard export 复制 剪贴板 导出',
-          run: () => runExport('copy-markdown'),
-        },
-      );
-    }
-
-    list.push(
-      ...buildModelPaletteEntries({
+  const allItems = useMemo<PaletteEntry[]>(
+    () =>
+      buildCommandPaletteItems({
+        store,
+        localChatId,
+        hasActiveChat,
+        agentHub,
+        resolvedTheme,
         isPlatformGateway,
-        hasActiveRemoteSession: Boolean(activeRemote),
-        models: store.models ?? [],
-        selectedModelId: store.selectedModelId ?? '',
-        profiles: store.settings?.modelProfiles,
-        activeProfileId: store.settings?.activeModelProfileId,
-        labels: {
-          modelEntryLabel: t.cmdkSwitchModelLabel,
-          profileEntryLabel: t.cmdkSwitchProfileLabel,
-          currentBadge: t.cmdkBadgeCurrent,
-          profileBadge: t.cmdkBadgeProvider,
-        },
-        onSelectModel: (modelId) => {
-          close();
-          store.setSelectedModelId(modelId);
-        },
-        onSelectProfile: (profile) => {
-          close();
-          void selectModelProfile(store, profile);
-        },
+        showMobileOnly,
+        isEn,
+        t,
+        keybindings,
+        onClose: () => dialogRef.current?.close(),
+        onSwitchStage,
+        onOpenAgentHubSidebar,
+        onOpenSettingsUsage,
+        onOpenSettingsRunner,
+        onOpenRemoteSession,
+        onToggleQuickTheme,
+        onOpenShortcuts,
       }),
-    );
-
-    for (const sess of store.sessions) {
-      list.push({
-        id: `sess-${sess.sessionId}`, group: 'sessions', capBucket: 'localSessions', label: sess.title,
-        badge: sess.archived ? t.cmdkBadgeArchived : sess.pinned ? t.cmdkBadgePinned : (sess.modelId.split('/').pop() ?? ''),
-        keywords: `${sess.title} ${sess.modelId} session 会话`,
-        run: () => { close(); onSwitchStage?.('local', { clearRemote: true }); store.selectSession(sess.sessionId); store.setActivePage('chat'); },
-      });
-    }
-
-    for (const sk of store.skills) {
-      list.push({
-        id: `skill-${sk.id}`, group: 'skills', label: t.cmdkToggleSkillLabel(sk.enabled, sk.name),
-        badge: sk.enabled ? t.cmdkBadgeEnabled : t.cmdkBadgeDisabled,
-        keywords: `${sk.name} ${sk.summary} ${sk.category} skill enable disable 技能 启用 停用`,
-        run: () => { close(); void store.toggleSkill(sk.id, !sk.enabled); },
-      });
-    }
-    return list;
-  }, [store, localChatId, hasActiveChat, agentHub, resolvedTheme, isPlatformGateway, showMobileOnly, isEn, t, onOpenAgentHubSidebar, onOpenSettingsUsage, onOpenSettingsRunner, onOpenRemoteSession, onToggleQuickTheme, onOpenShortcuts, onSwitchStage]);
+    [
+      store,
+      localChatId,
+      hasActiveChat,
+      agentHub,
+      resolvedTheme,
+      isPlatformGateway,
+      showMobileOnly,
+      isEn,
+      t,
+      keybindings,
+      onOpenAgentHubSidebar,
+      onOpenSettingsUsage,
+      onOpenSettingsRunner,
+      onOpenRemoteSession,
+      onToggleQuickTheme,
+      onOpenShortcuts,
+      onSwitchStage,
+    ],
+  );
 
   const messageEntries = useMemo<PaletteEntry[]>(() => {
     const clean = query.trim();
