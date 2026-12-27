@@ -11,6 +11,7 @@ import { acceptedTurnPrompt, commandPrompt, commandsForTranscript, replayUserSlo
 export { sameTranscriptImages } from './remoteFollowUps';
 import { advanceRemoteFoldState, toCoreRemoteEvent } from './remoteFoldLineage';
 export { toCoreRemoteEvent } from './remoteFoldLineage';
+import { reconcileRemoteTranscriptItems } from './remoteTranscriptStability';
 import { codexDisplayItem, isCodexInterruptContext } from './codexTranscript';
 import { collectTurnRetries, transientFailure, type TurnRetries, type TurnRetry } from './remoteTurnRetry';
 import { parseDiscoverySubagents, parseParentProviderSessionId } from './agenthubSubagentTree';
@@ -707,7 +708,7 @@ export function foldRemoteEvents(
   }
 
   return {
-    items,
+    items: reconcileRemoteTranscriptItems(scope, items),
     interruptedTurns,
     retry: retries.get(activeTurnId ?? failure?.turnId ?? '') ?? retries.get(''),
     pendingApprovals: approvals,
