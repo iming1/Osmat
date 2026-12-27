@@ -70,16 +70,17 @@ export function LocalSessionActions({ session, store, onRename }: SessionProps &
   const [open, setOpen] = useState(false);
   const id = session.sessionId;
   const closeMenu = useCallback(() => setOpen(false), []);
-  const { onKeyDown: handleMenuKeyDown, closeAndRestoreFocus } = useMenuPopoverKeyboard({
-    open,
-    menuRef: popoverRef,
-    triggerRef,
-    onClose: closeMenu,
-  });
   const title = session.title.trim();
   const triggerLabel = locale === 'en'
     ? (title ? `More actions for ${title}` : 'More session actions')
     : (title ? `${title} 的更多操作` : '更多会话操作');
+  const { closeAndRestoreFocus, menuProps } = useMenuPopoverKeyboard({
+    open,
+    menuRef: popoverRef,
+    triggerRef,
+    onClose: closeMenu,
+    ariaLabel: triggerLabel,
+  });
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -102,8 +103,7 @@ export function LocalSessionActions({ session, store, onRename }: SessionProps &
         <IconMoreHorizontal size={15} />
       </button>
       {open ? (
-        <div ref={popoverRef} className="session-menu-popover" role="menu" tabIndex={-1}
-          onKeyDown={handleMenuKeyDown} onClick={closeMenu}>
+        <div ref={popoverRef} className="session-menu-popover" {...menuProps} onClick={closeMenu}>
           <button type="button" role="menuitem" className="session-menu-item"
             onClick={event => { event?.stopPropagation?.(); closeMenu(); onRename(); }}>
             {t.rename}
