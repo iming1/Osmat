@@ -32,6 +32,7 @@
 
 - 修复网关登录页（`AccountGateView`）在登录、初始化管理员或找回密码请求尚未结束时切换表单或卸载组件导致迟到响应串台的问题：提交期间禁用"忘记密码？"与"返回登录"模式切换按钮并补齐 `:disabled` 样式，同时为 `submitSignIn` 与 `submitForgot` 增加请求序号（`submitReqIdRef`）与挂载状态（`mountedRef`）校验，并在模式切换和卸载时使在途请求失效。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
+- 修复远程交接（`ComposerDelegateFolderModal` -> `delegateOsmatToRunner`）在发起前同步清空本地输入框草稿导致启动失败丢字的问题：将 `onPromptDispatched` 经 `delegateOsmatToRunner` 透传至 `launchWorkspaceSession`，待派发受理后再通过 `clearSubmittedComposerText` 按提交时的草稿与会话作用域条件清理（保护在途编辑、跨会话切换与仅上下文交接场景）。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
