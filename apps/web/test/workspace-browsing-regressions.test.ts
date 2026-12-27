@@ -483,12 +483,14 @@ describe('workspace isolation, error recovery, and folder navigation regressions
     });
     panel.render({ store, refresh: 3 });
     await flushMicrotasks();
+    panel.render({ store, refresh: 3 });
+    await flushMicrotasks();
     tree = panel.render({ store, refresh: 3 });
     expect(workspaceSwitchSignal.aborted).toBe(true);
     expect(extractText(tree)).not.toContain('src/index.ts');
 
-    // Open a file in ws-b (pending), then unmount -> aborts in-flight preview request
-    const wsBFileBtn = findButtonContaining(tree, 'index.ts');
+    // Open root README.md in ws-b (pending), then unmount -> aborts in-flight preview request
+    const wsBFileBtn = findButtonContaining(tree, 'README.md');
     expect(wsBFileBtn).toBeDefined();
     (wsBFileBtn!.props.onClick as () => void)();
     await flushMicrotasks();

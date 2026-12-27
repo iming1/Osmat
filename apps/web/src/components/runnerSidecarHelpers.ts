@@ -45,6 +45,9 @@ export function resolveRunnerStateBadge(
   if (status?.portOccupiedByOther) {
     return { cls: 'pill-warn', label: m.ahRunnerPortConflict };
   }
+  if (status?.hostNotRunning) {
+    return { cls: 'pill-warn', label: m.ahRunnerHostNotRunning };
+  }
   if (status?.state === 'managed_running') {
     if (status.remoteConnected === false) {
       return { cls: 'pill-warn', label: m.ahRunnerLocalOffline };

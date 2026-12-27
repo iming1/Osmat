@@ -27,6 +27,7 @@ export interface MagpieEffectiveConnection {
 export interface MagpiePluginRouteOptions {
   fetchImpl?: typeof fetch;
   onConfigChanged?: () => void;
+  getCurrentStore?: () => MagpiePluginStore | undefined;
 }
 
 export interface MagpiePluginAdapter {
@@ -116,6 +117,7 @@ export function createBuiltinMagpiePluginAdapter(
     handleRoute: (req, res, reqUrl, routeOptions) =>
       handleMagpiePluginRoute(req, res, reqUrl, {
         magpiePluginStore: store,
+        getCurrentStore: routeOptions?.getCurrentStore,
         fetchImpl: routeOptions?.fetchImpl,
         onConfigChanged: routeOptions?.onConfigChanged,
       }),
