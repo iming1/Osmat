@@ -81,8 +81,8 @@
 }
 
 .dovet-live-pill.is-reconnecting {
-  color: #b45309;
-  background: rgba(245, 158, 11, 0.14);
+  color: var(--warn-ink);
+  background: var(--warn-tint);
 }
 
 .dovet-live-pill.is-error {
@@ -352,16 +352,13 @@
   letter-spacing: 0.01em;
 }
 
-.dovet-sender-pill.is-osmanthus { background: rgba(198, 139, 44, 0.16); color: #9a6510; }
-.dovet-sender-pill.is-blue { background: rgba(59, 130, 246, 0.14); color: #1d4ed8; }
+.dovet-sender-pill.is-osmanthus { background: var(--cds-clay-soft); color: var(--cds-clay-ink); }
+.dovet-sender-pill.is-blue { background: rgba(59, 130, 246, 0.14); color: var(--info-ink); }
 .dovet-sender-pill.is-emerald { background: rgba(16, 185, 129, 0.14); color: #047857; }
-.dovet-sender-pill.is-violet { background: rgba(139, 92, 246, 0.14); color: #6d28d9; }
+.dovet-sender-pill.is-violet { background: rgba(139, 92, 246, 0.14); color: var(--violet-ink); }
 .dovet-sender-pill.is-slate { background: color-mix(in oklab, var(--remote-ink) 8%, transparent); color: var(--remote-secondary); }
 
-:root[data-theme="dark"] .dovet-sender-pill.is-osmanthus { color: #f3c46b; }
-:root[data-theme="dark"] .dovet-sender-pill.is-blue { color: #93c5fd; }
 :root[data-theme="dark"] .dovet-sender-pill.is-emerald { color: #6ee7b7; }
-:root[data-theme="dark"] .dovet-sender-pill.is-violet { color: #c4b5fd; }
 
 .dovet-meta-chip {
   padding: 2px 8px;
