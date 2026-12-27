@@ -22,6 +22,7 @@ export interface CdsSelectOption {
 }
 
 export interface CdsSelectProps {
+  id?: string;
   value: string;
   options: ReadonlyArray<CdsSelectOption>;
   onChange: (val: string) => void;
@@ -62,6 +63,7 @@ function estimateOptionWidth(options: ReadonlyArray<CdsSelectOption>): number {
  * Author: Tanner
  */
 export function CdsSelect({
+  id,
   value,
   options,
   onChange,
@@ -261,6 +263,7 @@ export function CdsSelect({
   return (
     <>
       <button
+        id={id}
         ref={triggerRef}
         type="button"
         role="combobox"

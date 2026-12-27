@@ -97,43 +97,64 @@ pub fn resolve_control_mcp(dir: &Path) -> Option<PathBuf> {
     bundled
 }
 
-pub fn resolve_win_driver_binary(exe_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(env_bin) = std::env::var_os("OSMAT_WIN_DRIVER_BIN") {
-        let p = PathBuf::from(env_bin);
-        if p.is_file() {
-            return Some(p);
-        }
+fn resolve_win_driver_binary_with(
+    exe_dir: Option<&Path>,
+    env_bin: Option<&Path>,
+    is_debug: bool,
+) -> Option<PathBuf> {
+    if let Some(p) = env_bin.filter(|p| p.is_file()) {
+        return Some(p.to_path_buf());
     }
     if let Some(dir) = exe_dir {
-        for rel in [
-            "hub\\osmat-win-driver.exe",
-            "resources\\hub\\osmat-win-driver.exe",
-            "osmat-win-driver.exe",
-            "resources\\osmat-win-driver.exe",
+        for candidate in [
+            dir.join("osmat-win-driver.exe"),
+            dir.join("hub").join("osmat-win-driver.exe"),
+            dir.join("resources").join("osmat-win-driver.exe"),
+            dir.join("resources")
+                .join("hub")
+                .join("osmat-win-driver.exe"),
         ] {
-            let candidate = dir.join(rel);
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
-        let mut cursor = dir.to_path_buf();
-        for _ in 0..6 {
-            for rel in [
-                "target\\release\\osmat-win-driver.exe",
-                "target\\debug\\osmat-win-driver.exe",
-                "apps\\desktop-win\\target\\release\\osmat-win-driver.exe",
-            ] {
-                let candidate = cursor.join(rel);
-                if candidate.is_file() {
-                    return Some(candidate);
+        if is_debug {
+            let mut cursor = dir.to_path_buf();
+            for _ in 0..6 {
+                for candidate in [
+                    cursor
+                        .join("target")
+                        .join("release")
+                        .join("osmat-win-driver.exe"),
+                    cursor
+                        .join("target")
+                        .join("debug")
+                        .join("osmat-win-driver.exe"),
+                    cursor
+                        .join("apps")
+                        .join("desktop-win")
+                        .join("target")
+                        .join("release")
+                        .join("osmat-win-driver.exe"),
+                ] {
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
                 }
-            }
-            if !cursor.pop() {
-                break;
+                if !cursor.pop() {
+                    break;
+                }
             }
         }
     }
     None
+}
+
+pub fn resolve_win_driver_binary(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let env_bin = std::env::var_os("OSMAT_WIN_DRIVER_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_win_driver_binary_with(exe_dir, env_bin.as_deref(), cfg!(debug_assertions))
 }
 
 /// Sends an authenticated loopback shutdown request and confirms HTTP 200 so Node flushes SQLite WAL before FloorJobCage reap.
@@ -657,5 +678,79 @@ mod tests {
             stop_at.elapsed() < Duration::from_millis(100),
             "watchdog did not exit within 100ms on stop signal"
         );
+    }
+
+    fn make_driver_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "osmat-hub-auth-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn win_driver_resolution_prefers_root_over_hub_and_falls_back_to_hub() {
+        let root = make_driver_test_dir("root-over-hub");
+        let hub_dir = root.join("hub");
+        std::fs::create_dir_all(&hub_dir).expect("create hub dir");
+        let hub_bin = hub_dir.join("osmat-win-driver.exe");
+        let root_bin = root.join("osmat-win-driver.exe");
+        std::fs::write(&hub_bin, b"stale").expect("write hub driver");
+
+        assert_eq!(
+            resolve_win_driver_binary_with(Some(&root), None, false),
+            Some(hub_bin.clone())
+        );
+
+        std::fs::write(&root_bin, b"fresh").expect("write root driver");
+        assert_eq!(
+            resolve_win_driver_binary_with(Some(&root), None, false),
+            Some(root_bin)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn win_driver_resolution_honors_env_override_first() {
+        let root = make_driver_test_dir("env-override");
+        let root_bin = root.join("osmat-win-driver.exe");
+        let env_bin = root.join("custom-driver.exe");
+        std::fs::write(&root_bin, b"root").expect("write root driver");
+        std::fs::write(&env_bin, b"env").expect("write env driver");
+
+        assert_eq!(
+            resolve_win_driver_binary_with(Some(&root), Some(&env_bin), false),
+            Some(env_bin)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn win_driver_resolution_blocks_ancestor_target_walk_in_release_mode() {
+        let workspace = make_driver_test_dir("release-guard");
+        let exe_dir = workspace.join("dist").join("portable");
+        let debug_dir = workspace.join("target").join("debug");
+        std::fs::create_dir_all(&exe_dir).expect("create exe dir");
+        std::fs::create_dir_all(&debug_dir).expect("create debug target dir");
+        let debug_bin = debug_dir.join("osmat-win-driver.exe");
+        std::fs::write(&debug_bin, b"debug").expect("write debug driver");
+
+        assert_eq!(
+            resolve_win_driver_binary_with(Some(&exe_dir), None, false),
+            None
+        );
+        assert_eq!(
+            resolve_win_driver_binary_with(Some(&exe_dir), None, true),
+            Some(debug_bin)
+        );
+
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 }

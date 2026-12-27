@@ -49,11 +49,18 @@ export function ContextWorkspaceFilesPanel({
   previewPathRef.current = preview?.path ?? null;
   const lastRefreshRef = useRef(refresh);
   const [retryCount, setRetryCount] = useState<number>(0);
+  const [loadedSubPath, setLoadedSubPath] = useState<string | null>(null);
   const { listWorkspaceTree, selectedWorkspacePath } = store;
   const runnerId = remote?.runnerId;
   const hubSessionId = remote?.hubSessionId;
   const isRemote = Boolean(remote);
-  const hasLocalWorkspace = Boolean(selectedWorkspacePath.trim());
+  const trimmedWorkspacePath = selectedWorkspacePath.trim();
+  const hasLocalWorkspace = Boolean(trimmedWorkspacePath);
+  const contextKey = isRemote
+    ? `remote:${runnerId ?? ''}:${hubSessionId ?? ''}`
+    : `local:${trimmedWorkspacePath}`;
+  const prevContextKeyRef = useRef<string>(contextKey);
+  const loadedSubPathRef = useRef<string | null>(null);
 
   const closePreview = useCallback(() => {
     previewRequest.current?.abort();
@@ -111,12 +118,29 @@ export function ContextWorkspaceFilesPanel({
   }, [refresh, isRemote, hasLocalWorkspace, openFile]);
 
   useEffect(() => {
+    const syncLoadedSubPath = (next: string | null) => {
+      loadedSubPathRef.current = next;
+      setLoadedSubPath(next);
+    };
+    if (prevContextKeyRef.current !== contextKey) {
+      prevContextKeyRef.current = contextKey;
+      syncLoadedSubPath(null);
+      setFiles([]);
+      setTruncated(false);
+      setError('');
+      if (subPath) {
+        setLoading(false);
+        setSubPath('');
+        return;
+      }
+    }
     const controller = new AbortController();
     const { signal } = controller;
     setError('');
-    setTruncated(false);
     if (!isRemote && !hasLocalWorkspace) {
+      syncLoadedSubPath(null);
       setFiles([]);
+      setTruncated(false);
       setLoading(false);
       return () => { controller.abort(); };
     }
@@ -130,27 +154,35 @@ export function ContextWorkspaceFilesPanel({
             if (!signal.aborted) setTruncated(isTruncated);
           },
         });
-        if (!signal.aborted) setFiles(items);
+        if (!signal.aborted) {
+          syncLoadedSubPath(subPath);
+          setFiles(items);
+        }
         return;
       }
       if (!runnerId || !hubSessionId) throw new Error(tRef.current.workspaceFilesRemoteDisconnected);
       const listing = await fetchSessionFiles(runnerId, hubSessionId, 'list', subPath, signal);
       if (!Array.isArray(listing.entries)) throw new Error(tRef.current.workspaceFilesMissingDirList);
       if (!signal.aborted) {
+        syncLoadedSubPath(subPath);
         setFiles(listing.entries);
         setTruncated(listing.truncated);
       }
     };
     void load().catch(err => {
       if (!signal.aborted) {
-        setFiles([]);
+        if (loadedSubPathRef.current !== subPath) {
+          syncLoadedSubPath(null);
+          setFiles([]);
+          setTruncated(false);
+        }
         setError(err instanceof Error ? err.message : tRef.current.workspaceFilesReadDirFailed);
       }
     }).finally(() => { if (!signal.aborted) setLoading(false); });
     return () => {
       controller.abort();
     };
-  }, [isRemote, hasLocalWorkspace, runnerId, hubSessionId, listWorkspaceTree, selectedWorkspacePath, subPath, refresh, retryCount]);
+  }, [contextKey, isRemote, hasLocalWorkspace, runnerId, hubSessionId, listWorkspaceTree, subPath, refresh, retryCount]);
 
   const goParent = () => {
     if (preview || previewLoadingPath) {
@@ -169,6 +201,7 @@ export function ContextWorkspaceFilesPanel({
   }, [store.rightSidebarOpen, store.rightSidebarTab, store.settingsOpen, preview, previewLoadingPath, subPath]);
 
   const activePreviewPath = preview?.path ?? previewLoadingPath;
+  const isStaleDirectoryList = files.length > 0 && loadedSubPath !== subPath;
 
   return (
     <div className="ctx-panel-stack">
@@ -228,9 +261,7 @@ export function ContextWorkspaceFilesPanel({
         </div>
       ) : null}
 
-      {loading ? (
-        <div className="ctx-muted-meta" style={{ padding: '12px 4px' }}>{isEn ? 'Loading directory…' : '正在读取目录…'}</div>
-      ) : error ? (
+      {error ? (
         <div className="ctx-empty-box" role="alert">
           <strong>{isEn ? 'Unable to read directory' : '无法读取目录'}</strong>
           <p>{error}</p>
@@ -245,29 +276,37 @@ export function ContextWorkspaceFilesPanel({
             </button>
           </div>
         </div>
-      ) : !isRemote && !hasLocalWorkspace ? (
+      ) : null}
+
+      {!isRemote && !hasLocalWorkspace ? (
         <div className="ctx-empty-box">
           <strong>{isEn ? 'No workspace selected' : '未选择工作区'}</strong>
           <p>{isEn ? 'Select a project folder below the chat composer.' : '可在对话输入框下方选择一个项目文件夹。'}</p>
         </div>
+      ) : loading && files.length === 0 ? (
+        <div className="ctx-muted-meta" style={{ padding: '12px 4px' }} role="status" aria-live="polite">{isEn ? 'Loading directory…' : '正在读取目录…'}</div>
       ) : files.length === 0 ? (
-        <div className="ctx-empty-box">
-          <strong>{isEn ? 'Directory is empty' : '当前目录为空'}</strong>
-          <p>
-            {isRemote
-              ? (isEn ? 'No displayable files found on this workstation.' : '工作站中没有可显示的文件。')
-              : (isEn ? 'Switch to another project folder below the chat composer.' : '可在对话输入框下方切换其他项目文件夹。')}
-          </p>
-        </div>
+        error ? null : (
+          <div className="ctx-empty-box">
+            <strong>{isEn ? 'Directory is empty' : '当前目录为空'}</strong>
+            <p>
+              {isRemote
+                ? (isEn ? 'No displayable files found on this workstation.' : '工作站中没有可显示的文件。')
+                : (isEn ? 'Switch to another project folder below the chat composer.' : '可在对话输入框下方切换其他项目文件夹。')}
+            </p>
+          </div>
+        )
       ) : (
-        <div className="ctx-file-list">
+        <div className={`ctx-file-list${loading ? ' is-loading' : ''}`} aria-busy={loading}>
           {files.map((item) => (
             <div key={item.path} className="ctx-file-item" style={{ cursor: 'default' }}>
               <button
                 type="button"
                 className="ctx-file-trigger"
                 style={{ flex: 1 }}
+                disabled={isStaleDirectoryList}
                 onClick={() => {
+                  if (isStaleDirectoryList) return;
                   if (item.isDir) {
                     closePreview();
                     setSubPath(item.path);
@@ -296,8 +335,9 @@ export function ContextWorkspaceFilesPanel({
                   className="remote-card-mini-copy"
                   style={{ flexShrink: 0 }}
                   title={isEn ? 'Deliver directly to Dovet' : '直接交付到 Dovet'}
-                  disabled={dovetPlugin.sending}
+                  disabled={dovetPlugin.sending || isStaleDirectoryList}
                   onClick={() => {
+                    if (dovetPlugin.sending || isStaleDirectoryList) return;
                     void dovetPlugin.deliverFile(item.path, { workspacePath: store.selectedWorkspacePath || undefined });
                   }}
                 >
