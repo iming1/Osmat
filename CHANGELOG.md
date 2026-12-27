@@ -69,6 +69,7 @@
 - 远控 H.264 推流客户端（`DesktopStream`）复用业务 404 判定（`isBusinessNotFoundCode`）与窗口失效错误码（`WINDOW_LOST_CODES`，不区分大小写并去除首尾空白）：目标窗口关闭返回 404 `window_not_found` 时自动切回整屏 H.264 推流，缺失 Runner/会话/设备返回业务 404 时保留真实错误码而非误判为不支持推流，路由缺失的 404 与 501 仍正常回退 JPEG 轮询。
 - Magpie 插件的 `pinnedAccount` 现严格绑定 `credentialOrigin`：切换主模型提供商离开已绑定源站时不再向第三方厂商透传 `X-Magpie-Account`，切换回原源站后恢复，更新至新源站且未显式传入时自动清理旧值；模型发现 `resolveConfiguredUpstreamUrl` 在显式传入空字符串时不再静默回退读取 `OSMAT_MAGPIE_URL`/`MAGPIE_BASE_URL`/`MAGPIE_URL` 环境变量；新增隔离的 O3 厂商解耦回归测试套件 `provider-switch-decoupling-o3.test.ts`。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
+- 为 `RepoArbiter` 的资源锁（`acquireResourceLock`）和写入租约（`acquireLease`）获取流程加上 SQLite `BEGIN IMMEDIATE` 事务序列化，防止多进程共享 `osmat-collab.db` 并发竞态时互相覆盖有效锁或写入重叠租约。
 - 修复 `.Osmat` 技能与诊断边界问题：技能 frontmatter 改为按严格 `---` 分隔行解析（正确处理空 frontmatter 与正文分隔线、`----` 行、BOM/CRLF 及未闭合分隔符）；同步/异步技能扫描统一忽略大小写剥离 `.md` 后缀，避免 `.MD`/`.Md` 文件生成 `-md` ID 并在编辑时重复落盘；`config.json` 校验与写回仅刷新配置诊断，保留 `MEMORY_PATH_NOT_FILE` 等记忆告警。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 原生工具审批提交改为按网关作用域代次（gatewayScopeSeqRef）防串台，不再因其他会话启动、重连或删除推进 runEpochRef 而遗漏提交锁释放；请求失败或遇到 200/404/409 及会话删除时均可正常收敛并支持立即手动重试，切换网关时仍丢弃旧网关迟到响应。
