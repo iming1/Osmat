@@ -407,6 +407,7 @@ export function useProductStoreAux(params: {
     const sid = activeSessionIdRef.current;
     const clean = path.trim();
     if (!clean) {
+      terminalExecSeqRef.current += 1;
       cancelTerminalCommand();
       if (workspaceExplicitlyClearedRef) workspaceExplicitlyClearedRef.current = true;
       setSelectedWorkspacePathState('');
@@ -431,6 +432,7 @@ export function useProductStoreAux(params: {
       pushToast(error);
       return { ok: false, error };
     }
+    terminalExecSeqRef.current += 1;
     cancelTerminalCommand();
     if (workspaceExplicitlyClearedRef) workspaceExplicitlyClearedRef.current = false;
     setSelectedWorkspacePathState(res.workspace.path);
