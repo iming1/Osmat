@@ -16,13 +16,30 @@ export interface RemoteMessageImagesProps {
   onRemove?: (index: number) => void;
 }
 
+type ActiveLightboxSelection = {
+  id?: string;
+  index: number;
+};
+
+function resolveActiveImageIndex(
+  images: RemoteMessageImagesProps['images'],
+  selection: ActiveLightboxSelection | null,
+): number | null {
+  if (!selection || !images || images.length === 0) return null;
+  if (selection.id !== undefined) {
+    const matchedIndex = images.findIndex((img) => img.id === selection.id);
+    return matchedIndex >= 0 ? matchedIndex : null;
+  }
+  return Math.min(selection.index, images.length - 1);
+}
+
 export const RemoteMessageImages = memo(function RemoteMessageImages({
   images,
   align = 'assistant',
   isEn = false,
   onRemove,
 }: RemoteMessageImagesProps) {
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [activeSelection, setActiveSelection] = useState<ActiveLightboxSelection | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const count = images?.length ?? 0;
@@ -44,16 +61,21 @@ export const RemoteMessageImages = memo(function RemoteMessageImages({
   }, [align, count]);
 
   useEffect(() => {
-    setActiveIndex((prev) => {
-      if (prev === null) return null;
-      if (count === 0) return null;
-      return prev >= count ? count - 1 : prev;
+    setActiveSelection((prev) => {
+      const resolved = resolveActiveImageIndex(images, prev);
+      if (resolved === null) return null;
+      if (prev && prev.index === resolved) return prev;
+      return prev?.id !== undefined ? { id: prev.id, index: resolved } : { index: resolved };
     });
-  }, [count]);
+  }, [images]);
 
-  const safeActiveIndex = activeIndex !== null && count > 0 ? Math.min(activeIndex, count - 1) : null;
+  const safeActiveIndex = resolveActiveImageIndex(images, activeSelection);
   const activeImage = safeActiveIndex !== null && images ? images[safeActiveIndex] ?? null : null;
-  const closeLightbox = useCallback(() => setActiveIndex(null), []);
+  const selectImageAt = (index: number) => {
+    const target = images?.[index];
+    setActiveSelection(target ? { id: target.id, index } : null);
+  };
+  const closeLightbox = useCallback(() => setActiveSelection(null), []);
   useNativeModalDialog(dialogRef, Boolean(activeImage), closeLightbox);
 
   if (!images || images.length === 0) return null;
@@ -77,7 +99,7 @@ export const RemoteMessageImages = memo(function RemoteMessageImages({
               type="button"
               className="ah-msg-image-btn"
               aria-label={isEn ? `Preview ${label}` : `放大预览 ${label}`}
-              onClick={() => setActiveIndex(idx)}
+              onClick={() => selectImageAt(idx)}
             >
               <img src={src} alt="" draggable={false} loading={align === 'composer' ? 'eager' : 'lazy'} decoding="async" />
             </button>
@@ -107,10 +129,10 @@ export const RemoteMessageImages = memo(function RemoteMessageImages({
           if (count <= 1 || safeActiveIndex === null) return;
           if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            setActiveIndex((safeActiveIndex - 1 + count) % count);
+            selectImageAt((safeActiveIndex - 1 + count) % count);
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
-            setActiveIndex((safeActiveIndex + 1) % count);
+            selectImageAt((safeActiveIndex + 1) % count);
           }
         }}
       >
@@ -122,7 +144,7 @@ export const RemoteMessageImages = memo(function RemoteMessageImages({
                 type="button"
                 className="btn btn-compact btn-subtle"
                 aria-label={isEn ? 'Close image preview' : '关闭图片预览'}
-                onClick={() => setActiveIndex(null)}
+                onClick={closeLightbox}
               >
                 <IconClose size={14} />
               </button>

@@ -276,7 +276,7 @@ export function SettingsConnectionPanel({
       let hubErr = '';
       if (isTauriDesktopHost() && store.connectionMode === 'browser-local') {
         const res = await ensureDesktopLocalHub();
-        if (res && !res.healthy && res.error) hubErr = res.error;
+        if (res && (!res.ok || !res.healthy) && res.error) hubErr = res.error;
       }
       await store.refreshBootstrap();
       pushUniqueToast(
