@@ -499,10 +499,15 @@ object NativeAgentHubStreamPolicy {
         attachCredentials(this)
     }
 
+    fun resolveSnapshotWatermarkSeq(
+        ringLastLocalSeq: Long?,
+        lastAllocatedLocalSeq: Long,
+    ): Long = maxOf(ringLastLocalSeq ?: 0L, lastAllocatedLocalSeq).coerceAtLeast(0L)
+
     /**
      * Writes the loopback SSE HTTP response header, any replayed buffered events, and an initial
      * cursor comment (when replaying from scratch with an empty ring), then flushes.
-     * Returns the highest `localSeq` written.
+     * Returns the highest `localSeq` written (or [initialLastSentSeq] when no newer event was written).
      */
     fun writeLoopbackSseSnapshot(
         clientOutput: OutputStream,
@@ -512,9 +517,10 @@ object NativeAgentHubStreamPolicy {
         events: List<NativeAgentHubKeepAliveStream.BufferedSseEvent>,
         afterCursor: String?,
         currentCursor: String?,
+        initialLastSentSeq: Long = 0L,
     ): Long {
         clientOutput.write(buildLoopbackSseResponseHeader(replayEpoch, loopbackHost, boundPort))
-        var lastSentSeq = 0L
+        var lastSentSeq = initialLastSentSeq.coerceAtLeast(0L)
         for (evt in events) {
             clientOutput.write(evt.wireBytes)
             if (evt.localSeq > lastSentSeq) lastSentSeq = evt.localSeq

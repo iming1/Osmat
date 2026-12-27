@@ -74,6 +74,7 @@ class NativeAgentHubKeepAliveStream(
         val replayEpoch: String?,
         val currentCursor: String?,
         val generation: Long,
+        val watermarkSeq: Long,
     )
 
     private val running = AtomicBoolean(false)
@@ -367,6 +368,7 @@ class NativeAgentHubKeepAliveStream(
                 events = snapshot.events,
                 afterCursor = afterCursor,
                 currentCursor = snapshot.currentCursor,
+                initialLastSentSeq = snapshot.watermarkSeq,
             )
 
             val myGen = snapshot.generation
@@ -436,6 +438,7 @@ class NativeAgentHubKeepAliveStream(
                 replayEpoch = lastReplayEpoch,
                 currentCursor = lastUpstreamEventId,
                 generation = sessionGeneration.get(),
+                watermarkSeq = NativeAgentHubStreamPolicy.resolveSnapshotWatermarkSeq(ring.lastOrNull()?.localSeq, (nextLocalSeq.get() - 1L).coerceAtLeast(0L)),
             )
         }
 
