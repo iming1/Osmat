@@ -708,7 +708,10 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setStreamingRun, clearQuotes, clearImageAttachments, pushToast,
   });
 
-  const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({ gatewayScopeSeqRef, streamingRunRef, setSessions, setCheckpoints, pushToast });
+  const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({
+    gatewayScopeSeqRef, streamingRunRef, activeSessionIdRef, setSessions, setCheckpoints,
+    setCompiledPrompt, refreshCompiledPromptRef, pushToast,
+  });
 
   const rollbackCheckpoint = useCallback(async (checkpointId: string) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
