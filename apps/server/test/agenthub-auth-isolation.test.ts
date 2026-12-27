@@ -415,6 +415,7 @@ describe('AgentHub same-gateway credential isolation & SHA-256 auth fingerprint'
       autoStartRunner: false,
       fetchImpl: fetchMock,
     });
+    server.magpieLifecycle.install({ enabled: true });
     // Simulate persisted legacy settings where upstreamBaseUrl is empty but a stale upstreamApiKey remains
     server.productStore.updateSettings({ upstreamBaseUrl: '', upstreamApiKey: 'sk-leaked-from-other-origin' });
     const started = await server.start(0);

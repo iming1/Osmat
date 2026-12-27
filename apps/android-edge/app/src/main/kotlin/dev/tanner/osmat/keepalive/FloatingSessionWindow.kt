@@ -106,10 +106,10 @@ internal class FloatingSessionWindow(
         }
     }
 
-    fun show(hidden: Boolean) {
+    fun show(hidden: Boolean, startExpanded: Boolean = false) {
         val startDock = if (initialDock == OsmatWorkOverlayView.Dock.NONE) OsmatWorkOverlayView.Dock.RIGHT else initialDock
-        expanded = false
-        root.setup(controls, startDock, initialHeightFraction)
+        expanded = startExpanded
+        root.setup(controls, startDock, initialHeightFraction, startExpanded = startExpanded)
         applyColors(palette)
         hideForCapture(hidden)
         manager.addView(root, params)
