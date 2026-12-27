@@ -576,4 +576,3 @@ describe('BackgroundProcessManager per-workspace cap, global ceiling, and histor
     }
   });
 });
-
