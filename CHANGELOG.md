@@ -10,6 +10,10 @@
 
 - 优化远端与原生会话流式输出性能：新增增量尾轮构建缓存与记忆化历史轮次列表，收窄 `AgentHubSwarmPanel` 与 `AgentHubComposerDock` 属性并缓存设备标签与内联图片数组引用，将隐藏时间戳格式化延迟至展开消息更多菜单时执行，显著降低长对话逐 token 渲染开销。
 
+### 文档
+
+- 新增 O4 跨端插件迁移、回滚与验收权威指南（`docs/13-PLUGIN-MIGRATION-ACCEPTANCE.md`），并在 `docs/00-INDEX.md` 与 `docs/05-PLUGIN-ECOSYSTEM.md` 建立索引：明确 A1–A3/P2/O1–O3 契约先行与内置 Magpie 移除阻断门禁，覆盖 Windows / Web / Android 全旅程（无插件冷启动、启用配置、只读 `:3425` 云端数据红线、停用回滚、非 Magpie 模型连续性、升级配置保留与 Android 脱离 PC/AgentHub 独立本地运行），并提供区分 Fixture、Headless Browser、Android JVM、Windows Rust/Tauri/WebView2、Android 模拟器与真机的可复用验证边界报告模板。
+
 ### 测试
 
 - 新增 Android JVM 独立无 PC 迁移回归测试（`apps/android-edge/app/src/test/kotlin/dev/tanner/osmat/AndroidO4MigrationRegressionTest.kt`），验证空 `agentHubBaseUrl` 与禁用 Magpie 下的本机直连 Agent 运行及 `403 MAGPIE_PLUGIN_DISABLED` 门禁、启用本地只读 Magpie 夹具返回归一化遥测并拒绝 `:3430` 控制面（`400`）、关闭 Magpie 后零上游流量与直连对话连续性，以及重启 `LoopbackControlServer` 后 `SecureConfigStore` 配置与本地会话持久化。
