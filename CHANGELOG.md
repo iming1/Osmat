@@ -31,6 +31,7 @@
 
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- 本机直连派发（`dispatch_session`、`cancel_session`）回退到 Cloud 网关时，在 `submitRunnerCommand` 确认回退后、发送 `POST /commands` 之前通过带 3 秒超时、零重试的 `GET /v3/remote/sessions` 取得云端水位游标（查询失败时非致命继续派发），避免续接会话回放全量历史或越过快回复首条消息，同时保持健康本机直连路径零云端请求。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
 - 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
 - 加固 `@osmat/mobile-bridge` 分享脱敏规则（`scrubSkillForSharing`）：扩展内联键匹配覆盖 `Authorization`/`X-Authorization`/`Proxy-Authorization` 与 `Set-Cookie`，新增线性时间多键值 `Cookie:`/`Set-Cookie:` 整行脱敏，放宽独立 `Bearer`/`Basic`/`Token` 凭据方案（支持短令牌与 Base64 字符集并保留 `Basic setup`/`Token count` 等普通文本），并调整匹配顺序避免 `Authorization: Bearer ...` 重复产出告警。
