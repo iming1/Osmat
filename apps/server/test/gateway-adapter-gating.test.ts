@@ -565,4 +565,174 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
     expect(turn2.resolvedModel).toBe('ordinary');
     expect(turn2.resolvedProvider).toBe('openai');
   });
+
+  it('reads updated Magpie headers on the next turn after same-origin plugin config or state switches', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-switch-'));
+    dirs.push(dir);
+    const productStore = new ProductStore({ dataDir: dir });
+    const hubStore = new OsmatHubStore();
+    const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
+
+    const magpieEndpoint = 'https://magpie.example.com/v1';
+    productStore.updateSettings({ upstreamBaseUrl: magpieEndpoint, upstreamApiKey: 'sk-magpie-switch' });
+    lifecycle.install({ enabled: true });
+    lifecycle.getStoreIfInstalled()!.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-alpha',
+      cfClientId: 'cf-alpha',
+      cfClientSecret: 'secret-alpha',
+    });
+
+    const model = classifyModel({ id: 'openai/gpt-4.1', owned_by: 'openai', native_endpoints: ['/v1/chat/completions'] });
+    const sseBody =
+      'data: {"model":"gpt-4.1-2026","choices":[{"delta":{"content":"ok"}}]}\n\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+      'data: [DONE]\n\n';
+    const wireHeaders: Array<Record<string, string>> = [];
+    const wireFetch: typeof fetch = async (_url, init) => {
+      wireHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream', 'X-Magpie-Model': 'routed-gpt' },
+      });
+    };
+
+    const adapter = resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), magpieEndpoint, lifecycle);
+    const streamTurn = attachGatewayAdapterToStreamTurn(
+      (wireReq) => streamWireModelTurn({ ...wireReq, fetchImpl: wireFetch }),
+      adapter,
+      magpieEndpoint,
+    );
+    const runTurn = (sessionId: string, prompt: string) =>
+      streamTurn({
+        endpointBase: magpieEndpoint,
+        apiKey: 'sk-magpie-switch',
+        sessionId,
+        model,
+        systemBlocks: [],
+        messages: [{ role: 'user', content: prompt }],
+        tools: [],
+      });
+
+    // Turn 1: initial plugin config (acct-alpha)
+    expect((await runTurn('sess-sw-1', 'round 1')).ok).toBe(true);
+    expect(wireHeaders[0]?.['X-Magpie-Account']).toBe('acct-alpha');
+    expect(wireHeaders[0]?.['CF-Access-Client-Id']).toBe('cf-alpha');
+    expect(wireHeaders[0]?.['X-Magpie-Session']).toBe('sess-sw-1');
+
+    // Switch plugin headers on the same origin -> next turn immediately reads new headers
+    lifecycle.getStoreIfInstalled()!.updateConfig({
+      pinnedAccount: 'acct-beta',
+      cfClientId: 'cf-beta',
+      cfClientSecret: 'secret-beta',
+    });
+    expect((await runTurn('sess-sw-2', 'round 2')).ok).toBe(true);
+    expect(wireHeaders[1]?.['X-Magpie-Account']).toBe('acct-beta');
+    expect(wireHeaders[1]?.['CF-Access-Client-Id']).toBe('cf-beta');
+    expect(wireHeaders[1]?.['X-Magpie-Session']).toBe('sess-sw-2');
+
+    // Disable then re-enable with a third account on the same origin
+    lifecycle.disable();
+    expect((await runTurn('sess-sw-3', 'round 3')).ok).toBe(true);
+    expect(wireHeaders[2]?.['X-Magpie-Account']).toBeUndefined();
+    expect(wireHeaders[2]?.['X-Magpie-Session']).toBeUndefined();
+
+    lifecycle.enable();
+    lifecycle.getStoreIfInstalled()!.updateConfig({ pinnedAccount: 'acct-gamma' });
+    const discoveryHeaders: Array<Record<string, string>> = [];
+    const discoveryFetch: typeof fetch = async (_url, init) => {
+      discoveryHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(
+        JSON.stringify({ data: [{ id: 'anthropic/claude-sonnet-4-6', owned_by: 'anthropic' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const d1 = await discoverMagpieModelsReadOnly(hubStore, magpieEndpoint, 'sk-magpie-switch', discoveryFetch, {
+      useCache: false,
+      gatewayAdapter: adapter,
+    });
+    expect(d1.connected).toBe(true);
+    expect(discoveryHeaders[0]?.['X-Magpie-Account']).toBe('acct-gamma');
+    expect(discoveryHeaders[0]?.['X-Magpie-Prices']).toBe('1');
+  });
+
+  it('paginates multi-page Gemini discovery with adapter gating, cursor progression, and model deduplication', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-gemini-pages-'));
+    dirs.push(dir);
+    const productStore = new ProductStore({ dataDir: dir });
+    const hubStore = new OsmatHubStore();
+    const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
+
+    const magpieGeminiBase = 'https://magpie.example.com/v1beta';
+    productStore.updateSettings({ upstreamBaseUrl: magpieGeminiBase, upstreamApiKey: 'gem-magpie-key' });
+    lifecycle.install({ enabled: true });
+    lifecycle.getStoreIfInstalled()!.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-gemini',
+    });
+
+    const seenReqs: Array<{ url: string; headers: Record<string, string> }> = [];
+    const geminiPaginatedFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      seenReqs.push({ url, headers: (init?.headers ?? {}) as Record<string, string> });
+      const token = new URL(url).searchParams.get('pageToken');
+      const body = !token
+        ? {
+            models: [
+              { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'], magpie_price: { input: 0.15, output: 0.6 } },
+              { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'], magpie_price: { input: 5, output: 25 } },
+            ],
+            nextPageToken: 'gem-tok-2',
+          }
+        : {
+            models: [
+              { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'], magpie_price: { input: 5, output: 25 } },
+              { name: 'models/gemini-2.5-pro-preview', supportedGenerationMethods: ['generateContent'], magpie_price: { input: 6, output: 28 } },
+            ],
+          };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    // 1. Same-origin Gemini multi-page: preserves pageToken, deduplicates, omits Prices/Drawers, carries Account & enriches price
+    const sameOriginRes = await discoverMagpieModelsReadOnly(hubStore, magpieGeminiBase, 'gem-magpie-key', geminiPaginatedFetch, {
+      useCache: false,
+      gatewayAdapter: resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), magpieGeminiBase, lifecycle),
+    });
+    expect(sameOriginRes.connected).toBe(true);
+    expect(sameOriginRes.models.map((m) => m.id)).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-pro-preview']);
+    expect(sameOriginRes.models[1]?.price).toEqual({ input: 5, output: 25 });
+    expect(sameOriginRes.models[2]?.price).toEqual({ input: 6, output: 28 });
+    expect(seenReqs.map((r) => r.url)).toEqual([
+      'https://magpie.example.com/v1beta/models?pageSize=100',
+      'https://magpie.example.com/v1beta/models?pageSize=100&pageToken=gem-tok-2',
+    ]);
+    for (const req of seenReqs) {
+      expect(req.headers['x-goog-api-key']).toBe('gem-magpie-key');
+      expect(req.headers['X-Magpie-Account']).toBe('acct-gemini');
+      expect(req.headers['X-Magpie-Prices']).toBeUndefined();
+      expect(req.headers['X-Magpie-Drawers']).toBeUndefined();
+    }
+
+    // 2. Cross-origin Gemini multi-page: zero Magpie headers and no magpie_price enrichment across both pages
+    seenReqs.length = 0;
+    const crossOriginGeminiBase = 'https://generativelanguage.googleapis.com/v1beta';
+    const crossOriginAdapter = resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), crossOriginGeminiBase, lifecycle);
+    expect(crossOriginAdapter).toBeUndefined();
+    const crossOriginRes = await discoverMagpieModelsReadOnly(hubStore, crossOriginGeminiBase, 'gem-google-key', geminiPaginatedFetch, {
+      useCache: false,
+      gatewayAdapter: crossOriginAdapter,
+    });
+    expect(crossOriginRes.connected).toBe(true);
+    expect(crossOriginRes.models.map((m) => m.id)).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-pro-preview']);
+    expect(crossOriginRes.models.every((m) => m.price === undefined)).toBe(true);
+    expect(seenReqs).toHaveLength(2);
+    for (const req of seenReqs) {
+      expect(req.headers['x-goog-api-key']).toBe('gem-google-key');
+      expect(req.headers['X-Magpie-Account']).toBeUndefined();
+      expect(req.headers['X-Magpie-Prices']).toBeUndefined();
+      expect(req.headers['X-Magpie-Drawers']).toBeUndefined();
+    }
+  });
 });
