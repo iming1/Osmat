@@ -652,7 +652,7 @@ export function ComposerDelegateFolderModal({
   delegateRunner: RemoteRunnerInfo | null;
   store: OsmatProductStore;
   composerText: string;
-  onClearDraft: () => void;
+  onClearDraft: (submittedDraft: string) => void;
   onClose: () => void;
 }) {
   if (!agentHub || !delegateRunner) return null;
@@ -685,13 +685,20 @@ export function ComposerDelegateFolderModal({
             `以下是来自手机/Osmat 对话「${store.activeSession?.title || '当前任务'}」的最近上下文：\n${recentLines.join('\n\n')}`,
           );
         }
+        let submittedDraft: string | null = null;
         if (draft) {
           handoffParts.push(`请继续处理以下任务：\n${draft}`);
-          onClearDraft();
+          submittedDraft = composerText;
         } else if (recentLines.length > 0) {
           handoffParts.push('请结合当前目录代码继续推进这项任务。');
         }
-        void agentHub.delegateOsmatToRunner(delegateRunner, workspacePath, label, handoffParts.join('\n\n'));
+        void agentHub.delegateOsmatToRunner(
+          delegateRunner,
+          workspacePath,
+          label,
+          handoffParts.join('\n\n'),
+          submittedDraft !== null ? { onPromptDispatched: () => onClearDraft(submittedDraft) } : undefined,
+        );
       }}
       />
     </Suspense>
