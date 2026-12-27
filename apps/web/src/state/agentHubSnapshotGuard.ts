@@ -59,18 +59,28 @@ export function isToolItemPayload(value: Record<string, unknown>): boolean {
   return value.kind === 'tool' || (typeof value.type === 'string' && TOOL_ITEM_TYPES.has(value.type));
 }
 
+function extractCompletedMessageText(item: Record<string, unknown>): string {
+  if (typeof item.text === 'string' && item.text.length > 0) return item.text;
+  if (typeof item.content === 'string') return item.content;
+  if (Array.isArray(item.content)) {
+    return item.content
+      .map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+        ? (part as { text: string }).text
+        : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 function hasMessageBody(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const item = value as Record<string, unknown>;
   if (Array.isArray(item.images) && item.images.length) return true;
-  if (item.role === 'user' || item.type === 'userMessage') {
-    const content = Array.isArray(item.content) && item.content.length === 1 ? item.content[0]?.text : item.content;
-    const text = item.text || content;
-    if (typeof text === 'string' && isCodexInterruptContext(text)) return false;
-  }
+  const text = extractCompletedMessageText(item);
+  if ((item.role === 'user' || item.type === 'userMessage') && isCodexInterruptContext(text)) return false;
   return isToolItemPayload(item) || Boolean(
-    (typeof item.text === 'string' && item.text.trim()) ||
-    (typeof item.content === 'string' && item.content.trim()) ||
+    text.trim() ||
     (Array.isArray(item.content) && item.content.length),
   );
 }
@@ -360,7 +370,7 @@ function analyzeConfirmedEvents(
     const itemId = extractFrameItemId(params);
     if (isCompletedMessageItem(item)) {
       const role = item.type === 'agentMessage' ? 'assistant' : 'user';
-      const text = typeof item.text === 'string' ? item.text : '';
+      const text = extractCompletedMessageText(item);
       const matched = items.some(entry => (itemId && matchesEntryIdForTurn(entry, itemId, turn)) ||
         (turn && entry.turn_id === turn && entry.role === role && text && entry.text === text));
       if (matched) markConfirmed(i, itemId, turn, role);
