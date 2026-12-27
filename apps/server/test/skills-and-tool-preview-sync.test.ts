@@ -273,6 +273,7 @@ describe('workspace skills reload and plugin prompt cache invalidation', () => {
       expect(cached.fromCache).toBe(true);
 
       // Enable Magpie MCP -> invalidates promptCache and exposes magpie_mcp
+      srv.magpieLifecycle.install();
       const magpieRes = await fetch(`${base}/v1/plugins/magpie/config`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

@@ -6,7 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, parse, relative, resolve } from 'node:path';
 import type {
@@ -194,6 +194,14 @@ function applyGitMeta(ws: WorkspaceDirectoryEntry, meta: WorkspaceGitMeta): void
   ws.gitRepoName = meta.gitRepoName;
   ws.gitLastCommitHash = meta.gitLastCommitHash;
   ws.gitLastCommitSubject = meta.gitLastCommitSubject;
+}
+
+function classifyWorkspaceFsError(err: unknown): 'permission_denied' | 'path_not_found' | 'not_a_directory' | 'read_failed' {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (code === 'EACCES' || code === 'EPERM') return 'permission_denied';
+  if (code === 'ENOENT') return 'path_not_found';
+  if (code === 'ENOTDIR') return 'not_a_directory';
+  return 'read_failed';
 }
 
 export interface WorkspaceSelectOutcome {
@@ -587,7 +595,7 @@ export class RegisteredWorkspaceBrowser {
       return { ok: false, error: 'workspace_not_registered', files: [] };
     }
     const realRoot = await safeRealpathAsync(root);
-    if (!realRoot) return { ok: true, workspacePath: root, files: [], truncated: false };
+    if (!realRoot) return { ok: false, error: 'workspace_missing', workspacePath: root, files: [] };
 
     const rel = (subPath ?? '').replace(/^[/\\]+/, '');
     if (rel && hasForbiddenPathSegment(rel)) {
@@ -597,9 +605,13 @@ export class RegisteredWorkspaceBrowser {
     if (rel && (!isPathInsideRoot(root, target) || this.isInsideProtectedDataDir(target))) {
       return { ok: false, error: 'forbidden_path', files: [] };
     }
-    const realTarget = rel ? await safeRealpathAsync(target) : realRoot;
-    if (!realTarget) {
-      return { ok: true, workspacePath: root, files: [], truncated: false };
+    let realTarget = realRoot;
+    if (rel) {
+      try {
+        realTarget = await realpath(target);
+      } catch (err) {
+        return { ok: false, error: classifyWorkspaceFsError(err), workspacePath: root, files: [] };
+      }
     }
     if (!isPathInsideRoot(realRoot, realTarget)) {
       return { ok: false, error: 'forbidden_path', files: [] };
@@ -608,7 +620,7 @@ export class RegisteredWorkspaceBrowser {
       return { ok: false, error: 'forbidden_path', files: [] };
     }
     if (!(await isDirectoryAsync(realTarget))) {
-      return { ok: true, workspacePath: root, files: [], truncated: false };
+      return { ok: false, error: 'not_a_directory', workspacePath: root, files: [] };
     }
 
     const items: WorkspaceTreeFileItem[] = [];
@@ -685,7 +697,12 @@ export class RegisteredWorkspaceBrowser {
             }
           }
         }
-      } catch { /* ignore */ }
+      } catch (err) {
+        if (curr.depth === 0) {
+          return { ok: false, error: classifyWorkspaceFsError(err), workspacePath: root, files: [] };
+        }
+        /* ignore unreadable deeper subdirectories */
+      }
     }
     return { ok: true, workspacePath: root, files: items, truncated };
   }
