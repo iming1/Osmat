@@ -144,9 +144,7 @@ class OnDeviceAgentRunner(
             resolvedModel,
         )
         val boundedTurns = params.maxTurns.coerceIn(1, MAX_ALLOWED_TURNS)
-        val resolvedMode = when (params.harnessMode.trim().lowercase()) {
-            "omo-guarded" -> "omo-guarded"; "omo-dag" -> "omo-dag"; else -> "pi-sovereign"
-        }
+        val resolvedMode = OnDeviceToolCatalog.resolveHarnessMode(params.harnessMode)
 
         val emit: (String, JsonObject) -> Unit = { event, payloadObj ->
             val serialized = payloadObj.toString()
@@ -320,13 +318,19 @@ class OnDeviceAgentRunner(
         }
         val mpExtraHeaders = LinkedHashMap<String, String>()
         val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders, params.sessionId)
-        val dovetEnabled = dovetClient?.getConfig()?.let { it.enabled && it.enableAgentTools } == true
-        val contextTools = OnDeviceContextTools(
-            OnDeviceAgentHelpers.buildToolSpecs(enabledMcpServers, dovetEnabled) + (crossDeviceBridge?.buildPcControlToolSpecs() ?: emptyList()),
-            minimal = resolvedMode == "pi-sovereign", keepRecentTurns = params.keepRecentTurns,
+        val registeredTools = OnDeviceToolCatalog.buildRegisteredToolSpecs(
+            configStore = configStore,
+            magpieClient = magpieClient,
+            dovetClient = dovetClient,
+            crossDeviceBridge = crossDeviceBridge,
+            enabledMagpieMcpServersOverride = enabledMcpServers,
         )
-        contextTools.restoreTools(
-            sessionContext(existingSession?.messages.orEmpty(), activeAccount = activeAgentHubAccount()).tools,
+        val contextTools = OnDeviceToolCatalog.buildContextTools(
+            registeredTools = registeredTools,
+            harnessMode = resolvedMode,
+            keepRecentTurns = params.keepRecentTurns,
+            sessionMessages = existingSession?.messages.orEmpty(),
+            activeAccount = activeAgentHubAccount(),
         )
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4

@@ -422,6 +422,7 @@ export interface LiveAgentLoopResult {
   resolvedProvider: string;
   ttftMs: number;
   totalUsage: WireTokenUsage;
+  lastTurnUsage?: WireTokenUsage;
   entries: SessionTreeEntry[];
   compactionsTriggered: number;
   guardsTriggered: string[];

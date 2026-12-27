@@ -89,6 +89,11 @@ export function SettingsUsagePanel({
   const localSessions = store.sessions.filter((s) => !s.archived);
   const localEntriesCount = localSessions.reduce((acc, s) => acc + knownSessionEntryCount(s), 0);
   const agentHubConnected = Boolean(agentHub?.configured && store.settings.hasAgentHubAuth);
+  const hasRemoteSnapshot = Boolean(
+    agentHub &&
+    (agentHub.lastSyncedAt !== null || agentHub.fromCache || runners.length > 0 || remoteSessionsCount > 0),
+  );
+  const remoteCountsKnown = agentHubConnected && hasRemoteSnapshot;
 
   if (subView === 'workstations') {
     return (
@@ -114,7 +119,7 @@ export function SettingsUsagePanel({
           <SettingsSection title={isEn ? 'Multi-Workstation Analytics' : '多机工作站真实用量'}>
             <div className="settings-inline-pad">
               <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
-                <AgentHubInsightsPanel key={agentHub?.endpointKey ?? 'none'} runners={runners} onToast={store.pushToast} />
+                <AgentHubInsightsPanel key={agentHub?.endpointKey ?? 'none'} endpointKey={agentHub?.endpointKey} runners={runners} onToast={store.pushToast} />
               </Suspense>
             </div>
           </SettingsSection>
@@ -200,11 +205,11 @@ export function SettingsUsagePanel({
           <div className="settings-usage-metrics">
             <div className="settings-usage-card">
               <span className="settings-usage-card-label">{isEn ? 'Online Workstations' : '在线工作站'}</span>
-              <span className="settings-usage-card-val">{onlineRunners} / {runners.length}</span>
+              <span className="settings-usage-card-val">{remoteCountsKnown ? `${onlineRunners} / ${runners.length}` : '--'}</span>
             </div>
             <div className="settings-usage-card">
               <span className="settings-usage-card-label">{isEn ? 'AgentHub Sessions' : '工作站会话'}</span>
-              <span className="settings-usage-card-val">{remoteSessionsCount}</span>
+              <span className="settings-usage-card-val">{remoteCountsKnown ? remoteSessionsCount : '--'}</span>
             </div>
             <div className="settings-usage-card">
               <span className="settings-usage-card-label">{isEn ? 'Local Sessions' : '本机会话'}</span>
@@ -219,7 +224,11 @@ export function SettingsUsagePanel({
           icon={<IconBarChart size={15} />}
           title={isEn ? 'Multi-PC Workstation Usage' : '工作站 Token 与费用统计'}
           detail={isEn ? 'Token burn, estimated cost, heatmap, cache hit rate & MCP/Skills' : '查看各工作站 Token 消耗、预估费用、活跃热力图与能力快照'}
-          value={agentHubConnected ? (isEn ? `${onlineRunners} online` : `${onlineRunners} 台在线`) : (isEn ? 'Sign In' : '待登录')}
+          value={
+            agentHubConnected
+              ? (remoteCountsKnown ? (isEn ? `${onlineRunners} online` : `${onlineRunners} 台在线`) : '--')
+              : (isEn ? 'Sign In' : '待登录')
+          }
           badgeTone={agentHubConnected ? 'ok' : 'muted'}
           onClick={() => onNavigate('workstations')}
         />

@@ -1,6 +1,7 @@
 export * from './http-resilience.js';
 export * from './model-catalog.js';
 export * from './magpie-plugin.js';
+export * from './model-discovery-pipeline.js';
 export {
   normalizeBucketList,
   normalizeConcurrencyPayload,
