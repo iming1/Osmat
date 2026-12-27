@@ -16,8 +16,31 @@ import { HttpPayloadError, hasSameUrlOrigin, isMaskedApiKeyPlaceholder, readJson
 
 export interface MagpiePluginRouteContext {
   magpiePluginStore: MagpiePluginStore;
+  getCurrentStore?: () => MagpiePluginStore | undefined;
   fetchImpl?: typeof fetch;
   onConfigChanged?: () => void;
+}
+
+function ensureCurrentStore(res: ServerResponse, ctx: MagpiePluginRouteContext): boolean {
+  if (!ctx.getCurrentStore) return true;
+  const current = ctx.getCurrentStore();
+  if (current === ctx.magpiePluginStore) return true;
+  if (!current) {
+    sendJson(res, 404, {
+      ok: false,
+      code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+      error: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+      message: 'Magpie plugin is not installed.',
+    });
+    return false;
+  }
+  sendJson(res, 409, {
+    ok: false,
+    code: 'MAGPIE_PLUGIN_INSTANCE_STALE',
+    error: 'MAGPIE_PLUGIN_INSTANCE_STALE',
+    message: 'Magpie plugin was reinstalled while the request was in flight; retry against the new instance.',
+  });
+  return false;
 }
 
 function sendMagpieError(res: ServerResponse, err: unknown): void {
@@ -142,6 +165,7 @@ export async function handleMagpiePluginRoute(
         ...(body.pinnedAccountExplicit === true ? { pinnedAccountExplicit: true } : {}),
         ...(Array.isArray(body.enabledMcpServers) ? { enabledMcpServers: body.enabledMcpServers as string[] } : {}),
       };
+      if (!ensureCurrentStore(res, ctx)) return true;
       const updated = ctx.magpiePluginStore.updateConfig(patch);
       invalidateMagpieDashboardCache(ctx.magpiePluginStore);
       ctx.onConfigChanged?.();
@@ -155,10 +179,22 @@ export async function handleMagpiePluginRoute(
   // 2. Live Connectivity Probe (supports draft URL/key override with strict same-origin secret isolation)
   if (method === 'POST' && pathname === '/v1/plugins/magpie/probe') {
     const body = await readJsonBody(req);
+    if (!ensureCurrentStore(res, ctx)) return true;
+    const rawCfg = ctx.magpiePluginStore.getRawConfig();
+    const rawDraftBase = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : undefined;
+    if (!rawCfg.enabled && !rawDraftBase) {
+      sendJson(res, 403, {
+        ok: false,
+        code: 'MAGPIE_PLUGIN_DISABLED',
+        error: 'MAGPIE_PLUGIN_DISABLED',
+        enabled: false,
+        message: 'Magpie 云网关插件尚未启用，请先启用插件或显式提供探测地址。',
+      });
+      return true;
+    }
     const hasReuseOverride = typeof body.reusePrimaryEndpoint === 'boolean';
     const reuseOverride = hasReuseOverride ? { reusePrimaryEndpoint: body.reusePrimaryEndpoint as boolean } : undefined;
     const eff = ctx.magpiePluginStore.resolveEffectiveConnection(reuseOverride);
-    const rawDraftBase = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : undefined;
     const targetBase =
       body.reusePrimaryEndpoint === true
         ? eff.baseUrl
@@ -363,6 +399,7 @@ export async function handleMagpiePluginRoute(
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/usage/requests') {
       const body = await readJsonBody(req);
+      if (!ensureCurrentStore(res, ctx)) return true;
       const page = await client.queryUsageRequests(body);
       sendJson(res, 200, page);
       return true;
@@ -406,6 +443,7 @@ export async function handleMagpiePluginRoute(
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/mcp/tools') {
       const body = await readJsonBody(req);
+      if (!ensureCurrentStore(res, ctx)) return true;
       const server = typeof body.server === 'string' ? body.server.trim() : '';
       if (!server) {
         sendJson(res, 400, { ok: false, error: 'invalid_mcp_server', message: 'Field `server` is required.' });
@@ -427,6 +465,7 @@ export async function handleMagpiePluginRoute(
 
     if (method === 'POST' && pathname === '/v1/plugins/magpie/mcp/call') {
       const body = await readJsonBody(req);
+      if (!ensureCurrentStore(res, ctx)) return true;
       const server = typeof body.server === 'string' ? body.server.trim() : '';
       const tool = typeof body.tool === 'string' ? body.tool.trim() : '';
       const args = body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)

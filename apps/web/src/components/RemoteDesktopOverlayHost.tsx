@@ -24,6 +24,7 @@ export function resolveLiveDeviceDetailTarget(
   detailTarget: ActiveDeviceDetailTarget | null,
   agentHub?: LiveTelemetryAgentHubSource,
   isEn?: boolean,
+  localHostname?: string,
 ): ActiveDeviceDetailTarget | null {
   if (!detailTarget || !agentHub) return detailTarget;
   const runners = agentHub.runners ?? [];
@@ -69,14 +70,20 @@ export function resolveLiveDeviceDetailTarget(
   const nextOnline = matchedRunner.online;
   const nextDeviceName = matchedRunner.deviceName || detailTarget.deviceName;
   const nextRunnerId = matchedRunner.id;
-  const disambiguators = buildDeviceDisambiguatorMap(
-    runners.map((r) => ({
-      id: r.id,
-      name: r.id === matchedRunner.id ? nextDeviceName : (r.deviceName || r.id),
-      isLocalHost: r.id === matchedRunner.id ? Boolean(detailTarget.isLocalHost) : Boolean(r.localDirect),
-    })),
-    localEn,
-  );
+  const cleanLocalHostname = localHostname?.trim() ?? '';
+  const includeUnboundLocalHost =
+    Boolean(cleanLocalHostname) &&
+    !detailTarget.isLocalHost &&
+    !runners.some((r) => r.localDirect === true);
+  const disambiguatorEntries = runners.map((r) => ({
+    id: r.id,
+    name: r.id === matchedRunner.id ? nextDeviceName : (r.deviceName || r.id),
+    isLocalHost: r.id === matchedRunner.id ? Boolean(detailTarget.isLocalHost) : Boolean(r.localDirect),
+  }));
+  if (includeUnboundLocalHost) {
+    disambiguatorEntries.unshift({ id: 'local-host', name: cleanLocalHostname, isLocalHost: true });
+  }
+  const disambiguators = buildDeviceDisambiguatorMap(disambiguatorEntries, localEn);
   const nextDisambiguator = disambiguators.get(matchedRunner.id);
   if (
     detailTarget.online === nextOnline &&
@@ -115,12 +122,12 @@ export function RemoteDesktopOverlayHost({
   const { locale } = useI18n();
   const isEn = locale === 'en';
   const resolvedTarget = useMemo(
-    () => resolveLiveDeviceDetailTarget(remoteDesktop.detailTarget, agentHub, isEn),
-    [agentHub?.lastSyncedAt, agentHub?.loading, agentHub?.runners, agentHub?.sessions, isEn, remoteDesktop.detailTarget],
+    () => resolveLiveDeviceDetailTarget(remoteDesktop.detailTarget, agentHub, isEn, remoteDesktop.localHostname),
+    [agentHub?.lastSyncedAt, agentHub?.loading, agentHub?.runners, agentHub?.sessions, isEn, remoteDesktop.detailTarget, remoteDesktop.localHostname],
   );
   const resolvedDesktopTarget = useMemo(
-    () => resolveLiveDeviceDetailTarget(remoteDesktop.activeDesktopTarget, agentHub, isEn),
-    [agentHub?.lastSyncedAt, agentHub?.loading, agentHub?.runners, agentHub?.sessions, isEn, remoteDesktop.activeDesktopTarget],
+    () => resolveLiveDeviceDetailTarget(remoteDesktop.activeDesktopTarget, agentHub, isEn, remoteDesktop.localHostname),
+    [agentHub?.lastSyncedAt, agentHub?.loading, agentHub?.runners, agentHub?.sessions, isEn, remoteDesktop.activeDesktopTarget, remoteDesktop.localHostname],
   );
 
   return (
