@@ -452,7 +452,7 @@ export class LocalOsmatRunnerDirectClient {
     }
     const needsCatalog = mode === 'catalog' || (!mode && !hasLocalRunner);
     const liveSnap = fresh ?? (needsCatalog ? await this.fetchLiveSnapshot(verifiedStatus) : undefined);
-    if (liveSnap === null && (mode || !cloudOk)) return { status: cloudStatus, body: cloudBody };
+    if (liveSnap === null && mode) return { status: cloudStatus, body: cloudBody };
     const live = liveSnap ?? await this.fetchLocalSnapshotLight(false, verifiedStatus);
     if (!live) return { status: cloudStatus, body: cloudBody };
     // A normal listing can use the lightweight snapshot even if the richer catalog timed out.
