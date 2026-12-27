@@ -31,3 +31,9 @@
 ## 3. JSONC 无效叶节点剪枝器（Invalid-Leaf Pruner）
 
 `parseAndPruneDiyJsonc` 支持带 `//`、`/* */` 注释与尾逗号的手写配置（未闭合块注释诚实报错、拒绝 `__proto__` 原型键）：逐叶独立校验枚举与数值区间，仅将非法叶节点回退至安全默认值并输出精确到字段路径的 `DiyConfigDiagnostic`，确保其余合法自定义项 100% 存活生效。
+
+---
+
+## 4. 跨端插件迁移、回滚与 O4 验收入口
+
+面向 Windows、Web 与 Android 的插件化迁移旅程（无插件冷启动、只读 `:3425` 边界、非 Magpie 模型连续性、升级配置保留、Android 独立无 PC 运行）、安全回滚清单、A1–A3/P2/O1–O3 契约先行内置移除门禁及六层验证边界报告模板，统一见 [13-PLUGIN-MIGRATION-ACCEPTANCE.md](13-PLUGIN-MIGRATION-ACCEPTANCE.md)。
