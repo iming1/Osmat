@@ -29,6 +29,7 @@ import {
   normalizeProductSettings, sanitizeSettingsForStorage,
   saveStandaloneSessionTurn, sliceEntriesForBranch,
 } from './productSseClient';
+import { mergeAndroidLiveToolCatalog } from './androidToolCatalog';
 import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 import {
   getActiveConnectionInfo, primeActiveConnectionFromBootstrap, resetActiveConnectionInfo, setActiveConnectionInfo,
@@ -712,7 +713,8 @@ export async function compileProductPrompt(params: {
   memory: DeclarativeMemoryState; skills: SkillDocument[]; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt | null> {
-  if (getActiveConnectionInfo().mode === 'server-hub') {
+  const mode = getActiveConnectionInfo().mode;
+  if (mode === 'server-hub') {
     const res = await fetchJson(resolveHubApiUrl('/v1/prompt/compile'), jsonPost('POST', {
       sessionId: params.sessionId, ...(params.activeLeafId !== undefined ? { activeLeafId: params.activeLeafId } : {}),
       modelId: params.modelId, strengthProfile: params.strengthProfile,
@@ -726,7 +728,11 @@ export async function compileProductPrompt(params: {
         (params.memory.memoryChars && !params.memory.memoryEntries.length) ||
         (params.memory.userChars && !params.memory.userEntries.length)) return null;
   }
-  return compileStandalonePrompt(params);
+  const basePrompt = await compileStandalonePrompt(params);
+  if (mode === 'android-standalone') {
+    return mergeAndroidLiveToolCatalog(basePrompt, params, { resolveAndroidNativeUrl, resolveHubApiUrl, fetchJson });
+  }
+  return basePrompt;
 }
 
 export const execProductTerminal = (params: ProductTerminalExecParams): Promise<TerminalExecResult> =>
