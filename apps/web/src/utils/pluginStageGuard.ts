@@ -3,7 +3,7 @@
  * Keeps plugin stage fallback and trail pruning cohesive and under App.tsx line budget.
  * Author: Tanner
  */
-import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { PrimaryStageId } from './experienceContinuity';
 
 export interface StageTrailEntry {
@@ -59,19 +59,48 @@ export interface PluginStageResetState {
   configLoaded?: boolean;
 }
 
+export interface PluginStageMountLatches {
+  dovetStageMounted: boolean;
+  magpieStageMounted: boolean;
+  markStageMounted: (stage: PrimaryStageId) => void;
+}
+
 export function useDisabledPluginStageReset(params: {
   primaryStage: PrimaryStageId;
   setPrimaryStage: (next: PrimaryStageId) => void;
   stageTrail: MutableRefObject<StageTrailEntry[]>;
   magpiePlugin: PluginStageResetState;
   dovetPlugin: PluginStageResetState;
-}): void {
-  const { primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin } = params;
+  onResetMagpieMount?: () => void;
+  onResetDovetMount?: () => void;
+}): PluginStageMountLatches {
+  const {
+    primaryStage,
+    setPrimaryStage,
+    stageTrail,
+    magpiePlugin,
+    dovetPlugin,
+    onResetMagpieMount,
+    onResetDovetMount,
+  } = params;
+  const [dovetStageMounted, setDovetStageMounted] = useState<boolean>(() => primaryStage === 'dovet');
+  const [magpieStageMounted, setMagpieStageMounted] = useState<boolean>(() => primaryStage === 'magpie');
   const magpieEnabled = magpiePlugin.config.enabled;
   const magpieConfigLoaded = Boolean(magpiePlugin.configLoaded);
   const dovetEnabled = dovetPlugin.config.enabled;
   const dovetConfigLoaded = Boolean(dovetPlugin.configLoaded);
   const prevRef = useRef({ magpie: magpieEnabled, dovet: dovetEnabled });
+  const resetCallbacksRef = useRef({ onResetMagpieMount, onResetDovetMount });
+  resetCallbacksRef.current = { onResetMagpieMount, onResetDovetMount };
+
+  const markStageMounted = useCallback((stage: PrimaryStageId) => {
+    if (stage === 'dovet') setDovetStageMounted(true);
+    if (stage === 'magpie') setMagpieStageMounted(true);
+  }, []);
+
+  useEffect(() => {
+    markStageMounted(primaryStage);
+  }, [markStageMounted, primaryStage]);
 
   useEffect(() => {
     const prev = prevRef.current;
@@ -82,8 +111,18 @@ export function useDisabledPluginStageReset(params: {
     prevRef.current = { magpie: magpieEnabled, dovet: dovetEnabled };
     if (!confirmed.magpieConfirmedDisabled && !confirmed.dovetConfirmedDisabled) return;
     stageTrail.current = pruneDisabledPluginStageTrail(stageTrail.current, confirmed);
+    if (confirmed.magpieConfirmedDisabled) {
+      setMagpieStageMounted(false);
+      resetCallbacksRef.current.onResetMagpieMount?.();
+    }
+    if (confirmed.dovetConfirmedDisabled) {
+      setDovetStageMounted(false);
+      resetCallbacksRef.current.onResetDovetMount?.();
+    }
     if (shouldResetDisabledPluginStage(primaryStage, confirmed)) {
       setPrimaryStage('local');
     }
   }, [primaryStage, setPrimaryStage, stageTrail, magpieEnabled, magpieConfigLoaded, dovetEnabled, dovetConfigLoaded]);
+
+  return { dovetStageMounted, magpieStageMounted, markStageMounted };
 }

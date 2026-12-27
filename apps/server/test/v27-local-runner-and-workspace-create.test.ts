@@ -14,7 +14,8 @@ import { makeSyntheticRunnerIdentity } from './helpers/synthetic-identity.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ensureOsmatAcpPluginInstalled } from '../src/osmat-acp-plugin-bridge.js';
-import { buildLiveOsmatCandidates, mergeDiscoveryCandidates, withLocalClaudeEfforts } from '../src/local-runner-merge.js';
+import { buildLiveOsmatCandidates, mergeDiscoveryCandidates } from '../src/local-runner-merge.js';
+import { withLocalClaudeEfforts } from '../src/local-runner-models.js';
 import { runAcpBridgeSequence } from './acp-bridge-test-utils.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
