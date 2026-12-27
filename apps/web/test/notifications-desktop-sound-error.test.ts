@@ -22,6 +22,7 @@ vi.mock('react', async () => {
     ...actual,
     createContext: <T,>(defaultValue: T) => ({ _currentValue: defaultValue }),
     useContext: <T,>(ctx: { _currentValue?: T }) => ctx?._currentValue,
+    useSyncExternalStore: <T,>(_sub: unknown, getSnap: () => T) => getSnap(),
     useId: () => 'notif-test',
     useState: <T,>(init: T | (() => T)) => {
       const idx = harness.stateIdx++;
