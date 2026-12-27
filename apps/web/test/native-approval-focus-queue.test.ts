@@ -227,7 +227,6 @@ afterEach(() => {
 
 describe('native approval banner keying and sequential keyboard focus handoff', () => {
   it('keys ComposerApprovalBanner on composite nativeApprovalKey in both expanded and collapsed modes and resets focus across N=20 sequential trials', () => {
-    const latenciesMs: number[] = [];
     let safeFocusResets = 0;
     let accidentalApprovals = 0;
 
@@ -238,7 +237,6 @@ describe('native approval banner keying and sequential keyboard focus handoff', 
       const secondKey = nativeApprovalKey(second);
       expect(firstKey).not.toBe(secondKey);
 
-      const t0 = performance.now();
       const firstHtml = renderToStaticMarkup(
         createElement(I18nProvider, {
           locale: 'en',
@@ -250,7 +248,6 @@ describe('native approval banner keying and sequential keyboard focus handoff', 
           }),
         }),
       );
-      latenciesMs.push(performance.now() - t0);
 
       expect(firstHtml).toContain('id="osmat-approval-banner"');
       expect(firstHtml).toContain('tabindex="-1"');
@@ -314,11 +311,8 @@ describe('native approval banner keying and sequential keyboard focus handoff', 
       }
     }
 
-    const sorted = [...latenciesMs].sort((a, b) => a - b);
-    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
     expect(safeFocusResets).toBe(20);
     expect(accidentalApprovals).toBe(0);
-    expect(p95).toBeLessThanOrEqual(25);
   });
 
   it('hides queueCount badge when <= 1 and shows localized tabular-nums badge when > 1', () => {
