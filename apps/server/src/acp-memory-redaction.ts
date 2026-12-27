@@ -376,10 +376,14 @@ export function redactMemoryToolInput(
     return rebuildTrustedRedactedEnvelope(topRec, defaultName);
   }
   const memRec = findMemoryBearingRecord(input, defaultName);
-  if (!isMemoryToolName(toolName) && !memRec) {
+  const referencedTarget = findReferencedMemoryTarget(input);
+  if (!isMemoryToolName(toolName) && !memRec && !referencedTarget) {
     return input;
   }
-  return buildRedactedMemoryEnvelope(toolName, memRec ?? topRec ?? undefined);
+  return buildRedactedMemoryEnvelope(
+    toolName,
+    memRec ?? (referencedTarget ? { target: referencedTarget } : (topRec ?? undefined)),
+  );
 }
 
 /**

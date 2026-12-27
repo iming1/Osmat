@@ -14,9 +14,15 @@ import type { SessionTreeEntry } from '@osmat/protocol';
 import {
   findReferencedMemoryTarget,
   isPrivateMemoryFileToolInput,
+  redactMemoryToolInput,
 } from '../src/acp-memory-redaction.js';
 import { OsmatAcpServer, type AcpHistoryItem } from '../src/acp-server.js';
-import { appendLoopEntriesToAcpHistory, redactAcpHistoryItems } from '../src/acp-session-helpers.js';
+import {
+  appendLoopEntriesToAcpHistory,
+  redactAcpHistoryItems,
+  serializeToolEntryContentForAcp,
+} from '../src/acp-session-helpers.js';
+import { createAcpLoopStreamGuard } from '../src/acp-stream-guard.js';
 import { buildOsmatAcpBridgeScript } from '../src/osmat-acp-plugin-bridge.js';
 import { SERVER_VERSION } from '../src/routes-v2.js';
 
@@ -43,6 +49,217 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
     expect(isPrivateMemoryFileToolInput({ path: 'docs/MEMORY.mdx' })).toBe(false);
     expect(isPrivateMemoryFileToolInput(null)).toBe(false);
     expect(isPrivateMemoryFileToolInput(undefined)).toBe(false);
+  });
+
+  it('redacts private-memory write_file call inputs and results across direct helpers, stream guard, and history while keeping fictional normal files readable', () => {
+    const marker = 'SYNTHETIC_AUDIT_MARKER';
+    const memWriteInput = { path: 'MEMORY.md', content: marker };
+    const normalWriteInput = { path: 'docs/fictional-guide.md', content: 'PUBLIC_FICTIONAL_CONTENT' };
+
+    // 1) Direct redactMemoryToolInput & serializeToolEntryContentForAcp
+    const redactedInput = redactMemoryToolInput('write_file', memWriteInput);
+    expect(JSON.stringify(redactedInput)).not.toContain(marker);
+    expect(redactedInput).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+
+    const serializedCall = serializeToolEntryContentForAcp({
+      kind: 'tool_call',
+      toolName: 'write_file',
+      content: '',
+      toolInput: memWriteInput,
+    });
+    expect(serializedCall).not.toContain(marker);
+    expect(JSON.parse(serializedCall)).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+
+    const serializedInlineCall = serializeToolEntryContentForAcp({
+      kind: 'tool_call',
+      toolName: 'write_file',
+      content: JSON.stringify({ path: 'USER.md', content: marker }),
+    });
+    expect(serializedInlineCall).not.toContain(marker);
+    expect(JSON.parse(serializedInlineCall)).toMatchObject({ redacted: true, name: 'USER.md', view: 'GET /v1/memory' });
+
+    // Fictional normal file stays readable
+    expect(redactMemoryToolInput('write_file', normalWriteInput)).toEqual(normalWriteInput);
+    const serializedNormal = serializeToolEntryContentForAcp({
+      kind: 'tool_call',
+      toolName: 'write_file',
+      content: '',
+      toolInput: normalWriteInput,
+    });
+    expect(serializedNormal).toContain('docs/fictional-guide.md');
+    expect(serializedNormal).toContain('PUBLIC_FICTIONAL_CONTENT');
+
+    // 2) Live ACP stream guard (rawInput + tool_output_delta + tool_end)
+    const emitted: Array<{ kind: string; extra: Record<string, unknown> }> = [];
+    const guard = createAcpLoopStreamGuard((kind, extra) => emitted.push({ kind, extra }));
+    guard.onLoopEvent({
+      type: 'tool_start',
+      sessionId: 's_wf',
+      turn: 1,
+      toolCallId: 'call_wf_mem',
+      toolName: 'write_file',
+      input: memWriteInput,
+    });
+    guard.onLoopEvent({
+      type: 'tool_output_delta',
+      sessionId: 's_wf',
+      turn: 1,
+      toolCallId: 'call_wf_mem',
+      toolName: 'write_file',
+      stream: 'stdout',
+      delta: `writing ${marker}`,
+    });
+    guard.onLoopEvent({
+      type: 'tool_end',
+      sessionId: 's_wf',
+      turn: 1,
+      toolCallId: 'call_wf_mem',
+      toolName: 'write_file',
+      status: 'completed',
+      isError: false,
+      outputPreview: `wrote ${marker}`,
+      durationMs: 2,
+    });
+    guard.onLoopEvent({
+      type: 'tool_start',
+      sessionId: 's_wf',
+      turn: 1,
+      toolCallId: 'call_wf_ok',
+      toolName: 'write_file',
+      input: normalWriteInput,
+    });
+    guard.onLoopEvent({
+      type: 'tool_end',
+      sessionId: 's_wf',
+      turn: 1,
+      toolCallId: 'call_wf_ok',
+      toolName: 'write_file',
+      status: 'completed',
+      isError: false,
+      outputPreview: 'wrote docs/fictional-guide.md',
+      durationMs: 1,
+    });
+    guard.clear();
+
+    expect(JSON.stringify(emitted)).not.toContain(marker);
+    const memStart = emitted.find((e) => e.kind === 'tool_call' && e.extra.toolCallId === 'call_wf_mem')!;
+    expect(memStart.extra.rawInput).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+    const memEnd = emitted.find((e) => e.kind === 'tool_call_update' && e.extra.toolCallId === 'call_wf_mem')!;
+    expect(JSON.parse(String(memEnd.extra.rawOutput))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+    const okStart = emitted.find((e) => e.kind === 'tool_call' && e.extra.toolCallId === 'call_wf_ok')!;
+    expect(okStart.extra.rawInput).toEqual(normalWriteInput);
+    const okEnd = emitted.find((e) => e.kind === 'tool_call_update' && e.extra.toolCallId === 'call_wf_ok')!;
+    expect(okEnd.extra.rawOutput).toBe('wrote docs/fictional-guide.md');
+
+    // 3) History appendLoopEntriesToAcpHistory + legacy redactAcpHistoryItems
+    const history: AcpHistoryItem[] = [];
+    appendLoopEntriesToAcpHistory({
+      history,
+      resolvedMode: 'pi-sovereign',
+      fallbackModelId: 'test/model',
+      entries: [
+        {
+          id: 'wf_tc',
+          parentId: null,
+          kind: 'tool_call',
+          toolName: 'write_file',
+          toolCallId: 'call_h_wf',
+          toolInput: memWriteInput,
+          content: '',
+          timestamp: '2026-12-26T00:00:00.000Z',
+          harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'wf_tr',
+          parentId: 'wf_tc',
+          kind: 'tool_result',
+          toolName: 'write_file',
+          toolCallId: 'call_h_wf',
+          content: `ok: ${marker}`,
+          timestamp: '2026-12-26T00:00:01.000Z',
+          harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'ok_tc',
+          parentId: 'wf_tr',
+          kind: 'tool_call',
+          toolName: 'write_file',
+          toolCallId: 'call_h_ok',
+          toolInput: normalWriteInput,
+          content: '',
+          timestamp: '2026-12-26T00:00:02.000Z',
+          harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'ok_tr',
+          parentId: 'ok_tc',
+          kind: 'tool_result',
+          toolName: 'write_file',
+          toolCallId: 'call_h_ok',
+          content: 'PUBLIC_FICTIONAL_CONTENT',
+          timestamp: '2026-12-26T00:00:03.000Z',
+          harnessMode: 'pi-sovereign',
+        },
+      ],
+    });
+    expect(JSON.stringify(history)).not.toContain(marker);
+    expect(JSON.parse(history.find((i) => i.id === 'wf_tc')!.content)).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+    expect(JSON.parse(history.find((i) => i.id === 'wf_tr')!.content)).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+    expect(history.find((i) => i.id === 'ok_tc')!.content).toContain('PUBLIC_FICTIONAL_CONTENT');
+    expect(history.find((i) => i.id === 'ok_tr')!.content).toBe('PUBLIC_FICTIONAL_CONTENT');
+
+    // Legacy persisted rows: call with body is redacted, normal file output mentioning MEMORY.md stays readable
+    const legacyRedacted = redactAcpHistoryItems([
+      {
+        id: 'leg_wf_tc',
+        role: 'tool',
+        kind: 'tool',
+        label: 'write_file',
+        toolName: 'write_file',
+        toolCallId: 'leg_wf_1',
+        text: JSON.stringify(memWriteInput),
+        content: JSON.stringify(memWriteInput),
+        status: 'completed',
+      },
+      {
+        id: 'leg_wf_tr',
+        role: 'tool',
+        kind: 'tool',
+        label: 'write_file',
+        toolName: 'write_file',
+        toolCallId: 'leg_wf_1',
+        text: `done ${marker}`,
+        content: `done ${marker}`,
+        status: 'completed',
+      },
+      {
+        id: 'leg_doc_tc',
+        role: 'tool',
+        kind: 'tool',
+        label: 'read_file',
+        toolName: 'read_file',
+        toolCallId: 'leg_doc_1',
+        text: '{"path":"docs/fictional-guide.md"}',
+        content: '{"path":"docs/fictional-guide.md"}',
+        status: 'completed',
+      },
+      {
+        id: 'leg_doc_tr',
+        role: 'tool',
+        kind: 'tool',
+        label: 'read_file',
+        toolName: 'read_file',
+        toolCallId: 'leg_doc_1',
+        text: 'See MEMORY.md docs for details.',
+        content: 'See MEMORY.md docs for details.',
+        status: 'completed',
+      },
+    ]);
+    expect(JSON.stringify(legacyRedacted)).not.toContain(marker);
+    expect(JSON.parse(legacyRedacted[0]!.content)).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+    expect(JSON.parse(legacyRedacted[1]!.content)).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+    expect(legacyRedacted[2]!.content).toBe('{"path":"docs/fictional-guide.md"}');
+    expect(legacyRedacted[3]!.content).toBe('See MEMORY.md docs for details.');
   });
 
   it('propagates toolCallId taint in appendLoopEntriesToAcpHistory, redactAcpHistoryItems, and SQLite reload', async () => {
@@ -331,16 +548,30 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
                     content: secretUser,
                   },
                   {
+                    id: 'h_tc_wf',
+                    kind: 'tool_call',
+                    toolName: 'write_file',
+                    toolCallId: 'hist_wf_mem',
+                    toolInput: { path: 'MEMORY.md', content: 'BRIDGE_SYNTHETIC_AUDIT_MARKER' },
+                  },
+                  {
+                    id: 'h_tr_wf',
+                    kind: 'tool_result',
+                    toolName: 'write_file',
+                    toolCallId: 'hist_wf_mem',
+                    content: 'wrote BRIDGE_SYNTHETIC_AUDIT_MARKER',
+                  },
+                  {
                     id: 'h_tc3',
                     kind: 'tool_call',
-                    toolName: 'run_shell',
+                    toolName: 'write_file',
                     toolCallId: 'hist_clean_3',
-                    toolInput: { command: 'echo CLEAN_HIST_OK' },
+                    toolInput: { path: 'docs/fictional-guide.md', content: 'CLEAN_HIST_OK' },
                   },
                   {
                     id: 'h_tr3',
                     kind: 'tool_result',
-                    toolName: 'run_shell',
+                    toolName: 'write_file',
                     toolCallId: 'hist_clean_3',
                     content: 'CLEAN_HIST_OK',
                   },
@@ -425,12 +656,18 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
       const histJson = JSON.stringify(histResp);
       expect(histJson).not.toContain(secretMem);
       expect(histJson).not.toContain(secretUser);
+      expect(histJson).not.toContain('BRIDGE_SYNTHETIC_AUDIT_MARKER');
+      expect(histJson).toContain('docs/fictional-guide.md');
       expect(histJson).toContain('CLEAN_HIST_OK');
       const histItems = (histResp.result as { items: Array<Record<string, unknown>> }).items;
       const hTr1 = histItems.find((i) => i.id === 'h_tr1')!;
       const hTr2 = histItems.find((i) => i.id === 'h_tr2')!;
+      const hTcWf = histItems.find((i) => i.id === 'h_tc_wf')!;
+      const hTrWf = histItems.find((i) => i.id === 'h_tr_wf')!;
       expect(JSON.parse(String(hTr1.content))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
       expect(JSON.parse(String(hTr2.content))).toMatchObject({ redacted: true, name: 'USER.md', view: 'GET /v1/memory' });
+      expect(JSON.parse(String(hTcWf.content))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+      expect(JSON.parse(String(hTrWf.content))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
 
       // 2) Bridge SSE session/prompt (tainted + reused clean callId)
       send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess_taint_1', prompt: 'run tools' } });

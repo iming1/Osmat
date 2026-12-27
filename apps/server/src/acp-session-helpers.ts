@@ -268,10 +268,18 @@ export function normalizeAcpHistoryStatus(
 
 export function serializeToolEntryContentForAcp(entry: Pick<SessionTreeEntry, 'kind' | 'toolName' | 'content' | 'toolInput'>): string {
   const rawContent = typeof entry.content === 'string' ? entry.content : '';
-  if (entry.kind === 'tool_call' && !rawContent.trim() && entry.toolInput !== undefined) {
-    const redactedInput = redactMemoryToolInput(entry.toolName, entry.toolInput);
-    const serialized = typeof redactedInput === 'string' ? redactedInput : JSON.stringify(redactedInput);
-    return formatToolContentForAcp(entry.toolName, serialized);
+  if (entry.kind === 'tool_call') {
+    const target = findReferencedMemoryTarget(entry.toolInput) ?? findReferencedMemoryTarget(rawContent);
+    if (!rawContent.trim() && entry.toolInput !== undefined) {
+      const redactedInput = redactMemoryToolInput(entry.toolName, entry.toolInput);
+      const serialized = typeof redactedInput === 'string' ? redactedInput : JSON.stringify(redactedInput);
+      return target !== undefined
+        ? formatTaintedToolContentForAcp(entry.toolName, serialized, target)
+        : formatToolContentForAcp(entry.toolName, serialized);
+    }
+    if (target !== undefined) {
+      return formatTaintedToolContentForAcp(entry.toolName, rawContent, target);
+    }
   }
   return formatToolContentForAcp(entry.toolName, rawContent);
 }
@@ -303,30 +311,41 @@ export function redactAcpHistoryItem(item: AcpHistoryItem): AcpHistoryItem {
 }
 
 export function redactAcpHistoryItems(items: AcpHistoryItem[]): AcpHistoryItem[] {
+  const seenCallIds = new Set<string>();
   const taintedCallIds = new Set<string>();
   const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
+  const buildRedactedToolItem = (item: AcpHistoryItem, rawText: string, target?: 'MEMORY.md' | 'USER.md'): AcpHistoryItem => {
+    const toolLabel = item.label || item.toolName || 'tool';
+    const redacted = formatTaintedToolContentForAcp(item.toolName || item.label, rawText, target);
+    return {
+      ...item,
+      role: 'tool',
+      kind: 'tool',
+      label: toolLabel,
+      text: redacted,
+      content: redacted,
+      status: normalizeAcpHistoryStatus(item.status),
+    };
+  };
   return items.map((item) => {
     const kind = normalizeAcpHistoryKind(item.kind, item.role);
     const callId = typeof item.toolCallId === 'string' ? item.toolCallId.trim() : '';
-    if (kind === 'tool' && callId) {
+    if (kind === 'tool') {
       const rawText = typeof item.text === 'string' ? item.text : (item.content ?? '');
-      if (taintedCallIds.has(callId)) {
-        const toolLabel = item.label || item.toolName || 'tool';
-        const redacted = formatTaintedToolContentForAcp(item.toolName || item.label, rawText, taintedTargets.get(callId));
-        return {
-          ...item,
-          role: 'tool',
-          kind: 'tool',
-          label: toolLabel,
-          text: redacted,
-          content: redacted,
-          status: normalizeAcpHistoryStatus(item.status),
-        };
+      if (callId && taintedCallIds.has(callId)) {
+        return buildRedactedToolItem(item, rawText, taintedTargets.get(callId));
       }
-      const target = findReferencedMemoryTarget(rawText);
-      if (target !== undefined) {
-        taintedCallIds.add(callId);
-        taintedTargets.set(callId, target);
+      const isCallLike = item.kind === 'tool_call' || (Boolean(callId) && !seenCallIds.has(callId));
+      if (callId) seenCallIds.add(callId);
+      if (isCallLike) {
+        const target = findReferencedMemoryTarget(rawText);
+        if (target !== undefined) {
+          if (callId) {
+            taintedCallIds.add(callId);
+            taintedTargets.set(callId, target);
+          }
+          return buildRedactedToolItem(item, rawText, target);
+        }
       }
     }
     return redactAcpHistoryItem(item);
@@ -368,9 +387,17 @@ function normalizeHistoryStatus(status, isError) {
 
 function formatToolEntryContent(entry) {
   const rawContent = typeof entry?.content === 'string' ? entry.content : '';
-  if (entry?.kind === 'tool_call' && !rawContent.trim() && entry?.toolInput !== undefined) {
-    const serialized = typeof entry.toolInput === 'string' ? entry.toolInput : JSON.stringify(entry.toolInput);
-    return formatToolContentForAcp(entry.toolName, serialized);
+  if (entry?.kind === 'tool_call') {
+    const target = findReferencedMemoryTarget(entry.toolInput) || findReferencedMemoryTarget(rawContent);
+    if (!rawContent.trim() && entry?.toolInput !== undefined) {
+      const serialized = typeof entry.toolInput === 'string' ? entry.toolInput : JSON.stringify(entry.toolInput);
+      return target
+        ? formatTaintedToolContentForAcp(entry.toolName, serialized, target)
+        : formatToolContentForAcp(entry.toolName, serialized);
+    }
+    if (target) {
+      return formatTaintedToolContentForAcp(entry.toolName, rawContent, target);
+    }
   }
   return formatToolContentForAcp(entry?.toolName, rawContent);
 }
