@@ -6,20 +6,34 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 服务端新增 Magpie 插件适配器边界 `apps/server/src/magpie-plugin-adapter.ts`（`MagpiePluginAdapter` 与内置适配器 `createBuiltinMagpiePluginAdapter`），并在 `apps/server/src/index.ts` 组合根向 `routes-product*`、`routes-agenthub-v3`、`routes-v2`、`routes-workspace-dreams`、`routes-config-backup` 与 `local-integrations` 统一注入适配器接口；同步补充三项切换门禁清单（`MAGPIE_CUTOVER_GATE_CHECKLIST`）及可复用的四生命周期状态兼容契约测试套件 `apps/server/test/magpie-plugin-adapter-parity.test.ts`（未安装、旧配置迁移、运行中禁用、重装与 `:3425` 只读/同源凭据隔离守卫），内置 Magpie 实现待上游 A1/A2/A3 与 P2 合并并通过全部门禁后再切换移除。
+
 ### 性能优化
 
 - 优化远端与原生会话流式输出性能：新增增量尾轮构建缓存与记忆化历史轮次列表，收窄 `AgentHubSwarmPanel` 与 `AgentHubComposerDock` 属性并缓存设备标签与内联图片数组引用，将隐藏时间戳格式化延迟至展开消息更多菜单时执行，显著降低长对话逐 token 渲染开销。
 
+### 文档
+
+- 新增 O4 跨端插件迁移、回滚与验收权威指南（`docs/13-PLUGIN-MIGRATION-ACCEPTANCE.md`），并在 `docs/00-INDEX.md` 与 `docs/05-PLUGIN-ECOSYSTEM.md` 建立索引：明确 A1–A3/P2/O1–O3 契约先行与内置 Magpie 移除阻断门禁，覆盖 Windows / Web / Android 全旅程（无插件冷启动、启用配置、只读 `:3425` 云端数据红线、停用回滚、非 Magpie 模型连续性、升级配置保留与 Android 脱离 PC/AgentHub 独立本地运行），并提供区分 Fixture、Headless Browser、Android JVM、Windows Rust/Tauri/WebView2、Android 模拟器与真机的可复用验证边界报告模板。
+
 ### 测试
 
 - 新增 Android JVM 独立无 PC 迁移回归测试（`apps/android-edge/app/src/test/kotlin/dev/tanner/osmat/AndroidO4MigrationRegressionTest.kt`），验证空 `agentHubBaseUrl` 与禁用 Magpie 下的本机直连 Agent 运行及 `403 MAGPIE_PLUGIN_DISABLED` 门禁、启用本地只读 Magpie 夹具返回归一化遥测并拒绝 `:3430` 控制面（`400`）、关闭 Magpie 后零上游流量与直连对话连续性，以及重启 `LoopbackControlServer` 后 `SecureConfigStore` 配置与本地会话持久化。
+- 新增隔离服务端回归测试 `apps/server/test/o4-plugin-migration-lifecycle.test.ts`，锁定 O4 无插件冷启动、启用只读 `:3425` Magpie 数据并拦截 `:3430` 写入、禁用后非 Magpie 模型连续运行，以及同目录跨重启保留 `productStore` 模型配置、`startInstruction` 与 `magpie-plugin.json` 脱敏凭据和开关状态的契约。
 
 ### 修复
 
+- Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
+- 修复网关模式启动骨架屏与登录态检查占位卡在未登录前透明不可见的问题：将 `.osmat-skeleton-card`、`@keyframes osmat-skeleton-sweep` 及其 `prefers-reduced-motion: no-preference` 动画规则从懒加载的 `ux-craft.css` 上移至首屏即加载的 `cds-tokens.css`（复用现有浅/深色主题变量，零新增 `!important`），移除 `ux-craft.css` 中重复定义，并补充 `gateway-boot-skeleton-css.test.ts` 回归测试。
+- 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
+- 加固协作 Git 命令解析器（`packages/harness/src/collab-git-parser.ts`）：在 `isolated_worktree` 模式下阻断通过 `git branch -f`/`--force`/`-C`（含组合短参数与 `--` 选项结束符）强行改写 `main`/`master`；在 `readonly` 模式下补全 `git branch` 变更参数、位置参数建分支与 `git update-ref` 拦截，同时保留只读查询与工作树槽位分支操作，并新增独立单测 `packages/harness/test/collab-git-parser.test.ts`。
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 远端模型选择器在后台快照轮询刷新但模型 ID 列表未变化时，保留用户输入中的筛选词、自定义模型 ID 与中文输入法组合态，仅在切换引擎或模型目录实际变化时清空搜索框。
 - 修复 Agent 运行循环中断思考丢失与用量记账失真问题：流中断续跑时即使尚未收到正文分片也保留 `thinking`、`thinkingSignature`、`redactedThinking` 与 `thinkingBlocks`；上下文溢出重试前清空 `streamedText` 并累计首次与 stage-1 失败尝试的 Token 用量；`context_checkpoint` 的 `inspect` 改用单轮 `lastThresholdUsage` 并在压缩后清空缓存计数；协议、Harness 与 Web SSE 客户端在 `run_error`（中止、单轮失败、达到 `maxTurns`）时按实透传并记录已消耗的 `usage` 与 `lastTurnUsage`（首轮前零用量退出仍省略）。
 - 修复 `OsmatAcpServer.dispose()` 误清理同进程全局后台任务与 MCP 连接池的问题：为每个 ACP 实例分配独立的 `BackgroundProcessManager` 与 `mcpOwnerId`，关闭时仅停止当前实例名下的后台任务并按引用计数释放无剩余引用的 MCP 服务，保留多实例热连接复用及 HTTP Hub 整进程退出清理逻辑。
+- 修复远端 Osmat 会话在 Runner 未上报 `models.agents.osmat` 时丢失可选模型与推理强度选项的问题：在 `AgentHubGlobalStore` 与 `useAgentHubStore` 暴露可选 `fallbackOsmatModels`，并在 `AgentHubMainStage` 调用 `resolveRemoteAgentModelOptions` 时透传，补充回归单测。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
@@ -40,10 +54,12 @@
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 - 清理 Web 与 Server 中 5 个零调用方死导出及 1 处级联未使用导入（移除 `productRunStreamProcessor.ts` 中的 `isMissingModelRunError`、`productRunDisconnectReconciler.ts` 中的 `BACKGROUND_RUN_DISCONNECT_TOAST` 及 `STORE_TOAST_MESSAGES_ZH` 导入、`i18n/messages.ts` 中的 `isCoreLocaleLoaded`，以及 `product-sqlite-search.ts` 中模块加载时预构建但未被使用的 `SQL_SEARCH_SESSIONS_FTS_LIKE` 和 `SQL_SEARCH_SESSIONS_LIKE`）。
 - 修复本地 MCP 全局禁用优先级被工作区配置绕过的问题：`mergeMcpConfigLayer` 记录全部全局声明服务名（含 `disabled: true` / `enabled: false` 与 `OSMAT_MCP_CONFIG`），在默认 `allowProjectOverride: false` 下阻止已信任工作区的同名服务静默复活；`collectConfigErrorsAndDisabled` 同步支持 `allowProjectOverride`，在显式开启覆写时于授权前将冲突工作区服务展示为 `unapproved`，使授权前后状态一致。
-
 - 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
-
+- 统一 Markdown 告警块、Dovet 状态与发送者标签及已结束 Swarm 成员卡的颜色语义令牌（新增 `--info-ink` 与 `--violet-ink`，移除 `.ah-swarm-member.is-killed` 的整卡透明度衰减），修复浅/深色主题下 WCAG 2.2 AA（>= 4.5:1）对比度不足问题并补充令牌对比度回归测试。
 - 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
+- 移除 Web 端 `DynamicBackdrop`、`SettingsBackgroundSheet` 与 `tauriHostBridge` 中已废弃的 `MediaQueryList.addListener` / `removeListener` 兼容分支及冗余能力判断，统一直接调用 `addEventListener` / `removeEventListener`（保留外层 `window.matchMedia` 守卫），并补齐 `appearance-cross-tab-sync.test.ts` 中两处 `matchMedia` 桩方法。
+- 将 Swarm 协同/子代理面板（`AgentHubSwarmPanel` 的 `.ah-swarm-body` 与 `.ah-swarm-board-list`）、文件/远端本地网页弹窗路径与地址框（`MarkdownFileLink`、`RemotePageDialog`，保留 `dir="ltr"`）以及远端/原生审批详情区（`AgentHubApprovalCard`、`ComposerAuxiliaryBars` 的 `.approval-details`）共 7 处受限滚动容器统一迁移至 `ScrollableCodeRegion`（`as="div"`），补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并扩展双语无障碍回归测试。
+- 移除可选插件运行时首屏 120ms 无条件预启定时器，改为仅在兼容宿主下由显式触发（打开设置 "插件"/"用量" 页、进入 Magpie/Dovet 舞台、调用 `activateRuntime` 或读取本地已启用提示）按需挂载；并按显式可用性标志门控设置/用量面板中的 Magpie、Dovet 入口、摘要与搜索关键词。
 - 调整旧版 JPEG 回退远程桌面在静止画面下的空闲退避阶梯 `IDLE_BACKOFF_STEPS_MS`（`apps/web/src/lib/remoteDesktopInput.ts`）由 `[340, 600, 1200, 2000]` 为 `[1500, 2500, 3000]`，将 3.5 秒静止窗口轮询率降至 0.286 req/s、稳态降至 0.333 req/s（均 <= 0.5 req/s），并在抓帧期间收到输入 `applied` 确认时让旧 `unchanged` 帧跳过空闲退避、立即重抓，避免首档加长放大输入延迟。
 
 ## [2.11.7] - 2026-12-26
