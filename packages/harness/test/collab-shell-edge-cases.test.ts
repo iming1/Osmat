@@ -4,7 +4,8 @@
  * Author: Tanner
  */
 import { describe, expect, it } from 'vitest';
-import { detectDestructiveGitCommand } from '../src/collab-guards.js';
+import { detectDestructiveGitCommand, evaluateWriteScope } from '../src/collab-guards.js';
+import { detectShellMutationGuard } from '../src/collab-shell-guard.js';
 
 describe('collab shell & git guard edge cases (eval, heredoc, case in command substitution)', () => {
   const srcScope = { allowGlobs: ['src/**'] };
@@ -632,6 +633,103 @@ describe('collab shell & git guard edge cases (eval, heredoc, case in command su
         const res = detectDestructiveGitCommand(cmd, mode, mode === 'scoped_shared' ? srcScope : undefined);
         expect(res.blocked, `${mode}: ${cmd}`).toBe(false);
       }
+    }
+  });
+
+  it('propagates and fails closed on CWD and dirStack mutations from eval, source, and dot builtins', () => {
+    // 6 core bypass cases in scoped_shared mode (starting inside allowed src/ directory)
+    for (const cmd of [
+      "eval 'cd ..' && rm package.json",
+      "eval 'cd ..' && echo pwn > package.json",
+      "eval 'pushd ..' && rm package.json",
+      "source <(echo 'cd ..') && rm package.json",
+      ". <(echo 'cd ..') && rm package.json",
+    ]) {
+      const fromSrc = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope, 'src');
+      expect(fromSrc.blocked, `from src: ${cmd}`).toBe(true);
+      expect(fromSrc.code === 'OUT_OF_SCOPE' || fromSrc.code === 'HOTSPOT_PROTECTED', `from src: ${cmd}`).toBe(true);
+
+      const fromRoot = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(fromRoot.blocked, `from root: ${cmd}`).toBe(true);
+      expect(fromRoot.code, `from root: ${cmd}`).toBe('OUT_OF_SCOPE');
+    }
+
+    // Bypass #6: eval 'cd secret' into protectedHotspots or outside allowGlobs
+    const hotspotScope = { allowGlobs: ['src/**'], protectedHotspots: ['src/secret/**'] };
+    const hotspotRes = detectDestructiveGitCommand("eval 'cd secret' && rm secret.txt", 'scoped_shared', hotspotScope, 'src');
+    expect(hotspotRes.blocked).toBe(true);
+    expect(hotspotRes.code).toBe('HOTSPOT_PROTECTED');
+
+    const secretOutRes = detectDestructiveGitCommand("eval 'cd secret' && rm secret.txt", 'scoped_shared', srcScope);
+    expect(secretOutRes.blocked).toBe(true);
+    expect(secretOutRes.code).toBe('OUT_OF_SCOPE');
+
+    // dirStack propagation across eval pushd + parent popd
+    const pushdPopd = detectDestructiveGitCommand("eval 'pushd src' && popd && rm package.json", 'scoped_shared', srcScope);
+    expect(pushdPopd.blocked).toBe(true);
+    expect(pushdPopd.code === 'OUT_OF_SCOPE' || pushdPopd.code === 'HOTSPOT_PROTECTED').toBe(true);
+
+    // Conditional, piped, backgrounded, dynamic, cwdOverride, and file-target source fail closed
+    for (const cmd of [
+      "false && eval 'cd src' || touch package.json",
+      "true || eval 'cd src' && touch ok.ts",
+      'eval \'cd "$DIR"\' && rm ok.ts',
+      'source ./env.sh && rm package.json',
+      '. ./env.sh && touch src/ok.ts',
+      "eval 'cd ..' | cat && touch ok.ts",
+      "eval 'cd ..' & touch ok.ts",
+      "env -C src eval 'cd ..' && touch ok.ts",
+    ]) {
+      const res = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope, 'src');
+      expect(res.blocked, `fail-closed: ${cmd}`).toBe(true);
+      expect(res.code, `fail-closed: ${cmd}`).toBe('OUT_OF_SCOPE');
+    }
+
+    // Nested eval propagation up to MAX_NESTED_DEPTH (3) and depth-limit block at depth 4
+    const nestedEval3 = detectDestructiveGitCommand(
+      'eval "eval \'eval \\"cd ..\\"\'" && rm package.json',
+      'scoped_shared',
+      srcScope,
+      'src',
+    );
+    expect(nestedEval3.blocked).toBe(true);
+    expect(nestedEval3.code === 'OUT_OF_SCOPE' || nestedEval3.code === 'HOTSPOT_PROTECTED').toBe(true);
+
+    const deepEvalCmd = 'eval "eval \\"eval \\\\\\"eval \\\\\\\\\\\\\\"cd ..\\\\\\\\\\\\\\"\\\\\\"\\""';
+    expect(detectDestructiveGitCommand(deepEvalCmd, 'scoped_shared', srcScope, 'src').blocked).toBe(true);
+    const nestedShellDepth = detectShellMutationGuard(deepEvalCmd, 'scoped_shared', srcScope, evaluateWriteScope, 0, 'src');
+    expect(nestedShellDepth.blocked).toBe(true);
+    expect(nestedShellDepth.matchedRule).toBe('nested_shell_depth_exceeded');
+
+    // Subshell isolation restores parent CWD tracker on subshell exit
+    for (const cmd of [
+      "(eval 'cd ..') && rm ok.ts",
+      "(source <(echo 'cd ..')) && touch ok.ts",
+      '(source ./env.sh) && touch ok.ts',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope, 'src').blocked, `subshell: ${cmd}`).toBe(false);
+    }
+
+    // Subprocess scripts (sh -c, bash -c, heredocs into bash, trap) do not leak CWD into parent
+    for (const cmd of [
+      "sh -c 'cd ..' && touch ok.ts",
+      "bash -c 'cd ..' && touch ok.ts",
+      "bash <<'EOF'\ncd ..\nEOF\ntouch ok.ts",
+      "trap 'cd ..' EXIT && touch ok.ts",
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope, 'src').blocked, `subprocess: ${cmd}`).toBe(false);
+    }
+
+    // Safe static invocations and non-mutating file-target source remain allowed
+    for (const cmd of [
+      'eval "echo hello"',
+      'eval "cd src" && touch ok.ts',
+      'source <(echo "echo ok")',
+      '. /dev/stdin <<< "echo ok"',
+      'source .venv/bin/activate && echo ok',
+      'source .venv/bin/activate && pytest',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `safe: ${cmd}`).toBe(false);
     }
   });
 });
