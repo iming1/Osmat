@@ -16,7 +16,7 @@ import {
   type RemoteSessionInfo,
 } from '../lib/agenthubRemoteClient';
 import { releaseSessionControl, takeOverIdleCodex, type ConfirmedControlSession, type ControlProgress } from '../lib/codexTakeover';
-import { commitConfirmedControl, migrateNativeWriterBusyPrompts, resolveControlPhaseAfterCancel } from '../lib/codexControlView';
+import { commitConfirmedControl, isSameActiveRemoteTarget, migrateNativeWriterBusyPrompts, resolveControlPhaseAfterCancel } from '../lib/codexControlView';
 import {
   applyAcceptedTurnStartToSessions,
   applyDispatchOutcomeToOptimisticPrompt,
@@ -297,7 +297,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       });
       if (plan.kind === 'existing') {
         if (candCmdKey) candidateCmdIdsRef.current.delete(candCmdKey);
-        navigationEpochRef.current += 1;
+        if (!isSameActiveRemoteTarget(currentTargetRef.current, runner.id, plan.hubSessionId)) navigationEpochRef.current += 1;
         setActiveTarget({ runnerId: runner.id, hubSessionId: plan.hubSessionId });
         opts?.onOptimisticOpen?.(runner.id, plan.hubSessionId);
         return plan.hubSessionId;
@@ -377,7 +377,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         }
       }
     },
-    [activeConnectionEpochRef, dispatch, draftScope, idempotencyRef, migrateAttachments, navigationEpochRef, onToastRef, refreshActiveHistory, refreshSnapshot, sessionsRef, setActiveTarget, setSessions, timersRef],
+    [activeConnectionEpochRef, currentTargetRef, dispatch, draftScope, idempotencyRef, migrateAttachments, navigationEpochRef, onToastRef, refreshActiveHistory, refreshSnapshot, sessionsRef, setActiveTarget, setSessions, timersRef],
   );
 
   const changeSessionControl = useCallback(async (
@@ -386,6 +386,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
     if (!activeSession || !activeRunner?.online || activeRunner.hostGeneration !== activeSession.hostGeneration) {
       throw Error('工作站状态已变化，请刷新后重试');
     }
+    const connEpoch = activeConnectionEpochRef.current;
     const epoch = navigationEpochRef.current;
     const { runnerId, hubSessionId } = activeSession;
     setControlPhase(p => transitionControlFsm(p, { type: mode === 'release' ? 'BEGIN_RELEASE' : 'BEGIN_ACQUIRE' }));
@@ -393,11 +394,11 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       const applyControl = (item: ConfirmedControlSession) => commitConfirmedControl(sessionsRef, setSessions, runnerId, item);
       const result = mode === 'release'
         ? await releaseSessionControl(activeSession, signal, progress, item => {
-            if (epoch === navigationEpochRef.current && !signal.aborted) applyControl(item);
+            if (connEpoch === activeConnectionEpochRef.current && epoch === navigationEpochRef.current && !signal.aborted) applyControl(item);
           })
         : await takeOverIdleCodex(activeSession, signal, progress, activeRunner.localDirect);
       signal.throwIfAborted();
-      if (epoch !== navigationEpochRef.current) return;
+      if (connEpoch !== activeConnectionEpochRef.current || epoch !== navigationEpochRef.current) return;
       if (!applyControl(result)) {
         setControlPhase(resolveControlPhaseAfterCancel(sessionsRef.current, runnerId, hubSessionId));
         return;
@@ -410,14 +411,14 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       setControlPhase(p => transitionControlFsm(p, { type: 'CMD_OK', action: mode }));
       return ownerId;
     } catch (error) {
-      if (epoch === navigationEpochRef.current) {
+      if (connEpoch === activeConnectionEpochRef.current && epoch === navigationEpochRef.current) {
         setControlPhase(resolveControlPhaseAfterCancel(sessionsRef.current, runnerId, hubSessionId));
       }
       throw error;
     } finally {
-      void refreshSnapshot({ silent: true, forceHello: true });
+      if (connEpoch === activeConnectionEpochRef.current) void refreshSnapshot({ silent: true, forceHello: true });
     }
-  }, [activeRunner, activeSession, draftScope, migrateAttachments, navigationEpochRef, refreshSnapshot, sessionsRef, setControlPhase, setOptimisticPrompts, setSessions]);
+  }, [activeConnectionEpochRef, activeRunner, activeSession, draftScope, migrateAttachments, navigationEpochRef, refreshSnapshot, sessionsRef, setControlPhase, setOptimisticPrompts, setSessions]);
 
   const sendSessionCommand = useCallback(
     async (command: Record<string, unknown>, label: string, hostGenOverride?: string) => {

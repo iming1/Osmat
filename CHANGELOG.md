@@ -347,6 +347,7 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
+- 修复 Codex 远端会话控制权切换的三处围栏与可用性漏洞（`apps/web/src/lib/codexControlView.ts`、`apps/web/src/state/useAgentHubActions.ts`）：新增 `isSameActiveRemoteTarget` 避免 `resumeCandidate` 重复点击当前活跃会话时无条件递增 `navigationEpochRef` 导致在途接管/释放滞留；为 `changeSessionControl` 补齐 `activeConnectionEpochRef` 代次围栏，防止切换工作站/网关端点后迟到回执向新端点注入旧会话或触发无端 `refreshSnapshot`；收紧 `resolveCodexControlView` 的 `canRelease` 判定，要求非缓存快照（`!fromCache`）、浏览器与 Runner 在线且 `hostGeneration` 一致，并新增行为回归测试 `apps/web/test/codex-control-fencing.test.ts`。
 
 ## [2.11.7] - 2026-12-26
 
