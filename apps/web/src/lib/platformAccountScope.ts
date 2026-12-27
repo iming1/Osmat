@@ -6,7 +6,7 @@
 import { useCallback, useRef } from 'react';
 import { setBootstrapSwrTenantScope } from '../state/bootstrapSwrCache';
 import { clearPlatformTenantCaches } from './platformCacheReset';
-import { bindGatewaySessionsPreloadScope, markGatewayAuthHint } from './gatewayBootPreload';
+import { markGatewayAuthHint } from './gatewayBootPreload';
 import { fetchPlatformAccount, logoutPlatformAccount, type PlatformAccountView } from './platformGateway';
 import { disablePlatformWebPush } from './platformPush';
 
@@ -35,7 +35,6 @@ export function applyFetchedPlatformAccount(next: PlatformAccountView | null): P
   setBootstrapSwrTenantScope(scope);
   if (next) {
     markGatewayAuthHint();
-    bindGatewaySessionsPreloadScope(scope);
   } else {
     clearPlatformTenantCaches();
     void disablePlatformWebPush({ skipServerDelete: true }).catch(() => {});

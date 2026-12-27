@@ -16,10 +16,10 @@ import { copyTextUniversal as leafCopyTextUniversal } from '../src/utils/clipboa
 import { copyTextUniversal as mdCopyTextUniversal } from '../src/components/MarkdownCodeAndBlocks';
 import {
   GATEWAY_AUTH_HINT_STORAGE_KEY,
-  bindGatewaySessionsPreloadScope,
   clearGatewayAuthHint,
   consumeGatewaySessionsPreload,
   discardGatewayBootPreload,
+  getGatewaySessionsPreloadRateLimit,
   hasGatewayAuthHint,
   isGatewayAuthTokenRoute,
   markGatewayAuthHint,
@@ -101,7 +101,7 @@ describe('gateway cold-start preload and eager leak elimination', () => {
     vi.restoreAllMocks();
   });
 
-  it('overlaps App preload and single-flight /v3/remote/sessions with /v1/auth/me and adopts snapshot once', async () => {
+  it('preheats App on boot, starts single-flight /v3/remote/sessions only after scope verification, and adopts snapshot once', async () => {
     markGatewayAuthHint();
     let resolveSessions!: (res: Response) => void;
     let sessionsCallCount = 0;
@@ -122,13 +122,17 @@ describe('gateway cold-start preload and eager leak elimination', () => {
     const appPreload = vi.fn();
     expect(maybeStartGatewayBootPreload('/', appPreload)).toBe(true);
     expect(appPreload).toHaveBeenCalledTimes(1);
-    // Single-flight deduplication: a second start call must not issue a second fetch.
-    void startGatewaySessionsPreload();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Boot preheat must NOT fetch /v3/remote/sessions before identity scope is confirmed.
+    expect(fetchMock).not.toHaveBeenCalled();
 
     const accountA = makeAccount('user-a', 'ws-a');
     applyFetchedPlatformAccount(accountA);
     const scopeA = resolvePlatformTenantScope(accountA);
+
+    // Once scope is verified, startGatewaySessionsPreload issues a single-flight request bound to scopeA.
+    void startGatewaySessionsPreload(scopeA);
+    void startGatewaySessionsPreload(scopeA);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     resolveSessions(makeJsonResponse({
       cursor: 7,
@@ -183,40 +187,157 @@ describe('gateway cold-start preload and eager leak elimination', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('clears auth hint and discards pending/resolved preloads on 401, sign-out, and tenant mismatch', async () => {
+  it('never leaks or relabels Account A preload to Account B and discards on 401, sign-out, and cache reset', async () => {
     markGatewayAuthHint();
+    let callIdx = 0;
     const fetchMock = vi.fn((url: string | URL) => {
       if (String(url).endsWith('/v1/auth/logout')) return Promise.resolve(new Response(null, { status: 204 }));
-      return Promise.resolve(makeJsonResponse({ cursor: 5, runners: [], sessions: [{ runner_id: 'r1', hub_session_id: 'secret-a', title: 'Secret A' }] }));
+      callIdx += 1;
+      return Promise.resolve(makeJsonResponse({
+        cursor: callIdx,
+        runners: [],
+        sessions: [{ runner_id: 'r1', hub_session_id: `secret-${callIdx}`, title: `Secret ${callIdx}` }],
+      }));
     });
     vi.stubGlobal('fetch', fetchMock);
 
+    // 0. Empty scope never fetches
+    expect(await startGatewaySessionsPreload('')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
     // 1. 401 boot failure clears hint and discards preload
-    void startGatewaySessionsPreload();
+    void startGatewaySessionsPreload('user-a:ws-a');
     applyFetchedPlatformAccount(null);
     expect(hasGatewayAuthHint()).toBe(false);
     expect(window.localStorage.getItem(GATEWAY_AUTH_HINT_STORAGE_KEY)).toBeNull();
     expect(await consumeGatewaySessionsPreload('user-a:ws-a')).toBeNull();
 
-    // 2. Tenant mismatch never leaks Account A preload to Account B
+    // 2. Account A preload cannot be consumed by Account B or another workspace
     markGatewayAuthHint();
-    await startGatewaySessionsPreload();
-    bindGatewaySessionsPreloadScope('user-a:ws-a');
-    expect(await consumeGatewaySessionsPreload('user-b:ws-b')).toBeNull();
-    expect(await consumeGatewaySessionsPreload('user-a:ws-b')).toBeNull();
+    await startGatewaySessionsPreload('account-a:workspace-a');
+    expect(await consumeGatewaySessionsPreload('account-b:workspace-b')).toBeNull();
+    expect(await consumeGatewaySessionsPreload('account-a:workspace-b')).toBeNull();
 
-    // 3. Sign-out clears hint and discards preload
+    // 3. Starting preload for Account B discards Account A's pending preload and fetches fresh data for B
+    const accountBPreload = startGatewaySessionsPreload('account-b:workspace-b');
+    expect(await consumeGatewaySessionsPreload('account-a:workspace-a')).toBeNull();
+    const consumedB = await consumeGatewaySessionsPreload('account-b:workspace-b');
+    expect(consumedB?.ok).toBe(true);
+    expect(await accountBPreload).toEqual(consumedB);
+
+    // 4. Sign-out clears hint and discards preload
+    await startGatewaySessionsPreload('user-a:ws-a');
     await performPlatformSignOut();
     expect(hasGatewayAuthHint()).toBe(false);
     expect(await consumeGatewaySessionsPreload('user-a:ws-a')).toBeNull();
 
-    // 4. clearPlatformTenantCaches() clears hint and discards preload
+    // 5. clearPlatformTenantCaches() clears hint and discards preload
     markGatewayAuthHint();
-    await startGatewaySessionsPreload();
-    bindGatewaySessionsPreloadScope('user-a:ws-a');
+    await startGatewaySessionsPreload('user-a:ws-a');
     clearPlatformTenantCaches();
     expect(hasGatewayAuthHint()).toBe(false);
     expect(await consumeGatewaySessionsPreload('user-a:ws-a')).toBeNull();
+  });
+
+  it('honors HTTP 429 Retry-After on preload without immediate duplicate fetches until cooldown expires', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
+      let fetchCalls = 0;
+      const fetchMock = vi.fn((url: string | URL) => {
+        if (String(url).endsWith('/v3/remote/sessions')) {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            return Promise.resolve(new Response(
+              JSON.stringify({ error: 'rate_limited', message: 'Slow down' }),
+              {
+                status: 429,
+                headers: {
+                  'content-type': 'application/json',
+                  'retry-after': '30',
+                },
+              },
+            ));
+          }
+          if (fetchCalls === 2) {
+            return Promise.resolve(makeJsonResponse({
+              cursor: 42,
+              runners: [],
+              sessions: [{ runner_id: 'r1', hub_session_id: 's-after', title: 'After Cooldown', provider: 'codex' }],
+            }));
+          }
+          return Promise.resolve(new Response(
+            JSON.stringify({ error: 'too_many_requests' }),
+            {
+              status: 429,
+              headers: {
+                'content-type': 'application/json',
+                'retry-after': new Date(Date.now() + 15_000).toUTCString(),
+              },
+            },
+          ));
+        }
+        return Promise.resolve(makeJsonResponse({ cursor: 0, runners: [], sessions: [] }));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const scope = 'user-a:ws-a';
+      await startGatewaySessionsPreload(scope);
+      expect(fetchCalls).toBe(1);
+      expect(getGatewaySessionsPreloadRateLimit(scope)?.retryAfterMs).toBe(30_000);
+
+      // Consuming the 429 preload applies the structured rate-limit snapshot and MUST NOT re-fetch immediately.
+      const applied: Array<{ status?: number; retryAfterMs?: number; cursor: number }> = [];
+      const ctrl = new AbortController();
+      await readSessionSnapshots(
+        ctrl.signal,
+        false,
+        () => ({ cursor: 0, runners: [], sessions: [] }),
+        (snap) => { applied.push({ status: snap.gateway?.status, retryAfterMs: snap.gateway?.retryAfterMs, cursor: snap.cursor }); },
+        scope,
+      );
+      expect(fetchCalls).toBe(1);
+      expect(applied[0]).toEqual({ status: 429, retryAfterMs: 30_000, cursor: 0 });
+
+      // Subsequent reads or preload calls during the Retry-After window still do not hit the network.
+      vi.advanceTimersByTime(10_000);
+      const cooledPreload = await startGatewaySessionsPreload(scope);
+      expect(cooledPreload?.status).toBe(429);
+      expect(cooledPreload?.retryAfterMs).toBe(20_000);
+      expect(fetchCalls).toBe(1);
+
+      await readSessionSnapshots(
+        ctrl.signal,
+        false,
+        () => ({ cursor: 0, runners: [], sessions: [] }),
+        (snap) => { applied.push({ status: snap.gateway?.status, retryAfterMs: snap.gateway?.retryAfterMs, cursor: snap.cursor }); },
+        scope,
+      );
+      expect(fetchCalls).toBe(1);
+      expect(applied[1]).toEqual({ status: 429, retryAfterMs: 20_000, cursor: 0 });
+
+      // Once Retry-After expires, the next read resumes normal fetching.
+      vi.advanceTimersByTime(20_000);
+      expect(getGatewaySessionsPreloadRateLimit(scope)).toBeNull();
+      await readSessionSnapshots(
+        ctrl.signal,
+        false,
+        () => ({ cursor: 0, runners: [], sessions: [] }),
+        (snap) => { applied.push({ status: snap.gateway?.status, retryAfterMs: snap.gateway?.retryAfterMs, cursor: snap.cursor }); },
+        scope,
+      );
+      expect(fetchCalls).toBe(2);
+      expect(applied[2]).toEqual({ status: undefined, retryAfterMs: undefined, cursor: 42 });
+
+      // HTTP-date Retry-After is also honored and cleared on tenant cache reset.
+      await startGatewaySessionsPreload(scope);
+      expect(fetchCalls).toBe(3);
+      expect(getGatewaySessionsPreloadRateLimit(scope)?.retryAfterMs).toBe(15_000);
+      clearPlatformTenantCaches();
+      expect(getGatewaySessionsPreloadRateLimit(scope)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not bind shared single-flight preload fetch to a single consumer AbortSignal', async () => {
@@ -227,8 +348,7 @@ describe('gateway cold-start preload and eager leak elimination', () => {
       return new Promise<Response>((resolve) => { resolveFetch = resolve; });
     }));
 
-    void startGatewaySessionsPreload();
-    bindGatewaySessionsPreloadScope('user-a:ws-a');
+    void startGatewaySessionsPreload('user-a:ws-a');
 
     const consumerCtrl = new AbortController();
     const pendingConsume = consumeGatewaySessionsPreload('user-a:ws-a', consumerCtrl.signal);

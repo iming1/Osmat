@@ -28,6 +28,7 @@ import {
   discardGatewayBootPreload,
   markGatewayAuthHint,
   maybeStartGatewayBootPreload,
+  startGatewaySessionsPreload,
 } from '../lib/gatewayBootPreload';
 import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 import { attachPreAppWebPushDeepLinkSync, syncRemoteDeepLinkTargetToWindow } from '../lib/remoteDeepLink';
@@ -618,12 +619,14 @@ export function PlatformGatewayShell({ children, onBootPreload }: { children: Re
   const loadBootAccount = useCallback(async (): Promise<void> => {
     setBootError(null);
     try {
-      await refreshAccount();
+      const next = await refreshAccount();
+      const scope = onBootPreload ? resolvePlatformTenantScope(next) : '';
+      if (scope) void startGatewaySessionsPreload(scope);
     } catch (err) {
       discardGatewayBootPreload();
       setBootError(err);
     }
-  }, [refreshAccount]);
+  }, [onBootPreload, refreshAccount]);
 
   useEffect(() => {
     if (!enabled || isVerifyEmailRoute || isResetPasswordRoute) return;
@@ -775,6 +778,8 @@ export function PlatformGatewayShell({ children, onBootPreload }: { children: Re
           clearPlatformTenantCaches();
           markGatewayAuthHint();
           applyAccountScope(signedIn);
+          const scope = onBootPreload ? resolvePlatformTenantScope(signedIn) : '';
+          if (scope) void startGatewaySessionsPreload(scope);
           setAuthNoticeKey('');
           setBootError(null);
           setAccount(signedIn);

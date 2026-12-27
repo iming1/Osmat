@@ -6,6 +6,7 @@ import {
 } from '../lib/agenthubRemoteClient';
 import {
   consumeGatewaySessionsPreload,
+  getGatewaySessionsPreloadRateLimit,
   hasMatchingGatewaySessionsPreload,
 } from '../lib/gatewayBootPreload';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
@@ -37,6 +38,25 @@ export function resolveVerifiedLocalDeviceProof(
   };
 }
 
+function buildPreloadRateLimitSnapshot(
+  current: SessionList,
+  info: { retryAfterMs?: number; errorCode?: string; errorMessage?: string },
+): Snapshot {
+  const offline = retainMissingSessions({ cursor: 0, runners: [], sessions: [] }, current, 'unavailable');
+  return {
+    configured: true,
+    ...offline,
+    error: info.errorMessage ?? info.errorCode ?? 'HTTP_429',
+    gateway: {
+      state: 'unavailable',
+      status: 429,
+      error: info.errorCode ?? 'HTTP_429',
+      ...(info.errorMessage ? { message: info.errorMessage } : {}),
+      ...(info.retryAfterMs !== undefined ? { retryAfterMs: info.retryAfterMs } : {}),
+    },
+  };
+}
+
 export async function readSessionSnapshots(
   signal: AbortSignal,
   localFirst: boolean,
@@ -44,13 +64,24 @@ export async function readSessionSnapshots(
   apply: (snapshot: Snapshot) => void,
   platformTenantScope?: string,
 ) {
-  // Adopt a single-flight gateway boot preload once when the authenticated tenant scope matches.
-  if (!localFirst && platformTenantScope && hasMatchingGatewaySessionsPreload(platformTenantScope)) {
-    const preloaded = await consumeGatewaySessionsPreload(platformTenantScope, signal);
-    if (signal.aborted) return;
-    if (preloaded?.ok && preloaded.data) {
-      const parsed = parseRemoteSessionsSnapshotData(preloaded.data);
-      apply(parsed.gateway ? { ...parsed, ...retainMissingSessions(parsed, current(), parsed.gateway.state) } : parsed);
+  // Adopt a single-flight gateway boot preload once when the verified tenant scope matches.
+  if (!localFirst && platformTenantScope) {
+    if (hasMatchingGatewaySessionsPreload(platformTenantScope)) {
+      const preloaded = await consumeGatewaySessionsPreload(platformTenantScope, signal);
+      if (signal.aborted) return;
+      if (preloaded?.ok && preloaded.data) {
+        const parsed = parseRemoteSessionsSnapshotData(preloaded.data);
+        apply(parsed.gateway ? { ...parsed, ...retainMissingSessions(parsed, current(), parsed.gateway.state) } : parsed);
+        return;
+      }
+      if (preloaded && !preloaded.ok && preloaded.status === 429) {
+        apply(buildPreloadRateLimitSnapshot(current(), preloaded));
+        return;
+      }
+    }
+    const activeRateLimit = getGatewaySessionsPreloadRateLimit(platformTenantScope);
+    if (activeRateLimit) {
+      apply(buildPreloadRateLimitSnapshot(current(), activeRateLimit));
       return;
     }
   }
