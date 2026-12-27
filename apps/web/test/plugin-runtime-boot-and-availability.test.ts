@@ -92,7 +92,10 @@ function textContent(node: ReactNode): string {
   return '';
 }
 
-async function mountDeferredPluginsHook() {
+async function mountDeferredPluginsHook(opts?: {
+  localStorageThrowsSecurityError?: boolean;
+  initialHintRaw?: string;
+}) {
   vi.resetModules();
   const states: Array<{ value: unknown }> = [];
   const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
@@ -103,17 +106,30 @@ async function mountDeferredPluginsHook() {
   let effectIdx = 0;
 
   const storage = createMemoryStorage();
+  if (opts?.initialHintRaw !== undefined) {
+    storage.setItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY, opts.initialHintRaw);
+  }
   const origWindow = globalThis.window;
   const setTimeoutSpy = vi.fn(globalThis.setTimeout.bind(globalThis));
   const clearTimeoutSpy = vi.fn(globalThis.clearTimeout.bind(globalThis));
   const fetchSpy = vi.fn();
   const origFetch = globalThis.fetch;
 
-  (globalThis as Record<string, unknown>).window = {
-    localStorage: storage,
+  const fakeWindow: Record<string, unknown> = {
     setTimeout: setTimeoutSpy,
     clearTimeout: clearTimeoutSpy,
   };
+  if (opts?.localStorageThrowsSecurityError) {
+    Object.defineProperty(fakeWindow, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+  } else {
+    fakeWindow.localStorage = storage;
+  }
+  (globalThis as Record<string, unknown>).window = fakeWindow;
   (globalThis as Record<string, unknown>).fetch = fetchSpy;
 
   vi.doMock('react', async () => {
@@ -451,6 +467,74 @@ describe('useDeferredOptionalPlugins explicit trigger gating', () => {
       expect(hPersisted.storage.getItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY)).toBeNull();
     } finally {
       hPersisted.unmount();
+    }
+  });
+
+  it('handles window.localStorage getter SecurityError without throwing or preloading on home render', async () => {
+    const h = await mountDeferredPluginsHook({ localStorageThrowsSecurityError: true });
+    try {
+      expect(() => readOptionalPluginActivationHint()).not.toThrow();
+      expect(readOptionalPluginActivationHint()).toEqual({ magpie: false, dovet: false });
+      expect(() => writeOptionalPluginActivationHint({ magpie: true, dovet: false })).not.toThrow();
+      expect(() => writeOptionalPluginActivationHint({ magpie: false, dovet: false })).not.toThrow();
+
+      let state = h.render({
+        connectionMode: 'server-hub',
+        initialStage: 'local',
+        primaryStage: 'local',
+        settingsOpen: false,
+      });
+      expect(state.shouldMountPluginRuntimes).toBe(false);
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.fetchSpy).not.toHaveBeenCalled();
+
+      // Syncing live config back to storage must also ignore SecurityError
+      state.setLiveMagpiePlugin({
+        ...createDormantMagpiePluginStore('server-hub', () => {}),
+        configLoaded: true,
+        config: { ...createDormantMagpiePluginStore('server-hub', () => {}).config, enabled: true },
+      });
+      expect(() =>
+        h.render({
+          connectionMode: 'server-hub',
+          initialStage: 'local',
+          primaryStage: 'local',
+          settingsOpen: false,
+        }),
+      ).not.toThrow();
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('rejects non-boolean persisted hint values and only preloads when fields are strictly true', async () => {
+    const hNonBool = await mountDeferredPluginsHook({
+      initialHintRaw: '{"magpie":"false","dovet":[]}',
+    });
+    try {
+      expect(readOptionalPluginActivationHint()).toEqual({ magpie: false, dovet: false });
+
+      const state = hNonBool.render({
+        connectionMode: 'server-hub',
+        initialStage: 'local',
+        primaryStage: 'local',
+        settingsOpen: false,
+      });
+      expect(state.shouldMountPluginRuntimes).toBe(false);
+      expect(hNonBool.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(hNonBool.fetchSpy).not.toHaveBeenCalled();
+
+      // Other truthy non-boolean shapes must also evaluate to false
+      for (const raw of ['{"magpie":1,"dovet":"true"}', '[true]', 'true', 'null']) {
+        hNonBool.storage.setItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY, raw);
+        expect(readOptionalPluginActivationHint()).toEqual({ magpie: false, dovet: false });
+      }
+
+      // Only strict boolean true activates the corresponding plugin
+      hNonBool.storage.setItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY, '{"magpie":true,"dovet":"false"}');
+      expect(readOptionalPluginActivationHint()).toEqual({ magpie: true, dovet: false });
+    } finally {
+      hNonBool.unmount();
     }
   });
 });

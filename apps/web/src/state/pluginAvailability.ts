@@ -47,14 +47,20 @@ export function isSettingsPluginTrigger(settingsOpen: boolean, settingsCategory?
 }
 
 export function readOptionalPluginActivationHint(): OptionalPluginActivationHint {
-  if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_ACTIVATION_HINT;
+  if (typeof window === 'undefined') return DEFAULT_ACTIVATION_HINT;
   try {
-    const raw = window.localStorage.getItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY);
+    const storage = window.localStorage;
+    if (!storage) return DEFAULT_ACTIVATION_HINT;
+    const raw = storage.getItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY);
     if (!raw) return DEFAULT_ACTIVATION_HINT;
-    const parsed = JSON.parse(raw) as Partial<OptionalPluginActivationHint> | null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return DEFAULT_ACTIVATION_HINT;
+    }
+    const record = parsed as Record<string, unknown>;
     return {
-      magpie: Boolean(parsed?.magpie),
-      dovet: Boolean(parsed?.dovet),
+      magpie: record.magpie === true,
+      dovet: record.dovet === true,
     };
   } catch {
     return DEFAULT_ACTIVATION_HINT;
@@ -62,23 +68,27 @@ export function readOptionalPluginActivationHint(): OptionalPluginActivationHint
 }
 
 export function writeOptionalPluginActivationHint(hint: OptionalPluginActivationHint): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
   try {
-    if (!hint.magpie && !hint.dovet) {
-      window.localStorage.removeItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY);
+    const storage = window.localStorage;
+    if (!storage) return;
+    const magpie = hint.magpie === true;
+    const dovet = hint.dovet === true;
+    if (!magpie && !dovet) {
+      storage.removeItem(OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY);
       return;
     }
-    window.localStorage.setItem(
+    storage.setItem(
       OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY,
-      JSON.stringify({ magpie: Boolean(hint.magpie), dovet: Boolean(hint.dovet) }),
+      JSON.stringify({ magpie, dovet }),
     );
   } catch {
-    /* ignore storage quota or private-mode restrictions */
+    /* ignore storage quota, SecurityError, or private-mode restrictions */
   }
 }
 
 export function hasPersistedOptionalPluginHint(hint: OptionalPluginActivationHint): boolean {
-  return Boolean(hint.magpie || hint.dovet);
+  return hint.magpie === true || hint.dovet === true;
 }
 
 function isSinglePluginAvailable(
