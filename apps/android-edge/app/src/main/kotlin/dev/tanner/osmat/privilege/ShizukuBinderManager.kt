@@ -500,34 +500,27 @@ class ShizukuBinderManager(
                 stderr = cachedSnapshot.lastError ?: "Shizuku UserService unavailable.",
                 binderError = if (!cachedSnapshot.binderAlive) "SHIZUKU_NOT_RUNNING" else "SHIZUKU_PERMISSION_NEEDED",
             )
-        try {
+        runBinderCall(
+            operation = "exec",
+            onFailure = { code, e ->
+                val (stderr, binderError) = when (code) {
+                    "TRANSACTION_TOO_LARGE" -> "Binder payload too large" to code
+                    "BINDER_DEAD" -> "Shizuku binder died" to code
+                    "REMOTE_ERROR" -> (e.message ?: "RemoteException") to code
+                    else -> (e.message ?: "Exec error") to "EXEC_ERROR"
+                }
+                ShizukuExecResult(-1, stderr = stderr, binderError = binderError)
+            },
+        ) {
             parseExecJson(svc.exec(array, timeoutMs))
-        } catch (_: TransactionTooLargeException) {
-            ShizukuExecResult(-1, stderr = "Binder payload too large", binderError = "TRANSACTION_TOO_LARGE")
-        } catch (e: DeadObjectException) {
-            disarmOnPrivilegeLoss("Shizuku UserService died: ${e.message}", unbind = true)
-            ShizukuExecResult(-1, stderr = "Shizuku binder died", binderError = "BINDER_DEAD")
-        } catch (e: RemoteException) {
-            disarmOnPrivilegeLoss("Shizuku RemoteException: ${e.message}", unbind = true)
-            ShizukuExecResult(-1, stderr = e.message ?: "RemoteException", binderError = "REMOTE_ERROR")
-        } catch (e: Exception) {
-            ShizukuExecResult(-1, stderr = e.message ?: "Exec error", binderError = "EXEC_ERROR")
         }
     }
 
     suspend fun screencap(displayId: Int = 0): ByteArray = withContext(Dispatchers.IO) {
         if (displayId != 0) return@withContext ByteArray(0)
         val svc = bindServiceSuspend() ?: return@withContext ByteArray(0)
-        try {
+        runBinderCall("screencap", { _, _ -> ByteArray(0) }) {
             svc.screencap(displayId) ?: ByteArray(0)
-        } catch (e: DeadObjectException) {
-            disarmOnPrivilegeLoss("Shizuku binder died during screencap: ${e.message}", unbind = true)
-            ByteArray(0)
-        } catch (e: RemoteException) {
-            disarmOnPrivilegeLoss("Shizuku RemoteException during screencap: ${e.message}", unbind = true)
-            ByteArray(0)
-        } catch (_: Exception) {
-            ByteArray(0)
         }
     }
 
@@ -537,33 +530,41 @@ class ShizukuBinderManager(
             ?: return@withContext ShizukuXmlDumpResult(
                 error = if (!cachedSnapshot.binderAlive) "SHIZUKU_NOT_RUNNING" else "SHIZUKU_PERMISSION_NEEDED",
             )
-        try {
-            val gzBytes = svc.dumpCompactUiXmlGzip(displayId) ?: ByteArray(0)
-            gunzipUiXml(gzBytes)
-        } catch (e: DeadObjectException) {
-            disarmOnPrivilegeLoss("Shizuku binder died during dumpCompactUiXml: ${e.message}", unbind = true)
-            ShizukuXmlDumpResult(error = "BINDER_DEAD")
-        } catch (e: RemoteException) {
-            disarmOnPrivilegeLoss("Shizuku RemoteException during dumpCompactUiXml: ${e.message}", unbind = true)
-            ShizukuXmlDumpResult(error = "REMOTE_ERROR")
-        } catch (e: Exception) {
-            ShizukuXmlDumpResult(error = e.message ?: "UI_DUMP_FAILED")
+        runBinderCall(
+            operation = "dumpCompactUiXml",
+            onFailure = { code, e ->
+                ShizukuXmlDumpResult(
+                    error = if (code == "CALL_ERROR") e.message ?: "UI_DUMP_FAILED" else code,
+                )
+            },
+        ) {
+            gunzipUiXml(svc.dumpCompactUiXmlGzip(displayId) ?: ByteArray(0))
         }
     }
 
     suspend fun setClipboardText(text: String): Boolean = withContext(Dispatchers.IO) {
         val svc = bindServiceSuspend() ?: return@withContext false
-        try {
+        runBinderCall("setClipboardText", { _, _ -> false }) {
             svc.setClipboardText(text)
-        } catch (e: DeadObjectException) {
-            disarmOnPrivilegeLoss("Shizuku binder died during setClipboardText: ${e.message}", unbind = true)
-            false
-        } catch (e: RemoteException) {
-            disarmOnPrivilegeLoss("Shizuku RemoteException during setClipboardText: ${e.message}", unbind = true)
-            false
-        } catch (_: Exception) {
-            false
         }
+    }
+
+    private inline fun <T> runBinderCall(
+        operation: String,
+        onFailure: (code: String, error: Exception) -> T,
+        block: () -> T,
+    ): T = try {
+        block()
+    } catch (e: TransactionTooLargeException) {
+        onFailure("TRANSACTION_TOO_LARGE", e)
+    } catch (e: DeadObjectException) {
+        disarmOnPrivilegeLoss("Shizuku binder died during $operation: ${e.message}", unbind = true)
+        onFailure("BINDER_DEAD", e)
+    } catch (e: RemoteException) {
+        disarmOnPrivilegeLoss("Shizuku RemoteException during $operation: ${e.message}", unbind = true)
+        onFailure("REMOTE_ERROR", e)
+    } catch (e: Exception) {
+        onFailure("CALL_ERROR", e)
     }
 
     suspend fun selfCheck(): JsonObject {
