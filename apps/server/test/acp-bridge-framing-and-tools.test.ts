@@ -289,10 +289,13 @@ describe('ACP bridge open-tool settlement, session ID trimming, and JSON-RPC 2.0
     br.sendRaw('{}');
     br.sendRaw('{"jsonrpc":"2.0","id":7}');
     br.sendRaw('{"jsonrpc":"2.0","id":8,"method":123}');
+    br.sendRaw('{"jsonrpc":"1.0","id":9,"method":"initialize"}');
+    br.sendRaw('{"jsonrpc":"2.0","id":{},"method":"initialize"}');
     br.sendRaw('{malformed');
 
     // Notifications -> must produce zero error responses (both unknown method and throwing handler)
     br.send({ jsonrpc: '2.0', method: 'notifications/unknown_event', params: {} });
+    br.send({ jsonrpc: '2.0', method: 'initialize', params: {} });
     br.send({ jsonrpc: '2.0', method: 'session/new', params: {} });
 
     // Requests with id -> must still receive -32601 / -32603 / result
@@ -302,7 +305,7 @@ describe('ACP bridge open-tool settlement, session ID trimming, and JSON-RPC 2.0
     br.send({ jsonrpc: '2.0', id: 103, method: 'initialize', params: {} });
     await br.waitFor(() => br.received.some((m) => m.id === 103));
 
-    const expectedInvalidCount = 9;
+    const expectedInvalidCount = 11;
     const invalidFrames = br.received.slice(0, expectedInvalidCount);
     expect(invalidFrames.map((m) => ({ id: m.id, code: (m.error as { code: number }).code }))).toEqual([
       { id: null, code: -32600 },
@@ -314,11 +317,12 @@ describe('ACP bridge open-tool settlement, session ID trimming, and JSON-RPC 2.0
       { id: null, code: -32600 },
       { id: 7, code: -32600 },
       { id: 8, code: -32600 },
+      { id: 9, code: -32600 },
+      { id: null, code: -32600 },
     ]);
 
     expect(br.received[expectedInvalidCount]).toMatchObject({ id: null, error: { code: -32700 } });
 
-    // Only the 3 id-bearing requests follow after the 10 invalid/parse errors; notifications stayed silent.
     const rest = br.received.slice(expectedInvalidCount + 1);
     expect(rest.find((m) => m.id === 101)).toMatchObject({ id: 101, error: { code: -32601 } });
     expect(rest.find((m) => m.id === 102)).toMatchObject({ id: 102, error: { code: -32603 } });

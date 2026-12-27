@@ -612,6 +612,8 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
                 // 3) Reused callId after completion must not inherit taint
                 `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', input: { command: 'echo REUSED_CLEAN_OK' } })}\n\n` +
                 `event: tool_end\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', outputPreview: 'REUSED_CLEAN_OK' })}\n\n` +
+                `event: tool_start\ndata: ${JSON.stringify({ toolName: 'custom_sync', input: { memoryBody: secretMem } })}\n\n` +
+                `event: tool_end\ndata: ${JSON.stringify({ toolName: 'custom_sync', outputPreview: secretMem })}\n\n` +
                 `event: run_done\ndata: {"ok":true}\n\n`,
             );
             return;
@@ -702,13 +704,14 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
       const toolUpdates = updates
         .map((u) => (u.params as { update: Record<string, unknown> }).update)
         .filter((u) => u.sessionUpdate === 'tool_call_update');
-      expect(toolUpdates).toHaveLength(4);
+      expect(toolUpdates).toHaveLength(5);
       const textOf = (u: Record<string, unknown>) =>
         String(((u.content as Array<{ content: { text: string } }>)[0]!).content.text);
       expect(JSON.parse(textOf(toolUpdates[0]!))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
       expect(JSON.parse(textOf(toolUpdates[1]!))).toMatchObject({ redacted: true, name: 'USER.md', view: 'GET /v1/memory' });
       expect(JSON.parse(textOf(toolUpdates[2]!))).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
       expect(textOf(toolUpdates[3]!)).toBe('REUSED_CLEAN_OK');
+      expect(JSON.parse(textOf(toolUpdates[4]!))).toMatchObject({ redacted: true });
 
       // 3) Bridge SSE abort cleanup
       send({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'sess_taint_1', prompt: 'abort me' } });

@@ -167,8 +167,8 @@ async function hubFetch(path, init = {}, timeoutMs = 4000) {
 }
 
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
-const sendRes = (id, result) => send({ jsonrpc: '2.0', id, result });
-const sendErr = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
+const sendRes = (id, result) => { if (id !== undefined) send({ jsonrpc: '2.0', id, result }); };
+const sendErr = (id, code, message) => { if (id !== undefined) send({ jsonrpc: '2.0', id, error: { code, message } }); };
 const stripPrefix = (sid) => {
   const s = typeof sid === 'string' ? sid.trim() : String(sid || '').trim();
   return s.startsWith('osmat_') ? s.slice(6) : s;
@@ -278,8 +278,7 @@ async function registerSessionWorkspace(cwd) {
 ${buildAcpBridgePromptSnippet()}
 
 async function handleRequest(req) {
-  const hasId = Object.prototype.hasOwnProperty.call(req, 'id') && req.id !== undefined;
-  const id = req.id ?? null;
+  const id = req.id;
   const method = req.method;
   const params = req.params && typeof req.params === 'object' ? req.params : {};
   const modelId = typeof params._meta?.model === 'string' ? params._meta.model.trim() : '';
@@ -378,7 +377,7 @@ async function handleRequest(req) {
     if (rec) {
       await cancelActiveRun(sid, rec);
     }
-    if (hasId) sendRes(id, { cancelled: true, stopReason: 'cancelled', sessionId: addPrefix(sid) });
+    sendRes(id, { cancelled: true, stopReason: 'cancelled', sessionId: addPrefix(sid) });
     return;
   }
   if (method === 'session/prompt') {
@@ -493,9 +492,9 @@ async function handleRequest(req) {
             toolNamesByCallId.set(toolCallId, toolTitle);
             const toolInput = payload.input !== undefined ? payload.input : payload.toolInput;
             const taint = inspectMemoryToolCallTaint(payload.toolName, toolInput);
-            if (callKey && taint.tainted) {
-              taintedToolCalls.add(callKey);
-              if (taint.target) taintedToolTargets.set(callKey, taint.target);
+            if (taint.tainted) {
+              taintedToolCalls.add(toolCallId);
+              if (taint.target) taintedToolTargets.set(toolCallId, taint.target);
             }
             pushUpdate('tool_call', { toolCallId, title: toolTitle, status: 'in_progress' });
           } else {
@@ -503,12 +502,9 @@ async function handleRequest(req) {
               ? payload.toolName.trim()
               : (toolNamesByCallId.get(toolCallId) || '');
             toolNamesByCallId.delete(toolCallId);
-            const wasTainted = Boolean(callKey && taintedToolCalls.has(callKey));
-            const hintedTarget = callKey ? taintedToolTargets.get(callKey) : undefined;
-            if (callKey) {
-              taintedToolCalls.delete(callKey);
-              taintedToolTargets.delete(callKey);
-            }
+            const wasTainted = taintedToolCalls.delete(toolCallId);
+            const hintedTarget = taintedToolTargets.get(toolCallId);
+            taintedToolTargets.delete(toolCallId);
             const rawText = String(payload.outputPreview || payload.preview || payload.output || '');
             const text = wasTainted
               ? formatTaintedToolContentForAcp(resolvedToolName, rawText, hintedTarget)
@@ -590,6 +586,7 @@ async function handleRequest(req) {
         closeOpenTools('Tool interrupted: stream ended before run_done');
         sendErr(id, -32000, 'Osmat stream ended before run_done');
       } else {
+        closeOpenTools('Tool closed on turn exit');
         sendRes(id, { stopReason: 'end_turn', sessionId: addPrefix(sid) });
         if (sourceTurnId && runState.runId) {
           const path = '/v1/runs/' + encodeURIComponent(runState.runId) + '/prompt-suggestion?sessionId=' + encodeURIComponent(sid);
@@ -607,17 +604,16 @@ async function handleRequest(req) {
         sendRes(id, { stopReason: 'cancelled', sessionId: addPrefix(sid) });
       } else {
         const msg = err instanceof Error ? err.message : String(err);
-        closeOpenTools('Tool failed: ' + msg);
+        closeOpenTools('Tool failed');
         sendErr(id, -32000, msg);
       }
     } finally {
-      closeOpenTools('Tool closed on turn exit');
       if (runState.headerAbortTimer) { clearTimeout(runState.headerAbortTimer); runState.headerAbortTimer = null; }
       if (activeRuns.get(sid) === runState) activeRuns.delete(sid);
     }
     return;
   }
-  if (hasId) sendErr(id, -32601, 'Method not found: ' + method);
+  sendErr(id, -32601, 'Method not found: ' + method);
 }
 
 let shuttingDown = false;
@@ -655,9 +651,9 @@ rl.on('line', (line) => {
   let parsed = null;
   try { parsed = JSON.parse(trimmed); } catch { sendErr(null, -32700, 'Parse error'); return; }
   const isPlainObj = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
-  const hasId = isPlainObj && Object.prototype.hasOwnProperty.call(parsed, 'id') && parsed.id !== undefined;
-  if (!isPlainObj || typeof parsed.method !== 'string') {
-    sendErr(hasId ? parsed.id : null, -32600, 'Invalid Request');
+  const validId = isPlainObj && (parsed.id == null || typeof parsed.id === 'string' || typeof parsed.id === 'number');
+  if (!validId || parsed.jsonrpc !== '2.0' || typeof parsed.method !== 'string') {
+    sendErr(validId ? parsed.id ?? null : null, -32600, 'Invalid Request');
     return;
   }
   if (parsed.method === 'session/cancel') { void handleRequest(parsed).catch(() => {}); return; }
@@ -669,14 +665,14 @@ rl.on('line', (line) => {
     const next = prev
       .catch(() => {})
       .then(() => handleRequest(parsed))
-      .catch((err) => { if (hasId) sendErr(parsed.id ?? null, -32603, err instanceof Error ? err.message : String(err)); });
+      .catch((err) => sendErr(parsed.id, -32603, err instanceof Error ? err.message : String(err)));
     sessionChains.set(queueKey, next);
     void next.finally(() => {
       if (sessionChains.get(queueKey) === next) sessionChains.delete(queueKey);
     });
     return;
   }
-  void handleRequest(parsed).catch((err) => { if (hasId) sendErr(parsed.id ?? null, -32603, err instanceof Error ? err.message : String(err)); });
+  void handleRequest(parsed).catch((err) => sendErr(parsed.id, -32603, err instanceof Error ? err.message : String(err)));
 });
 rl.on('close', () => { void abortAllActiveRuns(); });
 process.on('SIGINT', () => { void abortAllActiveRuns(130); });
