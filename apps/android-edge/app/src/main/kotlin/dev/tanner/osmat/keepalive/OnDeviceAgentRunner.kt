@@ -286,7 +286,7 @@ class OnDeviceAgentRunner(
                 isCancelled = isWireCancelled,
             ) ?: return null
             checkpointNumber += 1
-            systemPrompt = buildPrompt()
+            if (!staged.foldOnly) systemPrompt = buildPrompt()
             OnDeviceAgentEventSupport.emitCompaction(emit, params.runId, params.sessionId, trigger, committed)
             return committed
         }
