@@ -14,6 +14,7 @@ import {
   NO_MENTION_CAPABILITIES,
   REMOTE_MENTION_CAPABILITIES,
   getEnabledMentionProviders,
+  hasAnyMentionCapability,
   resolveMentionCapabilities,
 } from '../src/lib/composerMentionProviders';
 import {
@@ -37,7 +38,8 @@ describe('Unified @ mention providers & dual-track composer autocomplete', () =>
     expect(getEnabledMentionProviders(LOCAL_MENTION_CAPABILITIES).map((p) => p.id)).toEqual([
       'git', 'url', 'terminal', 'file', 'dir', 'model',
     ]);
-    expect(getEnabledMentionProviders(REMOTE_MENTION_CAPABILITIES).map((p) => p.id)).toEqual(['url']);
+    expect(getEnabledMentionProviders(REMOTE_MENTION_CAPABILITIES)).toEqual([]);
+    expect(hasAnyMentionCapability(REMOTE_MENTION_CAPABILITIES)).toBe(false);
     expect(getEnabledMentionProviders(NO_MENTION_CAPABILITIES)).toEqual([]);
     expect(resolveMentionCapabilities({ disableFileMention: true })).toEqual(REMOTE_MENTION_CAPABILITIES);
     expect(resolveMentionCapabilities({ disableFileMention: false })).toEqual(LOCAL_MENTION_CAPABILITIES);
@@ -63,18 +65,41 @@ describe('Unified @ mention providers & dual-track composer autocomplete', () =>
     expect(match?.items.some((item) => item.id.startsWith('file:'))).toBe(true);
   });
 
-  it('offers only @url on bare @ in remote composers (OsmatRemoteComposer activeRemoteLaunch / AgentHubComposer)', () => {
-    const bareMatch = resolveComposerAutocomplete({
-      text: 'Read @',
-      cursorIndex: 6,
-      skills: [],
-      workspaceFiles: SAMPLE_FILES,
-      isEn: true,
-      agentId: 'codex',
-      mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
-    });
-    expect(bareMatch?.mode).toBe('mention');
-    expect(bareMatch?.items.map((item) => item.id)).toEqual(['mention:url']);
+  it('suppresses @ mention autocomplete including @url: in remote composers (OsmatRemoteComposer activeRemoteLaunch / AgentHubComposer)', () => {
+    expect(
+      resolveComposerAutocomplete({
+        text: 'Read @',
+        cursorIndex: 6,
+        skills: [],
+        workspaceFiles: SAMPLE_FILES,
+        isEn: true,
+        agentId: 'codex',
+        mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
+      }),
+    ).toBeNull();
+    expect(
+      resolveComposerAutocomplete({
+        text: 'Read @url:',
+        cursorIndex: 10,
+        skills: [],
+        workspaceFiles: SAMPLE_FILES,
+        isEn: true,
+        agentId: 'codex',
+        mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
+      }),
+    ).toBeNull();
+    const remoteUrlDraft = 'Summarize @url:https://example.com/docs';
+    expect(
+      resolveComposerAutocomplete({
+        text: remoteUrlDraft,
+        cursorIndex: remoteUrlDraft.length,
+        skills: [],
+        workspaceFiles: SAMPLE_FILES,
+        isEn: true,
+        agentId: 'codex',
+        mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
+      }),
+    ).toBeNull();
 
     // Local-only providers are suppressed in remote mode
     expect(
@@ -159,7 +184,7 @@ describe('Unified @ mention providers & dual-track composer autocomplete', () =>
     expect(dirMatch?.items.map((item) => item.label)).toEqual(['@dir:src', '@dir:My Docs']);
   });
 
-  it('accepts typed arguments for @url: and @terminal: in local and remote tracks', () => {
+  it('accepts typed arguments for @url: and @terminal: in local track and suppresses @url: in remote track', () => {
     const urlDraft = 'Summarize @url:https://example.com/docs';
     const urlMatch = resolveComposerAutocomplete({
       text: urlDraft,
@@ -167,7 +192,7 @@ describe('Unified @ mention providers & dual-track composer autocomplete', () =>
       skills: [],
       workspaceFiles: [],
       isEn: true,
-      mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
     });
     expect(urlMatch?.mode).toBe('mention');
     expect(urlMatch?.items).toHaveLength(1);
@@ -175,6 +200,16 @@ describe('Unified @ mention providers & dual-track composer autocomplete', () =>
     expect(applyAutocompleteSelectionWithCursor(urlDraft, urlMatch!, urlMatch!.items[0]!).nextText).toBe(
       'Summarize @url:https://example.com/docs ',
     );
+    expect(
+      resolveComposerAutocomplete({
+        text: urlDraft,
+        cursorIndex: urlDraft.length,
+        skills: [],
+        workspaceFiles: [],
+        isEn: true,
+        mentionCapabilities: REMOTE_MENTION_CAPABILITIES,
+      }),
+    ).toBeNull();
 
     const termDraft = 'Debug @terminal:bg-42';
     const termMatch = resolveComposerAutocomplete({
