@@ -32,6 +32,7 @@ import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 import type { RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
+import { nativeApprovalKey } from '../state/nativeApprovalStore';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
 import {
   resetComposerDraftScope as resetComposerDraftScopeForTest,
@@ -458,16 +459,18 @@ export function ComposerImageTray({
 }) {
   const { locale } = useI18n();
   const previews = useMemo(() => images.map((image) => ({
-    media_type: image.mediaType, data: image.dataBase64,
+    id: image.id, name: image.name, media_type: image.mediaType, data: image.dataBase64,
   })), [images]);
   return <RemoteMessageImages images={previews} align="composer" isEn={locale === 'en'} onRemove={(index) => onRemove(images[index]!.id)} />;
 }
 
 export function ComposerApprovalBanner({
   approval,
+  queueCount,
   onResolve,
 }: {
   approval: PendingRuntimeApproval | null;
+  queueCount?: number;
   onResolve: (approved: boolean, allowInSession?: boolean) => void;
 }) {
   const { locale, t } = useI18n();
@@ -481,12 +484,13 @@ export function ComposerApprovalBanner({
         : typeof approval.input?.action === 'string'
           ? approval.input.action
           : '';
+  const pendingTotal = typeof queueCount === 'number' && Number.isFinite(queueCount) && queueCount > 1 ? Math.floor(queueCount) : 0;
   return (
     <section
       id="osmat-approval-banner"
       tabIndex={-1}
       data-osmat-intervention="native-approval"
-      data-intervention-key={approval.id}
+      data-intervention-key={nativeApprovalKey(approval)}
       className="composer-approval-bar"
       aria-label={t.awaitingConfirm}
       aria-busy={Boolean(approval.submitting)}
@@ -497,6 +501,15 @@ export function ComposerApprovalBanner({
           <span>{t.confirmPromptPrefix}{approval.title}</span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {pendingTotal > 1 ? (
+            <span
+              className="pill tabular"
+              data-approval-queue-count={pendingTotal}
+              aria-label={isEn ? `${pendingTotal} approvals pending in this session` : `本会话共 ${pendingTotal} 项待审批`}
+            >
+              {isEn ? `${pendingTotal} pending` : `${pendingTotal} 项待审批`}
+            </span>
+          ) : null}
           <span className="pill pill-danger">{approval.toolName}</span>
           {approval.risk ? <span className="pill">{approval.risk}</span> : null}
         </span>

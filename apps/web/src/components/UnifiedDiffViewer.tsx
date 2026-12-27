@@ -34,11 +34,33 @@ export interface UnifiedDiffViewerProps {
   showCopy?: boolean;
   compact?: boolean;
   ariaLabel?: string;
+  resetKey?: string;
   defaultMode?: DiffViewMode;
   onCommentLine?: (payload: DiffLineCommentPayload) => void;
 }
 
 const DIFF_EXPAND_STEP = 200;
+
+export function deriveDiffTargetSignature(lines: ReadonlyArray<ParsedDiffLine>): string {
+  if (lines.length === 0) return '';
+  const parts: string[] = [];
+  const headerScan = Math.min(lines.length, 6);
+  for (let i = 0; i < headerScan; i += 1) {
+    const ln = lines[i]!;
+    if (
+      ln.kind === 'meta' &&
+      (ln.text.startsWith('--- ') || ln.text.startsWith('+++ ') || ln.text.startsWith('diff --git '))
+    ) {
+      parts.push(ln.text.slice(0, 160));
+    }
+  }
+  const anchorCount = Math.min(lines.length, 4);
+  for (let i = 0; i < anchorCount; i += 1) {
+    const ln = lines[i]!;
+    parts.push(`${ln.kind}:${ln.oldLine ?? ''}:${ln.newLine ?? ''}:${ln.text.slice(0, 120)}`);
+  }
+  return parts.join('\n');
+}
 
 function readViewportWidth(): number {
   return typeof window !== 'undefined' ? window.innerWidth : 1024;
@@ -58,6 +80,7 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
   showCopy = false,
   compact = false,
   ariaLabel,
+  resetKey,
   defaultMode = 'unified',
   onCommentLine,
 }: UnifiedDiffViewerProps) {
@@ -80,11 +103,16 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
       if (copyCtrlRef.current === ctrl) copyCtrlRef.current = null;
     };
   }, []);
+  const targetSignature = resetKey ?? deriveDiffTargetSignature(lines);
+  const resetIdentity = `${targetSignature}\0${initialVisible}`;
+  const prevResetIdentityRef = useRef(resetIdentity);
 
   useEffect(() => {
+    if (prevResetIdentityRef.current === resetIdentity) return;
+    prevResetIdentityRef.current = resetIdentity;
     setVisibleCount(initialVisible);
     setActiveComment(null);
-  }, [lines, initialVisible]);
+  }, [resetIdentity, initialVisible]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

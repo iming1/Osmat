@@ -21,9 +21,20 @@ import {
   type WorkspaceFilesCacheController,
   type WorkspaceFilesState,
 } from '../lib/composerAutocompleteEngine';
+import {
+  LOCAL_MENTION_CAPABILITIES,
+  REMOTE_MENTION_CAPABILITIES,
+  resolveMentionCapabilities,
+  stripTypedFileQueryPrefix,
+  type ComposerMentionCapabilities,
+  type MentionProviderId,
+} from '../lib/composerMentionProviders';
 import type { OsmatProductStore } from '../types/product';
+import { IconBranch, IconFileText, IconFolder, IconGlobe, IconTerminal } from './Icons';
 
 export {
+  LOCAL_MENTION_CAPABILITIES,
+  REMOTE_MENTION_CAPABILITIES,
   applyAutocompleteSelectionToText,
   applyAutocompleteSelectionWithCursor,
   computeAcceptedSlashDismissKey,
@@ -35,6 +46,7 @@ export {
   type ComposerAutocompleteItem,
   type ComposerAutocompleteMatch,
   type ComposerAutocompleteMode,
+  type ComposerMentionCapabilities,
   type WorkspaceFilesCacheController,
   type WorkspaceFilesState,
 };
@@ -50,6 +62,7 @@ export function useComposerAutocompleteController(params: {
   codexGoal?: boolean;
   nativeCommands?: ReadonlyArray<NativeSlashCommand>;
   disableFileMention?: boolean;
+  mentionCapabilities?: ComposerMentionCapabilities;
   isCurrentSessionRunning: boolean;
   store: Pick<OsmatProductStore, 'skills' | 'checkpoints' | 'listWorkspaceTree' | 'setComposerText' | 'openWelcome' | 'openContextSidebar' | 'pushToast' | 'sendPrompt'> & Partial<Pick<OsmatProductStore, 'connectionMode' | 'commands' | 'refreshCommands'>>;
   isEn: boolean;
@@ -57,8 +70,10 @@ export function useComposerAutocompleteController(params: {
 }) {
   const {
     composerText, composerTextRef, textareaRef, draftScopeKey, currentWsPath,
-    disabled, agentId, codexGoal, nativeCommands, disableFileMention = false, isCurrentSessionRunning, store, isEn, writeDraft,
+    disabled, agentId, codexGoal, nativeCommands, disableFileMention = false, mentionCapabilities,
+    isCurrentSessionRunning, store, isEn, writeDraft,
   } = params;
+  const resolvedMentionCaps = resolveMentionCapabilities({ mentionCapabilities, disableFileMention });
   const [cursorIndex, setCursorIndex] = useState<number>(composerText.length);
   const [acIndex, setAcIndex] = useState<number>(0);
   const [dismissedTokenKey, setDismissedTokenKey] = useState<string | null>(null);
@@ -108,8 +123,9 @@ export function useComposerAutocompleteController(params: {
       nativeCommands,
       customCommands: store.commands ?? [],
       disableFileMention,
+      mentionCapabilities: resolvedMentionCaps,
     })),
-    [disabled, composerText, effectiveCursor, store.skills, store.commands, wsFilesCache, isEn, agentId, codexGoal, nativeCommands, disableFileMention],
+    [disabled, composerText, effectiveCursor, store.skills, store.commands, wsFilesCache, isEn, agentId, codexGoal, nativeCommands, disableFileMention, resolvedMentionCaps],
   );
   const slashActive = !disabled && /^\/[^\s]*$/.test(composerText.slice(0, effectiveCursor));
   const wasSlashActiveRef = useRef(false);
@@ -120,9 +136,10 @@ export function useComposerAutocompleteController(params: {
     wasSlashActiveRef.current = slashActive;
   }, [slashActive, store.refreshCommands]);
   const activeAtQuery = useMemo(() => {
-    if (disabled || disableFileMention) return null;
-    return extractActiveAtToken(composerText.slice(0, effectiveCursor))?.query ?? null;
-  }, [disabled, disableFileMention, composerText, effectiveCursor]);
+    if (disabled || !resolvedMentionCaps.workspaceFiles) return null;
+    const raw = extractActiveAtToken(composerText.slice(0, effectiveCursor))?.query ?? null;
+    return raw === null ? null : stripTypedFileQueryPrefix(raw);
+  }, [disabled, resolvedMentionCaps.workspaceFiles, composerText, effectiveCursor]);
 
   const cacheKey = `${currentWsPath}|${store.connectionMode ?? ''}|${store.checkpoints?.length ?? 0}`;
   useEffect(() => {
@@ -200,6 +217,23 @@ export function useComposerAutocompleteController(params: {
     syncCursorFromTextarea,
     applyAutocompleteItem,
   };
+}
+
+function MentionItemIcon({ kind }: { kind?: MentionProviderId }) {
+  switch (kind) {
+    case 'git':
+      return <IconBranch size={14} />;
+    case 'url':
+      return <IconGlobe size={14} />;
+    case 'terminal':
+      return <IconTerminal size={14} />;
+    case 'dir':
+      return <IconFolder size={14} />;
+    case 'file':
+      return <IconFileText size={14} />;
+    default:
+      return null;
+  }
 }
 
 export const ComposerSlashAndFileMenu = memo(function ComposerSlashAndFileMenu({
@@ -281,7 +315,9 @@ export const ComposerSlashAndFileMenu = memo(function ComposerSlashAndFileMenu({
             ? resolvedAgentTitle
               ? (isEn ? `${resolvedAgentTitle} Commands` : `${resolvedAgentTitle} 命令`)
               : (isEn ? 'Commands' : '快捷命令')
-            : (isEn ? 'Workspace Files' : '引用工作区文件')}
+            : match.mode === 'mention'
+              ? (isEn ? 'Context Mentions' : '上下文引用 (@)')
+              : (isEn ? 'Workspace Files' : '引用工作区文件')}
         </span>
       </div>
       <div
@@ -329,7 +365,12 @@ export const ComposerSlashAndFileMenu = memo(function ComposerSlashAndFileMenu({
                 color: 'var(--remote-ink)',
               }}
             >
-              <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, overflow: 'hidden' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
+                {item.icon ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--remote-secondary)', flexShrink: 0 }}>
+                    <MentionItemIcon kind={item.icon} />
+                  </span>
+                ) : null}
                 <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>
                   {item.label}
                 </span>
@@ -346,7 +387,7 @@ export const ComposerSlashAndFileMenu = memo(function ComposerSlashAndFileMenu({
                   {item.description}
                 </span>
               </span>
-              {(match.mode === 'file' || item.id.startsWith('cmd-custom:')) && item.badge ? (
+              {(match.mode === 'file' || match.mode === 'mention' || item.id.startsWith('cmd-custom:')) && item.badge ? (
                 <span
                   className={
                     item.id.startsWith('cmd-custom:')

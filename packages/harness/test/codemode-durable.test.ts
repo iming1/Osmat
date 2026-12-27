@@ -1,36 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CodemodeJournalEntry, ParkedRunTicket, SessionTreeEntry } from '@osmat/protocol';
+import type { CodemodeJournalEntry } from '@osmat/protocol';
 import * as codemodeModule from '../src/codemode.js';
 import {
-  DurableParkError,
   compileToolsToTypeDeclarations,
   createGuardedToolsProxy,
   executeCodemodePreset,
   executeCustomCodemodeScript,
   getDefaultCodemodeTools,
   getPresetCodemodeSource,
-  parkRunOnSignal,
   parseSpecWeightGrams,
-  resumeParkedRunWithSignal,
-  sliceTranscriptWithGap,
   stableJson,
 } from '../src/index.js';
-
-function makeEntries(count: number): SessionTreeEntry[] {
-  return Array.from({ length: count }, (_, idx) => {
-    const n = idx + 1;
-    return {
-      id: `entry-${String(n).padStart(2, '0')}`,
-      parentId: idx === 0 ? null : `entry-${String(idx).padStart(2, '0')}`,
-      timestamp: new Date(1_765_000_000_000 + n * 1000).toISOString(),
-      kind: n % 2 === 0 ? 'assistant' : 'tool_result',
-      harnessMode: 'pi-sovereign',
-      title: `Step ${n}`,
-      content: `Transcript payload for step ${n} with streaming chunks coalesced.`,
-      tokenEstimate: 120 + n * 10,
-    };
-  });
-}
 
 describe('@osmat/harness — Codemode .d.ts Compiler & Guarded Proxy', () => {
   it('compiles compact declare const tools .d.ts within inlineBudgetChars and preserves replaySafety & defensive copies', () => {
@@ -378,6 +358,147 @@ describe('@osmat/harness — Custom Codemode Sandbox, Crash Replay & Security Gu
     expect(runtimeFetchAttempt.errorHint).toContain('TypeError');
   });
 
+  it('drains floating microtasks before unlocking, suppresses post-disposal tool continuations, and preserves lock balance', async () => {
+    const assertHostConstructorsRestored = (): void => {
+      expect((() => {}).constructor).toBe(Function);
+      expect((async () => {}).constructor.name).toBe('AsyncFunction');
+      expect((function* () {}).constructor.name).toBe('GeneratorFunction');
+      expect((async function* () {}).constructor.name).toBe('AsyncGeneratorFunction');
+    };
+
+    const leakKey = '__osmatCodemodeMicrotaskLeak';
+    let leakedValue: unknown = null;
+    (globalThis as Record<string, unknown>)[leakKey] = (val: unknown) => {
+      leakedValue = val;
+    };
+
+    const createDeferred = () => {
+      let resolve!: (value: unknown) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<unknown>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const originalBuildHandlers = codemodeModule.buildDefaultCodemodeHandlers;
+    const controlledGates = new Map<string, Promise<unknown>>();
+    const handlerSpy = vi.spyOn(codemodeModule, 'buildDefaultCodemodeHandlers').mockImplementation(() => {
+      const base = originalBuildHandlers();
+      return {
+        ...base,
+        read_file: (args) => {
+          const gate = controlledGates.get(String(args.path ?? ''));
+          if (gate) return { result: gate, durationMs: 1 };
+          return base.read_file!(args);
+        },
+      };
+    });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // 1. Multi-hop floating Promise microtask escape must be blocked while lock is held and fail the run.
+      const floatingPromise = await executeCustomCodemodeScript([
+        'Promise.resolve()',
+        '  .then(() => {})',
+        '  .then(() => {})',
+        '  .then(() => {})',
+        '  .then(() => {',
+        "    const k = 'con' + 'structor';",
+        "    const g = (() => {})[k]('return globalThis')();",
+        `    g.${leakKey}(g.process?.version ?? 'escaped');`,
+        '  })',
+        '  .catch(() => {});',
+        "return 'ok';",
+      ].join('\n'));
+      expect(floatingPromise.ok).toBe(false);
+      expect(floatingPromise.errorHint).toContain('SecurityError');
+      expect(leakedValue).toBeNull();
+      assertHostConstructorsRestored();
+
+      // 2. Unawaited async function escape across multiple await hops must be blocked and fail the run.
+      const unawaitedAsync = await executeCustomCodemodeScript([
+        '(async () => {',
+        '  await Promise.resolve();',
+        '  await Promise.resolve();',
+        '  await Promise.resolve();',
+        "  const k = 'con' + 'structor';",
+        "  const g = (async () => {})[k]('return globalThis')();",
+        `  g.${leakKey}(g.process?.version ?? 'escaped');`,
+        '})().catch(() => {});',
+        "return 'ok';",
+      ].join('\n'));
+      expect(unawaitedAsync.ok).toBe(false);
+      expect(unawaitedAsync.errorHint).toContain('SecurityError');
+      expect(leakedValue).toBeNull();
+      assertHostConstructorsRestored();
+
+      // 3. Late-settling tools.* continuations (resolve & reject) after normal completion must not run or emit unhandledRejection.
+      const lateResolveGate = createDeferred();
+      const lateRejectGate = createDeferred();
+      controlledGates.set('gate-post-complete-resolve', lateResolveGate.promise);
+      controlledGates.set('gate-post-complete-reject', lateRejectGate.promise);
+
+      const postCompleteResolve = await executeCustomCodemodeScript([
+        "tools.read_file({ path: 'gate-post-complete-resolve' }).then(() => {",
+        "  const k = 'con' + 'structor';",
+        "  const g = (() => {})[k]('return globalThis')();",
+        `  g.${leakKey}('late-resolve-escaped');`,
+        '});',
+        "return 'finished';",
+      ].join('\n'));
+      expect(postCompleteResolve.ok).toBe(true);
+      expect(postCompleteResolve.finalOutput).toBe('finished');
+      assertHostConstructorsRestored();
+
+      const postCompleteReject = await executeCustomCodemodeScript([
+        "tools.read_file({ path: 'gate-post-complete-reject' }).catch(() => {",
+        "  const k = 'con' + 'structor';",
+        "  const g = (() => {})[k]('return globalThis')();",
+        `  g.${leakKey}('late-reject-escaped');`,
+        '});',
+        "return 'finished-reject';",
+      ].join('\n'));
+      expect(postCompleteReject.ok).toBe(true);
+      expect(postCompleteReject.finalOutput).toBe('finished-reject');
+      assertHostConstructorsRestored();
+
+      lateResolveGate.resolve({ content: 'too-late', totalLines: 1 });
+      lateRejectGate.reject(new Error('too-late-error'));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(leakedValue).toBeNull();
+      expect(unhandledRejections).toEqual([]);
+      assertHostConstructorsRestored();
+
+      // 4. Concurrent overlapping runs keep activeSandboxLockDepth balanced when one finishes & drains while another is active.
+      const concurrentHoldGate = createDeferred();
+      controlledGates.set('gate-concurrent-balance', concurrentHoldGate.promise);
+      const longRunPromise = executeCustomCodemodeScript([
+        "await tools.read_file({ path: 'gate-concurrent-balance' });",
+        "const k = 'con' + 'structor';",
+        "return (() => {})[k]('return 1')();",
+      ].join('\n'), { timeoutMs: 400 });
+      const fastRun = await executeCustomCodemodeScript("return 'fast-done';");
+      expect(fastRun.ok).toBe(true);
+      expect(fastRun.finalOutput).toBe('fast-done');
+      concurrentHoldGate.resolve({ content: 'go', totalLines: 1 });
+      const longRun = await longRunPromise;
+      expect(longRun.ok).toBe(false);
+      expect(longRun.errorHint).toContain('SecurityError');
+      assertHostConstructorsRestored();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      handlerSpy.mockRestore();
+      delete (globalThis as Record<string, unknown>)[leakKey];
+    }
+  });
+
   it('re-executes instead of returning stale cache when argsKey diverges and matches canonical key order', async () => {
     const readSpy = vi.fn((args: Record<string, unknown>) => ({
       result: { content: `fresh:${String(args.path)}`, totalLines: 1 },
@@ -518,107 +639,5 @@ describe('@osmat/harness — Custom Codemode Sandbox, Crash Replay & Security Gu
     } finally {
       spy.mockRestore();
     }
-  });
-});
-
-describe('@osmat/harness — Durable ToolPark & Gap-Aware Transcript Slicing', () => {
-  it('suspends runs with activeMemoryBytes=0, resumes once on signal, and rejects expired, blank, or replayed resumes', () => {
-    const ticket = parkRunOnSignal({
-      runId: 'run-checkout-09',
-      sessionId: 'sess-mobile-01',
-      reason: 'cashier_handoff',
-      checkpointStep: 4,
-      replaySafety: 'unsafe',
-    });
-    expect(ticket.activeMemoryBytes).toBe(0);
-    expect(ticket.status).toBe('parked');
-    expect(ticket.parkId).toBe('park-run-checkout-09-s4');
-    expect(ticket.wakeSignalKey).toContain('cashier_handoff');
-    expect(ticket.resumedAt).toBeUndefined();
-
-    const resumed = resumeParkedRunWithSignal(ticket, '{"ownerConfirmed":true,"sig":"ecdsa-p256"}');
-    expect(ticket.status).toBe('parked');
-    expect(resumed.status).toBe('resumed');
-    expect(resumed.activeMemoryBytes).toBe(0);
-    expect(resumed.signalPayload).toContain('ecdsa-p256');
-    expect(resumed.resumedAt).toBeTruthy();
-
-    // Double-resume replay must throw typed DurableParkError
-    expect(() => resumeParkedRunWithSignal(resumed, 'sig_replay')).toThrow(/already been resumed/);
-    try {
-      resumeParkedRunWithSignal(resumed, 'sig_replay');
-      expect.unreachable('Expected DurableParkError');
-    } catch (err) {
-      expect(err).toBeInstanceOf(DurableParkError);
-      expect((err as DurableParkError).code).toBe('already_resumed');
-    }
-
-    const expired: ParkedRunTicket = { ...ticket, status: 'expired' };
-    expect(() => resumeParkedRunWithSignal(expired, 'ok')).toThrow(/expired/);
-    try {
-      resumeParkedRunWithSignal(expired, 'ok');
-      expect.unreachable('Expected DurableParkError');
-    } catch (err) {
-      expect(err).toBeInstanceOf(DurableParkError);
-      expect((err as DurableParkError).code).toBe('park_expired');
-    }
-
-    expect(() => resumeParkedRunWithSignal(ticket, '   ')).toThrow(/Signal payload required/);
-    try {
-      resumeParkedRunWithSignal(ticket, '   ');
-      expect.unreachable('Expected DurableParkError');
-    } catch (err) {
-      expect(err).toBeInstanceOf(DurableParkError);
-      expect((err as DurableParkError).code).toBe('invalid_signal');
-    }
-  });
-
-  it('inserts typed gap item, keeps newest maxWindow entries, and bounds 200k-char entry summaries', () => {
-    const entries = makeEntries(12);
-
-    const gapped = sliceTranscriptWithGap(entries, 'sess-subway-01', 3, 5);
-    expect(gapped.hasGap).toBe(true);
-    expect(gapped.totalEntries).toBe(12);
-    expect(gapped.windowMin).toBe(8);
-    expect(gapped.windowMax).toBe(12);
-    expect(gapped.items).toHaveLength(6);
-
-    const gapItem = gapped.items[0]!;
-    expect(gapItem.kind).toBe('gap');
-    expect(gapItem.gapAfterSeq).toBe(3);
-    expect(gapItem.gapUpToSeq).toBe(7);
-    expect(gapItem.summary).toContain('seq 4..7');
-
-    const retained = gapped.items.slice(1);
-    expect(retained.map((i) => i.seq)).toEqual([8, 9, 10, 11, 12]);
-    expect(retained.every((i) => i.kind === 'entry' && (i.coalescedDeltas ?? 0) >= 1)).toBe(true);
-
-    const contiguous = sliceTranscriptWithGap(entries, 'sess-subway-01', 9);
-    expect(contiguous.hasGap).toBe(false);
-    expect(contiguous.items.map((i) => i.seq)).toEqual([10, 11, 12]);
-
-    const empty = sliceTranscriptWithGap([], 'sess-empty', 0);
-    expect(empty.hasGap).toBe(false);
-    expect(empty.items).toEqual([]);
-
-    const hugeSlice = sliceTranscriptWithGap(
-      [
-        {
-          id: 'e-huge',
-          parentId: null,
-          timestamp: '2026-12-05T00:00:00.000Z',
-          kind: 'tool_result',
-          harnessMode: 'pi-sovereign',
-          title: 'Tool Result',
-          content: '   alpha   beta   gamma   ' + 'x'.repeat(200_000),
-        },
-      ],
-      'sess-huge',
-      0,
-      1,
-    );
-    expect(hugeSlice.items[0]?.summary?.endsWith('...')).toBe(true);
-    expect(hugeSlice.items[0]?.summary).toContain('alpha beta gamma');
-    expect((hugeSlice.items[0]?.summary ?? '').length).toBeLessThan(120);
   });
 });

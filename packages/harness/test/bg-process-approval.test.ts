@@ -62,7 +62,7 @@ describe('bg_process shell approval gating', () => {
     expect(padded).toMatchObject({ code: 'CATASTROPHIC_SHELL_COMMAND', risk: 'critical' });
   });
 
-  it('gates high-risk bg_process start commands in auto mode while preserving full and session-allowed behavior', () => {
+  it('gates high-risk bg_process start commands across auto and strict modes even when bg_process is session-allowed, while preserving full mode', () => {
     const highRiskCommands = [
       'git push origin main',
       'git reset --hard HEAD~1',
@@ -96,15 +96,23 @@ describe('bg_process shell approval gating', () => {
           policy: 'auto',
           sessionAllowedTools: new Set(['bg_process']),
         }),
-      ).toBeNull();
+      ).toMatchObject({ code: 'HIGH_RISK_SHELL_APPROVAL', risk: 'high' });
 
       const strictReq = evaluateToolApprovalRequirement({
         call: makeBgCall({ action: 'start', command }),
         policy: 'strict',
         sessionAllowedTools: new Set(),
       });
-      expect(strictReq).toMatchObject({ code: 'STRICT_MODE_APPROVAL', risk: 'medium' });
+      expect(strictReq).toMatchObject({ code: 'HIGH_RISK_SHELL_APPROVAL', risk: 'high' });
       expect(strictReq?.reason).toContain(command);
+
+      expect(
+        evaluateToolApprovalRequirement({
+          call: makeBgCall({ action: 'start', command }),
+          policy: 'strict',
+          sessionAllowedTools: new Set(['bg_process']),
+        }),
+      ).toMatchObject({ code: 'HIGH_RISK_SHELL_APPROVAL', risk: 'high' });
     }
   });
 

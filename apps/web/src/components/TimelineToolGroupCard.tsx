@@ -14,8 +14,10 @@ import { inferToolCategory, ToolActivityGroup, ToolCodeSection, ToolGlyph, toolP
 import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { formatFriendlyToolLabel } from './AgentHubToolCard';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
-import { highlightFind } from './MarkdownCodeAndBlocks';
+import { highlightFind } from './highlightText';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
+
+export { highlightMatch } from './highlightText';
 
 export { LiveStreamingTurn, MessageActionRow } from './TimelineMessageActions';
 
@@ -62,10 +64,6 @@ export function formatEntryTime(ts?: string | number): string {
   }
   formattedTimeCache.set(ts, formatted);
   return formatted;
-}
-
-export function highlightMatch(text: string, query: string): ReactNode {
-  return highlightFind(text, query, 'hm');
 }
 
 function mergeToolRun(run: SessionTreeEntry[]): MergedToolItem[] {
@@ -293,8 +291,32 @@ export function buildTimelineBlocks(
     const block = blocks[i];
     if (block?.kind !== 'tool_group') continue;
     const prev = prevToolGroups.get(block.id);
-    if (prev && sameToolGroupBlock(prev, block)) {
+    if (!prev) continue;
+    if (sameToolGroupBlock(prev, block)) {
       blocks[i] = prev;
+      continue;
+    }
+    const prevItemsById = new Map<string, MergedToolItem>();
+    for (let j = 0; j < prev.items.length; j += 1) {
+      const prevItem = prev.items[j]!;
+      prevItemsById.set(prevItem.id, prevItem);
+    }
+    let allSameItems = block.items.length === prev.items.length;
+    for (let j = 0; j < block.items.length; j += 1) {
+      const nextItem = block.items[j]!;
+      const prevItem = prevItemsById.get(nextItem.id);
+      if (prevItem && sameMergedToolItem(prevItem, nextItem)) {
+        block.items[j] = prevItem;
+      }
+      if (allSameItems && block.items[j] !== prev.items[j]) {
+        allSameItems = false;
+      }
+    }
+    if (allSameItems) {
+      block.items = prev.items;
+    }
+    if (prev.thinkingSegments && sameStringArray(prev.thinkingSegments, block.thinkingSegments)) {
+      block.thinkingSegments = prev.thinkingSegments;
     }
   }
   return blocks;
@@ -409,6 +431,7 @@ function NativeToolRowBody({
         <UnifiedDiffViewer
           lines={firstDiff.lines}
           patch={firstDiff.patch}
+          resetKey={`${item.id}:${firstDiff.filePath}`}
           filePath={firstDiff.filePath}
           maxInitialLines={240}
           isEn={isEn}

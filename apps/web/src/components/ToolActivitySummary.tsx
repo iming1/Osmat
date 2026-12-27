@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { aggregateFileDiffs, extractAllToolDiffs, type DiffableToolItem, type ParsedDiffStats } from '../lib/universalDiffParser';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { aggregateToolDiffsCached, createDiffAggregationCache, type DiffAggregationMemoState } from '../lib/diffAggregationCache';
+import type { DiffableToolItem, ParsedDiffStats } from '../lib/universalDiffParser';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
 import { highlightFind } from './MarkdownCodeAndBlocks';
@@ -215,6 +216,7 @@ function DiffFileItem({
         <UnifiedDiffViewer
           lines={diff.lines}
           patch={diff.patch}
+          resetKey={diff.filePath}
           filePath={diff.filePath}
           maxInitialLines={160}
           isEn={isEn}
@@ -230,9 +232,11 @@ function DiffFileItem({
 function ToolActivityPanel<T extends ActivityItem>({
   tools, thinking, isEn, renderTool, includeBlocked, onQuote, revealToken, revealToolItemId,
 }: ActivityProps<T> & { thinking: ReactNode; revealToken?: number; revealToolItemId?: string }) {
-  const diffs = useMemo(() => aggregateFileDiffs(
-    tools.flatMap(tool => extractAllToolDiffs(tool)?.diffs ?? []),
-  ), [tools]);
+  const diffCacheRef = useRef<DiffAggregationMemoState | null>(null);
+  const diffs = useMemo(() => {
+    diffCacheRef.current ??= createDiffAggregationCache();
+    return aggregateToolDiffsCached(tools, diffCacheRef.current);
+  }, [tools]);
   const uid = useId();
   const [showDiff, setShowDiff] = useState(false);
   const [failedOnly, setFailedOnly] = useState(false);
