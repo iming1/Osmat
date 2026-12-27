@@ -109,6 +109,7 @@
 - 修复隔离浏览器 `fill` 使用 `codePoints` 填充多行文本到 `contenteditable` 编辑器时，`exactMatch` 因 `textContent` 丢失 `<div>`/`<p>`/`<br>` 换行边界而误报 `false` 的问题；按 DOM 块级节点与空行占位 `<br>` 还原逻辑换行并保持可见字符逐码点严格校验，`<input>`/`<textarea>` 读取逻辑不变。
 - 同步跨标签页 `osmat-gateway-base` 网关切换事件并延后冷启动未水合账号比对：`useProductStore` 与 `useAgentHubEndpoint` 在 `useEffect` 中监听 `window` `storage` 事件（含清空存储），跨标签页切换网关时自动重置网关态、刷新 bootstrap 并重绑远端 SSE 流，且不回写冗余 `localStorage`；`writeCache` 写入 `osmat.v25.agenthub-snapshot-cache` 前校验当前实时网关哈希，阻断切换竞态期缓存污染；冷启动 settings 尚未水合（`account === undefined`）且网关哈希一致时保留热缓存与 `activeTarget`，匹配账号水合零次重置，真实切换账号或登出仍单次重置连接。
 - Magpie 插件的 `pinnedAccount` 现严格绑定 `credentialOrigin`：切换主模型提供商离开已绑定源站时不再向第三方厂商透传 `X-Magpie-Account`，切换回原源站后恢复，更新至新源站且未显式传入时自动清理旧值；模型发现 `resolveConfiguredUpstreamUrl` 在显式传入空字符串时不再静默回退读取 `OSMAT_MAGPIE_URL`/`MAGPIE_BASE_URL`/`MAGPIE_URL` 环境变量；新增隔离的 O3 厂商解耦回归测试套件 `provider-switch-decoupling-o3.test.ts`。
+- 补充含 Basic Auth 的 MCP 配置备份往返测试，覆盖目标绑定、脱敏占位符、禁用端口及非 MCP 地址的凭据校验。
 - 修复 Windows 便携版解压覆盖安装目录后可能执行 `hub/osmat-win-driver.exe` 旧副本的问题：Tauri 宿主（`hub_auth.rs`）与服务端桥接（`desktop-bridge.ts`）统一优先查找根目录 `osmat-win-driver.exe` 再回退 `hub/`，并将 `hub_auth.rs` 的上级 `target/` 目录探测限定为 `cfg!(debug_assertions)` 调试构建。
 - 补充 Codex 桌面预览中子代理独立过期、双向时钟偏差、等待审批和受控会话的回归测试。
 - 修复 `verifyClaimReceipt` 无条件跳过带 `diffStat` 的 `blocked` 工具结果的问题：可写子代理修改文件后因审批暂停时，恢复会话不再绕过 `claim-receipt-verifier`，同时继续跳过无写入变更的被阻断工具调用。
