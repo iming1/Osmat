@@ -267,7 +267,7 @@ export function buildDovetFileProxyUrl(cache: string, fileName: string, download
 
 export function subscribeDovetLiveStream(handlers: {
   onEvent: (ev: DovetLiveStreamEvent) => void;
-  onError?: () => void;
+  onError?: (info: { closed: boolean }) => void;
 }): () => void {
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => {};
@@ -287,9 +287,10 @@ export function subscribeDovetLiveStream(handlers: {
     es.addEventListener(t, handleTyped as EventListener);
   }
   es.onerror = () => {
-    handlers.onError?.();
+    handlers.onError?.({ closed: es.readyState === EventSource.CLOSED });
   };
   return () => {
+    es.onerror = null;
     for (const t of types) {
       es.removeEventListener(t, handleTyped as EventListener);
     }

@@ -43,9 +43,11 @@ import {
   migrateRemoteHubIdentityState,
   prunePendingCandidateSessions,
   resolvePendingCandidatePlan,
+  resolveRemoteHubDraftKey,
   upsertCandidateSession,
   type PendingCandidateConnect,
 } from '../lib/remoteCandidateConnect';
+import { getActiveComposerDockHandoff } from '../components/AgentHubComposerDock';
 import { resolveWireWorkspaceId } from '../lib/agenthubSessionTree';
 import { findRemoteModel, resolveRemoteAgentModelOptions, resolveRemoteEffort } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
@@ -206,9 +208,12 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           }]);
         };
         const openedEarly = Boolean(firstPrompt && supportsAtomicInitialPrompt && opts?.onOpen);
+        let cleared = false;
         if (openedEarly) {
           showPrompt();
           open();
+          opts?.onPromptDispatched?.();
+          cleared = true;
         }
         const openedEpoch = navigationEpochRef.current;
         const created = await dispatch(runner.id, newHubId, hostGeneration, command, launchCmdId);
@@ -226,7 +231,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         if (firstPrompt) {
           const separate = !supportsAtomicInitialPrompt && created.ok;
           const promptCommand = separate ? initialPromptCommand : command;
-          if (separate || (supportsAtomicInitialPrompt && succeeded)) opts?.onPromptDispatched?.();
+          if (!cleared && (separate || (supportsAtomicInitialPrompt && succeeded))) opts?.onPromptDispatched?.();
           const result = separate
             ? await dispatch(runner.id, newHubId, hostGeneration, promptCommand, firstId) : created;
           if (connEpoch !== activeConnectionEpochRef.current) return null;
@@ -314,7 +319,17 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           succeeded = true;
           triggerTactileFeedback('confirm');
           updateSessions((prev) => upsertCandidateSession(prev, outcome.resolvedSession, targetHubId, candPidLower));
-          migrateRemoteHubIdentityState({ runnerId: runner.id, fromHubSessionId: targetHubId, toHubSessionId: outcome.authoritativeHubId, draftScope, migrateAttachments });
+          const fromDraftKey = resolveRemoteHubDraftKey(runner.id, targetHubId, draftScope);
+          const dockHandoff = getActiveComposerDockHandoff(fromDraftKey);
+          const migrated = migrateRemoteHubIdentityState({
+            runnerId: runner.id,
+            fromHubSessionId: targetHubId,
+            toHubSessionId: outcome.authoritativeHubId,
+            draftScope,
+            flushDraft: dockHandoff ? () => dockHandoff.flush() : undefined,
+            migrateAttachments,
+          });
+          if (migrated) dockHandoff?.markMigrated();
           scheduleSnap();
           if (navEpoch !== navigationEpochRef.current) return null;
           if (outcome.authoritativeHubId !== targetHubId) {
@@ -740,13 +755,19 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
   );
 
   const delegateOsmatToRunner = useCallback(
-    async (runner: RemoteRunnerInfo, workspacePath: string, label: string, handoffPrompt: string) => {
+    async (
+      runner: RemoteRunnerInfo,
+      workspacePath: string,
+      label: string,
+      handoffPrompt: string,
+      opts?: Pick<LaunchWorkspaceOptions, 'onPromptDispatched'>,
+    ) => {
       const cleanPrompt = handoffPrompt.trim();
       const hubId = await launchWorkspaceSession(
         runner,
         workspacePath,
         label,
-        { initialPrompt: cleanPrompt },
+        { initialPrompt: cleanPrompt, onPromptDispatched: opts?.onPromptDispatched },
       );
       return Boolean(hubId);
     },

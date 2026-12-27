@@ -30,6 +30,8 @@ self.addEventListener('activate', (event) => {
 
 const OPEN_REMOTE_SESSION_MESSAGE = 'osmat:open-remote-session';
 const PUSH_SUBSCRIPTION_CHANGED_MESSAGE = 'osmat:push-subscription-changed';
+const PUSH_ROTATION_HANDOFF_CACHE = 'osmat-push-rotation-handoff-v1';
+const PUSH_ROTATION_HANDOFF_KEY = '/__osmat_push_rotation_handoff__';
 
 function readTrimmedString(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -214,6 +216,49 @@ async function rollbackSubscription(sub) {
   }
 }
 
+function getHandoffCacheStorage() {
+  const storage = typeof caches !== 'undefined' ? caches : self.caches;
+  if (!storage || typeof storage.open !== 'function' || typeof Response === 'undefined') {
+    return null;
+  }
+  return storage;
+}
+
+async function persistPendingPushRotation(endpoint, oldEndpoint) {
+  const storage = getHandoffCacheStorage();
+  if (!storage || !endpoint) return;
+  try {
+    const cache = await storage.open(PUSH_ROTATION_HANDOFF_CACHE);
+    let effectiveOldEndpoint = oldEndpoint;
+    if (oldEndpoint && typeof cache.match === 'function') {
+      const prevRes = await cache.match(PUSH_ROTATION_HANDOFF_KEY);
+      if (prevRes) {
+        try {
+          const prev = await prevRes.json();
+          if (prev && readTrimmedString(prev.endpoint) === oldEndpoint) {
+            effectiveOldEndpoint = readTrimmedString(prev.oldEndpoint);
+          }
+        } catch {
+          // Ignore malformed prior handoff record.
+        }
+      }
+    }
+    await cache.put(
+      PUSH_ROTATION_HANDOFF_KEY,
+      new Response(
+        JSON.stringify({
+          oldEndpoint: effectiveOldEndpoint,
+          endpoint,
+          rotatedAt: Date.now(),
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      ),
+    );
+  } catch {
+    // Best-effort handoff persistence; never block DELETE or postMessage.
+  }
+}
+
 async function handlePushSubscriptionChange(event) {
   const oldEndpoint = readTrimmedString(event && event.oldSubscription && event.oldSubscription.endpoint);
   let nextSub = event && event.newSubscription ? event.newSubscription : null;
@@ -266,6 +311,8 @@ async function handlePushSubscriptionChange(event) {
     await rollbackSubscription(nextSub);
     return;
   }
+
+  await persistPendingPushRotation(endpoint, oldEndpoint);
 
   if (oldEndpoint && oldEndpoint !== endpoint) {
     await fetch('/v1/push/subscriptions', {

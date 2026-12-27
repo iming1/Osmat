@@ -326,6 +326,12 @@ export function settleSessionQueue(queues: Record<string, QueuedFollowUpItem[]>,
   return { queues, next: paused ? undefined : next };
 }
 
+function isTimestampNewer(candidate: string | undefined, baseline: string | undefined): boolean {
+  const nextMs = Date.parse(candidate?.trim() ?? '');
+  const baseMs = Date.parse(baseline?.trim() ?? '');
+  return Number.isFinite(nextMs) && Number.isFinite(baseMs) && nextMs > baseMs;
+}
+
 export function mergeLoadedSessionIntoList(
   previous: readonly PersistentChatSession[],
   fresh: PersistentChatSession,
@@ -343,13 +349,28 @@ export function mergeLoadedSessionIntoList(
           resolved = mergeStreamingSessionHistory(fresh, session, live);
           return resolved;
         }
-        if (session.activeLeafId !== before?.activeLeafId && session.entries.length && !isEntriesStale?.(session.entries)) {
-          if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
-            resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
+        if (session.activeLeafId !== before?.activeLeafId) {
+          if (session.entries.length && !isEntriesStale?.(session.entries)) {
+            if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
+              resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
+              return resolved;
+            }
+            resolved = session;
+            return session;
+          }
+          const leafValid = session.activeLeafId !== fresh.activeLeafId && (
+            session.activeLeafId === null ||
+            (Boolean(session.activeLeafId) && fresh.entries.some((entry) => entry.id === session.activeLeafId))
+          );
+          if (leafValid && isTimestampNewer(session.updatedAt, fresh.updatedAt)) {
+            resolved = {
+              ...fresh,
+              activeLeafId: session.activeLeafId,
+              todos: session.todos,
+              updatedAt: session.updatedAt,
+            };
             return resolved;
           }
-          resolved = session;
-          return session;
         }
         return fresh;
       })

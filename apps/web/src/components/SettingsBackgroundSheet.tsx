@@ -17,6 +17,7 @@ import {
   applySurfaceMaterialChoice,
   clearCustomBackdropBlob,
   computeEffectiveGlassBlurPx,
+  getBackdropBlobGeneration,
   isValidExternalMediaUrl,
   nextMediaRevision,
   saveCustomBackdropBlob,
@@ -115,6 +116,7 @@ export function SettingsBackgroundSheet({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const probeSeqRef = useRef<number>(0);
+  const blobSaveAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
   const [urlDraft, setUrlDraft] = useState<string>(prefs.background.mediaExternalUrl);
   const [failedMediaSrc, setFailedMediaSrc] = useState<string>('');
@@ -125,13 +127,27 @@ export function SettingsBackgroundSheet({
       : false,
   );
 
+  const abortPendingBlobSave = () => {
+    blobSaveAbortRef.current?.abort();
+    blobSaveAbortRef.current = null;
+  };
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       probeSeqRef.current += 1;
+      abortPendingBlobSave();
     };
   }, []);
+
+  useEffect(() => {
+    if (!inline && !open) {
+      probeSeqRef.current += 1;
+      abortPendingBlobSave();
+      setVerifyingMedia(false);
+    }
+  }, [inline, open]);
 
   useEffect(() => {
     setUrlDraft(prefs.background.mediaExternalUrl);
@@ -188,6 +204,7 @@ export function SettingsBackgroundSheet({
 
   const handleModeChange = (mode: BackgroundMode) => {
     probeSeqRef.current += 1;
+    abortPendingBlobSave();
     setVerifyingMedia(false);
     updateUiPrefs((prev) => ({
       ...prev,
@@ -197,6 +214,13 @@ export function SettingsBackgroundSheet({
         glassSchemaVer: CURRENT_GLASS_SCHEMA_VER,
       },
     }));
+  };
+
+  const handleClose = () => {
+    probeSeqRef.current += 1;
+    abortPendingBlobSave();
+    setVerifyingMedia(false);
+    onClose();
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -209,6 +233,7 @@ export function SettingsBackgroundSheet({
     }
     const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(file.name);
     const objectUrl = URL.createObjectURL(file);
+    abortPendingBlobSave();
     const seq = ++probeSeqRef.current;
     setVerifyingMedia(true);
     const loadable = await probeCustomMediaLoadable(objectUrl, isVideo ? 'video' : 'image');
@@ -226,10 +251,21 @@ export function SettingsBackgroundSheet({
       );
       return;
     }
+    let committedGen: number | null = null;
+    const saveController = new AbortController();
+    blobSaveAbortRef.current = saveController;
     try {
-      await saveCustomBackdropBlob(file);
+      await saveCustomBackdropBlob(file, {
+        signal: saveController.signal,
+        onCommit: (gen) => {
+          committedGen = gen;
+        },
+      });
     } catch {
       URL.revokeObjectURL(objectUrl);
+      if (blobSaveAbortRef.current === saveController) {
+        blobSaveAbortRef.current = null;
+      }
       if (mountedRef.current && seq === probeSeqRef.current) {
         setVerifyingMedia(false);
         onToast(
@@ -240,8 +276,27 @@ export function SettingsBackgroundSheet({
       }
       return;
     }
-    if (!mountedRef.current || seq !== probeSeqRef.current) {
+    if (blobSaveAbortRef.current === saveController) {
+      blobSaveAbortRef.current = null;
+    }
+    const isLatestCommitted = committedGen !== null && committedGen === getBackdropBlobGeneration();
+    if (!mountedRef.current || seq !== probeSeqRef.current || !isLatestCommitted) {
       URL.revokeObjectURL(objectUrl);
+      if (isLatestCommitted) {
+        updateUiPrefs((prev) => ({
+          ...prev,
+          background: {
+            ...prev.background,
+            mediaKind: isVideo ? 'video' : 'image',
+            hasStoredBlob: true,
+            mediaExternalUrl: '',
+            mediaRevision: nextMediaRevision(prev.background.mediaRevision),
+            glassSchemaVer: CURRENT_GLASS_SCHEMA_VER,
+          },
+        }));
+      } else if (mountedRef.current && seq === probeSeqRef.current) {
+        setVerifyingMedia(false);
+      }
       return;
     }
     setVerifyingMedia(false);
@@ -275,6 +330,7 @@ export function SettingsBackgroundSheet({
       return;
     }
     const isVideo = /\.(mp4|webm|mov)(\?.*)?$/i.test(clean);
+    abortPendingBlobSave();
     const seq = ++probeSeqRef.current;
     setVerifyingMedia(true);
     const loadable = await probeCustomMediaLoadable(clean, isVideo ? 'video' : 'image');
@@ -318,6 +374,7 @@ export function SettingsBackgroundSheet({
 
   const handleClearMedia = async () => {
     probeSeqRef.current += 1;
+    abortPendingBlobSave();
     setVerifyingMedia(false);
     setFailedMediaSrc('');
     await clearCustomBackdropBlob();
@@ -715,7 +772,7 @@ export function SettingsBackgroundSheet({
   return (
     <BottomSheet
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title={t.bgSheetTitle}
       subtitle={t.bgSheetSub}
       panelClassName="is-fixed-sheet"
