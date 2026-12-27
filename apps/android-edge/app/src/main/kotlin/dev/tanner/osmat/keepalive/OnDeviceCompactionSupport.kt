@@ -15,6 +15,8 @@ import dev.tanner.osmat.security.SecureConfigStore
 internal object OnDeviceCompactionSupport {
 
     private const val FOLD_TOOL_RESULT_CHAR_THRESHOLD = 240
+    private const val FOLD_FOCUS_MAX_CHARS = 140
+    private const val FOLDED_TOOL_RESULT_PREFIX = "[Folded "
     private const val CHECKPOINT_HEADER = "[Context Checkpoint Summary]\n"
     const val PC_SESSION_CHECKPOINT_LINE_PREFIX = "pc_control read_session: "
 
@@ -52,8 +54,13 @@ internal object OnDeviceCompactionSupport {
         activeAgentHubAccount: AgentHubAccountScope? = null,
     ): StagedCompaction {
         val tokensBefore = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, messages, protocol)
-        val previous = (messages.firstOrNull() as? PhoneDirectWireClient.AgentMessage.User)?.checkpointSummary
-        val history = if (previous == null) messages else messages.drop(1)
+        val foldOnly = !aggressive
+        val trimmedFocus = focus.trim()
+        val foldFocusNote = trimmedFocus.take(FOLD_FOCUS_MAX_CHARS)
+        val priorCheckpoint = (messages.firstOrNull() as? PhoneDirectWireClient.AgentMessage.User)
+            ?.takeIf { it.checkpointSummary != null }
+        val previous = priorCheckpoint?.checkpointSummary
+        val history = if (priorCheckpoint == null) messages else messages.drop(1)
         val users = history.indices.filter { history[it] is PhoneDirectWireClient.AgentMessage.User }
         val assistants = history.indices.filter { history[it] is PhoneDirectWireClient.AgentMessage.Assistant }
         val latest = assistants.lastOrNull()
@@ -61,7 +68,7 @@ internal object OnDeviceCompactionSupport {
         val protectedStart = assistants.getOrNull(assistants.size - preserveRecentTurns) ?: 0
         val userCut = users.getOrNull(users.size - preserveRecentTurns)
         val requestedCut = when {
-            !aggressive -> 0
+            foldOnly -> 0
             userCut != null && userCut > 0 -> userCut
             assistants.size > preserveRecentTurns -> protectedStart
             else -> 0
@@ -72,10 +79,10 @@ internal object OnDeviceCompactionSupport {
         } else {
             requestedCut
         }
-        val summary = if (replay) {
-            focus.ifBlank { if (cut > 0) "Earlier turns compacted." else "" }
-        } else {
-            buildString {
+        val summary = when {
+            foldOnly -> trimmedFocus
+            replay -> focus.ifBlank { if (cut > 0) "Earlier turns compacted." else "" }
+            else -> buildString {
                 previous?.takeLast(1200)?.let { appendLine(it) }
                 history.take(cut).mapNotNull {
                     when (it) {
@@ -90,7 +97,9 @@ internal object OnDeviceCompactionSupport {
             }.trim().ifBlank { if (cut > 0) "Earlier turns compacted." else "" }
         }
         val projected = ArrayList<PhoneDirectWireClient.AgentMessage>()
-        if (summary.isNotBlank()) {
+        if (foldOnly) {
+            if (priorCheckpoint != null) projected.add(priorCheckpoint)
+        } else if (summary.isNotBlank()) {
             val content = buildString {
                 append(CHECKPOINT_HEADER)
                 context?.initialRequest?.takeIf { it.isNotBlank() }?.let { appendLine("Initial request: $it") }
@@ -103,11 +112,19 @@ internal object OnDeviceCompactionSupport {
         var foldedCount = 0
         for (i in cut until history.size) {
             val msg = history[i]
+            val alreadyFolded = msg is PhoneDirectWireClient.AgentMessage.ToolResult &&
+                msg.images.isEmpty() && msg.content.startsWith(FOLDED_TOOL_RESULT_PREFIX)
             if (i < protectedStart && msg is PhoneDirectWireClient.AgentMessage.ToolResult &&
-                !msg.isError && (msg.content.length > FOLD_TOOL_RESULT_CHAR_THRESHOLD || msg.images.isNotEmpty())
+                !msg.isError && !alreadyFolded &&
+                (msg.content.length > FOLD_TOOL_RESULT_CHAR_THRESHOLD || msg.images.isNotEmpty())
             ) {
                 foldedCount += 1
-                projected.add(msg.copy(content = "[Folded ${msg.toolName}, ${msg.content.length} chars]", images = emptyList()))
+                val foldedContent = if (foldOnly && foldFocusNote.isNotEmpty()) {
+                    "[Folded ${msg.toolName}, ${msg.content.length} chars: $foldFocusNote]"
+                } else {
+                    "[Folded ${msg.toolName}, ${msg.content.length} chars]"
+                }
+                projected.add(msg.copy(content = foldedContent, images = emptyList()))
             } else {
                 projected.add(msg)
             }
@@ -119,7 +136,7 @@ internal object OnDeviceCompactionSupport {
             tokensAfter = tokensAfter,
             summary = summary,
             keepRecentTurns = preserveRecentTurns,
-            foldOnly = !aggressive,
+            foldOnly = foldOnly,
             foldedCount = foldedCount,
             checkpointContext = context,
         )

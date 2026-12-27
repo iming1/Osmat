@@ -494,8 +494,8 @@ export function confirmedMessageIndex(
   return lastConfirmed;
 }
 
-function hasNonEmptyBody(entry: HistoryItem): boolean {
-  if (entry.kind === 'tool') return true;
+function hasNonEmptyBody(entry: HistoryItem, requireToolBody = false): boolean {
+  if (entry.kind === 'tool' && !requireToolBody) return true;
   const hasText = typeof entry.text === 'string' && entry.text.trim().length > 0;
   const hasOutput = typeof entry.output === 'string' && entry.output.trim().length > 0;
   return hasText || hasOutput;
@@ -586,7 +586,7 @@ function snapshotConfirmsStreamingTail(
 ): boolean {
   const streamTurns = new Set<string>();
   const itemlessStreamTurns = new Set<string>();
-  const streamItems = new Map<string, { itemId: string; turnId: string | undefined }>();
+  const streamItems = new Map<string, { itemId: string; turnId: string | undefined; hasStreamedOutput: boolean }>();
   let streamDeltaText = '';
   for (const { frame, turnId } of missing) {
     const params = toCoreRemoteEvent(frame).payload.event?.raw?.params;
@@ -596,23 +596,32 @@ function snapshotConfirmsStreamingTail(
       streamTurns.add(turnId);
       if (!itemId) itemlessStreamTurns.add(turnId);
     }
-    if (itemId) streamItems.set(scopedItemKey(itemId, turnId), { itemId, turnId });
+    if (itemId) {
+      const key = scopedItemKey(itemId, turnId);
+      const hasDelta = typeof params.delta === 'string' && params.delta.trim().length > 0;
+      const prev = streamItems.get(key);
+      streamItems.set(key, { itemId, turnId, hasStreamedOutput: Boolean(prev?.hasStreamedOutput || hasDelta) });
+    }
     if (typeof params.delta === 'string') streamDeltaText += params.delta;
   }
 
   if (streamItems.size > 0) {
     let allConfirmed = true;
     let allUnconfirmedAreTrimmedTools = true;
-    for (const { itemId, turnId } of streamItems.values()) {
+    for (const { itemId, turnId, hasStreamedOutput } of streamItems.values()) {
       const entry = after.find(item => matchesEntryIdForTurn(item, itemId, turnId));
       const prior = before?.find(item => matchesEntryIdForTurn(item, itemId, turnId));
+      const emptyRunningTool = Boolean(
+        hasStreamedOutput && entry?.kind === 'tool' && entry.status === 'running' && !hasNonEmptyBody(entry, true),
+      );
       const confirmed = Boolean(
-        entry && (!prior ? hasNonEmptyBody(entry) : !sameEventValue(entry, prior)),
+        entry && !emptyRunningTool && (!prior ? hasNonEmptyBody(entry) : !sameEventValue(entry, prior)),
       );
       if (!confirmed) {
         allConfirmed = false;
         const isTrimmedTool = Boolean(
           entry && prior && entry.kind === 'tool' && prior.kind === 'tool' &&
+          entry.status !== 'running' &&
           (entry.output ?? '') === '' && (prior.output ?? '') === '',
         );
         if (!isTrimmedTool) allUnconfirmedAreTrimmedTools = false;
