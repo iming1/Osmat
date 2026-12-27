@@ -165,6 +165,14 @@ export async function handleOsmatProductRoute(
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),
       productStore.syncDiskSkillsIfStaleAsync(forceRefresh),
     ]);
+    const optionalPlugins = {
+      magpie: Boolean(options.magpiePlugin?.getPublicConfig().enabled),
+      dovet: Boolean(options.dovetPluginStore?.getRawConfig().enabled),
+    };
+    const bootstrapHostCapabilities = {
+      ...hostCapabilities,
+      optionalPlugins,
+    };
     const wsSig = buildBootstrapWorkspacesSig(workspaces);
     const modelsSig = JSON.stringify(discovery.models);
     const dynHash = createHash('sha256')
@@ -172,7 +180,7 @@ export async function handleOsmatProductRoute(
       .digest('hex')
       .slice(0, 16);
     const { cache, bootNonce } = getProductResponseCache(productStore);
-    const etag = `W/"b-${bootNonce}-${productStore.getRevision()}-${store.getRevision()}-${summaryMode ? 1 : 0}-${includeArchived ? 1 : 0}-${fastMode ? 1 : 0}-${discovery.connected ? 1 : 0}-${discovery.discoveredCount}-${hostCapabilities.gitDirtyCount ?? 0}-${hostCapabilities.adbDevicesCount ?? 0}-${hostCapabilities.desktopDriverAvailable ? 1 : 0}-${dynHash}"`;
+    const etag = `W/"b-${bootNonce}-${productStore.getRevision()}-${store.getRevision()}-${summaryMode ? 1 : 0}-${includeArchived ? 1 : 0}-${fastMode ? 1 : 0}-${discovery.connected ? 1 : 0}-${discovery.discoveredCount}-${hostCapabilities.gitDirtyCount ?? 0}-${hostCapabilities.adbDevicesCount ?? 0}-${hostCapabilities.desktopDriverAvailable ? 1 : 0}-${optionalPlugins.magpie ? 1 : 0}${optionalPlugins.dovet ? 1 : 0}-${dynHash}"`;
     const cacheKey = `bootstrap:${productStore.dataDir ?? 'mem'}:${includeArchived ? 1 : 0}:${summaryMode ? 1 : 0}:${fastMode ? 1 : 0}`;
     cache.send(req, res, cacheKey, etag, () => ({
       ok: true,
@@ -186,7 +194,7 @@ export async function handleOsmatProductRoute(
       checkpoints: summaryMode ? productStore.listCheckpoints().map(cp =>
         cp.diffPatch ? { ...cp, diffPatch: '', diffDeferred: true } : cp) : productStore.listCheckpoints(),
       settings: productStore.getPublicSettings(),
-      hostCapabilities,
+      hostCapabilities: bootstrapHostCapabilities,
       models: discovery.models,
       magpieConnected: discovery.connected,
       magpieDiscovery: summaryMode ? { ...discovery, models: undefined } : discovery,
