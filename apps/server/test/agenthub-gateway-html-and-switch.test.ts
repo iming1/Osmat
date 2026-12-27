@@ -148,6 +148,10 @@ describe('AgentHub gateway proxy validation, account reset, and local fallback',
       return Response.json({ ok: true, runners: [], sessions: [] });
     });
 
+    // Warm up Tailnet via GET so subsequent POST is routed to verified Tailnet
+    const warmupRes = await fetch(`${base}/v3/remote/sessions`);
+    expect(warmupRes.status).toBe(200);
+
     const postRes = await fetch(`${base}/v3/remote/runners/remote-desk/commands`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -160,15 +164,22 @@ describe('AgentHub gateway proxy validation, account reset, and local fallback',
 
     // Tailnet is now in cooldown, so the next GET goes directly to Public
     const getHits: string[] = [];
+    let tailnetDirectHtml = false;
     const client = new AgentHubGatewayClient(
       server!.productStore,
       async (input) => {
         const u = new URL(String(input));
         getHits.push(u.origin);
-        return u.origin === TAILNET_A ? makeHtmlResponse(200) : Response.json({ ok: true });
+        return u.origin === TAILNET_A && tailnetDirectHtml ? makeHtmlResponse(200) : Response.json({ ok: true });
       },
       () => [TAILNET_A],
     );
+    const warmupDirect = await client.proxyJson('GET', '/v3/remote/sessions');
+    expect(warmupDirect.status).toBe(200);
+    expect(getHits).toEqual([TAILNET_A]);
+    getHits.length = 0;
+    tailnetDirectHtml = true;
+
     const postDirect = await client.proxyJson('POST', '/v3/remote/runners/remote-desk/commands', { x: 1 });
     expect(postDirect.status).toBe(502);
     expect(postDirect.code).toBe('AGENTHUB_INVALID_RESPONSE');
