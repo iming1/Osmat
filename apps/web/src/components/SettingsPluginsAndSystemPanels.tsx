@@ -176,6 +176,27 @@ export function SettingsPluginsPanel({
   }, [isAndroidHost, subView]);
 
   const nestedBackSubView = resolvedNestedPluginView?.backSubView ?? null;
+  const activeNestedPluginEnabled =
+    activePluginSubView && !activePluginSubView.isRootPluginView
+      ? Boolean(activePluginSubView.entry.manifest.enabled)
+      : true;
+  const isBuiltinHostSubView =
+    subView === 'root' ||
+    subView === 'host-status' ||
+    subView === 'schedules' ||
+    subView === 'bots' ||
+    subView === 'cross-device' ||
+    subView === 'local-mcp' ||
+    subView === 'runner';
+  const activePluginSubViewExists = Boolean(activePluginSubView);
+  useEffect(() => {
+    if (isBuiltinHostSubView) return;
+    if (!activePluginSubViewExists) {
+      setSubView('root');
+    } else if (!activeNestedPluginEnabled) {
+      setSubView(nestedBackSubView ?? 'root');
+    }
+  }, [isBuiltinHostSubView, activePluginSubViewExists, activeNestedPluginEnabled, nestedBackSubView]);
 
   useEffect(() => {
     if (!settingsOpen || subView === 'root') return;

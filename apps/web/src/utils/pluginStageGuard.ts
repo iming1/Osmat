@@ -3,7 +3,7 @@
  * Keeps plugin stage fallback and trail pruning cohesive and under App.tsx line budget.
  * Author: Tanner
  */
-import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { PrimaryStageId } from './experienceContinuity';
 
 export interface StageTrailEntry {
@@ -86,6 +86,13 @@ export interface PluginStageResetState {
   configLoaded?: boolean;
 }
 
+export interface PluginStageMountLatches {
+  mountedPluginStages: Record<string, boolean>;
+  dovetStageMounted: boolean;
+  magpieStageMounted: boolean;
+  markStageMounted: (stage: PrimaryStageId) => void;
+}
+
 export function useDisabledPluginStageReset(params: {
   primaryStage: PrimaryStageId;
   setPrimaryStage: (next: PrimaryStageId) => void;
@@ -93,8 +100,21 @@ export function useDisabledPluginStageReset(params: {
   plugins?: Record<string, PluginStageResetState>;
   magpiePlugin?: PluginStageResetState;
   dovetPlugin?: PluginStageResetState;
-}): void {
-  const { primaryStage, setPrimaryStage, stageTrail, plugins, magpiePlugin, dovetPlugin } = params;
+  onResetStageMount?: (stageId: string) => void;
+  onResetMagpieMount?: () => void;
+  onResetDovetMount?: () => void;
+}): PluginStageMountLatches {
+  const {
+    primaryStage,
+    setPrimaryStage,
+    stageTrail,
+    plugins,
+    magpiePlugin,
+    dovetPlugin,
+    onResetStageMount,
+    onResetMagpieMount,
+    onResetDovetMount,
+  } = params;
   const resolvedPlugins: Record<string, PluginStageResetState> = plugins ?? {
     ...(magpiePlugin ? { magpie: magpiePlugin } : {}),
     ...(dovetPlugin ? { dovet: dovetPlugin } : {}),
@@ -106,7 +126,21 @@ export function useDisabledPluginStageReset(params: {
       return `${id}:${state.config.enabled ? 1 : 0}:${state.configLoaded ? 1 : 0}`;
     })
     .join('|');
+  const [mountedPluginStages, setMountedPluginStages] = useState<Record<string, boolean>>(() =>
+    primaryStage !== 'local' ? { [primaryStage]: true } : {},
+  );
   const prevRef = useRef<Record<string, boolean>>({});
+  const resetCallbacksRef = useRef({ onResetStageMount, onResetMagpieMount, onResetDovetMount });
+  resetCallbacksRef.current = { onResetStageMount, onResetMagpieMount, onResetDovetMount };
+
+  const markStageMounted = useCallback((stage: PrimaryStageId) => {
+    if (stage === 'local') return;
+    setMountedPluginStages((prev) => (prev[stage] ? prev : { ...prev, [stage]: true }));
+  }, []);
+
+  useEffect(() => {
+    markStageMounted(primaryStage);
+  }, [markStageMounted, primaryStage]);
 
   useEffect(() => {
     const prev = prevRef.current;
@@ -128,8 +162,32 @@ export function useDisabledPluginStageReset(params: {
 
     if (!anyConfirmed) return;
     stageTrail.current = pruneDisabledPluginStageTrail(stageTrail.current, confirmed);
+    const disabledIds = Object.keys(confirmed).filter((id) => confirmed[id]);
+    setMountedPluginStages((prevMounted) => {
+      let changed = false;
+      const nextMounted = { ...prevMounted };
+      for (const id of disabledIds) {
+        if (nextMounted[id]) {
+          delete nextMounted[id];
+          changed = true;
+        }
+      }
+      return changed ? nextMounted : prevMounted;
+    });
+    for (const id of disabledIds) {
+      resetCallbacksRef.current.onResetStageMount?.(id);
+      if (id === 'magpie') resetCallbacksRef.current.onResetMagpieMount?.();
+      if (id === 'dovet') resetCallbacksRef.current.onResetDovetMount?.();
+    }
     if (shouldResetDisabledPluginStage(primaryStage, confirmed)) {
       setPrimaryStage('local');
     }
   }, [primaryStage, setPrimaryStage, stageTrail, signature]);
+
+  return {
+    mountedPluginStages,
+    dovetStageMounted: Boolean(mountedPluginStages.dovet),
+    magpieStageMounted: Boolean(mountedPluginStages.magpie),
+    markStageMounted,
+  };
 }

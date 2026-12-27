@@ -164,6 +164,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
           activeSessionIdRef, promptCompileSeqRef, liveEntriesRef, sessionsRef, streamingRunRef, runEpochRef, manualAbortedRef,
           deletedSessionIdsRef, setSessions, setStreamingRun, setLastRunAborted,
           setCheckpoints, setCompiledPrompt, setPendingApprovals, pushToast, onOpenModelSettings,
+          resolveModelPrice: (modelId) => models.find((m) => m.id === modelId)?.price,
           onSteerApplied: (sid, runId, ids) => {
             for (const item of queuedBySessionRef.current[sid] ?? []) {
               if (item.steerRunId === runId && ids.includes(item.id)) removeQueuedPrompt(item.id);
@@ -172,7 +173,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         },
         ctx,
       ),
-    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
+    [activeSessionIdRef, deletedSessionIdsRef, manualAbortedRef, models, onOpenModelSettings, promptCompileSeqRef, pushToast, queuedBySessionRef, removeQueuedPrompt, runEpochRef, sessionsRef, setCheckpoints, setCompiledPrompt, setLastRunAborted, setPendingApprovals, setSessions, setStreamingRun, streamingRunRef],
   );
 
   // Active-run queries overlap; a snapshot older than the last applied one, or than a local decision, is stale.

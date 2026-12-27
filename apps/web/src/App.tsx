@@ -136,7 +136,7 @@ export function App() {
   const remoteDesktop = useRemoteDesktopStore();
   const pluginRegistry = useBuiltinPluginRegistry({ connectionMode: store.connectionMode, magpiePlugin, dovetPlugin });
   const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, pluginRegistry.getStageEnabledMap());
-  useDisabledPluginStageReset({
+  const { mountedPluginStages, markStageMounted } = useDisabledPluginStageReset({
     primaryStage,
     setPrimaryStage,
     stageTrail,
@@ -154,9 +154,6 @@ export function App() {
     (window.location.origin === 'null' || window.location.pathname.startsWith('/a/'));
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [settingsWarmed, setSettingsWarmed] = useState<boolean>(isSettingsChunkReady);
-  const [mountedPluginStages, setMountedPluginStages] = useState<Record<string, boolean>>(() =>
-    initialStage.stage !== 'local' ? { [initialStage.stage]: true } : {},
-  );
   const headerLatchRef = useRef(createHysteresisLatch(12, 4, false));
 
   const setLocale = useCallback(
@@ -200,12 +197,6 @@ export function App() {
     switchPrimaryStage('magpie');
     store.setSettingsOpen(false);
   }, [agentHub, magpiePlugin.sheetOpen, magpiePlugin.setSheetOpen, store.setSettingsOpen]);
-
-  useEffect(() => {
-    if (primaryStage !== 'local') {
-      setMountedPluginStages((prev) => (prev[primaryStage] ? prev : { ...prev, [primaryStage]: true }));
-    }
-  }, [primaryStage]);
 
   useEffect(() => {
     writePersistedStageState({
@@ -255,16 +246,14 @@ export function App() {
         stageTrail.current = stageTrail.current.filter(entry => entry.stage !== nextStage);
         stageTrail.current.push({ stage: primaryStage, plugin: store.settingsOpen ? nextStage : undefined });
       }
-      if (nextStage !== 'local') {
-        setMountedPluginStages((prev) => (prev[nextStage] ? prev : { ...prev, [nextStage]: true }));
-      }
+      markStageMounted(nextStage);
       setPrimaryStage(nextStage);
       if (opts?.clearRemote && nextStage === 'local') {
         agentHub.clearRemoteTarget();
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, remoteDesktop.dismissAllOverlays, store, primaryStage],
+    [agentHub, isMobile, markStageMounted, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(

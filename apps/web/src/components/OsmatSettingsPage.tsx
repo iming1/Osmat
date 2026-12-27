@@ -216,6 +216,11 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     return undefined;
   }, [isOpen]);
 
+  const isPluginUsageAccessible = (subViewId: string): boolean => {
+    const slot = resolvedPluginRegistry.resolveUsageSubView(subViewId);
+    return Boolean(slot && slot.entry.manifest.enabled);
+  };
+
   useEffect(() => {
     if (!externalNavTarget || externalNavTarget.seq <= 0 || externalNavTarget.seq <= lastHandledNavSeqRef.current) return;
     lastHandledNavSeqRef.current = externalNavTarget.seq;
@@ -233,7 +238,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       const validUsageSub =
         requestedSub === 'local' ||
         requestedSub === 'workstations' ||
-        (requestedSub ? Boolean(resolvedPluginRegistry.resolveUsageSubView(requestedSub)) : false);
+        (requestedSub ? isPluginUsageAccessible(requestedSub) : false);
       setUsageView(validUsageSub && requestedSub ? requestedSub : 'root');
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
@@ -248,6 +253,16 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [externalNavTarget, isMobile, resolvedPluginRegistry]);
+
+  const activeUsagePluginAccessible =
+    usageView === 'root' || usageView === 'local' || usageView === 'workstations'
+      ? true
+      : isPluginUsageAccessible(usageView);
+  useEffect(() => {
+    if (!activeUsagePluginAccessible) {
+      setUsageView('root');
+    }
+  }, [activeUsagePluginAccessible]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);

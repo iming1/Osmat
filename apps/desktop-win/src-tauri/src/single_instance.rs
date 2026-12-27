@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const SINGLE_INSTANCE_PORT: u16 = 4392;
 pub const DEFAULT_PROBE_BACKOFF_MS: &[u64] = &[150, 200, 250];
 const IPC_IO_TIMEOUT: Duration = Duration::from_millis(500);
+const QUIT_EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn instance_token_path_in(dir: &Path) -> PathBuf {
     dir.join("instance.token")
@@ -220,9 +221,56 @@ where
     None
 }
 
+#[cfg(windows)]
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    let handle = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        Ok(h) => h,
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return true,
+        Err(_) => return false,
+    };
+    let timeout_ms = timeout.as_millis().min((u32::MAX - 1) as u128) as u32;
+    let wait_res = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    wait_res == WAIT_OBJECT_0
+}
+
+#[cfg(not(windows))]
+fn wait_for_process_exit(_pid: u32, _timeout: Duration) -> bool {
+    true
+}
+
+fn send_quit_once_to_port_with_waiter<W>(
+    port: u16,
+    token: &str,
+    timeout: Duration,
+    mut wait_for_exit: W,
+) -> bool
+where
+    W: FnMut(u32, Duration) -> bool,
+{
+    let Some(ack) = send_authenticated_command_to_port(port, "QUIT", token) else {
+        return false;
+    };
+    match ack.host_pid {
+        Some(pid) => wait_for_exit(pid, timeout),
+        None => true,
+    }
+}
+
 pub fn send_quit_once() -> bool {
     read_instance_token().is_some_and(|token| {
-        send_authenticated_command_to_port(SINGLE_INSTANCE_PORT, "QUIT", &token).is_some()
+        send_quit_once_to_port_with_waiter(
+            SINGLE_INSTANCE_PORT,
+            &token,
+            QUIT_EXIT_WAIT_TIMEOUT,
+            wait_for_process_exit,
+        )
     })
 }
 

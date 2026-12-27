@@ -3,6 +3,12 @@
 
 use crate::host_runtime::osmat_local_data_dir;
 use crate::window_lifecycle;
+pub use crate::window_reveal_state::{
+    consume_deferred_restore_maximized_on_user_interaction, is_pending_restore_maximized,
+    mark_pending_restore_maximized_deferred, pending_restore_maximized_state, plan_window_reveal,
+    set_pending_restore_maximized, should_skip_window_event_update, take_pending_restore_maximized,
+    PendingMaximizeState, RevealPlan,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +31,6 @@ const DISPATCH_CLAIMED: u8 = 1;
 const DISPATCH_CANCELLED: u8 = 2;
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
-static PENDING_RESTORE_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static APPLYING_SAVED_PLACEMENT: AtomicBool = AtomicBool::new(false);
 
 struct ApplyingPlacementGuard;
@@ -40,45 +45,6 @@ impl ApplyingPlacementGuard {
 impl Drop for ApplyingPlacementGuard {
     fn drop(&mut self) {
         APPLYING_SAVED_PLACEMENT.store(false, Ordering::SeqCst);
-    }
-}
-
-pub fn set_pending_restore_maximized(maximized: bool) {
-    PENDING_RESTORE_MAXIMIZED.store(maximized, Ordering::SeqCst);
-}
-
-pub fn is_pending_restore_maximized() -> bool {
-    PENDING_RESTORE_MAXIMIZED.load(Ordering::SeqCst)
-}
-
-pub fn take_pending_restore_maximized() -> bool {
-    PENDING_RESTORE_MAXIMIZED.swap(false, Ordering::SeqCst)
-}
-
-/// Skips non-maximized move/resize updates while initial saved bounds are being applied
-/// or while a saved maximized restore is still pending reveal.
-pub fn should_skip_window_event_update(
-    applying_saved_placement: bool,
-    pending_restore_maximized: bool,
-    is_maximized: bool,
-) -> bool {
-    !is_maximized && (applying_saved_placement || pending_restore_maximized)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RevealPlan {
-    pub maximize: bool,
-    pub show: bool,
-    pub uncloak: bool,
-    pub focus: bool,
-}
-
-pub fn plan_window_reveal(should_maximize: bool, activate_focus: bool) -> RevealPlan {
-    RevealPlan {
-        maximize: should_maximize,
-        show: true,
-        uncloak: true,
-        focus: activate_focus,
     }
 }
 
@@ -555,7 +521,7 @@ pub fn apply_saved_window_placement(
 
 /// Records window move/resize events strictly in memory (zero disk I/O on the Win32 UI thread).
 pub fn record_window_event(window: &Window) {
-    record_window_event_override(window, None, None);
+    record_window_event_override(window, None, None, true);
 }
 
 /// Records DPI change events in memory using the event's authoritative scale and inner size.
@@ -565,23 +531,63 @@ pub fn record_window_scale_factor_changed(
     new_inner_size: PhysicalSize<u32>,
 ) {
     let size = (new_inner_size.width > 0 && new_inner_size.height > 0).then_some(new_inner_size);
-    record_window_event_override(window, Some(scale_factor), size);
+    record_window_event_override(window, Some(scale_factor), size, false);
+}
+
+fn handle_tracked_window_event(
+    tracker: &mut PlacementTracker,
+    bounds: MonitorWorkArea,
+    maximized: bool,
+    minimized: bool,
+    applying_saved_placement: bool,
+    allow_consume_deferred: bool,
+) -> Option<WindowPlacement> {
+    if minimized {
+        return None;
+    }
+    let pending_state = pending_restore_maximized_state();
+    let geometry_changed = tracker.current.as_ref().is_none_or(|prev| {
+        prev.x != bounds.x
+            || prev.y != bounds.y
+            || prev.width != bounds.width
+            || prev.height != bounds.height
+    });
+    if allow_consume_deferred
+        && !maximized
+        && !applying_saved_placement
+        && pending_state == PendingMaximizeState::DeferredAfterUnfocusedReveal
+        && geometry_changed
+    {
+        consume_deferred_restore_maximized_on_user_interaction();
+    }
+    if should_skip_window_event_update(
+        applying_saved_placement,
+        is_pending_restore_maximized(),
+        maximized,
+    ) {
+        return None;
+    }
+    tracker.update(bounds, maximized, false)
 }
 
 fn record_window_event_override(
     window: &Window,
     scale_override: Option<f64>,
     size_override: Option<PhysicalSize<u32>>,
+    allow_consume_deferred: bool,
 ) {
     if window.is_minimized().unwrap_or(false) {
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    if should_skip_window_event_update(
-        APPLYING_SAVED_PLACEMENT.load(Ordering::SeqCst),
-        PENDING_RESTORE_MAXIMIZED.load(Ordering::SeqCst),
-        maximized,
-    ) {
+    let applying = APPLYING_SAVED_PLACEMENT.load(Ordering::SeqCst);
+    let pending_state = pending_restore_maximized_state();
+    if !maximized
+        && (applying
+            || pending_state == PendingMaximizeState::HiddenPendingReveal
+            || (!allow_consume_deferred
+                && pending_state == PendingMaximizeState::DeferredAfterUnfocusedReveal))
+    {
         return;
     }
     let Ok(pos) = window.outer_position() else {
@@ -600,7 +606,8 @@ fn record_window_event_override(
     let mut tracker = placement_tracker()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let _ = tracker.update(
+    let _ = handle_tracked_window_event(
+        &mut tracker,
         MonitorWorkArea {
             x: pos.x,
             y: pos.y,
@@ -610,50 +617,59 @@ fn record_window_event_override(
         },
         maximized,
         false,
+        applying,
+        allow_consume_deferred,
     );
+}
+
+fn resolve_placement_for_persist(
+    tracker: &mut PlacementTracker,
+    live_bounds: Option<MonitorWorkArea>,
+    maximized: bool,
+    minimized: bool,
+    applying_saved_placement: bool,
+) -> Option<WindowPlacement> {
+    let skip_update = should_skip_window_event_update(
+        applying_saved_placement,
+        is_pending_restore_maximized(),
+        maximized,
+    );
+    if !minimized && !skip_update {
+        if let Some(bounds) = live_bounds {
+            return tracker
+                .update(bounds, maximized, false)
+                .or_else(|| tracker.current.clone());
+        }
+    }
+    tracker.current.clone()
 }
 
 /// Captures final window placement off the UI thread (during tray release or quit) and persists atomically.
 pub fn capture_and_persist_window_placement(win: &WebviewWindow) {
     let minimized = win.is_minimized().unwrap_or(false);
     let maximized = win.is_maximized().unwrap_or(false);
-    let skip_update = should_skip_window_event_update(
-        APPLYING_SAVED_PLACEMENT.load(Ordering::SeqCst),
-        PENDING_RESTORE_MAXIMIZED.load(Ordering::SeqCst),
-        maximized,
-    );
-    let to_persist = if !minimized && !skip_update {
-        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
-            let scale = win.scale_factor().unwrap_or(1.0);
-            let mut tracker = placement_tracker()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            tracker
-                .update(
-                    MonitorWorkArea {
-                        x: pos.x,
-                        y: pos.y,
-                        width: size.width,
-                        height: size.height,
-                        scale_factor: scale,
-                    },
-                    maximized,
-                    false,
-                )
-                .or_else(|| tracker.current.clone())
-        } else {
-            placement_tracker()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .current
-                .clone()
+    let applying = APPLYING_SAVED_PLACEMENT.load(Ordering::SeqCst);
+    let skip_update =
+        should_skip_window_event_update(applying, is_pending_restore_maximized(), maximized);
+    let live_bounds = if !minimized && !skip_update {
+        match (win.outer_position(), win.inner_size()) {
+            (Ok(pos), Ok(size)) => Some(MonitorWorkArea {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+                scale_factor: win.scale_factor().unwrap_or(1.0),
+            }),
+            _ => None,
         }
     } else {
-        placement_tracker()
+        None
+    };
+    let to_persist = {
+        let mut tracker = placement_tracker()
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .clone()
+            .unwrap_or_else(|e| e.into_inner());
+        resolve_placement_for_persist(&mut tracker, live_bounds, maximized, minimized, applying)
     };
     if let Some(placement) = to_persist {
         let _ = save_window_placement_atomic(&window_state_path(), &placement);
@@ -775,3 +791,7 @@ pub fn request_pre_release_flush(win: &WebviewWindow, timeout: Duration) -> bool
 #[cfg(test)]
 #[path = "window_state_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "window_state_reveal_tests.rs"]
+mod reveal_tests;

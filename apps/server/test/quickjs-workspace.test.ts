@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CodemodeExecutionResult, HarnessDecision, SessionTreeEntry } from '@osmat/protocol';
 import {
+  MAX_CHECKPOINT_CACHE_CHARS,
   dispatchWorkspaceOrCodemodeTool,
   verifyClaimReceipt,
 } from '@osmat/harness';
+import { createOsmatServer } from '../src/index.js';
 import { executeQuickJsWasiCodemode } from '../src/quickjs-runner.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
 
@@ -308,5 +310,175 @@ describe('QuickJS workspace calls', () => {
       text: 'TypeError: Tool read_file arguments must be a plain object',
     });
     expect(readSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns codemode checkpoints with persisted IDs, ENOENT existedBefore=false, and without onCheckpointCreated', async () => {
+    let seq = 0;
+    const withHook = await executeQuickJsWasiCodemode(`
+      await tools.write_file({ path: 'created.txt', content: 'hello\\n' });
+      await tools.read_file({ path: 'a.txt' });
+      await tools.edit_file({ path: 'a.txt', oldText: 'before', newText: 'updated' });
+      return 'done';
+    `, {
+      workspace,
+      productionOnly: true,
+      sessionId: 'sess-cm',
+      hostHandlers: {
+        onCheckpointCreated: (cp) => {
+          seq += 1;
+          cp.checkpointId = `persisted-cp-${seq}`;
+        },
+      },
+    });
+    expect(withHook.ok).toBe(true);
+    expect(withHook.checkpoints).toHaveLength(2);
+    expect(withHook.checkpoints?.[0]).toMatchObject({
+      checkpointId: 'persisted-cp-1',
+      filePath: 'created.txt',
+      existedBefore: false,
+      beforeContent: '',
+      afterContent: 'hello\n',
+    });
+    expect(withHook.checkpoints?.[1]).toMatchObject({
+      checkpointId: 'persisted-cp-2',
+      filePath: 'a.txt',
+      existedBefore: true,
+      beforeContent: 'before\n',
+      afterContent: 'updated\n',
+    });
+
+    const withoutHook = await executeQuickJsWasiCodemode(`
+      await tools.read_file({ path: 'a.txt' });
+      await tools.edit_file({ path: 'a.txt', oldText: 'updated', newText: 'final' });
+      return 'ok';
+    `, { workspace, productionOnly: true, sessionId: 'sess-no-hook' });
+    expect(withoutHook.ok).toBe(true);
+    expect(withoutHook.checkpoints).toHaveLength(1);
+    expect(withoutHook.checkpoints?.[0]).toMatchObject({
+      sessionId: 'sess-no-hook',
+      filePath: 'a.txt',
+      existedBefore: true,
+      beforeContent: 'updated\n',
+      afterContent: 'final\n',
+    });
+  });
+
+  it('skips codemode checkpoints when pre-read is truncated or post-edit exceeds 8 MiB', async () => {
+    const checkpoint = vi.fn();
+    const originalRead = workspace.readFile.bind(workspace);
+    let checkpointReadCount = 0;
+    workspace.readFile = async (params) => {
+      const res = await originalRead(params);
+      if (params.forCheckpoint && params.path === 'a.txt') {
+        checkpointReadCount += 1;
+        // 1st forCheckpoint call: write_file pre-read is truncated (> 8 MiB)
+        if (checkpointReadCount === 1) return { ...res, truncated: true };
+        // 3rd forCheckpoint call: edit_file post-read exceeds MAX_CHECKPOINT_CACHE_CHARS even with truncated=false
+        if (checkpointReadCount === 3) return { ...res, truncated: false, content: 'x'.repeat(MAX_CHECKPOINT_CACHE_CHARS + 1) };
+      }
+      return res;
+    };
+
+    const run = await executeQuickJsWasiCodemode(`
+      await tools.read_file({ path: 'a.txt' });
+      await tools.write_file({ path: 'a.txt', content: 'small-after\\n' });
+      await tools.edit_file({ path: 'a.txt', oldText: 'small-after', newText: 'edited' });
+      return 'ok';
+    `, { workspace, productionOnly: true, hostHandlers: { onCheckpointCreated: checkpoint } });
+
+    expect(run.ok).toBe(true);
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(run.checkpoints).toBeUndefined();
+    expect(await readFile(file, 'utf8')).toBe('edited\n');
+  });
+
+  it('guards codemode write_file against non-ENOENT pre-read errors to prevent existedBefore=false rollback deletion', async () => {
+    const checkpoint = vi.fn();
+    const originalRead = workspace.readFile.bind(workspace);
+    workspace.readFile = async (params) => {
+      if (params.forCheckpoint && params.path === 'a.txt') {
+        return {
+          ok: false, path: 'a.txt', content: '', startLine: 1, endLine: 0, totalLines: 0,
+          lineEnding: 'LF', truncated: false, error: 'EACCES: permission denied',
+        };
+      }
+      return originalRead(params);
+    };
+
+    // Without a readToken, non-ENOENT pre-read must be treated as existing file and blocked by read-before-write-lock
+    const blocked = await executeQuickJsWasiCodemode(
+      "return await tools.write_file({ path: 'a.txt', content: 'blocked' });",
+      { workspace, productionOnly: true, hostHandlers: { onCheckpointCreated: checkpoint } },
+    );
+    expect(blocked.ok).toBe(true);
+    expect(JSON.parse(blocked.finalOutput)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('read-before-write-lock'),
+    });
+    expect(blocked.checkpoints).toBeUndefined();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(await readFile(file, 'utf8')).toBe('before\n');
+
+    // With a valid readToken, write succeeds but skips checkpointing instead of recording existedBefore=false
+    const allowed = await executeQuickJsWasiCodemode(`
+      await tools.read_file({ path: 'a.txt' });
+      return await tools.write_file({ path: 'a.txt', content: 'after-non-enoent\\n' });
+    `, { workspace, productionOnly: true, hostHandlers: { onCheckpointCreated: checkpoint } });
+    expect(allowed.ok).toBe(true);
+    expect(JSON.parse(allowed.finalOutput)).toMatchObject({ ok: true });
+    expect(allowed.checkpoints).toBeUndefined();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(await readFile(file, 'utf8')).toBe('after-non-enoent\n');
+  });
+
+  it('omits checkpoints and file snapshots from both top-level and result in POST /v1/codemode/run-custom HTTP responses', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-cm-http-data-'));
+    const demoFile = join(workspace.rootDir, 'demo.txt');
+    const beforeMarker = 'BEFORE_SNAPSHOT_MARKER_9911';
+    const afterMarker = 'AFTER_SNAPSHOT_MARKER_2233';
+    await writeFile(demoFile, `${'x'.repeat(120)}\n${beforeMarker}\n`);
+
+    const hub = createOsmatServer({
+      port: 0,
+      workspaceDir: workspace.rootDir,
+      dataDir,
+      autoStartRunner: false,
+      skipAdbProbe: true,
+    });
+    try {
+      const started = await hub.start(0, '127.0.0.1');
+      const res = await fetch(`${started.url}/v1/codemode/run-custom`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: [
+            "await tools.workspace_read_file({ path: 'demo.txt' });",
+            `await tools.workspace_write_file({ path: 'demo.txt', content: '${afterMarker}\\n' });`,
+            'return 0;',
+          ].join('\n'),
+        }),
+      });
+      expect(res.status).toBe(200);
+      const rawText = await res.text();
+      const body = JSON.parse(rawText) as {
+        ok: boolean;
+        finalOutput: string;
+        checkpoints?: unknown;
+        result?: { checkpoints?: unknown };
+      };
+      expect(body.ok).toBe(true);
+      expect(body.finalOutput).toBe('0');
+      expect(body.checkpoints).toBeUndefined();
+      expect('checkpoints' in body).toBe(false);
+      expect(body.result?.checkpoints).toBeUndefined();
+      expect('checkpoints' in (body.result ?? {})).toBe(false);
+      expect(rawText).not.toContain(beforeMarker);
+      expect(rawText).not.toContain('beforeContent');
+      expect(rawText).not.toContain('diffPatch');
+      expect(await readFile(demoFile, 'utf8')).toBe(`${afterMarker}\n`);
+    } finally {
+      await hub.shutdown();
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 });
