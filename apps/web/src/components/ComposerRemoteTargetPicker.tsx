@@ -19,6 +19,7 @@ import {
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
+import { handleRovingSelectionKeyDown, resolveRovingTabIndex } from '../utils/useAccessibleOverlay';
 import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { AgentHubBrandIcon } from './AgentHubBrandIcon';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
@@ -237,6 +238,13 @@ export function ComposerRemoteTargetPicker({
     }
   };
 
+  const runnerRovingStates = allRunners.map((runner) => ({ active: runner.id === activeRunner.id }));
+  const agentRovingStates = agentChoices.map((choice) => ({
+    active: effectiveAgent === choice.id,
+    disabled: !activeRunner.online || !choice.launchable,
+  }));
+  const enabledAgentChoices = agentChoices.filter((choice) => activeRunner.online && choice.launchable);
+
   return (
     <div className="composer-remote-picker">
       {/* 1. Multi-Device Selector Strip (all online & offline runners) */}
@@ -246,14 +254,28 @@ export function ComposerRemoteTargetPicker({
           {agentHub.onlineRunners.length}/{allRunners.length} {isEn ? 'online' : '在线'}
         </span>
       </div>
-      <div className="composer-remote-chips" role="radiogroup" aria-label={isEn ? 'Workstations' : '工作站设备'}>
-        {allRunners.map((runner) => {
+      <div
+        className="composer-remote-chips"
+        role="radiogroup"
+        aria-label={isEn ? 'Workstations' : '工作站设备'}
+        onKeyDown={(event) => {
+          handleRovingSelectionKeyDown(event, {
+            mode: 'radiogroup',
+            onSelect: (_el, idx) => {
+              const next = allRunners[idx];
+              if (next) handleSelectDevice(next);
+            },
+          });
+        }}
+      >
+        {allRunners.map((runner, idx) => {
           const active = runner.id === activeRunner.id;
           return (
             <button
               key={runner.id}
               type="button"
               role="radio"
+              tabIndex={resolveRovingTabIndex(runnerRovingStates, idx)}
               aria-checked={active}
               className={`composer-remote-chip${!runner.online ? ' is-offline' : ''}`}
               onClick={() => handleSelectDevice(runner)}
@@ -274,14 +296,29 @@ export function ComposerRemoteTargetPicker({
         <span>Agent</span>
         <span className="composer-remote-active-agent-hint">{effectiveAgentChoice?.label}</span>
       </div>
-      <div className="composer-remote-agent-bar" role="radiogroup" aria-label={isEn ? 'Remote agent' : '远端启动引擎'}>
-        {agentChoices.map((choice) => {
+      <div
+        className="composer-remote-agent-bar"
+        role="radiogroup"
+        aria-label={isEn ? 'Remote agent' : '远端启动引擎'}
+        onKeyDown={(event) => {
+          handleRovingSelectionKeyDown(event, {
+            mode: 'radiogroup',
+            disabled: !activeRunner.online,
+            onSelect: (_el, idx) => {
+              const next = enabledAgentChoices[idx];
+              if (next) handleSelectAgent(next);
+            },
+          });
+        }}
+      >
+        {agentChoices.map((choice, idx) => {
           const active = effectiveAgent === choice.id;
           return (
             <button
               key={choice.id}
               type="button"
               role="radio"
+              tabIndex={resolveRovingTabIndex(agentRovingStates, idx)}
               aria-checked={active}
               className="composer-remote-agent-pill"
               disabled={!activeRunner.online || !choice.launchable}
@@ -480,11 +517,42 @@ export function ComposerRemoteAgentPopover({
   const localRunner = devices.find(runner => runner.id === verifiedLocalRunnerId);
   const localLabel = localRunner ? runnerLabelById.get(localRunner.id) : formatLocalDeviceLabel(undefined, isEn);
 
+  const rovingOptionStates: Array<{ key: string; active: boolean; disabled: boolean }> = [];
+  if (hasLocalOptions) {
+    for (const agent of localAgents) {
+      rovingOptionStates.push({
+        key: `local:${agent.id}`,
+        active: currentRunnerId === undefined && currentAgentId === agent.id,
+        disabled: !agent.available,
+      });
+    }
+  }
+  for (const { runner, choices, offline } of populatedRunners) {
+    for (const choice of choices) {
+      rovingOptionStates.push({
+        key: `${runner.id}:${choice.id}`,
+        active: runner.id === currentRunnerId && currentAgentId === choice.id,
+        disabled: Boolean(offline ?? unavailableReason(choice, isEn)),
+      });
+    }
+  }
+  const rovingIndexByKey = new Map(rovingOptionStates.map((item, idx) => [item.key, idx]));
+
   const option = (id: string, label: string, reason: string | undefined, select: () => void, runnerId?: string) => {
     const selected = runnerId === currentRunnerId && currentAgentId === id;
+    const optIdx = rovingIndexByKey.get(`${runnerId ?? 'local'}:${id}`) ?? -1;
     return (
-      <button key={id} id={`${listboxId}-opt-${runnerId ?? 'local'}-${id}`} type="button" role="option" aria-selected={selected} disabled={!!reason}
-        className="composer-tier-option" onClick={select}>
+      <button
+        key={id}
+        id={`${listboxId}-opt-${runnerId ?? 'local'}-${id}`}
+        type="button"
+        role="option"
+        tabIndex={resolveRovingTabIndex(rovingOptionStates, optIdx)}
+        aria-selected={selected}
+        disabled={!!reason}
+        className="composer-tier-option"
+        onClick={select}
+      >
         <span className="composer-tier-option-main is-model-row">
           <AgentHubBrandIcon agent={id} size={16} />
           <span className="composer-agent-copy"><strong>{label}</strong>{reason ? <small>{reason}</small> : null}</span>
@@ -505,7 +573,14 @@ export function ComposerRemoteAgentPopover({
       aria-label={isEn ? 'Choose agent' : '选择 Agent'}
     >
       {hasAnyOptions ? (
-        <div className="composer-tier-list" role="listbox" aria-label={isEn ? 'Choose agent' : '选择 Agent'}>
+        <div
+          className="composer-tier-list"
+          role="listbox"
+          aria-label={isEn ? 'Choose agent' : '选择 Agent'}
+          onKeyDown={(event) => {
+            handleRovingSelectionKeyDown(event, { mode: 'listbox' });
+          }}
+        >
           {hasLocalOptions ? (
             <div role="group" aria-labelledby={`${listboxId}-grp-local`}>
               <div id={`${listboxId}-grp-local`} className="composer-tier-section-label" role="presentation">{localLabel}</div>

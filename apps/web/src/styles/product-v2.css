@@ -273,6 +273,9 @@ dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(-
 .welcome-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 28px; }
 
 /* Timeline: Find Bar, Tool Group Pill, Bounded Output, Message Action Row & Todo Card */
+.remote-scroll-area:has(.timeline-find-bar) {
+  scroll-padding-top: 4rem;
+}
 .timeline-find-bar-slot {
   position: sticky; top: 0; z-index: 18; width: 100%; max-width: var(--chat-width); margin: 0 auto;
   height: 0; overflow: visible; flex: none;

@@ -3,6 +3,7 @@
  * - `useComboboxAria`: deterministic listbox/option IDs and combobox ARIA attributes.
  * - `isImeComposingEvent`: guards CJK IME composition events (`isComposing`, `Process`, `keyCode === 229`).
  * - `handleRovingTabKeyDown`: horizontal `role="tablist"` keyboard navigation (`ArrowLeft`/`ArrowRight`/`Home`/`End`).
+ * - `resolveRovingTabIndex` & `handleRovingSelectionKeyDown`: roving `tabIndex` and keyboard navigation for `radiogroup` and `listbox` widgets.
  * - `useMenuPopoverKeyboard`: `role="menu"` focus entry, arrow/Home/End navigation, and `Escape`/`Tab` focus restoration.
  * Author: Tanner
  */
@@ -120,6 +121,100 @@ export function handleRovingTabKeyDown<T extends string>(
     : target?.closest?.('[role="tablist"]') ?? target;
   const tabs = tablist?.querySelectorAll?.<HTMLElement>('[role="tab"]:not([disabled])');
   tabs?.[nextIdx]?.focus?.({ preventScroll: true });
+  return true;
+}
+
+export interface RovingOptionState {
+  readonly active?: boolean;
+  readonly disabled?: boolean;
+}
+
+export function resolveRovingTabIndex(
+  items: readonly RovingOptionState[],
+  index: number,
+): 0 | -1 {
+  const item = items[index];
+  if (!item || item.disabled) return -1;
+  const activeEnabledIdx = items.findIndex((entry) => !entry.disabled && Boolean(entry.active));
+  if (activeEnabledIdx >= 0) return index === activeEnabledIdx ? 0 : -1;
+  const firstEnabledIdx = items.findIndex((entry) => !entry.disabled);
+  return index === firstEnabledIdx ? 0 : -1;
+}
+
+export type RovingSelectionMode = 'radiogroup' | 'listbox';
+
+export interface RovingSelectionKeyEventLike extends ImeKeyEventLike {
+  key: string;
+  defaultPrevented?: boolean;
+  preventDefault: () => void;
+  currentTarget: EventTarget | null;
+  target?: EventTarget | null;
+}
+
+export interface RovingSelectionOptions {
+  mode: RovingSelectionMode;
+  disabled?: boolean;
+  onSelect?: (element: HTMLElement, enabledIndex: number) => void;
+}
+
+export function handleRovingSelectionKeyDown(
+  event: RovingSelectionKeyEventLike,
+  options: RovingSelectionOptions,
+): boolean {
+  if (options.disabled || event.defaultPrevented || isImeComposingEvent(event)) return false;
+  const { key } = event;
+  if (
+    key !== 'ArrowRight' &&
+    key !== 'ArrowDown' &&
+    key !== 'ArrowLeft' &&
+    key !== 'ArrowUp' &&
+    key !== 'Home' &&
+    key !== 'End'
+  ) {
+    return false;
+  }
+
+  const itemRole = options.mode === 'radiogroup' ? 'radio' : 'option';
+  const target = event.currentTarget as HTMLElement | null;
+  const container = target?.getAttribute?.('role') === options.mode
+    ? target
+    : target?.closest?.(`[role="${options.mode}"]`) ?? target;
+  const rawItems = container?.querySelectorAll?.<HTMLElement>(`[role="${itemRole}"]:not([disabled])`);
+  const items = rawItems
+    ? Array.from(rawItems).filter((el) => !(el as HTMLButtonElement).disabled && el.getAttribute?.('aria-disabled') !== 'true')
+    : [];
+  if (items.length === 0) return false;
+
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const eventTarget = event.target as HTMLElement | null;
+  const matchedTarget = eventTarget
+    ? (items.includes(eventTarget) ? eventTarget : eventTarget.closest?.(`[role="${itemRole}"]`) ?? null)
+    : null;
+  let currentIdx = matchedTarget ? items.indexOf(matchedTarget as HTMLElement) : -1;
+  if (currentIdx < 0 && active) {
+    currentIdx = items.indexOf(active as HTMLElement);
+  }
+  if (currentIdx < 0) {
+    const stateAttr = options.mode === 'radiogroup' ? 'aria-checked' : 'aria-selected';
+    currentIdx = items.findIndex((el) => el.getAttribute?.(stateAttr) === 'true');
+  }
+
+  let nextIdx = 0;
+  if (key === 'ArrowRight' || key === 'ArrowDown') {
+    nextIdx = currentIdx >= 0 ? (currentIdx + 1) % items.length : 0;
+  } else if (key === 'ArrowLeft' || key === 'ArrowUp') {
+    nextIdx = currentIdx >= 0 ? (currentIdx - 1 + items.length) % items.length : items.length - 1;
+  } else if (key === 'End') {
+    nextIdx = items.length - 1;
+  }
+
+  event.preventDefault();
+  const nextEl = items[nextIdx]!;
+  nextEl.focus?.();
+  if (options.mode === 'radiogroup' && (nextIdx !== currentIdx || nextEl.getAttribute?.('aria-checked') !== 'true')) {
+    if (options.onSelect) options.onSelect(nextEl, nextIdx);
+    else nextEl.click?.();
+  }
   return true;
 }
 
