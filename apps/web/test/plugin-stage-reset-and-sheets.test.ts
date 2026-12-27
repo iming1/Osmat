@@ -249,11 +249,13 @@ describe('Disabled plugin stage fallback, reset, and OsmatRemoteHeader guards', 
     expect(title).toBe('本地会话 A | Osmat');
   });
 
-  it('preserves persisted stage before configLoaded, then resets stage and prunes stageTrail when disabled', () => {
+  it('preserves persisted stage before configLoaded, then resets stage, mount latches, and stageTrail when disabled', () => {
     const h = createHarness();
     harnessBox.current = h;
     let stage: PrimaryStageId = 'magpie';
     const setPrimaryStage = vi.fn((next: PrimaryStageId) => { stage = next; });
+    const onResetMagpieMount = vi.fn();
+    const onResetDovetMount = vi.fn();
     const stageTrail = { current: [{ stage: 'local' }, { stage: 'magpie' }, { stage: 'dovet' }] as StageTrailEntry[] };
 
     const renderReset = (magpieEnabled: boolean, magpieConfigLoaded: boolean, dovetEnabled: boolean, dovetConfigLoaded: boolean) => {
@@ -266,28 +268,37 @@ describe('Disabled plugin stage fallback, reset, and OsmatRemoteHeader guards', 
         stageTrail,
         magpiePlugin: { config: { enabled: magpieEnabled }, configLoaded: magpieConfigLoaded },
         dovetPlugin: { config: { enabled: dovetEnabled }, configLoaded: dovetConfigLoaded },
+        onResetMagpieMount,
+        onResetDovetMount,
       });
       flushEffects(h);
     };
 
-    // Cold start before initial config loads: default enabled=false must NOT wipe persisted 'magpie' stage
+    // Cold start before initial config loads: default enabled=false must NOT wipe persisted 'magpie' stage or mount latches
     renderReset(false, false, false, false);
     expect(stage).toBe('magpie');
     expect(setPrimaryStage).not.toHaveBeenCalled();
+    expect(onResetMagpieMount).not.toHaveBeenCalled();
+    expect(onResetDovetMount).not.toHaveBeenCalled();
 
     // Config loads with magpie enabled -> stays on 'magpie'
     renderReset(true, true, true, true);
     expect(stage).toBe('magpie');
+    expect(onResetMagpieMount).not.toHaveBeenCalled();
+    expect(onResetDovetMount).not.toHaveBeenCalled();
 
-    // Disabling magpie transitions true -> false -> resets primaryStage to 'local' and prunes 'magpie' from trail
+    // Disabling magpie transitions true -> false -> resets primaryStage to 'local', resets Magpie mount latch, and prunes 'magpie' from trail
     renderReset(false, true, true, true);
     expect(stage).toBe('local');
+    expect(onResetMagpieMount).toHaveBeenCalledTimes(1);
+    expect(onResetDovetMount).not.toHaveBeenCalled();
     expect(stageTrail.current).toEqual([{ stage: 'local' }, { stage: 'dovet' }]);
 
-    // Confirming dovet disabled after initial load prunes 'dovet' and resets active dovet stage
+    // Confirming dovet disabled after initial load prunes 'dovet', resets Dovet mount latch, and resets active dovet stage
     stage = 'dovet';
     renderReset(false, true, false, true);
     expect(stage).toBe('local');
+    expect(onResetDovetMount).toHaveBeenCalledTimes(1);
     expect(stageTrail.current).toEqual([{ stage: 'local' }]);
     expect(pruneDisabledPluginStageTrail([{ stage: 'local' }, { stage: 'magpie' }], { magpieConfirmedDisabled: true, dovetConfirmedDisabled: false }))
       .toEqual([{ stage: 'local' }]);

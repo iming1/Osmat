@@ -29,6 +29,7 @@
 
 ### 修复
 
+- 修复运行时停用 Magpie/Dovet 插件后的子视图与挂载锁残留，并加固 Magpie 窄屏换行与 `Escape` 返回体验：在 `SettingsPluginsPanel`（`SettingsPluginsAndSystemPanels.tsx`）停用或移除 Magpie 时自动退出 `magpie-telemetry` 子视图，在 `OsmatSettingsPage.tsx` 停用或不可用时退出 `usageView === "magpie"` 并门控外部导航（同时在 `SettingsUsagePanel.tsx` 未启用时点击 Magpie 行直达配置页）；在 `useDisabledPluginStageReset`（`pluginStageGuard.ts`）与 `App.tsx` 确认停用时重置 `magpieStageMounted` 与 `dovetStageMounted` 挂载锁，避免后续重新启用时后台静默重挂；在 `magpie-plugin.css` 为 `.mp-telemetry-host` 与 `.mp-row-between` 补充 `flex-wrap: wrap`、`min-width: 0` 与等宽文本安全折行（零新增 `!important`）；在 `MagpieStage.tsx` 仅可见时监听 `Escape` 返回对话，守卫 `defaultPrevented`、IME 组合态、可编辑控件焦点与 `hasActiveOverlayBack()`，并补充行为回归单测。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
 - 修复上下文环（`ComposerContextRing`）在缺少 `compiledPrompt` 时（如 `platform-gateway` 模式或页面刷新完成前）压缩后漏计工具定义 token 的问题：无有效 `compiledPrompt.toolSchemaTokens` 时复用压缩记录中的 `toolSchemaTokens` 计入"系统与工具定义"分段，同时保留旧版压缩记录与显式 `0` 语义。
