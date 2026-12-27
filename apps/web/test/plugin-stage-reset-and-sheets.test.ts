@@ -603,4 +603,99 @@ describe('DovetPluginSheet noValidate, dirtyRef reload guard, probe abort, and A
     expect(result.ok).toBe(false);
     expect(result.error).toBe('ABORTED');
   });
+
+  it('sends empty serverUrl and autoDiscoverLocalConfig draft overrides when probing from DovetPluginSheet', async () => {
+    const h = createHarness();
+    harnessBox.current = h;
+    const seenDrafts: Array<Record<string, unknown> | undefined> = [];
+    const probeConnection = vi.fn(async (draft?: Record<string, unknown>) => {
+      seenDrafts.push(draft);
+      return { ok: true, serverUrl: 'https://clip-local.example.com', latencyMs: 8, protocolVersion: 2, roomsCount: 1 };
+    });
+
+    const renderSheet = (props: DovetPluginSheetProps) => {
+      h.stateIdx = 0;
+      h.refIdx = 0;
+      h.effectIdx = 0;
+      const t = DovetPluginSheet(props);
+      flushEffects(h);
+      return t;
+    };
+
+    const props: DovetPluginSheetProps = {
+      open: true,
+      inline: true,
+      onClose: () => {},
+      dovetPlugin: makeDovetStore({
+        config: makeDovetConfig({ serverUrl: 'https://saved.example.com', autoDiscoverLocalConfig: true }),
+        probeConnection,
+      }),
+      onToast: () => {},
+      onOpenDovetStage: () => {},
+    };
+
+    let tree = renderSheet(props);
+    // Clear Relay Server URL and toggle Auto-reuse Local Dovet Config off
+    const urlInput = findElements(tree, (el) => el.type === 'input' && el.props.type === 'url')[0]!;
+    (urlInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '   ' } });
+    const switches = findElements(tree, (el) => typeof el.props.onChange === 'function' && 'checked' in el.props);
+    (switches[2]!.props.onChange as (next: boolean) => void)(false);
+
+    tree = renderSheet(props);
+    const probeBtn = findElements(tree, (el) => el.type === 'button' && el.props.className === 'btn btn-subtle')[0]!;
+    await (probeBtn.props.onClick as () => Promise<void>)();
+
+    expect(seenDrafts).toHaveLength(1);
+    expect(seenDrafts[0]).toEqual({
+      serverUrl: '',
+      autoDiscoverLocalConfig: false,
+    });
+  });
+
+  it('shows generic reuse-primary guidance in MagpiePluginSheet when custom endpoint is active', () => {
+    const customHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en', setLocale: () => {} },
+        createElement(MagpiePluginSheet, {
+          open: true,
+          inline: true,
+          onClose: () => {},
+          magpiePlugin: makeMagpieStore({
+            config: makeMagpieConfig({
+              reusePrimaryEndpoint: false,
+              baseUrl: 'https://custom-magpie.example.com',
+              effectiveBaseUrl: 'https://custom-magpie.example.com',
+            }),
+          }),
+          onToast: () => {},
+          onOpenTelemetry: () => {},
+        }),
+      ),
+    );
+    expect(customHtml).toContain('Reuse automatically when your primary Osmat model endpoint already points to Magpie');
+    expect(customHtml).not.toContain('Active: https://custom-magpie.example.com');
+
+    const primaryHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en', setLocale: () => {} },
+        createElement(MagpiePluginSheet, {
+          open: true,
+          inline: true,
+          onClose: () => {},
+          magpiePlugin: makeMagpieStore({
+            config: makeMagpieConfig({
+              reusePrimaryEndpoint: true,
+              baseUrl: '',
+              effectiveBaseUrl: 'https://primary-magpie.example.com',
+            }),
+          }),
+          onToast: () => {},
+          onOpenTelemetry: () => {},
+        }),
+      ),
+    );
+    expect(primaryHtml).toContain('Active: https://primary-magpie.example.com');
+  });
 });

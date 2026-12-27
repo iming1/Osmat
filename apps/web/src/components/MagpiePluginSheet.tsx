@@ -133,7 +133,7 @@ export function MagpiePluginSheet({
           icon={<IconShieldKey size={15} />}
           title={m.mpReusePrimaryTitle}
           detail={
-            config.effectiveBaseUrl
+            config.reusePrimaryEndpoint && config.effectiveBaseUrl
               ? m.mpReusePrimaryEffective(config.effectiveBaseUrl)
               : m.mpReusePrimaryDetail
           }

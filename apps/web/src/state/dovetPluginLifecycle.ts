@@ -10,7 +10,7 @@ import type {
   DovetPullWorkspaceResult,
   PublicDovetPluginConfig,
 } from '@osmat/protocol';
-import type { DovetRequestOptions } from '../lib/dovetPluginClient';
+import type { DovetProbeDraft, DovetRequestOptions } from '../lib/dovetPluginClient';
 import type { RoomPage } from './dovetRoomPageModel';
 
 export const BUILTIN_CHANNELS_FALLBACK: readonly DovetChannelRecord[] = [
@@ -51,7 +51,7 @@ export interface DovetPluginStore {
   reloadConfig: () => Promise<void>;
   saveConfig: (patch: DovetPluginConfigPatch) => Promise<boolean>;
   probeConnection: (
-    draft?: { serverUrl?: string; authCode?: string; clearAuthCode?: boolean },
+    draft?: DovetProbeDraft,
     options?: DovetRequestOptions,
   ) => Promise<DovetProbeResult>;
   refreshRoom: (room?: string, opts?: { silent?: boolean }) => Promise<void>;

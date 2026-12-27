@@ -208,3 +208,61 @@ export function resolveNotificationChannelStatus(
     fcmActive: masterEnabled && fcmConfigured,
   };
 }
+
+export type NotificationEnableOutcome =
+  | { action: 'enable'; toast?: string }
+  | { action: 'pending' }
+  | { action: 'blocked'; toast: string };
+
+export function resolveNotificationEnableOutcome(opts: {
+  res: 'granted' | 'pending' | 'blocked' | 'unsupported';
+  fresh: 'granted' | 'prompt' | 'blocked' | 'unsupported';
+  showMobileOnly: boolean;
+  isAndroidBridge: boolean;
+  isEn: boolean;
+  kind: 'master' | 'sub';
+}): NotificationEnableOutcome {
+  const { res, fresh, showMobileOnly, isAndroidBridge, isEn, kind } = opts;
+  if (res === 'granted' || fresh === 'granted') {
+    return {
+      action: 'enable',
+      ...(kind === 'master' ? { toast: isEn ? 'Notifications enabled' : '已开启通知' } : {}),
+    };
+  }
+  if (res === 'pending') {
+    return { action: 'pending' };
+  }
+  if (isAndroidBridge) {
+    return {
+      action: 'blocked',
+      toast: showMobileOnly
+        ? (isEn ? 'Notifications are blocked — allow Osmat in system settings' : '系统通知权限已关闭，请前往手机应用设置开启')
+        : (isEn ? 'Allow system notification permission first' : '开启提醒前需要先授予系统通知权限'),
+    };
+  }
+  if (res === 'blocked') {
+    return {
+      action: 'enable',
+      toast: isEn
+        ? 'Browser notifications are blocked; in-app banners and remote push are active'
+        : '浏览器站点通知已禁用，应用内横幅与远程推送已开启',
+    };
+  }
+  return {
+    action: 'enable',
+    toast: isEn
+      ? 'Browser notifications are unavailable here; in-app banners and remote push are active'
+      : '当前环境不支持浏览器弹窗，应用内横幅与远程推送已开启',
+  };
+}
+
+export function resolveMasterNotificationChecked(opts: {
+  masterEnabled: boolean;
+  inTauriDesktop: boolean;
+  effectivePermState: 'granted' | 'prompt' | 'blocked' | 'unsupported';
+  isAndroidBridge: boolean;
+}): boolean {
+  if (!opts.masterEnabled) return false;
+  if (opts.inTauriDesktop || opts.effectivePermState === 'granted') return true;
+  return !opts.isAndroidBridge && (opts.effectivePermState === 'unsupported' || opts.effectivePermState === 'blocked');
+}

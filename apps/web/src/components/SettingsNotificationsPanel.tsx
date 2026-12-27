@@ -10,7 +10,9 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n/messages';
 import {
   prepareTestPushNotification,
+  resolveMasterNotificationChecked,
   resolveNotificationChannelStatus,
+  resolveNotificationEnableOutcome,
   resolveNtfyInvalidUrlToast,
   resolveNtfySaveToast,
   resolveTestPushToast,
@@ -203,34 +205,29 @@ export function SettingsNotificationsPanel({
     const res = await requestNotificationPermissionAction();
     const fresh = readNotificationPermissionState();
     setPermState(fresh);
-    if (res === 'granted' || fresh === 'granted') {
-      pendingEnableFieldRef.current = null;
+    const outcome = resolveNotificationEnableOutcome({
+      res,
+      fresh,
+      showMobileOnly,
+      isAndroidBridge,
+      isEn,
+      kind: 'master',
+    });
+    if (outcome.action === 'pending') {
+      pendingEnableFieldRef.current = 'master';
+      return;
+    }
+    pendingEnableFieldRef.current = null;
+    if (outcome.action === 'enable') {
       updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, enabled: true } }));
       syncNativeAlertsEnabled(true);
       if (store.connectionMode === 'server-hub') {
         void store.updateSettings({ notificationsEnabled: true });
       }
-      store.pushToast(isEn ? 'Notifications enabled' : '已开启通知');
+      if (outcome.toast) store.pushToast(outcome.toast);
       return;
     }
-    if (res === 'pending') {
-      pendingEnableFieldRef.current = 'master';
-      return;
-    }
-    pendingEnableFieldRef.current = null;
-    if (res === 'blocked') {
-      store.pushToast(
-        showMobileOnly
-          ? (isEn ? 'Notifications are blocked — allow Osmat in system settings' : '系统通知权限已关闭，请前往手机应用设置开启')
-          : (isEn ? 'Browser notifications are blocked — allow this site in your browser address bar' : '浏览器站点通知已禁用，可在地址栏权限设置中开启'),
-      );
-      return;
-    }
-    store.pushToast(
-      isEn
-        ? 'Browser notifications are unavailable here; in-app banners and ntfy push remain active'
-        : '当前环境不支持浏览器弹窗，应用内横幅与远程推送仍可正常使用',
-    );
+    store.pushToast(outcome.toast);
   };
 
   const handleOpenPermissionAction = () => {
@@ -258,21 +255,29 @@ export function SettingsNotificationsPanel({
     const res = await requestNotificationPermissionAction();
     const fresh = readNotificationPermissionState();
     setPermState(fresh);
-    if (res === 'granted' || fresh === 'granted') {
+    const outcome = resolveNotificationEnableOutcome({
+      res,
+      fresh,
+      showMobileOnly,
+      isAndroidBridge,
+      isEn,
+      kind: 'sub',
+    });
+    if (outcome.action === 'pending') {
+      pendingEnableFieldRef.current = field;
+      return;
+    }
+    pendingEnableFieldRef.current = null;
+    if (outcome.action === 'enable') {
       updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, enabled: true, [field]: true } }));
       syncNativeAlertsEnabled(true);
       if (store.connectionMode === 'server-hub') {
         void store.updateSettings({ notificationsEnabled: true });
       }
-    } else if (res === 'pending') {
-      pendingEnableFieldRef.current = field;
-    } else {
-      store.pushToast(
-        showMobileOnly
-          ? (isEn ? 'Allow system notification permission first' : '开启提醒前需要先授予系统通知权限')
-          : (isEn ? 'Allow browser notifications first or enable in-app banner below' : '请先允许浏览器通知，或仅使用下方应用内横幅提醒'),
-      );
+      if (outcome.toast) store.pushToast(outcome.toast);
+      return;
     }
+    store.pushToast(outcome.toast);
   };
 
   const resetNtfyDrafts = () => {
@@ -485,7 +490,12 @@ export function SettingsNotificationsPanel({
   );
   const { masterEnabled, ntfyConfigured, ntfyActive, fcmConfigured, fcmActive } = channelStatus;
   const effectivePermState: NotificationPermissionState = inTauriDesktop ? 'granted' : permState;
-  const masterNotifChecked = masterEnabled && (inTauriDesktop || effectivePermState === 'granted');
+  const masterNotifChecked = resolveMasterNotificationChecked({
+    masterEnabled,
+    inTauriDesktop,
+    effectivePermState,
+    isAndroidBridge,
+  });
 
   const masterNotifDetail = inTauriDesktop
     ? (masterNotifChecked
