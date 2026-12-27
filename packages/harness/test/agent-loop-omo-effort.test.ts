@@ -214,4 +214,127 @@ describe('OMO-DAG escalation effort synchronization (@osmat/harness)', () => {
     const mainTurn = captured.find((call) => call.modelId === FRONTIER_NON_REASONING_MODEL.id);
     expect(mainTurn).toEqual({ modelId: FRONTIER_NON_REASONING_MODEL.id, effort: 'none' });
   });
+
+  it('preserves escalated effort and exact usage across overflow retry and stream-interruption resume', async () => {
+    const diy = makeDiy();
+    const prompt = 'Refactor the distributed architecture and audit workspace files.';
+    const profile = analyzeTaskPrompt(prompt, 'desktop');
+    const decision = routeTaskAndModel(NON_REASONING_FAST_MODEL, profile, diy, 'omo-dag');
+    expect(decision.recommendedEffort).toBe('none');
+
+    const mainCalls: Array<{ modelId: string; effort: WireTurnRequest['effort'] }> = [];
+    let preludeUsageTotal = 0;
+    let mainAttempt = 0;
+    const streamTurn: WireStreamFn = async (req) => {
+      if (req.model.id !== FRONTIER_REASONING_MODEL.id) {
+        preludeUsageTotal += 50;
+        return {
+          ok: true,
+          text: 'Need frontier architectural synthesis.\nESCALATE: ultrabrain',
+          thinking: '',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          protocolUsed: req.model.preferredWireApi,
+          ttftMs: 5,
+          durationMs: 10,
+        };
+      }
+
+      mainCalls.push({ modelId: req.model.id, effort: req.effort });
+      mainAttempt += 1;
+
+      if (mainAttempt === 1) {
+        // Attempt 1: emits stale text delta then fails with context overflow.
+        req.onEvent?.({ type: 'text_delta', delta: 'stale-overflow-text' });
+        return {
+          ok: false,
+          text: '',
+          thinking: '',
+          toolCalls: [],
+          stopReason: 'error',
+          errorMessage: 'prompt is too long: maximum context length exceeded',
+          usage: { inputTokens: 300, outputTokens: 15, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          protocolUsed: req.model.preferredWireApi,
+          ttftMs: 5,
+          durationMs: 10,
+        };
+      }
+
+      if (mainAttempt === 2) {
+        // Attempt 2 (overflow retry stage 1): stream interrupted with thinking only.
+        return {
+          ok: false,
+          streamInterrupted: true,
+          text: '',
+          thinking: 'Escalated reasoning before interruption',
+          thinkingSignature: 'sig-omo-1',
+          toolCalls: [],
+          stopReason: 'error',
+          errorMessage: 'stream interrupted',
+          usage: { inputTokens: 200, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          protocolUsed: req.model.preferredWireApi,
+          ttftMs: 5,
+          durationMs: 10,
+        };
+      }
+
+      // Attempt 3 (stream-interruption resume): succeeds cleanly.
+      return {
+        ok: true,
+        text: 'Completed after overflow recovery and resume.',
+        thinking: '',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 150, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        protocolUsed: req.model.preferredWireApi,
+        ttftMs: 5,
+        durationMs: 10,
+      };
+    };
+
+    const priorEntries = Array.from({ length: 8 }, (_, idx) => ({
+      id: `prior-${idx}`,
+      parentId: idx === 0 ? null : `prior-${idx - 1}`,
+      timestamp: 1000 + idx,
+      harnessMode: 'omo-dag' as const,
+      kind: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      title: `Prior ${idx}`,
+      content: `Historical context block ${idx}: ${'x'.repeat(1600)}`,
+    }));
+
+    const result = await runAdaptiveAgentLoop({
+      prompt,
+      sessionId: 'sess-omo-effort-retry-usage',
+      model: NON_REASONING_FAST_MODEL,
+      availableModels: [NON_REASONING_FAST_MODEL, FRONTIER_REASONING_MODEL],
+      priorEntries,
+      decision,
+      diy,
+      streamTurn,
+      workspace: makeWorkspace(),
+      maxTurns: 3,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.resolvedModel).toBe(FRONTIER_REASONING_MODEL.id);
+    expect(mainCalls).toEqual([
+      { modelId: FRONTIER_REASONING_MODEL.id, effort: 'high' },
+      { modelId: FRONTIER_REASONING_MODEL.id, effort: 'high' },
+      { modelId: FRONTIER_REASONING_MODEL.id, effort: 'high' },
+    ]);
+
+    // Interrupted assistant entry must preserve thinking and must not leak stale overflow text.
+    const interruptedEntry = result.entries.find((e) => e.title.includes('(interrupted)'));
+    expect(interruptedEntry).toBeDefined();
+    expect(interruptedEntry?.content).toBe('');
+    expect(interruptedEntry?.thinking).toBe('Escalated reasoning before interruption');
+    expect(interruptedEntry?.thinkingSignature).toBe('sig-omo-1');
+
+    // Usage must include prelude + overflow attempt (300/15) + interrupted retry (200/25) + resumed turn (150/30) with zero double-counting.
+    const expectedPreludeIn = (preludeUsageTotal / 50) * 40;
+    const expectedPreludeOut = (preludeUsageTotal / 50) * 10;
+    expect(result.totalUsage.inputTokens).toBe(expectedPreludeIn + 300 + 200 + 150);
+    expect(result.totalUsage.outputTokens).toBe(expectedPreludeOut + 15 + 25 + 30);
+  });
 });
