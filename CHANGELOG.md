@@ -98,6 +98,7 @@
 - 抽离 Android AgentHub 网关状态探测辅助模块（`AgentHubStatusProbe.kt`），将 `GET /v1/agenthub/status` 探测收紧为单次 2,500ms 有界超时与零重试（避免慢网关/503 阻塞长达 60 秒及三倍重试放大），并对齐 Node 服务端返回 `code`、`causeCode`、`message`、`retryAfterMs`、`runnersCount`、`sessionsCount` 诊断字段及 `Retry-After` 响应头透传。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
 - 远端网关缺少 `composer` 同步能力（`unsupported`）时清空滞留的待同步偏好队列并保留本机缓存，避免网关升级后旧待办补丁覆盖服务端较新版本。
+- 协作命令检查对脚本解释器（`node`/`python`/`python3`/`perl`/`ruby`）的不可验证标准输入、进程替换及动态展开内联脚本改为默认拦截（fail-closed），保留向显式脚本文件或静态只读内联脚本输送数据的正常用法。
 - 会话绑定的工作区失效后，Hub 在运行、提示词预览和终端执行前返回 403。定时任务历史保留拒绝原因。分支重试先核对父消息，保留从根节点重试的能力。
 - 本机 `osmat-runner` 轻量与完整快照缓存及在途请求去重强制校验 `runnerId`、`hostGeneration` 与 `port` 身份一致，防止 2 秒 TTL 内重启、端口切换或绑定设备时复用旧代次快照导致运行中会话回退为空闲或出现重复工作站条目。
 - Android 独立模式重试、换模型重答和编辑重发时，从问题之前创建新会话分支。原会话保留完整历史，单轮换模型只记录本次回答使用的模型。
