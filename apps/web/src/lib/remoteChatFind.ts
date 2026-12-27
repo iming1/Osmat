@@ -14,7 +14,12 @@ import {
   formatCleanToolHeader,
   isRedactedPathOnly,
 } from '../components/AgentHubToolCard';
-import { formatFindStatusAnnouncement, useActiveFindMark, type TimelineFindBarProps } from '../components/TimelineFindBar';
+import {
+  formatFindStatusAnnouncement,
+  useActiveFindMark,
+  useTimelineFindCacheCleanup,
+  type TimelineFindBarProps,
+} from '../components/TimelineFindBar';
 import type { ToolGroupRevealTarget } from '../components/TimelineToolGroupCard';
 import { toolPreview } from '../components/ToolActivitySummary';
 import {
@@ -267,29 +272,17 @@ export function useRemoteTimelineFind({
     if (findQuery) setRevealToken((tok) => tok + 1);
   }, [findQuery]);
 
+  useTimelineFindCacheCleanup(findInChatOpen, sessionScopeKey);
+
   const prevScopeRef = useRef(sessionScopeKey);
   useEffect(() => {
     if (prevScopeRef.current === sessionScopeKey) return;
     prevScopeRef.current = sessionScopeKey;
-    clearMarkdownSegmentsCache();
     setLocalFindQuery('');
     setDebouncedFindQuery('');
     setActiveMatchIndex(0);
     setRevealToken(0);
   }, [sessionScopeKey]);
-
-  const prevOpenRef = useRef(findInChatOpen);
-  useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = findInChatOpen;
-    if (wasOpen && !findInChatOpen) {
-      clearMarkdownSegmentsCache();
-    }
-  }, [findInChatOpen]);
-
-  useEffect(() => () => {
-    clearMarkdownSegmentsCache();
-  }, []);
 
   const clampedMatchIndex = findIndex.totalCount > 0 ? Math.min(activeMatchIndex, findIndex.totalCount - 1) : 0;
   const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;
@@ -339,6 +332,7 @@ export function useRemoteTimelineFind({
   }, [onFindInChatQueryChange]);
 
   const closeFindInChat = useCallback(() => {
+    clearMarkdownSegmentsCache();
     clearFindQuery();
     onFindInChatOpenChange?.(false);
   }, [clearFindQuery, onFindInChatOpenChange]);
@@ -363,6 +357,7 @@ export function useRemoteTimelineFind({
     findLabel,
     clearLabel,
     closeLabel,
+    fallbackFocusRef: stageInnerRef,
     onQueryChange: handleQueryChange,
     onStep: stepFindMatch,
     onClear: clearFindQuery,

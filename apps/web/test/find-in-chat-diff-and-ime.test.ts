@@ -5,12 +5,61 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+
+const directRenderBox = vi.hoisted(() => ({
+  active: false,
+  hooks: null as null | {
+    refs: Array<{ current: unknown }>;
+    refIdx: number;
+    effects: Array<{ deps?: unknown[]; cleanup?: (() => void) | void }>;
+    effectIdx: number;
+  },
+}));
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useRef<T>(init: T) {
+      if (directRenderBox.hooks) {
+        const h = directRenderBox.hooks;
+        const idx = h.refIdx++;
+        if (idx >= h.refs.length) h.refs.push({ current: init });
+        return h.refs[idx] as { current: T };
+      }
+      return directRenderBox.active ? { current: init } : actual.useRef(init);
+    },
+    useEffect(fn: () => void | (() => void), deps?: unknown[]) {
+      if (directRenderBox.hooks) {
+        const h = directRenderBox.hooks;
+        const idx = h.effectIdx++;
+        const prev = h.effects[idx];
+        const changed =
+          !prev ||
+          !deps ||
+          !prev.deps ||
+          deps.length !== prev.deps.length ||
+          deps.some((d, i) => !Object.is(d, prev.deps![i]));
+        if (changed) {
+          if (prev?.cleanup) prev.cleanup();
+          h.effects[idx] = { deps, cleanup: fn() };
+        }
+        return;
+      }
+      if (!directRenderBox.active) actual.useEffect(fn, deps);
+    },
+  };
+});
+
 import type { SessionTreeEntry } from '@osmat/protocol';
 import { I18nProvider } from '../src/i18n/messages';
 import { MarkdownView } from '../src/components/MarkdownView';
 import * as markdownInlineParser from '../src/components/markdownInlineParser';
 import { buildTimelineBlocks, ToolGroupCard } from '../src/components/TimelineToolGroupCard';
-import { TimelineFindBar, type TimelineFindBarProps } from '../src/components/TimelineFindBar';
+import {
+  TimelineFindBar,
+  useTimelineFindCacheCleanup,
+  type TimelineFindBarProps,
+} from '../src/components/TimelineFindBar';
 import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
 import { buildRemoteTimelineFindIndex } from '../src/lib/remoteChatFind';
 import {
@@ -111,27 +160,37 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
       props: {
         children: {
           props: {
+            onKeyDown?: (e: Record<string, unknown>) => void;
             children: Array<{ props?: { onKeyDown?: (e: Record<string, unknown>) => void } }>;
           };
         };
       };
     };
     const renderFindBar = (TimelineFindBar as unknown as { type: (p: TimelineFindBarProps) => FindBarTree }).type;
-    const tree = renderFindBar({
-      query: '测试',
-      activeQuery: '测试',
-      currentIndex: 0,
-      totalCount: 2,
-      locale: 'zh',
-      findLabel: '查找',
-      clearLabel: '清空',
-      closeLabel: '关闭',
-      onQueryChange: vi.fn(),
-      onStep,
-      onClear: vi.fn(),
-      onClose,
-    });
+    directRenderBox.active = true;
+    const tree = (() => {
+      try {
+        return renderFindBar({
+          query: '测试',
+          activeQuery: '测试',
+          currentIndex: 0,
+          totalCount: 2,
+          locale: 'zh',
+          findLabel: '查找',
+          clearLabel: '清空',
+          closeLabel: '关闭',
+          onQueryChange: vi.fn(),
+          onStep,
+          onClear: vi.fn(),
+          onClose,
+        });
+      } finally {
+        directRenderBox.active = false;
+      }
+    })();
+    const barOnKeyDown = tree.props.children.props.onKeyDown;
     const onKeyDown = tree.props.children.props.children[0]?.props?.onKeyDown;
+    expect(typeof barOnKeyDown).toBe('function');
     expect(typeof onKeyDown).toBe('function');
 
     const composingCases = [
@@ -144,6 +203,7 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
       const preventDefault = vi.fn();
       const stopPropagation = vi.fn();
       onKeyDown?.({ ...ev, preventDefault, stopPropagation });
+      barOnKeyDown?.({ ...ev, preventDefault, stopPropagation });
       expect(preventDefault).not.toHaveBeenCalled();
       expect(stopPropagation).not.toHaveBeenCalled();
     }
@@ -160,7 +220,7 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
 
     const preventEsc = vi.fn();
     const stopEsc = vi.fn();
-    onKeyDown?.({ key: 'Escape', preventDefault: preventEsc, stopPropagation: stopEsc });
+    barOnKeyDown?.({ key: 'Escape', preventDefault: preventEsc, stopPropagation: stopEsc });
     expect(preventEsc).toHaveBeenCalledTimes(1);
     expect(stopEsc).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -517,6 +577,53 @@ describe('Find-in-Chat diff-tool parity and IME guard', () => {
     // 5. Oversized single message (> maxChars budget) is not cached and evicts stale slot version.
     const oversized = `${'x'.repeat(600_000)} OVERSIZED_NEEDLE`;
     expect(countMarkdownOccurrences(oversized, 'OVERSIZED_NEEDLE', 'remote:i:remote_stream_1:body')).toBe(1);
+    expect(getMarkdownSegmentsCacheStats()).toMatchObject({ entries: 0, chars: 0 });
+  });
+
+  it('clears the Markdown segment cache via shared useTimelineFindCacheCleanup on close, session switch, and unmount', () => {
+    clearMarkdownSegmentsCache();
+    const hooks = {
+      refs: [] as Array<{ current: unknown }>,
+      refIdx: 0,
+      effects: [] as Array<{ deps?: unknown[]; cleanup?: (() => void) | void }>,
+      effectIdx: 0,
+    };
+    const renderHook = (isOpen: boolean, scopeKey: string) => {
+      hooks.refIdx = 0;
+      hooks.effectIdx = 0;
+      directRenderBox.hooks = hooks;
+      try {
+        useTimelineFindCacheCleanup(isOpen, scopeKey);
+      } finally {
+        directRenderBox.hooks = null;
+      }
+    };
+    const seedCache = (label: string) => {
+      expect(countMarkdownOccurrences(`Cached **${label}** entry`, label, `slot:${label}`)).toBe(1);
+      expect(getMarkdownSegmentsCacheStats().entries).toBe(1);
+    };
+
+    // Initial mount (closed -> open) retains cache entries.
+    renderHook(false, 'session-a');
+    seedCache('OPEN_KEEP');
+    renderHook(true, 'session-a');
+    expect(getMarkdownSegmentsCacheStats().entries).toBe(1);
+
+    // Closing Find-in-Chat (true -> false) clears the cache.
+    renderHook(false, 'session-a');
+    expect(getMarkdownSegmentsCacheStats()).toMatchObject({ entries: 0, chars: 0 });
+
+    // Re-opening and switching session clears the cache.
+    renderHook(true, 'session-a');
+    seedCache('SWITCH_CLEAR');
+    renderHook(true, 'session-b');
+    expect(getMarkdownSegmentsCacheStats()).toMatchObject({ entries: 0, chars: 0 });
+
+    // Unmounting clears the cache.
+    seedCache('UNMOUNT_CLEAR');
+    for (const eff of hooks.effects) {
+      if (eff.cleanup) eff.cleanup();
+    }
     expect(getMarkdownSegmentsCacheStats()).toMatchObject({ entries: 0, chars: 0 });
   });
 });
