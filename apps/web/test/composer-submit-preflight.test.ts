@@ -21,8 +21,10 @@ import { OsmatRemoteComposer } from '../src/components/OsmatRemoteComposer';
 import { I18nProvider } from '../src/i18n/messages';
 import { remotePermissionSettings } from '../src/lib/composerPermissions';
 import {
+  canSteerRemoteDraft,
   clearAcceptedLocalDraft,
   estimateRemoteCommandEnvelopeBytes,
+  formatQuotedPrompt,
   preflightRemoteLaunch,
   REMOTE_ATTACHMENT_TOO_LARGE_EN,
   REMOTE_ATTACHMENT_TOO_LARGE_ZH,
@@ -311,6 +313,34 @@ describe('composerSubmitPreflight pure helpers', () => {
     clearAcceptedLocalDraft('local:welcome', 'submitted', 'local:sess_other', switchedRef);
     expect(switchedRef.current).toBe('other session draft');
     expect(readSessionDraft('local:welcome')).toBe('');
+  });
+
+  it('formats quoted prompts slash-first for leading slash commands and quote-first otherwise', () => {
+    const quotes = [
+      { label: 'trace.log', text: 'line 1\nline 2' },
+      { label: 'spec.md', text: 'keep order' },
+    ];
+    expect(formatQuotedPrompt('  /compact  ', quotes)).toBe(
+      '/compact\n\n> **[trace.log]**\n> line 1\n> line 2\n\n> **[spec.md]**\n> keep order',
+    );
+    expect(formatQuotedPrompt('\n/review check diff', [quotes[0]!])).toBe(
+      '/review check diff\n\n> **[trace.log]**\n> line 1\n> line 2',
+    );
+    expect(formatQuotedPrompt('plain follow-up', [quotes[0]!])).toBe(
+      '> **[trace.log]**\n> line 1\n> line 2\n\nplain follow-up',
+    );
+    expect(formatQuotedPrompt('   ', [quotes[0]!])).toBe('> **[trace.log]**\n> line 1\n> line 2');
+    expect(formatQuotedPrompt('  /compact  ', [])).toBe('/compact');
+  });
+
+  it('evaluates canSteerRemoteDraft consistently across slash, goal, queueIntent, and pre-expansion flags', () => {
+    expect(canSteerRemoteDraft({ canSteer: true, prompt: 'continue' })).toBe(true);
+    expect(canSteerRemoteDraft({ canSteer: false, prompt: 'continue' })).toBe(false);
+    expect(canSteerRemoteDraft({ canSteer: true, prompt: 'continue', isGoal: true })).toBe(false);
+    expect(canSteerRemoteDraft({ canSteer: true, prompt: 'continue', queueIntent: true })).toBe(false);
+    expect(canSteerRemoteDraft({ canSteer: true, prompt: 'expanded custom prompt', wasSlashCommand: true })).toBe(false);
+    expect(canSteerRemoteDraft({ canSteer: true, prompt: '/compact' })).toBe(false);
+    expect(canSteerRemoteDraft({ canSteer: true, prompt: '  \n/review now' })).toBe(false);
   });
 });
 

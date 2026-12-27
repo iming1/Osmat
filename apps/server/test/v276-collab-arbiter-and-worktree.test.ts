@@ -393,6 +393,7 @@ describe('WorktreeSlotManager (Real Git Worktree, Junction Safety, Radar & Seque
   it('creates isolated slot outside repo, copies .worktreeinclude, safely unlinks node_modules junction without harming main', async () => {
     const repo = initRealGitRepo();
     const worktreesRoot = makeTempDir('osmat-wt-root-');
+    writeFileSync(join(repo, '.gitignore'), '.env\n', 'utf8');
     writeFileSync(join(repo, '.env'), 'SECRET_FLAG=keep_local\n', 'utf8');
     writeFileSync(join(repo, '.worktreeinclude'), '# local config\n.env\n', 'utf8');
     mkdirSync(join(repo, 'node_modules', 'demo-pkg'), { recursive: true });
