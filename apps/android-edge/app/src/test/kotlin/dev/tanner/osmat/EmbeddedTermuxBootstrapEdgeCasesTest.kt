@@ -1,6 +1,9 @@
 package dev.tanner.osmat
 
+import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.privilege.EmbeddedTermuxBootstrap
+import dev.tanner.osmat.privilege.TermuxSecondStageRunner
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,6 +22,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -540,6 +544,179 @@ class EmbeddedTermuxBootstrapEdgeCasesTest {
             assertEquals("Retry recovery must not re-read archive", 1, archiveReads)
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stateFailedDoesNotAutoRetryOnEmbeddedTermuxOrPosixAndManualRetryStillWorks() = runBlocking {
+        val root = Files.createTempDirectory("osmat-bootstrap-failed-gate-").toFile()
+        try {
+            val badZip = buildZip(mapOf("etc/profile" to "export BROKEN=1\n"))
+            val goodZip = buildZip(mapOf("bin/bash" to "#!/bin/sh\necho ok\n"))
+            val archiveReads = AtomicInteger(0)
+            val serveGoodZip = AtomicBoolean(false)
+
+            val bootstrap = EmbeddedTermuxBootstrap(File(root, "files"), "aarch64") { name ->
+                if (name == "bootstrap-aarch64.zip") {
+                    archiveReads.incrementAndGet()
+                    ByteArrayInputStream(if (serveGoodZip.get()) goodZip else badZip)
+                } else {
+                    null
+                }
+            }
+
+            // Trigger initial failure -> STATE_FAILED with diagnostic lastError
+            val initial = bootstrap.ensureInstalled()
+            assertEquals(EmbeddedTermuxBootstrap.STATE_FAILED, initial.state)
+            val expectedErr = initial.lastError
+            assertNotNull("Expected non-null lastError on STATE_FAILED", expectedErr)
+            val readsAfterFail = archiveReads.get()
+
+            val shell = EmbeddedPosixShell(
+                workspaceRoot = File(root, "workspace"),
+                termuxBootstrap = bootstrap,
+            )
+
+            // Repeated embedded-termux calls must return STATE_FAILED + lastError with 0 extra archive reads
+            repeat(5) { idx ->
+                val res = shell.execute("echo hi", sessionId = "fail-termux-$idx", engine = EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX)
+                assertFalse("Expected embedded-termux failure on call $idx", res.ok)
+                assertEquals(EmbeddedTermuxBootstrap.STATE_FAILED, res.errorCode)
+                assertEquals(expectedErr, res.stderr)
+            }
+            assertEquals("embedded-termux on STATE_FAILED must trigger 0 extra archive reads", readsAfterFail, archiveReads.get())
+
+            // Repeated posix calls must run via /system/bin/sh with 0 extra archive reads and preserve STATE_FAILED
+            repeat(3) { idx ->
+                val res = shell.execute("printf 'posix-ok-$idx'", sessionId = "fail-posix-$idx", engine = EmbeddedPosixShell.ENGINE_POSIX)
+                assertTrue("Expected posix fallback success on call $idx, stderr=${res.stderr}", res.ok)
+                assertEquals(EmbeddedPosixShell.ENGINE_POSIX, res.engine)
+                assertEquals("posix-ok-$idx", res.stdout)
+            }
+            assertEquals("posix on STATE_FAILED must trigger 0 extra archive reads", readsAfterFail, archiveReads.get())
+            assertEquals(EmbeddedTermuxBootstrap.STATE_FAILED, bootstrap.status().state)
+            assertEquals(expectedErr, bootstrap.status().lastError)
+
+            // Explicit manual retry via ensureInstalledAsync() must still retry and reach STATE_READY
+            serveGoodZip.set(true)
+            val retryStart = bootstrap.ensureInstalledAsync()
+            assertEquals(EmbeddedTermuxBootstrap.STATE_INSTALLING, retryStart.state)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var afterRetry = bootstrap.status()
+            while (!afterRetry.ready && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+                afterRetry = bootstrap.status()
+            }
+            assertTrue("Expected READY after explicit manual retry, got $afterRetry", afterRetry.ready)
+            assertEquals(EmbeddedTermuxBootstrap.STATE_READY, afterRetry.state)
+            assertNull(afterRetry.lastError)
+            assertTrue("Manual retry should read archive", archiveReads.get() > readsAfterFail)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun secondStageTimeoutReapsGrandchildTreeAndCapturesBoundedStderrTail() {
+        val tailBuf = TermuxSecondStageRunner.BoundedTailBuffer(maxBytes = 16)
+        val megabyte = ByteArray(1024 * 1024) { 'A'.code.toByte() }
+        tailBuf.append(megabyte)
+        val utf8Suffix = "终TAIL-99".toByteArray(StandardCharsets.UTF_8)
+        tailBuf.append(utf8Suffix)
+        assertTrue("Expected bounded bytes <= 16", tailBuf.snapshotBytes().size <= 16)
+        assertTrue("Expected retained UTF-8 suffix", tailBuf.snapshotText().endsWith("TAIL-99"))
+        assertEquals(
+            "line1 | line2",
+            TermuxSecondStageRunner.sanitizeTailExcerpt("line1\u0007\r\n\n  line2 \u0000\n"),
+        )
+
+        if (File.separatorChar != '/' || !File("/bin/sh").exists()) return
+
+        val root = Files.createTempDirectory("osmat-stage2-reap-").toFile()
+        val childPidFile = File(root, "child.pid")
+        val grandchildPidFile = File(root, "grandchild.pid")
+        try {
+            val filesDir = File(root, "files")
+            val bootstrap = EmbeddedTermuxBootstrap(filesDir, "aarch64") { null }
+            bootstrap.homeDir.mkdirs()
+
+            // 1. Timeout with SIGTERM-ignoring child + grandchild must reap full tree and capture stderr tail
+            val timeoutScript = File(root, "timeout-stage2.sh").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "STAGE2_TIMEOUT_DIAG_LINE" >&2
+                    sh -c 'trap "" TERM; echo $$ > "${childPidFile.absolutePath}"; sleep 30 & echo $! > "${grandchildPidFile.absolutePath}"; wait' &
+                    wait
+                    """.trimIndent() + "\n",
+                    StandardCharsets.UTF_8,
+                )
+                setExecutable(true, true)
+            }
+            val timeoutErr = bootstrap.runSecondStageProcess(
+                File("/bin/sh"),
+                timeoutScript,
+                bootstrap.buildEnvironment(System.getenv("PATH")),
+                timeoutSeconds = 1L,
+            )
+            assertNotNull("Expected timeout error", timeoutErr)
+            assertTrue("Expected timed out message, got $timeoutErr", timeoutErr!!.contains("timed out"))
+            assertTrue("Expected stderr tail in timeout error, got $timeoutErr", timeoutErr.contains("STAGE2_TIMEOUT_DIAG_LINE"))
+
+            val childPid = childPidFile.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+            val grandchildPid = grandchildPidFile.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+            assertNotNull("Expected child PID recorded", childPid)
+            assertNotNull("Expected grandchild PID recorded", grandchildPid)
+
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500)
+            while (System.nanoTime() < deadline &&
+                (isPidAlive(childPid!!) || isPidAlive(grandchildPid!!))
+            ) {
+                Thread.sleep(20)
+            }
+            assertFalse("Child PID $childPid must not survive timeout", isPidAlive(childPid!!))
+            assertFalse("Grandchild PID $grandchildPid must not survive timeout", isPidAlive(grandchildPid!!))
+
+            // 2. Non-zero exit with > 2 MiB output must stay bounded without deadlock and retain final stderr marker
+            val noisyScript = File(root, "noisy-fail-stage2.sh").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    awk 'BEGIN{for(i=0;i<36000;i++) printf "%063d\n", i}'
+                    echo "STAGE2_FINAL_STDERR_MARKER_42" >&2
+                    exit 13
+                    """.trimIndent() + "\n",
+                    StandardCharsets.UTF_8,
+                )
+                setExecutable(true, true)
+            }
+            val exitErr = bootstrap.runSecondStageProcess(
+                File("/bin/sh"),
+                noisyScript,
+                bootstrap.buildEnvironment(System.getenv("PATH")),
+                timeoutSeconds = 10L,
+            )
+            assertNotNull("Expected non-zero exit error", exitErr)
+            assertTrue("Expected exit code 13, got $exitErr", exitErr!!.contains("exit code 13"))
+            assertTrue("Expected final stderr marker, got $exitErr", exitErr.contains("STAGE2_FINAL_STDERR_MARKER_42"))
+            assertTrue("Expected bounded error length (< 1024), got ${exitErr.length}", exitErr.length < 1024)
+        } finally {
+            cleanupPidFile(childPidFile)
+            cleanupPidFile(grandchildPidFile)
+            root.deleteRecursively()
+        }
+    }
+
+    private fun isPidAlive(pid: Long): Boolean {
+        val handle = ProcessHandle.of(pid)
+        return handle.isPresent && handle.get().isAlive
+    }
+
+    private fun cleanupPidFile(file: File) {
+        val pid = file.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull() ?: return
+        ProcessHandle.of(pid).ifPresent { h ->
+            h.descendants().forEach { runCatching { it.destroyForcibly() } }
+            runCatching { h.destroyForcibly() }
         }
     }
 }
