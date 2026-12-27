@@ -269,6 +269,7 @@
 - 修复多轮会话流式运行（`POST /v1/runs/stream`）期间禁用 Magpie 插件或清空凭据后后续轮次与提示词建议仍携带旧 `X-Magpie-Account`/`CF-Access-*` 请求头的问题，改为按轮次与 `omo-dag` 模型发现实时解析 `MagpiePluginAdapter.modelHeaders`；同时修复同源 `POST /v1/plugins/magpie/probe` 显式传入空 `cfClientId` 或 `cfClientSecret` 时仍回退发送已保存 Cloudflare Access 凭据的问题（省略字段与脱敏占位符保持同源复用兼容）。
 - 修复行内问号帮助提示（`DetailHelpToggletip`）在页面滚动后残留悬浮遮挡吸顶标题栏，以及非锚点回退定位未按 `getActiveCssZoom()` 缩放且将离屏触发器钳制在顶部 14px 的问题：在锚点定位规则补齐 `position-visibility: anchors-visible`，在锚点模式下监听捕获期外部滚动关闭浮层（忽略浮层内部滚动），并在回退定位中按 CSS 缩放归一化坐标、触发器滚出上下视口边距时自动关闭。
 - 修复流式运行中撤销或授予本会话免确认工具（`allowedTools`）在引导刷新后回弹的问题：`PromptSkillsMemoryPage` 在 `updateProductSession` 确认后立即写入当前会话状态，`mergeBootstrapSessionsPreservingEntries` 在保留流式 `entries` 的同时按时间戳单调合并 `allowedTools` 并在空闲态比对 `allowedTools`（统一 `undefined` 与 `[]`），服务端 `allowToolInSession` 同步推进 `updatedAt`；同步将 `.session-allowed-tool-remove` 按钮热区放大至桌面 `>= 24x24px`、移动端/粗指针 `>= 44x44px`（无新增 `!important`）。
+- 补充原生审批锁的跨网关同 ID 再提交及跨会话并发轮次回归，覆盖提交失败后的立即重试。
 - Windows 桌面端 `--quit` 收到宿主 `OSMAT_ACK <pid>` 后有限等待宿主进程退出（最多 8 秒，超时返回退出码 2，兼容无 PID 的旧版应答），避免升级或重启时与异步收尾竞争；本机 Hub 令牌不匹配时标记 `healthy: false`，登录与连接检测在 `!ok || !healthy` 时透传真实诊断错误。
 - 统一 `thinkingBlocks`、思维签名、加密思考与 `toolCalls` 载荷的条目 token 估算，并在压缩切分点选择中按当前协议计费；兼容旧会话被低估的历史助手条目，同时同步修复 Web 上下文环的预览估算。
 - 修复 Windows 桌面端关闭到托盘释放 WebView2 期间点击系统通知时，通知点击脚本直接注入即将销毁窗口导致待跳转目标被提前清空的问题：新增 `WindowRevealMachine::can_eval_live_toast`，将通知脚本投递收口至 `window_create_lock()` 保护下的 `open_or_focus_main_window_with_script` 与后台 `wake_workbench_and_hub_with_script`，仅在窗口处于非释放态 `Revealed` 时实时执行 `win.eval`，释放中或重建窗口保留待跳转目标由新窗口挂载后消费。
