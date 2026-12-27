@@ -38,6 +38,7 @@ export interface CodexWriterGate {
   canDeliverNow: boolean;
   canEnqueuePrompt: boolean;
   retryBlocked: boolean;
+  retryBlockedReason: string;
   canContinueStep: boolean;
   interventionsBlocked: boolean;
   writeBlockedReason: string;
@@ -407,6 +408,37 @@ export function resolveCodexControlView(input: CodexControlViewInput): CodexCont
           ? 'Wait for session control to finish before sending.'
           : '请等控制权切换完成后再发送')
         : '';
+  const retryBlockedReason = !retryBlocked
+    ? ''
+    : writeBlockedReason
+      ? writeBlockedReason
+      : !browserOnline
+        ? (isEn
+          ? 'Browser is offline. Reconnect before retrying.'
+          : '当前浏览器已离线，请恢复网络后再重试')
+        : !session.online
+          ? (isEn
+            ? 'Workstation is offline. Retry once reconnected.'
+            : '工作站当前离线，请恢复连接后再重试')
+          : waiting
+            ? (isEn
+              ? 'Resolve the pending approval or question before retrying.'
+              : '请先处理待审批或提问后再重试')
+            : isRemoteRunning
+              ? (isEn
+                ? 'Wait for the current turn to finish before retrying so queued order is preserved.'
+                : '请等待当前轮次结束后再重试，以保持队列发送顺序')
+              : hasPendingOptimisticPrompt
+                ? (isEn
+                  ? 'Wait for the pending message to be accepted before retrying.'
+                  : '请等待上一条消息受理完成后再重试')
+                : !resolvedHostGen
+                  ? (isEn
+                    ? 'Workstation connection is still syncing. Retry in a moment.'
+                    : '工作站连接尚未就绪，请稍后再重试')
+                  : (isEn
+                    ? 'Wait for the current action to finish before retrying.'
+                    : '请等待当前操作完成后再重试');
 
   const idle = !waiting && !session.currentTurnId && !isRemoteRunning;
   const canRelease =
@@ -462,6 +494,7 @@ export function resolveCodexControlView(input: CodexControlViewInput): CodexCont
     canDeliverNow,
     canEnqueuePrompt,
     retryBlocked,
+    retryBlockedReason,
     canContinueStep,
     interventionsBlocked,
     writeBlockedReason,

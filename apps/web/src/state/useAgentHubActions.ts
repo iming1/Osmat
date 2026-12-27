@@ -51,6 +51,7 @@ import {
   upsertCandidateSession,
   type PendingCandidateConnect,
 } from '../lib/remoteCandidateConnect';
+import { acquireDirectPromptCmdId, clearDirectPromptCmdId } from '../lib/remoteInFlightJournal';
 import { resolveWireWorkspaceId } from '../lib/agenthubSessionTree';
 import { findRemoteModel, resolveRemoteAgentModelOptions, resolveRemoteEffort } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
@@ -515,7 +516,6 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
       sendingPromptSessionsRef.current.add(sessionLockKey);
       try {
         const optId = `opt_${makeClientCmdId().replace(/-/g, '').slice(0, 10)}`;
-        const clientCmdId = makeClientCmdId();
         const selected = activeSession?.runnerId === runnerId && activeSession.hubSessionId === hubSessionId;
         const epoch = navigationEpochRef.current;
         const startedAt = Date.now();
@@ -529,6 +529,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
           effort,
           attachments: opts.attachments,
         });
+        const clientCmdId = acquireDirectPromptCmdId(runnerId, hubSessionId, command);
         rememberSentImages(runnerId, hubSessionId, clientCmdId, opts.attachments);
         setOptimisticPrompts((prev) => [
           ...retainUnreconciled(prev, opts.replaceOptimisticId),
@@ -545,6 +546,7 @@ export function useAgentHubActions(params: UseAgentHubActionsParams) {
         }
         triggerTactileFeedback('tick');
         const res = await dispatch(runnerId, hubSessionId, hostGen, command, clientCmdId);
+        if (res.ok || res.outcome === 'not_delivered') clearDirectPromptCmdId(runnerId, hubSessionId, clientCmdId);
         if (connEpoch !== activeConnectionEpochRef.current) return false;
         const stillSelected = selected && epoch === navigationEpochRef.current;
         const errMsg = res.errorMessage ?? '发送远端指令失败';
