@@ -38,8 +38,7 @@ export function AgentHubApprovalCard({ approval, session, agentHub, isEn, busy: 
   const supersededFailure = feedback?.status === 'pending' && status === 'failed';
   const choice = (supersededFailure ? undefined : feedback?.choice) ?? (decision?.approved ? 'allow' : 'decline');
   const attemptKey = approvalAttemptKey(session.runnerId, approval);
-  const busy = externalBusy || status === 'submitting' || agentHub.cmdBusy ||
-    agentHub.resolvingIds.has(attemptKey);
+  const busy = externalBusy || status === 'submitting' || agentHub.resolvingIds.has(attemptKey);
   const offline = !agentHub.browserOnline || !session.online;
   const stale = Boolean((session.currentTurnId && approval.turnId && session.currentTurnId !== approval.turnId) ||
     (approval.hostGeneration && session.hostGeneration && approval.hostGeneration !== session.hostGeneration));
@@ -104,12 +103,12 @@ export function AgentHubApprovalCard({ approval, session, agentHub, isEn, busy: 
         </span>
         {riskText ? <span className={`pill ${risk === 'high' ? 'pill-danger' : 'pill-muted'}`}>{riskText}</span> : null}
       </div>
-      <div className="approval-details">
+      <ScrollableCodeRegion as="div" className="approval-details" aria-label={isEn ? 'Approval details' : '审批详情'}>
         {approval.description ? <p className="ah-approval-desc">{approval.description}</p> : null}
         {approval.path && approval.path !== approval.commandPreview ? <code>{approval.path}</code> : null}
         {preview ? <ScrollableCodeRegion className="ah-code-pre mono" aria-label={isEn ? 'Command preview' : '命令预览'}>{preview}</ScrollableCodeRegion> : null}
         {approval.diff ? <details><summary>{isEn ? 'View changes' : '查看修改内容'}</summary><ScrollableCodeRegion className="ah-output-pre mono" aria-label={isEn ? 'Change diff preview' : '修改差异预览'}>{approval.diff}</ScrollableCodeRegion></details> : null}
-      </div>
+      </ScrollableCodeRegion>
       {offline || status === 'pending' ? (
         <div className="ah-approval-actions">
           <span role="status" className={status === 'pending' && !offline ? 'osmat-text-shimmer is-inline' : ''}>

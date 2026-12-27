@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Osmat</string>
+    <string name="work_close">关闭悬浮窗</string>
+    <string name="work_restore">展开悬浮窗</string>
+    <string name="work_collapse">收起</string>
+    <string name="work_remote">工作站任务</string>
+    <string name="work_waiting">等待你确认</string>
+    <string name="work_back">返回</string>
+    <string name="work_move">拖动悬浮窗</string>
+    <string name="work_reply">Osmat · 回复已完成</string>
+    <string name="work_done">任务已完成，点按查看回复</string>
+    <string name="work_failed">任务执行失败，点按查看详情</string>
     <string name="keepalive_channel_name">Osmat 后台连接</string>
     <string name="keepalive_channel_desc">保持本地服务在线，确保熄屏时任务不中断。</string>
     <string name="keepalive_notif_title">Osmat 正在后台待命</string>
@@ -8,6 +18,17 @@
     <string name="keepalive_action_emergency_stop">停止控屏</string>
     <string name="approval_action_approve">允许执行</string>
     <string name="approval_action_deny">拒绝</string>
+    <string name="approval_action_open_app">打开 Osmat</string>
+    <string name="approval_feedback_unlock_title">需要解锁后允许</string>
+    <string name="approval_feedback_unlock_body">当前处于锁屏状态，未自动允许。请先解锁设备后重试，或点按打开 Osmat 处理。</string>
+    <string name="approval_feedback_service_unavailable_title">审批服务暂不可用</string>
+    <string name="approval_feedback_service_unavailable_body">后台服务未就绪，操作未生效。请重试，或点按打开 Osmat 继续处理。</string>
+    <string name="approval_feedback_scope_mismatch_title">审批所属会话已变更</string>
+    <string name="approval_feedback_scope_mismatch_body">该审批与当前会话或运行不匹配，未执行操作。请点按打开 Osmat 查看最新状态。</string>
+    <string name="approval_feedback_ambiguous_title">存在多个同名待审批任务</string>
+    <string name="approval_feedback_ambiguous_body">无法仅凭通知区分目标会话，未执行操作。请点按打开 Osmat 选择对应会话处理。</string>
+    <string name="approval_feedback_not_found_title">审批已失效或已处理</string>
+    <string name="approval_feedback_not_found_body">该待审批请求已过期或已在应用内完成处理。点按打开 Osmat 查看会话记录。</string>
     <string name="biometric_prompt_title">请确认敏感操作</string>
     <string name="biometric_prompt_subtitle">请验证指纹或锁屏密码以继续执行</string>
     <string name="biometric_prompt_cancel">取消</string>

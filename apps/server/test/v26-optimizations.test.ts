@@ -13,10 +13,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  MagpiePluginStore,
   OsmatHubStore,
   ProductStore,
   connectLocalIntegration,
+  createBuiltinMagpiePluginAdapter,
   createOsmatServer,
   discoverLocalIntegrations,
   type OsmatServerHandle,
@@ -230,7 +230,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
 
     const hubStore = new OsmatHubStore();
     const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
-    const magpiePluginStore = new MagpiePluginStore({ dataDir, productStore });
+    const magpiePlugin = createBuiltinMagpiePluginAdapter({ dataDir, productStore });
 
     const discovery = await discoverLocalIntegrations({
       homeDir: fakeHome,
@@ -238,7 +238,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       platform: 'linux',
       fetchImpl: mockFetch,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
     });
 
     expect(discovery.ok).toBe(true);
@@ -264,14 +264,14 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       enableMagpiePlugin: true,
       store: hubStore,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
       discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: mockFetch },
     });
     expect(magpieConn.ok).toBe(true);
     expect(magpieConn.connectedEndpoint).toBe('http://127.0.0.1:3425');
     expect(magpieConn.magpiePluginEnabled).toBe(true);
     expect(productStore.getSettings().upstreamBaseUrl).toBe('http://127.0.0.1:3425');
-    expect(magpiePluginStore.getRawConfig().enabled).toBe(true);
+    expect(magpiePlugin.getPublicConfig().enabled).toBe(true);
 
     // One-click import CCS provider (credentials stay strictly server-side)
     const ccsConn = await connectLocalIntegration({
@@ -281,7 +281,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       providerId: 'prov-claude-1',
       store: hubStore,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
       discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: mockFetch },
     });
     expect(ccsConn.ok).toBe(true);
@@ -343,7 +343,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
 
     const hubStore = new OsmatHubStore();
     const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
-    const magpiePluginStore = new MagpiePluginStore({ dataDir, productStore });
+    const magpiePlugin = createBuiltinMagpiePluginAdapter({ dataDir, productStore });
 
     const discovery = await discoverLocalIntegrations({
       homeDir: fakeHome,
@@ -351,7 +351,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       platform: 'linux',
       fetchImpl: spyFetch,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
     });
 
     // Must NEVER probe :3430; must fallback to :3425 / :15721
@@ -374,7 +374,7 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       providerId: 'prov-3430',
       store: hubStore,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
       discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: spyFetch },
     });
     expect(blockedImport.ok).toBe(false);
@@ -388,9 +388,352 @@ describe('Osmat v2.6.0 CORS, workspace Git metadata, and local Magpie/CCS discov
       platform: 'linux',
       fetchImpl: spyFetch,
       productStore,
-      magpiePluginStore,
+      magpiePlugin,
     });
     expect(emptyDiscovery.items).toEqual([]);
+
+    productStore.close();
+  });
+
+  function seedCcsDb(
+    homeDir: string,
+    proxyRows: Array<{ appType: string; proxyEnabled: number; listenAddress: string; listenPort: number }>,
+    providerRows: Array<{
+      id: string;
+      appType: string;
+      name: string;
+      baseUrl: string;
+      apiKey: string;
+      isCurrent: number;
+      sortIndex?: number;
+      model?: string;
+    }> = [],
+  ): void {
+    const ccsDir = join(homeDir, '.cc-switch');
+    mkdirSync(ccsDir, { recursive: true });
+    const db = new DatabaseSync(join(ccsDir, 'cc-switch.db'));
+    db.exec(`
+      CREATE TABLE proxy_config (
+        app_type TEXT PRIMARY KEY,
+        proxy_enabled INTEGER NOT NULL DEFAULT 0,
+        listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
+        listen_port INTEGER NOT NULL DEFAULT 15721
+      );
+      CREATE TABLE providers (
+        id TEXT NOT NULL,
+        app_type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        settings_config TEXT NOT NULL,
+        sort_index INTEGER DEFAULT 0,
+        is_current INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (id, app_type)
+      );
+    `);
+    const insertProxy = db.prepare(
+      'INSERT INTO proxy_config (app_type, proxy_enabled, listen_address, listen_port) VALUES (?, ?, ?, ?)',
+    );
+    for (const row of proxyRows) {
+      insertProxy.run(row.appType, row.proxyEnabled, row.listenAddress, row.listenPort);
+    }
+    const insertProvider = db.prepare(
+      'INSERT INTO providers (id, app_type, name, settings_config, sort_index, is_current) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    for (const prov of providerRows) {
+      insertProvider.run(
+        prov.id,
+        prov.appType,
+        prov.name,
+        JSON.stringify({
+          env: {
+            ANTHROPIC_BASE_URL: prov.baseUrl,
+            ANTHROPIC_AUTH_TOKEN: prov.apiKey,
+            ...(prov.model ? { ANTHROPIC_MODEL: prov.model } : {}),
+          },
+        }),
+        prov.sortIndex ?? 0,
+        prov.isCurrent,
+      );
+    }
+    db.close();
+  }
+
+  it('prioritizes enabled CCS proxy_config rows deterministically and rejects forbidden/invalid ports', async () => {
+    const dataDir = makeTemp('osmat-v26-ccs-prio-data-');
+    const wsRoot = makeTemp('osmat-v26-ccs-prio-ws-');
+    const hubStore = new OsmatHubStore();
+    const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
+
+    // 1. Enabled claude (:15722) must win over disabled codex (:15721)
+    const homeEnabledWins = makeTemp('osmat-v26-ccs-enabled-');
+    seedCcsDb(homeEnabledWins, [
+      { appType: 'claude', proxyEnabled: 1, listenAddress: '127.0.0.1', listenPort: 15722 },
+      { appType: 'codex', proxyEnabled: 0, listenAddress: '127.0.0.1', listenPort: 15721 },
+    ]);
+    const probedEnabled: string[] = [];
+    const fetchEnabled: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      probedEnabled.push(url);
+      if (url === 'http://127.0.0.1:15722/v1/models') {
+        return new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-4-6' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error('ECONNREFUSED');
+    };
+    const disc1 = await discoverLocalIntegrations({
+      homeDir: homeEnabledWins,
+      env: {},
+      platform: 'linux',
+      fetchImpl: fetchEnabled,
+      productStore,
+    });
+    const ccs1 = disc1.items.find((i) => i.id === 'ccs')!;
+    expect(ccs1.endpointUrl).toBe('http://127.0.0.1:15722');
+    expect(ccs1.running).toBe(true);
+    expect(ccs1.modelsCount).toBe(1);
+    expect(probedEnabled).toContain('http://127.0.0.1:15722/v1/models');
+    expect(probedEnabled.some((u) => u.includes(':15721'))).toBe(false);
+
+    const conn1 = await connectLocalIntegration({
+      target: 'ccs',
+      mode: 'proxy',
+      store: hubStore,
+      productStore,
+      discoveryOptions: { homeDir: homeEnabledWins, env: {}, platform: 'linux', fetchImpl: fetchEnabled },
+    });
+    expect(conn1.ok).toBe(true);
+    expect(conn1.connectedEndpoint).toBe('http://127.0.0.1:15722');
+    expect(productStore.getSettings().upstreamBaseUrl).toBe('http://127.0.0.1:15722');
+
+    // 2. Multiple enabled rows break ties deterministically by app_type ASC (claude before codex)
+    const homeTieBreak = makeTemp('osmat-v26-ccs-tie-');
+    seedCcsDb(homeTieBreak, [
+      { appType: 'codex', proxyEnabled: 1, listenAddress: '127.0.0.1', listenPort: 15723 },
+      { appType: 'claude', proxyEnabled: 1, listenAddress: '127.0.0.1', listenPort: 15722 },
+    ]);
+    const discTie = await discoverLocalIntegrations({
+      homeDir: homeTieBreak,
+      env: {},
+      platform: 'linux',
+      fetchImpl: fetchEnabled,
+      productStore,
+    });
+    expect(discTie.items.find((i) => i.id === 'ccs')?.endpointUrl).toBe('http://127.0.0.1:15722');
+
+    // 3. Enabled row with forbidden :3430 falls back to valid disabled row, never probing :3430
+    const homeForbiddenFallback = makeTemp('osmat-v26-ccs-3430-');
+    seedCcsDb(homeForbiddenFallback, [
+      { appType: 'claude', proxyEnabled: 1, listenAddress: 'localhost', listenPort: 3430 },
+      { appType: 'codex', proxyEnabled: 0, listenAddress: 'localhost', listenPort: 15725 },
+    ]);
+    const probedForbidden: string[] = [];
+    const fetchForbidden: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      probedForbidden.push(url);
+      throw new Error('ECONNREFUSED');
+    };
+    const discFallback = await discoverLocalIntegrations({
+      homeDir: homeForbiddenFallback,
+      env: {},
+      platform: 'linux',
+      fetchImpl: fetchForbidden,
+      productStore,
+    });
+    expect(discFallback.items.find((i) => i.id === 'ccs')?.endpointUrl).toBe('http://localhost:15725');
+    expect(probedForbidden).toContain('http://localhost:15725/v1/models');
+    expect(probedForbidden.some((u) => u.includes(':3430'))).toBe(false);
+
+    // 4. All ports invalid -> defaults to 127.0.0.1:15721
+    const homeInvalidPorts = makeTemp('osmat-v26-ccs-invalid-port-');
+    seedCcsDb(homeInvalidPorts, [
+      { appType: 'claude', proxyEnabled: 1, listenAddress: 'localhost', listenPort: 70000 },
+      { appType: 'codex', proxyEnabled: 0, listenAddress: '::1', listenPort: 0 },
+    ]);
+    const discDefault = await discoverLocalIntegrations({
+      homeDir: homeInvalidPorts,
+      env: {},
+      platform: 'linux',
+      fetchImpl: fetchForbidden,
+      productStore,
+    });
+    expect(discDefault.items.find((i) => i.id === 'ccs')?.endpointUrl).toBe('http://127.0.0.1:15721');
+
+    productStore.close();
+  });
+
+  it('normalizes CCS proxy listen_address values to safe loopback hosts in discovery and connect', async () => {
+    const dataDir = makeTemp('osmat-v26-ccs-host-data-');
+    const wsRoot = makeTemp('osmat-v26-ccs-host-ws-');
+    const hubStore = new OsmatHubStore();
+    const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
+
+    const cases: Array<{ listenAddress: string; expectedHost: string }> = [
+      { listenAddress: '0.0.0.0', expectedHost: '127.0.0.1' },
+      { listenAddress: '::', expectedHost: '127.0.0.1' },
+      { listenAddress: '[::]', expectedHost: '127.0.0.1' },
+      { listenAddress: '*', expectedHost: '127.0.0.1' },
+      { listenAddress: '::1', expectedHost: '[::1]' },
+      { listenAddress: '[::1]', expectedHost: '[::1]' },
+      { listenAddress: 'localhost', expectedHost: 'localhost' },
+      { listenAddress: '', expectedHost: '127.0.0.1' },
+      { listenAddress: '192.168.1.50', expectedHost: '127.0.0.1' },
+      { listenAddress: 'evil.example.com', expectedHost: '127.0.0.1' },
+    ];
+
+    for (const { listenAddress, expectedHost } of cases) {
+      const home = makeTemp('osmat-v26-ccs-host-');
+      seedCcsDb(home, [{ appType: 'claude', proxyEnabled: 1, listenAddress, listenPort: 15724 }]);
+      const probed: string[] = [];
+      const expectedEndpoint = `http://${expectedHost}:15724`;
+      const spyFetch: typeof fetch = async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        probed.push(url);
+        if (url === `${expectedEndpoint}/v1/models`) {
+          return new Response(JSON.stringify({ data: [{ id: 'demo-model' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        throw new Error('ECONNREFUSED');
+      };
+
+      const disc = await discoverLocalIntegrations({
+        homeDir: home,
+        env: {},
+        platform: 'linux',
+        fetchImpl: spyFetch,
+        productStore,
+      });
+      const ccs = disc.items.find((i) => i.id === 'ccs')!;
+      expect(ccs.endpointUrl).toBe(expectedEndpoint);
+      expect(ccs.running).toBe(true);
+      expect(probed).toContain(`${expectedEndpoint}/v1/models`);
+
+      if (listenAddress === '::1' || listenAddress === 'localhost' || listenAddress === '0.0.0.0') {
+        const conn = await connectLocalIntegration({
+          target: 'ccs',
+          mode: 'proxy',
+          store: hubStore,
+          productStore,
+          discoveryOptions: { homeDir: home, env: {}, platform: 'linux', fetchImpl: spyFetch },
+        });
+        expect(conn.ok).toBe(true);
+        expect(conn.connectedEndpoint).toBe(expectedEndpoint);
+        expect(productStore.getSettings().upstreamBaseUrl).toBe(expectedEndpoint);
+      }
+    }
+
+    productStore.close();
+  });
+
+  it('fails closed on missing or mismatched CCS providerId and preserves omitted providerId compatibility', async () => {
+    const fakeHome = makeTemp('osmat-v26-ccs-prov-home-');
+    const dataDir = makeTemp('osmat-v26-ccs-prov-data-');
+    const wsRoot = makeTemp('osmat-v26-ccs-prov-ws-');
+
+    seedCcsDb(
+      fakeHome,
+      [{ appType: 'claude', proxyEnabled: 1, listenAddress: '127.0.0.1', listenPort: 15721 }],
+      [
+        {
+          id: 'prov-claude-cur',
+          appType: 'claude',
+          name: 'Claude Current',
+          baseUrl: 'https://claude-relay.example.com',
+          apiKey: 'sk-claude-secret',
+          isCurrent: 1,
+          sortIndex: 0,
+          model: 'claude-sonnet-4-6',
+        },
+        {
+          id: 'prov-codex-1',
+          appType: 'codex',
+          name: 'Codex Relay',
+          baseUrl: 'https://codex-relay.example.com',
+          apiKey: 'sk-codex-secret',
+          isCurrent: 0,
+          sortIndex: 1,
+          model: 'gpt-5-codex',
+        },
+      ],
+    );
+
+    const hubStore = new OsmatHubStore();
+    const productStore = new ProductStore({ dataDir, workspaceRoot: wsRoot });
+    productStore.updateSettings({
+      upstreamBaseUrl: 'https://existing.example.com',
+      upstreamApiKey: 'sk-existing-key',
+      defaultModelId: 'existing-model',
+    });
+
+    const probedUrls: string[] = [];
+    const spyFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      probedUrls.push(url);
+      return new Response(JSON.stringify({ data: [{ id: 'remote-model' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    // 1. Deleted / non-existent providerId must fail closed with zero outbound probes and zero mutations
+    const missingRes = await connectLocalIntegration({
+      target: 'ccs',
+      mode: 'import-provider',
+      providerId: 'prov-deleted',
+      store: hubStore,
+      productStore,
+      discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: spyFetch },
+    });
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.target).toBe('ccs');
+    expect(missingRes.error).toBe('CCS_PROVIDER_NOT_FOUND');
+    expect(probedUrls).toEqual([]);
+    expect(productStore.getSettings().upstreamBaseUrl).toBe('https://existing.example.com');
+    expect(productStore.getSettings().upstreamApiKey).toBe('sk-existing-key');
+    expect(productStore.getSettings().defaultModelId).toBe('existing-model');
+
+    // 2. Existing providerId under wrong providerAppType must also fail closed
+    const mismatchedRes = await connectLocalIntegration({
+      target: 'ccs',
+      mode: 'import-provider',
+      providerAppType: 'codex',
+      providerId: 'prov-claude-cur',
+      store: hubStore,
+      productStore,
+      discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: spyFetch },
+    });
+    expect(mismatchedRes.ok).toBe(false);
+    expect(mismatchedRes.error).toBe('CCS_PROVIDER_NOT_FOUND');
+    expect(probedUrls).toEqual([]);
+    expect(productStore.getSettings().upstreamBaseUrl).toBe('https://existing.example.com');
+    expect(productStore.getSettings().upstreamApiKey).toBe('sk-existing-key');
+
+    // 3. Omitted providerId scoped to providerAppType selects matching appType provider
+    const scopedOmittedRes = await connectLocalIntegration({
+      target: 'ccs',
+      mode: 'import-provider',
+      providerAppType: 'codex',
+      store: hubStore,
+      productStore,
+      discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: spyFetch },
+    });
+    expect(scopedOmittedRes.ok).toBe(true);
+    expect(scopedOmittedRes.connectedEndpoint).toBe('https://codex-relay.example.com');
+    expect(productStore.getSettings().upstreamApiKey).toBe('sk-codex-secret');
+
+    // 4. Omitted providerId and omitted providerAppType preserves isCurrent fallback
+    const legacyOmittedRes = await connectLocalIntegration({
+      target: 'ccs',
+      mode: 'import-provider',
+      store: hubStore,
+      productStore,
+      discoveryOptions: { homeDir: fakeHome, env: {}, platform: 'linux', fetchImpl: spyFetch },
+    });
+    expect(legacyOmittedRes.ok).toBe(true);
+    expect(legacyOmittedRes.connectedEndpoint).toBe('https://claude-relay.example.com');
+    expect(productStore.getSettings().upstreamApiKey).toBe('sk-claude-secret');
 
     productStore.close();
   });

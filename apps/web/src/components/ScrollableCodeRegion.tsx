@@ -1,8 +1,8 @@
 /**
- * Shared accessible scrollable code/diff/output region primitive (`ScrollableCodeRegion.tsx`).
- * Ensures bounded overflow code, diff, command, and output viewers are keyboard-focusable
- * (`tabIndex={0}`), announced as named landmark regions (`role="region"` + `aria-label`),
- * and display an unclipped inset `:focus-visible` ring.
+ * Shared accessible scrollable region primitive (`ScrollableCodeRegion.tsx`).
+ * Ensures bounded overflow text, board, dialog, code, diff, command, and output viewers
+ * are keyboard-focusable (`tabIndex={0}`), announced as named landmark regions
+ * (`role="region"` + `aria-label`), and display an unclipped inset `:focus-visible` ring.
  * Author: Tanner
  */
 import type { HTMLAttributes, ReactNode } from 'react';

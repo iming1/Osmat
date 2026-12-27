@@ -68,7 +68,6 @@ async function controlCommand(
 ): Promise<{ binding: RemoteBinding; confirmedAt: number } | string> {
   const { runnerId, hubSessionId, hostGeneration } = session;
   const cmdId = makeClientCmdId();
-  let confirmedAt = Date.now();
   const response = await dispatchRemoteCommand(runnerId, hubSessionId, hostGeneration, command, cmdId, signal);
   signal.throwIfAborted();
   let receipt = response.data?.receipt;
@@ -83,7 +82,6 @@ async function controlCommand(
       await pause(800, signal);
       let detail;
       try {
-        confirmedAt = Date.now();
         detail = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, true);
       } catch (err) {
         if (isAbortError(err, signal)) throw err;
@@ -104,7 +102,7 @@ async function controlCommand(
   if (receipt?.status !== 'accepted') return 'command_outcome_unknown';
   const binding = receipt.result?.binding;
   if (!binding || !sameBinding(binding, session)) return 'command_outcome_unknown';
-  return { binding, confirmedAt };
+  return { binding, confirmedAt: Date.now() };
 }
 
 export type ConfirmedControlSession = RemoteSessionInfo & { confirmedAt: number };
@@ -134,7 +132,6 @@ export async function releaseSessionControl(
     await pause(1_500, signal);
     let detail;
     try {
-      confirmedAt = Date.now();
       detail = await fetchRemoteSessionDetail(session.runnerId, session.hubSessionId, signal);
     } catch (err) {
       if (isAbortError(err, signal)) throw err;
@@ -142,6 +139,7 @@ export async function releaseSessionControl(
     }
     if (!detail.ok || !detail.data?.binding || !sameBinding(detail.data.binding, session)) throw Error(unknown);
     binding = detail.data.binding;
+    confirmedAt = Date.now();
   }
   if (binding.control_connected !== false || !binding.execution_state) throw Error(unknown);
   return { ...session, controlConnected: false, executionState: binding.execution_state, currentTurnId: binding.current_turn_id, confirmedAt };

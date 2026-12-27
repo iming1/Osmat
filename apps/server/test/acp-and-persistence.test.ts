@@ -56,6 +56,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     });
     expect(runRes.status).toBe(503);
     const createdRun = (await runRes.json()) as { runId: string; payloadSha256: string };
+    hub1.store.getRun(createdRun.runId)!.status = 'running';
 
     const parkRes = await fetch(`${started1.url}/v1/runs/${createdRun.runId}/park`, {
       method: 'POST',
@@ -210,6 +211,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     const wsDir = await mkdtemp(join(tmpdir(), 'osmat-magpie-ws-'));
     cleanups.push(() => rm(wsDir, { recursive: true, force: true }));
     const hub = createOsmatServer({ port: 0, workspaceDir: wsDir, magpieUrl: mockBase, skipAdbProbe: true });
+    hub.magpieLifecycle.install({ enabled: true });
     cleanups.push(() => hub.shutdown());
     const started = await hub.start(0, '127.0.0.1');
 
@@ -223,9 +225,10 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
       models: Array<{ id: string; tier: string }>;
     };
     expect(observedMethod).toBe('GET');
-    expect(observedHeaders.authorization).toBe('Bearer magpie-osmat');
+    expect(observedHeaders.authorization).toBeUndefined();
     expect(observedHeaders['user-agent']).toBe(`osmat/${SERVER_VERSION}`);
     expect(observedHeaders['x-magpie-prices']).toBe('1');
+    expect(observedHeaders['x-magpie-drawers']).toBe('1');
     expect(liveBody.connected).toBe(true);
     expect(liveBody.fallbackUsed).toBe(false);
     expect(liveBody.endpoint).toBe(`${mockBase}/v1/models`);
@@ -327,7 +330,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     const modelsResult = modelsMsg?.result as {
       models: Array<{ id: string; name: string; display_name: string; context_window: number }>;
     };
-    expect(modelsResult.models).toHaveLength(6);
+    expect(modelsResult.models).toHaveLength(5);
     expect(modelsResult.models[0]).toMatchObject({
       id: 'anthropic/claude-opus-4-6',
       display_name: 'Claude Opus 4.6',

@@ -497,8 +497,8 @@ export function applyGlobalStreamFrameToInterventions(
         if (
           item.hubSessionId === hubSid &&
           (!evRunnerId || item.runnerId === evRunnerId) &&
-          (!turn || item.turnId === turn) &&
-          (!binding?.host_generation || item.hostGeneration === binding.host_generation)
+          sameOptionalFence(turn, item.turnId) &&
+          sameOptionalFence(binding?.host_generation, item.hostGeneration)
         ) changed = true;
         else next[id] = item;
       }
@@ -508,8 +508,12 @@ export function applyGlobalStreamFrameToInterventions(
       const next: Record<string, GlobalRemoteQuestion> = {};
       let changed = false;
       for (const [id, item] of Object.entries(prev)) {
-        if (item.hubSessionId === hubSid && item.runnerId === evRunnerId &&
-            (!turn || item.turnId === turn) && (!binding?.host_generation || item.hostGeneration === binding.host_generation)) changed = true;
+        if (
+          item.hubSessionId === hubSid &&
+          (!evRunnerId || item.runnerId === evRunnerId) &&
+          sameOptionalFence(turn, item.turnId) &&
+          sameOptionalFence(binding?.host_generation, item.hostGeneration)
+        ) changed = true;
         else next[id] = item;
       }
       return changed ? next : prev;
@@ -639,8 +643,14 @@ export function mergeGlobalPendingQuestions(
       if (deliveredQuestionId(receipt?.status, receipt?.result) === action.question_id) {
         merged.delete(key);
       } else {
+        const responseNotSent = Boolean(
+          receipt?.status === 'accepted' &&
+          receipt.result &&
+          'response_sent' in receipt.result &&
+          receipt.result.response_sent === false,
+        );
         const nextStatus: 'pending' | 'failed' | 'rejected' =
-          !receipt || receipt.status === 'indeterminate' || receipt.status === 'accepted'
+          !receipt || receipt.status === 'indeterminate' || (receipt.status === 'accepted' && !responseNotSent)
             ? 'pending'
             : receipt.status === 'rejected' ? 'rejected' : 'failed';
         const nextCmdId = command.client_cmd_id || undefined;

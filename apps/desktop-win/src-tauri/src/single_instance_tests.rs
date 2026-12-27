@@ -419,3 +419,162 @@ fn busy_quit_preserves_listener_and_callback_until_idle() {
     assert!(send_authenticated_command_to_port(port, "QUIT", &token).is_some());
     rx.recv_timeout(Duration::from_secs(1)).unwrap();
 }
+
+#[test]
+fn quit_once_waits_for_acknowledged_host_pid_and_preserves_legacy_ack() {
+    let token = generate_instance_token();
+
+    // 1. OSMAT_ACK <pid> invokes bounded waiter and propagates its true/false outcome.
+    for expected_exit in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+        let port = listener.local_addr().expect("local_addr").port();
+        let expected_tok = token.clone();
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            assert_eq!(
+                parse_authenticated_ipc_line(&line, &expected_tok),
+                Some("QUIT")
+            );
+            let _ = stream.write_all(b"OSMAT_ACK 4242\n");
+            let _ = stream.flush();
+        });
+
+        let mut waited: Option<(u32, Duration)> = None;
+        let ok = send_quit_once_to_port_with_waiter(
+            port,
+            &token,
+            QUIT_EXIT_WAIT_TIMEOUT,
+            |pid, timeout| {
+                waited = Some((pid, timeout));
+                expected_exit
+            },
+        );
+        let _ = srv.join();
+        assert_eq!(ok, expected_exit);
+        assert_eq!(waited, Some((4242, QUIT_EXIT_WAIT_TIMEOUT)));
+    }
+
+    // 2. Legacy OSMAT_ACK without PID returns true immediately without invoking waiter.
+    let legacy_listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let legacy_port = legacy_listener.local_addr().expect("local_addr").port();
+    let legacy_srv = thread::spawn(move || {
+        let (mut stream, _) = legacy_listener.accept().expect("accept");
+        let mut line = String::new();
+        let _ = BufReader::new(&stream).read_line(&mut line);
+        let _ = stream.write_all(b"OSMAT_ACK\n");
+        let _ = stream.flush();
+    });
+
+    let mut legacy_waiter_called = false;
+    let legacy_ok =
+        send_quit_once_to_port_with_waiter(legacy_port, &token, QUIT_EXIT_WAIT_TIMEOUT, |_, _| {
+            legacy_waiter_called = true;
+            false
+        });
+    let _ = legacy_srv.join();
+    assert!(legacy_ok);
+    assert!(!legacy_waiter_called);
+}
+
+#[cfg(windows)]
+#[test]
+fn wait_for_process_exit_handles_live_exiting_and_nonexistent_pids() {
+    use std::process::{Command, Stdio};
+
+    // Live process does not exit within a short timeout -> returns false (WAIT_TIMEOUT).
+    assert!(!wait_for_process_exit(
+        std::process::id(),
+        Duration::from_millis(30)
+    ));
+
+    // Short-lived child exits within timeout -> returns true (WAIT_OBJECT_0).
+    let mut child = Command::new("cmd.exe")
+        .args(["/C", "exit", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn short-lived cmd.exe");
+    let child_pid = child.id();
+    assert!(wait_for_process_exit(child_pid, Duration::from_secs(3)));
+    let _ = child.wait();
+
+    // Non-existent / invalid PID (ERROR_INVALID_PARAMETER) -> treated as already exited.
+    assert!(wait_for_process_exit(
+        u32::MAX - 1,
+        Duration::from_millis(50)
+    ));
+}
+
+#[test]
+fn begin_shutdown_returns_immediately_stops_acks_and_allows_deferred_shutdown() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let port = listener.local_addr().expect("local_addr").port();
+    let tok = generate_instance_token();
+    let server = SingleInstanceServer::start(listener, tok.clone());
+
+    assert!(send_authenticated_command_to_port(port, "PING", &tok).is_some());
+
+    // Hold an open socket without writing a newline so accept_thread blocks in read_line.
+    let mut peer =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).expect("connect open peer");
+    let _ = peer.set_read_timeout(Some(Duration::from_secs(1)));
+
+    let started = std::time::Instant::now();
+    server.begin_shutdown();
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "begin_shutdown must return immediately without waiting for accept_thread"
+    );
+
+    // Writing a valid PING on the held peer must not receive OSMAT_ACK after begin_shutdown.
+    let _ = peer.write_all(format!("PING {tok}\n").as_bytes());
+    let _ = peer.flush();
+    let mut peer_reply = String::new();
+    let _ = BufReader::new(&peer).read_line(&mut peer_reply);
+    assert_eq!(parse_single_instance_ack(&peer_reply), None);
+    drop(peer);
+
+    // Subsequent probes must also never receive OSMAT_ACK.
+    assert_eq!(send_authenticated_command_to_port(port, "PING", &tok), None);
+
+    // Deferred shutdown must complete cleanly and release the bound port.
+    server.shutdown();
+    let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .expect("port should be released after deferred shutdown");
+    drop(rebound);
+}
+
+#[test]
+fn begin_shutdown_then_shutdown_wakes_idle_accept_and_releases_port() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let port = listener.local_addr().expect("local_addr").port();
+    let tok = generate_instance_token();
+    let server = Arc::new(SingleInstanceServer::start(listener, tok.clone()));
+
+    assert!(send_authenticated_command_to_port(port, "PING", &tok).is_some());
+
+    // Signal shutdown while accept_thread is idle in listener.accept().
+    server.begin_shutdown();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let server_for_shutdown = Arc::clone(&server);
+    let shutdown_thread = thread::spawn(move || {
+        server_for_shutdown.shutdown();
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("deferred shutdown must wake idle accept() and join accept_thread");
+    shutdown_thread
+        .join()
+        .expect("shutdown worker thread should exit cleanly");
+
+    assert_eq!(send_authenticated_command_to_port(port, "PING", &tok), None);
+    let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .expect("port should be immediately rebindable after deferred shutdown");
+    drop(rebound);
+}

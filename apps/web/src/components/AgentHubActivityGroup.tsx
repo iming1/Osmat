@@ -1,10 +1,19 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, useRef } from 'react';
 import type { ConversationActivityEntry } from '../lib/agenthubRemoteFold';
 import { AgentHubToolCard, formatCleanToolHeader } from './AgentHubToolCard';
 import type { ToolGroupRevealTarget } from './TimelineToolGroupCard';
 import { ToolActivityGroup } from './ToolActivitySummary';
 
 type ToolActivityItem = Extract<ConversationActivityEntry, { type: 'tool' }>['item'];
+
+function sameToolRefs(a: readonly ToolActivityItem[], b: readonly ToolActivityItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 const describeToolItem = (item: ToolActivityItem) => {
   const { label, detail } = formatCleanToolHeader(item);
@@ -38,9 +47,10 @@ export const AgentHubActivityGroup = memo(function AgentHubActivityGroup({
   revealTarget?: ToolGroupRevealTarget;
   onQuote?: (label: string, text: string) => void;
 }) {
+  const prevToolsRef = useRef<readonly ToolActivityItem[] | null>(null);
   const { thoughts, tools, live } = useMemo(() => {
     const thoughts: string[] = [];
-    const tools: ToolActivityItem[] = [];
+    const nextTools: ToolActivityItem[] = [];
     let live = false;
     for (let idx = 0; idx < entries.length; idx += 1) {
       const entry = entries[idx]!;
@@ -49,8 +59,11 @@ export const AgentHubActivityGroup = memo(function AgentHubActivityGroup({
         const clean = entry.text.trim();
         if (clean) thoughts.push(clean);
         if (isTurnActive && entry.unclosed && idx === entries.length - 1) live = true;
-      } else if (showToolActivity) tools.push(entry.item);
+      } else if (showToolActivity) nextTools.push(entry.item);
     }
+    const tools = prevToolsRef.current && sameToolRefs(prevToolsRef.current, nextTools)
+      ? prevToolsRef.current
+      : (prevToolsRef.current = nextTools);
     return { thoughts, tools, live };
   }, [entries, showReasoning, showToolActivity, isTurnActive]);
 
@@ -86,6 +99,7 @@ export const AgentHubActivityGroup = memo(function AgentHubActivityGroup({
       unwrapSingle={unwrapSingle}
       describe={describeToolItem}
       renderTool={renderTool}
+      onQuote={onQuote}
     />
   );
 });

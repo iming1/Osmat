@@ -16,7 +16,9 @@ import {
   switchPlatformWorkspace,
   updatePlatformAvatar,
   usePlatformGateway,
+  type PlatformAccountView,
   type PlatformWebSession,
+  type PlatformWorkspaceSummary,
 } from '../lib/platformGateway';
 import type { OsmatProductStore } from '../types/product';
 import { IconLogOut } from './Icons';
@@ -120,6 +122,32 @@ export function useBusyKeys() {
     }
   }, []);
   return { isBusy, hasBusyPrefix, runWithBusyKey };
+}
+
+function applySwitchedWorkspace(
+  prev: PlatformAccountView | null,
+  ownerId: string,
+  returnedWorkspaces: PlatformWorkspaceSummary[] | undefined,
+): PlatformAccountView | null {
+  if (!prev) return prev;
+  const hasReturned = Array.isArray(returnedWorkspaces) && returnedWorkspaces.length > 0;
+  const sourceWorkspaces = hasReturned
+    ? returnedWorkspaces
+    : (prev.workspaces ?? []).map((ws) => ({ ...ws, current: ws.workspace_owner_id === ownerId }));
+  const nextWorkspace = sourceWorkspaces.find((ws) => ws.workspace_owner_id === ownerId)
+    ?? sourceWorkspaces.find((ws) => ws.current)
+    ?? (prev.workspace ? { ...prev.workspace, workspace_owner_id: ownerId, current: true } : undefined);
+  const nextWorkspaces = nextWorkspace
+    ? sourceWorkspaces.map((ws) => ({
+        ...ws,
+        current: ws.workspace_owner_id === nextWorkspace.workspace_owner_id,
+      }))
+    : sourceWorkspaces;
+  return {
+    ...prev,
+    ...(nextWorkspace ? { workspace: { ...nextWorkspace, current: true } } : {}),
+    ...(nextWorkspaces.length > 0 ? { workspaces: nextWorkspaces } : {}),
+  };
 }
 
 export function PlatformAccountPanel({
@@ -274,16 +302,24 @@ export function PlatformAccountPanel({
     workspaceSwitchingRef.current = true;
     setWorkspaceError(null);
     let switched = refreshOnly;
+    const startUserId = account.user.user_id;
     await runWithBusyKey(`ws:${ownerId}`, async () => {
       try {
         if (!refreshOnly) {
-          await switchPlatformWorkspace(ownerId);
+          const nextWorkspaces = await switchPlatformWorkspace(ownerId);
           clearPlatformTenantCaches();
+          setAccount((prev) => (
+            prev && prev.user.user_id === startUserId
+              ? applySwitchedWorkspace(prev, ownerId, nextWorkspaces)
+              : prev
+          ));
+          onWorkspaceSwitched?.();
           switched = true;
+        } else {
+          clearPlatformTenantCaches();
         }
         const refreshed = await refreshAccount();
         if (!refreshed) return;
-        onWorkspaceSwitched?.();
         store.pushToast(isEn ? 'Workspace switched' : '已切换工作区');
       } catch (err) {
         const message = platformAccountErrorMessage(err, isEn);

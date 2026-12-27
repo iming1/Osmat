@@ -17,6 +17,7 @@ import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiCl
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { IconChevronRight, IconSwarm } from './Icons';
+import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export interface SwarmMemberInfo {
   name: string;
@@ -246,7 +247,11 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
         </div>
 
         {expanded ? (
-          <div className="ah-swarm-body">
+          <ScrollableCodeRegion
+            as="div"
+            className="ah-swarm-body"
+            aria-label={isEn ? 'Swarm details' : 'Swarm 协同详情'}
+          >
             {swarm.goalTitle || swarm.goalLine ? (
               <div className="ah-swarm-goal">
                 {swarm.goalTitle ? <strong>{swarm.goalTitle}</strong> : null}
@@ -295,7 +300,11 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
                 <summary>
                   <span>{isEn ? `Shared Message Board (${swarm.totalBoardCount})` : `共享任务板 (${swarm.totalBoardCount} 条动态)`}</span>
                 </summary>
-                <div className="ah-swarm-board-list">
+                <ScrollableCodeRegion
+                  as="div"
+                  className="ah-swarm-board-list"
+                  aria-label={isEn ? 'Shared message board' : '共享任务板'}
+                >
                   {recentBoard.map((entry) => (
                     <div key={`${entry.seq}-${entry.agent}`} className="ah-swarm-board-item">
                       <div className="ah-swarm-board-meta">
@@ -305,10 +314,10 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
                       <p className="ah-swarm-board-text">{entry.text}</p>
                     </div>
                   ))}
-                </div>
+                </ScrollableCodeRegion>
               </details>
             ) : null}
-          </div>
+          </ScrollableCodeRegion>
         ) : null}
       </section>
     );
@@ -359,7 +368,11 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
         ) : null}
       </div>
       {expanded ? (
-        <div className="ah-swarm-body">
+        <ScrollableCodeRegion
+          as="div"
+          className="ah-swarm-body"
+          aria-label={isEn ? 'Subagent list' : '子代理列表'}
+        >
           <div className="ah-swarm-members">
             {activeFamily.subagents.map((sub, index) => {
               const normCid = stripAgentPrefix(sub.providerSessionId);
@@ -396,7 +409,7 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
               );
             })}
           </div>
-        </div>
+        </ScrollableCodeRegion>
       ) : null}
     </section>
   );

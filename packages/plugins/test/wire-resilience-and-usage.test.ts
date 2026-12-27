@@ -377,4 +377,88 @@ describe('Wire Client Retry Guards, Responses Dedup & Usage Accounting (@osmat/p
     expect(redactSecretInErrorText('Upstream error occurred', 'error')).toBe('Upstream error occurred');
     expect(redactSecretInErrorText('Plain error', '')).toBe('Plain error');
   });
+
+  it('preserves usage, model, stopReason, and structured error codes on response.failed, SSE errors, and HTTP error responses', async () => {
+    // 1. OpenAI Responses response.failed preserves billed usage, resolved model, stopReason: 'error', and error.code
+    const respFailed = await parseOpenAiResponsesSse(byteStream([
+      sseFrame({ type: 'response.created', response: { model: 'gpt-5-preview' } }),
+      sseFrame({ type: 'response.output_item.added', output_index: 0, item: { id: 'fc_fail', type: 'function_call', call_id: 'call_fail', name: 'read_file' } }),
+      sseFrame({
+        type: 'response.failed',
+        response: {
+          model: 'gpt-5-2026-04-01',
+          status: 'failed',
+          usage: {
+            input_tokens: 1500,
+            output_tokens: 42,
+            input_tokens_details: { cached_tokens: 500, cache_write_tokens: 100 },
+          },
+          error: { code: 'rate_limit_exceeded', message: 'Rate limit reached' },
+        },
+      }),
+    ].join('')), { markFirstDelta: () => {} });
+    expect(respFailed.stopReason).toBe('error');
+    expect(respFailed.payloadModel).toBe('gpt-5-2026-04-01');
+    expect(respFailed.streamError).toBe('rate_limit_exceeded: Rate limit reached');
+    expect(respFailed.toolCalls).toEqual([]);
+    expect(respFailed.usage).toEqual({
+      inputTokens: 1500,
+      outputTokens: 42,
+      totalInputTokens: 1500,
+      cacheInputTokens: 1500,
+      cacheReadTokens: 500,
+      cacheWriteTokens: 100,
+      reported: true,
+    });
+
+    // 2. Anthropic SSE error retains overloaded_error type without duplicating when already in message
+    const anthOverloaded = await parseAnthropicMessagesSse(byteStream([
+      `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { model: 'claude-sonnet-4-6' } })}\n\n`,
+      `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } })}\n\n`,
+    ].join('')), { markFirstDelta: () => {} });
+    expect(anthOverloaded.streamError).toBe('overloaded_error: Overloaded');
+
+    const anthNoDup = await parseAnthropicMessagesSse(byteStream([
+      `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'overloaded_error: busy' } })}\n\n`,
+    ].join('')), { markFirstDelta: () => {} });
+    expect(anthNoDup.streamError).toBe('overloaded_error: busy');
+
+    // 3. OpenAI Completions SSE error retains context_length_exceeded code
+    const chatOverflow = await parseOpenAiCompletionsSse(byteStream([
+      sseFrame({
+        error: {
+          type: 'invalid_request_error',
+          code: 'context_length_exceeded',
+          message: 'Please reduce the length of the messages.',
+        },
+      }),
+    ].join('')), { markFirstDelta: () => {} });
+    expect(chatOverflow.streamError).toBe('context_length_exceeded: Please reduce the length of the messages.');
+
+    // 4. HTTP error extraction preserves structured error.code/type and still redacts apiKey
+    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const secretKey = 'sk-secret-http-err-999999';
+    const httpErr = await streamWireModelTurn({
+      endpointBase: 'https://api.example.com/v1',
+      apiKey: secretKey,
+      sessionId: 's_http_code',
+      model: sonnet,
+      systemBlocks: [],
+      messages: [{ role: 'user', content: 'Hi' }],
+      tools: [],
+      fetchImpl: async () => new Response(
+        JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            code: 'context_length_exceeded',
+            message: `Rejected for key ${secretKey}`,
+          },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      ),
+    });
+    expect(httpErr.ok).toBe(false);
+    expect(httpErr.errorMessage).toContain('context_length_exceeded: Rejected for key ***');
+    expect(httpErr.errorMessage).not.toContain(secretKey);
+  });
 });

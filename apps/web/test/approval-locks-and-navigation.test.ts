@@ -8,7 +8,7 @@ import { useProductRunActions, type ProductRunActionsDeps } from '../src/state/p
 import { createRunStreamEventProcessor } from '../src/state/productRunStreamProcessor';
 import { useProductStore } from '../src/state/useProductStore';
 import { fetchProductBootstrap, resolveProductApprovalDetailed } from '../src/state/productApiClient';
-import { listNativeApprovals, upsertNativeApproval, type NativeApprovalMap } from '../src/state/nativeApprovalStore';
+import { listNativeApprovals, nativeApprovalKey, upsertNativeApproval, type NativeApprovalMap } from '../src/state/nativeApprovalStore';
 import type { OsmatProductStore, PendingRuntimeApproval } from '../src/types/product';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 
@@ -65,6 +65,64 @@ function findReactElements(node: ReactNode, predicate: (el: ReactElement<Record<
 
 const toMap = (approval: PendingRuntimeApproval | null): NativeApprovalMap =>
   approval ? upsertNativeApproval({}, approval) : {};
+
+function captureRunActions(
+  approval: PendingRuntimeApproval | null,
+  setPendingApprovals: ProductRunActionsDeps['setPendingApprovals'],
+  overrides: Partial<ProductRunActionsDeps> = {},
+): ReturnType<typeof useProductRunActions> {
+  let api: ReturnType<typeof useProductRunActions> | null = null;
+  function Harness() {
+    api = useProductRunActions({
+      connectionMode: 'server-hub',
+      settings: {},
+      hostCapabilities: { platform: 'browser', workspaceRoot: '' },
+      models: [],
+      selectedWorkspacePath: '',
+      selectedAgentId: 'osmat',
+      strengthProfile: 'auto',
+      selectedModelId: 'anthropic/claude-opus-4-6',
+      harnessMode: 'auto',
+      executionPlane: 'cloud-hub',
+      effortLevel: '',
+      quotesByScopeRef: { current: {} },
+      imagesByScopeRef: { current: {} },
+      clearQuotes: () => {},
+      clearImageAttachments: () => {},
+      pendingApproval: approval,
+      pendingApprovals: approval ? [approval] : [],
+      setPendingApprovals,
+      setActivePageState: () => {},
+      setSessions: () => {},
+      setStreamingRun: () => {},
+      setLastRunAborted: () => {},
+      setQueuedBySession: () => {},
+      setCheckpoints: () => {},
+      setCompiledPrompt: () => {},
+      setActiveSessionId: () => {},
+      enqueuePrompt: () => {},
+      removeQueuedPrompt: () => {},
+      pushToast: () => {},
+      refreshAgentHub: async () => {},
+      refreshBootstrap: async () => {},
+      activeSessionIdRef: { current: 'sess_approval' },
+      sessionsRef: { current: [] },
+      streamingRunRef: { current: null },
+      queuedBySessionRef: { current: {} },
+      runAbortRef: { current: null },
+      manualAbortedRef: { current: false },
+      startingRunRef: { current: false },
+      runEpochRef: { current: 0 },
+      activeRunSettledRef: { current: null },
+      deletedSessionIdsRef: { current: new Set<string>() },
+      sendPromptRef: { current: async () => true },
+      ...overrides,
+    } as unknown as ProductRunActionsDeps);
+    return null;
+  }
+  renderToStaticMarkup(createElement(Harness));
+  return api!;
+}
 
 describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, and mobile Review navigation', () => {
   it('passes sessionId and runId in resolveProductApprovalDetailed and returns HTTP status', async () => {
@@ -131,62 +189,8 @@ describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, a
       currentApproval = listNativeApprovals(typeof updater === 'function' ? updater(map) : updater)[0] ?? null;
     };
 
-    const captureActions = (approval: PendingRuntimeApproval | null) => {
-      let api: ReturnType<typeof useProductRunActions> | null = null;
-      function Harness() {
-        const deps = {
-          connectionMode: 'server-hub',
-          settings: {},
-          hostCapabilities: { platform: 'browser', workspaceRoot: '' },
-          models: [],
-          selectedWorkspacePath: '',
-          selectedAgentId: 'osmat',
-          strengthProfile: 'auto',
-          selectedModelId: 'anthropic/claude-opus-4-6',
-          harnessMode: 'auto',
-          executionPlane: 'cloud-hub',
-          effortLevel: '',
-          quotesByScopeRef: { current: {} },
-          imagesByScopeRef: { current: {} },
-          clearQuotes: () => {},
-          clearImageAttachments: () => {},
-          pendingApproval: approval,
-          pendingApprovals: approval ? [approval] : [],
-          setPendingApprovals,
-          setActivePageState: () => {},
-          setSessions: () => {},
-          setStreamingRun: () => {},
-          setLastRunAborted: () => {},
-          setQueuedBySession: () => {},
-          setCheckpoints: () => {},
-          setCompiledPrompt: () => {},
-          setActiveSessionId: () => {},
-          enqueuePrompt: () => {},
-          removeQueuedPrompt: () => {},
-          pushToast: () => {},
-          refreshAgentHub: async () => {},
-          refreshBootstrap: async () => {},
-          activeSessionIdRef: { current: 'sess_approval' },
-          sessionsRef: { current: [] },
-          streamingRunRef: { current: null },
-          queuedBySessionRef: { current: {} },
-          runAbortRef: { current: null },
-          manualAbortedRef: { current: false },
-          startingRunRef: { current: false },
-          runEpochRef: { current: 0 },
-          activeRunSettledRef: { current: null },
-          deletedSessionIdsRef: { current: new Set<string>() },
-          sendPromptRef: { current: async () => true },
-        } as unknown as ProductRunActionsDeps;
-        api = useProductRunActions(deps);
-        return null;
-      }
-      renderToStaticMarkup(createElement(Harness));
-      return api!;
-    };
-
     // Rapid synchronous double-click in the same tick before React re-renders
-    const api1 = captureActions(currentApproval);
+    const api1 = captureRunActions(currentApproval, setPendingApprovals);
     const p1 = api1.resolvePendingApproval(true, false);
     const p2 = api1.resolvePendingApproval(true, false);
     expect(approvalPostCount).toBe(1);
@@ -197,24 +201,156 @@ describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, a
     // HTTP 404 clears stale approval card
     currentApproval = makePending({ id: 'apr_404', approvalId: 'apr_404' });
     nextStatus = 404;
-    await captureActions(currentApproval).resolvePendingApproval(true, false);
+    await captureRunActions(currentApproval, setPendingApprovals).resolvePendingApproval(true, false);
     expect(currentApproval).toBeNull();
 
     // HTTP 409 clears stale approval card
     currentApproval = makePending({ id: 'apr_409', approvalId: 'apr_409' });
     nextStatus = 409;
-    await captureActions(currentApproval).resolvePendingApproval(false, false);
+    await captureRunActions(currentApproval, setPendingApprovals).resolvePendingApproval(false, false);
     expect(currentApproval).toBeNull();
 
     // HTTP 500 marks failed=true and releases ref lock for retry
     currentApproval = makePending({ id: 'apr_500', approvalId: 'apr_500' });
     nextStatus = 500;
-    const api500 = captureActions(currentApproval);
+    const api500 = captureRunActions(currentApproval, setPendingApprovals);
     await api500.resolvePendingApproval(true, false);
     expect(currentApproval?.failed).toBe(true);
     nextStatus = 409;
     await api500.resolvePendingApproval(true, false);
     expect(currentApproval).toBeNull();
+  });
+
+  it('settles state and releases lock when runEpochRef changes mid-flight on failure and success', async () => {
+    let resolveDeferred: ((res: Response) => void) | null = null;
+    await activateServerHubMode(async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/product/bootstrap')) {
+        return new Response(JSON.stringify({ ok: true, sessions: [], models: [], settings: {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/approvals/')) {
+        return new Promise<Response>((resolve) => {
+          resolveDeferred = resolve;
+        });
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const runEpochRef = { current: 1 };
+    const gatewayScopeSeqRef = { current: 1 };
+    const submittingApprovalIdsRef = { current: new Set<string>() };
+    const approvalSnapshotRef = { current: { issued: 0, settled: new Map<string, number>() } };
+    let currentApproval: PendingRuntimeApproval | null = makePending({ id: 'apr_cross_fail', approvalId: 'apr_cross_fail' });
+    const key = nativeApprovalKey(currentApproval);
+    const setPendingApprovals: ProductRunActionsDeps['setPendingApprovals'] = (updater) => {
+      const map = toMap(currentApproval);
+      currentApproval = listNativeApprovals(typeof updater === 'function' ? updater(map) : updater)[0] ?? null;
+    };
+    const depsOverrides = {
+      activeSessionIdRef: { current: 'sess_other' },
+      approvalSnapshotRef,
+      submittingApprovalIdsRef,
+      runEpochRef,
+      gatewayScopeSeqRef,
+    };
+
+    // Failure while another session increments runEpochRef: must clear submitting, mark failed, and allow retry
+    const pFail = captureRunActions(currentApproval, setPendingApprovals, depsOverrides).resolvePendingApproval(true, false);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+    expect(currentApproval?.submitting).toBe('allow');
+    runEpochRef.current += 1;
+    resolveDeferred!(new Response(JSON.stringify({ ok: false }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+    await pFail;
+    expect(currentApproval?.submitting).toBeUndefined();
+    expect(currentApproval?.failed).toBe(true);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(false);
+
+    // Retry succeeds even if runEpochRef increments again mid-flight
+    resolveDeferred = null;
+    const pOk = captureRunActions(currentApproval, setPendingApprovals, depsOverrides).resolvePendingApproval(true, false);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+    runEpochRef.current += 1;
+    resolveDeferred!(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await pOk;
+    expect(currentApproval).toBeNull();
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(false);
+    expect(approvalSnapshotRef.current.settled.has(key)).toBe(true);
+  });
+
+  it('discards stale cross-gateway approval responses without releasing the new gateway same-ID submission lock', async () => {
+    const deferredResolvers: Array<(res: Response) => void> = [];
+    let approvalPostCount = 0;
+    await activateServerHubMode(async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/product/bootstrap')) {
+        return new Response(JSON.stringify({ ok: true, sessions: [], models: [], settings: {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/v1/approvals/')) {
+        approvalPostCount += 1;
+        return new Promise<Response>((resolve) => {
+          deferredResolvers.push(resolve);
+        });
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const gatewayScopeSeqRef = { current: 1 };
+    const submittingApprovalIdsRef = { current: new Set<string>() };
+    const approvalSnapshotRef = { current: { issued: 0, settled: new Map<string, number>() } };
+    let currentApproval: PendingRuntimeApproval | null = makePending({ id: 'apr_gw', approvalId: 'apr_gw' });
+    const key = nativeApprovalKey(currentApproval);
+    const setPendingApprovals: ProductRunActionsDeps['setPendingApprovals'] = (updater) => {
+      const map = toMap(currentApproval);
+      currentApproval = listNativeApprovals(typeof updater === 'function' ? updater(map) : updater)[0] ?? null;
+    };
+    const depsOverrides = {
+      approvalSnapshotRef,
+      submittingApprovalIdsRef,
+      gatewayScopeSeqRef,
+    };
+
+    // Gateway A starts submitting apr_gw
+    const pOldGateway = captureRunActions(currentApproval, setPendingApprovals, depsOverrides).resolvePendingApproval(true, false);
+    expect(approvalPostCount).toBe(1);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+
+    // Switch to Gateway B: increment scope seq, reset client state, and receive a same-ID approval
+    gatewayScopeSeqRef.current += 1;
+    submittingApprovalIdsRef.current.clear();
+    approvalSnapshotRef.current.settled.clear();
+    currentApproval = makePending({ id: 'apr_gw', approvalId: 'apr_gw', detail: 'new gateway approval' });
+
+    // Re-submit same approval ID on Gateway B while Gateway A's request is still in flight
+    const newGatewayApi = captureRunActions(currentApproval, setPendingApprovals, depsOverrides);
+    const pNewGateway = newGatewayApi.resolvePendingApproval(true, false);
+    expect(approvalPostCount).toBe(2);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+    expect(currentApproval?.submitting).toBe('allow');
+
+    // Old Gateway A request completes late: must not clear Gateway B's approval, settled map, or lock
+    deferredResolvers[0]!(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await pOldGateway;
+    expect(currentApproval?.detail).toBe('new gateway approval');
+    expect(currentApproval?.submitting).toBe('allow');
+    expect(approvalSnapshotRef.current.settled.has(key)).toBe(false);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(true);
+
+    // Duplicate click on Gateway B while its request is still in flight remains blocked by the preserved lock
+    await newGatewayApi.resolvePendingApproval(true, false);
+    expect(approvalPostCount).toBe(2);
+
+    // Gateway B request completes: settles approval and releases its own lock
+    deferredResolvers[1]!(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await pNewGateway;
+    expect(currentApproval).toBeNull();
+    expect(approvalSnapshotRef.current.settled.has(key)).toBe(true);
+    expect(submittingApprovalIdsRef.current.has(key)).toBe(false);
   });
 
   it('clears pendingApproval inside saveGatewayBaseUrl', async () => {

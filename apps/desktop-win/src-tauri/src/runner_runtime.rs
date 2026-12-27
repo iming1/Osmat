@@ -4,20 +4,21 @@
 
 use osmat_runner::{
     apply_runner_auto_start_pref, build_unified_runner_launch_spec,
-    classify_runner_lifecycle_state, collect_requested_workspaces, configured_runner_port,
-    default_windows_startup_dir, disable_legacy_startup_after_start,
-    discover_osmat_runner_binary_full, ensure_runner_identity_initialized,
-    format_cooldown_last_error, format_port_conflict_message, has_valid_runner_identity,
-    inspect_runner_meta, legacy_agenthub_home_dir, list_running_runner_processes,
-    load_runner_prefs_from, migrate_legacy_config_between, migrate_legacy_runtime_state_between,
-    osmat_runner_home_dir, probe_local_runner_live, probe_runner_http_api_status_with_tokens,
-    read_runner_boot_log_tail, resolve_runner_status_last_error, run_atomic_runner_restart,
-    run_auto_ensure_runner_online, should_auto_ensure_runner_online,
-    should_reap_unresponsive_managed_pid, terminate_verified_legacy_runner,
-    try_arm_watchdog_after_failed_boot, try_arm_watchdog_and_clear_stop,
-    try_arm_watchdog_if_not_stopped, validate_legacy_takeover_preconditions,
-    wait_for_managed_runner_ready, OsmatRunnerPrefs, RunnerHttpStatusProbe, RunnerStartWaitOutcome,
-    RunnerWatchdogState, MANAGED_UNRESPONSIVE_LAST_ERROR_MSG,
+    classify_runner_lifecycle_state, classify_unmanaged_watchdog_probe,
+    collect_requested_workspaces, configured_runner_port, default_windows_startup_dir,
+    disable_legacy_startup_after_start, discover_osmat_runner_binary_full,
+    ensure_runner_identity_initialized, format_cooldown_last_error, format_port_conflict_message,
+    has_valid_runner_identity, inspect_runner_meta, legacy_agenthub_home_dir,
+    list_running_runner_processes, load_runner_prefs_from, migrate_legacy_config_between,
+    migrate_legacy_runtime_state_between, osmat_runner_home_dir, probe_local_runner_live,
+    probe_runner_http_api_status_with_tokens, read_runner_boot_log_tail,
+    resolve_runner_status_last_error, run_atomic_runner_restart, run_auto_ensure_runner_online,
+    should_auto_ensure_runner_online, should_reap_unresponsive_managed_pid,
+    terminate_verified_legacy_runner, try_arm_watchdog_after_failed_boot,
+    try_arm_watchdog_and_clear_stop, try_arm_watchdog_if_not_stopped,
+    validate_legacy_takeover_preconditions, wait_for_managed_runner_ready, OsmatRunnerPrefs,
+    RunnerHttpStatusProbe, RunnerStartWaitOutcome, RunnerWatchdogState, UnmanagedProbeDisposition,
+    MANAGED_UNRESPONSIVE_LAST_ERROR_MSG,
 };
 pub use osmat_runner::{LegacyMigrationOutcome, OsmatRunnerStatus, RunnerActionOutcome};
 use osmat_win_driver::FloorJobCage;
@@ -41,7 +42,7 @@ use crate::power_wake::{global_wake, notify_watchdog_wake};
 mod runner_process_hygiene;
 use runner_process_hygiene::{
     apply_runner_launch_env_hygiene, execute_interactive_stop, poll_managed_child_or_reap_cage,
-    reap_managed_child_and_cage, reap_stale_runner_before_port_conflict,
+    reap_managed_child_and_cage, resolve_start_reap_or_reuse, StartReapResolution,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -217,6 +218,7 @@ fn build_osmat_runner_status() -> (OsmatRunnerStatus, bool) {
     let state = classify_runner_lifecycle_state(
         managed_pid,
         live.http_reachable,
+        live.http_starting,
         live.http_unauthorized,
         live.running_pid.filter(|_| !live.http_host_not_running),
         port_conflict,
@@ -327,42 +329,19 @@ fn start_osmat_runner_locked(
             error: None,
         };
     }
-    if current.state == "external_running" {
-        if should_arm_runner_watchdog(
-            load_runner_prefs().auto_start_with_osmat,
-            current.binary_found,
-            true,
-        ) {
-            let armed = if clear_stop {
-                try_arm_watchdog_and_clear_stop(
-                    &APP_SHUTTING_DOWN,
-                    &RUNNER_STOP_REQUESTED,
-                    &WATCHDOG_ARMED,
-                )
-            } else {
-                try_arm_watchdog_if_not_stopped(
-                    &APP_SHUTTING_DOWN,
-                    &RUNNER_STOP_REQUESTED,
-                    &WATCHDOG_ARMED,
-                )
-            };
-            if armed {
-                spawn_runner_watchdog_once();
-            }
-        }
-        return RunnerActionOutcome {
-            ok: true, status: current,
-            message: "检测到外部旧版 Runner 已在运行，已只读复用（关闭旧版后将自动接管启动 osmat-runner）".to_string(),
-            error: None,
-        };
-    }
-    let (current, port_conflict) = reap_stale_runner_before_port_conflict(
+    let (current, port_conflict) = match resolve_start_reap_or_reuse(
+        clear_stop,
         managed_runner_child(),
         runner_job_cage(),
         current,
         port_conflict,
         build_osmat_runner_status,
-    );
+        |binary_found| arm_runner_watchdog_for_mode(binary_found, false, true),
+        |ext_status| external_runner_reuse_outcome(ext_status, clear_stop),
+    ) {
+        StartReapResolution::ShortCircuit(outcome) => return outcome,
+        StartReapResolution::ReadyToSpawn(status, conflict) => (status, conflict),
+    };
     if current.host_not_running && !current.managed_by_osmat {
         return runner_err(
             "EXTERNAL_RUNNER_PROTECTED",
@@ -440,7 +419,7 @@ fn start_osmat_runner_locked(
     let exe = env::current_exe().ok();
     let exe_dir = exe.as_deref().and_then(Path::parent);
     let inherited_node = env::var_os("NODE_BINARY");
-    let bundled_node = crate::host_runtime::resolve_node_binary(exe_dir);
+    let bundled_node = crate::host_runtime::resolve_node_binary(exe_dir, Some(&APP_SHUTTING_DOWN));
     apply_runner_launch_env_hygiene(
         &mut cmd,
         inherited_node.as_deref(),
@@ -689,7 +668,7 @@ pub fn ensure_osmat_runner_online_if_enabled() -> OsmatRunnerStatus {
         runner_lock(),
         || can_auto_ensure_now(env_auto_start.as_deref()),
         get_osmat_runner_status,
-        |s| (s.binary_found, s.running),
+        |s| (s.binary_found, s.running || s.managed_by_osmat),
         || {
             if should_arm_runner_watchdog(true, true, true)
                 && try_arm_watchdog_if_not_stopped(
@@ -699,6 +678,7 @@ pub fn ensure_osmat_runner_online_if_enabled() -> OsmatRunnerStatus {
                 )
             {
                 spawn_runner_watchdog_once();
+                notify_watchdog_wake();
             }
         },
         || {
@@ -719,6 +699,49 @@ pub fn ensure_osmat_runner_online_if_enabled() -> OsmatRunnerStatus {
         },
     );
     status
+}
+
+fn arm_runner_watchdog_for_mode(binary_found: bool, clear_stop: bool, wake: bool) {
+    if should_arm_runner_watchdog(
+        load_runner_prefs().auto_start_with_osmat,
+        binary_found,
+        true,
+    ) {
+        let armed = if clear_stop {
+            try_arm_watchdog_and_clear_stop(
+                &APP_SHUTTING_DOWN,
+                &RUNNER_STOP_REQUESTED,
+                &WATCHDOG_ARMED,
+            )
+        } else {
+            try_arm_watchdog_if_not_stopped(
+                &APP_SHUTTING_DOWN,
+                &RUNNER_STOP_REQUESTED,
+                &WATCHDOG_ARMED,
+            )
+        };
+        if armed {
+            spawn_runner_watchdog_once();
+            if wake {
+                notify_watchdog_wake();
+            }
+        }
+    }
+}
+
+fn external_runner_reuse_outcome(
+    current: OsmatRunnerStatus,
+    clear_stop: bool,
+) -> RunnerActionOutcome {
+    arm_runner_watchdog_for_mode(current.binary_found, clear_stop, false);
+    RunnerActionOutcome {
+        ok: true,
+        status: current,
+        message:
+            "检测到外部旧版 Runner 已在运行，已只读复用（关闭旧版后将自动接管启动 osmat-runner）"
+                .to_string(),
+        error: None,
+    }
 }
 
 fn should_arm_runner_watchdog(auto_start: bool, binary_found: bool, running: bool) -> bool {

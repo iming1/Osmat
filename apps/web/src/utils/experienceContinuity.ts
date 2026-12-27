@@ -20,7 +20,7 @@ const SCROLL_STORAGE_KEY = 'osmat.v25.scroll-positions';
 const MAX_STORED_DRAFTS = 36;
 const MAX_SCROLL_ENTRIES = 48;
 
-export interface MessageAnchor { id: string | number; offset: number }
+export interface MessageAnchor { id: string | number; offset: number; blockIndex?: number; blockOffset?: number }
 type ScrollPosition = number | { top: number; historyStart?: number; anchor?: MessageAnchor };
 const memoryScrollMap = new Map<string, ScrollPosition>();
 let scrollPersistTimer: number | null = null;
@@ -426,6 +426,7 @@ export function useDraftPersistence(
   const invalidationEpochRef = useRef(draftInvalidationEpoch);
   const scopeKeyRef = useRef(scopeKey);
   const pendingScopeTransitionRef = useRef(false);
+  const migratedScopeRef = useRef<string | null>(null);
   const scopeSnapshotRef = useRef<{
     scopeKey: string;
     text: string;
@@ -439,7 +440,9 @@ export function useDraftPersistence(
   });
   if (scopeKeyRef.current !== scopeKey) {
     pendingScopeTransitionRef.current = true;
+    if (migratedScopeRef.current !== scopeKey) migratedScopeRef.current = null;
   } else if (scopeSnapshotRef.current.text !== text) {
+    migratedScopeRef.current = null;
     scopeSnapshotRef.current = {
       scopeKey,
       text,
@@ -461,7 +464,7 @@ export function useDraftPersistence(
 
   const flushScope = (targetScope: string, nextText: string) => {
     clearTimer();
-    if (!targetScope || isInvalidated()) return;
+    if (!targetScope || isInvalidated() || migratedScopeRef.current === targetScope) return;
     const snapshot = scopeSnapshotRef.current;
     if (snapshot.scopeKey !== targetScope) return;
     if (snapshot.awaitingScopeEdit && snapshot.text === nextText) {
@@ -541,6 +544,10 @@ export function useDraftPersistence(
       clearTimer();
       return;
     }
+    if (migratedScopeRef.current === scopeKey) {
+      clearTimer();
+      return;
+    }
     if (getMirroredSessionDraft(scopeKey) === text) {
       clearTimer();
       return;
@@ -549,6 +556,17 @@ export function useDraftPersistence(
     timerRef.current = window.setTimeout(flush, 180);
     return clearTimer;
   }, [scopeKey, text, enabled]);
+
+  const handleRef = useRef<{ markMigrated: () => void } | null>(null);
+  if (!handleRef.current) {
+    handleRef.current = {
+      markMigrated: () => {
+        clearTimer();
+        migratedScopeRef.current = scopeKeyRef.current;
+      },
+    };
+  }
+  return handleRef.current;
 }
 
 /* ==========================================================================
@@ -579,10 +597,18 @@ function hydrateScrollMap(): void {
       } else if (v && typeof v === 'object' && Number.isFinite(v.top) && v.top >= 0) {
         const { anchor, historyStart } = v;
         const validId = typeof anchor?.id === 'string' ? !!anchor.id : Number.isSafeInteger(anchor?.id);
+        const validSubBlock = anchor
+          && anchor.blockIndex !== undefined && Number.isSafeInteger(anchor.blockIndex) && anchor.blockIndex >= 0
+          && anchor.blockOffset !== undefined && Number.isFinite(anchor.blockOffset);
+        const normalizedAnchor = anchor && validId && Number.isFinite(anchor.offset)
+          ? (validSubBlock
+            ? { id: anchor.id, offset: anchor.offset, blockIndex: anchor.blockIndex, blockOffset: anchor.blockOffset }
+            : { id: anchor.id, offset: anchor.offset })
+          : undefined;
         memoryScrollMap.set(k, {
           top: v.top,
           historyStart: historyStart !== undefined && Number.isSafeInteger(historyStart) && historyStart >= 0 ? historyStart : undefined,
-          anchor: anchor && validId && Number.isFinite(anchor.offset) ? anchor : undefined,
+          anchor: normalizedAnchor,
         });
       }
     }
@@ -635,13 +661,21 @@ export function readMessageAnchor(scopeKey: string): MessageAnchor | undefined {
   return typeof val === 'object' ? val.anchor : undefined;
 }
 
-export function migrateScrollPosition(fromScopeKey: string, toScopeKey: string): boolean {
+export function migrateScrollPosition(
+  fromScopeKey: string,
+  toScopeKey: string,
+  transformAnchor?: (anchor: MessageAnchor) => MessageAnchor,
+): boolean {
   if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey) return false;
   hydrateScrollMap();
   const source = memoryScrollMap.get(fromScopeKey);
   if (source === undefined || memoryScrollMap.has(toScopeKey)) return false;
   memoryScrollMap.delete(fromScopeKey);
-  memoryScrollMap.set(toScopeKey, source);
+  const nextValue =
+    transformAnchor && typeof source === 'object' && source.anchor
+      ? { ...source, anchor: transformAnchor(source.anchor) }
+      : source;
+  memoryScrollMap.set(toScopeKey, nextValue);
   while (memoryScrollMap.size > MAX_SCROLL_ENTRIES) {
     const first = memoryScrollMap.keys().next().value;
     if (first !== undefined) memoryScrollMap.delete(first);

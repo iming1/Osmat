@@ -102,4 +102,76 @@ describe('resolveAnchoredRemoteTurnStart waiting pauses, revisits, and empty-key
     expect(resolveAnchoredRemoteTurnStart(scopeNonEmpty, '', false, 10_000, 20_000)).toBeNull();
     expect(resolveAnchoredRemoteTurnStart(scopeNonEmpty, '', true, 10_000, 20_500)).toBe(20_500);
   });
+
+  it('anchors direct turn-1 to turn-2 switches to nowMs instead of reusing stale activityMs', () => {
+    const scope = 'ws-a::hub-direct-switch';
+
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-1', true, 1_000_000, 1_010_000)).toBe(1_000_000);
+    // Direct running -> running switch with a new non-empty turnKey must anchor to nowMs
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-2', true, 1_000_000, 1_045_000)).toBe(1_045_000);
+    // Subsequent renders for turn-2 keep the anchored start
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-2', true, 1_050_000, 1_060_000)).toBe(1_045_000);
+  });
+
+  it('seeds first-observed waiting anchors from recent activityMs and falls back to nowMs on stale, null, future, or new turnKey', () => {
+    // Recent activityMs on first-observed waiting is preserved on resume
+    const scopeRecent = 'ws-a::hub-wait-first-recent';
+    expect(resolveAnchoredRemoteTurnStart(scopeRecent, 'turn-1', false, 2_000_000, 2_020_000, { isWaiting: true })).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeRecent, 'turn-1', false, 2_000_000, 2_035_000, { isWaiting: true })).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeRecent, 'turn-1', true, 2_045_000, 2_045_000, { isWaiting: false })).toBe(2_000_000);
+
+    // Idle -> waiting with strictly newer recent activityMs also seeds and preserves on resume
+    const scopeIdleToWait = 'ws-a::hub-idle-to-wait';
+    expect(resolveAnchoredRemoteTurnStart(scopeIdleToWait, '', false, 2_000_000, 2_005_000)).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeIdleToWait, 'turn-bg', false, 2_015_000, 2_020_000, { isWaiting: true })).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeIdleToWait, 'turn-bg', true, 2_040_000, 2_040_000, { isWaiting: false })).toBe(2_015_000);
+
+    // Stale (>= 1h) activityMs on first-observed waiting falls back to nowMs on resume
+    const scopeStale = 'ws-a::hub-wait-first-stale';
+    expect(
+      resolveAnchoredRemoteTurnStart(scopeStale, 'turn-1', false, 1_000_000, 1_000_000 + 3_600_000, { isWaiting: true }),
+    ).toBeNull();
+    expect(
+      resolveAnchoredRemoteTurnStart(scopeStale, 'turn-1', true, 1_000_000, 1_000_000 + 3_610_000, { isWaiting: false }),
+    ).toBe(1_000_000 + 3_610_000);
+
+    // Null activityMs on first-observed waiting falls back to nowMs on resume
+    const scopeNull = 'ws-a::hub-wait-first-null';
+    expect(resolveAnchoredRemoteTurnStart(scopeNull, 'turn-1', false, null, 2_020_000, { isWaiting: true })).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeNull, 'turn-1', true, 2_030_000, 2_045_000, { isWaiting: false })).toBe(2_045_000);
+
+    // Future activityMs (> nowMs) on first-observed waiting falls back to nowMs on resume
+    const scopeFuture = 'ws-a::hub-wait-first-future';
+    expect(resolveAnchoredRemoteTurnStart(scopeFuture, 'turn-1', false, 2_050_000, 2_020_000, { isWaiting: true })).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeFuture, 'turn-1', true, 2_030_000, 2_045_000, { isWaiting: false })).toBe(2_045_000);
+
+    // Different non-empty turnKey after first-observed waiting resets to nowMs
+    const scopeDifferentKey = 'ws-a::hub-wait-first-new-key';
+    expect(
+      resolveAnchoredRemoteTurnStart(scopeDifferentKey, 'turn-1', false, 2_000_000, 2_020_000, { isWaiting: true }),
+    ).toBeNull();
+    expect(
+      resolveAnchoredRemoteTurnStart(scopeDifferentKey, 'turn-2', true, 2_030_000, 2_045_000, { isWaiting: false }),
+    ).toBe(2_045_000);
+  });
+
+  it('recovers empty-to-populated idle flickers within grace and locks the populated turnKey', () => {
+    const scope = 'ws-a::hub-empty-to-populated';
+
+    expect(resolveAnchoredRemoteTurnStart(scope, '', true, 10_000, 10_000)).toBe(10_000);
+    expect(resolveAnchoredRemoteTurnStart(scope, '', false, 10_000, 20_000)).toBeNull();
+    // Populated turnKey within grace preserves startedAtMs and records turn-1
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-1', true, 10_000, 20_500)).toBe(10_000);
+
+    // Once turn-1 is locked, a direct switch to turn-2 resets to nowMs
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-2', true, 10_000, 25_000)).toBe(25_000);
+
+    // Empty-to-populated past grace resets to nowMs
+    const scopePastGrace = 'ws-a::hub-empty-to-populated-past-grace';
+    expect(resolveAnchoredRemoteTurnStart(scopePastGrace, '', true, 10_000, 10_000)).toBe(10_000);
+    expect(resolveAnchoredRemoteTurnStart(scopePastGrace, '', false, 10_000, 20_000)).toBeNull();
+    expect(
+      resolveAnchoredRemoteTurnStart(scopePastGrace, 'turn-1', true, 10_000, 20_000 + REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS + 1),
+    ).toBe(20_000 + REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS + 1);
+  });
 });
