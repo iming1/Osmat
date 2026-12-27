@@ -53,14 +53,18 @@ vi.mock('../src/state/productApiClient', () => ({
 import {
   buildAgentHubFcmAccountScope,
   DEFAULT_PENDING_DEEP_LINK_TIMEOUT_MS,
+  getServerHubFcmReadyKey,
+  isServerHubFcmRegistrationReady,
   parseAndroidDeepLinkSessionKey,
   resetAndroidPushSyncCacheForTest,
+  subscribeServerHubFcmReadiness,
   syncAndroidAgentHubFcmIfEnabled,
   syncAndroidFcmToHub,
   useAndroidPushAndDeepLink,
 } from '../src/state/androidPushSync';
 import { dispatchOsmatNotification } from '../src/state/notificationsBridge';
-import { resolveLocalNotificationPrefs, syncAndroidWork } from '../src/state/useAppNotifications';
+import { resolveLocalNotificationPrefs } from '../src/state/useAppNotifications';
+import { resetActiveConnectionInfo, setActiveConnectionInfo } from '../src/state/productBootstrapConn';
 import { reportDesktopActivitySignal } from '../src/state/useDesktopActivityReporter';
 import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
 import * as productConfigActions from '../src/state/productConfigActions';
@@ -140,6 +144,7 @@ function renderHook(overrides: Partial<HookParams> = {}): HookParams {
 afterEach(() => {
   resetHookState();
   resetAndroidPushSyncCacheForTest();
+  resetActiveConnectionInfo();
   harness.registerAgentHubFcmToken.mockReset();
   harness.registerAgentHubFcmToken.mockResolvedValue({ ok: true });
   harness.connectionMode = 'android-standalone';
@@ -716,84 +721,72 @@ describe('syncAndroidFcmToHub concurrency and origin-switch fencing', () => {
   });
 });
 
-describe('syncAndroidWork concurrent single-turn approvals', () => {
-  const baseSession = {
-    runnerId: 'pc-1',
-    hubSessionId: 'hub-1',
-    title: 'Parallel Tools',
-    agent: 'codex',
-    workspacePath: '.',
-    online: true,
-    controlConnected: true,
-    executionState: 'awaiting_permission',
-    currentTurnId: 'turn-1',
-    hostGeneration: 'gen-1',
-  };
-  const baseStore = {
-    configured: true,
-    fromCache: false,
-    sessions: [baseSession],
-    activeSession: baseSession,
-    activeItems: [],
-    activePlanSteps: [],
-    runners: [{
-      id: 'pc-1', deviceName: 'Studio', online: true, hostGeneration: 'gen-1',
-      workspaces: [], workspaceLabels: {}, remoteFsSupported: false, candidates: [],
-    }],
-  };
+describe('syncAndroidFcmToHub confirmed readiness and resets', () => {
+  const readyStatus = { configured: true, serviceAccountSource: 'file' as const, deviceCount: 1, devices: [], channelId: 'osmat_alerts_v3' };
+  const unconfiguredStatus = { ...readyStatus, configured: false, serviceAccountSource: 'none' as const };
 
-  it('advances to the next actionable approval when an earlier same-turn approval is submitting', () => {
-    const updates: Array<Record<string, unknown>> = [];
-    const tracked = new Map();
-    const ap1 = {
-      runnerId: 'pc-1', hubSessionId: 'hub-1', hostGeneration: 'gen-1', turnId: 'turn-1',
-      approvalId: 'ap-1', toolName: 'bash', description: 'First', commandPreview: 'npm test',
-      decision: { status: 'pending' as const },
-    };
-    const ap2 = {
-      runnerId: 'pc-1', hubSessionId: 'hub-1', hostGeneration: 'gen-1', turnId: 'turn-1',
-      approvalId: 'ap-2', toolName: 'edit_file', description: 'Second', path: 'src/app.ts',
-    };
-    const wrongTurn = { ...ap2, approvalId: 'ap-wrong-turn', turnId: 'turn-2' };
+  it('tracks readiness only when status.configured=true and notifies subscribers without polling', async () => {
+    harness.connectionMode = 'server-hub';
+    harness.hubOrigin = 'http://hub-a.local:4390';
+    createAndroidWindow(null, 'fcm-ready-tok-1');
+    const onChange = vi.fn();
+    const unsub = subscribeServerHubFcmReadiness(onChange);
+    const regSpy = vi
+      .spyOn(productConfigActions, 'registerFcmDeviceToken')
+      .mockResolvedValueOnce({ ok: true, status: unconfiguredStatus })
+      .mockResolvedValueOnce({ ok: true, status: readyStatus });
 
-    syncAndroidWork(
-      { ...baseStore, allPendingApprovals: [wrongTurn, ap1, ap2] as never },
-      tracked,
-      (payload) => updates.push(JSON.parse(payload)),
-    );
-    expect(updates).toHaveLength(1);
-    expect(updates[0]).toMatchObject({
-      state: 'waiting',
-      approval: { id: 'ap-2', turnId: 'turn-1', generation: 'gen-1', tool: 'edit_file', target: 'src/app.ts' },
-    });
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(isServerHubFcmRegistrationReady('http://hub-a.local:4390', 'fcm-ready-tok-1')).toBe(false);
+    expect(getServerHubFcmReadyKey()).toBe('');
+    expect(onChange).not.toHaveBeenCalled();
 
-    // When all matching approvals are submitting, approval clears while state stays waiting
-    const ap2Pending = { ...ap2, decision: { status: 'pending' as const } };
-    syncAndroidWork(
-      { ...baseStore, allPendingApprovals: [ap1, ap2Pending] as never },
-      tracked,
-      (payload) => updates.push(JSON.parse(payload)),
-    );
-    expect(updates).toHaveLength(2);
-    expect(updates[1].state).toBe('waiting');
-    expect(updates[1].approval).toBeUndefined();
+    expect(await syncAndroidFcmToHub(true)).toBe(true);
+    expect(isServerHubFcmRegistrationReady('http://hub-a.local:4390', 'fcm-ready-tok-1')).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    unsub();
+    regSpy.mockRestore();
   });
 
-  it('propagates exact questionId for single waiting_input question and omits when multiple exist', () => {
-    const updates: Array<Record<string, unknown>> = [];
-    const tracked = new Map();
-    const qSession = { ...baseSession, executionState: 'awaiting_input' };
-    const qStore = { ...baseStore, sessions: [qSession], activeSession: qSession };
-    const qA = { runnerId: 'pc-1', hubSessionId: 'hub-1', hostGeneration: 'gen-1', turnId: 'turn-1', questionId: 'q-A', prompt: 'A?' };
-    const qB = { ...qA, questionId: 'q-B', prompt: 'B?' };
+  it('resets readiness on hubOrigin switch, disconnect, token rotation, and failed registration', async () => {
+    harness.connectionMode = 'server-hub';
+    harness.hubOrigin = 'http://hub-a.local:4390';
+    const win = createAndroidWindow(null, 'fcm-tok-a');
+    const onChange = vi.fn();
+    const unsub = subscribeServerHubFcmReadiness(onChange);
+    const regSpy = vi
+      .spyOn(productConfigActions, 'registerFcmDeviceToken')
+      .mockResolvedValueOnce({ ok: true, status: readyStatus })
+      .mockResolvedValueOnce({ ok: false, message: 'network error' })
+      .mockResolvedValueOnce({ ok: true, status: readyStatus })
+      .mockResolvedValueOnce({ ok: true, status: readyStatus });
 
-    syncAndroidWork({ ...qStore, allPendingQuestions: [qA] as never }, tracked, p => updates.push(JSON.parse(p)));
-    syncAndroidWork({ ...qStore, allPendingQuestions: [qB] as never }, tracked, p => updates.push(JSON.parse(p)));
-    syncAndroidWork({ ...qStore, allPendingQuestions: [qA, qB] as never }, tracked, p => updates.push(JSON.parse(p)));
-    expect(updates.map(u => [u.state, u.questionId])).toEqual([
-      ['waiting_input', 'q-A'],
-      ['waiting_input', 'q-B'],
-      ['waiting_input', undefined],
-    ]);
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(isServerHubFcmRegistrationReady('http://hub-a.local:4390', 'fcm-tok-a')).toBe(true);
+
+    // Failed registration resets readiness
+    expect(await syncAndroidFcmToHub(true)).toBe(false);
+    expect(isServerHubFcmRegistrationReady('http://hub-a.local:4390', 'fcm-tok-a')).toBe(false);
+
+    // Re-confirm, then switch hubOrigin via connection state
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-b.local:4390', androidOrigin: null });
+    expect(getServerHubFcmReadyKey()).toBe('');
+
+    // Re-confirm on hub-b, then rotate Android token
+    harness.hubOrigin = 'http://hub-b.local:4390';
+    expect(await syncAndroidFcmToHub(false)).toBe(true);
+    expect(isServerHubFcmRegistrationReady('http://hub-b.local:4390', 'fcm-tok-a')).toBe(true);
+    win.OsmatAndroidBridge.getFcmStatusJson = () =>
+      JSON.stringify({ configured: true, available: true, hasToken: true, token: 'fcm-tok-b', deviceName: 'Pixel-Test' });
+    expect(isServerHubFcmRegistrationReady('http://hub-b.local:4390', 'fcm-tok-b')).toBe(false);
+
+    // Disconnect / mode change away from server-hub clears readiness
+    harness.connectionMode = 'browser-local';
+    expect(await syncAndroidFcmToHub(false)).toBe(false);
+    expect(getServerHubFcmReadyKey()).toBe('');
+    expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(5);
+    unsub();
+    regSpy.mockRestore();
   });
 });

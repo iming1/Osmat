@@ -59,6 +59,10 @@ import { writeCachedAgentHubSnapshot } from '../src/state/agentHubFsm';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { makeRemoteTestSession, mountAgentHubActions, stubDeferredCommandFetch } from './helpers/agentHubActionsHarness';
 import { createStubStore, makeRunner } from './helpers/agentHubUxFixtures';
+import { readRemoteSessionQuotes, writeRemoteSessionQuotes } from '../src/components/AgentHubComposerDock';
+import { migrateRemoteHubIdentityState } from '../src/lib/remoteCandidateConnect';
+import { buildSessionDraftScopeKey } from '../src/state/useSharedDraft';
+import { readMessageAnchor, resetScrollMapCacheForTest, saveScrollPosition } from '../src/utils/experienceContinuity';
 import { assertControlStripCssAccessibilityAndGlass } from './helpers/takeoverAndStripTestHelpers';
 
 describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regressions', () => {
@@ -695,5 +699,27 @@ describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regres
 
   it('keeps unified control strip danger contrast >= 4.5:1, glass exclusion, and focus-ring clearance', () => {
     assertControlStripCssAccessibilityAndGlass();
+  });
+
+  it('rebases scoped scroll anchors and migrates composer quotes on hub identity handoff', () => {
+    resetScrollMapCacheForTest();
+    const scope = { endpoint: 'https://gw.example.com', account: 'alice', explicitAccount: true };
+    const fromKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-preview' }, scope);
+    const toKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-owner' }, scope);
+    saveScrollPosition('ah:pc-1::hub-preview', 512, 8, { id: 'pc-1::hub-preview::msg-42', offset: 19 });
+    writeRemoteSessionQuotes(fromKey, [{ id: 'qt-1', label: 'Reply', text: 'preserve quote across takeover' }]);
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-preview',
+        toHubSessionId: 'hub-owner',
+        draftScope: scope,
+      }),
+    ).toBe(true);
+    expect(readMessageAnchor('ah:pc-1::hub-owner')).toEqual({ id: 'pc-1::hub-owner::msg-42', offset: 19 });
+    expect(readRemoteSessionQuotes(toKey).map((q) => q.text)).toEqual(['preserve quote across takeover']);
+    expect(readRemoteSessionQuotes(fromKey)).toEqual([]);
+    writeRemoteSessionQuotes(toKey, []);
+    resetScrollMapCacheForTest();
   });
 });

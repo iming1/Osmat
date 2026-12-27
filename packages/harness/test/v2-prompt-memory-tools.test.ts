@@ -20,6 +20,7 @@ import {
   dispatchExtendedProductionTool,
   globToRegExp,
   initializeLoopToolSurface,
+  redactMemorySecrets,
   routeTaskAndModel,
   runAdaptiveAgentLoop,
   runCompressionCommitFence,
@@ -186,6 +187,43 @@ describe('@osmat/harness v2.0 — DeclarativeMemoryStore & SkillsRegistry', () =
     const dollarMem = new DeclarativeMemoryStore({ memoryEntries: ['Pricing tier is standard.'] });
     expect(dollarMem.patch('MEMORY.md', 'standard', '$$100 ($& literal)').ok).toBe(true);
     expect(dollarMem.getState().memoryEntries[0]).toContain('$$100 ($& literal)');
+  });
+
+  it('redacts JSON secrets, special-char passwords, bare JWTs, github_pat_, and padded Bearer tokens idempotently', () => {
+    const jwt = ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'].join('.');
+    const ghPat = ['github_pat', '11AAAAAA0123456789', 'abcdef0123456789ABCDEF'].join('_');
+    const prefixedJson = `{"api_key": "${['sk', 'proj1234567890abcdef'].join('-')}"}`;
+    const raw = [
+      '{"api_key": "live_json_secret_9876", "password": "P@ssw0rd!#99"}',
+      'db_password=My$ecret!Pass@2026',
+      `token=${jwt}`,
+      `pat=${ghPat}`,
+      'Authorization: Bearer YWJjZGVmMTIzNDU2==',
+      prefixedJson,
+    ].join('\n');
+
+    const first = redactMemorySecrets(raw);
+    expect(first.redactedCount).toBe(7);
+    expect(first.sanitized).toContain('{"api_key": "[REDACTED]", "password": "[REDACTED]"}');
+    expect(first.sanitized).toContain('db_password=[REDACTED]');
+    expect(first.sanitized).toContain('token=[REDACTED_JWT]');
+    expect(first.sanitized).toContain('pat=github_pat_[REDACTED]');
+    expect(first.sanitized).toContain('Authorization: Bearer [REDACTED]');
+    expect(first.sanitized).not.toContain('==');
+    expect(first.sanitized).toContain('{"api_key": "sk-[REDACTED]"}');
+
+    const second = redactMemorySecrets(first.sanitized);
+    expect(second.redactedCount).toBe(0);
+    expect(second.sanitized).toBe(first.sanitized);
+
+    const safeProse = [
+      'Project notes: password: ask admin for access when onboarding.',
+      '{"password": "ask admin for access", "username": "long_safe_username_123"}',
+      '{"password": "authentication is handled by SSO", "endpoint": "https://example.com/v1"}',
+    ].join('\n');
+    const safeRes = redactMemorySecrets(safeProse);
+    expect(safeRes.redactedCount).toBe(0);
+    expect(safeRes.sanitized).toBe(safeProse);
   });
 
   it('ships 6 built-in skills, supports CRUD, and blocks dangerous skill payloads', () => {

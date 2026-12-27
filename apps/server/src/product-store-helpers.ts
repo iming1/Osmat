@@ -15,7 +15,7 @@ import {
 } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
-  PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, ToolApprovalDecision, WireUserMessage,
+  PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, TodoChecklistItem, ToolApprovalDecision, WireUserMessage,
 } from '@osmat/protocol';
 import { getBuiltinSkills } from '@osmat/harness';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSummaryRow } from './product-sqlite.js';
@@ -357,6 +357,64 @@ export function stripCheckpointBlobs(cp: FileCheckpointRecord): FileCheckpointRe
   return { ...cp, beforeContent: '', afterContent: '' };
 }
 
+export function pruneSessionCheckpoints(
+  checkpointsMeta: FileCheckpointRecord[],
+  checkpointsMetaById: Map<string, FileCheckpointRecord>,
+  memoryCheckpointBlobs: Map<string, { beforeContent: string; afterContent: string }>,
+  sessionId: string,
+  onRemoved?: (checkpointId: string) => void,
+): number {
+  let removed = 0;
+  let writeIdx = 0;
+  for (let i = 0; i < checkpointsMeta.length; i += 1) {
+    const cp = checkpointsMeta[i]!;
+    if (cp.sessionId === sessionId) {
+      checkpointsMetaById.delete(cp.checkpointId);
+      memoryCheckpointBlobs.delete(cp.checkpointId);
+      onRemoved?.(cp.checkpointId);
+      removed += 1;
+    } else {
+      checkpointsMeta[writeIdx] = cp;
+      writeIdx += 1;
+    }
+  }
+  if (removed > 0) checkpointsMeta.length = writeIdx;
+  return removed;
+}
+
+export interface AuthoritativeRunStoreView {
+  getSessionRevision(id: string): number | undefined;
+  getSessionEpoch(sessionId: string): number;
+  getActiveRun(runIdOrSessionId: string): ActiveRunController | undefined;
+}
+
+export function isRunAuthoritativeForSession(
+  store: AuthoritativeRunStoreView,
+  sessionId: string,
+  runEpoch: number,
+  runCtrl: ActiveRunController,
+): boolean {
+  return (
+    store.getSessionRevision(sessionId) !== undefined &&
+    store.getSessionEpoch(sessionId) === runEpoch &&
+    store.getActiveRun(sessionId) === runCtrl
+  );
+}
+
+export function createRunCheckpointHandler(params: {
+  store: AuthoritativeRunStoreView & { addCheckpoint(rec: FileCheckpointRecord): FileCheckpointRecord };
+  sessionId: string;
+  runEpoch: number;
+  runCtrl: ActiveRunController;
+  workspacePath: string;
+}): (cp: FileCheckpointRecord) => void {
+  const { store, sessionId, runEpoch, runCtrl, workspacePath } = params;
+  return (cp) => {
+    if (!isRunAuthoritativeForSession(store, sessionId, runEpoch, runCtrl)) return;
+    cp.checkpointId = store.addCheckpoint({ ...cp, workspacePath }).checkpointId;
+  };
+}
+
 export function buildNewSessionRecord(
   input: CreateSessionInput,
   defaults: { workspaceLabel: string; settings: ProductSettings },
@@ -420,6 +478,16 @@ export function assertValidPatchActiveLeafId(
   if (!entries.some((e) => e.id === trimmed)) {
     throw new InvalidActiveLeafIdError(trimmed);
   }
+}
+
+export function syncBranchTodosToSessionAndMeta(
+  full: PersistentChatSession,
+  meta: SessionSummaryRow,
+  fallbackTodos: readonly TodoChecklistItem[] = full.todos,
+): void {
+  const projected = resolveBranchTodos(full.entries, meta.activeLeafId, fallbackTodos);
+  meta.todos = projected;
+  full.todos = projected.map((t) => ({ ...t }));
 }
 
 export function applySessionMetaPatch(

@@ -3,19 +3,32 @@ import './styles/platform-gateway.css';
 import { BootSkeleton, PlatformGatewayShell } from './components/PlatformGatewayShell';
 import { readStoredLocale } from './utils/useDocumentMetadata';
 
-const LazyApp = lazy(async () => {
-  const [mod] = await Promise.all([
-    import('./App'),
-    import('./i18n/messages').then((i18n) => i18n.ensureCoreLocaleMessages(readStoredLocale())),
-  ]);
-  return { default: mod.App };
-});
+let appChunkPromise: Promise<{ default: typeof import('./App').App }> | null = null;
+
+export function preloadGatewayApp(): Promise<{ default: typeof import('./App').App }> {
+  if (!appChunkPromise) {
+    appChunkPromise = Promise.all([
+      import('./App'),
+      import('./i18n/messages').then((i18n) => i18n.ensureCoreLocaleMessages(readStoredLocale())),
+    ])
+      .then(([mod]) => ({ default: mod.App }))
+      .catch((err) => {
+        appChunkPromise = null;
+        LazyApp = lazy(preloadGatewayApp);
+        throw err;
+      });
+  }
+  return appChunkPromise;
+}
+
+let LazyApp = lazy(preloadGatewayApp);
 
 export function AppEntry() {
+  const CurrentLazyApp = LazyApp;
   return (
-    <PlatformGatewayShell>
+    <PlatformGatewayShell onBootPreload={preloadGatewayApp}>
       <Suspense fallback={<BootSkeleton locale={readStoredLocale()} />}>
-        <LazyApp />
+        <CurrentLazyApp />
       </Suspense>
     </PlatformGatewayShell>
   );

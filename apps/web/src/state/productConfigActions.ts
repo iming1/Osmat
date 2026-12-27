@@ -14,6 +14,7 @@ import {
 import type {
   FcmPushSendResult,
   FcmPushStatusResponse,
+  FcmRegisteredDeviceSummary,
   LocalIntegrationConnectResult,
   LocalIntegrationId,
   LocalIntegrationsDiscoveryResult,
@@ -395,7 +396,7 @@ export async function signInAgentHubGateway(params: {
   if (getActiveConnectionInfo().mode === 'browser-local') {
     if (isTauriDesktopHost()) {
       const hubStatus = await ensureDesktopLocalHub();
-      if (hubStatus && !hubStatus.healthy && hubStatus.error) {
+      if (hubStatus && (!hubStatus.ok || !hubStatus.healthy) && hubStatus.error) {
         desktopHubError = hubStatus.error;
       }
     }
@@ -653,15 +654,51 @@ export async function fetchFcmPushStatus(): Promise<FcmPushStatusResponse | null
   return null;
 }
 
-export async function registerFcmDeviceToken(params: {
-  token: string;
-  deviceName?: string;
-  platform?: string;
-  appVersion?: string;
-}): Promise<{ ok: boolean; status?: FcmPushStatusResponse; message?: string }> {
-  if (getActiveConnectionInfo().mode !== 'server-hub') {
+export type FcmDeviceMutationEvent =
+  | {
+      kind: 'register';
+      source: 'auto' | 'manual';
+      hubOrigin: string;
+      token: string;
+      ok: boolean;
+      device?: FcmRegisteredDeviceSummary;
+      status?: FcmPushStatusResponse;
+    }
+  | {
+      kind: 'remove';
+      hubOrigin: string;
+      deviceId: string;
+      ok: boolean;
+      status?: FcmPushStatusResponse;
+    };
+
+const fcmDeviceMutationListeners = new Set<(event: FcmDeviceMutationEvent) => void>();
+
+export function subscribeFcmDeviceMutations(listener: (event: FcmDeviceMutationEvent) => void): () => void {
+  fcmDeviceMutationListeners.add(listener);
+  return () => {
+    fcmDeviceMutationListeners.delete(listener);
+  };
+}
+
+function emitFcmDeviceMutation(event: FcmDeviceMutationEvent): void {
+  for (const listener of fcmDeviceMutationListeners) listener(event);
+}
+
+export async function registerFcmDeviceToken(
+  params: {
+    token: string;
+    deviceName?: string;
+    platform?: string;
+    appVersion?: string;
+  },
+  options?: { source?: 'auto' | 'manual' },
+): Promise<{ ok: boolean; device?: FcmRegisteredDeviceSummary; status?: FcmPushStatusResponse; message?: string }> {
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub') {
     return { ok: false, message: '请先连接 Osmat 控制面服务' };
   }
+  const source = options?.source ?? 'manual';
   const res = await fetchJsonWithTimeout(
     resolveHubApiUrl('/v1/notifications/fcm/register'),
     {
@@ -672,8 +709,12 @@ export async function registerFcmDeviceToken(params: {
     6_000,
   );
   if (res.ok && res.data) {
-    return { ok: true, status: res.data.status as FcmPushStatusResponse | undefined };
+    const device = res.data.device as FcmRegisteredDeviceSummary | undefined;
+    const status = res.data.status as FcmPushStatusResponse | undefined;
+    emitFcmDeviceMutation({ kind: 'register', source, hubOrigin: conn.hubOrigin, token: params.token, ok: true, device, status });
+    return { ok: true, device, status };
   }
+  emitFcmDeviceMutation({ kind: 'register', source, hubOrigin: conn.hubOrigin, token: params.token, ok: false });
   return {
     ok: false,
     message: res.timedOut
@@ -683,13 +724,18 @@ export async function registerFcmDeviceToken(params: {
 }
 
 export async function removeFcmDeviceToken(deviceId: string): Promise<{ ok: boolean; status?: FcmPushStatusResponse }> {
-  if (getActiveConnectionInfo().mode !== 'server-hub') return { ok: false };
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub') return { ok: false };
   const res = await fetchJsonWithTimeout(
     resolveHubApiUrl(`/v1/notifications/fcm/devices/${encodeURIComponent(deviceId)}`),
     { method: 'DELETE' },
     5_000,
   );
-  return { ok: res.ok, status: res.data?.status as FcmPushStatusResponse | undefined };
+  const status = res.data?.status as FcmPushStatusResponse | undefined;
+  if (res.ok) {
+    emitFcmDeviceMutation({ kind: 'remove', hubOrigin: conn.hubOrigin, deviceId, ok: true, status });
+  }
+  return { ok: res.ok, status };
 }
 
 export async function sendFcmPushNotification(params: {

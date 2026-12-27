@@ -10,6 +10,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { MAX_READ_FILE_BYTES, resolveJailedWorkspacePath, type ProtectedDataDirContext } from './workspace-jail.js';
+import { extractStaticShellMutatingTargets } from '@osmat/harness';
 import type {
   ArbiterWriteCheckResult,
   WorkspaceEditInput,
@@ -111,7 +112,13 @@ export async function probeArbiterFile(
     const hash = providedHash || (info ? computeContentReadToken(await readFile(absPath)) : '');
     return { ok: true, relPath, exists: !!info, hash } as const;
   } catch (err) {
+    const code = typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
     const message = err instanceof Error ? err.message : String(err);
+    if (code === 'ENOTDIR' || message.includes('(ENOTDIR)')) {
+      return { ok: false, status: 400, error: 'not_a_directory', message } as const;
+    }
     return { ok: false, status: 403, error: 'workspace_boundary_violation', message } as const;
   }
 }
@@ -387,23 +394,83 @@ export class ArbiterWorkspaceOps implements WorkspaceOperations {
     signal?: AbortSignal;
     onOutputDelta?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   }): Promise<WorkspaceShellResult> {
+    const blocked = (reason: string): WorkspaceShellResult => ({
+      ok: false,
+      command: params.command,
+      exitCode: 126,
+      stdout: '',
+      stderr: reason,
+      truncated: false,
+      durationMs: 0,
+      timedOut: false,
+      treeKilled: false,
+      windowsHideApplied: true,
+      error: reason,
+    });
+
     const msg = this.shellError(params.command, params.cwd);
-    if (msg) {
-      return {
-        ok: false,
-        command: params.command,
-        exitCode: 126,
-        stdout: '',
-        stderr: msg,
-        truncated: false,
-        durationMs: 0,
-        timedOut: false,
-        treeKilled: false,
-        windowsHideApplied: true,
-        error: msg,
-      };
+    if (msg) return blocked(msg);
+
+    const relCwd = normalizeShellCwd(this.rootDir, params.cwd);
+    const staticTargets = extractStaticShellMutatingTargets(params.command, relCwd);
+    if (staticTargets.length === 0) {
+      return this.inner.execShell(params);
     }
-    return this.inner.execShell(params);
+
+    const preSnapshots: Array<{ relPath: string; exists: boolean; hash: string }> = [];
+    for (const target of staticTargets) {
+      const disk = await this.checkWrite(target);
+      if (!disk.allowed) {
+        if (disk.code === 'invalid_file_type' || disk.code === 'not_a_directory') {
+          continue;
+        }
+        const reason = disk.error.startsWith('BLOCKED (')
+          ? disk.error
+          : `BLOCKED (${disk.code}): ${disk.error}`;
+        return blocked(reason);
+      }
+      preSnapshots.push({ relPath: disk.relPath, exists: disk.exists, hash: disk.hash });
+    }
+
+    const res = await this.inner.execShell(params);
+
+    for (const before of preSnapshots) {
+      const after = await probeArbiterFile(this.rootDir, before.relPath, this.inner.protectedDataDirCtx);
+      if (!after.ok) continue;
+      if (after.exists) {
+        if (!before.exists || after.hash !== before.hash) {
+          this.opts.arbiter.recordFileChange({
+            repoKey: this.opts.repoKey,
+            workspacePath: this.rootDir,
+            relPath: after.relPath,
+            prevHash: before.hash,
+            nextHash: after.hash,
+            authorRunId: this.opts.runId,
+            authorSessionId: this.opts.sessionId,
+            authorLabel: this.opts.authorLabel,
+            taskTitle: this.opts.taskTitle,
+            intentSummary: this.opts.intentSummary,
+            changedSummary: 'modified via shell',
+          });
+        }
+      } else if (before.exists) {
+        this.opts.arbiter.recordFileChange({
+          repoKey: this.opts.repoKey,
+          workspacePath: this.rootDir,
+          relPath: before.relPath,
+          prevHash: before.hash,
+          nextHash: 'DELETED',
+          authorRunId: this.opts.runId,
+          authorSessionId: this.opts.sessionId,
+          authorLabel: this.opts.authorLabel,
+          taskTitle: this.opts.taskTitle,
+          intentSummary: this.opts.intentSummary,
+          changedSummary: 'deleted via shell',
+        });
+      }
+    }
+
+    return res;
   }
 }
 
