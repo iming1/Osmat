@@ -31,6 +31,7 @@ import {
   extractWindowsCdTarget,
   hasDotNetFileMutation,
   inspectWindowsCommandMutation,
+  isOpaqueInterpreterRule,
   isWindowsCdCommand,
   isWindowsEnvDynamic,
   type MutationExtraction,
@@ -471,11 +472,7 @@ export function detectGitPolicyGuard(command: string, mode: CollabDispatchMode, 
       const nested = detectGitPolicyGuard(inspection.nestedScript, mode, depth + 1);
       if (nested.blocked) return nested;
     }
-    if (
-      mode === 'isolated_worktree' &&
-      inspection.mutating &&
-      (inspection.rule === 'inline_shell' || inspection.rule === 'inline_eval' || inspection.rule === 'inline_trap')
-    ) {
+    if (mode === 'isolated_worktree' && inspection.mutating && isOpaqueInterpreterRule(inspection.rule)) {
       return {
         blocked: true,
         code: 'DESTRUCTIVE_GIT_BLOCKED',

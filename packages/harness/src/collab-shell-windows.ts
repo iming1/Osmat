@@ -82,39 +82,75 @@ const PS_VALUE_FLAGS = new Set([
   '-variable',
 ]);
 
-const PS_EXEC_NO_VALUE_FLAGS = new Set([
-  '-noprofile',
-  '-nop',
-  '-nologo',
-  '-nol',
-  '-noninteractive',
-  '-noni',
-  '-noexit',
-  '-noe',
-  '-sta',
-  '-mta',
-  '-login',
-  '-l',
-  '-help',
-  '-?',
+export const OPAQUE_INTERPRETER_RULES: ReadonlySet<string> = new Set([
+  'inline_shell',
+  'inline_eval',
+  'inline_trap',
+  'inline_powershell_encoded',
+  'inline_powershell_file',
+  'inline_powershell',
+  'inline_cmd',
+  'ps_iex',
+  'ps_invoke-expression',
+  'ps_start-process',
+  'ps_saps',
+  'ps_start',
 ]);
 
-const PS_EXEC_VALUE_FLAGS = new Set([
-  '-executionpolicy',
-  '-ep',
-  '-windowstyle',
-  '-w',
-  '-inputformat',
-  '-if',
-  '-outputformat',
-  '-of',
-  '-version',
-  '-v',
-  '-configurationname',
-  '-settingsfile',
-  '-workingdirectory',
-  '-wd',
-]);
+export function isOpaqueInterpreterRule(rule: string): boolean {
+  return OPAQUE_INTERPRETER_RULES.has(rule);
+}
+
+type PsExecSwitchKind = 'encoded' | 'file' | 'command' | 'no_value' | 'value';
+
+interface PsExecSwitchSpec {
+  readonly name: string;
+  readonly kind: PsExecSwitchKind;
+  readonly aliases?: readonly string[];
+}
+
+const PS_EXEC_SWITCHES: readonly PsExecSwitchSpec[] = [
+  { name: 'encodedcommand', kind: 'encoded', aliases: ['e', 'ec', 'enc'] },
+  { name: 'encodedarguments', kind: 'encoded', aliases: ['ea'] },
+  { name: 'file', kind: 'file', aliases: ['f'] },
+  { name: 'command', kind: 'command', aliases: ['c'] },
+  { name: 'noprofile', kind: 'no_value', aliases: ['nop'] },
+  { name: 'nologo', kind: 'no_value', aliases: ['nol'] },
+  { name: 'noninteractive', kind: 'no_value', aliases: ['noni'] },
+  { name: 'noexit', kind: 'no_value', aliases: ['noe'] },
+  { name: 'sta', kind: 'no_value' },
+  { name: 'mta', kind: 'no_value' },
+  { name: 'login', kind: 'no_value', aliases: ['l'] },
+  { name: 'interactive', kind: 'no_value', aliases: ['i'] },
+  { name: 'importsystemmodules', kind: 'no_value' },
+  { name: 'help', kind: 'no_value', aliases: ['?', 'h'] },
+  { name: 'executionpolicy', kind: 'value', aliases: ['ep'] },
+  { name: 'windowstyle', kind: 'value', aliases: ['w'] },
+  { name: 'inputformat', kind: 'value', aliases: ['if'] },
+  { name: 'outputformat', kind: 'value', aliases: ['of'] },
+  { name: 'version', kind: 'value', aliases: ['v'] },
+  { name: 'configurationname', kind: 'value' },
+  { name: 'settingsfile', kind: 'value' },
+  { name: 'workingdirectory', kind: 'value', aliases: ['wd'] },
+];
+
+const PS_EXEC_EXACT_SWITCHES: ReadonlyMap<string, PsExecSwitchKind> = new Map(
+  PS_EXEC_SWITCHES.flatMap((spec) => [
+    [spec.name, spec.kind] as const,
+    ...(spec.aliases ?? []).map((alias) => [alias, spec.kind] as const),
+  ]),
+);
+
+function resolvePowerShellSwitch(key: string): PsExecSwitchKind | 'ambiguous' | 'unknown' {
+  if (!key) return 'unknown';
+  const exact = PS_EXEC_EXACT_SWITCHES.get(key);
+  if (exact) return exact;
+  const matches = PS_EXEC_SWITCHES.filter((spec) => spec.name.startsWith(key));
+  if (matches.length === 0) return 'unknown';
+  if (matches.length === 1) return matches[0]!.kind;
+  if (matches.every((spec) => spec.kind === 'encoded')) return 'encoded';
+  return 'ambiguous';
+}
 
 const DOTNET_IO_MUTATION_RE =
   /\[(?:system\.)?io\.(?:file|directory|fileinfo|directoryinfo|streamwriter|filestream)\]::(?:writealltext|writealllines|writeallbytes|appendalltext|appendalllines|create|createtext|delete|move|copy|replace|openwrite|createdirectory|setattributes|setcreationtime|setlastwritetime|new)\b/i;
@@ -325,45 +361,90 @@ export function hasDotNetFileMutation(tokens: readonly ShellToken[]): boolean {
   return false;
 }
 
+function isDynamicScriptToken(tok: ShellToken): boolean {
+  return (
+    (tok.dynamic && (!tok.quoted || /^\s*\$/.test(tok.value))) ||
+    (!tok.quoted && WINDOWS_ENV_VAR_RE.test(tok.value)) ||
+    /^\s*%[^%\s]+%/.test(tok.value)
+  );
+}
+
+function inspectPowerShellScriptTokens(tokens: readonly ShellToken[], label: string): MutationExtraction {
+  if (tokens.length === 0) return makeWinMutation('inline_powershell', [], `${label} missing script argument.`);
+  const first = tokens[0]!;
+  if (tokens.length === 1 && first.value === '-') {
+    return makeWinMutation('inline_powershell', [], `${label} - reads script from stdin and is blocked fail-closed.`);
+  }
+  if (isDynamicScriptToken(first)) {
+    return makeWinMutation('inline_powershell', [], `${label} uses dynamic script expansion.`);
+  }
+  if (tokens.length === 1) {
+    return { mutating: false, rule: 'inline_powershell', targets: [], nestedScript: first.value };
+  }
+  return { mutating: false, rule: 'inline_powershell', targets: [], nestedScript: joinTokensAsScript(tokens) };
+}
+
 function inspectPowerShellInterpreter(cmd: string, args: readonly ShellToken[]): MutationExtraction {
   for (let i = 0; i < args.length; i += 1) {
-    const raw = args[i]!.value;
-    const low = raw.toLowerCase();
-    if (!args[i]!.quoted && low.startsWith('-')) {
-      if (low === '-encodedcommand' || low === '-enc' || low === '-ec' || low === '-e' || low.startsWith('-encodedc')) {
+    const tok = args[i]!;
+    const raw = tok.value;
+    if (raw === '-') {
+      return makeWinMutation('inline_powershell', [], `${cmd} - reads script from stdin and is blocked fail-closed.`);
+    }
+    if ((raw.startsWith('-') || raw.startsWith('/')) && raw.length > 1) {
+      const body = raw.slice(1);
+      const colonIdx = body.indexOf(':');
+      const key = (colonIdx >= 0 ? body.slice(0, colonIdx) : body).toLowerCase();
+      const inlineVal = colonIdx >= 0 ? body.slice(colonIdx + 1) : undefined;
+      const kind = resolvePowerShellSwitch(key);
+      if (kind === 'encoded') {
         return makeWinMutation('inline_powershell_encoded', [], `${cmd} -EncodedCommand cannot be statically inspected and is blocked fail-closed.`);
       }
-      if (low === '-file' || low === '-f') {
+      if (kind === 'file') {
         return makeWinMutation('inline_powershell_file', [], `${cmd} -File executes an external script and is blocked fail-closed.`);
       }
-      if (low === '-command' || low === '-c') {
-        const rest = args.slice(i + 1);
-        if (rest.length === 0) return makeWinMutation('inline_powershell', [], `${cmd} -Command missing script argument.`);
-        if (rest.length === 1) {
-          const scriptTok = rest[0]!;
-          if (scriptTok.dynamic && (!scriptTok.quoted || /^\s*\$/.test(scriptTok.value))) {
-            return makeWinMutation('inline_powershell', [], `${cmd} -Command uses dynamic script expansion.`);
+      if (kind === 'command') {
+        const trailing = args.slice(i + 1);
+        if (inlineVal !== undefined) {
+          if (!inlineVal.trim()) {
+            return makeWinMutation('inline_powershell', [], `${cmd} -Command missing script argument.`);
           }
-          return { mutating: false, rule: 'inline_powershell', targets: [], nestedScript: scriptTok.value };
+          const inlineTok: ShellToken = {
+            value: inlineVal,
+            quoted: tok.quoted,
+            dynamic: tok.dynamic || inlineVal.includes('$') || WINDOWS_ENV_VAR_RE.test(inlineVal),
+            hasGlob: tok.hasGlob || /[*?[]/.test(inlineVal),
+          };
+          return inspectPowerShellScriptTokens([inlineTok, ...trailing], `${cmd} -Command`);
         }
-        return { mutating: false, rule: 'inline_powershell', targets: [], nestedScript: joinTokensAsScript(rest) };
+        return inspectPowerShellScriptTokens(trailing, `${cmd} -Command`);
       }
-      if (PS_EXEC_NO_VALUE_FLAGS.has(low)) continue;
-      if (PS_EXEC_VALUE_FLAGS.has(low)) {
+      if (kind === 'no_value') {
+        if (inlineVal !== undefined) {
+          return makeWinMutation('inline_powershell', [], `${cmd} switch "${raw}" does not accept an inline value and is blocked fail-closed.`);
+        }
+        continue;
+      }
+      if (kind === 'value') {
+        if (inlineVal !== undefined) {
+          if (!inlineVal.trim()) {
+            return makeWinMutation('inline_powershell', [], `${cmd} switch "${raw}" is missing its value and is blocked fail-closed.`);
+          }
+          continue;
+        }
+        if (i + 1 >= args.length) {
+          return makeWinMutation('inline_powershell', [], `${cmd} switch "${raw}" is missing its value and is blocked fail-closed.`);
+        }
         i += 1;
         continue;
       }
-      continue;
+      return makeWinMutation(
+        'inline_powershell',
+        [],
+        `${cmd} uses ${kind === 'ambiguous' ? 'an ambiguous' : 'an unrecognized'} CLI switch ("${raw}") and is blocked fail-closed.`,
+      );
     }
-    const rest = args.slice(i);
-    if (rest.length === 1) {
-      const scriptTok = rest[0]!;
-      if (scriptTok.dynamic && (!scriptTok.quoted || /^\s*\$/.test(scriptTok.value))) {
-        return makeWinMutation('inline_powershell', [], `${cmd} uses dynamic script expansion.`);
-      }
-      return { mutating: false, rule: 'inline_powershell', targets: [], nestedScript: scriptTok.value };
-    }
-    return { mutating: false, rule: 'inline_powershell', targets: [], nestedScript: joinTokensAsScript(rest) };
+    return inspectPowerShellScriptTokens(args.slice(i), cmd);
   }
   return NO_MUTATION;
 }
@@ -376,10 +457,7 @@ function inspectCmdInterpreter(args: readonly ShellToken[]): MutationExtraction 
       if (rest.length === 0) return makeWinMutation('inline_cmd', [], 'cmd /c missing command argument.');
       if (rest.length === 1) {
         const scriptTok = rest[0]!;
-        if (
-          (scriptTok.dynamic && (!scriptTok.quoted || /^\s*\$/.test(scriptTok.value))) ||
-          (!scriptTok.quoted && WINDOWS_ENV_VAR_RE.test(scriptTok.value))
-        ) {
+        if (isDynamicScriptToken(scriptTok)) {
           return makeWinMutation('inline_cmd', [], 'cmd /c uses dynamic command expansion.');
         }
         return { mutating: false, rule: 'inline_cmd', targets: [], nestedScript: scriptTok.value };

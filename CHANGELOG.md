@@ -29,6 +29,7 @@
 
 ### 修复
 
+- 加固 Windows PowerShell/CMD 协作隔离守卫（`packages/harness/src/collab-shell-windows.ts`、`packages/harness/src/collab-shell-guard.ts`）：在 `inspectPowerShellInterpreter` 中以归一化开关解析器替代硬编码参数子集，统一处理 `-`/`/` 前缀、冒号内联值（如 `-enc:<b64>`、`-File:mutate.ps1`、`-Command:<script>`）、短别名（`-e`/`-ec`/`-enc`/`-ea`/`-f`/`-c`）及无歧义前缀缩写，对未知或歧义开关默认 fail-closed 拦截；抽离共享 `OPAQUE_INTERPRETER_RULES` / `isOpaqueInterpreterRule` 分类器并接入 `detectGitPolicyGuard`，使 `isolated_worktree` 模式同样阻断 Windows 动态/不透明解释器（`powershell -EncodedCommand`/`-File`/`-Command $CMD`、`iex`/`Invoke-Expression`/`Start-Process`/`saps`/`start`、`cmd /c %CMD%`），保留安全只读与作用域内静态命令，并新增回归测试 `packages/harness/test/collab-shell-windows.test.ts`。
 - 修复服务端运行事件回放缓冲（`ProductRunRegistry.appendBufferedEvent`）全量扫描淘汰增量帧导致过早触发 HTTP 410 `replay_gap` 并滞留不可达非增量帧的问题：将 delta 优先淘汰限制在前 64 条前缀内，前缀内无增量帧时回退 FIFO 淘汰索引 0，保证断线重连至少保留 960 条连续回放窗口并保持既有早期生命周期帧优先保留行为，补充单测与 HTTP SSE 回归测试。
 - 统一收口工作区与主舞台切换时的浮层关闭并在远程桌面打开时为底层 `.remote-console` 添加 `inert` 与 `aria-hidden`，消除切换后设置/远程桌面/设备详情浮层残留及键盘焦点穿透到底层聊天区的问题。
 - Android 手机节点中继在提交 `/result` 回执遇到 `408`、`429`、`5xx` 或瞬时断连时最多重试 3 次（250ms / 750ms 退避），遇到 `2xx`、终态 `4xx` 或重定向拦截时立即停止；停止中继或切换账号时递增代次并中止在途 `/result` 连接，关闭期线程池拒绝不再误报 `COMMAND_QUEUE_FULL`，真实队列饱和时以短超时单次上报避免阻塞长轮询。
