@@ -349,7 +349,7 @@ async function submitRunnerCommand(params: {
       return {
         ok: false,
         code: 'COMMAND_OUTCOME_UNKNOWN',
-        data: { ...session, status: 'indeterminate' },
+        data: { ...cloudSession, status: 'indeterminate' },
         message: 'Use read_session with this commandId before retrying.',
       };
     }
@@ -370,7 +370,7 @@ async function submitRunnerCommand(params: {
       ok: false,
       code,
       status: normalized.status >= 400 ? normalized.status : 400,
-      data: { ...session, status: receiptStatus },
+      data: { ...cloudSession, status: receiptStatus },
       message,
     };
   }
