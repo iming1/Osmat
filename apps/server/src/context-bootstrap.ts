@@ -62,12 +62,12 @@ export function bootstrapScopedAgentContext(options: {
   const legacyUserPath = join(layout.rootDir, 'USER.md');
   const loadMemoryStoreFromDisk = (): DeclarativeMemoryStore => {
     const memoryRaw =
-      readOsmatMemoryFileSafe(layout.memoryFile, layout.configDiagnostics, 'memory/MEMORY.md')
-      ?? readOsmatMemoryFileSafe(legacyMemoryPath, layout.configDiagnostics, 'MEMORY.md')
+      readOsmatMemoryFileSafe(layout.memoryFile, layout.configDiagnostics, 'memory/MEMORY.md', layout.rootDir)
+      ?? readOsmatMemoryFileSafe(legacyMemoryPath, layout.configDiagnostics, 'MEMORY.md', layout.rootDir)
       ?? '';
     const userRaw =
-      readOsmatMemoryFileSafe(layout.userMemoryFile, layout.configDiagnostics, 'memory/USER.md')
-      ?? readOsmatMemoryFileSafe(legacyUserPath, layout.configDiagnostics, 'USER.md')
+      readOsmatMemoryFileSafe(layout.userMemoryFile, layout.configDiagnostics, 'memory/USER.md', layout.rootDir)
+      ?? readOsmatMemoryFileSafe(legacyUserPath, layout.configDiagnostics, 'USER.md', layout.rootDir)
       ?? '';
     return new DeclarativeMemoryStore({ memoryRaw, userRaw });
   };

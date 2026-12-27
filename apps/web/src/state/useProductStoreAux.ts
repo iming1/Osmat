@@ -275,6 +275,7 @@ export async function fetchWakeSessionSummaries(
 export function registerWakeFreshnessListeners(params: {
   connectionMode: ConnectionRuntimeMode;
   bootstrapped?: boolean;
+  skipPeriodicReattach?: boolean;
   sessionsRef: MutableRefObject<PersistentChatSession[]>;
   activeSessionIdRef: MutableRefObject<string>;
   streamingRunRef: MutableRefObject<unknown>;
@@ -284,11 +285,8 @@ export function registerWakeFreshnessListeners(params: {
   reattachActiveSessionRun: (sessionId: string) => Promise<boolean>;
   loadHistory: (sessionId: string) => Promise<unknown>;
 }): () => void {
-  if (
-    typeof window === 'undefined'
-    || params.bootstrapped === false
-    || (params.connectionMode !== 'server-hub' && params.connectionMode !== 'android-standalone')
-  ) {
+  if (typeof window === 'undefined' || params.bootstrapped === false
+    || (params.connectionMode !== 'server-hub' && params.connectionMode !== 'android-standalone')) {
     return () => {};
   }
   let refreshing = false;
@@ -301,7 +299,7 @@ export function registerWakeFreshnessListeners(params: {
     if (ev?.type !== 'online' && ev?.type !== OSMAT_POWER_RESUMED_EVENT && now - lastWakeAt < 1_000) return;
     lastWakeAt = now;
     const sid = params.activeSessionIdRef.current;
-    const reattachPromise = sid && !params.streamingRunRef.current
+    const reattachPromise = !(!ev && params.skipPeriodicReattach) && sid && !params.streamingRunRef.current
       ? params.reattachActiveSessionRun(sid)
       : Promise.resolve(Boolean(params.streamingRunRef.current));
     if (refreshing) return;
@@ -328,7 +326,7 @@ export function registerWakeFreshnessListeners(params: {
       });
   };
   // Runs and conversations the hub starts itself reach an already focused window this way.
-  const timer = params.connectionMode === 'server-hub' ? setInterval(onWake, 30_000) : undefined;
+  const timer = params.connectionMode === 'server-hub' ? setInterval(() => onWake(), 30_000) : undefined;
   window.addEventListener('focus', onWake);
   window.addEventListener('online', onWake);
   window.addEventListener(OSMAT_POWER_RESUMED_EVENT, onWake);

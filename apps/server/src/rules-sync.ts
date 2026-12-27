@@ -56,31 +56,25 @@ function isWithinDirSync(rootReal: string, targetPath: string): boolean {
   }
 }
 
-function resolveSafeWorkspaceRulesDir(workspaceRoot: string): string | null {
+function resolveSafeRulesDir(root: string, scope: ProjectRuleScope, create = false): string | null {
   try {
-    const realRoot = realpathSync.native(resolve(workspaceRoot));
+    if (scope === 'global' && create) mkdirSync(root, { recursive: true });
+    const realRoot = realpathSync.native(resolve(root));
     if (!statSync(realRoot).isDirectory()) return null;
-    const osmatDir = join(realRoot, '.Osmat');
-    const osmatStat = lstatSync(osmatDir, { throwIfNoEntry: false });
-    if (!osmatStat || osmatStat.isSymbolicLink() || !osmatStat.isDirectory()) return null;
-    const realOsmatDir = realpathSync.native(osmatDir);
-    if (!isPathInsideRoot(realRoot, realOsmatDir)) return null;
-    const rulesDir = join(realOsmatDir, 'rules');
-    const rulesStat = lstatSync(rulesDir, { throwIfNoEntry: false });
-    if (!rulesStat || rulesStat.isSymbolicLink() || !rulesStat.isDirectory()) return null;
-    const realRulesDir = realpathSync.native(rulesDir);
-    return isPathInsideRoot(realRoot, realRulesDir) ? realRulesDir : null;
+    if (scope === 'workspace-root') return realRoot;
+    let current = realRoot;
+    for (const name of scope === 'workspace' ? ['.Osmat', 'rules'] : ['rules']) {
+      const child = join(current, name);
+      const info = lstatSync(child, { throwIfNoEntry: false });
+      if (!info && create) mkdirSync(child);
+      else if (!info?.isDirectory() || info.isSymbolicLink()) return null;
+      current = realpathSync.native(child);
+      if (!isPathInsideRoot(realRoot, current)) return null;
+    }
+    return current;
   } catch {
     return null;
   }
-}
-
-export function resolveGlobalRulesDir(osmatHomeDir?: string | null): string {
-  return join(normalizeHomeDir(osmatHomeDir), 'rules');
-}
-
-export function resolveWorkspaceRulesDir(workspaceRoot: string): string {
-  return join(resolve(workspaceRoot), '.Osmat', 'rules');
 }
 
 function resolveRulesStatePath(osmatHomeDir?: string | null): string {
@@ -302,15 +296,15 @@ export function resolveEnabledProjectRules(
   const state = loadRulesState(homeDir);
   const disabled = getDisabledSet(state, workspaceRoot);
 
-  const globalRulesDir = resolveGlobalRulesDir(homeDir);
-  const globalRules = scanModularRulesDir(globalRulesDir, 'global', '~/.Osmat/rules', disabled);
+  const globalRulesDir = resolveSafeRulesDir(homeDir, 'global');
+  const globalRules = globalRulesDir ? scanModularRulesDir(globalRulesDir, 'global', '~/.Osmat/rules', disabled) : [];
 
   let rootRules: ProjectRuleItem[] = [];
   let workspaceRules: ProjectRuleItem[] = [];
   if (workspaceRoot?.trim()) {
     const absWs = resolve(workspaceRoot.trim());
     rootRules = scanWorkspaceRootRules(absWs, disabled);
-    const wsRulesDir = resolveSafeWorkspaceRulesDir(absWs);
+    const wsRulesDir = resolveSafeRulesDir(absWs, 'workspace');
     if (wsRulesDir && !sameRealPath(globalRulesDir, wsRulesDir)) {
       workspaceRules = scanModularRulesDir(wsRulesDir, 'workspace', '.Osmat/rules', disabled);
     }
@@ -340,17 +334,26 @@ function resolveTargetRuleFile(
   workspaceRoot: string | null | undefined,
   scope: ProjectRuleScope,
   filename: string,
-): { ok: true; dirPath: string; filePath: string } | { ok: false; status: number; error: string; message: string } {
-  if (scope === 'global') {
-    const dirPath = resolveGlobalRulesDir(osmatHomeDir);
-    return { ok: true, dirPath, filePath: join(dirPath, filename) };
-  }
-  if (!workspaceRoot?.trim()) {
+  create = false,
+): { ok: true; filePath: string } | { ok: false; status: number; error: string; message: string } {
+  const homeDir = normalizeHomeDir(osmatHomeDir);
+  const root = scope === 'global' ? homeDir : workspaceRoot?.trim();
+  if (!root) {
     return { ok: false, status: 400, error: 'workspace_required', message: 'A registered workspacePath is required for workspace rules.' };
   }
-  const absWs = resolve(workspaceRoot.trim());
-  const dirPath = scope === 'workspace-root' ? absWs : resolveWorkspaceRulesDir(absWs);
-  return { ok: true, dirPath, filePath: join(dirPath, filename) };
+  const dir = resolveSafeRulesDir(root, scope, create);
+  if (!dir || (scope === 'workspace' && sameRealPath(join(homeDir, 'rules'), dir))) {
+    return { ok: false, status: 400, error: 'invalid_rule_path', message: 'Rule directory is unavailable or outside its scope.' };
+  }
+  const filePath = join(dir, filename);
+  const existing = lstatSync(filePath, { throwIfNoEntry: false });
+  if (create && existing) {
+    return { ok: false, status: 409, error: 'rule_exists', message: `Rule "${filename}" already exists.` };
+  }
+  if (!create && (!existing?.isFile() || !isWithinDirSync(dir, filePath))) {
+    return { ok: false, status: 404, error: 'rule_not_found', message: `Rule "${scope}:${filename}" not found.` };
+  }
+  return { ok: true, filePath };
 }
 
 export function createProjectRule(params: {
@@ -364,20 +367,10 @@ export function createProjectRule(params: {
   const checked = normalizeRuleFilename(params.scope, params.name);
   if (!checked.ok) return { ok: false, status: 400, error: checked.error, message: checked.message };
 
-  const target = resolveTargetRuleFile(params.osmatHomeDir, params.workspaceRoot, params.scope, checked.filename);
+  const target = resolveTargetRuleFile(params.osmatHomeDir, params.workspaceRoot, params.scope, checked.filename, true);
   if (!target.ok) return target;
 
-  mkdirSync(target.dirPath, { recursive: true });
-  const rootReal = realpathSync(target.dirPath);
-  if (existsSync(target.filePath)) {
-    return { ok: false, status: 409, error: 'rule_exists', message: `Rule "${checked.filename}" already exists.` };
-  }
-
   writeAtomicUtf8Sync(target.filePath, params.content);
-  if (!isWithinDirSync(rootReal, target.filePath)) {
-    rmSync(target.filePath, { force: true });
-    return { ok: false, status: 400, error: 'invalid_rule_path', message: 'Rule file escaped allowed directory.' };
-  }
 
   const ruleId = `${params.scope}:${checked.filename}`;
   setRuleEnabledState(params.osmatHomeDir, params.workspaceRoot, params.scope, ruleId, params.enabled !== false);
@@ -397,9 +390,6 @@ export function updateProjectRule(params: {
 
   const target = resolveTargetRuleFile(params.osmatHomeDir, params.workspaceRoot, parsed.scope, parsed.filename);
   if (!target.ok) return target;
-  if (!existsSync(target.filePath) || !isWithinDirSync(realpathSync(target.dirPath), target.filePath)) {
-    return { ok: false, status: 404, error: 'rule_not_found', message: `Rule "${parsed.id}" not found.` };
-  }
 
   if (typeof params.content === 'string') {
     writeAtomicUtf8Sync(target.filePath, params.content);
@@ -421,9 +411,6 @@ export function deleteProjectRule(params: {
 
   const target = resolveTargetRuleFile(params.osmatHomeDir, params.workspaceRoot, parsed.scope, parsed.filename);
   if (!target.ok) return target;
-  if (!existsSync(target.filePath) || !isWithinDirSync(realpathSync(target.dirPath), target.filePath)) {
-    return { ok: false, status: 404, error: 'rule_not_found', message: `Rule "${parsed.id}" not found.` };
-  }
 
   rmSync(target.filePath, { force: true });
   setRuleEnabledState(params.osmatHomeDir, params.workspaceRoot, parsed.scope, parsed.id, true);

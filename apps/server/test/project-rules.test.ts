@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -29,6 +29,28 @@ afterEach(() => {
 });
 
 describe('project rules discovery, /v1/rules HTTP API, and prompt assembly', () => {
+  it.each(['.Osmat', 'rules'])('rejects linked %s on discovery and all workspace rule mutations', (segment) => {
+    const osmatHomeDir = makeTempDir('osmat-rules-home-');
+    const workspaceRoot = makeTempDir('osmat-rules-ws-');
+    const outside = makeTempDir('osmat-rules-outside-');
+    const metadata = join(workspaceRoot, '.Osmat');
+    const linked = segment === '.Osmat' ? metadata : join(metadata, 'rules');
+    if (segment === 'rules') mkdirSync(metadata);
+    symlinkSync(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+    const params = { osmatHomeDir, workspaceRoot, id: 'workspace:existing.md' };
+    expect(createProjectRule({ ...params, scope: 'workspace', name: 'new.md', content: 'new' }).ok).toBe(false);
+    expect(existsSync(join(outside, 'rules'))).toBe(false);
+    expect(existsSync(join(outside, 'new.md'))).toBe(false);
+    const externalDir = segment === '.Osmat' ? join(outside, 'rules') : outside;
+    mkdirSync(externalDir, { recursive: true });
+    const externalFile = join(externalDir, 'existing.md');
+    writeFileSync(externalFile, 'private');
+    expect(resolveEnabledProjectRules(osmatHomeDir, workspaceRoot).summary.rules).toEqual([]);
+    expect(updateProjectRule({ ...params, content: 'edit' }).ok).toBe(false);
+    expect(deleteProjectRule(params).ok).toBe(false);
+    expect(readFileSync(externalFile, 'utf8')).toBe('private');
+  });
+
   it('discovers global, root, and modular workspace rules in deterministic order and excludes private memory', () => {
     const homeDir = makeTempDir('osmat-rules-home-');
     const wsDir = makeTempDir('osmat-rules-ws-');
