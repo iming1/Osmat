@@ -7,6 +7,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   buildTimelineFindIndex,
+  clearMarkdownSegmentsCache,
   stepFindMatchIndex,
   type TimelineFindMatch,
 } from '../utils/timelineFindIndex';
@@ -14,6 +15,7 @@ import {
   formatFindStatusAnnouncement,
   TimelineFindBar,
   useActiveFindMark,
+  useTimelineFindCacheCleanup,
 } from './TimelineFindBar';
 import type { TimelineBlock } from './TimelineToolGroupCard';
 
@@ -85,6 +87,8 @@ export const TimelineFindController = memo(function TimelineFindController({
       setDebouncedFindQuery(storeFindQuery.trim());
     }
   }, [storeFindQuery]);
+
+  useTimelineFindCacheCleanup(true, sessionId);
 
   const prevSessionIdRef = useRef(sessionId);
   useEffect(() => {
@@ -180,6 +184,7 @@ export const TimelineFindController = memo(function TimelineFindController({
   }, []);
 
   const handleClose = useCallback(() => {
+    clearMarkdownSegmentsCache();
     handleClear();
     onClose();
   }, [handleClear, onClose]);
@@ -194,6 +199,7 @@ export const TimelineFindController = memo(function TimelineFindController({
       findLabel={findLabel}
       clearLabel={clearLabel}
       closeLabel={closeLabel}
+      fallbackFocusRef={timelineRef}
       onQueryChange={setLocalFindQuery}
       onStep={stepFindMatch}
       onClear={handleClear}
