@@ -24,12 +24,50 @@ const driver = new DesktopNativeBridge();
 const desktop = createDesktopHandlers(driver);
 const browser = new ControlBrowser();
 
-async function probeDesktop() {
-  const session = await driver.desktopSession();
+const LIST_WINDOWS_FALLBACK_ERROR = '读取窗口列表失败，请重新检测。';
+
+export interface DesktopProbeBridge {
+  desktopSession(): Promise<{ ok: boolean; state: string; error?: string }>;
+  listWindows(): Promise<{ ok: boolean; driverAvailable: boolean; windows: unknown[]; error?: string }>;
+}
+
+export function classifyListWindowsFailure(list: {
+  driverAvailable?: boolean;
+  error?: string;
+}): { ok: false; state: 'locked' | 'disconnected' | 'unknown' | 'missing' | 'unavailable'; error: string } {
+  const trimmed = typeof list.error === 'string' ? list.error.trim() : '';
+  const error = trimmed || LIST_WINDOWS_FALLBACK_ERROR;
+  if (trimmed.startsWith('DESKTOP_LOCKED:')) {
+    return { ok: false, state: 'locked', error };
+  }
+  if (trimmed.startsWith('DESKTOP_DISCONNECTED:')) {
+    return { ok: false, state: 'disconnected', error };
+  }
+  if (trimmed.startsWith('DESKTOP_SESSION_UNKNOWN:')) {
+    return { ok: false, state: 'unknown', error };
+  }
+  if (
+    list.driverAvailable === false
+    && (
+      trimmed.includes('DRIVER_BINARY_NOT_FOUND')
+      || /未找到.*驱动|驱动.*缺失|missing.*driver|driver.*not found|not built or unavailable/i.test(trimmed)
+    )
+  ) {
+    return { ok: false, state: 'missing', error };
+  }
+  return { ok: false, state: 'unavailable', error };
+}
+
+export async function probeDesktopWith(bridge: DesktopProbeBridge) {
+  const session = await bridge.desktopSession();
   if (!session.ok) return session;
-  const list = await driver.listWindows();
-  if (!list.ok) return { ok: false, state: 'unavailable', error: '读取窗口列表失败，请重新检测。' };
+  const list = await bridge.listWindows();
+  if (!list.ok) return classifyListWindowsFailure(list);
   return { ...session, windowCount: list.windows.length };
+}
+
+async function probeDesktop() {
+  return probeDesktopWith(driver);
 }
 
 function result(value: unknown, isError = false, png?: string) {

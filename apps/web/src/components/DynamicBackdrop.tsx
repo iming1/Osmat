@@ -62,14 +62,8 @@ export const DynamicBackdrop = memo(function DynamicBackdrop({
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     setPrefersReducedMotion(mq.matches);
     const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
-    if (typeof mq.addEventListener === 'function') {
-      mq.addEventListener('change', onChange);
-      return () => mq.removeEventListener('change', onChange);
-    }
-    if (typeof mq.addListener === 'function') {
-      mq.addListener(onChange);
-      return () => mq.removeListener(onChange);
-    }
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   useEffect(() => {

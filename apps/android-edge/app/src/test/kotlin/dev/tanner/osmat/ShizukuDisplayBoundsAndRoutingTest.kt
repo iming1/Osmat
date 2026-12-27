@@ -2,12 +2,14 @@ package dev.tanner.osmat
 
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
+import android.os.Build
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.AndroidCrossDeviceBridge
 import dev.tanner.osmat.keepalive.OnDeviceAgentHelpers
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.privilege.ShizukuBinderManager
 import dev.tanner.osmat.privilege.ShizukuController
+import dev.tanner.osmat.privilege.ShizukuDisplayInspector
 import dev.tanner.osmat.privilege.ShizukuStepExecutor
 import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.coroutines.test.runTest
@@ -607,6 +609,141 @@ class ShizukuDisplayBoundsAndRoutingTest {
         assertEquals(
             "VIRTUAL_DISPLAY_UNAVAILABLE",
             executor.observeScreen(displayMode = ShizukuStepExecutor.MODE_VIRTUAL_DISPLAY)["code"]?.jsonPrimitive?.contentOrNull,
+        )
+    }
+
+    @Test
+    fun resolvePhysicalDisplaySize_prefersMaximumWindowBoundsOnApi30PlusAndRealMetricsOnApi26To29() {
+        var realMetricsCalled = false
+        var fallbackCalled = false
+        val api30Size = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.R,
+            maximumWindowBounds = { 1080 to 2400 },
+            realDisplayMetrics = {
+                realMetricsCalled = true
+                1080 to 2340
+            },
+            fallbackDisplayMetrics = {
+                fallbackCalled = true
+                1080 to 2220
+            },
+        )
+        assertEquals(1080 to 2400, api30Size)
+        assertFalse("API 30+ should not query getRealMetrics when maximumWindowMetrics is valid", realMetricsCalled)
+        assertFalse("API 30+ should not query fallback displayMetrics when maximumWindowMetrics is valid", fallbackCalled)
+
+        var maxBoundsCalledOnApi29 = false
+        val api29Size = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.Q,
+            maximumWindowBounds = {
+                maxBoundsCalledOnApi29 = true
+                1080 to 2400
+            },
+            realDisplayMetrics = { 1080 to 2340 },
+            fallbackDisplayMetrics = { 1080 to 2160 },
+        )
+        assertEquals(1080 to 2340, api29Size)
+        assertFalse("API 26-29 must not call API 30+ maximumWindowBounds", maxBoundsCalledOnApi29)
+
+        val api26Landscape = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.O,
+            maximumWindowBounds = { error("should not be invoked on API 26") },
+            realDisplayMetrics = { 2400 to 1080 },
+            fallbackDisplayMetrics = { 2200 to 1080 },
+        )
+        assertEquals(2400 to 1080, api26Landscape)
+    }
+
+    @Test
+    fun resolvePhysicalDisplaySize_fallsBackDeterministicallyOnNullThrowOrNonPositiveBounds() {
+        // API 30+ throwing or returning non-positive bounds falls through to Display.getRealMetrics
+        assertEquals(
+            1080 to 2400,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                maximumWindowBounds = { throw IllegalStateException("non-visual context") },
+                realDisplayMetrics = { 1080 to 2400 },
+                fallbackDisplayMetrics = { 1080 to 2220 },
+            ),
+        )
+        assertEquals(
+            1080 to 2340,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.R,
+                maximumWindowBounds = { 0 to 2400 },
+                realDisplayMetrics = { 1080 to 2340 },
+                fallbackDisplayMetrics = { 1080 to 2160 },
+            ),
+        )
+        // Missing/non-positive real metrics fall through to resources.displayMetrics
+        assertEquals(
+            1080 to 2220,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.R,
+                maximumWindowBounds = { null },
+                realDisplayMetrics = { 1080 to -1 },
+                fallbackDisplayMetrics = { 1080 to 2220 },
+            ),
+        )
+        // All providers unavailable or non-positive -> final 1080x2400 fallback
+        assertEquals(
+            1080 to 2400,
+            ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+                sdkInt = Build.VERSION_CODES.P,
+                maximumWindowBounds = { null },
+                realDisplayMetrics = { throw SecurityException("display service unavailable") },
+                fallbackDisplayMetrics = { 0 to 0 },
+            ),
+        )
+    }
+
+    @Test
+    fun executeActions_preservesAndAccuratelyTapsBottomBarNodeBetweenUsableAndPhysicalHeight() = runTest {
+        val controller = armedController()
+        val physicalSize = ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION_CODES.R,
+            maximumWindowBounds = { 1080 to 2400 },
+            realDisplayMetrics = { 1080 to 2400 },
+            fallbackDisplayMetrics = { 1080 to 2220 }, // app-usable height excluding navigation bar
+        )
+        val bottomBarXml = """
+            <hierarchy>
+              <node text="跨边界标签" class="android.widget.Button" package="com.example.reader" clickable="true" enabled="true" bounds="[40,2180][340,2280]" />
+              <node text="底部提交" class="android.widget.Button" package="com.example.reader" clickable="true" enabled="true" bounds="[400,2240][700,2360]" />
+            </hierarchy>
+        """.trimIndent()
+        val inputCalls = ArrayList<List<String>>()
+        val backend = fakeBackend(
+            controller = controller,
+            displaySizeProvider = { physicalSize },
+            xmlProvider = { ShizukuBinderManager.ShizukuXmlDumpResult(xml = bottomBarXml) },
+            onExec = { argv ->
+                if (argv.firstOrNull() == "dumpsys") {
+                    ShizukuBinderManager.ShizukuExecResult(
+                        0,
+                        stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.example.reader/.ReaderActivity t10}",
+                    )
+                } else {
+                    inputCalls.add(argv)
+                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                }
+            },
+        )
+        val executor = ShizukuStepExecutor(context = null, backend = backend, controller = controller, settleDelayMs = 0L)
+
+        val obs = executor.observeScreen()
+        assertEquals(true, obs["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(2400, obs["screen"]!!.jsonObject["height"]?.jsonPrimitive?.intOrNull)
+        assertEquals(2, obs["screen"]!!.jsonObject["totalElements"]?.jsonPrimitive?.intOrNull)
+
+        val tapRes = executor.executeActions(listOf("tap \"跨边界标签\"", "tap \"底部提交\""))
+        assertEquals(true, tapRes["ok"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(
+            listOf(
+                listOf("input", "tap", "190", "2230"),
+                listOf("input", "tap", "550", "2300"),
+            ),
+            inputCalls,
         )
     }
 }

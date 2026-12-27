@@ -3,13 +3,12 @@ package dev.tanner.osmat
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.net.Uri
 import android.webkit.JavascriptInterface
 import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.keepalive.OsmatNotificationHelper
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
+import dev.tanner.osmat.keepalive.OverlayExternalLinkHandoff
 import dev.tanner.osmat.keepalive.VivoPowerGuide
 import dev.tanner.osmat.privilege.ShizukuController
 import dev.tanner.osmat.push.OsmatPushManager
@@ -45,17 +44,8 @@ class OsmatAndroidBridge(
     fun getLoopbackToken(): String = activity.resolveTrustedLoopbackToken()
 
     @JavascriptInterface
-    fun openExternalLink(url: String, choose: Boolean): Boolean {
-        val uri = Uri.parse(url)
-        val scheme = uri.scheme?.lowercase()
-        if (scheme !in setOf("https", "http", "mailto") || url.any { it.isISOControl() } ||
-            (scheme != "mailto" && uri.host.isNullOrBlank())) return false
-        val view = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
-        return runCatching {
-            activity.startActivity(if (choose) Intent.createChooser(view, null) else view)
-            true
-        }.getOrDefault(false)
-    }
+    fun openExternalLink(url: String, choose: Boolean): Boolean =
+        OverlayExternalLinkHandoff.openUrl(activity, url, choose)
 
     @JavascriptInterface
     fun setRemoteLandscape(enabled: Boolean) {

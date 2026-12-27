@@ -24,6 +24,10 @@ internal class AndroidCrossDevicePcClient(
     private val getConfig: () -> AndroidCrossDeviceBridge.CrossDeviceConfig,
 ) {
 
+    internal data class PcToolExecutionResult(val ok: Boolean, val bodyJson: String, val httpStatus: Int? = null, val retryAfter: String? = null)
+
+    internal data class RemoteControlSessionOutcome(val status: Int, val payload: JsonObject, val retryAfter: String? = null)
+
     fun buildPcControlToolSpecs(): List<PhoneDirectWireClient.AgentToolSpec> {
         if (!getConfig().enablePcControlTools) return emptyList()
         return listOf(
@@ -56,10 +60,22 @@ internal class AndroidCrossDevicePcClient(
         args: JsonObject,
         isCancelled: (() -> Boolean)? = null,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): Pair<Boolean, String>? {
+    ): Pair<Boolean, String>? =
+        executePcToolResult(name, args, isCancelled, onAbortableConnection)?.let { it.ok to it.bodyJson }
+
+    fun executePcToolResult(
+        name: String,
+        args: JsonObject,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
+    ): PcToolExecutionResult? {
         if (name != "pc_list_devices" && name != "pc_control") return null
         if (!getConfig().enablePcControlTools) {
-            return false to """{"ok":false,"code":"CROSS_DEVICE_TOOL_DISABLED","message":"PC control tools are disabled in Settings."}"""
+            return PcToolExecutionResult(
+                ok = false,
+                bodyJson = """{"ok":false,"code":"CROSS_DEVICE_TOOL_DISABLED","message":"PC control tools are disabled in Settings."}""",
+                httpStatus = 403,
+            )
         }
         if (name == "pc_list_devices") {
             val res = agentHubClient.proxyJson(
@@ -67,10 +83,17 @@ internal class AndroidCrossDevicePcClient(
                 isCancelled = isCancelled,
                 onAbortableConnection = onAbortableConnection,
             )
-            if (!res.ok) return false to res.bodyJson.take(12_000)
+            if (!res.ok) {
+                return PcToolExecutionResult(
+                    ok = false,
+                    bodyJson = res.bodyJson.take(12_000),
+                    httpStatus = res.status,
+                    retryAfter = res.retryAfter,
+                )
+            }
             val runners = json.parseObjectOrNull(res.bodyJson)?.get("runners").asJsonArrayOrNull()
-                ?: return false to """{"ok":false,"code":"INVALID_SESSIONS_SNAPSHOT"}"""
-            return true to buildJsonArray {
+                ?: return PcToolExecutionResult(false, """{"ok":false,"code":"INVALID_SESSIONS_SNAPSHOT"}""", 502)
+            val body = buildJsonArray {
                 for (item in runners) {
                     val runner = item.asJsonObjectOrNull() ?: continue
                     val hello = runner["hello"].asJsonObjectOrNull()
@@ -88,11 +111,16 @@ internal class AndroidCrossDevicePcClient(
                     })
                 }
             }.toString()
+            return PcToolExecutionResult(true, body, 200)
         }
         val runnerId = (args["runnerId"] ?: args["runner_id"]).asStringOrNull()?.trim().orEmpty()
         val action = args["action"].asStringOrNull()?.trim().orEmpty().ifEmpty { "system_status" }
         if (runnerId.isEmpty()) {
-            return false to """{"ok":false,"code":"MISSING_RUNNER_ID","message":"runnerId is required. Call pc_list_devices first."}"""
+            return PcToolExecutionResult(
+                ok = false,
+                bodyJson = """{"ok":false,"code":"MISSING_RUNNER_ID","message":"runnerId is required. Call pc_list_devices first."}""",
+                httpStatus = 400,
+            )
         }
         val encoded = MobileNodeRelayWorker.encodeSegment(runnerId)
         return when (action) {
@@ -104,7 +132,11 @@ internal class AndroidCrossDevicePcClient(
                     else -> -1L
                 }
                 if (hub.isEmpty() || after !in 0L..9_007_199_254_740_991L) {
-                    return false to """{"ok":false,"code":"INVALID_SESSION_CURSOR","message":"Provide hubSessionId and a non-negative cursor."}"""
+                    return PcToolExecutionResult(
+                        ok = false,
+                        bodyJson = """{"ok":false,"code":"INVALID_SESSION_CURSOR","message":"Provide hubSessionId and a non-negative cursor."}""",
+                        httpStatus = 400,
+                    )
                 }
                 val commandId = args["commandId"].asStringOrNull()?.trim().orEmpty()
                 val path = "/v3/remote/sessions/$encoded/${MobileNodeRelayWorker.encodeSegment(hub)}/replies?after=$after"
@@ -114,22 +146,24 @@ internal class AndroidCrossDevicePcClient(
                     isCancelled = isCancelled,
                     onAbortableConnection = onAbortableConnection,
                 )
-                if (!page.ok) return false to normalizeReadSessionError(page)
+                if (!page.ok) {
+                    return gatewayErrorResult(page, "Cannot read the delegated session.")
+                }
                 val receipt = json.parseObjectOrNull(page.bodyJson)
-                    ?: return false to """{"ok":false,"code":"GATEWAY_INVALID_CURSOR","message":"Gateway returned malformed read_session payload."}"""
+                    ?: return PcToolExecutionResult(false, """{"ok":false,"code":"GATEWAY_INVALID_CURSOR","message":"Gateway returned malformed read_session payload."}""", 502)
                 val cursorPrim = receipt["cursor"] as? JsonPrimitive
                 val returnedCursor = if (cursorPrim != null && !cursorPrim.isString) cursorPrim.content.toLongOrNull() else null
                 if (returnedCursor == null || returnedCursor !in 0L..9_007_199_254_740_991L) {
-                    return false to """{"ok":false,"code":"GATEWAY_INVALID_CURSOR","message":"Gateway returned an invalid session cursor."}"""
+                    return PcToolExecutionResult(false, """{"ok":false,"code":"GATEWAY_INVALID_CURSOR","message":"Gateway returned an invalid session cursor."}""", 502)
                 }
                 val resetPrim = receipt["reset"] as? JsonPrimitive
                 val isReset = resetPrim != null && !resetPrim.isString && resetPrim.content == "true"
                 if (returnedCursor < after && !isReset) {
-                    return false to """{"ok":false,"code":"CURSOR_REGRESSION","message":"Gateway returned regressive session cursor $returnedCursor < $after."}"""
+                    return PcToolExecutionResult(false, """{"ok":false,"code":"CURSOR_REGRESSION","message":"Gateway returned regressive session cursor $returnedCursor < $after."}""", 502)
                 }
                 if (commandId.isNotEmpty()) {
                     if (receipt["commandId"].asStringOrNull() != commandId || receipt["status"].asStringOrNull().isNullOrBlank()) {
-                        return false to """{"ok":false,"code":"COMMAND_STATUS_UNAVAILABLE"}"""
+                        return PcToolExecutionResult(false, """{"ok":false,"code":"COMMAND_STATUS_UNAVAILABLE"}""", 502)
                     }
                 }
                 val enriched = buildJsonObject {
@@ -137,41 +171,76 @@ internal class AndroidCrossDevicePcClient(
                     put("runnerId", runnerId)
                     put("hubSessionId", hub)
                 }
-                true to enriched.toString()
+                PcToolExecutionResult(true, enriched.toString(), 200)
             }
             "system_status" -> executeSystemStatus(runnerId, encoded, isCancelled, onAbortableConnection)
             "remote_control_info" -> {
-                val plan = resolveRemoteControlSession(runnerId, runnerId, isCancelled, onAbortableConnection)
-                (plan["ok"].asBooleanOrNull() == true) to plan.toString()
+                val outcome = resolveRemoteControlSessionOutcome(runnerId, runnerId, isCancelled, onAbortableConnection)
+                val ok = outcome.payload["ok"].asBooleanOrNull() == true
+                PcToolExecutionResult(
+                    ok = ok,
+                    bodyJson = outcome.payload.toString(),
+                    httpStatus = outcome.status.takeIf { it in 400..599 },
+                    retryAfter = outcome.retryAfter,
+                )
             }
             "dispatch_session" -> executeDispatchSession(runnerId, encoded, args, isCancelled, onAbortableConnection)
             "cancel_session", "interrupt" -> executeCancelSession(runnerId, encoded, args, isCancelled, onAbortableConnection)
-            else -> false to """{"ok":false,"code":"UNSUPPORTED_ACTION","message":"Unsupported pc_control action: $action"}"""
+            else -> PcToolExecutionResult(false, """{"ok":false,"code":"UNSUPPORTED_ACTION","message":"Unsupported pc_control action: $action"}""", 400)
         }
     }
 
-    private fun normalizeReadSessionError(page: AgentHubGatewayClient.GatewayCallResult): String {
-        val parsed = json.parseObjectOrNull(page.bodyJson)
-        val upstreamCode = parsed?.get("code").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: parsed?.get("error").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "HTTP_${page.status}"
-        val upstreamError = parsed?.get("error").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: upstreamCode
-        val rawMessage = parsed?.get("message").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "Cannot read the delegated session."
+    private data class GatewayErrorFields(val status: Int, val code: String, val error: String, val message: String)
+
+    private fun extractGatewayError(
+        res: AgentHubGatewayClient.GatewayCallResult,
+        defaultMessage: String,
+        codeOverride: String? = null,
+        errorOverride: String? = null,
+        fallbackCode: String? = null,
+    ): GatewayErrorFields {
+        val parsed = json.parseObjectOrNull(res.bodyJson)
+        val parsedCode = parsed?.get("code").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val parsedError = parsed?.get("error").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedCode = codeOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsedCode
+            ?: parsedError?.takeIf { fallbackCode == null || it != "HTTP_${res.status}" }
+            ?: fallbackCode
+            ?: "HTTP_${res.status}"
+        val resolvedError = errorOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsedError
+            ?: resolvedCode
+        val resolvedMessage = parsed?.get("message").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: defaultMessage
+        return GatewayErrorFields(
+            status = res.status,
+            code = resolvedCode,
+            error = resolvedError,
+            message = resolvedMessage,
+        )
+    }
+
+    private fun normalizeGatewayError(
+        res: AgentHubGatewayClient.GatewayCallResult,
+        defaultMessage: String,
+        codeOverride: String? = null,
+        errorOverride: String? = null,
+        fallbackCode: String? = null,
+    ): String {
+        val err = extractGatewayError(res, defaultMessage, codeOverride, errorOverride, fallbackCode)
 
         fun buildPayload(message: String): String = buildJsonObject {
             put("ok", false)
-            put("status", page.status)
-            put("code", upstreamCode)
-            put("error", upstreamError)
+            put("status", err.status)
+            put("code", err.code)
+            put("error", err.error)
             put("message", message)
         }.toString()
 
-        val initial = buildPayload(rawMessage)
+        val initial = buildPayload(err.message)
         if (initial.length <= MAX_ERROR_PAYLOAD_CHARS) return initial
         val budget = (MAX_ERROR_PAYLOAD_CHARS - buildPayload("").length).coerceAtLeast(0)
-        var trimmed = rawMessage.take(budget)
+        var trimmed = err.message.take(budget)
         var candidate = buildPayload(trimmed)
         while (candidate.length > MAX_ERROR_PAYLOAD_CHARS && trimmed.isNotEmpty()) {
             val excess = candidate.length - MAX_ERROR_PAYLOAD_CHARS
@@ -183,50 +252,64 @@ internal class AndroidCrossDevicePcClient(
         } else {
             buildJsonObject {
                 put("ok", false)
-                put("status", page.status)
-                put("code", upstreamCode.take(256))
-                put("error", upstreamError.take(256))
-                put("message", rawMessage.take(1_000))
-            }.toString().take(MAX_ERROR_PAYLOAD_CHARS)
+                put("status", err.status)
+                put("code", err.code.take(256))
+                put("error", err.error.take(256))
+                put("message", err.message.take(1_000))
+            }.toString()
         }
     }
+
+    private fun gatewayErrorResult(
+        res: AgentHubGatewayClient.GatewayCallResult,
+        defaultMessage: String,
+        codeOverride: String? = null,
+        fallbackCode: String? = null,
+        httpStatus: Int = res.status,
+    ): PcToolExecutionResult = PcToolExecutionResult(
+        ok = false,
+        bodyJson = normalizeGatewayError(
+            res = res,
+            defaultMessage = defaultMessage,
+            codeOverride = codeOverride,
+            fallbackCode = fallbackCode,
+        ),
+        httpStatus = httpStatus,
+        retryAfter = res.retryAfter,
+    )
 
     private fun executeSystemStatus(
         runnerId: String,
         encodedRunnerId: String,
         isCancelled: (() -> Boolean)? = null,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): Pair<Boolean, String> {
+    ): PcToolExecutionResult {
         val res = agentHubClient.proxyJson(
             "GET", "/v3/remote/runners/$encodedRunnerId/system", null,
             isCancelled = isCancelled,
             onAbortableConnection = onAbortableConnection,
         )
         if (res.status == 501) {
-            val parsed = json.parseObjectOrNull(res.bodyJson)
-            val message = parsed?.get("message").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Target runner or gateway does not support /v3/remote/runners/:id/system telemetry."
-            return false to buildJsonObject {
-                put("ok", false)
-                put("code", "UNSUPPORTED_GATEWAY_FEATURE")
-                put("message", message)
-            }.toString()
+            return gatewayErrorResult(
+                res = res,
+                defaultMessage = "Target runner or gateway does not support /v3/remote/runners/:id/system telemetry.",
+                codeOverride = "UNSUPPORTED_GATEWAY_FEATURE",
+                httpStatus = 501,
+            )
         }
         if (res.status == 404) {
-            val parsed = json.parseObjectOrNull(res.bodyJson)
-            val code = parsed?.get("code").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: parsed?.get("error").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() && it != "HTTP_404" }
-                ?: "RUNNER_NOT_FOUND"
-            val message = parsed?.get("message").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Target runner \"$runnerId\" was not found."
-            return false to buildJsonObject {
-                put("ok", false)
-                put("code", code)
-                put("message", message)
-            }.toString()
+            return gatewayErrorResult(
+                res = res,
+                defaultMessage = "Target runner \"$runnerId\" was not found.",
+                fallbackCode = "RUNNER_NOT_FOUND",
+                httpStatus = 404,
+            )
         }
         if (!res.ok) {
-            return false to res.bodyJson.take(12_000)
+            return gatewayErrorResult(
+                res = res,
+                defaultMessage = "Failed to fetch system telemetry for runner \"$runnerId\" (HTTP ${res.status}).",
+            )
         }
         val unwrapped = runCatching {
             val root = json.parseToJsonElement(res.bodyJson).asJsonObjectOrNull() ?: return@runCatching null
@@ -234,30 +317,27 @@ internal class AndroidCrossDevicePcClient(
                 ?: root["snapshot"].asJsonObjectOrNull()
                 ?: root
         }.getOrNull()
-        return true to (unwrapped?.toString() ?: res.bodyJson).take(12_000)
+        return PcToolExecutionResult(true, (unwrapped?.toString() ?: res.bodyJson).take(12_000), 200)
     }
 
-    private data class ResolvedRunnerTarget(
-        val targetRunner: JsonObject,
-        val hello: JsonObject?,
-        val hostGen: String,
-        val cursor: Long,
-    )
+    private data class ResolvedRunnerTarget(val targetRunner: JsonObject, val hello: JsonObject?, val hostGen: String, val cursor: Long)
 
     private fun resolveOnlineRunnerTarget(
         runnerId: String,
         existingHubId: String,
         isCancelled: (() -> Boolean)?,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): Pair<ResolvedRunnerTarget?, String?> {
+    ): Pair<ResolvedRunnerTarget?, PcToolExecutionResult?> {
         val snapRes = agentHubClient.proxyJson(
             "GET", "/v3/remote/sessions", null,
             isCancelled = isCancelled,
             onAbortableConnection = onAbortableConnection,
         )
-        if (!snapRes.ok) return null to snapRes.bodyJson.take(12_000)
+        if (!snapRes.ok) {
+            return null to PcToolExecutionResult(false, snapRes.bodyJson.take(12_000), snapRes.status, snapRes.retryAfter)
+        }
         val snapRoot = runCatching { json.parseToJsonElement(snapRes.bodyJson).asJsonObjectOrNull() }.getOrNull()
-            ?: return null to """{"ok":false,"code":"INVALID_SESSIONS_SNAPSHOT","message":"Malformed /v3/remote/sessions response."}"""
+            ?: return null to PcToolExecutionResult(false, """{"ok":false,"code":"INVALID_SESSIONS_SNAPSHOT","message":"Malformed /v3/remote/sessions response."}""", 502)
 
         val targetRunner = snapRoot["runners"].asJsonArrayOrNull().orEmpty().firstNotNullOfOrNull { elem ->
             val ro = elem.asJsonObjectOrNull() ?: return@firstNotNullOfOrNull null
@@ -265,7 +345,7 @@ internal class AndroidCrossDevicePcClient(
             if (rid == runnerId) ro else null
         }
         if (targetRunner == null || targetRunner["online"].asBooleanOrNull() != true) {
-            return null to """{"ok":false,"code":"RUNNER_OFFLINE","message":"Target PC '$runnerId' is offline or unreachable."}"""
+            return null to PcToolExecutionResult(false, """{"ok":false,"code":"RUNNER_OFFLINE","message":"Target PC '$runnerId' is offline or unreachable."}""", 404)
         }
 
         val hello = targetRunner["hello"].asJsonObjectOrNull()
@@ -290,7 +370,7 @@ internal class AndroidCrossDevicePcClient(
             ?: targetRunner["host_generation"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
             ?: targetRunner["hostGeneration"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
             ?: sessionHostGen
-            ?: return null to """{"ok":false,"code":"MISSING_HOST_GENERATION","message":"Runner '$runnerId' did not advertise host_generation in hello."}"""
+            ?: return null to PcToolExecutionResult(false, """{"ok":false,"code":"MISSING_HOST_GENERATION","message":"Runner '$runnerId' did not advertise host_generation in hello."}""", 502)
 
         val cursor = snapRoot["cursor"].asStringOrNull()?.toLongOrNull()?.takeIf { it >= 0L } ?: 0L
         return ResolvedRunnerTarget(targetRunner, hello, hostGen, cursor) to null
@@ -305,7 +385,7 @@ internal class AndroidCrossDevicePcClient(
         cmdBody: String,
         isCancelled: (() -> Boolean)?,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): Pair<Boolean, String> {
+    ): PcToolExecutionResult {
         val res = agentHubClient.proxyJson(
             "POST", "/v3/remote/runners/$encodedRunnerId/commands", cmdBody,
             isCancelled = isCancelled,
@@ -314,21 +394,27 @@ internal class AndroidCrossDevicePcClient(
         if (!res.ok && res.status == 499) {
             val abortBody = json.parseObjectOrNull(res.bodyJson)
             if (abortBody != null && abortBody["pre_send_abort"].asBooleanOrNull() == true) {
-                return false to buildJsonObject {
-                    put("ok", false)
-                    put("code", abortBody["code"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "CLIENT_ABORTED")
-                    put("message", abortBody["message"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "Request cancelled by caller.")
-                }.toString()
+                return PcToolExecutionResult(
+                    ok = false,
+                    bodyJson = buildJsonObject {
+                        put("ok", false)
+                        put("code", abortBody["code"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "CLIENT_ABORTED")
+                        put("message", abortBody["message"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "Request cancelled by caller.")
+                    }.toString(),
+                    httpStatus = 499,
+                )
             }
         }
-        if (!res.ok && !isIndeterminateStatus(res.status)) return false to res.bodyJson.take(12_000)
+        if (!res.ok && !isIndeterminateStatus(res.status)) {
+            return PcToolExecutionResult(false, res.bodyJson.take(12_000), res.status, res.retryAfter)
+        }
         val ack = if (res.ok) json.parseObjectOrNull(res.bodyJson) else null
         val reportedStatus = ack?.get("status").asStringOrNull()?.trim().orEmpty()
         val returnedCmdId = ack?.get("client_cmd_id").asStringOrNull()?.trim().orEmpty()
         val validQueued = res.ok && reportedStatus == "queued" && returnedCmdId == cmdId
         val validAccepted = res.ok && reportedStatus == "accepted" && (returnedCmdId.isEmpty() || returnedCmdId == cmdId)
         val acceptedOrQueued = validQueued || validAccepted
-        return acceptedOrQueued to buildJsonObject {
+        val payload = buildJsonObject {
             put("ok", acceptedOrQueued)
             put("status", if (acceptedOrQueued) reportedStatus else "indeterminate")
             if (!acceptedOrQueued) {
@@ -340,6 +426,12 @@ internal class AndroidCrossDevicePcClient(
             put("commandId", cmdId)
             put("cursor", cursor)
         }.toString()
+        return PcToolExecutionResult(
+            ok = acceptedOrQueued,
+            bodyJson = payload,
+            httpStatus = if (acceptedOrQueued) 200 else res.status.takeIf { it in 400..599 },
+            retryAfter = if (acceptedOrQueued) null else res.retryAfter,
+        )
     }
 
     private fun executeCancelSession(
@@ -348,13 +440,13 @@ internal class AndroidCrossDevicePcClient(
         args: JsonObject,
         isCancelled: (() -> Boolean)?,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): Pair<Boolean, String> {
+    ): PcToolExecutionResult {
         val hubId = (args["hubSessionId"] ?: args["hub_session_id"]).asStringOrNull()?.trim().orEmpty()
         if (hubId.isEmpty()) {
-            return false to """{"ok":false,"code":"HUB_SESSION_ID_REQUIRED","message":"hubSessionId is required for cancel_session."}"""
+            return PcToolExecutionResult(false, """{"ok":false,"code":"HUB_SESSION_ID_REQUIRED","message":"hubSessionId is required for cancel_session."}""", 400)
         }
         val (resolved, err) = resolveOnlineRunnerTarget(runnerId, hubId, isCancelled, onAbortableConnection)
-        if (resolved == null) return false to (err ?: """{"ok":false,"code":"RUNNER_OFFLINE"}""")
+        if (resolved == null) return err ?: PcToolExecutionResult(false, """{"ok":false,"code":"RUNNER_OFFLINE"}""", 404)
         val cmdId = "mob-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}"
         val cmdBody = buildJsonObject {
             put("client_cmd_id", cmdId)
@@ -371,10 +463,10 @@ internal class AndroidCrossDevicePcClient(
         args: JsonObject,
         isCancelled: (() -> Boolean)?,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): Pair<Boolean, String> {
+    ): PcToolExecutionResult {
         val prompt = args["prompt"].asStringOrNull()?.trim().orEmpty()
         if (prompt.isEmpty()) {
-            return false to """{"ok":false,"code":"PROMPT_REQUIRED","message":"prompt is required for dispatch_session."}"""
+            return PcToolExecutionResult(false, """{"ok":false,"code":"PROMPT_REQUIRED","message":"prompt is required for dispatch_session."}""", 400)
         }
         val existingHubId = (args["hubSessionId"] ?: args["hub_session_id"]).asStringOrNull()?.trim().orEmpty()
         val requestedWs = (args["workspacePath"] ?: args["workspace_path"]).asStringOrNull()?.trim().orEmpty()
@@ -382,7 +474,7 @@ internal class AndroidCrossDevicePcClient(
             .asStringOrNull()?.trim().orEmpty()
 
         val (resolved, err) = resolveOnlineRunnerTarget(runnerId, existingHubId, isCancelled, onAbortableConnection)
-        if (resolved == null) return false to (err ?: """{"ok":false,"code":"RUNNER_OFFLINE"}""")
+        if (resolved == null) return err ?: PcToolExecutionResult(false, """{"ok":false,"code":"RUNNER_OFFLINE"}""", 404)
         val targetRunner = resolved.targetRunner
         val hello = resolved.hello
         val hostGen = resolved.hostGen
@@ -428,11 +520,11 @@ internal class AndroidCrossDevicePcClient(
                 .mapNotNull { it.asStringOrNull()?.trim()?.takeIf(String::isNotEmpty) }
             val wsIds = rawWorkspaces.filter { it.startsWith("ws-") }
             if (wsIds.isEmpty()) {
-                return false to """{"ok":false,"code":"NO_AUTHORIZED_WORKSPACE","message":"Runner '$runnerId' has no authorized ws-* workspace in hello.workspaces."}"""
+                return PcToolExecutionResult(false, """{"ok":false,"code":"NO_AUTHORIZED_WORKSPACE","message":"Runner '$runnerId' has no authorized ws-* workspace in hello.workspaces."}""", 502)
             }
             val labels = AndroidCrossDeviceWorkspaceResolver.extractWorkspaceLabels(targetRunner, hello)
             val resolvedWsId = AndroidCrossDeviceWorkspaceResolver.resolveWorkspaceId(wsIds, labels, requestedWs)
-                ?: return false to """{"ok":false,"code":"INVALID_WORKSPACE","message":"Requested workspace '$requestedWs' is not an authorized ws-* workspace on runner '$runnerId'."}"""
+                ?: return PcToolExecutionResult(false, """{"ok":false,"code":"INVALID_WORKSPACE","message":"Requested workspace '$requestedWs' is not an authorized ws-* workspace on runner '$runnerId'."}""", 400)
 
             buildJsonObject {
                 put("client_cmd_id", cmdId)
@@ -459,24 +551,16 @@ internal class AndroidCrossDevicePcClient(
         deviceName: String,
         isCancelled: (() -> Boolean)? = null,
         onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
-    ): JsonObject {
+    ): JsonObject = resolveRemoteControlSessionOutcome(runnerId, deviceName, isCancelled, onAbortableConnection).payload
+
+    fun resolveRemoteControlSessionOutcome(
+        runnerId: String,
+        deviceName: String,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
+    ): RemoteControlSessionOutcome {
         val cleanId = runnerId.trim()
         val displayName = deviceName.ifBlank { cleanId }
-        if (!getConfig().reuseRunnerForRemoteControl) {
-            return buildJsonObject {
-                put("ok", false)
-                put("source", "manual")
-                put("runnerId", cleanId)
-                put("deviceName", displayName)
-                put("deviceCode", "")
-                put("tailnetCoordUrl", "")
-                put("tailnetRelayUrl", "")
-                put("publicCoordUrl", "")
-                put("publicRelayUrl", "")
-                put("hostRunning", false)
-                put("requiresPin", true)
-            }
-        }
 
         var deviceCode = ""
         var tailnetCoord = ""
@@ -488,6 +572,7 @@ internal class AndroidCrossDevicePcClient(
         var errorStatus: Int? = null
         var errorCode: String? = null
         var errorMessage: String? = null
+        var errorRetryAfter: String? = null
 
         fun ingestUrl(raw: String?, isRelay: Boolean, expectedTailnet: Boolean? = null) {
             val sanitized = CrossDeviceUrlSanitizer.sanitizeUrl(raw, isRelay) ?: return
@@ -501,7 +586,15 @@ internal class AndroidCrossDevicePcClient(
             }
         }
 
-        if (cleanId.isNotEmpty()) {
+        fun captureUpstreamError(res: AgentHubGatewayClient.GatewayCallResult, defaultMessage: String) {
+            val err = extractGatewayError(res = res, defaultMessage = defaultMessage)
+            errorStatus = err.status
+            errorCode = err.code
+            errorMessage = err.message.take(2_000)
+            errorRetryAfter = res.retryAfter
+        }
+
+        if (getConfig().reuseRunnerForRemoteControl && cleanId.isNotEmpty()) {
             val encoded = MobileNodeRelayWorker.encodeSegment(cleanId)
             val rcRes = agentHubClient.proxyJson(
                 "POST", "/v3/remote/runners/$encoded/remote-control/session", "{}",
@@ -543,20 +636,16 @@ internal class AndroidCrossDevicePcClient(
                             ingestUrl(openuu["relayUrl"].asStringOrNull(), isRelay = true)
                         }
                     }
+                } else {
+                    captureUpstreamError(sysRes, "Remote control fallback system request failed (HTTP ${sysRes.status}).")
                 }
             } else {
-                val errObj = json.parseObjectOrNull(rcRes.bodyJson)
-                errorStatus = rcRes.status
-                errorCode = errObj?.get("code").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: errObj?.get("error").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "HTTP_${rcRes.status}"
-                errorMessage = errObj?.get("message").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "Remote control session request failed (HTTP ${rcRes.status})."
+                captureUpstreamError(rcRes, "Remote control session request failed (HTTP ${rcRes.status}).")
             }
         }
 
         val ok = deviceCode.isNotEmpty() || tailnetCoord.isNotEmpty() || publicCoord.isNotEmpty()
-        return buildJsonObject {
+        val payload = buildJsonObject {
             put("ok", ok)
             put("source", source)
             put("runnerId", cleanId)
@@ -574,11 +663,39 @@ internal class AndroidCrossDevicePcClient(
                 put("message", errorMessage.orEmpty())
             }
         }
+        return RemoteControlSessionOutcome(
+            status = errorStatus?.takeIf { it in 400..599 } ?: 200,
+            payload = payload,
+            retryAfter = errorRetryAfter,
+        )
     }
 
-    fun buildPeersResponseJson(): String {
+    private fun extractGatewayWarning(res: AgentHubGatewayClient.GatewayCallResult): String {
+        val parsed = json.parseObjectOrNull(res.bodyJson)
+        val raw = parsed?.get("message").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed?.get("code").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed?.get("error").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "HTTP_${res.status}"
+        return raw.take(500)
+    }
+
+    fun buildPeersResponseJson(): AgentHubGatewayClient.GatewayCallResult {
+        val warnings = mutableListOf<String>()
         val sessRes = agentHubClient.proxyJson("GET", "/v3/remote/sessions", null)
+        if (sessRes.status == 429) {
+            return AgentHubGatewayClient.GatewayCallResult(
+                ok = false,
+                status = sessRes.status,
+                bodyJson = normalizeGatewayError(
+                    res = sessRes,
+                    defaultMessage = "Failed to fetch cross-device peers (HTTP ${sessRes.status}).",
+                ),
+                retryAfter = sessRes.retryAfter,
+            )
+        }
+        if (!sessRes.ok) warnings += extractGatewayWarning(sessRes)
         val pcs = runCatching {
+            if (!sessRes.ok) return@runCatching buildJsonArray {}
             val root = json.parseToJsonElement(sessRes.bodyJson).asJsonObjectOrNull() ?: return@runCatching buildJsonArray {}
             buildJsonArray {
                 root["runners"].asJsonArrayOrNull()?.forEach { elem ->
@@ -604,8 +721,9 @@ internal class AndroidCrossDevicePcClient(
             }
         }.getOrDefault(buildJsonArray {})
 
+        val mobileRes = agentHubClient.proxyJson("GET", "/v3/remote/mobile-nodes", null)
+        if (!mobileRes.ok) warnings += extractGatewayWarning(mobileRes)
         val phones = runCatching {
-            val mobileRes = agentHubClient.proxyJson("GET", "/v3/remote/mobile-nodes", null)
             if (!mobileRes.ok) return@runCatching buildJsonArray {}
             val root = json.parseToJsonElement(mobileRes.bodyJson).asJsonObjectOrNull() ?: return@runCatching buildJsonArray {}
             val nodes = root["nodes"].asJsonArrayOrNull() ?: root["phones"].asJsonArrayOrNull()
@@ -628,11 +746,14 @@ internal class AndroidCrossDevicePcClient(
             }
         }.getOrDefault(buildJsonArray {})
 
-        return buildJsonObject {
+        val warning = warnings.distinct().joinToString("; ").takeIf { it.isNotEmpty() }
+        val body = buildJsonObject {
             put("ok", true)
             put("pcs", pcs)
             put("phones", phones)
+            if (warning != null) put("warning", warning)
         }.toString()
+        return AgentHubGatewayClient.GatewayCallResult(ok = true, status = 200, bodyJson = body)
     }
 
     private fun buildToolSpec(

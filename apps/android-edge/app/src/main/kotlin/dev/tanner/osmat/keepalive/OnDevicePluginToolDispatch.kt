@@ -24,6 +24,8 @@ internal object OnDevicePluginToolDispatch {
         workspaceRoot: File,
         name: String,
         args: JsonObject,
+        isCancelled: (() -> Boolean)? = null,
+        onAbortableConnection: (((() -> Unit)?) -> Unit)? = null,
     ): Pair<Boolean, String> {
         val client = dovetClient ?: return false to DOVET_UNAVAILABLE_JSON
         val cfg = client.getConfig()
@@ -39,6 +41,8 @@ internal object OnDevicePluginToolDispatch {
                     room = args["room"].strOrNull(),
                     senderNameOverride = args["senderName"].strOrNull(),
                     allowSidecar = args["allowSidecar"].boolOrNull() == true,
+                    isCancelled = isCancelled,
+                    onAbortableConnection = onAbortableConnection,
                 )
                 res.ok to res.bodyJson.take(12_000)
             }
@@ -47,6 +51,8 @@ internal object OnDevicePluginToolDispatch {
                     room = args["room"].strOrNull(),
                     limit = args["limit"].intOrNull() ?: 20,
                     includeRooms = true,
+                    isCancelled = isCancelled,
+                    onAbortableConnection = onAbortableConnection,
                 ).let { it.ok to it.bodyJson.take(16_000) }
             }
             "dovet_pull", "dovet_pull_file" -> {
@@ -57,9 +63,14 @@ internal object OnDevicePluginToolDispatch {
                     messageId = messageId,
                     room = args["room"].strOrNull(),
                     destPath = dest,
+                    isCancelled = isCancelled,
+                    onAbortableConnection = onAbortableConnection,
                 ).let { it.ok to it.bodyJson.take(12_000) }
             }
-            "dovet_rooms" -> client.listRooms().let { it.ok to it.bodyJson.take(12_000) }
+            "dovet_rooms" -> client.listRooms(
+                isCancelled = isCancelled,
+                onAbortableConnection = onAbortableConnection,
+            ).let { it.ok to it.bodyJson.take(12_000) }
             else -> false to """{"ok":false,"error":"unknown_tool:$name"}"""
         }
     }

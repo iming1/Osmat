@@ -61,9 +61,10 @@ import {
   mapAndroidRecordToSession,
   readLocalJson,
   setDesktopHubToken,
-  withAndroidLoopbackAuth,
 } from './productSseClient';
+import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './bootstrapSwrCache';
+import { onLocalStorageQuotaWarning } from './localStorageRecovery';
 import { fetchProductSkills } from './productSkillsApi';
 import { createBranchSwitcher, type BranchSwitcherHooks } from './productBranchSwitcher';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
@@ -257,7 +258,7 @@ export async function fetchWakeSessionSummaries(
   if (connectionMode !== 'android-standalone') return null;
   const url = resolveHubApiUrl('/v1/sessions?includeArchived=1&summary=1');
   try {
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { signal: AbortSignal.timeout(3_500) }));
+    const res = await fetchWithLoopbackTokenRetry(url, { signal: AbortSignal.timeout(3_500) });
     if (!res.ok || !(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return null;
     const data = (await res.json()) as { sessions?: unknown };
     if (!Array.isArray(data?.sessions)) return null;
@@ -781,6 +782,7 @@ export function useProductToasts() {
     toastTimersRef.current.set(activeId, setTimeout(() => dismissToast(activeId), actionLabel ? 5_500 : 3_400));
   }, [dismissToast]);
 
+  useEffect(() => onLocalStorageQuotaWarning(() => { pushToast(getActiveStoreMessages().toastLocalStorageQuotaExceeded); }), [pushToast]);
   useEffect(() => () => {
     for (const timer of toastTimersRef.current.values()) clearTimeout(timer);
     toastTimersRef.current.clear();

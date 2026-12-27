@@ -15,13 +15,21 @@ import { computeRetryDelayMs, delayWithAbort, RETRYABLE_TRANSIENT_HTTP_STATUSES 
 import {
   type AgentHubProxyResponse,
   type BufferedRemoteResponse,
+  buildAgentHubHeaders,
+  buildLoginErrorResponse,
   describeGatewayFetchError,
+  type ExpectedStreamMediaType,
   extractAgentHubSessionCookie,
+  extractSetCookieHeaders,
   type GatewayFetchErrorInfo,
+  isExpectedStreamContentType,
+  isInvalidTailnetStreamResponse,
   isRetryableBodyError,
+  isValidJsonProxyResponse,
   normalizeRemoteV3Path,
   parseJsonObject,
   parseRetryAfterMeta,
+  readBoundedErrorBody,
   readFirstStreamChunkWithSignal,
   readResponseTextWithSignal,
   safeHostLabel,
@@ -31,12 +39,14 @@ import {
   validateAgentHubBaseUrl,
   readErrorCode,
   writeSseJsonError,
+  writeStreamChunkWithBackpressure,
   failProxyResponse,
   type InFlightGetEntry,
-  resolveProxyGetCoalescePolicy,
+  resolveProxyJsonPolicy,
   runWithInFlightGetCoalescing,
 } from './agenthub-client-helpers.js';
 import { OSMAT_REUSED_SOCKET_ERROR_SYMBOL, requestViaFreshNodeHttp, resolveEnvProxyUrl } from './outbound-http.js';
+import { TailnetRouteTracker } from './agenthub-tailnet-router.js';
 import type { ProductStore } from './product-store.js';
 import { computeAgentHubAuthFingerprint } from './product-store-helpers.js';
 import { hasSameUrlOrigin } from './routes-v2.js';
@@ -56,6 +66,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const SYSTEM_TIMEOUT_MS = 10_000;
 const LARGE_PAYLOAD_TIMEOUT_MS = 30_000;
 const SSE_CONNECT_TIMEOUT_MS = 25_000;
+const SSE_ERROR_BODY_TIMEOUT_MS = 2_000;
 const DEFAULT_GET_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 const RETRYABLE_GATEWAY_STATUSES = new Set(
@@ -64,7 +75,6 @@ const RETRYABLE_GATEWAY_STATUSES = new Set(
 const TAILNET_CONNECT_MS = 2_000;
 const TAILNET_SSE_FIRST_BYTE_MS = 2_000;
 const TAILNET_BODY_TIMEOUT_MS = 5_000;
-const TAILNET_RETRY_MS = 60_000;
 
 interface RemoteStreamResult {
   response: Response;
@@ -80,6 +90,7 @@ interface UpstreamRequest {
   signal: AbortSignal;
   forceFreshSocket?: boolean;
   isSse?: boolean;
+  expectedMediaType?: ExpectedStreamMediaType;
   accountEpoch?: number;
 }
 
@@ -87,10 +98,8 @@ export class AgentHubGatewayClient {
   private readonly fetchImpl: typeof fetch;
   private readonly hasCustomFetch: boolean;
   private readonly inFlightGets = new Map<string, InFlightGetEntry>();
-  private readonly retryAt = new Map<string, number>();
-  private readonly probing = new Set<string>();
-  private readonly verifiedRoutes = new Set<string>();
   private accountEpoch = 0;
+  private readonly tailnetRoutes = new TailnetRouteTracker(() => this.accountEpoch);
   private loginSequence = 0;
   public get loginGeneration(): number { return this.loginSequence; }
   private sessionAbort = new AbortController();
@@ -104,6 +113,11 @@ export class AgentHubGatewayClient {
     this.fetchImpl = fetchImpl ?? fetch;
   }
 
+  public resetForAccountChange(): void {
+    this.loginSequence += 1;
+    this.resetSessionState();
+  }
+
   private resetSessionState(): void {
     this.accountEpoch += 1;
     const prevAbort = this.sessionAbort;
@@ -111,50 +125,14 @@ export class AgentHubGatewayClient {
     prevAbort.abort(new DOMException('Account session changed', 'AbortError'));
     for (const entry of this.inFlightGets.values()) entry.controller.abort();
     this.inFlightGets.clear();
-    this.retryAt.clear();
-    this.verifiedRoutes.clear();
-    this.probing.clear();
-  }
-
-  private tryAcquireTailnetRoute(route: string, method: string): { allowed: boolean; releaseProbe: boolean } {
-    const retryUntil = this.retryAt.get(route);
-    if (retryUntil !== undefined) {
-      if (retryUntil > Date.now() || method !== 'GET' || this.probing.has(route)) {
-        return { allowed: false, releaseProbe: false };
-      }
-      this.probing.add(route);
-      return { allowed: true, releaseProbe: true };
-    }
-    if (!this.verifiedRoutes.has(route)) {
-      if (this.probing.has(route)) return { allowed: false, releaseProbe: false };
-      if (method === 'GET') {
-        this.probing.add(route);
-        return { allowed: true, releaseProbe: true };
-      }
-    }
-    return { allowed: true, releaseProbe: false };
-  }
-
-  private markTailnetHealthy(route: string, epoch: number): void {
-    if (epoch !== this.accountEpoch) return;
-    this.retryAt.delete(route);
-    this.verifiedRoutes.add(route);
-  }
-
-  private markTailnetCooldown(route: string, epoch: number): void {
-    if (epoch !== this.accountEpoch) return;
-    this.verifiedRoutes.delete(route);
-    this.retryAt.set(route, Date.now() + TAILNET_RETRY_MS);
+    this.tailnetRoutes.clear();
   }
 
   private hasActiveTailnetProbe(baseUrl: string): boolean {
-    if (this.probing.size === 0 || !this.boundRoutes) return false;
-    const authFingerprint = this.getStatusSummary().authFingerprint;
-    for (const raw of this.boundRoutes(baseUrl, authFingerprint)) {
-      const route = tailnetOrigin(raw);
-      if (route && route !== baseUrl && this.probing.has(route)) return true;
-    }
-    return false;
+    if (!this.boundRoutes) return false;
+    return this.tailnetRoutes.hasActiveProbe(baseUrl, () =>
+      this.boundRoutes?.(baseUrl, this.getStatusSummary().authFingerprint),
+    );
   }
 
   private fail(status: number, code: string, message: string, extra?: Record<string, unknown>): AgentHubProxyResponse {
@@ -174,20 +152,6 @@ export class AgentHubGatewayClient {
       cfClientId: s.agentHubCfClientId.replace(/[\r\n]+/g, '').trim(),
       cfClientSecret: s.agentHubCfClientSecret.replace(/[\r\n]+/g, '').trim(),
     };
-  }
-
-  private buildHeaders(
-    cfg: { isHttps: boolean; token: string; cookie: string; cfClientId: string; cfClientSecret: string },
-    extra: Record<string, string> = {},
-  ): Record<string, string> {
-    const headers: Record<string, string> = { Accept: 'application/json', ...extra };
-    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
-    else if (cfg.cookie && (!cfg.cookie.startsWith('__Host-') || cfg.isHttps)) headers.Cookie = cfg.cookie;
-    if (cfg.isHttps && cfg.cfClientId && cfg.cfClientSecret) {
-      headers['CF-Access-Client-Id'] = cfg.cfClientId;
-      headers['CF-Access-Client-Secret'] = cfg.cfClientSecret;
-    }
-    return headers;
   }
 
   private async sendUpstream(params: UpstreamRequest & { url: string; direct?: boolean }): Promise<Response> {
@@ -217,7 +181,7 @@ export class AgentHubGatewayClient {
     const routes = new Set(this.boundRoutes?.(base, authFingerprint).map(tailnetOrigin));
     for (const route of routes) {
       if (!route || route === base) continue;
-      const gate = this.tryAcquireTailnetRoute(route, request.method);
+      const gate = this.tailnetRoutes.tryAcquire(route, request.method);
       if (!gate.allowed) continue;
       const headers = { ...request.headers };
       delete headers['CF-Access-Client-Id'];
@@ -243,27 +207,37 @@ export class AgentHubGatewayClient {
         }
         headersReceived = true;
         clearTimeout(timer);
-        if (request.method === 'GET' && RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
-          void response.body?.cancel().catch(() => undefined);
-          this.markTailnetCooldown(route, epoch);
-          continue;
+        if (RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
+          this.tailnetRoutes.markCooldown(route, epoch);
+          if (request.method === 'GET') {
+            void response.body?.cancel().catch(() => undefined);
+            continue;
+          }
+          return { response, tailnetRoute: route };
         }
         if (request.isSse && response.ok) {
-          if (!response.body) {
-            this.markTailnetCooldown(route, epoch);
+          const contentType = response.headers.get('content-type');
+          const expectedMedia = request.expectedMediaType ?? 'text/event-stream';
+          if (!response.body || isInvalidTailnetStreamResponse(contentType, expectedMedia)) {
+            void response.body?.cancel().catch(() => undefined);
+            this.tailnetRoutes.markCooldown(route, epoch);
             continue;
+          }
+          if (expectedMedia === 'application/octet-stream' && !isExpectedStreamContentType(contentType, expectedMedia)) {
+            this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
+            return { response, tailnetRoute: route };
           }
           timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway SSE first-byte timeout', 'TimeoutError')), TAILNET_SSE_FIRST_BYTE_MS);
           timer.unref?.();
           const first = await readFirstStreamChunkWithSignal(response.body, routeSignal);
           if (!first) {
-            this.markTailnetCooldown(route, epoch);
+            this.tailnetRoutes.markCooldown(route, epoch);
             continue;
           }
-          this.markTailnetHealthy(route, epoch);
+          this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
           return { response, tailnetRoute: route, reader: first.reader, firstChunk: first.firstChunk };
         }
-        this.markTailnetHealthy(route, epoch);
+        this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
         return { response, tailnetRoute: route };
       } catch (err) {
         if (request.signal.aborted) throw err;
@@ -271,11 +245,11 @@ export class AgentHubGatewayClient {
           ? isRetryableBodyError(err, routeAbort.signal.aborted)
           : (routeAbort.signal.aborted || describeGatewayFetchError(err).retryable);
         if (!retryable) throw err;
-        this.markTailnetCooldown(route, epoch);
+        this.tailnetRoutes.markCooldown(route, epoch);
         if (request.method !== 'GET') throw err;
       } finally {
         clearTimeout(timer);
-        if (gate.releaseProbe && epoch === this.accountEpoch) this.probing.delete(route);
+        if (gate.releaseProbe) this.tailnetRoutes.releaseProbe(route, epoch);
       }
     }
     const response = await this.sendUpstream({ ...request, url: base + path });
@@ -303,7 +277,7 @@ export class AgentHubGatewayClient {
 
     for (const route of routes) {
       if (!route || route === base) continue;
-      const gate = this.tryAcquireTailnetRoute(route, request.method);
+      const gate = this.tailnetRoutes.tryAcquire(route, request.method);
       if (!gate.allowed) continue;
       const headers = { ...request.headers };
       delete headers['CF-Access-Client-Id'];
@@ -318,15 +292,19 @@ export class AgentHubGatewayClient {
 
       const consumeTailnetResponse = async (response: Response): Promise<BufferedRemoteResponse | null> => {
         if (timer) { clearTimeout(timer); timer = undefined; }
+        const contentType = response.headers.get('content-type');
         if (response.status >= 300 && response.status < 400) {
           void response.body?.cancel().catch(() => undefined);
-          this.markTailnetHealthy(route, epoch);
-          return { ok: response.ok, status: response.status, retryAfter: null, text: '' };
+          this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
+          return { ok: response.ok, status: response.status, contentType, retryAfter: null, text: '' };
         }
-        if (isGet && RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
-          void response.body?.cancel().catch(() => undefined);
-          this.markTailnetCooldown(route, epoch);
-          return null;
+        const isRetryableGatewayStatus = RETRYABLE_GATEWAY_STATUSES.has(response.status);
+        if (isRetryableGatewayStatus) {
+          this.tailnetRoutes.markCooldown(route, epoch);
+          if (isGet) {
+            void response.body?.cancel().catch(() => undefined);
+            return null;
+          }
         }
         if (routeAbort) {
           timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError')), bodyTimeoutMs);
@@ -335,12 +313,19 @@ export class AgentHubGatewayClient {
         const isAuthError = response.status === 401 || response.status === 403;
         try {
           const text = await readResponseTextWithSignal(response, routeSignal);
-          this.markTailnetHealthy(route, epoch);
-          return { ok: response.ok, status: response.status, retryAfter: isAuthError ? null : response.headers.get('retry-after'), text };
+          if (response.ok && !isValidJsonProxyResponse(response.status, contentType, text)) {
+            this.tailnetRoutes.markCooldown(route, epoch);
+            if (isGet) return null;
+            return { ok: response.ok, status: response.status, contentType, retryAfter: response.headers.get('retry-after'), text };
+          }
+          if (!isRetryableGatewayStatus) {
+            this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
+          }
+          return { ok: response.ok, status: response.status, contentType, retryAfter: isAuthError ? null : response.headers.get('retry-after'), text };
         } catch (err) {
           void response.body?.cancel().catch(() => undefined);
           if (isAuthError && !callerSignal?.aborted) {
-            return { ok: false, status: response.status, retryAfter: null, text: '' };
+            return { ok: false, status: response.status, contentType, retryAfter: null, text: '' };
           }
           throw err;
         }
@@ -373,11 +358,11 @@ export class AgentHubGatewayClient {
           ? isRetryableBodyError(err, routeAborted)
           : (routeAborted || describeGatewayFetchError(err).retryable);
         if (!retryable) throw err;
-        this.markTailnetCooldown(route, epoch);
+        this.tailnetRoutes.markCooldown(route, epoch);
         if (!isGet || (overallTimeout.aborted && !routeAborted)) throw err;
       } finally {
         if (timer) clearTimeout(timer);
-        if (gate.releaseProbe && epoch === this.accountEpoch) this.probing.delete(route);
+        if (gate.releaseProbe) this.tailnetRoutes.releaseProbe(route, epoch);
       }
     }
 
@@ -385,17 +370,18 @@ export class AgentHubGatewayClient {
       method: request.method, headers: request.headers, body: request.body,
       forceFreshSocket: request.forceFreshSocket, url: base + path, signal: reqSignal,
     });
+    const fallbackContentType = fallback.headers.get('content-type');
     if (fallback.status >= 300 && fallback.status < 400) {
       await fallback.body?.cancel().catch(() => undefined);
-      return { ok: fallback.ok, status: fallback.status, retryAfter: null, text: '' };
+      return { ok: fallback.ok, status: fallback.status, contentType: fallbackContentType, retryAfter: null, text: '' };
     }
     if (request.skipRetryableBody && RETRYABLE_GATEWAY_STATUSES.has(fallback.status)) {
       const retryAfter = fallback.headers.get('retry-after');
       await fallback.body?.cancel().catch(() => undefined);
-      return { ok: fallback.ok, status: fallback.status, retryAfter, text: '' };
+      return { ok: fallback.ok, status: fallback.status, contentType: fallbackContentType, retryAfter, text: '' };
     }
     const text = await readResponseTextWithSignal(fallback, reqSignal);
-    return { ok: fallback.ok, status: fallback.status, retryAfter: fallback.headers.get('retry-after'), text };
+    return { ok: fallback.ok, status: fallback.status, contentType: fallbackContentType, retryAfter: fallback.headers.get('retry-after'), text };
   }
 
   public getStatusSummary(): { configured: boolean; baseUrl: string; hasAuth: boolean; authFingerprint: string } {
@@ -451,24 +437,10 @@ export class AgentHubGatewayClient {
       const parsed = parseJsonObject(await response.text(), 500);
       if (attempt !== this.loginSequence) return this.fail(409, 'LOGIN_SUPERSEDED', '登录已被后续操作取代。');
       if (!response.ok) {
-        const rawErr =
-          (typeof parsed.message === 'string' && parsed.message.trim()) ||
-          (typeof parsed.error === 'string' && parsed.error.trim()) ||
-          (response.status === 401 ? '邮箱或密码不正确，请检查后重试。' : response.status === 400 ? '邮箱或密码格式无效，请检查后重试。' : `AgentHub 登录失败 (HTTP ${response.status})`);
-        return {
-          ok: false,
-          status: response.status,
-          code: typeof parsed.error === 'string' ? parsed.error : `HTTP_${response.status}`,
-          ...parseRetryAfterMeta(response.headers.get('retry-after')),
-          body: { ok: false, ...parsed, message: rawErr },
-        };
+        return buildLoginErrorResponse(response.status, response.headers.get('retry-after'), parsed);
       }
 
-      const rawSetCookies =
-        typeof (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie === 'function'
-          ? (response.headers as Headers & { getSetCookie: () => string[] }).getSetCookie()
-          : (response.headers.get('set-cookie') ? [response.headers.get('set-cookie')!] : []);
-      const cookie = extractAgentHubSessionCookie(rawSetCookies, validated.isHttps);
+      const cookie = extractAgentHubSessionCookie(extractSetCookieHeaders(response.headers), validated.isHttps);
       const bodyToken = (typeof parsed.token === 'string' && parsed.token.trim()) || (typeof parsed.accessToken === 'string' && parsed.accessToken.trim()) || '';
       if (!cookie && !bodyToken) return this.fail(502, 'MISSING_SESSION_COOKIE', 'AgentHub login succeeded without a session cookie or token.');
 
@@ -489,8 +461,7 @@ export class AgentHubGatewayClient {
   }
 
   public logout(): void {
-    this.loginSequence += 1;
-    this.resetSessionState();
+    this.resetForAccountChange();
     this.productStore.updateSettings({ agentHubToken: '', agentHubCookie: '' });
   }
 
@@ -507,7 +478,7 @@ export class AgentHubGatewayClient {
     try {
       const response = await this.sendUpstream({
         url: `${cfg.baseUrl}/v1/device-bindings`, method: 'POST',
-        headers: this.buildHeaders(cfg, { 'Content-Type': 'application/json' }),
+        headers: buildAgentHubHeaders(cfg, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ expires_in_seconds: Math.max(60, Math.min(900, Math.floor(ttlSeconds))) }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
@@ -545,31 +516,21 @@ export class AgentHubGatewayClient {
     const safePath = normalizeRemoteV3Path(rawPathPart);
     if (!safePath) return this.fail(400, 'INVALID_REMOTE_PATH', 'Path traversal outside /v3/remote/ is forbidden.');
 
-    const { isSystemPath, isCoalescablePath } = resolveProxyGetCoalescePolicy(method, safePath, querySuffix);
-    const defaultTimeout = isSystemPath
-      ? SYSTEM_TIMEOUT_MS
-      : (/\/(?:hello|events)$|\/usage\//i.test(safePath) ? LARGE_PAYLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
-    const timeoutMs =
-      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
-        ? Math.max(1_000, Math.min(60_000, Math.round(options.timeoutMs)))
-        : defaultTimeout;
-    const defaultMaxRetries = isSystemPath ? 0 : DEFAULT_GET_MAX_RETRIES;
-    const maxRetries = method === 'GET' ? Math.max(0, Math.min(3, Math.floor(options.maxRetries ?? defaultMaxRetries))) : 0;
-    const baseDelayMs =
-      typeof options.retryBaseDelayMs === 'number' && Number.isFinite(options.retryBaseDelayMs)
-        ? Math.max(0, Math.min(5_000, Math.round(options.retryBaseDelayMs)))
-        : DEFAULT_RETRY_BASE_DELAY_MS;
-    const canCoalesce = isCoalescablePath && !this.hasActiveTailnetProbe(cfg.baseUrl);
-    const baseKey = canCoalesce
-      ? `${cfg.baseUrl}\0${cfg.token}\0${cfg.cookie}\0${cfg.cfClientId}\0${safePath}${querySuffix}`
-      : '';
-    const isDefaultPolicy =
-      timeoutMs === defaultTimeout &&
-      maxRetries === defaultMaxRetries &&
-      (maxRetries === 0 || baseDelayMs === DEFAULT_RETRY_BASE_DELAY_MS);
-    const policyKey = `${timeoutMs}\0${maxRetries}\0${maxRetries > 0 ? baseDelayMs : 0}`;
-    const sharedKey = !baseKey ? '' : isDefaultPolicy ? baseKey : `${baseKey}\0${policyKey}`;
-    const fallbackReadKey = !baseKey || isDefaultPolicy ? undefined : baseKey;
+    const { timeoutMs, maxRetries, baseDelayMs, canCoalesce, sharedKey, fallbackReadKey } = resolveProxyJsonPolicy({
+      method,
+      safePath,
+      querySuffix,
+      cfg,
+      options,
+      hasActiveTailnetProbe: this.hasActiveTailnetProbe(cfg.baseUrl),
+      defaults: {
+        requestTimeoutMs: REQUEST_TIMEOUT_MS,
+        systemTimeoutMs: SYSTEM_TIMEOUT_MS,
+        largePayloadTimeoutMs: LARGE_PAYLOAD_TIMEOUT_MS,
+        maxRetries: DEFAULT_GET_MAX_RETRIES,
+        retryBaseDelayMs: DEFAULT_RETRY_BASE_DELAY_MS,
+      },
+    });
 
     const sessionEpoch = this.accountEpoch;
     const sessionSignal = this.sessionAbort.signal;
@@ -579,7 +540,7 @@ export class AgentHubGatewayClient {
         ? (upstreamSignal ? AbortSignal.any([upstreamSignal, sessionSignal]) : sessionSignal)
         : upstreamSignal;
       const host = safeHostLabel(cfg.baseUrl);
-      const headers = this.buildHeaders(cfg, payload !== undefined ? { 'Content-Type': 'application/json' } : {});
+      const headers = buildAgentHubHeaders(cfg, payload !== undefined ? { 'Content-Type': 'application/json' } : {});
       const bodyStr = payload !== undefined ? JSON.stringify(payload) : undefined;
 
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -605,6 +566,11 @@ export class AgentHubGatewayClient {
             const waitMs = computeRetryDelayMs(attempt, baseDelayMs, response.retryAfter);
             if (waitMs > 0) await delayWithAbort(waitMs, effectiveSignal);
             continue;
+          }
+          if (response.ok && !isValidJsonProxyResponse(response.status, response.contentType, response.text)) {
+            return this.fail(502, 'AGENTHUB_INVALID_RESPONSE', `AgentHub Gateway returned an invalid response (${host}${safePath}).`, {
+              host, path: safePath, ...(response.contentType ? { contentType: response.contentType } : {}),
+            });
           }
           const parsed = parseJsonObject(response.text, 1024);
           return {
@@ -674,7 +640,7 @@ export class AgentHubGatewayClient {
     else sessionSignal.addEventListener('abort', onSessionAbort, { once: true });
 
     const lastEventId = typeof req.headers['last-event-id'] === 'string' ? req.headers['last-event-id'] : '';
-    const headers = this.buildHeaders(cfg, {
+    const headers = buildAgentHubHeaders(cfg, {
       Accept: mediaType, 'Cache-Control': 'no-cache',
       ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
     });
@@ -694,6 +660,7 @@ export class AgentHubGatewayClient {
           signal: abort.signal,
           forceFreshSocket: true,
           isSse: true,
+          expectedMediaType: mediaType,
           accountEpoch: sessionEpoch,
         },
       );
@@ -711,7 +678,12 @@ export class AgentHubGatewayClient {
         return;
       }
       if (!upstream.ok || (!upstream.body && !initialReader)) {
-        const text = await upstream.text().catch(() => '');
+        const text = await readBoundedErrorBody(upstream, abort.signal, SSE_ERROR_BODY_TIMEOUT_MS);
+        if (res.writableEnded || res.headersSent) return;
+        if (sessionEpoch !== this.accountEpoch) {
+          writeSseJsonError(res, 499, { ok: false, error: 'CLIENT_ABORTED', message: 'Account session changed.' });
+          return;
+        }
         const retryAfter = sanitizeRetryAfterHeader(upstream.headers.get('retry-after'));
         writeSseJsonError(
           res,
@@ -722,10 +694,11 @@ export class AgentHubGatewayClient {
         return;
       }
 
-      if (desktopPath && !upstream.headers.get('content-type')?.startsWith(mediaType)) {
+      if (!isExpectedStreamContentType(upstream.headers.get('content-type'), mediaType)) {
         await (initialReader ? initialReader.cancel() : upstream.body?.cancel())?.catch(() => undefined);
         initialReader?.releaseLock();
-        writeSseJsonError(res, 501, { ok: false, error: 'desktop_stream_unsupported' });
+        if (desktopPath) writeSseJsonError(res, 501, { ok: false, error: 'desktop_stream_unsupported' });
+        else writeSseJsonError(res, 502, { ok: false, error: 'AGENTHUB_INVALID_RESPONSE', message: 'AgentHub stream returned an invalid content type.' });
         return;
       }
 
@@ -738,36 +711,19 @@ export class AgentHubGatewayClient {
       });
       res.flushHeaders?.();
 
-      const writeChunk = async (chunk: Uint8Array): Promise<void> => {
-        if (chunk.byteLength > 0 && !res.write(chunk) && !abort.signal.aborted && !res.writableEnded) {
-          await new Promise<void>((resolveDrain) => {
-            const onDone = (): void => {
-              res.off('drain', onDone);
-              res.off('close', onDone);
-              abort.signal.removeEventListener('abort', onDone);
-              resolveDrain();
-            };
-            res.once('drain', onDone);
-            res.once('close', onDone);
-            abort.signal.addEventListener('abort', onDone, { once: true });
-            if (abort.signal.aborted || res.writableEnded) onDone();
-          });
-        }
-      };
-
       const reader = initialReader ?? upstream.body!.getReader();
       try {
         if (firstChunk && !abort.signal.aborted && !res.writableEnded) {
-          await writeChunk(firstChunk);
+          await writeStreamChunkWithBackpressure(res, firstChunk, abort.signal);
         }
         while (!abort.signal.aborted && !res.writableEnded) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (value) await writeChunk(value);
+          if (value) await writeStreamChunkWithBackpressure(res, value, abort.signal);
         }
       } catch (streamErr) {
         if (tailnetRoute && !abort.signal.aborted && !res.writableEnded && isRetryableBodyError(streamErr, false)) {
-          this.markTailnetCooldown(tailnetRoute, sessionEpoch);
+          this.tailnetRoutes.markCooldown(tailnetRoute, sessionEpoch);
         }
         throw streamErr;
       } finally {

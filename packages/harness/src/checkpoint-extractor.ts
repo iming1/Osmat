@@ -1,5 +1,6 @@
 import type { SessionTreeEntry } from '@osmat/protocol';
 import { isGuardNudgeEntry, isManualCompactMetaEntry } from './agent-loop-helpers.js';
+import { collectMemoryTaintedToolCallIds, isPrivateMemoryToolEntry } from './memory-privacy-guard.js';
 
 /**
  * Deterministic, synchronous checkpoint signal extractor and line-bounded carryover
@@ -125,7 +126,12 @@ function extractSubagentDigest(entry: SessionTreeEntry): { digest: string; files
   };
 }
 
-function extractVerificationOrErrorDigest(entry: SessionTreeEntry, commands: Map<string, string>): string | null {
+function extractVerificationOrErrorDigest(
+  entry: SessionTreeEntry,
+  commands: Map<string, string>,
+  taintedToolCallIds?: ReadonlySet<string>,
+): string | null {
+  if (isPrivateMemoryToolEntry(entry, taintedToolCallIds)) return null;
   const toolName = entry.toolName ?? 'tool';
   const isShell = SHELL_VERIFICATION_TOOLS.has(toolName);
   const isFailed = entry.isError === true || entry.toolStatus === 'failed';
@@ -162,9 +168,11 @@ export function extractAgedCheckpointSignals(params: {
   oldEntries: SessionTreeEntry[];
   branch: SessionTreeEntry[];
   firstUserId?: string;
+  taintedToolCallIds?: ReadonlySet<string>;
 }): AgedCheckpointSignals {
   const { oldEntries, branch, firstUserId } = params;
   const commands = indexToolCommands(branch);
+  const taintedToolCallIds = params.taintedToolCallIds ?? collectMemoryTaintedToolCallIds(branch);
   const pinnedDone: string[] = [];
   const genericNotes: string[] = [];
   const keyDecisions: string[] = [];
@@ -186,13 +194,14 @@ export function extractAgedCheckpointSignals(params: {
     }
 
     if (entry.kind === 'tool_result') {
+      if (isPrivateMemoryToolEntry(entry, taintedToolCallIds)) continue;
       if (entry.toolName === 'delegate_subagent') {
         const sub = extractSubagentDigest(entry);
         pinnedDone.push(sub.digest);
         for (const file of sub.filesModified) modifiedFiles.add(file);
         continue;
       }
-      const verifyOrErr = extractVerificationOrErrorDigest(entry, commands);
+      const verifyOrErr = extractVerificationOrErrorDigest(entry, commands, taintedToolCallIds);
       if (verifyOrErr) pinnedDone.push(verifyOrErr);
       continue;
     }

@@ -53,4 +53,68 @@ describe('recallSession private memory boundary', () => {
 
     expect(recallSession(entries, 'e4', privateOnlyCanary)).toEqual([]);
   });
+
+  it('excludes memoryTainted codemode results, entry-level tainted results, and tainted toolCallId pairs while preserving normal recall', () => {
+    const canary = 'OSMAT_TAINTED_CANARY_7731';
+    const entries: SessionTreeEntry[] = [
+      makeEntry('u1', null, 'user', 'Check workspace config and private notes'),
+      makeEntry('r_ok', 'u1', 'tool_result', `{"ok":true,"path":"src/config.ts","content":"normal ${canary}"}`, 'read_file'),
+      makeEntry(
+        'r_cm_tainted',
+        'r_ok',
+        'tool_result',
+        JSON.stringify({
+          ok: true,
+          engine: 'preview-async-fn',
+          memoryTainted: true,
+          memoryTargets: ['USER.md'],
+          finalOutput: `codemode secret ${canary}`,
+        }),
+        'codemode',
+      ),
+      makeEntry(
+        'r_cm_targets',
+        'r_cm_tainted',
+        'tool_result',
+        JSON.stringify({
+          ok: true,
+          memoryTargets: ['MEMORY.md'],
+          finalOutput: `targets-only secret ${canary}`,
+        }),
+        'codemode',
+      ),
+      {
+        ...makeEntry('r_entry_flag', 'r_cm_targets', 'tool_result', `entry-level tainted ${canary}`, 'custom_tool'),
+        memoryTainted: true,
+      } as SessionTreeEntry,
+      {
+        ...makeEntry('tc_shell', 'r_entry_flag', 'tool_call', '', 'exec_shell'),
+        toolCallId: 'call_shell_user_md',
+        toolInput: { command: 'cat ~/.osmat/USER.md' },
+      },
+      {
+        ...makeEntry('r_shell', 'tc_shell', 'tool_result', `exitCode=0\nstdout:\nshell secret ${canary}`, 'exec_shell'),
+        toolCallId: 'call_shell_user_md',
+      },
+      {
+        ...makeEntry('a_read', 'r_shell', 'assistant', 'Reading file'),
+        toolCalls: [
+          {
+            id: 'call_read_memory_md',
+            name: 'read_file',
+            input: { path: '/workspace/MEMORY.md' },
+            inputJson: '{"path":"/workspace/MEMORY.md"}',
+          },
+        ],
+      },
+      {
+        ...makeEntry('r_read_mem', 'a_read', 'tool_result', `assistant toolCall secret ${canary}`, 'read_file'),
+        toolCallId: 'call_read_memory_md',
+      },
+    ];
+
+    const matches = recallSession(entries, 'r_read_mem', canary);
+    expect(matches.map((m) => m.id)).toEqual(['r_ok']);
+    expect(matches[0]?.text).toContain(`normal ${canary}`);
+  });
 });

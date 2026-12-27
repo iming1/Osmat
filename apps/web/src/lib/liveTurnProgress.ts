@@ -262,7 +262,7 @@ export function getRemoteTurnAnchorCountForTest(): number {
  * - Never resets back to `0s` when `lastActivityAtMs` updates mid-turn.
  * - Immediately returns `null` when `isRunning` is `false` so genuine completions converge with zero delay.
  * - Preserves `startedAtMs` across approval/input waiting pauses (`options.isWaiting`) regardless of pause duration,
- *   and across brief idle flickers (5s for matching `turnKey`, 1.5s when both `prev.turnKey` and `turnKey` are empty).
+ *   and across brief idle flickers (5s for matching `turnKey`, 1.5s when `prev.turnKey` is empty).
  * - On an `idle -> running` revisit, honors recent `fallbackLastActivityMs` (`< 1h`) when it is strictly newer than
  *   the last recorded same-host `lastIdleActivityMs`; otherwise anchors cleanly to `nowMs`.
  * - On first observation of an ALREADY-running session, honors recent `fallbackLastActivityMs` (`< 1h`) so resumed progress stays truthful.
@@ -279,6 +279,10 @@ export function resolveAnchoredRemoteTurnStart(
   const prev = REMOTE_TURN_ANCHORS.get(scopeKey);
   const isWaiting = Boolean(options?.isWaiting);
   const activityMs = normalizeActivityMs(fallbackLastActivityMs);
+  const hasRecentActivity =
+    activityMs !== null &&
+    nowMs - activityMs >= 0 &&
+    nowMs - activityMs < 3_600_000;
 
   if (!isRunning) {
     if (isWaiting) {
@@ -292,9 +296,15 @@ export function resolveAnchoredRemoteTurnStart(
           lastIdleActivityMs: prev.lastIdleActivityMs,
         });
       } else {
+        const seededStartMs =
+          hasRecentActivity &&
+          activityMs !== null &&
+          (!prev || (prev.lastIdleActivityMs !== null && activityMs > prev.lastIdleActivityMs))
+            ? activityMs
+            : 0;
         setRemoteTurnAnchor(scopeKey, {
           turnKey,
-          startedAtMs: 0,
+          startedAtMs: seededStartMs,
           wasRunning: false,
           wasWaiting: true,
           idleSinceMs: null,
@@ -370,11 +380,10 @@ export function resolveAnchoredRemoteTurnStart(
       idleGapMs <= REMOTE_TURN_IDLE_FLICKER_GRACE_MS;
     const emptyKeyFlicker =
       !prev.turnKey &&
-      !turnKey &&
       idleGapMs <= REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS;
     if (sameTurnFlicker || emptyKeyFlicker) {
       setRemoteTurnAnchor(scopeKey, {
-        turnKey,
+        turnKey: turnKey || prev.turnKey,
         startedAtMs: prev.startedAtMs,
         wasRunning: true,
         wasWaiting: false,
@@ -385,18 +394,14 @@ export function resolveAnchoredRemoteTurnStart(
     }
   }
 
-  const transitionedFromIdle = Boolean(prev && !prev.wasRunning);
-  const hasRecentActivity =
-    activityMs !== null &&
-    nowMs - activityMs >= 0 &&
-    nowMs - activityMs < 3_600_000;
+  const isFirstObservation = !prev;
   const hasNewerActivitySinceIdle =
-    transitionedFromIdle &&
+    Boolean(prev && !prev.wasRunning && !prev.wasWaiting) &&
     prev?.lastIdleActivityMs !== null &&
     prev?.lastIdleActivityMs !== undefined &&
     activityMs !== null &&
     activityMs > prev.lastIdleActivityMs;
-  const startedAtMs = hasRecentActivity && (!transitionedFromIdle || hasNewerActivitySinceIdle)
+  const startedAtMs = hasRecentActivity && activityMs !== null && (isFirstObservation || hasNewerActivitySinceIdle)
     ? activityMs
     : nowMs;
   setRemoteTurnAnchor(scopeKey, {

@@ -293,14 +293,16 @@ export async function streamLiveOrSimulatedTurn(params: {
   const systemPrompt = buildModeSystemPrompt(model, profile, decision, diy);
   const sessionHeader = `osmat-${decision.resolvedMode}-${Date.now()}`;
 
+  const cleanKey = diy.liveApiKey.trim();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(cleanKey ? { Authorization: `Bearer ${cleanKey}` } : {}),
+  };
+
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${diy.liveApiKey.trim() || 'magpie-osmat'}`,
-        'X-Magpie-Session': sessionHeader
-      },
+      headers,
       body: JSON.stringify({
         model: model.id,
         stream: false,
@@ -330,7 +332,7 @@ export async function streamLiveOrSimulatedTurn(params: {
         toolsRemoved: [],
         cachePrefixPreserved: true
       },
-      content: `已连接 ${trimmedBase} (X-Magpie-Session=${sessionHeader})`,
+      content: `已连接 ${trimmedBase} (session=${sessionHeader})`,
       tokenEstimate: 140
     });
     chain.append({ kind: 'user', title: '用户任务指令', content: prompt, tokenEstimate: 120 });

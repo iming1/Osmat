@@ -17,6 +17,7 @@ import {
 } from '@osmat/protocol';
 import { validateSlashCommandSlug } from '@osmat/harness';
 import { validateLocalMcpJsonText } from './local-mcp-management.js';
+import { validateBackupUiPreferences } from './config-backup-ui-prefs.js';
 import { isMaskedApiKeyPlaceholder } from './magpie-model-discovery.js';
 import { MAX_PROFILES, type StoredModelProviderProfile } from './model-provider-profiles.js';
 import { validateConfigBaseUrl, type OsmatConfigDiagnostic } from './osmat-home.js';
@@ -383,122 +384,53 @@ export function resolveRedactedCliArgs(
   return { ok: true, value: resolved, hadRedacted: true };
 }
 
-export function isSameMcpHttpTarget(
-  incomingUrl: string | undefined,
-  prevUrl: string | undefined,
-): boolean {
-  if (!incomingUrl?.trim() || !prevUrl?.trim()) return false;
-  try {
-    const incParsed = new URL(incomingUrl.trim());
-    const prevParsed = new URL(prevUrl.trim());
-    return (
-      incParsed.origin === prevParsed.origin &&
-      incParsed.pathname === prevParsed.pathname &&
-      incParsed.search === prevParsed.search &&
-      incParsed.hash === prevParsed.hash
-    );
-  } catch {
-    return false;
-  }
-}
+const CONFIG_BACKUP_SETTINGS_KEYS: ReadonlyArray<keyof ConfigBackupSettingsPayload> = [
+  'startInstruction',
+  'defaultModelId',
+  'defaultHarnessMode',
+  'defaultExecutionPlane',
+  'upstreamBaseUrl',
+  'upstreamApiKey',
+  'modelProfiles',
+  'activeModelProfileId',
+  'agentHubBaseUrl',
+  'agentHubToken',
+  'agentHubCookie',
+  'agentHubCfClientId',
+  'agentHubCfClientSecret',
+  'sidebarPages',
+  'smartPcActiveMute',
+  'fcmEnabled',
+  'notificationsEnabled',
+  'autoApprove',
+];
 
-export function isSameMcpStdioTarget(
-  incomingEntry: ConfigBackupMcpServerEntry,
-  prevEntry: ConfigBackupMcpServerEntry | undefined,
-): boolean {
-  if (!prevEntry) return false;
-  const sameCommand =
-    typeof incomingEntry.command === 'string' &&
-    incomingEntry.command.trim() !== '' &&
-    prevEntry.command === incomingEntry.command;
-  if (!sameCommand) return false;
-  if ((prevEntry.cwd ?? '') !== (incomingEntry.cwd ?? '')) return false;
-  const incArgs = incomingEntry.args ?? [];
-  const prevArgs = prevEntry.args ?? [];
-  return incArgs.length === prevArgs.length && incArgs.every((v, i) => v === prevArgs[i]);
-}
-
-export function mergeMcpSecretMap(options: {
-  incoming: Record<string, string> | undefined;
-  existing: Record<string, string> | undefined;
-  mode: ConfigRestoreMode;
-  serverName: string;
-  kind: 'env' | 'headers';
-  hasPrevEntry: boolean;
-  sameTarget: boolean;
-  redactedFields: string[];
-  warnings: ConfigRestorePreview['warnings'];
-  reconfigureIssues: ConfigBackupValidationIssue[];
-}): Record<string, string> | undefined {
-  const {
-    incoming,
-    existing,
-    mode,
-    serverName,
-    kind,
-    hasPrevEntry,
-    sameTarget,
-    redactedFields,
-    warnings,
-    reconfigureIssues,
-  } = options;
-  if (!incoming) return undefined;
-  const basePath = `mcpServers.${serverName}.${kind}`;
-  const out: Record<string, string> = {};
-  for (const [k, rawVal] of Object.entries(incoming)) {
-    const fieldPath = `${basePath}.${k}`;
-    const isRedacted = rawVal.trim() === REDACTED_SECRET_PLACEHOLDER || hasRedactedPlaceholder(rawVal);
-    if (isRedacted) {
-      redactedFields.push(fieldPath);
-      const canInherit =
-        mode === 'merge' &&
-        sameTarget &&
-        rawVal.trim() === REDACTED_SECRET_PLACEHOLDER &&
-        existing &&
-        typeof existing[k] === 'string' &&
-        existing[k]!.trim() !== '';
-      if (canInherit) {
-        out[k] = existing[k]!;
-      } else if (mode === 'merge' && hasPrevEntry && !sameTarget) {
-        out[k] = '';
-        const code = kind === 'headers' ? 'REDACTED_MCP_HEADER_REQUIRES_RECONFIGURE' : 'REDACTED_MCP_ENV_REQUIRES_RECONFIGURE';
-        const targetDesc = kind === 'headers' ? 'URL target' : 'command/cwd/args target';
-        const targetDescZh = kind === 'headers' ? 'URL 目标' : '命令、目录或启动参数目标';
-        reconfigureIssues.push({
-          code,
-          path: fieldPath,
-          message: `MCP server "${serverName}" changed its ${targetDesc}; redacted credential "${fieldPath}" cannot inherit the local value and must be reconfigured.`,
-          messageZh: `MCP 服务 "${serverName}" 的${targetDescZh}已变更，已脱敏凭据 "${fieldPath}" 不能继承本机旧值，请重新配置或导入含凭据的备份。`,
-        });
-      } else {
-        out[k] = '';
-        warnings.push({
-          code: 'REDACTED_CREDENTIAL_EMPTY',
-          path: fieldPath,
-          message: `Redacted secret "${fieldPath}" has no local value to preserve and will be left empty.`,
-          messageZh: `已脱敏凭据 "${fieldPath}" 无本地值可保留，将置为空。`,
-        });
+function pushUrlDiagnostics(
+  path: string,
+  value: unknown,
+  issues: ConfigBackupValidationIssue[],
+  options?: { allowCredentials?: boolean },
+): void {
+  const diags: OsmatConfigDiagnostic[] = [];
+  let valueToValidate: unknown = value;
+  if (
+    options?.allowCredentials &&
+    typeof value === 'string' &&
+    !ASCII_CONTROL_CHAR_RE.test(value) &&
+    value.trim() !== ''
+  ) {
+    try {
+      const parsed = new URL(value.trim());
+      if (parsed.username !== '' || parsed.password !== '') {
+        parsed.username = '';
+        parsed.password = '';
+        valueToValidate = parsed.toString();
       }
-    } else if (
-      mode === 'merge' &&
-      sameTarget &&
-      !rawVal.trim() &&
-      existing &&
-      typeof existing[k] === 'string' &&
-      existing[k]!.trim() !== '' &&
-      SENSITIVE_KEY_RE.test(k)
-    ) {
-      out[k] = existing[k]!;
-    } else {
-      out[k] = rawVal;
+    } catch {
+      // Let validateConfigBaseUrl report INVALID_URL
     }
   }
-  return out;
-}
-
-function pushUrlDiagnostics(path: string, value: unknown, issues: ConfigBackupValidationIssue[]): void {
-  const diags: OsmatConfigDiagnostic[] = [];
-  validateConfigBaseUrl(path, value, diags);
+  validateConfigBaseUrl(path, valueToValidate, diags);
   for (const d of diags) {
     issues.push({
       code: d.code,
@@ -514,7 +446,13 @@ function pushUrlDiagnostics(path: string, value: unknown, issues: ConfigBackupVa
 
 export function validateConfigBackupBundle(
   raw: unknown,
-): { ok: true; bundle: OsmatConfigBackupBundle } | { ok: false; issues: ConfigBackupValidationIssue[] } {
+):
+  | {
+      ok: true;
+      bundle: OsmatConfigBackupBundle;
+      providedSettingsKeys: ReadonlySet<keyof ConfigBackupSettingsPayload>;
+    }
+  | { ok: false; issues: ConfigBackupValidationIssue[] } {
   const issues: ConfigBackupValidationIssue[] = [];
   if (!isPlainRecord(raw)) {
     return {
@@ -661,7 +599,7 @@ export function validateConfigBackupBundle(
       } else {
         for (const [name, entry] of Object.entries(raw.mcpServers)) {
           if (isPlainRecord(entry) && typeof entry.url === 'string') {
-            pushUrlDiagnostics(`mcpServers.${name}.url`, entry.url, issues);
+            pushUrlDiagnostics(`mcpServers.${name}.url`, entry.url, issues, { allowCredentials: true });
           }
         }
       }
@@ -704,23 +642,18 @@ export function validateConfigBackupBundle(
     }
   }
 
-  let uiPreferences: Record<string, unknown> | undefined;
-  if (raw.uiPreferences !== undefined) {
-    if (!isPlainRecord(raw.uiPreferences)) {
-      issues.push({ code: 'INVALID_UI_PREFERENCES', path: 'uiPreferences', message: '"uiPreferences" must be a JSON object when provided.', messageZh: '"uiPreferences" 必须是 JSON 对象。' });
-    } else {
-      const notif = raw.uiPreferences.notifications;
-      if (isPlainRecord(notif) && typeof notif.ntfyServer === 'string' && notif.ntfyServer.trim()) {
-        pushUrlDiagnostics('uiPreferences.notifications.ntfyServer', notif.ntfyServer, issues);
-      }
-      uiPreferences = raw.uiPreferences;
-    }
-  }
+  const uiPreferences = validateBackupUiPreferences(raw.uiPreferences, issues, pushUrlDiagnostics);
 
   if (issues.length > 0) return { ok: false, issues };
 
   const defaults = buildDefaultProductSettings().defaultSettings;
   const s = rawSettings as Record<string, unknown>;
+  const providedSettingsKeys = new Set<keyof ConfigBackupSettingsPayload>();
+  for (const key of CONFIG_BACKUP_SETTINGS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(s, key) && s[key] !== undefined) {
+      providedSettingsKeys.add(key);
+    }
+  }
   const normalizedProfiles: StoredModelProviderProfile[] = Array.isArray(s.modelProfiles)
     ? (s.modelProfiles as Array<Record<string, unknown>>).map((p) => ({
         id: stripCredentialCrLf(String(p.id ?? '')),
@@ -735,6 +668,7 @@ export function validateConfigBackupBundle(
 
   return {
     ok: true,
+    providedSettingsKeys,
     bundle: {
       $schema: OSMAT_BACKUP_SCHEMA,
       schemaVersion: OSMAT_BACKUP_SCHEMA_VERSION,

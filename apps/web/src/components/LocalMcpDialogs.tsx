@@ -15,16 +15,31 @@ import { buildLocalMcpEntry, type LocalMcpDraft } from '../state/localMcpEdit';
 import { IconAlertFence, IconRefresh } from './Icons';
 import { ModalDialog, SegmentedControl } from './Primitives';
 
-export function LocalMcpAddDialog({ canUseWorkspace, onClose, onAdd }: {
+export function LocalMcpAddDialog({
+  canUseWorkspace,
+  initialScope = 'global',
+  initialDraft,
+  onClose,
+  onAdd,
+}: {
   canUseWorkspace: boolean;
+  initialScope?: LocalMcpScope;
+  initialDraft?: Partial<LocalMcpDraft>;
   onClose: () => void;
   /** Returns what went wrong, or an empty string once saved. */
   onAdd: (scope: LocalMcpScope, name: string, entry: Record<string, unknown>) => Promise<string>;
 }) {
   const id = useId();
   const isEn = useI18n().locale === 'en';
-  const [scope, setScope] = useState<LocalMcpScope>('global');
-  const [draft, setDraft] = useState<LocalMcpDraft>({ name: '', transport: 'stdio', command: '', args: '', url: '', pairs: '' });
+  const [scope, setScope] = useState<LocalMcpScope>(canUseWorkspace ? initialScope : 'global');
+  const [draft, setDraft] = useState<LocalMcpDraft>(() => ({
+    name: initialDraft?.name ?? '',
+    transport: initialDraft?.transport ?? 'stdio',
+    command: initialDraft?.command ?? '',
+    args: initialDraft?.args ?? '',
+    url: initialDraft?.url ?? '',
+    pairs: initialDraft?.pairs ?? '',
+  }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const isHttp = draft.transport === 'http';

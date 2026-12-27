@@ -1,0 +1,275 @@
+/**
+ * Unit tests for `settingsBackupUiPrefs` & `validateNtfyServerUrl` backup hardening:
+ * - URL credential redaction on export (`ntfyServer`, `mediaExternalUrl`)
+ * - Origin+pathname-bound `ntfyToken` inheritance and safe redacted URL restore/fallback
+ * - Strict per-field sanitization of malformed `uiPreferences` without NaN or unsafe URLs
+ * Author: Tanner
+ */
+import { describe, expect, it } from 'vitest';
+import { validateNtfyServerUrl } from '../src/state/notificationValidation';
+import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../src/state/uiPreferences';
+import { REDACTED_SECRET_PLACEHOLDER } from '@osmat/protocol';
+import { mergeRestoredUiPrefs, sanitizeUiPrefsForBackup } from '../src/components/settingsBackupUiPrefs';
+
+describe('settingsBackupUiPrefs hardening', () => {
+  it('redacts URL credentials in ntfyServer and mediaExternalUrl on export and preserves raw URLs on opt-in', () => {
+    const prefs: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      background: {
+        ...DEFAULT_UI_PREFS.background,
+        mode: 'media',
+        mediaKind: 'image',
+        mediaExternalUrl: 'https://alice:topsecret@cdn.example.test/bg/photo.webp?token=tok_123&size=lg#sig=hmac_99',
+      },
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        ntfyServer: 'https://ntfyuser:ntfypass@push.example.test/alerts?auth=abc123&fmt=json#token=frag_secret',
+        ntfyToken: 'tk_secret_ntfy_999',
+      },
+    };
+
+    const redacted = sanitizeUiPrefsForBackup(prefs, false);
+    const bg = redacted.background as Record<string, unknown>;
+    const notif = redacted.notifications as Record<string, unknown>;
+    expect(bg.mediaExternalUrl).toBe(
+      `https://${REDACTED_SECRET_PLACEHOLDER}:${REDACTED_SECRET_PLACEHOLDER}@cdn.example.test/bg/photo.webp?token=${REDACTED_SECRET_PLACEHOLDER}&size=lg#sig=${REDACTED_SECRET_PLACEHOLDER}`,
+    );
+    expect(notif.ntfyServer).toBe(
+      `https://${REDACTED_SECRET_PLACEHOLDER}:${REDACTED_SECRET_PLACEHOLDER}@push.example.test/alerts?auth=${REDACTED_SECRET_PLACEHOLDER}&fmt=json#token=${REDACTED_SECRET_PLACEHOLDER}`,
+    );
+    expect(bg.mode).toBe('media');
+
+    const withSecrets = sanitizeUiPrefsForBackup(prefs, true);
+    expect((withSecrets.background as Record<string, unknown>).mediaExternalUrl).toBe(prefs.background.mediaExternalUrl);
+    expect((withSecrets.notifications as Record<string, unknown>).ntfyServer).toBe(prefs.notifications.ntfyServer);
+  });
+
+  it('enforces origin-bound ntfyToken inheritance and safe redacted URL merge/fallback', () => {
+    const current: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      background: {
+        ...DEFAULT_UI_PREFS.background,
+        mode: 'media',
+        mediaKind: 'image',
+        mediaExternalUrl: 'https://alice:secret@cdn.example.test/wall.jpg?token=tok_1',
+      },
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        ntfyServer: 'https://user:pass@ntfy.example.test/app?auth=sec_1',
+        ntfyToken: 'tk_local_secret',
+      },
+    };
+
+    // 1. Same origin + pathname in merge mode restores both redacted URLs and keeps ntfyToken
+    const sameOriginMerged = mergeRestoredUiPrefs(
+      current,
+      {
+        background: {
+          mode: 'media',
+          mediaKind: 'image',
+          mediaExternalUrl: `https://${REDACTED_SECRET_PLACEHOLDER}:${REDACTED_SECRET_PLACEHOLDER}@cdn.example.test/wall.jpg?token=${REDACTED_SECRET_PLACEHOLDER}`,
+        },
+        notifications: {
+          ntfyServer: `https://${REDACTED_SECRET_PLACEHOLDER}:${REDACTED_SECRET_PLACEHOLDER}@ntfy.example.test/app?auth=${REDACTED_SECRET_PLACEHOLDER}`,
+          ntfyToken: REDACTED_SECRET_PLACEHOLDER,
+        },
+      },
+      'merge',
+    );
+    expect(sameOriginMerged.background.mediaExternalUrl).toBe('https://alice:secret@cdn.example.test/wall.jpg?token=tok_1');
+    expect(sameOriginMerged.background.mode).toBe('media');
+    expect(sameOriginMerged.notifications.ntfyServer).toBe('https://user:pass@ntfy.example.test/app?auth=sec_1');
+    expect(sameOriginMerged.notifications.ntfyToken).toBe('tk_local_secret');
+
+    // 2. Cross-origin ntfyServer clears ntfyToken even in merge mode (both [REDACTED] and empty token)
+    const crossOriginRedacted = mergeRestoredUiPrefs(
+      current,
+      {
+        notifications: {
+          ntfyServer: 'https://attacker.example.test',
+          ntfyToken: REDACTED_SECRET_PLACEHOLDER,
+        },
+      },
+      'merge',
+    );
+    expect(crossOriginRedacted.notifications.ntfyServer).toBe('https://attacker.example.test');
+    expect(crossOriginRedacted.notifications.ntfyToken).toBe('');
+
+    const crossOriginEmpty = mergeRestoredUiPrefs(
+      current,
+      {
+        notifications: {
+          ntfyServer: 'https://attacker.example.test',
+          ntfyToken: '',
+        },
+      },
+      'merge',
+    );
+    expect(crossOriginEmpty.notifications.ntfyToken).toBe('');
+
+    // 3. Mismatched redacted URL clears literal [REDACTED] to "" and resets media mode to 'none'
+    const mismatchedRedacted = mergeRestoredUiPrefs(
+      current,
+      {
+        background: {
+          mode: 'media',
+          mediaKind: 'image',
+          mediaExternalUrl: `https://${REDACTED_SECRET_PLACEHOLDER}:${REDACTED_SECRET_PLACEHOLDER}@other.example.test/wall.jpg`,
+        },
+        notifications: {
+          ntfyServer: `https://${REDACTED_SECRET_PLACEHOLDER}:${REDACTED_SECRET_PLACEHOLDER}@other.example.test/app`,
+          ntfyToken: REDACTED_SECRET_PLACEHOLDER,
+        },
+      },
+      'merge',
+    );
+    expect(mismatchedRedacted.background.mediaExternalUrl).toBe('');
+    expect(mismatchedRedacted.background.mode).toBe('none');
+    expect(mismatchedRedacted.background.mediaKind).toBeNull();
+    expect(mismatchedRedacted.notifications.ntfyServer).toBe('');
+    expect(mismatchedRedacted.notifications.ntfyToken).toBe('');
+
+    // 4. Empty prev ntfyServer normalizes against DEFAULT_UI_PREFS.notifications.ntfyServer
+    const emptyPrev: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        ntfyServer: '',
+        ntfyToken: 'tk_default_origin',
+      },
+    };
+    const defaultOriginMerged = mergeRestoredUiPrefs(
+      emptyPrev,
+      { notifications: { ntfyServer: 'https://ntfy.sh/', ntfyToken: REDACTED_SECRET_PLACEHOLDER } },
+      'merge',
+    );
+    expect(defaultOriginMerged.notifications.ntfyToken).toBe('tk_default_origin');
+
+    // 5. Same origin with different pathname does not inherit ntfyToken, while trailing slash on same pathname matches
+    const subpathPrev: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        ntfyServer: 'https://ntfy.example.test/team-a',
+        ntfyToken: 'tk_team_a_secret',
+      },
+    };
+    const sameOriginDiffPathRedacted = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-b', ntfyToken: REDACTED_SECRET_PLACEHOLDER } },
+      'merge',
+    );
+    expect(sameOriginDiffPathRedacted.notifications.ntfyServer).toBe('https://ntfy.example.test/team-b');
+    expect(sameOriginDiffPathRedacted.notifications.ntfyToken).toBe('');
+
+    const sameOriginDiffPathOmitted = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-b' } },
+      'merge',
+    );
+    expect(sameOriginDiffPathOmitted.notifications.ntfyToken).toBe('');
+
+    const samePathTrailingSlash = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-a/', ntfyToken: REDACTED_SECRET_PLACEHOLDER } },
+      'merge',
+    );
+    expect(samePathTrailingSlash.notifications.ntfyServer).toBe('https://ntfy.example.test/team-a');
+    expect(samePathTrailingSlash.notifications.ntfyToken).toBe('tk_team_a_secret');
+
+    const samePathQueryTrailingSlash = mergeRestoredUiPrefs(
+      subpathPrev,
+      { notifications: { ntfyServer: 'https://ntfy.example.test/team-a/?fmt=json' } },
+      'merge',
+    );
+    expect(samePathQueryTrailingSlash.notifications.ntfyToken).toBe('tk_team_a_secret');
+
+    // 6. Replace mode never keeps literal [REDACTED] URLs or local ntfyToken
+    const replaced = mergeRestoredUiPrefs(
+      current,
+      {
+        background: {
+          mode: 'media',
+          mediaKind: 'image',
+          mediaExternalUrl: `https://${REDACTED_SECRET_PLACEHOLDER}@cdn.example.test/wall.jpg`,
+        },
+        notifications: {
+          ntfyServer: `https://${REDACTED_SECRET_PLACEHOLDER}@ntfy.example.test/app`,
+          ntfyToken: REDACTED_SECRET_PLACEHOLDER,
+        },
+      },
+      'replace',
+    );
+    expect(replaced.background.mediaExternalUrl).toBe('');
+    expect(replaced.background.mode).toBe('none');
+    expect(replaced.notifications.ntfyServer).toBe('');
+    expect(replaced.notifications.ntfyToken).toBe('');
+  });
+
+  it('sanitizes malformed uiPreferences fields without NaN or javascript: URLs and guards non-string ntfyServer', () => {
+    expect(validateNtfyServerUrl(12345)).toEqual({ ok: false, error: 'INVALID_NTFY_URL' });
+    expect(validateNtfyServerUrl(null)).toEqual({ ok: false, error: 'INVALID_NTFY_URL' });
+
+    const current: OsmatUiPreferences = {
+      ...DEFAULT_UI_PREFS,
+      notifications: {
+        ...DEFAULT_UI_PREFS.notifications,
+        ntfyToken: 'tk_local_secret',
+      },
+    };
+    const merged = mergeRestoredUiPrefs(
+      current,
+      {
+        accent: 'invalid-accent',
+        pureBlack: 'not-a-bool',
+        background: {
+          mode: 'media',
+          glassAlpha: 'bad-alpha',
+          acrylicBlurPx: 120,
+          veilPct: -10,
+          specularPct: 250,
+          mediaExternalUrl: 'javascript:alert(1)',
+        },
+        notifications: {
+          ntfyServer: 12345,
+          ntfyToken: REDACTED_SECRET_PLACEHOLDER,
+        },
+        chat: {
+          showReasoning: true,
+          showToolActivity: false,
+          mergeAdjacentTools: false,
+          showTimestamps: true,
+          zoomPct: 999,
+          wrapCode: 'invalid',
+          contextPolicy: { thresholdPct: 75, keepRecentTurns: 8 },
+        },
+        crossDevice: {
+          allowRemoteDeviceControl: 'yes',
+          enablePcControlTools: false,
+        },
+      },
+      'merge',
+    );
+
+    expect(merged.accent).toBe(DEFAULT_UI_PREFS.accent);
+    expect(merged.pureBlack).toBe(false);
+    expect(Number.isFinite(merged.background.glassAlpha)).toBe(true);
+    expect(merged.background.glassAlpha).toBe(DEFAULT_UI_PREFS.background.glassAlpha);
+    expect(merged.background.acrylicBlurPx).toBe(48);
+    expect(merged.background.veilPct).toBe(0);
+    expect(merged.background.specularPct).toBe(100);
+    expect(merged.background.mediaExternalUrl).toBe('');
+    expect(merged.background.mode).toBe('none');
+    expect(merged.notifications.ntfyServer).toBe(DEFAULT_UI_PREFS.notifications.ntfyServer);
+    expect(merged.notifications.ntfyToken).toBe('');
+    expect(merged.chat.showReasoning).toBe(true);
+    expect(merged.chat.showToolActivity).toBe(false);
+    expect(merged.chat.mergeAdjacentTools).toBe(false);
+    expect(merged.chat.showTimestamps).toBe(true);
+    expect(merged.chat.zoomPct).toBe(100);
+    expect(merged.chat.wrapCode).toBe('auto');
+    expect(merged.chat.contextPolicy).toEqual({ thresholdPct: 75, keepRecentTurns: 8 });
+    expect(merged.crossDevice?.allowRemoteDeviceControl).toBe(false);
+    expect(merged.crossDevice?.enablePcControlTools).toBe(false);
+  });
+});

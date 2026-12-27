@@ -266,6 +266,24 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
       const res = await store.invokeMediaAction(action);
       if (!mountedRef.current || seq !== mediaSeqRef.current) return;
       const ok = res.ok !== false;
+      const errorCode = typeof res.error === 'string' ? res.error.trim() : '';
+      if (!ok && errorCode && errorCode !== 'NO_ACTIVE_MEDIA_SESSION') {
+        const rawDetail =
+          (typeof res.detail === 'string' && res.detail.trim()) ||
+          (typeof res.message === 'string' && res.message.trim()) ||
+          (typeof res.hint === 'string' && res.hint.trim()) ||
+          '';
+        const msg =
+          errorCode === 'android_loopback_unreachable'
+            ? m.devMediaAndroidOnly
+            : rawDetail ||
+              (errorCode === 'request_failed'
+                ? m.devMediaFailed(label)
+                : `${m.devMediaFailed(label)} (${errorCode})`);
+        setMediaError(msg);
+        store.pushToast(msg);
+        return;
+      }
       const detail = String(res.trackTitle ?? res.detail ?? res.message ?? (ok ? m.devMediaExecuted(label) : m.devMediaNoActiveSession));
       setMediaReceipt(detail);
       store.pushToast(ok ? m.devMediaToastOk(label) : detail);

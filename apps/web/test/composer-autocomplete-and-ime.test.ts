@@ -781,5 +781,16 @@ describe('Shared useImeCompositionGuard real component wiring (#69)', () => {
     const browseEnterComp = { key: 'Enter', preventDefault: vi.fn(), nativeEvent: { isComposing: false } };
     (browseInput.props.onKeyDown as (e: unknown) => void)(browseEnterComp);
     expect(browseEnterComp.preventDefault).not.toHaveBeenCalled();
+
+    // 4. Starting voice dictation resets active IME composition on AgentHubComposer
+    vi.stubGlobal('window', { webkitSpeechRecognition: function () { return { start: vi.fn(), stop: vi.fn(), abort: vi.fn() }; } });
+    vi.stubGlobal('navigator', { languages: ['zh-CN'] });
+    (ahTextarea.props.onCompositionStart as () => void)();
+    const ahToolbar = findElement(ahTree, (el) => Boolean(el.props?.voice))!;
+    const ahMic = findElement((ahToolbar.props.voice as { controls: ReactNode }).controls, (el) => el.type === 'button')!;
+    (ahMic.props.onClick as () => void)();
+    const enterAfterVoiceStart = { key: 'Enter', shiftKey: false, altKey: false, ctrlKey: false, repeat: false, timeStamp: 140, preventDefault: vi.fn(), nativeEvent: { isComposing: false } };
+    (ahTextarea.props.onKeyDown as (e: unknown) => void)(enterAfterVoiceStart);
+    expect(enterAfterVoiceStart.preventDefault).toHaveBeenCalledTimes(1);
   });
 });

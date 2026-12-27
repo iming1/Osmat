@@ -1,4 +1,4 @@
-import type { PersistentChatSession } from '@osmat/protocol';
+import type { ModelPricePerMillion, PersistentChatSession } from '@osmat/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearSessionRunUsage, getSessionRunUsage } from '../src/state/ephemeralStores';
 import { createRunStreamEventProcessor } from '../src/state/productRunStreamProcessor';
@@ -24,7 +24,10 @@ afterEach(() => {
   }
 });
 
-function makeProcessorHarness(sessionId: string) {
+function makeProcessorHarness(
+  sessionId: string,
+  resolveModelPrice?: (modelId: string) => ModelPricePerMillion | undefined,
+) {
   trackedSessions.push(sessionId);
   const session: PersistentChatSession = {
     sessionId,
@@ -70,6 +73,7 @@ function makeProcessorHarness(sessionId: string) {
       setPendingApprovals: vi.fn(),
       setLastRunAborted: vi.fn(),
       pushToast: vi.fn(),
+      ...(resolveModelPrice ? { resolveModelPrice } : {}),
     },
     {
       sid: sessionId,
@@ -202,6 +206,17 @@ describe('run_error usage normalization and recording', () => {
     expect(getSessionRunUsage(sidFail)).toEqual({
       totalUsage: { inputTokens: 3200, outputTokens: 400, cacheReadTokens: 1000, cacheWriteTokens: 0, reported: true },
       lastTurnUsage: { inputTokens: 1700, outputTokens: 210, cacheReadTokens: 800, cacheWriteTokens: 0, reported: true },
+      lastRunCostUsd: null,
+      sessionUsage: {
+        inputTokens: 3200,
+        outputTokens: 400,
+        cacheReadTokens: 1000,
+        cacheWriteTokens: 0,
+        runCount: 1,
+        pricedRunCount: 0,
+        hasUnpricedRuns: true,
+        totalCostUsd: null,
+      },
     });
 
     const sidAbort = 'sess-proc-abort-usage';
@@ -218,6 +233,17 @@ describe('run_error usage normalization and recording', () => {
     expect(getSessionRunUsage(sidAbort)).toEqual({
       totalUsage: { inputTokens: 900, outputTokens: 60, cacheReadTokens: 0, cacheWriteTokens: 0, reported: true },
       lastTurnUsage: undefined,
+      lastRunCostUsd: null,
+      sessionUsage: {
+        inputTokens: 900,
+        outputTokens: 60,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        runCount: 1,
+        pricedRunCount: 0,
+        hasUnpricedRuns: true,
+        totalCostUsd: null,
+      },
     });
 
     const sidPreTurn = 'sess-proc-pre-turn-error';
@@ -231,5 +257,35 @@ describe('run_error usage normalization and recording', () => {
       aborted: true,
     });
     expect(getSessionRunUsage(sidPreTurn)).toBeUndefined();
+  });
+
+  it('falls back to ctx.initialModel price on run_error when resolvedModel misses', () => {
+    const sid = 'sess-proc-err-fallback-price';
+    const price: ModelPricePerMillion = { input: 5, output: 25 };
+    const { processor } = makeProcessorHarness(sid, (modelId) =>
+      modelId === 'anthropic/claude-opus-4-6' ? price : undefined,
+    );
+    processor.handleEvent({
+      type: 'run_start',
+      runId: 'run-fallback-1',
+      sessionId: sid,
+      model: 'upstream-backend-target',
+      mode: 'pi-sovereign',
+    });
+    processor.handleEvent({
+      type: 'run_error',
+      runId: 'run-fallback-1',
+      sessionId: sid,
+      turn: 1,
+      message: 'Upstream 502',
+      usage: { inputTokens: 10_000, totalInputTokens: 10_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 0, reported: true },
+    });
+
+    const recorded = getSessionRunUsage(sid);
+    // (10_000 * 5 + 1_000 * 25) / 1e6 = 0.075
+    expect(recorded?.lastRunCostUsd).toBeCloseTo(0.075, 9);
+    expect(recorded?.sessionUsage?.totalCostUsd).toBeCloseTo(0.075, 9);
+    expect(recorded?.sessionUsage?.pricedRunCount).toBe(1);
+    expect(recorded?.sessionUsage?.hasUnpricedRuns).toBe(false);
   });
 });

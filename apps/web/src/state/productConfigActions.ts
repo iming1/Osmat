@@ -6,14 +6,15 @@
  * Author: Tanner
  */
 import {
-  classifyMagpieModel,
+  parseDiscoveredModelsPayload,
   redactUrlSecretsInMessage,
   resolveModelListUrl,
-  type RawMagpieModel,
 } from '@osmat/plugins';
 import type {
   FcmPushSendResult,
   FcmPushStatusResponse,
+  FcmRegisteredDeviceSummary,
+  GatewayModelAdapter,
   LocalIntegrationConnectResult,
   LocalIntegrationId,
   LocalIntegrationsDiscoveryResult,
@@ -26,7 +27,13 @@ import {
   updateProductSettings,
   withAndroidLoopbackAuth,
 } from './productApiClient';
-import { buildDirectModelProbeHeaders } from './productModelProbe';
+import {
+  buildDirectModelProbeHeaders,
+  resolveAndroidMagpieProbeOptions,
+  resolveClientProbeGatewayAdapter,
+  shouldEnableClientMagpieProbe,
+  type ClientProbeMagpieOptions,
+} from './productModelProbe';
 import { ensureDesktopLocalHub, isTauriDesktopHost } from '../utils/tauriHostBridge';
 
 export function normalizeModelEndpointBase(rawUrl: string): string {
@@ -66,82 +73,19 @@ export function createDeduplicatedToastPusher(
   };
 }
 
-function isChatCapableRawModel(item: {
-  id: string;
-  modalities?: { output?: unknown };
-  architecture?: { output_modalities?: unknown };
-}): boolean {
-  const lower = item.id.toLowerCase();
-  if (
-    lower.includes('embedding') ||
-    lower.includes('rerank') ||
-    lower.includes('whisper') ||
-    lower.includes('moderation') ||
-    lower.startsWith('tts-')
-  ) {
-    return false;
-  }
-  const outMods = item.modalities?.output ?? item.architecture?.output_modalities;
-  if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) return false;
-  return true;
-}
-
-export function extractModelsFromProbePayload(payload: unknown): ModelDescriptor[] {
-  const rawArr = Array.isArray(payload)
-    ? payload
-    : payload && typeof payload === 'object'
-      ? Array.isArray((payload as Record<string, unknown>).models)
-        ? ((payload as Record<string, unknown>).models as unknown[])
-        : Array.isArray((payload as Record<string, unknown>).data)
-          ? ((payload as Record<string, unknown>).data as unknown[])
-          : []
-      : [];
-
-  const out: ModelDescriptor[] = [];
-  for (const item of rawArr) {
-    if (typeof item === 'string') {
-      const id = item.trim();
-      if (id && isChatCapableRawModel({ id })) out.push(classifyMagpieModel({ id }));
-      continue;
-    }
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const rawId =
-      typeof rec.id === 'string' && rec.id.trim()
-        ? rec.id.trim()
-        : typeof rec.model === 'string' && rec.model.trim()
-          ? rec.model.trim()
-          : typeof rec.name === 'string' && rec.name.trim()
-            ? rec.name.trim().replace(/^models\//i, '')
-            : '';
-    if (!rawId) continue;
-    if (
-      !isChatCapableRawModel({
-        id: rawId,
-        modalities: rec.modalities as { output?: unknown } | undefined,
-        architecture: rec.architecture as { output_modalities?: unknown } | undefined,
-      })
-    ) {
-      continue;
-    }
-    if (typeof rec.tier === 'string' && typeof rec.displayName === 'string' && typeof rec.provider === 'string') {
-      out.push(rec as unknown as ModelDescriptor);
-      continue;
-    }
-    out.push(
-      classifyMagpieModel({
-        ...(rec as unknown as RawMagpieModel),
-        id: rawId,
-        display_name:
-          (typeof rec.display_name === 'string' ? rec.display_name : undefined) ??
-          (typeof rec.displayName === 'string' ? rec.displayName : undefined),
-        owned_by:
-          (typeof rec.owned_by === 'string' ? rec.owned_by : undefined) ??
-          (typeof rec.provider === 'string' ? rec.provider : undefined),
-      }),
-    );
-  }
-  return out;
+export function extractModelsFromProbePayload(
+  payload: unknown,
+  baseUrl?: string,
+  options?: { enableMagpie?: boolean; magpieOrigin?: string | null; gatewayAdapter?: GatewayModelAdapter },
+): ModelDescriptor[] {
+  const gatewayAdapter =
+    options?.gatewayAdapter ??
+    resolveClientProbeGatewayAdapter({
+      baseUrl,
+      enableMagpie: options?.enableMagpie,
+      magpieOrigin: options?.magpieOrigin,
+    });
+  return parseDiscoveredModelsPayload(payload, { baseUrl, gatewayAdapter });
 }
 
 function extractProbeErrorDetail(
@@ -258,6 +202,8 @@ export async function probeEndpointModels(params: {
   savedMaskedKey?: string;
   profileId?: string;
   signal?: AbortSignal;
+  includeMagpieHeaders?: boolean;
+  magpieOrigin?: string | null;
 }): Promise<{ ok: boolean; models: ModelDescriptor[]; error?: string; aborted?: boolean }> {
   const conn = getActiveConnectionInfo();
   const cleanBase = normalizeModelEndpointBase(params.baseUrl ?? '');
@@ -281,7 +227,19 @@ export async function probeEndpointModels(params: {
       10_000,
     );
     if (res.aborted) return { ok: false, models: [], aborted: true };
-    const models = extractModelsFromProbePayload(res.data ?? res.rawJson);
+    const payloadEndpoint =
+      typeof res.data?.endpoint === 'string' && res.data.endpoint.trim()
+        ? res.data.endpoint.trim()
+        : '';
+    const effectiveBase = cleanBase || payloadEndpoint || undefined;
+    const androidMagpieOpts =
+      conn.mode === 'android-standalone'
+        ? resolveAndroidMagpieProbeOptions(effectiveBase, {
+            enableMagpie: params.includeMagpieHeaders,
+            magpieOrigin: params.magpieOrigin,
+          })
+        : undefined;
+    const models = extractModelsFromProbePayload(res.data ?? res.rawJson, effectiveBase, androidMagpieOpts);
     if (res.ok && res.data?.ok !== false && models.length > 0) {
       return { ok: true, models };
     }
@@ -313,11 +271,20 @@ export async function probeEndpointModels(params: {
   if (!cleanBase) {
     return { ok: false, models: [], error: '请先填写模型接口地址' };
   }
-  const headers = buildDirectModelProbeHeaders(cleanBase, cleanKey);
+  const directMagpieOpts: ClientProbeMagpieOptions = {
+    baseUrl: cleanBase,
+    enableMagpie: params.includeMagpieHeaders,
+    magpieOrigin: params.magpieOrigin,
+  };
+  const headers = buildDirectModelProbeHeaders(
+    cleanBase,
+    cleanKey,
+    shouldEnableClientMagpieProbe(directMagpieOpts),
+  );
   const res = await fetchJsonWithTimeout(resolveModelListUrl(cleanBase), { headers, signal: params.signal }, 8_000);
   if (res.aborted) return { ok: false, models: [], aborted: true };
   if (res.ok) {
-    const list = extractModelsFromProbePayload(res.rawJson ?? res.data);
+    const list = extractModelsFromProbePayload(res.rawJson ?? res.data, cleanBase, directMagpieOpts);
     return {
       ok: list.length > 0,
       models: list,
@@ -364,8 +331,8 @@ export function formatAgentHubSignInMessage(runnerBinding: unknown, isEn: boolea
         : 'Signed in to AgentHub Gateway, but local runner binding failed. Use the rebind button in runner settings.';
     }
     return reason
-      ? `已登录 AgentHub 网关，但本机执行器绑定失败（${reason}），请在下方执行器卡片点击重新绑定`
-      : '已登录 AgentHub 网关，但本机执行器绑定失败，请在下方执行器卡片点击重新绑定';
+      ? `已登录 AgentHub 网关，但本机执行器绑定失败（${reason}），请在执行器设置页点击重新绑定`
+      : '已登录 AgentHub 网关，但本机执行器绑定失败，请在执行器设置页点击重新绑定';
   }
   return isEn ? 'Signed in to AgentHub Gateway' : '已登录 AgentHub 网关';
 }
@@ -395,7 +362,7 @@ export async function signInAgentHubGateway(params: {
   if (getActiveConnectionInfo().mode === 'browser-local') {
     if (isTauriDesktopHost()) {
       const hubStatus = await ensureDesktopLocalHub();
-      if (hubStatus && !hubStatus.healthy && hubStatus.error) {
+      if (hubStatus && (!hubStatus.ok || !hubStatus.healthy) && hubStatus.error) {
         desktopHubError = hubStatus.error;
       }
     }
@@ -600,6 +567,7 @@ export interface AndroidFcmBridgeStatus {
   tokenPreview: string;
   deviceName: string;
   channelId: string;
+  agentHubSyncEnabled?: boolean;
   appVersion?: string;
   updatedAt?: string;
 }
@@ -622,6 +590,7 @@ export function readAndroidFcmBridgeStatus(): AndroidFcmBridgeStatus | null {
       tokenPreview: typeof parsed.tokenPreview === 'string' ? parsed.tokenPreview : '',
       deviceName: typeof parsed.deviceName === 'string' && parsed.deviceName ? parsed.deviceName : 'Android',
       channelId: typeof parsed.channelId === 'string' ? parsed.channelId : 'osmat_alerts_v3',
+      ...(typeof parsed.agentHubSyncEnabled === 'boolean' ? { agentHubSyncEnabled: parsed.agentHubSyncEnabled } : {}),
       ...(typeof parsed.appVersion === 'string' ? { appVersion: parsed.appVersion } : {}),
       ...(typeof parsed.updatedAt === 'string' ? { updatedAt: parsed.updatedAt } : {}),
     };
@@ -651,15 +620,51 @@ export async function fetchFcmPushStatus(): Promise<FcmPushStatusResponse | null
   return null;
 }
 
-export async function registerFcmDeviceToken(params: {
-  token: string;
-  deviceName?: string;
-  platform?: string;
-  appVersion?: string;
-}): Promise<{ ok: boolean; status?: FcmPushStatusResponse; message?: string }> {
-  if (getActiveConnectionInfo().mode !== 'server-hub') {
+export type FcmDeviceMutationEvent =
+  | {
+      kind: 'register';
+      source: 'auto' | 'manual';
+      hubOrigin: string;
+      token: string;
+      ok: boolean;
+      device?: FcmRegisteredDeviceSummary;
+      status?: FcmPushStatusResponse;
+    }
+  | {
+      kind: 'remove';
+      hubOrigin: string;
+      deviceId: string;
+      ok: boolean;
+      status?: FcmPushStatusResponse;
+    };
+
+const fcmDeviceMutationListeners = new Set<(event: FcmDeviceMutationEvent) => void>();
+
+export function subscribeFcmDeviceMutations(listener: (event: FcmDeviceMutationEvent) => void): () => void {
+  fcmDeviceMutationListeners.add(listener);
+  return () => {
+    fcmDeviceMutationListeners.delete(listener);
+  };
+}
+
+function emitFcmDeviceMutation(event: FcmDeviceMutationEvent): void {
+  for (const listener of fcmDeviceMutationListeners) listener(event);
+}
+
+export async function registerFcmDeviceToken(
+  params: {
+    token: string;
+    deviceName?: string;
+    platform?: string;
+    appVersion?: string;
+  },
+  options?: { source?: 'auto' | 'manual' },
+): Promise<{ ok: boolean; device?: FcmRegisteredDeviceSummary; status?: FcmPushStatusResponse; message?: string }> {
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub') {
     return { ok: false, message: '请先连接 Osmat 控制面服务' };
   }
+  const source = options?.source ?? 'manual';
   const res = await fetchJsonWithTimeout(
     resolveHubApiUrl('/v1/notifications/fcm/register'),
     {
@@ -670,8 +675,12 @@ export async function registerFcmDeviceToken(params: {
     6_000,
   );
   if (res.ok && res.data) {
-    return { ok: true, status: res.data.status as FcmPushStatusResponse | undefined };
+    const device = res.data.device as FcmRegisteredDeviceSummary | undefined;
+    const status = res.data.status as FcmPushStatusResponse | undefined;
+    emitFcmDeviceMutation({ kind: 'register', source, hubOrigin: conn.hubOrigin, token: params.token, ok: true, device, status });
+    return { ok: true, device, status };
   }
+  emitFcmDeviceMutation({ kind: 'register', source, hubOrigin: conn.hubOrigin, token: params.token, ok: false });
   return {
     ok: false,
     message: res.timedOut
@@ -681,13 +690,18 @@ export async function registerFcmDeviceToken(params: {
 }
 
 export async function removeFcmDeviceToken(deviceId: string): Promise<{ ok: boolean; status?: FcmPushStatusResponse }> {
-  if (getActiveConnectionInfo().mode !== 'server-hub') return { ok: false };
+  const conn = getActiveConnectionInfo();
+  if (conn.mode !== 'server-hub') return { ok: false };
   const res = await fetchJsonWithTimeout(
     resolveHubApiUrl(`/v1/notifications/fcm/devices/${encodeURIComponent(deviceId)}`),
     { method: 'DELETE' },
     5_000,
   );
-  return { ok: res.ok, status: res.data?.status as FcmPushStatusResponse | undefined };
+  const status = res.data?.status as FcmPushStatusResponse | undefined;
+  if (res.ok) {
+    emitFcmDeviceMutation({ kind: 'remove', hubOrigin: conn.hubOrigin, deviceId, ok: true, status });
+  }
+  return { ok: res.ok, status };
 }
 
 export async function sendFcmPushNotification(params: {

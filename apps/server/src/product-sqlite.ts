@@ -104,6 +104,7 @@ export class ProductSqliteEngine {
   // Prepared statements (compiled once, reused O(1))
   private stUpsertSession!: SqliteStatementLike;
   private stDeleteSession!: SqliteStatementLike;
+  private stDeleteCheckpointsBySession!: SqliteStatementLike;
   private stSelectSessionsAll!: SqliteStatementLike;
   private stSelectSessionsActive!: SqliteStatementLike;
   private stSelectSessionMeta!: SqliteStatementLike;
@@ -159,6 +160,16 @@ export class ProductSqliteEngine {
           chmodSync(this.dbPath, 0o600);
         } catch { /* ignore on platforms without POSIX chmod */ }
         this.initSchema();
+        const checkRow = this.db.prepare('PRAGMA quick_check(1)').get();
+        if (checkRow && typeof checkRow === 'object') {
+          const result = Object.values(checkRow)[0];
+          if (result !== 'ok') {
+            throw Object.assign(
+              new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
+              { errcode: 11 },
+            );
+          }
+        }
         this.hasUnicodeLower = this.registerUnicodeLower();
         this.prepareStatements();
         this.migrateLegacyJsonIfNeeded(maxCheckpoints, skipLegacyMigration);
@@ -212,6 +223,7 @@ export class ProductSqliteEngine {
         todos_json=excluded.todos_json, entry_count=excluded.entry_count, last_preview=excluded.last_preview
     `);
     this.stDeleteSession = this.db.prepare(`DELETE FROM sessions WHERE session_id = ?`);
+    this.stDeleteCheckpointsBySession = this.db.prepare(`DELETE FROM checkpoints WHERE session_id = ?`);
     this.stSelectSessionsAll = this.db.prepare(`SELECT * FROM sessions ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionsActive = this.db.prepare(`SELECT * FROM sessions WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionMeta = this.db.prepare(`SELECT * FROM sessions WHERE session_id = ?`);
@@ -228,7 +240,7 @@ export class ProductSqliteEngine {
     this.stDeleteSessionEntries = this.db.prepare(`DELETE FROM session_entries WHERE session_id = ?`);
     this.stUpdateSessionStats = this.db.prepare(`UPDATE sessions SET updated_at = ?, entry_count = ?, last_preview = ?, todos_json = ?, active_leaf_id = ? WHERE session_id = ?`);
     this.stUpdateSessionTodos = this.db.prepare(`UPDATE sessions SET updated_at = ?, todos_json = ? WHERE session_id = ?`);
-    this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ? WHERE session_id = ?`);
+    this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ?, updated_at = COALESCE(?, updated_at) WHERE session_id = ?`);
 
     const lowerFn = this.hasUnicodeLower ? 'unicode_lower' : 'lower';
     if (this.ftsMode !== 'none') {
@@ -246,9 +258,9 @@ export class ProductSqliteEngine {
 
     this.stInsertCheckpoint = this.db.prepare(`
       INSERT OR REPLACE INTO checkpoints (
-        checkpoint_id, session_id, workspace_path, file_path, existed_before, exists_after,
+        checkpoint_id, session_id, workspace_path, turn_id, entry_id, file_path, existed_before, exists_after,
         additions, deletions, diff_patch, created_at, rolled_back, truncated
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.stUpsertCheckpointBlob = this.db.prepare(`
       INSERT OR REPLACE INTO checkpoint_blobs (
@@ -475,7 +487,9 @@ export class ProductSqliteEngine {
   }
 
   private writeSessionFullSync(s: PersistentChatSession): void {
-    const entries = Array.isArray(s.entries) ? s.entries : [];
+    const entries = Array.isArray(s.entries)
+      ? s.entries.filter((e): e is SessionTreeEntry => Boolean(e) && typeof e === 'object' && !Array.isArray(e))
+      : [];
     const todos = Array.isArray(s.todos) ? s.todos : [];
     const preview = deriveBranchPreview(entries, s.activeLeafId);
     if (this.ftsMode !== 'none') this.clearSessionFtsByRowIds(s.sessionId);
@@ -486,9 +500,15 @@ export class ProductSqliteEngine {
       const e = entries[i]!;
       const entryId = e.id ?? `entry_${i}`;
       const entryKind = e.kind ?? 'system';
+      const existingRow = this.ftsMode !== 'none' ? this.stSelectEntryRowId.get(s.sessionId, entryId) : undefined;
       const res = this.stUpsertEntry.run(s.sessionId, entryId, i, entryKind, JSON.stringify(e));
-      if (this.ftsMode !== 'none' && e.content && res.lastInsertRowid !== undefined) {
-        this.stInsertFtsWithRowId.run(Number(res.lastInsertRowid), s.sessionId, entryId, tokenizeForFts(e.content));
+      if (this.ftsMode !== 'none') {
+        if (existingRow && existingRow.row_id !== undefined) {
+          this.stDeleteFtsByRowId.run(Number(existingRow.row_id));
+          if (e.content) this.stInsertFtsWithRowId.run(Number(existingRow.row_id), s.sessionId, entryId, tokenizeForFts(e.content));
+        } else if (e.content && res.lastInsertRowid !== undefined) {
+          this.stInsertFtsWithRowId.run(Number(res.lastInsertRowid), s.sessionId, entryId, tokenizeForFts(e.content));
+        }
       }
     }
   }
@@ -499,6 +519,8 @@ export class ProductSqliteEngine {
       cp.checkpointId,
       cp.sessionId ?? '',
       cp.workspacePath ?? null,
+      cp.turnId ?? null,
+      cp.entryId ?? null,
       cp.filePath ?? '',
       cp.existedBefore ? 1 : 0,
       cp.existsAfter === undefined ? null : Number(cp.existsAfter),
@@ -527,6 +549,7 @@ export class ProductSqliteEngine {
     try {
       return JSON.parse(row.v) as T;
     } catch {
+      console.warn(`[product-sqlite] Malformed kv_store JSON for key "${key}"; returning null`);
       return null;
     }
   }
@@ -558,9 +581,20 @@ export class ProductSqliteEngine {
     const rows = opts && typeof opts.limit === 'number'
       ? this.stSelectSessionEntriesPage.all(sessionId, Math.max(1, opts.limit), Math.max(0, opts.offset ?? 0))
       : this.stSelectSessionEntries.all(sessionId);
-    const out: SessionTreeEntry[] = new Array(rows.length);
+    const out: SessionTreeEntry[] = [];
     for (let i = 0; i < rows.length; i += 1) {
-      out[i] = JSON.parse(String(rows[i]!.payload_json)) as SessionTreeEntry;
+      try {
+        const parsed: unknown = JSON.parse(String(rows[i]!.payload_json));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          console.warn(
+            `[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping non-object entry`,
+          );
+          continue;
+        }
+        out.push(parsed as SessionTreeEntry);
+      } catch {
+        console.warn(`[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping entry`);
+      }
     }
     return out;
   }
@@ -630,16 +664,17 @@ export class ProductSqliteEngine {
     });
   }
 
-  scheduleUpdateAllowedTools(sessionId: string, allowedTools: readonly string[] | undefined): void {
+  scheduleUpdateAllowedTools(sessionId: string, allowedTools: readonly string[] | undefined, updatedAt?: string): void {
     const allowedToolsJson = encodeAllowedTools(allowedTools);
     this.enqueue('updateAllowedTools', () => {
-      this.stUpdateSessionAllowedTools.run(allowedToolsJson, sessionId);
+      this.stUpdateSessionAllowedTools.run(allowedToolsJson, updatedAt ?? null, sessionId);
     });
   }
 
   scheduleDeleteSession(sessionId: string): void {
     this.enqueue('deleteSession', () => {
       this.clearSessionFtsByRowIds(sessionId);
+      this.stDeleteCheckpointsBySession.run(sessionId);
       this.stDeleteSession.run(sessionId);
     });
   }

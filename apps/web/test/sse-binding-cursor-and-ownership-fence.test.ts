@@ -11,11 +11,12 @@ import {
   type SnapshotBindingUpdate,
   type StreamFrame,
 } from '../src/lib/agenthubRemoteClient';
-import { enrichSessionsWithRunners } from '../src/lib/agenthubSessionTree';
+import { buildAgentHubSidebarModel, enrichSessionsWithRunners } from '../src/lib/agenthubSessionTree';
 import { applyConfirmedControlToSessions } from '../src/lib/codexControlView';
 import { applyAcceptedTurnStartToSessions } from '../src/lib/remoteCommandRetry';
 import { stabilizeSessions } from '../src/state/agentHubDiff';
 import { applyBindingUpdatesToSessions } from '../src/state/agentHubFsm';
+import { retainMissingSessions } from '../src/state/agentHubGatewayFeedback';
 import { reconcileHistoryRefresh, resolvePreloadedAdoption } from '../src/state/agentHubHistory';
 import type { CachedRemoteSessionEntry } from '../src/state/agentHubPreload';
 import { reconcileSessionSnapshot } from '../src/state/sessionStateFence';
@@ -661,5 +662,111 @@ describe('SSE binding cursor fencing and ownership gates', () => {
     expect(settledFromPreload[0]?.executionState).toBe('idle');
     expect(settledFromPreload[0]?.currentTurnId).toBeNull();
     expect(settledFromPreload[0]?.bindingCursor).toBe(165);
+  });
+
+  it('restores online flag on retained gatewayHistory sessions after live or idle SSE binding updates while respecting offline runners and fences', () => {
+    const onlineRunner = makeRunner('ws-a', { online: true });
+    const offlineRunner = makeRunner('ws-a', { online: false });
+    const initialHistorySession = makeSession({
+      gatewayHistory: true,
+      online: true,
+      executionState: 'idle',
+      controlConnected: false,
+      currentTurnId: null,
+      bindingCursor: 100,
+      bindingStateAtMs: 1_700_000_010_000,
+    });
+
+    const retained = retainMissingSessions(
+      { cursor: 100, runners: [], sessions: [] },
+      { cursor: 100, runners: [onlineRunner], sessions: [initialHistorySession] },
+      'unavailable',
+    );
+    expect(retained.sessions[0]?.online).toBe(false);
+
+    // 1. Live SSE binding update after unavailable gateway restores online, running dotClass, and activeCount
+    const afterLiveSse = applyBindingUpdatesToSessions(
+      retained.sessions,
+      [
+        makeBindingUpdate({
+          cursor: 120,
+          binding: {
+            execution_state: 'running',
+            control_connected: true,
+            current_turn_id: 'turn-live',
+          },
+        }),
+      ],
+      [onlineRunner],
+      1_700_000_020_000,
+    );
+    expect(afterLiveSse[0]?.online).toBe(true);
+    const enrichedLive = enrichSessionsWithRunners(afterLiveSse, [onlineRunner]);
+    expect(enrichedLive[0]?.online).toBe(true);
+    const sidebar = buildAgentHubSidebarModel({
+      runners: [onlineRunner],
+      sessions: enrichedLive,
+      selectedRunnerId: 'ws-a',
+      selectedAgentId: 'all',
+      searchQuery: '',
+      pendingCountForSession: () => 0,
+    });
+    expect(sidebar.items[0]?.status.dotClass).toBe('running');
+    expect(sidebar.activeCount).toBe(1);
+
+    // 2. Idle accepted update with identical execution/control fields still restores online: true
+    const afterIdleSse = applyBindingUpdatesToSessions(
+      retained.sessions,
+      [
+        makeBindingUpdate({
+          cursor: 121,
+          binding: {
+            execution_state: 'idle',
+            control_connected: false,
+            current_turn_id: null,
+          },
+        }),
+      ],
+      [onlineRunner],
+      1_700_000_021_000,
+    );
+    expect(afterIdleSse[0]?.online).toBe(true);
+
+    // 3. Offline runner keeps online: false even when binding update is accepted
+    const afterOfflineRunnerSse = applyBindingUpdatesToSessions(
+      retained.sessions,
+      [
+        makeBindingUpdate({
+          cursor: 122,
+          binding: {
+            execution_state: 'running',
+            control_connected: true,
+            current_turn_id: 'turn-offline',
+          },
+        }),
+      ],
+      [offlineRunner],
+      1_700_000_022_000,
+    );
+    expect(afterOfflineRunnerSse[0]?.online).toBe(false);
+
+    // 4. Fenced stale binding update (older cursor) is rejected and keeps online: false
+    const afterStaleSse = applyBindingUpdatesToSessions(
+      retained.sessions,
+      [
+        makeBindingUpdate({
+          cursor: 90,
+          binding: {
+            execution_state: 'running',
+            control_connected: true,
+            current_turn_id: 'turn-stale',
+          },
+        }),
+      ],
+      [onlineRunner],
+      1_700_000_005_000,
+    );
+    expect(afterStaleSse[0]?.online).toBe(false);
+    expect(afterStaleSse[0]?.executionState).toBe('idle');
   });
 });

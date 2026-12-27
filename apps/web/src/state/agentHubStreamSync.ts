@@ -15,7 +15,7 @@ import {
   type StreamChangeMeta,
 } from '../lib/agenthubRemoteClient';
 import { toCoreRemoteEvent } from '../lib/agenthubRemoteFold';
-import type { RateLimitCooldownTracker } from '../lib/rateLimitCooldown';
+import { bindRateLimitCooldown, type RateLimitCooldownTracker } from '../lib/rateLimitCooldown';
 import type { AuthPauseGuard } from '../lib/remoteStreamGuard';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import {
@@ -99,6 +99,8 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
   const now = deps.now ?? Date.now;
   let disposed = false;
   let wakeResyncWindowUntilMs = 0;
+  let wakeReconnectGateArmed = false;
+  let suppressImmediateReconnectResync = false;
 
   const frameBatcher = createRafBatcher<TaggedRemoteFrame>((batch) => {
     if (disposed || batch.length === 0) return;
@@ -143,11 +145,25 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
       setStreamState((prev) => (prev === nextState ? prev : nextState));
       if (nextState === 'connected') {
         backoffAttemptRef.current = 0;
+        if (wakeReconnectGateArmed && now() <= wakeResyncWindowUntilMs) {
+          wakeReconnectGateArmed = false;
+          suppressImmediateReconnectResync = true;
+        }
+      } else {
+        suppressImmediateReconnectResync = false;
       }
     },
     (meta?: StreamChangeMeta) => {
       if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey)) return;
-      if (meta?.replayableReconnect === true && now() <= wakeResyncWindowUntilMs) return;
+      const inWakeWindow = now() <= wakeResyncWindowUntilMs;
+      if (inWakeWindow && (meta?.replayableReconnect === true || (suppressImmediateReconnectResync && streamStateRef.current === 'connected'))) {
+        suppressImmediateReconnectResync = false;
+        return;
+      }
+      suppressImmediateReconnectResync = false;
+      if (streamStateRef.current === 'disconnected') {
+        wakeReconnectGateArmed = false;
+      }
       cursorRegressionRef.current.armed = true;
       preloader.resync();
       void refreshSnapshot({ silent: true, forceHello: true });
@@ -177,6 +193,7 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     },
     (rawFrames) => {
       if (disposed) return;
+      suppressImmediateReconnectResync = false;
       preloader.accept(rawFrames);
       const curTarget = activeTargetRef.current;
       if (!curTarget) return;
@@ -200,6 +217,12 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
       }
     },
     () => snapshotCursorRef.current,
+    (paused) => {
+      if (!disposed) authGuardRef.current.setPaused(paused);
+    },
+    (retryAfterMs) => {
+      if (!disposed) bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
+    },
   );
 
   const detachWake = createAgentHubWakeController({
@@ -208,8 +231,11 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     onWake: ({ staleThresholdMs }) => {
       if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey)) return;
       wakeResyncWindowUntilMs = now() + WAKE_RESYNC_GATE_WINDOW_MS;
+      wakeReconnectGateArmed = true;
+      suppressImmediateReconnectResync = false;
       backoffAttemptRef.current = 0;
       reviveRemoteStreams(staleThresholdMs);
+      cursorRegressionRef.current.armed = true;
       preloader.resync();
       void refreshSnapshot({ silent: true, forceHello: true });
       if (activeTargetRef.current) {

@@ -207,7 +207,10 @@ export class DovetPluginStore {
     };
   }
 
-  public resolveEffectiveConnection(): {
+  public resolveEffectiveConnection(overrides?: {
+    serverUrl?: string;
+    autoDiscoverLocalConfig?: boolean;
+  }): {
     serverUrl: string;
     authCode: string;
     defaultRoom: string;
@@ -217,7 +220,18 @@ export class DovetPluginStore {
     discoveredLocalPath?: string;
   } {
     const envAuth = stripCredentialCrLf(this.env.OSMAT_DOVET_AUTH_CODE || this.env.DOVET_AUTH_CODE || '');
-    const resolved = this.resolveTargetServerUrl(this.config);
+    const effectiveServerUrlInput =
+      typeof overrides?.serverUrl === 'string'
+        ? (overrides.serverUrl.trim() ? normalizeDovetServerUrl(overrides.serverUrl) : '')
+        : this.config.serverUrl;
+    const effectiveAutoDiscover =
+      typeof overrides?.autoDiscoverLocalConfig === 'boolean'
+        ? overrides.autoDiscoverLocalConfig
+        : this.config.autoDiscoverLocalConfig;
+    const resolved = this.resolveTargetServerUrl({
+      serverUrl: effectiveServerUrlInput,
+      autoDiscoverLocalConfig: effectiveAutoDiscover,
+    });
     const { serverUrl, envUrl, local } = resolved;
     let { configSource } = resolved;
 
@@ -228,7 +242,7 @@ export class DovetPluginStore {
         this.config.credentialOrigin === currentOrigin,
     );
 
-    const hasCustomServerOverride = Boolean(this.config.serverUrl.trim());
+    const hasCustomServerOverride = Boolean(effectiveServerUrlInput.trim());
     const canUseUnpairedAuth =
       !hasCustomServerOverride &&
       (serverUrl === DOVET_DEFAULT_SERVER_URL || hasSameUrlOrigin(serverUrl, DOVET_DEFAULT_SERVER_URL));

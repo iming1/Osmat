@@ -4,7 +4,7 @@ import type {
   RemoteRunnerInfo,
   RemoteSessionInfo,
 } from '../src/lib/agenthubRemoteFold';
-import { buildAgentHubSidebarModel } from '../src/lib/agenthubSessionTree';
+import { buildAgentHubSidebarModel, enrichSessionsWithRunners } from '../src/lib/agenthubSessionTree';
 import { resolveRemoteSubagentFamily } from '../src/lib/agenthubSubagentTree';
 
 function makeRunner(id: string, candidates: RemoteDiscoveryCandidate[] = []): RemoteRunnerInfo {
@@ -560,5 +560,226 @@ describe('resolveRemoteSubagentFamily multi-level expansion, running states, cyc
     expect(candDa?.isRunning).toBe(true);
 
     expect(family!.runningCount).toBe(5);
+  });
+
+  it('propagates offline gatewayHistory fence to synthesized and unbound subagents on an online gen-2 runner', () => {
+    const gen2Runner: RemoteRunnerInfo = {
+      ...makeRunner('pc-gen'),
+      online: true,
+      hostGeneration: 'gen-2',
+    };
+    const rawHistoryParent = makeSession({
+      runnerId: 'pc-gen',
+      hubSessionId: 'hub-hist-parent',
+      providerSessionId: 'antigravity_hist-parent',
+      title: 'Offline Gen-1 Parent',
+      hostGeneration: 'gen-1',
+      gatewayHistory: true,
+      online: false,
+      executionState: 'idle',
+      subagents: [
+        {
+          id: 'stale-run',
+          providerSessionId: 'antigravity_stale-run',
+          title: 'Stale Running Subagent',
+          executionState: 'running',
+        },
+        {
+          id: 'stale-wait',
+          providerSessionId: 'antigravity_stale-wait',
+          title: 'Stale Awaiting Input Subagent',
+          executionState: 'awaiting_input',
+        },
+      ],
+    });
+
+    const enriched = enrichSessionsWithRunners([rawHistoryParent], [gen2Runner]);
+    expect(enriched[0]?.online).toBe(false);
+
+    const sidebar = buildAgentHubSidebarModel({
+      runners: [gen2Runner],
+      sessions: enriched,
+      selectedRunnerId: 'all',
+      selectedAgentId: 'all',
+      searchQuery: '',
+      pendingCountForSession: () => 0,
+      isEn: true,
+    });
+    expect(sidebar.activeCount).toBe(0);
+    expect(sidebar.items).toHaveLength(1);
+    expect(sidebar.items[0]!.status.dotClass).toBe('idle');
+    expect(sidebar.items[0]!.childItems).toHaveLength(2);
+    expect(sidebar.items[0]!.childItems!.every((c) => c.status.dotClass === 'idle')).toBe(true);
+
+    const family = resolveRemoteSubagentFamily([gen2Runner], enriched, enriched[0]!);
+    expect(family).not.toBeNull();
+    expect(family!.subagents).toHaveLength(2);
+    expect(family!.runningCount).toBe(0);
+    expect(family!.subagents.every((m) => !m.isRunning && !m.isWaiting)).toBe(true);
+  });
+
+  it('propagates offline gatewayHistory fence across depth-2+ grandchildren and candidate-only children while preserving live bound children and approvals', () => {
+    const candOnlyChild: RemoteDiscoveryCandidate = {
+      providerSessionId: 'antigravity_cand-child',
+      parentProviderSessionId: 'antigravity_hist-root',
+      workspacePath: 'ws-repo-0123456789abcdef',
+      title: 'Candidate-Only Child',
+      provider: 'antigravity',
+      executionState: 'running',
+      desktopActive: true,
+      subagents: [
+        {
+          id: 'grand-stale',
+          providerSessionId: 'antigravity_grand-stale',
+          title: 'Stale Grandchild',
+          executionState: 'generating',
+        },
+      ],
+    };
+    const gen2Runner: RemoteRunnerInfo = {
+      ...makeRunner('pc-gen2', [candOnlyChild]),
+      online: true,
+      hostGeneration: 'gen-2',
+    };
+    const histRoot = makeSession({
+      runnerId: 'pc-gen2',
+      hubSessionId: 'hub-hist-root',
+      providerSessionId: 'antigravity_hist-root',
+      title: 'Offline History Root',
+      hostGeneration: 'gen-1',
+      gatewayHistory: true,
+      online: false,
+      executionState: 'idle',
+      subagents: [
+        {
+          id: 'hist-mid',
+          providerSessionId: 'antigravity_hist-mid',
+          title: 'Offline History Child',
+          executionState: 'running',
+        },
+      ],
+    });
+    const histMid = makeSession({
+      runnerId: 'pc-gen2',
+      hubSessionId: 'hub-hist-mid',
+      providerSessionId: 'antigravity_hist-mid',
+      parentProviderSessionId: 'antigravity_hist-root',
+      title: 'Offline History Child',
+      hostGeneration: 'gen-1',
+      gatewayHistory: true,
+      online: false,
+      executionState: 'idle',
+      subagents: [
+        {
+          id: 'mid-grand',
+          providerSessionId: 'antigravity_mid-grand',
+          title: 'Grandchild Under History Child',
+          executionState: 'running',
+        },
+      ],
+    });
+
+    // Pure offline hierarchy: depth-2+ synthesized grandchildren and candidate-only children stay fenced
+    const fencedFamilyFromRoot = resolveRemoteSubagentFamily(
+      [gen2Runner],
+      [histRoot, histMid],
+      histRoot,
+    );
+    expect(fencedFamilyFromRoot).not.toBeNull();
+    expect(fencedFamilyFromRoot!.runningCount).toBe(0);
+    expect(fencedFamilyFromRoot!.subagents.map((m) => m.providerSessionId).sort()).toEqual([
+      'antigravity_cand-child',
+      'antigravity_grand-stale',
+      'antigravity_hist-mid',
+      'antigravity_mid-grand',
+    ]);
+    expect(fencedFamilyFromRoot!.subagents.every((m) => !m.isRunning && !m.isWaiting)).toBe(true);
+
+    const fencedFamilyFromMid = resolveRemoteSubagentFamily(
+      [gen2Runner],
+      [histRoot, histMid],
+      histMid,
+    );
+    expect(fencedFamilyFromMid).not.toBeNull();
+    expect(fencedFamilyFromMid!.isViewingSubagent).toBe(true);
+    expect(fencedFamilyFromMid!.runningCount).toBe(0);
+    expect(fencedFamilyFromMid!.subagents.every((m) => !m.isRunning && !m.isWaiting)).toBe(true);
+
+    const fencedSidebar = buildAgentHubSidebarModel({
+      runners: [gen2Runner],
+      sessions: [histRoot, histMid],
+      selectedRunnerId: 'all',
+      selectedAgentId: 'all',
+      searchQuery: '',
+      pendingCountForSession: () => 0,
+      isEn: true,
+    });
+    expect(fencedSidebar.activeCount).toBe(0);
+    expect(fencedSidebar.items[0]!.status.dotClass).toBe('idle');
+    const fencedChildren = fencedSidebar.items[0]!.childItems!;
+    expect(fencedChildren.map((c) => c.providerSessionId).sort()).toEqual([
+      'antigravity_cand-child',
+      'antigravity_grand-stale',
+      'antigravity_hist-mid',
+      'antigravity_mid-grand',
+    ]);
+    expect(fencedChildren.every((c) => c.status.dotClass === 'idle')).toBe(true);
+
+    // Genuinely online bound child and pending approval badge are preserved under an offline gatewayHistory root
+    const liveBoundChild = makeSession({
+      runnerId: 'pc-gen2',
+      hubSessionId: 'hub-live-child',
+      providerSessionId: 'antigravity_live-child',
+      parentProviderSessionId: 'antigravity_hist-root',
+      title: 'Live Bound Child',
+      hostGeneration: 'gen-2',
+      online: true,
+      executionState: 'running',
+    });
+    const approvalBoundChild = makeSession({
+      runnerId: 'pc-gen2',
+      hubSessionId: 'hub-approval-child',
+      providerSessionId: 'antigravity_approval-child',
+      parentProviderSessionId: 'antigravity_hist-root',
+      title: 'Approval Bound Child',
+      hostGeneration: 'gen-1',
+      gatewayHistory: true,
+      online: false,
+      executionState: 'idle',
+    });
+
+    const mixedFamily = resolveRemoteSubagentFamily(
+      [gen2Runner],
+      [histRoot, histMid, liveBoundChild, approvalBoundChild],
+      histRoot,
+    );
+    expect(mixedFamily).not.toBeNull();
+    expect(mixedFamily!.subagents.find((m) => m.providerSessionId === 'antigravity_live-child')?.isRunning).toBe(true);
+    expect(mixedFamily!.subagents.find((m) => m.providerSessionId === 'antigravity_cand-child')?.isRunning).toBe(false);
+    expect(mixedFamily!.subagents.find((m) => m.providerSessionId === 'antigravity_grand-stale')?.isRunning).toBe(false);
+    expect(mixedFamily!.runningCount).toBe(1);
+
+    const mixedSidebar = buildAgentHubSidebarModel({
+      runners: [gen2Runner],
+      sessions: [histRoot, histMid, liveBoundChild, approvalBoundChild],
+      selectedRunnerId: 'all',
+      selectedAgentId: 'all',
+      searchQuery: '',
+      pendingCountForSession: (_runnerId, hubSessionId) => (hubSessionId === 'hub-approval-child' ? 1 : 0),
+      isEn: true,
+    });
+    expect(mixedSidebar.activeCount).toBe(1);
+    expect(mixedSidebar.items[0]!.status.dotClass).toBe('waiting');
+    expect(mixedSidebar.items[0]!.status.badgeLabel).toBe('Approval');
+    const mixedChildren = mixedSidebar.items[0]!.childItems!;
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_live-child')?.status.dotClass).toBe('running');
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_approval-child')?.status).toEqual({
+      dotClass: 'waiting',
+      badgeLabel: 'Approval',
+      badgeKind: 'waiting',
+    });
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_cand-child')?.status.dotClass).toBe('idle');
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_grand-stale')?.status.dotClass).toBe('idle');
+    expect(mixedChildren.find((c) => c.providerSessionId === 'antigravity_mid-grand')?.status.dotClass).toBe('idle');
   });
 });

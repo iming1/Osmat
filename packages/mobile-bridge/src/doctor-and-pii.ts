@@ -26,13 +26,25 @@ const GENERIC_ENTRY_NAV_ALLOWLIST = new Set<string>([
 
 const INTERNAL_PACKAGE_PREFIX = /^(com\.internal\.|cn\.corp\.)/i;
 
+const COOKIE_PAIR_NAME = String.raw`[^\s=;:,"'(){}\r\n]+`;
+const COOKIE_PLAIN_VALUE = String.raw`[^\s;,"'()}\r\n]*`;
+const COOKIE_QUOTED_VALUE = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"`;
+const COOKIE_ESCAPED_QUOTED_VALUE = String.raw`\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"`;
+const COOKIE_PAIR = `${COOKIE_PAIR_NAME}=(?:${COOKIE_QUOTED_VALUE}|${COOKIE_PLAIN_VALUE})`;
+const COOKIE_JSON_PAIR = `${COOKIE_PAIR_NAME}=(?:${COOKIE_ESCAPED_QUOTED_VALUE}|${COOKIE_PLAIN_VALUE})`;
+
+const MULTI_PAIR_COOKIE_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_-])["']?((?:set[_-])?cookie)["']?[ \t]*:[ \t]*(?:"${COOKIE_JSON_PAIR}(?:[ \t]*;[ \t]*${COOKIE_JSON_PAIR})*"?|'?${COOKIE_PAIR}(?:[ \t]*;[ \t]*${COOKIE_PAIR})*)`,
+  'gi',
+);
+
 const URL_OR_INLINE_SECRET_PATTERN =
-  /["']?(token|key|api[_-]?key|sig|code|secret|auth|password|passwd|pwd|cookie|session|sk_live)["']?\s*[=:]\s*["']?(?:(?:Bearer|Basic|Token)[ \t]+)?([^\s&"',;)}]+)/gi;
+  /["']?((?:(?:x|proxy)[_-])?authorization|(?:set[_-])?cookie|token|key|api[_-]?key|sig|code|secret|auth|password|passwd|pwd|session|sk_live)["']?\s*[=:]\s*["']?(?:(?:Bearer|Basic|Token)[ \t]+)?([^\s&"',;)}]+)/gi;
 
 const BASIC_AUTH_URL_PATTERN = /(https?:\/\/)([^\s/:@]+:[^@\s/]+@)/gi;
 
 const STANDALONE_API_TOKEN_PATTERN =
-  /(?<![A-Za-z0-9])(?:(sk_live)_[A-Za-z0-9_-]+|(sk-(?:proj-|ant-)?)[A-Za-z0-9_-]{12,}|(gh[pousr])_[A-Za-z0-9]{20,}|(AIza)[0-9A-Za-z_-]{20,}|(AKIA)[0-9A-Z]{16}|\b(Bearer)\s+[A-Za-z0-9._-]{16,})/gi;
+  /(?<![A-Za-z0-9])(?:(sk_live)_[A-Za-z0-9_-]+|(sk-(?:proj-|ant-)?)[A-Za-z0-9_-]{12,}|(gh[pousr])_[A-Za-z0-9]{20,}|(AIza)[0-9A-Za-z_-]{20,}|(AKIA)[0-9A-Z]{16}|\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]{6,}|\b(Basic|Token)[ \t]+(?:[A-Za-z0-9._~+/=-]{16,}|(?=[A-Za-z0-9._~+/=-]{8,})[A-Za-z.-]*[0-9_~+/=][A-Za-z0-9._~+/=-]*))/gi;
 
 // ASCII lookup tables for linear-time O(N) @-anchored email scanning (eliminates EMAIL_PATTERN O(N^2) ReDoS)
 const EMAIL_LOCAL_TABLE = new Uint8Array(128);
@@ -252,25 +264,32 @@ function scrubFreeText(
     });
   }
 
-  current = current.replace(
-    STANDALONE_API_TOKEN_PATTERN,
-    (_match: string, ...groups: unknown[]) => {
-      const prefix = groups.slice(0, 6).find((g) => typeof g === 'string' && g.length > 0) as string | undefined;
-      const replacement = `${prefix ?? 'token'}=[REDACTED_SECRET]`;
-      findings.push({
-        field,
-        category: 'url_secret_token',
-        originalSnippet: '',
-        replacement,
-      });
-      return replacement;
-    },
-  );
+  if (current.indexOf(':') !== -1 && current.indexOf('=') !== -1) {
+    current = current.replace(
+      MULTI_PAIR_COOKIE_PATTERN,
+      (_match: string, cookieKey: string) => {
+        const replacement = `${cookieKey}=[REDACTED_SECRET]`;
+        findings.push({
+          field,
+          category: 'url_secret_token',
+          originalSnippet: '',
+          replacement,
+        });
+        return replacement;
+      },
+    );
+  }
 
   if (current.indexOf('=') !== -1 || current.indexOf(':') !== -1) {
     current = current.replace(
       URL_OR_INLINE_SECRET_PATTERN,
-      (_match: string, secretKey: string) => {
+      (_match: string, secretKey: string, secretValue: string) => {
+        if (
+          secretValue === '[REDACTED_SECRET]' ||
+          secretValue === '[BLOCKED_HIGH_RISK_CREDENTIAL]'
+        ) {
+          return _match;
+        }
         const replacement = `${secretKey}=[REDACTED_SECRET]`;
         findings.push({
           field,
@@ -282,6 +301,21 @@ function scrubFreeText(
       },
     );
   }
+
+  current = current.replace(
+    STANDALONE_API_TOKEN_PATTERN,
+    (_match: string, ...groups: unknown[]) => {
+      const prefix = groups.slice(0, 7).find((g) => typeof g === 'string' && g.length > 0) as string | undefined;
+      const replacement = `${prefix ?? 'token'}=[REDACTED_SECRET]`;
+      findings.push({
+        field,
+        category: 'url_secret_token',
+        originalSnippet: '',
+        replacement,
+      });
+      return replacement;
+    },
+  );
 
   current = scrubEmailsLinear(current, field, findings);
 

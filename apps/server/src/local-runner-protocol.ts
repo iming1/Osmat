@@ -39,6 +39,7 @@ export interface ExtractedRawEventReceipt {
 }
 
 export const LOCAL_UNBOUND_RUNNER_ID = 'local-osmat-runner';
+export const LOCAL_RUNNER_EVENTS_MAX_LIMIT = 256;
 
 export const PRE_DELIVERY_LOCAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'daemon_starting',
@@ -78,6 +79,11 @@ export interface NormalizedCommandReceiptResponse {
 
 export function isHostGenerationMismatchCode(code: string | null | undefined): boolean {
   return code === 'host_generation_mismatch' || code === 'stale_host_generation';
+}
+
+export function isTurnMismatchConflictCode(code: string | null | undefined): boolean {
+  const normalized = typeof code === 'string' ? code.trim().toLowerCase() : '';
+  return normalized === 'turn_changed' || normalized === 'turn_not_active';
 }
 
 function normalizeReceiptStatus(raw: unknown): LocalReceiptStatus | null {
@@ -183,8 +189,9 @@ export function normalizeCommandReceiptResponse(
         ? receipt.message.trim()
         : code;
     const mismatch = isHostGenerationMismatchCode(code);
+    const turnConflict = isTurnMismatchConflictCode(code);
     return {
-      status: mismatch ? 409 : 400,
+      status: mismatch || turnConflict ? 409 : 400,
       body: {
         ok: false,
         ...(options.localDirect ? { local_direct: true } : {}),
@@ -193,7 +200,7 @@ export function normalizeCommandReceiptResponse(
         receipt,
       },
       invalidateRunnerStatus: mismatch,
-      invalidateSnapshots: mismatch,
+      invalidateSnapshots: mismatch || turnConflict,
     };
   }
 
@@ -249,14 +256,15 @@ export function translateLocalExecuteResponse(
       };
     }
     const mismatch = isHostGenerationMismatchCode(code);
+    const turnConflict = isTurnMismatchConflictCode(code);
     return {
       result: {
         handled: true,
-        status: mismatch ? 409 : 400,
+        status: mismatch || turnConflict ? 409 : 400,
         body: { ok: false, local_direct: true, error: code, message: code },
       },
       invalidateRunnerStatus: mismatch,
-      invalidateSnapshots: mismatch,
+      invalidateSnapshots: mismatch || turnConflict,
     };
   }
 
@@ -285,11 +293,12 @@ export function translateLocalExecuteResponse(
     }
     if (res.status >= 400 && res.status < 500) {
       const { code, message } = extractLocalRejectedError(res.json);
-      const mismatch = res.status === 409 || isHostGenerationMismatchCode(code);
+      const turnConflict = isTurnMismatchConflictCode(code);
+      const mismatch = isHostGenerationMismatchCode(code) || (res.status === 409 && !turnConflict);
       return {
         result: {
           handled: true,
-          status: res.status,
+          status: turnConflict ? 409 : res.status,
           body: {
             ok: false,
             local_direct: true,
@@ -299,7 +308,7 @@ export function translateLocalExecuteResponse(
           },
         },
         invalidateRunnerStatus: mismatch,
-        invalidateSnapshots: mismatch,
+        invalidateSnapshots: mismatch || turnConflict,
       };
     }
     const fallbackCmdId = typeof fallbackCommandId === 'string' && fallbackCommandId.trim() ? fallbackCommandId.trim() : undefined;
@@ -404,14 +413,22 @@ export function translateLocalEventsResponse(
   }
   const rawEvents = Array.isArray(unwrapped?.events) ? unwrapped.events : [];
   const mapped = mapLocalFallbackEventFrames(rawEvents, localId, hubSessionId);
-  const cursor =
+  let cursor =
     typeof unwrapped?.cursor === 'number' && Number.isFinite(unwrapped.cursor)
       ? unwrapped.cursor
       : afterCursor;
+  for (const raw of rawEvents) {
+    const rawCursor = asObj(raw)?.cursor;
+    if (typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor > cursor) {
+      cursor = rawCursor;
+    }
+  }
+  const effectiveLimit =
+    clampedLimit > 0 ? Math.min(LOCAL_RUNNER_EVENTS_MAX_LIMIT, clampedLimit) : 0;
   const hasMore =
     typeof unwrapped?.has_more === 'boolean'
       ? unwrapped.has_more
-      : clampedLimit > 0 && rawEvents.length >= clampedLimit;
+      : effectiveLimit > 0 && rawEvents.length >= effectiveLimit;
   return {
     handled: true,
     status: 200,

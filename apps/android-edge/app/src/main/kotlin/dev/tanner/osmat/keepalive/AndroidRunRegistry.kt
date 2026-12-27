@@ -288,7 +288,8 @@ class AndroidRunRegistry(
             acceptsSteer = acceptsSteer,
         )
         val superseded = ArrayList<ActiveRunEntry>(2)
-        synchronized(lock) {
+        val handle = RunHandle(entry)
+        val job = synchronized(lock) {
             pruneRecentFinishedLocked()
             activeRunsBySession[cleanSessionId]?.let { prior ->
                 activeRuns.remove(prior.runId)
@@ -303,70 +304,71 @@ class AndroidRunRegistry(
                 }
             }
             recentFinished.remove(cleanRunId)
-            activeRuns[cleanRunId] = entry
-            activeRunsBySession[cleanSessionId] = entry
+            val priorJobs = superseded.mapNotNull { it.job }
             val supersededSameSession = superseded.any { it.sessionId == cleanSessionId }
             entry.sessionEpoch = resolveSessionEpoch?.invoke(supersededSameSession)
+            val createdJob = scope.launch(start = CoroutineStart.LAZY) {
+                onWakeAcquire?.invoke()
+                try {
+                    for (pj in priorJobs) {
+                        if (entry.cancelled.get()) throw CancellationException("Run aborted.")
+                        runCatching { withTimeoutOrNull(1_500L) { pj.join() } }
+                    }
+                    if (entry.cancelled.get()) throw CancellationException("Run aborted.")
+                    block(handle)
+                } catch (e: CancellationException) {
+                    if (!entry.terminalEmitted) {
+                        val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
+                        publishEventInternal(
+                            entry,
+                            "run_error",
+                            buildJsonObject {
+                                put("type", "run_error")
+                                put("ok", false)
+                                put("runId", entry.runId)
+                                put("sessionId", entry.sessionId)
+                                put("turn", 0)
+                                put("code", "RUN_ABORTED")
+                                put("aborted", true)
+                                put("message", msg)
+                                put("error", msg)
+                            }.toString(),
+                        )
+                    }
+                } catch (t: Throwable) {
+                    if (!entry.terminalEmitted) {
+                        val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+                        publishEventInternal(
+                            entry,
+                            "run_error",
+                            buildJsonObject {
+                                put("type", "run_error")
+                                put("ok", false)
+                                put("runId", entry.runId)
+                                put("sessionId", entry.sessionId)
+                                put("turn", 0)
+                                put("code", "RUN_INTERNAL_ERROR")
+                                put("message", msg)
+                                put("error", msg)
+                            }.toString(),
+                        )
+                    }
+                } finally {
+                    onWakeRelease?.invoke()
+                }
+            }
+            entry.job = createdJob
+            activeRuns[cleanRunId] = entry
+            activeRunsBySession[cleanSessionId] = entry
+            createdJob
         }
-        val priorJobs = superseded.mapNotNull { it.job }
+        job.invokeOnCompletion { finishRun(entry) }
         for (old in superseded) {
             cancelEntryExecution(old, "Superseded by a new run in this session.")
         }
-
-        runCatching { onRunStarted?.invoke(cleanRunId, cleanSessionId) }
-
-        val handle = RunHandle(entry)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            onWakeAcquire?.invoke()
-            try {
-                for (pj in priorJobs) {
-                    if (entry.cancelled.get()) throw CancellationException("Run aborted.")
-                    runCatching { withTimeoutOrNull(1_500L) { pj.join() } }
-                }
-                if (entry.cancelled.get()) throw CancellationException("Run aborted.")
-                block(handle)
-            } catch (e: CancellationException) {
-                if (!entry.terminalEmitted) {
-                    val msg = e.message?.takeIf { it.isNotBlank() } ?: "Run aborted."
-                    publishEventInternal(
-                        entry,
-                        "run_error",
-                        buildJsonObject {
-                            put("type", "run_error")
-                            put("ok", false)
-                            put("runId", entry.runId)
-                            put("sessionId", entry.sessionId)
-                            put("turn", 0)
-                            put("code", "RUN_ABORTED")
-                            put("message", msg)
-                            put("error", msg)
-                        }.toString(),
-                    )
-                }
-            } catch (t: Throwable) {
-                if (!entry.terminalEmitted) {
-                    val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
-                    publishEventInternal(
-                        entry,
-                        "run_error",
-                        buildJsonObject {
-                            put("type", "run_error")
-                            put("ok", false)
-                            put("runId", entry.runId)
-                            put("sessionId", entry.sessionId)
-                            put("turn", 0)
-                            put("code", "RUN_INTERNAL_ERROR")
-                            put("message", msg)
-                            put("error", msg)
-                        }.toString(),
-                    )
-                }
-            } finally {
-                onWakeRelease?.invoke()
-            }
+        if (synchronized(lock) { activeRuns[cleanRunId] === entry && !entry.cancelled.get() }) {
+            runCatching { onRunStarted?.invoke(cleanRunId, cleanSessionId) }
         }
-        entry.job = job
-        job.invokeOnCompletion { finishRun(entry) }
         job.start()
         return cleanRunId
     }

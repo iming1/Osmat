@@ -49,13 +49,20 @@ class MiniElement extends MiniNode {
   localName: string;
   tagName: string;
   attributes: MiniAttr[] = [];
+  namespaceURI?: string;
 
-  constructor(tag: string, attrs: Array<[string, string]> = [], children: MiniNode[] = []) {
+  constructor(
+    tag: string,
+    attrs: Array<[string, string]> = [],
+    children: MiniNode[] = [],
+    namespaceURI?: string,
+  ) {
     super(1);
     this.localName = tag;
     this.tagName = tag;
     this.attributes = attrs.map(([k, v]) => new MiniAttr(k, v));
     this.childNodes = children;
+    this.namespaceURI = namespaceURI;
   }
 
   removeAttribute(name: string): void {
@@ -71,7 +78,15 @@ class MiniElement extends MiniNode {
       .map((a) => ` ${a.name}="${a.value.replace(/"/g, '&quot;')}"`)
       .join('');
     const inner = this.childNodes
-      .map((c) => (c instanceof MiniElement ? c.outerHTML : c.nodeType === 3 ? c.textContent : ''))
+      .map((c) =>
+        c instanceof MiniElement
+          ? c.outerHTML
+          : c.nodeType === 3
+            ? c.textContent
+            : c.nodeType === 4
+              ? `<![CDATA[${c.textContent}]]>`
+              : '',
+      )
       .join('');
     return `<${this.tagName}${attrsStr}>${inner}</${this.tagName}>`;
   }
@@ -373,6 +388,134 @@ describe('sanitizeSvgMarkup strict DOM allowlist', () => {
     } finally {
       globalThis.DOMParser = prevDomParser;
     }
+  });
+
+  it('strips CDATASection, Comment, ProcessingInstruction, and nested elements inside title and desc', () => {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    // Exact mXSS payloads: <svg xmlns="..."><title><g><![CDATA[><img data-osmat-mxss="title">]]></g></title></svg>
+    const titleOnlyPayload = new MiniElement(
+      'svg',
+      [['xmlns', SVG_NS]],
+      [
+        new MiniElement(
+          'title',
+          [],
+          [new MiniElement('g', [], [new MiniNode(4, '><img data-osmat-mxss="title">')], SVG_NS)],
+          SVG_NS,
+        ),
+      ],
+      SVG_NS,
+    );
+    expect(
+      sanitizeSvgMarkup(
+        '<svg xmlns="http://www.w3.org/2000/svg"><title><g><![CDATA[><img data-osmat-mxss="title">]]></g></title></svg>',
+        makeParserCtor(titleOnlyPayload),
+      ),
+    ).toBeNull();
+
+    // Equivalent <desc> payload: <svg xmlns="..."><desc><g><![CDATA[><img data-osmat-mxss="desc">]]></g></desc></svg>
+    const descOnlyPayload = new MiniElement(
+      'svg',
+      [['xmlns', SVG_NS]],
+      [
+        new MiniElement(
+          'desc',
+          [],
+          [new MiniElement('g', [], [new MiniNode(4, '><img data-osmat-mxss="desc">')], SVG_NS)],
+          SVG_NS,
+        ),
+      ],
+      SVG_NS,
+    );
+    expect(
+      sanitizeSvgMarkup(
+        '<svg xmlns="http://www.w3.org/2000/svg"><desc><g><![CDATA[><img data-osmat-mxss="desc">]]></g></desc></svg>',
+        makeParserCtor(descOnlyPayload),
+      ),
+    ).toBeNull();
+
+    // Mixed valid SVG containing CDATA, comments, PIs, nested elements inside title/desc, and plain-text title/desc
+    const mixedSvg = new MiniElement(
+      'svg',
+      [['xmlns', SVG_NS], ['viewBox', '0 0 100 100']],
+      [
+        new MiniElement(
+          'title',
+          [],
+          [
+            new MiniNode(3, 'System Architecture'),
+            new MiniElement('g', [], [new MiniNode(4, '><img data-osmat-mxss="title">')], SVG_NS),
+            new MiniNode(4, '><img data-osmat-mxss="title-direct">'),
+          ],
+          SVG_NS,
+        ),
+        new MiniElement(
+          'desc',
+          [],
+          [
+            new MiniNode(3, 'Diagram description'),
+            new MiniElement('g', [], [new MiniNode(4, '><img data-osmat-mxss="desc">')], SVG_NS),
+          ],
+          SVG_NS,
+        ),
+        new MiniElement(
+          'g',
+          [],
+          [
+            new MiniNode(4, '><img data-osmat-mxss="g-cdata">'),
+            new MiniNode(8, 'xml comment'),
+            new MiniNode(7, 'xml-stylesheet'),
+            new MiniElement('rect', [['width', '60'], ['height', '30'], ['fill', '#b8591e']], [], SVG_NS),
+          ],
+          SVG_NS,
+        ),
+      ],
+      SVG_NS,
+    );
+    const out = sanitizeSvgMarkup('<svg/>', makeParserCtor(mixedSvg));
+    expect(out).not.toBeNull();
+    expect(out).not.toMatch(/<!\[cdata\[/i);
+    expect(out).not.toContain('<img');
+    expect(out).not.toContain('data-osmat-mxss');
+    expect(out).not.toContain('<title><g');
+    expect(out).not.toContain('<desc><g');
+    expect(out).toContain('<title>System Architecture</title>');
+    expect(out).toContain('<desc>Diagram description</desc>');
+    expect(out).toContain('<rect width="60" height="30" fill="#b8591e"></rect>');
+  });
+
+  it('rejects elements in non-SVG namespaces and rejects serialized output containing CDATA markers', () => {
+    const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    // Non-SVG root namespace is rejected
+    const htmlNamespaceRoot = new MiniElement(
+      'svg',
+      [],
+      [new MiniElement('rect', [['width', '10'], ['height', '10']], [], SVG_NS)],
+      XHTML_NS,
+    );
+    expect(sanitizeSvgMarkup('<svg/>', makeParserCtor(htmlNamespaceRoot))).toBeNull();
+
+    // Non-SVG child element with an otherwise allowed localName is stripped while SVG sibling stays
+    const mixedNsSvg = new MiniElement(
+      'svg',
+      [['xmlns', SVG_NS]],
+      [
+        new MiniElement('title', [], [new MiniNode(3, 'HTML title')], XHTML_NS),
+        new MiniElement('circle', [['cx', '10'], ['cy', '10'], ['r', '5']], [], SVG_NS),
+      ],
+      SVG_NS,
+    );
+    const out = sanitizeSvgMarkup('<svg/>', makeParserCtor(mixedNsSvg));
+    expect(out).not.toBeNull();
+    expect(out).not.toContain('HTML title');
+    expect(out).toContain('<circle cx="10" cy="10" r="5"></circle>');
+
+    // Defense-in-depth: reject serialized output if a CDATA marker survives serialization
+    const leakedCdataSvg = new MiniElement('svg', [], [new MiniNode(3, '<![cdata[injected]]>')]);
+    expect(sanitizeSvgMarkup('<svg/>', makeParserCtor(leakedCdataSvg))).toBeNull();
   });
 });
 
