@@ -391,11 +391,20 @@ export async function executeInteractiveTerminal(
       if (settled || killed) return;
       if (isTimeout) timedOut = true;
       killed = true;
-      void killProcessTreeSafe(child.pid ?? null, child).then(() => {
+      const exitCode = isTimeout ? 124 : 130;
+      const reason = isTimeout ? `Command timed out after ${timeoutMs}ms` : 'Command aborted';
+      const finishTeardown = (extraStderr: string): void => {
         child.stdout?.destroy();
         child.stderr?.destroy();
-        finalize(isTimeout ? 124 : 130, isTimeout ? `Command timed out after ${timeoutMs}ms` : 'Command aborted');
-      }, (err: Error) => finalize(1, err.message));
+        finalize(exitCode, extraStderr);
+      };
+      void killProcessTreeSafe(child.pid ?? null, child).then(
+        () => finishTeardown(reason),
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          finishTeardown(msg ? `${reason}: ${msg}` : reason);
+        },
+      );
     };
 
     const onAbort = () => killTree(false);

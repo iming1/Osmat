@@ -25,7 +25,7 @@ import {
   resolveJailedWorkspacePath,
 } from './workspace-jail.js';
 import { decodeUtf8Tail, Utf8TailRing } from './utf8-output.js';
-import { isSupportedDocumentExt, readWorkspaceDocumentFromBuffer } from './workspace-document-reader.js';
+import { tryReadWorkspaceDocument } from './workspace-document-reader.js';
 
 const MAX_READ_LINES = 2_000;
 const MAX_SLICE_BYTES = 50 * 1024;
@@ -340,13 +340,8 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
         return failRead(resolved.relPath, `File "${resolved.relPath}" (${Math.round(st.size / (1024 * 1024))} MiB) exceeds 16 MiB text read limit.`);
       }
       const rawBuf = await readFile(resolved.absPath);
-      if (isSupportedDocumentExt(resolved.relPath)) {
-        const docRes = readWorkspaceDocumentFromBuffer({
-          rawBuf, relPath: resolved.relPath, offsetLine: params.offsetLine, limitLines: params.limitLines,
-        });
-        if (docRes.ok) this.setReadToken(resolved.relPath, docRes.readToken);
-        return docRes;
-      }
+      const docRes = tryReadWorkspaceDocument(rawBuf, resolved.relPath, params, (p, t) => this.setReadToken(p, t));
+      if (docRes) return docRes;
       if (isBinaryBuffer(rawBuf)) {
         return failRead(resolved.relPath, `File "${resolved.relPath}" appears to be binary (contains NUL bytes) and cannot be read as UTF-8 text.`);
       }
@@ -723,6 +718,7 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
       const stderrDecoder = params.onOutputDelta ? new StringDecoder('utf8') : null;
       let timedOut = false;
       let treeKilled = false;
+      let terminating = false;
       let settled = false;
 
       child.stdout?.on('data', (c: Buffer) => {
@@ -767,24 +763,31 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
       };
 
       const terminateTree = (isTimeout: boolean) => {
-        if (settled || treeKilled) return;
+        if (settled || terminating) return;
         if (isTimeout) timedOut = true;
-        treeKilled = true;
-        void killProcessTreeSafe(child.pid ?? null, child).then(() => {
+        terminating = true;
+        const exitCode = isTimeout ? 124 : 130;
+        const reason = isTimeout ? `Shell command timed out after ${timeoutMs}ms` : 'Aborted';
+        const complete = (killedTree: boolean, message: string) => {
+          treeKilled = killedTree;
           child.stdout?.destroy();
           child.stderr?.destroy();
-          finish(isTimeout ? 124 : 130, isTimeout ? `Shell command timed out after ${timeoutMs}ms` : 'Aborted');
-        }, (err: Error) => {
-          treeKilled = false;
-          finish(1, err.message);
-        });
+          finish(exitCode, message);
+        };
+        void killProcessTreeSafe(child.pid ?? null, child).then(
+          () => complete(true, reason),
+          (err: unknown) => {
+            const msg = errMsg(err);
+            complete(false, msg ? `${reason}: ${msg}` : reason);
+          },
+        );
       };
 
       const onAbort = () => terminateTree(false);
       const timer = setTimeout(() => terminateTree(true), timeoutMs);
       timer.unref();
       child.once('error', (e) => finish(1, e.message));
-      child.once('close', (code) => { if (!treeKilled) finish(code ?? 1); });
+      child.once('close', (code) => { if (!terminating) finish(code ?? 1); });
       if (params.signal?.aborted) { terminateTree(false); return; }
       params.signal?.addEventListener('abort', onAbort, { once: true });
     });

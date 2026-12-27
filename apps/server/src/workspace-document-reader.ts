@@ -14,6 +14,23 @@ export { isSupportedDocumentExt };
 const MAX_DOC_READ_LINES = 2_000;
 const MAX_DOC_SLICE_BYTES = 50 * 1024;
 
+export function tryReadWorkspaceDocument(
+  rawBuf: Buffer,
+  relPath: string,
+  params: { offsetLine?: number; limitLines?: number },
+  onReadToken: (relPath: string, token: string) => void,
+): WorkspaceReadResult | null {
+  if (!isSupportedDocumentExt(relPath)) return null;
+  const docRes = readWorkspaceDocumentFromBuffer({
+    rawBuf,
+    relPath,
+    offsetLine: params.offsetLine,
+    limitLines: params.limitLines,
+  });
+  if (docRes.ok) onReadToken(relPath, docRes.readToken);
+  return docRes;
+}
+
 export function readWorkspaceDocumentFromBuffer(params: {
   rawBuf: Buffer;
   relPath: string;
