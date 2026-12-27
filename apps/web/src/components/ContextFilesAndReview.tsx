@@ -83,7 +83,6 @@ function areContextReviewPanelPropsEqual(
       prev.store.selectedWorkspacePath !== next.store.selectedWorkspacePath ||
       prev.store.activeSession !== next.store.activeSession ||
       prev.store.checkpoints !== next.store.checkpoints ||
-      prev.store.hostCapabilities.workspaceRoot !== next.store.hostCapabilities.workspaceRoot ||
       prev.store.rollbackCheckpoint !== next.store.rollbackCheckpoint)
   ) {
     return false;
@@ -123,6 +122,8 @@ function ContextReviewPanelImpl({
 }: ContextReviewPanelProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
   const [sourceTab, setSourceTab] = useState<'session' | 'git'>('session');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [gitLoading, setGitLoading] = useState<boolean>(false);
@@ -146,14 +147,12 @@ function ContextReviewPanelImpl({
         activeRunner,
         selectedWorkspacePath: store.selectedWorkspacePath,
         activeSessionWorkspacePath: store.activeSession?.workspacePath,
-        workspaceRoot: store.hostCapabilities.workspaceRoot,
       }),
     [
       activeRemote,
       activeRunner,
       store.activeSession?.workspacePath,
       store.connectionMode,
-      store.hostCapabilities.workspaceRoot,
       store.selectedWorkspacePath,
     ],
   );
@@ -179,10 +178,9 @@ function ContextReviewPanelImpl({
     setGitLoading(true);
     setGitError(null);
     try {
-      const outcome = await fetchWorkspaceGitDiff(targetWorkspacePath, controller.signal, isEn);
+      const outcome = await fetchWorkspaceGitDiff(targetWorkspacePath, controller.signal, isEnRef.current);
       if (controller.signal.aborted || seq !== gitReqSeqRef.current || (!outcome.ok && outcome.aborted)) return;
       if (!outcome.ok) {
-        setGitDiff(null);
         setGitError(outcome.error);
         return;
       }
@@ -193,7 +191,7 @@ function ContextReviewPanelImpl({
         setGitLoading(false);
       }
     }
-  }, [isEn, store.connectionMode, targetWorkspacePath]);
+  }, [store.connectionMode, targetWorkspacePath]);
 
   useEffect(() => {
     gitAbortRef.current?.abort();
@@ -318,7 +316,7 @@ function ContextReviewPanelImpl({
       </div>
 
       {effectiveSourceTab === 'git' ? (
-        gitError ? (
+        gitError && !gitDiff ? (
           <div className="ctx-empty-box" role="alert">
             <strong>{isEn ? 'Failed to load Git diff' : '无法读取 Git 变更'}</strong>
             <p>{gitError}</p>
@@ -334,93 +332,110 @@ function ContextReviewPanelImpl({
             </div>
           </div>
         ) : !gitDiff ? (
-          <div className="ctx-muted-meta" style={{ padding: '12px 4px' }}>
+          <div className="ctx-muted-meta" role="status" aria-busy="true" style={{ padding: '12px 4px' }}>
             {isEn ? 'Reading workspace Git diff…' : '正在读取工作区 Git 变更…'}
           </div>
-        ) : !gitDiff.isGitRepo ? (
-          <div className="ctx-empty-box">
-            <strong>{isEn ? 'Not a Git workspace' : '当前目录未启用 Git 仓库'}</strong>
-            <p>{isEn ? 'Switch to a Git repository workspace to inspect working-tree diffs.' : '切换到 Git 项目目录后，可在此实时查看工作区与暂存区的全部代码差异。'}</p>
-          </div>
-        ) : gitFiles.length === 0 ? (
-          <div className="ctx-empty-box">
-            <strong>{isEn ? 'Working tree is clean' : '工作区暂无未提交变更'}</strong>
-            <p>
-              {gitDiff.branch
-                ? (isEn ? `Branch ${gitDiff.branch} has no uncommitted changes.` : `当前分支 ${gitDiff.branch} 干净，没有未提交修改。`)
-                : (isEn ? 'No uncommitted changes found.' : '未检测到未提交的文件修改。')}
-            </p>
-          </div>
         ) : (
-          <>
-            <div className="ctx-review-summary-bar">
-              <span className="ctx-review-summary-left">
-                {gitDiff.branch ? <code className="mono">{gitDiff.branch}</code> : null}
-                <span>{isEn ? `${gitFiles.length} files` : `${gitFiles.length} 个文件`}</span>
-              </span>
-              <span className="ah-diff-stat-pair tabular">
-                {(gitDiff.totalAdded ?? 0) > 0 ? <span className="ah-diff-add">+{gitDiff.totalAdded}</span> : null}
-                {(gitDiff.totalRemoved ?? 0) > 0 ? <span className="ah-diff-del">-{gitDiff.totalRemoved}</span> : null}
-              </span>
-            </div>
-            {(gitDiff.truncatedFiles ?? 0) > 0 ? (
-              <div className="ctx-review-truncation-notice">
-                {isEn
-                  ? `${gitDiff.truncatedFiles} more files not shown (60-file display limit)`
-                  : `另有 ${gitDiff.truncatedFiles} 个文件未显示（最多展示 60 个）`}
+          <div className="ctx-panel-stack" aria-busy={gitLoading}>
+            {gitError ? (
+              <div role="alert" className="composer-ws-browse-error">
+                <span className="composer-ws-browse-error-text">{gitError}</span>
+                <button
+                  type="button"
+                  className="remote-card-mini-copy"
+                  disabled={gitLoading}
+                  onClick={() => void loadGitDiff()}
+                >
+                  <span>{isEn ? 'Retry' : '重试'}</span>
+                </button>
               </div>
             ) : null}
-            {gitFiles.map((file) => {
-              const id = `git:${file.filePath}`;
-              const open = expandedId === id;
-              const parsed = open ? (parseAllUnifiedDiffs(file.patch, file.filePath)[0] ?? null) : null;
-              return (
-                <div key={id} className="ctx-card">
-                  <div className="ctx-card-row">
-                    <button
-                      type="button"
-                      className="ctx-file-trigger"
-                      aria-expanded={open}
-                      onClick={() => setExpandedId(open ? null : id)}
-                    >
-                      <span className={`ctx-diff-status-badge is-${file.status}`}>
-                        {statusBadgeLabel(file.status, isEn)}
-                      </span>
-                      <span className="ctx-review-file-meta">
-                        <span className="ctx-review-file-main">
-                          <span className="ctx-file-name mono" title={file.filePath}>{file.filePath}</span>
-                          {file.truncated ? (
-                            <span className="ctx-review-truncated-tag">
-                              {isEn ? 'Truncated' : '已截断'}
-                            </span>
-                          ) : null}
-                        </span>
-                        {file.oldPath ? (
-                          <span className="ctx-review-old-path mono" title={file.oldPath}>
-                            {isEn ? `from ${file.oldPath}` : `原路径 ${file.oldPath}`}
-                          </span>
-                        ) : null}
-                      </span>
-                    </button>
-                    <span className="remote-diff-badge tabular">
-                      {file.added > 0 ? <span className="diff-add">+{file.added}</span> : null}
-                      {file.removed > 0 ? <span className="diff-del">-{file.removed}</span> : null}
-                    </span>
-                  </div>
-                  {open && parsed ? (
-                    <UnifiedDiffViewer
-                      lines={parsed.lines}
-                      patch={file.patch}
-                      maxInitialLines={140}
-                      isEn={isEn}
-                      showCopy
-                      compact
-                    />
-                  ) : null}
+            {!gitDiff.isGitRepo ? (
+              <div className="ctx-empty-box">
+                <strong>{isEn ? 'Not a Git workspace' : '当前目录未启用 Git 仓库'}</strong>
+                <p>{isEn ? 'Switch to a Git repository workspace to inspect working-tree diffs.' : '切换到 Git 项目目录后，可在此实时查看工作区与暂存区的全部代码差异。'}</p>
+              </div>
+            ) : gitFiles.length === 0 ? (
+              <div className="ctx-empty-box">
+                <strong>{isEn ? 'Working tree is clean' : '工作区暂无未提交变更'}</strong>
+                <p>
+                  {gitDiff.branch
+                    ? (isEn ? `Branch ${gitDiff.branch} has no uncommitted changes.` : `当前分支 ${gitDiff.branch} 干净，没有未提交修改。`)
+                    : (isEn ? 'No uncommitted changes found.' : '未检测到未提交的文件修改。')}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="ctx-review-summary-bar">
+                  <span className="ctx-review-summary-left">
+                    {gitDiff.branch ? <code className="mono">{gitDiff.branch}</code> : null}
+                    <span>{isEn ? `${gitFiles.length} files` : `${gitFiles.length} 个文件`}</span>
+                  </span>
+                  <span className="ah-diff-stat-pair tabular">
+                    {(gitDiff.totalAdded ?? 0) > 0 ? <span className="ah-diff-add">+{gitDiff.totalAdded}</span> : null}
+                    {(gitDiff.totalRemoved ?? 0) > 0 ? <span className="ah-diff-del">-{gitDiff.totalRemoved}</span> : null}
+                  </span>
                 </div>
-              );
-            })}
-          </>
+                {(gitDiff.truncatedFiles ?? 0) > 0 ? (
+                  <div className="ctx-review-truncation-notice">
+                    {isEn
+                      ? `${gitDiff.truncatedFiles} more files not shown (60-file display limit)`
+                      : `另有 ${gitDiff.truncatedFiles} 个文件未显示（最多展示 60 个）`}
+                  </div>
+                ) : null}
+                {gitFiles.map((file) => {
+                  const id = `git:${file.filePath}`;
+                  const open = expandedId === id;
+                  const parsed = open ? (parseAllUnifiedDiffs(file.patch, file.filePath)[0] ?? null) : null;
+                  return (
+                    <div key={id} className="ctx-card">
+                      <div className="ctx-card-row">
+                        <button
+                          type="button"
+                          className="ctx-file-trigger"
+                          aria-expanded={open}
+                          onClick={() => setExpandedId(open ? null : id)}
+                        >
+                          <span className={`ctx-diff-status-badge is-${file.status}`}>
+                            {statusBadgeLabel(file.status, isEn)}
+                          </span>
+                          <span className="ctx-review-file-meta">
+                            <span className="ctx-review-file-main">
+                              <span className="ctx-file-name mono" title={file.filePath}>{file.filePath}</span>
+                              {file.truncated ? (
+                                <span className="ctx-review-truncated-tag">
+                                  {isEn ? 'Truncated' : '已截断'}
+                                </span>
+                              ) : null}
+                            </span>
+                            {file.oldPath ? (
+                              <span className="ctx-review-old-path mono" title={file.oldPath}>
+                                {isEn ? `from ${file.oldPath}` : `原路径 ${file.oldPath}`}
+                              </span>
+                            ) : null}
+                          </span>
+                        </button>
+                        <span className="remote-diff-badge tabular">
+                          {file.added > 0 ? <span className="diff-add">+{file.added}</span> : null}
+                          {file.removed > 0 ? <span className="diff-del">-{file.removed}</span> : null}
+                        </span>
+                      </div>
+                      {open && parsed ? (
+                        <UnifiedDiffViewer
+                          lines={parsed.lines}
+                          patch={file.patch}
+                          maxInitialLines={140}
+                          isEn={isEn}
+                          showCopy
+                          compact
+                        />
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
         )
       ) : activeRemote ? (
         remoteSessionDiffs.length === 0 ? (

@@ -81,6 +81,11 @@ impl WindowRevealMachine {
         self.next_generation
     }
 
+    pub fn can_eval_live_toast(&self) -> bool {
+        matches!(self.state, WindowRevealState::Revealed { .. })
+            && self.pending_release_generation.is_none()
+    }
+
     pub fn begin_window_create(&mut self, activate_focus: bool) -> u64 {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         let generation = self.next_generation;
@@ -93,6 +98,7 @@ impl WindowRevealMachine {
     }
 
     pub fn on_open_or_focus_existing(&mut self, activate_focus: bool) -> ExistingWindowAction {
+        self.pending_release_generation = None;
         match self.state {
             WindowRevealState::Cloaked {
                 generation,
@@ -161,7 +167,9 @@ impl WindowRevealMachine {
 
     pub fn begin_release_window(&mut self, expected_generation: Option<u64>) -> Option<u64> {
         if let Some(expected) = expected_generation {
-            if self.active_generation() != Some(expected) {
+            if self.active_generation() != Some(expected)
+                || self.pending_release_generation != Some(expected)
+            {
                 return None;
             }
         }
@@ -244,6 +252,13 @@ pub fn current_window_generation() -> u64 {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .current_generation()
+}
+
+pub fn can_eval_live_toast() -> bool {
+    main_window_reveal_machine()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .can_eval_live_toast()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

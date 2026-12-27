@@ -154,7 +154,7 @@ export function clearQuestionDraftsForTurn(
   for (const key of keys) {
     const parsed = parseAttemptKey(key);
     if (!parsed) continue;
-    if (parsed.runnerId !== runnerId || parsed.hubSessionId !== hubSessionId) continue;
+    if ((runnerId && parsed.runnerId !== runnerId) || parsed.hubSessionId !== hubSessionId) continue;
     if (turnId && parsed.turnId && parsed.turnId !== turnId) continue;
     if (hostGeneration && parsed.hostGeneration && parsed.hostGeneration !== hostGeneration) continue;
     if (drafts.delete(key)) changed = true;
@@ -218,13 +218,11 @@ export function getOrCreateQuestionCmdId(
 ): string {
   const answerDigest = JSON.stringify(answer);
   const existing = cmdMeta.get(attemptKey);
-  if (existing) {
-    if (!existing.terminalFailure || existing.answerDigest === answerDigest) {
-      if (existing.terminalFailure) {
-        cmdMeta.set(attemptKey, { ...existing, terminalFailure: false });
-      }
-      return existing.clientCmdId;
+  if (existing && existing.answerDigest === answerDigest) {
+    if (existing.terminalFailure) {
+      cmdMeta.set(attemptKey, { ...existing, terminalFailure: false });
     }
+    return existing.clientCmdId;
   }
   const clientCmdId = createId();
   cmdMeta.set(attemptKey, { clientCmdId, answerDigest, terminalFailure: false });

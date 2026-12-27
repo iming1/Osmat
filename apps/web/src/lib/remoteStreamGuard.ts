@@ -9,6 +9,7 @@
 import { parseRetryAfterMs } from '@osmat/plugins';
 import { parseDirectSseBatch as parseCoreSseBatch, type DirectSseBatchResult, type StreamFrame } from '@xiaoran7/agenthub-remote-core/transport';
 import { dispatchPlatformAuthExpired, isPlatformGatewayBuild } from './platformGateway';
+import { fetchWithLoopbackTokenRetry } from '../state/productSseReplayRecovery';
 
 const STREAM_CONNECT_TIMEOUT_MS = 25_000;
 const AUTH_RETRY_WAIT_MS = 45_000;
@@ -16,12 +17,41 @@ export const HUB_TOKEN_READY_EVENT = 'osmat:hub-token-ready';
 
 type AuthWaitOutcome = 'abort' | 'token-ready' | 'timeout';
 
-function endsUnknownSession(frame: StreamFrame, runnerId: string): boolean {
-  if (/"hub_session_id"\s*:\s*"[^"]/.test(frame.data)) return false;
+function hasNonEmptySessionId(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function endsUnknownSession(frame: StreamFrame, runnerId: string): boolean {
+  if (
+    !frame.data.includes('\\') &&
+    !frame.data.includes('"turn/completed"') &&
+    !frame.data.includes('"receipt"')
+  ) {
+    return false;
+  }
   try {
-    const { runner_id, payload } = JSON.parse(frame.data);
-    return runner_id === runnerId &&
-      (payload?.type === 'receipt' || (payload?.type === 'event' && payload.event?.kind === 'turn/completed'));
+    const parsed = JSON.parse(frame.data) as {
+      runner_id?: unknown;
+      payload?: {
+        type?: unknown;
+        hub_session_id?: unknown;
+        event?: { kind?: unknown; hub_session_id?: unknown; binding?: { hub_session_id?: unknown } };
+        receipt?: { hub_session_id?: unknown; result?: { binding?: { hub_session_id?: unknown } } };
+      };
+    } | null;
+    if (!parsed || typeof parsed !== 'object' || parsed.runner_id !== runnerId) return false;
+    const payload = parsed.payload;
+    if (!payload || typeof payload !== 'object') return false;
+    const isReceiptOrTurnEnd =
+      payload.type === 'receipt' || (payload.type === 'event' && payload.event?.kind === 'turn/completed');
+    if (!isReceiptOrTurnEnd) return false;
+    return ![
+      payload.hub_session_id,
+      payload.event?.hub_session_id,
+      payload.event?.binding?.hub_session_id,
+      payload.receipt?.hub_session_id,
+      payload.receipt?.result?.binding?.hub_session_id,
+    ].some(hasNonEmptySessionId);
   } catch {
     return false;
   }
@@ -279,10 +309,16 @@ export function createGuardedStreamFetch(
       connectCtrl.abort(new DOMException('Stream connect timed out', 'TimeoutError'));
     }, STREAM_CONNECT_TIMEOUT_MS);
     const mergedSignal = init?.signal ? AbortSignal.any([init.signal, connectCtrl.signal]) : connectCtrl.signal;
+    const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const reqInit: RequestInit = { ...init, credentials: init?.credentials ?? 'same-origin', signal: mergedSignal };
+    let effectiveSig = sig;
     try {
-      const res = await baseFetch(input, { ...init, credentials: init?.credentials ?? 'same-origin', signal: mergedSignal });
+      const res = await fetchWithLoopbackTokenRetry(requestUrl, reqInit, (_targetUrl, attemptInit) => {
+        effectiveSig = authHeaderSignature(attemptInit.headers);
+        return baseFetch(input, attemptInit);
+      });
       if (res.status === 401 || res.status === 403) {
-        blockedAuthSig = sig;
+        blockedAuthSig = effectiveSig;
         blockedAuthUntilMs = Date.now() + AUTH_RETRY_WAIT_MS;
         rateLimitUntilMs = 0;
         rateLimitAuthSig = null;
@@ -293,7 +329,7 @@ export function createGuardedStreamFetch(
         const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
         if (retryAfterMs !== null && retryAfterMs > 0) {
           rateLimitUntilMs = Date.now() + retryAfterMs;
-          rateLimitAuthSig = sig;
+          rateLimitAuthSig = effectiveSig;
         } else {
           rateLimitUntilMs = 0;
           rateLimitAuthSig = null;

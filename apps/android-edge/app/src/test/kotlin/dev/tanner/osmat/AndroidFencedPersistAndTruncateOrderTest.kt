@@ -7,6 +7,8 @@ import dev.tanner.osmat.keepalive.OnDeviceAgentRunner
 import dev.tanner.osmat.keepalive.PhoneDirectWireClient
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.security.SecureConfigStore
+import dev.tanner.osmat.security.SessionDiskStore
+import dev.tanner.osmat.security.SessionStoreSupport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -507,6 +509,257 @@ class AndroidFencedPersistAndTruncateOrderTest {
             assertEquals(listOf("u1", "a1"), store.getSession("s-trunc-order")!!.messages.map { it.entryId })
         } finally {
             registry.close()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preRunTruncateNotFoundFailsFastWithoutModelCallOrDiskMutation() = runBlocking {
+        val tempRoot = Files.createTempDirectory("osmat-trunc-notfound-").toFile()
+        val storageDir = File(tempRoot, "store")
+        val key = SecureConfigStore.generateJvmTestKey()
+        val store = SecureConfigStore(key, storageDir = storageDir)
+        store.saveGatewayConfig(apiBaseUrl = "http://127.0.0.1:9", defaultModel = "test/m1")
+        store.appendStructuredMessages(
+            sessionId = "s-trunc-notfound",
+            modelId = "test/m1",
+            newMessages = listOf(
+                SecureConfigStore.StoredSessionMessage("user", "u1", 1_000L, entryId = "u1"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a1", 1_001L, entryId = "a1"),
+                SecureConfigStore.StoredSessionMessage("user", "u2", 1_002L, entryId = "u2"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a2", 1_003L, entryId = "a2"),
+            ),
+            titleHint = "Truncate NotFound Session",
+        )
+        val turnCalls = AtomicInteger(0)
+        val wire = object : PhoneDirectWireClient() {
+            override fun streamAgentTurn(
+                request: AgentWireRequest,
+                onThinkingDelta: (String) -> Unit,
+                onTextDelta: (String) -> Unit,
+            ): AgentWireOutcome {
+                turnCalls.incrementAndGet()
+                return AgentWireOutcome(ok = true, statusCode = 200, protocol = request.protocol, text = "should-not-run")
+            }
+        }
+        val runner = OnDeviceAgentRunner(null, wire, store, EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")), null, null)
+        val events = Collections.synchronizedList(ArrayList<Pair<String, String>>())
+        try {
+            val summary = runner.runStreaming(
+                OnDeviceAgentRunner.AgentRunParams(
+                    runId = "run-trunc-notfound",
+                    sessionId = "s-trunc-notfound",
+                    prompt = "retry missing entry",
+                    truncateBeforeEntryId = "missing-entry",
+                    enableApprovals = false,
+                ),
+            ) { event, data -> events.add(event to data) }
+
+            assertFalse("Summary must report ok=false when truncate target is not found", summary.ok)
+            assertEquals(0, summary.turns)
+            assertFalse(summary.errorMessage.isNullOrBlank())
+            assertEquals("Model wire client must not be invoked on truncate NotFound", 0, turnCalls.get())
+            assertFalse("run_done must not be emitted on truncate NotFound", events.any { it.first == "run_done" })
+
+            val errEvent = events.lastOrNull { it.first == "run_error" }
+            assertNotNull("Expected run_error event on truncate NotFound", errEvent)
+            val errObj = json.parseToJsonElement(errEvent!!.second).jsonObject
+            assertEquals(false, errObj["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("SESSION_TRUNCATE_FAILED", errObj["code"]?.jsonPrimitive?.content)
+
+            assertEquals(listOf("u1", "a1", "u2", "a2"), store.getSession("s-trunc-notfound")!!.messages.map { it.entryId })
+            val reloaded = SecureConfigStore(key, storageDir = storageDir).getSession("s-trunc-notfound")
+            assertNotNull(reloaded)
+            assertEquals(listOf("u1", "a1", "u2", "a2"), reloaded!!.messages.map { it.entryId })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preRunTruncateIoExceptionFailsFastWithoutModelCallOrDiskMutation() = runBlocking {
+        val tempRoot = Files.createTempDirectory("osmat-trunc-io-").toFile()
+        val storageDir = File(tempRoot, "store")
+        val key = SecureConfigStore.generateJvmTestKey()
+        val store = SecureConfigStore(key, storageDir = storageDir)
+        store.saveGatewayConfig(apiBaseUrl = "http://127.0.0.1:9", defaultModel = "test/m1")
+        store.appendStructuredMessages(
+            sessionId = "s-trunc-io",
+            modelId = "test/m1",
+            newMessages = listOf(
+                SecureConfigStore.StoredSessionMessage("user", "u1", 1_000L, entryId = "u1"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a1", 1_001L, entryId = "a1"),
+                SecureConfigStore.StoredSessionMessage("user", "u2", 1_002L, entryId = "u2"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a2", 1_003L, entryId = "a2"),
+            ),
+            titleHint = "Truncate IO Failure Session",
+        )
+        // Block atomic write for s-trunc-io so truncateSessionWithEpoch throws IOException.
+        val sessionsDir = File(storageDir, SessionDiskStore.SESSIONS_DIR_NAME)
+        val tmpBlocker = File(sessionsDir, "${SessionDiskStore.sessionFileName("s-trunc-io")}.tmp").apply { mkdirs() }
+        val turnCalls = AtomicInteger(0)
+        val wire = object : PhoneDirectWireClient() {
+            override fun streamAgentTurn(
+                request: AgentWireRequest,
+                onThinkingDelta: (String) -> Unit,
+                onTextDelta: (String) -> Unit,
+            ): AgentWireOutcome {
+                turnCalls.incrementAndGet()
+                return AgentWireOutcome(ok = true, statusCode = 200, protocol = request.protocol, text = "should-not-run")
+            }
+        }
+        val runner = OnDeviceAgentRunner(null, wire, store, EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")), null, null)
+        val events = Collections.synchronizedList(ArrayList<Pair<String, String>>())
+        try {
+            val summary = runner.runStreaming(
+                OnDeviceAgentRunner.AgentRunParams(
+                    runId = "run-trunc-io",
+                    sessionId = "s-trunc-io",
+                    prompt = "retry with io failure",
+                    truncateBeforeEntryId = "u2",
+                    enableApprovals = false,
+                ),
+            ) { event, data -> events.add(event to data) }
+
+            assertFalse("Summary must report ok=false when truncate throws IOException", summary.ok)
+            assertEquals(0, summary.turns)
+            assertFalse(summary.errorMessage.isNullOrBlank())
+            assertEquals("Model wire client must not be invoked on truncate IOException", 0, turnCalls.get())
+            assertFalse("run_done must not be emitted on truncate IOException", events.any { it.first == "run_done" })
+
+            val errEvent = events.lastOrNull { it.first == "run_error" }
+            assertNotNull("Expected run_error event on truncate IOException", errEvent)
+            val errObj = json.parseToJsonElement(errEvent!!.second).jsonObject
+            assertEquals(false, errObj["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("SESSION_PERSIST_FAILED", errObj["code"]?.jsonPrimitive?.content)
+
+            assertEquals(listOf("u1", "a1", "u2", "a2"), store.getSession("s-trunc-io")!!.messages.map { it.entryId })
+            tmpBlocker.delete()
+            val reloaded = SecureConfigStore(key, storageDir = storageDir).getSession("s-trunc-io")
+            assertNotNull(reloaded)
+            assertEquals(listOf("u1", "a1", "u2", "a2"), reloaded!!.messages.map { it.entryId })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preRunTruncateCapacityExceededFailsFastWithoutModelCallOrDiskMutation() = runBlocking {
+        val tempRoot = Files.createTempDirectory("osmat-trunc-cap-").toFile()
+        try {
+            val storageDir = File(tempRoot, "store")
+            val key = SecureConfigStore.generateJvmTestKey()
+            val blockDelete = AtomicBoolean(false)
+            val store = SecureConfigStore(
+                secretKey = key,
+                backingMap = LinkedHashMap(),
+                storageDir = storageDir,
+                sessionDiskStoreFactory = { dir, j ->
+                    SessionDiskStore(
+                        dir,
+                        j,
+                        deleteFile = { file -> if (blockDelete.get()) false else Files.deleteIfExists(file.toPath()) },
+                    )
+                },
+            )
+            store.saveGatewayConfig(apiBaseUrl = "http://127.0.0.1:9", defaultModel = "test/m1")
+            val targetMessages = listOf(
+                SecureConfigStore.StoredSessionMessage("user", "u1", 1_000L, entryId = "u1"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a1", 1_001L, entryId = "a1"),
+                SecureConfigStore.StoredSessionMessage("user", "u2", 1_002L, entryId = "u2"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a2", 1_003L, entryId = "a2"),
+            )
+            store.upsertSession(
+                SecureConfigStore.StoredSessionRecord(
+                    id = "s-trunc-cap",
+                    title = "Unpinned Cap Session",
+                    modelId = "test/m1",
+                    createdAt = 1_000L,
+                    updatedAt = 1_003L,
+                    messages = targetMessages,
+                    pinned = false,
+                    archived = false,
+                ),
+            )
+            for (i in 1 until SessionStoreSupport.MAX_SESSIONS) {
+                store.upsertSession(
+                    SecureConfigStore.StoredSessionRecord(
+                        id = "pin-$i",
+                        title = "Pinned $i",
+                        modelId = "test/m1",
+                        createdAt = 2_000L + i,
+                        updatedAt = 2_000L + i,
+                        messages = emptyList(),
+                        pinned = true,
+                        archived = false,
+                    ),
+                )
+            }
+            // Fail eviction & pending-evictions write once so s-trunc-cap remains alongside 50 pinned sessions.
+            blockDelete.set(true)
+            val pendingTmpBlocker = File(storageDir, "${SessionDiskStore.PENDING_EVICTIONS_FILE}.tmp").apply { mkdirs() }
+            runCatching {
+                store.upsertSession(
+                    SecureConfigStore.StoredSessionRecord(
+                        id = "pin-${SessionStoreSupport.MAX_SESSIONS}",
+                        title = "Pinned ${SessionStoreSupport.MAX_SESSIONS}",
+                        modelId = "test/m1",
+                        createdAt = 9_000L,
+                        updatedAt = 9_000L,
+                        messages = emptyList(),
+                        pinned = true,
+                        archived = false,
+                    ),
+                )
+            }
+            blockDelete.set(false)
+            assertTrue(pendingTmpBlocker.delete())
+            assertNotNull("Expected target session to remain loaded for capacity test", store.getSession("s-trunc-cap"))
+
+            val turnCalls = AtomicInteger(0)
+            val wire = object : PhoneDirectWireClient() {
+                override fun streamAgentTurn(
+                    request: AgentWireRequest,
+                    onThinkingDelta: (String) -> Unit,
+                    onTextDelta: (String) -> Unit,
+                ): AgentWireOutcome {
+                    turnCalls.incrementAndGet()
+                    return AgentWireOutcome(ok = true, statusCode = 200, protocol = request.protocol, text = "should-not-run")
+                }
+            }
+            val runner = OnDeviceAgentRunner(null, wire, store, EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")), null, null)
+            val events = Collections.synchronizedList(ArrayList<Pair<String, String>>())
+            val summary = runner.runStreaming(
+                OnDeviceAgentRunner.AgentRunParams(
+                    runId = "run-trunc-cap",
+                    sessionId = "s-trunc-cap",
+                    prompt = "retry at pinned cap",
+                    truncateBeforeEntryId = "u2",
+                    enableApprovals = false,
+                ),
+            ) { event, data -> events.add(event to data) }
+
+            assertFalse("Summary must report ok=false on SessionCapacityExceededException", summary.ok)
+            assertEquals(0, summary.turns)
+            assertTrue("Expected capacity message, got: ${summary.errorMessage}", summary.errorMessage?.contains("Unpin", ignoreCase = true) == true)
+            assertEquals("Model wire client must not be invoked on SessionCapacityExceededException", 0, turnCalls.get())
+            assertFalse("run_done must not be emitted on SessionCapacityExceededException", events.any { it.first == "run_done" })
+
+            val errEvent = events.lastOrNull { it.first == "run_error" }
+            assertNotNull("Expected run_error event on SessionCapacityExceededException", errEvent)
+            val errObj = json.parseToJsonElement(errEvent!!.second).jsonObject
+            assertEquals(false, errObj["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("SESSION_PERSIST_FAILED", errObj["code"]?.jsonPrimitive?.content)
+
+            assertEquals(listOf("u1", "a1", "u2", "a2"), store.getSession("s-trunc-cap")!!.messages.map { it.entryId })
+            val diskFile = File(File(storageDir, SessionDiskStore.SESSIONS_DIR_NAME), SessionDiskStore.sessionFileName("s-trunc-cap"))
+            assertTrue("Target session disk file must remain intact", diskFile.isFile)
+            val diskRecord = json.decodeFromString(
+                SecureConfigStore.StoredSessionRecord.serializer(),
+                diskFile.readText(StandardCharsets.UTF_8),
+            )
+            assertEquals(listOf("u1", "a1", "u2", "a2"), diskRecord.messages.map { it.entryId })
+        } finally {
             tempRoot.deleteRecursively()
         }
     }

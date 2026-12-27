@@ -49,7 +49,7 @@ import {
   MAX_TREND_BUCKETS,
 } from './AgentHubInsightsCharts';
 import { SegmentedControl } from './Primitives';
-import { isBrowserOnline, OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
+import { OSMAT_POWER_RESUMED_EVENT } from '../utils/experienceContinuity';
 
 export interface InsightsOutputSpeedSummary {
   label: string;
@@ -274,42 +274,53 @@ export function AgentHubInsightsPanel({ runners, onToast }: AgentHubInsightsPane
   }, [loadData]);
 
   useEffect(() => {
-    if (lastFetchedAt === null || isStale) return;
     const checkStale = () => {
-      if (Date.now() - lastFetchedAt > INSIGHTS_FRESH_TTL_MS) {
+      if (lastFetchedAt !== null && Date.now() - lastFetchedAt > INSIGHTS_FRESH_TTL_MS) {
         setIsStale(true);
       }
     };
-    const remainingMs = lastFetchedAt + INSIGHTS_FRESH_TTL_MS - Date.now();
-    if (remainingMs < 0) {
-      setIsStale(true);
-      return;
-    }
-    const timer = setTimeout(checkStale, remainingMs + 1);
-    const onVisibilityChange = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') checkStale();
+    const onOnline = () => {
+      checkStale();
+      if (lastFetchedAt === null || errorMsg !== '') {
+        void loadData(false);
+      }
     };
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let onVisibilityChange: (() => void) | null = null;
+    let powerListenerAttached = false;
+    const hasWindow = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    if (lastFetchedAt !== null && !isStale) {
+      const remainingMs = lastFetchedAt + INSIGHTS_FRESH_TTL_MS - Date.now();
+      if (remainingMs < 0) {
+        setIsStale(true);
+      } else {
+        timer = setTimeout(checkStale, remainingMs + 1);
+        onVisibilityChange = () => {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') checkStale();
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibilityChange);
+        }
+        if (hasWindow) {
+          window.addEventListener(OSMAT_POWER_RESUMED_EVENT, checkStale);
+          powerListenerAttached = true;
+        }
+      }
     }
-    const onPowerResumed = () => {
-      if (isBrowserOnline()) checkStale();
-    };
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('online', checkStale);
-      window.addEventListener(OSMAT_POWER_RESUMED_EVENT, onPowerResumed);
+    if (hasWindow) {
+      window.addEventListener('online', onOnline);
     }
     return () => {
-      clearTimeout(timer);
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      if (timer !== null) clearTimeout(timer);
+      if (onVisibilityChange && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('online', checkStale);
-        window.removeEventListener(OSMAT_POWER_RESUMED_EVENT, onPowerResumed);
+        if (hasWindow) window.removeEventListener('online', onOnline);
+        if (powerListenerAttached) window.removeEventListener(OSMAT_POWER_RESUMED_EVENT, checkStale);
       }
     };
-  }, [lastFetchedAt, isStale]);
+  }, [lastFetchedAt, isStale, errorMsg, loadData]);
 
   useEffect(() => {
     mountedRef.current = true;

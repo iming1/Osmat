@@ -23,6 +23,10 @@ import {
   selectBoundedKeyDecisions,
 } from './checkpoint-extractor.js';
 import { collectCompactionCarryover } from './compaction-carryover.js';
+import {
+  collectMemoryTaintedToolCallIds,
+  isPrivateMemoryToolEntry,
+} from './memory-privacy-guard.js';
 
 export interface CheckpointRequest {
   trigger: CompactionPayload['trigger'];
@@ -35,19 +39,15 @@ export interface CheckpointRequest {
   keyDecisions?: string[];
 }
 
-const MEMORY_MANAGE_TOOL_RE = /^(?:extra__)?memory_manage(?:__[a-z0-9_-]+)?$/i;
-
-function isMemoryManageToolName(toolName?: string): boolean {
-  const clean = toolName?.trim();
-  return Boolean(clean && MEMORY_MANAGE_TOOL_RE.test(clean));
-}
-
 export function recallSession(entries: SessionTreeEntry[], leaf: string | null, query: string) {
   const term = query.trim().toLowerCase();
+  const branch = sessionBranch(entries, leaf);
+  const taintedToolCallIds = collectMemoryTaintedToolCallIds(branch);
   const matches = [];
-  for (const entry of sessionBranch(entries, leaf).reverse()) {
+  for (const entry of branch.reverse()) {
     if (entry.kind !== 'user' && entry.kind !== 'assistant' && entry.kind !== 'tool_result') continue;
-    if (entry.toolName === 'context_checkpoint' || isMemoryManageToolName(entry.toolName) || !entry.content) continue;
+    if (entry.toolName === 'context_checkpoint' || !entry.content) continue;
+    if (entry.kind === 'tool_result' && isPrivateMemoryToolEntry(entry, taintedToolCallIds)) continue;
     const index = entry.content.toLowerCase().indexOf(term);
     if (index < 0) continue;
     matches.push({ id: entry.id, role: entry.kind, tool: entry.toolName,
@@ -243,11 +243,49 @@ function pcSessionNotes(branch: SessionTreeEntry[]) {
 
 const FAILED_TOOL_FOLD_HEAD_CHARS = 120;
 const FAILED_TOOL_FOLD_TAIL_CHARS = 120;
+const FOLDED_FAILED_PRIVATE_MEMORY_SUMMARY = '[Folded failed private memory tool_result: body omitted]';
+
+function extractFoldedPcControlMetadata(raw: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const root = parsed as Record<string, unknown>;
+  const data = root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+    ? (root.data as Record<string, unknown>)
+    : root;
+  const runnerId = typeof data.runnerId === 'string' ? data.runnerId.trim() : '';
+  const hubSessionId = typeof data.hubSessionId === 'string' ? data.hubSessionId.trim() : '';
+  if (
+    !runnerId ||
+    !hubSessionId ||
+    typeof data.cursor !== 'number' || !Number.isSafeInteger(data.cursor) || data.cursor < 0
+  ) return null;
+  const trimStr = (val: unknown): string | undefined =>
+    typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  const commandId = trimStr(data.commandId);
+  const status = trimStr(data.status);
+  const state = trimStr(data.state);
+  const code = trimStr(data.code) ?? trimStr(root.code);
+  const compact: Record<string, unknown> = {
+    runnerId,
+    hubSessionId,
+    cursor: data.cursor,
+    ...(commandId ? { commandId } : {}),
+    ...(status ? { status } : {}),
+    ...(state ? { state } : {}),
+    ...(code ? { code } : {}),
+    ...(typeof data.has_more === 'boolean' ? { has_more: data.has_more } : {}),
+    ...(data.reset === true ? { reset: true } : {}),
+    ...(data.local === true ? { local: true } : {}),
+  };
+  return JSON.stringify(compact);
+}
 
 function formatFoldedToolResultSummary(
   entry: SessionTreeEntry,
   requestSummary: string,
   allowFailed: boolean,
+  taintedToolCallIds?: ReadonlySet<string>,
 ): string | null {
   if (entry.kind !== 'tool_result') return null;
   const hasImages = Boolean(entry.images?.length);
@@ -256,9 +294,26 @@ function formatFoldedToolResultSummary(
   const isFailed = Boolean(entry.isError || entry.toolStatus === 'failed');
   if (!isFailed) {
     if (!hasImages && raw.length <= 240) return null;
+    if (entry.toolName === 'pc_control' && !isPrivateMemoryToolEntry(entry, taintedToolCallIds)) {
+      const pcMeta = extractFoldedPcControlMetadata(raw);
+      if (pcMeta) {
+        const folded = `[Folded pc_control: ${pcMeta}]`;
+        return hasImages || folded.length < raw.length ? folded : null;
+      }
+    }
     return `[Folded by context_checkpoint: ${requestSummary.slice(0, 140)}]`;
   }
   if (!allowFailed) return null;
+  if (isPrivateMemoryToolEntry(entry, taintedToolCallIds)) {
+    return FOLDED_FAILED_PRIVATE_MEMORY_SUMMARY;
+  }
+  if (entry.toolName === 'pc_control') {
+    const pcMeta = extractFoldedPcControlMetadata(raw);
+    if (pcMeta) {
+      const folded = `[Folded failed pc_control: ${pcMeta}]`;
+      if (hasImages || folded.length < raw.length) return folded;
+    }
+  }
   if (raw.length > FAILED_TOOL_FOLD_HEAD_CHARS + FAILED_TOOL_FOLD_TAIL_CHARS) {
     const omitted = raw.length - FAILED_TOOL_FOLD_HEAD_CHARS - FAILED_TOOL_FOLD_TAIL_CHARS;
     const head = raw.slice(0, FAILED_TOOL_FOLD_HEAD_CHARS).trimEnd();
@@ -291,13 +346,14 @@ export function prepareCheckpoint(params: {
 }) {
   const { request, entries, leaf, messages, system, protocol } = params;
   const branch = sessionBranch(entries, leaf);
+  const taintedToolCallIds = collectMemoryTaintedToolCallIds(branch);
   const rawBranchById = new Map(branch.map((entry) => [entry.id, entry]));
   const { activeEntries } = projectBranchEntries(branch);
   const previous = activeEntries.findLast(entry => entry.kind === 'compaction');
   const previousFull = activeEntries.findLast(entry => entry.kind === 'compaction' && !entry.compaction?.foldOnly);
   const history = activeEntries.filter(entry => entry.kind !== 'compaction' && !isManualCompactMetaEntry(entry));
   const firstKeptEntryId = request.foldOnly ? history[0]?.id ?? null
-    : findFirstKeptEntryId(history, request.keepRecentTurns, params.keepRecentTokens);
+    : findFirstKeptEntryId(history, request.keepRecentTurns, params.keepRecentTokens, undefined, protocol);
   const first = branch.find(isCountedUserTurnEntry) ?? branch.find(entry => entry.kind === 'user' && !isManualCompactMetaEntry(entry));
   const primaryGoal = first?.content?.trim() || previous?.compaction?.goal?.trim() || request.goal.trim() || 'Continue the current task';
   const effectiveGoal = request.trigger === 'model-self-checkpoint' && request.goal.trim() ? request.goal.trim() : primaryGoal;
@@ -319,7 +375,12 @@ export function prepareCheckpoint(params: {
     const cut = Math.max(0, history.findIndex(entry => entry.id === cutEntryId));
     const kept = history.slice(cut);
     const old = history.slice(0, cut).map((entry) => rawBranchById.get(entry.id) ?? entry);
-    const aged = extractAgedCheckpointSignals({ oldEntries: old, branch, firstUserId: first?.id });
+    const aged = extractAgedCheckpointSignals({
+      oldEntries: old,
+      branch,
+      firstUserId: first?.id,
+      taintedToolCallIds,
+    });
     const done = selectBoundedDoneItems({
       priorDone,
       pinnedNew: [...aged.pinnedDone, ...(selfCheckpointNote ? [selfCheckpointNote] : [])],
@@ -371,7 +432,12 @@ export function prepareCheckpoint(params: {
     const edits: ContextEditPayload[] = [];
     for (let index = 0; index < foldLimit; index++) {
       const entry = kept[index]!;
-      const foldedSummary = formatFoldedToolResultSummary(entry, request.summary, foldAllKeptToolResults);
+      const foldedSummary = formatFoldedToolResultSummary(
+        entry,
+        request.summary,
+        foldAllKeptToolResults,
+        taintedToolCallIds,
+      );
       if (!foldedSummary) continue;
       edits.push({ targetEntryId: entry.id, action: 'fold', foldedSummary,
         savedTokens: Math.max(0, estimateEntryTokens(entry) - Math.ceil(foldedSummary.length / 4)) });
@@ -403,7 +469,7 @@ export function prepareCheckpoint(params: {
   };
 
   const tightestAssistantCutId = () => {
-    const assistantCutId = findAssistantCutEntryId(history, request.keepRecentTurns, params.keepRecentTokens);
+    const assistantCutId = findAssistantCutEntryId(history, request.keepRecentTurns, params.keepRecentTokens, undefined, protocol);
     const initialCutIdx = Math.max(0, history.findIndex(entry => entry.id === firstKeptEntryId));
     const assistantCutIdx = assistantCutId ? history.findIndex(entry => entry.id === assistantCutId) : -1;
     return assistantCutId && assistantCutIdx > initialCutIdx ? assistantCutId : firstKeptEntryId;

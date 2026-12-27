@@ -31,12 +31,11 @@ import {
   resolveHubApiUrl,
   resolveLoopbackStreamAuthHeaders,
 } from '../state/productApiClient';
-import { fetchRemoteJson } from './agenthubRemoteFetch';
+import { fetchRemoteJson, remoteRequestSignal } from './agenthubRemoteFetch';
+import { fetchRemoteRunnerHelloWithParser } from './remoteReadGuard';
 import {
   formatRemoteErrorCode,
   parseRunnerHelloData,
-  toCoreRemoteEvent,
-  trimSupersededEvents,
   type RemoteCapabilitiesResponse,
   type RemoteEvent,
   type RemoteEventEnvelope,
@@ -61,9 +60,10 @@ import {
   type GatewayState,
   type RemoteGatewayStatus,
 } from '../state/agentHubGatewayFeedback';
-import type { SharedComposer } from './composerPermissions';
+import { isComposerPermission, type SharedComposer } from './composerPermissions';
 
 export * from './agenthubRemoteFold';
+export { fetchRemoteEvents, fetchRemoteEventsPage } from './agenthubRemoteEvents';
 export type SnapshotBindingUpdate = CoreSnapshotBindingUpdate & {
   cursor?: number;
 };
@@ -146,7 +146,7 @@ export function parseSharedComposer(value: unknown): SharedComposer | null | und
     revision: raw.revision,
     ...(typeof raw.model === 'string' ? { model: raw.model, custom: raw.custom === true } : {}),
     ...(typeof raw.effort === 'string' ? { effort: raw.effort } : {}),
-    ...(raw.permissionMode === 'auto' || raw.permissionMode === 'bypassPermissions' ? { permissionMode: raw.permissionMode } : {}),
+    ...(isComposerPermission(raw.permissionMode) ? { permissionMode: raw.permissionMode } : {}),
   };
 }
 
@@ -217,22 +217,22 @@ export async function fetchRemoteSessionsSnapshot(
       return { configured: false, cursor: 0, runners: [], sessions: [] };
     }
     return {
-      configured: true,
-      cursor: 0,
-      runners: [],
-      sessions: [],
+      configured: true, cursor: 0, runners: [], sessions: [],
       error: res.errorMessage ?? res.errorCode ?? '无法拉取远端会话',
       gateway: {
-        state: 'unavailable',
-        status: res.status,
-        error: res.errorCode,
-        message: res.errorMessage,
+        state: 'unavailable', status: res.status, error: res.errorCode, message: res.errorMessage,
         authError: res.status === 401 || res.status === 403,
         ...(res.retryAfterMs !== undefined ? { retryAfterMs: res.retryAfterMs } : {}),
       },
     };
   }
-  const raw = res.data;
+  return parseRemoteSessionsSnapshotData(res.data, previous);
+}
+
+export function parseRemoteSessionsSnapshotData(
+  raw: Record<string, unknown>,
+  previous?: SessionList,
+): RemoteSessionsSnapshot & { gateway?: RemoteGatewayStatus } {
   const rawRunners = Array.isArray(raw.runners) ? (raw.runners as Array<Record<string, unknown>>) : [];
   const runners: RemoteRunnerInfo[] = rawRunners
     .filter((r) => typeof r.runner_id === 'string' || typeof r.id === 'string')
@@ -300,21 +300,8 @@ export async function fetchRemoteSessionsSnapshot(
   };
 }
 
-export async function fetchRemoteRunnerHello(runnerId: string, signal?: AbortSignal, localOnly = false) {
-  const res = await fetchRemoteJson<Record<string, unknown>>(
-    `/v3/remote/runners/${encodeURIComponent(runnerId)}/hello` + (localOnly ? '?osmat_local=1' : ''),
-    { signal },
-  );
-  if (!res.ok || !res.data) {
-    return { ok: false as const, status: res.status, runner: null, errorCode: res.errorCode, errorMessage: res.errorMessage };
-  }
-  const runner = parseRemoteRunner(res.data, runnerId);
-  return { ok: true as const, status: res.status, runner };
-}
-
-function remoteRequestSignal(signal?: AbortSignal, timeoutMs = 30_000) {
-  const deadline = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+export function fetchRemoteRunnerHello(runnerId: string, signal?: AbortSignal, localOnly = false) {
+  return fetchRemoteRunnerHelloWithParser(runnerId, parseRemoteRunner, signal, localOnly);
 }
 
 export async function fetchRemoteSessionDetail(runnerId: string, hubSessionId: string, signal?: AbortSignal, gateway = false, lowPriority = false) {
@@ -420,148 +407,6 @@ export async function dispatchRemoteCommand(
     clientCmdId,
     deliveredQuestionId,
   });
-}
-
-export async function fetchRemoteEventsPage(
-  runnerId: string,
-  hubSessionId: string,
-  after = 0,
-  epoch?: string,
-  signal?: AbortSignal,
-  localHints?: { provider?: string; providerSessionId?: string; snapshotOnly?: boolean },
-  gateway = false,
-  lowPriority = false,
-) {
-  const qs = new URLSearchParams({ runner: runnerId, hub: hubSessionId, limit: '1000' });
-  if (gateway) qs.set('osmat_gateway', '1');
-  if (localHints?.snapshotOnly) qs.set('osmat_snapshot', '1');
-  if (after > 0) qs.set('after', String(after));
-  if (epoch) qs.set('epoch', epoch);
-  if (after === 0 && localHints?.provider) qs.set('provider', localHints.provider);
-  if (after === 0 && localHints?.providerSessionId) qs.set('native_id', localHints.providerSessionId);
-  return fetchRemoteJson<RemoteEventsBatchResponse & { cursor?: number; local_direct?: boolean; snapshot_required?: boolean }>(
-    `/v3/remote/events?${qs.toString()}`,
-    { signal: remoteRequestSignal(signal), ...(lowPriority ? { priority: 'low' } as RequestInit : {}) },
-  );
-}
-
-// The local journal can request a conversation snapshot instead of a gateway replay.
-export async function fetchRemoteEvents(
-  runnerId: string,
-  hubSessionId: string,
-  after = 0,
-  options?: {
-    existingEvents?: ReadonlyArray<RemoteEventEnvelope>;
-    gateway?: boolean;
-    lowPriority?: boolean;
-    epoch?: string;
-    resume?: RemoteSessionDetail['resume'];
-    signal?: AbortSignal;
-    provider?: string;
-    providerSessionId?: string;
-    onPage?: (events: RemoteEventEnvelope[], cursor: number) => void;
-  },
-): Promise<{
-  ok: boolean;
-  status: number;
-  data: { events: RemoteEventEnvelope[]; cursor: number; serverCursor: number; truncatedReset: boolean; localSnapshotRequired?: boolean } | null;
-  errorCode?: string;
-  errorMessage?: string;
-  retryAfterMs?: number;
-}> {
-  let accumulated: RemoteEvent[] = (options?.existingEvents ?? []).map(toCoreRemoteEvent);
-  let lastStatus = 200;
-  let lastServerCursor = 0;
-  let localSnapshotRequired = false;
-  const errState: {
-    failedRes: { status: number; errorCode?: string; errorMessage?: string; retryAfterMs?: number } | null;
-  } = { failedRes: null };
-
-  try {
-    const result = await fetchSessionEventsSince({
-      requestPage: async (pageAfter) => {
-        if (pageAfter > after && !options?.signal?.aborted) {
-          options?.onPage?.(accumulated as RemoteEventEnvelope[], pageAfter);
-        }
-        const res = await fetchRemoteEventsPage(
-          runnerId,
-          hubSessionId,
-          pageAfter,
-          options?.epoch,
-          options?.signal,
-          pageAfter === 0
-            ? { provider: options?.provider, providerSessionId: options?.providerSessionId }
-            : undefined,
-          options?.gateway,
-          options?.lowPriority,
-        );
-        lastStatus = res.status;
-        if (!res.ok || !res.data) {
-          errState.failedRes = { status: res.status, errorCode: res.errorCode, errorMessage: res.errorMessage, retryAfterMs: res.retryAfterMs };
-          throw new Error(res.errorCode || `HTTP_${res.status}`);
-        }
-        if (res.data.local_direct && res.data.snapshot_required) {
-          localSnapshotRequired = true;
-          return { events: [] };
-        }
-        if (!res.data.truncated && (res.data.has_more || res.data.events?.length >= 1000)
-            && !res.data.events?.some(event => event.cursor > pageAfter)) {
-          throw new Error('history_cursor_stalled');
-        }
-        if (typeof res.data.cursor === 'number' && res.data.cursor > lastServerCursor) {
-          lastServerCursor = res.data.cursor;
-        }
-        return {
-          events: Array.isArray(res.data.events)
-            ? res.data.events.map((e) => toCoreRemoteEvent(e as unknown as RemoteEventEnvelope))
-            : [],
-          truncated: res.data.truncated,
-          has_more: res.data.has_more,
-        };
-      },
-      getAccumulated: () => accumulated,
-      setAccumulated: (next) => {
-        accumulated = next;
-      },
-      startCursor: after,
-      pageLimit: 1000,
-      resume: options?.resume,
-      isStopped: () => Boolean(options?.signal?.aborted),
-    });
-
-    // Only the HTTP-verified cursor can advance the session past an in-flight snapshot.
-    const httpCursor = result.nextHttpCursor;
-    return {
-      ok: true,
-      status: lastStatus,
-      data: {
-        events: trimSupersededEvents(accumulated) as unknown as RemoteEventEnvelope[],
-        cursor: httpCursor,
-        serverCursor: Math.max(httpCursor, lastServerCursor),
-        truncatedReset: result.truncatedReset,
-        localSnapshotRequired,
-      },
-    };
-  } catch (err) {
-    if (errState.failedRes) {
-      return {
-        ok: false,
-        status: errState.failedRes.status,
-        data: null,
-        errorCode: errState.failedRes.errorCode,
-        errorMessage: errState.failedRes.errorMessage,
-        ...(errState.failedRes.retryAfterMs !== undefined ? { retryAfterMs: errState.failedRes.retryAfterMs } : {}),
-      };
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      status: 502,
-      data: null,
-      errorCode: 'REMOTE_EVENTS_FAILED',
-      errorMessage: formatRemoteErrorCode(msg, msg),
-    };
-  }
 }
 
 export interface AgentHubFcmStatusResponse {

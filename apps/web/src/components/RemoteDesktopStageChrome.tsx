@@ -120,6 +120,36 @@ export function RemoteDesktopTopbar({
   );
 }
 
+export interface RemoteDesktopStageBannersProps {
+  inputError: string;
+  reconnecting: boolean;
+  isEn: boolean;
+  onDismissInputError: () => void;
+}
+
+export function RemoteDesktopStageBanners({
+  inputError,
+  reconnecting,
+  isEn,
+  onDismissInputError,
+}: RemoteDesktopStageBannersProps) {
+  if (!inputError && !reconnecting) return null;
+  return (
+    <div className="rd-stage-banners">
+      {reconnecting ? (
+        <div className="rd-input-error is-status" role="status">
+          {isEn ? 'Connection lost, reconnecting…' : '连接中断，正在自动重连…'}
+        </div>
+      ) : null}
+      {inputError ? (
+        <button type="button" className="rd-input-error" onClick={onDismissInputError} aria-live="polite">
+          {inputError}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export interface RemoteDesktopStatusCardProps {
   deviceName: string;
   connecting: boolean;

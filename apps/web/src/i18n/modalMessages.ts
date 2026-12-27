@@ -12,6 +12,9 @@ export const MODAL_MESSAGES_ZH = {
   cmdkCloseAria: '关闭命令面板',
   cmdkResultsAria: '命令结果列表',
   cmdkEmptyResult: (query: string) => `未找到与 "${query}" 匹配的命令或会话`,
+  cmdkSearchLoading: '正在检索历史消息…',
+  cmdkSearchError: '历史消息检索失败，请重试',
+  cmdkSearchRetry: '重试',
 
   cmdkGroupAgentHub: 'AgentHub',
   cmdkGroupWorkstation: '工作站',
@@ -78,6 +81,17 @@ export const MODAL_MESSAGES_ZH = {
   shortcutsCloseAria: '关闭快捷键窗口',
   shortcutsListAria: '快捷键列表',
   shortcutsEmptyResult: (query: string) => `未找到与 "${query}" 匹配的快捷键`,
+  shortcutsResetAll: '恢复默认',
+  shortcutsResetRowAria: (label: string) => `恢复「${label}」为默认快捷键`,
+  shortcutsRecordingPrompt: '请按下新快捷键（Esc 取消）',
+  shortcutsRecordAria: (label: string, binding: string) => `自定义「${label}」快捷键，当前为 ${binding}`,
+  shortcutsToggleAria: (label: string, enabled: boolean) => `${enabled ? '停用' : '启用'}「${label}」快捷键`,
+  shortcutsDisabledBadge: '已停用',
+  shortcutsConflictAlert: (combo: string, existingLabel: string) =>
+    `${combo} 已被「${existingLabel}」占用，请换一个组合键`,
+  shortcutsConflictActionAlert: (combo: string, existingLabel: string) =>
+    `${combo} 已被「${existingLabel}」占用，请先修改或停用冲突项`,
+  shortcutsInvalidCombo: '请包含修饰键（Ctrl/Cmd/Alt）或使用功能键（F1–F12）',
 } as const;
 
 export const MODAL_MESSAGES_EN = {
@@ -88,6 +102,9 @@ export const MODAL_MESSAGES_EN = {
   cmdkCloseAria: 'Close command palette',
   cmdkResultsAria: 'Command results',
   cmdkEmptyResult: (query: string) => `No commands or sessions matching "${query}"`,
+  cmdkSearchLoading: 'Searching messages…',
+  cmdkSearchError: 'Failed to search messages. Try again.',
+  cmdkSearchRetry: 'Retry',
 
   cmdkGroupAgentHub: 'AgentHub',
   cmdkGroupWorkstation: 'Workstations',
@@ -154,4 +171,15 @@ export const MODAL_MESSAGES_EN = {
   shortcutsCloseAria: 'Close keyboard shortcuts dialog',
   shortcutsListAria: 'Keyboard shortcuts list',
   shortcutsEmptyResult: (query: string) => `No shortcuts matching "${query}"`,
+  shortcutsResetAll: 'Reset all',
+  shortcutsResetRowAria: (label: string) => `Reset "${label}" to default shortcut`,
+  shortcutsRecordingPrompt: 'Press new shortcut (Esc to cancel)',
+  shortcutsRecordAria: (label: string, binding: string) => `Customize "${label}" shortcut, current: ${binding}`,
+  shortcutsToggleAria: (label: string, enabled: boolean) => `${enabled ? 'Disable' : 'Enable'} "${label}" shortcut`,
+  shortcutsDisabledBadge: 'Disabled',
+  shortcutsConflictAlert: (combo: string, existingLabel: string) =>
+    `${combo} is already assigned to "${existingLabel}". Press another combination.`,
+  shortcutsConflictActionAlert: (combo: string, existingLabel: string) =>
+    `${combo} is already assigned to "${existingLabel}". Rebind or disable it first.`,
+  shortcutsInvalidCombo: 'Include a modifier (Ctrl/Cmd/Alt) or use a function key (F1–F12).',
 } as const;
