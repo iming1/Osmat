@@ -702,6 +702,7 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         onEvent: request.onEvent,
         tools: request.tools,
         onPartialOutcome: (live: ProtocolParseOutcome) => { partialOutcome = live; },
+        endpointBase: request.endpointBase,
       };
       const outcome =
         protocol === 'anthropic-messages'

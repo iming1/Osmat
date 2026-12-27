@@ -18,6 +18,7 @@ export interface SseParserContext {
   onEvent?: (event: WireStreamEvent) => void;
   tools?: readonly { name: string }[];
   onPartialOutcome?: (outcome: ProtocolParseOutcome) => void;
+  endpointBase?: string;
 }
 export interface ProtocolParseOutcome {
   text: string;
@@ -631,7 +632,7 @@ export async function parseOpenAiCompletionsSse(
   idleTimeoutMs?: number,
 ): Promise<ProtocolParseOutcome> {
   const col = createTurnCollector(ctx);
-  const reasoningDetails = createOpenRouterReasoningDetailsAccumulator();
+  const reasoningDetails = createOpenRouterReasoningDetailsAccumulator(ctx.endpointBase);
   const accumulators = new Map<number, { id: string; name: string; argChunks: string[]; emitted: boolean }>();
   const byId = new Map<string, number>();
   const byIndex = new Map<number, number>();

@@ -50,8 +50,14 @@ export type WireThinkingBlock =
       signature?: string;
       thoughtSignature?: string;
       reasoningDetail?: Record<string, unknown>;
+      reasoningDetailOrigin?: string;
     }
-  | { type: 'redacted_thinking'; data: string; reasoningDetail?: Record<string, unknown> };
+  | {
+      type: 'redacted_thinking';
+      data: string;
+      reasoningDetail?: Record<string, unknown>;
+      reasoningDetailOrigin?: string;
+    };
 
 export const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024;

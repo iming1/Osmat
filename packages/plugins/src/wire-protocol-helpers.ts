@@ -372,24 +372,38 @@ export function formatStructuredWireError(
   return `${tag}: ${rawMessage}`;
 }
 
-function supportsOpenAiReasoningDetailsField(
+function normalizeWireGatewayOrigin(
+  endpointBase: string | undefined,
+  defaultEndpointBase = '',
+): string | undefined {
+  const raw = (endpointBase ?? '').trim() || defaultEndpointBase.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.origin || parsed.origin === 'null') return undefined;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveSupportedReasoningDetailsOrigin(
   endpointBase: string,
   defaultEndpointBase: string,
-): boolean {
-  if (isOpenAiCompatEndpointBase(endpointBase) || isGeminiEndpointBase(endpointBase)) return false;
+): string | undefined {
+  if (isOpenAiCompatEndpointBase(endpointBase) || isGeminiEndpointBase(endpointBase)) return undefined;
+  const origin = normalizeWireGatewayOrigin(endpointBase, defaultEndpointBase);
+  if (!origin) return undefined;
   try {
-    const host = new URL(endpointBase.trim() || defaultEndpointBase).hostname.toLowerCase();
-    if (
-      host === 'api.openai.com' ||
-      host === 'generativelanguage.googleapis.com' ||
-      host.endsWith('.openai.azure.com')
-    ) {
-      return false;
+    const host = new URL(origin).hostname.toLowerCase();
+    if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) {
+      return origin;
     }
   } catch {
-    // Non-URL base string: fall through to allow Magpie / OpenRouter / compatible gateways.
+    return undefined;
   }
-  return true;
+  return undefined;
 }
 
 export function selectOpenAiReasoningDetailsForReplay(
@@ -398,10 +412,14 @@ export function selectOpenAiReasoningDetailsForReplay(
   defaultEndpointBase: string,
 ): Array<Record<string, unknown>> | undefined {
   if (!thinkingBlocks || thinkingBlocks.length === 0) return undefined;
-  if (!supportsOpenAiReasoningDetailsField(endpointBase, defaultEndpointBase)) return undefined;
+  const targetOrigin = resolveSupportedReasoningDetailsOrigin(endpointBase, defaultEndpointBase);
+  if (!targetOrigin) return undefined;
   const details: Array<Record<string, unknown>> = [];
   for (const block of thinkingBlocks) {
-    if (block.reasoningDetail) details.push({ ...block.reasoningDetail });
+    if (!block.reasoningDetail) continue;
+    const sourceOrigin = normalizeWireGatewayOrigin(block.reasoningDetailOrigin);
+    if (!sourceOrigin || sourceOrigin !== targetOrigin) continue;
+    details.push({ ...block.reasoningDetail });
   }
   return details.length > 0 ? details : undefined;
 }
@@ -422,7 +440,10 @@ export interface OpenRouterReasoningDetailsAccumulator {
  * `reasoning.text`, `reasoning.encrypted`) across SSE chunks into ordered
  * `WireThinkingBlock` entries while returning incremental visible thinking text.
  */
-export function createOpenRouterReasoningDetailsAccumulator(): OpenRouterReasoningDetailsAccumulator {
+export function createOpenRouterReasoningDetailsAccumulator(
+  sourceEndpointBase?: string,
+): OpenRouterReasoningDetailsAccumulator {
+  const sourceOrigin = normalizeWireGatewayOrigin(sourceEndpointBase);
   interface Slot {
     index: number;
     seq: number;
@@ -511,13 +532,14 @@ export function createOpenRouterReasoningDetailsAccumulator(): OpenRouterReasoni
       const thinkingBlocks: WireThinkingBlock[] = [];
       let thinkingSignature: string | undefined;
       let redactedThinking: string | undefined;
+      const originField = sourceOrigin ? { reasoningDetailOrigin: sourceOrigin } : {};
 
       for (const slot of unique) {
         const detail = { ...slot.detail };
         if (slot.type === 'reasoning.encrypted') {
           const data = typeof detail.data === 'string' ? detail.data : '';
           if (data) redactedThinking = data;
-          thinkingBlocks.push({ type: 'redacted_thinking', data, reasoningDetail: detail });
+          thinkingBlocks.push({ type: 'redacted_thinking', data, reasoningDetail: detail, ...originField });
         } else if (slot.type === 'reasoning.text') {
           const thinking = typeof detail.text === 'string' ? detail.text : '';
           const signature = typeof detail.signature === 'string' && detail.signature.length > 0
@@ -529,10 +551,11 @@ export function createOpenRouterReasoningDetailsAccumulator(): OpenRouterReasoni
             thinking,
             ...(signature ? { signature } : {}),
             reasoningDetail: detail,
+            ...originField,
           });
         } else {
           const thinking = typeof detail.summary === 'string' ? detail.summary : '';
-          thinkingBlocks.push({ type: 'thinking', thinking, reasoningDetail: detail });
+          thinkingBlocks.push({ type: 'thinking', thinking, reasoningDetail: detail, ...originField });
         }
       }
 
