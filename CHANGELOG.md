@@ -68,6 +68,7 @@
 - 统一 Android 跨设备客户端（`AndroidCrossDevicePcClient`）的网关错误归一化逻辑：`pc_control` 的 `system_status` 对所有非 2xx 响应返回 `<= 12,000` 字符的合法 JSON（含数值 `status`、`code`、`error` 与截断 `message`，保留 501 `UNSUPPORTED_GATEWAY_FEATURE` 与 404 自定义错误码/默认 `RUNNER_NOT_FOUND`）以在 `/v1/cross-device/invoke` 透传上游状态码；`resolveRemoteControlSession` 回退 `GET /system` 失败时保留 `status`/`code`/`message`；`GET /v1/cross-device/peers` 在网关失败时对齐桌面端补充 `warning` 字段并保持 `ok: true` 与 `pcs`/`phones` 结构，新增对应 JVM 单元测试。
 - 前台唤醒刷新远端快照前先启用游标回退确认（`cursorRegressionRef`），修复后台挂起期间网关重启导致游标滞留旧高水位、重启后 SSE 绑定帧被丢弃的问题，同时保留 5 秒唤醒去重窗口。
 - Codex 桌面预览按 Runner 的 30 分钟活动期限退出工作态，侧栏、会话顶栏、输入框和 Android 后台监控同步更新。中断后缺失结束事件的轮次转为状态未知，保留受控轮次和审批。
+- 右侧工作区文件面板刷新或切换子目录时保持文件列表挂载并标记 `aria-busy` 与柔和加载态，切目录加载期间禁用旧行打开与交付操作以防误交付同名文件，同目录刷新失败时在重试提示下方保留当前条目，切换工作区或远端会话时自动重置子目录路径并清空旧条目。
 - 修复 Android `BinderStepBackend` 获取主屏（Display 0）尺寸时误用扣除系统栏后的应用可用高度的问题：API 30+ 改读 `WindowManager.maximumWindowMetrics.bounds`，API 26–29 改读 `Display.getRealMetrics` 并保留回退链，避免底部控件被裁剪丢弃或点击坐标上偏。
 - 侧栏把同一工作站、同一目录的 Antigravity "Cluster:" 独立任务放进可展开的组，保留各自的打开、搜索、归档和批量操作。带父子关系的会话可点整行子代理入口，区分重名、待处理和运行中的任务。
 - 远端会话从本机直连预览切入云端分页历史时，写入正游标事件自动清除缓存中的 `direct` 标记，并在多页回调中显式传入 `direct: false`，修复后续实时 SSE 增量被丢弃及过期 HTTP 快照覆盖实时回复的问题。
