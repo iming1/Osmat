@@ -476,6 +476,40 @@ describe('Post-optimistic dispatch failure handling in queued prompt retry', () 
     expect(h.getPrompts()[0]).toMatchObject({ status: 'failed', rawText: 'Initial submit text' });
   });
 
+  it('routes non-direct retry through queue.enqueue and rolls back to draft when enqueue fails without creating an optimistic card', async () => {
+    const attachment = makeAttachment('queued.log');
+
+    // 1. queue.enqueue returns true -> accepted without rollback or toast
+    const hOk = await setupIntegratedHarness({ initialDraft: 'Keep draft' });
+    hOk.queue.enqueue.mockResolvedValueOnce(true);
+    hOk.queue.items = [
+      { id: 'q-enq-ok', state: 'failed', error: 'runner_offline', command: { text: 'Re-enqueue ok', attachments: [attachment] } },
+    ];
+    await hOk.renderDock({ canDeliverNow: false, canRetryQueueHeadNow: false, canEnqueuePrompt: true }).composerProps.onRetryQueued?.();
+    expect(hOk.queue.remove).toHaveBeenCalledWith('q-enq-ok');
+    expect(hOk.queue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Re-enqueue ok', attachments: [attachment] }));
+    expect(hOk.dispatchPayload).not.toHaveBeenCalled();
+    expect(hOk.getPrompts()).toHaveLength(0);
+    expect(hOk.getDraft()).toBe('Keep draft');
+    expect(hOk.getAttachments()).toEqual([]);
+    expect(hOk.toasts).toEqual([]);
+
+    // 2. queue.enqueue returns false -> rolls back to draft and emits rollback toast
+    const hFail = await setupIntegratedHarness({ initialDraft: 'Draft before' });
+    hFail.queue.enqueue.mockResolvedValueOnce(false);
+    hFail.queue.items = [
+      { id: 'q-enq-fail', state: 'failed', error: 'runner_offline', command: { text: 'Re-enqueue fail', attachments: [attachment] } },
+    ];
+    await hFail.renderDock({ canDeliverNow: false, canRetryQueueHeadNow: false, canEnqueuePrompt: true }).composerProps.onRetryQueued?.();
+    expect(hFail.queue.remove).toHaveBeenCalledWith('q-enq-fail');
+    expect(hFail.queue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Re-enqueue fail', attachments: [attachment] }));
+    expect(hFail.dispatchPayload).not.toHaveBeenCalled();
+    expect(hFail.getPrompts()).toHaveLength(0);
+    expect(hFail.getDraft()).toBe('Draft before\nRe-enqueue fail');
+    expect(hFail.getAttachments()).toEqual([attachment]);
+    expect(hFail.toasts).toContain('Retry failed. Restored message to the composer draft.');
+  });
+
   it('preserves sendOptimisticPrompt Promise<boolean> return type and never calls onOptimisticFailed on empty input', async () => {
     const h = await setupIntegratedHarness();
     const onOptimisticFailed = vi.fn();
