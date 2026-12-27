@@ -160,13 +160,13 @@ export class ProductStore {
     }
 
     const memoryRaw = homeLayout
-      ? (readOsmatMemoryFileSafe(homeLayout.memoryFile, homeLayout.configDiagnostics, 'memory/MEMORY.md')
-        ?? readOsmatMemoryFileSafe(join(homeLayout.rootDir, 'MEMORY.md'), homeLayout.configDiagnostics, 'MEMORY.md')
+      ? (readOsmatMemoryFileSafe(homeLayout.memoryFile, homeLayout.configDiagnostics, 'memory/MEMORY.md', homeLayout.rootDir)
+        ?? readOsmatMemoryFileSafe(join(homeLayout.rootDir, 'MEMORY.md'), homeLayout.configDiagnostics, 'MEMORY.md', homeLayout.rootDir)
         ?? '')
       : '';
     const userRaw = homeLayout
-      ? (readOsmatMemoryFileSafe(homeLayout.userMemoryFile, homeLayout.configDiagnostics, 'memory/USER.md')
-        ?? readOsmatMemoryFileSafe(join(homeLayout.rootDir, 'USER.md'), homeLayout.configDiagnostics, 'USER.md')
+      ? (readOsmatMemoryFileSafe(homeLayout.userMemoryFile, homeLayout.configDiagnostics, 'memory/USER.md', homeLayout.rootDir)
+        ?? readOsmatMemoryFileSafe(join(homeLayout.rootDir, 'USER.md'), homeLayout.configDiagnostics, 'USER.md', homeLayout.rootDir)
         ?? '')
       : '';
     this.memoryStore = new DeclarativeMemoryStore({ memoryRaw, userRaw });

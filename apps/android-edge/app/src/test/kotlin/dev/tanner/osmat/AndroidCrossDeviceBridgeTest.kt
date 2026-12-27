@@ -136,7 +136,14 @@ class AndroidCrossDeviceBridgeTest {
                 )
                 override suspend fun captureScreenshotBytes(displayId: Int) = ByteArray(0)
                 override suspend fun exec(argv: List<String>, timeoutMs: Long, idempotent: Boolean) =
-                    ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                    if (argv.firstOrNull() == "dumpsys") {
+                        ShizukuBinderManager.ShizukuExecResult(
+                            0,
+                            stdout = "Display #0 (type BUILT_IN):\n  topResumedActivity=ActivityRecord{11a u0 com.example.safe/.MainActivity t10}",
+                        )
+                    } else {
+                        ShizukuBinderManager.ShizukuExecResult(0, stdout = "ok")
+                    }
                 override suspend fun setClipboardText(text: String) = true
                 override fun resolveLaunchComponent(query: String) = null
                 override fun displaySize(displayId: Int) = 1080 to 2400

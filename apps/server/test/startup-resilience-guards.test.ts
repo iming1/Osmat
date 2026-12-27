@@ -1,10 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_DIY_PROFILE } from '@osmat/plugins';
 import { bootstrapScopedAgentContext } from '../src/context-bootstrap.js';
-import { ensureOsmatHomeLayout, readOsmatMemoryFileSafe, type OsmatConfigDiagnostic } from '../src/osmat-home.js';
+import { ensureOsmatHomeLayout, readOsmatConfigOverrides, readOsmatMemoryFileSafe, type OsmatConfigDiagnostic } from '../src/osmat-home.js';
 import { OsmatDiskPersistence } from '../src/persistence.js';
 import { rowToSessionMeta, tryLoadNodeSqlite } from '../src/product-sqlite-schema.js';
 import { ProductStore } from '../src/product-store.js';
@@ -211,5 +211,93 @@ describe('server startup resilience guards (memory reads, SQLite rows, diyProfil
     expect(profile.liveApiKey).toBe(DEFAULT_DIY_PROFILE.liveApiKey);
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('forcedGuards'));
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('liveApiKey'));
+  });
+
+  it('rejects symlinked MEMORY.md / USER.md and out-of-root memory directories with MEMORY_* diagnostics', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'osmat-symlink-mem-'));
+    cleanups.push(() => rmSync(tmpRoot, { recursive: true, force: true }));
+
+    const outsideDir = join(tmpRoot, 'outside');
+    mkdirSync(outsideDir, { recursive: true });
+    const secretFile = join(outsideDir, 'host-secret.txt');
+    writeFileSync(secretFile, 'TOP_SECRET_HOST_CONTENT\n', 'utf8');
+    writeFileSync(join(outsideDir, 'MEMORY.md'), 'OUTSIDE_DIR_MEMORY\n', 'utf8');
+
+    const probeLink = join(tmpRoot, 'probe-link');
+    try {
+      symlinkSync(secretFile, probeLink);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'EPERM' || code === 'EACCES') return;
+      throw err;
+    }
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    // 1) Legacy root symlinks must not migrate external content into memory/ and diagnostics survive config reload
+    const legacyHome = join(tmpRoot, 'legacy-home');
+    mkdirSync(legacyHome, { recursive: true });
+    symlinkSync(secretFile, join(legacyHome, 'MEMORY.md'));
+    symlinkSync(secretFile, join(legacyHome, 'USER.md'));
+    writeFileSync(join(legacyHome, 'config.json'), JSON.stringify({ defaultModelId: 'gpt-4o' }), 'utf8');
+
+    const legacyLayout = ensureOsmatHomeLayout(legacyHome);
+    expect(readFileSync(legacyLayout.memoryFile, 'utf8')).toBe('');
+    expect(readFileSync(legacyLayout.userMemoryFile, 'utf8')).toBe('');
+    expect(legacyLayout.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'MEMORY.md' }),
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'USER.md' }),
+      ]),
+    );
+    readOsmatConfigOverrides(legacyLayout);
+    expect(legacyLayout.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'MEMORY.md' }),
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'USER.md' }),
+      ]),
+    );
+
+    // 2) Symlinked memory/MEMORY.md and memory/USER.md must not load external secrets in ProductStore or scoped context
+    const homeDir = join(tmpRoot, 'home-symlink');
+    const wsDir = join(tmpRoot, 'ws');
+    mkdirSync(join(homeDir, 'memory'), { recursive: true });
+    mkdirSync(wsDir, { recursive: true });
+    symlinkSync(secretFile, join(homeDir, 'memory', 'MEMORY.md'));
+    symlinkSync(secretFile, join(homeDir, 'memory', 'USER.md'));
+
+    const store = new ProductStore({ dataDir: homeDir, workspaceRoot: wsDir });
+    cleanups.push(() => store.close());
+    expect(store.memoryStore.getState().memoryEntries).toEqual([]);
+    expect(store.memoryStore.getState().userEntries).toEqual([]);
+    expect(store.osmatHome?.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'memory/MEMORY.md' }),
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'memory/USER.md' }),
+      ]),
+    );
+
+    const ctx = bootstrapScopedAgentContext({ osmatHomeDir: homeDir, workspaceDir: wsDir });
+    expect(ctx.memoryStore.getState().memoryEntries).toEqual([]);
+    expect(ctx.memoryStore.getState().userEntries).toEqual([]);
+    expect(ctx.layout.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'memory/MEMORY.md' }),
+        expect.objectContaining({ code: 'MEMORY_PATH_SYMLINK', field: 'memory/USER.md' }),
+      ]),
+    );
+
+    // 3) Symlinked memory/ parent directory resolving outside layout.rootDir is rejected via realpath confinement
+    const escapedHome = join(tmpRoot, 'escaped-home');
+    mkdirSync(escapedHome, { recursive: true });
+    symlinkSync(outsideDir, join(escapedHome, 'memory'));
+    const escapeDiags: OsmatConfigDiagnostic[] = [];
+    expect(
+      readOsmatMemoryFileSafe(join(escapedHome, 'memory', 'MEMORY.md'), escapeDiags, 'memory/MEMORY.md', escapedHome),
+    ).toBeNull();
+    expect(escapeDiags).toEqual([
+      expect.objectContaining({ code: 'MEMORY_PATH_OUTSIDE_ROOT', field: 'memory/MEMORY.md' }),
+    ]);
+    expect(warnSpy).toHaveBeenCalled();
   });
 });

@@ -21,6 +21,12 @@ export type SessionFilterKind = 'all' | 'pinned' | 'archived';
 export type ConnectionRuntimeMode = 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
 export type ProductEffortLevel = ReasoningEffort | '';
 
+export interface UseProductStoreOptions {
+  onOpenModelSettings?: () => void;
+  initialLocalSessionId?: string | null;
+  suggestedReplies?: boolean;
+}
+
 export type ShizukuControlAction =
   | 'request-permission' | 'open-app' | 'open-wireless-adb' | 'self-check'
   | 'arm' | 'disarm' | 'observe' | 'act' | 'launch';
@@ -150,6 +156,7 @@ export interface BootstrapRefreshResult {
 
 export interface OsmatProductStore {
   promptSuggestion?: import('../lib/promptSuggestion').NativePromptSuggestion;
+  clearPromptSuggestion?: () => void;
   // Navigation & Chrome
   activePage: MainPageId;
   setActivePage: (page: MainPageId) => void;
