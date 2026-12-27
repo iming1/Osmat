@@ -1,0 +1,345 @@
+/**
+ * Host-Owned Declarative Plugin Settings Renderer (`DeclarativePluginSettingsForm.tsx`).
+ * Renders the 6 constrained field types (`boolean`, `text`, `url`, `secret`, `select`, `number`)
+ * with native Osmat UI primitives and input validation. Zero raw HTML or third-party JS execution.
+ * Author: Tanner
+ */
+import { useEffect, useId, useState, type FormEvent } from 'react';
+import type {
+  PluginSettingsFieldDescriptor,
+  PluginSettingsValues,
+} from '@osmat/protocol';
+import { SettingsDivider, SettingsFieldRow, SettingsSwitchRow } from '../components/Primitives';
+
+export function isValidPluginHttpUrl(raw: string, allowHttp = true): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username || parsed.password) return false;
+    if (parsed.protocol === 'https:') return true;
+    if (allowHttp && parsed.protocol === 'http:') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function buildInitialDeclarativeValues(
+  fields: ReadonlyArray<PluginSettingsFieldDescriptor>,
+  initialValues?: PluginSettingsValues,
+): PluginSettingsValues {
+  const result: PluginSettingsValues = {};
+  for (const field of fields) {
+    const provided = initialValues?.[field.key];
+    if (field.type === 'secret') {
+      result[field.key] = '';
+    } else if (provided !== undefined) {
+      result[field.key] = provided;
+    } else if (field.defaultValue !== undefined) {
+      result[field.key] = field.defaultValue;
+    } else if (field.type === 'boolean') {
+      result[field.key] = false;
+    } else if (field.type === 'select') {
+      result[field.key] = field.options?.[0]?.value ?? '';
+    } else if (field.type === 'number') {
+      result[field.key] = field.min ?? 0;
+    } else {
+      result[field.key] = '';
+    }
+  }
+  return result;
+}
+
+export function validateDeclarativePluginSettings(
+  fields: ReadonlyArray<PluginSettingsFieldDescriptor>,
+  values: PluginSettingsValues,
+  isEn = false,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const field of fields) {
+    const label = isEn ? (field.labelEn ?? field.label) : field.label;
+    const raw = values[field.key];
+
+    if (field.type === 'boolean') {
+      if (typeof raw !== 'boolean') errors[field.key] = isEn ? 'Expected a switch value.' : '请选择开关状态。';
+      continue;
+    }
+
+    if (field.type === 'number') {
+      const empty = raw === undefined || raw === '';
+      if (empty) {
+        if (field.required) {
+          errors[field.key] = isEn ? `${label} is required.` : `请填写「${label}」。`;
+        }
+        continue;
+      }
+      const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+      if (!Number.isFinite(num)) {
+        errors[field.key] = isEn ? `${label} must be a valid number.` : `「${label}」必须是有效数字。`;
+        continue;
+      }
+      if (field.min !== undefined && num < field.min) {
+        errors[field.key] = isEn
+          ? `${label} must be at least ${field.min}.`
+          : `「${label}」不能小于 ${field.min}。`;
+        continue;
+      }
+      if (field.max !== undefined && num > field.max) {
+        errors[field.key] = isEn
+          ? `${label} must be at most ${field.max}.`
+          : `「${label}」不能大于 ${field.max}。`;
+      }
+      continue;
+    }
+
+    const str = typeof raw === 'string' ? raw.trim() : '';
+    if (field.required && !str) {
+      errors[field.key] = isEn ? `${label} is required.` : `请填写「${label}」。`;
+      continue;
+    }
+    if (!str) continue;
+
+    if ((field.minLength !== undefined && str.length < field.minLength) ||
+        (field.maxLength !== undefined && str.length > field.maxLength)) {
+      errors[field.key] = isEn ? `Invalid length for ${label}.` : `「${label}」长度不符合要求。`;
+      continue;
+    }
+
+    if (field.type === 'url') {
+      if (!isValidPluginHttpUrl(str, field.allowHttp !== false)) {
+        errors[field.key] = isEn
+          ? `${label} must be a valid ${field.allowHttp === false ? 'HTTPS' : 'HTTP(S)'} URL.`
+          : `「${label}」必须是有效的 ${field.allowHttp === false ? 'HTTPS' : 'HTTP(S)'} 地址。`;
+      }
+      continue;
+    }
+
+    if (field.type === 'select') {
+      const allowed = field.options?.some((opt) => opt.value === str);
+      if (!allowed) {
+        errors[field.key] = isEn ? `Invalid option for ${label}.` : `「${label}」选项无效。`;
+      }
+    }
+  }
+  return errors;
+}
+
+export interface DeclarativePluginSettingsFormProps {
+  pluginId: string;
+  fields: ReadonlyArray<PluginSettingsFieldDescriptor>;
+  initialValues?: PluginSettingsValues;
+  isEn: boolean;
+  saving?: boolean;
+  onSave?: (values: PluginSettingsValues, clearedSecrets: readonly string[]) => Promise<boolean> | boolean;
+  onToast?: (message: string) => void;
+}
+
+export function DeclarativePluginSettingsForm({
+  pluginId,
+  fields,
+  initialValues,
+  isEn,
+  saving = false,
+  onSave,
+  onToast,
+}: DeclarativePluginSettingsFormProps) {
+  const baseId = useId().replace(/:/g, '');
+  const [values, setValues] = useState<PluginSettingsValues>(() =>
+    buildInitialDeclarativeValues(fields, initialValues),
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setValues(buildInitialDeclarativeValues(fields, initialValues));
+    setErrors({});
+    setRevealedSecrets({});
+    setClearedSecrets([]);
+  }, [pluginId, fields, initialValues]);
+
+  const updateField = (key: string, next: boolean | string | number | undefined) => {
+    setValues((prev) => ({ ...prev, [key]: next }));
+    setErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
+    });
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving || submitting) return;
+    const validationErrors = validateDeclarativePluginSettings(fields, values, isEn);
+    if (Object.keys(validationErrors).length > 0) {
+      setErrors(validationErrors);
+      return;
+    }
+    if (!onSave) return;
+    setSubmitting(true);
+    try {
+      const normalized: PluginSettingsValues = { ...values };
+      for (const field of fields) {
+        if (field.type === 'secret' && normalized[field.key] === '') delete normalized[field.key];
+        if (field.type === 'number' && typeof normalized[field.key] === 'string' && normalized[field.key] !== '') {
+          normalized[field.key] = Number(normalized[field.key]);
+        }
+      }
+      const ok = await onSave(normalized, clearedSecrets);
+      if (ok) {
+        setValues(buildInitialDeclarativeValues(fields, normalized));
+        setRevealedSecrets({});
+        setClearedSecrets([]);
+        onToast?.(isEn ? 'Plugin settings saved.' : '插件配置已保存。');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const isBusy = saving || submitting;
+
+  return (
+    <form
+      noValidate
+      className="settings-inline-form"
+      data-declarative-plugin-form={pluginId}
+      onSubmit={(e) => {
+        void handleSubmit(e);
+      }}
+    >
+      {fields.map((field, index) => {
+        const label = isEn ? (field.labelEn ?? field.label) : field.label;
+        const description = isEn ? (field.descriptionEn ?? field.description) : field.description;
+        const placeholder = isEn ? (field.placeholderEn ?? field.placeholder) : field.placeholder;
+        const fieldId = `${baseId}-${field.key}`;
+        const fieldError = errors[field.key];
+
+        if (field.type === 'boolean') {
+          return (
+            <div key={field.key}>
+              {index > 0 ? <SettingsDivider /> : null}
+              <SettingsSwitchRow
+                title={label}
+                detail={description}
+                checked={Boolean(values[field.key])}
+                disabled={isBusy}
+                onChange={(next) => updateField(field.key, next)}
+              />
+            </div>
+          );
+        }
+
+        const strValue = values[field.key] === undefined ? '' : String(values[field.key]);
+
+        return (
+          <div key={field.key} className="settings-form-field">
+            {index > 0 ? <SettingsDivider /> : null}
+            <SettingsFieldRow title={label} detail={description}>
+              {field.type === 'select' ? (
+                <select
+                  id={fieldId}
+                  name={field.key}
+                  className="remote-input"
+                  value={strValue}
+                  disabled={isBusy}
+                  aria-label={label}
+                  aria-invalid={fieldError ? 'true' : undefined}
+                  onChange={(e) => updateField(field.key, e.target.value)}
+                >
+                  {(field.options ?? []).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {isEn ? (opt.labelEn ?? opt.label) : opt.label}
+                    </option>
+                  ))}
+                </select>
+              ) : field.type === 'secret' ? (
+                <div className="settings-field-row-head">
+                  <input
+                    id={fieldId}
+                    name={field.key}
+                    type={revealedSecrets[field.key] ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    className="remote-input"
+                    value={strValue}
+                    placeholder={placeholder}
+                    disabled={isBusy || clearedSecrets.includes(field.key)}
+                    aria-label={label}
+                    aria-invalid={fieldError ? 'true' : undefined}
+                    onChange={(e) => updateField(field.key, e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-compact btn-subtle"
+                    disabled={isBusy}
+                    onClick={() =>
+                      setRevealedSecrets((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                    }
+                  >
+                    {revealedSecrets[field.key]
+                      ? (isEn ? 'Hide' : '隐藏')
+                      : (isEn ? 'Show' : '显示')}
+                  </button>
+                  {!field.required && (
+                    <button
+                      type="button"
+                      className="btn btn-compact btn-subtle"
+                      disabled={isBusy}
+                      aria-pressed={clearedSecrets.includes(field.key)}
+                      onClick={() => {
+                        updateField(field.key, '');
+                        setClearedSecrets((keys) => keys.includes(field.key)
+                          ? keys.filter((key) => key !== field.key)
+                          : [...keys, field.key]);
+                      }}
+                    >
+                      {clearedSecrets.includes(field.key)
+                        ? (isEn ? 'Undo clear' : '撤销清除')
+                        : (isEn ? 'Clear saved secret' : '清除已存凭据')}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <input
+                  id={fieldId}
+                  name={field.key}
+                  type={field.type === 'number' ? 'number' : field.type === 'url' ? 'url' : 'text'}
+                  className="remote-input"
+                  value={strValue}
+                  placeholder={placeholder}
+                  min={field.type === 'number' ? field.min : undefined}
+                  max={field.type === 'number' ? field.max : undefined}
+                  step={field.type === 'number' ? field.step : undefined}
+                  disabled={isBusy}
+                  aria-label={label}
+                  aria-invalid={fieldError ? 'true' : undefined}
+                  onChange={(e) => {
+                    if (field.type === 'number') {
+                      const raw = e.target.value;
+                      updateField(field.key, raw === '' ? '' : Number(raw));
+                    } else {
+                      updateField(field.key, e.target.value);
+                    }
+                  }}
+                />
+              )}
+              {fieldError ? (
+                <span role="alert" className="muted-text" style={{ color: 'var(--danger-ink)', fontSize: 12 }}>
+                  {fieldError}
+                </span>
+              ) : null}
+            </SettingsFieldRow>
+          </div>
+        );
+      })}
+      {onSave ? (
+        <div className="settings-inline-actions">
+          <button type="submit" className="btn btn-compact btn-primary" disabled={isBusy}>
+            {isBusy ? (isEn ? 'Saving…' : '保存中…') : (isEn ? 'Save Settings' : '保存配置')}
+          </button>
+        </div>
+      ) : null}
+    </form>
+  );
+}

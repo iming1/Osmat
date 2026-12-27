@@ -3,10 +3,14 @@
  * Zero exposed sprawling plugin forms on entry and zero floating BottomSheet popups.
  * Author: Tanner
  */
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
+import {
+  DeclarativePluginSettingsForm,
+  useResolvedHostPluginRegistry,
+  type HostPluginRegistry,
+} from '../plugins';
 import { DEFAULT_UI_PREFS, type OsmatUiPreferences } from '../state/uiPreferences';
-import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -27,10 +31,8 @@ import {
 import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import { AgentHubRunnerSidecarCard } from './AgentHubRunnerSidecarCard';
 import { ContextHostTelemetryCard } from './ContextHostTelemetryCard';
-import { DovetPluginSheet } from './DovetPluginSheet';
 import {
   IconArrowLeft,
-  IconDovet,
   IconHistory,
   IconMonitor,
   IconPhone,
@@ -40,7 +42,6 @@ import {
   IconSliders,
   IconSpark,
 } from './Icons';
-import { MagpiePluginSheet } from './MagpiePluginSheet';
 import {
   SegmentedControl,
   SettingsDivider,
@@ -59,11 +60,15 @@ import { SettingsBackupCard } from './SettingsBackupCard';
 import { SettingsDiagnosticsCard } from './SettingsDiagnosticsCard';
 import { ClientUpdateRow } from './ClientUpdateRow';
 
-const MagpieTelemetrySheet = lazy(() =>
-  import('./MagpieTelemetrySheet').then((m) => ({ default: m.MagpieTelemetrySheet })),
-);
-
-export type PluginSubView = 'root' | 'host-status' | 'runner' | 'cross-device' | 'local-mcp' | 'magpie' | 'magpie-telemetry' | 'dovet' | 'schedules' | 'bots';
+export type PluginSubView =
+  | 'root'
+  | 'host-status'
+  | 'runner'
+  | 'cross-device'
+  | 'local-mcp'
+  | 'schedules'
+  | 'bots'
+  | (string & {});
 
 interface AndroidSettingsBridge {
   openPowerWhitelistSettings?: () => boolean;
@@ -84,11 +89,13 @@ export function SettingsPluginsPanel({
   dovetPlugin,
   magpieAvailable,
   dovetAvailable,
+  pluginRegistry,
   remoteDesktop,
   prefs = DEFAULT_UI_PREFS,
   updateUiPrefs,
   isMobile = false,
   onOpenDovetStage,
+  onOpenPluginStage,
   onOpenLocalSession,
   settingsOpen = true,
   initialSubView,
@@ -100,25 +107,31 @@ export function SettingsPluginsPanel({
   dovetPlugin?: DovetPluginStore;
   magpieAvailable?: boolean;
   dovetAvailable?: boolean;
+  pluginRegistry?: HostPluginRegistry;
   remoteDesktop?: RemoteDesktopStore;
   prefs?: OsmatUiPreferences;
   updateUiPrefs?: (fn: (prev: OsmatUiPreferences) => OsmatUiPreferences) => void;
   isMobile?: boolean;
   onOpenDovetStage?: () => void;
+  onOpenPluginStage?: (stageId: string) => void;
   onOpenLocalSession?: (sessionId: string) => void;
   settingsOpen?: boolean;
   initialSubView?: PluginSubView;
   initialSubViewSeq?: number;
 }) {
-  const { locale } = useI18n();
+  const { locale, m } = useI18n();
   const isEn = locale === 'en';
-  const fallbackAvailability = resolveOptionalPluginAvailability({
+  const registry = useResolvedHostPluginRegistry({
+    pluginRegistry,
     connectionMode: store.connectionMode,
+    store,
     magpiePlugin,
     dovetPlugin,
+    magpieAvailable,
+    dovetAvailable,
+    messages: m,
   });
-  const showMagpie = Boolean(magpiePlugin && (magpieAvailable ?? fallbackAvailability.magpieAvailable));
-  const showDovet = Boolean(dovetPlugin && (dovetAvailable ?? fallbackAvailability.dovetAvailable));
+  const settingsPlugins = registry.resolveSlots('settings', { includeDisabled: true });
   const isAndroidHost =
     store.hostCapabilities.platform === 'android' || store.connectionMode === 'android-standalone';
   const isMobileHost = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
@@ -128,11 +141,23 @@ export function SettingsPluginsPanel({
   const [runnerParent, setRunnerParent] = useState<PluginSubView>('root');
   const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen });
 
+  const showMagpie = settingsPlugins.some((plugin) => plugin.id === 'magpie');
+  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
+
   useEffect(() => {
     if (!settingsOpen && subView !== 'root') {
       setSubView('root');
     }
   }, [settingsOpen, subView]);
+
+  useEffect(() => {
+    if (subView !== 'magpie-telemetry') return;
+    if (!showMagpie || !magpiePlugin) {
+      setSubView('root');
+    } else if (!magpieEnabled) {
+      setSubView('magpie');
+    }
+  }, [subView, showMagpie, magpiePlugin, magpieEnabled]);
 
   useEffect(() => {
     if (initialSubView && initialSubViewSeq > 0) {
@@ -147,19 +172,17 @@ export function SettingsPluginsPanel({
     }
   }, [isAndroidHost, subView]);
 
-  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
-  useEffect(() => {
-    if (subView !== 'magpie-telemetry') return;
-    if (!magpiePlugin) setSubView('root');
-    else if (!magpieEnabled) setSubView('magpie');
-  }, [subView, magpiePlugin, magpieEnabled]);
-
   useEffect(() => {
     if (!settingsOpen || subView === 'root') return;
     return registerOverlayBackHandler(() => {
-      setSubView(subView === 'magpie-telemetry' ? 'magpie' : subView === 'runner' ? runnerParent : 'root');
+      const resolvedPluginSub = registry.findSettingsSubView(subView);
+      if (resolvedPluginSub) {
+        setSubView(resolvedPluginSub.parentId);
+        return;
+      }
+      setSubView(subView === 'runner' ? runnerParent : 'root');
     });
-  }, [settingsOpen, subView, runnerParent]);
+  }, [settingsOpen, subView, runnerParent, registry]);
 
   if (subView === 'host-status') {
     return (
@@ -239,83 +262,66 @@ export function SettingsPluginsPanel({
     );
   }
 
-  if (subView === 'magpie-telemetry' && showMagpie && magpiePlugin) {
+  const resolvedPluginSub = subView !== 'root' ? registry.findSettingsSubView(subView) : null;
+  if (resolvedPluginSub) {
+    const { plugin, subView: nestedSubView, parentId } = resolvedPluginSub;
+    const renderCtx = {
+      isEn,
+      onToast: store.pushToast,
+      onNavigateSubView: (next: string) => {
+        captureOpener();
+        setSubView(next);
+      },
+      onOpenStage: (stageId: string) => {
+        if (onOpenPluginStage) {
+          onOpenPluginStage(stageId);
+        } else if (stageId === 'dovet') {
+          onOpenDovetStage?.();
+        }
+      },
+      onCloseSettings: () => store.setSettingsOpen(false),
+    };
+    const pluginTitle = isEn
+      ? (plugin.settings?.titleEn ?? plugin.settings?.title ?? plugin.manifest.name)
+      : (plugin.settings?.title ?? plugin.manifest.name);
+    const headerTitle = nestedSubView
+      ? (isEn ? (nestedSubView.titleEn ?? nestedSubView.title) : nestedSubView.title)
+      : pluginTitle;
+    const sectionTitle = nestedSubView
+      ? (isEn ? (nestedSubView.sectionTitleEn ?? nestedSubView.sectionTitle ?? headerTitle) : (nestedSubView.sectionTitle ?? headerTitle))
+      : (isEn ? (plugin.settings?.sectionTitleEn ?? plugin.settings?.sectionTitle ?? headerTitle) : (plugin.settings?.sectionTitle ?? headerTitle));
+    const backLabel = parentId === 'root'
+      ? (isEn ? 'Back to Plugins' : '返回插件与工作站')
+      : (isEn ? `Back to ${pluginTitle}` : `返回 ${pluginTitle}`);
+
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
         <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('magpie')}>
+          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView(parentId)}>
             <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Magpie Plugin' : '返回 Magpie 插件'}</span>
+            <span>{backLabel}</span>
           </button>
-          <strong>{isEn ? 'Magpie Quotas & Usage' : 'Magpie 配额与用量看板'}</strong>
+          <strong>{headerTitle}</strong>
         </div>
-        <SettingsSection title={isEn ? 'Magpie Cloud Telemetry' : 'Magpie 云端只读遥测'}>
+        <SettingsSection title={sectionTitle}>
           <div className="settings-inline-pad">
-            <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 240 }} />}>
-              <MagpieTelemetrySheet
-                inline
-                magpiePlugin={magpiePlugin}
-                onOpenSettings={() => setSubView('magpie')}
-              />
+            <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 320 }} />}>
+              {nestedSubView ? (
+                nestedSubView.render(renderCtx)
+              ) : plugin.settings?.renderCustom ? (
+                plugin.settings.renderCustom(renderCtx)
+              ) : plugin.manifest.settingsFields?.length ? (
+                <DeclarativePluginSettingsForm
+                  pluginId={plugin.id}
+                  fields={plugin.manifest.settingsFields}
+                  initialValues={plugin.settings?.values}
+                  isEn={isEn}
+                  saving={plugin.settings?.saving}
+                  onSave={plugin.settings?.onSaveValues}
+                  onToast={store.pushToast}
+                />
+              ) : null}
             </Suspense>
-          </div>
-        </SettingsSection>
-      </div>
-    );
-  }
-
-  if (subView === 'magpie' && showMagpie && magpiePlugin) {
-    return (
-      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Plugins' : '返回插件与工作站'}</span>
-          </button>
-          <strong>{isEn ? 'Magpie Cloud Gateway Plugin' : 'Magpie 云端网关插件'}</strong>
-        </div>
-        <SettingsSection title={isEn ? 'Magpie Cloud Gateway Plugin' : 'Magpie 云端网关插件'}>
-          <div className="settings-inline-pad">
-            <MagpiePluginSheet
-              open
-              inline
-              onClose={() => {}}
-              magpiePlugin={magpiePlugin}
-              onToast={store.pushToast}
-              onOpenTelemetry={() => {
-                captureOpener();
-                setSubView('magpie-telemetry');
-              }}
-            />
-          </div>
-        </SettingsSection>
-      </div>
-    );
-  }
-
-  if (subView === 'dovet' && showDovet && dovetPlugin) {
-    return (
-      <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Plugins' : '返回插件与工作站'}</span>
-          </button>
-          <strong>{isEn ? 'Dovet Cross-Device Transfer' : 'Dovet 跨端互传插件'}</strong>
-        </div>
-        <SettingsSection title={isEn ? 'Dovet Cross-Device Transfer' : 'Dovet 跨端互传插件'}>
-          <div className="settings-inline-pad">
-            <DovetPluginSheet
-              open
-              inline
-              onClose={() => {}}
-              dovetPlugin={dovetPlugin}
-              onToast={store.pushToast}
-              onOpenDovetStage={() => {
-                store.setSettingsOpen(false);
-                onOpenDovetStage?.();
-              }}
-            />
           </div>
         </SettingsSection>
       </div>
@@ -390,32 +396,34 @@ export function SettingsPluginsPanel({
           badgeTone="muted"
           onClick={() => { captureOpener(); setSubView('local-mcp'); }}
         />
-        {showMagpie && magpiePlugin ? (
-          <>
-            <SettingsDivider />
-            <SettingsNavRow
-              icon={<IconSpark size={15} />}
-              title={isEn ? 'Magpie Cloud Gateway' : 'Magpie 云端网关插件'}
-              detail={isEn ? 'Read-only quotas, usage ledger, route tracing and cloud MCP' : '只读查询配额、用量账本、路由追踪与云端 MCP'}
-              value={magpiePlugin.config.enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Off' : '未启用')}
-              badgeTone={magpiePlugin.config.enabled ? 'ok' : 'muted'}
-              onClick={() => { captureOpener(); setSubView('magpie'); }}
-            />
-          </>
-        ) : null}
-        {showDovet && dovetPlugin ? (
-          <>
-            <SettingsDivider />
-            <SettingsNavRow
-              icon={<IconDovet size={15} />}
-              title={isEn ? 'Dovet Cross-Device Relay' : 'Dovet 跨端互传插件'}
-              detail={isEn ? 'Transfer finished deliverables and media between phone and PC' : '跨设备收发最终成品文件、截图与手机分享素材'}
-              value={dovetPlugin.config.enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Off' : '未启用')}
-              badgeTone={dovetPlugin.config.enabled ? 'ok' : 'muted'}
-              onClick={() => { captureOpener(); setSubView('dovet'); }}
-            />
-          </>
-        ) : null}
+        {settingsPlugins.map((plugin) => {
+          const settingsSlot = plugin.manifest.uiSlots?.find((s) => s.slot === 'settings');
+          const title = isEn
+            ? (plugin.settings?.titleEn ?? settingsSlot?.labelEn ?? plugin.settings?.title ?? settingsSlot?.label ?? plugin.manifest.name)
+            : (plugin.settings?.title ?? settingsSlot?.label ?? plugin.manifest.name);
+          const detail = isEn
+            ? (plugin.settings?.detailEn ?? settingsSlot?.descriptionEn ?? plugin.settings?.detail ?? settingsSlot?.description ?? plugin.manifest.description)
+            : (plugin.settings?.detail ?? settingsSlot?.description ?? plugin.manifest.description);
+          const badge = plugin.settings?.badge
+            ? plugin.settings.badge(isEn)
+            : {
+                value: plugin.manifest.enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Off' : '未启用'),
+                tone: (plugin.manifest.enabled ? 'ok' : 'muted') as 'ok' | 'muted',
+              };
+          return (
+            <div key={plugin.id}>
+              <SettingsDivider />
+              <SettingsNavRow
+                icon={plugin.icon ?? <IconPlugins size={15} />}
+                title={title}
+                detail={detail}
+                value={badge.value}
+                badgeTone={badge.tone}
+                onClick={() => { captureOpener(); setSubView(plugin.id); }}
+              />
+            </div>
+          );
+        })}
       </SettingsSection>
     </div>
   );
