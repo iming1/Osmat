@@ -347,6 +347,21 @@ describe('diffSplitLayout pure helpers', () => {
     ];
     expect(inferDiffFilePath(deletedQuotedNullLines)).toBe('docs/旧.md');
   });
+
+  it('uses the same decoded path for actual tool diffs and fallback labels', () => {
+    for (const [name, expected] of [
+      ['docs/\\344\\270\\255\\346\\226\\207.md', 'docs/中文.md'],
+      ['docs/📌\\tname.ts', 'docs/📌\tname.ts'],
+      ['dir \\"q\\"\\\\sub/file.ts', 'dir "q"\\sub/file.ts'],
+      ['bad/\\377\\376.bin', 'bad/\\377\\376.bin'],
+    ] as const) {
+      const patch = `--- /dev/null\n+++ "b/${name}"\n@@ -0,0 +1 @@\n+line`;
+      const parsed = parseAllUnifiedDiffs(patch)[0]!;
+      expect(parsed.filePath).toBe(expected);
+      expect(inferDiffFilePath(parsed.lines)).toBe(expected);
+      expect(inferDiffFilePath(parsed.lines, parsed.filePath)).toBe(expected);
+    }
+  });
 });
 
 describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
@@ -476,6 +491,11 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     tree = render();
     const updatedTextarea = findElements(tree, (el) => el.type === 'textarea')[0]!;
 
+    (updatedTextarea.props.onKeyDown as (e: Record<string, unknown>) => void)({
+      key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn(), nativeEvent: { isComposing: true },
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
     // Escape closes without submitting
     (updatedTextarea.props.onKeyDown as (e: Record<string, unknown>) => void)({
       key: 'Escape',
@@ -579,6 +599,8 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     tree = render();
     const unifiedPopover = findElements(tree, (el) => el.type === DiffLineCommentPopover)[0]!;
     expect(unifiedPopover.props.targetLabel).toBe('src/auth.ts:L13');
+    const activeUnified = findElements(tree, (el) => el.type === 'button' && el.props['aria-expanded'] === true)[0]!;
+    expect(activeUnified.props['aria-label']).toBe('Comment on line L13');
 
     // Switch back to Split and close via Cancel -> restores focus to trigger button
     const splitBtn = findElements(tree, (el) => el.type === 'button' && el.props.children === 'Split')[0]!;
