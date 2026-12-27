@@ -388,7 +388,7 @@ export interface ExecuteUnknownOutcomeRetryParams {
   onHaptic?: (kind: 'confirm' | 'reject') => void;
   onToast?: (message: string) => void;
   onResentAccepted?: (turnId?: string) => void;
-  onReconciled?: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string) => void;
+  onReconciled?: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => void;
   fetchDetail?: typeof fetchRemoteSessionDetail;
   dispatchCommand?: typeof dispatchRemoteCommand;
   makeCmdId?: () => string;
@@ -480,11 +480,8 @@ export async function executeUnknownOutcomeRetry(
       );
       onHaptic?.('confirm');
       const binding = detail.ok ? detail.data?.binding : undefined;
-      if (!binding && decision.status === 'succeeded') {
-        onReconciled?.(decision.turnId, binding, decision.status);
-      } else {
-        onReconciled?.(decision.turnId, binding);
-      }
+      const cursor = detail.ok ? detail.data?.cursor : undefined;
+      onReconciled?.(decision.turnId, binding, decision.status, cursor);
       if (isConnectionCurrent() && canRefreshActiveHistory()) {
         await refreshActiveHistory(true);
       }
@@ -637,7 +634,7 @@ export interface UnknownOutcomeRetryCallbacksParams {
   setControlPhase: (updater: (prev: AgentHubControlPhase) => AgentHubControlPhase) => void;
   applyBindingUpdates: (
     prev: RemoteSessionInfo[],
-    updates: ReadonlyArray<{ runnerId: string; binding: NonNullable<RemoteSessionDetail['binding']> }>,
+    updates: ReadonlyArray<{ runnerId: string; binding: NonNullable<RemoteSessionDetail['binding']>; cursor?: number }>,
     runners: readonly RemoteRunnerInfo[],
     observedAtMs: number,
   ) => RemoteSessionInfo[];
@@ -647,7 +644,7 @@ export interface UnknownOutcomeRetryCallbacksParams {
 
 export function createUnknownOutcomeRetryCallbacks(params: UnknownOutcomeRetryCallbacksParams): {
   onResentAccepted: (turnId?: string) => void;
-  onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string) => void;
+  onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => void;
 } {
   const {
     prompt, draftScopeKey, hostGen, startedAt, runners, isConnectionCurrent,
@@ -667,11 +664,11 @@ export function createUnknownOutcomeRetryCallbacks(params: UnknownOutcomeRetryCa
       applyTurnStartFallback(turnId);
       scheduleSnapshot();
     },
-    onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string) => {
+    onReconciled: (turnId?: string, binding?: RemoteSessionDetail['binding'], status?: string, cursor?: number) => {
       if (!isConnectionCurrent()) return;
       clearMatchingSessionDraft(draftScopeKey, prompt.rawText ?? prompt.text);
       if (binding) {
-        setSessions((prev) => applyBindingUpdates(prev, [{ runnerId: prompt.runnerId, binding }], runners, Date.now()));
+        setSessions((prev) => applyBindingUpdates(prev, [{ runnerId: prompt.runnerId, binding, ...(cursor !== undefined ? { cursor } : {}) }], runners, Date.now()));
         if (canRefreshActiveHistory()) {
           setControlPhase((p) => (
             p === 'interrupting'

@@ -402,7 +402,7 @@ describe('Remote connecting stall & workstation receipt convergence', () => {
     });
     expect(reconciledOutcome).toBe('reconciled');
     expect(dispatchSpy).not.toHaveBeenCalled();
-    expect(onReconciled).toHaveBeenCalledWith('turn-a-1', expect.objectContaining({ hub_session_id: 'hub-a' }));
+    expect(onReconciled).toHaveBeenCalledWith('turn-a-1', expect.objectContaining({ hub_session_id: 'hub-a' }), 'accepted', 10);
     expect(list[0]).toMatchObject({ id: 'opt-a', status: 'sent', turnId: 'turn-a-1' });
     expect(list[1]).toEqual(promptB); // Session B remains isolated
 
