@@ -603,9 +603,9 @@ export async function handleProductRuntimeRoute(
       });
       sink.flushPendingDelta();
       // Epoch-fenced final persist: upsert full deltaEntries so post-stream fields (receiptCheck, dagSnapshot) persist!
-      const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : loopRes.entries;
+      const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : [];
       if (isRunStillAuthoritative()) {
-        productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
+        if (deltaEntries.length > 0) productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
         if (body.suggestNextPrompt === true && requestedAgentId === 'osmat' && loopRes.ok && loopRes.turnsExecuted > 0 && !runSignal.aborted) {
           const entries = loopRes.entries.slice(priorCount);
           const answer = entries.findLast(entry => entry.kind === 'assistant' && typeof entry.content === 'string' && entry.content.trim());
@@ -620,14 +620,16 @@ export async function handleProductRuntimeRoute(
           productStore.dreams.schedule(effectiveWsRoot, dreamSummarizer(store, options, model.id));
         }
       }
-      dispatchRunOutcomeFcmPush(options, {
-        kind: 'reply',
-        aborted: runCtrl.abortController.signal.aborted,
-        sessionId: session.sessionId,
-        sessionTitle: session.title,
-        runId: runCtrl.runId,
-        deltaEntries,
-      });
+      if (deltaEntries.length > 0) {
+        dispatchRunOutcomeFcmPush(options, {
+          kind: 'reply',
+          aborted: runCtrl.abortController.signal.aborted,
+          sessionId: session.sessionId,
+          sessionTitle: session.title,
+          runId: runCtrl.runId,
+          deltaEntries,
+        });
+      }
     } catch (err) {
       activeSink?.flushPendingDelta();
       const runCtrl = activeRunCtrl;
