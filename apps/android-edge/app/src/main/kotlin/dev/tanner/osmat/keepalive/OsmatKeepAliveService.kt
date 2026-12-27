@@ -164,19 +164,23 @@ class OsmatKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onTimeout(startId: Int) {
-        handleForegroundTimeout(startId)
+        handleForegroundTimeout()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        handleForegroundTimeout(startId)
+        handleForegroundTimeout()
     }
 
-    private fun handleForegroundTimeout(startId: Int) {
+    private fun handleForegroundTimeout() {
         Log.w(TAG, "Special-use FGS timeout reached; stopping cleanly")
-        loopbackServer?.stopNativeKeepAliveStream()
-        stateLatch.onDestroyed()
-        forceReleaseAllTaskWakeLocks()
-        stopSelf(startId)
+        teardownOnForegroundTimeout(
+            stateLatch = stateLatch,
+            stopNativeKeepAliveStream = { loopbackServer?.stopNativeKeepAliveStream() },
+            forceReleaseWakeLocks = { forceReleaseAllTaskWakeLocks() },
+            stopForeground = { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) },
+            cancelNotification = { OsmatNotificationHelper.cancelPersistentKeepAliveNotification(this) },
+            stopSelf = { stopSelf() },
+        )
     }
 
     fun ensureNativeKeepAliveRunning() {
@@ -649,6 +653,22 @@ class OsmatKeepAliveService : Service() {
             if (currentPort > 0) return currentPort
             if (server == null) return 0
             return runCatching { server.start() }.onFailure(onFailure).getOrDefault(0)
+        }
+
+        internal fun teardownOnForegroundTimeout(
+            stateLatch: KeepAliveStateLatch = this.stateLatch,
+            stopNativeKeepAliveStream: () -> Unit,
+            forceReleaseWakeLocks: () -> Unit,
+            stopForeground: () -> Unit,
+            cancelNotification: () -> Unit,
+            stopSelf: () -> Unit,
+        ) {
+            runCatching { stopNativeKeepAliveStream() }
+            stateLatch.onDestroyed()
+            runCatching { forceReleaseWakeLocks() }
+            runCatching { stopForeground() }
+            runCatching { cancelNotification() }
+            runCatching { stopSelf() }
         }
 
         internal fun generateLoopbackToken(): String {

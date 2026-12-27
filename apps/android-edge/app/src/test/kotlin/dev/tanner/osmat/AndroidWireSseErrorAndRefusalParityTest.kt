@@ -1,10 +1,21 @@
 package dev.tanner.osmat
 
+import com.sun.net.httpserver.HttpServer
 import dev.tanner.osmat.keepalive.PhoneDirectWireClient
+import dev.tanner.osmat.keepalive.PhoneDirectWireClient.AgentMessage
+import dev.tanner.osmat.keepalive.PhoneDirectWireClient.AgentWireRequest
+import dev.tanner.osmat.keepalive.PhoneDirectWireClient.WireProtocol
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.Reader
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Android SSE parity tests for ping-only EOF, refusal/content_filter stop reasons,
@@ -129,5 +140,143 @@ class AndroidWireSseErrorAndRefusalParityTest {
         assertEquals("error", chatFilter.stopReason)
         assertEquals("filtered_out", chatFilter.text)
         assertTrue(chatFilter.errorMessage.orEmpty().contains("content_filter"))
+    }
+
+    @Test
+    fun responsesFailedAndError_preserveUsageAndClearPendingTools() {
+        val failedSse = listOf(
+            """event: response.created""" + "\n" + """data: {"type":"response.created","response":{"id":"r_fail_u"}}""",
+            """event: response.output_text.delta""" + "\n" + """data: {"type":"response.output_text.delta","delta":"partial text"}""",
+            """event: response.output_item.added""" + "\n" + """data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_u","call_id":"call_u","name":"exec","arguments":""}}""",
+            """event: response.failed""" + "\n" + """data: {"type":"response.failed","response":{"error":{"message":"rate_limit_exceeded"},"usage":{"input_tokens":120,"output_tokens":45,"input_tokens_details":{"cached_tokens":30,"cache_write_tokens":10}}}}""",
+        ).joinToString("\n\n") + "\n\n"
+
+        val out = wire.parseSsePayloadForTest(failedSse, WireProtocol.RESPONSES)
+        assertFalse(out.ok)
+        assertEquals("error", out.stopReason)
+        assertEquals("rate_limit_exceeded", out.errorMessage)
+        assertEquals("partial text", out.text)
+        assertTrue(out.toolCalls.isEmpty())
+        assertEquals(120, out.usage.inputTokens)
+        assertEquals(45, out.usage.outputTokens)
+        assertEquals(30, out.usage.cacheReadTokens)
+        assertEquals(10, out.usage.cacheWriteTokens)
+        assertEquals(120, out.usage.totalInputTokens)
+    }
+
+    @Test
+    fun midStreamIoExceptionAndCancel_preservePartialOutputThinkingCompletedToolsAndUsage() {
+        val frames = listOf(
+            "event: message_start",
+            """data: {"type":"message_start","message":{"id":"m_drop","usage":{"input_tokens":200,"output_tokens":12,"cache_read_input_tokens":50}}}""",
+            "",
+            "event: content_block_start",
+            """data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"plan step"}}""",
+            "",
+            "event: content_block_delta",
+            """data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_1"}}""",
+            "",
+            "event: content_block_start",
+            """data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"Hello "}}""",
+            "",
+            "event: content_block_delta",
+            """data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"world"}}""",
+            "",
+            "event: content_block_start",
+            """data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tool_done","name":"read_file"}}""",
+            "",
+            "event: content_block_delta",
+            """data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}""",
+            "",
+            "event: content_block_stop",
+            """data: {"type":"content_block_stop","index":2}""",
+            "",
+            "event: content_block_start",
+            """data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tool_half","name":"write_file"}}""",
+            "",
+            "event: content_block_delta",
+            """data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"cut"}}""",
+            "",
+        )
+
+        // 1. Mid-stream IOException after frames preserves partial state & usage, suppresses unfinished tool
+        val failingReader = object : BufferedReader(Reader.nullReader()) {
+            private var idx = 0
+            override fun readLine(): String? {
+                if (idx < frames.size) return frames[idx++]
+                throw IOException("Connection reset by peer")
+            }
+        }
+        val ioOutcome = wire.parseSseReaderForTest(failingReader, WireProtocol.MESSAGES)
+        assertFalse(ioOutcome.ok)
+        assertEquals("error", ioOutcome.stopReason)
+        assertEquals("Connection reset by peer", ioOutcome.errorMessage)
+        assertEquals("Hello world", ioOutcome.text)
+        assertEquals("plan step", ioOutcome.thinking)
+        assertEquals(1, ioOutcome.thinkingBlocks.size)
+        assertEquals("sig_1", ioOutcome.thinkingBlocks[0].signature)
+        assertEquals(listOf("tool_done"), ioOutcome.toolCalls.map { it.id })
+        assertEquals(200, ioOutcome.usage.inputTokens)
+        assertEquals(12, ioOutcome.usage.outputTokens)
+        assertEquals(50, ioOutcome.usage.cacheReadTokens)
+        assertEquals(250, ioOutcome.usage.totalInputTokens)
+
+        // 2. Mid-stream cancellation after frames preserves partial state & usage with stopReason = cancelled
+        val cancelled = AtomicBoolean(false)
+        val cancelReader = object : BufferedReader(Reader.nullReader()) {
+            private var idx = 0
+            override fun readLine(): String? {
+                if (idx < frames.size) return frames[idx++]
+                cancelled.set(true)
+                throw IOException("Socket closed")
+            }
+        }
+        val cancelOutcome = wire.parseSseReaderForTest(
+            cancelReader,
+            WireProtocol.MESSAGES,
+            isCancelled = { cancelled.get() },
+        )
+        assertFalse(cancelOutcome.ok)
+        assertEquals("cancelled", cancelOutcome.stopReason)
+        assertEquals("Wire request cancelled.", cancelOutcome.errorMessage)
+        assertEquals("Hello world", cancelOutcome.text)
+        assertEquals("plan step", cancelOutcome.thinking)
+        assertEquals(listOf("tool_done"), cancelOutcome.toolCalls.map { it.id })
+        assertEquals(200, cancelOutcome.usage.inputTokens)
+        assertEquals(12, cancelOutcome.usage.outputTokens)
+        assertEquals(50, cancelOutcome.usage.cacheReadTokens)
+
+        // 3. Pre-first-frame IOException still rethrows so streamAgentTurn retries initial transport failure
+        val hits = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            server.createContext("/") { ex ->
+                val attempt = hits.incrementAndGet()
+                if (attempt == 1) {
+                    ex.close()
+                } else {
+                    val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"retry_ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    val bytes = sse.toByteArray(StandardCharsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+                    ex.sendResponseHeaders(200, bytes.size.toLong())
+                    ex.responseBody.use { it.write(bytes) }
+                }
+            }
+            server.start()
+            val retryOut = wire.streamAgentTurn(
+                AgentWireRequest(
+                    baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                    apiKey = "sk-test-retry-io",
+                    modelId = "gpt-4.1",
+                    messages = listOf(AgentMessage.User("ping")),
+                    protocol = WireProtocol.CHAT_COMPLETIONS,
+                ),
+            )
+            assertTrue("Expected retry recovery, err=${retryOut.errorMessage}", retryOut.ok)
+            assertEquals("retry_ok", retryOut.text)
+            assertEquals(2, hits.get())
+        } finally {
+            server.stop(0)
+        }
     }
 }
