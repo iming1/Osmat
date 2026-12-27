@@ -17,6 +17,7 @@
 
 ### 性能优化
 
+- 将 Git 技能安装器（`apps/server/src/skill-installer.ts`、`apps/server/src/routes-skill-sources.ts`）全面迁移为异步 `node:fs/promises` 并以有界并发（6 路）执行多技能目录扫描与文件拷贝，从 `apps/server/src/osmat-home-skills.ts` 抽出纯函数 `formatSkillMarkdown()`（并经 `apps/server/src/osmat-home.ts` 复导出）供异步写入规范化 `SKILL.md` 前置元数据，保持单进程克隆锁、确定性目录顺序与重名检测及全部安全/体积门禁不变，消除大仓库预览与安装对 Osmat Hub 事件循环的阻塞，并补充 5 ms 定时器低漂移与并发忙锁回归测试。
 - 优化 `@osmat/harness` 中 Myers 统一 diff 引擎（`packages/harness/src/unified-diff.ts`）的回溯轨迹内存分配：`computeMyersOps` 每步仅切片保存活跃对角线窗口 `[-d .. +d]`（长度 `2 * d + 1`）并按 `d` 偏移回溯索引，输出补丁字节与既有契约保持完全一致，补充单行编辑、极端对角线及 `maxEditDistance` 边界回归测试。
 - 优化远端与原生会话流式输出性能：新增增量尾轮构建缓存与记忆化历史轮次列表，收窄 `AgentHubSwarmPanel` 与 `AgentHubComposerDock` 属性并缓存设备标签与内联图片数组引用，将隐藏时间戳格式化延迟至展开消息更多菜单时执行，显著降低长对话逐 token 渲染开销。
 - 优化页内查找（Find-in-Chat）索引性能（`apps/web/src/utils/timelineFindIndex.ts`、`apps/web/src/components/TimelineFindBar.tsx`、`apps/web/src/components/TimelineFindController.tsx`、`apps/web/src/lib/remoteChatFind.ts`）：在 `countMarkdownOccurrences` 中为不含反斜杠且查询不含换行的块增加基于 `hasChatFindMatch` 的原文预过滤，并以带条目与总字符预算（1,024 条 / 100 万 UTF-16 code units）的槽位感知 LRU 缓存复用 `visitMarkdownHighlightSegments` 抽取结果——流式增长按消息槽位原地替换、通过共享 `useTimelineFindCacheCleanup` 统一关闭查找、切换会话与卸载时的缓存清理入口，使 Osmat 原生与 AgentHub 远端时间线共同受益；在 `collectToolItemOccurrenceCount` 中以 `WeakMap` 缓存非 diff 工具参数的 `JSON.stringify` 结果，保持与 DOM `<mark>` 1:1 一致，并在 `apps/web/test/find-in-chat-diff-and-ime.test.ts` 补充转义 Markdown、Unicode 大小写折叠、工具参数缓存、流式连续增长预算淘汰与释放回归测试。
