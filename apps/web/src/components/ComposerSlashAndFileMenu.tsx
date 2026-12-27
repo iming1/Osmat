@@ -67,11 +67,12 @@ export function useComposerAutocompleteController(params: {
   store: Pick<OsmatProductStore, 'skills' | 'checkpoints' | 'listWorkspaceTree' | 'setComposerText' | 'openWelcome' | 'openContextSidebar' | 'pushToast' | 'sendPrompt'> & Partial<Pick<OsmatProductStore, 'connectionMode' | 'commands' | 'refreshCommands'>>;
   isEn: boolean;
   writeDraft: (scope: string, text: string) => void;
+  onOpenForkDialog?: () => void;
 }) {
   const {
     composerText, composerTextRef, textareaRef, draftScopeKey, currentWsPath,
     disabled, agentId, codexGoal, nativeCommands, disableFileMention = false, mentionCapabilities,
-    isCurrentSessionRunning, store, isEn, writeDraft,
+    isCurrentSessionRunning, store, isEn, writeDraft, onOpenForkDialog,
   } = params;
   const resolvedMentionCaps = resolveMentionCapabilities({ mentionCapabilities, disableFileMention });
   const [cursorIndex, setCursorIndex] = useState<number>(composerText.length);
@@ -189,6 +190,15 @@ export function useComposerAutocompleteController(params: {
       store.openContextSidebar('review');
       return;
     }
+    if (item.action === 'open_fork') {
+      clearAndReset();
+      if (onOpenForkDialog) {
+        onOpenForkDialog();
+      } else {
+        store.pushToast(isEn ? 'Start a local conversation before forking.' : '请先开始本地对话再创建分支');
+      }
+      return;
+    }
     if (item.action === 'focus_tree') {
       clearAndReset();
       store.pushToast(isEn ? 'Use < 1/2 > on any edited turn to switch branches' : '点击已编辑消息下方的 < 1/2 > 即可无损切换历史分支');
@@ -206,7 +216,7 @@ export function useComposerAutocompleteController(params: {
       el.focus();
       try { el.setSelectionRange(nextCursor, nextCursor); } catch { /* ignore */ }
     });
-  }, [acMatch, composerText, composerTextRef, draftScopeKey, isCurrentSessionRunning, isEn, store, textareaRef, writeDraft]);
+  }, [acMatch, composerText, composerTextRef, draftScopeKey, isCurrentSessionRunning, isEn, onOpenForkDialog, store, textareaRef, writeDraft]);
 
   return {
     acMatch,

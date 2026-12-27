@@ -4,9 +4,9 @@ import {
   Eye, EyeOff, FileText, Folder, FolderPlus, FolderX, GitBranch, Globe, HardDrive, Hash, History,
   Image, Keyboard, Layers, LogOut, MemoryStick, Menu, MessageSquareText, Minimize2, Monitor, Moon, Music2,
   Network, OctagonAlert, PanelLeftClose, PanelLeftOpen, PanelRight,
-  Paperclip, PencilLine, Play, Plug, Plus, Quote, RefreshCw, Search, Send, SendHorizontal,
+  Paperclip, PencilLine, Play, Plug, Plus, Printer, Quote, RefreshCw, Search, Send, SendHorizontal,
   ShieldCheck, ShoppingCart, Slash, SlidersHorizontal, Smartphone, Sparkles, Square,
-  SquareCheck, SquareCode, Sun, Terminal, Trash2, Workflow, X, type LucideIcon, type LucideProps,
+  SquareCheck, SquareCode, Sun, Terminal, Trash2, Volume2, Workflow, X, type LucideIcon, type LucideProps,
 } from 'lucide-react';
 import { publicAssetUrl } from '../lib/platformGateway';
 
@@ -68,6 +68,7 @@ export const IconPlay = icon(Play);
 export const IconPlug = icon(Plug);
 export const IconPlugins = icon(Blocks);
 export const IconPlus = icon(Plus);
+export const IconPrinter = icon(Printer);
 export const IconQuote = icon(Quote);
 export const IconRefresh = icon(RefreshCw);
 export const IconRestore = icon(ArchiveRestore);
@@ -84,6 +85,7 @@ export const IconSwarm = icon(Network);
 export const IconTerminal = icon(Terminal);
 export const IconTopology = icon(Workflow);
 export const IconTrash = icon(Trash2);
+export const IconVolume = icon(Volume2);
 
 export function IconSidebarLeft({ direction = 'collapse', size = 18, ...props }: IconProps & { direction?: 'collapse' | 'expand' }) {
   const Glyph = direction === 'expand' ? PanelLeftOpen : PanelLeftClose;

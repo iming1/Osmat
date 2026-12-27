@@ -247,13 +247,21 @@ export function buildBranchedSessionInput(
   source: PersistentChatSession,
   entryId?: string,
   newTitle?: string,
+  opts?: { beforeEntryId?: string },
 ): CreateSessionInput | undefined {
-  const explicitEntryId = entryId?.trim() || undefined;
+  const beforeEntryId = opts?.beforeEntryId?.trim() || undefined;
+  const explicitEntryId = beforeEntryId ? undefined : (entryId?.trim() || undefined);
   const effectiveLeafId = resolveEffectiveSessionLeafId(source.entries, source.activeLeafId);
   let sliced: SessionTreeEntry[];
   let resolvedEntryId: string | undefined;
   let branchedActiveLeafId: string | null | undefined;
-  if (explicitEntryId) {
+  if (beforeEntryId) {
+    const upToTarget = sliceEntriesUpToBranch(source.entries, beforeEntryId);
+    if (upToTarget === null) return undefined;
+    sliced = upToTarget.slice(0, -1);
+    resolvedEntryId = sliced.at(-1)?.id;
+    branchedActiveLeafId = resolvedEntryId ?? null;
+  } else if (explicitEntryId) {
     const explicitSliced = sliceEntriesUpToBranch(source.entries, explicitEntryId);
     if (explicitSliced === null) return undefined;
     sliced = explicitSliced;
@@ -268,7 +276,7 @@ export function buildBranchedSessionInput(
     resolvedEntryId = activeSliced ? (effectiveLeafId ?? undefined) : undefined;
     branchedActiveLeafId = resolvedEntryId;
   }
-  const copyFallbackTodos = source.activeLeafId !== null
+  const copyFallbackTodos = !beforeEntryId && source.activeLeafId !== null
     && (effectiveLeafId !== null ? resolvedEntryId === effectiveLeafId : source.entries.length === 0);
   const branchTodos = resolveBranchTodos(source.entries, resolvedEntryId ?? null, copyFallbackTodos ? source.todos : []);
   return {

@@ -75,12 +75,13 @@ export interface OsmatRemoteComposerProps {
   runningSend?: RunningSendMode;
   suggestedReplies?: boolean;
   onExpandFolded?: () => void;
+  onOpenForkDialog?: () => void;
   initialRemoteLaunchTarget?: RemoteLaunchTarget | null;
 }
 
 export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   store, agentHub, magpiePlugin, dovetPlugin, onOpenDovetStage, onOpenGatewaySettings, onOpenRemoteSession, isMobile,
-  stageVisible = true, folded = false, runningSend, suggestedReplies = false, onExpandFolded, initialRemoteLaunchTarget = null,
+  stageVisible = true, folded = false, runningSend, suggestedReplies = false, onExpandFolded, onOpenForkDialog, initialRemoteLaunchTarget = null,
 }: OsmatRemoteComposerProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -328,6 +329,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     nativeCommands: remoteNativeCommands,
     mentionCapabilities: activeRemoteLaunch ? REMOTE_MENTION_CAPABILITIES : LOCAL_MENTION_CAPABILITIES, isCurrentSessionRunning, store, isEn,
     writeDraft: writeSessionDraft,
+    onOpenForkDialog: !activeRemoteLaunch && store.activeSession ? onOpenForkDialog : undefined,
   });
   syncVoiceCursorRef.current = (cursor) => {
     setAcIndex(0);
