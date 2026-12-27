@@ -12,7 +12,9 @@ import { useStreamingDeltaForSession } from '../state/ephemeralStores';
 import type { BranchSiblingInfo } from '../state/productSessionTree';
 import type { ActiveStreamingRun } from '../types/product';
 import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
+import { isElementFocused, recordPendingBranchPagerFocus } from '../utils/readingControlFocus';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
+import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
 import {
   IconArrowDown,
   IconBranch,
@@ -96,10 +98,11 @@ export function MessageMoreMenu({
       if (!menu.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) close();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        close();
-        button.current?.focus();
-      }
+      if (event.key !== 'Escape' || isImeComposingEvent(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      button.current?.focus({ preventScroll: true });
     };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('scroll', outside, true);
@@ -121,6 +124,13 @@ export function MessageMoreMenu({
       </button>
       {anchor && createPortal(
         <div ref={menu} className="msg-more-menu" role="group" aria-label={isEn ? 'Message actions' : '消息操作'}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || isImeComposingEvent(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setAnchor(null);
+            button.current?.focus({ preventScroll: true });
+          }}
           onBlur={event => {
             const next = event.relatedTarget;
             if (next !== button.current && !(next instanceof Node && event.currentTarget.contains(next))) setAnchor(null);
@@ -336,11 +346,15 @@ export const MessageActionRow = memo(function MessageActionRow({
           <button
             type="button"
             className="msg-action-btn is-icon-only"
+            data-branch-dir="prev"
             disabled={!branchSiblingInfo.prevLeafId}
             aria-label={isEn ? 'Previous branch' : '上一个分支'}
-            onClick={() => {
+            onClick={(event) => {
               if (branchSiblingInfo.prevLeafId) {
                 const targetEntryId = branchSiblingInfo.siblings[branchSiblingInfo.index - 1]?.entryId;
+                if (targetEntryId && isElementFocused(event?.currentTarget)) {
+                  recordPendingBranchPagerFocus({ targetEntryId, direction: 'prev' });
+                }
                 onSwitchBranch(branchSiblingInfo.prevLeafId, entryId, targetEntryId);
               }
             }}
@@ -353,11 +367,15 @@ export const MessageActionRow = memo(function MessageActionRow({
           <button
             type="button"
             className="msg-action-btn is-icon-only"
+            data-branch-dir="next"
             disabled={!branchSiblingInfo.nextLeafId}
             aria-label={isEn ? 'Next branch' : '下一个分支'}
-            onClick={() => {
+            onClick={(event) => {
               if (branchSiblingInfo.nextLeafId) {
                 const targetEntryId = branchSiblingInfo.siblings[branchSiblingInfo.index + 1]?.entryId;
+                if (targetEntryId && isElementFocused(event?.currentTarget)) {
+                  recordPendingBranchPagerFocus({ targetEntryId, direction: 'next' });
+                }
                 onSwitchBranch(branchSiblingInfo.nextLeafId, entryId, targetEntryId);
               }
             }}

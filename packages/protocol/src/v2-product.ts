@@ -234,6 +234,7 @@ export interface ProductHostCapabilities {
   termux?: NativeTermuxLiveStatus;
   desktopDriverAvailable?: boolean;
   adbDevicesCount?: number;
+  optionalPlugins?: { magpie: boolean; dovet: boolean };
 }
 
 export interface GrepSearchMatch {
