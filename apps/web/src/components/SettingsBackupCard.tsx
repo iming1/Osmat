@@ -28,51 +28,16 @@ import {
   SettingsSwitchRow,
 } from './Primitives';
 import {
-  REDACTED_SECRET_PLACEHOLDER,
   isPlainRecord,
+  type ConfigRestoreMode as RestoreMode,
+  type ConfigRestorePreview as BackupRestorePreview,
+  type ConfigBackupValidationIssue as BackupValidationIssue,
+  type DomainDiffSummary,
+} from '@osmat/protocol';
+import {
   mergeRestoredUiPrefs,
   sanitizeUiPrefsForBackup,
-  type RestoreMode,
 } from './settingsBackupUiPrefs';
-
-export {
-  REDACTED_SECRET_PLACEHOLDER,
-  mergeRestoredUiPrefs,
-  sanitizeUiPrefsForBackup,
-  type RestoreMode,
-};
-
-export interface BackupValidationIssue {
-  code: string;
-  path: string;
-  message: string;
-  messageZh: string;
-}
-
-export interface DomainDiffSummary {
-  added: number;
-  updated: number;
-  unchanged: number;
-  removed: number;
-}
-
-export interface BackupRestorePreview {
-  schemaVersion: number;
-  exportedAt: string;
-  serverVersion: string;
-  secretsIncluded: boolean;
-  mode: RestoreMode;
-  dryRun: boolean;
-  summary: {
-    settingsChangedFields: string[];
-    modelProfiles: DomainDiffSummary;
-    mcpServers: DomainDiffSummary;
-    commands: DomainDiffSummary;
-    uiPreferencesIncluded: boolean;
-  };
-  redactedFields: string[];
-  warnings: Array<{ code: string; path?: string; message: string; messageZh: string }>;
-}
 
 function formatBackupFilename(): string {
   const now = new Date();
