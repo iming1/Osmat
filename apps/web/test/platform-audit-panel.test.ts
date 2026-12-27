@@ -21,7 +21,7 @@ const harness = vi.hoisted(() => {
 
   return {
     locale: 'en' as 'en' | 'zh',
-    fetchPlatformAudit: vi.fn<(scope: PlatformAuditScope, before?: string) => Promise<PlatformAuditPage>>(),
+    fetchPlatformAudit: vi.fn<(scope: PlatformAuditScope, before?: string, signal?: AbortSignal) => Promise<PlatformAuditPage>>(),
     reset() {
       stateSlots.length = 0;
       refSlots.length = 0;
@@ -122,7 +122,7 @@ vi.mock('../src/lib/platformGateway', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/platformGateway')>();
   return {
     ...actual,
-    fetchPlatformAudit: (...args: [PlatformAuditScope, string?]) => harness.fetchPlatformAudit(...args),
+    fetchPlatformAudit: (...args: [PlatformAuditScope, string?, AbortSignal?]) => harness.fetchPlatformAudit(...args),
   };
 });
 
@@ -473,8 +473,8 @@ describe('PlatformSystemAuditPanel interactive disclosure and scope reset', () =
     await Promise.resolve();
 
     tree = renderPanel();
-    expect(harness.fetchPlatformAudit).toHaveBeenCalledWith('account', undefined);
-    expect(harness.fetchPlatformAudit).toHaveBeenCalledWith('workspace', undefined);
+    expect(harness.fetchPlatformAudit).toHaveBeenCalledWith('account', undefined, expect.any(AbortSignal));
+    expect(harness.fetchPlatformAudit).toHaveBeenCalledWith('workspace', undefined, expect.any(AbortSignal));
 
     toggleButtons = collectElements(
       tree,
