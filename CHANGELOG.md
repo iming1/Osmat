@@ -42,7 +42,6 @@
 
 ### 修复
 
-- 修复 Android 回环 SSE 重连在回放快照为空时将 `lastSentSeq` 重置为 `0L` 导致尾事件重复投递或首帧跳过缺口检测的问题：在 `NativeAgentHubStreamPolicy` 中新增 `resolveSnapshotWatermarkSeq` 并在 `writeLoopbackSseSnapshot` 中支持传入 `initialLastSentSeq`，在 `NativeAgentHubKeepAliveStream.snapshotReplay` 持有 `ringLock` 期间原子捕获环形缓冲尾部或已分配水位 `watermarkSeq` 并透传至快照写入，补充策略单测与空快照回放回归测试。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
 - #1183 原生和远端会话按未变块或轮次复用查找索引，切换工具与思考可见性时立即刷新。流式追加不抢回滚动位置、不重开折叠项，零命中后首次出现匹配也不跳转；主动跳转时刷新索引并按原命中定位。
@@ -135,6 +134,7 @@
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
 - 修复通用 Diff 解析器对空 `SEARCH`/`REPLACE` 块丢弃或跨块串台、以及 Claude Code `structuredPatch` 真实行号被合成补丁覆盖的问题：在 `unifiedDiffHunkHelpers.ts` 抽离按行状态机 `extractSearchReplacePairs`（支持纯新增、纯删除、LF/CRLF 多块及未闭合标记隔离），并在 `universalDiffParser.ts` 解析有效 `structuredPatch` 后直接返回，保留缺失或无效时的 `edits`/`old_string` 回退。
 - 修复 Android 回环令牌轮换后远端拉取、唤醒摘要同步与受保护 SSE 连接误触发登录失效或返回空摘要的问题：统一经 `fetchWithLoopbackTokenRetry` 强制刷新一次回环令牌并重试，令牌未变或为空时立即按 401 失败，流重试后仍 401 时按刷新后的鉴权签名进入退避。
+- 修复 Android 回环 SSE 重连在回放快照为空时将 `lastSentSeq` 重置为 `0L` 导致尾事件重复投递或首帧跳过缺口检测的问题：在 `NativeAgentHubStreamPolicy` 中新增 `resolveSnapshotWatermarkSeq` 并在 `writeLoopbackSseSnapshot` 中支持传入 `initialLastSentSeq`，在 `NativeAgentHubKeepAliveStream.snapshotReplay` 持有 `ringLock` 期间原子捕获环形缓冲尾部或已分配水位 `watermarkSeq` 并透传至快照写入，补充策略单测与空快照回放回归测试。
 - Dovet 拉取历史文件到工作区时补充 `beforeId` 游标以支持超过 100 条消息的旧文件；拉取目标为已有目录时在下载前与重命名前返回 400 `DOVET_INVALID_DEST_PATH`；共享文件流下载在未压缩响应提前结束（实收字节少于 `Content-Length`）时返回 502 `DOVET_STREAM_TRUNCATED`，防止静默落盘残缺文件。
 - 修复远端轮次计时锚点（`resolveAnchoredRemoteTurnStart`）：连续 `turn-1` 切换 `turn-2` 时直接锚定当前时间不再复用上一轮旧活动时间；首次观测到等待审批/输入状态的会话按近期活动时间预置起点，恢复执行时保留真实耗时；允许空 `turnKey` 经短时空闲抖动后过渡到有值 `turnKey` 时延续起点，同时保持有值到空值的重置约束。
 - 修复 `@osmat/harness` 自定义 Codemode 沙箱（`packages/harness/src/codemode-custom.ts`）在脚本返回或超时后立即释放原型链 `constructor` 锁导致未 `await` 的 `Promise`/异步微任务及迟到 `tools.*` 回调逃逸的问题：为 `enterSandboxIntrinsicLock`/`exitSandboxIntrinsicLock` 引入活跃违规监听器集合，在 `runLockedWithTimeout` 结束或超时后先标记释放态并让出一个宏任务排空微任务队列再解锁并抛出记录的 `SecurityError`，同时在 `createAsyncGuardedToolsProxy` 的 `wrapInvoker` 中静默抑制释放后的延迟 resolve/reject（不触发 `unhandledRejection`），并补充回归测试。
