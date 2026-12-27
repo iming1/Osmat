@@ -167,14 +167,13 @@ function makeDockAgentHub(overrides: Record<string, unknown> = {}) {
       remove: vi.fn(async () => true),
       steer: vi.fn(async () => true),
       setAttachments: vi.fn(),
-    },
-    activeItems: [],
+    } as unknown as AgentHubComposerDockProps['queue'],
     startingTurn: false,
-    controlPhase: 'readonly',
+    controlPhase: 'readonly' as const,
     pushToast: vi.fn(),
     sendSessionCommand: vi.fn(async () => true),
     ...overrides,
-  } as unknown as AgentHubComposerDockProps['agentHub'];
+  };
 }
 
 function makeApprovalAgentHub() {
@@ -266,7 +265,7 @@ describe('Codex single-writer exclusivity gate', () => {
     const dockHub = makeDockAgentHub();
     const onDispatchPayload = vi.fn(async () => true);
     const { html: dockHtml, tree: dockTree } = renderAndCapture(AgentHubComposerDock, {
-      agentHub: dockHub,
+      ...dockHub,
       session: idleDesktopSession,
       sessionScopeKey: 'ah:pc::hub',
       runnerLabel: 'demo-pc',
@@ -444,7 +443,7 @@ describe('Codex single-writer exclusivity gate', () => {
     const releasingDockHub = makeDockAgentHub({ controlPhase: 'releasing' });
     const releasingDispatch = vi.fn(async () => true);
     const { html: releasingDockHtml, tree: releasingDockTree } = renderAndCapture(AgentHubComposerDock, {
-      agentHub: releasingDockHub,
+      ...releasingDockHub,
       session: releasingSession,
       sessionScopeKey: 'ah:pc::hub',
       runnerLabel: 'demo-pc',
@@ -551,7 +550,7 @@ describe('Codex single-writer exclusivity gate', () => {
     const recoveredDockHub = makeDockAgentHub({ controlPhase: 'readonly' });
     const recoveredDispatch = vi.fn(async () => true);
     const { tree: recoveredDockTree } = renderAndCapture(AgentHubComposerDock, {
-      agentHub: recoveredDockHub,
+      ...recoveredDockHub,
       session: releasedIdleSession,
       sessionScopeKey: 'ah:pc::hub',
       runnerLabel: 'demo-pc',
