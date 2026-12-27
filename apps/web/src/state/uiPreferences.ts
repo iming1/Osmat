@@ -18,6 +18,7 @@ import {
   isValidExternalMediaUrl,
   type AccentPaletteTokens,
 } from './uiPrefsAppearance';
+import { sanitizeChatUiPrefs, sanitizeNotificationPrefs } from './uiPrefsSanitize';
 
 export {
   ACCENT_PALETTES,
@@ -88,6 +89,11 @@ export interface OsmatNotificationPrefs {
   notifSchemaVer?: number;
   notifyApprovals: boolean;
   notifyReplies: boolean;
+  notifyErrors?: boolean;
+  soundEnabled?: boolean;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
   inAppBanner: boolean;
   haptics: boolean;
   fcmEnabled: boolean;
@@ -226,6 +232,11 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     notifSchemaVer: CURRENT_NOTIF_SCHEMA_VER,
     notifyApprovals: true,
     notifyReplies: true,
+    notifyErrors: true,
+    soundEnabled: true,
+    quietHoursEnabled: false,
+    quietHoursStart: '22:00',
+    quietHoursEnd: '08:00',
     inAppBanner: true,
     haptics: true,
     fcmEnabled: true,
@@ -346,19 +357,11 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
       schemaVer < 6 && surfaceStyle !== 'solid' && (typeof rawBg.acrylicBlurPx !== 'number' || rawBg.acrylicBlurPx < 18)
         ? (surfaceStyle === 'liquid' ? 20 : DEFAULT_UI_PREFS.background.acrylicBlurPx)
         : (typeof rawBg.acrylicBlurPx === 'number' ? rawBg.acrylicBlurPx : DEFAULT_UI_PREFS.background.acrylicBlurPx);
-    const rawNotif: Partial<OsmatNotificationPrefs> = isPlainObject(parsed.notifications) ? parsed.notifications : {};
-    const prevNotifVer = typeof rawNotif.notifSchemaVer === 'number' ? rawNotif.notifSchemaVer : 0;
-    const mergedNotif: OsmatNotificationPrefs = {
-      ...DEFAULT_UI_PREFS.notifications,
-      ...rawNotif,
-      notifSchemaVer: CURRENT_NOTIF_SCHEMA_VER,
-    };
-    // v2.7.0 (notifSchemaVer v2): migrate legacy installs where `notifyReplies` defaulted to false
-    // to WeChat-style heads-up reply alerts while honoring explicit master opt-out (`enabled === false`).
-    const notifications: OsmatNotificationPrefs =
-      prevNotifVer < CURRENT_NOTIF_SCHEMA_VER && mergedNotif.enabled !== false
-        ? { ...mergedNotif, notifyReplies: true }
-        : mergedNotif;
+    const notifications = sanitizeNotificationPrefs(
+      parsed.notifications,
+      DEFAULT_UI_PREFS.notifications,
+      CURRENT_NOTIF_SCHEMA_VER,
+    );
     cachedHapticsEnabled = notifications.haptics;
     setCachedHapticsEnabled(notifications.haptics);
     const prevPaletteVer = typeof parsed.paletteVer === 'number' ? parsed.paletteVer : 0;
@@ -368,17 +371,11 @@ export function readStoredUiPrefs(): OsmatUiPreferences {
         : typeof parsed.accent === 'string' && Object.prototype.hasOwnProperty.call(ACCENT_PALETTES, parsed.accent)
           ? (parsed.accent as AccentPresetId)
           : 'osmanthus';
-    const rawChat: Partial<OsmatChatUiPrefs> = isPlainObject(parsed.chat) ? parsed.chat : {};
-    const wrapCode: unknown = rawChat.wrapCode;
-    const prevChatVer = typeof rawChat.chatSchemaVer === 'number' ? rawChat.chatSchemaVer : 0;
-    const chat: OsmatChatUiPrefs = {
-      ...DEFAULT_UI_PREFS.chat,
-      ...rawChat,
-      runningSend: rawChat.runningSend === 'steer' ? 'steer' : 'queue',
-      wrapCode: wrapCode === true || wrapCode === 'always' ? 'always' : wrapCode === 'never' ? 'never' : 'auto',
-      showReasoning: prevChatVer < CURRENT_CHAT_SCHEMA_VER ? false : rawChat.showReasoning === true,
-      chatSchemaVer: CURRENT_CHAT_SCHEMA_VER,
-    };
+    const chat = sanitizeChatUiPrefs(
+      parsed.chat,
+      DEFAULT_UI_PREFS.chat,
+      CURRENT_CHAT_SCHEMA_VER,
+    );
     return {
       locale: parsed.locale === 'en' || parsed.locale === 'zh' ? parsed.locale : readStoredLocale(),
       surfaceStyle,

@@ -65,6 +65,7 @@ export interface AgentHubGlobalStore {
   snapshotPartial?: boolean;
   runners: RemoteRunnerInfo[];
   onlineRunners: RemoteRunnerInfo[];
+  fallbackOsmatModels?: ReadonlyArray<{ id: string; displayName?: string; supportedEfforts?: ReadonlyArray<string> }>;
   sessions: RemoteSessionInfo[];
   activeTarget: ActiveRemoteTarget | null;
   activeSession: RemoteSessionInfo | null;
@@ -117,6 +118,7 @@ export interface AgentHubGlobalStore {
     workspacePath: string,
     label: string,
     handoffPrompt: string,
+    opts?: Pick<LaunchWorkspaceOptions, 'onPromptDispatched'>,
   ) => Promise<boolean>;
   pushToast?: (message: string) => void;
 }

@@ -150,8 +150,10 @@ export function transitionControlFsm(
       if (event.action === 'release') return 'readonly';
       return current === 'interrupting' ? 'controlled' : current;
     case 'CMD_FAIL':
-      if (current === 'interrupting' && event.action && event.action !== 'interrupt') {
-        return current;
+      if (event.action) {
+        if (current === 'interrupting' && event.action !== 'interrupt') return current;
+        if (current === 'acquiring' && event.action !== 'acquire' && event.action !== 'prompt') return current;
+        if (current === 'releasing' && event.action !== 'release') return current;
       }
       return event.fallbackControlled ? 'controlled' : 'readonly';
   }
@@ -452,6 +454,7 @@ export function applyBindingUpdatesToSessions(
     }
     const cur = list[idx]!;
     const nextHostGen = rawHostGen || runner?.hostGeneration || cur.hostGeneration || '';
+    const nextOnline = runner ? runner.online : true;
     const nextWorkspacePath = nextWs || cur.workspacePath;
     const nextAgent = upd.provider || cur.agent;
     const nextTitle = incomingTitle || cur.title;
@@ -498,6 +501,7 @@ export function applyBindingUpdatesToSessions(
       cur.controlConnected !== nextCtrl ||
       cur.workspacePath !== nextWorkspacePath ||
       cur.hostGeneration !== nextHostGen ||
+      cur.online !== nextOnline ||
       cur.agent !== nextAgent ||
       cur.title !== nextTitle ||
       cur.providerSessionId !== resolvedProviderSid ||
@@ -517,6 +521,7 @@ export function applyBindingUpdatesToSessions(
         controlConnected: nextCtrl,
         workspacePath: nextWorkspacePath,
         hostGeneration: nextHostGen,
+        online: nextOnline,
         agent: nextAgent,
         ...(resolvedProviderSid ? { providerSessionId: resolvedProviderSid } : {}),
         currentTurnId: nextTurnId,

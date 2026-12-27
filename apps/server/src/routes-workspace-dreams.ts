@@ -19,7 +19,7 @@ export function dreamSummarizer(store: OsmatHubStore, options: OsmatProductRoute
     const endpointBase = resolveEffectiveUpstreamBase(settings.upstreamBaseUrl || options.magpieUrl);
     const requestedModelId = settings.defaultModelId || modelId;
     if (!endpointBase || !requestedModelId) throw new Error('missing_model');
-    const extraHeaders = options.magpiePluginStore?.modelHeaders(endpointBase);
+    const extraHeaders = options.magpiePlugin?.modelHeaders(endpointBase);
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl: endpointBase, upstreamApiKey: settings.upstreamApiKey,
       probeLiveMagpie: false, extraHeaders, fetchImpl: options.fetchImpl,
