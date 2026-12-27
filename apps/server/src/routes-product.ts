@@ -24,6 +24,7 @@ import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
@@ -68,6 +69,7 @@ export interface OsmatProductRouteOptions extends AutomationServices {
   workspaceBrowser?: RegisteredWorkspaceBrowser;
   collabRuntime?: CollabRuntime;
   magpiePlugin?: MagpiePluginAdapter;
+  magpieLifecycle?: MagpiePluginLifecycleHost;
   dovetPluginStore?: DovetPluginStore;
   crossDeviceBridge?: CrossDeviceBridge;
   fcmPush?: FcmPushService;
@@ -155,7 +157,8 @@ export async function handleOsmatProductRoute(
 
   if (method === 'GET' && pathname === '/v1/product/bootstrap') {
     const settings = productStore.getSettings();
-    const effectiveMagpieUrl = settings.upstreamBaseUrl || options.magpieUrl;
+    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
+    const effectiveMagpieUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
     const effectiveApiKey =
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(effectiveMagpieUrl, settings.upstreamBaseUrl)
         ? settings.upstreamApiKey
@@ -169,6 +172,7 @@ export async function handleOsmatProductRoute(
         useCache: !forceRefresh,
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
+        skipEnvFallback: !allowFallbackMagpie,
         extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
@@ -252,18 +256,29 @@ export async function handleOsmatProductRoute(
       return true;
     }
     const mode = body.mode === 'import-provider' ? 'import-provider' : 'proxy';
+    const enableMagpiePlugin = typeof body.enableMagpiePlugin === 'boolean' ? body.enableMagpiePlugin : true;
+    if (rawTarget === 'magpie' && enableMagpiePlugin && options.magpieLifecycle && !options.magpieLifecycle.isInstalled()) {
+      options.magpieLifecycle.install({ enabled: false });
+    }
+    const capturedMagpiePlugin = options.magpiePlugin;
     const outcome = await connectLocalIntegration({
       target: rawTarget,
       mode,
       providerAppType: typeof body.providerAppType === 'string' ? body.providerAppType.trim() : undefined,
       providerId: typeof body.providerId === 'string' ? body.providerId.trim() : undefined,
-      enableMagpiePlugin: typeof body.enableMagpiePlugin === 'boolean' ? body.enableMagpiePlugin : true,
+      enableMagpiePlugin,
       store,
       productStore,
-      magpiePlugin: options.magpiePlugin,
+      magpiePlugin: capturedMagpiePlugin,
+      getCurrentMagpiePlugin: options.magpieLifecycle
+        ? () => options.magpieLifecycle!.getAdapterIfInstalled()
+        : undefined,
       discoveryOptions: { fetchImpl: options.fetchImpl },
     });
-    if (outcome.ok) options.magpiePlugin?.invalidateDashboardCache();
+    if (outcome.ok) {
+      options.magpieLifecycle?.syncStateFromStore();
+      options.magpiePlugin?.invalidateDashboardCache();
+    }
     sendJson(res, outcome.ok ? 200 : 400, { ...outcome, settings: productStore.getPublicSettings() });
     return true;
   }

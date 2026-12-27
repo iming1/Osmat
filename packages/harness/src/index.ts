@@ -154,6 +154,7 @@ export {
   detectDestructiveGitCommand,
   doWriteScopesOverlap,
   evaluateWriteScope,
+  extractStaticShellMutatingTargets,
   formatStaleConflictFeedback,
   formatWorkspaceDecisionsDelta,
   matchesCollabGlob,
