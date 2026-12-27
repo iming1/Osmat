@@ -20,6 +20,7 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -44,51 +45,69 @@ class MobileNodeRelayResultDeliveryTest {
     ): Pair<ServerSocket, () -> Unit> {
         val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
         val alive = AtomicBoolean(true)
+        val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+        val workerThreads = ConcurrentHashMap.newKeySet<Thread>()
         val acceptThread = Thread {
-            while (alive.get() && !server.isClosed) {
-                val sock = runCatching { server.accept() }.getOrNull() ?: break
-                Thread {
-                    sock.use { s ->
-                        val ins = s.getInputStream()
-                        val headerBuf = StringBuilder()
-                        var prev = -1
-                        while (true) {
-                            val b = ins.read()
-                            if (b < 0) break
-                            headerBuf.append(b.toChar())
-                            if (headerBuf.length >= 4 && headerBuf.endsWith("\r\n\r\n")) break
-                            prev = b
-                        }
-                        if (prev == -1 && headerBuf.isEmpty()) return@use
-                        val lines = headerBuf.toString().split("\r\n")
-                        val parts = lines.firstOrNull().orEmpty().split(' ')
-                        val method = parts.getOrNull(0).orEmpty()
-                        val target = parts.getOrNull(1).orEmpty()
-                        val contentLen = lines.drop(1)
-                            .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
-                            ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
-                        val bodyBytes = if (contentLen > 0) {
-                            val buf = ByteArray(contentLen)
-                            var off = 0
-                            while (off < contentLen) {
-                                val n = ins.read(buf, off, contentLen - off)
-                                if (n <= 0) break
-                                off += n
+            runCatching {
+                while (alive.get() && !server.isClosed) {
+                    val sock = runCatching { server.accept() }.getOrNull() ?: break
+                    activeSockets.add(sock)
+                    Thread {
+                        runCatching {
+                            try {
+                                sock.use { s ->
+                                    val ins = s.getInputStream()
+                                    val headerBuf = StringBuilder()
+                                    var prev = -1
+                                    while (true) {
+                                        val b = ins.read()
+                                        if (b < 0) break
+                                        headerBuf.append(b.toChar())
+                                        if (headerBuf.length >= 4 && headerBuf.endsWith("\r\n\r\n")) break
+                                        prev = b
+                                    }
+                                    if (prev == -1 && headerBuf.isEmpty()) return@use
+                                    val lines = headerBuf.toString().split("\r\n")
+                                    val parts = lines.firstOrNull().orEmpty().split(' ')
+                                    val method = parts.getOrNull(0).orEmpty()
+                                    val target = parts.getOrNull(1).orEmpty()
+                                    val contentLen = lines.drop(1)
+                                        .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                                        ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+                                    val bodyBytes = if (contentLen > 0) {
+                                        val buf = ByteArray(contentLen)
+                                        var off = 0
+                                        while (off < contentLen) {
+                                            val n = ins.read(buf, off, contentLen - off)
+                                            if (n <= 0) break
+                                            off += n
+                                        }
+                                        buf
+                                    } else {
+                                        ByteArray(0)
+                                    }
+                                    val body = String(bodyBytes, StandardCharsets.UTF_8)
+                                    handler(s, method, target, body)
+                                }
+                            } finally {
+                                activeSockets.remove(sock)
+                                workerThreads.remove(Thread.currentThread())
                             }
-                            buf
-                        } else {
-                            ByteArray(0)
                         }
-                        val body = String(bodyBytes, StandardCharsets.UTF_8)
-                        runCatching { handler(s, method, target, body) }
+                    }.apply {
+                        isDaemon = true
+                        workerThreads.add(this)
+                        start()
                     }
-                }.apply { isDaemon = true; start() }
+                }
             }
         }.apply { isDaemon = true; start() }
         return server to {
             alive.set(false)
             runCatching { server.close() }
-            acceptThread.join(1_000)
+            activeSockets.forEach { runCatching { it.close() } }
+            runCatching { acceptThread.join(1_000) }
+            workerThreads.toList().forEach { runCatching { it.join(1_000) } }
         }
     }
 
