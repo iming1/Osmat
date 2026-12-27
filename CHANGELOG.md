@@ -53,14 +53,12 @@
 - 将命令模板预览（`CommandsHubTab`）、Mermaid/SVG 代码块预览（`MarkdownCodePreview`）与块级 LaTeX 数学公式容器（`MarkdownCodeAndBlocks`）统一迁移至 `ScrollableCodeRegion`，补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并将 `.md-math-block .katex-display` 调整为 `overflow-x: visible; overflow-y: clip` 消除嵌套横向滚动陷阱（保持 `HtmlPreview` 不变），同步扩展双语 SSR 无障碍回归测试。
 - 清理 Web 与 Server 中 5 个零调用方死导出及 1 处级联未使用导入（移除 `productRunStreamProcessor.ts` 中的 `isMissingModelRunError`、`productRunDisconnectReconciler.ts` 中的 `BACKGROUND_RUN_DISCONNECT_TOAST` 及 `STORE_TOAST_MESSAGES_ZH` 导入、`i18n/messages.ts` 中的 `isCoreLocaleLoaded`，以及 `product-sqlite-search.ts` 中模块加载时预构建但未被使用的 `SQL_SEARCH_SESSIONS_FTS_LIKE` 和 `SQL_SEARCH_SESSIONS_LIKE`）。
 - 修复本地 MCP 全局禁用优先级被工作区配置绕过的问题：`mergeMcpConfigLayer` 记录全部全局声明服务名（含 `disabled: true` / `enabled: false` 与 `OSMAT_MCP_CONFIG`），在默认 `allowProjectOverride: false` 下阻止已信任工作区的同名服务静默复活；`collectConfigErrorsAndDisabled` 同步支持 `allowProjectOverride`，在显式开启覆写时于授权前将冲突工作区服务展示为 `unapproved`，使授权前后状态一致。
-
 - 修复本机直连 `systemStatusDirect` 将 `daemon_starting`、`host_not_running`、`host_queue_timeout`、`host_queue_full` 与 `host_unreachable` 等瞬态 Runner 错误误报为 HTTP 501 `UNSUPPORTED_GATEWAY_FEATURE` 的问题：导出并共享 `PRE_DELIVERY_LOCAL_ERROR_CODES`，在 `local-runner-readback.ts` 将瞬态错误归类为 HTTP 503 `LOCAL_RUNNER_UNAVAILABLE` 并保留具体 Runner 错误码与消息（仅对不支持命令或缺失错误码保留 501），同步在 `cross-device-pc-actions.ts` 透传 `error` 字段并补充回归测试。
 - 统一 Markdown 告警块、Dovet 状态与发送者标签及已结束 Swarm 成员卡的颜色语义令牌（新增 `--info-ink` 与 `--violet-ink`，移除 `.ah-swarm-member.is-killed` 的整卡透明度衰减），修复浅/深色主题下 WCAG 2.2 AA（>= 4.5:1）对比度不足问题并补充令牌对比度回归测试。
-
 - 对齐远端目录选择弹窗（`AgentHubRemoteFolderModal`）与本地目录浏览器的错误恢复和加载反馈：记录最近请求路径并在 `role="alert"` 内提供行内重试按钮，顶栏刷新出错时重试失败子目录；为目录列表补充 `aria-busy` 与非空列表行内 `role="status"` 加载提示；修复新建目录时 `runAction` 自我中止与切换语言重置目录和输入的问题。
 - 移除 Web 端 `DynamicBackdrop`、`SettingsBackgroundSheet` 与 `tauriHostBridge` 中已废弃的 `MediaQueryList.addListener` / `removeListener` 兼容分支及冗余能力判断，统一直接调用 `addEventListener` / `removeEventListener`（保留外层 `window.matchMedia` 守卫），并补齐 `appearance-cross-tab-sync.test.ts` 中两处 `matchMedia` 桩方法。
-
 - 将 Swarm 协同/子代理面板（`AgentHubSwarmPanel` 的 `.ah-swarm-body` 与 `.ah-swarm-board-list`）、文件/远端本地网页弹窗路径与地址框（`MarkdownFileLink`、`RemotePageDialog`，保留 `dir="ltr"`）以及远端/原生审批详情区（`AgentHubApprovalCard`、`ComposerAuxiliaryBars` 的 `.approval-details`）共 7 处受限滚动容器统一迁移至 `ScrollableCodeRegion`（`as="div"`），补齐键盘聚焦滚动、中英文 `aria-label` 与内嵌焦点环，并扩展双语无障碍回归测试。
+- 移除可选插件运行时首屏 120ms 无条件预启定时器，改为仅在兼容宿主下由显式触发（打开设置 "插件"/"用量" 页、进入 Magpie/Dovet 舞台、调用 `activateRuntime` 或读取本地已启用提示）按需挂载；并按显式可用性标志门控设置/用量面板中的 Magpie、Dovet 入口、摘要与搜索关键词。
 
 ## [2.11.7] - 2026-12-26
 
