@@ -194,7 +194,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     content: `Activated ${decision.resolvedMode} with ${activeTools.length} tools (prefix=${activePrompt.stablePrefixHash}).`,
   });
 
-  const wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
+  let wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
   const messages: WireConversationMessage[] = [
     ...seedPriorMessages(options.priorEntries, options.activeLeafId, allowImages),
     { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}) },
@@ -414,6 +414,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     });
     if (dagOut) {
       liveDagNodes = dagOut.nodes;
+      if (dagOut.wirePromptContent) wirePromptContent = dagOut.wirePromptContent;
       if (dagOut.modelChanged) {
         activeModel = dagOut.activeModel;
         activeEffort = resolveEscalatedEffort(activeModel, activeEffort, decision.resolvedMode);
@@ -423,9 +424,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
         branchSlot.detachForPromptChange(entries, lastEntryId);
         const refreshed = resolveSystemPrompt();
         activePrompt = refreshed.prompt;
-        if (!refreshed.fromCache) {
-          onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: false });
-        }
+        if (!refreshed.fromCache) onLoopEvent?.({ type: 'prompt_compiled', sessionId, prompt: activePrompt, fromCache: false });
       }
     }
   }
