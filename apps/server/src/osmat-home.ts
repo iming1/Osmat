@@ -436,6 +436,7 @@ export {
   computeDiskSkillsSignature,
   computeDiskSkillsSignatureAsync,
   extractFrontmatterSkillId,
+  formatSkillMarkdown,
   loadDiskSkillsFromOsmatHome,
   loadDiskSkillsFromOsmatHomeAsync,
   parseSkillMarkdownFile,
