@@ -25,6 +25,7 @@ import { clearPromptImages, restorePromptImages } from './remotePromptImages';
 import { clearRemoteFoldLineageCache } from '../lib/remoteFoldLineage';
 import { canReadPureLocalHistory, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory, type HistorySource } from './agentHubHistory';
 import type { BoundRateLimitCooldown } from '../lib/rateLimitCooldown';
+import type { RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
 
 export interface CachedRemoteBindingSnapshot extends SnapshotBindingUpdate {
@@ -517,7 +518,7 @@ type InFlightPreload = { promise: Promise<boolean>; controller: AbortController;
 
 export function createRemotePreloader(
   source: HistorySource,
-  rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & { onRateLimited?: (retryAfterMs: number) => void },
+  rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & { isAuthPaused?: () => boolean } & RemoteReadGuardCallbacks,
 ) {
   const targets = new Map<string, WarmSession>();
   const inFlight = new Map<string, InFlightPreload>();
@@ -526,8 +527,8 @@ export function createRemotePreloader(
   let lastActiveKey = '';
 
   function resolveRateLimitGate(target: ActiveRemoteTarget): { blocked: boolean; localOnly: boolean } {
-    const coolingDown = Boolean(rateLimit?.isCoolingDown());
-    if (!coolingDown) return { blocked: false, localOnly: false };
+    const paused = Boolean(rateLimit?.isAuthPaused?.() || rateLimit?.isCoolingDown());
+    if (!paused) return { blocked: false, localOnly: false };
     const context = source();
     const localOnly = canReadPureLocalHistory(target, context.runners, context.sessions);
     return { blocked: !localOnly, localOnly };
@@ -539,9 +540,12 @@ export function createRemotePreloader(
     const epoch = cacheEpoch;
     const cached = peekRemoteSession(target) ?? null;
     const detailRequestedAt = Date.now();
+    const guardAlive = () => !signal.aborted && epoch === cacheEpoch;
     const result = await readRemoteHistory(target, cached, signal, source, undefined, false, true, reconcileGap, {
       localOnly,
-      onRateLimited: rateLimit?.onRateLimited,
+      onAuthError: (s) => { if (guardAlive()) rateLimit?.onAuthError?.(s); },
+      onRateLimited: (ms) => { if (guardAlive()) rateLimit?.onRateLimited?.(ms); },
+      onHeaderlessRateLimited: () => { if (guardAlive()) rateLimit?.onHeaderlessRateLimited?.(); },
     });
     if (!result || signal.aborted || epoch !== cacheEpoch) return false;
     const live = peekRemoteSession(target)?.events ?? [];

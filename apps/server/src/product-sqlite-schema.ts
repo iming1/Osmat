@@ -18,33 +18,13 @@ import {
   validateJsonArray, validatePlainJsonObject,
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
-import {
-  buildFtsMatchQuery,
-  buildSessionSearchPlan,
-  escapeLikePattern,
-  extractEntryContent,
-  extractRawSnippet,
-  requiresLikeFallback,
-  rowToFtsSearchHit,
-  rowToLikeSearchHit,
-  tokenizeForFts,
-  type SessionSearchHit,
-  type SessionSearchPlan,
-} from './product-sqlite-search.js';
+import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
 
 export {
-  buildFtsMatchQuery,
-  buildSessionSearchPlan,
-  escapeLikePattern,
-  extractEntryContent,
-  extractRawSnippet,
-  requiresLikeFallback,
-  rowToFtsSearchHit,
-  rowToLikeSearchHit,
-  tokenizeForFts,
-  type SessionSearchHit,
-  type SessionSearchPlan,
-};
+  buildFtsMatchQuery, buildSessionSearchPlan, escapeLikePattern, extractEntryContent, extractRawSnippet,
+  requiresLikeFallback, rowToFtsSearchHit, rowToLikeSearchHit, tokenizeForFts,
+  type SessionSearchHit, type SessionSearchPlan,
+} from './product-sqlite-search.js';
 
 export interface SqliteStatementLike {
   run: (...params: unknown[]) => { changes?: number | bigint; lastInsertRowid?: number | bigint };
@@ -199,6 +179,8 @@ export function rowToCheckpointMeta(row: Record<string, unknown>): FileCheckpoin
     checkpointId: String(row.checkpoint_id),
     sessionId: String(row.session_id),
     ...(typeof row.workspace_path === 'string' && row.workspace_path ? { workspacePath: row.workspace_path } : {}),
+    ...(typeof row.turn_id === 'string' && row.turn_id ? { turnId: row.turn_id } : {}),
+    ...(typeof row.entry_id === 'string' && row.entry_id ? { entryId: row.entry_id } : {}),
     filePath: String(row.file_path),
     existedBefore: Number(row.existed_before) === 1,
     ...(row.exists_after != null ? { existsAfter: Number(row.exists_after) === 1 } : {}),
@@ -269,6 +251,8 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     checkpoint_id TEXT NOT NULL UNIQUE,
     session_id TEXT NOT NULL,
     workspace_path TEXT,
+    turn_id TEXT,
+    entry_id TEXT,
     file_path TEXT NOT NULL,
     existed_before INTEGER NOT NULL DEFAULT 0,
     exists_after INTEGER,
@@ -314,7 +298,7 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
   }
 }
 
-const PRODUCT_SQLITE_SCHEMA_VERSION = 10;
+const PRODUCT_SQLITE_SCHEMA_VERSION = 11;
 
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
@@ -337,9 +321,13 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     }
 
     db.exec(PRODUCT_SQLITE_CORE_DDL_SQL);
-    if (!db.prepare('PRAGMA table_info(checkpoints)').all().some((column) => column.name === 'exists_after')) {
-      db.exec('ALTER TABLE checkpoints ADD COLUMN exists_after INTEGER');
-    }
+    const checkpointColumns = new Set(
+      db.prepare('PRAGMA table_info(checkpoints)').all().map((column) => String(column.name)),
+    );
+    if (!checkpointColumns.has('exists_after')) db.exec('ALTER TABLE checkpoints ADD COLUMN exists_after INTEGER');
+    if (!checkpointColumns.has('turn_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN turn_id TEXT');
+    if (!checkpointColumns.has('entry_id')) db.exec('ALTER TABLE checkpoints ADD COLUMN entry_id TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn ON checkpoints (session_id, turn_id, seq DESC);');
     const sessionColumns = new Set(
       db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)),
     );
@@ -598,6 +586,16 @@ export function openSqliteWithCorruptRecovery(
         chmodSync(dbPath, 0o600);
       } catch { /* ignore on platforms without POSIX chmod */ }
       init(db);
+      const checkRow = db.prepare('PRAGMA quick_check(1)').get();
+      if (checkRow && typeof checkRow === 'object') {
+        const result = Object.values(checkRow)[0];
+        if (result !== 'ok') {
+          throw Object.assign(
+            new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
+            { errcode: 11 },
+          );
+        }
+      }
       return db;
     } catch (err) {
       if (attempt === 0 && isCorruptSqliteError(err)) {
@@ -618,6 +616,15 @@ export function openSqliteWithCorruptRecovery(
     }
   }
   throw new Error(`[${label}] Failed to open SQLite database "${dbPath}"`);
+}
+
+export function closeSqliteWithWalTruncate(db: SqliteDatabaseLike): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch { /* ignore */ }
+  try {
+    db.close();
+  } catch { /* ignore */ }
 }
 
 export const LEGACY_JSON_SKIPPED = 'skipped';

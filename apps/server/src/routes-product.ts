@@ -23,7 +23,9 @@ import { handleAutomationRoute, type AutomationServices } from './routes-automat
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
@@ -32,7 +34,13 @@ import { handleModelProbeRoute } from './routes-product-models.js';
 import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
-import { openOsmatHomeInExplorer, resolveDefaultOsmatHomeDir, serializeOsmatHomeMetadata } from './osmat-home.js';
+import {
+  openOsmatHomeInExplorer,
+  resolveDefaultOsmatHomeDir,
+  serializeOsmatHomeMetadata,
+  validateConfigBaseUrl,
+  type OsmatConfigDiagnostic,
+} from './osmat-home.js';
 import { connectLocalIntegration, discoverLocalIntegrations } from './local-integrations.js';
 import { getOrCreateWorkspaceOps, handleProductRuntimeRoute, probeHostCapabilities } from './routes-product-runtime.js';
 import { handleLocalMcpRoute } from './routes-local-mcp.js';
@@ -49,6 +57,7 @@ import {
   sendJson,
 } from './routes-v2.js';
 import { handleSkillSourcesRoute } from './routes-skill-sources.js';
+import { handleTurnRestoreRoute } from './turn-restore.js';
 import type { OsmatHubStore } from './store.js';
 import type { RegisteredWorkspaceBrowser } from './workspace-browser.js';
 import { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -62,6 +71,7 @@ export interface OsmatProductRouteOptions extends AutomationServices {
   workspaceBrowser?: RegisteredWorkspaceBrowser;
   collabRuntime?: CollabRuntime;
   magpiePlugin?: MagpiePluginAdapter;
+  magpieLifecycle?: MagpiePluginLifecycleHost;
   dovetPluginStore?: DovetPluginStore;
   crossDeviceBridge?: CrossDeviceBridge;
   fcmPush?: FcmPushService;
@@ -149,7 +159,8 @@ export async function handleOsmatProductRoute(
 
   if (method === 'GET' && pathname === '/v1/product/bootstrap') {
     const settings = productStore.getSettings();
-    const effectiveMagpieUrl = settings.upstreamBaseUrl || options.magpieUrl;
+    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
+    const effectiveMagpieUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
     const effectiveApiKey =
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(effectiveMagpieUrl, settings.upstreamBaseUrl)
         ? settings.upstreamApiKey
@@ -163,7 +174,8 @@ export async function handleOsmatProductRoute(
         useCache: !forceRefresh,
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
-        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
+        skipEnvFallback: !allowFallbackMagpie,
+        gatewayAdapter: resolveGatewayAdapter(options.magpiePlugin, effectiveMagpieUrl, options.magpieLifecycle),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),
@@ -246,18 +258,29 @@ export async function handleOsmatProductRoute(
       return true;
     }
     const mode = body.mode === 'import-provider' ? 'import-provider' : 'proxy';
+    const enableMagpiePlugin = typeof body.enableMagpiePlugin === 'boolean' ? body.enableMagpiePlugin : true;
+    if (rawTarget === 'magpie' && enableMagpiePlugin && options.magpieLifecycle && !options.magpieLifecycle.isInstalled()) {
+      options.magpieLifecycle.install({ enabled: false });
+    }
+    const capturedMagpiePlugin = options.magpiePlugin;
     const outcome = await connectLocalIntegration({
       target: rawTarget,
       mode,
       providerAppType: typeof body.providerAppType === 'string' ? body.providerAppType.trim() : undefined,
       providerId: typeof body.providerId === 'string' ? body.providerId.trim() : undefined,
-      enableMagpiePlugin: typeof body.enableMagpiePlugin === 'boolean' ? body.enableMagpiePlugin : true,
+      enableMagpiePlugin,
       store,
       productStore,
-      magpiePlugin: options.magpiePlugin,
+      magpiePlugin: capturedMagpiePlugin,
+      getCurrentMagpiePlugin: options.magpieLifecycle
+        ? () => options.magpieLifecycle!.getAdapterIfInstalled()
+        : undefined,
       discoveryOptions: { fetchImpl: options.fetchImpl },
     });
-    if (outcome.ok) options.magpiePlugin?.invalidateDashboardCache();
+    if (outcome.ok) {
+      options.magpieLifecycle?.syncStateFromStore();
+      options.magpiePlugin?.invalidateDashboardCache();
+    }
     sendJson(res, outcome.ok ? 200 : 400, { ...outcome, settings: productStore.getPublicSettings() });
     return true;
   }
@@ -306,6 +329,41 @@ export async function handleOsmatProductRoute(
       rawHubCfSecret && !isMaskedApiKeyPlaceholder(rawHubCfSecret, maskSecretKey(current.agentHubCfClientSecret))
         ? rawHubCfSecret
         : '';
+    const urlDiagnostics: OsmatConfigDiagnostic[] = [];
+    if (body.upstreamBaseUrl !== undefined) {
+      validateConfigBaseUrl('upstreamBaseUrl', body.upstreamBaseUrl, urlDiagnostics);
+    }
+    if (body.apiBaseUrl !== undefined) {
+      validateConfigBaseUrl('apiBaseUrl', body.apiBaseUrl, urlDiagnostics);
+    }
+    if (body.agentHubBaseUrl !== undefined) {
+      validateConfigBaseUrl('agentHubBaseUrl', body.agentHubBaseUrl, urlDiagnostics);
+    }
+    if (Array.isArray(body.modelProfiles)) {
+      body.modelProfiles.forEach((item, idx) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+        const rawBaseUrl = (item as Record<string, unknown>).baseUrl;
+        if (rawBaseUrl !== undefined) {
+          validateConfigBaseUrl(`modelProfiles[${idx}].baseUrl`, rawBaseUrl, urlDiagnostics);
+        }
+      });
+    }
+    if (urlDiagnostics.length > 0) {
+      const first = urlDiagnostics[0]!;
+      const field = first.field ?? 'baseUrl';
+      const message =
+        first.code === 'FORBIDDEN_CONTROL_PLANE_PORT'
+          ? `${field}：端口 3430 为 Magpie 控制面保留端口，禁止配置`
+          : `${field}：URL 校验失败（${first.message}）`;
+      sendJson(res, 400, {
+        ok: false,
+        error: first.code,
+        code: first.code,
+        field,
+        message,
+      });
+      return true;
+    }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
     if ((profilesPatch.modelProfiles?.length ?? 0) > MAX_PROFILES) {
       sendJson(res, 400, {
@@ -466,21 +524,26 @@ export async function handleOsmatProductRoute(
       const activeBranchOnly = reqUrl.searchParams.get('branch') === 'active';
       const limitParam = reqUrl.searchParams.get('limit');
       const offsetParam = reqUrl.searchParams.get('offset');
-      if (limitParam !== null) {
-        const limit = Number.parseInt(limitParam, 10) || 100;
-        const offset = Number.parseInt(offsetParam ?? '0', 10) || 0;
-        const page = productStore.getSessionPage(sid, { offset, limit, activeBranchOnly });
-        if (!page) sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
-        else sendJson(res, 200, { ok: true, session: page.session, totalEntries: page.totalEntries, offset, limit });
-        return true;
-      }
       const sRev = productStore.getSessionRevision(sid);
       if (sRev === undefined) {
         sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
         return true;
       }
-      const cacheKey = activeBranchOnly ? `sess:${sid}:active` : `sess:${sid}`;
       const { cache, bootNonce } = getProductResponseCache(productStore);
+      if (limitParam !== null) {
+        const limitRaw = Number.parseInt(limitParam, 10);
+        const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 100;
+        const offsetRaw = Number.parseInt(offsetParam ?? '0', 10);
+        const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
+        const cacheKey = `sess:${sid}:${activeBranchOnly ? 'active' : 'all'}:p:${offset}:${limit}`;
+        const etag = `W/"${activeBranchOnly ? 'sipa' : 'sip'}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}-${offset}-${limit}"`;
+        cache.send(req, res, cacheKey, etag, () => {
+          const page = productStore.getSessionPage(sid, { offset, limit, activeBranchOnly })!;
+          return { ok: true, session: page.session, totalEntries: page.totalEntries, offset, limit };
+        });
+        return true;
+      }
+      const cacheKey = activeBranchOnly ? `sess:${sid}:active` : `sess:${sid}`;
       const etag = `W/"${activeBranchOnly ? 'sia' : 'si'}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}"`;
       cache.send(req, res, cacheKey, etag, () => {
         const session = productStore.getSession(sid)!;
@@ -536,10 +599,21 @@ export async function handleOsmatProductRoute(
       options.sessionCwds.delete(sid);
       const { cache: respCache } = getProductResponseCache(productStore);
       respCache.delete(`sess:${sid}`);
-      respCache.delete(`sess:${sid}:active`);
+      respCache.deletePrefix(`sess:${sid}:`);
       sendJson(res, 200, { ok: true, deleted, sessionId: sid });
       return true;
     }
+  }
+
+  const turnRestoreMatch = method === 'POST' ? /^\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/restore$/.exec(pathname) : null;
+  if (turnRestoreMatch) {
+    const sid = decodeURIComponent(turnRestoreMatch[1]!);
+    const turnId = decodeURIComponent(turnRestoreMatch[2]!);
+    return handleTurnRestoreRoute(req, res, sid, turnId, store, options, (id) => {
+      const { cache: respCache } = getProductResponseCache(productStore);
+      respCache.delete(`sess:${id}`);
+      respCache.delete(`sess:${id}:active`);
+    });
   }
 
   if (method === 'GET' && pathname === '/v1/checkpoints') {

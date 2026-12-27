@@ -187,32 +187,34 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
           </button>
         )}
 
-        {!batchMode && item.kind === 'local' ? (
-          <LocalSessionActions
-            session={item.session}
-            store={localActions}
-            groups={groups}
-            onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
-            onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}
-            onRename={() => onStartRename(item.session.sessionId)}
-          />
-        ) : !batchMode && item.kind !== 'local' ? (
+        {!batchMode ? (
           <div className="ah-tree-trailing">
             {pendingCount > 0 ? (
               <span className="ah-tree-pending-dot tabular" title={isEn ? 'Needs attention' : '待处理'}>
                 {pendingCount}
               </span>
             ) : null}
-            <RemoteSessionRowMenu
-              title={item.title}
-              showArchived={showArchived}
-              groups={groups}
-              currentGroupId={currentGroupId}
-              onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
-              onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}
-              onExport={(action) => onExportRemote?.(item, action)}
-              onToggleArchive={() => onToggleArchive(item)}
-            />
+            {item.kind === 'local' ? (
+              <LocalSessionActions
+                session={item.session}
+                store={localActions}
+                groups={groups}
+                onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
+                onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}
+                onRename={() => onStartRename(item.session.sessionId)}
+              />
+            ) : (
+              <RemoteSessionRowMenu
+                title={item.title}
+                showArchived={showArchived}
+                groups={groups}
+                currentGroupId={currentGroupId}
+                onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
+                onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}
+                onExport={(action) => onExportRemote?.(item, action)}
+                onToggleArchive={() => onToggleArchive(item)}
+              />
+            )}
           </div>
         ) : null}
       </div>

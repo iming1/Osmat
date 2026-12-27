@@ -5,10 +5,10 @@ import type {
   WireTurnResult,
 } from '@osmat/protocol';
 import {
-  createEmptyWireUsage,
   parseAnthropicMessagesSse,
   parseOpenAiCompletionsSse,
   parseOpenAiResponsesSse,
+  type ProtocolParseOutcome,
 } from './wire-sse-parsers.js';
 import {
   buildGeminiGenerateContentBody,
@@ -17,7 +17,10 @@ import {
 } from './wire-gemini.js';
 import {
   attachAnthropicUserCacheBreakpoint,
+  buildWireErrorTurnResult,
+  collectWireSecretsToRedact,
   createAnthropicToolIdNormalizer,
+  extractHttpErrorDetail,
   hasUnsignedAnthropicToolContinuation,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
@@ -26,20 +29,26 @@ import {
   isWhitespaceOnlyAnthropicTextBlock,
   mergeAnthropicAssistantBlocks,
   modelSupportsImageInput,
+  normalizeWireEndpointBase,
   requiresOpenAiReasoningContentOnToolTurn,
   resolveModelListUrl,
   resolveThinkingBudgetTokens,
   resolveWireUserText,
+  selectOpenAiReasoningDetailsForReplay,
   supportsAnthropicExtendedThinking,
   supportsOpenAiReasoningContentField,
   toAnthropicImageBlocks,
 } from './wire-protocol-helpers.js';
 import {
+  buildWireRequestHeaders as buildWireHeadersBase,
+  resolveWireResponseRoute,
+} from './wire-headers.js';
+import {
   describeFetchError,
   type FetchErrorInfo,
   OSMAT_FRESH_SOCKET_SYMBOL,
   parseRetryAfterMs,
-  redactSecretInErrorText,
+  redactSecretsInErrorText,
   sanitizeUrlForError,
 } from './http-resilience.js';
 
@@ -53,7 +62,6 @@ import {
  */
 
 const DEFAULT_ENDPOINT_BASE = 'http://127.0.0.1:3425';
-const DEFAULT_CALLER_KEY = 'magpie-osmat';
 const OSMAT_WIRE_USER_AGENT = 'osmat/2.11.7';
 const RETRYABLE_WIRE_STATUS = new Set([429, 502, 503, 504, 520, 522, 524, 529]);
 const WIRE_MAX_RETRIES = 2;
@@ -67,8 +75,8 @@ function nowMs(): number {
 }
 
 export function resolveWireEndpointUrl(endpointBase: string, protocol: WireProtocol, modelId = ''): string {
-  const trimmed = (endpointBase.trim() || DEFAULT_ENDPOINT_BASE).replace(/\/+$/, '');
-  if (protocol === 'openai-completions' && /\/openai$/i.test(trimmed)) {
+  const trimmed = normalizeWireEndpointBase(endpointBase, DEFAULT_ENDPOINT_BASE);
+  if (protocol === 'openai-completions' && /[^/]\/openai$/i.test(trimmed)) {
     return `${trimmed}/chat/completions`;
   }
   const base =
@@ -84,41 +92,16 @@ export function resolveWireEndpointUrl(endpointBase: string, protocol: WireProto
     case 'openai-completions':
       return `${base}/v1/chat/completions`;
     case 'gemini-generate-content':
-      return resolveGeminiStreamUrl(endpointBase.trim() || DEFAULT_ENDPOINT_BASE, modelId);
+      return resolveGeminiStreamUrl(trimmed, modelId);
   }
 }
 
 export { resolveModelListUrl };
 
-export function buildWireRequestHeaders(params: {
-  apiKey: string;
-  sessionId: string;
-  protocol: WireProtocol;
-  extraHeaders?: Record<string, string>;
-}): Record<string, string> {
-  const key = params.apiKey || DEFAULT_CALLER_KEY;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-    'Accept-Encoding': 'identity',
-    'User-Agent': OSMAT_WIRE_USER_AGENT,
-    'X-Magpie-Session': params.sessionId,
-  };
-  if (params.protocol === 'gemini-generate-content') {
-    headers['x-goog-api-key'] = key;
-  } else {
-    headers.Authorization = `Bearer ${key}`;
-  }
-  if (params.protocol === 'anthropic-messages') {
-    headers['anthropic-version'] = '2023-06-01';
-    headers['x-api-key'] = key;
-  }
-  if (params.extraHeaders) {
-    for (const [k, v] of Object.entries(params.extraHeaders)) {
-      if (v) headers[k] = v;
-    }
-  }
-  return headers;
+export function buildWireRequestHeaders(
+  params: Omit<Parameters<typeof buildWireHeadersBase>[0], 'userAgent'>,
+): Record<string, string> {
+  return buildWireHeadersBase({ ...params, userAgent: OSMAT_WIRE_USER_AGENT });
 }
 
 function toAnthropicBlocks(content: string | Array<Record<string, unknown>>): Array<Record<string, unknown>> {
@@ -431,10 +414,16 @@ export function buildOpenAiCompletionsBody(request: WireTurnRequest): Record<str
             ?.map((tb) => (tb.type === 'thinking' ? tb.thinking : ''))
             .filter(Boolean)
             .join('') ?? '');
+        const reasoningDetails = selectOpenAiReasoningDetailsForReplay(
+          msg.thinkingBlocks,
+          request.endpointBase,
+          DEFAULT_ENDPOINT_BASE,
+        );
         messages.push({
           role: 'assistant',
           content: msg.content || null,
           ...(emitReasoningContent && (reasoningContent || requireReasoningContent) ? { reasoning_content: reasoningContent } : {}),
+          ...(reasoningDetails ? { reasoning_details: reasoningDetails } : {}),
           tool_calls: msg.toolCalls.map((tc) => ({
             id: tc.id,
             type: 'function',
@@ -505,47 +494,6 @@ export function buildWireRequestBody(
   return buildOpenAiCompletionsBody(request);
 }
 
-function extractHttpErrorDetail(rawText: string, statusText: string, secretToRedact?: string): string {
-  const trimmed = rawText.trim();
-  if (!trimmed) return redactSecretInErrorText(statusText || 'Upstream request failed', secretToRedact);
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    const errObj = parsed.error as Record<string, unknown> | string | undefined;
-    if (typeof errObj === 'string' && errObj) return redactSecretInErrorText(errObj, secretToRedact);
-    if (errObj && typeof errObj === 'object' && typeof errObj.message === 'string') {
-      return redactSecretInErrorText(errObj.message, secretToRedact);
-    }
-    if (typeof parsed.message === 'string' && parsed.message) {
-      return redactSecretInErrorText(parsed.message, secretToRedact);
-    }
-  } catch {
-    // Use plain text slice below
-  }
-  return redactSecretInErrorText(trimmed, secretToRedact).slice(0, 400);
-}
-
-function createErrorTurnResult(
-  protocol: WireProtocol,
-  resolvedModel: string,
-  resolvedProvider: string,
-  errorMessage: string,
-  ttftMs = 0,
-): WireTurnResult {
-  return {
-    ok: false,
-    protocolUsed: protocol,
-    stopReason: 'error',
-    text: '',
-    thinking: '',
-    toolCalls: [],
-    resolvedModel,
-    resolvedProvider,
-    ttftMs,
-    usage: createEmptyWireUsage(),
-    errorMessage,
-  };
-}
-
 function resolveWireRetryDelayMs(headers: Headers, fallbackMs: number): number {
   const rawMs = headers.get('retry-after-ms')?.trim();
   if (rawMs) {
@@ -599,15 +547,10 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
           ? 'gemini-generate-content'
           : request.model.preferredWireApi);
   const url = resolveWireEndpointUrl(request.endpointBase, protocol, request.model.id);
-  const headers = buildWireRequestHeaders({
-    apiKey: request.apiKey,
-    sessionId: request.sessionId,
-    protocol,
-    extraHeaders: request.extraHeaders,
-  });
   const body = buildWireRequestBody(request, protocol);
   const bodyJson = JSON.stringify(body);
   const fetchFn = request.fetchImpl ?? fetch;
+  let secretsToRedact = collectWireSecretsToRedact(request.apiKey, request.extraHeaders);
 
   const startedAt = nowMs();
   let firstDeltaMs: number | undefined;
@@ -616,12 +559,30 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
   };
 
   for (let attempt = 0; attempt <= WIRE_MAX_RETRIES; attempt += 1) {
+    let headerModel: string | null = null;
+    let resolvedProvider = request.model.provider;
+    let partialOutcome: ProtocolParseOutcome | undefined;
     try {
       if (request.signal?.aborted) {
         const msg = 'Wire request aborted before dispatch';
         request.onEvent?.({ type: 'error', message: msg });
-        return createErrorTurnResult(protocol, request.model.id, request.model.provider, msg);
+        return buildWireErrorTurnResult({
+          protocol,
+          resolvedModel: request.model.id,
+          resolvedProvider,
+          errorMessage: msg,
+        });
       }
+
+      const headers = buildWireRequestHeaders({
+        apiKey: request.apiKey,
+        sessionId: request.sessionId,
+        protocol,
+        endpointBase: request.endpointBase,
+        extraHeaders: request.extraHeaders,
+        gatewayAdapter: request.gatewayAdapter,
+      });
+      secretsToRedact = collectWireSecretsToRedact(request.apiKey, headers);
 
       const headerCtrl = new AbortController();
       const headerTimer = setTimeout(() => {
@@ -646,14 +607,24 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         clearTimeout(headerTimer);
       }
 
-      const headerModel = res.headers.get('x-magpie-model') || res.headers.get('x-model');
-      const resolvedProvider = res.headers.get('x-magpie-provider') || request.model.provider;
+      const route = resolveWireResponseRoute(
+        res.headers,
+        request.model.provider,
+        request.gatewayAdapter,
+      );
+      headerModel = route.headerModel;
+      resolvedProvider = route.resolvedProvider;
 
       if (res.status >= 300 && res.status < 400) {
         await res.body?.cancel().catch(() => undefined);
         const errorMessage = `HTTP ${res.status} (${protocol}): Redirect blocked for security; configure the final API endpoint directly.`;
         request.onEvent?.({ type: 'error', message: errorMessage, statusCode: res.status });
-        return createErrorTurnResult(protocol, headerModel || request.model.id, resolvedProvider, errorMessage);
+        return buildWireErrorTurnResult({
+          protocol,
+          resolvedModel: headerModel || request.model.id,
+          resolvedProvider,
+          errorMessage,
+        });
       }
 
       if (!res.ok) {
@@ -665,18 +636,23 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
           if (request.signal?.aborted) {
             const msg = 'Wire request aborted during retry backoff';
             request.onEvent?.({ type: 'error', message: msg });
-            return createErrorTurnResult(
+            return buildWireErrorTurnResult({
               protocol,
-              headerModel || request.model.id,
+              resolvedModel: headerModel || request.model.id,
               resolvedProvider,
-              msg,
-              firstDeltaMs ?? 0,
-            );
+              errorMessage: msg,
+              ttftMs: firstDeltaMs ?? 0,
+            });
           }
         }
-        const errorMessage = `HTTP ${res.status} (${protocol}): ${extractHttpErrorDetail(rawErr, res.statusText, request.apiKey)}`;
+        const errorMessage = `HTTP ${res.status} (${protocol}): ${extractHttpErrorDetail(rawErr, res.statusText, secretsToRedact)}`;
         request.onEvent?.({ type: 'error', message: errorMessage, statusCode: res.status });
-        return createErrorTurnResult(protocol, headerModel || request.model.id, resolvedProvider, errorMessage);
+        return buildWireErrorTurnResult({
+          protocol,
+          resolvedModel: headerModel || request.model.id,
+          resolvedProvider,
+          errorMessage,
+        });
       }
 
       const rawContentType = res.headers.get('content-type');
@@ -684,21 +660,37 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         const mediaType = rawContentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
         if (mediaType && mediaType !== 'text/event-stream') {
           const rawBody = await res.text().catch(() => '');
-          const detail = extractHttpErrorDetail(rawBody, `Expected text/event-stream, received ${mediaType}`, request.apiKey);
+          const detail = extractHttpErrorDetail(rawBody, `Expected text/event-stream, received ${mediaType}`, secretsToRedact);
           const errorMessage = `Unexpected HTTP 200 Content-Type (${mediaType}) for ${protocol}: ${detail}`;
           request.onEvent?.({ type: 'error', message: errorMessage });
-          return createErrorTurnResult(protocol, headerModel || request.model.id, resolvedProvider, errorMessage);
+          return buildWireErrorTurnResult({
+            protocol,
+            resolvedModel: headerModel || request.model.id,
+            resolvedProvider,
+            errorMessage,
+          });
         }
       }
 
       if (!res.body) {
         const errorMessage = `Empty response stream from ${sanitizeUrlForError(url)}`;
         request.onEvent?.({ type: 'error', message: errorMessage });
-        return createErrorTurnResult(protocol, headerModel || request.model.id, resolvedProvider, errorMessage);
+        return buildWireErrorTurnResult({
+          protocol,
+          resolvedModel: headerModel || request.model.id,
+          resolvedProvider,
+          errorMessage,
+        });
       }
 
       const streamBody = res.body as ReadableStream<Uint8Array>;
-      const ctx = { markFirstDelta, onEvent: request.onEvent, tools: request.tools };
+      const ctx = {
+        markFirstDelta,
+        onEvent: request.onEvent,
+        tools: request.tools,
+        onPartialOutcome: (live: ProtocolParseOutcome) => { partialOutcome = live; },
+        endpointBase: request.endpointBase,
+      };
       const outcome =
         protocol === 'anthropic-messages'
           ? await parseAnthropicMessagesSse(streamBody, ctx, request.signal, WIRE_SSE_IDLE_TIMEOUT_MS)
@@ -712,25 +704,17 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
       const ttftMs = firstDeltaMs ?? Math.max(0, Math.round(nowMs() - startedAt));
 
       if (outcome.streamError) {
-        const safeStreamError = redactSecretInErrorText(outcome.streamError, request.apiKey);
+        const safeStreamError = redactSecretsInErrorText(outcome.streamError, secretsToRedact);
         request.onEvent?.({ type: 'error', message: safeStreamError });
-        return {
-          ok: false,
-          protocolUsed: protocol,
-          stopReason: 'error',
-          text: outcome.text,
-          thinking: outcome.thinking,
-          ...(outcome.thinkingSignature ? { thinkingSignature: outcome.thinkingSignature } : {}),
-          ...(outcome.redactedThinking ? { redactedThinking: outcome.redactedThinking } : {}),
-          ...(outcome.thinkingBlocks ? { thinkingBlocks: outcome.thinkingBlocks } : {}),
-          toolCalls: outcome.toolCalls,
+        return buildWireErrorTurnResult({
+          protocol,
           resolvedModel,
           resolvedProvider,
-          ttftMs,
-          usage: outcome.usage,
           errorMessage: safeStreamError,
-          ...(firstDeltaMs !== undefined && outcome.streamError.startsWith('Unexpected EOF:') ? { streamInterrupted: true } : {}),
-        };
+          ttftMs,
+          partialOutcome: outcome,
+          streamInterrupted: firstDeltaMs !== undefined && outcome.streamError.startsWith('Unexpected EOF:'),
+        });
       }
 
       request.onEvent?.({
@@ -758,7 +742,7 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         usage: outcome.usage,
       };
     } catch (err) {
-      const info = describeFetchError(err, undefined, request.apiKey);
+      const info = describeFetchError(err, WIRE_HEADER_TIMEOUT_MS, secretsToRedact);
       const transient = isTransientWireNetworkError(info);
       if (!request.signal?.aborted && attempt < WIRE_MAX_RETRIES && firstDeltaMs === undefined && transient) {
         const base = WIRE_RETRY_DELAYS_MS[attempt] ?? 1500;
@@ -766,22 +750,28 @@ export async function streamWireModelTurn(request: WireTurnRequest): Promise<Wir
         const waited = await waitAbortable(jittered, request.signal);
         if (waited) continue;
       }
-      const safeDetail = redactSecretInErrorText(info.detail, request.apiKey);
+      const safeDetail = redactSecretsInErrorText(info.detail, secretsToRedact);
       const errorMessage = request.signal?.aborted
         ? `Wire request aborted: ${safeDetail}`
         : `Wire network error (${protocol}): ${safeDetail}`;
       request.onEvent?.({ type: 'error', message: errorMessage });
-      const failed = createErrorTurnResult(
-        protocol,
-        request.model.id,
-        request.model.provider,
-        errorMessage,
-        firstDeltaMs ?? 0,
-      );
       const interrupted = !request.signal?.aborted && firstDeltaMs !== undefined &&
         (transient || /idle timeout|terminated/i.test(info.detail));
-      return interrupted ? { ...failed, streamInterrupted: true } : failed;
+      return buildWireErrorTurnResult({
+        protocol,
+        resolvedModel: headerModel || partialOutcome?.payloadModel || request.model.id,
+        resolvedProvider,
+        errorMessage,
+        ttftMs: firstDeltaMs ?? 0,
+        partialOutcome,
+        streamInterrupted: interrupted,
+      });
     }
   }
-  return createErrorTurnResult(protocol, request.model.id, request.model.provider, 'Wire request failed after retries.');
+  return buildWireErrorTurnResult({
+    protocol,
+    resolvedModel: request.model.id,
+    resolvedProvider: request.model.provider,
+    errorMessage: 'Wire request failed after retries.',
+  });
 }

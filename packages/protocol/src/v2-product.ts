@@ -146,23 +146,8 @@ export interface TodoChecklistItem {
   status: TodoChecklistStatus;
 }
 
-export interface FileCheckpointRecord {
-  checkpointId: string;
-  sessionId: string;
-  workspacePath?: string;
-  filePath: string;
-  existedBefore: boolean;
-  /** Absent on legacy checkpoints where deletion and writing an empty file were indistinguishable. */
-  existsAfter?: boolean;
-  beforeContent: string;
-  afterContent: string;
-  additions: number;
-  deletions: number;
-  diffPatch: string;
-  diffDeferred?: boolean;
-  createdAt: string;
-  rolledBack: boolean;
-}
+import type { FileCheckpointRecord } from './turn-restore.js';
+export type { FileCheckpointRecord };
 
 export const ESTIMATED_TOKENS_PER_IMAGE = 1024;
 export function estimateTextTokens(text: string | undefined): number {

@@ -1,11 +1,18 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '../i18n/messages';
-import { getNativeApprovalsList, nativeApprovalKey } from '../state/nativeApprovalStore';
+import {
+  getNativeApprovalsList,
+  nativeApprovalKey,
+  selectSessionNativeApproval,
+  setReviewedNativeApprovalKey,
+  useReviewedNativeApprovalKey,
+} from '../state/nativeApprovalStore';
 import { useSidebarStoreSlice } from '../state/sidebarStoreSlice';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import { formatGatewayPhaseLabel, formatLocalizedConnectionLabel } from '../utils/copyLabels';
+import { scheduleRemoteInterventionFocus } from '../utils/interventionFocus';
 import { handleDesktopDragMouseDown, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { intentPreloadHandlers, preloadCommandPalette, preloadSettingsPage } from '../utils/viewPreloader';
 import { BrandLogo } from './BrandLogo';
@@ -59,8 +66,9 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
     }
   }, [mobileDrawerOpen, isMobile, store.settingsOpen, store.commandPaletteOpen]);
   const isPlatformGateway = store.connectionMode === 'platform-gateway';
-  const isGatewayLive = isPlatformGateway && agentHub.gatewayPhase === 'live';
-  const online = isPlatformGateway
+  const isConfiguredServerHub = store.connectionMode === 'server-hub' && Boolean(agentHub.configured && agentHub.gatewayPhase);
+  const isGatewayLive = agentHub.gatewayPhase === 'live';
+  const online = isPlatformGateway || isConfiguredServerHub
     ? isGatewayLive
     : (store.connectionMode !== 'browser-local' || store.magpieConnected);
   const connection = isPlatformGateway
@@ -69,14 +77,32 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
         ? (isEn ? `${agentHub.onlineRunners.length} online` : `${agentHub.onlineRunners.length} 台工作站在线`)
         : formatLocalizedConnectionLabel(store, locale, t))
       : formatGatewayPhaseLabel(agentHub.gatewayPhase, locale))
-    : formatLocalizedConnectionLabel(store, locale, t);
+    : isConfiguredServerHub && !isGatewayLive
+      ? formatGatewayPhaseLabel(agentHub.gatewayPhase, locale)
+      : formatLocalizedConnectionLabel(store, locale, t);
   const approvals = getNativeApprovalsList(store);
+  const reviewedApprovalKey = useReviewedNativeApprovalKey();
+  const activeDisplayedApproval = selectSessionNativeApproval(
+    approvals,
+    store.activeSession?.sessionId,
+    store.pendingApproval,
+    reviewedApprovalKey,
+  );
+  const activeDisplayedApprovalKey = activeDisplayedApproval ? nativeApprovalKey(activeDisplayedApproval) : '';
+  const sessionTitles = approvals.length > 0
+    ? new Map((store.sessions ?? []).map((s) => [s.sessionId, s.title?.trim() ?? '']))
+    : null;
+  const distinctApprovalSessions = approvals.length > 1
+    ? new Set(approvals.map((a) => a.sessionId).filter(Boolean)).size
+    : approvals.length;
+  const viewingRemoteOrOtherStage = primaryStage !== 'local' || Boolean(agentHub.activeTarget);
   const { productSlice, agentHubSlice } = useSidebarStoreSlice(store, agentHub);
   const navDepsRef = useRef({ store, agentHub, onSwitchStage, isMobile });
   navDepsRef.current = { store, agentHub, onSwitchStage, isMobile };
 
   const openLocal = useCallback((sessionId?: string) => {
     const { store: s, agentHub: ah, onSwitchStage: switchStage, isMobile: mobile } = navDepsRef.current;
+    setReviewedNativeApprovalKey(null);
     if (switchStage) switchStage('local', { clearRemote: true });
     else ah.clearRemoteTarget();
     if (sessionId) s.selectSession(sessionId);
@@ -139,6 +165,17 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
             </div>
             {approvals.map((approval) => {
               const approvalKey = nativeApprovalKey(approval);
+              const rawSessionTitle = approval.sessionId ? (sessionTitles?.get(approval.sessionId) ?? '') : '';
+              const sessionLabel = rawSessionTitle && rawSessionTitle !== approval.title
+                ? rawSessionTitle
+                : (distinctApprovalSessions > 1 && approval.sessionId ? approval.sessionId : '');
+              const showReview = Boolean(
+                approval.sessionId && (
+                  viewingRemoteOrOtherStage
+                  || approval.sessionId !== store.activeSession?.sessionId
+                  || approvalKey !== activeDisplayedApprovalKey
+                ),
+              );
               return (
               <div
                 key={approvalKey}
@@ -149,6 +186,9 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                   <div className="remote-attention-item-title">{approval.title}</div>
                   {approvals.length > 1 ? <span className="pill pill-danger">{approval.toolName}</span> : null}
                 </div>
+                {sessionLabel ? (
+                  <div className="remote-attention-item-session" title={sessionLabel}>{sessionLabel}</div>
+                ) : null}
                 <div className="remote-attention-item-desc">{approval.detail}</div>
                 {approval.failed ? (
                   <span className="ah-opt-failed" role="alert">
@@ -156,9 +196,18 @@ export const OsmatRemoteSidebar = memo(function OsmatRemoteSidebar({
                   </span>
                 ) : null}
                 <div className="remote-attention-actions">
-                  {approval.sessionId && approval.sessionId !== store.activeSession?.sessionId ? (
-                    <button type="button" className="remote-attention-decline"
-                      onClick={() => openLocal(approval.sessionId)}>{isEn ? 'Review' : '查看审批'}</button>
+                  {showReview ? (
+                    <button
+                      type="button"
+                      className="remote-attention-decline"
+                      onClick={() => {
+                        openLocal(approval.sessionId);
+                        setReviewedNativeApprovalKey(approvalKey);
+                        scheduleRemoteInterventionFocus('native-approval', approvalKey);
+                      }}
+                    >
+                      {isEn ? 'Review' : '查看审批'}
+                    </button>
                   ) : null}
                   <button type="button" className="remote-attention-decline" disabled={!!approval.submitting}
                     onClick={() => void store.resolvePendingApproval(false, false, approvalKey)}>

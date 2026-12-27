@@ -26,7 +26,8 @@ vi.mock('../src/i18n/messages', () => ({
 
 vi.mock('../src/styles/device-remote.css', () => ({}));
 
-import { RemoteDesktopOverlayHost } from '../src/components/RemoteDesktopOverlayHost';
+import { DeviceDetailSheet } from '../src/components/DeviceDetailSheet';
+import { RemoteDesktopOverlayHost, resolveLiveDeviceDetailTarget } from '../src/components/RemoteDesktopOverlayHost';
 import { RemoteDesktopStage } from '../src/components/RemoteDesktopStage';
 import { RemoteDesktopTopbar } from '../src/components/RemoteDesktopStageChrome';
 import { formatDeviceTargetLabel } from '../src/lib/agenthubRunnerLabels';
@@ -46,7 +47,24 @@ function findElementByKey(node: ReactNode, key: string): ReactElement<Record<str
   return findElementByKey(el.props?.children as ReactNode, key);
 }
 
-function makeStore(activeDesktopTarget: ActiveDeviceDetailTarget | null): RemoteDesktopStore {
+function findElementByProp(node: ReactNode, propName: string): ReactElement<Record<string, unknown>> | null {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findElementByProp(item, propName);
+      if (found) return found;
+    }
+    return null;
+  }
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (el.props && propName in el.props) return el;
+  return findElementByProp(el.props?.children as ReactNode, propName);
+}
+
+function makeStore(
+  activeDesktopTarget: ActiveDeviceDetailTarget | null,
+  overrides?: Partial<RemoteDesktopStore>,
+): RemoteDesktopStore {
   return {
     detailTarget: null,
     activeDesktopTarget,
@@ -55,6 +73,7 @@ function makeStore(activeDesktopTarget: ActiveDeviceDetailTarget | null): Remote
     openRemoteDesktop: () => {},
     closeRemoteDesktop: () => {},
     dismissAllOverlays: () => {},
+    ...overrides,
   };
 }
 
@@ -227,6 +246,163 @@ describe('Remote desktop live disambiguator resolution and formatting', () => {
       expect(soloStageHtml).not.toContain('Studio PC (');
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves remote runner disambiguator when an unbound local host shares the same name', () => {
+    const remoteTarget: ActiveDeviceDetailTarget = {
+      deviceKey: 'runner-a-123456',
+      deviceName: 'Studio PC',
+      disambiguator: '123456',
+      runnerId: 'runner-a-123456',
+      online: true,
+      runningTaskCount: 0,
+    };
+    const singleRemoteHub = {
+      runners: [{ id: 'runner-a-123456', deviceName: 'Studio PC', online: true } as never],
+      sessions: [],
+      lastSyncedAt: 1000,
+      loading: false,
+    };
+
+    // Unbound local host collides with remote runner in both EN and ZH locales
+    const resolvedEn = resolveLiveDeviceDetailTarget(remoteTarget, singleRemoteHub, true, '  Studio PC  ');
+    expect(resolvedEn?.disambiguator).toBe('123456');
+    const resolvedZh = resolveLiveDeviceDetailTarget(remoteTarget, singleRemoteHub, false, 'Studio PC');
+    expect(resolvedZh?.disambiguator).toBe('123456');
+
+    // Remote workstation renames to a unique name mid-session: disambiguator clears automatically
+    const renamed = resolveLiveDeviceDetailTarget(
+      remoteTarget,
+      {
+        ...singleRemoteHub,
+        runners: [{ id: 'runner-a-123456', deviceName: 'Lab PC', online: true } as never],
+      },
+      true,
+      'Studio PC',
+    );
+    expect(renamed?.deviceName).toBe('Lab PC');
+    expect(renamed?.disambiguator).toBeUndefined();
+
+    // Absent or blank localHostname preserves existing solo-runner behavior
+    expect(resolveLiveDeviceDetailTarget(remoteTarget, singleRemoteHub, true)?.disambiguator).toBeUndefined();
+    expect(resolveLiveDeviceDetailTarget(remoteTarget, singleRemoteHub, true, '   ')?.disambiguator).toBeUndefined();
+
+    // Bound localDirect runner present: do not inject a duplicate synthetic local-host entry
+    const boundDifferentName = resolveLiveDeviceDetailTarget(
+      remoteTarget,
+      {
+        ...singleRemoteHub,
+        runners: [
+          { id: 'runner-local-999999', deviceName: 'Workstation B', online: true, localDirect: true } as never,
+          { id: 'runner-a-123456', deviceName: 'Studio PC', online: true } as never,
+        ],
+      },
+      true,
+      'Studio PC',
+    );
+    expect(boundDifferentName?.disambiguator).toBeUndefined();
+
+    // detailTarget.isLocalHost === true matched in runners without localDirect flag: do not self-collide
+    const localSelfTarget: ActiveDeviceDetailTarget = {
+      deviceKey: 'runner-self-654321',
+      deviceName: 'Studio PC',
+      runnerId: 'runner-self-654321',
+      isLocalHost: true,
+      online: true,
+      runningTaskCount: 0,
+    };
+    const resolvedLocalSelf = resolveLiveDeviceDetailTarget(
+      localSelfTarget,
+      {
+        runners: [{ id: 'runner-self-654321', deviceName: 'Studio PC', online: true } as never],
+        sessions: [],
+        lastSyncedAt: 1000,
+        loading: false,
+      },
+      true,
+      'Studio PC',
+    );
+    expect(resolvedLocalSelf?.disambiguator).toBeUndefined();
+  });
+
+  it('propagates remoteDesktop.localHostname to both DeviceDetailSheet and RemoteDesktopStage in EN and ZH locales', () => {
+    const remoteTarget: ActiveDeviceDetailTarget = {
+      deviceKey: 'runner-a-123456',
+      deviceName: 'Studio PC',
+      disambiguator: '123456',
+      runnerId: 'runner-a-123456',
+      online: true,
+      runningTaskCount: 0,
+    };
+    const agentHub = {
+      runners: [{ id: 'runner-a-123456', deviceName: 'Studio PC', online: true } as never],
+      sessions: [],
+      lastSyncedAt: 1000,
+      loading: false,
+    };
+
+    for (const locale of ['en', 'zh'] as const) {
+      localeRef.current = locale;
+      const store = makeStore(remoteTarget, {
+        detailTarget: remoteTarget,
+        localHostname: 'Studio PC',
+      });
+      const tree = RemoteDesktopOverlayHost({
+        remoteDesktop: store,
+        agentHub,
+        isMobile: false,
+        onToast: () => {},
+        onViewTasks: () => {},
+      });
+
+      const detailSheetEl = findElementByProp(tree, 'onViewTasks');
+      expect(detailSheetEl).not.toBeNull();
+      const resolvedDetailTarget = detailSheetEl!.props.target as ActiveDeviceDetailTarget;
+      expect(resolvedDetailTarget).toMatchObject({
+        deviceKey: 'runner-a-123456',
+        deviceName: 'Studio PC',
+        disambiguator: '123456',
+      });
+
+      const stageEl = findElementByKey(tree, 'runner-a-123456');
+      expect(stageEl).not.toBeNull();
+      expect(stageEl!.key).toBe('runner-a-123456');
+      const resolvedStageTarget = stageEl!.props.target as ActiveDeviceDetailTarget;
+      expect(resolvedStageTarget).toMatchObject({
+        deviceKey: 'runner-a-123456',
+        deviceName: 'Studio PC',
+        disambiguator: '123456',
+      });
+
+      const detailHtml = renderToStaticMarkup(
+        createElement(DeviceDetailSheet, {
+          target: resolvedDetailTarget,
+          remoteDesktop: store,
+          isEn: locale === 'en',
+          onClose: () => {},
+          onToast: () => {},
+          onViewTasks: () => {},
+        }),
+      );
+      expect(detailHtml).toContain('>Studio PC<');
+      expect(detailHtml).toContain('>123456<');
+
+      vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) });
+      try {
+        const stageHtml = renderToStaticMarkup(
+          createElement(RemoteDesktopStage, {
+            target: resolvedStageTarget,
+            isMobile: false,
+            isEn: locale === 'en',
+            onClose: () => {},
+            onToast: () => {},
+          }),
+        );
+        expect(stageHtml).toContain('Studio PC (123456)');
+      } finally {
+        vi.unstubAllGlobals();
+      }
     }
   });
 });

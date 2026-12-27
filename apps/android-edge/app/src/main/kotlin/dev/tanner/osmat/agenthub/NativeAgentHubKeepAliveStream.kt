@@ -119,8 +119,16 @@ class NativeAgentHubKeepAliveStream(
     @Volatile
     private var transientDisconnectedSinceNanos: Long? = null
 
+    @Volatile
+    private var cooldownUntilNanos: Long = 0L
+
     val isRunning: Boolean
         get() = running.get()
+
+    fun activeCooldownRetryAfterSeconds(): Long? {
+        if (!running.get() || isPaused() || !networkAvailable.get()) return null
+        return NativeAgentHubStreamPolicy.remainingCooldownSeconds(cooldownUntilNanos)
+    }
 
     private fun isPaused(): Boolean = authPaused.get() || redirectPaused.get()
 
@@ -159,6 +167,7 @@ class NativeAgentHubKeepAliveStream(
         upstreamConnecting.set(false)
         initialConnectPending.set(false)
         transientDisconnectedSinceNanos = null
+        cooldownUntilNanos = 0L
         bumpGenerationAndDisconnectClients()
         signalConnectWaiters()
         interruptUpstream()
@@ -178,6 +187,7 @@ class NativeAgentHubKeepAliveStream(
      */
     fun refreshConnection(clearBuffer: Boolean = false) {
         if (clearBuffer) upstreamConnected.set(false)
+        cooldownUntilNanos = 0L
         synchronized(ringLock) {
             authPaused.set(false)
             redirectPaused.set(false)
@@ -202,6 +212,7 @@ class NativeAgentHubKeepAliveStream(
             upstreamConnecting.set(false)
             initialConnectPending.set(false)
             transientDisconnectedSinceNanos = null
+            cooldownUntilNanos = 0L
             bumpGenerationAndDisconnectClients()
             interruptUpstream()
             signalConnectWaiters()
@@ -278,6 +289,14 @@ class NativeAgentHubKeepAliveStream(
         if (upstreamConnected.get()) return backoffPolicy.heartbeatIntervalMs(screenInteractive.get())
         val elapsedMs = elapsedTransientDisconnectMs() ?: return MIN_GRACE_POLL_MS
         return NativeAgentHubStreamPolicy.remainingTransientGraceMs(elapsedMs).coerceAtLeast(MIN_GRACE_POLL_MS)
+    }
+
+    private fun disconnectIfTransientGraceExpired(failedRetries: Int) {
+        val elapsedMs = elapsedTransientDisconnectMs() ?: return
+        if (NativeAgentHubStreamPolicy.shouldDisconnectAfterTransientFailure(elapsedMs, failedRetries)) {
+            transientDisconnectedSinceNanos = null
+            bumpGenerationAndDisconnectClients()
+        }
     }
 
     private fun isTransientGraceExpired(): Boolean {
@@ -365,34 +384,27 @@ class NativeAgentHubKeepAliveStream(
                     continue
                 }
                 if (first is ClientSignal.Close) break
-                val firstEvt = (first as ClientSignal.Event).evt
-                if (firstEvt.localSeq > lastSentSeq) {
-                    if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, firstEvt.localSeq)) break
-                    clientOutput.write(firstEvt.wireBytes)
-                    lastSentSeq = firstEvt.localSeq
-                }
+                var item: ClientSignal? = first
                 var closed = false
-                while (true) {
-                    if (pending.isOverflowed) {
+                while (item != null) {
+                    if (pending.isOverflowed || item is ClientSignal.Close) {
                         closed = true
                         break
                     }
-                    val next = pending.poll() ?: break
-                    if (next is ClientSignal.Close || pending.isOverflowed) {
-                        closed = true
-                        break
-                    }
-                    if (next is ClientSignal.Heartbeat) continue
-                    val nextEvt = (next as ClientSignal.Event).evt
-                    if (nextEvt.localSeq > lastSentSeq) {
-                        if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, nextEvt.localSeq)) {
-                            closed = true
-                            break
+                    if (item is ClientSignal.Event) {
+                        val evt = item.evt
+                        if (evt.localSeq > lastSentSeq) {
+                            if (NativeAgentHubStreamPolicy.hasSequenceGap(lastSentSeq, evt.localSeq)) {
+                                closed = true
+                                break
+                            }
+                            clientOutput.write(evt.wireBytes)
+                            lastSentSeq = evt.localSeq
                         }
-                        clientOutput.write(nextEvt.wireBytes)
-                        lastSentSeq = nextEvt.localSeq
                     }
+                    item = pending.poll()
                 }
+                if (pending.isOverflowed) closed = true
                 clientOutput.flush()
                 if (closed) break
             }
@@ -578,7 +590,7 @@ class NativeAgentHubKeepAliveStream(
                         }
                         Non2xxLoopAction.BACKOFF_WAIT -> {
                             if (!running.get()) break
-                            backoffMs = recordAndWaitBackoff(backoffMs, result.retryAfterMs, seqBefore)
+                            backoffMs = recordAndWaitBackoff(backoffMs, result.retryAfterMs, trackCooldown = code == 429 || code == 503)
                             continue
                         }
                     }
@@ -600,7 +612,7 @@ class NativeAgentHubKeepAliveStream(
                         continue
                     }
                     if (!running.get()) break
-                    backoffMs = recordAndWaitBackoff(backoffMs, null, seqBefore)
+                    backoffMs = recordAndWaitBackoff(backoffMs, null)
                     continue
                 }
 
@@ -635,6 +647,7 @@ class NativeAgentHubKeepAliveStream(
                 }
                 connectedAtMs = System.currentTimeMillis()
                 transientDisconnectedSinceNanos = null
+                cooldownUntilNanos = 0L
                 transientFailedRetries = 0
                 upstreamConnecting.set(false)
                 initialConnectPending.set(false)
@@ -694,20 +707,12 @@ class NativeAgentHubKeepAliveStream(
             }
             reconnectCount.incrementAndGet()
             if (networkAvailable.get() && !isPaused()) {
-                val nowNanos = System.nanoTime()
                 if (connectedAtMs > 0L) {
                     transientFailedRetries = 0
                     subscribers.forEach { it.onHeartbeat() }
-                } else {
-                    val sinceNanos = transientDisconnectedSinceNanos
-                    if (sinceNanos != null) {
-                        transientFailedRetries += 1
-                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis((nowNanos - sinceNanos).coerceAtLeast(0L))
-                        if (NativeAgentHubStreamPolicy.shouldDisconnectAfterTransientFailure(elapsedMs, transientFailedRetries)) {
-                            transientDisconnectedSinceNanos = null
-                            bumpGenerationAndDisconnectClients()
-                        }
-                    }
+                } else if (transientDisconnectedSinceNanos != null) {
+                    transientFailedRetries += 1
+                    disconnectIfTransientGraceExpired(transientFailedRetries)
                 }
             }
             val resetNow = backoffResetRequested.getAndSet(false)
@@ -718,15 +723,8 @@ class NativeAgentHubKeepAliveStream(
                 backoffMs
             }
             val delayMs = backoffPolicy.retryDelayMs(baseDelay, null, screenInteractive.get())
-            waitInterruptibly(delayMs, seqBefore)
-            val sinceAfterWait = transientDisconnectedSinceNanos
-            if (sinceAfterWait != null) {
-                val elapsedAfterWaitMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - sinceAfterWait).coerceAtLeast(0L))
-                if (NativeAgentHubStreamPolicy.shouldDisconnectAfterTransientFailure(elapsedAfterWaitMs, transientFailedRetries)) {
-                    transientDisconnectedSinceNanos = null
-                    bumpGenerationAndDisconnectClients()
-                }
-            }
+            waitInterruptibly(delayMs, currentWakeSeq())
+            disconnectIfTransientGraceExpired(transientFailedRetries)
             backoffMs = backoffPolicy.advanceBackoffMs(backoffMs, screenInteractive.get(), backoffResetRequested.getAndSet(false))
         }
     }
@@ -757,11 +755,16 @@ class NativeAgentHubKeepAliveStream(
         if (activeConnection === conn) activeConnection = null
     }
 
-    private fun recordAndWaitBackoff(currentBackoffMs: Long, retryAfterMs: Long?, seqBefore: Long): Long {
+    private fun recordAndWaitBackoff(currentBackoffMs: Long, retryAfterMs: Long?, trackCooldown: Boolean = false): Long {
         reconnectCount.incrementAndGet()
         val active = if (backoffResetRequested.getAndSet(false)) backoffPolicy.initialBackoffMs else currentBackoffMs
-        val delayMs = backoffPolicy.retryDelayMs(active, retryAfterMs, screenInteractive.get())
-        waitInterruptibly(delayMs, seqBefore)
+        val effectiveDelayMs = backoffPolicy.retryDelayMs(active, retryAfterMs, screenInteractive.get()).coerceAtLeast(50L)
+        if (trackCooldown) cooldownUntilNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveDelayMs)
+        try {
+            waitInterruptibly(effectiveDelayMs, currentWakeSeq())
+        } finally {
+            if (trackCooldown) cooldownUntilNanos = 0L
+        }
         return backoffPolicy.advanceBackoffMs(active, screenInteractive.get(), backoffResetRequested.getAndSet(false))
     }
 

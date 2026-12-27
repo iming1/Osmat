@@ -10,7 +10,7 @@ import type { DeclarativeMemoryState, EmbeddedAgentDescriptor, ProductHostCapabi
 import type { ProductSettingsState } from '../types/product';
 import type { ProductBootstrapPayload } from './productAndroidBridge';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
-import { knownSessionEntryCount } from './productSessionTree';
+import { knownSessionEntryCount, normalizeSessionsList } from './productSessionTree';
 
 export const BOOTSTRAP_SWR_KEY = 'osmat.v25.bootstrap-swr';
 const GATEWAY_BASE_STORAGE_KEY = 'osmat-gateway-base';
@@ -92,7 +92,7 @@ export function readBootstrapSwrSnapshot(deps: {
       connectionLabel: typeof parsed.connectionLabel === 'string' ? parsed.connectionLabel : '已从缓存恢复…',
       ...(typeof parsed.hubOrigin === 'string' ? { hubOrigin: parsed.hubOrigin } : {}),
       ...(parsed.androidOrigin === null || typeof parsed.androidOrigin === 'string' ? { androidOrigin: parsed.androidOrigin } : {}),
-      sessions: parsed.sessions,
+      sessions: normalizeSessionsList(parsed.sessions),
       memory: redactBootstrapMemory(parsed.memory),
       skills: Array.isArray(parsed.skills) ? parsed.skills : [],
       checkpoints: Array.isArray(parsed.checkpoints) ? parsed.checkpoints : [],

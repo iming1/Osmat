@@ -8,6 +8,7 @@
 import { useMemo, useRef } from 'react';
 import type { PersistentChatSession, SessionGroup } from '@osmat/protocol';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from '../lib/agenthubRemoteClient';
+import type { AgentHubGatewayPhase } from './agentHubFsm';
 import type { ActiveRemoteTarget, AgentHubGlobalStore, GlobalRemoteApproval, GlobalRemoteQuestion } from './useAgentHubStore';
 import type { ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval, ProductSettingsPatch, SessionFilterKind } from '../types/product';
 
@@ -60,6 +61,7 @@ export interface SidebarAgentHubSlice {
   loading: boolean;
   hydratingRunnerIds?: ReadonlySet<string>;
   error: string;
+  gatewayPhase?: AgentHubGatewayPhase;
   runners: readonly RemoteRunnerInfo[];
   verifiedLocalRunnerId: string | null;
   sessions: readonly RemoteSessionInfo[];
@@ -121,6 +123,7 @@ export function extractSidebarAgentHubSlice(agentHub: AgentHubGlobalStore): Side
     loading: Boolean(agentHub.loading),
     hydratingRunnerIds: agentHub.hydratingRunnerIds,
     error: agentHub.error ?? '',
+    gatewayPhase: agentHub.gatewayPhase,
     runners: agentHub.runners ?? EMPTY_REMOTE_RUNNERS,
     verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId ?? null,
     sessions: agentHub.sessions ?? EMPTY_REMOTE_SESSIONS,
@@ -264,6 +267,7 @@ export function useSidebarStoreSlice(
   const loading = Boolean(agentHub.loading);
   const hydratingRunnerIds = agentHub.hydratingRunnerIds;
   const error = agentHub.error ?? '';
+  const gatewayPhase = agentHub.gatewayPhase;
   const runners = agentHub.runners ?? EMPTY_REMOTE_RUNNERS;
   const verifiedLocalRunnerId = agentHub.verifiedLocalRunnerId ?? null;
   const remoteSessions = agentHub.sessions ?? EMPTY_REMOTE_SESSIONS;
@@ -282,6 +286,7 @@ export function useSidebarStoreSlice(
       loading,
       hydratingRunnerIds,
       error,
+      gatewayPhase,
       runners,
       verifiedLocalRunnerId,
       sessions: remoteSessions,
@@ -300,6 +305,7 @@ export function useSidebarStoreSlice(
       loading,
       hydratingRunnerIds,
       error,
+      gatewayPhase,
       runners,
       verifiedLocalRunnerId,
       remoteSessions,

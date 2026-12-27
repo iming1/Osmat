@@ -7,6 +7,7 @@ import type {
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
   SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
@@ -227,6 +228,11 @@ export interface OsmatProductStore {
     initialPrompt?: string;
   }) => Promise<string | null>;
   renameSession: (id: string, title: string) => Promise<void>;
+  applySessionPatch?: (
+    id: string,
+    updated: PersistentChatSession,
+    fields?: Partial<Omit<PersistentChatSession, 'sessionId' | 'entries'>>,
+  ) => void;
   togglePinSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   assignSessionGroup?: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
@@ -296,6 +302,18 @@ export interface OsmatProductStore {
   // Checkpoints
   checkpoints: FileCheckpointRecord[];
   rollbackCheckpoint: (checkpointId: string) => Promise<void>;
+  previewTurnRestore?: (
+    sessionId: string,
+    turnId: string,
+    mode?: TurnRestoreMode,
+    signal?: AbortSignal,
+  ) => Promise<TurnRestoreResponse>;
+  restoreTurn?: (
+    sessionId: string,
+    turnId: string,
+    mode: TurnRestoreMode,
+    previewToken?: string,
+  ) => Promise<TurnRestoreResponse>;
 
   // Prompt, Skills & Memory
   settings: ProductSettingsState;

@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { aggregateFileDiffs, extractAllToolDiffs, type DiffableToolItem, type ParsedDiffStats } from '../lib/universalDiffParser';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { aggregateToolDiffsCached, createDiffAggregationCache, type DiffAggregationMemoState } from '../lib/diffAggregationCache';
+import type { DiffableToolItem, ParsedDiffStats } from '../lib/universalDiffParser';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
 import { AgentHubThinkingAccordion } from './AgentHubThinkingAccordion';
 import { highlightFind } from './MarkdownCodeAndBlocks';
@@ -110,6 +111,7 @@ interface ActivityProps<T extends ActivityItem> {
   isEn: boolean;
   renderTool: (item: T) => ReactNode;
   includeBlocked?: boolean;
+  onQuote?: (label: string, text: string) => void;
 }
 
 export function ToolActivityGroup<T extends ActivityItem>({
@@ -180,7 +182,17 @@ export function ToolActivityGroup<T extends ActivityItem>({
   );
 }
 
-function DiffFileItem({ diff, defaultOpen, isEn }: { diff: ParsedDiffStats; defaultOpen: boolean; isEn: boolean }) {
+function DiffFileItem({
+  diff,
+  defaultOpen,
+  isEn,
+  onQuote,
+}: {
+  diff: ParsedDiffStats;
+  defaultOpen: boolean;
+  isEn: boolean;
+  onQuote?: (label: string, text: string) => void;
+}) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <details
@@ -200,17 +212,31 @@ function DiffFileItem({ diff, defaultOpen, isEn }: { diff: ParsedDiffStats; defa
           {diff.removed > 0 && <span className="ah-diff-del">-{diff.removed}</span>}
         </span>
       </summary>
-      {open && <UnifiedDiffViewer lines={diff.lines} patch={diff.patch} maxInitialLines={160} isEn={isEn} showCopy compact />}
+      {open && (
+        <UnifiedDiffViewer
+          lines={diff.lines}
+          patch={diff.patch}
+          resetKey={diff.filePath}
+          filePath={diff.filePath}
+          maxInitialLines={160}
+          isEn={isEn}
+          showCopy
+          compact
+          onCommentLine={onQuote ? (c) => onQuote(c.label, c.quoteText) : undefined}
+        />
+      )}
     </details>
   );
 }
 
 function ToolActivityPanel<T extends ActivityItem>({
-  tools, thinking, isEn, renderTool, includeBlocked, revealToken, revealToolItemId,
+  tools, thinking, isEn, renderTool, includeBlocked, onQuote, revealToken, revealToolItemId,
 }: ActivityProps<T> & { thinking: ReactNode; revealToken?: number; revealToolItemId?: string }) {
-  const diffs = useMemo(() => aggregateFileDiffs(
-    tools.flatMap(tool => extractAllToolDiffs(tool)?.diffs ?? []),
-  ), [tools]);
+  const diffCacheRef = useRef<DiffAggregationMemoState | null>(null);
+  const diffs = useMemo(() => {
+    diffCacheRef.current ??= createDiffAggregationCache();
+    return aggregateToolDiffsCached(tools, diffCacheRef.current);
+  }, [tools]);
   const uid = useId();
   const [showDiff, setShowDiff] = useState(false);
   const [failedOnly, setFailedOnly] = useState(false);
@@ -281,7 +307,7 @@ function ToolActivityPanel<T extends ActivityItem>({
         {files && (
           <div className="ah-diff-file-list" role="tabpanel" id={uid + '-files-panel'} aria-labelledby={uid + '-files'}>
             {diffs.map((d, index) => (
-              <DiffFileItem key={d.filePath} diff={d} defaultOpen={diffs.length <= 2 && index === 0} isEn={isEn} />
+              <DiffFileItem key={d.filePath} diff={d} defaultOpen={diffs.length <= 2 && index === 0} isEn={isEn} onQuote={onQuote} />
             ))}
           </div>
         )}

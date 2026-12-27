@@ -31,6 +31,7 @@ export interface SidebarTabActionBarProps {
   showPinned: boolean;
   showArchived: boolean;
   batchMode: boolean;
+  batchDeleting?: boolean;
   canBatch: boolean;
   filterAllLabel: string;
   filterPinnedLabel: string;
@@ -48,6 +49,7 @@ export function SidebarTabActionBar({
   showPinned,
   showArchived,
   batchMode,
+  batchDeleting = false,
   canBatch,
   filterAllLabel,
   filterPinnedLabel,
@@ -119,7 +121,7 @@ export function SidebarTabActionBar({
         <button
           type="button"
           className={`ah-sb-batch-toggle${batchMode ? ' active' : ''}`}
-          disabled={!canBatch && !batchMode}
+          disabled={batchDeleting || (!canBatch && !batchMode)}
           title={isEn ? 'Batch move, archive, restore, or delete local sessions' : '批量分组、归档、恢复或删除本地会话'}
           onClick={onToggleBatchMode}
         >

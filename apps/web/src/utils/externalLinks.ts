@@ -1,9 +1,11 @@
 import { invokeTauriCommand, isTauriDesktopHost } from './tauriHostBridge';
 
 export function externalLinkUrl(href: string | null) {
-  if (!href || !/^(?:https?:\/\/|mailto:)/i.test(href) || /[\x00-\x1f\x7f]/.test(href)) return null;
+  if (!href || /[\x00-\x1f\x7f]/.test(href)) return null;
+  const trimmed = href.trim();
+  if (!/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return null;
   try {
-    const parsed = new URL(href);
+    const parsed = new URL(trimmed);
     if (parsed.protocol === 'mailto:' ? !parsed.pathname : !parsed.hostname) return null;
     return parsed.href;
   } catch {
