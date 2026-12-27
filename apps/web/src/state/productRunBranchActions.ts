@@ -4,7 +4,12 @@
  * Author: Tanner
  */
 import { useCallback, type MutableRefObject } from 'react';
-import type { PersistentChatSession, SessionTreeEntry, WireImageAttachment } from '@osmat/protocol';
+import {
+  resolveBranchParentIdForEntry,
+  type PersistentChatSession,
+  type SessionTreeEntry,
+  type WireImageAttachment,
+} from '@osmat/protocol';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import type { ActiveStreamingRun, ConnectionRuntimeMode } from '../types/product';
 import { getSessionActiveBranchEntries } from './productSessionTree';
@@ -96,7 +101,7 @@ export function useProductRunBranchActions(deps: ProductRunBranchActionsDeps) {
     }
     if (!userEntry) return false;
     const branchOpts = connectionMode === 'server-hub'
-      ? { branchParentId: userEntry.parentId ?? null }
+      ? { branchParentId: resolveBranchParentIdForEntry(sess.entries, userEntry.id, sess.activeLeafId) }
       : { truncateBeforeEntryId: userEntry.id };
     const overrideModelId = opts?.modelId?.trim() || undefined;
     return dispatchPromptAndWaitForAcceptance(sendPromptRef.current, userEntry.content ?? '', sid, {
@@ -116,9 +121,9 @@ export function useProductRunBranchActions(deps: ProductRunBranchActionsDeps) {
     }
     const sess = sessionsRef.current.find((s) => s.sessionId === sid);
     const target = sess?.entries.find((e) => e.id === userEntryId && e.kind === 'user');
-    if (!target) return false;
+    if (!sess || !target) return false;
     const branchOpts = connectionMode === 'server-hub'
-      ? { branchParentId: target.parentId ?? null }
+      ? { branchParentId: resolveBranchParentIdForEntry(sess.entries, target.id, sess.activeLeafId) }
       : { truncateBeforeEntryId: target.id };
     return dispatchPromptAndWaitForAcceptance(sendPromptRef.current, clean, sid, {
       ...(target.images && target.images.length > 0 ? { images: target.images } : {}),
@@ -140,7 +145,7 @@ export function useProductRunBranchActions(deps: ProductRunBranchActionsDeps) {
       const e = branch[i];
       if (e?.kind === 'user') {
         const branchOpts = connectionMode === 'server-hub'
-          ? { branchParentId: e.parentId ?? null }
+          ? { branchParentId: resolveBranchParentIdForEntry(sess.entries, e.id, sess.activeLeafId) }
           : { truncateBeforeEntryId: e.id };
         return dispatchPromptAndWaitForAcceptance(sendPromptRef.current, e.content ?? '', sid, {
           ...(e.images && e.images.length > 0 ? { images: e.images } : {}),
