@@ -157,9 +157,6 @@ export type UpdateUiPrefsFn = (
 const PREFS_STORAGE_KEY = UI_PREFS_STORAGE_KEY;
 const THEME_STORAGE_KEY = 'osmat-theme';
 const PREFS_DEBOUNCE_MS = 150;
-const IDB_NAME = 'osmat_media_store_v1';
-const IDB_STORE = 'wallpapers';
-const IDB_KEY = 'custom_backdrop_blob';
 
 let mediaRevisionSeq = 0;
 
@@ -481,81 +478,15 @@ export function createUiPrefsPersister(debounceMs: number = PREFS_DEBOUNCE_MS) {
   return { persistImmediate, persistDebounced, flush, cancel, bindLifecycleFlush };
 }
 
-/* IndexedDB Media Blob Storage for Custom Image / Video Wallpapers */
-function openMediaDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
-        req.result.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-export async function saveCustomBackdropBlob(blob: Blob): Promise<void> {
-  const db = await openMediaDb();
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (err?: unknown) => {
-      if (settled) return;
-      settled = true;
-      db.close();
-      if (err !== undefined) reject(err);
-      else resolve();
-    };
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.oncomplete = () => finish();
-    tx.onerror = () => finish(tx.error ?? new Error('IDB transaction error'));
-    tx.onabort = () => finish(tx.error ?? new Error('IDB transaction aborted'));
-    tx.objectStore(IDB_STORE).put(blob, IDB_KEY);
-  });
-}
-
-export async function loadCustomBackdropBlob(): Promise<Blob | null> {
-  try {
-    const db = await openMediaDb();
-    return await new Promise<Blob | null>((resolve) => {
-      let settled = false;
-      const finish = (val: Blob | null) => {
-        if (settled) return;
-        settled = true;
-        db.close();
-        resolve(val);
-      };
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      req.onsuccess = () => finish((req.result as Blob | undefined) ?? null);
-      req.onerror = () => finish(null);
-      tx.onerror = () => finish(null);
-      tx.onabort = () => finish(null);
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function clearCustomBackdropBlob(): Promise<void> {
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        db.close();
-        resolve();
-      };
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.oncomplete = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-      tx.objectStore(IDB_STORE).delete(IDB_KEY);
-    });
-  } catch { /* ignore */ }
-}
+/* IndexedDB Media Blob Storage helpers re-exported from ./backdropMediaStore.ts */
+export {
+  clearCustomBackdropBlob,
+  getBackdropBlobGeneration,
+  loadCustomBackdropBlob,
+  saveCustomBackdropBlob,
+  type SaveBackdropBlobOptions,
+} from './backdropMediaStore';
+import { clearCustomBackdropBlob, loadCustomBackdropBlob } from './backdropMediaStore';
 
 /* Notification, Haptics & Remote Push helpers re-exported from ./notificationsBridge.ts */
 

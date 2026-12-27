@@ -11,7 +11,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   OSMAT_PUSH_SUBSCRIPTION_CHANGED_MESSAGE,
   PLATFORM_PUSH_OWNER_STORAGE_KEY,
+  PLATFORM_PUSH_ROTATION_HANDOFF_CACHE,
+  PLATFORM_PUSH_ROTATION_HANDOFF_KEY,
   attachPlatformWebPushSubscriptionSync,
+  disablePlatformWebPush,
   inspectPlatformWebPush,
 } from '../src/lib/platformPush';
 
@@ -49,10 +52,39 @@ function makeSwSub(
   };
 }
 
+function createMemoryCacheStorage() {
+  const buckets = new Map<string, Map<string, string>>();
+  const open = vi.fn(async (name: string) => {
+    let entries = buckets.get(name);
+    if (!entries) {
+      entries = new Map<string, string>();
+      buckets.set(name, entries);
+    }
+    return {
+      match: vi.fn(async (key: string) => {
+        const raw = entries!.get(key);
+        return raw === undefined ? undefined : new Response(raw, { headers: { 'content-type': 'application/json' } });
+      }),
+      put: vi.fn(async (key: string, res: Response) => {
+        entries!.set(key, await res.text());
+      }),
+      delete: vi.fn(async (key: string) => entries!.delete(key)),
+    };
+  });
+  return {
+    cacheStorage: { open } as unknown as CacheStorage,
+    readJson: (cacheName = PLATFORM_PUSH_ROTATION_HANDOFF_CACHE, key = PLATFORM_PUSH_ROTATION_HANDOFF_KEY) => {
+      const raw = buckets.get(cacheName)?.get(key);
+      return raw ? JSON.parse(raw) : null;
+    },
+  };
+}
+
 function loadServiceWorker(options?: {
   origin?: string;
   fetchImpl?: ReturnType<typeof vi.fn>;
   subscribeImpl?: ReturnType<typeof vi.fn>;
+  caches?: CacheStorage;
 }) {
   const swPath = resolve(process.cwd(), 'apps/web/public/sw.js');
   const source = readFileSync(swPath, 'utf8');
@@ -71,6 +103,7 @@ function loadServiceWorker(options?: {
       showNotification,
       pushManager: { subscribe },
     },
+    ...(options?.caches ? { caches: options.caches } : {}),
     addEventListener: (type: string, fn: (event: unknown) => void) => {
       const list = listeners.get(type) ?? [];
       list.push(fn);
@@ -85,6 +118,7 @@ function loadServiceWorker(options?: {
     Uint8Array,
     atob,
     fetch: fetchMock,
+    ...(options?.caches ? { caches: options.caches, Response } : {}),
   });
 
   return { listeners, showNotification, matchAll, openWindow, subscribe, fetchMock };
@@ -525,5 +559,179 @@ describe('attachPlatformWebPushSubscriptionSync client owner synchronization', (
     });
 
     detach();
+  });
+
+  it('persists zero-tab rotation handoff, reconciles on inspectPlatformWebPush, and clears handoff', async () => {
+    const { cacheStorage, readJson } = createMemoryCacheStorage();
+    const sw = loadServiceWorker({ caches: cacheStorage });
+    expect(sw.listeners.has('fetch')).toBe(false);
+    sw.matchAll.mockResolvedValueOnce([]);
+
+    const keyBytes = decodeBase64Url(VAPID_KEY);
+    const ep1 = 'https://push.example/sub/ep1';
+    const ep2 = 'https://push.example/sub/ep2';
+    const rotatedSub = makeSwSub(ep2, keyBytes.buffer.slice(0));
+
+    await dispatchPushSubscriptionChange(sw, {
+      oldSubscription: makeSwSub(ep1, keyBytes.buffer.slice(0)),
+      newSubscription: rotatedSub,
+    });
+
+    expect(readJson()).toMatchObject({ oldEndpoint: ep1, endpoint: ep2 });
+
+    const env = setupClientSyncEnv();
+    env.localStorage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId: 'user-a', endpoint: ep1 }));
+    vi.stubGlobal('caches', cacheStorage);
+    vi.stubGlobal('navigator', {
+      serviceWorker: {
+        ...env.serviceWorker,
+        getRegistration: vi.fn(async () => ({
+          pushManager: { getSubscription: vi.fn(async () => rotatedSub) },
+        })),
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ public_key: VAPID_KEY }), { status: 200 })));
+
+    expect(await inspectPlatformWebPush('user-a')).toBe('subscribed');
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-a',
+      endpoint: ep2,
+    });
+    expect(readJson()).toBeNull();
+  });
+
+  it('collapses chained zero-tab rotations (ep1 -> ep2 -> ep3), reconciles on sync attach, and disables ep3 in one click', async () => {
+    const { cacheStorage, readJson } = createMemoryCacheStorage();
+    const sw = loadServiceWorker({ caches: cacheStorage });
+    const keyBytes = decodeBase64Url(VAPID_KEY);
+    const ep1 = 'https://push.example/sub/ep1';
+    const ep2 = 'https://push.example/sub/ep2';
+    const ep3 = 'https://push.example/sub/ep3';
+    const sub3 = makeSwSub(ep3, keyBytes.buffer.slice(0));
+
+    sw.matchAll.mockResolvedValue([]);
+    await dispatchPushSubscriptionChange(sw, {
+      oldSubscription: makeSwSub(ep1, keyBytes.buffer.slice(0)),
+      newSubscription: makeSwSub(ep2, keyBytes.buffer.slice(0)),
+    });
+    await dispatchPushSubscriptionChange(sw, {
+      oldSubscription: makeSwSub(ep2, keyBytes.buffer.slice(0)),
+      newSubscription: sub3,
+    });
+
+    expect(readJson()).toMatchObject({ oldEndpoint: ep1, endpoint: ep3 });
+
+    const env = setupClientSyncEnv();
+    env.localStorage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId: 'user-a', endpoint: ep1 }));
+    vi.stubGlobal('caches', cacheStorage);
+    let activeSub: FakeSwSubscription | null = sub3;
+    sub3.unsubscribe.mockImplementation(async () => {
+      activeSub = null;
+      return true;
+    });
+    const navWithReg = {
+      serviceWorker: {
+        ...env.serviceWorker,
+        getRegistration: vi.fn(async () => ({
+          pushManager: { getSubscription: vi.fn(async () => activeSub) },
+        })),
+      },
+    };
+    vi.stubGlobal('navigator', navWithReg);
+
+    const detach = attachPlatformWebPushSubscriptionSync('user-a', navWithReg as unknown as Partial<Pick<Navigator, 'serviceWorker'>>);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-a',
+      endpoint: ep3,
+    });
+    expect(readJson()).toBeNull();
+
+    const deletedEndpoints: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/v1/push/key') {
+        return new Response(JSON.stringify({ public_key: VAPID_KEY }), { status: 200 });
+      }
+      if (url === '/v1/push/subscriptions' && init?.method === 'DELETE') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { endpoint?: string };
+        if (body.endpoint) deletedEndpoints.push(body.endpoint);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+
+    expect(await inspectPlatformWebPush('user-a')).toBe('subscribed');
+    expect(await disablePlatformWebPush()).toBe('unsubscribed');
+    expect(deletedEndpoints).toEqual([ep3]);
+    expect(sub3.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY)).toBeNull();
+    detach();
+  });
+
+  it('enforces cross-account isolation, rejects mismatched or unowned handoff, clears stale handoff, and skips handoff on POST failure', async () => {
+    const { cacheStorage, readJson } = createMemoryCacheStorage();
+    const keyBytes = decodeBase64Url(VAPID_KEY);
+    const ep1 = 'https://push.example/sub/ep1';
+    const ep2 = 'https://push.example/sub/ep2';
+    const sub2 = makeSwSub(ep2, keyBytes.buffer.slice(0));
+
+    // 1. Failed POST must not persist handoff
+    const failSw = loadServiceWorker({
+      caches: cacheStorage,
+      fetchImpl: vi.fn(async () => new Response(null, { status: 500 })),
+    });
+    await dispatchPushSubscriptionChange(failSw, {
+      oldSubscription: makeSwSub(ep1),
+      newSubscription: makeSwSub(ep2),
+    });
+    expect(readJson()).toBeNull();
+
+    // 2. Successful zero-tab rotation persists handoff
+    const sw = loadServiceWorker({ caches: cacheStorage });
+    sw.matchAll.mockResolvedValueOnce([]);
+    await dispatchPushSubscriptionChange(sw, {
+      oldSubscription: makeSwSub(ep1, keyBytes.buffer.slice(0)),
+      newSubscription: sub2,
+    });
+    expect(readJson()).toMatchObject({ oldEndpoint: ep1, endpoint: ep2 });
+
+    const env = setupClientSyncEnv();
+    vi.stubGlobal('caches', cacheStorage);
+    let activeSub: FakeSwSubscription = sub2;
+    vi.stubGlobal('navigator', {
+      serviceWorker: {
+        ...env.serviceWorker,
+        getRegistration: vi.fn(async () => ({
+          pushManager: { getSubscription: vi.fn(async () => activeSub) },
+        })),
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ public_key: VAPID_KEY }), { status: 200 })));
+
+    // No owner -> user-a cannot claim
+    expect(await inspectPlatformWebPush('user-a')).toBe('unsubscribed');
+    expect(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY)).toBeNull();
+
+    // Owner is user-b -> user-a cannot claim
+    env.localStorage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId: 'user-b', endpoint: ep1 }));
+    expect(await inspectPlatformWebPush('user-a')).toBe('unsubscribed');
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-b',
+      endpoint: ep1,
+    });
+
+    // Owner is user-a with mismatched oldEndpoint -> cannot claim
+    env.localStorage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId: 'user-a', endpoint: 'https://push.example/sub/other' }));
+    expect(await inspectPlatformWebPush('user-a')).toBe('unsubscribed');
+    expect(JSON.parse(env.localStorage.getItem(PLATFORM_PUSH_OWNER_STORAGE_KEY) ?? 'null')).toEqual({
+      userId: 'user-a',
+      endpoint: 'https://push.example/sub/other',
+    });
+
+    // Stale handoff against a different active browser subscription is cleared
+    activeSub = makeSwSub('https://push.example/sub/ep-other-active', keyBytes.buffer.slice(0));
+    expect(await inspectPlatformWebPush('user-a')).toBe('unsubscribed');
+    expect(readJson()).toBeNull();
   });
 });
