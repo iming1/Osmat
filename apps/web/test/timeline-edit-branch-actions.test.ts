@@ -105,7 +105,7 @@ vi.mock('react', async (importOriginal) => {
 });
 
 import type { PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
-import { OsmatHistoricalTurns } from '../src/components/OsmatHistoricalTurns';
+import { OsmatHistoricalTurnItem, OsmatHistoricalTurns } from '../src/components/OsmatHistoricalTurns';
 import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
 import { MessageActionRow, MessageMoreMenu } from '../src/components/TimelineMessageActions';
 import { I18nProvider } from '../src/i18n/messages';
@@ -149,7 +149,7 @@ function collectElements(node: ReactNode, targetType: unknown, out: ReactElement
   }
   if (isValidElement(node)) {
     if (node.type === targetType) out.push(node);
-    if (node.type === OsmatHistoricalTurns) collectElements(renderWithHarness(OsmatHistoricalTurns, node.props, createHarness()), targetType, out);
+    if (node.type === OsmatHistoricalTurns || node.type === OsmatHistoricalTurnItem) collectElements(renderWithHarness(node.type, node.props, createHarness()), targetType, out);
     const props = node.props as Record<string, unknown>;
     if (props.children !== undefined) collectElements(props.children as ReactNode, targetType, out);
   } else if (typeof node === 'object' && 'children' in node) {
