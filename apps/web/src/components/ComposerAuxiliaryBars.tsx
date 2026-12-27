@@ -12,9 +12,10 @@ import {
   Suspense, lazy, useMemo, useRef, useState,
   type ChangeEvent, type ClipboardEvent, type DragEvent, type MutableRefObject,
 } from 'react';
-import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
-import type { ComposerImageAttachment, OsmatProductStore, PendingRuntimeApproval, QueuedFollowUpItem, QuotedSnippet } from '../types/product';
+import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES, type ModelDescriptor } from '@osmat/protocol';
+import type { ComposerDocumentAttachment, ComposerImageAttachment, ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval, QueuedFollowUpItem, QuotedSnippet } from '../types/product';
 import { useI18n } from '../i18n/messages';
+import { classifyDocumentFile, formatDocumentBytesCompact, processDocumentAttachments } from '../lib/documentAttachmentIntake';
 import {
   buildOsmatRemoteEnvelopeConfig,
   createRemoteEnvelopeBudgetTracker,
@@ -42,7 +43,7 @@ import {
 const AgentHubRemoteFolderModal = lazy(() =>
   import('./AgentHubRemoteFolderModal').then((m) => ({ default: m.AgentHubRemoteFolderModal })),
 );
-import { IconClose, IconPlus, IconQuote, IconShieldKey } from './Icons';
+import { IconClose, IconFileText, IconPlus, IconQuote, IconShieldKey } from './Icons';
 import { RemoteMessageImages } from './RemoteMessageImages';
 
 const TEXT_ATTACHMENT_EXT_RE =
@@ -139,20 +140,25 @@ export interface AttachFilesToComposerOptions {
   queue?: SerializedAttachmentQueue;
   expectedScopeKey?: string;
   getCurrentScopeKey?: () => string;
+  activeModel?: ModelDescriptor;
+  connectionMode?: ConnectionRuntimeMode;
+  extractFetchImpl?: typeof fetch;
   getLiveState?: () => {
     attachedImages?: ReadonlyArray<ComposerImageAttachment>;
+    attachedDocuments?: ReadonlyArray<ComposerDocumentAttachment>;
     quotes?: ReadonlyArray<Pick<QuotedSnippet, 'label' | 'text'>>;
     composerText?: string;
     remoteEnvelope?: Omit<RemoteCommandEnvelopeParams, 'attachments' | 'promptText' | 'quotes'>;
   };
   onCommitImages?: (images: ComposerImageAttachment[]) => void;
+  onCommitDocuments?: (documents: ComposerDocumentAttachment[]) => void;
   onCommitQuote?: (quote: Pick<QuotedSnippet, 'label' | 'text'>) => void;
 }
 
 export function attachFilesToComposerQuotes(
   fileList: FileList | File[],
   store: Pick<OsmatProductStore, 'addQuote' | 'pushToast' | 'attachedImages' | 'addImageAttachments'>
-    & Partial<Pick<OsmatProductStore, 'quotes'>>,
+    & Partial<Pick<OsmatProductStore, 'quotes' | 'attachedDocuments' | 'addDocumentAttachments' | 'connectionMode'>>,
   isEn: boolean,
   remote = false,
   options?: AttachFilesToComposerOptions,
@@ -170,6 +176,7 @@ export function attachFilesToComposerQuotes(
     let unsupportedImageCount = 0;
     let unsupportedCount = 0;
     const imageFiles: File[] = [];
+    const documentFiles: File[] = [];
     const addedQuotes: Array<Pick<QuotedSnippet, 'label' | 'text'>> = [];
 
     for (const file of items) {
@@ -179,6 +186,10 @@ export function attachFilesToComposerQuotes(
       }
       if (isUnsupportedImageFile(file)) {
         unsupportedImageCount += 1;
+        continue;
+      }
+      if (classifyDocumentFile(file)) {
+        documentFiles.push(file);
         continue;
       }
       if (isTextAttachment(file)) {
@@ -311,6 +322,33 @@ export function attachFilesToComposerQuotes(
       }
     }
 
+    let attachedDocCount = 0;
+    if (documentFiles.length > 0 && !isScopeStale()) {
+      const existingDocs = options?.getLiveState?.()?.attachedDocuments ?? store.attachedDocuments ?? [];
+      const docRes = await processDocumentAttachments({
+        files: documentFiles,
+        isEn,
+        remote,
+        connectionMode: options?.connectionMode ?? store.connectionMode ?? 'server-hub',
+        activeModel: options?.activeModel,
+        existingDocumentBytes: existingDocs.reduce((sum, d) => sum + d.sizeBytes, 0),
+        fetchImpl: options?.extractFetchImpl,
+      });
+      if (isScopeStale()) return;
+      for (const q of docRes.quotes) {
+        options?.onCommitQuote?.(q);
+        store.addQuote(q.label, q.text);
+        addedQuotes.push(q);
+        attachedText += 1;
+      }
+      if (docRes.documents.length > 0 && store.addDocumentAttachments) {
+        options?.onCommitDocuments?.(docRes.documents);
+        store.addDocumentAttachments(docRes.documents);
+        attachedDocCount = docRes.documents.length;
+      }
+      for (const msg of docRes.errors) store.pushToast(msg);
+    }
+
     if (isScopeStale()) return;
     if (unsupportedImageCount > 0) {
       store.pushToast(
@@ -326,14 +364,16 @@ export function attachFilesToComposerQuotes(
           : '暂不支持直接附加该二进制文件，请放入工作区目录让智能体直接读取',
       );
     }
-    const totalAttached = attachedText + attachedImgCount;
+    const totalAttached = attachedText + attachedImgCount + attachedDocCount;
     if (totalAttached > 0) {
       store.pushToast(
         isEn
           ? `Attached ${totalAttached} item(s)`
-          : attachedImgCount > 0 && attachedText === 0
-            ? `已添加 ${attachedImgCount} 张图片到本轮对话`
-            : `已附加 ${totalAttached} 项文件到对话上下文`,
+          : attachedDocCount > 0 && attachedText === 0 && attachedImgCount === 0
+            ? `已添加 ${attachedDocCount} 份 PDF 文档到本轮对话`
+            : attachedImgCount > 0 && attachedText === 0 && attachedDocCount === 0
+              ? `已添加 ${attachedImgCount} 张图片到本轮对话`
+              : `已附加 ${totalAttached} 项文件到对话上下文`,
       );
     }
   };
@@ -341,9 +381,12 @@ export function attachFilesToComposerQuotes(
 }
 
 export function useOsmatComposerAttachmentIntake(params: {
-  store: Pick<OsmatProductStore, 'addQuote' | 'pushToast' | 'attachedImages' | 'addImageAttachments' | 'quotes' | 'setComposerText'>;
+  store: Pick<OsmatProductStore, 'addQuote' | 'pushToast' | 'attachedImages' | 'addImageAttachments' | 'quotes' | 'setComposerText'>
+    & Partial<Pick<OsmatProductStore, 'attachedDocuments' | 'addDocumentAttachments' | 'connectionMode'>>;
   isEn: boolean;
   attachedImages: ReadonlyArray<ComposerImageAttachment>;
+  attachedDocuments?: ReadonlyArray<ComposerDocumentAttachment>;
+  activeModel?: ModelDescriptor;
   draftScopeKey: string;
   draftScopeKeyRef: MutableRefObject<string>;
   intakeScopeKey?: string;
@@ -359,7 +402,7 @@ export function useOsmatComposerAttachmentIntake(params: {
   remotePermissionMode: ComposerPermission;
 }) {
   const {
-    store, isEn, attachedImages, draftScopeKey, draftScopeKeyRef, intakeScopeKey, intakeScopeKeyRef,
+    store, isEn, attachedImages, attachedDocuments = [], activeModel, draftScopeKey, draftScopeKeyRef, intakeScopeKey, intakeScopeKeyRef,
     composerTextRef, textareaRef, onPasteCursorChange,
     activeRemoteLaunch, activeRemoteRunner, activeRemoteAgentId, remoteModelId, effectiveRemoteEffort,
     remotePermissionMode,
@@ -367,8 +410,8 @@ export function useOsmatComposerAttachmentIntake(params: {
   const [dragHover, setDragHover] = useState<boolean>(false);
   const intakeQueueRef = useRef<SerializedAttachmentQueue | null>(null);
   if (!intakeQueueRef.current) intakeQueueRef.current = createSerializedAttachmentQueue();
-  const intakeStateRef = useRef({ attachedImages, quotes: store.quotes });
-  intakeStateRef.current = { attachedImages, quotes: store.quotes };
+  const intakeStateRef = useRef({ attachedImages, attachedDocuments, quotes: store.quotes });
+  intakeStateRef.current = { attachedImages, attachedDocuments, quotes: store.quotes };
   const resolvedIntakeScopeKey =
     intakeScopeKey ??
     (activeRemoteLaunch
@@ -383,10 +426,13 @@ export function useOsmatComposerAttachmentIntake(params: {
     return attachFilesToComposerQuotes(files, store, isEn, Boolean(activeRemoteLaunch), {
       queue: intakeQueueRef.current!,
       expectedScopeKey,
+      activeModel,
+      connectionMode: store.connectionMode,
       getCurrentScopeKey: () =>
         intakeScopeKeyRef ? intakeScopeKeyRef.current : `${draftScopeKeyRef.current}|${activeIntakeScopeKeyRef.current.slice(draftScopeKey.length + 1)}`,
       getLiveState: () => ({
         attachedImages: intakeStateRef.current.attachedImages,
+        attachedDocuments: intakeStateRef.current.attachedDocuments,
         quotes: intakeStateRef.current.quotes,
         composerText: composerTextRef.current,
         remoteEnvelope: activeRemoteLaunch
@@ -401,6 +447,7 @@ export function useOsmatComposerAttachmentIntake(params: {
           : undefined,
       }),
       onCommitImages: (imgs) => { intakeStateRef.current.attachedImages = [...intakeStateRef.current.attachedImages, ...imgs]; },
+      onCommitDocuments: (docs) => { intakeStateRef.current.attachedDocuments = [...intakeStateRef.current.attachedDocuments, ...docs]; },
       onCommitQuote: (q) => { intakeStateRef.current.quotes = [...intakeStateRef.current.quotes, { id: '', ...q }]; },
     });
   };
@@ -462,6 +509,31 @@ export function ComposerImageTray({
     id: image.id, name: image.name, media_type: image.mediaType, data: image.dataBase64,
   })), [images]);
   return <RemoteMessageImages images={previews} align="composer" isEn={locale === 'en'} onRemove={(index) => onRemove(images[index]!.id)} />;
+}
+
+export function ComposerDocumentTray({
+  documents,
+  onRemove,
+}: {
+  documents: ReadonlyArray<ComposerDocumentAttachment>;
+  onRemove: (id: string) => void;
+}) {
+  const { locale, t } = useI18n();
+  if (documents.length === 0) return null;
+  return (
+    <div className="composer-doc-tray" aria-label={locale === 'en' ? 'Attached PDF documents' : '已附加 PDF 文档'}>
+      {documents.map((doc) => (
+        <span key={doc.id} className="composer-doc-chip" title={`${doc.name} (${formatDocumentBytesCompact(doc.sizeBytes)})`}>
+          <IconFileText size={13} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--cds-clay-ink)' }} />
+          <span className="composer-doc-name">{doc.name}</span>
+          <span className="composer-doc-size tabular">{formatDocumentBytesCompact(doc.sizeBytes)}</span>
+          <button type="button" className="remote-search-clear" aria-label={`${t.cancelBtn} ${doc.name}`} onClick={() => onRemove(doc.id)}>
+            <IconClose size={12} />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
 }
 
 export function ComposerApprovalBanner({
@@ -617,6 +689,11 @@ export function ComposerQueuedBar({
             {item.images && item.images.length > 0 ? (
               <span className="pill tabular" style={{ flexShrink: 0, fontSize: 11 }}>
                 {isEn ? `${item.images.length} img` : `${item.images.length} 图`}
+              </span>
+            ) : null}
+            {item.documents && item.documents.length > 0 ? (
+              <span className="pill tabular" style={{ flexShrink: 0, fontSize: 11 }}>
+                {isEn ? `${item.documents.length} PDF` : `${item.documents.length} 文档`}
               </span>
             ) : null}
           </span>

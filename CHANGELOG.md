@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 新增原生 PDF 直传与服务端现代文档正文提取能力（`packages/protocol/src/m1.ts`、`packages/plugins/src/wire-documents.ts`、`apps/server/src/document-extractor.ts`、`apps/server/src/routes-document-extract.ts`、`apps/web/src/lib/documentAttachmentIntake.ts`）：对声明 `pdf` 输入模态的模型经 Anthropic Messages `document`、OpenAI Responses `input_file` 与 Gemini `inlineData` 原生直传 PDF，在 OpenAI Chat Completions 或纯文本模型上自动回退为提取正文或显式省略提示；服务端以零第三方依赖纯 Node 实现 `.pdf`（FlateDecode / ToUnicode CMap）、`.docx`、`.xlsx`、`.pptx` 提取与有界 SHA-256 LRU 缓存（`POST /v1/documents/extract`），同时接入工作区按需 `readFile`（保持 `grepSearch` 跳过二进制扩展名）与 `POST /v1/runs/stream`、`steer` 文档校验；Web 端输入框新增 `ComposerDocumentTray` 暂存原生 PDF，并将提取后的 Office / 回退 PDF 文本注入 `ComposerQuotesTray`，对超限、损坏、加密、旧版二进制 Office（`.doc`/`.xls`/`.ppt`）与纯扫描 PDF 诚实报错。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。

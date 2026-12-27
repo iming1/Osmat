@@ -62,6 +62,10 @@ export type WireThinkingBlock =
 
 export const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024;
+export const MAX_DOCUMENT_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_DOCUMENT_TOTAL_BYTES = 20 * 1024 * 1024;
+export const MAX_EXTRACT_DOCUMENT_BYTES = 16 * 1024 * 1024;
+export const MAX_EXTRACTED_DOCUMENT_CHARS = 48_000;
 export const MAX_REMOTE_ATTACHMENT_BYTES = 6 * 1024 * 1024;
 export const MAX_REMOTE_COMMAND_BYTES = 10 * 1024 * 1024;
 
@@ -69,6 +73,14 @@ export interface WireImageAttachment {
   mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
   dataBase64: string;
   name?: string;
+}
+
+export interface WireDocumentAttachment {
+  mediaType: 'application/pdf';
+  dataBase64: string;
+  name?: string;
+  /** Optional bounded extracted text used as fallback on text-only models or OpenAI Chat Completions. */
+  extractedText?: string;
 }
 
 export type PermissionPolicy = 'auto' | 'full' | 'strict';
@@ -131,6 +143,7 @@ export interface WireUserMessage {
   role: 'user';
   content: string;
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   /** Local queue receipt, stripped before model dispatch. */
   steerId?: string;
 }
@@ -374,6 +387,7 @@ export type CodemodeSandboxRunner = (
 export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
   prompt: string;
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   sessionId: string;
   runId?: string;
   turnId?: string;

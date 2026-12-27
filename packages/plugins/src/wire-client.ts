@@ -29,6 +29,7 @@ import {
   isWhitespaceOnlyAnthropicTextBlock,
   mergeAnthropicAssistantBlocks,
   modelSupportsImageInput,
+  modelSupportsPdfInput,
   normalizeWireEndpointBase,
   requiresOpenAiReasoningContentOnToolTurn,
   resolveModelListUrl,
@@ -40,6 +41,11 @@ import {
   supportsOpenAiReasoningContentField,
   toAnthropicImageBlocks,
 } from './wire-protocol-helpers.js';
+import {
+  resolveWireUserTextWithDocuments,
+  toAnthropicDocumentBlocks,
+  toOpenAiResponsesDocumentBlocks,
+} from './wire-documents.js';
 import {
   buildWireRequestHeaders as buildWireHeadersBase,
   resolveWireResponseRoute,
@@ -113,6 +119,7 @@ function toAnthropicBlocks(content: string | Array<Record<string, unknown>>): Ar
 function formatAnthropicMessages(
   messages: WireConversationMessage[],
   allowImages = true,
+  allowPdf = false,
 ): Array<Record<string, unknown>> {
   const rawToolIds: string[] = [];
   for (const msg of messages) {
@@ -167,14 +174,19 @@ function formatAnthropicMessages(
     } else if (msg.role === 'user') {
       const hasImages = Boolean(msg.images?.length);
       const imgBlocks = allowImages ? toAnthropicImageBlocks(msg.images) : [];
-      if (imgBlocks.length > 0) {
+      const docBlocks = allowPdf ? toAnthropicDocumentBlocks(msg.documents) : [];
+      const text = resolveWireUserTextWithDocuments(
+        resolveWireUserText(msg.content, hasImages, allowImages),
+        msg.documents,
+        allowPdf,
+      );
+      if (imgBlocks.length > 0 || docBlocks.length > 0) {
         const userBlocks: Array<Record<string, unknown>> = [];
-        if (msg.content.trim().length > 0) userBlocks.push({ type: 'text', text: msg.content });
-        userBlocks.push(...imgBlocks);
+        if (text.trim().length > 0) userBlocks.push({ type: 'text', text });
+        userBlocks.push(...docBlocks, ...imgBlocks);
         pushOrMerge('user', userBlocks);
-      } else {
-        const text = resolveWireUserText(msg.content, hasImages, allowImages);
-        if (text.trim().length > 0 || out.length === 0) pushOrMerge('user', text);
+      } else if (text.trim().length > 0 || out.length === 0) {
+        pushOrMerge('user', text);
       }
       i += 1;
     } else {
@@ -254,7 +266,11 @@ export function buildAnthropicMessagesBody(request: WireTurnRequest): Record<str
     request.maxOutputTokens && request.maxOutputTokens > 0
       ? request.maxOutputTokens
       : Math.min(modelMaxOut, 8192);
-  const messages = formatAnthropicMessages(request.messages, modelSupportsImageInput(request.model));
+  const messages = formatAnthropicMessages(
+    request.messages,
+    modelSupportsImageInput(request.model),
+    modelSupportsPdfInput(request.model),
+  );
   let budgetTokens = resolveThinkingBudgetTokens(request.effort, 'anthropic-messages');
   let enableThinking = Boolean(
     request.model.reasoning &&
@@ -287,21 +303,31 @@ export function buildAnthropicMessagesBody(request: WireTurnRequest): Record<str
 
 export function buildOpenAiResponsesBody(request: WireTurnRequest): Record<string, unknown> {
   const allowImages = modelSupportsImageInput(request.model);
+  const allowPdf = modelSupportsPdfInput(request.model);
   const input: Array<Record<string, unknown>> = [];
   let idx = 0;
   while (idx < request.messages.length) {
     const msg = request.messages[idx]!;
     if (msg.role === 'user') {
       const hasImages = Boolean(msg.images?.length);
-      if (allowImages && hasImages) {
+      const docBlocks = allowPdf ? toOpenAiResponsesDocumentBlocks(msg.documents) : [];
+      const text = resolveWireUserTextWithDocuments(
+        resolveWireUserText(msg.content, hasImages, allowImages),
+        msg.documents,
+        allowPdf,
+      );
+      if ((allowImages && hasImages) || docBlocks.length > 0) {
         const parts: Array<Record<string, unknown>> = [];
-        if (msg.content.length > 0) parts.push({ type: 'input_text', text: msg.content });
-        for (const img of msg.images!) {
-          parts.push({ type: 'input_image', image_url: `data:${img.mediaType};base64,${img.dataBase64}` });
+        if (text.length > 0) parts.push({ type: 'input_text', text });
+        parts.push(...docBlocks);
+        if (allowImages) {
+          for (const img of msg.images ?? []) {
+            parts.push({ type: 'input_image', image_url: `data:${img.mediaType};base64,${img.dataBase64}` });
+          }
         }
         input.push({ role: 'user', content: parts });
       } else {
-        input.push({ role: 'user', content: resolveWireUserText(msg.content, hasImages, allowImages) });
+        input.push({ role: 'user', content: text });
       }
       idx += 1;
     } else if (msg.role === 'assistant') {
@@ -372,15 +398,20 @@ export function buildOpenAiCompletionsBody(request: WireTurnRequest): Record<str
     const msg = request.messages[idx]!;
     if (msg.role === 'user') {
       const hasImages = Boolean(msg.images?.length);
+      const text = resolveWireUserTextWithDocuments(
+        resolveWireUserText(msg.content, hasImages, allowImages),
+        msg.documents,
+        false,
+      );
       if (allowImages && hasImages) {
         const parts: Array<Record<string, unknown>> = [];
-        if (msg.content.length > 0) parts.push({ type: 'text', text: msg.content });
+        if (text.length > 0) parts.push({ type: 'text', text });
         for (const img of msg.images!) {
           parts.push({ type: 'image_url', image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` } });
         }
         messages.push({ role: 'user', content: parts });
       } else {
-        messages.push({ role: 'user', content: resolveWireUserText(msg.content, hasImages, allowImages) });
+        messages.push({ role: 'user', content: text });
       }
       idx += 1;
     } else if (msg.role === 'assistant') {

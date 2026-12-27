@@ -8,7 +8,7 @@ import type {
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
   SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
-  WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
+  WireDocumentAttachment, WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
 import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/modelProviderProfiles';
@@ -103,6 +103,15 @@ export interface ComposerImageAttachment {
   mediaType: WireImageAttachment['mediaType'];
   dataBase64: string;
   sizeBytes: number;
+}
+
+export interface ComposerDocumentAttachment {
+  id: string;
+  name: string;
+  mediaType: WireDocumentAttachment['mediaType'];
+  dataBase64: string;
+  sizeBytes: number;
+  extractedText?: string;
 }
 
 export interface ProductToast {
@@ -273,6 +282,10 @@ export interface OsmatProductStore {
   addImageAttachments?: (images: ComposerImageAttachment[]) => void;
   removeImageAttachment?: (id: string) => void;
   clearImageAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
+  attachedDocuments?: ComposerDocumentAttachment[];
+  addDocumentAttachments?: (documents: ComposerDocumentAttachment[]) => void;
+  removeDocumentAttachment?: (id: string) => void;
+  clearDocumentAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   streamingRun: ActiveStreamingRun | null;
   lastRunAborted?: boolean;
   lastRunOutcome?: LastRunOutcome;
@@ -284,6 +297,7 @@ export interface OsmatProductStore {
     targetSessionId?: string,
     opts?: {
       images?: WireImageAttachment[];
+      documents?: WireDocumentAttachment[];
       truncateBeforeEntryId?: string;
       branchParentId?: string | null;
       modelId?: string;
@@ -294,9 +308,9 @@ export interface OsmatProductStore {
   steerActiveRun: (
     text: string,
     images?: WireImageAttachment[],
-    opts?: { queuedId?: string; targetSessionId?: string; onAccepted?: () => void },
+    opts?: { queuedId?: string; targetSessionId?: string; documents?: WireDocumentAttachment[]; onAccepted?: () => void },
   ) => Promise<boolean>;
-  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[]) => void;
+  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => void;
   removeQueuedPrompt?: (itemId: string) => void;
   promoteQueuedPromptToSteer?: (itemId: string) => Promise<void>;
   abortRun: () => Promise<void>;

@@ -345,6 +345,13 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
   display: inline-flex; align-items: center; gap: 6px; max-width: min(360px, 100%); min-block-size: 28px; padding: 3px 8px 3px 10px;
   border-radius: 999px; border: 1px solid var(--remote-line-strong); background: var(--step-surface-1); font-size: 0.75rem; color: var(--remote-secondary);
 }
+.composer-doc-tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 2px 6px; }
+.composer-doc-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: min(320px, 100%); min-block-size: 30px; padding: 3px 8px 3px 10px;
+  border-radius: 10px; border: 1px solid var(--remote-line-strong); background: var(--step-surface-1); font-size: 0.75rem; font-weight: 500; color: var(--remote-ink);
+}
+.composer-doc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.composer-doc-size { flex-shrink: 0; font-size: 0.7rem; font-weight: 400; color: var(--remote-secondary); font-variant-numeric: tabular-nums; }
 .composer-queue-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; padding: 7px 12px;
   border-radius: 11px; border: 1px solid var(--remote-line); background: var(--step-surface-1); font-size: 0.8rem; color: var(--remote-secondary);

@@ -37,7 +37,7 @@ import { useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { useTextareaAutoResize } from '../utils/useTextareaAutoResize';
 import {
-  ComposerApprovalBanner, ComposerDelegateFolderModal,
+  ComposerApprovalBanner, ComposerDelegateFolderModal, ComposerDocumentTray,
   ComposerFoldedPill, ComposerImageTray, ComposerQueuedBar, ComposerQuotesTray,
   resetComposerDraftScopeForTest, syncComposerDraftScope, useOsmatComposerAttachmentIntake,
 } from './ComposerAuxiliaryBars';
@@ -233,12 +233,13 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     store.activeSession && store.streamingRun?.sessionId === store.activeSession.sessionId,
   );
   const attachedImages = store.attachedImages ?? [];
+  const attachedDocuments = store.attachedDocuments ?? [];
   const intakeScopeKey = activeRemoteLaunch
     ? `${draftScopeKey}|remote:${activeRemoteLaunch.runnerId}|${activeRemoteLaunch.workspacePath}|${activeRemoteLaunch.agentType}`
     : `${draftScopeKey}|local`;
   const intakeScopeKeyRef = useRef<string>(intakeScopeKey);
   intakeScopeKeyRef.current = intakeScopeKey;
-  const canSendIdle = Boolean(composerText.trim() || store.quotes.length || attachedImages.length);
+  const canSendIdle = Boolean(composerText.trim() || store.quotes.length || attachedImages.length || attachedDocuments.length);
   const imeGuard = useImeCompositionGuard({ scopeKey: stageVisible ? draftScopeKey : null });
   const syncVoiceCursorRef = useRef<(cursor: number) => void>(() => {});
   const voice = useComposerVoice(
@@ -335,7 +336,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const {
     dragHover, setDragHover, handleFileInputChange, handleDragOver, handleDrop, handleTextareaPaste,
   } = useOsmatComposerAttachmentIntake({
-    store, isEn, attachedImages, draftScopeKey, draftScopeKeyRef, intakeScopeKey, intakeScopeKeyRef,
+    store, isEn, attachedImages, attachedDocuments, activeModel: currentModel, draftScopeKey, draftScopeKeyRef, intakeScopeKey, intakeScopeKeyRef,
     composerTextRef, textareaRef,
     onPasteCursorChange: (nextCursor) => { setAcIndex(0); setCursorIndex(nextCursor); },
     activeRemoteLaunch, activeRemoteRunner, activeRemoteAgentId, remoteModelId,
@@ -380,11 +381,15 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     const queuedImgs = attachedImages.length > 0
       ? attachedImages.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64, name: img.name }))
       : undefined;
+    const queuedDocs = attachedDocuments.length > 0
+      ? attachedDocuments.map((d) => ({ mediaType: d.mediaType, dataBase64: d.dataBase64, name: d.name, sizeBytes: d.sizeBytes }))
+      : undefined;
     const submittedDraft = composerTextRef.current;
     const submittedScopeKey = draftScopeKey;
     const submittedSessionId = activeSid ?? '';
     const submittedQuoteIds = store.quotes.map((q) => q.id);
     const submittedImageIds = attachedImages.map((img) => img.id);
+    const submittedDocIds = attachedDocuments.map((d) => d.id);
     const clearSubmitted = () => {
       const clearLiveText = draftScopeKeyRef.current === submittedScopeKey
         && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft);
@@ -392,13 +397,15 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       if (clearLiveText) store.setComposerText('');
       if (submittedQuoteIds.length > 0) store.clearQuotes(submittedSessionId, submittedQuoteIds);
       if (submittedImageIds.length > 0) store.clearImageAttachments?.(submittedSessionId, submittedImageIds);
+      if (submittedDocIds.length > 0) store.clearDocumentAttachments?.(submittedSessionId, submittedDocIds);
     };
     if (runningSendIntent(runningSend, alternate) === 'queue') {
-      store.enqueuePrompt(fullText, activeSid, queuedImgs);
+      if (queuedDocs) store.enqueuePrompt(fullText, activeSid, queuedImgs, queuedDocs);
+      else store.enqueuePrompt(fullText, activeSid, queuedImgs);
       clearSubmitted();
       store.pushToast(locale === 'en' ? 'Queued for next turn' : '已排入下一轮自动发送');
     } else {
-      void store.steerActiveRun(fullText, queuedImgs, { targetSessionId: activeSid, onAccepted: clearSubmitted });
+      void store.steerActiveRun(fullText, queuedImgs, { targetSessionId: activeSid, onAccepted: clearSubmitted, ...(queuedDocs ? { documents: queuedDocs } : {}) });
     }
   };
 
@@ -659,7 +666,12 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
           <ComposerInput suggestion={<ComposerPromptSuggestion
               text={resolveVisibleComposerPromptSuggestion({ suggestedReplies, stageVisible, blocked: Boolean(activeRemoteLaunch || composerText || canSendIdle || store.queuedPrompts?.length || isCurrentSessionRunning || voice.active), text: nativePromptSuggestion(store.activeSession, store.promptSuggestion) })}
               isEn={isEn} onAccept={text => { store.setComposerText(text); textareaRef.current?.focus(); }} onDismiss={store.clearPromptSuggestion} />}
-            attachments={attachedImages.length > 0 && <ComposerImageTray images={attachedImages} onRemove={id => store.removeImageAttachment?.(id)} />}
+            attachments={(attachedDocuments.length > 0 || attachedImages.length > 0) && (
+              <>
+                <ComposerDocumentTray documents={attachedDocuments} onRemove={id => store.removeDocumentAttachment?.(id)} />
+                {attachedImages.length > 0 && <ComposerImageTray images={attachedImages} onRemove={id => store.removeImageAttachment?.(id)} />}
+              </>
+            )}
             context={!activeRemoteLaunch && <ComposerContextRing
               store={store} composerDraft={composerText} open={openMenu === 'context'}
               onToggle={() => setOpenMenu(prev => prev === 'context' ? null : 'context')}

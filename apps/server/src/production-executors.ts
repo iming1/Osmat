@@ -49,7 +49,7 @@ const BINARY_SKIP_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.avif',
   '.mp4', '.webm', '.mov', '.avi', '.mp3', '.wav', '.ogg', '.flac',
   '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar', '.jar', '.apk', '.aab',
-  '.pdf', '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.pdf', '.docx', '.xlsx', '.pptx', '.woff', '.woff2', '.ttf', '.otf', '.eot',
   '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm', '.node', '.o', '.a', '.lib',
   '.db', '.sqlite', '.sqlite3', '.db-wal', '.db-shm', '.pyc', '.class',
 ]);
