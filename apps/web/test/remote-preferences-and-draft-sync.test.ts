@@ -73,6 +73,20 @@ function stubStorageWindow() {
   return { store };
 }
 
+function makeRemoteSession(overrides: Partial<RemoteSessionInfo> = {}): RemoteSessionInfo {
+  return {
+    runnerId: 'pc',
+    hubSessionId: 'hub',
+    agent: 'codex',
+    workspacePath: '/repo',
+    title: 'Session',
+    online: true,
+    controlConnected: true,
+    executionState: 'idle',
+    ...overrides,
+  };
+}
+
 describe('Remote preferences (#90) — partitioning, revision/ABA guards & 404 business exclusion', () => {
   beforeEach(() => {
     resetRemotePreferenceStateForTest();
@@ -212,17 +226,11 @@ describe('Remote preferences (#90) — partitioning, revision/ABA guards & 404 b
   it('notifies subscribers on capability/scope transitions and renders AgentHubComposer notice only on unsupported gateways', async () => {
     const listener = vi.fn();
     const unsub = subscribeRemoteComposerSyncStatus(listener);
-    const baseSession: RemoteSessionInfo = {
-      runnerId: 'pc',
+    const baseSession = makeRemoteSession({
       hubSessionId: 'hub-ui-1',
-      agent: 'codex',
-      workspacePath: '/repo',
       title: 'Composer Notice Check',
-      online: true,
-      controlConnected: true,
-      executionState: 'idle',
       composer: { revision: 1, model: 'o3', effort: 'low', permissionMode: 'auto' },
-    };
+    });
     const renderComposer = (session: RemoteSessionInfo, isEn = false) => renderToStaticMarkup(createElement(AgentHubComposer, {
       session,
       runnerLabel: 'demo-pc',
@@ -289,17 +297,8 @@ describe('Remote preferences (#90) — partitioning, revision/ABA guards & 404 b
   });
 
   it('keeps unsupported sticky across composer: null snapshots/edits, clears scope queue on 404/405/501, and recovers on non-null composer or reset', async () => {
-    const makeNullSession = (hubSessionId: string): RemoteSessionInfo => ({
-      runnerId: 'pc',
-      hubSessionId,
-      agent: 'codex',
-      workspacePath: '/repo',
-      title: `Session ${hubSessionId}`,
-      online: true,
-      controlConnected: true,
-      executionState: 'idle',
-      composer: null,
-    });
+    const makeNullSession = (hubSessionId: string) =>
+      makeRemoteSession({ hubSessionId, title: `Session ${hubSessionId}`, composer: null });
 
     // Legacy gateway serializing composer: null and rejecting POST /composer with 404/405/501
     for (const [status, code] of [[404, 'route_not_found'], [405, 'method_not_allowed'], [501, 'not_implemented']] as const) {
@@ -383,6 +382,42 @@ describe('Remote preferences (#90) — partitioning, revision/ABA guards & 404 b
     ));
     await syncSessionChoice(sModern);
     expect(getRemoteComposerSyncStatus()).toBe('supported');
+    expect(getPendingPreferenceCount()).toBe(0);
+  });
+
+  it('clears stranded pre-probe pending patches on unsupported gateways so upgraded server revisions are not overwritten', () => {
+    setRemotePreferenceScope({ endpoint: 'https://legacy-upgrade.example', account: 'acct-1' });
+    const legacyChoice = { model: 'gpt-5.4', custom: false, effort: 'high', permissionMode: 'auto' as const };
+    const legacySession = makeRemoteSession({ hubSessionId: 'hub-preprobe', title: 'Pre-probe launch', composer: undefined });
+
+    // launchRemoteWorkspace() queues a pending patch before capability is probed
+    rememberRemoteSession('pc', 'hub-preprobe', legacyChoice);
+    expect(getPendingPreferenceCount()).toBe(1);
+
+    // Empty session list keeps capability unknown and preserves pending queue
+    syncPendingChoices([]);
+    expect(getRemoteComposerSyncStatus()).toBe('unknown');
+    expect(getPendingPreferenceCount()).toBe(1);
+
+    // Probing a legacy gateway (composer === undefined) marks unsupported, clears pending queue, and keeps local cache
+    syncPendingChoices([legacySession]);
+    expect(getRemoteComposerSyncStatus()).toBe('unsupported');
+    expect(getPendingPreferenceCount()).toBe(0);
+    expect(sessionChoice(legacySession)).toMatchObject({ model: 'gpt-5.4', effort: 'high', permissionMode: 'auto' });
+
+    // After gateway upgrades and reports revision 3 from desktop, discarded legacy pending patch must NOT overwrite it
+    const upgradedComposer = { revision: 3, model: 'o3', effort: 'low', permissionMode: 'bypassPermissions' as const };
+    const upgradedSession: RemoteSessionInfo = { ...legacySession, composer: upgradedComposer };
+    syncPendingChoices([upgradedSession]);
+    expect(getRemoteComposerSyncStatus()).toBe('supported');
+    expect(sessionChoice(upgradedSession)).toMatchObject(upgradedComposer);
+
+    // observeCapability with composer === undefined in rememberRemoteSession() also clears pre-existing pending entries
+    setRemotePreferenceScope({ endpoint: 'https://legacy-observe.example', account: 'acct-1' });
+    rememberRemoteSession('pc', 'hub-1', legacyChoice, { effort: 'high' });
+    expect(getPendingPreferenceCount()).toBe(1);
+    rememberRemoteSession('pc', 'hub-2', legacyChoice, { effort: 'low' }, { composer: undefined, observeCapability: true });
+    expect(getRemoteComposerSyncStatus()).toBe('unsupported');
     expect(getPendingPreferenceCount()).toBe(0);
   });
 });
@@ -536,16 +571,12 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
   it('defaults syncDrafts off and shows unsupported notice in AgentHubComposerDock only when enabled on legacy gateway', () => {
     expect(DEFAULT_UI_PREFS.chat.syncDrafts).toBe(false);
     const endpoint = 'https://legacy-gw.example.com';
-    const session: RemoteSessionInfo = {
+    const session = makeRemoteSession({
       runnerId: 'dev_pc',
       hubSessionId: 'hub-draft-1',
-      agent: 'codex',
       workspacePath: 'ws-demo-123',
       title: 'Draft check',
-      online: true,
-      controlConnected: true,
-      executionState: 'idle',
-    };
+    });
     const dockDeps = {
       queue: { items: [], busy: false, attachments: [], setAttachments: vi.fn(), enqueue: vi.fn(), remove: vi.fn(), steer: vi.fn() } as unknown as AgentHubGlobalStore['queue'],
       startingTurn: false,
@@ -555,7 +586,7 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
     };
 
     setDraftEndpointCapability(endpoint, 'unsupported');
-    const enabledHtml = renderToStaticMarkup(createElement(AgentHubComposerDock, {
+    const dockProps = {
       ...dockDeps,
       session,
       sessionScopeKey: 'ah:test',
@@ -565,39 +596,19 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
       codexGoal: false,
       canSendGoalNow: false,
       isMobile: false,
-      isEn: false,
       isRemoteRunning: false,
       cmdBusy: false,
       controlPending: false,
       browserOnline: true,
       canDeliverNow: true,
       canSteer: false,
-      syncDrafts: true,
       onDispatchPayload: async () => true,
-    }));
+    };
+    const enabledHtml = renderToStaticMarkup(createElement(AgentHubComposerDock, { ...dockProps, isEn: false, syncDrafts: true }));
     expect(enabledHtml).toContain('data-draft-capability="unsupported"');
     expect(enabledHtml).toContain('当前网关不支持草稿同步');
 
-    const disabledHtml = renderToStaticMarkup(createElement(AgentHubComposerDock, {
-      ...dockDeps,
-      session,
-      sessionScopeKey: 'ah:test',
-      draftScope: { endpoint, account: 'user:alice', explicitAccount: true },
-      runnerLabel: 'demo-pc',
-      modelOptions: [],
-      codexGoal: false,
-      canSendGoalNow: false,
-      isMobile: false,
-      isEn: true,
-      isRemoteRunning: false,
-      cmdBusy: false,
-      controlPending: false,
-      browserOnline: true,
-      canDeliverNow: true,
-      canSteer: false,
-      syncDrafts: false,
-      onDispatchPayload: async () => true,
-    }));
+    const disabledHtml = renderToStaticMarkup(createElement(AgentHubComposerDock, { ...dockProps, isEn: true, syncDrafts: false }));
     expect(disabledHtml).not.toContain('data-draft-capability="unsupported"');
   });
 
@@ -696,7 +707,7 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
       return { ...serverDraft };
     };
 
-    const legacyEngine = createSharedDraftSync({
+    const makeEngine = () => createSharedDraftSync({
       path,
       storageKey,
       endpoint,
@@ -706,6 +717,7 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
       onStatus: (s) => { lastStatus = s; },
       requestFn,
     });
+    const legacyEngine = makeEngine();
     legacyEngine.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(getDraftEndpointCapability(endpoint)).toBe('unsupported');
@@ -718,16 +730,7 @@ describe('Shared draft sync (#94) — scoped isolation, single-POST writes & 404
     expect(getDraftEndpointCapability(endpoint)).toBe('unknown');
 
     calls.length = 0;
-    const reconnectedEngine = createSharedDraftSync({
-      path,
-      storageKey,
-      endpoint,
-      getText: () => text,
-      setText: (v) => { text = v; },
-      onConflict: () => {},
-      onStatus: (s) => { lastStatus = s; },
-      requestFn,
-    });
+    const reconnectedEngine = makeEngine();
     reconnectedEngine.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(getDraftEndpointCapability(endpoint)).toBe('supported');

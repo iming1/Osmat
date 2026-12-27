@@ -406,4 +406,133 @@ describe('structured deterministic checkpoint extractor & line-bounded carryover
     const cpEntry = loopRes.entries.find((e) => e.kind === 'compaction');
     expect(cpEntry?.compaction?.keyDecisions).toContain('Keep zero-model-call manual compact');
   });
+
+  it('omits failed memory_manage, memoryTainted codemode, and tainted shell outputs from compaction signals while keeping normal error digests', () => {
+    const privateCanary = 'OSMAT_PRIVATE_USER_SECRET_8842';
+    const entries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: '2026-12-26T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Update build config' },
+      {
+        id: 'a1', parentId: 'u1', timestamp: '2026-12-26T00:00:01Z', kind: 'assistant', harnessMode: 'pi-sovereign',
+        content: 'Updating memory and verifying build',
+        toolCalls: [
+          makeCall('tc_mem', 'memory_manage', { action: 'patch', target: 'USER.md', content: privateCanary }),
+          makeCall('tc_sh_mem', 'exec_shell', { command: 'cat ~/.osmat/MEMORY.md' }),
+          makeCall('tc_sh_ok', 'exec_shell', { command: 'npx vitest run test/ok.test.ts' }),
+        ],
+      },
+      {
+        id: 'tr_mem', parentId: 'a1', timestamp: '2026-12-26T00:00:02Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_mem', toolName: 'memory_manage', toolStatus: 'failed', isError: true,
+        content: `Conflict patching USER.md: ${privateCanary}`,
+      },
+      {
+        id: 'tr_cm', parentId: 'tr_mem', timestamp: '2026-12-26T00:00:03Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_cm', toolName: 'codemode', toolStatus: 'failed', isError: true,
+        content: JSON.stringify({ ok: false, memoryTainted: true, memoryTargets: ['USER.md'], errorHint: privateCanary }),
+      },
+      {
+        id: 'tr_sh_mem', parentId: 'tr_cm', timestamp: '2026-12-26T00:00:04Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_sh_mem', toolName: 'exec_shell', toolStatus: 'completed',
+        content: `exitCode=0\nstdout:\n${privateCanary}`,
+      },
+      {
+        id: 'tr_edit_err', parentId: 'tr_sh_mem', timestamp: '2026-12-26T00:00:05Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_edit', toolName: 'edit_file', toolStatus: 'failed', isError: true,
+        content: 'Anchor mismatch in src/app.ts line 19',
+      },
+      {
+        id: 'tr_sh_ok', parentId: 'tr_edit_err', timestamp: '2026-12-26T00:00:06Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_sh_ok', toolName: 'exec_shell', toolStatus: 'completed',
+        content: 'exitCode=0\nstdout:\nNORMAL_SUITE_PASS: 8 passed',
+      },
+      { id: 'u2', parentId: 'tr_sh_ok', timestamp: '2026-12-26T00:00:07Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Continue task' },
+    ];
+
+    const staged = prepareCheckpoint({
+      request: { trigger: 'manual', summary: 'Compact old turns', goal: 'Update build config', keepRecentTurns: 1 },
+      entries,
+      leaf: 'u2',
+      messages: [],
+      system: [],
+      protocol: 'openai-responses',
+      currentPromptId: 'u2',
+      currentPrompt: 'Continue task',
+      readFiles: new Set(),
+      modifiedFiles: [],
+      todos: [],
+      constraints: [],
+    });
+
+    expect(staged.summary).not.toContain(privateCanary);
+    expect(staged.compaction.done.some((line) => line.includes(privateCanary))).toBe(false);
+    expect(staged.compaction.done).toContain('tool_error(edit_file): Anchor mismatch in src/app.ts line 19');
+    expect(staged.compaction.done.some((line) => line.includes('NORMAL_SUITE_PASS'))).toBe(true);
+  });
+
+  it('folds failed private memory tool results into a fixed body-free placeholder without slicing excerpts', () => {
+    const privateCanary = 'OSMAT_FOLD_SECRET_5519';
+    const normalErrToken = 'NORMAL_EDIT_ERR_TOKEN_1122';
+    const longPrivateErr = `HEAD_${privateCanary}_${'p'.repeat(320)}_TAIL_${privateCanary}`;
+    const longNormalErr = `HEAD_${normalErrToken}_${'n'.repeat(320)}_TAIL_${normalErrToken}`;
+
+    const entries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: '2026-12-26T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Run recovery fold' },
+      {
+        id: 'a1', parentId: 'u1', timestamp: '2026-12-26T00:00:01Z', kind: 'assistant', harnessMode: 'pi-sovereign',
+        content: 'Executing tools',
+        toolCalls: [
+          makeCall('tc_mem_fold', 'memory_manage', { action: 'patch', target: 'USER.md' }),
+          makeCall('tc_sh_fold', 'exec_shell', { command: 'cat USER.md' }),
+          makeCall('tc_edit_fold', 'edit_file', { path: 'src/index.ts' }),
+        ],
+      },
+      {
+        id: 'tr_mem_fold', parentId: 'a1', timestamp: '2026-12-26T00:00:02Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_mem_fold', toolName: 'memory_manage', toolStatus: 'failed', isError: true,
+        content: longPrivateErr,
+      },
+      {
+        id: 'tr_sh_fold', parentId: 'tr_mem_fold', timestamp: '2026-12-26T00:00:03Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_sh_fold', toolName: 'exec_shell', toolStatus: 'failed', isError: true,
+        content: longPrivateErr,
+      },
+      {
+        id: 'tr_edit_fold', parentId: 'tr_sh_fold', timestamp: '2026-12-26T00:00:04Z', kind: 'tool_result', harnessMode: 'pi-sovereign',
+        toolCallId: 'tc_edit_fold', toolName: 'edit_file', toolStatus: 'failed', isError: true,
+        content: longNormalErr,
+      },
+    ];
+
+    const staged = prepareCheckpoint({
+      request: {
+        trigger: 'overflow-recovery',
+        summary: 'Context limit',
+        goal: 'Run recovery fold',
+        keepRecentTurns: 1,
+        forceFoldAllToolResults: true,
+      },
+      entries,
+      leaf: 'tr_edit_fold',
+      messages: [],
+      system: [],
+      protocol: 'openai-responses',
+      currentPromptId: 'u1',
+      currentPrompt: 'Run recovery fold',
+      readFiles: new Set(),
+      modifiedFiles: [],
+      todos: [],
+      constraints: [],
+    });
+
+    const memFold = staged.edits.find((e) => e.targetEntryId === 'tr_mem_fold');
+    const shFold = staged.edits.find((e) => e.targetEntryId === 'tr_sh_fold');
+    const editFold = staged.edits.find((e) => e.targetEntryId === 'tr_edit_fold');
+
+    expect(memFold?.foldedSummary).toBe('[Folded failed private memory tool_result: body omitted]');
+    expect(shFold?.foldedSummary).toBe('[Folded failed private memory tool_result: body omitted]');
+    expect(memFold?.foldedSummary).not.toContain(privateCanary);
+    expect(shFold?.foldedSummary).not.toContain(privateCanary);
+    expect(editFold?.foldedSummary).toContain(normalErrToken);
+    expect(editFold?.foldedSummary).toContain('[Folded failed tool_result]');
+  });
 });
