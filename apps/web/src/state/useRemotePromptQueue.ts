@@ -405,7 +405,7 @@ export function useRemotePromptQueue(
     scopesByKey.current.set(key, created);
     return created;
   }, [key]);
-  const [saved, setSaved] = useState<{ key: string; items: RemoteQueueEntry[] }>({ key: '', items: [] });
+  const [saved, setSaved] = useState<Record<string, RemoteQueueEntry[]>>({});
   const [, setMutatingVersion] = useState(0);
   const retry = useRef(new Map<string, { body: string; id: string }>());
   const inFlightEnqueue = useRef(new Map<string, Promise<{ ok: boolean; id: string }>>());
@@ -424,7 +424,7 @@ export function useRemotePromptQueue(
     inFlightEnqueue.current.clear();
     scopesByKey.current.clear();
     if (current.current.key) scopesByKey.current.set(current.current.key, current.current);
-    setSaved({ key: '', items: [] });
+    setSaved({});
   }, [endpoint]);
   const setAttachments = useCallback((action: SetStateAction<Attachments>, targetOverride?: Target) => {
     if (endpointRef.current !== endpoint) return;
@@ -450,14 +450,14 @@ export function useRemotePromptQueue(
       current.current === scope && current.current.key === scope.key && endpointRef.current === endpoint;
     return executeRemoteQueueRequest(path, scope, body, {
       isCurrentScope,
-      onSnapshot: (items) => setSaved({ key, items }),
+      onSnapshot: (items) => setSaved(previous => (endpointRef.current === endpoint ? { ...previous, [key]: items } : previous)),
       onMutatingChange: () => setMutatingVersion(v => v + 1),
       onBeforeDispatch,
       toast: (message) => { if (isCurrentScope()) toast(message); },
       isEn: isEnRef.current,
     });
   }, [endpoint, key, path, scope, toast]);
-  const items = saved.key === key ? saved.items : EMPTY_ITEMS;
+  const items = key ? (saved[key] ?? EMPTY_ITEMS) : EMPTY_ITEMS;
   const idle = active && canStartQueuedTurn(active, prompts);
   const online = Boolean(active?.online);
   useEffect(() => {

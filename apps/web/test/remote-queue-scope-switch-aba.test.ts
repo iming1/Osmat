@@ -519,4 +519,86 @@ describe('Remote prompt queue & composer dock A->B->A scope-switch regressions',
 
     unmountHarness(qh);
   });
+
+  it('preserves per-key snapshots across ready=true A->B->A conditional list responses without in-flight writes', async () => {
+    stubBrowserEnv();
+    const sessionA = makeSession('hub-cond-a');
+    const sessionB = makeSession('hub-cond-b');
+    const itemA: RemoteQueueEntry = { id: 'q-a-1', state: 'waiting', command: { text: 'queued-on-A' } };
+    const itemB: RemoteQueueEntry = { id: 'q-b-1', state: 'waiting', command: { text: 'queued-on-B' } };
+    const serverState: Record<string, { revision: string; items: RemoteQueueEntry[] }> = {
+      [sessionA.hubSessionId]: { revision: 'rev-A', items: [itemA] },
+      [sessionB.hubSessionId]: { revision: 'rev-B', items: [itemB] },
+    };
+    const listRequests: Array<{ sessionId: string; revision?: string }> = [];
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { action: string; revision?: string };
+      const sessionId = url.includes(sessionA.hubSessionId) ? sessionA.hubSessionId : sessionB.hubSessionId;
+      const current = serverState[sessionId]!;
+      listRequests.push({ sessionId, revision: payload.revision });
+      if (payload.revision === current.revision) {
+        return Promise.resolve(jsonResponse({ revision: current.revision }));
+      }
+      return Promise.resolve(jsonResponse({ revision: current.revision, items: current.items }));
+    }));
+
+    const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const noop = () => {};
+
+    const qh = createHarness();
+    // 1) Visit Session A -> fetches full [itemA] at rev-A
+    runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+    await vi.waitFor(() => {
+      const q = runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+      expect(q.items).toEqual([itemA]);
+    });
+
+    // 2) Switch to Session B -> fetches full [itemB] at rev-B
+    const beforeB = listRequests.length;
+    runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionB, [], noop));
+    await vi.waitFor(() => expect(listRequests.length).toBeGreaterThan(beforeB));
+    await vi.waitFor(() => {
+      const q = runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionB, [], noop));
+      expect(q.items).toEqual([itemB]);
+    });
+
+    // 3) Switch back to Session A -> conditional list sends rev-A and receives { revision: 'rev-A' } without items;
+    //    paired per-key snapshot must still show [itemA] after list completes.
+    const beforeABack = listRequests.length;
+    runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+    await vi.waitFor(() => expect(listRequests.length).toBeGreaterThan(beforeABack));
+    await flushAsync();
+    const qA2 = runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+    expect(listRequests[beforeABack]).toEqual({ sessionId: sessionA.hubSessionId, revision: 'rev-A' });
+    expect(qA2.items).toEqual([itemA]);
+
+    // 4) Subsequent server revision change on Session A still updates items via online refresh
+    const itemA2: RemoteQueueEntry = { id: 'q-a-2', state: 'waiting', command: { text: 'queued-on-A-v2' } };
+    serverState[sessionA.hubSessionId] = { revision: 'rev-A-2', items: [itemA2] };
+    const onlineHandler = (window.addEventListener as ReturnType<typeof vi.fn>).mock.calls
+      .findLast(([event]) => event === 'online')?.[1] as (() => void) | undefined;
+    expect(onlineHandler).toBeTypeOf('function');
+    const beforePoll = listRequests.length;
+    onlineHandler!();
+    await vi.waitFor(() => expect(listRequests.length).toBeGreaterThan(beforePoll));
+    await vi.waitFor(() => {
+      const q = runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+      expect(q.items).toEqual([itemA2]);
+    });
+    expect(listRequests[beforePoll]).toEqual({ sessionId: sessionA.hubSessionId, revision: 'rev-A' });
+
+    // 5) Switching endpoint clears both scopesByKey and saved snapshots so returning to ep-cond requests without stale revision
+    runHarness(qh, () => useRemotePromptQueue('ep-cond-other', false, sessionA, [], noop));
+    const beforeEpReturn = listRequests.length;
+    runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+    await vi.waitFor(() => expect(listRequests.length).toBeGreaterThan(beforeEpReturn));
+    await vi.waitFor(() => {
+      const q = runHarness(qh, () => useRemotePromptQueue('ep-cond', true, sessionA, [], noop));
+      expect(q.items).toEqual([itemA2]);
+    });
+    expect(listRequests[beforeEpReturn]).toEqual({ sessionId: sessionA.hubSessionId, revision: undefined });
+
+    unmountHarness(qh);
+  });
 });
