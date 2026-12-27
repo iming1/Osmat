@@ -650,7 +650,7 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
     await performPlatformSignOut();
     syncRemoteDeepLinkTargetToWindow(null);
     forgetAccountScope();
-    setLocaleState(readStoredLocale());
+    setLocaleState(readStoredLocale({ includeQuery: false }));
     setThemeMode(readStoredOsmatTheme());
     setAuthNoticeKey('');
     setBootError(null);
@@ -664,7 +664,7 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
       .then((expired) => {
         if (expired) {
           forgetAccountScope();
-          setLocaleState(readStoredLocale());
+          setLocaleState(readStoredLocale({ includeQuery: false }));
           setThemeMode(readStoredOsmatTheme());
           setAuthNoticeKey('expired');
           setBootError(null);
