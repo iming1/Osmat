@@ -16,7 +16,7 @@ export interface HostPluginStagesProps {
   locale: OsmatLocale;
   isMobile: boolean;
   onBackToChat: () => boolean;
-  onOpenSettings: () => void;
+  onOpenSettings: (pluginId?: string) => void;
   onBringToChat: (label: string, text: string) => void;
   onScroll: (event: UIEvent<HTMLDivElement>) => void;
 }
@@ -59,7 +59,7 @@ export function HostPluginStages({
                 visible: isVisible,
                 isMobile,
                 onBackToChat,
-                onOpenSettings,
+                onOpenSettings: () => onOpenSettings(plugin.id),
                 onBringToChat,
                 onScroll,
               })}

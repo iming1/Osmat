@@ -7,16 +7,23 @@
 import type { DesktopRunnerStatus } from './agenthub-runner-sidecar.js';
 import {
   asObj,
+  buildGatewayDegradationMeta,
+  buildLocalDirectDiscovery,
   buildWorkspacePathToIdMap,
   localWorkspaces,
   mergeLocalRunnerHelloCapabilities,
   mergeRunnerWorkspaces,
-  normalizeModelsPayload,
   projectLocalRunnerCapabilities,
   sanitizeCloudWorkspaceLabels,
   unwrapDaemonResult,
 } from './local-runner-merge.js';
-import { detectBindingHostGenerationMismatch, LOCAL_UNBOUND_RUNNER_ID } from './local-runner-protocol.js';
+import { mergeModelCatalogs, normalizeModelsPayload } from './local-runner-models.js';
+import {
+  detectBindingHostGenerationMismatch,
+  isLocalBindingTurnActive,
+  LOCAL_UNBOUND_RUNNER_ID,
+  type LocalDirectHttpResult,
+} from './local-runner-protocol.js';
 
 export const LOCAL_SNAPSHOT_TTL_MS = 2_000;
 
@@ -366,4 +373,93 @@ export function upsertLocalRunnerEntry(params: {
     },
   });
   return { prevCloudLabels: null, prevCloudWorkspaces: null };
+}
+
+export function buildLocalConversationSnapshotResponse(params: {
+  localId: string;
+  cleanHub: string;
+  matchedBinding: Record<string, unknown> | null;
+  liveCursor: number;
+  items: unknown[];
+}): LocalDirectHttpResult {
+  const { localId, cleanHub, matchedBinding, liveCursor, items } = params;
+  const snapshotCursor = isLocalBindingTurnActive(matchedBinding) ? 0 : liveCursor;
+  const snapshotEnvelope = {
+    cursor: snapshotCursor,
+    runner_id: localId,
+    payload: {
+      type: 'event',
+      event: {
+        kind: 'history/snapshot',
+        hub_session_id: cleanHub,
+        ...(matchedBinding ? { binding: matchedBinding } : {}),
+        raw: { params: { items } },
+      },
+    },
+  };
+  return {
+    handled: true,
+    status: 200,
+    body: {
+      ok: true,
+      local_direct: true,
+      events: [snapshotEnvelope],
+      cursor: snapshotCursor,
+      server_cursor: snapshotCursor,
+      has_more: false,
+    },
+  };
+}
+
+export function buildEnrichedRunnerHelloResponse(params: {
+  cloudStatus: number;
+  cloudBody: Record<string, unknown>;
+  cloudHello: Record<string, unknown>;
+  cloudDiscovery: Record<string, unknown> | null;
+  live: LocalRunnerLiveSnapshot;
+  mergedWorkspaces: string[];
+  mergedLabels: Record<string, string>;
+  mergedCandidates: Array<Record<string, unknown>> | undefined;
+  osmatModels: Array<Record<string, unknown>>;
+  localOnly: boolean;
+  cloudRetryAfterMs?: number;
+}): { status: number; body: Record<string, unknown> } {
+  const {
+    cloudStatus, cloudBody, cloudHello, cloudDiscovery, live,
+    mergedWorkspaces, mergedLabels, mergedCandidates, osmatModels, localOnly, cloudRetryAfterMs,
+  } = params;
+  const cloudOk = cloudStatus >= 200 && cloudStatus < 300;
+  const cloudAgents = Array.isArray(cloudHello.available_agents)
+    ? cloudHello.available_agents.map((a) => asObj(a)).filter((a): a is Record<string, unknown> => Boolean(a))
+    : [];
+  const availableAgents = live.availableAgents.length ? [...live.availableAgents] : cloudAgents;
+  if (!availableAgents.some((a) => String(a.id ?? '').toLowerCase() === 'osmat')) {
+    availableAgents.push({ id: 'osmat', label: 'Osmat', kind: 'plugin', available: true, launchable: true });
+  }
+  const mergedModels = mergeModelCatalogs(normalizeModelsPayload(cloudHello.models), live.models, osmatModels);
+  const gatewayMeta = buildGatewayDegradationMeta(cloudStatus, cloudBody, localOnly, cloudRetryAfterMs);
+  return {
+    status: 200,
+    body: {
+      ...(cloudOk ? cloudBody : {}),
+      ok: true,
+      local_direct: true,
+      ...(gatewayMeta ?? {}),
+      runner_id: live.runnerId,
+      online: true,
+      ...projectLocalRunnerCapabilities(live.codexTurnSteer),
+      hello: {
+        ...mergeLocalRunnerHelloCapabilities(cloudHello, live.codexTurnSteer),
+        host_generation: live.hostGeneration,
+        device_name: typeof cloudHello.device_name === 'string' && cloudHello.device_name ? cloudHello.device_name : live.deviceName,
+        workspaces: mergedWorkspaces,
+        workspace_labels: mergedLabels,
+        available_agents: availableAgents,
+        ...(mergedModels ? { models: mergedModels } : {}),
+        pending_approvals: live.pendingApprovals,
+        pending_questions: live.pendingQuestions,
+        discovery: buildLocalDirectDiscovery(cloudDiscovery, live, mergedCandidates),
+      },
+    },
+  };
 }

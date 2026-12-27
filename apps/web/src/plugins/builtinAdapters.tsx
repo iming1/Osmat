@@ -7,6 +7,7 @@
 import { Suspense, lazy } from 'react';
 import { IconDovet, IconMagpie, IconSpark } from '../components/Icons';
 import { SettingsSection } from '../components/Primitives';
+import { deriveMagpieHealthStatus } from '../lib/magpieStageHelpers';
 import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -17,6 +18,8 @@ import { createHostPluginRegistry, type HostPluginEntry, type HostPluginRegistry
 export interface BuiltinPluginMessages {
   mpStaleData?: string;
   mpSyncFailed?: string;
+  mpUnconfiguredStatus?: string;
+  mpDegradedStatus?: string;
   mpEnableInSettingsHint?: string;
 }
 
@@ -41,32 +44,26 @@ function getMagpieUsageBadge(
   isEn: boolean,
   m?: BuiltinPluginMessages,
 ): { value: string; tone: 'ok' | 'warn' | 'muted' } {
-  const { config, dashboard, statusline, dashboardError, statuslineError } = magpiePlugin;
-  if (!config?.enabled) {
+  if (!magpiePlugin.config?.enabled) {
     return { value: isEn ? 'Off' : '未启用', tone: 'muted' };
   }
-  if (!config?.effectiveBaseUrl) {
-    return { value: isEn ? 'Unconfigured' : '未配置', tone: 'warn' };
+  const health = deriveMagpieHealthStatus(magpiePlugin);
+  switch (health) {
+    case 'disabled':
+      return { value: isEn ? 'Off' : '未启用', tone: 'muted' };
+    case 'unconfigured':
+      return { value: m?.mpUnconfiguredStatus ?? (isEn ? 'Unconfigured' : '未配置'), tone: 'warn' };
+    case 'sync_failed':
+      return { value: m?.mpSyncFailed ?? (isEn ? 'Sync failed' : '同步失败'), tone: 'warn' };
+    case 'stale':
+      return { value: m?.mpStaleData ?? (isEn ? 'Stale data' : '数据已过期'), tone: 'warn' };
+    case 'degraded':
+      return { value: m?.mpDegradedStatus ?? (isEn ? 'Degraded' : '部分降级'), tone: 'warn' };
+    case 'connected':
+      return { value: isEn ? 'Connected' : '已接入', tone: 'ok' };
+    case 'pending':
+      return { value: isEn ? 'Pending' : '待同步', tone: 'muted' };
   }
-  const hasHealthySnapshot = Boolean(dashboard?.ok || statusline?.ok);
-  const hasError = Boolean(
-    dashboardError ||
-      statuslineError ||
-      (dashboard && !dashboard.ok) ||
-      (statusline && !statusline.ok),
-  );
-  if (hasError) {
-    return {
-      value: hasHealthySnapshot
-        ? (m?.mpStaleData ?? (isEn ? 'Stale data' : '数据已过期'))
-        : (m?.mpSyncFailed ?? (isEn ? 'Sync failed' : '同步失败')),
-      tone: 'warn',
-    };
-  }
-  if (hasHealthySnapshot) {
-    return { value: isEn ? 'Connected' : '已接入', tone: 'ok' };
-  }
-  return { value: isEn ? 'Pending' : '待同步', tone: 'muted' };
 }
 
 export function createMagpiePluginEntry(params: {
@@ -77,8 +74,7 @@ export function createMagpiePluginEntry(params: {
 }): HostPluginEntry {
   const { magpiePlugin, available, store, messages } = params;
   const enabled = Boolean(magpiePlugin.config?.enabled);
-  const healthyDot =
-    Boolean(magpiePlugin.statusline?.ok && !magpiePlugin.statuslineError && !magpiePlugin.dashboardError);
+  const healthyDot = enabled && deriveMagpieHealthStatus(magpiePlugin) === 'connected';
 
   return {
     id: 'magpie',

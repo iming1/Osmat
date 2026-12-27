@@ -9,7 +9,6 @@ import { LazyStageSlot } from './components/LazyStageSlot';
 import { OsmatRemoteComposer } from './components/OsmatRemoteComposer';
 import { OsmatRemoteHeader } from './components/OsmatRemoteHeader';
 import { OsmatRemoteSidebar } from './components/OsmatRemoteSidebar';
-import { OsmatRemoteTimeline } from './components/OsmatRemoteTimeline';
 import { OsmatWelcome } from './components/OsmatWelcome';
 import { ProductToastViewport } from './components/ProductToastViewport';
 import { SettingsLoadingShell } from './components/SettingsLoadingShell';
@@ -70,6 +69,7 @@ const CommandPaletteModal = lazy(() => preloadCommandPalette().then((m) => ({ de
 const CheckpointsModal = lazy(() => preloadCommandPalette().then((m) => ({ default: m.CheckpointsModal })));
 const KeyboardShortcutsModal = lazy(() => preloadKeyboardShortcuts().then((m) => ({ default: m.KeyboardShortcutsModal })));
 const OsmatSettingsPage = lazy(() => preloadSettingsPage().then((m) => ({ default: m.OsmatSettingsPage })));
+const OsmatRemoteTimeline = lazy(() => import('./components/OsmatRemoteTimeline').then((m) => ({ default: m.OsmatRemoteTimeline })));
 
 export function resolveEffectiveDesktopZoom(
   hostPlatform: string | undefined,
@@ -147,7 +147,12 @@ export function App() {
     [store, magpiePlugin, dovetPlugin, msg],
   );
   const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, pluginRegistry);
-  useDisabledPluginStageReset({ primaryStage, setPrimaryStage, stageTrail, registry: pluginRegistry });
+  const { mountedPluginStages, markStageMounted } = useDisabledPluginStageReset({
+    primaryStage,
+    setPrimaryStage,
+    stageTrail,
+    registry: pluginRegistry,
+  });
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia(MOBILE_LAYOUT_QUERY).matches,
@@ -160,13 +165,6 @@ export function App() {
     (window.location.origin === 'null' || window.location.pathname.startsWith('/a/'));
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState<boolean>(false);
   const [settingsWarmed, setSettingsWarmed] = useState<boolean>(isSettingsChunkReady);
-  const [mountedPluginStages, setMountedPluginStages] = useState<string[]>(() =>
-    initialStage.stage !== 'local' ? [initialStage.stage] : [],
-  );
-  const markPluginStageMounted = useCallback((stageId: PrimaryStageId) => {
-    if (stageId === 'local') return;
-    setMountedPluginStages((prev) => (prev.includes(stageId) ? prev : [...prev, stageId]));
-  }, []);
   const headerLatchRef = useRef(createHysteresisLatch(12, 4, false));
 
   const setLocale = useCallback(
@@ -210,10 +208,6 @@ export function App() {
     switchPrimaryStage('magpie');
     store.setSettingsOpen(false);
   }, [agentHub, magpiePlugin.sheetOpen, magpiePlugin.setSheetOpen, store.setSettingsOpen]);
-
-  useEffect(() => {
-    markPluginStageMounted(primaryStage);
-  }, [primaryStage, markPluginStageMounted]);
 
   useEffect(() => {
     writePersistedStageState({
@@ -261,14 +255,14 @@ export function App() {
         stageTrail.current = stageTrail.current.filter(entry => entry.stage !== nextStage);
         stageTrail.current.push({ stage: primaryStage, plugin: store.settingsOpen ? nextStage : undefined });
       }
-      markPluginStageMounted(nextStage);
+      markStageMounted(nextStage);
       setPrimaryStage(nextStage);
       if (opts?.clearRemote && nextStage === 'local') {
         agentHub.clearRemoteTarget();
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, markPluginStageMounted, remoteDesktop.dismissAllOverlays, store, primaryStage],
+    [agentHub, isMobile, markStageMounted, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(
@@ -462,6 +456,7 @@ export function App() {
     hasActiveChat,
     shortcutsModalOpen,
     setShortcutsModalOpen,
+    keybindings: prefs.keybindings,
   });
 
   useTauriDesktopLifecycle(
@@ -609,7 +604,7 @@ export function App() {
                 locale={prefs.locale}
                 isMobile={isMobile}
                 onBackToChat={backStage}
-                onOpenSettings={() => store.setSettingsOpen(true)}
+                onOpenSettings={(pluginId) => openSettingsAt('plugins', pluginId)}
                 onBringToChat={handleBringDovetToChat}
                 onScroll={handleChatScroll}
               />
@@ -646,7 +641,9 @@ export function App() {
                         }
                       />
                     ) : (
-                      <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      <LazyStageSlot scope="local-timeline" locale={prefs.locale} fallbackVariant="stage" resetKey={store.activeSession.sessionId}>
+                        <OsmatRemoteTimeline key={store.activeSession.sessionId} store={store} magpiePlugin={magpiePlugin} dovetPlugin={dovetPlugin} isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onOpenModelSettings={() => openSettingsAt('connection', 'model')} />
+                      </LazyStageSlot>
                     )}
                   </div>
                 </div>
@@ -717,7 +714,7 @@ export function App() {
 
       {shortcutsModalOpen ? (
         <LazyStageSlot scope="keyboard-shortcuts" locale={prefs.locale} fallbackVariant="modal" onDismiss={() => setShortcutsModalOpen(false)}>
-          <KeyboardShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} dovetEnabled={dovetPlugin.config.enabled} hasActiveChat={hasActiveChat} />
+          <KeyboardShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} dovetEnabled={dovetPlugin.config.enabled} hasActiveChat={hasActiveChat} keybindings={prefs.keybindings} onChangeKeybindings={(next) => updateUiPrefs((p) => ({ ...p, keybindings: next }))} />
         </LazyStageSlot>
       ) : null}
 

@@ -8,6 +8,7 @@ import { consumeTopOverlayBack } from '../components/Primitives';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from './experienceContinuity';
 import { handleGlobalEscapePrecheck, resolveGlobalShortcutAction } from './globalShortcutGuard';
+import type { ShortcutKeybindingsMap } from './shortcutKeybindings';
 
 export interface UseAppGlobalShortcutsOptions {
   storeRef: RefObject<OsmatProductStore>;
@@ -19,6 +20,7 @@ export interface UseAppGlobalShortcutsOptions {
   hasActiveChat: boolean;
   shortcutsModalOpen: boolean;
   setShortcutsModalOpen: Dispatch<SetStateAction<boolean>>;
+  keybindings?: ShortcutKeybindingsMap;
 }
 
 export function useAppGlobalShortcuts({
@@ -31,6 +33,7 @@ export function useAppGlobalShortcuts({
   hasActiveChat,
   shortcutsModalOpen,
   setShortcutsModalOpen,
+  keybindings,
 }: UseAppGlobalShortcutsOptions): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -71,6 +74,7 @@ export function useAppGlobalShortcuts({
         shortcutsModalOpen,
         dovetEnabled: dovetEnabledRef.current,
         hasActiveChat,
+        keybindings,
       });
       if (!action) return;
 
@@ -103,6 +107,7 @@ export function useAppGlobalShortcuts({
     isCompactOverlay,
     isMobile,
     hasActiveChat,
+    keybindings,
     setShortcutsModalOpen,
     shortcutsModalOpen,
     stageBackRef,

@@ -98,11 +98,49 @@ fn reap_child_and_job(mut child: Child, job: Option<FloorJobCage>) {
     let _ = child.wait();
 }
 
+fn remove_runtime_file_if_pid_matches(dir: &Path, expected_pid: u32) {
+    if expected_pid == 0 {
+        return;
+    }
+    let target = dir.join("local-hub-runtime.json");
+    let Ok(raw) = fs::read_to_string(&target) else {
+        return;
+    };
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return;
+    };
+    let file_pid = val
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    if file_pid == Some(expected_pid) {
+        let _ = fs::remove_file(&target);
+    }
+}
+
+fn cleanup_reaped_hub_runtime_file(reaped_pid: u32) {
+    let mut dirs = Vec::new();
+    if let Some(data_dir) = env::var_os("OSMAT_DATA_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(data_dir));
+    }
+    if let Some(home_dir) = env::var_os("OSMAT_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(home_dir));
+    } else if let Some(user_profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(user_profile).join(".Osmat"));
+    }
+    for dir in dirs {
+        remove_runtime_file_if_pid_matches(&dir, reaped_pid);
+    }
+}
+
 fn reap_registered_hub_child() {
     let taken_child = managed_hub_child().lock().ok().and_then(|mut g| g.take());
     let taken_job = hub_job_cage().lock().ok().and_then(|mut g| g.take());
     if let Some(child) = taken_child {
+        let pid = child.id();
         reap_child_and_job(child, taken_job);
+        cleanup_reaped_hub_runtime_file(pid);
     } else if let Some(cage) = taken_job {
         let _ = cage.terminate(1);
         drop(cage);
@@ -182,7 +220,7 @@ fn hub_token_mismatch_status(
     }
     LocalHubBootStatus {
         ok: false,
-        healthy: true,
+        healthy: false,
         port: LOCAL_HUB_PORT,
         node_path,
         entry_path,

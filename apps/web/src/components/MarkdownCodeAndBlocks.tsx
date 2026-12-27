@@ -8,9 +8,10 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useI18n } from '../i18n/messages';
 import { annotateUnifiedLines } from '../lib/universalDiffParser';
-import { forEachChatFindMatch, hasChatFindMatch } from '../utils/chatFindMatch';
+import { hasChatFindMatch } from '../utils/chatFindMatch';
+import { copyTextUniversal } from '../utils/clipboardCopy';
 import { localPageUrl } from '../utils/externalLinks';
-import { triggerTactileFeedback } from '../utils/interactionPhysics';
+import { highlightFind } from './highlightText';
 import { IconMonitor } from './Icons';
 import { MarkdownFileLink, isInlineFilePath, posixFilePath, windowsFilePath } from './MarkdownFileLink';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
@@ -37,43 +38,7 @@ import {
   scanInlineMarkdown,
 } from './markdownInlineParser';
 
-interface AndroidClipboardWindow {
-  OsmatAndroidBridge?: {
-    copyToClipboard?: (label: string, text: string) => boolean;
-    performHaptic?: (kind: string) => void;
-  };
-}
-
-export async function copyTextUniversal(text: string, label = 'Osmat'): Promise<boolean> {
-  if (!text) return false;
-  try {
-    const bridge = (window as unknown as AndroidClipboardWindow).OsmatAndroidBridge;
-    if (bridge?.copyToClipboard && bridge.copyToClipboard(label, text)) {
-      triggerTactileFeedback('confirm');
-      return true;
-    }
-  } catch { /* fall through */ }
-  try {
-    await navigator.clipboard.writeText(text);
-    triggerTactileFeedback('confirm');
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      if (ok) triggerTactileFeedback('confirm');
-      return ok;
-    } catch {
-      return false;
-    }
-  }
-}
+export { copyTextUniversal, highlightFind };
 
 const ALERT_META: Record<string, { zh: string; en: string; tone: 'note' | 'tip' | 'important' | 'warning' | 'caution' }> = {
   NOTE: { zh: '说明', en: 'Note', tone: 'note' },
@@ -82,30 +47,6 @@ const ALERT_META: Record<string, { zh: string; en: string; tone: 'note' | 'tip' 
   WARNING: { zh: '注意事项', en: 'Warning', tone: 'warning' },
   CAUTION: { zh: '高风险操作', en: 'Caution', tone: 'caution' },
 };
-
-export function highlightFind(text: string, query: string, keyBase: string): ReactNode {
-  const q = query.trim();
-  if (!q || !text) return text;
-  const nodes: ReactNode[] = [];
-  let lastEnd = 0;
-  let matchIdx = 0;
-  forEachChatFindMatch(text, q, (start, end) => {
-    if (start > lastEnd) {
-      nodes.push(text.slice(lastEnd, start));
-    }
-    nodes.push(
-      <mark key={`${keyBase}-m-${matchIdx++}`} className="chat-find-mark">
-        {text.slice(start, end)}
-      </mark>,
-    );
-    lastEnd = end;
-  });
-  if (matchIdx === 0) return text;
-  if (lastEnd < text.length) {
-    nodes.push(text.slice(lastEnd));
-  }
-  return nodes;
-}
 
 export const RemoteLinkContext = createContext<{ runnerId: string; showPage: (url: string) => void } | null>(null);
 
