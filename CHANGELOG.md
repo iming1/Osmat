@@ -258,6 +258,7 @@
 - 修复欢迎页经 `openedEarly` 发起首条远端会话且首次派发失败时，`newHubId` 与 `local:welcome` 同时残留消息草稿、引用和图片附件的问题：在 `useAgentHubActions` 的 `openedEarly` 分支完成乐观提示词插入与目标会话打开后立即触发一次 `onPromptDispatched` 清理欢迎页输入并避免成功路径重复调用，非 `openedEarly` 分支保持仅在派发成功后清理。
 - QuickJS `codemode` 的 `write_file`/`edit_file` 统一回传已落库检查点并经 Harness 循环推送脱敏 `checkpoint_created` SSE 事件，公开 `/v1/codemode/run-custom` 响应移除内部 `checkpoints` 快照字段，同时对齐直连工具的 8 MiB 体积上限与非 `ENOENT` 预读保护，避免回滚误删已有文件。
 - 修复本机 Runner 合并云端会话与发现候选时的字段优先级：更新的候选显式返回 `subagents: []` 时清除旧云端子代理列表（省略字段仍保留兜底），远程会话合并按新鲜度与非 `[附件...]` 占位偏好选择 `binding.title`。
+- 修复活跃运行中禁用、移除或修改本地 MCP 服务后下一次工具调用仍沿用启动快照并复活孤儿进程/会话的问题：将配置加载拆至 `apps/server/src/mcp-config.ts`，并在 `buildLocalMcpToolsRuntime` 的每次配置驱动 `execute` 调用前（保留工作区 `workspace_mcp_unapproved` 信任复验优先，兼容显式 `options.servers`）重新读取实时配置；缺失服务立即驱逐连接池并返回 `mcp_server_disabled`，变更服务同步更新实时配置与连接签名，同步补齐 `apps/server/test/mcp-per-call-trust-and-scope.test.ts` 回归测试。
 - 切往远端会话时同步取消在途本地跨会话搜索跳转，并在 `jumpToMessage` 拦截 `content-visibility: hidden` 隐藏态下的 0 尺寸节点，避免后台分支错切、锁死 `scrollTop = 0` 及返回后高亮目标残留（#949）。
 - 修复原生输入框图片缩略图条（`ComposerImageTray`）与图片预览灯箱（`RemoteMessageImages`）在删除前序附件时丢失稳定标识的问题：透传附件 `id` 与 `name` 以保持缩略图 React `key` 稳定，灯箱按图片 `id` 锚定当前预览项（删除当前预览图时干净关闭，无 `id` 的历史消息图片保留边界下标回退）。
 - 修复 ACP 历史记录与内置插件桥接（`acp-session-helpers`、`osmat-acp-plugin-bridge`）在非记忆工具（如 `run_shell`、`read_file`）读取 `MEMORY.md` 或 `USER.md` 时未传递 `toolCallId` 污染标记导致私密记忆正文外泄的问题，统一复用 `acp-memory-redaction` 检测器并输出摘要脱敏信封。
