@@ -137,15 +137,11 @@ export function App() {
     prefsRef,
   });
   const remoteDesktop = useRemoteDesktopStore();
-  const [dovetStageMounted, setDovetStageMounted] = useState<boolean>(() => initialStage.stage === 'dovet');
-  const [magpieStageMounted, setMagpieStageMounted] = useState<boolean>(() => initialStage.stage === 'magpie');
   const effectivePrimaryStage = resolveEffectivePrimaryStage(primaryStage, {
     magpieEnabled: magpiePlugin.config.enabled, dovetEnabled: dovetPlugin.config.enabled,
   });
-  useDisabledPluginStageReset({
+  const { dovetStageMounted, magpieStageMounted, markStageMounted } = useDisabledPluginStageReset({
     primaryStage, setPrimaryStage, stageTrail, magpiePlugin, dovetPlugin,
-    onResetMagpieMount: () => setMagpieStageMounted(false),
-    onResetDovetMount: () => setDovetStageMounted(false),
   });
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
@@ -206,11 +202,6 @@ export function App() {
   }, [agentHub, magpiePlugin.sheetOpen, magpiePlugin.setSheetOpen, store.setSettingsOpen]);
 
   useEffect(() => {
-    if (primaryStage === 'dovet') setDovetStageMounted(true);
-    if (primaryStage === 'magpie') setMagpieStageMounted(true);
-  }, [primaryStage]);
-
-  useEffect(() => {
     writePersistedStageState({
       stage: primaryStage,
       lastRemoteTarget: agentHub.activeTarget,
@@ -255,15 +246,14 @@ export function App() {
         stageTrail.current = stageTrail.current.filter(entry => entry.stage !== nextStage);
         stageTrail.current.push({ stage: primaryStage, plugin: store.settingsOpen ? nextStage : undefined });
       }
-      if (nextStage === 'dovet') setDovetStageMounted(true);
-      if (nextStage === 'magpie') setMagpieStageMounted(true);
+      markStageMounted(nextStage);
       setPrimaryStage(nextStage);
       if (opts?.clearRemote && nextStage === 'local') {
         agentHub.clearRemoteTarget();
       }
       if (isMobile) store.setDrawerOpen(false);
     },
-    [agentHub, isMobile, remoteDesktop.dismissAllOverlays, store, primaryStage],
+    [agentHub, isMobile, markStageMounted, remoteDesktop.dismissAllOverlays, store, primaryStage],
   );
 
   const openRemoteSessionWithTransition = useCallback(
