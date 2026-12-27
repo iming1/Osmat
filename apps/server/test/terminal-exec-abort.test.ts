@@ -3,7 +3,7 @@
  * Author: Tanner
  */
 import type { ChildProcess } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -138,6 +138,110 @@ describe('@osmat/server POST /v1/terminal/exec abort propagation', () => {
       expect(survivors).toEqual([]);
     },
   );
+
+  it('resets cached session CWD on workspace switch (child -> parent) and clear, while preserving CWD on unrelated, same-workspace, or rejected PATCH', async () => {
+    const dataDir = await makeDir('osmat-term-ws-data-');
+    const parentDir = await realpath(await makeDir('osmat-父工作区 dir-'));
+    const childDir = join(parentDir, '子工作区 sub');
+    const nestedDir = join(parentDir, '嵌套目录 nested');
+    const unregisteredDir = await realpath(await makeDir('osmat-未注册工作区-'));
+    await mkdir(childDir, { recursive: true });
+    await mkdir(nestedDir, { recursive: true });
+
+    const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: parentDir, skipAdbProbe: true });
+    activeServers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    // Register parent and child workspaces
+    const regParent = await fetch(`${url}/v1/workspaces/select`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ path: parentDir }),
+    });
+    expect(regParent.status).toBe(200);
+    const regChild = await fetch(`${url}/v1/workspaces/select`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ path: childDir }),
+    });
+    expect(regChild.status).toBe(200);
+
+    // Create a session bound to childDir
+    const createRes = await fetch(`${url}/v1/sessions`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: 'ws-switch-test', workspacePath: childDir }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { ok: boolean; session: { sessionId: string } };
+    const sid = created.session.sessionId;
+    const pwdCmd = process.platform === 'win32' ? 'cd' : 'pwd';
+
+    const execTerm = async (command: string): Promise<TerminalExecResult> => {
+      const r = await fetch(`${url}/v1/terminal/exec`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ engine: 'host-shell', command, sessionId: sid }),
+      });
+      expect(r.status).toBe(200);
+      return (await r.json()) as TerminalExecResult;
+    };
+
+    // 1) Initial command in childDir caches childDir in sessionCwds
+    const inChild = await execTerm(pwdCmd);
+    expect(inChild.ok).toBe(true);
+    expect(inChild.cwd).toBe(childDir);
+
+    // 2) Switching session workspace from childDir to parentDir must reset cached CWD to parentDir
+    const patchToParent = await fetch(`${url}/v1/sessions/${encodeURIComponent(sid)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ workspacePath: parentDir }),
+    });
+    expect(patchToParent.status).toBe(200);
+
+    const afterSwitch = await execTerm(pwdCmd);
+    expect(afterSwitch.ok).toBe(true);
+    expect(afterSwitch.cwd).toBe(parentDir);
+
+    // 3) cd into nestedDir inside parentDir, then verify unrelated / same-workspace / rejected PATCHes preserve nestedDir
+    const moved = await execTerm(`cd "${nestedDir}" && ${pwdCmd}`);
+    expect(moved.ok).toBe(true);
+    expect(moved.cwd).toBe(nestedDir);
+
+    const patchTitle = await fetch(`${url}/v1/sessions/${encodeURIComponent(sid)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: 'renamed-session', pinned: true }),
+    });
+    expect(patchTitle.status).toBe(200);
+    expect((await execTerm(pwdCmd)).cwd).toBe(nestedDir);
+
+    const patchSameWs = await fetch(`${url}/v1/sessions/${encodeURIComponent(sid)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ workspacePath: parentDir }),
+    });
+    expect(patchSameWs.status).toBe(200);
+    expect((await execTerm(pwdCmd)).cwd).toBe(nestedDir);
+
+    const patchRejected = await fetch(`${url}/v1/sessions/${encodeURIComponent(sid)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ workspacePath: unregisteredDir }),
+    });
+    expect(patchRejected.status).toBe(403);
+    expect((await execTerm(pwdCmd)).cwd).toBe(nestedDir);
+
+    // 4) Clearing workspacePath must reset cached CWD back to default workspaceDir (parentDir)
+    const patchClear = await fetch(`${url}/v1/sessions/${encodeURIComponent(sid)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify({ workspacePath: '' }),
+    });
+    expect(patchClear.status).toBe(200);
+    expect((await execTerm(pwdCmd)).cwd).toBe(parentDir);
+  });
 });
 
 describe('terminal & execShell teardown failure pipe cleanup and exit codes', () => {
