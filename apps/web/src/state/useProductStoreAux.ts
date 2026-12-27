@@ -64,6 +64,7 @@ import {
 } from './productSseClient';
 import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './bootstrapSwrCache';
+import { onLocalStorageQuotaWarning } from './localStorageRecovery';
 import { fetchProductSkills } from './productSkillsApi';
 import { createBranchSwitcher, type BranchSwitcherHooks } from './productBranchSwitcher';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
@@ -786,6 +787,7 @@ export function useProductToasts() {
     toastTimersRef.current.set(activeId, setTimeout(() => dismissToast(activeId), actionLabel ? 5_500 : 3_400));
   }, [dismissToast]);
 
+  useEffect(() => onLocalStorageQuotaWarning(() => { pushToast(getActiveStoreMessages().toastLocalStorageQuotaExceeded); }), [pushToast]);
   useEffect(() => () => {
     for (const timer of toastTimersRef.current.values()) clearTimeout(timer);
     toastTimersRef.current.clear();

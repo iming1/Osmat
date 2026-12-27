@@ -8,6 +8,7 @@ import {
   resolveBranchTodos,
   type PersistentChatSession,
   type SessionTreeEntry,
+  type TodoChecklistItem,
   type WireImageAttachment,
 } from '@osmat/protocol';
 
@@ -527,4 +528,91 @@ export function applyLocalSessionPatch(
     next.todos = resolveBranchTodos(session.entries, nextActiveLeafId, session.todos);
   }
   return next;
+}
+
+function isPlainSessionObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeSessionEntriesArray(raw: unknown): { entries: SessionTreeEntry[]; repaired: boolean } {
+  if (!Array.isArray(raw)) return { entries: [], repaired: true };
+  let repaired = false;
+  const entries: SessionTreeEntry[] = [];
+  for (const item of raw) {
+    if (isPlainSessionObject(item) && typeof item.id === 'string' && item.id.length > 0) {
+      entries.push(item as unknown as SessionTreeEntry);
+    } else {
+      repaired = true;
+    }
+  }
+  return { entries: repaired ? entries : (raw as SessionTreeEntry[]), repaired };
+}
+
+function normalizeSessionTodosArray(raw: unknown): { todos: TodoChecklistItem[]; repaired: boolean } {
+  if (!Array.isArray(raw)) return { todos: [], repaired: true };
+  let repaired = false;
+  const todos: TodoChecklistItem[] = [];
+  for (const item of raw) {
+    if (isPlainSessionObject(item)) {
+      todos.push(item as unknown as TodoChecklistItem);
+    } else {
+      repaired = true;
+    }
+  }
+  return { todos: repaired ? todos : (raw as TodoChecklistItem[]), repaired };
+}
+
+export function normalizeSessionRecord(raw: unknown): PersistentChatSession | null {
+  if (!isPlainSessionObject(raw) || typeof raw.sessionId !== 'string' || !raw.sessionId.trim()) {
+    return null;
+  }
+  const { entries, repaired: entriesRepaired } = normalizeSessionEntriesArray(raw.entries);
+  const { todos, repaired: todosRepaired } = normalizeSessionTodosArray(raw.todos);
+  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : '';
+  const createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : updatedAt;
+  const title = typeof raw.title === 'string' ? raw.title : '新建对话';
+  const workspaceLabel = typeof raw.workspaceLabel === 'string' ? raw.workspaceLabel : '';
+  const pinned = Boolean(raw.pinned);
+  const archived = Boolean(raw.archived);
+
+  if (
+    !entriesRepaired &&
+    !todosRepaired &&
+    typeof raw.updatedAt === 'string' &&
+    typeof raw.createdAt === 'string' &&
+    typeof raw.title === 'string' &&
+    typeof raw.workspaceLabel === 'string' &&
+    typeof raw.pinned === 'boolean' &&
+    typeof raw.archived === 'boolean'
+  ) {
+    return raw as unknown as PersistentChatSession;
+  }
+
+  return {
+    ...(raw as unknown as PersistentChatSession),
+    sessionId: raw.sessionId,
+    title,
+    pinned,
+    archived,
+    workspaceLabel,
+    createdAt,
+    updatedAt,
+    entries,
+    todos,
+  };
+}
+
+export function normalizeSessionsList(list: unknown): PersistentChatSession[] {
+  if (!Array.isArray(list)) return [];
+  const normalized: PersistentChatSession[] = [];
+  let quarantinedCount = 0;
+  for (const item of list) {
+    const record = normalizeSessionRecord(item);
+    if (record) normalized.push(record);
+    else quarantinedCount += 1;
+  }
+  if (quarantinedCount > 0) {
+    console.warn(`[osmat] Quarantined ${quarantinedCount} malformed session record(s) during local hydration`);
+  }
+  return normalized;
 }

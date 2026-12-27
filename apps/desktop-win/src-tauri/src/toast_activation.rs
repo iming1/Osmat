@@ -4,8 +4,9 @@
 use crate::desktop_actions::{
     desktop_notification_click_script, store_pending_notification_target, DesktopNotificationTarget,
 };
-use crate::open_or_focus_main_window;
-use crate::tray_and_selftest::wake_workbench_and_hub_with_script;
+use crate::tray_and_selftest::{
+    open_or_focus_main_window_with_feedback, wake_workbench_and_hub_with_script,
+};
 use serde::Deserialize;
 use std::env;
 use std::ffi::c_void;
@@ -244,7 +245,7 @@ pub(crate) fn spawn_initial_workbench_open(app: AppHandle, toast_activated: bool
         if !toast_activated
             || !cold_start_signal().wait_until_handled(COLD_START_ACTIVATION_TIMEOUT)
         {
-            let _ = open_or_focus_main_window(&app, true);
+            open_or_focus_main_window_with_feedback(&app, true, None);
         }
     });
 }

@@ -57,6 +57,7 @@ import {
   sendJson,
 } from './routes-v2.js';
 import { handleSkillSourcesRoute } from './routes-skill-sources.js';
+import { handleTurnRestoreRoute } from './turn-restore.js';
 import type { OsmatHubStore } from './store.js';
 import type { RegisteredWorkspaceBrowser } from './workspace-browser.js';
 import { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -598,6 +599,17 @@ export async function handleOsmatProductRoute(
       sendJson(res, 200, { ok: true, deleted, sessionId: sid });
       return true;
     }
+  }
+
+  const turnRestoreMatch = method === 'POST' ? /^\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/restore$/.exec(pathname) : null;
+  if (turnRestoreMatch) {
+    const sid = decodeURIComponent(turnRestoreMatch[1]!);
+    const turnId = decodeURIComponent(turnRestoreMatch[2]!);
+    return handleTurnRestoreRoute(req, res, sid, turnId, store, options, (id) => {
+      const { cache: respCache } = getProductResponseCache(productStore);
+      respCache.delete(`sess:${id}`);
+      respCache.delete(`sess:${id}:active`);
+    });
   }
 
   if (method === 'GET' && pathname === '/v1/checkpoints') {
