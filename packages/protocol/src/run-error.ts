@@ -1,3 +1,5 @@
+import type { WireTokenUsage } from './m1.js';
+
 /**
  * Osmat — Pure Run Error Classification (`run-error.ts`).
  * Zero-dependency isomorphic classifier shared by `@osmat/harness`, `@osmat/server`, and `@osmat/web`.
@@ -27,6 +29,17 @@ export interface RunErrorClassificationInput {
   code?: string;
   message?: string;
   statusCode?: number;
+}
+
+export interface RunErrorSseEvent {
+  type: 'run_error';
+  sessionId: string;
+  turn: number;
+  message: string;
+  code?: string;
+  aborted?: boolean;
+  usage?: WireTokenUsage;
+  lastTurnUsage?: WireTokenUsage;
 }
 
 const NO_MODEL_RE =
