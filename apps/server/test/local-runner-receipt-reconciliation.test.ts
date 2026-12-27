@@ -436,11 +436,11 @@ describe('local-runner 4xx error preservation and receipt reconciliation', () =>
       command: { action: 'answer_question', question_id: 'q-9' },
     });
 
-    // Detail fallback performs one bounded /api/events?after=0&limit=200 call and reconciles
+    // Detail fallback performs one bounded /api/events?after=0&limit=256 call and reconciles
     requestedPaths.length = 0;
     const reconciledDetail = await client.fetchLocalSessionDetailFallback('runner-local-1', 'hub-1');
     expect(reconciledDetail.status).toBe(200);
-    expect(requestedPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=200']);
+    expect(requestedPaths).toEqual(['/api/snapshot', '/api/events?after=0&limit=256']);
     const commands = reconciledDetail.body.commands as Array<{ receipt: Record<string, unknown> }>;
     expect(commands).toHaveLength(1);
     expect(commands[0]?.receipt).toEqual({

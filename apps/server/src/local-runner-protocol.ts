@@ -39,6 +39,7 @@ export interface ExtractedRawEventReceipt {
 }
 
 export const LOCAL_UNBOUND_RUNNER_ID = 'local-osmat-runner';
+export const LOCAL_RUNNER_MAX_EVENTS_LIMIT = 256;
 
 const PRE_DELIVERY_LOCAL_ERROR_CODES = new Set([
   'daemon_starting',

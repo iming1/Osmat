@@ -29,10 +29,13 @@ import {
   unwrapDaemonResult,
 } from './local-runner-merge.js';
 import {
+  fetchLocalEventsPaginated,
+  reconcilePendingLocalReceipts,
+} from './local-runner-events-pagination.js';
+import {
   detectBindingHostGenerationMismatch,
   isLocalBindingTurnActive,
   LOCAL_UNBOUND_RUNNER_ID,
-  translateLocalEventsResponse,
   type LocalDirectHttpResult,
 } from './local-runner-protocol.js';
 import {
@@ -585,28 +588,18 @@ export class LocalOsmatRunnerDirectClient {
     }
     const status = await this.getVerifiedLocalRunnerStatus();
     if (!status) return { handled: false, status: 503, body: {} };
-    if (signal?.aborted) return clientAbortedHttpResult(true);
-    const clampedLimit = Math.max(1, Math.min(500, limit));
-    const res = await this.requestLocalApi(
-      status.port,
-      'GET',
-      `/api/events?after=${Math.max(0, Math.trunc(afterCursor))}&limit=${clampedLimit}`,
-      undefined,
-      3_000,
-      signal,
-    );
-    if (res.status === 499 || signal?.aborted) return clientAbortedHttpResult(false);
-    if (!res.ok || !res.json) return { handled: false, status: res.status || 502, body: {} };
     const localId = status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID;
-    const unwrapped = unwrapDaemonResult(res.json);
-    if (Array.isArray(unwrapped?.events)) {
-      this.receiptBuffer.ingestRawEventReceipts(localId, unwrapped.events, hubSessionId);
-    }
-    const translated = translateLocalEventsResponse(res.json, localId, afterCursor, clampedLimit, hubSessionId);
-    if (translated.body.snapshot_required === true) {
-      this.invalidateSnapshotCaches();
-    }
-    return translated;
+    return fetchLocalEventsPaginated({
+      requestLocalApi: this.requestLocalApi.bind(this),
+      receiptBuffer: this.receiptBuffer,
+      port: status.port,
+      localId,
+      afterCursor,
+      limit,
+      hubSessionId,
+      signal,
+      onSnapshotRequired: () => this.invalidateSnapshotCaches(),
+    });
   }
 
   public async fetchLocalConversationSnapshotFallback(
@@ -741,21 +734,14 @@ export class LocalOsmatRunnerDirectClient {
     const rawBinding = light.sessions.find((s) => String(s.hub_session_id ?? '') === hubSessionId) ?? null;
     if (!rawBinding) return { handled: false, status: 404, body: {} };
     const binding = normalizeLocalSessionBinding(rawBinding, light.hostGeneration);
-    if (this.receiptBuffer.hasPendingIndeterminate(light.runnerId, hubSessionId)) {
-      const eventsRes = await this.requestLocalApi(
-        light.port,
-        'GET',
-        '/api/events?after=0&limit=200',
-        undefined,
-        3_000,
-      );
-      if (eventsRes.ok && eventsRes.json) {
-        const unwrapped = unwrapDaemonResult(eventsRes.json);
-        if (Array.isArray(unwrapped?.events)) {
-          this.receiptBuffer.ingestRawEventReceipts(light.runnerId, unwrapped.events, hubSessionId);
-        }
-      }
-    }
+    await reconcilePendingLocalReceipts({
+      requestLocalApi: this.requestLocalApi.bind(this),
+      receiptBuffer: this.receiptBuffer,
+      port: light.port,
+      runnerId: light.runnerId,
+      hubSessionId,
+      snapshotCursor: light.cursor,
+    });
     return {
       handled: true,
       status: 200,
