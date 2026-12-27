@@ -182,7 +182,7 @@ fn hub_token_mismatch_status(
     }
     LocalHubBootStatus {
         ok: false,
-        healthy: true,
+        healthy: false,
         port: LOCAL_HUB_PORT,
         node_path,
         entry_path,
