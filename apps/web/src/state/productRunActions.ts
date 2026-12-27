@@ -65,6 +65,11 @@ export interface SteerActiveRunOptions {
   onAccepted?: () => void;
 }
 
+export interface ReattachActiveSessionRunOptions {
+  prefetchedRuns?: readonly ActiveRunDescriptor[];
+  approvalsAlreadyReconciled?: boolean;
+}
+
 export interface ProductRunActionsDeps {
   connectionMode: ConnectionRuntimeMode;
   settings: ProductSettingsState;
@@ -496,7 +501,10 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
   ]);
 
-  const reattachActiveSessionRun = useCallback(async (sessionId: string): Promise<boolean> => {
+  const reattachActiveSessionRun = useCallback(async (
+    sessionId: string,
+    opts?: ReattachActiveSessionRunOptions,
+  ): Promise<boolean> => {
     const cleanId = sessionId.trim();
     if (!cleanId || (connectionMode !== 'server-hub' && connectionMode !== 'android-standalone')) return false;
     if (deletedSessionIdsRef.current.has(cleanId)) return false;
@@ -504,20 +512,28 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const anotherRunBusy = Boolean(streamingRunRef.current || startingRunRef.current);
     const entryEpoch = runEpochRef.current;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
+    const prefetchedRuns = opts?.prefetchedRuns;
+    const skipApprovalReconcile = Boolean(prefetchedRuns && opts?.approvalsAlreadyReconciled);
     const snapshots = approvalSnapshotRef.current;
-    const snapshotId = ++snapshots.issued;
-    let activeRuns: ActiveRunDescriptor[];
-    try {
-      activeRuns = await fetchActiveProductRuns(base, cleanId, true);
-    } catch {
-      return false;
+    const snapshotId = skipApprovalReconcile ? 0 : ++snapshots.issued;
+    let activeRuns: readonly ActiveRunDescriptor[];
+    if (prefetchedRuns) {
+      activeRuns = prefetchedRuns;
+    } else {
+      try {
+        activeRuns = await fetchActiveProductRuns(base, cleanId, true);
+      } catch {
+        return false;
+      }
+      if (runEpochRef.current !== entryEpoch || deletedSessionIdsRef.current.has(cleanId)) return false;
     }
-    if (runEpochRef.current !== entryEpoch || deletedSessionIdsRef.current.has(cleanId)) return false;
-    if (snapshotId < (snapshots.settled.get(cleanId) ?? 0)) return false;
-    snapshots.settled.set(cleanId, snapshotId);
+    if (!skipApprovalReconcile) {
+      if (snapshotId < (snapshots.settled.get(cleanId) ?? 0)) return false;
+      snapshots.settled.set(cleanId, snapshotId);
+    }
     const live = activeRuns.find((r) => r.sessionId === cleanId && !r.finished);
     if (!live) {
-      clearSessionApproval(cleanId);
+      if (!skipApprovalReconcile) clearSessionApproval(cleanId);
       if (promoting.current) await promoting.current;
       if (
         runEpochRef.current !== entryEpoch
@@ -531,15 +547,17 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       }
       return false;
     }
-    if (live.pendingApproval) {
-      const nextApproval = toPendingRuntimeApproval(live.runId, cleanId, live.pendingApproval);
-      const approvalKey = nativeApprovalKey(nextApproval);
-      if (approvalKey && snapshotId >= (snapshots.settled.get(approvalKey) ?? 0)) {
-        snapshots.settled.set(approvalKey, snapshotId);
-        setPendingApprovals((prev) => replaceRunPendingApproval(prev, live.runId, nextApproval));
+    if (!skipApprovalReconcile) {
+      if (live.pendingApproval) {
+        const nextApproval = toPendingRuntimeApproval(live.runId, cleanId, live.pendingApproval);
+        const approvalKey = nativeApprovalKey(nextApproval);
+        if (approvalKey && snapshotId >= (snapshots.settled.get(approvalKey) ?? 0)) {
+          snapshots.settled.set(approvalKey, snapshotId);
+          setPendingApprovals((prev) => replaceRunPendingApproval(prev, live.runId, nextApproval));
+        }
+      } else {
+        clearRunApproval([live.runId], cleanId);
       }
-    } else {
-      clearRunApproval([live.runId], cleanId);
     }
     if (anotherRunBusy || streamingRunRef.current || startingRunRef.current) return false;
     if (activeSessionIdRef.current !== cleanId) return false;

@@ -35,7 +35,7 @@ import {
 import { useCompiledPromptSync } from './useCompiledPromptSync';
 import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRegistry } from './productSseClient';
 import { captureGatewayScopeGuard, resetStateForGatewaySwitch, subscribeGatewayBaseStorage } from './productGatewaySwitch';
-import { useProductRunActions, type SendPromptOptions } from './productRunActions';
+import { useProductRunActions, type ReattachActiveSessionRunOptions, type SendPromptOptions } from './productRunActions';
 import { useProductSessionActions } from './useProductSessionActions';
 import { useTurnRestoreActions } from './turnRestoreApi';
 import {
@@ -49,7 +49,7 @@ import {
   registerWakeFreshnessListeners, resolveActiveQueuedPrompt, resolveBootstrapLocalSession, resolveInitialProductBootDefaults,
   useDesktopLocalHubWakeup, useProductLayoutState, useProductStoreAux, useProductToasts,
 } from './useProductStoreAux';
-import { pollActiveRunsApprovals, useBackgroundApprovalRefresh, useNativeApprovalState } from './nativeApprovalStore';
+import { handoffActiveRunsSnapshot, pollActiveRunsApprovals, useBackgroundApprovalRefresh, useNativeApprovalState } from './nativeApprovalStore';
 import { applyConfirmedSessionPatch, createSessionPatchSequence, isHydratedEntriesStale, shouldReloadActiveSessionAfterBootstrap, type SessionPatchSequence } from './sessionPatchMerge';
 
 export { resolveActiveQueuedPrompt, resolveInitialProductBootDefaults };
@@ -161,7 +161,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const sendPromptRef = useRef<
     (overrideText?: string, targetSessionId?: string, opts?: SendPromptOptions) => Promise<boolean>
   >(async () => false);
-  const reattachActiveSessionRunRef = useRef<(sessionId: string) => Promise<boolean>>(async () => false);
+  const reattachActiveSessionRunRef = useRef<(sessionId: string, opts?: ReattachActiveSessionRunOptions) => Promise<boolean>>(async () => false);
   const refreshCompiledPromptRef = useRef<(invalidate?: boolean, overrideLeafId?: string | null) => Promise<void>>(async () => {});
   const setCompiledPromptRef = useRef<Dispatch<SetStateAction<CompiledSystemPrompt | null>>>(() => {});
   const resetCompiledPromptRef = useRef<() => void>(() => {});
@@ -665,14 +665,14 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   useEffect(() => {
     if ((connectionMode !== 'server-hub' && connectionMode !== 'android-standalone') || !activeSessionId) return;
     void reattachActiveSessionRun(activeSessionId);
-    if (connectionMode !== 'server-hub') return;
-    // The hub also starts runs itself (schedules, team wake-ups); show them and keep a send from replacing them.
-    const timer = window.setInterval(() => { if (!document.hidden) void reattachActiveSessionRun(activeSessionId); }, 4_000);
-    return () => window.clearInterval(timer);
   }, [connectionMode, activeSessionId, reattachActiveSessionRun]);
 
   const refreshAllActiveRunApprovals = useCallback(() => pollActiveRunsApprovals({
     connectionMode, runEpochRef, streamingRunRef, deletedSessionIdsRef, approvalSnapshotRef, setPendingApprovals,
+    onActiveRunsSnapshot: (runs) => handoffActiveRunsSnapshot(runs, {
+      connectionMode, activeSessionIdRef, streamingRunRef, startingRunRef, deletedSessionIdsRef,
+      reattachWithSnapshot: (sid, prefetchedRuns) => reattachActiveSessionRunRef.current(sid, { prefetchedRuns, approvalsAlreadyReconciled: true }),
+    }),
   }), [approvalSnapshotRef, connectionMode, setPendingApprovals]);
 
   useBackgroundApprovalRefresh(
@@ -681,16 +681,10 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   );
 
   useEffect(() => registerWakeFreshnessListeners({
-    connectionMode,
-    bootstrapped,
-    sessionsRef,
-    activeSessionIdRef,
-    streamingRunRef,
-    startingRunRef,
-    deletedSessionIdsRef,
-    setSessions,
+    connectionMode, bootstrapped, skipPeriodicReattach: connectionMode === 'server-hub',
+    sessionsRef, activeSessionIdRef, streamingRunRef, startingRunRef, deletedSessionIdsRef,
+    setSessions, loadHistory,
     reattachActiveSessionRun: (sid) => reattachActiveSessionRunRef.current(sid),
-    loadHistory,
   }), [bootstrapped, connectionMode, loadHistory]);
 
   const {
