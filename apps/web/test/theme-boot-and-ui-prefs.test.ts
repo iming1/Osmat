@@ -573,6 +573,20 @@ describe('theme-boot.js vs applyUiPrefsToDom parity contract', () => {
     expect(cssVars.get('--cds-clay')).toBe(ACCENT_PALETTES.blue.lightFill);
     expect(setSystemBarAppearance).toHaveBeenCalledWith(false, false);
   });
+
+  it('matches theme-boot.js, readStoredLocale, and readStoredUiPrefs for ?lang=en&theme=dark on empty storage', () => {
+    const bootStorage = createMemoryStorage();
+    const boot = runThemeBoot({ search: '?lang=en&theme=dark', storage: bootStorage });
+    const setItemSpy = vi.fn();
+    vi.stubGlobal('window', {
+      location: { search: '?lang=en&theme=dark' },
+      localStorage: { getItem: () => null, setItem: setItemSpy, removeItem: () => {} },
+    });
+    expect(boot.root.lang).toBe('en');
+    expect(readStoredLocale()).toBe('en');
+    expect(readStoredUiPrefs().locale).toBe('en');
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('useUiPreferences cross-tab storage synchronization', () => {
@@ -583,7 +597,7 @@ describe('useUiPreferences cross-tab storage synchronization', () => {
     vi.restoreAllMocks();
   });
 
-  function setupHookHarness(initialStorage: Record<string, string> = {}) {
+  function setupHookHarness(initialStorage: Record<string, string> = {}, search = '') {
     const store = new Map<string, string>(Object.entries(initialStorage));
     const setItemSpy = vi.fn((key: string, value: string) => { store.set(key, String(value)); });
     const removeItemSpy = vi.fn((key: string) => { store.delete(key); });
@@ -598,7 +612,7 @@ describe('useUiPreferences cross-tab storage synchronization', () => {
     const dataset: Record<string, string> = { theme: 'light' };
 
     const win = {
-      location: { search: '' },
+      location: { search },
       localStorage,
       matchMedia: () => ({ matches: false }),
       addEventListener: vi.fn((type: string, cb: (evt: unknown) => void) => {
@@ -721,5 +735,20 @@ describe('useUiPreferences cross-tab storage synchronization', () => {
     expect(h.listeners.get('storage')?.size).toBe(1);
     resetHookRuntime();
     expect(h.listeners.get('storage')?.size).toBe(0);
+  });
+
+  it('persists ?lang=en on mount and honors cross-tab locale sync over stale ?lang=en in URL', () => {
+    const h = setupHookHarness({}, '?lang=en');
+    let result = h.renderHook('light');
+    expect(result.prefs.locale).toBe('en');
+    expect(JSON.parse(h.store.get(UI_PREFS_STORAGE_KEY) || '{}').locale).toBe('en');
+    h.setItemSpy.mockClear();
+
+    // Another tab switches locale to zh; storage sync must ignore stale ?lang=en in current tab URL
+    h.store.set(UI_PREFS_STORAGE_KEY, JSON.stringify({ locale: 'zh', paletteVer: 2, accent: 'osmanthus' }));
+    h.dispatchStorage(UI_PREFS_STORAGE_KEY);
+    result = h.renderHook('light');
+    expect(result.prefs.locale).toBe('zh');
+    expect(h.setItemSpy).not.toHaveBeenCalled();
   });
 });

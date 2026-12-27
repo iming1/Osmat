@@ -311,4 +311,328 @@ class AndroidCompactionStagingAndCarryoverTest {
         )
         assertNull("has_more must be omitted when false", cleared.sessions.single()["has_more"])
     }
+
+    @Test
+    fun pcSessionMergeResolvesLegacyEmptyToolNameViaToolCallIndex() {
+        val messages = listOf(
+            StoredSessionMessage(
+                role = "assistant",
+                content = "",
+                toolCalls = listOf(
+                    SecureConfigStore.StoredToolCall("tc_legacy_pc", "pc_control"),
+                    SecureConfigStore.StoredToolCall("tc_legacy_shell", "exec_shell"),
+                ),
+            ),
+            StoredSessionMessage(
+                role = "tool",
+                content = """{"runnerId":"pc-legacy","hubSessionId":"hub-legacy","cursor":27,"commandId":"cmd-legacy","status":"indeterminate","state":"running","code":"COMMAND_OUTCOME_UNKNOWN","has_more":true,"local":true}""",
+                toolCallId = "tc_legacy_pc",
+                toolName = "",
+            ),
+            StoredSessionMessage(
+                role = "tool",
+                content = """{"runnerId":"pc-ignored","hubSessionId":"hub-ignored","cursor":99}""",
+                toolCallId = "tc_legacy_shell",
+                toolName = "",
+            ),
+        )
+
+        assertTrue(
+            "hasFoldablePcControl must recognize legacy empty toolName resolved via toolCallId",
+            PcSessionContextSupport.hasFoldablePcControl(messages, 0, messages.size),
+        )
+
+        val merged = PcSessionContextSupport.mergePcSessions(seed = emptyList(), messages = messages)
+        assertTrue("sawPcControl must be true for resolved legacy row", merged.sawPcControl)
+        assertEquals(1, merged.sessions.size)
+        val session = merged.sessions.single()
+        assertEquals("pc-legacy", session["runnerId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("hub-legacy", session["hubSessionId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("27", session["after"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("cmd-legacy", session["commandId"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("indeterminate", session["status"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("running", session["state"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("COMMAND_OUTCOME_UNKNOWN", session["code"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, session["has_more"]?.jsonPrimitive?.booleanOrNull)
+    }
+
+    @Test
+    fun foldOnlyPreservesOriginalPrefixAvoidsConsecutiveUsersAndEmbedsCappedFocusNote() {
+        val originalPrompt = PhoneDirectWireClient.AgentMessage.User("Analyze verbose build log and summarize findings")
+        val longFocus = "  " + "Folded build log details ".repeat(8) + "TAIL_BEYOND_140  "
+        val messages = listOf(
+            originalPrompt,
+            PhoneDirectWireClient.AgentMessage.Assistant(
+                "Reading build log",
+                toolCalls = listOf(PhoneDirectWireClient.AgentToolCall("tc_1", "read_file", "{}", JsonObject(emptyMap()))),
+            ),
+            PhoneDirectWireClient.AgentMessage.ToolResult("tc_1", "WARN build line payload ".repeat(60), toolName = "read_file"),
+            PhoneDirectWireClient.AgentMessage.Assistant(
+                "Folding old log",
+                toolCalls = listOf(PhoneDirectWireClient.AgentToolCall("tc_2", "context_checkpoint", "{}", JsonObject(emptyMap()))),
+            ),
+            PhoneDirectWireClient.AgentMessage.ToolResult("tc_2", """{"queued":true}""", toolName = "context_checkpoint"),
+        )
+
+        val staged = OnDeviceCompactionSupport.stageCompaction(
+            systemPrompt = "sys",
+            messages = messages,
+            preserveRecentTurns = 1,
+            aggressive = false,
+            focus = longFocus,
+        )
+
+        assertTrue(staged.foldOnly)
+        assertTrue(staged.canCommit)
+        assertEquals(1, staged.foldedCount)
+        assertEquals(longFocus.trim(), staged.summary)
+        assertEquals(messages.size, staged.projected.size)
+        assertEquals("messages[0] must remain the original user prompt verbatim", originalPrompt, staged.projected[0])
+        assertNull("messages[0] must not become a synthetic checkpoint", (staged.projected[0] as PhoneDirectWireClient.AgentMessage.User).checkpointSummary)
+        assertTrue("messages[1] must remain Assistant with no consecutive leading user turns", staged.projected[1] is PhoneDirectWireClient.AgentMessage.Assistant)
+
+        val folded = staged.projected[2] as PhoneDirectWireClient.AgentMessage.ToolResult
+        val expectedNote = longFocus.trim().take(140)
+        assertTrue("Folded placeholder must start with [Folded read_file, ", folded.content.startsWith("[Folded read_file, "))
+        assertTrue("Folded placeholder must embed capped focus note", folded.content.contains(expectedNote))
+        assertFalse("Folded placeholder must cap focus note at 140 chars", folded.content.contains("TAIL_BEYOND_140"))
+        assertEquals(messages.last(), staged.projected.last())
+    }
+
+    @Test
+    fun foldOnlyAfterLongCheckpointPreservesHeaderVerbatimAndSkipsAlreadyFoldedToolResults() {
+        val longSummary = "HEAD_MARKER_001 " + "checkpoint-detail-segment ".repeat(70) + "TAIL_MARKER_999"
+        assertTrue("Fixture checkpoint summary must exceed 1200 chars", longSummary.length > 1200)
+        val priorCheckpoint = PhoneDirectWireClient.AgentMessage.User(
+            content = "[Context Checkpoint Summary]\nInitial request: Deploy release\n$longSummary",
+            checkpointSummary = longSummary,
+        )
+        val alreadyFoldedShort = PhoneDirectWireClient.AgentMessage.ToolResult(
+            toolCallId = "tc_old_1",
+            content = "[Folded exec_shell, 1800 chars: earlier fold]",
+            toolName = "exec_shell",
+        )
+        val alreadyFoldedLong = PhoneDirectWireClient.AgentMessage.ToolResult(
+            toolCallId = "tc_old_2",
+            content = "[Folded exec_shell, 3200 chars: " + "already-folded-note ".repeat(14) + "]",
+            toolName = "exec_shell",
+        )
+        val freshLargeOutput = PhoneDirectWireClient.AgentMessage.ToolResult(
+            toolCallId = "tc_new",
+            content = "FRESH_VERBOSE_OUTPUT ".repeat(80),
+            toolName = "exec_shell",
+        )
+        val messages = listOf(
+            priorCheckpoint,
+            PhoneDirectWireClient.AgentMessage.Assistant(
+                "Step 1",
+                toolCalls = listOf(
+                    PhoneDirectWireClient.AgentToolCall("tc_old_1", "exec_shell", "{}", JsonObject(emptyMap())),
+                    PhoneDirectWireClient.AgentToolCall("tc_old_2", "exec_shell", "{}", JsonObject(emptyMap())),
+                ),
+            ),
+            alreadyFoldedShort,
+            alreadyFoldedLong,
+            PhoneDirectWireClient.AgentMessage.Assistant(
+                "Step 2",
+                toolCalls = listOf(PhoneDirectWireClient.AgentToolCall("tc_new", "exec_shell", "{}", JsonObject(emptyMap()))),
+            ),
+            freshLargeOutput,
+            PhoneDirectWireClient.AgentMessage.Assistant(
+                "Step 3",
+                toolCalls = listOf(PhoneDirectWireClient.AgentToolCall("tc_recent", "context_checkpoint", "{}", JsonObject(emptyMap()))),
+            ),
+            PhoneDirectWireClient.AgentMessage.ToolResult("tc_recent", """{"queued":true}""", toolName = "context_checkpoint"),
+        )
+
+        val firstPass = OnDeviceCompactionSupport.stageCompaction(
+            systemPrompt = "sys",
+            messages = messages,
+            preserveRecentTurns = 1,
+            aggressive = false,
+            focus = "Fold second pass logs",
+        )
+
+        assertTrue(firstPass.canCommit)
+        assertEquals(1, firstPass.foldedCount)
+        assertEquals("Prior >1200-char checkpoint must be preserved byte-for-byte", priorCheckpoint, firstPass.projected[0])
+        assertTrue(
+            "Prior checkpoint head must not be truncated",
+            (firstPass.projected[0] as PhoneDirectWireClient.AgentMessage.User).content.contains("HEAD_MARKER_001"),
+        )
+        assertEquals("Already-folded short tool result must remain untouched", alreadyFoldedShort, firstPass.projected[2])
+        assertEquals("Already-folded >240-char tool result must remain untouched", alreadyFoldedLong, firstPass.projected[3])
+        val foldedNew = firstPass.projected[5] as PhoneDirectWireClient.AgentMessage.ToolResult
+        assertTrue(foldedNew.content.startsWith("[Folded exec_shell, ${freshLargeOutput.content.length} chars: Fold second pass logs]"))
+
+        val secondPass = OnDeviceCompactionSupport.stageCompaction(
+            systemPrompt = "sys",
+            messages = firstPass.projected,
+            preserveRecentTurns = 1,
+            aggressive = false,
+            focus = "No-op repeat fold",
+        )
+        assertEquals(0, secondPass.foldedCount)
+        assertFalse("Repeat fold with no new foldable outputs must not commit", secondPass.canCommit)
+        assertEquals(priorCheckpoint, secondPass.projected[0])
+    }
+
+    @Test
+    fun runnerFreezesSystemPromptAcrossFoldOutputsAndRefreshesOnHandoffPhase() = runBlocking {
+        val (store, dir) = newStore()
+        try {
+            store.manageMemory("memory", "add", "INITIAL_STABLE_MEMORY_CANARY", "")
+            val wsDir = File(dir, "ws").apply { mkdirs() }
+            File(wsDir, "build.log").writeText("WARN verbose build line ".repeat(120))
+            seedLongHistory(store, "sess_fold_prompt_freeze")
+
+            val seenPrompts = mutableListOf<String>()
+            val seenFirstMessages = mutableListOf<PhoneDirectWireClient.AgentMessage>()
+            var step = 0
+            val wire = object : PhoneDirectWireClient() {
+                override fun streamAgentTurn(
+                    request: AgentWireRequest,
+                    onThinkingDelta: (String) -> Unit,
+                    onTextDelta: (String) -> Unit,
+                ): AgentWireOutcome {
+                    seenPrompts.add(request.systemPrompt)
+                    seenFirstMessages.add(request.messages.first())
+                    val calls = when (++step) {
+                        1 -> {
+                            val memArgs = buildJsonObject {
+                                put("operation", "add")
+                                put("target", "memory")
+                                put("content", "MID_EPOCH_MEMORY_CANARY")
+                            }
+                            val readArgs = buildJsonObject { put("path", "build.log") }
+                            listOf(
+                                AgentToolCall("mem_update_01", "memory_manage", memArgs.toString(), memArgs),
+                                AgentToolCall("read_build_log_01", "read_file", readArgs.toString(), readArgs),
+                            )
+                        }
+                        2 -> {
+                            val foldArgs = buildJsonObject {
+                                put("action", "fold_outputs")
+                                put("summary", "Folded build.log read output")
+                                put("keepRecentTurns", 1)
+                            }
+                            listOf(AgentToolCall("cp_fold_01", "context_checkpoint", foldArgs.toString(), foldArgs))
+                        }
+                        3 -> {
+                            val folded = request.messages.filterIsInstance<AgentMessage.ToolResult>().first { it.toolCallId == "read_build_log_01" }
+                            assertTrue("read_file output must be folded in place", folded.content.startsWith("[Folded read_file, "))
+                            assertTrue("fold note must be embedded in placeholder", folded.content.contains("Folded build.log read output"))
+                            val handoffArgs = buildJsonObject {
+                                put("action", "handoff_phase")
+                                put("summary", "Phase 1 done")
+                                put("keepRecentTurns", 1)
+                            }
+                            listOf(AgentToolCall("cp_handoff_01", "context_checkpoint", handoffArgs.toString(), handoffArgs))
+                        }
+                        else -> emptyList()
+                    }
+                    return AgentWireOutcome(
+                        ok = true,
+                        statusCode = 200,
+                        protocol = request.protocol,
+                        text = if (calls.isEmpty()) "all done" else "",
+                        toolCalls = calls,
+                    )
+                }
+            }
+
+            val runner = OnDeviceAgentRunner(null, wire, store, EmbeddedPosixShell(wsDir), null, null)
+            val summary = runner.runStreaming(
+                OnDeviceAgentRunner.AgentRunParams("run_fold_freeze", "sess_fold_prompt_freeze", "Analyze build.log"),
+            ) { _, _ -> }
+
+            assertTrue(summary.ok)
+            assertEquals(4, seenPrompts.size)
+            assertTrue("Turn 1 prompt must include initial memory", seenPrompts[0].contains("INITIAL_STABLE_MEMORY_CANARY"))
+            assertFalse("Turn 1 prompt must not include mid-epoch memory", seenPrompts[0].contains("MID_EPOCH_MEMORY_CANARY"))
+            assertEquals("Turn 2 prompt must remain frozen before fold", seenPrompts[0], seenPrompts[1])
+            assertEquals("Turn 3 prompt must remain frozen across fold_outputs", seenPrompts[0], seenPrompts[2])
+            assertEquals("messages[0] must stay identical across fold_outputs", seenFirstMessages[0], seenFirstMessages[2])
+            assertFalse("Turn 3 prompt must still omit mid-epoch memory", seenPrompts[2].contains("MID_EPOCH_MEMORY_CANARY"))
+            assertTrue("Turn 4 prompt must refresh after handoff_phase", seenPrompts[3].contains("MID_EPOCH_MEMORY_CANARY"))
+            val postHandoffFirst = seenFirstMessages[3] as PhoneDirectWireClient.AgentMessage.User
+            assertTrue(
+                "handoff_phase must write [Context Checkpoint Summary] at messages[0]",
+                postHandoffFirst.checkpointSummary != null && postHandoffFirst.content.startsWith("[Context Checkpoint Summary]\n"),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rehydrateConversationAfterFoldOutputsMatchesLivePostFoldMessages() = runBlocking {
+        val (store, dir) = newStore()
+        try {
+            val wsDir = File(dir, "ws").apply { mkdirs() }
+            File(wsDir, "verbose.log").writeText("INFO log payload ".repeat(140))
+
+            var livePostFoldMessages: List<PhoneDirectWireClient.AgentMessage> = emptyList()
+            var step = 0
+            val wire = object : PhoneDirectWireClient() {
+                override fun streamAgentTurn(
+                    request: AgentWireRequest,
+                    onThinkingDelta: (String) -> Unit,
+                    onTextDelta: (String) -> Unit,
+                ): AgentWireOutcome {
+                    val calls = when (++step) {
+                        1 -> {
+                            val readArgs = buildJsonObject { put("path", "verbose.log") }
+                            listOf(AgentToolCall("r_rehyd", "read_file", readArgs.toString(), readArgs))
+                        }
+                        2 -> {
+                            val foldArgs = buildJsonObject {
+                                put("action", "fold_outputs")
+                                put("summary", "Folded verbose.log after inspection")
+                                put("keepRecentTurns", 1)
+                            }
+                            listOf(AgentToolCall("cp_rehyd", "context_checkpoint", foldArgs.toString(), foldArgs))
+                        }
+                        else -> {
+                            livePostFoldMessages = request.messages.toList()
+                            emptyList()
+                        }
+                    }
+                    return AgentWireOutcome(
+                        ok = true,
+                        statusCode = 200,
+                        protocol = request.protocol,
+                        text = if (calls.isEmpty()) "Folded cleanly." else "",
+                        toolCalls = calls,
+                    )
+                }
+            }
+
+            val prompt = "Inspect verbose.log and fold output"
+            val runner = OnDeviceAgentRunner(null, wire, store, EmbeddedPosixShell(wsDir), null, null)
+            val summary = runner.runStreaming(
+                OnDeviceAgentRunner.AgentRunParams("run_fold_rehyd", "sess_fold_rehyd", prompt),
+            ) { _, _ -> }
+
+            assertTrue(summary.ok)
+            assertTrue("Expected live post-fold messages snapshot", livePostFoldMessages.isNotEmpty())
+
+            val persisted = store.getSession("sess_fold_rehyd")!!.messages
+            val foldEntry = persisted.firstOrNull { it.role == "compaction" && it.foldOnly }
+            assertTrue("Persisted compaction record with foldOnly=true must exist", foldEntry != null)
+            assertEquals("Folded verbose.log after inspection", foldEntry!!.content)
+
+            val reloaded = OnDeviceAgentHelpers.rehydrateConversation(persisted).messages
+            assertEquals(
+                "Cold reload via rehydrateConversation must match live post-fold messages exactly",
+                livePostFoldMessages,
+                reloaded.subList(0, livePostFoldMessages.size),
+            )
+            assertEquals(PhoneDirectWireClient.AgentMessage.User(prompt), reloaded[0])
+            assertTrue("reloaded[1] must be Assistant with no consecutive user turns", reloaded[1] is PhoneDirectWireClient.AgentMessage.Assistant)
+            assertEquals("Folded cleanly.", (reloaded.last() as PhoneDirectWireClient.AgentMessage.Assistant).content)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

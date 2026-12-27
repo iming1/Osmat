@@ -83,8 +83,8 @@ class OsmatKeepAliveService : Service() {
             authToken = loopbackToken,
             onRunWakeAcquire = { acquireBoundedTaskWakeLock() },
             onRunWakeRelease = { releaseTaskWakeLock() },
-            onInlineApprovalNeeded = { approvalId, summary, sessionId ->
-                postInlineApprovalNotification(approvalId, summary, sessionId)
+            onInlineApprovalNeeded = { approvalId, summary, sessionId, runId ->
+                postInlineApprovalNotification(approvalId, summary, sessionId, runId)
             },
         )
         runCatching { server.start() }.onFailure { err ->
@@ -119,6 +119,7 @@ class OsmatKeepAliveService : Service() {
         val approvalId = intent?.getStringExtra(EXTRA_INLINE_APPROVAL_ID)
         val approvalSummary = intent?.getStringExtra(EXTRA_INLINE_APPROVAL_SUMMARY)
         val approvalSessionId = intent?.getStringExtra(EXTRA_INLINE_APPROVAL_SESSION_ID)
+        val approvalRunId = intent?.getStringExtra(EXTRA_INLINE_APPROVAL_RUN_ID)
 
         ensureKeepAliveChannel()
         val port = boundPort
@@ -140,7 +141,7 @@ class OsmatKeepAliveService : Service() {
         }.getOrDefault(false)
 
         if (!approvalId.isNullOrBlank() && !approvalSummary.isNullOrBlank()) {
-            postInlineApprovalNotification(approvalId, approvalSummary, approvalSessionId)
+            postInlineApprovalNotification(approvalId, approvalSummary, approvalSessionId, approvalRunId)
         }
 
         if (!persistentEnabled || !enteredForeground || !stateLatch.onForegroundEntered()) {
@@ -163,19 +164,23 @@ class OsmatKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onTimeout(startId: Int) {
-        handleForegroundTimeout(startId)
+        handleForegroundTimeout()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        handleForegroundTimeout(startId)
+        handleForegroundTimeout()
     }
 
-    private fun handleForegroundTimeout(startId: Int) {
+    private fun handleForegroundTimeout() {
         Log.w(TAG, "Special-use FGS timeout reached; stopping cleanly")
-        loopbackServer?.stopNativeKeepAliveStream()
-        stateLatch.onDestroyed()
-        forceReleaseAllTaskWakeLocks()
-        stopSelf(startId)
+        teardownOnForegroundTimeout(
+            stateLatch = stateLatch,
+            stopNativeKeepAliveStream = { loopbackServer?.stopNativeKeepAliveStream() },
+            forceReleaseWakeLocks = { forceReleaseAllTaskWakeLocks() },
+            stopForeground = { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) },
+            cancelNotification = { OsmatNotificationHelper.cancelPersistentKeepAliveNotification(this) },
+            stopSelf = { stopSelf() },
+        )
     }
 
     fun ensureNativeKeepAliveRunning() {
@@ -374,25 +379,33 @@ class OsmatKeepAliveService : Service() {
         approvalId: String,
         summary: String,
         sessionId: String? = null,
+        runId: String? = null,
     ) {
         if (!OsmatNotificationHelper.shouldNotifyTask(this, approval = true)) return
         val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanRunId = runId?.trim()?.takeIf { it.isNotEmpty() }
         if (OsmatNotificationHelper.isSessionInForeground(cleanSessionId)) {
             OsmatNotificationHelper.playAlertSound(this)
             return
         }
         val notifId = inlineApprovalNotificationId(approvalId)
         val approvePi = buildDecisionPendingIntent(
+            context = this,
             action = ApprovalActionReceiver.ACTION_APPROVE,
             approvalId = approvalId,
             notifId = notifId,
             requestCode = inlineApprovalApproveRequestCode(approvalId),
+            sessionId = cleanSessionId,
+            runId = cleanRunId,
         )
         val denyPi = buildDecisionPendingIntent(
+            context = this,
             action = ApprovalActionReceiver.ACTION_DENY,
             approvalId = approvalId,
             notifId = notifId,
             requestCode = inlineApprovalDenyRequestCode(approvalId),
+            sessionId = cleanSessionId,
+            runId = cleanRunId,
         )
         val contentPi = PendingIntent.getActivity(
             this,
@@ -440,24 +453,6 @@ class OsmatKeepAliveService : Service() {
 
         nm.notify(notifId, notification)
         OsmatNotificationHelper.playFallbackSoundIfChannelMuted(this, nm)
-    }
-
-    private fun buildDecisionPendingIntent(
-        action: String,
-        approvalId: String,
-        notifId: Int,
-        requestCode: Int,
-    ): PendingIntent {
-        val intent = Intent(this, ApprovalActionReceiver::class.java)
-            .setAction(action)
-            .putExtra(ApprovalActionReceiver.EXTRA_APPROVAL_ID, approvalId)
-            .putExtra(ApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
-        return PendingIntent.getBroadcast(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
     }
 
     private fun ensureKeepAliveChannel() {
@@ -518,6 +513,8 @@ class OsmatKeepAliveService : Service() {
         const val EXTRA_INLINE_APPROVAL_ID = "inline_approval_id"
         const val EXTRA_INLINE_APPROVAL_SUMMARY = "inline_approval_summary"
         const val EXTRA_INLINE_APPROVAL_SESSION_ID = "inline_approval_session_id"
+        const val EXTRA_INLINE_APPROVAL_RUN_ID = "inline_approval_run_id"
+        const val CONFLICT_SERVICE_UNAVAILABLE = "service_unavailable"
         internal const val INLINE_APPROVAL_NOTIF_ID_BASE = 300_000
         internal const val INLINE_APPROVAL_NOTIF_ID_RANGE = 100_000
         internal const val INLINE_APPROVAL_APPROVE_PI_BASE = 1_300_000
@@ -580,19 +577,62 @@ class OsmatKeepAliveService : Service() {
         @Volatile
         private var activeInstance: OsmatKeepAliveService? = null
 
+        internal fun buildDecisionExtrasMap(
+            approvalId: String,
+            sessionId: String? = null,
+            runId: String? = null,
+        ): Map<String, String> = buildMap {
+            val cleanApprovalId = approvalId.trim()
+            if (cleanApprovalId.isNotEmpty()) put(ApprovalActionReceiver.EXTRA_APPROVAL_ID, cleanApprovalId)
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put(ApprovalActionReceiver.EXTRA_SESSION_ID, it) }
+            runId?.trim()?.takeIf { it.isNotEmpty() }?.let { put(ApprovalActionReceiver.EXTRA_RUN_ID, it) }
+        }
+
+        internal fun buildDecisionPendingIntent(
+            context: Context,
+            action: String,
+            approvalId: String,
+            notifId: Int,
+            requestCode: Int,
+            sessionId: String? = null,
+            runId: String? = null,
+        ): PendingIntent {
+            val intent = Intent(context, ApprovalActionReceiver::class.java)
+                .setAction(action)
+                .putExtra(ApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                .apply {
+                    buildDecisionExtrasMap(approvalId, sessionId, runId).forEach { (k, v) -> putExtra(k, v) }
+                }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
         fun resolveInlineApproval(
             approvalId: String,
             approved: Boolean,
             allowInSession: Boolean = false,
             reason: String? = null,
-        ): Boolean {
-            val registry = activeInstance?.loopbackServer?.runRegistry ?: return false
+            sessionId: String? = null,
+            runId: String? = null,
+        ): AndroidRunRegistry.ResolveApprovalResult {
+            val registry = activeInstance?.loopbackServer?.runRegistry
+                ?: return AndroidRunRegistry.ResolveApprovalResult(
+                    found = false,
+                    conflict = CONFLICT_SERVICE_UNAVAILABLE,
+                    message = "Keep-alive service or run registry is unavailable.",
+                )
             return registry.resolveApproval(
                 approvalIdOrToolCallId = approvalId,
                 approved = approved,
                 allowInSession = allowInSession,
                 reason = reason,
-            ).found
+                sessionId = sessionId,
+                runId = runId,
+            )
         }
 
         fun cancelInlineApproval(context: Context?, approvalId: String) {
@@ -613,6 +653,22 @@ class OsmatKeepAliveService : Service() {
             if (currentPort > 0) return currentPort
             if (server == null) return 0
             return runCatching { server.start() }.onFailure(onFailure).getOrDefault(0)
+        }
+
+        internal fun teardownOnForegroundTimeout(
+            stateLatch: KeepAliveStateLatch = this.stateLatch,
+            stopNativeKeepAliveStream: () -> Unit,
+            forceReleaseWakeLocks: () -> Unit,
+            stopForeground: () -> Unit,
+            cancelNotification: () -> Unit,
+            stopSelf: () -> Unit,
+        ) {
+            runCatching { stopNativeKeepAliveStream() }
+            stateLatch.onDestroyed()
+            runCatching { forceReleaseWakeLocks() }
+            runCatching { stopForeground() }
+            runCatching { cancelNotification() }
+            runCatching { stopSelf() }
         }
 
         internal fun generateLoopbackToken(): String {

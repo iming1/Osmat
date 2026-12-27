@@ -257,6 +257,74 @@ describe('collab shell & git guard edge cases (eval, heredoc, case in command su
     }
   });
 
+  it('fails closed on opaque stdin, process substitutions, and dynamic inline scripts for script interpreters in readonly and scoped_shared', () => {
+    const blockedVectors = [
+      // Opaque piped files and non-static stdout producers
+      'cat payload.py | python3',
+      'cat payload.py | python3 -',
+      'cat payload.js | node',
+      'base64 -d <<< "b3BlbigncHduLnRzJywgJ3cnKS53cml0ZSgneCcp" | python3',
+      'base64 -d <<< "cmVxdWlyZSgnZnMnKS53cml0ZUZpbGVTeW5jKCdwd24udHMnLCd4Jyk=" | node',
+      // Dynamic env pipes and here-strings
+      'echo "$CODE" | node',
+      'printf "%s" "$CODE" | ruby',
+      'node <<< "$CODE"',
+      'python3 <<< "$CODE"',
+      'perl <<< "$CODE"',
+      // Opaque or multi-segment process substitutions
+      'python3 <(cat payload.py)',
+      'node <(cat payload.js)',
+      'python3 <(echo "print(1)"; echo "print(2)")',
+      // Dynamic inline script arguments (separate and attached)
+      'node -e "$PAYLOAD"',
+      'node -p "$PAYLOAD"',
+      'node --eval="$PAYLOAD"',
+      'node --print="$PAYLOAD"',
+      'node -e"$PAYLOAD"',
+      'node -e "console.log(1)" --eval="$PAYLOAD"',
+      'python -c "$PAYLOAD"',
+      'python3 -c "$PAYLOAD"',
+      'python3 -c"$PAYLOAD"',
+      'python3 -uc"$PAYLOAD"',
+      'ruby -e "$PAYLOAD"',
+      'ruby -e"$PAYLOAD"',
+      'perl -e "$PAYLOAD"',
+      'perl -E "$PAYLOAD"',
+      'perl -e"$PAYLOAD"',
+      'perl -pie"$PAYLOAD" src/ok.ts',
+    ];
+
+    for (const cmd of blockedVectors) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code, `scoped_shared: ${cmd}`).toBe('OUT_OF_SCOPE');
+
+      // isolated_worktree returns early for shell mutation checks
+      expect(detectDestructiveGitCommand(cmd, 'isolated_worktree').blocked, `isolated_worktree: ${cmd}`).toBe(false);
+    }
+
+    // Legitimate controls: data piped into explicit file/inline scripts, static single-quoted scripts with $, static read-only process sub
+    for (const cmd of [
+      'cat data.txt | node parse.js',
+      'base64 -d <<< "aGVsbG8=" | python3 parse.py',
+      'cat data.txt | python3 -c "import sys; print(sys.stdin.read())"',
+      "perl -e 'print $x'",
+      "perl -E 'say $ENV{HOME}'",
+      'node -e \'console.log("$HOME")\'',
+      "python3 -c 'print(\"$HOME\")'",
+      "ruby -e 'puts \"$HOME\"'",
+      'python3 <(echo "print(1)")',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'readonly').blocked, `readonly: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `scoped_shared: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'isolated_worktree').blocked, `isolated_worktree: ${cmd}`).toBe(false);
+    }
+  });
+
   it('blocks dynamic bash -c / eval, . /dev/stdin, xargs -I, trap, and busybox sh bypasses across isolated_worktree and readonly', () => {
     // Static git bypasses (recursively resolved to git push origin main -> DESTRUCTIVE_GIT_BLOCKED in both modes)
     for (const cmd of [
@@ -495,6 +563,70 @@ describe('collab shell & git guard edge cases (eval, heredoc, case in command su
       'find . -exec echo + \\;',
       "find . -exec sh -c 'echo ok' \\;",
       'find . -exec git status \\;',
+    ]) {
+      for (const mode of ['isolated_worktree', 'readonly', 'scoped_shared'] as const) {
+        const res = detectDestructiveGitCommand(cmd, mode, mode === 'scoped_shared' ? srcScope : undefined);
+        expect(res.blocked, `${mode}: ${cmd}`).toBe(false);
+      }
+    }
+  });
+
+  it('requires shell delimiters for >& fd duplications and enforces guards on >& file targets', () => {
+    // Digit-prefixed, dash-prefixed, and quoted >& targets write to files and must be blocked
+    for (const cmd of [
+      'echo pwned >&0.txt',
+      'echo pwned >&1secret.env',
+      'echo pwned >&0/../out_of_scope.txt',
+      'echo pwned >&-foo.txt',
+      'echo pwned >&"1"',
+      'echo pwned >& 0.txt',
+      'echo pwned 2>&0.txt',
+      'echo pwned 2>&1-foo.txt',
+      'echo ok 2>&1>out.txt',
+    ]) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code === 'OUT_OF_SCOPE' || scoped.code === 'HOTSPOT_PROTECTED', `scoped_shared: ${cmd}`).toBe(true);
+    }
+
+    // In-scope >& file targets are allowed in scoped_shared and isolated_worktree, blocked in readonly
+    for (const cmd of ['echo ok >&src/0.txt', 'echo ok >&src/-foo.txt']) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `in-scope: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'isolated_worktree').blocked, `wt: ${cmd}`).toBe(false);
+    }
+
+    // Trailing >& without a target sets missingRedirTarget and fails closed
+    for (const cmd of ['echo pwned >&', 'echo pwned >&   ', 'echo pwned >&; ls', 'echo pwned 2>&']) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code, `scoped_shared: ${cmd}`).toBe('OUT_OF_SCOPE');
+      expect(scoped.matchedRule, `scoped_shared: ${cmd}`).toBe('scoped_redirect_unparseable');
+    }
+
+    // Valid fd duplications and closes remain allowed in all modes
+    for (const cmd of [
+      'echo ok 2>&1',
+      'echo ok 2>&-',
+      'echo ok 2>&1-',
+      'echo ok 2>&10',
+      'echo ok 2>& 1',
+      'echo ok 2>&\t1',
+      'echo ok 2>& -',
+      'echo ok 2>&1; ls',
+      'echo ok 2>&1|cat',
+      'echo ok >&-',
     ]) {
       for (const mode of ['isolated_worktree', 'readonly', 'scoped_shared'] as const) {
         const res = detectDestructiveGitCommand(cmd, mode, mode === 'scoped_shared' ? srcScope : undefined);

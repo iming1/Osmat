@@ -1,7 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceOperations } from '@osmat/protocol';
-import { DesktopNativeBridge, DRIVER_NOT_FOUND_CODE } from '../src/desktop-bridge.js';
+import {
+  buildWinDriverCandidatePaths,
+  DesktopNativeBridge,
+  DRIVER_NOT_FOUND_CODE,
+} from '../src/desktop-bridge.js';
 import { createDesktopHandlers } from '../src/production-executors.js';
 import { handleOsmatM2Route } from '../src/routes-m2.js';
 import type { OsmatHubStore } from '../src/store.js';
@@ -185,5 +190,54 @@ describe('DesktopNativeBridge.listWindows & desktopInspect(list_windows)', () =>
       windows: [],
       error: LOCKED_ERROR,
     });
+  });
+});
+
+describe('buildWinDriverCandidatePaths', () => {
+  it('prefers parent root osmat-win-driver.exe over hub copy when running from <installDir>/hub', () => {
+    const installDir = resolve('/opt/osmat-install');
+    const candidates = buildWinDriverCandidatePaths({
+      explicitBin: '/custom/explicit-driver.exe',
+      envBin: '/custom/env-driver.exe',
+      moduleDir: resolve(installDir, 'hub'),
+      repoRoot: resolve('/opt/repo'),
+      execPath: resolve(installDir, 'hub', 'node.exe'),
+    });
+
+    expect(candidates[0]).toBe(resolve('/custom/explicit-driver.exe'));
+    expect(candidates[1]).toBe(resolve('/custom/env-driver.exe'));
+
+    const rootIdx = candidates.indexOf(resolve(installDir, 'osmat-win-driver.exe'));
+    const hubIdx = candidates.indexOf(resolve(installDir, 'hub', 'osmat-win-driver.exe'));
+    expect(rootIdx).toBeGreaterThan(1);
+    expect(hubIdx).toBeGreaterThan(rootIdx);
+  });
+
+  it('prefers root osmat-win-driver.exe over hub copy when running from <installDir>', () => {
+    const installDir = resolve('/opt/osmat-portable');
+    const candidates = buildWinDriverCandidatePaths({
+      moduleDir: installDir,
+      repoRoot: resolve('/opt/repo'),
+      execPath: resolve(installDir, 'node.exe'),
+    });
+
+    const rootIdx = candidates.indexOf(resolve(installDir, 'osmat-win-driver.exe'));
+    const hubIdx = candidates.indexOf(resolve(installDir, 'hub', 'osmat-win-driver.exe'));
+    expect(rootIdx).toBe(0);
+    expect(hubIdx).toBeGreaterThan(rootIdx);
+  });
+
+  it('prefers parent root over hub for execPath in <installDir>/hub when moduleDir is elsewhere', () => {
+    const installDir = resolve('/opt/osmat-exec-hub');
+    const candidates = buildWinDriverCandidatePaths({
+      moduleDir: resolve('/opt/other/dist'),
+      repoRoot: resolve('/opt/repo'),
+      execPath: resolve(installDir, 'hub', 'node.exe'),
+    });
+
+    const rootIdx = candidates.indexOf(resolve(installDir, 'osmat-win-driver.exe'));
+    const hubIdx = candidates.indexOf(resolve(installDir, 'hub', 'osmat-win-driver.exe'));
+    expect(rootIdx).toBeGreaterThan(-1);
+    expect(hubIdx).toBeGreaterThan(rootIdx);
   });
 });
