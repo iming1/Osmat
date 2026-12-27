@@ -12,7 +12,11 @@ import {
   type WireToolSchema,
   type WireUserMessage,
 } from '@osmat/protocol';
-import { ESTIMATED_TOKENS_PER_IMAGE, estimateEntryTokens, projectSessionBranch } from './pi-sovereign.js';
+import {
+  ESTIMATED_TOKENS_PER_IMAGE,
+  estimateEntryPayloadTokens,
+  projectSessionBranch,
+} from './pi-sovereign.js';
 
 export {
   CATASTROPHIC_SHELL_RE,
@@ -618,10 +622,26 @@ export function isCuttableAssistantEntry(entry: SessionTreeEntry): boolean {
   return entry.kind === 'assistant' && entry.toolStatus !== 'failed' && Boolean(entry.content || entry.toolCalls?.length);
 }
 
-function estimateCutEntryTokens(entry: SessionTreeEntry): number {
-  return typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0
-    ? entry.tokenEstimate
-    : estimateEntryTokens(entry);
+function hasAssistantThinkingOrToolPayload(entry: SessionTreeEntry): boolean {
+  return (
+    entry.kind === 'assistant' &&
+    Boolean(
+      entry.thinkingBlocks?.length ||
+      entry.thinkingSignature ||
+      entry.redactedThinking ||
+      entry.toolCalls?.length,
+    )
+  );
+}
+
+function estimateCutEntryTokens(entry: SessionTreeEntry, protocol?: WireProtocol): number {
+  const stamped = typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0 ? entry.tokenEstimate : 0;
+  if (hasAssistantThinkingOrToolPayload(entry)) {
+    const payloadTokens = estimateEntryPayloadTokens(entry, protocol);
+    if (protocol) return payloadTokens;
+    return Math.max(stamped, payloadTokens);
+  }
+  return stamped > 0 ? stamped : estimateEntryPayloadTokens(entry, protocol);
 }
 
 /**
@@ -634,6 +654,7 @@ export function findAssistantCutEntryId(
   keepExchanges = 4,
   keepRecentTokens?: number,
   activeLeafId?: string | null,
+  protocol?: WireProtocol,
 ): string | null {
   const scopedEntries = scopeEntriesForCut(entries, activeLeafId);
   if (scopedEntries.length === 0) return null;
@@ -646,7 +667,7 @@ export function findAssistantCutEntryId(
   for (let i = scopedEntries.length - 1; i >= 0; i -= 1) {
     const e = scopedEntries[i]!;
     if (isManualCompactMetaEntry(e) || e.kind === 'compaction') continue;
-    accumTokens += estimateCutEntryTokens(e);
+    accumTokens += estimateCutEntryTokens(e, protocol);
     if (isCuttableAssistantEntry(e)) {
       if (assistantCut) return assistantCut;
       keptAssistants += 1;
@@ -665,6 +686,7 @@ export function findFirstKeptEntryId(
   keepExchanges = 4,
   keepRecentTokens?: number,
   activeLeafId?: string | null,
+  protocol?: WireProtocol,
 ): string | null {
   const scopedEntries = scopeEntriesForCut(entries, activeLeafId);
   if (scopedEntries.length === 0) return null;
@@ -682,7 +704,7 @@ export function findFirstKeptEntryId(
   for (let i = scopedEntries.length - 1; i >= 0; i -= 1) {
     const e = scopedEntries[i]!;
     if (isManualCompactMetaEntry(e) || e.kind === 'compaction') continue;
-    accumTokens += estimateCutEntryTokens(e);
+    accumTokens += estimateCutEntryTokens(e, protocol);
     if (isCuttableAssistantEntry(e)) {
       if (assistantCut && (!lastUserCandidate || assistantCutBeforeUser)) hasOlderAssistant = true;
       keptAssistants++;

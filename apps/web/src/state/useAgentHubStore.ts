@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { preloadRemoteUsageSummary } from '../lib/agenthubInsightsCache';
+import { clearAgentHubInsightsCache, preloadRemoteUsageSummary } from '../lib/agenthubInsightsCache';
 import { enrichSessionsWithRunners, isRemoteSessionRunning } from '../lib/agenthubSessionTree';
 import { useDesktopPreviews } from './desktopPreviewActivity';
 import { syncControlPhaseForSession } from '../lib/codexControlView';
@@ -84,15 +84,17 @@ export function useAgentHubStore(params: {
   const authGuardRef = useRef(createAuthPauseGuard());
   const authPaused = useSyncExternalStore(authGuardRef.current.subscribe, authGuardRef.current.isPaused);
   const rateLimitRef = useRef(createRateLimitCooldownTracker());
-  const { initial, endpointKey, draftScope, writeCache } = useAgentHubEndpoint(params, () => {
+  const { initial, endpointKey, draftScope, writeCache, platformTenantScope } = useAgentHubEndpoint(params, () => {
     connectionEpochRef.current += 1;
     helloEpochRef.current += 1;
     snapshotRunner.current.abort();
     authGuardRef.current.setPaused(false);
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
+    clearAgentHubInsightsCache();
   });
   const draftScopeRef = useRef(draftScope); draftScopeRef.current = draftScope;
+  const platformTenantScopeRef = useRef(platformTenantScope); platformTenantScopeRef.current = platformTenantScope;
   const cached = initial.cache;
 
   const [configured, setConfigured] = useState<boolean>(
@@ -181,8 +183,8 @@ export function useAgentHubStore(params: {
       timersRef.current.cancel(`pending-hist:${pendingHistoryRetryRef.current.key}`);
     }
   }, []);
-  const recordRateLimit = useCallback((retryAfterMs: number) => {
-    rateLimitRef.current.record(endpointKey, retryAfterMs);
+  const recordRateLimit = useCallback((retryAfterMs?: number) => {
+    bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
   }, [endpointKey]);
   const historySource = useCallback(() => ({
     sessions: sessionsRef.current, runners: runnersRef.current, alreadyPreviewed: autoPreviewedKeysRef.current,
@@ -195,8 +197,8 @@ export function useAgentHubStore(params: {
   }), [endpointKey, historySource, pauseAuth]);
   useEffect(() => preloader.clear, [preloader, endpointKey]);
 
-  const resetConnection = useCallback(() => {
-    resetRemoteConnectionCaches();
+  const resetConnection = useCallback((opts?: { preserveInsightsScope?: string }) => {
+    resetRemoteConnectionCaches(opts);
     resetRemoteComposerCapabilities();
     connectionEpochRef.current += 1;
     navigationEpochRef.current += 1;
@@ -246,6 +248,7 @@ export function useAgentHubStore(params: {
       shouldSkipRemote: () => authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey),
       onAuthError: pauseAuth,
       onRateLimited: recordRateLimit,
+      onHeaderlessRateLimited: () => recordRateLimit(undefined),
       setRunners, setGlobalApprovals, setGlobalQuestions, writeCache,
     });
   }, [endpointKey, pauseAuth, recordRateLimit, writeCache]);
@@ -337,14 +340,14 @@ export function useAgentHubStore(params: {
         });
       }
       if (!snap.gateway && nextRunners.some((r) => r.online)) {
-        preloadRemoteUsageSummary('7d');
+        preloadRemoteUsageSummary('7d', endpointKey);
       }
       const forceHello = opts?.forceHello === true;
       const needHelloIds = selectRunnersNeedingHello(nextRunners, helloTrackerRef.current, now, forceHello, pending);
       if (needHelloIds.length > 0) {
         void hydrateRunnerHello(needHelloIds, forceHello, pending || offline);
       }
-    }, () => setLoading(false));
+    }, () => setLoading(false), platformTenantScopeRef.current);
   }, [endpointKey, hydrateRunnerHello, resetConnection, writeCache]);
 
   const applyBindings = useCallback((updates: Parameters<typeof applyBindingUpdatesToSessions>[1], observedAtMs?: number) => {
@@ -412,6 +415,7 @@ export function useAgentHubStore(params: {
         if (hasLoadedHistory(activeEventsRef.current)) outcome = 'ready';
         return;
       }
+      const reqEpoch = connectionEpochRef.current;
       let partialPageDisplayed = false;
       const result = await readRemoteHistory(target, forceFull ? null : cachedHit, request.signal, historySource, (events, cursor) => {
         if (activeTargetRef.current !== target || !hasLoadedHistory(events)) return;
@@ -427,8 +431,9 @@ export function useAgentHubStore(params: {
         outcome = 'ready';
       }, opts?.preferLocal, false, opts?.reconcileGap, {
         localOnly,
-        onAuthError: pauseAuth,
-        onRateLimited: recordRateLimit,
+        onAuthError: () => { if (connectionEpochRef.current === reqEpoch) pauseAuth(); },
+        onRateLimited: (retryAfterMs) => { if (connectionEpochRef.current === reqEpoch) recordRateLimit(retryAfterMs); },
+        onHeaderlessRateLimited: () => { if (connectionEpochRef.current === reqEpoch) recordRateLimit(undefined); },
       });
       if (request.signal.aborted || activeTargetRef.current !== target || historyRequest.current !== request) return;
       const applyRetry = (decision: HistoryRetryDecision) => {
@@ -490,7 +495,7 @@ export function useAgentHubStore(params: {
     const endpointSwitched = prevEndpointKeyRef.current !== endpointKey;
     if (endpointSwitched) {
       prevEndpointKeyRef.current = endpointKey;
-      resetConnection();
+      resetConnection({ preserveInsightsScope: endpointKey });
     } else if (!network.online || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey)) {
       if (network.online && activeTargetRef.current) {
         void refreshActiveHistory(false, { background: true });
@@ -603,7 +608,7 @@ export function useAgentHubStore(params: {
   }, [configured, endpointKey, network.online, preloader, streamState]);
   const activeSession = useMemo<RemoteSessionInfo | null>(() => !activeTarget ? null
     : hydratedSessions.find((s) => s.runnerId === activeTarget.runnerId && s.hubSessionId === activeTarget.hubSessionId) ??
-      buildConnectingSessionPlaceholder(activeTarget, titledRunners), [activeTarget, hydratedSessions, titledRunners]);
+      buildConnectingSessionPlaceholder(activeTarget, titledRunners, params.isEn), [activeTarget, hydratedSessions, params.isEn, titledRunners]);
   const controlSessionKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const prevKey = controlSessionKeyRef.current;

@@ -73,6 +73,26 @@ internal object AgentHubHttpCancelSupport {
     }
 
     /**
+     * Discards a completed `GET` result if the account generation or cancellation/transport state
+     * changed while the response body was being read. Non-idempotent writes (`POST`/`PUT`/`DELETE`)
+     * stay write-once and are never converted to `499 CLIENT_ABORTED`.
+     */
+    fun fenceCompletedGetResult(
+        upperMethod: String,
+        result: AgentHubGatewayClient.GatewayCallResult,
+        currentAccountGen: Long,
+        requestAccountGen: Long,
+        effectiveCancelled: (() -> Boolean)?,
+        abortedByHook: AtomicBoolean,
+    ): AgentHubGatewayClient.GatewayCallResult {
+        if (upperMethod != "GET") return result
+        if (currentAccountGen != requestAccountGen || isRequestCancelled(effectiveCancelled, abortedByHook)) {
+            return clientAbortedResult()
+        }
+        return result
+    }
+
+    /**
      * Registers `{ runCatching { conn.disconnect() } }` right after `openConnection` and
      * immediately re-checks [isCancelled]. Returns `false` if already cancelled (after disconnecting).
      */
@@ -169,7 +189,12 @@ internal object AgentHubHttpCancelSupport {
 
     private const val HEX_CHARS = "0123456789abcdef"
 
-    fun buildFlightKey(targetUrl: String, cfg: SecureConfigStore.AgentHubGatewayConfig): String {
+    fun buildFlightKey(
+        targetUrl: String,
+        cfg: SecureConfigStore.AgentHubGatewayConfig,
+        transportGeneration: Long = 0L,
+        accountGeneration: Long = 0L,
+    ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(targetUrl.toByteArray(StandardCharsets.UTF_8))
         digest.update(0)
@@ -180,6 +205,10 @@ internal object AgentHubHttpCancelSupport {
         digest.update(cfg.cfClientId.toByteArray(StandardCharsets.UTF_8))
         digest.update(0)
         digest.update(cfg.cfClientSecret.toByteArray(StandardCharsets.UTF_8))
+        digest.update(0)
+        digest.update(transportGeneration.toString().toByteArray(StandardCharsets.UTF_8))
+        digest.update(0)
+        digest.update(accountGeneration.toString().toByteArray(StandardCharsets.UTF_8))
         val bytes = digest.digest()
         val sb = StringBuilder(32)
         for (i in 0 until 16) {

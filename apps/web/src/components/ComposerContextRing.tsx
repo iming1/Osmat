@@ -5,11 +5,13 @@
  * - Click opens a portaled stacked-bar breakdown chart with real session, prompt, memory & attachment token metrics.
  * Author: Tanner
  */
+import { estimateEntryPayloadTokens } from '@osmat/harness';
 import type { ContextEditPayload, SessionTreeEntry, WireTokenUsage } from '@osmat/protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ESTIMATED_TOKENS_PER_IMAGE, estimateTextTokens } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
+import { formatOptionalUsd } from '../lib/usageCost';
 import { getSessionActiveBranchEntries } from '../state/productSessionTree';
 import { getSessionRunUsage, getStreamingDeltaSnapshot, subscribeStreamingDelta } from '../state/ephemeralStores';
 import type { OsmatProductStore } from '../types/product';
@@ -156,13 +158,15 @@ function computeBaseSessionContext(store: OsmatProductStore): BaseSessionContext
     }
   }
 
-  const estimateEntry = (entry: SessionTreeEntry): number =>
-    typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0
-      ? entry.tokenEstimate
-      : estimateTextTokens(entry.content) +
-        estimateTextTokens(entry.thinking) +
-        (entry.toolInput ? estimateTextTokens(JSON.stringify(entry.toolInput)) : 0) +
-        (entry.kind !== 'assistant' ? (entry.images?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE : 0);
+  const estimateEntry = (entry: SessionTreeEntry): number => {
+    const stamped = typeof entry.tokenEstimate === 'number' && entry.tokenEstimate > 0 ? entry.tokenEstimate : 0;
+    const hasAssistantPayload =
+      entry.kind === 'assistant' &&
+      Boolean(entry.thinkingBlocks?.length || entry.thinkingSignature || entry.redactedThinking || entry.toolCalls?.length);
+    if (stamped > 0 && !hasAssistantPayload) return stamped;
+    const payloadTokens = estimateEntryPayloadTokens(entry);
+    return stamped > 0 ? Math.max(stamped, payloadTokens) : payloadTokens;
+  };
 
   const estimateActiveEntry = (
     entry: SessionTreeEntry,
@@ -502,6 +506,11 @@ export function ContextBreakdown({ store, summary, isEn }: {
   const legacyCacheWrite = !lastTurn ? safeTokenCount(totalReported?.cacheWriteTokens) : 0;
   const hasReportedRunUsage = Boolean((lastTurn && lastTurnPrompt > 0) || (totalReported && (totalInput > 0 || totalOutput > 0)));
   const showUnknownUsage = Boolean(!hasReportedRunUsage && totalUsage?.reported === false);
+  const lastRunCostUsd = runUsage?.lastRunCostUsd ?? null;
+  const sessionUsage = runUsage?.sessionUsage;
+  const sessionCostUsd = sessionUsage?.totalCostUsd ?? null;
+  const hasEstimatedCost = lastRunCostUsd !== null || sessionCostUsd !== null;
+  const isPartialSessionCost = Boolean(sessionCostUsd !== null && sessionUsage?.hasUnpricedRuns);
   return (
     <>
       <div className="ctx-ring-bar" aria-hidden="true">
@@ -603,6 +612,25 @@ export function ContextBreakdown({ store, summary, isEn }: {
               )}
             </>
           )}
+          {hasEstimatedCost && (
+            <>
+              <div className="ctx-ring-legend-row">
+                <span>{isEn ? 'Last run · est. cost' : '本轮预估费用'}</span>
+                <span className="ctx-ring-legend-val tabular">
+                  <span>{formatOptionalUsd(lastRunCostUsd)}</span>
+                </span>
+              </div>
+              {sessionCostUsd !== null && (
+                <div className="ctx-ring-legend-row">
+                  <span>{isEn ? 'Session total · est. cost' : '本会话累计费用'}</span>
+                  <span className="ctx-ring-legend-val tabular">
+                    <span>{formatOptionalUsd(sessionCostUsd)}</span>
+                    {isPartialSessionCost && <small>{isEn ? 'partial' : '部分'}</small>}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
       {showUnknownUsage && (
@@ -613,6 +641,15 @@ export function ContextBreakdown({ store, summary, isEn }: {
               <span>{isEn ? 'Unavailable' : '未提供'}</span>
             </span>
           </div>
+          {sessionCostUsd !== null && (
+            <div className="ctx-ring-legend-row">
+              <span>{isEn ? 'Session total · est. cost' : '本会话累计费用'}</span>
+              <span className="ctx-ring-legend-val tabular">
+                <span>{formatOptionalUsd(sessionCostUsd)}</span>
+                {isPartialSessionCost && <small>{isEn ? 'partial' : '部分'}</small>}
+              </span>
+            </div>
+          )}
         </div>
       )}
       {store.quotes.length > 0 && (

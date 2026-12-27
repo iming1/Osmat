@@ -27,6 +27,7 @@ import { setQuestionDraft, useQuestionDrafts } from '../state/questionDraftStore
 import { localPageUrl } from '../utils/externalLinks';
 import { resolveHubApiUrl } from '../state/productApiClient';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
+import { isFocusedTextareaIn, useMobileComposerFold } from '../utils/useMobileComposerFold';
 import type { AgentHubComposerSubmitPayload } from './AgentHubComposer';
 import { AgentHubComposerDock, type ComposerDraftHandoff } from './AgentHubComposerDock';
 import { AgentHubSwarmPanel } from './AgentHubSwarmPanel';
@@ -139,6 +140,12 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
   const waiting = isLiveWaitingExecutionState(session.executionState) || activePendingApprovals.length > 0 || activePendingQuestions.length > 0;
   const { composerDockRef, interventionsRef } = useRemoteInterventionFocusHandoff(session.runnerId, activePendingApprovals, activePendingQuestions);
+  const composerFold = useMobileComposerFold({
+    enabled: isMobile && stageVisible !== false,
+    resetKey: sessionScopeKey,
+    isPromptFocused: () => isFocusedTextareaIn(composerDockRef.current),
+    onScroll,
+  });
   const activeTurnKey = session.currentTurnId || '';
   const remoteTurnStartedAtMs = useMemo(
     () => resolveAnchoredRemoteTurnStart(sessionScopeKey, activeTurnKey, isRemoteRunning, session.lastActivityAtMs, undefined, { isWaiting: waiting }),
@@ -260,18 +267,21 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   };
 
   const dispatchPayload = useCallback(
-    async (payload: AgentHubComposerSubmitPayload, steer = false) => {
+    async (payload: AgentHubComposerSubmitPayload, steer = false): Promise<boolean | 'failed_optimistic'> => {
       const { agentHub: hub, currentTurnId, desktopOccupied: occupied, releasing: isReleasing } = latestActionRef.current;
       if (occupied || isReleasing) return false;
       setSubmission(count => count + 1);
-      return hub.sendOptimisticPrompt(payload.prompt, {
+      let optimisticFailed = false;
+      const accepted = await hub.sendOptimisticPrompt(payload.prompt, {
         acquireControl: !steer,
         expectedTurnId: steer ? currentTurnId ?? undefined : undefined,
         model: payload.model,
         permissionMode: payload.permissionMode,
         effort: payload.effort,
         attachments: payload.attachments,
+        onOptimisticFailed: () => { optimisticFailed = true; },
       });
+      return accepted ? true : optimisticFailed ? 'failed_optimistic' : false;
     },
     [],
   );
@@ -466,7 +476,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           isEn={isEn}
         />
         <RemoteLinkContext.Provider value={remoteLinks}>
-        <div ref={scrollRef} className="remote-scroll-area ah-stage-scroll" onScroll={onScroll}>
+        <div ref={scrollRef} className="remote-scroll-area ah-stage-scroll" onScroll={composerFold.onScroll}>
           {findInChatOpen ? <TimelineFindBar {...find.findBarProps} /> : null}
           <div ref={stageInnerRef} className="ah-stage-inner" id="osmat-stage-heading" tabIndex={-1} role="region" aria-label={readableWsPath}>
             <div role="status" aria-live="polite" aria-atomic="true" className="visually-hidden">{find.announcedFindStatus}</div>
@@ -624,6 +634,8 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
           canSteer={canSteer}
           runningSend={chatPrefs?.runningSend}
           syncDrafts={chatPrefs?.syncDrafts === true}
+          folded={composerFold.folded}
+          onExpandFolded={composerFold.expand}
           onDispatchPayload={dispatchPayload}
         />
       </div>

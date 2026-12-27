@@ -352,7 +352,6 @@ open class PhoneDirectWireClient(
                     setRequestProperty("x-api-key", key)
                 }
             }
-            if (!request.sessionId.isNullOrBlank()) setRequestProperty("X-Magpie-Session", request.sessionId.trim())
             for ((k, v) in request.extraHeaders) {
                 if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v)
             }
