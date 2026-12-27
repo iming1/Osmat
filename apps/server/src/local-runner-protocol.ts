@@ -124,6 +124,28 @@ export function normalizeCommandReceiptResponse(
 ): NormalizedCommandReceiptResponse {
   const receipt = asObj(rawBody.receipt);
   if (!receipt || typeof receipt.status !== 'string') {
+    const hasRawFallback = typeof rawBody.raw === 'string';
+    const isEmptyShell = Object.keys(rawBody).every((key) => key === 'ok' || rawBody[key] === undefined);
+    if (baseStatus >= 200 && baseStatus < 300 && (hasRawFallback || isEmptyShell)) {
+      const runnerId = trimNonEmptyString(rawBody.runner_id) ?? options.runnerId;
+      const hubSessionId = trimNonEmptyString(rawBody.hub_session_id) ?? options.fallbackHubSessionId;
+      const commandId = trimNonEmptyString(options.fallbackCommandId);
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          ...(options.localDirect ? { local_direct: true } : {}),
+          indeterminate: true,
+          error: 'command_outcome_unknown',
+          message: '工作站回执未收到，正在核对会话',
+          runner_id: runnerId,
+          ...(hubSessionId !== undefined ? { hub_session_id: hubSessionId } : {}),
+          ...(commandId ? { commandId } : {}),
+        },
+        invalidateRunnerStatus: false,
+        invalidateSnapshots: true,
+      };
+    }
     return {
       status: baseStatus,
       body: rawBody,
