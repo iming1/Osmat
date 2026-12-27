@@ -228,7 +228,7 @@ export class ProductSqliteEngine {
     this.stDeleteSessionEntries = this.db.prepare(`DELETE FROM session_entries WHERE session_id = ?`);
     this.stUpdateSessionStats = this.db.prepare(`UPDATE sessions SET updated_at = ?, entry_count = ?, last_preview = ?, todos_json = ?, active_leaf_id = ? WHERE session_id = ?`);
     this.stUpdateSessionTodos = this.db.prepare(`UPDATE sessions SET updated_at = ?, todos_json = ? WHERE session_id = ?`);
-    this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ? WHERE session_id = ?`);
+    this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ?, updated_at = COALESCE(?, updated_at) WHERE session_id = ?`);
 
     const lowerFn = this.hasUnicodeLower ? 'unicode_lower' : 'lower';
     if (this.ftsMode !== 'none') {
@@ -632,10 +632,10 @@ export class ProductSqliteEngine {
     });
   }
 
-  scheduleUpdateAllowedTools(sessionId: string, allowedTools: readonly string[] | undefined): void {
+  scheduleUpdateAllowedTools(sessionId: string, allowedTools: readonly string[] | undefined, updatedAt?: string): void {
     const allowedToolsJson = encodeAllowedTools(allowedTools);
     this.enqueue('updateAllowedTools', () => {
-      this.stUpdateSessionAllowedTools.run(allowedToolsJson, sessionId);
+      this.stUpdateSessionAllowedTools.run(allowedToolsJson, updatedAt ?? null, sessionId);
     });
   }
 

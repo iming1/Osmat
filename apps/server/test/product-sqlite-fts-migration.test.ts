@@ -77,6 +77,35 @@ describe('ProductSqliteEngine FTS5 pagination & one-time index repair migrations
     likeSpy.mockRestore();
   });
 
+  it('adds turn columns before creating the checkpoint index for an existing v9 database', async () => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+    const dataDir = await mkdtemp(join(tmpdir(), 'osmat-checkpoint-v9-'));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const initial = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    initial.close();
+    const legacy = new sqliteMod.DatabaseSync(join(dataDir, 'osmat-product.db'));
+    try {
+      legacy.exec(`DROP INDEX idx_checkpoints_session_turn;
+        ALTER TABLE checkpoints DROP COLUMN turn_id;
+        ALTER TABLE checkpoints DROP COLUMN entry_id;
+        PRAGMA user_version = 9;`);
+    } finally {
+      legacy.close();
+    }
+    const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    try {
+      const { db } = upgraded as unknown as InternalSqlite;
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(10);
+      expect(db.prepare('PRAGMA table_info(checkpoints)').all().map(column => column.name))
+        .toEqual(expect.arrayContaining(['turn_id', 'entry_id']));
+      expect(db.prepare('PRAGMA index_info(idx_checkpoints_session_turn)').all().map(column => column.name))
+        .toEqual(['session_id', 'turn_id', 'seq']);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it('clears stale title mappings and backfills session_fts when upgrading from user_version=3', async () => {
     const sqliteMod = tryLoadNodeSqlite();
     if (!sqliteMod) return;

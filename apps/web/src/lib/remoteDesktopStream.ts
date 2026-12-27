@@ -6,6 +6,7 @@
  * Author: Tanner
  */
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { dispatchPlatformAuthExpired } from './platformGateway';
 import { isBusinessNotFoundCode, type RunnerDesktopInputPayload } from './remoteDesktopClient';
 
 const RECORD_HEADER_BYTES = 13;
@@ -211,7 +212,7 @@ export class DesktopStream {
         if (code === 'media_connect_timeout' && ++mediaTimeouts >= MAX_MEDIA_TIMEOUTS) {
           return { kind: 'unsupported', reason: code };
         }
-        if (code === 'access_revoked' || code === 'device_revoked') return { kind: 'failed', code };
+        if (code === 'access_revoked' || code === 'device_revoked' || code === 'auth_expired') return { kind: 'failed', code };
         if (WINDOW_LOST_CODES.has(code.toLowerCase()) && this.config.hwnd > 0) {
           this.config = { ...this.config, hwnd: 0 };
           this.opts.onWindowLost();
@@ -319,6 +320,10 @@ export class DesktopStream {
       const query = new URLSearchParams(Object.entries(this.config).map(([key, value]) => [key, String(value)]));
       const url = resolveHubApiUrl(`${this.basePath()}?${query}`);
       const res = await fetch(url, withAndroidLoopbackAuth(url, { signal, cache: 'no-store' }));
+      if (res.status === 401) {
+        dispatchPlatformAuthExpired();
+        return 'auth_expired';
+      }
       const isStream = (res.headers.get('content-type') ?? '').startsWith('application/octet-stream');
       if (!res.ok || !res.body || !isStream) {
         const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
@@ -332,7 +337,7 @@ export class DesktopStream {
       try {
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) return 'stream_closed';
+          if (done) return connection.signal.aborted ? String(connection.signal.reason) : 'stream_closed';
           window.clearTimeout(watchdog);
           watchdog = window.setTimeout(() => connection.abort('stream_silent'), SILENCE_TIMEOUT_MS);
           for (const record of records.push(value)) {
@@ -584,6 +589,11 @@ export class DesktopStream {
           signal: AbortSignal.any([connection.signal, AbortSignal.timeout(8_000)]),
         }),
       );
+      if (res.status === 401) {
+        dispatchPlatformAuthExpired();
+        connection.abort('auth_expired');
+        return false;
+      }
       // A rejected input concerns only itself; anything else means the message was lost.
       if (!res.ok && res.status !== 400) connection.abort('control_lost');
       return res.ok;

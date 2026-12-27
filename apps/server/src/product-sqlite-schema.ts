@@ -282,8 +282,6 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_checkpoints_session
     ON checkpoints (session_id, seq DESC);
-  CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn
-    ON checkpoints (session_id, turn_id, seq DESC);
 
   CREATE TABLE IF NOT EXISTS checkpoint_blobs (
     checkpoint_id TEXT PRIMARY KEY REFERENCES checkpoints(checkpoint_id) ON DELETE CASCADE,
