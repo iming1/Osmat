@@ -13,7 +13,7 @@ import type {
   PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, BootstrapRefreshResult, ComposerImageAttachment, ConnectionRuntimeMode, MainPageId,
+  ActiveStreamingRun, BootstrapRefreshResult, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
   OsmatHomeMetadata, OsmatProductStore, ProductEffortLevel, ProductSettingsPatch, ProductSettingsState,
   QueuedFollowUpItem, QuotedSnippet, ScopedQueuedPrompt, SessionFilterKind, UseProductStoreOptions,
 } from '../types/product';
@@ -119,6 +119,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const [imagesByScope, setImagesByScope] = useState<Record<string, ComposerImageAttachment[]>>({});
   const [streamingRun, setStreamingRun] = useState<ActiveStreamingRun | null>(null);
   const [lastRunAborted, setLastRunAborted] = useState<boolean>(false);
+  const [lastRunOutcome, setLastRunOutcome] = useState<LastRunOutcome | undefined>(undefined);
   const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedFollowUpItem[]>>({});
   const {
     pendingApprovals, pendingApproval, setPendingApprovals, clearAllApprovals, clearSessionApproval,
@@ -610,7 +611,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
-    setSessions, setStreamingRun, setLastRunAborted, setQueuedBySession, setCheckpoints,
+    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, refreshAgentHub,
     onOpenModelSettings: openModelSettings,
     refreshBootstrap, activeSessionIdRef, promptCompileSeqRef, sessionsRef, streamingRunRef, queuedBySessionRef,
@@ -754,7 +755,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
+    streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -776,7 +777,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
-    streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
+    streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn,
     settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,

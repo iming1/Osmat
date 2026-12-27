@@ -471,6 +471,7 @@ export interface AgentHubComposerProps {
   canSendGoalNow?: boolean;
   promptDraft: string;
   suggestedReplies?: boolean;
+  draftScopeKey?: string;
   promptSuggestion?: string;
   onDismissPromptSuggestion?: () => void;
   queuedPrompt: string;

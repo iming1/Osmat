@@ -75,6 +75,8 @@ export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelPro
   clearAgentHubCookie?: boolean;
 };
 
+export type LastRunOutcome = 'completed' | 'aborted' | 'detached' | 'error';
+
 export interface ActiveStreamingRun {
   runId: string;
   submittedEntryId?: string;
@@ -277,6 +279,7 @@ export interface OsmatProductStore {
   clearImageAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   streamingRun: ActiveStreamingRun | null;
   lastRunAborted?: boolean;
+  lastRunOutcome?: LastRunOutcome;
   queuedPrompt: string | null;
   queuedPromptEntry?: ScopedQueuedPrompt | null;
   queuedPrompts?: QueuedFollowUpItem[];
