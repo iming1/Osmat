@@ -14,7 +14,7 @@ import type { ActiveStreamingRun, PendingRuntimeApproval } from '../types/produc
 import { MESSAGES, type OsmatLocale } from '../i18n/messages';
 import { getActiveStoreMessages, resolveActiveLocale } from '../i18n/storeToastMessages';
 import {
-  buildLiveCompactionEntries, recordSessionRunUsage, setStreamingDeltaSnapshot,
+  buildLiveCompactionEntries, clearSessionRunUsage, recordSessionRunUsage, setStreamingDeltaSnapshot,
 } from './ephemeralStores';
 import { appendLiveEntry } from './productSessionTree';
 import { rekeySessionEntryId } from './productRunReconciliation';
@@ -471,6 +471,7 @@ export function createRunStreamEventProcessor(
       setCheckpoints((prev) => [ev.checkpoint, ...prev.filter((c) => c.checkpointId !== ev.checkpoint.checkpointId)]);
     } else if (ev.type === 'compaction_done') {
       flushStreamDelta();
+      clearSessionRunUsage(ctx.sid);
       for (const entry of buildLiveCompactionEntries({
         runId: effectiveRunId, parentId: nextParentId(), harnessMode: resolvedMode,
         trigger: ev.trigger, tokensBefore: ev.tokensBefore, tokensAfter: ev.tokensAfter,
