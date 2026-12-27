@@ -5,7 +5,7 @@
  * Zero mock telemetry; strictly on-demand sampling via `/v1/desktop/system-status` or `/v3/remote/runners/:id/system`.
  * Author: Tanner
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { formatSampledAtLabel, formatStorageBytes } from '../lib/remoteDesktopClient';
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
@@ -25,6 +25,7 @@ import {
   toNullablePct,
   type LocalRunnerReadiness,
 } from './contextHostTelemetryHelpers';
+import { createBoundedAbort, raceWithAbortSignal } from './runnerSidecarHelpers';
 import {
   IconCpu,
   IconHardDrive,
@@ -41,6 +42,8 @@ export {
   resolveLocalRunnerReadinessDisplay,
   type LocalRunnerReadiness,
 };
+
+const LOCAL_RUNNER_PROBE_TIMEOUT_MS = 10_000;
 
 export interface ContextHostTelemetryCardProps {
   store: OsmatProductStore;
@@ -148,46 +151,87 @@ export function ContextHostTelemetryCard({
     }
   }, [canQueryLocalHost, localHostname, syncLocalHostname]);
 
-  useEffect(() => {
+  const mountedRef = useRef(true);
+  const runnerProbeSeqRef = useRef(0);
+  const runnerProbeAbortRef = useRef<AbortController | null>(null);
+
+  const probeLocalRunner = useCallback(async () => {
     if (!canQueryLocalHost) return;
-    let alive = true;
-    const controller = new AbortController();
-    const probeRunner = async () => {
-      try {
-        if (isTauriDesktopHost()) {
-          const native = await getDesktopOsmatRunnerStatus();
-          if (alive && native) {
-            setLocalRunnerReadiness(resolveLocalRunnerReadiness(native));
-            if (native.deviceId?.trim()) setLocalRunnerId(native.deviceId.trim());
-            return;
-          }
+    runnerProbeAbortRef.current?.abort();
+    const bound = createBoundedAbort(LOCAL_RUNNER_PROBE_TIMEOUT_MS);
+    runnerProbeAbortRef.current = bound.ctrl;
+    const seq = ++runnerProbeSeqRef.current;
+    const signal =
+      typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.any([bound.ctrl.signal, AbortSignal.timeout(LOCAL_RUNNER_PROBE_TIMEOUT_MS)])
+        : bound.ctrl.signal;
+    try {
+      if (isTauriDesktopHost()) {
+        const native = await raceWithAbortSignal(getDesktopOsmatRunnerStatus(), signal);
+        if (!mountedRef.current || signal.aborted || seq !== runnerProbeSeqRef.current) return;
+        if (native) {
+          setLocalRunnerReadiness(resolveLocalRunnerReadiness(native));
+          setLocalRunnerId(native.deviceId?.trim() ?? '');
+          return;
         }
-        if (!alive || controller.signal.aborted) return;
-        const url = resolveHubApiUrl('/v1/desktop/osmat-runner/status');
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-        const res = await fetch(url, withAndroidLoopbackAuth(url, { signal }));
-        const data = (await res.json().catch(() => null)) as {
-          runner?: {
-            running?: boolean;
-            deviceId?: string | null;
-            boundGateway?: string | null;
-            remoteConnected?: boolean | null;
-          };
-        } | null;
-        if (alive && !controller.signal.aborted && res.ok && data?.runner) {
-          setLocalRunnerReadiness(resolveLocalRunnerReadiness(data.runner));
-          if (data.runner.deviceId?.trim()) setLocalRunnerId(data.runner.deviceId.trim());
-        }
-      } catch {
-        /* ignore offline runner probe */
       }
-    };
-    void probeRunner();
-    return () => {
-      alive = false;
-      controller.abort();
-    };
+      if (!mountedRef.current || signal.aborted || seq !== runnerProbeSeqRef.current) return;
+      const url = resolveHubApiUrl('/v1/desktop/osmat-runner/status');
+      const res = await fetch(url, withAndroidLoopbackAuth(url, { signal }));
+      const data = (await raceWithAbortSignal(res.json(), signal).catch(() => null)) as {
+        runner?: {
+          running?: boolean;
+          deviceId?: string | null;
+          boundGateway?: string | null;
+          remoteConnected?: boolean | null;
+        };
+      } | null;
+      if (!mountedRef.current || signal.aborted || seq !== runnerProbeSeqRef.current) return;
+      if (res.ok && data?.runner) {
+        setLocalRunnerReadiness(resolveLocalRunnerReadiness(data.runner));
+        setLocalRunnerId(data.runner.deviceId?.trim() ?? '');
+      }
+    } catch {
+      /* ignore offline or timed-out runner probe */
+    } finally {
+      bound.cleanup();
+      if (runnerProbeAbortRef.current === bound.ctrl) {
+        runnerProbeAbortRef.current = null;
+      }
+    }
   }, [canQueryLocalHost]);
+
+  const agentHubAuthFingerprint = store.settings?.agentHubAuthFingerprint ?? '';
+  const agentHubBaseUrl = store.settings?.agentHubBaseUrl ?? '';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runnerProbeSeqRef.current += 1;
+      runnerProbeAbortRef.current?.abort();
+      runnerProbeAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!canQueryLocalHost) {
+      runnerProbeSeqRef.current += 1;
+      runnerProbeAbortRef.current?.abort();
+      runnerProbeAbortRef.current = null;
+      return;
+    }
+    void probeLocalRunner();
+  }, [canQueryLocalHost, agentHubAuthFingerprint, agentHubBaseUrl, probeLocalRunner]);
+
+  const prevRunnersRef = useRef(agentHub?.runners);
+  useEffect(() => {
+    const nextRunners = agentHub?.runners;
+    if (prevRunnersRef.current === nextRunners) return;
+    prevRunnersRef.current = nextRunners;
+    if (!canQueryLocalHost || localRunnerId || !nextRunners?.length) return;
+    void probeLocalRunner();
+  }, [agentHub?.runners, canQueryLocalHost, localRunnerId, probeLocalRunner]);
 
   const handleLaunchRemoteDesktop = () => {
     if (!effectiveTarget || !remoteDesktop) return;
@@ -257,7 +301,10 @@ export function ContextHostTelemetryCard({
             aria-label={isEn ? 'Refresh host telemetry' : '刷新电脑硬件信息'}
             title={isEn ? 'Refresh host telemetry' : '刷新电脑硬件信息'}
             disabled={loading}
-            onClick={() => void loadSnapshot(true)}
+            onClick={() => {
+              void loadSnapshot(true);
+              if (canQueryLocalHost) void probeLocalRunner();
+            }}
           >
             <IconRefresh size={13} className={loading ? 'is-spinning' : undefined} />
           </button>

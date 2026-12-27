@@ -48,7 +48,7 @@ describe('@osmat/server integration', () => {
       diyProfile: { profileName: string };
     };
     expect(caps.ok).toBe(true);
-    expect(caps.models).toHaveLength(6);
+    expect(caps.models).toHaveLength(5);
     expect(caps.plugins).toHaveLength(6);
     expect(caps.mobileCapabilities).toHaveLength(5);
     expect(caps.diyProfile.profileName).toBe('Osmanthus Default');

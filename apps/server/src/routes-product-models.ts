@@ -4,6 +4,7 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import { maskSecretKey } from './product-store.js';
 import { resolveProfileApiKeyForProbe } from './model-provider-profiles.js';
 import type { OsmatProductRouteOptions } from './routes-product.js';
@@ -77,12 +78,12 @@ export async function handleModelProbeRoute(
             ? effMagpie.apiKey
             : '';
 
-  const extraHeaders = options.magpiePlugin?.modelHeaders(effectiveBase);
+  const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, effectiveBase, options.magpieLifecycle);
 
   const discovery = await discoverMagpieModelsReadOnly(store, effectiveBase, effectiveKey, options.fetchImpl, {
     useCache: false,
     timeoutMs: 8_000,
-    extraHeaders,
+    gatewayAdapter,
     omitDefaultPlaceholderKey: true,
   });
   const status = discovery.connected ? 200 : discovery.invalidEndpoint ? 400 : 502;

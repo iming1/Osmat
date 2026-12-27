@@ -200,6 +200,15 @@ export function createRunStreamEventProcessor(
   let accTodos: TodoChecklistItem[] | undefined;
   let resolvedModel = ctx.initialModel;
   let resolvedMode: ResolvedHarnessMode = ctx.initialMode;
+  const resolveRunPrice = (modelId: string): ModelPricePerMillion | undefined => {
+    if (!deps.resolveModelPrice) return undefined;
+    const primary = modelId ? deps.resolveModelPrice(modelId) : undefined;
+    if (primary) return primary;
+    if (ctx.initialModel && ctx.initialModel !== modelId) {
+      return deps.resolveModelPrice(ctx.initialModel);
+    }
+    return undefined;
+  };
   let mutatedStateTools = false;
   let sawRunError = false;
   let runErrorCode: RunErrorCode | undefined;
@@ -530,13 +539,13 @@ export function createRunStreamEventProcessor(
       flushStreamDelta();
       resolvedModel = ev.resolvedModel || resolvedModel;
       if (!accText && ev.finalText) accText = ev.finalText;
-      const price = resolvedModel ? deps.resolveModelPrice?.(resolvedModel) : undefined;
+      const price = resolveRunPrice(resolvedModel);
       recordSessionRunUsage(ctx.sid, { ...ev, ...(price ? { price } : {}) });
     } else if (ev.type === 'run_error') {
       resetToolSummaries();
       flushStreamDelta();
       if (ev.usage) {
-        const price = resolvedModel ? deps.resolveModelPrice?.(resolvedModel) : undefined;
+        const price = resolveRunPrice(resolvedModel);
         recordSessionRunUsage(ctx.sid, {
           turnsExecuted: Math.max(1, ev.turn),
           usage: ev.usage,

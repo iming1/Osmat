@@ -37,6 +37,7 @@ import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRe
 import { captureGatewayScopeGuard, resetStateForGatewaySwitch, subscribeGatewayBaseStorage } from './productGatewaySwitch';
 import { useProductRunActions, type ReattachActiveSessionRunOptions, type SendPromptOptions } from './productRunActions';
 import { useProductSessionActions } from './useProductSessionActions';
+import { useTurnRestoreActions } from './turnRestoreApi';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
   rememberLocalMode, rememberLocalModel, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
@@ -607,9 +608,8 @@ export function useProductStore(options?: {
 
   const {
     liveEntriesRef, promptSuggestion, clearPromptSuggestion, sendPrompt,
-    reattachActiveSessionRun, steerActiveRun, abortRun,
-    resolvePendingApproval, regenerateFromEntry, editUserEntryAndRerun,
-    retryLastTurn,
+    reattachActiveSessionRun, steerActiveRun, abortRun, resolvePendingApproval,
+    regenerateFromEntry, editUserEntryAndRerun, retryLastTurn,
   } = useProductRunActions({
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
     strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
@@ -718,6 +718,8 @@ export function useProductStore(options?: {
     setStreamingRun, clearQuotes, clearImageAttachments, pushToast,
   });
 
+  const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({ gatewayScopeSeqRef, streamingRunRef, setSessions, setCheckpoints, pushToast });
+
   const rollbackCheckpoint = useCallback(async (checkpointId: string) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const res = await rollbackProductCheckpoint(checkpointId);
@@ -767,7 +769,7 @@ export function useProductStore(options?: {
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
     streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
-    resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, settings, updateSettings, compiledPrompt,
+    resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
     commands, refreshCommands, createCommand, patchCommand, deleteCommand,
     terminalEngine, setTerminalEngine, terminalCwd, terminalBusy, terminalHistory, commandHistoryRing,
@@ -790,7 +792,7 @@ export function useProductStore(options?: {
     streamingRun, lastRunAborted, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
-    rollbackCheckpoint, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,
+    rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,
     toggleSkill, createSkill, patchSkill, deleteSkill, commands, refreshCommands, createCommand, patchCommand, deleteCommand, terminalEngine, terminalCwd, terminalBusy, terminalHistory,
     commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat, androidStatus, applyShizukuSnapshot,
     refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction, toasts, pushToast, dismissToast, pauseToast, resumeToast,

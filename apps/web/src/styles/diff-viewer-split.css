@@ -1,0 +1,381 @@
+/* ==========================================================================
+   Osmat — Responsive Split Diff Viewer & Inline Quote Comment Popover
+   Dedicated stylesheet imported from `workbenchStyles.ts` (zero `!important`).
+   WCAG AA >= 4.5:1 across Light, Dark & Glass themes; font weights 400/500/600.
+   Author: Tanner
+   ========================================================================== */
+
+.ah-diff-viewer {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.ah-diff-viewer-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.ah-diff-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-surface);
+  gap: 2px;
+}
+
+.ah-diff-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--remote-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.ah-diff-mode-btn:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.ah-diff-mode-btn.is-active {
+  background: var(--cds-clay-soft);
+  color: var(--cds-clay-ink);
+  font-weight: 600;
+}
+
+.ah-diff-mode-btn:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: -2px;
+}
+
+/* Unified diff row anchor & inline comment trigger */
+.ah-diff-row-anchor {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: max-content;
+}
+
+.ah-diff-line.is-commentable {
+  position: relative;
+}
+
+.ah-diff-line.is-comment-active {
+  box-shadow: inset 2px 0 0 var(--cds-clay);
+}
+
+.ah-diff-comment-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin-right: 4px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--remote-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.45;
+  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.ah-diff-line:hover .ah-diff-comment-trigger,
+.ah-diff-split-row:hover .ah-diff-comment-trigger,
+.ah-diff-comment-trigger:focus-visible,
+.ah-diff-comment-trigger.is-active {
+  opacity: 1;
+}
+
+.ah-diff-comment-trigger:hover,
+.ah-diff-comment-trigger.is-active {
+  background: var(--cds-clay-soft);
+  border-color: color-mix(in oklab, var(--cds-clay) 36%, transparent);
+  color: var(--cds-clay-ink);
+}
+
+.ah-diff-comment-trigger:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: 1px;
+}
+
+/* Split Diff Table */
+.ah-diff-viewer.is-split {
+  padding: 0;
+}
+
+.ah-diff-split-table {
+  width: 100%;
+  min-width: 600px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ah-diff-split-col-ln {
+  width: 54px;
+}
+
+.ah-diff-split-col-code {
+  width: calc(50% - 54px);
+}
+
+.ah-diff-split-full-cell {
+  padding: 2px 10px;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ah-diff-split-full-cell.is-hunk {
+  color: var(--cds-clay-ink);
+  background: var(--cds-clay-soft);
+  font-weight: 500;
+}
+
+.ah-diff-split-full-cell.is-meta {
+  color: var(--remote-muted);
+}
+
+.ah-diff-split-ln {
+  padding: 0 4px 0 6px;
+  text-align: right;
+  vertical-align: top;
+  user-select: none;
+  color: var(--remote-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  border-right: 1px solid color-mix(in oklab, var(--remote-line) 70%, transparent);
+  white-space: nowrap;
+}
+
+.ah-diff-split-ln.is-new {
+  border-left: 1px solid color-mix(in oklab, var(--remote-line) 80%, transparent);
+}
+
+.ah-diff-split-ln-num {
+  display: inline-block;
+  min-width: 24px;
+  text-align: right;
+  margin-right: 2px;
+}
+
+.ah-diff-split-code {
+  padding: 0 8px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--remote-ink);
+}
+
+.ah-diff-split-ln.is-add,
+.ah-diff-split-code.is-add {
+  background: var(--ok-tint);
+  color: var(--remote-green);
+}
+
+.ah-diff-split-ln.is-del,
+.ah-diff-split-code.is-del {
+  background: var(--danger-tint);
+  color: var(--danger-ink);
+}
+
+.ah-diff-split-ln.is-empty,
+.ah-diff-split-code.is-empty {
+  background: color-mix(in oklab, var(--remote-line) 18%, transparent);
+}
+
+.ah-diff-split-ln.is-comment-active {
+  box-shadow: inset 2px 0 0 var(--cds-clay);
+}
+
+/* Inline Anchored Comment Popover */
+.ah-diff-unified-popover-slot {
+  padding: 6px 10px 8px;
+  white-space: normal;
+  background: var(--remote-code-bg);
+  border-top: 1px solid var(--remote-line);
+  border-bottom: 1px solid var(--remote-line);
+}
+
+.ah-diff-split-popover-cell {
+  padding: 6px 10px 8px;
+  white-space: normal;
+  background: var(--remote-code-bg);
+  border-top: 1px solid var(--remote-line);
+  border-bottom: 1px solid var(--remote-line);
+}
+
+.ah-diff-comment-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 520px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--remote-line-strong);
+  background: var(--cds-surface-popover, var(--remote-surface));
+  color: var(--remote-ink);
+  box-shadow: var(--cds-shadow-popover, var(--cds-shadow-sm));
+  font-family: var(--font-sans);
+}
+
+.ah-diff-comment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ah-diff-comment-target {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cds-clay-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ah-diff-comment-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--remote-secondary);
+  cursor: pointer;
+}
+
+.ah-diff-comment-close:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.ah-diff-comment-preview {
+  display: block;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--remote-code-bg);
+  border: 1px solid var(--remote-line);
+  color: var(--remote-secondary);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ah-diff-comment-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--remote-line-strong);
+  background: var(--remote-surface);
+  color: var(--remote-ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.ah-diff-comment-input::placeholder {
+  color: var(--remote-muted);
+}
+
+.ah-diff-comment-input:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: -1px;
+}
+
+.ah-diff-comment-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ah-diff-comment-hint {
+  font-size: 11px;
+  color: var(--remote-muted);
+}
+
+.ah-diff-comment-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ah-diff-comment-cancel {
+  border: 1px solid var(--remote-line);
+  background: transparent;
+  color: var(--remote-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ah-diff-comment-cancel:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.ah-diff-comment-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: var(--cds-clay);
+  color: var(--cds-on-clay);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ah-diff-comment-submit:hover {
+  background: var(--cds-clay-hover);
+}
+
+.ah-diff-comment-submit:focus-visible,
+.ah-diff-comment-cancel:focus-visible,
+.ah-diff-comment-close:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: 1px;
+}
+
+/* Glass Theme Parity */
+:root[data-glass-active="true"] .ah-diff-mode-toggle {
+  background: var(--mg-card);
+  border-color: var(--mg-border, var(--glass-border));
+}
+
+:root[data-glass-active="true"] .ah-diff-comment-popover {
+  background: var(--mg-card);
+  border-color: var(--mg-border, var(--glass-border));
+  backdrop-filter: var(--mg-blur);
+  -webkit-backdrop-filter: var(--mg-blur);
+}

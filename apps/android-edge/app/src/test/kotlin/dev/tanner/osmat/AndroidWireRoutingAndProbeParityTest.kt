@@ -389,6 +389,77 @@ class AndroidWireRoutingAndProbeParityTest {
     }
 
     @Test
+    fun magpieHeadersAreGatedInProbeSpecAndDirectWireClient() {
+        val defaultSpec = MagpieModelProbeSupport.resolveModelProbeSpec(
+            rawBaseUrl = "https://api.openai.com/v1",
+            apiKey = "sk-plain",
+        )
+        assertNull(defaultSpec.extraHeaders["X-Magpie-Prices"])
+        assertNull(defaultSpec.extraHeaders["X-Magpie-Drawers"])
+
+        val enabledSpec = MagpieModelProbeSupport.resolveModelProbeSpec(
+            rawBaseUrl = "https://magpie.example.test/v1",
+            apiKey = "sk-magpie",
+            includeMagpieHeaders = true,
+        )
+        assertEquals("1", enabledSpec.extraHeaders["X-Magpie-Prices"])
+        assertEquals("1", enabledSpec.extraHeaders["X-Magpie-Drawers"])
+
+        val geminiEnabledSpec = MagpieModelProbeSupport.resolveModelProbeSpec(
+            rawBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            apiKey = "AIzaTestKey",
+            includeMagpieHeaders = true,
+        )
+        assertNull(geminiEnabledSpec.extraHeaders["X-Magpie-Prices"])
+        assertNull(geminiEnabledSpec.extraHeaders["X-Magpie-Drawers"])
+
+        val capturedSessionHeader = AtomicReference<String?>("UNSET")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            server.createContext("/") { ex ->
+                capturedSessionHeader.set(ex.requestHeaders.getFirst("X-Magpie-Session"))
+                val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                val bytes = sse.toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            server.start()
+            val port = server.address.port
+            val wire = PhoneDirectWireClient()
+
+            val plainOut = wire.streamAgentTurn(
+                AgentWireRequest(
+                    baseUrl = "http://127.0.0.1:$port/v1",
+                    apiKey = "sk-plain",
+                    modelId = "gpt-4.1",
+                    protocol = WireProtocol.CHAT_COMPLETIONS,
+                    messages = listOf(AgentMessage.User("ping")),
+                    sessionId = "sess_no_magpie",
+                ),
+            )
+            assertTrue(plainOut.ok)
+            assertNull(capturedSessionHeader.get())
+
+            val magpieOut = wire.streamAgentTurn(
+                AgentWireRequest(
+                    baseUrl = "http://127.0.0.1:$port/v1",
+                    apiKey = "sk-magpie",
+                    modelId = "gpt-4.1",
+                    protocol = WireProtocol.CHAT_COMPLETIONS,
+                    messages = listOf(AgentMessage.User("ping")),
+                    sessionId = "sess_with_magpie",
+                    extraHeaders = mapOf("X-Magpie-Session" to "sess_with_magpie"),
+                ),
+            )
+            assertTrue(magpieOut.ok)
+            assertEquals("sess_with_magpie", capturedSessionHeader.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun pastedEndpointUrls_stripQueryFragmentAndSuffixesWhilePreservingProxyPrefixes() {
         // 1. Gemini pasted :streamGenerateContent and :generateContent with query/fragment
         val gemStream = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse#top"

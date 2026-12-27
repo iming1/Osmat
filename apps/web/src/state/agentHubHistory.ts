@@ -234,6 +234,7 @@ export async function readRemoteHistory(
   const guardCallbacks: RemoteReadGuardCallbacks = {
     onAuthError: rateLimitOpts?.onAuthError,
     onRateLimited: rateLimitOpts?.onRateLimited,
+    onHeaderlessRateLimited: rateLimitOpts?.onHeaderlessRateLimited,
   };
   const context = source();
   const session = context.sessions.find(item => item.runnerId === runnerId && item.hubSessionId === hubSessionId);
@@ -263,6 +264,7 @@ export async function readRemoteHistory(
   let guardedFailure = false;
   const readDetail = async () => {
     const response = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, gateway, backgroundPreload).catch(() => null);
+    if (signal.aborted) return null;
     if (applyRemoteReadGuard(response, guardCallbacks)) {
       guardedFailure = true;
       return null;
@@ -327,14 +329,14 @@ export async function readRemoteHistory(
     providerSessionId: detail?.binding?.provider_session_id || session?.providerSessionId,
   });
   let result = await readEvents();
-  if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
+  if (signal.aborted || applyRemoteReadGuard(result, guardCallbacks)) return null;
   if (gateway && !signal.aborted && !hasLoadedHistory(result.data?.events ?? [])) {
     gateway = false;
     detail = await readDetail();
     if (guardedFailure || signal.aborted) return null;
     range = historyFetchWindow(null, detail);
     result = await readEvents();
-    if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
+    if (signal.aborted || applyRemoteReadGuard(result, guardCallbacks)) return null;
   }
   if (!result.data || signal.aborted) return null;
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);
