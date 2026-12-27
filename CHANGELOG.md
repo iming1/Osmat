@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+- Magpie 未安装时不再从环境预填上游地址；隐藏、停用或切换插件时退出过期的遥测页，输入法组字期间保留弹层。
+
 ### 新增
 
 - 本地 MCP 设置新增内置精选目录与引导安装流程（`packages/protocol/src/local-mcp-catalog.ts`、`LocalMcpCatalogDialog.tsx`、`LocalMcpDialogs.tsx`、`SettingsLocalMcpPanel.tsx`）：支持关键词搜索、分类筛选、作用域重复检测、精确命令/URL 预览、必填环境变量/请求头校验与明文保存/执行风险提示，可直接通过既有 `PUT /v1/mcp/local/config` 写入或预填至添加弹窗自定义，保留工作区 `.Osmat/mcp.json` SHA-256 信任授权边界。
