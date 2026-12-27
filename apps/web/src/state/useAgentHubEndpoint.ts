@@ -1,8 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { computeDeterministicPrefixHash } from '@osmat/harness/prefix-hash';
 import { clearAgentHubInsightsCache } from '../lib/agenthubInsightsCache';
 import { usePlatformGateway } from '../lib/platformGateway';
+import { resolvePlatformTenantScope } from '../lib/platformAccountScope';
 import { getStoredGatewayBaseUrl } from './productApiClient';
+import { subscribeGatewayBaseStorage } from './productGatewaySwitch';
 import {
   clearApprovalCommandAttempts,
   clearQuestionCommandAttempts,
@@ -34,6 +36,26 @@ export interface AgentHubTenantScope {
 
 export function changedEndpoint(previous: Endpoint, next: Endpoint) {
   return previous.hub !== next.hub || (previous.account ?? null) !== (next.account ?? null);
+}
+
+function computeGatewayHubHash(rawGateway?: string): string {
+  return computeDeterministicPrefixHash(normalizeDraftEndpoint(rawGateway?.trim() || ''));
+}
+
+function isInitialCacheStale(cachedEndpoint: Endpoint | undefined, current: Endpoint): boolean {
+  if (!cachedEndpoint) return false;
+  if (cachedEndpoint.hub !== current.hub) return true;
+  if (current.account === undefined) return false;
+  return changedEndpoint(cachedEndpoint, current);
+}
+
+function changedEndpointForHydration(
+  previous: Endpoint & { hydrated: boolean },
+  next: Endpoint,
+): boolean {
+  if (previous.hub !== next.hub) return true;
+  if (!previous.hydrated && next.account === undefined) return false;
+  return changedEndpoint(previous, next);
 }
 
 export function computeAgentHubAccountIdentity(
@@ -86,29 +108,47 @@ export function computeRemoteEndpointScope(
 
 export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpointChange?: () => void) {
   const gateway = usePlatformGateway();
+  const [storedGateway, setStoredGateway] = useState<string>(getStoredGatewayBaseUrl);
+  const [storageOverride, setStorageOverride] = useState<{ propValue: string | undefined; value: string } | null>(null);
+  useEffect(() => subscribeGatewayBaseStorage((nextGateway) => {
+    setStoredGateway(nextGateway);
+    setStorageOverride({ propValue: settings.gatewayBaseUrl, value: nextGateway });
+  }), [settings.gatewayBaseUrl]);
+  const effectiveGatewayBaseUrl =
+    storageOverride && storageOverride.propValue === settings.gatewayBaseUrl
+      ? storageOverride.value
+      : (settings.gatewayBaseUrl?.trim() || storedGateway);
+  const effectiveSettings = effectiveGatewayBaseUrl === settings.gatewayBaseUrl
+    ? settings
+    : { ...settings, gatewayBaseUrl: effectiveGatewayBaseUrl };
   const tenant: AgentHubTenantScope = {
     enabled: gateway.enabled,
     userId: gateway.account?.user.user_id,
     workspaceOwnerId: gateway.account?.workspace?.workspace_owner_id,
   };
-  const { hub, account } = computeAgentHubEndpoint(settings, tenant);
+  const { hub, account } = computeAgentHubEndpoint(effectiveSettings, tenant);
   const [initial] = useState(() => {
     const cache = readCachedAgentHubSnapshot();
-    const changed = cache?.endpoint && changedEndpoint(cache.endpoint, { hub, account });
+    const changed = isInitialCacheStale(cache?.endpoint, { hub, account });
     return { cache: changed ? null : cache, changed };
   });
   // The first bootstrap identifies the current connection. Only a known identity change
   // invalidates the stream, pending requests, and the active conversation.
-  const previous = useRef({ hub, account: account ?? initial.cache?.endpoint?.account, revision: 0 });
-  const changed = changedEndpoint(previous.current, { hub, account });
+  const previous = useRef({
+    hub,
+    account: account ?? initial.cache?.endpoint?.account,
+    hydrated: account !== undefined,
+    revision: 0,
+  });
+  const changed = changedEndpointForHydration(previous.current, { hub, account });
   const revision = previous.current.revision + Number(changed);
   const stableAccount = changed ? account : account ?? previous.current.account;
   const draftScope = useMemo(
-    () => computeRemoteEndpointScope(settings, tenant, stableAccount),
+    () => computeRemoteEndpointScope(effectiveSettings, tenant, stableAccount),
     [
-      settings.agentHubBaseUrl,
-      settings.gatewayBaseUrl,
-      settings.hasAgentHubAuth,
+      effectiveSettings.agentHubBaseUrl,
+      effectiveSettings.gatewayBaseUrl,
+      effectiveSettings.hasAgentHubAuth,
       tenant.enabled,
       tenant.userId,
       tenant.workspaceOwnerId,
@@ -119,14 +159,22 @@ export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpoi
   onEndpointChangeRef.current = onEndpointChange;
   useLayoutEffect(() => {
     const prevRevision = previous.current.revision;
-    previous.current = { hub, account: stableAccount, revision };
+    previous.current = {
+      hub,
+      account: stableAccount,
+      hydrated: changed ? account !== undefined : previous.current.hydrated || account !== undefined,
+      revision,
+    };
     setRemotePreferenceScope(draftScope);
     if (revision !== prevRevision) onEndpointChangeRef.current?.();
-  }, [hub, stableAccount, revision, draftScope]);
+  }, [hub, account, stableAccount, changed, revision, draftScope]);
   const writeCache = useCallback((snapshot: CachedAgentHubSnapshot) => {
+    const liveStoredGateway = getStoredGatewayBaseUrl();
+    if ((liveStoredGateway || storedGateway) && hub !== computeGatewayHubHash(liveStoredGateway)) return;
     writeCachedAgentHubSnapshot({ ...snapshot, endpoint: { hub, account: stableAccount } });
-  }, [hub, stableAccount]);
-  return { initial, endpointKey: String(revision), draftScope, writeCache };
+  }, [hub, stableAccount, storedGateway]);
+  const platformTenantScope = gateway.enabled ? resolvePlatformTenantScope(gateway.account) : '';
+  return { initial, endpointKey: String(revision), draftScope, writeCache, platformTenantScope };
 }
 
 export function resetRemoteConnectionCaches(options?: { preserveInsightsScope?: string }): void {

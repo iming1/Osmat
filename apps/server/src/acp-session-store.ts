@@ -23,6 +23,7 @@ import { bootstrapScopedAgentContext } from './context-bootstrap.js';
 import { appendLoopEntriesToAcpHistory, OSMAT_SESSION_PREFIX } from './acp-session-helpers.js';
 import type { AcpSessionState } from './acp-server.js';
 import {
+  closeSqliteWithWalTruncate,
   openSqliteWithCorruptRecovery,
   tryLoadNodeSqlite,
   type SqliteDatabaseLike,
@@ -607,7 +608,7 @@ export class AcpSessionStore {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.db.close(); } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db);
   }
 }
 

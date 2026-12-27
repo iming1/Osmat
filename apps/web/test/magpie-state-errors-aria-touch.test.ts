@@ -316,8 +316,8 @@ describe('Magpie state, errors, ARIA, and touch target hardening', () => {
     const harness: HookHarness = { states: [], refs: [], stateIdx: 0, refIdx: 0, effects: [] };
     harnessBox.current = harness;
 
-    const patch1 = createDeferred<PublicMagpiePluginConfig | null>();
-    const patch2 = createDeferred<PublicMagpiePluginConfig | null>();
+    const patch1 = createDeferred<magpiePluginClient.MagpieConfigUpdateOutcome>();
+    const patch2 = createDeferred<magpiePluginClient.MagpieConfigUpdateOutcome>();
     const seenPatches: Array<Record<string, unknown>> = [];
 
     vi.spyOn(magpiePluginClient, 'fetchMagpiePluginConfig').mockResolvedValue(makeConfig({ enabledMcpServers: [] }));
@@ -348,23 +348,24 @@ describe('Magpie state, errors, ARIA, and touch target hardening', () => {
     expect(store.savingConfig).toBe(true);
 
     // Resolve stale p1 first while p2 is still in flight -> must NOT clear savingConfig or overwrite
-    patch1.resolve(makeConfig({ enabledMcpServers: ['web-search'] }));
+    patch1.resolve({ ok: true, config: makeConfig({ enabledMcpServers: ['web-search'] }) });
     expect(await p1).toBe(false);
     store = renderStore();
     expect(store.savingConfig).toBe(true);
     expect(store.config.enabledMcpServers).toEqual([]);
 
     // Resolve newer p2 -> commits latest config and clears savingConfig
-    patch2.resolve(makeConfig({ enabledMcpServers: ['web-search', 'vision'] }));
+    patch2.resolve({ ok: true, config: makeConfig({ enabledMcpServers: ['web-search', 'vision'] }) });
     expect(await p2).toBe(true);
     store = renderStore();
     expect(store.savingConfig).toBe(false);
     expect(store.config.enabledMcpServers).toEqual(['web-search', 'vision']);
 
     // Sequential toggleMcpServer uses configRef.current even without re-rendering closure
-    const p3Spy = vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig').mockResolvedValueOnce(
-      makeConfig({ enabledMcpServers: ['vision'] }),
-    );
+    const p3Spy = vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig').mockResolvedValueOnce({
+      ok: true,
+      config: makeConfig({ enabledMcpServers: ['vision'] }),
+    });
     await store.toggleMcpServer('web-search');
     expect(p3Spy).toHaveBeenCalledWith({ enabledMcpServers: ['vision'] });
   });
