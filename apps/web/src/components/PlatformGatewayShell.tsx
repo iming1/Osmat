@@ -701,7 +701,11 @@ export function PlatformGatewayShell({ children }: { children: ReactNode }) {
         next: PlatformAccountView | null | ((prev: PlatformAccountView | null) => PlatformAccountView | null),
       ) => {
         if (typeof next === 'function') {
-          setAccount((prev) => next(prev ?? null));
+          setAccount((prev) => {
+            const resolved = next(prev ?? null);
+            applyAccountScope(resolved);
+            return resolved;
+          });
           return;
         }
         applyAccountScope(next);
