@@ -27,6 +27,7 @@ import {
   type WireToolCall,
   type WireUserMessage,
 } from '@osmat/protocol';
+import { resolveEscalatedEffort } from './adaptive-router.js';
 import { resolvePermissionPolicy } from './agent-loop-approval.js';
 import {
   ABORTED_LOOP_MESSAGE,
@@ -46,12 +47,7 @@ import {
   runOmoDagPreludeForLoop,
   type PrefetchedSubagentMap,
 } from './agent-loop-subagents.js';
-import {
-  executeProgressiveToolSearch,
-  gateAndActivateToolCall,
-  initializeLoopToolSurface,
-  settleAbortedToolCall,
-} from './agent-loop-tool-surface.js';
+import { executeProgressiveToolSearch, gateAndActivateToolCall, initializeLoopToolSurface, settleAbortedToolCall } from './agent-loop-tool-surface.js';
 import {
   buildRunErrorSseEvent,
   buildToolEndSseEvent,
@@ -96,6 +92,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   }
 
   let activeModel: ModelDescriptor = options.model;
+  let activeEffort = decision.recommendedEffort;
   const subagentDepth = options.subagentDepth ?? 0;
   const maxTurns = Math.max(1, options.maxTurns ?? (subagentDepth > 0 ? 10 : 8));
   const endpointBase = options.endpointBase ?? diy.liveApiEndpoint;
@@ -166,7 +163,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');
   const hasUserImages = Boolean(images?.length);
   const validUserImages = hasUserImages && allowImages ? images : undefined;
-  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(validUserImages ? { images: validUserImages } : {}) });
+  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}) });
 
   onLoopEvent?.({
     type: 'run_start',
@@ -420,6 +417,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       liveDagNodes = dagOut.nodes;
       if (dagOut.modelChanged) {
         activeModel = dagOut.activeModel;
+        activeEffort = resolveEscalatedEffort(activeModel, activeEffort, decision.resolvedMode);
         resolvedModel = activeModel.id;
         resolvedProvider = activeModel.provider;
         protocolUsed = activeModel.preferredWireApi;
@@ -469,7 +467,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     const invokeWireTurn = (overrideMessages?: WireConversationMessage[]) => {
       streamedText = '';
       return streamTurn({
-        endpointBase, apiKey, sessionId, model: activeModel, effort: decision.recommendedEffort,
+        endpointBase, apiKey, sessionId, model: activeModel, effort: activeEffort,
         systemBlocks: activePrompt.systemBlocks, messages: (overrideMessages ?? messages).slice(), tools: wireTools,
         maxOutputTokens: activeModel.maxOutputTokens > 0 ? activeModel.maxOutputTokens : undefined, signal,
         onEvent: (event) => {
