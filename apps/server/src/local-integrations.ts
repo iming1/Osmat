@@ -434,6 +434,7 @@ export async function connectLocalIntegration(params: {
   store: OsmatHubStore;
   productStore: ProductStore;
   magpiePluginStore?: MagpiePluginStore;
+  getCurrentMagpiePluginStore?: () => MagpiePluginStore | undefined;
   discoveryOptions?: LocalIntegrationDiscoveryOptions;
 }): Promise<LocalIntegrationConnectResult> {
   const opts = params.discoveryOptions ?? {};
@@ -469,12 +470,17 @@ export async function connectLocalIntegration(params: {
 
     let magpiePluginEnabled = false;
     if (params.enableMagpiePlugin !== false && params.magpiePluginStore) {
-      params.magpiePluginStore.updateConfig({
-        enabled: true,
-        reusePrimaryEndpoint: true,
-        baseUrl: '',
-      });
-      magpiePluginEnabled = true;
+      const currentStore = params.getCurrentMagpiePluginStore
+        ? params.getCurrentMagpiePluginStore()
+        : params.magpiePluginStore;
+      if (currentStore === params.magpiePluginStore) {
+        params.magpiePluginStore.updateConfig({
+          enabled: true,
+          reusePrimaryEndpoint: true,
+          baseUrl: '',
+        });
+        magpiePluginEnabled = true;
+      }
     }
 
     return {

@@ -242,6 +242,7 @@ export async function handleOsmatProductRoute(
     if (rawTarget === 'magpie' && enableMagpiePlugin && options.magpieLifecycle && !options.magpieLifecycle.isInstalled()) {
       options.magpieLifecycle.install({ enabled: false });
     }
+    const capturedMagpieStore = options.magpiePluginStore;
     const outcome = await connectLocalIntegration({
       target: rawTarget,
       mode,
@@ -250,7 +251,10 @@ export async function handleOsmatProductRoute(
       enableMagpiePlugin,
       store,
       productStore,
-      magpiePluginStore: options.magpiePluginStore,
+      magpiePluginStore: capturedMagpieStore,
+      getCurrentMagpiePluginStore: options.magpieLifecycle
+        ? () => options.magpieLifecycle!.getStoreIfInstalled()
+        : undefined,
       discoveryOptions: { fetchImpl: options.fetchImpl },
     });
     if (outcome.ok) {
