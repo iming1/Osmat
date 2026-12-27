@@ -150,6 +150,7 @@
 - 修复设置页 AgentHub 退出登录忽略非 2xx HTTP 状态与网络异常而误报退出成功的问题，并补充本机控制面 "恢复自动连接" 按钮的 `busy` 禁用、并发串行保护与在途编辑草稿防覆盖保护；为 `CdsSelect` 增加可选 `id` 透传并绑定默认模型下拉框标签。
 - 修复 Antigravity Cluster 分组头在有活跃计数或已选中子项时隐藏工作站与目录标签、归档视图仍显示实时计数、清空搜索按钮未重置展开覆盖，以及 Windows 混合大小写目录路径被拆分为多个分组的问题。
 - 修复 Anthropic 与 Gemini 线协议将 `max`/`ultra`/`persistent` 思考档位回落到 `8192` token 的问题（统一单调映射至 `32768` 并保留 `maxOutputTokens` 上限钳制）；为 Anthropic 请求补齐 `supportedEfforts` 校验与无签名工具续传保护（避免剥离未签名思考块后触发 HTTP 400，同时保留新用户轮次思考能力）；OMO-DAG 升级模型时同步重算并传递适配新模型的思考档位。
+- 修复 Durable Park 并发唤醒竞态、终态任务回退与重启后 TTL 失效问题：在 `POST /v1/parks/:parkId/signal` 先读取请求体再通过 `OsmatHubStore.signalParkedRun` 同步完成常量时间 `wakeSignalKey` 校验、状态流转与 `run.resumed` 派发；`POST /v1/runs/:runId/park` 对 `completed`/`failed` 终态任务返回 409 `run_already_terminal` 并在 `saveParkedRun` 保护终态不被覆盖；为 `ParkedRunTicket` 与 `parkRunOnSignal`/`resumeParkedRunWithSignal` 增加可选 `expiresAt`/`ttlMs`/`now`，过期后跨重启返回 410 `park_expired` 且仅触发一次 `run.expired`（省略 `ttlMs`/`expiresAt` 保持向后兼容）。
 - Android 14 及以上关闭悬浮窗收起时的系统重复位移动画，纵向拖动防误收，边缘箭头指向展开方向，同一次使用中记住停靠高度。
 - 调整旧版 JPEG 回退远程桌面在静止画面下的空闲退避阶梯 `IDLE_BACKOFF_STEPS_MS`（`apps/web/src/lib/remoteDesktopInput.ts`）由 `[340, 600, 1200, 2000]` 为 `[1500, 2500, 3000]`，将 3.5 秒静止窗口轮询率降至 0.286 req/s、稳态降至 0.333 req/s（均 <= 0.5 req/s），并在抓帧期间收到输入 `applied` 确认时让旧 `unchanged` 帧跳过空闲退避、立即重抓，避免首档加长放大输入延迟。
 - 移除代码审查面板 `resolveReviewGitTarget` 对 `hostCapabilities.workspaceRoot` 的兜底，严格保持"无项目"会话的工作区隔离；使用 `isEnRef` 稳定语言切换避免重复拉取 `/v1/workspaces/diff`，手动刷新失败时保留已展示差异并显示带重试按钮的 `role="alert"` 提示条，同时为 Git 差异加载态补齐 `role="status"` 与 `aria-busy` 语义。
