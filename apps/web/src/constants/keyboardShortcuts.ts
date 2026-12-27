@@ -18,15 +18,24 @@ export type ShortcutKeyToken =
   | 'Escape'
   | 'ArrowUp'
   | 'ArrowDown'
+  | 'Backspace'
+  | 'Delete'
+  | 'Space'
   | '/'
-  | '1'
-  | '2'
-  | '3'
-  | 'B'
-  | 'F'
-  | 'I'
-  | 'K'
-  | 'M';
+  | '.'
+  | ','
+  | ';'
+  | "'"
+  | '['
+  | ']'
+  | '\\'
+  | '-'
+  | '='
+  | '`'
+  | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+  | 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M'
+  | 'N' | 'O' | 'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z'
+  | 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6' | 'F7' | 'F8' | 'F9' | 'F10' | 'F11' | 'F12';
 
 export interface LocalizedText {
   readonly en: string;
@@ -39,6 +48,7 @@ export interface ShortcutEntry {
   readonly label: LocalizedText;
   readonly bindings: readonly (readonly ShortcutKeyToken[])[];
   readonly keywords: string;
+  readonly customizable?: boolean;
 }
 
 export interface ShortcutGroupMeta {
@@ -46,9 +56,9 @@ export interface ShortcutGroupMeta {
   readonly label: LocalizedText;
 }
 
-export interface FilteredShortcutGroup {
+export interface FilteredShortcutGroup<T extends ShortcutEntry = ShortcutEntry> {
   readonly group: ShortcutGroupMeta;
-  readonly entries: readonly ShortcutEntry[];
+  readonly entries: readonly T[];
 }
 
 export const SHORTCUT_GROUPS: readonly ShortcutGroupMeta[] = [
@@ -66,6 +76,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Focus sidebar search & all conversations', zh: '聚焦侧栏搜索与全部对话' },
     bindings: [['Alt', '1'], ['Alt', '2']],
     keywords: 'sidebar search conversations chats list 侧栏 搜索 全部对话 列表',
+    customizable: true,
   },
   {
     id: 'nav-open-dovet',
@@ -73,6 +84,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Open Dovet transfer stage', zh: '打开 Dovet 互传舞台' },
     bindings: [['Alt', '3']],
     keywords: 'dovet transfer stage plugin 互传 舞台 插件',
+    customizable: true,
   },
 
   // Chat & Composer
@@ -96,6 +108,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Switch model & thinking effort', zh: '切换模型与思考强度' },
     bindings: [['Ctrl', 'Shift', 'M']],
     keywords: 'model effort thinking reasoning switch 模型 思考 强度 切换',
+    customizable: true,
   },
   {
     id: 'chat-find',
@@ -103,6 +116,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Find in current conversation', zh: '在当前对话中查找' },
     bindings: [['Mod', 'F']],
     keywords: 'find search chat timeline messages 查找 搜索 对话',
+    customizable: true,
   },
   {
     id: 'composer-autocomplete',
@@ -119,6 +133,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Open or close Command Palette', zh: '打开或关闭命令面板' },
     bindings: [['Mod', 'K']],
     keywords: 'command palette quick open search actions 命令面板 快捷命令',
+    customizable: true,
   },
   {
     id: 'cmdk-navigate',
@@ -140,6 +155,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Open or close Keyboard Shortcuts', zh: '打开或关闭快捷键列表' },
     bindings: [['Mod', '/']],
     keywords: 'keyboard shortcuts cheatsheet hotkeys help 快捷键 键盘 帮助',
+    customizable: true,
   },
 
   // Window & Panels
@@ -149,6 +165,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Toggle left conversations sidebar', zh: '展开或收起左侧对话栏' },
     bindings: [['Mod', 'B']],
     keywords: 'left sidebar drawer collapse expand 左侧栏 抽屉 收起 展开',
+    customizable: true,
   },
   {
     id: 'panel-right-sidebar',
@@ -156,6 +173,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
     label: { en: 'Toggle right context panel', zh: '展开或收起右侧概览栏' },
     bindings: [['Mod', 'I']],
     keywords: 'right sidebar context overview panel 右侧栏 概览 面板',
+    customizable: true,
   },
   {
     id: 'panel-dismiss',
@@ -217,28 +235,30 @@ function buildSearchHaystack(entry: ShortcutEntry, group: ShortcutGroupMeta): st
   return `${entry.label.en} ${entry.label.zh} ${group.label.en} ${group.label.zh} ${entry.keywords} ${macBindings} ${otherBindings} ${rawTokens}`.toLowerCase();
 }
 
-export interface ShortcutFilterCapabilities {
+export interface ShortcutFilterCapabilities<T extends ShortcutEntry = ShortcutEntry> {
   dovetEnabled?: boolean;
   hasActiveChat?: boolean;
+  entries?: readonly T[];
 }
 
-export function filterShortcutGroups(
+export function filterShortcutGroups<T extends ShortcutEntry = ShortcutEntry>(
   query: string,
-  capabilities: ShortcutFilterCapabilities = {},
-): FilteredShortcutGroup[] {
-  const { dovetEnabled = true, hasActiveChat = true } = capabilities;
+  capabilities: ShortcutFilterCapabilities<T> = {},
+): FilteredShortcutGroup<T>[] {
+  const { dovetEnabled = true, hasActiveChat = true, entries } = capabilities;
+  const source = (entries ?? KEYBOARD_SHORTCUTS) as readonly T[];
   const q = query.trim().toLowerCase();
-  const result: FilteredShortcutGroup[] = [];
+  const result: FilteredShortcutGroup<T>[] = [];
   for (const group of SHORTCUT_GROUPS) {
-    const entries = KEYBOARD_SHORTCUTS.filter((entry) => {
+    const matched = source.filter((entry) => {
       if (entry.group !== group.id) return false;
       if (!dovetEnabled && entry.id === 'nav-open-dovet') return false;
       if (!hasActiveChat && entry.id === 'chat-find') return false;
       if (!q) return true;
       return buildSearchHaystack(entry, group).includes(q);
     });
-    if (entries.length > 0) {
-      result.push({ group, entries });
+    if (matched.length > 0) {
+      result.push({ group, entries: matched });
     }
   }
   return result;

@@ -1,8 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Infinity as InfinityIcon } from 'lucide-react';
+import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import { MESSAGES } from '../i18n/messages';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
+import {
+  formatAriaKeyshortcuts,
+  getShortcutKeybindingsSnapshot,
+  matchesShortcutCombo,
+  resolveShortcutEntry,
+  subscribeShortcutKeybindings,
+  type ShortcutKeybindingsMap,
+} from '../utils/shortcutKeybindings';
 import { useComposerPopoverFocus, useComposerPopoverStyle } from './ComposerModelPopover';
 import { HoverTooltip, useHoverTooltip } from './HoverTooltip';
 import { IconArrowLeft, IconChevronRight } from './Icons';
@@ -24,18 +33,25 @@ interface EffortProps<Level extends string> {
 }
 
 export function ComposerModelControl<Level extends string>({
-  open, onToggle, isMobile, composerCardRef, children, ...options
+  open, onToggle, isMobile, composerCardRef, keybindings, children, ...options
 }: EffortProps<Level> & {
   open: boolean;
   onToggle: () => void;
   isMobile: boolean;
   composerCardRef: RefObject<HTMLElement | null>;
+  keybindings?: ShortcutKeybindingsMap;
   children: (back: () => void) => ReactNode;
 }) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [models, setModels] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [storedKeybindings, setStoredKeybindings] = useState<ShortcutKeybindingsMap>(getShortcutKeybindingsSnapshot);
+  useEffect(() => subscribeShortcutKeybindings(() => setStoredKeybindings(getShortcutKeybindingsSnapshot())), []);
+  const modelShortcut = resolveShortcutEntry('composer-model-effort', keybindings ?? storedKeybindings);
+  const modelShortcutCombo = modelShortcut?.enabled ? modelShortcut.bindings[0] : undefined;
+  const modelShortcutTitle = modelShortcutCombo ? formatShortcutLabel(modelShortcutCombo) : undefined;
+  const modelShortcutAria = modelShortcutCombo ? formatAriaKeyshortcuts(modelShortcutCombo) : undefined;
   const { isEn, modelLabel, value, supported } = options;
   const text = MESSAGES[isEn ? 'en' : 'zh'];
   const { name, label } = composerEffortCopy(value, isEn);
@@ -72,8 +88,10 @@ export function ComposerModelControl<Level extends string>({
   });
 
   useEffect(() => {
+    if (!modelShortcut?.enabled || !modelShortcut.bindings.length) return;
     const shortcut = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.code !== 'KeyM' || event.repeat || event.isComposing) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (!modelShortcut.bindings.some((combo) => matchesShortcutCombo(event, combo))) return;
       const trigger = anchorRef.current;
       if (!trigger?.getClientRects().length || trigger.closest('[inert], [aria-hidden="true"]') || document.querySelector('dialog:modal')) return;
       event.preventDefault();
@@ -81,7 +99,7 @@ export function ComposerModelControl<Level extends string>({
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, []);
+  }, [modelShortcut]);
 
   useEffect(() => {
     if (open && models) return registerOverlayBackHandler(back);
@@ -124,7 +142,7 @@ export function ComposerModelControl<Level extends string>({
     <div className="composer-tier-wrap is-model-wrap" data-composer-popover="model-trigger">
       <button ref={anchorRef} type="button" className="composer-tool-btn is-model" aria-expanded={open}
         aria-haspopup="dialog" aria-label={`${title} · ${selection}`}
-        title="Ctrl+Shift+M" aria-keyshortcuts="Control+Shift+M" onClick={onToggle}>
+        title={modelShortcutTitle} aria-keyshortcuts={modelShortcutAria} onClick={onToggle}>
         <span className="composer-model-label">{modelLabel}</span>
         {!!supported?.length && <span key={value} className="composer-effort-label" data-level={value}>{label}</span>}
       </button>
