@@ -194,6 +194,7 @@ export const TimelineFindController = memo(function TimelineFindController({
       findLabel={findLabel}
       clearLabel={clearLabel}
       closeLabel={closeLabel}
+      fallbackFocusRef={timelineRef}
       onQueryChange={setLocalFindQuery}
       onStep={stepFindMatch}
       onClear={handleClear}
