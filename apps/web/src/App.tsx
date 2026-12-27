@@ -88,6 +88,7 @@ export function App() {
   const [primaryStage, setPrimaryStage] = useState<PrimaryStageId>(initialStage.stage);
   const stageTrail = useRef<Array<{ stage: PrimaryStageId; plugin?: string }>>([]);
   const [settingsNavTarget, setSettingsNavTarget] = useState<SettingsExternalNavTarget | null>(null);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('connection');
   const settingsNavSeqRef = useRef(0);
 
   const openModelSettingsRef = useRef<() => void>(() => {});
@@ -130,6 +131,8 @@ export function App() {
     primaryStage,
     connectionMode: store.connectionMode,
     settingsOpen: store.settingsOpen,
+    settingsCategory,
+    hostOptionalPlugins: store.hostCapabilities.optionalPlugins,
     refreshCompiledPrompt: store.refreshCompiledPrompt,
     prefsRef,
   });
@@ -230,6 +233,7 @@ export function App() {
   const openSettingsAt = useCallback(
     (category: SettingsCategoryId, subView?: string) => {
       settingsNavSeqRef.current += 1;
+      setSettingsCategory(category);
       setSettingsNavTarget({
         category,
         ...(subView ? { subView } : {}),
@@ -770,6 +774,7 @@ export function App() {
             customMediaObjectUrl={customMediaObjectUrl}
             setCustomMediaObjectUrl={setCustomMediaObjectUrl}
             externalNavTarget={settingsNavTarget}
+            onActiveCategoryChange={setSettingsCategory}
           />
         </LazyStageSlot>
       ) : null}
