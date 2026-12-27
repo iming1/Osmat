@@ -676,6 +676,7 @@ export function buildAndroidConfigUpdatePayload(
     ...(typeof restPatch.agentHubBaseUrl === 'string' ? { agentHubBaseUrl: restPatch.agentHubBaseUrl } : {}),
     ...(Array.isArray(restPatch.modelProfiles) ? { modelProfiles: restPatch.modelProfiles } : {}),
     ...(typeof restPatch.activeModelProfileId === 'string' ? { activeModelProfileId: restPatch.activeModelProfileId } : {}),
+    ...(Array.isArray(restPatch.promptSnippets) ? { promptSnippets: nextLocal.promptSnippets ?? [] } : {}),
   };
   if (clearUpstreamApiKey) {
     payload.clearApiKey = true;

@@ -266,10 +266,10 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
   const tabs = useMemo<ReadonlyArray<TabSpec<HubTabId>>>(() => [
     { id: 'skills', label: isEn ? 'Skills' : '技能库', badge: `${visibleSkills.filter((s) => s.enabled).length}` },
     { id: 'rules', label: isEn ? 'Rules' : '规则', badge: `${store.rulesSummary?.enabledCount ?? 0}` },
-    { id: 'commands', label: isEn ? 'Commands' : '命令', badge: `${store.commands?.length ?? 0}` },
+    { id: 'commands', label: isEn ? 'Commands' : '命令', badge: `${(store.commands?.length ?? 0) + (store.settings?.promptSnippets?.length ?? 0)}` },
     { id: 'tools', label: isEn ? 'Tools' : '工具范围' },
     ...(store.connectionMode === 'server-hub' || isAndroidStandalone ? [{ id: 'memory' as const, label: isEn ? 'Memory' : '记忆' }] : []),
-  ], [isEn, visibleSkills, store.rulesSummary, store.commands, store.connectionMode, isAndroidStandalone]);
+  ], [isEn, visibleSkills, store.rulesSummary, store.commands, store.settings?.promptSnippets, store.connectionMode, isAndroidStandalone]);
 
   return (
     <div className="product-subpage-inner">

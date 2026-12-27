@@ -399,9 +399,8 @@ export async function handleOsmatProductRoute(
       ...(body.autoApprove && typeof body.autoApprove === 'object' && !Array.isArray(body.autoApprove)
         ? { autoApprove: body.autoApprove as ProductSettings['autoApprove'] }
         : {}),
-      ...(Array.isArray(body.sessionGroups)
-        ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] }
-        : {}),
+      ...(Array.isArray(body.sessionGroups) ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] } : {}),
+      ...(Array.isArray(body.promptSnippets) ? { promptSnippets: body.promptSnippets as ProductSettings['promptSnippets'] } : {}),
     };
     productStore.updateSettings(patch);
     const updated = productStore.getSettings();

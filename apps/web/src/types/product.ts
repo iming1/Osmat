@@ -6,7 +6,7 @@ import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities,
-  ProjectRuleCreateInput, ProjectRulePatchInput, ProjectRulesSummary, ReasoningEffort,
+  ProjectRuleCreateInput, ProjectRulePatchInput, ProjectRulesSummary, PromptSnippet, ReasoningEffort,
   SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
   WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
@@ -65,6 +65,7 @@ export interface ProductSettingsState {
   notificationsEnabled?: boolean;
   autoApprove?: AutoApproveSettings;
   sessionGroups?: SessionGroup[];
+  promptSnippets?: PromptSnippet[];
 }
 
 export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelProfiles'> & {
