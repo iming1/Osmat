@@ -16,10 +16,12 @@ import {
 } from './agenthubRemoteClient';
 import { resolveCandidateConnectPlan, resolveWireWorkspaceId } from './agenthubSessionTree';
 import {
+  extractRemoteCommandReceipt,
   isBrowserOffline,
   isUnknownOutcomeError,
   resolveRemoteCommandRetryStatus,
   UNKNOWN_OUTCOME_MESSAGE,
+  type RemoteCommandDeliveryOutcome,
   type RemoteCommandRetryDecision,
 } from './remoteCommandRetry';
 import { migrateCachedRemoteSessionEvents } from '../state/agentHubPreload';
@@ -29,8 +31,17 @@ import {
   migrateSharedDraftSyncState,
   type DraftScopeIdentity,
 } from '../state/useSharedDraft';
-import { migrateScrollPosition, migrateSessionDraft, readSessionDraft } from '../utils/experienceContinuity';
-import { migrateRemoteSessionQuotes, readRemoteSessionQuotes } from '../components/AgentHubComposerDock';
+import {
+  flushPreReleaseSync,
+  migrateScrollPosition,
+  migrateSessionDraft,
+  readSessionDraft,
+} from '../utils/experienceContinuity';
+import {
+  getActiveComposerDockHandoff,
+  migrateRemoteSessionQuotes,
+  readRemoteSessionQuotes,
+} from '../components/AgentHubComposerDock';
 
 export function createOptimisticCandidateSession(
   runner: RemoteRunnerInfo,
@@ -150,7 +161,8 @@ export function migrateRemoteHubIdentityState(params: {
   } = params;
   if (!fromHubSessionId || !toHubSessionId || fromHubSessionId === toHubSessionId) return false;
   migrateCachedRemoteSessionEvents(runnerId, fromHubSessionId, toHubSessionId);
-  flushDraft?.();
+  if (flushDraft) flushDraft();
+  else flushPreReleaseSync();
   const fromDraftKey = resolveRemoteHubDraftKey(runnerId, fromHubSessionId, draftScope);
   const toDraftKey = resolveRemoteHubDraftKey(runnerId, toHubSessionId, draftScope);
   const hasTargetDraft = Boolean(readSessionDraft(toDraftKey));
@@ -176,6 +188,26 @@ export function migrateRemoteHubIdentityState(params: {
     { runnerId, hubSessionId: toHubSessionId },
   );
   return true;
+}
+
+export function migrateCandidateHubWithDockHandoff(params: {
+  runnerId: string;
+  fromHubSessionId: string;
+  toHubSessionId: string;
+  draftScope?: DraftScopeIdentity;
+  migrateAttachments?: (
+    fromTarget: { runnerId: string; hubSessionId: string },
+    toTarget: { runnerId: string; hubSessionId: string },
+  ) => void;
+}): boolean {
+  const fromDraftKey = resolveRemoteHubDraftKey(params.runnerId, params.fromHubSessionId, params.draftScope);
+  const dockHandoff = getActiveComposerDockHandoff(fromDraftKey);
+  const migrated = migrateRemoteHubIdentityState({
+    ...params,
+    flushDraft: dockHandoff ? () => dockHandoff.flush() : undefined,
+  });
+  if (migrated) dockHandoff?.markMigrated();
+  return migrated;
 }
 
 export async function reconcileUnknownCandidateConnect(params: {
@@ -254,6 +286,40 @@ export type CandidateConnectOutcome =
   | { status: 'unknown'; errorMessage: string; clientCmdId: string }
   | { status: 'failed'; errorMessage: string; clientCmdId: string };
 
+/**
+ * Pure preservation predicate for `executeCandidateConnect`: when an unreconciled prior
+ * `pending` attempt exists and pre-check did not prove a terminal failure, keep `pendingMap`
+ * and return `{ status: 'unknown' }` on `503 runner_offline`, `daemon_starting`, `network_offline`,
+ * any `outcome === 'not_delivered'`, or any failure without a server-proven terminal receipt
+ * (`failed`/`rejected`) for `activeCmdId`.
+ */
+export function shouldPreservePendingCandidateConnect(params: {
+  hasUnreconciledPending: boolean;
+  activeCmdId: string;
+  result: {
+    ok: boolean;
+    status: number;
+    errorCode?: string;
+    outcome?: RemoteCommandDeliveryOutcome;
+    data: {
+      receipt?: {
+        status?: string;
+        client_cmd_id?: string;
+      };
+    } | null;
+    errorPayload?: Record<string, unknown> | null;
+  };
+}): boolean {
+  const { hasUnreconciledPending, activeCmdId, result } = params;
+  if (!hasUnreconciledPending || result.ok) return false;
+  const receipt = extractRemoteCommandReceipt(result);
+  const receiptStatus = receipt?.status?.trim().toLowerCase();
+  const hasTerminalReceiptForActiveCmd =
+    (receiptStatus === 'failed' || receiptStatus === 'rejected') &&
+    (!receipt?.client_cmd_id || receipt.client_cmd_id === activeCmdId);
+  return !hasTerminalReceiptForActiveCmd;
+}
+
 export async function executeCandidateConnect(params: {
   runner: RemoteRunnerInfo;
   cand: RemoteDiscoveryCandidate;
@@ -301,6 +367,7 @@ export async function executeCandidateConnect(params: {
     return { status: 'connected', authoritativeHubId, resolvedSession, clientCmdId: activeCmdId };
   };
 
+  let hasUnreconciledPending = Boolean(pending);
   if (pending) {
     const pre = await reconcileUnknownCandidateConnect({
       runnerId: runner.id,
@@ -311,6 +378,7 @@ export async function executeCandidateConnect(params: {
     if (isStaleConnection()) return null;
     if (pre.status === 'reconciled') return toConnected(pre.binding);
     if (pre.status === 'failed') {
+      hasUnreconciledPending = false;
       activeCmdId = makeCmdId();
       if (candCmdKey) pendingMap.set(candCmdKey, { hubSessionId: targetHubId, clientCmdId: activeCmdId });
     }
@@ -327,13 +395,6 @@ export async function executeCandidateConnect(params: {
 
   if (res.ok) {
     return toConnected(res.data?.receipt?.result?.binding, res.data?.hub_session_id);
-  }
-  if (pending && res.errorCode === 'network_offline') {
-    return {
-      status: 'unknown',
-      errorMessage: res.errorMessage ?? formatRemoteErrorCode('network_offline'),
-      clientCmdId: activeCmdId,
-    };
   }
   if (isUnknownOutcomeError(res.errorCode)) {
     const reconciled = await reconcileUnknownCandidateConnect({
@@ -352,6 +413,13 @@ export async function executeCandidateConnect(params: {
         clientCmdId: activeCmdId,
       };
     }
+  } else if (shouldPreservePendingCandidateConnect({ hasUnreconciledPending, activeCmdId, result: res })) {
+    if (candCmdKey) pendingMap.set(candCmdKey, { hubSessionId: targetHubId, clientCmdId: activeCmdId });
+    return {
+      status: 'unknown',
+      errorMessage: res.errorMessage ?? formatRemoteErrorCode(res.errorCode, UNKNOWN_OUTCOME_MESSAGE),
+      clientCmdId: activeCmdId,
+    };
   }
   if (candCmdKey) pendingMap.delete(candCmdKey);
   return {
