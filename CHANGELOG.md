@@ -90,6 +90,7 @@
 - 视口冒烟在测量顶栏前等待可选的本机网关发现弹窗显示并关闭，覆盖首次启动时异步渲染的情况。
 - Android 回环 `/v1/events` SSE 改为快速失败：复用 `FailFastSseQueue` 与序列连续性检查，慢消费溢出时立即断连而不推进游标越过丢帧；重连游标已滚出环形缓冲时在写入 SSE 响应头前返回 HTTP `410` 与 `replay_gap` JSON，同时保留 `after=0`、负游标与重启过期游标重置行为。
 - 协作 Shell 分词器在解析 `>&` 文件描述符复制时校验后续空白或 Shell 分隔符/结尾，避免将 `>&0.txt`、`>&1secret.env`、`>&-foo.txt` 等文件重定向误判为描述符复制而绕过 `readonly` 与 `scoped_shared` 写保护，同时对缺失目标的末尾 `>&` 执行 fail-closed 拦截。
+- 抽离 Android AgentHub 网关状态探测辅助模块（`AgentHubStatusProbe.kt`），将 `GET /v1/agenthub/status` 探测收紧为单次 2,500ms 有界超时与零重试（避免慢网关/503 阻塞长达 60 秒及三倍重试放大），并对齐 Node 服务端返回 `code`、`causeCode`、`message`、`retryAfterMs`、`runnersCount`、`sessionsCount` 诊断字段及 `Retry-After` 响应头透传。
 - Windows 工作站可直接使用已安装的 Antigravity 桌面版。首次新建、续接或发送消息时，若没有独立的 agy 和运行中的桌面服务，内置 Runner 会在后台启动桌面版自带的服务。查看列表和历史记录不会启动它。
 - 远端网关缺少 `composer` 同步能力（`unsupported`）时清空滞留的待同步偏好队列并保留本机缓存，避免网关升级后旧待办补丁覆盖服务端较新版本。
 - 会话绑定的工作区失效后，Hub 在运行、提示词预览和终端执行前返回 403。定时任务历史保留拒绝原因。分支重试先核对父消息，保留从根节点重试的能力。
