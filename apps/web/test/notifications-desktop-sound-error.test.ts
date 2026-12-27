@@ -22,6 +22,7 @@ vi.mock('react', async () => {
     ...actual,
     createContext: <T,>(defaultValue: T) => ({ _currentValue: defaultValue }),
     useContext: <T,>(ctx: { _currentValue?: T }) => ctx?._currentValue,
+    useSyncExternalStore: <T,>(_sub: unknown, getSnap: () => T) => getSnap(),
     useId: () => 'notif-test',
     useState: <T,>(init: T | (() => T)) => {
       const idx = harness.stateIdx++;
@@ -40,6 +41,7 @@ vi.mock('react', async () => {
       return harness.refs[harness.refIdx++] as { current: T };
     },
     useMemo: <T,>(fn: () => T) => fn(),
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
     useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
       const idx = harness.effIdx++;
       const prev = harness.effects[idx];
