@@ -36,9 +36,14 @@ describe('@osmat/protocol classifyRunError', () => {
     expect(classifyRunError({ message: 'authentication_error: expired token' })).toBe('auth');
   });
 
-  it('classifies rate_limit errors from HTTP 429 or quota/rate messages', () => {
+  it('classifies rate_limit errors from HTTP 429/529 or quota/rate/overloaded messages', () => {
     expect(classifyRunError({ statusCode: 429, message: 'Slow down' })).toBe('rate_limit');
+    expect(classifyRunError({ statusCode: 529, message: 'Service temporarily busy' })).toBe('rate_limit');
     expect(classifyRunError({ message: 'HTTP 429 Too Many Requests' })).toBe('rate_limit');
+    expect(classifyRunError({ message: 'HTTP 529: Overloaded' })).toBe('rate_limit');
+    expect(classifyRunError({ message: 'Wire HTTP 529 upstream busy' })).toBe('rate_limit');
+    expect(classifyRunError({ message: 'overloaded_error: Overloaded' })).toBe('rate_limit');
+    expect(classifyRunError({ message: 'Overloaded' })).toBe('rate_limit');
     expect(classifyRunError({ message: 'You exceeded your current quota (insufficient_quota)' })).toBe('rate_limit');
     expect(classifyRunError({ message: 'rate_limit_exceeded for model' })).toBe('rate_limit');
   });

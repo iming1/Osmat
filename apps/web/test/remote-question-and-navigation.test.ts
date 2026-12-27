@@ -62,7 +62,7 @@ function setup(startPrompt = false, controlled = false) {
 }
 
 it.each([
-  ['accepted', false, false, 'pending'],
+  ['accepted', false, false, 'failed'],
   ['accepted', undefined, false, 'pending'],
   ['failed', true, false, 'failed'],
   ['rejected', true, false, 'failed'],
@@ -207,7 +207,7 @@ it('clears stale question_not_pending races with refresh, light haptic, and neut
 });
 
 it.each([
-  ['question_unconfirmed', () => Response.json({ receipt: { status: 'accepted', result: { question_id: 'same', response_sent: false } } }), 'pending', 'tick', true],
+  ['question_unconfirmed', () => Response.json({ receipt: { status: 'accepted', result: { question_id: 'same' } } }), 'pending', 'tick', true],
   ['command_outcome_unknown', () => new Response('boom', { status: 500 }), 'pending', 'tick', true],
   ['indeterminate', () => Response.json({ receipt: { status: 'indeterminate' } }), 'pending', 'tick', true],
   ['command_rejected', () => Response.json({ receipt: { status: 'rejected', code: 'command_rejected' } }), 'failed', 'reject', false],
@@ -295,7 +295,7 @@ it('reuses stable client_cmd_id across retries after unknown/indeterminate/uncon
   const responses = [
     () => new Response('boom', { status: 500 }), // command_outcome_unknown
     () => Response.json({ receipt: { status: 'indeterminate' } }), // indeterminate
-    () => Response.json({ receipt: { status: 'accepted', result: { question_id: 'same', response_sent: false } } }), // question_unconfirmed
+    () => Response.json({ receipt: { status: 'accepted', result: { question_id: 'same' } } }), // question_unconfirmed
     () => Response.json({ receipt: { status: 'rejected', code: 'command_rejected' } }), // explicit terminal failure
     () => Response.json({ receipt: { status: 'rejected', code: 'command_rejected' } }), // retry same answer after failure
     () => Response.json({ receipt: { status: 'accepted', result: { question_id: 'same', response_sent: true } } }), // edited answer succeeds

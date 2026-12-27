@@ -9,6 +9,8 @@ import {
 import {
   forEachJsonSsePayload,
   modelSupportsImageInput,
+  normalizeWireEndpointBase,
+  resolveThinkingBudgetTokens,
   resolveWireUserText,
 } from './wire-protocol-helpers.js';
 
@@ -21,9 +23,7 @@ import {
 let globalGeminiCallSeq = 0;
 
 export function resolveGeminiStreamUrl(endpointBase: string, modelId: string): string {
-  const cleanBase = endpointBase
-    .trim()
-    .replace(/\/+$/, '')
+  const cleanBase = normalizeWireEndpointBase(endpointBase)
     .replace(/\/v1beta$/i, '')
     .replace(/\/v1$/i, '')
     .replace(/\/+$/, '');
@@ -39,6 +39,14 @@ function sanitizeSchemaForGemini(schema: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(src)) {
     if (k === 'additionalProperties' || k === '$schema' || k === 'default') continue;
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const propsOut: Record<string, unknown> = {};
+      for (const [propName, propSchema] of Object.entries(v as Record<string, unknown>)) {
+        propsOut[propName] = sanitizeSchemaForGemini(propSchema);
+      }
+      out.properties = propsOut;
+      continue;
+    }
     out[k] = sanitizeSchemaForGemini(v);
   }
   if (out.type === 'object' && (!out.properties || typeof out.properties !== 'object' || Object.keys(out.properties as Record<string, unknown>).length === 0)) {
@@ -163,15 +171,7 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
     effort &&
     effort !== 'none' &&
     request.model.supportedEfforts.includes(effort)
-      ? effort === 'minimal'
-        ? 512
-        : effort === 'low'
-          ? 1024
-          : effort === 'medium'
-            ? 4096
-            : effort === 'xhigh'
-              ? 16384
-              : 8192
+      ? resolveThinkingBudgetTokens(effort, 'gemini-generate-content')
       : 0;
   if (thinkingBudget > 0) {
     const requestedMax = request.maxOutputTokens && request.maxOutputTokens > 0 ? request.maxOutputTokens : 4096;
@@ -212,6 +212,7 @@ export async function parseGeminiGenerateContentSse(
     stopReason: 'end_turn',
     usage: createEmptyWireUsage(),
   };
+  ctx.onPartialOutcome?.(outcome);
   const thinkingBlocks: WireThinkingBlock[] = [];
   let pendingThoughtText = '';
   let sawAnyFrame = false;
@@ -222,157 +223,159 @@ export async function parseGeminiGenerateContentSse(
   let sawPromptTokenCount = false;
   let sawCachedContentTokenCount = false;
 
-  await consumeSseStream(
-    stream,
-    (frame) => {
-      forEachJsonSsePayload(frame.data, (payload) => {
-      sawAnyFrame = true;
+  try {
+    await consumeSseStream(
+      stream,
+      (frame) => {
+        forEachJsonSsePayload(frame.data, (payload) => {
+        sawAnyFrame = true;
 
-      const errObj = asRecord(payload.error);
-      if (errObj) {
-        outcome.streamError =
-          typeof errObj.message === 'string' && errObj.message ? errObj.message : 'Gemini SSE stream error';
-        outcome.stopReason = 'error';
-        explicitStop = true;
-        return;
-      }
-
-      const promptFeedback = asRecord(payload.promptFeedback);
-      const blockReason = typeof promptFeedback?.blockReason === 'string' ? promptFeedback.blockReason.trim() : '';
-      if (blockReason && blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
-        const blockMsg = typeof promptFeedback?.blockReasonMessage === 'string' ? promptFeedback.blockReasonMessage.trim() : '';
-        outcome.streamError = blockMsg
-          ? `Gemini prompt blocked (${blockReason}): ${blockMsg}`
-          : `Gemini prompt blocked (${blockReason})`;
-        outcome.stopReason = 'error';
-        explicitStop = true;
-      }
-
-      if (typeof payload.modelVersion === 'string' && payload.modelVersion) {
-        outcome.payloadModel = payload.modelVersion;
-      }
-
-      const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
-      const cand = asRecord(candidates[0]);
-      if (cand) sawAnyCandidate = true;
-      const content = asRecord(cand?.content);
-      const parts = Array.isArray(content?.parts) ? content.parts : [];
-
-      for (const rawPart of parts) {
-        const part = asRecord(rawPart);
-        if (!part) continue;
-        const partThoughtSig =
-          typeof part.thoughtSignature === 'string' && part.thoughtSignature
-            ? part.thoughtSignature
-            : typeof part.thought_signature === 'string' && part.thought_signature
-              ? part.thought_signature
-              : undefined;
-        const fc = asRecord(part.functionCall);
-        const hasFnCall = Boolean(fc && typeof fc.name === 'string' && fc.name.length > 0);
-        if (part.thought === true) {
-          if (typeof part.text === 'string' && part.text.length > 0) {
-            ctx.markFirstDelta();
-            outcome.thinking += part.text;
-            pendingThoughtText += part.text;
-            ctx.onEvent?.({ type: 'thinking_delta', delta: part.text });
-          }
-          if (partThoughtSig) {
-            thinkingBlocks.push({
-              type: 'thinking',
-              thinking: pendingThoughtText,
-              thoughtSignature: partThoughtSig,
-            });
-            pendingThoughtText = '';
-          }
-        } else {
-          if (typeof part.text === 'string' && part.text.length > 0) {
-            pendingThoughtText = '';
-            ctx.markFirstDelta();
-            outcome.text += part.text;
-            ctx.onEvent?.({ type: 'text_delta', delta: part.text });
-          }
-          if (!hasFnCall && partThoughtSig) {
-            pendingThoughtText = '';
-            thinkingBlocks.push({
-              type: 'thinking',
-              thinking: '',
-              thoughtSignature: partThoughtSig,
-            });
-          }
-        }
-        if (hasFnCall && fc) {
-          pendingThoughtText = '';
-          ctx.markFirstDelta();
-          globalGeminiCallSeq += 1;
-          const callId =
-            typeof fc.id === 'string' && fc.id
-              ? fc.id
-              : `gemini_call_${globalGeminiCallSeq}_${Date.now().toString(36)}`;
-          const argsObj = asRecord(fc.args) ?? {};
-          const call = finalizeWireToolCall(callId, String(fc.name), JSON.stringify(argsObj), argsObj, partThoughtSig);
-          outcome.toolCalls.push(call);
-          ctx.onEvent?.({ type: 'tool_call_ready', call });
-        }
-      }
-
-      const finishReason = typeof cand?.finishReason === 'string' ? cand.finishReason.trim() : '';
-      if (finishReason && finishReason !== 'FINISH_REASON_UNSPECIFIED') {
-        explicitStop = true;
-        if (finishReason === 'STOP') {
-          if (!outcome.streamError) {
-            outcome.stopReason = outcome.toolCalls.length > 0 ? 'tool_use' : 'end_turn';
-          }
-        } else if (finishReason === 'MAX_TOKENS') {
-          if (!outcome.streamError) {
-            outcome.stopReason = 'length';
-          }
-        } else {
-          outcome.streamError = `Gemini stream terminated abnormally (${finishReason})`;
+        const errObj = asRecord(payload.error);
+        if (errObj) {
+          outcome.streamError =
+            typeof errObj.message === 'string' && errObj.message ? errObj.message : 'Gemini SSE stream error';
           outcome.stopReason = 'error';
+          explicitStop = true;
+          return;
         }
-      }
 
-      const usage = asRecord(payload.usageMetadata);
-      if (usage) {
-        let hasNumericUsage = false;
-        if (typeof usage.promptTokenCount === 'number') {
-          sawPromptTokenCount = true;
-          outcome.usage.inputTokens = usage.promptTokenCount;
-          outcome.usage.totalInputTokens = usage.promptTokenCount;
-          hasNumericUsage = true;
+        const promptFeedback = asRecord(payload.promptFeedback);
+        const blockReason = typeof promptFeedback?.blockReason === 'string' ? promptFeedback.blockReason.trim() : '';
+        if (blockReason && blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
+          const blockMsg = typeof promptFeedback?.blockReasonMessage === 'string' ? promptFeedback.blockReasonMessage.trim() : '';
+          outcome.streamError = blockMsg
+            ? `Gemini prompt blocked (${blockReason}): ${blockMsg}`
+            : `Gemini prompt blocked (${blockReason})`;
+          outcome.stopReason = 'error';
+          explicitStop = true;
         }
-        if (typeof usage.candidatesTokenCount === 'number') {
-          latestCandidatesTokens = usage.candidatesTokenCount;
-          hasNumericUsage = true;
-        }
-        if (typeof usage.thoughtsTokenCount === 'number') {
-          latestThoughtsTokens = usage.thoughtsTokenCount;
-          hasNumericUsage = true;
-        }
-        if (latestCandidatesTokens !== undefined || latestThoughtsTokens !== undefined) {
-          outcome.usage.outputTokens = (latestCandidatesTokens ?? 0) + (latestThoughtsTokens ?? 0);
-        }
-        if (typeof usage.cachedContentTokenCount === 'number') {
-          sawCachedContentTokenCount = true;
-          outcome.usage.cacheReadTokens = usage.cachedContentTokenCount;
-          hasNumericUsage = true;
-        }
-        if (sawCachedContentTokenCount && sawPromptTokenCount) {
-          outcome.usage.cacheInputTokens = outcome.usage.inputTokens;
-        }
-        if (hasNumericUsage) {
-          outcome.usage.reported = true;
-          ctx.onEvent?.({ type: 'usage', usage: { ...outcome.usage } });
-        }
-      }
-      });
-    },
-    signal,
-    idleTimeoutMs,
-  );
 
-  if (thinkingBlocks.length > 0) {
-    outcome.thinkingBlocks = thinkingBlocks;
+        if (typeof payload.modelVersion === 'string' && payload.modelVersion) {
+          outcome.payloadModel = payload.modelVersion;
+        }
+
+        const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
+        const cand = asRecord(candidates[0]);
+        if (cand) sawAnyCandidate = true;
+        const content = asRecord(cand?.content);
+        const parts = Array.isArray(content?.parts) ? content.parts : [];
+
+        for (const rawPart of parts) {
+          const part = asRecord(rawPart);
+          if (!part) continue;
+          const partThoughtSig =
+            typeof part.thoughtSignature === 'string' && part.thoughtSignature
+              ? part.thoughtSignature
+              : typeof part.thought_signature === 'string' && part.thought_signature
+                ? part.thought_signature
+                : undefined;
+          const fc = asRecord(part.functionCall);
+          const hasFnCall = Boolean(fc && typeof fc.name === 'string' && fc.name.length > 0);
+          if (part.thought === true) {
+            if (typeof part.text === 'string' && part.text.length > 0) {
+              ctx.markFirstDelta();
+              outcome.thinking += part.text;
+              pendingThoughtText += part.text;
+              ctx.onEvent?.({ type: 'thinking_delta', delta: part.text });
+            }
+            if (partThoughtSig) {
+              thinkingBlocks.push({
+                type: 'thinking',
+                thinking: pendingThoughtText,
+                thoughtSignature: partThoughtSig,
+              });
+              pendingThoughtText = '';
+            }
+          } else {
+            if (typeof part.text === 'string' && part.text.length > 0) {
+              pendingThoughtText = '';
+              ctx.markFirstDelta();
+              outcome.text += part.text;
+              ctx.onEvent?.({ type: 'text_delta', delta: part.text });
+            }
+            if (!hasFnCall && partThoughtSig) {
+              pendingThoughtText = '';
+              thinkingBlocks.push({
+                type: 'thinking',
+                thinking: '',
+                thoughtSignature: partThoughtSig,
+              });
+            }
+          }
+          if (hasFnCall && fc) {
+            pendingThoughtText = '';
+            ctx.markFirstDelta();
+            globalGeminiCallSeq += 1;
+            const callId =
+              typeof fc.id === 'string' && fc.id
+                ? fc.id
+                : `gemini_call_${globalGeminiCallSeq}_${Date.now().toString(36)}`;
+            const argsObj = asRecord(fc.args) ?? {};
+            const call = finalizeWireToolCall(callId, String(fc.name), JSON.stringify(argsObj), argsObj, partThoughtSig);
+            outcome.toolCalls.push(call);
+            ctx.onEvent?.({ type: 'tool_call_ready', call });
+          }
+        }
+
+        const finishReason = typeof cand?.finishReason === 'string' ? cand.finishReason.trim() : '';
+        if (finishReason && finishReason !== 'FINISH_REASON_UNSPECIFIED') {
+          explicitStop = true;
+          if (finishReason === 'STOP') {
+            if (!outcome.streamError) {
+              outcome.stopReason = outcome.toolCalls.length > 0 ? 'tool_use' : 'end_turn';
+            }
+          } else if (finishReason === 'MAX_TOKENS') {
+            if (!outcome.streamError) {
+              outcome.stopReason = 'length';
+            }
+          } else {
+            outcome.streamError = `Gemini stream terminated abnormally (${finishReason})`;
+            outcome.stopReason = 'error';
+          }
+        }
+
+        const usage = asRecord(payload.usageMetadata);
+        if (usage) {
+          let hasNumericUsage = false;
+          if (typeof usage.promptTokenCount === 'number') {
+            sawPromptTokenCount = true;
+            outcome.usage.inputTokens = usage.promptTokenCount;
+            outcome.usage.totalInputTokens = usage.promptTokenCount;
+            hasNumericUsage = true;
+          }
+          if (typeof usage.candidatesTokenCount === 'number') {
+            latestCandidatesTokens = usage.candidatesTokenCount;
+            hasNumericUsage = true;
+          }
+          if (typeof usage.thoughtsTokenCount === 'number') {
+            latestThoughtsTokens = usage.thoughtsTokenCount;
+            hasNumericUsage = true;
+          }
+          if (latestCandidatesTokens !== undefined || latestThoughtsTokens !== undefined) {
+            outcome.usage.outputTokens = (latestCandidatesTokens ?? 0) + (latestThoughtsTokens ?? 0);
+          }
+          if (typeof usage.cachedContentTokenCount === 'number') {
+            sawCachedContentTokenCount = true;
+            outcome.usage.cacheReadTokens = usage.cachedContentTokenCount;
+            hasNumericUsage = true;
+          }
+          if (sawCachedContentTokenCount && sawPromptTokenCount) {
+            outcome.usage.cacheInputTokens = outcome.usage.inputTokens;
+          }
+          if (hasNumericUsage) {
+            outcome.usage.reported = true;
+            ctx.onEvent?.({ type: 'usage', usage: { ...outcome.usage } });
+          }
+        }
+        });
+      },
+      signal,
+      idleTimeoutMs,
+    );
+  } finally {
+    if (thinkingBlocks.length > 0) {
+      outcome.thinkingBlocks = thinkingBlocks;
+    }
   }
   if (!outcome.streamError && !sawAnyFrame) {
     outcome.streamError = 'Unexpected EOF: Gemini SSE stream closed with no events';

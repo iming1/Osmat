@@ -94,6 +94,17 @@ export function clearSessionBindingCursor(session: RemoteSessionInfo): RemoteSes
   return rest;
 }
 
+function isPassiveDowngrade(
+  cur: Pick<RemoteSessionInfo, 'executionState' | 'currentTurnId'>,
+  next: Pick<RemoteSessionInfo, 'executionState' | 'currentTurnId'>,
+): boolean {
+  return (
+    isActiveSessionState(cur) &&
+    !isActiveSessionState(next) &&
+    next.executionState !== 'releasing_control'
+  );
+}
+
 /**
  * Decides whether a same-identity SSE or history binding update should be rejected as stale.
  * When causal gateway cursors exist, delayed passive downgrades (`running` -> `idle`/`unknown`)
@@ -108,20 +119,17 @@ export function shouldRejectBindingUpdate(
 ): boolean {
   const curCursor = resolveEffectiveBindingCursor(cur);
   const curBindingAt = resolveEffectiveBindingStateAtMs(cur);
-  const isPassiveDowngrade =
-    isActiveSessionState(cur) &&
-    !isActiveSessionState(next) &&
-    next.executionState !== 'releasing_control';
+  const passiveDowngrade = isPassiveDowngrade(cur, next);
 
   if (curCursor !== undefined && incomingCursor !== undefined) {
     if (incomingCursor < curCursor) return true;
     if (incomingCursor === curCursor) {
-      if (isPassiveDowngrade) return true;
+      if (passiveDowngrade) return true;
       return observedAtMs !== undefined && curBindingAt > observedAtMs;
     }
     return false;
   }
-  if (curCursor !== undefined && incomingCursor === undefined && isPassiveDowngrade) {
+  if (curCursor !== undefined && incomingCursor === undefined && passiveDowngrade) {
     return true;
   }
   return observedAtMs !== undefined && curBindingAt > observedAtMs;
@@ -178,11 +186,15 @@ export function reconcileSessionSnapshot(
     const oldCursor = cursorReset ? undefined : resolveEffectiveBindingCursor(old);
     const goingOffline = old.online && !incoming.online;
     if (!goingOffline) {
+      const passiveDowngrade = isPassiveDowngrade(old, incoming);
       if (oldCursor !== undefined && snapCursor !== undefined) {
         if (snapCursor < oldCursor) return old;
-        if (snapCursor === oldCursor && snapshotStartedAt !== undefined && oldAtMs > snapshotStartedAt) {
-          return old;
+        if (snapCursor === oldCursor) {
+          if (passiveDowngrade) return old;
+          if (snapshotStartedAt !== undefined && oldAtMs > snapshotStartedAt) return old;
         }
+      } else if (oldCursor !== undefined && snapCursor === undefined && passiveDowngrade) {
+        return old;
       } else if (snapshotStartedAt !== undefined && oldAtMs > snapshotStartedAt) {
         return old;
       }
@@ -194,13 +206,11 @@ export function reconcileSessionSnapshot(
       (old.currentTurnId ?? null) !== (incoming.currentTurnId ?? null);
     const fenceableTransition = isFenceableStateTransition(old, incoming);
     const nextBindingCursor =
-      snapCursor === undefined && changed
-        ? undefined
-        : fenceableTransition || oldCursor !== undefined
-          ? (changed || isFenceableActiveSession(incoming)
-              ? maxPositiveCursor(oldCursor, snapCursor)
-              : oldCursor)
-          : undefined;
+      fenceableTransition || oldCursor !== undefined
+        ? (changed || isFenceableActiveSession(incoming)
+            ? maxPositiveCursor(oldCursor, snapCursor)
+            : oldCursor)
+        : undefined;
     if (old.bindingStateAtMs !== undefined || (changed && fenceableTransition)) {
       const nextAtMs =
         changed && snapshotStartedAt !== undefined

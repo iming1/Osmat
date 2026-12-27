@@ -5,8 +5,15 @@
  */
 import { memo, useEffect, useRef, type RefObject } from 'react';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
+import {
+  capturePriorActiveElement,
+  focusWithoutScroll,
+  isFocusInsideOrLost,
+  restoreFindBarFocus,
+} from '../utils/readingControlFocus';
 import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
 import {
+  clearMarkdownSegmentsCache,
   locateActiveFindMark,
   resolveMatchAnchorMessageId,
   revealCollapsedDetailsAncestors,
@@ -14,6 +21,28 @@ import {
   type TimelineFindMatch,
 } from '../utils/timelineFindIndex';
 import { IconArrowDown, IconArrowUp, IconClose } from './Icons';
+
+export function useTimelineFindCacheCleanup(isOpen: boolean, scopeKey: string): void {
+  const prevScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    clearMarkdownSegmentsCache();
+  }, [scopeKey]);
+
+  const prevOpenRef = useRef(isOpen);
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (wasOpen && !isOpen) {
+      clearMarkdownSegmentsCache();
+    }
+  }, [isOpen]);
+
+  useEffect(() => () => {
+    clearMarkdownSegmentsCache();
+  }, []);
+}
 
 export function useActiveFindMark({
   timelineRef,
@@ -117,6 +146,7 @@ export interface TimelineFindBarProps {
   findLabel: string;
   clearLabel: string;
   closeLabel: string;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   onQueryChange: (value: string) => void;
   onStep: (delta: 1 | -1) => void;
   onClear: () => void;
@@ -132,15 +162,62 @@ export const TimelineFindBar = memo(function TimelineFindBar({
   findLabel,
   clearLabel,
   closeLabel,
+  fallbackFocusRef,
   onQueryChange,
   onStep,
   onClear,
   onClose,
 }: TimelineFindBarProps) {
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const priorFocusRef = useRef<HTMLElement | null | undefined>(undefined);
+  const fallbackRef = useRef(fallbackFocusRef);
+  fallbackRef.current = fallbackFocusRef;
+  const restoredOnCloseRef = useRef(false);
+
+  if (priorFocusRef.current === undefined) {
+    priorFocusRef.current = capturePriorActiveElement();
+  }
+
+  useEffect(() => {
+    restoredOnCloseRef.current = false;
+    return () => {
+      if (restoredOnCloseRef.current) return;
+      if (!isFocusInsideOrLost(barRef.current)) return;
+      restoredOnCloseRef.current = true;
+      restoreFindBarFocus(priorFocusRef.current, fallbackRef.current?.current ?? null, barRef.current);
+    };
+  }, []);
+
+  const handleClear = () => {
+    onClear();
+    focusWithoutScroll(inputRef.current);
+  };
+
+  const handleClose = () => {
+    restoredOnCloseRef.current = true;
+    restoreFindBarFocus(priorFocusRef.current, fallbackRef.current?.current ?? null, barRef.current);
+    onClose();
+  };
+
   return (
     <div className="timeline-find-bar-slot">
-      <div className="timeline-find-bar" role="search" aria-label={findLabel}>
+      <div
+        ref={barRef}
+        className="timeline-find-bar"
+        role="search"
+        aria-label={findLabel}
+        onKeyDown={(e) => {
+          if (isImeComposingEvent(e)) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleClose();
+          }
+        }}
+      >
         <input
+          ref={inputRef}
           type="search"
           autoFocus
           placeholder={locale === 'en' ? 'Find in conversation…' : '在当前对话中搜索关键词…'}
@@ -149,11 +226,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={(e) => {
             if (isImeComposingEvent(e)) return;
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              e.stopPropagation();
-              onClose();
-            } else if (e.key === 'Enter') {
+            if (e.key === 'Enter') {
               e.preventDefault();
               onStep(e.shiftKey ? -1 : 1);
             }
@@ -187,7 +260,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
             type="button"
             className="remote-search-clear"
             aria-label={clearLabel}
-            onClick={onClear}
+            onClick={handleClear}
           >
             <IconClose size={12} />
           </button>
@@ -196,7 +269,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
           type="button"
           className="btn btn-compact"
           style={{ minHeight: 28, padding: '0 9px' }}
-          onClick={onClose}
+          onClick={handleClose}
         >
           {closeLabel}
         </button>

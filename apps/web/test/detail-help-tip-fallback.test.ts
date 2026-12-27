@@ -149,12 +149,19 @@ function findElement(
 function createFakePopoverNode(getRect: () => DOMRect) {
   const attrs = new Map<string, string>();
   const style = { left: '', top: '' };
+  const innerNodes = new Set<unknown>();
   let isOpen = false;
   let onToggleCb: ((ev: { newState: string }) => void) | null = null;
-  return {
+  const node = {
+    nodeType: 1,
     popover: 'hint',
     style,
     attrs,
+    innerNodes,
+    isOpen: () => isOpen,
+    contains(target: unknown) {
+      return target === node || innerNodes.has(target);
+    },
     setOnToggle(cb: (ev: { newState: string }) => void) {
       onToggleCb = cb;
     },
@@ -175,25 +182,31 @@ function createFakePopoverNode(getRect: () => DOMRect) {
     },
     getBoundingClientRect: getRect,
   };
+  return node;
 }
 
 interface WindowListener {
   type: string;
   capture: boolean;
-  fn: () => void;
+  fn: (event: { target: unknown }) => void;
 }
 
-function installEnvironment(opts: { innerWidth: number; innerHeight: number; supportsPositionArea: boolean }) {
+function installEnvironment(opts: {
+  innerWidth: number;
+  innerHeight: number;
+  supportsPositionArea: boolean;
+  cssZoom?: number;
+}) {
   const listeners: WindowListener[] = [];
   const fakeWindow = {
     innerWidth: opts.innerWidth,
     innerHeight: opts.innerHeight,
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    addEventListener: (type: string, fn: () => void, capture = false) => {
+    addEventListener: (type: string, fn: (event: { target: unknown }) => void, capture = false) => {
       listeners.push({ type, capture: Boolean(capture), fn });
     },
-    removeEventListener: (type: string, fn: () => void, capture = false) => {
+    removeEventListener: (type: string, fn: (event: { target: unknown }) => void, capture = false) => {
       const idx = listeners.findIndex(
         (item) => item.type === type && item.fn === fn && item.capture === Boolean(capture),
       );
@@ -202,7 +215,10 @@ function installEnvironment(opts: { innerWidth: number; innerHeight: number; sup
   };
   vi.stubGlobal('window', fakeWindow);
   vi.stubGlobal('document', {
-    documentElement: { lang: 'en' },
+    documentElement: {
+      lang: 'en',
+      style: { zoom: opts.cssZoom !== undefined ? String(opts.cssZoom) : '' },
+    },
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   });
@@ -214,9 +230,9 @@ function installEnvironment(opts: { innerWidth: number; innerHeight: number; sup
   return {
     fakeWindow,
     listeners,
-    dispatch(type: 'resize' | 'scroll') {
+    dispatch(type: 'resize' | 'scroll', target: unknown = null) {
       for (const listener of [...listeners]) {
-        if (listener.type === type) listener.fn();
+        if (listener.type === type) listener.fn({ target });
       }
     },
   };
@@ -351,7 +367,7 @@ describe('DetailHelpToggletip position-area fallback positioning', () => {
     expect(popNode.style.top).toBe('');
   });
 
-  it('is a no-op when CSS.supports("position-area: block-start") is true', () => {
+  it('closes anchored popover on external capture-phase scroll without setting fallback coordinates', () => {
     const env = installEnvironment({ innerWidth: 1440, innerHeight: 900, supportsPositionArea: true });
     const btnRect = makeRect({ left: 400, top: 300, width: 32, height: 32 });
     const popRect = makeRect({ left: 0, top: 0, width: 240, height: 80 });
@@ -364,9 +380,101 @@ describe('DetailHelpToggletip position-area fallback positioning', () => {
     });
     render();
 
+    expect(popNode.isOpen()).toBe(true);
     expect(popNode.getAttribute('data-fallback-pos')).toBeNull();
     expect(popNode.style.left).toBe('');
     expect(popNode.style.top).toBe('');
+    expect(env.listeners).toHaveLength(1);
+    expect(env.listeners[0]).toMatchObject({ type: 'scroll', capture: true });
+
+    // Scrolling inside the tooltip itself or its child must not self-dismiss
+    const innerChild = { nodeType: 1 };
+    popNode.innerNodes.add(innerChild);
+    env.dispatch('scroll', popNode);
+    env.dispatch('scroll', innerChild);
+    render();
+    expect(popNode.isOpen()).toBe(true);
+    expect(env.listeners).toHaveLength(1);
+
+    // External container scroll dismisses popover and removes listener
+    env.dispatch('scroll', { nodeType: 1 });
+    render();
+    expect(popNode.isOpen()).toBe(false);
+    expect(popNode.getAttribute('data-fallback-pos')).toBeNull();
     expect(env.listeners).toHaveLength(0);
+  });
+
+  it('dismisses fallback popover when trigger scrolls past top or bottom viewport margin', () => {
+    const env = installEnvironment({ innerWidth: 1152, innerHeight: 720, supportsPositionArea: false });
+    let btnRect = makeRect({ left: 300, top: 240, width: 32, height: 32 });
+    const popRect = makeRect({ left: 0, top: 0, width: 240, height: 80 });
+    const { popNode, render } = mountTip(() => btnRect, () => popRect);
+
+    const { trigger } = render();
+    (trigger.props.onClick as (e: { stopPropagation: () => void; preventDefault: () => void }) => void)({
+      stopPropagation: () => {},
+      preventDefault: () => {},
+    });
+    render();
+    expect(popNode.isOpen()).toBe(true);
+    expect(popNode.style.top).toBe('154px');
+
+    // Scroll trigger above top margin (bottom = -205 <= 14)
+    btnRect = makeRect({ left: 300, top: -237, width: 32, height: 32 });
+    env.dispatch('scroll', { nodeType: 1 });
+    render();
+    expect(popNode.isOpen()).toBe(false);
+    expect(popNode.getAttribute('data-fallback-pos')).toBeNull();
+    expect(popNode.style.top).toBe('');
+    expect(env.listeners).toHaveLength(0);
+
+    // Reopen and scroll trigger below bottom margin (top = 706 >= 720 - 14)
+    btnRect = makeRect({ left: 300, top: 240, width: 32, height: 32 });
+    const reopened = render();
+    (reopened.trigger.props.onClick as (e: { stopPropagation: () => void; preventDefault: () => void }) => void)({
+      stopPropagation: () => {},
+      preventDefault: () => {},
+    });
+    render();
+    expect(popNode.isOpen()).toBe(true);
+
+    btnRect = makeRect({ left: 300, top: 706, width: 32, height: 32 });
+    env.dispatch('scroll', { nodeType: 1 });
+    render();
+    expect(popNode.isOpen()).toBe(false);
+    expect(env.listeners).toHaveLength(0);
+  });
+
+  it('normalizes fallback coordinates and viewport bounds by active 1.25 CSS zoom', () => {
+    const env = installEnvironment({
+      innerWidth: 1152,
+      innerHeight: 720,
+      supportsPositionArea: false,
+      cssZoom: 1.25,
+    });
+    // Raw viewport-pixel rects at 1.25x CSS zoom:
+    // btn: left=500 -> 400, top=375 -> 300, bottom=415 -> 332
+    // pop: width=300 -> 240, height=100 -> 80
+    // viewport: width=1152/1.25=921.6, height=720/1.25=576
+    let btnRect = makeRect({ left: 500, top: 375, width: 40, height: 40 });
+    const popRect = makeRect({ left: 0, top: 0, width: 300, height: 100 });
+    const { popNode, render } = mountTip(() => btnRect, () => popRect);
+
+    const { trigger } = render();
+    (trigger.props.onClick as (e: { stopPropagation: () => void; preventDefault: () => void }) => void)({
+      stopPropagation: () => {},
+      preventDefault: () => {},
+    });
+    render();
+
+    expect(popNode.getAttribute('data-fallback-pos')).toBe('anchored');
+    expect(popNode.style.left).toBe('400px');
+    // 300 - 80 - 6 = 214
+    expect(popNode.style.top).toBe('214px');
+
+    // Right-edge clamping uses zoomed viewport width: maxLeft = 921.6 - 240 - 14 = 667.6 -> 668px
+    btnRect = makeRect({ left: 1000, top: 375, width: 40, height: 40 });
+    env.dispatch('resize');
+    expect(popNode.style.left).toBe('668px');
   });
 });

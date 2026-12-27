@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useI18n } from '../i18n/messages';
+import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { IconHelp } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
 
@@ -80,7 +81,19 @@ export function DetailHelpToggletip({
       return;
     }
     if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area: block-start')) {
-      return;
+      if (typeof window === 'undefined') return;
+      const onScroll = (event: Event) => {
+        const target = event.target;
+        const popEl = popRef.current;
+        if (popEl && target && (target === popEl || (typeof target === 'object' && 'nodeType' in target && popEl.contains(target as Node)))) {
+          return;
+        }
+        toggleTip(false);
+      };
+      window.addEventListener('scroll', onScroll, true);
+      return () => {
+        window.removeEventListener('scroll', onScroll, true);
+      };
     }
     if (!pop || typeof window === 'undefined') return;
 
@@ -90,17 +103,30 @@ export function DetailHelpToggletip({
       const btn = btnRef.current;
       const target = popRef.current;
       if (!btn || !target) return;
-      const btnRect = btn.getBoundingClientRect();
-      const popRect = target.getBoundingClientRect();
-      if (btnRect.width <= 0 || btnRect.height <= 0 || popRect.width <= 0 || popRect.height <= 0) {
+      const rawZoom = getActiveCssZoom();
+      const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+      const rawBtnRect = btn.getBoundingClientRect();
+      const rawPopRect = target.getBoundingClientRect();
+      if (rawBtnRect.width <= 0 || rawBtnRect.height <= 0 || rawPopRect.width <= 0 || rawPopRect.height <= 0) {
         clearFallbackPos();
         return;
       }
-      const maxLeft = Math.max(margin, window.innerWidth - popRect.width - margin);
-      const left = Math.min(Math.max(btnRect.left, margin), maxLeft);
-      const aboveTop = btnRect.top - popRect.height - gap;
-      const rawTop = aboveTop >= margin ? aboveTop : btnRect.bottom + gap;
-      const maxTop = Math.max(margin, window.innerHeight - popRect.height - margin);
+      const btnLeft = rawBtnRect.left / zoom;
+      const btnTop = rawBtnRect.top / zoom;
+      const btnBottom = rawBtnRect.bottom / zoom;
+      const popWidth = rawPopRect.width / zoom;
+      const popHeight = rawPopRect.height / zoom;
+      const viewportWidth = window.innerWidth / zoom;
+      const viewportHeight = window.innerHeight / zoom;
+      if (btnBottom <= margin || btnTop >= viewportHeight - margin) {
+        toggleTip(false);
+        return;
+      }
+      const maxLeft = Math.max(margin, viewportWidth - popWidth - margin);
+      const left = Math.min(Math.max(btnLeft, margin), maxLeft);
+      const aboveTop = btnTop - popHeight - gap;
+      const rawTop = aboveTop >= margin ? aboveTop : btnBottom + gap;
+      const maxTop = Math.max(margin, viewportHeight - popHeight - margin);
       const top = Math.min(Math.max(rawTop, margin), maxTop);
       target.setAttribute('data-fallback-pos', 'anchored');
       target.style.left = `${Math.round(left)}px`;
@@ -115,7 +141,7 @@ export function DetailHelpToggletip({
       window.removeEventListener('scroll', positionFallback, true);
       clearFallbackPos();
     };
-  }, [open]);
+  }, [open, toggleTip]);
 
   const { locale } = useI18n();
   const resolvedEn =

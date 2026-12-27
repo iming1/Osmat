@@ -13,7 +13,6 @@ import dev.tanner.osmat.security.PcSessionContextSupport
 import dev.tanner.osmat.security.PcSessionContextSupport.AgentHubAccountScope
 import dev.tanner.osmat.security.SecureConfigStore
 import dev.tanner.osmat.security.SessionAppendResult
-import dev.tanner.osmat.security.SessionTruncateResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,7 +49,13 @@ class OnDeviceAgentRunner(
     runsActive: () -> Boolean = { false },
 ) {
 
-    internal val dreams = AndroidDreams(configStore, wireClient, posixShell.workspaceRoot, runsActive, ::resolveMagpieHeadersAndMcp)
+    internal val dreams = AndroidDreams(
+        configStore,
+        wireClient,
+        posixShell.workspaceRoot,
+        runsActive,
+        headers = { url, hdrs -> resolveMagpieHeadersAndMcp(url, hdrs) },
+    )
 
     data class AgentRunParams(
         val runId: String,
@@ -139,9 +144,7 @@ class OnDeviceAgentRunner(
             resolvedModel,
         )
         val boundedTurns = params.maxTurns.coerceIn(1, MAX_ALLOWED_TURNS)
-        val resolvedMode = when (params.harnessMode.trim().lowercase()) {
-            "omo-guarded" -> "omo-guarded"; "omo-dag" -> "omo-dag"; else -> "pi-sovereign"
-        }
+        val resolvedMode = OnDeviceToolCatalog.resolveHarnessMode(params.harnessMode)
 
         val emit: (String, JsonObject) -> Unit = { event, payloadObj ->
             val serialized = payloadObj.toString()
@@ -173,19 +176,9 @@ class OnDeviceAgentRunner(
         if (configStore.getSessionEpoch(params.sessionId) != sessionEpoch) {
             throw CancellationException("Session mutated before run started.")
         }
-        if (!params.truncateBeforeEntryId.isNullOrBlank()) {
-            val trunc = runCatching {
-                configStore.truncateSessionWithEpoch(
-                    sessionId = params.sessionId,
-                    beforeEntryId = params.truncateBeforeEntryId,
-                    expectedEpoch = sessionEpoch,
-                )
-            }.getOrNull()
-            when (trunc) {
-                is SessionTruncateResult.Truncated -> sessionEpoch = trunc.newEpoch
-                is SessionTruncateResult.Fenced -> throw CancellationException("Session mutated before run started.")
-                is SessionTruncateResult.NotFound, null -> Unit
-            }
+        when (val trunc = OnDeviceAgentHelpers.truncateSessionBeforeRun(configStore, params, resolvedModel, sessionEpoch, emit)) {
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Proceed -> sessionEpoch = trunc.sessionEpoch
+            is OnDeviceAgentHelpers.PreRunTruncateOutcome.Failed -> return@withContext trunc.summary
         }
 
         val existingSession = configStore.getSession(params.sessionId)
@@ -257,7 +250,7 @@ class OnDeviceAgentRunner(
         fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy)
         var systemPrompt = buildPrompt()
         var checkpointNumber = 0
-        fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
+        fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false, overflowRecovery: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
             sanitizeLiveConversation()
             val accountScope = activeAgentHubAccount()
             val snapshot = sessionContext(
@@ -273,6 +266,7 @@ class OnDeviceAgentRunner(
                 protocol = resolvedProtocol,
                 context = snapshot,
                 activeAgentHubAccount = accountScope,
+                overflowRecovery = overflowRecovery,
             )
         }
         fun commitCheckpoint(
@@ -288,7 +282,7 @@ class OnDeviceAgentRunner(
                 isCancelled = isWireCancelled,
             ) ?: return null
             checkpointNumber += 1
-            systemPrompt = buildPrompt()
+            if (!staged.foldOnly) systemPrompt = buildPrompt()
             OnDeviceAgentEventSupport.emitCompaction(emit, params.runId, params.sessionId, trigger, committed)
             return committed
         }
@@ -323,14 +317,20 @@ class OnDeviceAgentRunner(
             return@withContext AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, 0, reply, currentTodos)
         }
         val mpExtraHeaders = LinkedHashMap<String, String>()
-        val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders)
-        val dovetEnabled = dovetClient?.getConfig()?.let { it.enabled && it.enableAgentTools } == true
-        val contextTools = OnDeviceContextTools(
-            OnDeviceAgentHelpers.buildToolSpecs(enabledMcpServers, dovetEnabled) + (crossDeviceBridge?.buildPcControlToolSpecs() ?: emptyList()),
-            minimal = resolvedMode == "pi-sovereign", keepRecentTurns = params.keepRecentTurns,
+        val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders, params.sessionId)
+        val registeredTools = OnDeviceToolCatalog.buildRegisteredToolSpecs(
+            configStore = configStore,
+            magpieClient = magpieClient,
+            dovetClient = dovetClient,
+            crossDeviceBridge = crossDeviceBridge,
+            enabledMagpieMcpServersOverride = enabledMcpServers,
         )
-        contextTools.restoreTools(
-            sessionContext(existingSession?.messages.orEmpty(), activeAccount = activeAgentHubAccount()).tools,
+        val contextTools = OnDeviceToolCatalog.buildContextTools(
+            registeredTools = registeredTools,
+            harnessMode = resolvedMode,
+            keepRecentTurns = params.keepRecentTurns,
+            sessionMessages = existingSession?.messages.orEmpty(),
+            activeAccount = activeAgentHubAccount(),
         )
         fun estimateTokens() = OnDeviceAgentHelpers.estimateConversationTokens(systemPrompt, conversation, resolvedProtocol) +
             contextTools.active.sumOf { it.description.length + it.inputSchema.toString().length } / 4
@@ -419,7 +419,7 @@ class OnDeviceAgentRunner(
                 var turnOutcome = invokeTurn()
                 checkCancelled()
                 if (!turnOutcome.ok && OnDeviceAgentHelpers.isContextOverflowError(turnOutcome.statusCode, turnOutcome.errorMessage)) {
-                    val staged = stageCheckpoint("Context limit", 1)
+                    val staged = stageCheckpoint("Context limit", 1, overflowRecovery = true)
                     if (OnDeviceCompactionSupport.canCommitStagedCompaction(staged, isWireCancelled)) {
                         turnOutcome = invokeTurn(staged.projected)
                         checkCancelled()
@@ -741,12 +741,17 @@ class OnDeviceAgentRunner(
         return Triple(status, ok, rawOut)
     }
 
-    private fun resolveMagpieHeadersAndMcp(resolvedBaseUrl: String, targetHeaders: MutableMap<String, String>): List<String> {
+    private fun resolveMagpieHeadersAndMcp(
+        resolvedBaseUrl: String,
+        targetHeaders: MutableMap<String, String>,
+        sessionId: String? = null,
+    ): List<String> {
         val mpCfg = configStore.getMagpiePluginConfig()
         val client = magpieClient ?: return emptyList()
         if (!mpCfg.enabled) return emptyList()
         val effMp = client.resolveEffectiveConnection()
         if (effMp.baseUrl.isNotBlank() && HttpOriginGuard.isSameOrigin(resolvedBaseUrl, effMp.baseUrl)) {
+            if (!sessionId.isNullOrBlank()) targetHeaders["X-Magpie-Session"] = sessionId.trim()
             if (effMp.pinnedAccount.isNotBlank()) targetHeaders["X-Magpie-Account"] = effMp.pinnedAccount
             if (resolvedBaseUrl.startsWith("https://", ignoreCase = true) && effMp.cfClientId.isNotBlank() && effMp.cfClientSecret.isNotBlank()) {
                 targetHeaders["CF-Access-Client-Id"] = effMp.cfClientId

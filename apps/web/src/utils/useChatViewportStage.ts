@@ -1,5 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
+  captureVisibleAnchors,
+  findMessageCard,
+  measureCardOffset,
+  resolveAnchorChain,
+  type ViewportAnchorCandidate,
+} from './chatViewportAnchors';
+import {
   computeAwayFromBottomState,
   DETAIL_SCROLL_SELECTOR,
   isBrowserShrinkClamp,
@@ -12,6 +19,7 @@ import {
 } from './chatViewportStage';
 import { getActiveCssZoom } from './tauriHostBridge';
 import { readMessageAnchor, readScrollPosition, saveScrollPosition } from './experienceContinuity';
+import { handoffJumpToLatestFocus } from './readingControlFocus';
 
 export interface AnchorCaptureSpec {
   preferredId?: string | null;
@@ -30,42 +38,25 @@ interface ChatViewportParams {
   historyStart?: number;
 }
 
-function findMessageCard(host: HTMLElement, id: string | number): HTMLElement | null {
-  const raw = String(id);
-  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-    ? CSS.escape(raw)
-    : raw.replace(/["\\]/g, '\\$&');
-  return host.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
-}
-
-function measureCardOffset(host: HTMLElement, card: HTMLElement): number {
-  return (card.getBoundingClientRect().top - host.getBoundingClientRect().top) / getActiveCssZoom();
-}
-
-function visibleMessage(host: HTMLElement) {
-  const { top, bottom } = host.getBoundingClientRect();
-  for (const card of host.querySelectorAll<HTMLElement>('[data-message-id]')) {
-    const rect = card.getBoundingClientRect();
-    if (rect.height && rect.bottom > top && rect.top < bottom && card.dataset.messageId) {
-      return { id: card.dataset.messageId, offset: (rect.top - top) / getActiveCssZoom() };
-    }
-  }
-}
-
-function resolveCapturedAnchor(host: HTMLElement, spec?: AnchorCaptureSpec) {
+function resolveCapturedAnchor(
+  host: HTMLElement,
+  zoom: number,
+  spec?: AnchorCaptureSpec,
+  fallbackPrimary?: ViewportAnchorCandidate,
+): ViewportAnchorCandidate | undefined {
   if (spec?.preferredId) {
     const preferredCard = findMessageCard(host, spec.preferredId);
     if (preferredCard?.offsetHeight) {
-      return { id: spec.preferredId, offset: measureCardOffset(host, preferredCard) };
+      return { id: spec.preferredId, offset: measureCardOffset(host, preferredCard, zoom) };
     }
   }
   if (spec?.sourceId) {
     const sourceCard = findMessageCard(host, spec.sourceId);
     if (sourceCard?.offsetHeight) {
-      return { id: spec.targetId || spec.sourceId, offset: measureCardOffset(host, sourceCard) };
+      return { id: spec.targetId || spec.sourceId, offset: measureCardOffset(host, sourceCard, zoom) };
     }
   }
-  return visibleMessage(host);
+  return fallbackPrimary;
 }
 
 export function useOsmatChatViewportStage({
@@ -73,6 +64,7 @@ export function useOsmatChatViewportStage({
 }: ChatViewportParams) {
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const readingTop = useRef<number | null>(null);
+  const fallbackAnchors = useRef<ViewportAnchorCandidate[]>([]);
   const firstBlock = useRef(historyStart);
   firstBlock.current = historyStart;
   const lastTop = useRef(0);
@@ -80,12 +72,13 @@ export function useOsmatChatViewportStage({
   const animation = useRef<Promise<unknown> | null>(null);
   const ready = Boolean(sessionScopeKey && hasItems && !isLoading && !isSearchActive);
 
-  const remember = useCallback((top: number | null) => {
-    if (readingTop.current === top) return;
+  const remember = useCallback((top: number | null, force = false) => {
+    if (!force && readingTop.current === top) return;
     readingTop.current = top;
     const host = getScrollHost();
-    const anchor = host && top !== null ? visibleMessage(host) : undefined;
-    saveScrollPosition(sessionScopeKey, top, firstBlock.current, anchor);
+    const chain = host && top !== null ? captureVisibleAnchors(host, getActiveCssZoom()) : [];
+    fallbackAnchors.current = chain;
+    saveScrollPosition(sessionScopeKey, top, firstBlock.current, chain[0]);
   }, [getScrollHost, sessionScopeKey]);
 
   const notifyStreamingFrame = useCallback(() => {
@@ -99,21 +92,31 @@ export function useOsmatChatViewportStage({
     const epsilon = resolveBottomEpsilon(zoom);
     const shrinkClamped = isBrowserShrinkClamp(lastTop.current, top, maxTop, epsilon);
     let saved = resolveReadingTop(readingTop.current, lastTop.current, top, maxTop, epsilon);
+    let resolvedFallback = false;
     // A snapshot, width change, or shrink clamp can move a row without user scroll.
     if (saved !== null && (top === lastTop.current || shrinkClamped)) {
-      const anchor = readMessageAnchor(sessionScopeKey);
-      const card = anchor && findMessageCard(host, anchor.id);
-      if (anchor && card?.offsetHeight) {
-        const offset = card.getBoundingClientRect().top - host.getBoundingClientRect().top;
-        const restoredTop = Math.max(0, top + offset / zoom - anchor.offset);
-        saved = shrinkClamped && restoredTop >= maxTop - epsilon ? null : restoredTop;
+      const primaryAnchor = readMessageAnchor(sessionScopeKey);
+      const resolved = resolveAnchorChain(host, primaryAnchor, fallbackAnchors.current);
+      if (resolved) {
+        resolvedFallback = !primaryAnchor || String(resolved.anchor.id) !== String(primaryAnchor.id);
+        const { card, anchor } = resolved;
+        const block = anchor.blockIndex !== undefined && typeof card.querySelectorAll === 'function'
+          ? card.querySelectorAll<HTMLElement>('.remote-md-content > *')[anchor.blockIndex]
+          : undefined;
+        const useBlock = block?.offsetHeight && anchor.blockOffset !== undefined;
+        const offset = measureCardOffset(host, useBlock ? block : card, zoom);
+        const restoredTop = Math.max(0, top + offset - (useBlock ? anchor.blockOffset! : anchor.offset));
+        saved = shrinkClamped ? Math.min(restoredTop, Math.max(0, maxTop)) : restoredTop;
       } else if (shrinkClamped && saved > maxTop && host.querySelector('[data-message-id]')) {
-        saved = null;
+        saved = Math.max(0, maxTop);
       }
     }
     const target = saved === null ? maxTop : Math.min(saved, maxTop);
     if (Math.abs(top - target) > epsilon) host.scrollTop = target;
-    remember(saved);
+    remember(saved, resolvedFallback);
+    if (saved !== null && saved <= maxTop + epsilon && fallbackAnchors.current.length === 0) {
+      fallbackAnchors.current = captureVisibleAnchors(host, zoom);
+    }
     lastTop.current = host.scrollTop;
     const distFromBottom = maxTop - lastTop.current;
     setShowScrollToBottom(wasAway => saved !== null && computeAwayFromBottomState({ distFromBottom, wasAway }));
@@ -123,6 +126,7 @@ export function useOsmatChatViewportStage({
     const host = getScrollHost();
     if (!host || !ready) return;
     readingTop.current = readScrollPosition(sessionScopeKey);
+    fallbackAnchors.current = [];
     host.style.overflowAnchor = 'none';
     lastTop.current = host.scrollTop;
     previousSubmission.current = submission;
@@ -199,11 +203,14 @@ export function useOsmatChatViewportStage({
     animation.current = null;
     lastTop.current = host.scrollTop;
     readingTop.current = host.scrollTop;
+    const zoom = getActiveCssZoom();
+    const chain = captureVisibleAnchors(host, zoom);
+    fallbackAnchors.current = chain;
     saveScrollPosition(
       sessionScopeKey,
       host.scrollTop,
       firstBlock.current,
-      resolveCapturedAnchor(host, spec),
+      resolveCapturedAnchor(host, zoom, spec, chain[0]),
     );
   }, [getScrollHost, sessionScopeKey]);
 
@@ -218,6 +225,7 @@ export function useOsmatChatViewportStage({
     if (!targetEl) return false;
     const hostRect = host.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
+    if (targetRect.width === 0 && targetRect.height === 0) return false;
     const zoom = getActiveCssZoom();
     const maxTop = Math.max(0, host.scrollHeight - host.clientHeight);
     const targetTopInHost = host.scrollTop + (targetRect.top - hostRect.top) / zoom;
@@ -238,6 +246,7 @@ export function useOsmatChatViewportStage({
   const scrollToBottom = useCallback(() => {
     const host = getScrollHost();
     if (!host) return;
+    handoffJumpToLatestFocus(host);
     remember(null);
     setShowScrollToBottom(false);
     const scroll = scrollToAsync(host, { top: host.scrollHeight, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });

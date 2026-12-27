@@ -24,6 +24,7 @@ export interface ResolvePendingApprovalResult {
 }
 
 const MAX_BUFFERED_EVENTS_PER_RUN = 1024;
+const MAX_DELTA_EVICTION_PREFIX = 64;
 const FINISHED_RUN_TTL_MS = 60_000;
 const MAX_RECENT_FINISHED_RUNS = 32;
 export const MAX_RUN_BODY_BYTES = 32 * 1024 * 1024;
@@ -67,12 +68,15 @@ export class ProductRunRegistry {
 
   private appendBufferedEvent(ctrl: ActiveRunController, seq: number, event: RunStreamSseEvent): void {
     while (ctrl.events.length >= MAX_BUFFERED_EVENTS_PER_RUN) {
-      const deltaIdx = ctrl.events.findIndex(
-        (item) =>
-          item.event.type === 'tool_output_delta' ||
-          item.event.type === 'text_delta' ||
-          item.event.type === 'thinking_delta',
-      );
+      const prefixLimit = Math.min(MAX_DELTA_EVICTION_PREFIX, ctrl.events.length);
+      let deltaIdx = -1;
+      for (let i = 0; i < prefixLimit; i += 1) {
+        const type = ctrl.events[i]!.event.type;
+        if (type === 'tool_output_delta' || type === 'text_delta' || type === 'thinking_delta') {
+          deltaIdx = i;
+          break;
+        }
+      }
       const [evicted] = ctrl.events.splice(deltaIdx >= 0 ? deltaIdx : 0, 1);
       if (evicted) {
         ctrl.maxEvictedSeq = Math.max(ctrl.maxEvictedSeq, evicted.seq);
@@ -292,8 +296,8 @@ export class ProductRunRegistry {
     const key = runId.trim();
     const ctrl = this.getGuardedActiveRun(key, expectedCtrl);
     if (!ctrl) return;
-    this.activeRuns.delete(key);
     this.cancelPendingApproval(ctrl, 'Run finished.');
+    this.activeRuns.delete(key);
     if (this.activeRunsBySession.get(ctrl.sessionId) === ctrl) {
       this.activeRunsBySession.delete(ctrl.sessionId);
     }

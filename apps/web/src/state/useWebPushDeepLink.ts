@@ -228,6 +228,7 @@ export function useWebPushDeepLink(params: UseWebPushDeepLinkParams): void {
     commitPendingTargetRef.current = null;
     setPending(null);
     latestRef.current.onClearRemoteTarget();
+    latestRef.current.onCloseSettings();
     if (latestRef.current.isGateway) syncRemoteDeepLinkToWindow(null);
   }, [workspaceOwnerId]);
 }

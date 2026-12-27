@@ -8,6 +8,8 @@
 import type { RunStreamSseEvent } from '@osmat/protocol';
 import {
   buildRedactedMemoryEnvelope,
+  findReferencedMemoryTarget,
+  formatTaintedToolContentForAcp,
   formatToolContentForAcp,
   isMemoryBearingPayload,
   isMemoryToolName,
@@ -18,8 +20,6 @@ import type { AcpUpdateKind } from './acp-server.js';
 
 const CROSS_CHUNK_TAIL_CHARS = 128;
 const CROSS_CHUNK_HEAD_SCAN_CHARS = 256;
-const MEMORY_FILE_REF_RE = /\b(MEMORY|USER)\.md\b/i;
-const MAX_INPUT_SCAN_DEPTH = 4;
 
 export type AcpPushUpdateFn = (sessionUpdate: AcpUpdateKind, extra: Record<string, unknown>) => void;
 
@@ -33,30 +33,6 @@ export interface AcpLoopStreamGuard {
   onLoopEvent(ev: RunStreamSseEvent): void;
   getTurnProgress(): AcpTurnProgress;
   clear(): void;
-}
-
-function findReferencedMemoryTarget(val: unknown, depth = 0): 'MEMORY.md' | 'USER.md' | undefined {
-  if (val === null || val === undefined) return undefined;
-  if (typeof val === 'string') {
-    const match = MEMORY_FILE_REF_RE.exec(val);
-    if (!match) return undefined;
-    return match[1]!.toUpperCase() === 'USER' ? 'USER.md' : 'MEMORY.md';
-  }
-  if (depth >= MAX_INPUT_SCAN_DEPTH) return undefined;
-  if (Array.isArray(val)) {
-    for (const item of val) {
-      const hit = findReferencedMemoryTarget(item, depth + 1);
-      if (hit) return hit;
-    }
-    return undefined;
-  }
-  if (typeof val === 'object') {
-    for (const child of Object.values(val as Record<string, unknown>)) {
-      const hit = findReferencedMemoryTarget(child, depth + 1);
-      if (hit) return hit;
-    }
-  }
-  return undefined;
 }
 
 function extractEnvelopeMemoryTarget(val: unknown): 'MEMORY.md' | 'USER.md' | undefined {
@@ -160,11 +136,7 @@ export function createAcpLoopStreamGuard(pushUpdate: AcpPushUpdateFn): AcpLoopSt
       taintedTargets.delete(callId);
       tailByCallId.delete(callId);
       const rawOutput = wasTainted
-        ? JSON.stringify(
-            isMemoryBearingPayload(ev.outputPreview)
-              ? buildRedactedMemoryEnvelope(ev.toolName, ev.outputPreview)
-              : buildRedactedMemoryEnvelope(ev.toolName, hintedTarget ? { target: hintedTarget } : ev.outputPreview),
-          )
+        ? formatTaintedToolContentForAcp(ev.toolName, ev.outputPreview, hintedTarget)
         : formatToolContentForAcp(ev.toolName, ev.outputPreview);
       pushUpdate('tool_call_update', {
         toolCallId: callId,

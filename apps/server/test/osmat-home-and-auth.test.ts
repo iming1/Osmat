@@ -712,4 +712,51 @@ describe('.Osmat agent home, un-hardcoded model probe, and AgentHub auth hardeni
     expect(memHome.osmatHome.configDiagnostics).toEqual([]);
     expect(memBoot.osmatHome.configDiagnostics).toEqual([]);
   });
+
+  it('preserves MEMORY_PATH_NOT_FILE diagnostics across ProductStore startup and updateSettings while clearing resolved config warnings', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'osmat-memory-diag-'));
+    cleanups.push(() => rmSync(tmpRoot, { recursive: true, force: true }));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    cleanups.push(() => warnSpy.mockRestore());
+
+    // 1. Legacy root MEMORY.md is a directory; startup reads config.json (with a warning) and must keep both diagnostics
+    const legacyDir = join(tmpRoot, 'legacy-mem-dir');
+    mkdirSync(join(legacyDir, 'MEMORY.md'), { recursive: true });
+    writeFileSync(join(legacyDir, 'config.json'), JSON.stringify({
+      defaultModelId: 'openai/gpt-5.4',
+      upstremBaseUrl: 'https://typo.example.com',
+    }), 'utf8');
+
+    const store1 = new ProductStore({ dataDir: legacyDir });
+    cleanups.push(() => store1.close());
+    expect(store1.osmatHome?.configDiagnostics).toEqual([
+      expect.objectContaining({ code: 'MEMORY_PATH_NOT_FILE', field: 'MEMORY.md' }),
+      expect.objectContaining({ code: 'UNKNOWN_CONFIG_KEY', field: 'upstremBaseUrl' }),
+    ]);
+
+    // Saving valid settings clears config warnings but retains MEMORY_PATH_NOT_FILE
+    store1.updateSettings({ defaultModelId: 'openai/gpt-5.4' });
+    expect(store1.osmatHome?.configDiagnostics).toEqual([
+      expect.objectContaining({ code: 'MEMORY_PATH_NOT_FILE', field: 'MEMORY.md' }),
+    ]);
+    store1.close();
+
+    // 2. Canonical memory/MEMORY.md is a directory and config.json is initially absent (triggers syncOsmatConfigFile during startup)
+    const canonicalDir = join(tmpRoot, 'canonical-mem-dir');
+    mkdirSync(join(canonicalDir, 'memory', 'MEMORY.md'), { recursive: true });
+    const store2 = new ProductStore({ dataDir: canonicalDir });
+    cleanups.push(() => store2.close());
+    expect(store2.osmatHome?.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'MEMORY_PATH_NOT_FILE', field: 'memory/MEMORY.md' }),
+      ]),
+    );
+
+    store2.updateSettings({ defaultModelId: 'anthropic/claude-sonnet-4-5' });
+    expect(store2.osmatHome?.configDiagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'MEMORY_PATH_NOT_FILE', field: 'memory/MEMORY.md' }),
+      ]),
+    );
+  });
 });

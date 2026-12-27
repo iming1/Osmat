@@ -164,4 +164,18 @@ describe('Nginx SPA Content-Security-Policy contract', () => {
     expect(regex.test('/v3/remote/runners/runner-01/desktop/stream/stream-123')).toBe(false);
     expect(regex.test('/v3/remote/runners/runner-01/sub/desktop/stream')).toBe(false);
   });
+
+  it('defines exact location = /v3/remote/media with 86400s WebSocket timeouts adjacent to /v3/remote/ws', () => {
+    const mediaBlock = extractLocationBlock(confText, '= /v3/remote/media');
+    expect(mediaBlock).toContain('proxy_pass ${GATEWAY_ORIGIN};');
+    expect(mediaBlock).toContain('proxy_read_timeout 86400s;');
+    expect(mediaBlock).toContain('proxy_send_timeout 86400s;');
+
+    const wsIndex = confText.indexOf('location = /v3/remote/ws');
+    const mediaIndex = confText.indexOf('location = /v3/remote/media');
+    const remotePrefixIndex = confText.indexOf('location ^~ /v3/remote/');
+    expect(wsIndex).toBeGreaterThan(-1);
+    expect(mediaIndex).toBeGreaterThan(wsIndex);
+    expect(mediaIndex).toBeLessThan(remotePrefixIndex);
+  });
 });

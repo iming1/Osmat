@@ -189,11 +189,13 @@ export function AgentHubRunnerSidecarCard({
     const bound = beginActionAbort();
     try {
       if (inTauri) {
-        const res =
+        const res = await raceWithAbortSignal(
           action === 'start'
-            ? await startDesktopOsmatRunner(store.selectedWorkspacePath || undefined)
-            : await stopDesktopOsmatRunner();
-        if (!mountedRef.current) return;
+            ? startDesktopOsmatRunner(store.selectedWorkspacePath || undefined)
+            : stopDesktopOsmatRunner(),
+          bound.ctrl.signal,
+        );
+        if (!mountedRef.current || bound.ctrl.signal.aborted) return;
         if (res.ok) {
           applyFreshStatus(res.data.status);
           store.pushToast(res.data.message);
@@ -225,11 +227,11 @@ export function AgentHubRunnerSidecarCard({
         message?: string;
         error?: string;
       };
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || bound.ctrl.signal.aborted) return;
       if (data.runner) applyFreshStatus(data.runner);
       store.pushToast(data.message ?? data.error ?? (res.ok ? m.ahRunnerActionOk : m.ahRunnerActionHttpFailed(res.status)));
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
       const msg = bound.isTimedOut()
         ? m.ahRunnerStatusTimeout
         : (err instanceof Error ? err.message : String(err));
@@ -247,8 +249,7 @@ export function AgentHubRunnerSidecarCard({
   const handleAutoBindRunner = async (forceRebind = false) => {
     invalidatePendingLoad();
     setBusyAction('bind');
-    const unmountCtrl = new AbortController();
-    actionAbortsRef.current.add(unmountCtrl);
+    const bound = beginActionAbort();
     try {
       await executeAutoBindRunner({
         inTauri,
@@ -256,18 +257,20 @@ export function AgentHubRunnerSidecarCard({
         workspacePath: store.selectedWorkspacePath || undefined,
         forceRebind,
         locale,
-        startDesktopRunner: startDesktopOsmatRunner,
-        requestAutoBind: (rebind) => requestAutoBindRunner(rebind, fetch, { signal: unmountCtrl.signal }),
-        setStatus: (next) => { if (mountedRef.current) applyFreshStatus(next); },
+        startDesktopRunner: (wp) => raceWithAbortSignal(startDesktopOsmatRunner(wp), bound.ctrl.signal),
+        requestAutoBind: (rebind) => requestAutoBindRunner(rebind, fetch, { signal: bound.ctrl.signal }),
+        setStatus: (next) => { if (mountedRef.current && !bound.ctrl.signal.aborted) applyFreshStatus(next); },
         loadStatus,
-        pushToast: (msg) => { if (mountedRef.current) store.pushToast(msg); },
+        pushToast: (msg) => { if (mountedRef.current && !bound.ctrl.signal.aborted) store.pushToast(msg); },
       });
     } catch (err) {
-      if (!mountedRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      if (!mountedRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
+      const msg = bound.isTimedOut()
+        ? m.ahRunnerStatusTimeout
+        : (err instanceof Error ? err.message : String(err));
       store.pushToast(m.ahRunnerBindErrToast(msg || m.ahRunnerLocalUnreachableShort));
     } finally {
-      actionAbortsRef.current.delete(unmountCtrl);
+      bound.cleanup();
       if (mountedRef.current) setBusyAction(null);
     }
   };
@@ -278,8 +281,8 @@ export function AgentHubRunnerSidecarCard({
     const bound = beginActionAbort();
     try {
       if (inTauri) {
-        const res = await migrateDesktopLegacyRunnerConfig();
-        if (!mountedRef.current) return;
+        const res = await raceWithAbortSignal(migrateDesktopLegacyRunnerConfig(), bound.ctrl.signal);
+        if (!mountedRef.current || bound.ctrl.signal.aborted) return;
         if (res.ok) {
           applyFreshStatus(res.data.status);
           store.pushToast(res.data.message);
@@ -297,11 +300,11 @@ export function AgentHubRunnerSidecarCard({
         runner?: DesktopOsmatRunnerStatus;
         message?: string;
       };
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || bound.ctrl.signal.aborted) return;
       if (data.runner) applyFreshStatus(data.runner);
       store.pushToast(data.message ?? (res.ok ? m.ahRunnerMigratedToast : m.ahRunnerMigrateFailed));
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
       const msg = bound.isTimedOut()
         ? m.ahRunnerStatusTimeout
         : (err instanceof Error ? err.message : String(err));
@@ -316,9 +319,10 @@ export function AgentHubRunnerSidecarCard({
     if (!inTauri || actionBusy) return;
     invalidatePendingLoad();
     setBusyAction('autoStart');
+    const bound = beginActionAbort();
     try {
-      const res = await setDesktopRunnerAutoStart(next);
-      if (!mountedRef.current) return;
+      const res = await raceWithAbortSignal(setDesktopRunnerAutoStart(next), bound.ctrl.signal);
+      if (!mountedRef.current || bound.ctrl.signal.aborted) return;
       if (res.ok && res.status) {
         applyFreshStatus(res.status);
         const applied = res.status.autoStartWithOsmat !== false;
@@ -327,10 +331,13 @@ export function AgentHubRunnerSidecarCard({
         store.pushToast(m.ahRunnerAutoStartErr(res.error || m.ahRunnerDesktopCallErr));
       }
     } catch (err) {
-      if (!mountedRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      if (!mountedRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
+      const msg = bound.isTimedOut()
+        ? m.ahRunnerStatusTimeout
+        : (err instanceof Error ? err.message : String(err));
       store.pushToast(m.ahRunnerAutoStartErr(msg || m.ahRunnerDesktopCallErr));
     } finally {
+      bound.cleanup();
       if (mountedRef.current) setBusyAction(null);
     }
   };
@@ -339,9 +346,10 @@ export function AgentHubRunnerSidecarCard({
     if (!inTauri || actionBusy) return;
     invalidatePendingLoad();
     setBusyAction('loginAutostart');
+    const bound = beginActionAbort();
     try {
-      const res = await setDesktopLaunchAtLogin(next);
-      if (!mountedRef.current) return;
+      const res = await raceWithAbortSignal(setDesktopLaunchAtLogin(next), bound.ctrl.signal);
+      if (!mountedRef.current || bound.ctrl.signal.aborted) return;
       if (res.ok) {
         setStatus((prev) => (prev ? { ...prev, launchAtLogin: res.enabled } : prev));
         store.pushToast(res.enabled ? m.ahRunnerLoginAutostartOn : m.ahRunnerLoginAutostartOff);
@@ -349,10 +357,13 @@ export function AgentHubRunnerSidecarCard({
         store.pushToast(m.ahRunnerLoginAutostartErr(res.error || m.ahRunnerDesktopCallErr));
       }
     } catch (err) {
-      if (!mountedRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      if (!mountedRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
+      const msg = bound.isTimedOut()
+        ? m.ahRunnerStatusTimeout
+        : (err instanceof Error ? err.message : String(err));
       store.pushToast(m.ahRunnerLoginAutostartErr(msg || m.ahRunnerDesktopCallErr));
     } finally {
+      bound.cleanup();
       if (mountedRef.current) setBusyAction(null);
     }
   };
@@ -361,9 +372,10 @@ export function AgentHubRunnerSidecarCard({
     if (!inTauri) return;
     invalidatePendingLoad();
     setBusyAction('takeover');
+    const bound = beginActionAbort();
     try {
-      const res = await takeoverDesktopLegacyRunner(true);
-      if (!mountedRef.current) return;
+      const res = await raceWithAbortSignal(takeoverDesktopLegacyRunner(true), bound.ctrl.signal);
+      if (!mountedRef.current || bound.ctrl.signal.aborted) return;
       if (res.ok) {
         applyFreshStatus(res.data.status);
         store.pushToast(res.data.message);
@@ -371,10 +383,13 @@ export function AgentHubRunnerSidecarCard({
         store.pushToast(m.ahRunnerTakeoverErr(res.error || m.ahRunnerDesktopCallErr));
       }
     } catch (err) {
-      if (!mountedRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      if (!mountedRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
+      const msg = bound.isTimedOut()
+        ? m.ahRunnerStatusTimeout
+        : (err instanceof Error ? err.message : String(err));
       store.pushToast(m.ahRunnerTakeoverErr(msg || m.ahRunnerDesktopCallErr));
     } finally {
+      bound.cleanup();
       if (mountedRef.current) setBusyAction(null);
     }
   };
@@ -424,7 +439,7 @@ export function AgentHubRunnerSidecarCard({
               </span>
             ) : null}
           </div>
-          <button type="button" className="btn btn-compact btn-subtle" disabled={loading} onClick={() => void loadStatus()}>
+          <button type="button" className="btn btn-compact btn-subtle" disabled={loading || actionBusy} onClick={() => void loadStatus()}>
             <IconRefresh size={13} className={loading ? 'is-spinning' : undefined} />
             <span>{loading ? m.ahRunnerChecking : m.ahRefresh}</span>
           </button>
@@ -547,7 +562,12 @@ export function AgentHubRunnerSidecarCard({
             <button
               type="button"
               className="btn btn-compact btn-primary"
-              disabled={actionBusy || !status.binaryFound || Boolean(status.portOccupiedByOther)}
+              disabled={
+                actionBusy ||
+                !status.binaryFound ||
+                Boolean(status.portOccupiedByOther) ||
+                Boolean(status.hostNotRunning && !status.managedByOsmat)
+              }
               aria-busy={busyAction === 'start' || undefined}
               onClick={() => void triggerAction('start')}
             >
@@ -571,7 +591,12 @@ export function AgentHubRunnerSidecarCard({
             <button
               type="button"
               className="btn btn-compact btn-primary"
-              disabled={actionBusy || (!status.running && !status.binaryFound)}
+              disabled={
+                actionBusy ||
+                (!status.running && !status.binaryFound) ||
+                Boolean(status.portOccupiedByOther) ||
+                Boolean(status.hostNotRunning)
+              }
               aria-busy={busyAction === 'bind' || undefined}
               onClick={() => void handleAutoBindRunner(bindAction.forceRebind)}
             >

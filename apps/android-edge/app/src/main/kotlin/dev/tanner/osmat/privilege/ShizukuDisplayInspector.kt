@@ -5,7 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.util.DisplayMetrics
 import android.view.Display
+import android.view.WindowManager
 import java.util.Locale
 
 /**
@@ -62,6 +64,26 @@ internal object ShizukuDisplayInspector {
         return combined.toList()
     }
 
+    internal const val DEFAULT_MAIN_DISPLAY_WIDTH = 1080
+    internal const val DEFAULT_MAIN_DISPLAY_HEIGHT = 2400
+
+    fun resolvePhysicalDisplaySize(
+        sdkInt: Int,
+        maximumWindowBounds: () -> Pair<Int, Int>?,
+        realDisplayMetrics: () -> Pair<Int, Int>?,
+        fallbackDisplayMetrics: () -> Pair<Int, Int>?,
+    ): Pair<Int, Int> {
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            validSize(runCatching(maximumWindowBounds).getOrNull())?.let { return it }
+        }
+        validSize(runCatching(realDisplayMetrics).getOrNull())?.let { return it }
+        validSize(runCatching(fallbackDisplayMetrics).getOrNull())?.let { return it }
+        return DEFAULT_MAIN_DISPLAY_WIDTH to DEFAULT_MAIN_DISPLAY_HEIGHT
+    }
+
+    private fun validSize(size: Pair<Int, Int>?): Pair<Int, Int>? =
+        size?.takeIf { (w, h) -> w > 0 && h > 0 }
+
     fun parseTopComponentForDisplay(dumpsysOutput: String, targetDisplayId: Int): Pair<String, String>? =
         parseVisibleComponentsForDisplay(dumpsysOutput, targetDisplayId).firstOrNull()
 }
@@ -80,13 +102,33 @@ internal class BinderStepBackend(
 
     override fun displaySize(displayId: Int): Pair<Int, Int> {
         if (displayId > 0) return ShizukuController.DEFAULT_VD_WIDTH to ShizukuController.DEFAULT_VD_HEIGHT
-        val dm = context.getSystemService(DisplayManager::class.java)
-        val disp = dm?.getDisplay(Display.DEFAULT_DISPLAY)
-        val ctxMetrics = disp?.let { runCatching { context.createDisplayContext(it).resources.displayMetrics }.getOrNull() }
-            ?: context.resources.displayMetrics
-        val w = ctxMetrics?.widthPixels?.takeIf { it > 0 } ?: 1080
-        val h = ctxMetrics?.heightPixels?.takeIf { it > 0 } ?: 2400
-        return w to h
+        val dm = runCatching { context.getSystemService(DisplayManager::class.java) }.getOrNull()
+        val disp = runCatching { dm?.getDisplay(Display.DEFAULT_DISPLAY) }.getOrNull()
+        val displayContext = disp?.let { runCatching { context.createDisplayContext(it) }.getOrNull() } ?: context
+        return ShizukuDisplayInspector.resolvePhysicalDisplaySize(
+            sdkInt = Build.VERSION.SDK_INT,
+            maximumWindowBounds = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val wm = displayContext.getSystemService(WindowManager::class.java)
+                        ?: context.getSystemService(WindowManager::class.java)
+                    wm?.maximumWindowMetrics?.bounds?.let { it.width() to it.height() }
+                } else {
+                    null
+                }
+            },
+            realDisplayMetrics = {
+                disp?.let { display ->
+                    val metrics = DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    display.getRealMetrics(metrics)
+                    metrics.widthPixels to metrics.heightPixels
+                }
+            },
+            fallbackDisplayMetrics = {
+                val metrics = displayContext.resources?.displayMetrics ?: context.resources?.displayMetrics
+                metrics?.let { it.widthPixels to it.heightPixels }
+            },
+        )
     }
 
     override fun resolveLaunchComponent(query: String): Pair<String, String>? {

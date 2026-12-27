@@ -16,12 +16,13 @@ import type {
   ProductSettingsState, QueuedFollowUpItem, QuotedSnippet,
 } from '../types/product';
 import {
-  clearBootstrapSwrSnapshot, getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey,
+  bumpBootstrapSwrScopeEpoch, clearBootstrapSwrSnapshot, getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey,
 } from './productAndroidBridge';
 import {
-  DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS, getStoredGatewayBaseUrl,
+  DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS, GATEWAY_BASE_STORAGE_KEY, getStoredGatewayBaseUrl,
   setStoredGatewayBaseUrl,
 } from './productApiClient';
+import { resetActiveConnectionInfo } from './productBootstrapConn';
 import { EMPTY_DECLARATIVE_MEMORY, resetStandaloneMemoryStore } from './productSseClient';
 import { resetEphemeralTenantStores } from './ephemeralStores';
 import { invalidateSessionDraftMirror } from '../utils/experienceContinuity';
@@ -94,6 +95,7 @@ export interface GatewaySwitchResetDeps {
   setMemory: Dispatch<SetStateAction<DeclarativeMemoryState>>;
   setSkills: Dispatch<SetStateAction<SkillDocument[]>>;
   setModels: Dispatch<SetStateAction<ModelDescriptor[]>>;
+  catalogSourceBaseUrlRef?: MutableRefObject<string | null>;
   composerRef: MutableRefObject<{
     agentId: string;
     modelId: string;
@@ -123,7 +125,22 @@ export interface GatewaySwitchResetDeps {
   setGatewayBaseUrl: Dispatch<SetStateAction<string>>;
 }
 
-export function resetStateForGatewaySwitch(deps: GatewaySwitchResetDeps, url: string): void {
+export function subscribeGatewayBaseStorage(onChange: (nextGatewayBaseUrl: string) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea && event.storageArea !== window.localStorage) return;
+    if (event.key !== null && event.key !== GATEWAY_BASE_STORAGE_KEY) return;
+    onChange(getStoredGatewayBaseUrl());
+  };
+  window.addEventListener('storage', onStorage);
+  return () => { window.removeEventListener('storage', onStorage); };
+}
+
+export function resetStateForGatewaySwitch(
+  deps: GatewaySwitchResetDeps,
+  url: string,
+  options?: { persistStorage?: boolean },
+): void {
   // 1. Fence active runs and in-flight session/prompt loads before aborting.
   deps.runEpochRef.current += 1;
   deps.selectSessionSeqRef.current += 1;
@@ -183,6 +200,7 @@ export function resetStateForGatewaySwitch(deps: GatewaySwitchResetDeps, url: st
   deps.setStrengthProfileState('auto');
   deps.setExecutionPlaneState(DEFAULT_PRODUCT_SETTINGS.defaultExecutionPlane);
   deps.setModels([]);
+  if (deps.catalogSourceBaseUrlRef) deps.catalogSourceBaseUrlRef.current = null;
   deps.setOsmatHome(null);
   deps.setCompiledPrompt(null);
   deps.setServerVersion('');
@@ -194,7 +212,12 @@ export function resetStateForGatewaySwitch(deps: GatewaySwitchResetDeps, url: st
   deps.deletedSessionIdsRef.current.clear();
 
   // 4. Switch stored gateway URL and drop previous gateway's SWR snapshot and standalone memory cache.
-  setStoredGatewayBaseUrl(url);
+  if (options?.persistStorage === false) {
+    bumpBootstrapSwrScopeEpoch();
+    resetActiveConnectionInfo();
+  } else {
+    setStoredGatewayBaseUrl(url);
+  }
   clearBootstrapSwrSnapshot();
   resetStandaloneMemoryStore();
   deps.setGatewayBaseUrl(getStoredGatewayBaseUrl());

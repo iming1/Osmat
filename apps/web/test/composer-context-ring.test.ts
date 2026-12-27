@@ -584,6 +584,81 @@ describe('ComposerContextRing fold/compaction math and usage separation', () => 
     expect(expandedToolsPostCompaction.usedTokens).toBe(5000);
   });
 
+  it('reuses recorded compaction toolSchemaTokens in System & Tools when compiledPrompt is absent', () => {
+    const compaction: CompactionPayload = {
+      trigger: 'auto', goal: 'Preserve schema tokens without compiledPrompt', constraints: [], done: ['Step 1'],
+      inProgress: [], keyDecisions: [], nextSteps: [], readFiles: [], modifiedFiles: [],
+      tokensBefore: 42000, tokensAfter: 18000, toolSchemaTokens: 6500, firstKeptEntryId: null,
+    };
+    const makeSession = (sessionId: string, entries: SessionTreeEntry[]) => ({
+      sessionId, title: sessionId, activeLeafId: entries[entries.length - 1]!.id, todos: [], entries,
+    }) as never;
+    const baseEntry: SessionTreeEntry = {
+      id: 'c-1', parentId: null, timestamp: '2026-12-26T00:00:00Z', kind: 'compaction',
+      harnessMode: 'platform-gateway', content: 'Summary', compaction,
+    };
+
+    // 1. platform-gateway / pre-hydration reload (compiledPrompt === null): must not under-report by 6500
+    const withoutCompiled = computeContextUsageBreakdown(makeStore({
+      compiledPrompt: null,
+      activeSession: makeSession('sess-no-compiled', [baseEntry]),
+    }), '');
+    expect(withoutCompiled.segments.find((s) => s.id === 'system')!.tokens).toBe(1400 + 6500);
+    expect(withoutCompiled.segments.find((s) => s.id === 'messages')!.tokens).toBe(10100);
+    expect(withoutCompiled.usedTokens).toBe(18000);
+
+    // 2. Populated compiledPrompt with matching toolSchemaTokens
+    const compiledPrompt = {
+      layers: [], combinedText: '', systemBlocks: [], totalTokens: 2000, toolSchemaTokens: 6500,
+      stablePrefixHash: 'h-gw', cachePrefixPreserved: true, compiledAt: '2026-12-26T00:00:00Z',
+      activeSkillIds: [], activeToolNames: ['read_file'],
+    };
+    const withCompiled = computeContextUsageBreakdown(makeStore({
+      compiledPrompt,
+      activeSession: makeSession('sess-with-compiled', [baseEntry]),
+    }), '');
+    expect(withCompiled.segments.find((s) => s.id === 'system')!.tokens).toBe(2000 + 6500);
+    expect(withCompiled.segments.find((s) => s.id === 'messages')!.tokens).toBe(9500);
+    expect(withCompiled.usedTokens).toBe(18000);
+
+    // 3. Legacy compaction record without toolSchemaTokens when compiledPrompt is null
+    const legacyCompaction: CompactionPayload = {
+      trigger: 'manual', goal: 'Legacy', constraints: [], done: [], inProgress: [],
+      keyDecisions: [], nextSteps: [], readFiles: [], modifiedFiles: [],
+      tokensBefore: 30000, tokensAfter: 18000, firstKeptEntryId: null,
+    };
+    const legacyWithoutCompiled = computeContextUsageBreakdown(makeStore({
+      compiledPrompt: null,
+      activeSession: makeSession('sess-legacy-null', [{ ...baseEntry, id: 'c-legacy', compaction: legacyCompaction }]),
+    }), '');
+    expect(legacyWithoutCompiled.segments.find((s) => s.id === 'system')!.tokens).toBe(1400);
+    expect(legacyWithoutCompiled.segments.find((s) => s.id === 'messages')!.tokens).toBe(16600);
+    expect(legacyWithoutCompiled.usedTokens).toBe(18000);
+
+    // 4. Explicit compiledPrompt.toolSchemaTokens === 0 must not be overridden by stale compaction schema tokens
+    const explicitZero = computeContextUsageBreakdown(makeStore({
+      compiledPrompt: { ...compiledPrompt, toolSchemaTokens: 0 },
+      activeSession: makeSession('sess-explicit-zero', [baseEntry]),
+    }), '');
+    expect(explicitZero.segments.find((s) => s.id === 'system')!.tokens).toBe(2000);
+    expect(explicitZero.segments.find((s) => s.id === 'messages')!.tokens).toBe(9500);
+    expect(explicitZero.usedTokens).toBe(11500);
+
+    // 5. Fold-only compaction entry supplying meterCompactionIdx when compiledPrompt is null
+    const foldOnlyEntry: SessionTreeEntry = {
+      id: 'c-fold', parentId: 'c-1', timestamp: '2026-12-26T00:01:00Z', kind: 'compaction',
+      harnessMode: 'platform-gateway', content: 'Folded',
+      compaction: { ...compaction, foldOnly: true, tokensAfter: 18000, toolSchemaTokens: 6500 },
+    };
+    const foldOnlyWithoutCompiled = computeContextUsageBreakdown(makeStore({
+      compiledPrompt: null,
+      activeSession: makeSession('sess-fold-null', [baseEntry, foldOnlyEntry]),
+    }), '');
+    expect(foldOnlyWithoutCompiled.segments.find((s) => s.id === 'system')!.tokens).toBe(1400 + 6500);
+    expect(foldOnlyWithoutCompiled.segments.find((s) => s.id === 'messages')!.tokens).toBe(10100);
+    expect(foldOnlyWithoutCompiled.usedTokens).toBe(18000);
+  });
+
   it('ignores background session prompt_compiled SSE events when activeSessionIdRef points to another session', () => {
     const activeSessionIdRef = { current: 'sess-active' };
     let currentPrompt: OsmatProductStore['compiledPrompt'] = null;
@@ -626,5 +701,38 @@ describe('ComposerContextRing fold/compaction math and usage separation', () => 
     bgProc.handleEvent({ type: 'prompt_compiled', sessionId: 'sess-bg', fromCache: false, prompt: mkPrompt('bg-hash', 6804) });
     expect(currentPrompt?.stablePrefixHash).toBe('active-hash');
     expect(currentPrompt?.totalTokens).toBe(500);
+  });
+
+  it('prices thinkingBlocks, signatures, and toolCalls on un-stamped and legacy under-stamped assistant entries', () => {
+    const compiledPrompt = {
+      layers: [], combinedText: '', systemBlocks: [], totalTokens: 1000, stablePrefixHash: 'h-think',
+      cachePrefixPreserved: true, compiledAt: '2026-12-26T00:00:00Z', activeSkillIds: [], activeToolNames: [],
+    };
+    const baseEntries: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: '2026-12-26T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Refactor', tokenEstimate: 16 },
+      {
+        id: 'a1', parentId: 'u1', timestamp: '2026-12-26T00:00:01Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: '',
+        thinkingBlocks: [{ type: 'redacted_thinking', data: 'R'.repeat(24000) }],
+        toolCalls: [{ id: 'tc-1', name: 'write_file', inputJson: JSON.stringify({ path: 'a.ts', content: 'A'.repeat(8000) }), input: { path: 'a.ts', content: 'A'.repeat(8000) } }],
+      },
+    ];
+    const legacyEntries: SessionTreeEntry[] = [
+      baseEntries[0]!,
+      { ...baseEntries[1]!, tokenEstimate: 12 },
+    ];
+
+    const unstamped = computeContextUsageBreakdown(makeStore({
+      compiledPrompt,
+      activeSession: { sessionId: 'sess-think-unstamped', title: 'Unstamped', entries: baseEntries, activeLeafId: 'a1', todos: [] } as never,
+    }), '');
+    const legacy = computeContextUsageBreakdown(makeStore({
+      compiledPrompt,
+      activeSession: { sessionId: 'sess-think-legacy', title: 'Legacy', entries: legacyEntries, activeLeafId: 'a1', todos: [] } as never,
+    }), '');
+
+    const unstampedMsgs = unstamped.segments.find((s) => s.id === 'messages')!.tokens;
+    const legacyMsgs = legacy.segments.find((s) => s.id === 'messages')!.tokens;
+    expect(unstampedMsgs).toBeGreaterThan(8000);
+    expect(legacyMsgs).toBe(unstampedMsgs);
   });
 });

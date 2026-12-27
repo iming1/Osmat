@@ -39,6 +39,7 @@ export interface MagpiePluginConfigPatch {
   cfClientSecret?: string;
   clearCfSecret?: boolean;
   pinnedAccount?: string;
+  pinnedAccountExplicit?: boolean;
   enabledMcpServers?: string[];
 }
 

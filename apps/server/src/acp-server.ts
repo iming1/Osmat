@@ -13,12 +13,13 @@ import { isReasoningEffort, parseContextPolicy } from '@osmat/protocol';
 import { analyzeTaskPrompt, routeTaskAndModel, runAdaptiveAgentLoop, DeclarativeMemoryStore, SessionPromptCache } from '@osmat/harness';
 import {
   DEFAULT_DIY_PROFILE,
-  classifyMagpieModel,
+  classifyModel,
   cloneDiyProfile,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
 } from '@osmat/plugins';
 import {
   AcpSessionStore,
+  buildAcpUsageUpdatePayload,
   formatDiscoverSessionRow,
   hydratePersistedAcpSession,
   recoverCaughtAcpTurn,
@@ -303,7 +304,7 @@ export class OsmatAcpServer {
       }
 
       if (method === 'agenthub/models') {
-        const models = getBuiltinModelCatalog(this.diyProfile.tierOverrides).map((m) => ({
+        const models = getDefaultModelCatalog(this.diyProfile.tierOverrides).map((m) => ({
           id: m.id,
           name: m.id,
           display_name: m.displayName,
@@ -341,7 +342,7 @@ export class OsmatAcpServer {
           emit(formatRpcError(reqId, -32602, `Invalid params: cwd directory does not exist (${explicitCwd}).`));
           return out;
         }
-        const catalog = getBuiltinModelCatalog(this.diyProfile.tierOverrides);
+        const catalog = getDefaultModelCatalog(this.diyProfile.tierOverrides);
         const defaultModel = catalog[0]?.id ?? 'anthropic/claude-opus-4-6';
         const requestedModel = readStringParam(params, 'modelId', 'model') || readAcpMetaString(params, 'model') || defaultModel;
         const now = new Date().toISOString();
@@ -497,10 +498,10 @@ export class OsmatAcpServer {
       requestedModelId,
     };
 
-    const catalog = getBuiltinModelCatalog(this.diyProfile.tierOverrides);
+    const catalog = getDefaultModelCatalog(this.diyProfile.tierOverrides);
     const model =
       catalog.find((m) => m.id === requestedModelId) ??
-      classifyMagpieModel({ id: requestedModelId }, this.diyProfile.tierOverrides[requestedModelId]);
+      classifyModel({ id: requestedModelId }, this.diyProfile.tierOverrides[requestedModelId]);
     const modeOverride =
       typeof params.harnessMode === 'string' ? (params.harnessMode as HarnessMode) : session.harnessMode;
     const profile = analyzeTaskPrompt(promptText, 'desktop');
@@ -690,31 +691,7 @@ export class OsmatAcpServer {
         return out;
       }
 
-      const inputTokens = loopRes.totalUsage.inputTokens;
-      const outputTokens = loopRes.totalUsage.outputTokens;
-      const cacheReadTokens = loopRes.totalUsage.cacheReadTokens;
-      const cacheWriteTokens = loopRes.totalUsage.cacheWriteTokens;
-      const totalInputTokens =
-        loopRes.totalUsage.totalInputTokens ??
-        loopRes.totalUsage.cacheInputTokens ??
-        (loopRes.protocolUsed === 'anthropic-messages'
-          ? inputTokens + cacheReadTokens + cacheWriteTokens
-          : inputTokens);
-      const usedTokens = totalInputTokens + outputTokens;
-      pushUpdate('usage_update', {
-        used: usedTokens,
-        size: model.contextWindow,
-        usage: {
-          inputTokens,
-          totalInputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
-          totalTokens: usedTokens,
-          contextWindow: model.contextWindow,
-          ...(loopRes.totalUsage.reported !== undefined ? { reported: loopRes.totalUsage.reported } : {}),
-        },
-      });
+      pushUpdate('usage_update', buildAcpUsageUpdatePayload(loopRes, model.contextWindow));
 
       if (wasCancelled) {
         emit(formatRpcResult(reqId, { stopReason: 'cancelled', sessionId: session.sessionId }));

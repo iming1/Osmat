@@ -6,7 +6,6 @@ import {
   type AgentHubSidebarItem,
   type AgentHubSidebarSubItem,
 } from '../lib/agenthubSessionTree';
-import { formatAgentHubBannerError } from '../lib/agenthubWorkspaceFormat';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import {
   combineConversations,
@@ -16,7 +15,6 @@ import {
   isSidebarScopeHydrating,
   LOCAL_DEVICE,
   partitionConversationsByTab,
-  pickVisibleBatchItems,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
   sidebarEntryKey,
@@ -38,12 +36,13 @@ import {
   createSidebarArchiveController,
   type SidebarArchiveDeps,
 } from '../state/sidebarArchiveController';
+import { useSidebarBatchState } from '../state/useSidebarBatchState';
 import {
   openSidebarConversation,
   openSidebarSubagent,
   type SidebarOpenSessionDeps,
 } from '../state/sidebarSessionOpen';
-import { getNativeApprovalsList } from '../state/nativeApprovalStore';
+import { countNativeApprovalsBySession, getNativeApprovalsList } from '../state/nativeApprovalStore';
 import {
   extractSidebarAgentHubSlice,
   extractSidebarProductSlice,
@@ -66,6 +65,7 @@ import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
 import { SidebarSearchHits } from './SidebarSearchHits';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
+import { SidebarStatusBanner } from './SidebarStatusBanner';
 import { SidebarVirtualList } from './SidebarVirtualList';
 
 const PAGE_SIZE = 24;
@@ -178,13 +178,10 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (localRunner?.id) lastLocalRunnerIdRef.current = localRunner.id;
   }, [localRunner?.id, archiveStore.scope, hub.endpointKey, product.gatewayBaseUrl]);
   const treeRef = useRef<HTMLElement | null>(null);
-  const nativeApprovalSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of getNativeApprovalsList(product)) {
-      if (item.sessionId) ids.add(item.sessionId);
-    }
-    return ids;
-  }, [product.pendingApprovals, product.pendingApproval]);
+  const nativeApprovalCounts = useMemo(
+    () => countNativeApprovalsBySession(getNativeApprovalsList(product)),
+    [product.pendingApprovals, product.pendingApproval],
+  );
   const prevConversationsMapRef = useRef<Map<string, Conversation>>(new Map());
   const reconciledConversations = useMemo(
     () =>
@@ -192,13 +189,13 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
         prevConversationsMapRef.current,
         combineConversations(
           product.sessions, remote.items, localRunner,
-          product.streamingSessionId, nativeApprovalSessionIds, isEn,
+          product.streamingSessionId, nativeApprovalCounts, isEn,
         ).map((item) => {
           const label = runnerLabels.get(item.runnerId);
           return label && label !== item.runnerLabel ? { ...item, runnerLabel: label } : item;
         }),
       ),
-    [product.sessions, remote.items, localRunner, product.streamingSessionId, nativeApprovalSessionIds, isEn, runnerLabels],
+    [product.sessions, remote.items, localRunner, product.streamingSessionId, nativeApprovalCounts, isEn, runnerLabels],
   );
   useEffect(() => {
     prevConversationsMapRef.current = reconciledConversations.byKey;
@@ -260,10 +257,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [activeFiltered],
   );
   const visibleItems = useMemo(() => displayedPool.slice(0, visibleCount), [displayedPool, visibleCount]);
-  const selectedVisibleItems = useMemo(
-    () => batchMode ? pickVisibleBatchItems(model.items.slice(0, visibleCount), batchSelectedKeys) : [],
-    [batchMode, model.items, visibleCount, batchSelectedKeys],
-  );
 
   const deviceOptions = useMemo<CdsSelectOption[]>(() => {
     const opts: CdsSelectOption[] = [];
@@ -310,19 +303,51 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [model.agentOptions],
   );
 
-  const bannerError = useMemo(
-    () => (hub.error ? formatAgentHubBannerError(hub.error, isEn) : null),
-    [hub.error, isEn],
-  );
+  const archiveLocation = archiveStore.localOnly ? (isEn ? ' on this device' : '（本机）') : '';
+  const archiveDeps: SidebarArchiveDeps = {
+    showArchived,
+    isEn,
+    archiveLocation,
+    activeSessionId: product.activeSessionId,
+    isRemoteArchived: archiveStore.isArchived,
+    archiveOne: archiveStore.archiveOne,
+    unarchiveOne: archiveStore.unarchiveOne,
+    archiveMany: archiveStore.archiveMany,
+    unarchiveMany: archiveStore.unarchiveMany,
+    archiveLocalSession: product.archiveSession,
+    deleteLocalSession: product.deleteSession,
+    selectSession: product.selectSession,
+    pushToast: product.pushToast,
+  };
+  const archiveDepsRef = useRef(archiveDeps);
+  archiveDepsRef.current = archiveDeps;
 
-  const toggleBatchKey = useCallback((key: string) => {
-    setBatchSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  const archiveControllerRef = useRef<ReturnType<typeof createSidebarArchiveController> | null>(null);
+  if (!archiveControllerRef.current) {
+    archiveControllerRef.current = createSidebarArchiveController(
+      undoStackRef.current,
+      () => archiveDepsRef.current,
+    );
+  }
+
+  const {
+    batchDeleting,
+    selection: batchSelection,
+    toggleBatchMode,
+    toggleBatchKey,
+    toggleAllVisibleBatch,
+    handleApplyBatchArchive,
+    handleApplyBatchDelete,
+  } = useSidebarBatchState({
+    batchMode,
+    setBatchMode,
+    batchSelectedKeys,
+    setBatchSelectedKeys,
+    poolItems: model.items,
+    visibleCount,
+    archiveControllerRef,
+    scopeResetKey: `${archiveStore.scope}|${hub.endpointKey ?? ''}|${product.gatewayBaseUrl}`,
+  });
 
   const openDeps: SidebarOpenSessionDeps = {
     batchMode,
@@ -354,33 +379,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const handleOpenItem = useCallback((item: Conversation) => {
     openSidebarConversation(item, openDepsRef.current, toggleBatchKey);
   }, [toggleBatchKey]);
-
-  const archiveLocation = archiveStore.localOnly ? (isEn ? ' on this device' : '（本机）') : '';
-  const archiveDeps: SidebarArchiveDeps = {
-    showArchived,
-    isEn,
-    archiveLocation,
-    activeSessionId: product.activeSessionId,
-    isRemoteArchived: archiveStore.isArchived,
-    archiveOne: archiveStore.archiveOne,
-    unarchiveOne: archiveStore.unarchiveOne,
-    archiveMany: archiveStore.archiveMany,
-    unarchiveMany: archiveStore.unarchiveMany,
-    archiveLocalSession: product.archiveSession,
-    deleteLocalSession: product.deleteSession,
-    selectSession: product.selectSession,
-    pushToast: product.pushToast,
-  };
-  const archiveDepsRef = useRef(archiveDeps);
-  archiveDepsRef.current = archiveDeps;
-
-  const archiveControllerRef = useRef<ReturnType<typeof createSidebarArchiveController> | null>(null);
-  if (!archiveControllerRef.current) {
-    archiveControllerRef.current = createSidebarArchiveController(
-      undoStackRef.current,
-      () => archiveDepsRef.current,
-    );
-  }
 
   const handleToggleSingleArchive = useCallback((item: AgentHubSidebarItem) => {
     archiveControllerRef.current?.toggleRemoteArchive(item);
@@ -419,14 +417,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     [product.renameSession, product.togglePinSession, product.exportSessionMarkdown, product.exportSession, handleLocalArchiveSession, product.deleteSession],
   );
 
-  const handleApplyBatchArchive = async () => {
-    const picked = selectedVisibleItems;
-    if (picked.length === 0) return;
-    setBatchSelectedKeys(new Set());
-    setBatchMode(false);
-    await archiveControllerRef.current?.applyBatchArchive(picked);
-  };
-
   const searchScope = useMemo(
     () => resolveCrossSessionSearchScope({
       device,
@@ -436,16 +426,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     }),
     [device, localRunner?.id, selectedAgentId, tabPool],
   );
-
-  const handleApplyBatchDelete = async () => {
-    const picked = selectedVisibleItems;
-    if (!picked.some((item) => item.kind === 'local')) return;
-    const result = await archiveControllerRef.current?.applyBatchDelete(picked);
-    if (!result?.aborted) {
-      setBatchSelectedKeys(new Set());
-      setBatchMode(false);
-    }
-  };
 
   const handleSelectSearchHit = useCallback((hit: SessionSearchHit) => {
     if (!searchScope.enabled || !searchScope.allowedSessionIds?.has(hit.sessionId)) return;
@@ -490,11 +470,6 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     if (isMobile) product.setDrawerOpen(false);
   }, [hub.selectRemoteSession, isMobile, onOpenRemoteSession, product.setDrawerOpen]);
   const showDeviceTagOnRow = device === 'all' && deviceCount > 1;
-  const allVisibleSelected = visibleItems.length > 0 && selectedVisibleItems.length === visibleItems.length;
-  const toggleAllVisibleBatch = () => {
-    setBatchSelectedKeys(new Set(allVisibleSelected ? [] : visibleItems.map(sidebarEntryKey)));
-  };
-  const localSelectedCount = selectedVisibleItems.filter((item) => item.kind === 'local').length;
 
   return (
     <div className="ah-sb-panel">
@@ -617,13 +592,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
           <button
             type="button"
             className={`ah-sb-batch-toggle${batchMode ? ' active' : ''}`}
-            disabled={displayedPool.length === 0 && !batchMode}
+            disabled={batchDeleting || (displayedPool.length === 0 && !batchMode)}
             title={isEn ? 'Batch archive, restore, or delete local sessions' : '批量归档、恢复或删除本地会话'}
-            onClick={() => {
-              triggerTactileFeedback('tick');
-              setBatchMode((prev) => !prev);
-              setBatchSelectedKeys(new Set());
-            }}
+            onClick={toggleBatchMode}
           >
             <IconCheckSquare size={12} />
             <span>{batchMode ? (isEn ? 'Done' : '完成') : (isEn ? 'Batch' : '批量')}</span>
@@ -635,10 +606,12 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             isEn={isEn}
             showArchived={showArchived}
             visibleCount={visibleItems.length}
-            selectedCount={selectedVisibleItems.length}
-            localSelectedCount={localSelectedCount}
-            remoteSelectedCount={selectedVisibleItems.length - localSelectedCount}
-            allVisibleSelected={allVisibleSelected}
+            selectedCount={batchSelection.selectedCount}
+            localSelectedCount={batchSelection.localSelectedCount}
+            remoteSelectedCount={batchSelection.remoteSelectedCount}
+            allVisibleSelected={batchSelection.allVisibleSelected}
+            selectedItems={batchSelection.selectedItems}
+            deleting={batchDeleting}
             onToggleSelectAll={toggleAllVisibleBatch}
             onApplyArchive={() => { void handleApplyBatchArchive(); }}
             onConfirmDelete={handleApplyBatchDelete}
@@ -780,17 +753,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
           </div>
         )}
-        {bannerError ? (
-          <div className="sidebar-ws-error ah-sb-error-card" role="alert">
-            <span className="ah-sb-error-summary">{bannerError.summary}</span>
-            {bannerError.detail && bannerError.detail !== bannerError.summary ? (
-              <details className="ah-sb-error-details">
-                <summary>{isEn ? 'Details' : '详情'}</summary>
-                <p className="ah-sb-error-detail-text">{bannerError.detail}</p>
-              </details>
-            ) : null}
-          </div>
-        ) : null}
+        <SidebarStatusBanner error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} />
       </nav>
     </div>
   );

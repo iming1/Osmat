@@ -2,6 +2,7 @@ import type {
   AutoApproveSettings,
   DeclarativeMemoryStorePort,
   ExtendedHostToolHandlers,
+  FileCheckpointRecord,
   HarnessDecision,
   LiveAgentLoopOptions,
   PermissionPolicy,
@@ -635,4 +636,20 @@ export function buildToolEndSseEvent(params: {
     outputPreview: content.slice(0, 600),
     durationMs: Math.max(0, Date.now() - startedMs),
   };
+}
+
+export function recordOutcomeCheckpoints(params: {
+  sessionId: string;
+  outcome: Pick<Awaited<ReturnType<typeof dispatchWorkspaceOrCodemodeTool>>, 'checkpoint' | 'checkpoints'>;
+  checkpoints: FileCheckpointRecord[];
+  onLoopEvent?: LiveAgentLoopOptions['onLoopEvent'];
+}): void {
+  const { sessionId, outcome, checkpoints, onLoopEvent } = params;
+  const list: FileCheckpointRecord[] = [];
+  if (outcome.checkpoint) list.push(outcome.checkpoint);
+  if (outcome.checkpoints?.length) list.push(...outcome.checkpoints);
+  for (const cp of list) {
+    checkpoints.push(cp);
+    onLoopEvent?.({ type: 'checkpoint_created', sessionId, checkpoint: { ...cp, beforeContent: '', afterContent: '' } });
+  }
 }

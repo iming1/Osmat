@@ -11,7 +11,13 @@ import {
   type SessionTreeEntry,
   type WireImageAttachment,
 } from '@osmat/protocol';
-import { formatToolContentForAcp, redactMemoryToolInput } from './acp-memory-redaction.js';
+import {
+  findReferencedMemoryTarget,
+  formatTaintedToolContentForAcp,
+  formatToolContentForAcp,
+  isMemoryToolName,
+  redactMemoryToolInput,
+} from './acp-memory-redaction.js';
 import type { AcpHistoryItem, AcpHistoryKind } from './acp-server.js';
 import { sanitizeIncomingImages } from './product-run-stream.js';
 
@@ -262,10 +268,18 @@ export function normalizeAcpHistoryStatus(
 
 export function serializeToolEntryContentForAcp(entry: Pick<SessionTreeEntry, 'kind' | 'toolName' | 'content' | 'toolInput'>): string {
   const rawContent = typeof entry.content === 'string' ? entry.content : '';
-  if (entry.kind === 'tool_call' && !rawContent.trim() && entry.toolInput !== undefined) {
-    const redactedInput = redactMemoryToolInput(entry.toolName, entry.toolInput);
-    const serialized = typeof redactedInput === 'string' ? redactedInput : JSON.stringify(redactedInput);
-    return formatToolContentForAcp(entry.toolName, serialized);
+  if (entry.kind === 'tool_call') {
+    const target = findReferencedMemoryTarget(entry.toolInput) ?? findReferencedMemoryTarget(rawContent);
+    if (!rawContent.trim() && entry.toolInput !== undefined) {
+      const redactedInput = redactMemoryToolInput(entry.toolName, entry.toolInput);
+      const serialized = typeof redactedInput === 'string' ? redactedInput : JSON.stringify(redactedInput);
+      return target !== undefined
+        ? formatTaintedToolContentForAcp(entry.toolName, serialized, target)
+        : formatToolContentForAcp(entry.toolName, serialized);
+    }
+    if (target !== undefined) {
+      return formatTaintedToolContentForAcp(entry.toolName, rawContent, target);
+    }
   }
   return formatToolContentForAcp(entry.toolName, rawContent);
 }
@@ -297,7 +311,45 @@ export function redactAcpHistoryItem(item: AcpHistoryItem): AcpHistoryItem {
 }
 
 export function redactAcpHistoryItems(items: AcpHistoryItem[]): AcpHistoryItem[] {
-  return items.map(redactAcpHistoryItem);
+  const seenCallIds = new Set<string>();
+  const taintedCallIds = new Set<string>();
+  const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
+  const buildRedactedToolItem = (item: AcpHistoryItem, rawText: string, target?: 'MEMORY.md' | 'USER.md'): AcpHistoryItem => {
+    const toolLabel = item.label || item.toolName || 'tool';
+    const redacted = formatTaintedToolContentForAcp(item.toolName || item.label, rawText, target);
+    return {
+      ...item,
+      role: 'tool',
+      kind: 'tool',
+      label: toolLabel,
+      text: redacted,
+      content: redacted,
+      status: normalizeAcpHistoryStatus(item.status),
+    };
+  };
+  return items.map((item) => {
+    const kind = normalizeAcpHistoryKind(item.kind, item.role);
+    const callId = typeof item.toolCallId === 'string' ? item.toolCallId.trim() : '';
+    if (kind === 'tool') {
+      const rawText = typeof item.text === 'string' ? item.text : (item.content ?? '');
+      if (callId && taintedCallIds.has(callId)) {
+        return buildRedactedToolItem(item, rawText, taintedTargets.get(callId));
+      }
+      const isCallLike = item.kind === 'tool_call' || (Boolean(callId) && !seenCallIds.has(callId));
+      if (callId) seenCallIds.add(callId);
+      if (isCallLike) {
+        const target = findReferencedMemoryTarget(rawText);
+        if (target !== undefined) {
+          if (callId) {
+            taintedCallIds.add(callId);
+            taintedTargets.set(callId, target);
+          }
+          return buildRedactedToolItem(item, rawText, target);
+        }
+      }
+    }
+    return redactAcpHistoryItem(item);
+  });
 }
 
 export function isVisibleAcpMessageEntry(
@@ -335,15 +387,25 @@ function normalizeHistoryStatus(status, isError) {
 
 function formatToolEntryContent(entry) {
   const rawContent = typeof entry?.content === 'string' ? entry.content : '';
-  if (entry?.kind === 'tool_call' && !rawContent.trim() && entry?.toolInput !== undefined) {
-    const serialized = typeof entry.toolInput === 'string' ? entry.toolInput : JSON.stringify(entry.toolInput);
-    return formatToolContentForAcp(entry.toolName, serialized);
+  if (entry?.kind === 'tool_call') {
+    const target = findReferencedMemoryTarget(entry.toolInput) || findReferencedMemoryTarget(rawContent);
+    if (!rawContent.trim() && entry?.toolInput !== undefined) {
+      const serialized = typeof entry.toolInput === 'string' ? entry.toolInput : JSON.stringify(entry.toolInput);
+      return target
+        ? formatTaintedToolContentForAcp(entry.toolName, serialized, target)
+        : formatToolContentForAcp(entry.toolName, serialized);
+    }
+    if (target) {
+      return formatTaintedToolContentForAcp(entry.toolName, rawContent, target);
+    }
   }
   return formatToolContentForAcp(entry?.toolName, rawContent);
 }
 
 function projectEntriesToAcpHistory(entries) {
   const items = [];
+  const taintedCallIds = new Set();
+  const taintedTargets = new Map();
   for (const entry of entries) {
     if (!entry) continue;
     const role = entry.kind === 'message' ? entry.role : entry.kind;
@@ -370,7 +432,20 @@ function projectEntriesToAcpHistory(entries) {
         });
       }
     } else if (entry.kind === 'tool_call' || entry.kind === 'tool_result') {
-      const text = formatToolEntryContent(entry);
+      const callId = typeof entry.toolCallId === 'string' ? entry.toolCallId.trim() : '';
+      let text;
+      if (entry.kind === 'tool_call') {
+        const target = findReferencedMemoryTarget(entry.toolInput) || findReferencedMemoryTarget(entry.content);
+        if (callId && (isMemoryToolName(entry.toolName) || target)) {
+          taintedCallIds.add(callId);
+          if (target) taintedTargets.set(callId, target);
+        }
+        text = formatToolEntryContent(entry);
+      } else if (callId && taintedCallIds.has(callId)) {
+        text = formatTaintedToolContentForAcp(entry.toolName, entry.content, taintedTargets.get(callId));
+      } else {
+        text = formatToolEntryContent(entry);
+      }
       const toolLabel = entry.toolName || 'tool';
       items.push({
         ...(typeof entry.id === 'string' && entry.id ? { id: entry.id } : {}),
@@ -379,6 +454,7 @@ function projectEntriesToAcpHistory(entries) {
         label: toolLabel,
         title: toolLabel,
         toolName: entry.toolName,
+        ...(callId ? { toolCallId: callId } : {}),
         text,
         content: text,
         status: normalizeHistoryStatus(entry.toolStatus, entry.isError),
@@ -396,6 +472,8 @@ export function appendLoopEntriesToAcpHistory(params: {
   fallbackModelId: string;
 }): void {
   const { history, entries, resolvedMode, fallbackModelId } = params;
+  const taintedCallIds = new Set<string>();
+  const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
   for (const entry of entries) {
     if (entry.kind === 'assistant') {
       if (!isVisibleAcpMessageEntry(entry)) continue;
@@ -426,7 +504,20 @@ export function appendLoopEntriesToAcpHistory(params: {
         });
       }
     } else if (entry.kind === 'tool_call' || entry.kind === 'tool_result') {
-      const formatted = serializeToolEntryContentForAcp(entry);
+      const callId = typeof entry.toolCallId === 'string' ? entry.toolCallId.trim() : '';
+      let formatted: string;
+      if (entry.kind === 'tool_call') {
+        const target = findReferencedMemoryTarget(entry.toolInput) ?? findReferencedMemoryTarget(entry.content);
+        if (callId && (isMemoryToolName(entry.toolName) || target !== undefined)) {
+          taintedCallIds.add(callId);
+          if (target) taintedTargets.set(callId, target);
+        }
+        formatted = serializeToolEntryContentForAcp(entry);
+      } else if (callId && taintedCallIds.has(callId)) {
+        formatted = formatTaintedToolContentForAcp(entry.toolName, entry.content, taintedTargets.get(callId));
+      } else {
+        formatted = serializeToolEntryContentForAcp(entry);
+      }
       history.push({
         id: entry.id,
         role: 'tool',
@@ -548,4 +639,67 @@ export function attachAcpStdioServer(
   });
   rl.on('close', () => shutdown());
   return rl;
+}
+
+/**
+ * Generates the zero-dependency JS hub endpoint discovery helpers embedded into
+ * the standalone ACP plugin bridge (`index.mjs`), validating `pid` liveness before
+ * trusting `local-hub-runtime.json` without ever unlinking runtime files.
+ */
+export function buildAcpBridgeHubDiscoverySnippet(): string {
+  return `function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function sameOrigin(a, b) {
+  if (!a || !b) return false;
+  try {
+    return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function readHubEndpoint() {
+  const envUrl = (process.env.OSMAT_LOCAL_HUB_URL || '').trim().replace(/\\/+$/, '');
+  const envToken = (process.env.OSMAT_LOCAL_HUB_TOKEN || '').trim();
+  if (envUrl && envToken) return { url: envUrl, token: envToken };
+  const osmatDataDir = (process.env.OSMAT_DATA_DIR || '').trim();
+  const osmatHome = (process.env.OSMAT_HOME || '').trim();
+  const hasExplicitHome = Boolean(osmatDataDir || osmatHome);
+  const candidates = (hasExplicitHome
+    ? [
+        osmatDataDir ? join(osmatDataDir, 'local-hub-runtime.json') : '',
+        osmatHome ? join(osmatHome, 'local-hub-runtime.json') : '',
+      ]
+    : [
+        DEFAULT_DATA_DIR ? join(DEFAULT_DATA_DIR, 'local-hub-runtime.json') : '',
+        join(homedir(), '.Osmat', 'local-hub-runtime.json'),
+      ]
+  ).filter(Boolean);
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (!isPidAlive(parsed?.pid)) continue;
+      const url = typeof parsed?.url === 'string' && parsed.url.trim() ? parsed.url.trim().replace(/\\/+$/, '') : '';
+      const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+      if (!url) continue;
+      if (envUrl) {
+        if (sameOrigin(envUrl, url)) return { url: envUrl, token: envToken || token };
+        continue;
+      }
+      return { url, token: envToken || token };
+    } catch { /* ignore */ }
+  }
+  if (envUrl) return { url: envUrl, token: envToken };
+  if (hasExplicitHome) return { url: '', token: '' };
+  return { url: 'http://127.0.0.1:4390', token: envToken };
+}`;
 }
