@@ -41,13 +41,22 @@ const NOOP = () => {};
 const NOOP_ASYNC = async () => {};
 const FALSE_ASYNC = async () => false;
 
+const BLOCKED_MODE_ERROR = 'Plugin unavailable in current connection mode';
+const LOADING_RUNTIME_ERROR = 'Plugin runtime loading';
+
+function isBlockedPluginMode(connectionMode: string): boolean {
+  return connectionMode === 'platform-gateway' || connectionMode === 'browser-local';
+}
+
 export function createDormantDovetPluginStore(
   connectionMode: string,
   onActivateRuntime: () => void,
 ): DovetPluginStore {
+  const blocked = isBlockedPluginMode(connectionMode);
+  const unavailableError = blocked ? BLOCKED_MODE_ERROR : LOADING_RUNTIME_ERROR;
   return {
     config: DORMANT_DOVET_CONFIG,
-    configLoaded: connectionMode === 'platform-gateway' || connectionMode === 'browser-local',
+    configLoaded: connectionMode === 'platform-gateway',
     channels: [],
     activeRoom: 'osmat',
     serviceRevision: 0,
@@ -66,15 +75,20 @@ export function createDormantDovetPluginStore(
     uploadingFiles: false,
     savingConfig: false,
     selectRoom: NOOP,
-    reloadConfig: async () => { onActivateRuntime(); },
-    saveConfig: async () => { onActivateRuntime(); return false; },
+    reloadConfig: async () => {
+      if (!blocked) onActivateRuntime();
+    },
+    saveConfig: async () => {
+      if (!blocked) onActivateRuntime();
+      return false;
+    },
     probeConnection: async () => ({
       ok: false,
       status: 503,
       latencyMs: 0,
       serverUrl: '',
       rooms: [],
-      error: 'Plugin runtime loading',
+      error: unavailableError,
     }),
     refreshRoom: NOOP_ASYNC,
     refreshChannels: NOOP_ASYNC,
@@ -102,9 +116,11 @@ export function createDormantMagpiePluginStore(
   connectionMode: string,
   onActivateRuntime: () => void,
 ): MagpiePluginStore {
+  const blocked = isBlockedPluginMode(connectionMode);
+  const unavailableError = blocked ? BLOCKED_MODE_ERROR : LOADING_RUNTIME_ERROR;
   return {
     config: DORMANT_MAGPIE_CONFIG,
-    configLoaded: connectionMode === 'platform-gateway' || connectionMode === 'browser-local',
+    configLoaded: connectionMode === 'platform-gateway',
     statusline: null,
     dashboard: null,
     statuslineError: null,
@@ -117,13 +133,18 @@ export function createDormantMagpiePluginStore(
     loadingDashboard: false,
     refreshingQuotas: false,
     savingConfig: false,
-    reloadConfig: async () => { onActivateRuntime(); },
-    saveConfig: async () => { onActivateRuntime(); return false; },
+    reloadConfig: async () => {
+      if (!blocked) onActivateRuntime();
+    },
+    saveConfig: async () => {
+      if (!blocked) onActivateRuntime();
+      return false;
+    },
     probeConnection: async () => ({
       ok: false,
       status: 503,
       latencyMs: 0,
-      error: 'Plugin runtime loading',
+      error: unavailableError,
     }),
     refreshDashboard: NOOP_ASYNC,
     refreshQuotas: NOOP_ASYNC,
@@ -134,7 +155,7 @@ export function createDormantMagpiePluginStore(
       server,
       tool,
       contentText: '',
-      error: 'Plugin runtime loading',
+      error: unavailableError,
     }),
     fetchSessionRoute: async () => null,
   };
