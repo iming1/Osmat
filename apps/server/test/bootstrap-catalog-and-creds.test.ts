@@ -127,6 +127,7 @@ describe('Bootstrap CF Access headers, SWR catalog preservation & URL credential
     });
 
     try {
+      srv.magpieLifecycle?.install();
       const { url } = await srv.start(0, '127.0.0.1');
 
       // Configure enabled Magpie plugin with CF Access credentials on https://cf-gw.example.com

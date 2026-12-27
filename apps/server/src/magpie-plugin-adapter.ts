@@ -31,6 +31,8 @@ export interface MagpiePluginRouteOptions {
 
 export interface MagpiePluginAdapter {
   readonly adapterId: string;
+  isInstalled?(): boolean;
+  isEnabled?(): boolean;
   getPublicConfig(): PublicMagpiePluginConfig;
   updateConfig(patch: MagpiePluginConfigPatch): PublicMagpiePluginConfig;
   resolveEffectiveConnection(override?: { reusePrimaryEndpoint?: boolean }): MagpieEffectiveConnection;

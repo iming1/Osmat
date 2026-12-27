@@ -136,9 +136,10 @@ export function isMaskedApiKeyPlaceholder(rawKey: string | undefined, savedMaske
   return /^.{0,8}(?:\u2022{4,}|\*{4,}).{0,8}$/.test(trimmed);
 }
 
-function resolveConfiguredUpstreamUrl(configuredMagpieUrl?: string): string {
+function resolveConfiguredUpstreamUrl(configuredMagpieUrl?: string, allowEnvFallback = true): string {
+  const explicit = configuredMagpieUrl?.trim() || '';
+  if (explicit || !allowEnvFallback) return explicit;
   return (
-    configuredMagpieUrl?.trim() ||
     process.env.OSMAT_MAGPIE_URL?.trim() ||
     process.env.MAGPIE_BASE_URL?.trim() ||
     process.env.MAGPIE_URL?.trim() ||
@@ -146,8 +147,8 @@ function resolveConfiguredUpstreamUrl(configuredMagpieUrl?: string): string {
   ).trim();
 }
 
-export function resolveEffectiveUpstreamBase(configuredMagpieUrl?: string): string {
-  return resolveConfiguredUpstreamUrl(configuredMagpieUrl)
+export function resolveEffectiveUpstreamBase(configuredMagpieUrl?: string, allowEnvFallback = true): string {
+  return resolveConfiguredUpstreamUrl(configuredMagpieUrl, allowEnvFallback)
     .replace(/\/+$/, '')
     .replace(/\/v1beta\/models$/i, '/v1beta')
     .replace(/\/v1(?:\/(?:models|chat\/completions|responses|messages))?$/i, '')
@@ -248,9 +249,11 @@ export async function discoverMagpieModelsReadOnly(
     timeoutMs?: number;
     extraHeaders?: Record<string, string>;
     omitDefaultPlaceholderKey?: boolean;
+    allowEnvFallback?: boolean;
   },
 ): Promise<MagpieDiscoveryOutcome> {
-  const magpieBase = resolveEffectiveUpstreamBase(configuredMagpieUrl);
+  const allowEnvFallback = cacheOptions?.allowEnvFallback !== false;
+  const magpieBase = resolveEffectiveUpstreamBase(configuredMagpieUrl, allowEnvFallback);
   if (!magpieBase) {
     return {
       connected: false,
@@ -276,7 +279,7 @@ export async function discoverMagpieModelsReadOnly(
       models: [],
     };
   }
-  const endpoint = resolveModelListUrl(resolveConfiguredUpstreamUrl(configuredMagpieUrl));
+  const endpoint = resolveModelListUrl(resolveConfiguredUpstreamUrl(configuredMagpieUrl, allowEnvFallback));
   const safeEndpoint = formatSafeDiscoveryEndpoint(endpoint);
   const diyProfile = store.getDiyProfile();
   const isGeminiNative = isGeminiEndpointBase(magpieBase);

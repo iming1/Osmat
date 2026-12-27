@@ -75,6 +75,7 @@ describe('GET /v1/product/bootstrap ETag invalidation', () => {
       fetchImpl,
     });
     activeServers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     const res1 = await fetch(`${url}/v1/product/bootstrap`);

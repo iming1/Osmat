@@ -59,6 +59,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
     }) as typeof fetch;
 
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true, fetchImpl: mockFetch });
+    srv.magpieLifecycle?.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -181,6 +182,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       },
     });
     servers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     // Enable Magpie plugin + pinnedAccount + web-search MCP server
@@ -230,6 +232,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       }) as typeof fetch,
     });
     servers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     // 1) discoverMagpieModelsReadOnly blocks cleartext public http:// and 302 redirects
@@ -315,6 +318,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
 
     const origFetch = globalThis.fetch;
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true });
+    srv.magpieLifecycle?.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -460,6 +464,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
     }) as typeof fetch;
 
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true, fetchImpl: mockFetch });
+    srv.magpieLifecycle?.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -618,6 +623,8 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
 
     const srv1 = createOsmatServer({ port: 0, dataDir: dataDir1, workspaceDir: wsDir1, skipAdbProbe: true, fetchImpl: makeMockFetch(() => label1, true) });
     const srv2 = createOsmatServer({ port: 0, dataDir: dataDir2, workspaceDir: wsDir2, skipAdbProbe: true, fetchImpl: makeMockFetch(() => 'server-2-only', false) });
+    srv1.magpieLifecycle?.install();
+    srv2.magpieLifecycle?.install();
     servers.push(srv1, srv2);
     const { url: url1 } = await srv1.start(0, '127.0.0.1');
     const { url: url2 } = await srv2.start(0, '127.0.0.1');
@@ -687,6 +694,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
     const dataDir = makeDir('osmat-mp-val-data-');
     const wsDir = makeDir('osmat-mp-val-ws-');
     const srv = createOsmatServer({ port: 0, dataDir, workspaceDir: wsDir, skipAdbProbe: true });
+    srv.magpieLifecycle?.install();
     servers.push(srv);
     const { url } = await srv.start(0, '127.0.0.1');
 
@@ -751,6 +759,7 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       'utf8',
     );
     const legacySrv = createOsmatServer({ port: 0, dataDir: legacyDir, workspaceDir: wsDir, skipAdbProbe: true });
+    legacySrv.magpieLifecycle?.migrateLegacyConfig();
     servers.push(legacySrv);
     const { url: legacyUrl } = await legacySrv.start(0, '127.0.0.1');
     const legacyCfgRes = await fetch(`${legacyUrl}/v1/plugins/magpie/config`);

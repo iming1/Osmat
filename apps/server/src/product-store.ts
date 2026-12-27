@@ -92,7 +92,7 @@ export class ProductStore {
     const rawWs = options.workspaceRoot?.trim();
     this.dreams = new WorkspaceDreams(this, rawWs || '.osmat-workspace');
     this.workspaceLabel = rawWs ? basename(resolve(rawWs)) || rawWs : '.osmat-workspace';
-    const { defaultSettings, defaultUpstreamBaseUrl, defaultAgentHubBaseUrl } = buildDefaultProductSettings(options.magpieUrl);
+    const { defaultSettings, defaultUpstreamBaseUrl, defaultAgentHubBaseUrl } = buildDefaultProductSettings(options.magpieUrl, options.seedMagpieUrlDefault);
     this.defaultUpstreamBaseUrl = defaultUpstreamBaseUrl;
     this.defaultAgentHubBaseUrl = defaultAgentHubBaseUrl;
 

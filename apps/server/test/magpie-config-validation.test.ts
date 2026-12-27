@@ -51,6 +51,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       fetchImpl: mockFetch,
     });
     servers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     // Disabled / unconfigured Magpie must make 0 upstream requests
@@ -117,6 +118,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       fetchImpl: mockFetch,
     });
     servers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     // Set primary gateway to local http://127.0.0.1:3425
@@ -229,6 +231,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       fetchImpl: mockFetch,
     });
     servers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     // 1. Seed valid standalone config, then simulate a primary URL with embedded userinfo (e.g. env/legacy)
@@ -370,6 +373,7 @@ describe('@osmat/server Magpie config validation and credential safety', () => {
       fetchImpl: mockFetch,
     });
     servers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     // Primary gateway configured on same HTTPS origin with valid primary key

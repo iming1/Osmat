@@ -116,6 +116,16 @@ export async function handleMagpiePluginRoute(
 ): Promise<boolean> {
   const { pathname, searchParams } = reqUrl;
   if (!pathname.startsWith('/v1/plugins/magpie')) return false;
+  if (!ctx.magpiePluginStore) {
+    sendJson(res, 404, {
+      ok: false,
+      code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+      error: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+      installed: false,
+      message: 'Magpie plugin is not installed.',
+    });
+    return true;
+  }
   const method = (req.method ?? 'GET').toUpperCase();
 
   // 1. Plugin Config Read / Patch
@@ -148,6 +158,19 @@ export async function handleMagpiePluginRoute(
     } catch (err) {
       sendMagpieError(res, err);
     }
+    return true;
+  }
+
+  // Enforce `rawCfg.enabled` on probe and all proxy routes (disabled plugins do not run implicit probes)
+  const rawCfg = ctx.magpiePluginStore.getRawConfig();
+  if (!rawCfg.enabled) {
+    sendJson(res, 403, {
+      ok: false,
+      code: 'MAGPIE_PLUGIN_DISABLED',
+      error: 'MAGPIE_PLUGIN_DISABLED',
+      enabled: false,
+      message: 'Magpie 云网关插件尚未启用，请先在「设置 -> Magpie 网关」开启。',
+    });
     return true;
   }
 
@@ -227,19 +250,6 @@ export async function handleMagpiePluginRoute(
     } catch (err) {
       sendMagpieError(res, err);
     }
-    return true;
-  }
-
-  // Enforce `rawCfg.enabled` on all proxy routes (except `/config` and `/probe` above)
-  const rawCfg = ctx.magpiePluginStore.getRawConfig();
-  if (!rawCfg.enabled) {
-    sendJson(res, 403, {
-      ok: false,
-      code: 'MAGPIE_PLUGIN_DISABLED',
-      error: 'MAGPIE_PLUGIN_DISABLED',
-      enabled: false,
-      message: 'Magpie 云网关插件尚未启用，请先在「设置 -> Magpie 网关」开启。',
-    });
     return true;
   }
 

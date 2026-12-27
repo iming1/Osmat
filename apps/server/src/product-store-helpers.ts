@@ -87,6 +87,7 @@ export interface ProductStoreOptions {
   dataDir?: string;
   workspaceRoot?: string;
   magpieUrl?: string;
+  seedMagpieUrlDefault?: boolean;
 }
 
 export type CreateSessionInput = Partial<Pick<

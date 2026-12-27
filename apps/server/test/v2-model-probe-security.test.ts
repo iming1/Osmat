@@ -306,6 +306,7 @@ describe('@osmat/server /v1/models/probe security & discovery cache epoch guard'
       }) as typeof fetch,
     });
     activeServers.push(srv);
+    srv.magpieLifecycle?.install();
     const { url } = await srv.start(0, '127.0.0.1');
 
     const cfgRes = await fetch(`${url}/v1/plugins/magpie/config`, {

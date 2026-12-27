@@ -144,7 +144,8 @@ export async function handleOsmatProductRoute(
 
   if (method === 'GET' && pathname === '/v1/product/bootstrap') {
     const settings = productStore.getSettings();
-    const effectiveMagpieUrl = settings.upstreamBaseUrl || options.magpieUrl;
+    const magpieInstalled = options.magpiePlugin?.isInstalled ? options.magpiePlugin.isInstalled() : true;
+    const effectiveMagpieUrl = settings.upstreamBaseUrl.trim() || (magpieInstalled ? (options.magpieUrl?.trim() ?? '') : '');
     const effectiveApiKey =
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(effectiveMagpieUrl, settings.upstreamBaseUrl)
         ? settings.upstreamApiKey
@@ -158,14 +159,15 @@ export async function handleOsmatProductRoute(
         useCache: !forceRefresh,
         allowStale: !forceRefresh,
         timeoutMs: fastMode ? 800 : 3_500,
-        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl)),
+        allowEnvFallback: magpieInstalled,
+        extraHeaders: options.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveMagpieUrl, magpieInstalled)),
       }),
       probeHostCapabilities(fastMode ? { ...options, skipAdbProbe: true } : options),
       options.workspaceBrowser ? options.workspaceBrowser.listWorkspaces(forceRefresh) : Promise.resolve([]),
       productStore.syncDiskSkillsIfStaleAsync(forceRefresh),
     ]);
     const optionalPlugins = {
-      magpie: Boolean(options.magpiePlugin?.getPublicConfig().enabled),
+      magpie: Boolean(options.magpiePlugin?.isEnabled ? options.magpiePlugin.isEnabled() : options.magpiePlugin?.getPublicConfig().enabled),
       dovet: Boolean(options.dovetPluginStore?.getRawConfig().enabled),
     };
     const bootstrapHostCapabilities = {

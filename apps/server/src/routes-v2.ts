@@ -111,11 +111,13 @@ export async function handleOsmatV2Route(
 
   if (req.method === 'GET' && pathname === '/v1/magpie/discover') {
     const saved = options?.productStore?.getSettings();
-    const effectiveUrl = saved?.upstreamBaseUrl || options?.magpieUrl;
+    const magpieInstalled = options?.magpiePlugin?.isInstalled ? options.magpiePlugin.isInstalled() : true;
+    const effectiveUrl = saved?.upstreamBaseUrl?.trim() || (magpieInstalled ? (options?.magpieUrl?.trim() ?? '') : '');
     const allowCache = reqUrl.searchParams.get('cached') === '1';
-    const extraHeaders = options?.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveUrl));
+    const extraHeaders = options?.magpiePlugin?.modelHeaders(resolveEffectiveUpstreamBase(effectiveUrl, magpieInstalled));
     const discovery = await discoverMagpieModelsReadOnly(store, effectiveUrl, saved?.upstreamApiKey, options?.fetchImpl, {
       useCache: allowCache,
+      allowEnvFallback: magpieInstalled,
       extraHeaders,
     });
     sendJson(res, 200, { ok: true, ...discovery, discovery });

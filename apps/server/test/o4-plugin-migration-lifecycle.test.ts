@@ -216,6 +216,7 @@ describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings
     });
 
     await seedNonMagpieSettings(url1);
+    srv1.magpieLifecycle?.install();
 
     // Phase 1: No-plugin cold startup
     const coldCfgRes = await fetch(`${url1}/v1/plugins/magpie/config`);
@@ -447,6 +448,7 @@ describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings
     });
 
     await seedNonMagpieSettings(url1);
+    srv1.magpieLifecycle?.install();
 
     const enableRes = await fetch(`${url1}/v1/plugins/magpie/config`, {
       method: 'PATCH',
