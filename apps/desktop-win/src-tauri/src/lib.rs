@@ -7,6 +7,7 @@ mod file_links;
 mod host_commands;
 pub mod host_runtime;
 pub mod hub_auth;
+mod node_probe;
 pub mod power_wake;
 pub mod runner_runtime;
 pub mod single_instance;
@@ -26,10 +27,10 @@ use osmat_win_driver::init_per_monitor_dpi_v2;
 use runner_runtime::{ensure_osmat_runner_online_if_enabled, stop_managed_runner};
 use single_instance::{
     bind_single_instance_or_handoff, load_or_create_instance_token,
-    notify_single_instance_handoff_failed, register_active_single_instance_server,
-    send_single_instance_command_with_ack_retry, should_notify_handoff_failure,
-    shutdown_active_single_instance_server, SingleInstanceBindOutcome, SingleInstanceServer,
-    SINGLE_INSTANCE_PORT,
+    mark_active_single_instance_server_shutting_down, notify_single_instance_handoff_failed,
+    register_active_single_instance_server, send_single_instance_command_with_ack_retry,
+    should_notify_handoff_failure, shutdown_active_single_instance_server,
+    SingleInstanceBindOutcome, SingleInstanceServer, SINGLE_INSTANCE_PORT,
 };
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -69,7 +70,7 @@ pub(crate) fn mark_quit_requested() {
 
 pub(crate) fn request_app_quit(app: &AppHandle) {
     mark_quit_requested();
-    shutdown_active_single_instance_server();
+    mark_active_single_instance_server_shutting_down();
     if QUIT_CLEANUP_STARTED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -78,6 +79,7 @@ pub(crate) fn request_app_quit(app: &AppHandle) {
     }
     let handle = app.clone();
     thread::spawn(move || {
+        shutdown_active_single_instance_server();
         toast_activation::shutdown_toast_activator();
         let _ = release_main_webview(&handle);
         power_wake::unregister_system_power_listener();

@@ -4,7 +4,8 @@
  * Author: Tanner
  */
 import { parseRetryAfterMs } from '@osmat/plugins';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { resolveHubApiUrl } from '../state/productApiClient';
+import { fetchWithLoopbackTokenRetry } from '../state/productSseReplayRecovery';
 import { formatRemoteErrorCode } from './agenthubRemoteFold';
 import { dispatchPlatformAuthExpired, isPlatformGatewayBuild } from './platformGateway';
 
@@ -84,7 +85,7 @@ export async function fetchRemoteJson<T>(
 
   let res: Response;
   try {
-    res = await fetch(url, withAndroidLoopbackAuth(url, reqInit));
+    res = await fetchWithLoopbackTokenRetry(url, reqInit);
   } catch (err) {
     const classified = classifyAbortOrTimeout<T>(err, init, callerSignal, internalTimeout);
     if (classified) return classified;

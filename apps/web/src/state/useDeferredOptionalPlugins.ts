@@ -69,6 +69,12 @@ export function useDeferredOptionalPlugins({
     (runtimeRequested || stagePluginTrigger || settingsPluginTrigger || hostPluginTrigger);
 
   useEffect(() => {
+    if (shouldMountPluginRuntimes) return;
+    setLiveMagpiePlugin(null);
+    setLiveDovetPlugin(null);
+  }, [shouldMountPluginRuntimes]);
+
+  useEffect(() => {
     if (!canLoadOptionalPlugins || runtimeRequested) return;
     if (stagePluginTrigger || settingsPluginTrigger || hostPluginTrigger) {
       setRuntimeRequested(true);
@@ -109,8 +115,8 @@ export function useDeferredOptionalPlugins({
   }, [prefsRef]);
 
   return {
-    magpiePlugin: liveMagpiePlugin ?? dormantMagpiePlugin,
-    dovetPlugin: liveDovetPlugin ?? dormantDovetPlugin,
+    magpiePlugin: shouldMountPluginRuntimes ? (liveMagpiePlugin ?? dormantMagpiePlugin) : dormantMagpiePlugin,
+    dovetPlugin: shouldMountPluginRuntimes ? (liveDovetPlugin ?? dormantDovetPlugin) : dormantDovetPlugin,
     shouldMountPluginRuntimes,
     activateRuntime,
     setLiveMagpiePlugin,
