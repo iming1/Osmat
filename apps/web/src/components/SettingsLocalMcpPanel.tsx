@@ -22,9 +22,10 @@ import {
   type LocalMcpScope,
   type LocalMcpServerStatus,
 } from '../state/localMcpApi';
-import { editLocalMcpJson, type LocalMcpEdit } from '../state/localMcpEdit';
+import { editLocalMcpJson, type LocalMcpDraft, type LocalMcpEdit } from '../state/localMcpEdit';
 import type { OsmatProductStore } from '../types/product';
-import { IconAlertFence, IconArrowLeft, IconCheck, IconDownload, IconPlug, IconPlus, IconRefresh, IconTrash } from './Icons';
+import { IconAlertFence, IconArrowLeft, IconCheck, IconDownload, IconLayers, IconPlug, IconPlus, IconRefresh, IconTrash } from './Icons';
+import { LocalMcpCatalogDialog } from './LocalMcpCatalogDialog';
 import { LocalMcpAddDialog, LocalMcpImportDialog, LocalMcpRemoveDialog } from './LocalMcpDialogs';
 import { ModernSwitch, SegmentedControl, SettingsDivider, SettingsSection } from './Primitives';
 import '../styles/local-mcp.css';
@@ -71,8 +72,21 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
   const [serverSaveError, setServerSaveError] = useState<string>('');
 
   const [addingFor, setAddingFor] = useState<string | null>(null);
+  const [addPrefill, setAddPrefill] = useState<{ scope: LocalMcpScope; draft?: Partial<LocalMcpDraft> } | null>(null);
+  const [browsingCatalogFor, setBrowsingCatalogFor] = useState<string | null>(null);
   const [importingFor, setImportingFor] = useState<string | null>(null);
   const [removing, setRemoving] = useState<LocalMcpServerStatus | null>(null);
+
+  const existingNamesByScope = useMemo(() => {
+    const global = new Set<string>();
+    const workspace = new Set<string>();
+    for (const srv of servers) {
+      const name = srv.name.trim();
+      if (srv.scope === 'workspace') workspace.add(name);
+      else global.add(name);
+    }
+    return { global, workspace };
+  }, [servers]);
 
   const mountedRef = useRef(true);
   const scopeRef = useRef<LocalMcpScope>(scope);
@@ -250,7 +264,16 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
         setLoadedStatus({ workspace: targetWorkspace, servers: res.servers, configErrors: res.configErrors ?? [] });
         setStatusError('');
       }
-      store.pushToast(isEn ? 'Saved mcp.json and reloaded local MCP servers' : '已保存 mcp.json 并重载本地 MCP 服务');
+      const hasUnapprovedWorkspace = Boolean(
+        res.servers?.some((srv) => srv.scope === 'workspace' && srv.status === 'unapproved'),
+      );
+      store.pushToast(
+        hasUnapprovedWorkspace
+          ? (isEn
+              ? 'Saved mcp.json. Click Approve before workspace MCP servers run.'
+              : '已保存 mcp.json，工作区 MCP 服务需点击"信任并启用"后才会运行')
+          : (isEn ? 'Saved mcp.json and reloaded local MCP servers' : '已保存 mcp.json 并重载本地 MCP 服务'),
+      );
       void store.refreshCompiledPrompt(true);
       return '';
     } finally {
@@ -340,10 +363,17 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
       }
       const appliedCount = (res.imported?.length ?? 0) + (res.overwritten?.length ?? 0);
       const skippedCount = res.skipped?.length ?? 0;
+      const hasUnapprovedWorkspace = Boolean(
+        res.servers?.some((srv) => srv.scope === 'workspace' && srv.status === 'unapproved'),
+      );
       store.pushToast(
-        isEn
-          ? `Imported ${appliedCount} MCP server${appliedCount === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}`
-          : `已导入 ${appliedCount} 项 MCP 服务${skippedCount > 0 ? `（跳过 ${skippedCount} 项）` : ''}`,
+        hasUnapprovedWorkspace
+          ? (isEn
+              ? `Saved mcp.json (${appliedCount} imported${skippedCount > 0 ? `, ${skippedCount} skipped` : ''}). Click Approve before workspace MCP servers run.`
+              : `已保存 mcp.json（导入 ${appliedCount} 项${skippedCount > 0 ? `，跳过 ${skippedCount} 项` : ''}），工作区 MCP 服务需点击"信任并启用"后才会运行`)
+          : (isEn
+              ? `Imported ${appliedCount} MCP server${appliedCount === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}`
+              : `已导入 ${appliedCount} 项 MCP 服务${skippedCount > 0 ? `（跳过 ${skippedCount} 项）` : ''}`),
       );
       if (appliedCount > 0) void store.refreshCompiledPrompt(true);
       return '';
@@ -379,11 +409,23 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
               <IconRefresh size={13} />
               <span>{loadingStatus ? (isEn ? 'Probing…' : '探测中…') : (isEn ? 'Refresh' : '刷新状态')}</span>
             </button>
+            <button type="button" className="btn btn-compact btn-subtle" disabled={editingBlocked} onClick={() => setBrowsingCatalogFor(activeWorkspace)}>
+              <IconLayers size={13} />
+              <span>{isEn ? 'Browse Catalog' : '浏览目录'}</span>
+            </button>
             <button type="button" className="btn btn-compact btn-subtle" disabled={editingBlocked} onClick={() => setImportingFor(activeWorkspace)}>
               <IconDownload size={13} />
               <span>{isEn ? 'Import' : '导入'}</span>
             </button>
-            <button type="button" className="btn btn-compact btn-subtle" disabled={editingBlocked} onClick={() => setAddingFor(activeWorkspace)}>
+            <button
+              type="button"
+              className="btn btn-compact btn-subtle"
+              disabled={editingBlocked}
+              onClick={() => {
+                setAddPrefill(null);
+                setAddingFor(activeWorkspace);
+              }}
+            >
               <IconPlus size={13} />
               <span>{isEn ? 'Add' : '添加'}</span>
             </button>
@@ -431,12 +473,21 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
             ) : servers.length === 0 ? statusError ? null : (
               <div className="settings-inline-pad">
                 <div className="local-mcp-empty">
-                  <IconPlug size={16} />
-                  <span>
+                  <IconPlug size={16} style={{ flexShrink: 0 }} />
+                  <span style={{ flex: 1 }}>
                     {isEn
-                      ? 'No local MCP servers configured yet. Use Import or Add above, or edit mcp.json below.'
-                      : '暂未配置本地 MCP 服务。点右上角"导入"或"添加"，或在下方直接编辑 mcp.json。'}
+                      ? 'No local MCP servers configured yet. Browse the catalog, import from another tool, or edit mcp.json below.'
+                      : '暂未配置本地 MCP 服务。可浏览精选目录、从其他工具导入，或在下方编辑 mcp.json。'}
                   </span>
+                  <button
+                    type="button"
+                    className="btn btn-compact btn-subtle"
+                    disabled={editingBlocked}
+                    onClick={() => setBrowsingCatalogFor(activeWorkspace)}
+                  >
+                    <IconLayers size={13} />
+                    <span>{isEn ? 'Browse Catalog' : '浏览目录'}</span>
+                  </button>
                 </div>
               </div>
             ) : (
@@ -649,10 +700,29 @@ export function SettingsLocalMcpPanel({ store, onBack }: SettingsLocalMcpPanelPr
               </div>
             </div>
           </SettingsSection>
+          {browsingCatalogFor === activeWorkspace ? (
+            <LocalMcpCatalogDialog
+              canUseWorkspace={Boolean(activeWorkspace)}
+              initialScope={scope}
+              existingNamesByScope={existingNamesByScope}
+              onClose={() => setBrowsingCatalogFor(null)}
+              onInstall={(targetScope, name, entry) => editServer(targetScope, { type: 'add', name, entry })}
+              onCustomize={(targetScope, draft) => {
+                setBrowsingCatalogFor(null);
+                setAddPrefill({ scope: targetScope, draft });
+                setAddingFor(activeWorkspace);
+              }}
+            />
+          ) : null}
           {addingFor === activeWorkspace ? (
             <LocalMcpAddDialog
               canUseWorkspace={Boolean(activeWorkspace)}
-              onClose={() => setAddingFor(null)}
+              initialScope={addPrefill?.scope ?? scope}
+              initialDraft={addPrefill?.draft}
+              onClose={() => {
+                setAddingFor(null);
+                setAddPrefill(null);
+              }}
               onAdd={(targetScope, name, entry) => editServer(targetScope, { type: 'add', name, entry })}
             />
           ) : null}
