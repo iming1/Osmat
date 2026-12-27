@@ -20,10 +20,18 @@ export interface DisablePlatformWebPushOptions {
 
 export const PLATFORM_PUSH_OWNER_STORAGE_KEY = 'osmat.v26.platform-push-owner';
 export const OSMAT_PUSH_SUBSCRIPTION_CHANGED_MESSAGE = 'osmat:push-subscription-changed';
+export const PLATFORM_PUSH_ROTATION_HANDOFF_CACHE = 'osmat-push-rotation-handoff-v1';
+export const PLATFORM_PUSH_ROTATION_HANDOFF_KEY = '/__osmat_push_rotation_handoff__';
 
 interface StoredPushOwnerRecord {
   userId: string;
   endpoint: string;
+}
+
+interface PendingPushRotationRecord {
+  oldEndpoint: string;
+  endpoint: string;
+  rotatedAt: number;
 }
 
 function getLocalStorageSafe(): Storage | null {
@@ -50,12 +58,15 @@ function readStoredPushOwner(): StoredPushOwnerRecord | null {
   }
 }
 
-function writeStoredPushOwner(userId: string, endpoint: string): void {
+function writeStoredPushOwner(userId: string, endpoint: string): boolean {
   const storage = getLocalStorageSafe();
-  if (!storage) return;
+  if (!storage) return false;
   try {
     storage.setItem(PLATFORM_PUSH_OWNER_STORAGE_KEY, JSON.stringify({ userId, endpoint }));
-  } catch { /* ignore storage restrictions */ }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function clearStoredPushOwner(): void {
@@ -64,6 +75,84 @@ function clearStoredPushOwner(): void {
   try {
     storage.removeItem(PLATFORM_PUSH_OWNER_STORAGE_KEY);
   } catch { /* ignore storage restrictions */ }
+}
+
+function getCacheStorageSafe(): CacheStorage | null {
+  try {
+    const storage =
+      typeof caches !== 'undefined'
+        ? caches
+        : typeof window !== 'undefined'
+          ? (window as Window & { caches?: CacheStorage }).caches
+          : undefined;
+    return storage && typeof storage.open === 'function' ? storage : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readPendingPushRotation(): Promise<PendingPushRotationRecord | null> {
+  const storage = getCacheStorageSafe();
+  if (!storage) return null;
+  try {
+    const cache = await storage.open(PLATFORM_PUSH_ROTATION_HANDOFF_CACHE);
+    const res = await cache.match(PLATFORM_PUSH_ROTATION_HANDOFF_KEY);
+    if (!res) return null;
+    const parsed = (await res.json()) as {
+      oldEndpoint?: unknown;
+      endpoint?: unknown;
+      rotatedAt?: unknown;
+    };
+    const endpoint = typeof parsed.endpoint === 'string' ? parsed.endpoint.trim() : '';
+    if (!endpoint) return null;
+    const oldEndpoint = typeof parsed.oldEndpoint === 'string' ? parsed.oldEndpoint.trim() : '';
+    const rotatedAt = typeof parsed.rotatedAt === 'number' && Number.isFinite(parsed.rotatedAt) ? parsed.rotatedAt : 0;
+    return { oldEndpoint, endpoint, rotatedAt };
+  } catch {
+    return null;
+  }
+}
+
+async function clearPendingPushRotation(): Promise<void> {
+  const storage = getCacheStorageSafe();
+  if (!storage) return;
+  try {
+    const cache = await storage.open(PLATFORM_PUSH_ROTATION_HANDOFF_CACHE);
+    await cache.delete(PLATFORM_PUSH_ROTATION_HANDOFF_KEY);
+  } catch {
+    /* ignore storage restrictions */
+  }
+}
+
+async function reconcilePendingPushRotation(
+  currentUserId: string,
+  activeEndpoint: string,
+  isDisposed?: () => boolean,
+): Promise<boolean> {
+  const pending = await readPendingPushRotation();
+  if (!pending || isDisposed?.()) return false;
+  const cleanActiveEndpoint = activeEndpoint.trim();
+  if (!cleanActiveEndpoint || pending.endpoint !== cleanActiveEndpoint) {
+    await clearPendingPushRotation();
+    return false;
+  }
+  const cleanUserId = currentUserId.trim();
+  const owner = readStoredPushOwner();
+  if (!cleanUserId || !owner || owner.userId !== cleanUserId) {
+    return false;
+  }
+  if (owner.endpoint === pending.endpoint) {
+    await clearPendingPushRotation();
+    return true;
+  }
+  if (pending.oldEndpoint && owner.endpoint !== pending.oldEndpoint) {
+    return false;
+  }
+  if (!writeStoredPushOwner(cleanUserId, pending.endpoint)) {
+    return false;
+  }
+  await clearPendingPushRotation();
+  return true;
 }
 
 function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
@@ -135,10 +224,14 @@ export async function inspectPlatformWebPush(currentUserId?: string): Promise<Pl
     const reg = await navigator.serviceWorker.getRegistration('/sw.js') ?? (await navigator.serviceWorker.getRegistration());
     if (!reg) return 'unsubscribed';
     const sub = await reg.pushManager.getSubscription();
-    if (!sub) return 'unsubscribed';
+    if (!sub) {
+      await clearPendingPushRotation();
+      return 'unsubscribed';
+    }
     if (!subscriptionMatchesVapidKey(sub, key)) return 'unsubscribed';
     const cleanUserId = currentUserId?.trim() ?? '';
     if (cleanUserId) {
+      await reconcilePendingPushRotation(cleanUserId, sub.endpoint);
       const owner = readStoredPushOwner();
       if (!owner || owner.userId !== cleanUserId || owner.endpoint !== sub.endpoint) {
         return 'unsubscribed';
@@ -165,6 +258,7 @@ export async function enablePlatformWebPush(currentUserId?: string): Promise<Pla
   if (sub && !subscriptionMatchesVapidKey(sub, vapidKey)) {
     await sub.unsubscribe().catch(() => {});
     clearStoredPushOwner();
+    await clearPendingPushRotation();
     sub = null;
   }
   if (!sub) {
@@ -196,6 +290,7 @@ export async function enablePlatformWebPush(currentUserId?: string): Promise<Pla
     } else {
       clearStoredPushOwner();
     }
+    await clearPendingPushRotation();
     return 'subscribed';
   } catch (err) {
     if (createdLocally) {
@@ -209,6 +304,7 @@ export async function disablePlatformWebPush(
   options?: DisablePlatformWebPushOptions,
 ): Promise<PlatformWebPushStatus> {
   clearStoredPushOwner();
+  await clearPendingPushRotation();
   if (!isWebPushSupported()) return 'unsupported';
   const reg = await navigator.serviceWorker.getRegistration('/sw.js') ?? (await navigator.serviceWorker.getRegistration());
   const sub = reg ? await reg.pushManager.getSubscription() : null;
@@ -236,8 +332,26 @@ function syncRotatedPlatformPushOwner(data: unknown, currentUserId: string): boo
   const owner = readStoredPushOwner();
   if (!owner || owner.userId !== cleanUserId) return false;
   if (oldEndpoint && owner.endpoint !== oldEndpoint) return false;
-  writeStoredPushOwner(cleanUserId, endpoint);
-  return true;
+  return writeStoredPushOwner(cleanUserId, endpoint);
+}
+
+async function reconcilePendingPushRotationFromServiceWorker(
+  cleanUserId: string,
+  sw: ServiceWorkerContainer,
+  isDisposed: () => boolean,
+): Promise<void> {
+  if (typeof sw.getRegistration !== 'function') return;
+  try {
+    const reg = (await sw.getRegistration('/sw.js')) ?? (await sw.getRegistration());
+    if (isDisposed() || !reg || !reg.pushManager || typeof reg.pushManager.getSubscription !== 'function') {
+      return;
+    }
+    const sub = await reg.pushManager.getSubscription();
+    if (isDisposed()) return;
+    await reconcilePendingPushRotation(cleanUserId, sub?.endpoint ?? '', isDisposed);
+  } catch {
+    /* ignore SW lookup errors during background sync */
+  }
 }
 
 export function attachPlatformWebPushSubscriptionSync(
@@ -249,9 +363,16 @@ export function attachPlatformWebPushSubscriptionSync(
   if (!cleanUserId || !sw || typeof sw.addEventListener !== 'function') {
     return () => {};
   }
+  let disposed = false;
   const onMessage = (event: MessageEvent) => {
-    syncRotatedPlatformPushOwner(event.data, cleanUserId);
+    if (syncRotatedPlatformPushOwner(event.data, cleanUserId)) {
+      void clearPendingPushRotation();
+    }
   };
   sw.addEventListener('message', onMessage);
-  return () => sw.removeEventListener('message', onMessage);
+  void reconcilePendingPushRotationFromServiceWorker(cleanUserId, sw, () => disposed);
+  return () => {
+    disposed = true;
+    sw.removeEventListener('message', onMessage);
+  };
 }
