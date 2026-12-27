@@ -8,6 +8,7 @@ import { toolPreview } from '../components/ToolActivitySummary';
 import { visitMarkdownHighlightSegments } from '../components/markdownInlineParser';
 import { extractAllToolDiffs } from '../lib/universalDiffParser';
 import { countChatFindMatches, hasChatFindMatch } from './chatFindMatch';
+import { markProgrammaticInnerScroll } from './toolOutputWindow';
 
 export interface TimelineFindMatch {
   blockId: string;
@@ -169,6 +170,120 @@ function collectToolItemOccurrenceCount(item: MergedToolItem, query: string): nu
   return count;
 }
 
+type TimelineFindMatchMeta = Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>;
+export type FindMatchTemplate = Omit<TimelineFindMatchMeta, 'blockIndex'> & { count: number };
+
+export function createTimelineFindAccumulator(query: string) {
+  const matches: TimelineFindMatch[] = [];
+  const matchingBlockIds = new Set<string>();
+  const matchingToolItemIds = new Set<string>();
+  const pushMatches = (count: number, meta: TimelineFindMatchMeta) => {
+    if (count <= 0) return;
+    matchingBlockIds.add(meta.blockId);
+    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
+    for (let localOccurrenceIndex = 0; localOccurrenceIndex < count; localOccurrenceIndex += 1) {
+      matches.push({ ...meta, occurrenceIndex: matches.length, localOccurrenceIndex });
+    }
+  };
+  return {
+    pushMatches,
+    pushSlice(slice: readonly FindMatchTemplate[], blockIndex: number) {
+      for (const { count, ...meta } of slice) pushMatches(count, { ...meta, blockIndex });
+    },
+    build: (): TimelineFindIndex => ({
+      query, matches, totalCount: matches.length, matchingBlockIds, matchingToolItemIds,
+    }),
+  };
+}
+
+export function createFindMatchSlice() {
+  const slice: FindMatchTemplate[] = [];
+  return {
+    slice,
+    pushMatches(count: number, meta: Omit<FindMatchTemplate, 'count'>) {
+      if (count > 0) slice.push({ ...meta, count });
+    },
+  };
+}
+
+export function scanTimelineBlockMatches(
+  block: TimelineBlock,
+  query: string,
+  showReasoning: boolean,
+): readonly FindMatchTemplate[] {
+  const { slice, pushMatches } = createFindMatchSlice();
+
+  if (block.kind === 'tool_group') {
+    const entryId = block.items[0]?.id ?? block.id;
+    if (showReasoning && block.thinkingSegments && block.thinkingSegments.length > 0) {
+      const joinedThinking = block.thinkingSegments.map((s) => s.trim()).filter(Boolean).join('\n\n---\n\n');
+      pushMatches(countMarkdownOccurrences(joinedThinking, query, `native:tg:${block.id}:thinking`), {
+        blockId: block.id,
+        blockKind: 'tool_group',
+        entryId,
+        inThinking: true,
+      });
+    }
+    for (const item of block.items) {
+      const count = collectToolItemOccurrenceCount(item, query);
+      pushMatches(count, {
+        blockId: block.id,
+        blockKind: 'tool_group',
+        entryId: item.id,
+        toolItemId: item.id,
+        inThinking: false,
+      });
+    }
+    return slice;
+  }
+
+  const entry = block.entry;
+  if (
+    entry.kind === 'system_delta' ||
+    entry.kind === 'mode_handoff' ||
+    entry.kind === 'context_edit' ||
+    entry.kind === 'compaction'
+  ) {
+    return slice;
+  }
+
+  if (entry.kind === 'user') {
+    const text = entry.content ?? '';
+    pushMatches(countCaseInsensitiveOccurrences(text, query), {
+      blockId: entry.id,
+      blockKind: 'entry',
+      entryId: entry.id,
+      inThinking: false,
+    });
+    return slice;
+  }
+
+  const bodyText = entry.content ?? '';
+  const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
+  if (!bodyText.trim() && !showInlineThinking && !(entry.dagSnapshot && entry.dagSnapshot.length > 0)) {
+    return slice;
+  }
+
+  if (showInlineThinking && entry.thinking) {
+    pushMatches(countMarkdownOccurrences(entry.thinking.trim(), query, `native:e:${entry.id}:thinking`), {
+      blockId: entry.id,
+      blockKind: 'entry',
+      entryId: entry.id,
+      inThinking: true,
+    });
+  }
+
+  if (bodyText.trim()) {
+    pushMatches(countMarkdownOccurrences(bodyText, query, `native:e:${entry.id}:body`), {
+      blockId: entry.id,
+      blockKind: 'entry',
+      entryId: entry.id,
+      inThinking: false,
+    });
+  }
+  return slice;
+}
+
 export function buildTimelineFindIndex(
   blocks: readonly TimelineBlock[],
   rawQuery: string,
@@ -177,112 +292,13 @@ export function buildTimelineFindIndex(
   const query = rawQuery.trim();
   if (!query) return EMPTY_TIMELINE_FIND_INDEX;
 
-  const matches: TimelineFindMatch[] = [];
-  const matchingBlockIds = new Set<string>();
-  const matchingToolItemIds = new Set<string>();
-
-  const pushMatches = (
-    count: number,
-    meta: Omit<TimelineFindMatch, 'occurrenceIndex' | 'localOccurrenceIndex'>,
-  ) => {
-    if (count <= 0) return;
-    matchingBlockIds.add(meta.blockId);
-    if (meta.toolItemId) matchingToolItemIds.add(meta.toolItemId);
-    for (let i = 0; i < count; i += 1) {
-      matches.push({
-        ...meta,
-        occurrenceIndex: matches.length,
-        localOccurrenceIndex: i,
-      });
-    }
-  };
-
+  const accumulator = createTimelineFindAccumulator(query);
   for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
     const block = blocks[blockIndex];
     if (!block) continue;
-
-    if (block.kind === 'tool_group') {
-      const entryId = block.items[0]?.id ?? block.id;
-      if (showReasoning && block.thinkingSegments && block.thinkingSegments.length > 0) {
-        const joinedThinking = block.thinkingSegments.map((s) => s.trim()).filter(Boolean).join('\n\n---\n\n');
-        pushMatches(countMarkdownOccurrences(joinedThinking, query, `native:tg:${block.id}:thinking`), {
-          blockId: block.id,
-          blockIndex,
-          blockKind: 'tool_group',
-          entryId,
-          inThinking: true,
-        });
-      }
-      for (const item of block.items) {
-        const count = collectToolItemOccurrenceCount(item, query);
-        pushMatches(count, {
-          blockId: block.id,
-          blockIndex,
-          blockKind: 'tool_group',
-          entryId: item.id,
-          toolItemId: item.id,
-          inThinking: false,
-        });
-      }
-      continue;
-    }
-
-    const entry = block.entry;
-    if (
-      entry.kind === 'system_delta' ||
-      entry.kind === 'mode_handoff' ||
-      entry.kind === 'context_edit' ||
-      entry.kind === 'compaction'
-    ) {
-      continue;
-    }
-
-    if (entry.kind === 'user') {
-      const text = entry.content ?? '';
-      pushMatches(countCaseInsensitiveOccurrences(text, query), {
-        blockId: entry.id,
-        blockIndex,
-        blockKind: 'entry',
-        entryId: entry.id,
-        inThinking: false,
-      });
-      continue;
-    }
-
-    const bodyText = entry.content ?? '';
-    const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
-    if (!bodyText.trim() && !showInlineThinking && !(entry.dagSnapshot && entry.dagSnapshot.length > 0)) {
-      continue;
-    }
-
-    if (showInlineThinking && entry.thinking) {
-      pushMatches(countMarkdownOccurrences(entry.thinking.trim(), query, `native:e:${entry.id}:thinking`), {
-        blockId: entry.id,
-        blockIndex,
-        blockKind: 'entry',
-        entryId: entry.id,
-        inThinking: true,
-      });
-    }
-
-    if (bodyText.trim()) {
-      pushMatches(countMarkdownOccurrences(bodyText, query, `native:e:${entry.id}:body`), {
-        blockId: entry.id,
-        blockIndex,
-        blockKind: 'entry',
-        entryId: entry.id,
-        inThinking: false,
-      });
-    }
+    accumulator.pushSlice(scanTimelineBlockMatches(block, query, showReasoning), blockIndex);
   }
-
-  return {
-    query,
-    matches,
-    totalCount: matches.length,
-    matchingBlockIds,
-    matchingToolItemIds,
-  };
+  return accumulator.build();
 }
 
 export function stepFindMatchIndex(currentIndex: number, totalCount: number, delta: 1 | -1): number {
@@ -319,7 +335,29 @@ export function locateActiveFindMark(
   if (!match.toolItemId && !match.inThinking && match.blockKind === 'entry') {
     marks = marks.filter((m) => !m.closest('.ah-thinking-accordion'));
   }
-  if (match.localOccurrenceIndex < 0 || match.localOccurrenceIndex >= marks.length) return null;
+  if (match.localOccurrenceIndex < 0) return null;
+  const targetAttr = String(match.localOccurrenceIndex);
+  let hasIndexedMarks = false;
+  for (let i = 0; i < marks.length; i += 1) {
+    const mark = marks[i]!;
+    const attr = typeof mark.getAttribute === 'function' ? mark.getAttribute('data-find-occurrence') : null;
+    if (attr !== null && attr !== '') {
+      hasIndexedMarks = true;
+      if (attr === targetAttr) return mark;
+    }
+  }
+  if (hasIndexedMarks) {
+    let unindexedIndex = 0;
+    for (let i = 0; i < marks.length; i += 1) {
+      const mark = marks[i]!;
+      const attr = typeof mark.getAttribute === 'function' ? mark.getAttribute('data-find-occurrence') : null;
+      if (attr !== null && attr !== '') break;
+      if (unindexedIndex === match.localOccurrenceIndex) return mark;
+      unindexedIndex += 1;
+    }
+    return null;
+  }
+  if (match.localOccurrenceIndex >= marks.length) return null;
   return marks[match.localOccurrenceIndex] ?? null;
 }
 
@@ -353,6 +391,21 @@ export function scrollFindMarkIntoHost(
   zoom: number,
 ): boolean {
   if (!host.clientHeight) return false;
+  const inner = typeof mark.closest === 'function'
+    ? mark.closest<HTMLElement>('.ah-output-pre, .ah-code-pre')
+    : null;
+  if (inner && inner !== host && inner.clientHeight > 0 && inner.scrollHeight > inner.clientHeight) {
+    const innerRect = inner.getBoundingClientRect();
+    const innerMarkRect = mark.getBoundingClientRect();
+    if (innerMarkRect.height > 0 || innerMarkRect.width > 0) {
+      const innerMaxTop = Math.max(0, inner.scrollHeight - inner.clientHeight);
+      const topInInner = inner.scrollTop + (innerMarkRect.top - innerRect.top) / zoom;
+      const centeredInner = topInInner - Math.max(0, (inner.clientHeight - innerMarkRect.height / zoom) / 2);
+      const nextInnerTop = Math.max(0, Math.min(Math.round(centeredInner), innerMaxTop));
+      markProgrammaticInnerScroll(inner, nextInnerTop);
+      inner.scrollTop = nextInnerTop;
+    }
+  }
   const hostRect = host.getBoundingClientRect();
   const markRect = mark.getBoundingClientRect();
   if (markRect.height <= 0 && markRect.width <= 0) return false;

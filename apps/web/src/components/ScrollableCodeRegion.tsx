@@ -5,12 +5,13 @@
  * (`role="region"` + `aria-label`), and display an unclipped inset `:focus-visible` ring.
  * Author: Tanner
  */
-import type { HTMLAttributes, ReactNode } from 'react';
+import type { HTMLAttributes, ReactNode, Ref } from 'react';
 
 type ScrollableCodeTag = 'pre' | 'div';
 
 type ScrollableCodeRegionOwnProps<T extends ScrollableCodeTag> = {
   as?: T;
+  ref?: Ref<T extends 'div' ? HTMLDivElement : HTMLPreElement>;
   'aria-label': string;
   className?: string;
   children?: ReactNode;
@@ -25,6 +26,7 @@ export type ScrollableCodeRegionProps<T extends ScrollableCodeTag = 'pre'> =
 
 export function ScrollableCodeRegion<T extends ScrollableCodeTag = 'pre'>({
   as,
+  ref,
   'aria-label': ariaLabel,
   className,
   children,
@@ -37,6 +39,7 @@ export function ScrollableCodeRegion<T extends ScrollableCodeTag = 'pre'>({
   return (
     <Tag
       {...(rest as HTMLAttributes<HTMLElement>)}
+      ref={ref as Ref<HTMLPreElement & HTMLDivElement>}
       className={mergedClassName}
       role="region"
       tabIndex={0}

@@ -135,7 +135,12 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
       const groupHasFindMatch = Boolean(findQuery && matchingBlockIds.has(block.id));
       const groupRevealTarget: ToolGroupRevealTarget | undefined =
         activeFindMatch && activeFindMatch.blockId === block.id && revealToken > 0
-          ? { token: revealToken, toolItemId: activeFindMatch.toolItemId, inThinking: activeFindMatch.inThinking }
+          ? {
+              token: revealToken,
+              toolItemId: activeFindMatch.toolItemId,
+              inThinking: activeFindMatch.inThinking,
+              localOccurrenceIndex: activeFindMatch.localOccurrenceIndex,
+            }
           : undefined;
       const card = (
         <ToolGroupCard
