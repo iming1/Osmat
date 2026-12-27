@@ -24,6 +24,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -663,6 +664,91 @@ class AgentHubProxyHardeningTest {
             assertEquals("cf-sec-temp", blankCleared.cfClientSecret)
         } finally {
             upstream.stop(0)
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun promotesRemoteCommandsTo30sReadTimeoutPreservesOverrideAndZeroPostRetries() {
+        val tempRoot = Files.createTempDirectory("osmat-ah-cmd-timeout-").toFile()
+        try {
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
+            store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:49999", token = "ah-tok")
+
+            val recordedTimeouts = Collections.synchronizedList(mutableListOf<Int>())
+            val attempts = AtomicInteger(0)
+            var throwTimeout = false
+
+            val client = AgentHubGatewayClient(
+                configStore = store,
+                json = json,
+                openConnection = { rawUrl ->
+                    attempts.incrementAndGet()
+                    object : HttpURLConnection(URI(rawUrl).toURL()) {
+                        private val bodyBytes = """{"ok":true,"outcome":"executed"}""".toByteArray(StandardCharsets.UTF_8)
+                        private var recorded = false
+                        override fun connect() = Unit
+                        override fun disconnect() = Unit
+                        override fun usingProxy(): Boolean = false
+                        override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+                        override fun getContentType(): String = "application/json; charset=utf-8"
+                        override fun getResponseCode(): Int {
+                            if (!recorded) {
+                                recorded = true
+                                recordedTimeouts.add(readTimeout)
+                            }
+                            if (throwTimeout) throw SocketTimeoutException("Read timed out")
+                            return 200
+                        }
+                        override fun getInputStream(): InputStream = ByteArrayInputStream(bodyBytes)
+                        override fun getErrorStream(): InputStream? = null
+                    }
+                },
+            )
+
+            // 1. Default POST /v3/remote/runners/:id/commands uses LARGE_READ_TIMEOUT_MS (30_000)
+            val cmdRes = client.proxyJson(
+                "POST",
+                "/v3/remote/runners/runner-1/commands",
+                """{"client_cmd_id":"cmd-1","command":{"action":"resolve_approval"}}""",
+            )
+            assertTrue(cmdRes.ok)
+            assertEquals(200, cmdRes.status)
+            assertEquals(listOf(30_000), recordedTimeouts)
+
+            // 2. Non-large endpoint stays on default READ_TIMEOUT_MS (20_000)
+            recordedTimeouts.clear()
+            val otherRes = client.proxyJson("POST", "/v3/remote/runners/runner-1/status", """{}""")
+            assertTrue(otherRes.ok)
+            assertEquals(listOf(20_000), recordedTimeouts)
+
+            // 3. Explicit readTimeoutMs override takes precedence over LARGE_READ_TIMEOUT_MS
+            recordedTimeouts.clear()
+            val overrideRes = client.proxyJson(
+                "POST",
+                "/v3/remote/runners/runner-1/commands",
+                """{"client_cmd_id":"cmd-2","command":{"action":"ping"}}""",
+                readTimeoutMs = 12_345,
+            )
+            assertTrue(overrideRes.ok)
+            assertEquals(listOf(12_345), recordedTimeouts)
+
+            // 4. POST /commands timeout returns HTTP 502 AGENTHUB_UNREACHABLE with zero retries
+            recordedTimeouts.clear()
+            attempts.set(0)
+            throwTimeout = true
+            val timeoutRes = client.proxyJson(
+                "POST",
+                "/v3/remote/runners/runner-1/commands",
+                """{"client_cmd_id":"cmd-3","command":{"action":"answer_question"}}""",
+            )
+            assertFalse(timeoutRes.ok)
+            assertEquals(502, timeoutRes.status)
+            assertTrue("Expected AGENTHUB_UNREACHABLE, got: ${timeoutRes.bodyJson}", timeoutRes.bodyJson.contains("AGENTHUB_UNREACHABLE"))
+            assertTrue("Expected UPSTREAM_TIMEOUT, got: ${timeoutRes.bodyJson}", timeoutRes.bodyJson.contains("UPSTREAM_TIMEOUT"))
+            assertEquals(1, attempts.get())
+            assertEquals(listOf(30_000), recordedTimeouts)
+        } finally {
             tempRoot.deleteRecursively()
         }
     }
