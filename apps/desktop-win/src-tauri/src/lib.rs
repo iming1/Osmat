@@ -135,6 +135,14 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
 }
 
 pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Result<bool, String> {
+    open_or_focus_main_window_with_script(app, activate_focus, None)
+}
+
+pub(crate) fn open_or_focus_main_window_with_script(
+    app: &AppHandle,
+    activate_focus: bool,
+    eval_script: Option<String>,
+) -> Result<bool, String> {
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
         return Ok(false);
     }
@@ -145,13 +153,17 @@ pub fn open_or_focus_main_window(app: &AppHandle, activate_focus: bool) -> Resul
         return Ok(false);
     }
     let _ = init_theme_preference();
-    if app.get_webview_window("main").is_some() {
+    if let Some(win) = app.get_webview_window("main") {
+        let eval_allowed = window_lifecycle::can_eval_live_toast();
         if let ExistingWindowAction::RevealNow {
             generation,
             activate_focus: focus,
         } = window_lifecycle::on_open_or_focus_existing(activate_focus)
         {
             let _ = uncloak_and_reveal_main(app, generation, focus);
+        }
+        if let Some(script) = eval_script.filter(|_| eval_allowed) {
+            let _ = win.eval(&script);
         }
         return Ok(true);
     }
