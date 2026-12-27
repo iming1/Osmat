@@ -217,7 +217,20 @@ describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings
 
     await seedNonMagpieSettings(url1);
 
-    // Phase 1: No-plugin cold startup
+    // Phase 1: No-plugin cold startup (not_installed -> 404, then installed_disabled -> 403)
+    const uninstalledCfgRes = await fetch(`${url1}/v1/plugins/magpie/config`);
+    expect(uninstalledCfgRes.status).toBe(404);
+    const uninstalledCfgJson = (await uninstalledCfgRes.json()) as { ok: boolean; code: string };
+    expect(uninstalledCfgJson).toMatchObject({ ok: false, code: 'MAGPIE_PLUGIN_NOT_INSTALLED' });
+    expect(upstreamCalls).toEqual([]);
+
+    const installRes = await fetch(`${url1}/v1/plugins/magpie/lifecycle/install`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(installRes.status).toBe(200);
+
     const coldCfgRes = await fetch(`${url1}/v1/plugins/magpie/config`);
     expect(coldCfgRes.status).toBe(200);
     const coldCfgJson = (await coldCfgRes.json()) as { ok: boolean; config: PublicMagpiePluginConfig };
@@ -447,6 +460,13 @@ describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings
     });
 
     await seedNonMagpieSettings(url1);
+
+    const installRes = await fetch(`${url1}/v1/plugins/magpie/lifecycle/install`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(installRes.status).toBe(200);
 
     const enableRes = await fetch(`${url1}/v1/plugins/magpie/config`, {
       method: 'PATCH',

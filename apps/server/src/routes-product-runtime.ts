@@ -216,8 +216,9 @@ export async function handleProductRuntimeRoute(
     if (resolvedWsRoot === null) return true;
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
-    const upstreamBaseUrl = settings.upstreamBaseUrl || options.magpieUrl || '';
-    const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, upstreamBaseUrl);
+    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
+    const upstreamBaseUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
+    const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, upstreamBaseUrl, options.magpieLifecycle);
     const model = await resolveModelDescriptor({
       requestedModelId, store, upstreamBaseUrl,
       upstreamApiKey: settings.upstreamApiKey,
@@ -560,7 +561,7 @@ export async function handleProductRuntimeRoute(
         rawExplicitKey: rawRunKey,
       });
 
-      const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, endpointBase);
+      const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, endpointBase, options.magpieLifecycle);
       const manual = parseManualCompactSlashCommand(effectivePrompt);
       // Setup can await model discovery before the first turn starts.
       runCtrl.steerClosed = maxTurns === 1 || Boolean(manual);
@@ -587,7 +588,7 @@ export async function handleProductRuntimeRoute(
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
               requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
-              probeLiveMagpie: !manual && Boolean(options.magpieUrl || body.upstreamBaseUrl || settings.upstreamBaseUrl),
+              probeLiveMagpie: !manual && Boolean(configuredBase),
               gatewayAdapter, fetchImpl: options.fetchImpl,
             }),
         probeHostCapabilities(options, effectiveWsRoot),

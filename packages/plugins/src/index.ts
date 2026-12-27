@@ -26,6 +26,7 @@ export {
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
   modelSupportsImageInput,
+  normalizeWireEndpointBase,
   resolveThinkingBudgetTokens,
 } from './wire-protocol-helpers.js';
 export { resolveWireResponseRoute } from './wire-headers.js';

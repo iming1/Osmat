@@ -10,6 +10,7 @@ import { createMagpieGatewayAdapter } from '@osmat/plugins';
 import { hasSameUrlOrigin } from './http-security.js';
 import { isMaskedApiKeyPlaceholder, resolveEffectiveUpstreamBase } from './magpie-model-discovery.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey } from './product-store.js';
 
 export type GatewayAdapterPluginSource = Pick<
@@ -17,20 +18,48 @@ export type GatewayAdapterPluginSource = Pick<
   'getPublicConfig' | 'resolveEffectiveConnection' | 'modelHeaders'
 >;
 
+export type GatewayAdapterLifecycleSource = Pick<
+  MagpiePluginLifecycleHost,
+  'isEnabled' | 'getAdapterIfInstalled'
+>;
+
 export function resolveGatewayAdapter(
   magpiePlugin?: GatewayAdapterPluginSource,
   endpointBase?: string,
+  magpieLifecycle?: GatewayAdapterLifecycleSource,
 ): GatewayModelAdapter | undefined {
-  if (!magpiePlugin?.getPublicConfig().enabled) return undefined;
+  const resolveActivePlugin = (): GatewayAdapterPluginSource | undefined => {
+    if (magpieLifecycle) {
+      if (!magpieLifecycle.isEnabled()) return undefined;
+      return magpieLifecycle.getAdapterIfInstalled();
+    }
+    return magpiePlugin?.getPublicConfig().enabled ? magpiePlugin : undefined;
+  };
+  const initialPlugin = resolveActivePlugin();
+  if (!initialPlugin) return undefined;
   const normalizedEndpoint = resolveEffectiveUpstreamBase(endpointBase);
-  const connection = magpiePlugin.resolveEffectiveConnection();
-  if (!normalizedEndpoint || !connection.baseUrl || !hasSameUrlOrigin(normalizedEndpoint, connection.baseUrl)) {
+  const initialConnection = initialPlugin.resolveEffectiveConnection();
+  if (!normalizedEndpoint || !initialConnection.baseUrl || !hasSameUrlOrigin(normalizedEndpoint, initialConnection.baseUrl)) {
     return undefined;
   }
   return createMagpieGatewayAdapter({
-    enabled: true,
-    matchOrigin: (targetBase: string) => hasSameUrlOrigin(targetBase, connection.baseUrl),
-    resolveBaseHeaders: (targetBase: string) => magpiePlugin.modelHeaders(targetBase),
+    enabled: () => {
+      const active = resolveActivePlugin();
+      if (!active?.getPublicConfig().enabled) return false;
+      const conn = active.resolveEffectiveConnection();
+      return Boolean(conn.baseUrl && hasSameUrlOrigin(normalizedEndpoint, conn.baseUrl));
+    },
+    matchOrigin: (targetBase: string) => {
+      const active = resolveActivePlugin();
+      if (!active?.getPublicConfig().enabled) return false;
+      const conn = active.resolveEffectiveConnection();
+      return Boolean(conn.baseUrl && hasSameUrlOrigin(targetBase, conn.baseUrl));
+    },
+    resolveBaseHeaders: (targetBase: string) => {
+      const active = resolveActivePlugin();
+      if (!active?.getPublicConfig().enabled) return undefined;
+      return active.modelHeaders(targetBase);
+    },
   });
 }
 

@@ -31,7 +31,7 @@ export interface RawMagpieModel extends RawModelMetadata {
 }
 
 export interface MagpieGatewayAdapterOptions {
-  enabled?: boolean;
+  enabled?: boolean | (() => boolean);
   matchOrigin?: (endpointBase: string) => boolean;
   resolveBaseHeaders?: (endpointBase: string) => Record<string, string> | undefined;
 }
@@ -105,10 +105,12 @@ function enrichMagpieModelDescriptor(
 export function createMagpieGatewayAdapter(
   options: MagpieGatewayAdapterOptions = {},
 ): GatewayModelAdapter {
+  const isAdapterEnabled = (): boolean =>
+    typeof options.enabled === 'function' ? options.enabled() : options.enabled !== false;
   return {
     id: 'magpie',
     buildRequestHeaders(ctx: GatewayRequestHeaderContext): Record<string, string> | undefined {
-      if (options.enabled === false) return undefined;
+      if (!isAdapterEnabled()) return undefined;
       if (options.matchOrigin && !options.matchOrigin(ctx.endpointBase)) return undefined;
       const headers: Record<string, string> = {
         ...(options.resolveBaseHeaders?.(ctx.endpointBase) ?? {}),
@@ -123,6 +125,7 @@ export function createMagpieGatewayAdapter(
       return Object.keys(headers).length > 0 ? headers : undefined;
     },
     parseResponseRoute(headers: GatewayHeaderReader): GatewayResponseRouteMeta | undefined {
+      if (!isAdapterEnabled()) return undefined;
       const resolvedModel = headers.get('x-magpie-model') || headers.get('x-model') || undefined;
       const resolvedProvider = headers.get('x-magpie-provider') || undefined;
       if (!resolvedModel && !resolvedProvider) return undefined;
@@ -132,6 +135,7 @@ export function createMagpieGatewayAdapter(
       };
     },
     enrichModelDescriptor(model: ModelDescriptor, raw?: Record<string, unknown>): ModelDescriptor {
+      if (!isAdapterEnabled()) return model;
       return enrichMagpieModelDescriptor(model, raw as Partial<RawMagpieModel> | undefined);
     },
   };

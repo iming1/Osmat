@@ -42,6 +42,7 @@ import {
 } from './magpie-model-discovery.js';
 import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { SERVER_VERSION } from './server-version.js';
 import type { OsmatHubStore } from './store.js';
 
@@ -67,6 +68,7 @@ export interface OsmatV2RouteOptions {
   workspace?: WorkspaceOperations;
   productStore?: { getSettings: () => { upstreamBaseUrl: string; upstreamApiKey: string } };
   magpiePlugin?: MagpiePluginAdapter;
+  magpieLifecycle?: MagpiePluginLifecycleHost;
   fetchImpl?: typeof fetch;
 }
 
@@ -112,11 +114,13 @@ export async function handleOsmatV2Route(
 
   if (req.method === 'GET' && pathname === '/v1/magpie/discover') {
     const saved = options?.productStore?.getSettings();
-    const effectiveUrl = saved?.upstreamBaseUrl || options?.magpieUrl;
+    const allowFallbackMagpie = options?.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options?.magpieUrl);
+    const effectiveUrl = saved?.upstreamBaseUrl?.trim() || (allowFallbackMagpie ? options?.magpieUrl : '') || '';
     const allowCache = reqUrl.searchParams.get('cached') === '1';
-    const gatewayAdapter = resolveGatewayAdapter(options?.magpiePlugin, effectiveUrl);
+    const gatewayAdapter = resolveGatewayAdapter(options?.magpiePlugin, effectiveUrl, options?.magpieLifecycle);
     const discovery = await discoverMagpieModelsReadOnly(store, effectiveUrl, saved?.upstreamApiKey, options?.fetchImpl, {
       useCache: allowCache,
+      skipEnvFallback: !allowFallbackMagpie,
       gatewayAdapter,
     });
     sendJson(res, 200, { ok: true, ...discovery, discovery });

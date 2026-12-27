@@ -8,6 +8,7 @@ import {
   resolveGatewayAdapter,
 } from '../src/gateway-adapter-resolver.js';
 import { discoverMagpieModelsReadOnly } from '../src/magpie-model-discovery.js';
+import { MagpiePluginLifecycleHost } from '../src/magpie-plugin-lifecycle.js';
 import { MagpiePluginStore } from '../src/magpie-plugin-store.js';
 import { ProductStore } from '../src/product-store.js';
 import { OsmatHubStore } from '../src/store.js';
@@ -292,5 +293,276 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
     expect(mismatchedTargetResult.resolvedProvider).toBe('openai');
     expect(seenHeaders[2]?.['X-Magpie-Session']).toBeUndefined();
     expect(seenHeaders[2]?.['X-Magpie-Account']).toBeUndefined();
+  });
+
+  it('propagates Magpie headers across multi-page discovery only when enabled and same-origin, and enforces shared total timeout budget', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-pages-'));
+    dirs.push(dir);
+    const productStore = new ProductStore({ dataDir: dir });
+    const hubStore = new OsmatHubStore();
+    const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
+
+    productStore.updateSettings({
+      upstreamBaseUrl: 'https://magpie.example.com/v1',
+      upstreamApiKey: 'sk-magpie-pages',
+    });
+    lifecycle.install({ enabled: true });
+    lifecycle.getStoreIfInstalled()!.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-pages',
+    });
+
+    // 1. Same-origin multi-page discovery: both pages carry Magpie headers & enrich magpie_price
+    const sameOriginReqs: Array<{ url: string; headers: Record<string, string> }> = [];
+    const paginatedFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      sameOriginReqs.push({ url, headers: (init?.headers ?? {}) as Record<string, string> });
+      if (!url.includes('after_id=')) {
+        return new Response(
+          JSON.stringify({
+            data: [{ id: 'anthropic/claude-opus-4-6', owned_by: 'anthropic', magpie_price: { input: 5, output: 25 } }],
+            has_more: true,
+            last_id: 'anthropic/claude-opus-4-6',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'anthropic/claude-opus-4-6', owned_by: 'anthropic', magpie_price: { input: 5, output: 25 } },
+            { id: 'openai/gpt-5.4-pro', owned_by: 'openai', magpie_price: { input: 10, output: 40 } },
+          ],
+          has_more: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const enabledRes = await discoverMagpieModelsReadOnly(
+      hubStore,
+      'https://magpie.example.com/v1',
+      'sk-magpie-pages',
+      paginatedFetch,
+      {
+        useCache: false,
+        gatewayAdapter: resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), 'https://magpie.example.com/v1', lifecycle),
+      },
+    );
+    expect(enabledRes.connected).toBe(true);
+    expect(enabledRes.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'openai/gpt-5.4-pro']);
+    expect(enabledRes.models[0]?.price).toEqual({ input: 5, output: 25 });
+    expect(enabledRes.models[1]?.price).toEqual({ input: 10, output: 40 });
+    expect(sameOriginReqs).toHaveLength(2);
+    for (const req of sameOriginReqs) {
+      expect(req.headers['X-Magpie-Prices']).toBe('1');
+      expect(req.headers['X-Magpie-Drawers']).toBe('1');
+      expect(req.headers['X-Magpie-Account']).toBe('acct-pages');
+    }
+
+    // 2. Disabled plugin multi-page discovery: zero Magpie headers across all pages & no price enrichment
+    lifecycle.disable();
+    sameOriginReqs.length = 0;
+    const disabledRes = await discoverMagpieModelsReadOnly(
+      hubStore,
+      'https://magpie.example.com/v1',
+      'sk-magpie-pages',
+      paginatedFetch,
+      {
+        useCache: false,
+        gatewayAdapter: resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), 'https://magpie.example.com/v1', lifecycle),
+      },
+    );
+    expect(disabledRes.connected).toBe(true);
+    expect(disabledRes.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'openai/gpt-5.4-pro']);
+    expect(disabledRes.models.every((m) => m.price === undefined)).toBe(true);
+    expect(sameOriginReqs).toHaveLength(2);
+    for (const req of sameOriginReqs) {
+      expect(req.headers['X-Magpie-Prices']).toBeUndefined();
+      expect(req.headers['X-Magpie-Drawers']).toBeUndefined();
+      expect(req.headers['X-Magpie-Account']).toBeUndefined();
+    }
+
+    // 3. Shared total timeout budget across pages: page 1 consumes part of budget, page 2 exceeds remaining deadline
+    lifecycle.enable();
+    let pageCalls = 0;
+    const slowPage2Fetch: typeof fetch = async (_input, init) => {
+      pageCalls += 1;
+      if (pageCalls === 1) {
+        await new Promise((r) => setTimeout(r, 45));
+        return new Response(
+          JSON.stringify({
+            data: [{ id: 'anthropic/claude-sonnet-4-6', owned_by: 'anthropic' }],
+            has_more: true,
+            last_id: 'anthropic/claude-sonnet-4-6',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return await new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal;
+        if (sig?.aborted) {
+          reject(sig.reason ?? Object.assign(new Error('Aborted'), { name: 'TimeoutError' }));
+          return;
+        }
+        sig?.addEventListener('abort', () => {
+          reject(sig.reason ?? Object.assign(new Error('Aborted'), { name: 'TimeoutError' }));
+        });
+      });
+    };
+    const timedOutRes = await discoverMagpieModelsReadOnly(
+      hubStore,
+      'https://magpie.example.com/v1',
+      'sk-magpie-pages',
+      slowPage2Fetch,
+      {
+        useCache: false,
+        timeoutMs: 90,
+        gatewayAdapter: resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), 'https://magpie.example.com/v1', lifecycle),
+      },
+    );
+    expect(timedOutRes.connected).toBe(false);
+    expect(timedOutRes.errorCode).toBe('UPSTREAM_TIMEOUT');
+    expect(timedOutRes.models).toEqual([]);
+    expect(pageCalls).toBe(2);
+  });
+
+  it('drops Magpie headers, routing overrides, and price enrichment for in-flight discovery and wire streams when uninstalled mid-flight', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-uninstall-'));
+    dirs.push(dir);
+    const productStore = new ProductStore({ dataDir: dir });
+    const hubStore = new OsmatHubStore();
+    const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
+
+    const magpieEndpoint = 'https://magpie.example.com/v1';
+    productStore.updateSettings({
+      upstreamBaseUrl: magpieEndpoint,
+      upstreamApiKey: 'sk-magpie-live',
+    });
+    lifecycle.install({ enabled: true });
+    lifecycle.getStoreIfInstalled()!.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-inflight',
+      cfClientId: 'cf-live-id',
+      cfClientSecret: 'cf-live-secret',
+    });
+
+    // 1. Multi-page discovery: uninstall fires during page 1 -> page 2 carries zero Magpie headers and final catalog skips magpie_price
+    const discoveryHeaders: Array<Record<string, string>> = [];
+    const uninstallMidDiscoveryFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      discoveryHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      if (!url.includes('after_id=')) {
+        lifecycle.uninstall();
+        return new Response(
+          JSON.stringify({
+            data: [{ id: 'anthropic/claude-opus-4-6', owned_by: 'anthropic', magpie_price: { input: 5, output: 25 } }],
+            has_more: true,
+            last_id: 'anthropic/claude-opus-4-6',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: [{ id: 'openai/gpt-5.4-pro', owned_by: 'openai', magpie_price: { input: 10, output: 40 } }],
+          has_more: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const discoveryRes = await discoverMagpieModelsReadOnly(
+      hubStore,
+      magpieEndpoint,
+      'sk-magpie-live',
+      uninstallMidDiscoveryFetch,
+      {
+        useCache: false,
+        gatewayAdapter: resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), magpieEndpoint, lifecycle),
+      },
+    );
+    expect(discoveryRes.connected).toBe(true);
+    expect(discoveryHeaders).toHaveLength(2);
+    expect(discoveryHeaders[0]?.['X-Magpie-Prices']).toBe('1');
+    expect(discoveryHeaders[0]?.['X-Magpie-Account']).toBe('acct-inflight');
+    expect(discoveryHeaders[1]?.['X-Magpie-Prices']).toBeUndefined();
+    expect(discoveryHeaders[1]?.['X-Magpie-Drawers']).toBeUndefined();
+    expect(discoveryHeaders[1]?.['X-Magpie-Account']).toBeUndefined();
+    expect(discoveryHeaders[1]?.['CF-Access-Client-Id']).toBeUndefined();
+    expect(discoveryRes.models.every((m) => m.price === undefined)).toBe(true);
+
+    // 2. Re-install and enable, then uninstall mid-flight during a multi-turn wire stream
+    lifecycle.install({ enabled: true });
+    lifecycle.getStoreIfInstalled()!.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      pinnedAccount: 'acct-stream',
+    });
+    const model = classifyModel({
+      id: 'openai/gpt-4.1',
+      owned_by: 'openai',
+      native_endpoints: ['/v1/chat/completions'],
+    });
+    const sseBody =
+      'data: {"model":"gpt-4.1-2026","choices":[{"delta":{"content":"ok"}}]}\n\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+      'data: [DONE]\n\n';
+    const wireHeaders: Array<Record<string, string>> = [];
+    let turnCall = 0;
+    const uninstallMidWireFetch: typeof fetch = async (_url, init) => {
+      turnCall += 1;
+      wireHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      if (turnCall === 1) {
+        lifecycle.uninstall();
+      }
+      return new Response(sseBody, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'X-Model': 'ordinary',
+          'X-Magpie-Model': 'routed',
+          'X-Magpie-Provider': 'magpie-override',
+        },
+      });
+    };
+    const streamTurn = attachGatewayAdapterToStreamTurn(
+      (wireReq) => streamWireModelTurn({ ...wireReq, fetchImpl: uninstallMidWireFetch }),
+      resolveGatewayAdapter(lifecycle.getAdapterIfInstalled(), magpieEndpoint, lifecycle),
+      magpieEndpoint,
+    );
+
+    const turn1 = await streamTurn({
+      endpointBase: magpieEndpoint,
+      apiKey: 'sk-magpie-live',
+      sessionId: 'sess-inflight-1',
+      model,
+      systemBlocks: [],
+      messages: [{ role: 'user', content: 'turn 1' }],
+      tools: [],
+    });
+    expect(turn1.ok).toBe(true);
+    expect(wireHeaders[0]?.['X-Magpie-Session']).toBe('sess-inflight-1');
+    expect(wireHeaders[0]?.['X-Magpie-Account']).toBe('acct-stream');
+    // Uninstalled while turn 1 was in-flight -> response route falls back to neutral X-Model / provider
+    expect(turn1.resolvedModel).toBe('ordinary');
+    expect(turn1.resolvedProvider).toBe('openai');
+
+    const turn2 = await streamTurn({
+      endpointBase: magpieEndpoint,
+      apiKey: 'sk-magpie-live',
+      sessionId: 'sess-inflight-2',
+      model,
+      systemBlocks: [],
+      messages: [{ role: 'user', content: 'turn 2' }],
+      tools: [],
+    });
+    expect(turn2.ok).toBe(true);
+    expect(wireHeaders[1]?.['X-Magpie-Session']).toBeUndefined();
+    expect(wireHeaders[1]?.['X-Magpie-Account']).toBeUndefined();
+    expect(turn2.resolvedModel).toBe('ordinary');
+    expect(turn2.resolvedProvider).toBe('openai');
   });
 });

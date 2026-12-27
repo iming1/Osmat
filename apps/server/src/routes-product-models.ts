@@ -78,7 +78,7 @@ export async function handleModelProbeRoute(
             ? effMagpie.apiKey
             : '';
 
-  const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, effectiveBase);
+  const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, effectiveBase, options.magpieLifecycle);
 
   const discovery = await discoverMagpieModelsReadOnly(store, effectiveBase, effectiveKey, options.fetchImpl, {
     useCache: false,

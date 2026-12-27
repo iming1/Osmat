@@ -177,8 +177,45 @@ interface MagpieDiscoveryCacheState {
 
 const MAGPIE_DISCOVERY_TTL_MS = 15_000;
 const MAGPIE_DISCOVERY_STALE_MS = 120_000;
+const MAGPIE_DISCOVERY_MAX_PAGES = 10;
+const MAGPIE_DISCOVERY_PAGE_SIZE = '100';
 let globalMagpieDiscoveryEpoch = 0;
 const magpieDiscoveryCacheStates = new WeakMap<OsmatHubStore, MagpieDiscoveryCacheState>();
+
+function buildDiscoveryPageUrl(
+  baseEndpoint: string,
+  opts: { isGeminiNative: boolean; isAnthropicNative: boolean; pageToken?: string; afterId?: string },
+): string {
+  if (!opts.isGeminiNative && !opts.isAnthropicNative && !opts.afterId) {
+    return baseEndpoint;
+  }
+  const url = new URL(baseEndpoint);
+  if (opts.isGeminiNative) {
+    url.searchParams.set('pageSize', MAGPIE_DISCOVERY_PAGE_SIZE);
+    if (opts.pageToken) url.searchParams.set('pageToken', opts.pageToken);
+  } else {
+    url.searchParams.set('limit', MAGPIE_DISCOVERY_PAGE_SIZE);
+    if (opts.afterId) url.searchParams.set('after_id', opts.afterId);
+  }
+  return url.toString();
+}
+
+function extractNextDiscoveryCursor(
+  payload: unknown,
+  isGeminiNative: boolean,
+): { kind: 'gemini' | 'anthropic'; cursor: string } | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const obj = payload as Record<string, unknown>;
+  if (isGeminiNative) {
+    const token = typeof obj.nextPageToken === 'string' ? obj.nextPageToken.trim() : '';
+    return token ? { kind: 'gemini', cursor: token } : null;
+  }
+  if (obj.has_more === true) {
+    const lastId = typeof obj.last_id === 'string' ? obj.last_id.trim() : '';
+    return lastId ? { kind: 'anthropic', cursor: lastId } : null;
+  }
+  return null;
+}
 
 function getMagpieDiscoveryCacheState(store: OsmatHubStore): MagpieDiscoveryCacheState {
   let state = magpieDiscoveryCacheStates.get(store);
@@ -251,9 +288,12 @@ export async function discoverMagpieModelsReadOnly(
     extraHeaders?: Record<string, string>;
     gatewayAdapter?: GatewayModelAdapter;
     omitDefaultPlaceholderKey?: boolean;
+    skipEnvFallback?: boolean;
   },
 ): Promise<MagpieDiscoveryOutcome> {
-  const magpieBase = resolveEffectiveUpstreamBase(configuredMagpieUrl);
+  const magpieBase = cacheOptions?.skipEnvFallback
+    ? (configuredMagpieUrl?.trim() ? resolveEffectiveUpstreamBase(configuredMagpieUrl) : '')
+    : resolveEffectiveUpstreamBase(configuredMagpieUrl);
   if (!magpieBase) {
     return {
       connected: false,
@@ -283,6 +323,7 @@ export async function discoverMagpieModelsReadOnly(
   const safeEndpoint = formatSafeDiscoveryEndpoint(endpoint);
   const diyProfile = store.getDiyProfile();
   const isGeminiNative = isGeminiEndpointBase(magpieBase);
+  const isAnthropicNative = isAnthropicEndpointBase(magpieBase);
   const explicitKey = (configuredApiKey ?? '').replace(/[\r\n]+/g, '').trim();
   const isDefaultFetch = fetchImpl === undefined || fetchImpl === fetch;
   const useCache = cacheOptions?.useCache !== false && isDefaultFetch;
@@ -304,102 +345,140 @@ export async function discoverMagpieModelsReadOnly(
 
   const runProbe = async (probeTimeoutMs = timeoutMs): Promise<MagpieDiscoveryOutcome> => {
     try {
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        'User-Agent': `osmat/${SERVER_VERSION}`,
-        ...(mergedExtraHeaders ?? {}),
-      };
-      if (isGeminiNative) {
-        if (explicitKey) {
-          headers['x-goog-api-key'] = explicitKey;
+      const buildPageHeaders = (): Record<string, string> => {
+        const liveAdapterHeaders = cacheOptions?.gatewayAdapter?.buildRequestHeaders?.({
+          endpointBase: magpieBase,
+          purpose: 'discovery',
+          isGeminiNative,
+        });
+        const pageHeaders: Record<string, string> = {
+          Accept: 'application/json',
+          'User-Agent': `osmat/${SERVER_VERSION}`,
+          ...(liveAdapterHeaders ?? {}),
+          ...(cacheOptions?.extraHeaders ?? {}),
+        };
+        if (isGeminiNative) {
+          if (explicitKey) {
+            pageHeaders['x-goog-api-key'] = explicitKey;
+          }
+        } else if (explicitKey) {
+          pageHeaders.Authorization = `Bearer ${explicitKey}`;
+          pageHeaders['x-api-key'] = explicitKey;
+          pageHeaders['anthropic-version'] = '2023-06-01';
         }
-      } else if (explicitKey) {
-        headers.Authorization = `Bearer ${explicitKey}`;
-        headers['x-api-key'] = explicitKey;
-        headers['anthropic-version'] = '2023-06-01';
-      }
+        return pageHeaders;
+      };
       const effectiveFetch = createProxyAwareServerFetch(fetchImpl);
-      const response = await effectiveFetch(endpoint, {
-        headers,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(probeTimeoutMs),
-      });
-      if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel().catch(() => undefined);
-        return {
-          connected: false,
-          endpoint: safeEndpoint,
-          discoveredCount: 0,
-          fallbackUsed: false,
-          upstreamStatus: response.status,
-          errorCode: 'MAGPIE_REDIRECT_BLOCKED',
-          note: `Redirect blocked (HTTP ${response.status}): ${safeEndpoint}`,
-          models: [],
-        };
-      }
-      const rawText = await response.text();
-      if (!response.ok) {
-        const detail = extractUpstreamErrorMessage(rawText, explicitKey);
-        const note =
-          response.status === 401 || response.status === 403
-            ? `模型网关鉴权失败 (HTTP ${response.status})${detail ? `：${detail}` : ''}，请检查访问密钥 (API Key)。`
-            : response.status === 404
-              ? `模型列表接口不存在 (HTTP 404)：${safeEndpoint}，请检查模型接口地址。`
-              : response.status === 429
-                ? `模型网关请求受限 (HTTP 429)${detail ? `：${detail}` : ''}，请稍后重试。`
-                : `模型网关返回错误 (HTTP ${response.status})${detail ? `：${detail}` : ''}。`;
-        return {
-          connected: false,
-          endpoint: safeEndpoint,
-          discoveredCount: 0,
-          fallbackUsed: false,
-          upstreamStatus: response.status,
-          errorCode: `UPSTREAM_HTTP_${response.status}`,
-          note,
-          models: [],
-        };
+      const deadline = Date.now() + probeTimeoutMs;
+      const seenCursors = new Set<string>();
+      const seenModelIds = new Set<string>();
+      const chatModels: RawModelMetadata[] = [];
+      let pageToken: string | undefined;
+      let afterId: string | undefined;
+      let lastStatus = 200;
+
+      for (let page = 1; page <= MAGPIE_DISCOVERY_MAX_PAGES; page += 1) {
+        const remainingMs = page === 1 ? probeTimeoutMs : deadline - Date.now();
+        if (remainingMs <= 0) {
+          throw Object.assign(new Error('Model discovery timed out'), { name: 'TimeoutError' });
+        }
+        const pageUrl = buildDiscoveryPageUrl(endpoint, { isGeminiNative, isAnthropicNative, pageToken, afterId });
+        const response = await effectiveFetch(pageUrl, {
+          headers: buildPageHeaders(),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(Math.max(1, remainingMs)),
+        });
+        lastStatus = response.status;
+        if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel().catch(() => undefined);
+          return {
+            connected: false,
+            endpoint: safeEndpoint,
+            discoveredCount: 0,
+            fallbackUsed: false,
+            upstreamStatus: response.status,
+            errorCode: 'MAGPIE_REDIRECT_BLOCKED',
+            note: `Redirect blocked (HTTP ${response.status}): ${safeEndpoint}`,
+            models: [],
+          };
+        }
+        const rawText = await response.text();
+        if (!response.ok) {
+          const detail = extractUpstreamErrorMessage(rawText, explicitKey);
+          const note =
+            response.status === 401 || response.status === 403
+              ? `模型网关鉴权失败 (HTTP ${response.status})${detail ? `：${detail}` : ''}，请检查访问密钥 (API Key)。`
+              : response.status === 404
+                ? `模型列表接口不存在 (HTTP 404)：${safeEndpoint}，请检查模型接口地址。`
+                : response.status === 429
+                  ? `模型网关请求受限 (HTTP 429)${detail ? `：${detail}` : ''}，请稍后重试。`
+                  : `模型网关返回错误 (HTTP ${response.status})${detail ? `：${detail}` : ''}。`;
+          return {
+            connected: false,
+            endpoint: safeEndpoint,
+            discoveredCount: 0,
+            fallbackUsed: false,
+            upstreamStatus: response.status,
+            errorCode: `UPSTREAM_HTTP_${response.status}`,
+            note,
+            models: [],
+          };
+        }
+
+        let payload: unknown;
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          return {
+            connected: false,
+            endpoint: safeEndpoint,
+            discoveredCount: 0,
+            fallbackUsed: false,
+            upstreamStatus: response.status,
+            errorCode: 'UPSTREAM_INVALID_JSON',
+            note: '模型网关未返回有效的 JSON 模型列表，请检查接口地址是否正确。',
+            models: [],
+          };
+        }
+
+        const rawList = extractRawModelsPayload(payload);
+        if (!rawList) {
+          return {
+            connected: false,
+            endpoint: safeEndpoint,
+            discoveredCount: 0,
+            fallbackUsed: false,
+            upstreamStatus: response.status,
+            errorCode: 'UPSTREAM_INVALID_PAYLOAD',
+            note: '接口响应中未包含 data[] 或 models[] 模型列表。',
+            models: [],
+          };
+        }
+
+        for (const item of rawList) {
+          const normalized = normalizeRawModelItem(item, isGeminiNative);
+          if (!isChatCapableModel(normalized) || seenModelIds.has(normalized.id)) continue;
+          seenModelIds.add(normalized.id);
+          chatModels.push(normalized);
+        }
+
+        const nextCursor = extractNextDiscoveryCursor(payload, isGeminiNative);
+        if (!nextCursor || seenCursors.has(nextCursor.cursor)) break;
+        seenCursors.add(nextCursor.cursor);
+        if (nextCursor.kind === 'gemini') {
+          pageToken = nextCursor.cursor;
+        } else {
+          afterId = nextCursor.cursor;
+        }
       }
 
-      let payload: unknown;
-      try {
-        payload = JSON.parse(rawText);
-      } catch {
-        return {
-          connected: false,
-          endpoint: safeEndpoint,
-          discoveredCount: 0,
-          fallbackUsed: false,
-          upstreamStatus: response.status,
-          errorCode: 'UPSTREAM_INVALID_JSON',
-          note: '模型网关未返回有效的 JSON 模型列表，请检查接口地址是否正确。',
-          models: [],
-        };
-      }
-
-      const rawList = extractRawModelsPayload(payload);
-      if (!rawList) {
-        return {
-          connected: false,
-          endpoint: safeEndpoint,
-          discoveredCount: 0,
-          fallbackUsed: false,
-          upstreamStatus: response.status,
-          errorCode: 'UPSTREAM_INVALID_PAYLOAD',
-          note: '接口响应中未包含 data[] 或 models[] 模型列表。',
-          models: [],
-        };
-      }
-
-      const chatModels = rawList
-        .map((item) => normalizeRawModelItem(item, isGeminiNative))
-        .filter(isChatCapableModel);
       if (chatModels.length === 0) {
         return {
           connected: false,
           endpoint: safeEndpoint,
           discoveredCount: 0,
           fallbackUsed: false,
-          upstreamStatus: response.status,
+          upstreamStatus: lastStatus,
           errorCode: 'UPSTREAM_EMPTY_MODELS',
           note: '接口连接成功，但未返回可用的对话模型。',
           models: [],
@@ -496,6 +575,8 @@ export async function discoverMagpieModelsReadOnly(
   }
   if (isDefaultFetch && cacheOptions?.useCache === false) {
     const cacheState = getMagpieDiscoveryCacheState(store);
+    cacheState.epoch += 1;
+    cacheState.inFlight.clear();
     const capturedEpoch = cacheState.epoch;
     const capturedGlobalEpoch = globalMagpieDiscoveryEpoch;
     return storeCacheResult(cacheState, await runProbe(), capturedEpoch, capturedGlobalEpoch, true);
