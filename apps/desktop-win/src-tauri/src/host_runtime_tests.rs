@@ -279,3 +279,19 @@ fn hub_readiness_probe_rejects_outdated_and_unversioned_hubs() {
         msg_without_ver.contains("did not report a version") && msg_without_ver.contains("2.11.2")
     );
 }
+
+#[test]
+fn hub_token_mismatch_status_reports_unhealthy_with_diagnostic_error() {
+    let prev_stop = HUB_STOP_REQUESTED.swap(true, Ordering::SeqCst);
+    let status = hub_token_mismatch_status(
+        Some("node.exe".to_string()),
+        Some("hub/osmat-hub.mjs".to_string()),
+    );
+    HUB_STOP_REQUESTED.store(prev_stop, Ordering::SeqCst);
+
+    assert!(!status.ok);
+    assert!(!status.healthy);
+    assert_eq!(status.port, LOCAL_HUB_PORT);
+    assert_eq!(status.api_token, None);
+    assert_eq!(status.error.as_deref(), Some(HUB_TOKEN_MISMATCH_ERROR));
+}
