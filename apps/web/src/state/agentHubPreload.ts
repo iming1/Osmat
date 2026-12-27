@@ -520,7 +520,7 @@ export function createRemotePreloader(
   rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & {
     isAuthPaused?: () => boolean;
     onAuthError?: (status: 401 | 403) => void;
-    onRateLimited?: (retryAfterMs?: number) => void;
+    onRateLimited?: (retryAfterMs: number) => void;
   },
 ) {
   const targets = new Map<string, WarmSession>();

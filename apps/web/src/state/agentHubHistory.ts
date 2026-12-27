@@ -6,6 +6,7 @@ import { isRemoteSessionRunning, sameProviderSessionId } from '../lib/agenthubSe
 import { extractEventTurnId, latestContextUsage } from '@xiaoran7/agenthub-remote-core/fold';
 import { resolveIncrementalContextUsage, toCoreRemoteEvent } from '../lib/remoteFoldLineage';
 import { interruptedTurnIds } from '../lib/remoteFollowUps';
+import { applyRemoteReadGuard, type RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
 import {
   extractSnapshotItemsArray, finalAnswerTurn, hasTranscriptContent, historyFetchWindow, resolveAutoPreviewPlan,
   resolveEffectiveBindingStateAtMs, shouldRejectRegressiveBackgroundSnapshot, type AutoPreviewPlan, type HistoryItem,
@@ -226,16 +227,14 @@ export async function readRemoteHistory(
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
-  rateLimitOpts?: {
-    localOnly?: boolean;
-    onAuthError?: (status: 401 | 403) => void;
-    onRateLimited?: (retryAfterMs?: number) => void;
-  },
+  rateLimitOpts?: { localOnly?: boolean } & RemoteReadGuardCallbacks,
 ) {
   const { runnerId, hubSessionId } = target;
   const localOnly = Boolean(rateLimitOpts?.localOnly);
-  const onAuthError = rateLimitOpts?.onAuthError;
-  const onRateLimited = rateLimitOpts?.onRateLimited;
+  const guardCallbacks: RemoteReadGuardCallbacks = {
+    onAuthError: rateLimitOpts?.onAuthError,
+    onRateLimited: rateLimitOpts?.onRateLimited,
+  };
   const context = source();
   const session = context.sessions.find(item => item.runnerId === runnerId && item.hubSessionId === hubSessionId);
   let local = context.runners.some(runner => runner.id === runnerId && runner.localDirect);
@@ -262,23 +261,12 @@ export async function readRemoteHistory(
   }
   if (localOnly) return null;
   let guardedFailure = false;
-  const handleReadGuard = (res: { status?: number; retryAfterMs?: number } | null | undefined): boolean => {
-    if (!res) return false;
-    if (res.status === 401 || res.status === 403) {
-      onAuthError?.(res.status);
-      guardedFailure = true;
-      return true;
-    }
-    if (res.status === 429) {
-      onRateLimited?.(res.retryAfterMs);
-      guardedFailure = true;
-      return true;
-    }
-    return false;
-  };
   const readDetail = async () => {
     const response = await fetchRemoteSessionDetail(runnerId, hubSessionId, signal, gateway, backgroundPreload).catch(() => null);
-    if (handleReadGuard(response)) return null;
+    if (applyRemoteReadGuard(response, guardCallbacks)) {
+      guardedFailure = true;
+      return null;
+    }
     return response?.ok ? response.data : null;
   };
   let detail = await readDetail();
@@ -339,14 +327,14 @@ export async function readRemoteHistory(
     providerSessionId: detail?.binding?.provider_session_id || session?.providerSessionId,
   });
   let result = await readEvents();
-  if (handleReadGuard(result) || signal.aborted) return null;
+  if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
   if (gateway && !signal.aborted && !hasLoadedHistory(result.data?.events ?? [])) {
     gateway = false;
     detail = await readDetail();
     if (guardedFailure || signal.aborted) return null;
     range = historyFetchWindow(null, detail);
     result = await readEvents();
-    if (handleReadGuard(result) || signal.aborted) return null;
+    if (applyRemoteReadGuard(result, guardCallbacks) || signal.aborted) return null;
   }
   if (!result.data || signal.aborted) return null;
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);

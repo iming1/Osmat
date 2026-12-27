@@ -8,6 +8,7 @@ import {
   type RemoteRunnerInfo,
   type RemoteSessionInfo,
 } from '../lib/agenthubRemoteClient';
+import { applyRemoteReadGuard } from '../lib/remoteReadGuard';
 import {
   isStaleHelloResponse,
   mergeHelloRunners,
@@ -33,7 +34,7 @@ export interface RunnerHelloHydrationDeps {
   fromCacheRef: MutableRefObject<boolean>;
   shouldSkipRemote: () => boolean;
   onAuthError?: (status: 401 | 403) => void;
-  onRateLimited?: (retryAfterMs?: number) => void;
+  onRateLimited?: (retryAfterMs: number) => void;
   setRunners: Dispatch<SetStateAction<RemoteRunnerInfo[]>>;
   setGlobalApprovals: Dispatch<SetStateAction<Record<string, GlobalRemoteApproval>>>;
   setGlobalQuestions: Dispatch<SetStateAction<Record<string, GlobalRemoteQuestion>>>;
@@ -84,9 +85,7 @@ export function hydrateRunnersHello(
     const helloStartCursor = globalCursorRef.current;
     void fetchRemoteRunnerHello(id, AbortSignal.timeout(15_000), localOnly).catch(() => null).then(res => {
       if (epoch !== helloEpochRef.current) return;
-      if (!localOnly && res && !res.ok && (res.status === 401 || res.status === 403 || res.status === 429)) {
-        if (res.status === 429) onRateLimited?.('retryAfterMs' in res ? res.retryAfterMs : undefined);
-        else onAuthError?.(res.status);
+      if (!localOnly && applyRemoteReadGuard(res, { onAuthError, onRateLimited })) {
         helloTrackerRef.current.finishAttempt(id, attempt.token, false, Date.now());
         timersRef.current.cancel?.(`hello-trailing:${id}`);
         for (const r of runnersRef.current) timersRef.current.cancel?.(`hello-trailing:${r.id}`);

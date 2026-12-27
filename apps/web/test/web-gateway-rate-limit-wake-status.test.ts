@@ -664,7 +664,7 @@ describe('5. No duplicate fetches during HTTP 429 / 401 / 403 across history, /h
     );
     expect(res429NoHeader).toBeNull();
     expect(requestedUrls).toHaveLength(1);
-    expect(onRateLimited).toHaveBeenCalledWith(undefined);
+    expect(onRateLimited).toHaveBeenCalledWith(DEFAULT_HEADERLESS_RATE_LIMIT_BASE_MS);
 
     // 401 on detail -> 1 request only, triggers onAuthError
     requestedUrls.length = 0;
