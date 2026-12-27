@@ -3,6 +3,8 @@
  * across `magpieStageHelpers`, `MagpieStage`, `MagpieStageTabs`, and `MagpieTelemetrySheet`.
  * Author: Tanner
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -108,6 +110,7 @@ import * as magpiePluginClient from '../src/lib/magpiePluginClient';
 import { DEFAULT_MAGPIE_PUBLIC_CONFIG } from '../src/lib/magpiePluginClient';
 import {
   canRefreshMagpie,
+  deriveMagpieHealthStatus,
   deriveMagpieTelemetryViewState,
   getMagpieSectionAvailabilities,
   getMagpieSectionAvailability,
@@ -116,6 +119,8 @@ import {
 } from '../src/lib/magpieStageHelpers';
 import { MagpieStage } from '../src/components/MagpieStage';
 import { MagpieTelemetrySheet } from '../src/components/MagpieTelemetrySheet';
+import { OsmatRemoteHeader } from '../src/components/OsmatRemoteHeader';
+import { SettingsUsagePanel } from '../src/components/SettingsUsagePanel';
 import { I18nProvider } from '../src/i18n/messages';
 import type { MagpiePluginStore } from '../src/state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../src/types/product';
@@ -659,5 +664,85 @@ describe('Magpie section health and empty-config guards', () => {
       listMcpTools,
     });
     expect(output).toBe('[web-search] found 1 tool: search');
+  });
+
+  it('derives all 7 Magpie health states consistently and suppresses false green badges/dots on partial degradation across all surfaces', () => {
+    expect(deriveMagpieHealthStatus({ config: makeConfig({ enabled: false }) })).toBe('disabled');
+    expect(deriveMagpieHealthStatus({ config: makeConfig({ enabled: true, effectiveBaseUrl: '' }) })).toBe('unconfigured');
+    expect(deriveMagpieHealthStatus({ config: makeConfig(), dashboard: null, statusline: null })).toBe('pending');
+    expect(deriveMagpieHealthStatus({ config: makeConfig(), dashboard: null, statusline: null, dashboardError: '503' })).toBe('sync_failed');
+    expect(deriveMagpieHealthStatus({ config: makeConfig(), dashboard: makeDashboard({ ok: false }), statusline: { ok: true, text: 'ok', compact: 'ok' } })).toBe('sync_failed');
+    expect(deriveMagpieHealthStatus({ config: makeConfig(), dashboard: makeDashboard({ ok: true }), dashboardError: '503' })).toBe('stale');
+    expect(deriveMagpieHealthStatus({ config: makeConfig(), dashboard: makeDashboard({ degradedEndpoints: ['usage'] }) })).toBe('degraded');
+    expect(deriveMagpieHealthStatus({ config: makeConfig(), dashboard: makeDashboard() })).toBe('connected');
+
+    const degradedStore = makeStoreStub({
+      dashboard: makeDashboard({ ok: true, degradedEndpoints: ['usage'] }),
+      statusline: { ok: true, text: '68%', compact: '68%' },
+    });
+    const failedDashStore = makeStoreStub({
+      dashboard: makeDashboard({ ok: false, error: 'HTTP 503' }),
+      statusline: { ok: true, text: '68%', compact: '68%' },
+    });
+    const healthyStore = makeStoreStub({
+      dashboard: makeDashboard({ ok: true, degradedEndpoints: [] }),
+      statusline: { ok: true, text: '68%', compact: '68%' },
+    });
+
+    // SettingsUsagePanel: warning 'Degraded' badge instead of green 'Connected'
+    const renderUsage = (stub: MagpiePluginStore, locale: 'en' | 'zh' = 'en') =>
+      renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          { locale, setLocale: () => {} },
+          createElement(SettingsUsagePanel, {
+            store: makeProductStoreStub(),
+            magpiePlugin: stub,
+            subView: 'root',
+            onNavigate: () => {},
+          }),
+        ),
+      );
+    expect(renderUsage(degradedStore, 'en')).toContain('tone-warn">Degraded<');
+    expect(renderUsage(degradedStore, 'en')).not.toContain('tone-ok">Connected<');
+    expect(renderUsage(degradedStore, 'zh')).toContain('tone-warn">部分降级<');
+
+    // OsmatRemoteHeader: green dot only when fully connected, suppressed on degraded or dashboard.ok === false
+    const renderHeader = (stub: MagpiePluginStore) =>
+      renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          { locale: 'en', setLocale: () => {} },
+          createElement(OsmatRemoteHeader, {
+            store: makeProductStoreStub(),
+            magpiePlugin: stub,
+            primaryStage: 'local',
+            onSwitchStage: () => {},
+            onOpenRemoteSession: () => {},
+            isMobile: false,
+            inTauriHost: false,
+            themeMode: 'light',
+            onToggleQuickTheme: () => {},
+          }),
+        ),
+      );
+    expect(renderHeader(healthyStore)).toContain('mp-header-status-dot');
+    expect(renderHeader(degradedStore)).not.toContain('mp-header-status-dot');
+    expect(renderHeader(failedDashStore)).not.toContain('mp-header-status-dot');
+
+    // MagpieStage & MagpieTelemetrySheet: warning pill for partial degradation, never green Connected
+    const degradedStageEn = renderStage(degradedStore, 'en', 'quotas');
+    expect(degradedStageEn).toContain('pill-warn');
+    expect(degradedStageEn).toContain('>Degraded<');
+    expect(degradedStageEn).not.toContain('>Connected<');
+    expect(degradedStageEn).not.toContain('remote-status-dot online');
+
+    const degradedSheetZh = renderSheet(degradedStore, 'zh', 'quotas');
+    expect(degradedSheetZh).toContain('pill-warn">部分降级<');
+    expect(degradedSheetZh).not.toContain('remote-status-dot online');
+
+    // App.tsx routes DovetStage settings directly to plugins/dovet
+    const appSrc = readFileSync(resolve(process.cwd(), 'apps/web/src/App.tsx'), 'utf8');
+    expect(appSrc).toContain("onOpenSettings={() => openSettingsAt('plugins', 'dovet')}");
   });
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -250,7 +250,7 @@ describe('collectWorkspaceGitDiff', () => {
     expect(smallRes.truncated).toBe(false);
   });
 
-  it('returns HTTP 403 forbidden_path for out-of-root subPath traversal while keeping HTTP 200 empty for in-root missing or non-dir paths', async () => {
+  it('returns HTTP 403 forbidden_path for out-of-root traversal and structured 404/400 errors for missing or non-dir subPaths', async () => {
     const root = makeTempDir();
     const dataDir = join(root, 'data');
     const wsDir = join(root, 'ws');
@@ -276,16 +276,17 @@ describe('collectWorkspaceGitDiff', () => {
       expect(body.files).toEqual([]);
     }
 
-    for (const okEmptySubPath of ['missing-sub', 'plain.txt']) {
-      const resp = await fetch(
-        `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent(okEmptySubPath)}`,
-      );
-      expect(resp.status).toBe(200);
-      const body = await resp.json() as { ok: boolean; files: unknown[]; truncated: boolean };
-      expect(body.ok).toBe(true);
-      expect(body.files).toEqual([]);
-      expect(body.truncated).toBe(false);
-    }
+    const missingResp = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('missing-sub')}`,
+    );
+    expect(missingResp.status).toBe(404);
+    expect(await missingResp.json()).toMatchObject({ ok: false, error: 'path_not_found', files: [] });
+
+    const fileResp = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('plain.txt')}`,
+    );
+    expect(fileResp.status).toBe(400);
+    expect(await fileResp.json()).toMatchObject({ ok: false, error: 'not_a_directory', files: [] });
   });
 
   it('preserves logical paths and keeps recursive symlink listing strictly inside subPath', async () => {
@@ -500,5 +501,187 @@ describe('collectWorkspaceGitDiff', () => {
     expect(safe?.patch).toContain('+after');
     expect(rd).toMatchObject({ status: 'deleted', oldPath: 'rd-old.txt', added: 0, removed: 2 });
     expect(rd?.patch).toContain('-rd-a');
+  });
+
+  it('returns structured errors for missing workspace, EACCES target dir, and Chinese/space subPaths while skipping unreadable nested subdirs', async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, 'data');
+    const wsDir = join(root, 'ws');
+    const deletedDefaultWs = join(root, 'deleted-default-ws');
+    const cnDir = join(wsDir, '中文 目录', '带 空格 子目录');
+    const nestedUnreadable = join(wsDir, 'locked-dir');
+    mkdirSync(cnDir, { recursive: true });
+    mkdirSync(nestedUnreadable, { recursive: true });
+    mkdirSync(deletedDefaultWs, { recursive: true });
+    writeFileSync(join(wsDir, 'visible.txt'), 'ok\n', 'utf8');
+    writeFileSync(join(cnDir, '说明 文档.md'), '# hi\n', 'utf8');
+    writeFileSync(join(nestedUnreadable, 'hidden.txt'), 'secret\n', 'utf8');
+
+    const missingSrv = createOsmatServer({
+      dataDir: join(root, 'missing-data'),
+      workspaceDir: deletedDefaultWs,
+      port: 0,
+      skipAdbProbe: true,
+    });
+    servers.push(missingSrv);
+    const { url: missingUrl } = await missingSrv.start(0);
+    rmSync(deletedDefaultWs, { recursive: true, force: true });
+
+    const missingDirectDiff = await collectWorkspaceGitDiff(deletedDefaultWs);
+    expect(missingDirectDiff).toMatchObject({ ok: false, error: 'workspace_missing', isGitRepo: false, files: [] });
+
+    const missingWsFiles = await fetch(`${missingUrl}/v1/workspaces/files`);
+    expect(missingWsFiles.status).toBe(403);
+    expect(await missingWsFiles.json()).toMatchObject({ ok: false, error: 'workspace_not_registered', files: [] });
+
+    const missingWsDiff = await fetch(`${missingUrl}/v1/workspaces/diff`);
+    expect(missingWsDiff.status).toBe(403);
+    expect(await missingWsDiff.json()).toMatchObject({ ok: false, error: 'workspace_not_registered', isGitRepo: false, files: [] });
+
+    const srv = createOsmatServer({ dataDir, workspaceDir: wsDir, port: 0, skipAdbProbe: true });
+    servers.push(srv);
+    const { url } = await srv.start(0);
+
+    // Chinese & spaced subPath works when present and returns 404 path_not_found when absent
+    const cnOk = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('中文 目录/带 空格 子目录')}`,
+    );
+    expect(cnOk.status).toBe(200);
+    const cnBody = await cnOk.json() as { ok: boolean; files: Array<{ name: string }> };
+    expect(cnBody.ok).toBe(true);
+    expect(cnBody.files.map((f) => f.name)).toContain('说明 文档.md');
+
+    const cnMissing = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('中文 目录/不存在 路径')}`,
+    );
+    expect(cnMissing.status).toBe(404);
+    expect(await cnMissing.json()).toMatchObject({ ok: false, error: 'path_not_found', files: [] });
+
+    // EACCES target root fails fast with 403 permission_denied, while recursive scan from parent skips unreadable nested subdir
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(nestedUnreadable, 0o000);
+      try {
+        const directLocked = await fetch(
+          `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=locked-dir`,
+        );
+        expect(directLocked.status).toBe(403);
+        expect(await directLocked.json()).toMatchObject({ ok: false, error: 'permission_denied', files: [] });
+
+        const recursiveParent = await fetch(
+          `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&recursive=1`,
+        );
+        expect(recursiveParent.status).toBe(200);
+        const recBody = await recursiveParent.json() as { ok: boolean; files: Array<{ path: string }> };
+        expect(recBody.ok).toBe(true);
+        expect(recBody.files.map((f) => f.path)).toContain('visible.txt');
+        expect(recBody.files.some((f) => f.path.includes('hidden.txt'))).toBe(false);
+      } finally {
+        chmodSync(nestedUnreadable, 0o755);
+      }
+    }
+  });
+
+  it('returns HTTP 500 git_status_failed for corrupted .git/index while keeping HTTP 200 for clean and non-git workspaces', async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, 'data');
+    const cleanGitDir = join(root, 'clean-git');
+    const nonGitDir = join(root, 'non-git');
+    const corruptGitDir = join(root, 'corrupt-git');
+    mkdirSync(cleanGitDir, { recursive: true });
+    mkdirSync(nonGitDir, { recursive: true });
+    mkdirSync(corruptGitDir, { recursive: true });
+
+    initGitRepo(cleanGitDir);
+    writeFileSync(join(cleanGitDir, 'readme.md'), 'clean\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: cleanGitDir, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: cleanGitDir, windowsHide: true });
+
+    writeFileSync(join(nonGitDir, 'plain.txt'), 'not a repo\n', 'utf8');
+
+    initGitRepo(corruptGitDir);
+    writeFileSync(join(corruptGitDir, 'a.txt'), 'a\n', 'utf8');
+    writeFileSync(join(corruptGitDir, '.git', 'index'), 'CORRUPT_INDEX_DATA', 'utf8');
+
+    const directRes = await collectWorkspaceGitDiff(corruptGitDir);
+    expect(directRes.ok).toBe(false);
+    expect(directRes.error).toBe('git_status_failed');
+    expect(directRes.isGitRepo).toBe(true);
+    expect(directRes.files).toEqual([]);
+    expect(directRes.message).toBeTruthy();
+
+    const srv = createOsmatServer({ dataDir, workspaceDir: cleanGitDir, port: 0, skipAdbProbe: true });
+    servers.push(srv);
+    const { url } = await srv.start(0);
+
+    for (const dir of [nonGitDir, corruptGitDir]) {
+      const reg = await fetch(`${url}/v1/workspaces/select`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: dir }),
+      });
+      expect(reg.status).toBe(200);
+    }
+
+    const cleanRes = await fetch(`${url}/v1/workspaces/diff?workspacePath=${encodeURIComponent(cleanGitDir)}`);
+    expect(cleanRes.status).toBe(200);
+    expect(await cleanRes.json()).toMatchObject({ ok: true, isGitRepo: true, files: [] });
+
+    const nonGitRes = await fetch(`${url}/v1/workspaces/diff?workspacePath=${encodeURIComponent(nonGitDir)}`);
+    expect(nonGitRes.status).toBe(200);
+    expect(await nonGitRes.json()).toMatchObject({ ok: true, isGitRepo: false, files: [] });
+
+    const corruptRes = await fetch(`${url}/v1/workspaces/diff?workspacePath=${encodeURIComponent(corruptGitDir)}`);
+    expect(corruptRes.status).toBe(500);
+    expect(await corruptRes.json()).toMatchObject({
+      ok: false,
+      error: 'git_status_failed',
+      isGitRepo: true,
+      totalAdded: 0,
+      totalRemoved: 0,
+      files: [],
+    });
+  });
+
+  it('classifies subPath realpath EACCES, ENOTDIR, and ENOENT into 403, 400, and 404 on /v1/workspaces/files', async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, 'data');
+    const wsDir = join(root, 'ws');
+    const noSearchParent = join(wsDir, 'no-search-parent');
+    const childInsideNoSearch = join(noSearchParent, 'child');
+    mkdirSync(childInsideNoSearch, { recursive: true });
+    writeFileSync(join(wsDir, 'plain.txt'), 'hello\n', 'utf8');
+    writeFileSync(join(childInsideNoSearch, 'nested.txt'), 'nested\n', 'utf8');
+
+    const srv = createOsmatServer({ dataDir, workspaceDir: wsDir, port: 0, skipAdbProbe: true });
+    servers.push(srv);
+    const { url } = await srv.start(0);
+
+    // 1. Truly missing nested subPath -> ENOENT -> 404 path_not_found
+    const missingResp = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('missing-parent/child')}`,
+    );
+    expect(missingResp.status).toBe(404);
+    expect(await missingResp.json()).toMatchObject({ ok: false, error: 'path_not_found', files: [] });
+
+    // 2. Child under a regular file -> ENOTDIR -> 400 not_a_directory
+    const notDirResp = await fetch(
+      `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('plain.txt/child')}`,
+    );
+    expect(notDirResp.status).toBe(400);
+    expect(await notDirResp.json()).toMatchObject({ ok: false, error: 'not_a_directory', files: [] });
+
+    // 3. Child under a parent directory lacking search (+x) permission -> EACCES -> 403 permission_denied
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(noSearchParent, 0o600);
+      try {
+        const deniedResp = await fetch(
+          `${url}/v1/workspaces/files?workspacePath=${encodeURIComponent(wsDir)}&subPath=${encodeURIComponent('no-search-parent/child')}`,
+        );
+        expect(deniedResp.status).toBe(403);
+        expect(await deniedResp.json()).toMatchObject({ ok: false, error: 'permission_denied', files: [] });
+      } finally {
+        chmodSync(noSearchParent, 0o755);
+      }
+    }
   });
 });

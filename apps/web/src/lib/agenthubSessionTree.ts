@@ -615,9 +615,6 @@ export function buildAgentHubSidebarModel(params: {
     const normPid = sess.providerSessionId?.trim().toLowerCase() ?? '';
     const providerKey = normPid ? `${sess.runnerId}/${normPid}` : '';
     const hubKey = `${sess.runnerId}::${sess.hubSessionId}`;
-    if (providerKey) {
-      boundProviderKeys.add(providerKey);
-    }
     const pendingCount = pendingCountForSession(sess.runnerId, sess.hubSessionId);
     // The desktop journal lists bindings by ID and has no archive flag or activity timestamp.
     // Wait for the first local catalog before sorting untitled, idle bindings into the sidebar.
@@ -625,6 +622,9 @@ export function buildAgentHubSidebarModel(params: {
         !pendingCount && !sess.desktopActive && !isAnyLiveExecutionState(sess.executionState)) continue;
     if (archivedProviders.has(providerKey) && !pendingCount && !sess.desktopActive &&
         !isAnyLiveExecutionState(sess.executionState) && !sess.currentTurnId) continue;
+    if (providerKey) {
+      boundProviderKeys.add(providerKey);
+    }
     const normalizedAgent = normalizeAgentProviderId(sess.agent);
     const status = deriveAgentHubSessionStatus({
       executionState: sess.executionState,

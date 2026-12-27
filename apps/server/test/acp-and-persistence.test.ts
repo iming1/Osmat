@@ -56,6 +56,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     });
     expect(runRes.status).toBe(503);
     const createdRun = (await runRes.json()) as { runId: string; payloadSha256: string };
+    hub1.store.getRun(createdRun.runId)!.status = 'running';
 
     const parkRes = await fetch(`${started1.url}/v1/runs/${createdRun.runId}/park`, {
       method: 'POST',
@@ -210,6 +211,7 @@ describe('@osmat/server v0.3 persistence, Magpie discovery, custom codemode & AC
     const wsDir = await mkdtemp(join(tmpdir(), 'osmat-magpie-ws-'));
     cleanups.push(() => rm(wsDir, { recursive: true, force: true }));
     const hub = createOsmatServer({ port: 0, workspaceDir: wsDir, magpieUrl: mockBase, skipAdbProbe: true });
+    hub.magpieLifecycle.install({ enabled: true });
     cleanups.push(() => hub.shutdown());
     const started = await hub.start(0, '127.0.0.1');
 

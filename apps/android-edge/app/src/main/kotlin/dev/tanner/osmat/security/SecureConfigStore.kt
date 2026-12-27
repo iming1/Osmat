@@ -215,7 +215,10 @@ class SecureConfigStore private constructor(
         val effort: String = "",
         val allowedTools: List<String> = emptyList(),
     ) {
-        fun toJson(includeEntries: Boolean = true): JsonObject = SessionStoreSupport.sessionRecordToJson(this, includeEntries)
+        internal fun toJson(
+            includeEntries: Boolean = true,
+            activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
+        ): JsonObject = SessionStoreSupport.sessionRecordToJson(this, includeEntries, activeAccount)
     }
 
     private val memoryFileLock = Any()
@@ -279,11 +282,11 @@ class SecureConfigStore private constructor(
                 if (isLegacyResidue) {
                     removeSecret(KEY_API_BASE_URL); removeSecret(KEY_DEFAULT_MODEL)
                 }
-            }
-            try {
-                putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
-            } catch (error: Exception) {
-                if (AndroidMasterKeySupport.isRecoverableKeystoreException(error)) throw error
+                try {
+                    putSecret(KEY_LEGACY_DEFAULT_CLEANED, "true")
+                } catch (error: Exception) {
+                    if (AndroidMasterKeySupport.isRecoverableKeystoreException(error)) throw error
+                }
             }
         }
         val rawUrl = getSecret(KEY_API_BASE_URL)?.trim().orEmpty()
@@ -640,8 +643,11 @@ class SecureConfigStore private constructor(
         result
     }
 
-    fun exportSessionMarkdown(sessionId: String): Pair<String, String>? =
-        getSession(sessionId)?.let(SessionStoreSupport::exportSessionMarkdown)
+    internal fun exportSessionMarkdown(
+        sessionId: String,
+        activeAccount: PcSessionContextSupport.AgentHubAccountScope? = null,
+    ): Pair<String, String>? =
+        getSession(sessionId)?.let { SessionStoreSupport.exportSessionMarkdown(it, activeAccount) }
 
     fun deleteSession(sessionId: String): Boolean = synchronized(sessionIoLock) {
         sessionEpochs.bump(sessionId)

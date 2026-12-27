@@ -2,8 +2,11 @@ package dev.tanner.osmat
 
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import com.sun.net.httpserver.HttpServer
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.MobileNodeRelayWorker
+import dev.tanner.osmat.agenthub.MobileNodeRelayPowerPolicy
+import dev.tanner.osmat.agenthub.NativeAgentHubStreamPolicy
 import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.OnDeviceToolPersistenceSupport
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
@@ -31,14 +34,17 @@ import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Unit and loopback integration tests for two-phase relay quiesce during account switches,
@@ -391,6 +397,232 @@ class AndroidAccountSwitchRelayGuardTest {
         } finally {
             runCatching { mockGateway.close() }
             gwThread.interrupt()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stale Account A 401 racing with account reset and resume never parks Account B`() {
+        val tempRoot = Files.createTempDirectory("osmat-stale-401-race-").toFile()
+        val pool = Executors.newCachedThreadPool()
+        val serverA = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val serverB = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val acctAHbEntered = CountDownLatch(1)
+            val releaseAcctA401 = CountDownLatch(1)
+            val acctBHbArrived = CountDownLatch(1)
+            serverA.executor = pool
+            serverB.executor = pool
+            serverA.createContext("/v3/remote/mobile-nodes/heartbeat") { ex ->
+                acctAHbEntered.countDown()
+                releaseAcctA401.await(5, TimeUnit.SECONDS)
+                val body = """{"ok":false,"error":"unauthorized"}""".toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(401, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            serverB.createContext("/v3/remote/mobile-nodes/heartbeat") { ex ->
+                acctBHbArrived.countDown()
+                val body = """{"ok":true}""".toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            serverB.createContext("/v3/remote/mobile-nodes/node-race/poll") { ex ->
+                val body = """{"command":null}""".toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            serverA.start()
+            serverB.start()
+            val urlA = "http://127.0.0.1:${serverA.address.port}"
+            val urlB = "http://127.0.0.1:${serverB.address.port}"
+
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
+            store.saveAgentHubConfig(baseUrl = urlA, token = "tok-a")
+            val worker = MobileNodeRelayWorker(
+                nodeId = "node-race",
+                configStore = store,
+                agentHubClient = AgentHubGatewayClient(store, json),
+                json = json,
+                isRemoteControlAllowed = { true },
+                executeCommand = { _, _ -> buildJsonObject { put("ok", true) } },
+            )
+
+            // 1. Atomic generation fence directly rejects stale 401 after resetForAccountChange() / resumeAfterAccountChange()
+            val gen0 = worker.currentResetGeneration()
+            worker.resetForAccountChange()
+            assertFalse("Stale generation must not set authPaused", worker.pauseAuthIfGenerationCurrent(gen0))
+            assertFalse(worker.isAuthPausedForTest())
+
+            val gen1 = worker.currentResetGeneration()
+            worker.suspendForAccountChange()
+            assertFalse("Suspended worker must reject pauseAuth", worker.pauseAuthIfGenerationCurrent(gen1))
+            worker.resumeAfterAccountChange()
+            assertFalse("Pre-resume generation must not park resumed account", worker.pauseAuthIfGenerationCurrent(gen1))
+            assertFalse(worker.isAuthPausedForTest())
+
+            // 2. Live worker race: Account A returns 401 concurrently with switching to Account B
+            worker.start()
+            try {
+                assertTrue("Account A heartbeat must start", acctAHbEntered.await(3, TimeUnit.SECONDS))
+                worker.suspendForAccountChange()
+                store.saveAgentHubConfig(baseUrl = urlB, token = "tok-b")
+                releaseAcctA401.countDown()
+                worker.resumeAfterAccountChange()
+
+                assertTrue("Account B must heartbeat without being parked by stale Account A 401", acctBHbArrived.await(3, TimeUnit.SECONDS))
+                assertFalse("Account B must not be authPaused", worker.isAuthPausedForTest())
+            } finally {
+                worker.stop()
+            }
+        } finally {
+            serverA.stop(0)
+            serverB.stop(0)
+            pool.shutdownNow()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `captive portal 3xx parks relay at zero idle requests until network change or wake`() {
+        val tempRoot = Files.createTempDirectory("osmat-captive-3xx-").toFile()
+        val pool = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val redirectHeartbeat = AtomicBoolean(true)
+            val redirectPoll = AtomicBoolean(false)
+            val hbCount = AtomicInteger(0)
+            val pollCount = AtomicInteger(0)
+            val firstHbRedirect = CountDownLatch(1)
+            val recoveredHb = CountDownLatch(1)
+            val firstPollRedirect = CountDownLatch(1)
+            val secondPollRedirect = CountDownLatch(1)
+            val recoveredPoll = CountDownLatch(1)
+
+            server.executor = pool
+            server.createContext("/v3/remote/mobile-nodes/heartbeat") { ex ->
+                hbCount.incrementAndGet()
+                if (redirectHeartbeat.get()) {
+                    ex.responseHeaders.add("Location", "http://captive.local/login")
+                    ex.sendResponseHeaders(302, -1)
+                    ex.close()
+                    firstHbRedirect.countDown()
+                } else {
+                    val body = """{"ok":true}""".toByteArray(StandardCharsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                    recoveredHb.countDown()
+                }
+            }
+            server.createContext("/v3/remote/mobile-nodes/node-3xx/poll") { ex ->
+                pollCount.incrementAndGet()
+                if (redirectPoll.get()) {
+                    ex.responseHeaders.add("Location", "http://captive.local/login")
+                    ex.sendResponseHeaders(302, -1)
+                    ex.close()
+                    if (firstPollRedirect.count > 0) {
+                        firstPollRedirect.countDown()
+                    } else {
+                        secondPollRedirect.countDown()
+                    }
+                } else {
+                    val body = """{"command":null}""".toByteArray(StandardCharsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "application/json")
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                    recoveredPoll.countDown()
+                }
+            }
+            server.start()
+
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
+            store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.address.port}", token = "tok-3xx")
+            val worker = MobileNodeRelayWorker(
+                nodeId = "node-3xx",
+                configStore = store,
+                agentHubClient = AgentHubGatewayClient(store, json),
+                json = json,
+                isRemoteControlAllowed = { true },
+                executeCommand = { _, _ -> buildJsonObject { put("ok", true) } },
+                powerPolicy = MobileNodeRelayPowerPolicy(initialErrorBackoffMs = 100L),
+            )
+
+            // Stale 3xx completing after network change must not park the new healthy network
+            val resetGenBefore = worker.currentResetGeneration()
+            worker.setNetworkAvailable(available = true, networkChanged = true)
+            assertFalse(worker.pauseRedirectIfCurrent(resetGenBefore, expectedNetGen = 0L))
+            assertFalse(worker.isRedirectPausedForTest())
+
+            // Offline -> online transition must preserve authPaused
+            val authGen = worker.currentResetGeneration()
+            assertTrue(worker.pauseAuthIfGenerationCurrent(authGen))
+            assertTrue(worker.isAuthPausedForTest())
+            worker.setNetworkAvailable(available = false)
+            worker.setNetworkAvailable(available = true, networkChanged = false)
+            assertTrue("Offline-to-online recovery must preserve authPaused", worker.isAuthPausedForTest())
+            worker.wake()
+            assertFalse(worker.isAuthPausedForTest())
+
+            worker.start()
+            try {
+                // 1. Heartbeat 302 -> parks in redirectPaused with 0 further requests
+                assertTrue("Expected initial captive-portal 302 on heartbeat", firstHbRedirect.await(3, TimeUnit.SECONDS))
+                val parkedDeadline = System.currentTimeMillis() + 2_000L
+                while (!worker.isRedirectPausedForTest() && System.currentTimeMillis() < parkedDeadline) {
+                    Thread.sleep(20L)
+                }
+                assertTrue("Worker must park in redirectPaused after heartbeat 302", worker.isRedirectPausedForTest())
+                val hbCountWhenParked = hbCount.get()
+                Thread.sleep(400L)
+                assertEquals("Zero idle requests allowed while redirectPaused", hbCountWhenParked, hbCount.get())
+
+                // 2. Offline -> online (onLost -> onAvailable with wasLost=true, and first onCapabilitiesChanged
+                // already validated so previous=null does not trigger networkChanged=true) clears redirectPaused ->
+                // heartbeat recovers, then poll 302 parks again
+                redirectHeartbeat.set(false)
+                redirectPoll.set(true)
+                worker.setNetworkAvailable(available = false)
+                worker.setNetworkAvailable(available = true, networkChanged = false)
+                val firstValidated = NativeAgentHubStreamPolicy.evaluateNetworkCapabilityTransition(
+                    previous = null,
+                    validated = true,
+                    captivePortal = false,
+                )
+                assertFalse("Initial validated capability after onLost does not trigger handover", firstValidated.shouldTriggerRecovery)
+                assertTrue("Heartbeat must recover after offline-to-online transition", recoveredHb.await(3, TimeUnit.SECONDS))
+                assertTrue("Expected captive-portal 302 on poll", firstPollRedirect.await(3, TimeUnit.SECONDS))
+                val pollParkedDeadline = System.currentTimeMillis() + 2_000L
+                while (!worker.isRedirectPausedForTest() && System.currentTimeMillis() < pollParkedDeadline) {
+                    Thread.sleep(20L)
+                }
+                assertTrue("Worker must park in redirectPaused after poll 302", worker.isRedirectPausedForTest())
+                val pollCountWhenParked = pollCount.get()
+                Thread.sleep(400L)
+                assertEquals("Zero idle poll requests allowed while redirectPaused", pollCountWhenParked, pollCount.get())
+
+                // 3. Direct network handover (networkChanged=true) also clears redirectPaused and retries poll
+                worker.setNetworkAvailable(available = true, networkChanged = true)
+                assertTrue("Poll must resume after networkChanged=true", secondPollRedirect.await(3, TimeUnit.SECONDS))
+                val secondPollParkedDeadline = System.currentTimeMillis() + 2_000L
+                while (!worker.isRedirectPausedForTest() && System.currentTimeMillis() < secondPollParkedDeadline) {
+                    Thread.sleep(20L)
+                }
+                assertTrue("Worker must park again after second poll 302", worker.isRedirectPausedForTest())
+
+                // 4. wake() clears redirectPaused and resumes healthy polling
+                redirectPoll.set(false)
+                worker.wake()
+                assertTrue("Poll must recover after wake()", recoveredPoll.await(3, TimeUnit.SECONDS))
+                assertFalse(worker.isRedirectPausedForTest())
+            } finally {
+                worker.stop()
+            }
+        } finally {
+            server.stop(0)
+            pool.shutdownNow()
             tempRoot.deleteRecursively()
         }
     }

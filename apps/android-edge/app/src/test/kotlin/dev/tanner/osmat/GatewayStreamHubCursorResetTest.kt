@@ -1,24 +1,37 @@
 package dev.tanner.osmat
 
+import dev.tanner.osmat.agenthub.FailFastSseQueue
 import dev.tanner.osmat.keepalive.GatewayStreamHub
 import dev.tanner.osmat.keepalive.LoopbackControlServer
+import dev.tanner.osmat.keepalive.LoopbackEventsSseHandler
+import dev.tanner.osmat.keepalive.LoopbackHttpCodec
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.security.SecureConfigStore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Verifies that stale SSE cursors (ahead of a restarted [GatewayStreamHub] sequence head)
@@ -219,12 +232,232 @@ class GatewayStreamHubCursorResetTest {
         }
     }
 
-    private fun withLoopbackServer(block: (LoopbackControlServer, Int) -> Unit) {
+    @Test
+    fun replayAfter_flagsEvictedReplayGapAndAllowsBoundaryAndFreshAfterRingWrap() {
+        val hub = GatewayStreamHub(maxRingCapacity = 4)
+        for (i in 1..6) {
+            hub.publish("approval.event", """{"n":$i}""")
+        }
+        // Retained ring holds seq 3..6 (oldestRetainedSeq = 3, latestSeq = 6).
+
+        // Evicted cursor after=1 -> replayGap=true with empty frames.
+        val evicted = hub.replayAfter(1L)
+        assertTrue(evicted.replayGap)
+        assertFalse(evicted.cursorReset)
+        assertEquals(1L, evicted.effectiveAfterSeq)
+        assertEquals(3L, evicted.oldestRetainedSeq)
+        assertEquals(6L, evicted.latestSeq)
+        assertTrue(evicted.frames.isEmpty())
+
+        // Contiguous boundary after=2 == oldestRetainedSeq - 1 -> replays 3..6 without gap.
+        val boundary = hub.replayAfter(2L)
+        assertFalse(boundary.replayGap)
+        assertFalse(boundary.cursorReset)
+        assertEquals(2L, boundary.effectiveAfterSeq)
+        assertEquals(3L, boundary.oldestRetainedSeq)
+        assertEquals(6L, boundary.latestSeq)
+        assertEquals(listOf(3L, 4L, 5L, 6L), boundary.frames.map { it.seq })
+
+        // Fresh client after=0 after ring wrap -> replays retained 3..6 without gap.
+        val fresh = hub.replayAfter(0L)
+        assertFalse(fresh.replayGap)
+        assertFalse(fresh.cursorReset)
+        assertEquals(0L, fresh.effectiveAfterSeq)
+        assertEquals(3L, fresh.oldestRetainedSeq)
+        assertEquals(6L, fresh.latestSeq)
+        assertEquals(listOf(3L, 4L, 5L, 6L), fresh.frames.map { it.seq })
+
+        // Negative cursor and stale cursor > latestSeq still reset to 0L without replayGap.
+        val negative = hub.replayAfter(-3L)
+        assertFalse(negative.replayGap)
+        assertEquals(listOf(3L, 4L, 5L, 6L), negative.frames.map { it.seq })
+
+        val stale = hub.replayAfter(50L)
+        assertTrue(stale.cursorReset)
+        assertFalse(stale.replayGap)
+        assertEquals(listOf(3L, 4L, 5L, 6L), stale.frames.map { it.seq })
+    }
+
+    @Test
+    fun sseStream_returns410ReplayGapOnEvictedCursorAndReplaysOnBoundaryAndFreshCursor() {
+        val hub = GatewayStreamHub(maxRingCapacity = 4)
+        for (i in 1..6) {
+            hub.publish("approval.hardware_signed", """{"n":$i}""")
+        }
+        withLoopbackServer(streamHub = hub) { _, port ->
+            // 1. Evicted cursor via ?after=1 returns HTTP 410 JSON with zero SSE id: lines.
+            for ((path, headers) in listOf(
+                "/v1/events?after=1" to emptyMap(),
+                "/v1/events?after=1&replayOnly=1" to emptyMap(),
+                "/v1/events" to mapOf("Last-Event-ID" to "1"),
+            )) {
+                val (code, body) = readFullHttpResponse(port, path, headers)
+                assertEquals("Expected 410 for $path", 410, code)
+                assertTrue("Must not write SSE id lines on replay gap for $path", parseSseIds(body).isEmpty())
+                val jsonObj = Json.parseToJsonElement(body).jsonObject
+                assertFalse(jsonObj["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("replay_gap", jsonObj["error"]!!.jsonPrimitive.content)
+                assertTrue(jsonObj["resyncRequired"]!!.jsonPrimitive.boolean)
+                assertEquals(1L, jsonObj["afterSeq"]!!.jsonPrimitive.long)
+                assertEquals(3L, jsonObj["oldestRetainedSeq"]!!.jsonPrimitive.long)
+                assertEquals(6L, jsonObj["latestSeq"]!!.jsonPrimitive.long)
+            }
+
+            // 2. Contiguous boundary after=2 replays 3..6 with HTTP 200.
+            val (boundaryCode, boundaryBody) = readFullHttpResponse(port, "/v1/events?after=2&replayOnly=1")
+            assertEquals(200, boundaryCode)
+            assertEquals(listOf(3L, 4L, 5L, 6L), parseSseIds(boundaryBody))
+
+            // 3. Fresh after=0 after ring wrap replays retained 3..6 with HTTP 200.
+            val (freshCode, freshBody) = readFullHttpResponse(port, "/v1/events?after=0&replayOnly=1")
+            assertEquals(200, freshCode)
+            assertEquals(listOf(3L, 4L, 5L, 6L), parseSseIds(freshBody))
+        }
+    }
+
+    @Test
+    fun sseStream_failsFastOnQueueOverflowWithoutEmittingPostGapFrames() {
+        val hub = GatewayStreamHub(maxRingCapacity = 64)
+        hub.publish("approval.hardware_signed", """{"n":1}""")
+
+        val stalledAtFlush = CountDownLatch(1)
+        val releaseFlush = CountDownLatch(1)
+        val handlerDone = CountDownLatch(1)
+        val blockedOut = FlushBlockingOutputStream(
+            blockOnFlushNumber = 1,
+            reachedBlock = stalledAtFlush,
+            releaseBlock = releaseFlush,
+        )
+        val running = AtomicBoolean(true)
+        val req = LoopbackHttpCodec.ParsedHttpRequest(
+            method = "GET",
+            path = "/v1/events",
+            query = mapOf("after" to "0"),
+            rawHeaders = emptyMap(),
+            body = "",
+            rawQuery = "after=0",
+        )
+        val worker = Thread {
+            LoopbackEventsSseHandler.handle(
+                req = req,
+                headers = emptyMap(),
+                output = blockedOut,
+                streamHub = hub,
+                running = running,
+                loopbackHost = "127.0.0.1",
+                boundPort = 4391,
+                queueCapacity = 4,
+            )
+            handlerDone.countDown()
+        }.apply { isDaemon = true; start() }
+
+        try {
+            assertTrue("Handler should stall after initial replay flush", stalledAtFlush.await(3, TimeUnit.SECONDS))
+            // Publish more frames than queueCapacity (4) while writer is stalled to trigger fail-fast overflow.
+            for (seq in 2..12) {
+                hub.publish("run.delta", """{"n":$seq}""")
+            }
+            releaseFlush.countDown()
+            assertTrue("Stalled SSE stream must disconnect on overflow", handlerDone.await(3, TimeUnit.SECONDS))
+            val emittedIds = parseSseIds(blockedOut.asUtf8())
+            assertEquals("Must only emit pre-overflow frame 1 without post-gap frames", listOf(1L), emittedIds)
+            assertEquals("Upstream ref count must return to 0 after disconnect", 0, hub.activeUpstreamCount())
+        } finally {
+            running.set(false)
+            releaseFlush.countDown()
+            worker.join(2_000)
+        }
+    }
+
+    @Test
+    fun sseStream_stopsBeforeWritingOnLiveSequenceGap() {
+        val pending = FailFastSseQueue<LoopbackEventsSseHandler.EventsStreamSignal>(
+            ArrayBlockingQueue(8),
+            LoopbackEventsSseHandler.EventsStreamSignal.Close,
+        )
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 2L, type = "run.delta", payloadJson = """{"n":2}"""),
+            ),
+        )
+        // Gap: seq=3 missing, seq=4 arrives.
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 4L, type = "approval.hardware_signed", payloadJson = """{"n":4}"""),
+            ),
+        )
+        val replay = GatewayStreamHub.ReplaySnapshot(
+            effectiveAfterSeq = 1L,
+            frames = emptyList(),
+            cursorReset = false,
+            replayGap = false,
+            oldestRetainedSeq = 1L,
+            latestSeq = 1L,
+        )
+        val out = ByteArrayOutputStream()
+        LoopbackEventsSseHandler.streamReplayAndLive(
+            replay = replay,
+            pendingFrames = pending,
+            running = AtomicBoolean(true),
+            output = out,
+        )
+        val written = out.toString(StandardCharsets.UTF_8.name())
+        assertEquals(listOf(2L), parseSseIds(written))
+        assertFalse("Post-gap frame must not be written", written.contains("approval.hardware_signed"))
+    }
+
+    @Test
+    fun sseStream_disconnectsWithoutWritingWhenEmptyReplayReceivesOutOfOrderLiveFrames() {
+        val pending = FailFastSseQueue<LoopbackEventsSseHandler.EventsStreamSignal>(
+            ArrayBlockingQueue(8),
+            LoopbackEventsSseHandler.EventsStreamSignal.Close,
+        )
+        // Simulate concurrent publish threads enqueuing seq=2 before seq=1 on a fresh empty hub.
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 2L, type = "approval.hardware_signed", payloadJson = """{"n":2}"""),
+            ),
+        )
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 1L, type = "run.delta", payloadJson = """{"n":1}"""),
+            ),
+        )
+        pending.offerEvent(
+            LoopbackEventsSseHandler.EventsStreamSignal.Frame(
+                GatewayStreamHub.StreamFrame(seq = 3L, type = "run.delta", payloadJson = """{"n":3}"""),
+            ),
+        )
+        val emptyReplay = GatewayStreamHub.ReplaySnapshot(
+            effectiveAfterSeq = 0L,
+            frames = emptyList(),
+            cursorReset = false,
+            replayGap = false,
+            oldestRetainedSeq = null,
+            latestSeq = 0L,
+        )
+        val out = ByteArrayOutputStream()
+        LoopbackEventsSseHandler.streamReplayAndLive(
+            replay = emptyReplay,
+            pendingFrames = pending,
+            running = AtomicBoolean(true),
+            output = out,
+        )
+        val written = out.toString(StandardCharsets.UTF_8.name())
+        assertTrue("Out-of-order live frame 2 after empty replay must disconnect without writing", parseSseIds(written).isEmpty())
+        assertFalse("Frame 2 must not be written before frame 1", written.contains("approval.hardware_signed"))
+    }
+
+    private fun withLoopbackServer(
+        streamHub: GatewayStreamHub = GatewayStreamHub(),
+        block: (LoopbackControlServer, Int) -> Unit,
+    ) {
         val tempRoot = Files.createTempDirectory("osmat-sse-cursor-reset-").toFile()
         val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
         try {
             LoopbackControlServer(
                 requestedPort = 0,
+                streamHub = streamHub,
                 configStore = store,
                 posixShell = EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")),
             ).use { server ->
@@ -234,6 +467,32 @@ class GatewayStreamHubCursorResetTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    private class FlushBlockingOutputStream(
+        private val blockOnFlushNumber: Int,
+        private val reachedBlock: CountDownLatch,
+        private val releaseBlock: CountDownLatch,
+    ) : OutputStream() {
+        private val buffer = ByteArrayOutputStream()
+        private val flushes = AtomicInteger(0)
+
+        override fun write(b: Int) {
+            synchronized(buffer) { buffer.write(b) }
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            synchronized(buffer) { buffer.write(b, off, len) }
+        }
+
+        override fun flush() {
+            if (flushes.incrementAndGet() == blockOnFlushNumber) {
+                reachedBlock.countDown()
+                releaseBlock.await(5, TimeUnit.SECONDS)
+            }
+        }
+
+        fun asUtf8(): String = synchronized(buffer) { buffer.toString(StandardCharsets.UTF_8.name()) }
     }
 
     private fun writeGetRequest(

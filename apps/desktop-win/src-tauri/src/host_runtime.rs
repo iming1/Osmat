@@ -13,6 +13,9 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use crate::node_probe::parse_node_version_supports_use_env_proxy;
+use crate::node_probe::{node_supports_use_env_proxy, probe_where_node};
 pub(crate) use crate::single_instance::generate_csprng_hex_token;
 
 const LOCAL_HUB_PORT: u16 = 4390;
@@ -95,11 +98,49 @@ fn reap_child_and_job(mut child: Child, job: Option<FloorJobCage>) {
     let _ = child.wait();
 }
 
+fn remove_runtime_file_if_pid_matches(dir: &Path, expected_pid: u32) {
+    if expected_pid == 0 {
+        return;
+    }
+    let target = dir.join("local-hub-runtime.json");
+    let Ok(raw) = fs::read_to_string(&target) else {
+        return;
+    };
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return;
+    };
+    let file_pid = val
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    if file_pid == Some(expected_pid) {
+        let _ = fs::remove_file(&target);
+    }
+}
+
+fn cleanup_reaped_hub_runtime_file(reaped_pid: u32) {
+    let mut dirs = Vec::new();
+    if let Some(data_dir) = env::var_os("OSMAT_DATA_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(data_dir));
+    }
+    if let Some(home_dir) = env::var_os("OSMAT_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(home_dir));
+    } else if let Some(user_profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(user_profile).join(".Osmat"));
+    }
+    for dir in dirs {
+        remove_runtime_file_if_pid_matches(&dir, reaped_pid);
+    }
+}
+
 fn reap_registered_hub_child() {
     let taken_child = managed_hub_child().lock().ok().and_then(|mut g| g.take());
     let taken_job = hub_job_cage().lock().ok().and_then(|mut g| g.take());
     if let Some(child) = taken_child {
+        let pid = child.id();
         reap_child_and_job(child, taken_job);
+        cleanup_reaped_hub_runtime_file(pid);
     } else if let Some(cage) = taken_job {
         let _ = cage.terminate(1);
         drop(cage);
@@ -179,7 +220,7 @@ fn hub_token_mismatch_status(
     }
     LocalHubBootStatus {
         ok: false,
-        healthy: true,
+        healthy: false,
         port: LOCAL_HUB_PORT,
         node_path,
         entry_path,
@@ -205,34 +246,10 @@ pub(crate) fn discover_dev_hub_entry(start: &Path) -> Option<(PathBuf, PathBuf)>
     None
 }
 
-fn parse_node_version_supports_use_env_proxy(raw: &str) -> bool {
-    let trimmed = raw.trim().trim_start_matches('v');
-    let mut parts = trimmed.split('.');
-    let major = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    let minor = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    major >= 24 || (major == 22 && minor >= 16)
-}
-
-fn node_supports_use_env_proxy(node_bin: &Path) -> bool {
-    Command::new(node_bin)
-        .arg("-v")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_node_version_supports_use_env_proxy(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or(false)
-}
-
-pub(crate) fn resolve_node_binary(exe_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_node_binary(
+    exe_dir: Option<&Path>,
+    stop_flag: Option<&AtomicBool>,
+) -> Option<PathBuf> {
     if let Some(env_node) = env::var_os("OSMAT_NODE_BIN").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(env_node);
         if p.is_file() {
@@ -270,27 +287,7 @@ pub(crate) fn resolve_node_binary(exe_dir: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    if let Ok(output) = Command::new("where.exe")
-        .arg("node")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if output.status.success() {
-            if let Some(first) = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-            {
-                let p = PathBuf::from(first);
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
+    probe_where_node(stop_flag)
 }
 
 fn push_unique_candidate(
@@ -386,19 +383,26 @@ pub fn ensure_local_hub_online() -> LocalHubBootStatus {
     ensure_local_hub_online_for_watchdog()
 }
 
+fn hub_stop_requested_status(
+    node_path: Option<String>,
+    entry_path: Option<String>,
+) -> LocalHubBootStatus {
+    LocalHubBootStatus {
+        ok: false,
+        healthy: false,
+        port: LOCAL_HUB_PORT,
+        node_path,
+        entry_path,
+        api_token: None,
+        error: Some("Hub stop requested".to_string()),
+    }
+}
+
 pub(crate) fn ensure_local_hub_online_for_watchdog() -> LocalHubBootStatus {
-    let _boot_guard = hub_boot_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let boot_guard = hub_boot_lock().lock().unwrap_or_else(|e| e.into_inner());
     let hub_token = crate::hub_auth::local_hub_api_token().to_string();
     if HUB_STOP_REQUESTED.load(Ordering::SeqCst) {
-        return LocalHubBootStatus {
-            ok: false,
-            healthy: false,
-            port: LOCAL_HUB_PORT,
-            node_path: None,
-            entry_path: None,
-            api_token: None,
-            error: Some("Hub stop requested".to_string()),
-        };
+        return hub_stop_requested_status(None, None);
     }
     match probe_hub_readiness_on_port(LOCAL_HUB_PORT, &hub_token, 1200, 800) {
         HubProbeState::TokenMismatch => {
@@ -456,21 +460,21 @@ pub(crate) fn ensure_local_hub_online_for_watchdog() -> LocalHubBootStatus {
     }
     reap_registered_hub_child();
     if HUB_STOP_REQUESTED.load(Ordering::SeqCst) {
-        return LocalHubBootStatus {
-            ok: false,
-            healthy: false,
-            port: LOCAL_HUB_PORT,
-            node_path: None,
-            entry_path: None,
-            api_token: None,
-            error: Some("Hub stop requested".to_string()),
-        };
+        return hub_stop_requested_status(None, None);
     }
+
+    // Release `hub_boot_lock()` before running external Node binary / version probes so
+    // `stop_managed_hub_child()` during app quit never deadlocks waiting on a stalled shim.
+    drop(boot_guard);
 
     let exe_dir = env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from));
-    let Some(node_bin) = resolve_node_binary(exe_dir.as_deref()) else {
+    let node_bin = resolve_node_binary(exe_dir.as_deref(), Some(&HUB_STOP_REQUESTED));
+    if HUB_STOP_REQUESTED.load(Ordering::SeqCst) {
+        return hub_stop_requested_status(node_bin.map(|p| p.display().to_string()), None);
+    }
+    let Some(node_bin) = node_bin else {
         return LocalHubBootStatus {
             ok: false,
             healthy: false,
@@ -526,7 +530,37 @@ pub(crate) fn ensure_local_hub_online_for_watchdog() -> LocalHubBootStatus {
         });
 
     let host_pid_str = std::process::id().to_string();
-    let use_env_proxy = node_supports_use_env_proxy(&node_bin);
+    let use_env_proxy = node_supports_use_env_proxy(&node_bin, Some(&HUB_STOP_REQUESTED));
+    if HUB_STOP_REQUESTED.load(Ordering::SeqCst) {
+        return hub_stop_requested_status(Some(node_bin.display().to_string()), None);
+    }
+
+    let _boot_guard = hub_boot_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if HUB_STOP_REQUESTED.load(Ordering::SeqCst) {
+        return hub_stop_requested_status(Some(node_bin.display().to_string()), None);
+    }
+    match probe_hub_readiness_on_port(LOCAL_HUB_PORT, &hub_token, 400, 600) {
+        HubProbeState::TokenMismatch => {
+            return hub_token_mismatch_status(Some(node_bin.display().to_string()), None);
+        }
+        HubProbeState::VersionMismatch(found) => {
+            return hub_version_mismatch_status(found, Some(node_bin.display().to_string()), None);
+        }
+        HubProbeState::Ready => {
+            crate::hub_auth::spawn_hub_watchdog_once(&HUB_STOP_REQUESTED);
+            return LocalHubBootStatus {
+                ok: true,
+                healthy: true,
+                port: LOCAL_HUB_PORT,
+                node_path: Some(node_bin.display().to_string()),
+                entry_path: None,
+                api_token: Some(hub_token),
+                error: None,
+            };
+        }
+        HubProbeState::Unhealthy => {}
+    }
+
     let boot_log_path = data_root.join("hub-boot.log");
     let mut last_err = String::new();
     let mut last_entry: Option<String> = None;
@@ -534,15 +568,10 @@ pub(crate) fn ensure_local_hub_online_for_watchdog() -> LocalHubBootStatus {
     for (entry, work_dir) in candidates {
         if HUB_STOP_REQUESTED.load(Ordering::SeqCst) {
             reap_registered_hub_child();
-            return LocalHubBootStatus {
-                ok: false,
-                healthy: false,
-                port: LOCAL_HUB_PORT,
-                node_path: Some(node_bin.display().to_string()),
-                entry_path: Some(entry.display().to_string()),
-                api_token: None,
-                error: Some("Hub stop requested".to_string()),
-            };
+            return hub_stop_requested_status(
+                Some(node_bin.display().to_string()),
+                Some(entry.display().to_string()),
+            );
         }
         last_entry = Some(entry.display().to_string());
         let Ok(cage) = FloorJobCage::new() else {

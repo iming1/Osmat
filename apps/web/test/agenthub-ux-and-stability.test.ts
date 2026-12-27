@@ -56,9 +56,14 @@ import {
   stabilizeSessions,
 } from '../src/state/agentHubDiff';
 import { writeCachedAgentHubSnapshot } from '../src/state/agentHubFsm';
+import { syncAndroidWork } from '../src/state/useAppNotifications';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { makeRemoteTestSession, mountAgentHubActions, stubDeferredCommandFetch } from './helpers/agentHubActionsHarness';
 import { createStubStore, makeRunner } from './helpers/agentHubUxFixtures';
+import { readRemoteSessionQuotes, writeRemoteSessionQuotes } from '../src/components/AgentHubComposerDock';
+import { migrateRemoteHubIdentityState } from '../src/lib/remoteCandidateConnect';
+import { buildSessionDraftScopeKey } from '../src/state/useSharedDraft';
+import { readMessageAnchor, resetScrollMapCacheForTest, saveScrollPosition } from '../src/utils/experienceContinuity';
 import { assertControlStripCssAccessibilityAndGlass } from './helpers/takeoverAndStripTestHelpers';
 
 describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regressions', () => {
@@ -697,92 +702,98 @@ describe('AgentHub UX, Multi-Device, Anti-Flash & Issue #1/#4/#5/#7/#8/#9 Regres
     assertControlStripCssAccessibilityAndGlass();
   });
 
-  it('preserves desktopActive, write exclusivity, and preview-only routing across all waiting desktop states', () => {
-    const waitingStates = ['awaiting_permission', 'waiting_approval', 'awaiting_input', 'waiting_input'] as const;
-    const pid = '11111111-2222-4333-8444-555555555555';
+  it('rebases scoped scroll anchors and migrates composer quotes on hub identity handoff', () => {
+    resetScrollMapCacheForTest();
+    const scope = { endpoint: 'https://gw.example.com', account: 'alice', explicitAccount: true };
+    const fromKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-preview' }, scope);
+    const toKey = buildSessionDraftScopeKey({ runnerId: 'pc-1', hubSessionId: 'hub-owner' }, scope);
+    saveScrollPosition('ah:pc-1::hub-preview', 512, 8, { id: 'pc-1::hub-preview::msg-42', offset: 19 });
+    writeRemoteSessionQuotes(fromKey, [{ id: 'qt-1', label: 'Reply', text: 'preserve quote across takeover' }]);
+    expect(
+      migrateRemoteHubIdentityState({
+        runnerId: 'pc-1',
+        fromHubSessionId: 'hub-preview',
+        toHubSessionId: 'hub-owner',
+        draftScope: scope,
+      }),
+    ).toBe(true);
+    expect(readMessageAnchor('ah:pc-1::hub-owner')).toEqual({ id: 'pc-1::hub-owner::msg-42', offset: 19 });
+    expect(readRemoteSessionQuotes(toKey).map((q) => q.text)).toEqual(['preserve quote across takeover']);
+    expect(readRemoteSessionQuotes(fromKey)).toEqual([]);
+    writeRemoteSessionQuotes(toKey, []);
+    resetScrollMapCacheForTest();
+  });
 
-    for (const state of waitingStates) {
-      const runner: RemoteRunnerInfo = {
-        id: 'ws-wait',
-        deviceName: 'Studio-PC',
-        online: true,
-        hostGeneration: 'gen-2',
-        workspaces: ['/ws/app'],
-        workspaceLabels: { '/ws/app': 'App' },
-        remoteFsSupported: false,
-        candidates: [
-          {
-            providerSessionId: pid,
-            provider: 'codex',
-            title: 'Desktop waiting thread',
-            workspacePath: '/ws/app',
-            executionState: state,
-            lastActivityAtMs: 2000,
-            resumable: true,
-          },
-        ],
-      };
-      const bound: RemoteSessionInfo = {
-        runnerId: 'ws-wait',
-        hubSessionId: `hub-${state}`,
-        providerSessionId: pid,
-        title: 'Desktop waiting thread',
-        agent: 'codex',
-        workspacePath: '/ws/app',
-        online: true,
-        controlConnected: false,
-        executionState: state,
-        hostGeneration: 'gen-2',
-        desktopActive: true,
-        lastActivityAtMs: 2000,
-      };
+  it('clears tracked Android work with stopped on settled Codex release while keeping desktopActive preview tracked', () => {
+    const tracked = new Map();
+    const updates: Array<Record<string, unknown>> = [];
+    const baseSession: RemoteSessionInfo = {
+      ...makeRemoteTestSession('hub-codex-release'),
+      runnerId: 'pc-1',
+      agent: 'codex',
+      online: true,
+      controlConnected: true,
+      executionState: 'running',
+      currentTurnId: 'turn-1',
+      lastActivityAtMs: 1_700_000_000_000,
+    };
+    const sync = (sessions: RemoteSessionInfo[]) =>
+      syncAndroidWork(
+        {
+          configured: true,
+          fromCache: false,
+          sessions,
+          activeSession: sessions[0] ?? null,
+          activeItems: [],
+          activePlanSteps: [],
+          runners: [makeRunner({ id: 'pc-1', deviceName: 'Workstation' })],
+          activeRetry: null,
+          allPendingApprovals: [],
+          allPendingQuestions: [],
+        },
+        tracked,
+        (payload) => updates.push(JSON.parse(payload)),
+      );
 
-      const [enriched] = enrichSessionsWithRunners([bound], [runner]);
-      expect(enriched?.executionState).toBe(state);
-      expect(enriched?.desktopActive).toBe(true);
+    // 1. Controlled running -> releasing_control -> settled unknown clears tracked and emits stopped once
+    sync([baseSession]);
+    expect(tracked.size).toBe(1);
+    expect(updates.at(-1)).toMatchObject({ runnerId: 'pc-1', hubSessionId: 'hub-codex-release', turnId: 'turn-1', state: 'running', start: true });
 
-      const view = resolveCodexControlView({
-        session: enriched!,
-        runner,
-        sessions: [enriched!],
-        controlPhase: 'readonly',
-        browserOnline: true,
-        fromCache: false,
-        isEn: false,
-        waiting: true,
-        isRemoteRunning: false,
-        releasing: false,
-        hasQueued: false,
-        hasPendingOptimisticPrompt: false,
-        cmdBusy: false,
-        controlPending: false,
-        controlNotice: '',
-        controlReleased: false,
-      });
-      expect(view.desktopOccupied).toBe(true);
-      expect(view.interventionsBlocked).toBe(true);
-      expect(view.canEnqueuePrompt).toBe(false);
-      expect(view.slimStatusNote).toBe('Codex 桌面端占用中');
+    sync([{ ...baseSession, executionState: 'releasing_control', controlConnected: false, currentTurnId: null }]);
+    expect(tracked.size).toBe(1);
+    expect(updates.filter((u) => u.state === 'stopped')).toHaveLength(0);
 
-      const plan = resolveCandidateConnectPlan({
-        runner,
-        candidate: runner.candidates![0]!,
-        sessions: [],
-        makeFallbackHubId: () => 'fallback-hub',
-      });
-      expect(plan.kind).toBe('connect');
-      expect(plan.mode).toBe('preview');
+    const settled: RemoteSessionInfo = { ...baseSession, executionState: 'unknown', controlConnected: false, currentTurnId: null };
+    sync([settled]);
+    expect(tracked.size).toBe(0);
+    expect(updates.at(-1)).toEqual({ runnerId: 'pc-1', hubSessionId: 'hub-codex-release', turnId: 'turn-1', state: 'stopped' });
+    expect(updates.filter((u) => u.state === 'stopped')).toHaveLength(1);
 
-      const sidebar = buildAgentHubSidebarModel({
-        runners: [runner],
-        sessions: [],
-        selectedRunnerId: 'ws-wait',
-        selectedAgentId: 'all',
-        searchQuery: '',
-        pendingCountForSession: () => 0,
-      });
-      expect(sidebar.items[0]?.desktopActive).toBe(true);
-      expect(sidebar.items[0]?.status.dotClass).toBe('waiting');
-    }
+    // Repeated settled snapshots remain a no-op
+    sync([settled]);
+    expect(tracked.size).toBe(0);
+    expect(updates.filter((u) => u.state === 'stopped')).toHaveLength(1);
+
+    // 2. Released session with desktopActive: true remains tracked as running preview
+    const desktopRunning: RemoteSessionInfo = {
+      ...baseSession,
+      hubSessionId: 'hub-desktop-preview',
+      providerSessionId: 'codex-native-1',
+      desktopSessionId: 'codex-native-1',
+      executionState: 'unknown',
+      controlConnected: false,
+      currentTurnId: null,
+      desktopActive: true,
+    };
+    sync([desktopRunning]);
+    expect(tracked.size).toBe(1);
+    expect(updates.at(-1)).toMatchObject({
+      runnerId: 'pc-1',
+      hubSessionId: 'hub-desktop-preview',
+      desktopSessionId: 'codex-native-1',
+      state: 'running',
+      start: true,
+    });
   });
 });

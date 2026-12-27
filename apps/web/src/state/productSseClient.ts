@@ -25,6 +25,7 @@ import {
   buildAttachEventsHeaders, fetchWithHeaderTimeout, fetchWithLoopbackTokenRetry, runAttachActiveRunLoop,
   type OnReplayGapCallback, type ReplayGapInfo,
 } from './productSseReplayRecovery';
+import { normalizeSseChunk, parseSseBlock } from './productSseFraming';
 import { normalizeWireTokenUsage } from './productSseUsage';
 import {
   LS_PRODUCT_KEYS, type AndroidSessionOverlay,
@@ -78,7 +79,10 @@ export const DEFAULT_PRODUCT_SETTINGS: ProductSettingsState = {
   autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
 };
 
-export type NormalizedRunStreamEvent = RunStreamSseEvent & { runId?: string; finalText?: string };
+export type NormalizedRunStreamEvent = (
+  | RunStreamSseEvent
+  | { type: 'mention_warning'; sessionId: string; notices: string[] }
+) & { runId?: string; finalText?: string };
 
 export interface StreamProductRunParams {
   connectionMode: ConnectionRuntimeMode; streamUrl: string; runId: string; sessionId: string;
@@ -488,27 +492,14 @@ async function consumeSseResponse(
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+  let pendingCr = false;
   const processBlock = (block: string): void => {
-    const trimmed = block.trim();
-    if (!trimmed || trimmed.startsWith(':')) return;
-    let eventName = 'message';
-    let pendingSeq = 0;
-    const dataLines: string[] = [];
-    for (const line of trimmed.split('\n')) {
-      if (line.startsWith('id:')) {
-        const rawId = line.slice(3).trim();
-        if (/^\d+$/.test(rawId)) {
-          const seq = Number(rawId);
-          if (Number.isSafeInteger(seq) && seq > 0) pendingSeq = seq;
-        }
-      } else if (line.startsWith('event:')) eventName = line.slice(6).trim();
-      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
-    }
-    if (!dataLines.length) return;
+    const frame = parseSseBlock(block);
+    if (!frame) return;
     try {
-      const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-      if (pendingSeq > 0) onEventId?.(pendingSeq);
-      normalizeIncomingFrame(eventName, parsed, fallbackSid, fallbackModel, emit);
+      const parsed = JSON.parse(frame.data) as Record<string, unknown>;
+      if (frame.seq > 0) onEventId?.(frame.seq);
+      normalizeIncomingFrame(frame.eventName, parsed, fallbackSid, fallbackModel, emit);
     }
     catch { /* ignore malformed frame */ }
   };
@@ -528,8 +519,9 @@ async function consumeSseResponse(
   while (true) {
     const { value, done } = await readNext();
     if (done) break;
-    const decoded = decoder.decode(value, { stream: true });
-    buffer += decoded.indexOf('\r') === -1 ? decoded : decoded.replace(/\r\n/g, '\n');
+    const normalized = normalizeSseChunk(decoder.decode(value, { stream: true }), pendingCr);
+    pendingCr = normalized.pendingCr;
+    buffer += normalized.text;
     let start = 0;
     let sep = buffer.indexOf('\n\n', start);
     while (sep !== -1) {
@@ -540,7 +532,9 @@ async function consumeSseResponse(
     if (start > 0) buffer = start >= buffer.length ? '' : buffer.slice(start);
   }
   const tailDecoded = decoder.decode();
-  if (tailDecoded) buffer += tailDecoded.indexOf('\r') === -1 ? tailDecoded : tailDecoded.replace(/\r\n/g, '\n');
+  if (tailDecoded) {
+    buffer += normalizeSseChunk(tailDecoded, pendingCr).text;
+  }
   if (buffer) {
     for (const tail of buffer.split('\n\n')) processBlock(tail);
   }
