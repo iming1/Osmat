@@ -722,5 +722,11 @@ describe('Collab & Worktree SQLite corruption quarantine and recovery', () => {
     expectWalTruncatedOrRemoved(acpStore.dbPath);
     acpIdle.close();
     expectWalTruncatedOrRemoved(acpStore.dbPath);
+
+    // Reopen healthy WAL-truncated stores to confirm quick_check passes without quarantine and preserves data.
+    const reopenedAcp = new AcpSessionStore(dataDir);
+    cleanups.push(() => { reopenedAcp.close(); });
+    expect(reopenedAcp.loadSession('osmat_wal_1')?.title).toBe('WAL truncate session');
+    expect(readdirSync(dataDir).filter((f) => f.includes('.corrupt.'))).toEqual([]);
   });
 });
