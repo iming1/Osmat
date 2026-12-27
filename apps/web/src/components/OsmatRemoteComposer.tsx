@@ -9,6 +9,7 @@ import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermissi
 import {
   buildTargetScopeKey,
   clearAcceptedLocalDraft,
+  clearSubmittedComposerText,
   formatQuotedPrompt,
   resolveComposerWorkspaceInfo,
   shouldClearSubmittedDraft,
@@ -750,12 +751,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
       <ComposerDelegateFolderModal
         agentHub={agentHub} delegateRunner={delegateRunner} store={store} composerText={composerText}
-        onClearDraft={() => {
-          imeGuard.reset();
-          composerTextRef.current = '';
-          writeSessionDraft(draftScopeKey, '');
-          store.setComposerText('');
-        }}
+        onClearDraft={(submittedDraft) => clearSubmittedComposerText({
+          submittedScopeKey: draftScopeKey, submittedDraft, currentScopeKey: draftScopeKeyRef.current,
+          composerTextRef, setComposerText: store.setComposerText, resetIme: imeGuard.reset,
+        })}
         onClose={() => setDelegateRunner(null)}
       />
 

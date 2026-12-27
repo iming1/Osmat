@@ -188,13 +188,46 @@ export function attachMobileEdgeSwipeListeners(
   };
 }
 
-export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile: boolean, backStage?: () => boolean): void {
+export function handleOsmatAndroidBack(
+  store: OsmatProductStore,
+  isMobile: boolean,
+  isCompactOverlay = false,
+  backStage?: () => boolean,
+): boolean {
+  if (consumeTopOverlayBack()) return true;
+  if (store.commandPaletteOpen) { store.setCommandPaletteOpen(false); return true; }
+  if (store.checkpointsModalOpen) { store.setCheckpointsModalOpen(false); return true; }
+  if (store.settingsOpen) { store.setSettingsOpen(false); return true; }
+  if (store.findInChatOpen) { store.setFindInChatOpen(false); return true; }
+  if (store.rightSidebarOpen && store.rightSidebarTab !== 'overview') {
+    store.setRightSidebarTab('overview');
+    return true;
+  }
+  if (store.rightSidebarOpen && (isMobile || isCompactOverlay)) {
+    store.setRightSidebarOpen(false);
+    return true;
+  }
+  if (store.drawerOpen) {
+    store.setDrawerOpen(false);
+    return true;
+  }
+  return backStage?.() ?? false;
+}
+
+export function useMobileGesturesAndViewport(
+  store: OsmatProductStore,
+  isMobile: boolean,
+  backStage?: () => boolean,
+  isCompactOverlay = false,
+): void {
   const stageBack = useRef(backStage);
   stageBack.current = backStage;
   const storeRef = useRef(store);
   const mobileRef = useRef(isMobile);
+  const compactOverlayRef = useRef(isCompactOverlay);
   storeRef.current = store;
   mobileRef.current = isMobile;
+  compactOverlayRef.current = isCompactOverlay;
 
   // 1. Dynamic `--vvh` & `--vv-bottom-inset` sync on mobile so Android soft keyboard lifts composer & bottom sheets cleanly.
   // Desktop relies on `height: 100%` so browser CSS `zoom` (90% / 110%) never overflows or leaves bottom gaps.
@@ -287,29 +320,13 @@ export function useMobileGesturesAndViewport(store: OsmatProductStore, isMobile:
 
   // 2. Native Android hardware/gesture Back interceptor (`window.__osmatHandleAndroidBack`)
   useEffect(() => {
-    const handleBack = (): boolean => {
-      if (consumeTopOverlayBack()) return true;
-      const s = storeRef.current;
-      if (s.commandPaletteOpen) { s.setCommandPaletteOpen(false); return true; }
-      if (s.checkpointsModalOpen) { s.setCheckpointsModalOpen(false); return true; }
-      if (s.settingsOpen) { s.setSettingsOpen(false); return true; }
-      if (s.findInChatOpen) { s.setFindInChatOpen(false); return true; }
-      if (s.rightSidebarOpen && s.rightSidebarTab !== 'overview') {
-        s.setRightSidebarTab('overview');
-        return true;
-      }
-      if (s.rightSidebarOpen && mobileRef.current) {
-        s.setRightSidebarOpen(false);
-        return true;
-      }
-      if (s.drawerOpen) {
-        s.setDrawerOpen(false);
-        return true;
-      }
-      return stageBack.current?.() ?? false;
-    };
     window.__osmatHandleAndroidBack = () => {
-      const handled = handleBack();
+      const handled = handleOsmatAndroidBack(
+        storeRef.current,
+        mobileRef.current,
+        compactOverlayRef.current,
+        stageBack.current,
+      );
       if (handled) triggerTactileFeedback('tick');
       return handled;
     };
