@@ -70,13 +70,16 @@ function computeBaseSessionContext(store: OsmatProductStore): BaseSessionContext
   const memoryTokens = Math.ceil(memoryChars / 3.0) + autoLoadSkillsTokens;
 
   const compiledTotal = store.compiledPrompt?.totalTokens ?? 0;
-  const toolSchemaTokens = store.compiledPrompt?.toolSchemaTokens ?? 0;
+  const hasCompiledToolSchema =
+    typeof store.compiledPrompt?.toolSchemaTokens === 'number' &&
+    Number.isFinite(store.compiledPrompt.toolSchemaTokens);
+  const toolSchemaTokens = hasCompiledToolSchema ? store.compiledPrompt!.toolSchemaTokens! : 0;
   const enabledSkillCount = (store.skills ?? []).filter((s) => s.enabled).length;
   const effectiveMemoryTokens = compiledTotal > 0 ? Math.min(memoryTokens, compiledTotal) : memoryTokens;
   const systemPromptTokens = compiledTotal > 0
     ? Math.max(0, compiledTotal - effectiveMemoryTokens)
     : Math.max(1_200, 1_400 + enabledSkillCount * 140);
-  const systemTokens = systemPromptTokens + toolSchemaTokens;
+  let systemTokens = systemPromptTokens + toolSchemaTokens;
 
   const entries = getSessionActiveBranchEntries(store.activeSession?.entries ?? [], store.activeSession?.activeLeafId);
   const hasValidTokensAfter = (entry: SessionTreeEntry): boolean => {
@@ -117,6 +120,9 @@ function computeBaseSessionContext(store: OsmatProductStore): BaseSessionContext
         meterEntry.compaction.toolSchemaTokens > 0
           ? meterEntry.compaction.toolSchemaTokens
           : 0;
+      if (!hasCompiledToolSchema && recordedSchemaTokens > 0) {
+        systemTokens += recordedSchemaTokens;
+      }
       const promptBaseTokens =
         (compiledTotal > 0 ? compiledTotal : systemPromptTokens + effectiveMemoryTokens) + recordedSchemaTokens;
       compactedBaseTokens = Math.max(0, meterEntry.compaction!.tokensAfter - promptBaseTokens);
