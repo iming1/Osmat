@@ -129,7 +129,7 @@ export interface DeclarativePluginSettingsFormProps {
   initialValues?: PluginSettingsValues;
   isEn: boolean;
   saving?: boolean;
-  onSave?: (values: PluginSettingsValues) => Promise<boolean> | boolean;
+  onSave?: (values: PluginSettingsValues, clearedSecrets: readonly string[]) => Promise<boolean> | boolean;
   onToast?: (message: string) => void;
 }
 
@@ -148,12 +148,14 @@ export function DeclarativePluginSettingsForm({
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     setValues(buildInitialDeclarativeValues(fields, initialValues));
     setErrors({});
     setRevealedSecrets({});
+    setClearedSecrets([]);
   }, [pluginId, fields, initialValues]);
 
   const updateField = (key: string, next: boolean | string | number | undefined) => {
@@ -184,10 +186,11 @@ export function DeclarativePluginSettingsForm({
           normalized[field.key] = Number(normalized[field.key]);
         }
       }
-      const ok = await onSave(normalized);
+      const ok = await onSave(normalized, clearedSecrets);
       if (ok) {
         setValues(buildInitialDeclarativeValues(fields, normalized));
         setRevealedSecrets({});
+        setClearedSecrets([]);
         onToast?.(isEn ? 'Plugin settings saved.' : '插件配置已保存。');
       }
     } finally {
@@ -261,7 +264,7 @@ export function DeclarativePluginSettingsForm({
                     className="remote-input"
                     value={strValue}
                     placeholder={placeholder}
-                    disabled={isBusy}
+                    disabled={isBusy || clearedSecrets.includes(field.key)}
                     aria-label={label}
                     aria-invalid={fieldError ? 'true' : undefined}
                     onChange={(e) => updateField(field.key, e.target.value)}
@@ -278,6 +281,24 @@ export function DeclarativePluginSettingsForm({
                       ? (isEn ? 'Hide' : '隐藏')
                       : (isEn ? 'Show' : '显示')}
                   </button>
+                  {!field.required && (
+                    <button
+                      type="button"
+                      className="btn btn-compact btn-subtle"
+                      disabled={isBusy}
+                      aria-pressed={clearedSecrets.includes(field.key)}
+                      onClick={() => {
+                        updateField(field.key, '');
+                        setClearedSecrets((keys) => keys.includes(field.key)
+                          ? keys.filter((key) => key !== field.key)
+                          : [...keys, field.key]);
+                      }}
+                    >
+                      {clearedSecrets.includes(field.key)
+                        ? (isEn ? 'Undo clear' : '撤销清除')
+                        : (isEn ? 'Clear saved secret' : '清除已存凭据')}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <input

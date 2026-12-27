@@ -46,7 +46,7 @@ export interface HostPluginSettingsSlot {
   renderCustom?: (ctx: HostPluginSettingsRenderContext) => ReactNode;
   subViews?: ReadonlyArray<HostPluginSettingsSubView>;
   values?: PluginSettingsValues;
-  onSaveValues?: (next: PluginSettingsValues) => Promise<boolean> | boolean;
+  onSaveValues?: (next: PluginSettingsValues, clearedSecrets: readonly string[]) => Promise<boolean> | boolean;
   saving?: boolean;
 }
 

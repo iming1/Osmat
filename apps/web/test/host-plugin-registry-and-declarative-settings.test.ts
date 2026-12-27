@@ -273,6 +273,7 @@ describe('DeclarativePluginSettingsForm & validation', () => {
     }));
     expect(html).not.toContain('fixture-previous');
     expect(html).not.toContain('fixture-default');
+    expect(html).toContain('Clear saved secret');
     expect(isValidPluginHttpUrl('https://name@example.com')).toBe(false);
     const errors = validateDeclarativePluginSettings(fields, { flag: 'false', name: 'x', count: true });
     expect(Object.keys(errors).sort()).toEqual(['count', 'flag', 'name']);
