@@ -42,14 +42,11 @@ function createDockProps(overrides: Partial<AgentHubComposerDockProps> = {}): Ag
     steer: vi.fn(async () => true),
   };
   return {
-    agentHub: {
-      startingTurn: false,
-      controlPhase: 'controlling',
-      activeItems: [],
-      queue,
-      sendSessionCommand: vi.fn(async () => true),
-      pushToast: vi.fn(),
-    } as unknown as AgentHubGlobalStore,
+    startingTurn: false,
+    controlPhase: 'controlling',
+    queue,
+    sendSessionCommand: vi.fn(async () => true),
+    pushToast: vi.fn(),
     session: baseSession,
     sessionScopeKey: 'ah:pc-queue-1::hub-queue-1',
     runnerLabel: 'pc-queue-1',
@@ -396,10 +393,10 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
     const draftHandoffRef = { current: null as null | { flush: () => void; markMigrated: () => void } };
     let stagedAttachments = [makeAttachment('existing.txt')];
     const props = createDockProps({ draftHandoffRef });
-    props.agentHub.queue.items = [
+    props.queue.items = [
       { id: 'q-fail', state: 'failed', error: 'runner_offline', command: { text: 'Retry me', attachments: [attachment] } },
     ];
-    props.agentHub.queue.setAttachments = vi.fn((updater) => {
+    props.queue.setAttachments = vi.fn((updater) => {
       stagedAttachments = typeof updater === 'function' ? updater(stagedAttachments) : updater;
     });
 
@@ -427,7 +424,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
     let stagedAttachments: ReturnType<typeof makeAttachment>[] = [];
     const onDispatchPayload = vi.fn(async () => true);
     const props = createDockProps({ canDeliverNow: true, onDispatchPayload });
-    props.agentHub.queue.items = [
+    props.queue.items = [
       {
         id: 'q-retry-1',
         state: 'failed',
@@ -435,7 +432,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
         command: { text: 'Run tests', attachments: [attachment], model: 'gpt-5.4', effort: 'high', permission_mode: 'acceptEdits' },
       },
     ];
-    props.agentHub.queue.setAttachments = vi.fn((updater) => {
+    props.queue.setAttachments = vi.fn((updater) => {
       stagedAttachments = typeof updater === 'function' ? updater(stagedAttachments) : updater;
     });
 
@@ -443,42 +440,42 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
     const first = renderDock(props);
     await first.composerProps.onRetryQueued?.();
 
-    expect(props.agentHub.queue.remove).toHaveBeenCalledWith('q-retry-1');
+    expect(props.queue.remove).toHaveBeenCalledWith('q-retry-1');
     expect(onDispatchPayload).toHaveBeenCalledWith(
       { prompt: 'Run tests', attachments: [attachment], model: 'gpt-5.4', effort: 'high', permissionMode: 'auto' },
       false,
     );
-    expect(props.agentHub.queue.enqueue).not.toHaveBeenCalled();
+    expect(props.queue.enqueue).not.toHaveBeenCalled();
     expect(states[0]).toBe('');
 
     // Re-enqueue path when cannot deliver directly
     const busyProps = createDockProps({ canDeliverNow: false, canSteer: false, canEnqueuePrompt: true });
-    busyProps.agentHub.queue.items = [
+    busyProps.queue.items = [
       { id: 'q-retry-2', state: 'failed', error: 'turn_changed', command: { text: 'Queued again' } },
     ];
     const second = renderDock(busyProps);
     await second.composerProps.onRetryQueued?.();
-    expect(busyProps.agentHub.queue.remove).toHaveBeenCalledWith('q-retry-2');
-    expect(busyProps.agentHub.queue.enqueue).toHaveBeenCalledWith({ prompt: 'Queued again', attachments: undefined });
+    expect(busyProps.queue.remove).toHaveBeenCalledWith('q-retry-2');
+    expect(busyProps.queue.enqueue).toHaveBeenCalledWith({ prompt: 'Queued again', attachments: undefined });
 
     // Rollback path when second-step dispatch fails after remove
     const failingDispatch = vi.fn(async () => false);
     const rollbackProps = createDockProps({ canDeliverNow: true, onDispatchPayload: failingDispatch });
-    rollbackProps.agentHub.queue.items = [
+    rollbackProps.queue.items = [
       { id: 'q-retry-3', state: 'failed', error: 'runner_offline', command: { text: 'Do not lose me', attachments: [attachment] } },
     ];
-    rollbackProps.agentHub.queue.setAttachments = vi.fn((updater) => {
+    rollbackProps.queue.setAttachments = vi.fn((updater) => {
       stagedAttachments = typeof updater === 'function' ? updater(stagedAttachments) : updater;
     });
     states[0] = 'Current draft';
     const third = renderDock(rollbackProps);
     await third.composerProps.onRetryQueued?.();
 
-    expect(rollbackProps.agentHub.queue.remove).toHaveBeenCalledWith('q-retry-3');
+    expect(rollbackProps.queue.remove).toHaveBeenCalledWith('q-retry-3');
     expect(failingDispatch).toHaveBeenCalledTimes(1);
     expect(states[0]).toBe('Current draft\nDo not lose me');
     expect(stagedAttachments.map(a => a.name)).toEqual(['build.log']);
-    expect(rollbackProps.agentHub.pushToast).toHaveBeenCalledWith('Retry failed. Restored message to the composer draft.');
+    expect(rollbackProps.pushToast).toHaveBeenCalledWith('Retry failed. Restored message to the composer draft.');
   });
 
   it('supports Cmd+Enter (metaKey) with the same submit(alternate) parity as Ctrl+Enter', async () => {
@@ -550,10 +547,10 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       canDeliverNow: true,
       onDispatchPayload,
     });
-    propsA.agentHub.queue.items = [
+    propsA.queue.items = [
       { id: 'q-race-1', state: 'failed', error: 'runner_offline', command: { text: 'Original A text', attachments: [attachment] } },
     ];
-    propsA.agentHub.queue.setAttachments = setAttachments;
+    propsA.queue.setAttachments = setAttachments;
 
     const { renderDock, states } = await renderDockWithHooks(propsA);
     (globalThis as unknown as { window: Record<string, unknown> }).window.localStorage = storage;
@@ -576,7 +573,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
     const [restoreAttachments, targetOverride] = setAttachments.mock.calls[0]!;
     expect(targetOverride).toEqual({ runnerId: propsA.session.runnerId, hubSessionId: propsA.session.hubSessionId });
     expect((restoreAttachments as (prev: unknown[]) => unknown[])([])).toEqual([attachment]);
-    expect(propsA.agentHub.pushToast).not.toHaveBeenCalled();
+    expect(propsA.pushToast).not.toHaveBeenCalled();
 
     // Original A text must be persisted only to session-A's storage entry
     const rawDraftMap = storedDrafts.get('osmat.v25.session-drafts') ?? '{}';
@@ -587,7 +584,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
 
   it('blocks one-click retry when FIFO order would be disrupted or error is indeterminate', async () => {
     const fifoProps = createDockProps({ canDeliverNow: false, canSteer: false, canEnqueuePrompt: true });
-    fifoProps.agentHub.queue.items = [
+    fifoProps.queue.items = [
       { id: 'q-a', state: 'failed', error: 'runner_offline', command: { text: 'First A' } },
       { id: 'q-b', state: 'waiting', command: { text: 'Second B' } },
     ];
@@ -597,21 +594,21 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
     expect(fifoRender.composerProps.retryDisabledReason).toBeTruthy();
 
     await fifoRender.composerProps.onRetryQueued?.();
-    expect(fifoProps.agentHub.queue.remove).not.toHaveBeenCalled();
-    expect(fifoProps.agentHub.queue.enqueue).not.toHaveBeenCalled();
-    expect(fifoProps.agentHub.pushToast).toHaveBeenCalledWith(fifoRender.composerProps.retryDisabledReason);
+    expect(fifoProps.queue.remove).not.toHaveBeenCalled();
+    expect(fifoProps.queue.enqueue).not.toHaveBeenCalled();
+    expect(fifoProps.pushToast).toHaveBeenCalledWith(fifoRender.composerProps.retryDisabledReason);
 
     // Indeterminate error must also block blind one-click retry even when canDeliverNow is true
     const indetProps = createDockProps({ canDeliverNow: true });
-    indetProps.agentHub.queue.items = [
+    indetProps.queue.items = [
       { id: 'q-indet', state: 'failed', error: 'indeterminate', command: { text: 'Unknown outcome' } },
     ];
     const indetRender = renderDock(indetProps);
     await indetRender.composerProps.onRetryQueued?.();
-    expect(indetProps.agentHub.queue.remove).not.toHaveBeenCalled();
+    expect(indetProps.queue.remove).not.toHaveBeenCalled();
     expect(indetProps.onDispatchPayload).not.toHaveBeenCalled();
-    expect(indetProps.agentHub.queue.enqueue).not.toHaveBeenCalled();
-    expect(indetProps.agentHub.pushToast).toHaveBeenCalledWith(
+    expect(indetProps.queue.enqueue).not.toHaveBeenCalled();
+    expect(indetProps.pushToast).toHaveBeenCalledWith(
       'Delivery outcome unknown. Check transcript before retrying.',
     );
   });
@@ -654,7 +651,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       writeBlockedReason: control.writeBlockedReason,
       onDispatchPayload: onDispatch2,
     });
-    props2.agentHub.queue.items = [
+    props2.queue.items = [
       { id: 'q-head', state: 'failed', error: 'runner_offline', command: { text: 'Head prompt' } },
       { id: 'q-second', state: 'waiting', command: { text: 'Second waiting prompt' } },
     ];
@@ -664,15 +661,15 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
     expect(rendered2.composerProps.retryDisabledReason).toBeUndefined();
 
     await rendered2.composerProps.onRetryQueued?.();
-    expect(props2.agentHub.queue.remove).toHaveBeenCalledWith('q-head');
+    expect(props2.queue.remove).toHaveBeenCalledWith('q-head');
     expect(onDispatch2).toHaveBeenCalledTimes(1);
     expect(onDispatch2).toHaveBeenCalledWith({ prompt: 'Head prompt', attachments: undefined }, false);
-    expect(props2.agentHub.queue.enqueue).not.toHaveBeenCalled();
+    expect(props2.queue.enqueue).not.toHaveBeenCalled();
 
     // New composer submission while items remain queued must still enqueue behind waiting items
     await rendered2.composerProps.onSubmitPrompt({ prompt: 'Third follow-up' }, true);
-    expect(props2.agentHub.queue.enqueue).toHaveBeenCalledTimes(1);
-    expect(props2.agentHub.queue.enqueue).toHaveBeenCalledWith({ prompt: 'Third follow-up' });
+    expect(props2.queue.enqueue).toHaveBeenCalledTimes(1);
+    expect(props2.queue.enqueue).toHaveBeenCalledWith({ prompt: 'Third follow-up' });
     expect(onDispatch2).toHaveBeenCalledTimes(1);
 
     // 1-item paused queue on idle session: direct single-write dispatch (no remove+enqueue fallback)
@@ -683,15 +680,15 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       canEnqueuePrompt: control.canEnqueuePrompt,
       onDispatchPayload: onDispatch1,
     });
-    props1.agentHub.queue.items = [
+    props1.queue.items = [
       { id: 'q-only', state: 'failed', error: 'runner_offline', command: { text: 'Only head prompt' } },
     ];
     const rendered1 = renderDock(props1);
     expect(rendered1.composerProps.retryDisabledReason).toBeUndefined();
     await rendered1.composerProps.onRetryQueued?.();
-    expect(props1.agentHub.queue.remove).toHaveBeenCalledWith('q-only');
+    expect(props1.queue.remove).toHaveBeenCalledWith('q-only');
     expect(onDispatch1).toHaveBeenCalledTimes(1);
-    expect(props1.agentHub.queue.enqueue).not.toHaveBeenCalled();
+    expect(props1.queue.enqueue).not.toHaveBeenCalled();
 
     // Deterministic 30-run verification: 0 deadlocks on idle 2-item queue head
     for (let i = 0; i < 30; i += 1) {
@@ -702,7 +699,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
         canEnqueuePrompt: control.canEnqueuePrompt,
         onDispatchPayload: dispatch,
       });
-      runProps.agentHub.queue.items = [
+      runProps.queue.items = [
         { id: `q-h-${i}`, state: 'failed', error: 'runner_offline', command: { text: `Head ${i}` } },
         { id: `q-t-${i}`, state: 'waiting', command: { text: `Tail ${i}` } },
       ];
@@ -710,7 +707,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       expect(view.composerProps.retryDisabledReason).toBeUndefined();
       await view.composerProps.onRetryQueued?.();
       expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(runProps.agentHub.queue.enqueue).not.toHaveBeenCalled();
+      expect(runProps.queue.enqueue).not.toHaveBeenCalled();
     }
   });
 
@@ -721,7 +718,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       canRetryQueueHeadNow: !idleControl.retryBlocked,
       canEnqueuePrompt: idleControl.canEnqueuePrompt,
     });
-    nonHeadProps.agentHub.queue.items = [
+    nonHeadProps.queue.items = [
       { id: 'q-1', state: 'waiting', command: { text: 'First item' } },
       { id: 'q-2', state: 'failed', error: 'runner_offline', command: { text: 'Second failed item' } },
     ];
@@ -736,10 +733,10 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       'Retry or clear earlier queued messages first so queued order is preserved.',
     );
     await secondView.composerProps.onRetryQueued?.();
-    expect(nonHeadProps.agentHub.queue.remove).not.toHaveBeenCalled();
+    expect(nonHeadProps.queue.remove).not.toHaveBeenCalled();
     expect(nonHeadProps.onDispatchPayload).not.toHaveBeenCalled();
-    expect(nonHeadProps.agentHub.queue.enqueue).not.toHaveBeenCalled();
-    expect(nonHeadProps.agentHub.pushToast).toHaveBeenCalledWith(secondView.composerProps.retryDisabledReason);
+    expect(nonHeadProps.queue.enqueue).not.toHaveBeenCalled();
+    expect(nonHeadProps.pushToast).toHaveBeenCalledWith(secondView.composerProps.retryDisabledReason);
 
     const blockedScenarios: Array<{ label: string; input: Partial<CodexControlViewInput> }> = [
       { label: 'running', input: { isRemoteRunning: true } },
@@ -763,7 +760,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
         desktopOccupied: blockedControl.desktopOccupied,
         writeBlockedReason: blockedControl.writeBlockedReason,
       });
-      blockedProps.agentHub.queue.items = [
+      blockedProps.queue.items = [
         { id: 'q-head-blocked', state: 'failed', error: 'runner_offline', command: { text: 'Blocked head' } },
         { id: 'q-tail-blocked', state: 'waiting', command: { text: 'Blocked tail' } },
       ];
@@ -772,7 +769,7 @@ describe('AgentHubComposerDock behavioral retry, edit draftRef sync, and Cmd+Ent
       const headView = renderDock(blockedProps);
       expect(headView.composerProps.retryDisabledReason, scenario.label).toBeTruthy();
       await headView.composerProps.onRetryQueued?.();
-      expect(blockedProps.agentHub.queue.remove, scenario.label).not.toHaveBeenCalled();
+      expect(blockedProps.queue.remove, scenario.label).not.toHaveBeenCalled();
       expect(blockedProps.onDispatchPayload, scenario.label).not.toHaveBeenCalled();
     }
   });
