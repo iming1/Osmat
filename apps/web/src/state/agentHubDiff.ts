@@ -619,6 +619,7 @@ export function includePendingLaunches(
 export function buildConnectingSessionPlaceholder(
   target: ActiveRemoteTarget,
   runners: ReadonlyArray<RemoteRunnerInfo>,
+  isEn?: boolean,
 ): RemoteSessionInfo {
   const runner = runners.find((r) => r.id === target.runnerId);
   const candidate = runner?.candidates.find((entry) =>
@@ -628,7 +629,7 @@ export function buildConnectingSessionPlaceholder(
   return {
     hubSessionId: target.hubSessionId,
     runnerId: target.runnerId,
-    title: candidate ? sanitizeSessionTitle(candidate.title, 'Codex') : '正在连接远端会话…',
+    title: candidate ? sanitizeSessionTitle(candidate.title, 'Codex') : (isEn ? 'Connecting to remote session…' : '正在连接远端会话…'),
     agent: candidate ? 'codex' : 'agenthub',
     workspacePath: candidate?.workspacePath || runner?.workspaces[0] || '.',
     executionState: candidate?.executionState || (online ? 'connecting' : 'idle'),
