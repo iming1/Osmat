@@ -9,6 +9,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::{Error as WinError, PCWSTR};
@@ -488,6 +489,17 @@ pub fn exec_jailed_prepared_command(
     cmd: &mut Command,
     timeout_ms: u64,
 ) -> Result<JailedCommandResult, String> {
+    exec_jailed_prepared_command_with_cancel(cmd, timeout_ms, None)
+}
+
+pub fn exec_jailed_prepared_command_with_cancel(
+    cmd: &mut Command,
+    timeout_ms: u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<JailedCommandResult, String> {
+    if cancel.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("APP_SHUTTING_DOWN".to_string());
+    }
     let started = Instant::now();
     let cage = FloorJobCage::new()?;
     cmd.stdin(Stdio::null())
@@ -502,17 +514,39 @@ pub fn exec_jailed_prepared_command(
     let out_collector = PipeCollector::spawn(child.stdout.take(), MAX_PIPE_BYTES);
     let err_collector = PipeCollector::spawn(child.stderr.take(), MAX_PIPE_BYTES);
 
-    // Kernel-event WaitForSingleObject eliminates the 15ms try_wait polling loop (instant wakeup).
-    let wait_ms = timeout_ms.max(50).min(u32::MAX as u64) as u32;
     let proc_handle = HANDLE(child.as_raw_handle());
-    let wait_res = unsafe { WaitForSingleObject(proc_handle, wait_ms) };
-    let timed_out = wait_res == WAIT_TIMEOUT;
+    let mut cancelled = false;
+    let timed_out = match cancel {
+        None => {
+            let wait_ms = timeout_ms.max(50).min(u32::MAX as u64) as u32;
+            unsafe { WaitForSingleObject(proc_handle, wait_ms) == WAIT_TIMEOUT }
+        }
+        Some(flag) => {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
+            loop {
+                if flag.load(Ordering::SeqCst) {
+                    cancelled = true;
+                    break false;
+                }
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break true;
+                };
+                if rem.is_zero() {
+                    break true;
+                }
+                let slice = rem.as_millis().clamp(1, 50) as u32;
+                if unsafe { WaitForSingleObject(proc_handle, slice) } != WAIT_TIMEOUT {
+                    break false;
+                }
+            }
+        }
+    };
     let mut tracked = TrackedProcessHandles::default();
     tracked.track_pids(&[spawned_pid]);
-    if timed_out {
+    if timed_out || cancelled {
         tracked.track_pids(&cage.active_pids());
     }
-    let exit_code = if timed_out {
+    let exit_code = if timed_out || cancelled {
         let _ = cage.terminate(1);
         let _ = child.wait();
         -1i32
@@ -529,7 +563,7 @@ pub fn exec_jailed_prepared_command(
     };
 
     tracked.track_pids(&cage.active_pids());
-    if exit_code != 0 && !timed_out {
+    if exit_code != 0 && !timed_out && !cancelled {
         let _ = cage.terminate(1);
     }
 
@@ -543,6 +577,9 @@ pub fn exec_jailed_prepared_command(
     let pipe_deadline = Instant::now() + Duration::from_millis(PIPE_DRAIN_TIMEOUT_MS);
     let stdout = out_collector.collect_until(pipe_deadline);
     let stderr = err_collector.collect_until(pipe_deadline);
+    if cancelled {
+        return Err("APP_SHUTTING_DOWN".to_string());
+    }
 
     Ok(JailedCommandResult {
         ok: !timed_out && exit_code == 0 && surviving == 0,
