@@ -6,19 +6,25 @@
  */
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceTreeFileItem } from '@osmat/protocol';
 import {
   COMPOSER_MENTION_PROVIDERS,
   LOCAL_MENTION_CAPABILITIES,
   NO_MENTION_CAPABILITIES,
   REMOTE_MENTION_CAPABILITIES,
+  extractWorkspaceTreeQuery,
+  formatWorkspaceMentionItem,
   getEnabledMentionProviders,
   hasAnyMentionCapability,
+  isWorkspaceTreeMentionQuery,
+  parseTypedMentionPrefix,
   resolveMentionCapabilities,
 } from '../src/lib/composerMentionProviders';
 import {
   applyAutocompleteSelectionWithCursor,
+  createWorkspaceFilesCacheController,
+  extractActiveAtToken,
   hasAvailableSlashCommands,
   resolveComposerAutocomplete,
 } from '../src/lib/composerAutocompleteEngine';
@@ -263,5 +269,157 @@ describe('Unified @ mention providers & dual-track composer autocomplete', () =>
       }),
     );
     expect(htmlZh).toContain('上下文引用 (@)');
+  });
+
+  it('parses typed quoted @file:"... and @dir:"... tokens, strips quotes for fuzzy match, and replaces through closing quote', () => {
+    expect(extractActiveAtToken('Inspect @file:"My')).toEqual({
+      tokenStart: 8,
+      query: 'file:"My',
+      quoted: true,
+      typedQuoted: true,
+    });
+    expect(extractActiveAtToken('Inspect @file:"My Docs/')).toEqual({
+      tokenStart: 8,
+      query: 'file:"My Docs/',
+      quoted: true,
+      typedQuoted: true,
+    });
+    expect(extractActiveAtToken('Inspect @dir:"My Docs')).toEqual({
+      tokenStart: 8,
+      query: 'dir:"My Docs',
+      quoted: true,
+      typedQuoted: true,
+    });
+    expect(extractActiveAtToken('Inspect @file:"My Docs/spec.md"')).toBeNull();
+    expect(extractActiveAtToken('Inspect @file:"My Docs/Meeting @Notes/spec.md"')).toBeNull();
+
+    expect(parseTypedMentionPrefix('file:"My Docs/')).toEqual({ provider: 'file', argument: 'My Docs/' });
+    expect(parseTypedMentionPrefix('dir:"My Docs"')).toEqual({ provider: 'dir', argument: 'My Docs' });
+
+    const partialFile = resolveComposerAutocomplete({
+      text: 'Inspect @file:"My',
+      cursorIndex: 'Inspect @file:"My'.length,
+      skills: [],
+      workspaceFiles: SAMPLE_FILES,
+      isEn: true,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
+    });
+    expect(partialFile?.items.map((item) => item.insertText)).toEqual(['@file:"My Docs/spec.md" ']);
+
+    const dirFile = resolveComposerAutocomplete({
+      text: 'Inspect @file:"My Docs/',
+      cursorIndex: 'Inspect @file:"My Docs/'.length,
+      skills: [],
+      workspaceFiles: SAMPLE_FILES,
+      isEn: true,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
+    });
+    expect(dirFile?.items.map((item) => item.insertText)).toEqual(['@file:"My Docs/spec.md" ']);
+
+    const typedDir = resolveComposerAutocomplete({
+      text: 'List @dir:"My Docs',
+      cursorIndex: 'List @dir:"My Docs'.length,
+      skills: [],
+      workspaceFiles: SAMPLE_FILES,
+      isEn: true,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
+    });
+    expect(typedDir?.items.map((item) => item.insertText)).toEqual(['@dir:"My Docs" ']);
+
+    // Mid-token replacement inside @file:"..." replaces through closing quote without leaving trailing quote
+    const midDraft = 'Check @file:"My Docs/old.md" next';
+    const midMatch = resolveComposerAutocomplete({
+      text: midDraft,
+      cursorIndex: 'Check @file:"My Docs/'.length,
+      skills: [],
+      workspaceFiles: SAMPLE_FILES,
+      isEn: true,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
+    });
+    expect(midMatch?.tokenStart).toBe(6);
+    expect(midMatch?.tokenEnd).toBe('Check @file:"My Docs/old.md"'.length);
+    const applied = applyAutocompleteSelectionWithCursor(midDraft, midMatch!, midMatch!.items[0]!);
+    expect(applied.nextText).toBe('Check @file:"My Docs/spec.md" next');
+
+    // Bare @"file:..." stays a bare quoted workspace path rather than a typed @file: prefix
+    const literalColonFiles: WorkspaceTreeFileItem[] = [
+      { path: 'file:notes.md', name: 'file:notes.md', isDir: false, sizeBytes: 12, updatedAt: '' },
+    ];
+    const bareQuoted = resolveComposerAutocomplete({
+      text: 'Open @"file:not',
+      cursorIndex: 'Open @"file:not'.length,
+      skills: [],
+      workspaceFiles: literalColonFiles,
+      isEn: true,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
+    });
+    expect(bareQuoted?.mode).toBe('file');
+    expect(bareQuoted?.items[0]?.insertText).toBe('@"file:notes.md" ');
+  });
+
+  it('gates non-file mention queries from workspace tree fetches and caches failing subDirs per epoch', async () => {
+    expect(extractWorkspaceTreeQuery('')).toBe('');
+    expect(extractWorkspaceTreeQuery('src/')).toBe('src/');
+    expect(extractWorkspaceTreeQuery('file:"My Docs/')).toBe('My Docs/');
+    expect(extractWorkspaceTreeQuery('dir:"My Docs')).toBe('My Docs');
+    expect(extractWorkspaceTreeQuery('git', true)).toBe('git');
+
+    expect(extractWorkspaceTreeQuery('url:https://example.com/docs/a')).toBeNull();
+    expect(extractWorkspaceTreeQuery('terminal:bg/42')).toBeNull();
+    expect(extractWorkspaceTreeQuery('terminal')).toBeNull();
+    expect(extractWorkspaceTreeQuery('git')).toBeNull();
+    expect(extractWorkspaceTreeQuery('model:gpt-4o')).toBeNull();
+    expect(extractWorkspaceTreeQuery('custom:foo/bar')).toBeNull();
+    expect(isWorkspaceTreeMentionQuery('url:https://example.com/docs/a')).toBe(false);
+    expect(isWorkspaceTreeMentionQuery('file:"My Docs/')).toBe(true);
+
+    // Negative subDir cache prevents repeated failing listWorkspaceTree calls within the same epoch
+    const cache = createWorkspaceFilesCacheController('/ws', () => {});
+    const listTree = vi.fn(async (subPath?: string) => {
+      if (!subPath) return SAMPLE_FILES;
+      throw new Error(`ENOENT: ${subPath}`);
+    });
+    await cache.ensureLoaded({ workspacePath: '/ws', cacheKey: '/ws|server-hub|0', activeAtQuery: 'missing/a', listWorkspaceTree: listTree });
+    await cache.ensureLoaded({ workspacePath: '/ws', cacheKey: '/ws|server-hub|0', activeAtQuery: 'missing/ab', listWorkspaceTree: listTree });
+    const missingCallsEpoch1 = listTree.mock.calls.filter(([p]) => p === 'missing');
+    expect(missingCallsEpoch1).toHaveLength(1);
+
+    // Epoch bump clears the negative cache so a newly created directory can be retried
+    cache.resetForWorkspace('/ws');
+    await cache.ensureLoaded({ workspacePath: '/ws', cacheKey: '/ws|server-hub|1', activeAtQuery: 'missing/a', listWorkspaceTree: listTree });
+    const missingCallsEpoch2 = listTree.mock.calls.filter(([p]) => p === 'missing');
+    expect(missingCallsEpoch2).toHaveLength(2);
+  });
+
+  it('emits @file: for bare @ selections of root extensionless files while preserving dotted, nested, and dir paths', () => {
+    const rootFiles: WorkspaceTreeFileItem[] = [
+      { path: 'Makefile', name: 'Makefile', isDir: false, sizeBytes: 128, updatedAt: '' },
+      { path: 'My File', name: 'My File', isDir: false, sizeBytes: 64, updatedAt: '' },
+      { path: 'README.md', name: 'README.md', isDir: false, sizeBytes: 256, updatedAt: '' },
+      { path: '.gitignore', name: '.gitignore', isDir: false, sizeBytes: 32, updatedAt: '' },
+      { path: 'src', name: 'src', isDir: true, sizeBytes: 0, updatedAt: '' },
+      { path: 'src/Makefile', name: 'Makefile', isDir: false, sizeBytes: 96, updatedAt: '' },
+    ];
+
+    const match = resolveComposerAutocomplete({
+      text: 'Explain @Make',
+      cursorIndex: 13,
+      skills: [],
+      workspaceFiles: rootFiles,
+      isEn: true,
+      mentionCapabilities: LOCAL_MENTION_CAPABILITIES,
+    });
+    const rootMake = match?.items.find((item) => item.id === 'file:Makefile');
+    const nestedMake = match?.items.find((item) => item.id === 'file:src/Makefile');
+    expect(rootMake?.insertText).toBe('@file:Makefile ');
+    expect(nestedMake?.insertText).toBe('@src/Makefile ');
+
+    const applied = applyAutocompleteSelectionWithCursor('Explain @Make', match!, rootMake!);
+    expect(applied.nextText).toBe('Explain @file:Makefile ');
+
+    expect(formatWorkspaceMentionItem(rootFiles[1]!, { isEn: true, quoted: false }).insertText).toBe('@file:"My File" ');
+    expect(formatWorkspaceMentionItem(rootFiles[2]!, { isEn: true, quoted: false }).insertText).toBe('@README.md ');
+    expect(formatWorkspaceMentionItem(rootFiles[3]!, { isEn: true, quoted: false }).insertText).toBe('@.gitignore ');
+    expect(formatWorkspaceMentionItem(rootFiles[4]!, { isEn: true, quoted: false }).insertText).toBe('@src/');
   });
 });

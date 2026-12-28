@@ -356,7 +356,7 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
   };
   const automation = createAutomation(store, productOptions, options.dataDir ?? null);
   const m1Options = {
-    workspace, desktopBridge, magpieUrl: options.magpieUrl,
+    workspace, desktopBridge, magpieLifecycle, magpieUrl: options.magpieUrl,
     skipAdbProbe: options.skipAdbProbe,
     adbBinPath: options.adbBinPath,
     adbRunner: options.adbRunner,

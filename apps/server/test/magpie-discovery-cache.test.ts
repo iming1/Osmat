@@ -60,6 +60,7 @@ describe('@osmat/server Magpie discovery cache (per-store, positive-only)', () =
         };
       },
     });
+    srv.productStore.updateSettings({ upstreamBaseUrl: 'https://gw.example.com/openai/v1' });
     const { url } = await srv.start(0, '127.0.0.1');
     try {
       const listed = (await (await fetch(`${url}/v1/osmat-runner/models`)).json()) as { models: Array<{ id: string }> };

@@ -36,7 +36,13 @@ import { resolveEnabledProjectRules } from './rules-sync.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
 import { sessionToolRuntimes } from './session-tool-runtimes.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
-import { attachGatewayAdapterToStreamTurn, resolveGatewayAdapter, resolveUpstreamApiKey } from './gateway-adapter-resolver.js';
+import {
+  attachGatewayAdapterToStreamTurn,
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  resolveGatewayAdapter,
+  resolveUpstreamApiKey,
+} from './gateway-adapter-resolver.js';
 import { isRealUserTurnEntry } from './workspace-dreams.js';
 import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
@@ -108,8 +114,8 @@ export async function handleProductRuntimeRoute(
     if (resolvedWsRoot === null) return true;
     const previewRoot = resolvedWsRoot ?? workspace.rootDir;
 
-    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
-    const upstreamBaseUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
+    const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
+    const upstreamBaseUrl = settings.upstreamBaseUrl?.trim() || resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
     const gatewayAdapter = resolveGatewayAdapter(options.magpiePlugin, upstreamBaseUrl, options.magpieLifecycle);
     const [model, capabilities, scopedSkills] = await Promise.all([
       resolveModelDescriptor({
@@ -117,6 +123,7 @@ export async function handleProductRuntimeRoute(
         upstreamApiKey: settings.upstreamApiKey,
         probeLiveMagpie: Boolean(upstreamBaseUrl),
         gatewayAdapter,
+        skipEnvFallback: !allowFallbackMagpie,
         fetchImpl: options.fetchImpl,
       }),
       probeHostCapabilities(options, previewRoot),
@@ -437,7 +444,9 @@ export async function handleProductRuntimeRoute(
         : typeof body.apiBaseUrl === 'string' && body.apiBaseUrl.trim()
           ? body.apiBaseUrl.trim()
           : undefined;
-      const configuredStoredBase = settings.upstreamBaseUrl || options.magpieUrl;
+      const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
+      const fallbackMagpieUrl = resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
+      const configuredStoredBase = settings.upstreamBaseUrl?.trim() || fallbackMagpieUrl;
       const configuredBase = requestedBaseOverride || configuredStoredBase;
       const endpointBase = resolveEffectiveUpstreamBase(configuredBase);
       if (endpointBase) {
@@ -475,7 +484,12 @@ export async function handleProductRuntimeRoute(
       let preDiscoveredModel: ModelDescriptor | undefined;
       let liveDiscovery: MagpieDiscoveryOutcome | null = null;
       if (!manual && !effectiveModelId) {
-        liveDiscovery = await waitSetup(discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, { gatewayAdapter }));
+        liveDiscovery = await waitSetup(
+          discoverMagpieModelsReadOnly(store, configuredBase, apiKey, options.fetchImpl, {
+            gatewayAdapter,
+            skipEnvFallback: !allowFallbackMagpie,
+          }),
+        );
         preDiscoveredModel = liveDiscovery.models[0];
         effectiveModelId = preDiscoveredModel?.id ?? '';
       }
@@ -494,9 +508,9 @@ export async function handleProductRuntimeRoute(
         preDiscoveredModel
           ? Promise.resolve(preDiscoveredModel)
           : resolveModelDescriptor({
-              requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase ?? '', upstreamApiKey: apiKey,
+              requestedModelId: effectiveModelId, store, upstreamBaseUrl: configuredBase, upstreamApiKey: apiKey,
               probeLiveMagpie: !manual && Boolean(configuredBase),
-              gatewayAdapter, fetchImpl: options.fetchImpl,
+              gatewayAdapter, skipEnvFallback: !allowFallbackMagpie, fetchImpl: options.fetchImpl,
               onDiscovery: (outcome) => { liveDiscovery = outcome; },
             }),
         probeHostCapabilities(options, effectiveWsRoot),
