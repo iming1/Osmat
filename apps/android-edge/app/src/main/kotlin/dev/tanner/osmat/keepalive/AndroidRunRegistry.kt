@@ -663,7 +663,7 @@ class AndroidRunRegistry(
             }
             if (entry.runId !in activeRuns) recentFinished[entry.runId] = entry
             pruneRecentFinishedLocked()
-            subscribersToClose = entry.subscribers.toList()
+            subscribersToClose = ArrayList(entry.subscribers)
             entry.subscribers.clear()
         }
         if (pending != null) {

@@ -7,10 +7,14 @@ import { createHash } from 'node:crypto';
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS,
   normalizeAutoApproveSettings,
+  normalizeSessionGroups,
+  normalizePromptSnippets,
   type AutoApproveSettings,
   type ExecutionPlane,
   type HarnessMode,
   type ModelStrengthProfile,
+  type SessionGroup,
+  type PromptSnippet,
 } from '@osmat/protocol';
 import {
   extractValidProfileOrigin,
@@ -48,6 +52,8 @@ export interface ProductSettings {
   fcmEnabled: boolean;
   notificationsEnabled: boolean;
   autoApprove?: AutoApproveSettings;
+  sessionGroups?: SessionGroup[];
+  promptSnippets?: PromptSnippet[];
 }
 
 export interface PublicProductSettings extends Omit<ProductSettings, 'upstreamApiKey' | 'modelProfiles' | 'agentHubToken' | 'agentHubCookie' | 'agentHubCfClientSecret'> {
@@ -122,6 +128,8 @@ export function normalizeProductSettings(base: ProductSettings, patch: Partial<P
     fcmEnabled: typeof patch.fcmEnabled === 'boolean' ? patch.fcmEnabled : base.fcmEnabled,
     notificationsEnabled: typeof patch.notificationsEnabled === 'boolean' ? patch.notificationsEnabled : base.notificationsEnabled,
     autoApprove: normalizeAutoApproveSettings(patch.autoApprove, normalizeAutoApproveSettings(base.autoApprove)),
+    sessionGroups: normalizeSessionGroups(patch.sessionGroups ?? base.sessionGroups),
+    promptSnippets: normalizePromptSnippets(patch.promptSnippets ?? base.promptSnippets),
   };
 }
 
@@ -158,6 +166,8 @@ export function buildDefaultProductSettings(magpieUrl?: string, seedMagpieUrlDef
       fcmEnabled: true,
       notificationsEnabled: true,
       autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
+      sessionGroups: [],
+      promptSnippets: [],
     },
   };
 }
@@ -177,6 +187,8 @@ export function toPublicProductSettings(settings: ProductSettings): PublicProduc
   return {
     ...rest,
     autoApprove: normalizeAutoApproveSettings(settings.autoApprove),
+    sessionGroups: normalizeSessionGroups(settings.sessionGroups),
+    promptSnippets: normalizePromptSnippets(settings.promptSnippets),
     upstreamBaseUrl: cleanBaseUrl(unified.upstreamBaseUrl),
     defaultModelId: unified.defaultModelId,
     sidebarPages: [...rest.sidebarPages],
