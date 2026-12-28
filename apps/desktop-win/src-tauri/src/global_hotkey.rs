@@ -1,7 +1,6 @@
 // Author: Tanner
 // Osmat — Native Win32 Global Summon Hotkey (HWND_MESSAGE Background Thread + Atomic Config Persistence)
 
-use crate::host_runtime::osmat_local_data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -308,6 +307,7 @@ mod win32_backend;
 #[cfg(not(windows))]
 mod win32_backend {
     use super::*;
+    use crate::host_runtime::osmat_local_data_dir;
 
     pub(super) fn init_global_hotkey(_app: AppHandle) {}
 
