@@ -42,6 +42,7 @@
 
 ### 修复
 
+- 修复通知设置页 Web Push 开关（`PlatformNotificationsPanel`）在检测中、不可用或切换进行期间未传递 `disabled` 状态、快速连点并发触发重复订阅请求、切账号或卸载后迟到结果串台，以及关闭浏览器权限弹窗误报"已关闭浏览器后台推送"的问题：新增 `formatPlatformWebPushToast` 区分权限未授予（`未授予浏览器通知权限` / `Notification permission was not granted`）与显式关闭，为 `togglePush` 增加同步忙态与挂载/账号代次守卫，并在 `'error'` 与 `'denied'` 状态下保持开关可重试。
 - 修复 Windows 桌面端在 Runner 启动探测、身份初始化或旧版接管等待期间退出卡顿 4–8 秒的问题：新增原子生命周期代次计数 `RUNNER_LIFECYCLE_GEN`，将状态探测、`ensure_runner_identity_initialized`（支持 `APP_SHUTTING_DOWN` 提前中止）、Node 解析、旧版接管轮询与就绪等待移出 `runner_lock()` 并仅在短暂状态校验与子进程/`FloorJobCage` 注册时持锁，`stop_managed_runner()` 立即递增代次、唤醒看门狗并有界回收托管进程与作业笼，保留 `EXTERNAL_RUNNER_PROTECTED` 与并发防重复启动语义并补充 Rust 回归单测。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
 - 修复本地 Runner 指令回执状态丢弃、迟到超时降级与 HTTP 408/429 误判（`local-runner-protocol.ts`、`local-runner-readback.ts`、`cross-device-pc-actions.ts`）：扩展 `LocalReceiptStatus` 与 `normalizeReceiptStatus` 完整解析 `accepted`/`running`/`succeeded`/`failed`/`rejected`/`cancelled`（含 `canceled` 归一化）与 `indeterminate`，`normalizeCommandReceiptResponse` 对 `cancelled` 返回 `ok: false` 与默认错误码 `command_cancelled`；在 `LocalCommandReceiptBuffer.record()` 中强制单调状态秩（`indeterminate < accepted < running < terminal`）与终态不可覆写守卫并移除 `ingestRawEventReceipts` 重复窄校验；`listForSession()` 不再为 `accepted`/`running`/`succeeded` 合成 `error` 字段；统一复用导出谓词 `isIndeterminateHttpStatus` 将 HTTP 408/429 归类为 `indeterminate` 并保留 `anchor_cursor` 供对账收敛，补充 `local-runner-receipt-contract.test.ts` 回归测试。
