@@ -270,6 +270,33 @@ export function settleAbortedToolCall(params: {
   params.emitToolEnd(params.call, 'failed', true, message);
 }
 
+export type PreToolApprovalOutcome = 'proceed' | 'blocked' | 'aborted' | { kind: 'error'; message: string };
+export type GateToolCallOutcome = 'proceed' | 'skip' | 'aborted' | { kind: 'error'; message: string };
+
+export function extractApprovalErrorText(err: unknown): string {
+  if (err instanceof Error) return err.message.trim();
+  if (typeof err === 'string') return err.trim();
+  if (err && typeof err === 'object') {
+    const maybeMessage = (err as { message?: unknown }).message;
+    if (typeof maybeMessage === 'string' && maybeMessage.trim()) return maybeMessage.trim();
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') return json;
+    } catch { /* fall through */ }
+  }
+  if (err === null || err === undefined) return '';
+  try {
+    return String(err).trim();
+  } catch {
+    return '';
+  }
+}
+
+export function formatApprovalErrorMessage(toolName: string, err: unknown): string {
+  const detail = extractApprovalErrorText(err) || 'Unknown approval error';
+  return `[APPROVAL_ERROR] Tool "${toolName}" approval failed: ${detail}`;
+}
+
 export async function enforcePreToolApprovalGate(params: {
   call: WireToolCall;
   options: LiveAgentLoopOptions;
@@ -280,7 +307,7 @@ export async function enforcePreToolApprovalGate(params: {
   appendEntry: (partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>) => SessionTreeEntry;
   emitToolExchange: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', content: string, isError: boolean) => void;
   emitToolEnd: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', isError: boolean, content: string) => void;
-}): Promise<'proceed' | 'blocked' | 'aborted'> {
+}): Promise<PreToolApprovalOutcome> {
   if (params.permissionPolicy === 'plan' || !params.options.awaitToolApproval) return 'proceed';
   const approvalReq = evaluateToolApprovalRequirement({
     call: params.call,
@@ -290,12 +317,30 @@ export async function enforcePreToolApprovalGate(params: {
     extraToolAliases: params.extraToolAliases,
   });
   if (!approvalReq) return 'proceed';
-  const decisionRes = await params.options.awaitToolApproval({
-    toolCallId: params.call.id,
-    toolName: params.call.name,
-    input: params.call.input,
-    ...approvalReq,
-  });
+  let decisionRes: Awaited<ReturnType<NonNullable<LiveAgentLoopOptions['awaitToolApproval']>>>;
+  try {
+    decisionRes = await params.options.awaitToolApproval({
+      toolCallId: params.call.id,
+      toolName: params.call.name,
+      input: params.call.input,
+      ...approvalReq,
+    });
+  } catch (err) {
+    if (params.signal?.aborted) {
+      const abortReason = extractApprovalErrorText(err) || ABORTED_LOOP_MESSAGE;
+      settleAbortedToolCall({
+        call: params.call,
+        content: abortReason,
+        emitToolExchange: params.emitToolExchange,
+        emitToolEnd: params.emitToolEnd,
+      });
+      return 'aborted';
+    }
+    const errMsg = formatApprovalErrorMessage(params.call.name, err);
+    params.emitToolExchange(params.call, 'failed', errMsg, true);
+    params.emitToolEnd(params.call, 'failed', true, errMsg);
+    return { kind: 'error', message: errMsg };
+  }
   if (params.signal?.aborted) {
     const abortReason = (!decisionRes.approved && decisionRes.reason?.trim()) || ABORTED_LOOP_MESSAGE;
     settleAbortedToolCall({
@@ -343,7 +388,7 @@ export async function gateAndActivateToolCall(params: {
   appendEntry: (partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>) => SessionTreeEntry;
   emitToolExchange: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', content: string, isError: boolean) => void;
   emitToolEnd: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', isError: boolean, content: string, recoverable?: boolean) => void;
-}): Promise<'proceed' | 'skip' | 'aborted'> {
+}): Promise<GateToolCallOutcome> {
   const {
     call, toolSchemaMap, deferredToolPool, activeTools, nextSections,
     hasCatchAllExtraExecutor, readonlySubagent, options, permissionPolicy,
@@ -384,6 +429,7 @@ export async function gateAndActivateToolCall(params: {
     emitToolExchange,
     emitToolEnd: (c, st, isErr, msg) => emitToolEnd(c, st, isErr, msg),
   });
+  if (typeof approvalOutcome === 'object') return approvalOutcome;
   if (approvalOutcome === 'aborted') return 'aborted';
   if (approvalOutcome === 'blocked') return signal?.aborted ? 'aborted' : 'skip';
   if (signal?.aborted) {

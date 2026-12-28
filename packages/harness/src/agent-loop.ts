@@ -50,6 +50,7 @@ import {
 import { executeProgressiveToolSearch, gateAndActivateToolCall, initializeLoopToolSurface, settleAbortedToolCall } from './agent-loop-tool-surface.js';
 import {
   buildRunErrorSseEvent,
+  buildRunStartSseEvent,
   buildToolEndSseEvent,
   consumePrefetchedToolEntry,
   createEntryIdAllocator,
@@ -168,16 +169,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}), ...(userDocs ? { documents: userDocs } : {}) });
   let activeTurnId = options.turnId ?? currentPrompt.id;
 
-  onLoopEvent?.({
-    type: 'run_start',
-    ...(options.runId ? { runId: options.runId } : {}),
-    sessionId,
-    userEntryId: currentPrompt.id,
-    modelId: activeModel.id,
-    resolvedMode: decision.resolvedMode,
-    executionPlane: decision.executionPlane,
-    timestamp: new Date().toISOString(),
-  });
+  onLoopEvent?.(buildRunStartSseEvent({ runId: options.runId, sessionId, userEntryId: currentPrompt.id, modelId: activeModel.id, decision }));
 
   const initialPromptState = resolveSystemPrompt(true);
   let activePrompt = initialPromptState.prompt;
@@ -395,6 +387,12 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     return buildResult(false, turnsExecuted > 0, ABORTED_LOOP_MESSAGE);
   };
 
+  const finishFailed = (turn: number, message: string) => {
+    finalizeLiveDag('failed');
+    emitRunError(turn, message);
+    return buildResult(false, turnsExecuted > 0, message);
+  };
+
   const manualCompact = parseManualCompactSlashCommand(prompt);
   if (manualCompact && subagentDepth === 0) {
     if (signal?.aborted) return finishAborted(0);
@@ -549,23 +547,11 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
     if (turnRes.toolCalls.length === 0) {
       if (turn < maxTurns && applyPendingSteerMessages(turn)) continue;
-      if (
-        evaluatePostTurnCompletionGuards({
-          decision,
-          turn,
-          maxTurns,
-          turnText: turnRes.text,
-          entries,
-          activeLeafId: lastEntryId,
-          assistantEntry,
-          workspaceFilesModified,
-          todos,
-          state: postTurnGuardState,
-          recordGuard,
-          appendEntry,
-          messages,
-        })
-      ) {
+      if (evaluatePostTurnCompletionGuards({
+        decision, turn, maxTurns, turnText: turnRes.text, entries, activeLeafId: lastEntryId,
+        assistantEntry, workspaceFilesModified, todos, state: postTurnGuardState,
+        recordGuard, appendEntry, messages,
+      })) {
         continue;
       }
       finalizeLiveDag('completed', assistantEntry);
@@ -583,6 +569,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
     let pendingCheckpoint: CheckpointRequest | undefined;
     let pausedResult: LiveAgentLoopResult['pausedForApproval'] | undefined;
+    let fatalApprovalError: string | undefined;
     const deferredPostToolNotes: string[] = [];
     const prefetchedByIndex: PrefetchedToolMap = new Map();
     const prefetchedSubagents: PrefetchedSubagentMap = new Map();
@@ -647,6 +634,11 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
         sessionAllowedTools, extraToolAliases, signal, appendEntry, emitToolExchange,
         emitToolEnd: (c, st, isErr, msg, recoverable) => emitToolEnd(turn, c, st, isErr, msg, toolStartMs, recoverable),
       });
+      if (typeof gateOutcome === 'object') {
+        fatalApprovalError = gateOutcome.message;
+        skipRemaining(callIdx, `[Skipped due to approval error: ${call.name}]`, true);
+        break;
+      }
       if (signal?.aborted || gateOutcome === 'aborted') break;
       if (gateOutcome === 'skip') continue;
 
@@ -747,6 +739,11 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
         const pauseStatus = await handlePostToolApprovalPause({
           pauseForApproval, call, turn, sessionId, options, signal, appendEntry, deferredPostToolNotes,
         });
+        if (typeof pauseStatus === 'object') {
+          fatalApprovalError = pauseStatus.message;
+          skipRemaining(callIdx, `[Skipped due to approval error: ${pauseForApproval.code}]`, true);
+          break;
+        }
         if (signal?.aborted || pauseStatus === 'aborted') break;
         if (pauseStatus === 'paused') {
           skipRemaining(callIdx, `[Skipped due to approval pause: ${pauseForApproval.code}]`, true);
@@ -776,6 +773,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       });
     }
 
+    if (fatalApprovalError) return finishFailed(turn, fatalApprovalError);
     if (pausedResult) {
       emitRunDone(turnsExecuted);
       return buildResult(true, true, undefined, pausedResult);
@@ -791,8 +789,5 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     if (turn < maxTurns) applyPendingSteerMessages(turn);
   }
 
-  finalizeLiveDag('failed');
-  const maxTurnMsg = `Reached maxTurns (${maxTurns}) before model produced a final response.`;
-  emitRunError(maxTurns, maxTurnMsg);
-  return buildResult(false, turnsExecuted > 0, maxTurnMsg);
+  return finishFailed(maxTurns, `Reached maxTurns (${maxTurns}) before model produced a final response.`);
 }
