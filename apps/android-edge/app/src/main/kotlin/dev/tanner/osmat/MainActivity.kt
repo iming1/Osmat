@@ -690,10 +690,12 @@ class MainActivity : FragmentActivity() {
 
     internal fun resolveTrustedLoopbackToken(): String {
         val token = keepAliveService?.loopbackToken.orEmpty()
-        if (token.isEmpty()) return ""
-        val activeUrl = resolveActiveWebViewUrl()
+        return if (token.isNotEmpty() && hasTrustedBridgeOrigin()) token else ""
+    }
+
+    private fun hasTrustedBridgeOrigin(): Boolean {
         val port = keepAliveService?.boundPort?.takeIf { it > 0 } ?: loadedLoopbackPort
-        return if (WebViewSecurityPolicy.isTrustedBridgeOrigin(activeUrl, port)) token else ""
+        return WebViewSecurityPolicy.isTrustedBridgeOrigin(resolveActiveWebViewUrl(), port)
     }
 
     internal fun floatingBrowser(): WebView? = webView?.takeIf {
@@ -762,6 +764,7 @@ class MainActivity : FragmentActivity() {
     }
 
     internal fun consumePendingDeepLinkSession(): String {
+        if (pendingDeepLinkSessionKey == null || !hasTrustedBridgeOrigin()) return ""
         val key = pendingDeepLinkSessionKey.orEmpty()
         pendingDeepLinkSessionKey = null
         return key

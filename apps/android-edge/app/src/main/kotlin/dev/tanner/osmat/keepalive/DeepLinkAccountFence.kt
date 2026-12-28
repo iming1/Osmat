@@ -16,20 +16,20 @@ import java.util.concurrent.atomic.AtomicReference
 internal object DeepLinkAccountFence {
 
     private data class ResetHook(
-        val owner: Any,
+        val owner: WeakReference<Any>,
         val onReset: () -> Unit,
     )
 
     private val resetHookRef = AtomicReference<ResetHook?>(null)
 
     fun registerResetHook(owner: Any, onReset: () -> Unit) {
-        resetHookRef.set(ResetHook(owner, onReset))
+        resetHookRef.set(ResetHook(WeakReference(owner), onReset))
     }
 
     fun unregisterResetHook(owner: Any) {
         while (true) {
             val current = resetHookRef.get() ?: return
-            if (current.owner !== owner) return
+            if (current.owner.get() !== owner) return
             if (resetHookRef.compareAndSet(current, null)) return
         }
     }

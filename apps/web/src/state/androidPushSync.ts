@@ -456,23 +456,7 @@ export function useAndroidPushAndDeepLink(params: {
   useEffect(() => {
     const pending = pendingDeepLinkRef.current;
     if (!pending) return;
-    if (pending.accountScopeKey !== accountScopeKey) {
-      clearPendingDeepLink();
-    }
-  }, [accountScopeKey]);
-
-  useEffect(() => {
-    const pending = pendingDeepLinkRef.current;
-    if (!pending) return;
-    if (observedSessionKey !== pending.baselineSessionKey) {
-      clearPendingDeepLink();
-    }
-  }, [observedSessionKey]);
-
-  useEffect(() => {
-    const pending = pendingDeepLinkRef.current;
-    if (!pending) return;
-    if (pending.accountScopeKey !== accountScopeKey) {
+    if (pending.accountScopeKey !== accountScopeKey || observedSessionKey !== pending.baselineSessionKey) {
       clearPendingDeepLink();
       return;
     }
@@ -486,5 +470,5 @@ export function useAndroidPushAndDeepLink(params: {
       clearPendingDeepLink();
       handlersRef.current.onOpenAgentHubLobby();
     }
-  }, [params.agentHubSessions, params.agentHubHydrated, accountScopeKey]);
+  }, [params.agentHubSessions, params.agentHubHydrated, accountScopeKey, observedSessionKey]);
 }
