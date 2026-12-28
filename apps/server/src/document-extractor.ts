@@ -195,39 +195,118 @@ function parsePdfLiteralString(src: string, startIndex: number): { value: string
   return { value, nextIndex: i };
 }
 
+function parseCmapHexBytes(hex: string): Uint8Array | null {
+  const clean = hex.replace(/\s+/g, '');
+  if (clean.length === 0 || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) return null;
+  const bytes = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function isValidUtf16Be(bytes: Uint8Array): boolean {
+  if (bytes.length === 0 || bytes.length % 2 !== 0) return false;
+  for (let i = 0; i < bytes.length; i += 2) {
+    const unit = (bytes[i]! << 8) | bytes[i + 1]!;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 2 >= bytes.length) return false;
+      const next = (bytes[i + 2]! << 8) | bytes[i + 3]!;
+      if (next < 0xdc00 || next > 0xdfff) return false;
+      i += 2;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function decodeCmapTargetHex(hex: string): string | null {
+  const bytes = parseCmapHexBytes(hex);
+  if (!bytes) return null;
+  if (bytes.length === 1) return Buffer.from(bytes).toString('latin1');
+  if (!isValidUtf16Be(bytes)) return null;
+  return decodeUtf16Be(bytes);
+}
+
+function decodeRangeTargetAtOffset(baseBytes: Uint8Array, offset: number): string | null {
+  if (baseBytes.length === 1) {
+    const next = baseBytes[0]! + offset;
+    return next <= 0xff ? Buffer.from([next]).toString('latin1') : null;
+  }
+  if (offset === 0) return decodeUtf16Be(baseBytes);
+
+  const bytes = new Uint8Array(baseBytes);
+  const len = bytes.length;
+  const lastUnit = (bytes[len - 2]! << 8) | bytes[len - 1]!;
+  if (len >= 4) {
+    const prevUnit = (bytes[len - 4]! << 8) | bytes[len - 3]!;
+    if (prevUnit >= 0xd800 && prevUnit <= 0xdbff && lastUnit >= 0xdc00 && lastUnit <= 0xdfff) {
+      const nextScalar = 0x10000 + ((prevUnit - 0xd800) << 10) + (lastUnit - 0xdc00) + offset;
+      if (nextScalar > 0x10ffff) return null;
+      const rel = nextScalar - 0x10000;
+      const nextHi = 0xd800 + (rel >> 10);
+      const nextLo = 0xdc00 + (rel & 0x3ff);
+      bytes[len - 4] = (nextHi >> 8) & 0xff;
+      bytes[len - 3] = nextHi & 0xff;
+      bytes[len - 2] = (nextLo >> 8) & 0xff;
+      bytes[len - 1] = nextLo & 0xff;
+      return decodeUtf16Be(bytes);
+    }
+  }
+
+  const nextUnit = lastUnit + offset;
+  if (nextUnit > 0xffff || (nextUnit >= 0xd800 && nextUnit <= 0xdfff)) return null;
+  bytes[len - 2] = (nextUnit >> 8) & 0xff;
+  bytes[len - 1] = nextUnit & 0xff;
+  return decodeUtf16Be(bytes);
+}
+
 function collectPdfCmap(streamText: string, cmap: Map<string, string>): void {
   if (!streamText.includes('beginbfchar') && !streamText.includes('beginbfrange')) return;
-  const decodeTargetHex = (hex: string): string => {
-    const clean = hex.replace(/\s+/g, '');
-    const bytes = new Uint8Array(Math.floor(clean.length / 2));
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
-    }
-    return bytes.length >= 2 ? decodeUtf16Be(bytes) : Buffer.from(bytes).toString('latin1');
-  };
   const charBlockRe = /beginbfchar([\s\S]*?)endbfchar/g;
   let cm: RegExpExecArray | null;
   while ((cm = charBlockRe.exec(streamText)) !== null) {
-    const pairRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    const pairRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F\s]+)>/g;
     let pm: RegExpExecArray | null;
     while ((pm = pairRe.exec(cm[1] ?? '')) !== null) {
-      cmap.set(pm[1]!.toUpperCase(), decodeTargetHex(pm[2]!));
+      const decoded = decodeCmapTargetHex(pm[2]!);
+      if (decoded !== null) cmap.set(pm[1]!.toUpperCase(), decoded);
     }
   }
   const rangeBlockRe = /beginbfrange([\s\S]*?)endbfrange/g;
   let rm: RegExpExecArray | null;
   while ((rm = rangeBlockRe.exec(streamText)) !== null) {
-    const lineRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    const entryRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(?:\[([\s\S]*?)\]|<([^>]*)>)/g;
     let lm: RegExpExecArray | null;
-    while ((lm = lineRe.exec(rm[1] ?? '')) !== null) {
+    while ((lm = entryRe.exec(rm[1] ?? '')) !== null) {
       const start = Number.parseInt(lm[1]!, 16);
       const end = Number.parseInt(lm[2]!, 16);
-      const dstStart = Number.parseInt(lm[3]!, 16);
       const width = lm[1]!.length;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end - start > 512) continue;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end - start >= 512) continue;
+      if (lm[3] !== undefined) {
+        const itemRe = /<([^>]*)>/g;
+        let im: RegExpExecArray | null;
+        let offset = 0;
+        const maxEntries = end - start + 1;
+        while (offset < maxEntries && (im = itemRe.exec(lm[3])) !== null) {
+          const decoded = decodeCmapTargetHex(im[1]!);
+          if (decoded !== null) {
+            const key = (start + offset).toString(16).toUpperCase().padStart(width, '0');
+            cmap.set(key, decoded);
+          }
+          offset += 1;
+        }
+        continue;
+      }
+      const baseBytes = parseCmapHexBytes(lm[4] ?? '');
+      if (!baseBytes) continue;
+      if (baseBytes.length > 1 && !isValidUtf16Be(baseBytes)) continue;
       for (let code = start; code <= end; code += 1) {
+        const decoded = decodeRangeTargetAtOffset(baseBytes, code - start);
+        if (decoded === null) continue;
         const key = code.toString(16).toUpperCase().padStart(width, '0');
-        cmap.set(key, String.fromCodePoint(dstStart + (code - start)));
+        cmap.set(key, decoded);
       }
     }
   }
