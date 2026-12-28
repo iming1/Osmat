@@ -75,6 +75,7 @@ export interface DelegatedSubagentRunParams {
   subagentDepth: number;
   maxTurns: number;
   modelOverride?: ModelDescriptor;
+  images?: LiveAgentLoopOptions['images'];
   runLoop: (opts: LiveAgentLoopOptions) => Promise<LiveAgentLoopResult>;
 }
 
@@ -126,7 +127,8 @@ export async function runIsolatedDelegatedSubagent(
       ...parentOptions,
       model: modelOverride ?? parentOptions.model,
       prompt: subPrompt,
-      images: undefined,
+      images: params.images,
+      documents: undefined,
       sessionId: childSessionId,
       runId: undefined,
       turnId: params.parentTurnId,
@@ -296,6 +298,9 @@ export async function executeLiveOmoDagPrelude(params: {
         subagentDepth: 0,
         maxTurns: 8,
         modelOverride: workerModel,
+        images: node.category === 'multimodal-looker' && workerModel.modalities.input.includes('image')
+          ? options.images
+          : undefined,
         runLoop,
       });
       if (out.subResult) {

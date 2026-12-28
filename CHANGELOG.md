@@ -9,6 +9,7 @@
 - 加固 `scripts/smoke-plugin-migration.mjs` 在 Linux CI 下的 Headless Chrome 启动参数（补齐 `--password-store=basic`、`--disable-crash-reporter` 与 CI 默认 45 秒 DevTools 超时，保留调用方覆盖项），并更新 `AGENTS.md` 的 `verify-node` 本地复现文档以包含 `npm run smoke:plugin-migration`。
 - 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
 - CI 新增按路径触发的 `docker-checks` 门禁并接入 `ci-gate`（`.github/workflows/ci.yml`、`AGENTS.md`）：在 `nginx:1.29-alpine` 内校验 `deploy/nginx/osmat-platform-web.conf.template` 的 `envsubst` 渲染与 `nginx -t`，通过 Buildx 缓存构建 `deploy/hub.Dockerfile` 与 `deploy/platform-web.Dockerfile`，并启动容器实测 `/v1/health` 与 `/manifest.webmanifest` HTTP 200 冒烟探活，同时在 `AGENTS.md` 补充本地复现命令。
+- 修复 `@osmat/harness` 中 OMO-DAG 与子代理附件透传及模型归属不一致问题：`runIsolatedDelegatedSubagent` 支持显式传入 `images` 并固定将 `documents` 置为 `undefined`，防止父轮次 PDF 附件泄漏到所有委派子代理；`executeLiveOmoDagPrelude` 仅在 `dag-explore` 节点为 `multimodal-looker` 且目标模型支持图像输入时透传 `options.images`（继续受子循环 `multimodal-context-firewall` 守卫约束）；`planFrontierDag` 按 `exploreCategory` 解析 `dag-explore.assignedModel`，避免首帧 `dag_update` 误报纯文本快模型，并补充回归测试。
 
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 

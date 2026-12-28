@@ -628,4 +628,166 @@ describe('@osmat/harness — OMO DAG provider and wire API compatibility filter'
     expect(exploreNode?.assignedModel).toBe(OPENAI_FRONTIER.id);
     expect(dispatchedModels.every((id) => id === OPENAI_FRONTIER.id)).toBe(true);
   });
+
+  const SAMPLE_IMAGES = [
+    {
+      mediaType: 'image/png' as const,
+      dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    },
+  ];
+  const SAMPLE_DOCS = [
+    { mediaType: 'application/pdf' as const, fileName: 'spec.pdf', dataBase64: 'JVBERi0xLjQKJXRlc3QK', sizeBytes: 15 },
+  ];
+
+  it('aligns initial dag-explore.assignedModel, forwards images only to vision multimodal-looker, and strips parent PDFs from all Wave 1 workers', async () => {
+    const visualProfile = analyzeTaskPrompt('Fix this bug', 'desktop');
+    visualProfile.hasVisualInput = true;
+    // Without availableModels, planFrontierDag falls back to primaryModel.id for multimodal-looker
+    expect(planFrontierDag(visualProfile, WORKHORSE_MODEL).find((n) => n.id === 'dag-explore')?.assignedModel).toBe(
+      WORKHORSE_MODEL.id,
+    );
+
+    const decision = routeTaskAndModel(WORKHORSE_MODEL, visualProfile, DIY, 'omo-dag');
+    const dagSnapshots: DagNodeState[][] = [];
+    const subTurns: Array<{ modelId: string; imageCount: number; docCount: number }> = [];
+    let parentDocCount = 0;
+
+    const res = await runAdaptiveAgentLoop({
+      prompt: 'Fix this bug',
+      images: SAMPLE_IMAGES,
+      documents: SAMPLE_DOCS,
+      sessionId: 's_dag_looker_attachments',
+      model: WORKHORSE_MODEL,
+      availableModels: [FAST_MODEL, WORKHORSE_MODEL],
+      decision,
+      diy: DIY,
+      workspace: createMemWorkspace(),
+      onLoopEvent: (ev) => {
+        if (ev.type === 'dag_update') dagSnapshots.push(ev.nodes);
+      },
+      streamTurn: async (req) => {
+        const userMsg = req.messages.find((m) => m.role === 'user');
+        if (req.sessionId.includes('-sub-')) {
+          subTurns.push({
+            modelId: req.model.id,
+            imageCount: userMsg?.images?.length ?? 0,
+            docCount: userMsg?.documents?.length ?? 0,
+          });
+        } else {
+          parentDocCount = userMsg?.documents?.length ?? 0;
+        }
+        return makeOkTurn(req.model, 'Done');
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(dagSnapshots[0]?.find((n) => n.id === 'dag-explore')).toMatchObject({
+      category: 'multimodal-looker',
+      assignedModel: WORKHORSE_MODEL.id,
+    });
+    expect(dagSnapshots[0]?.find((n) => n.id === 'dag-quick')?.assignedModel).toBe(FAST_MODEL.id);
+    expect(subTurns).toHaveLength(2);
+    expect(subTurns.find((t) => t.modelId === WORKHORSE_MODEL.id)).toEqual({
+      modelId: WORKHORSE_MODEL.id,
+      imageCount: 1,
+      docCount: 0,
+    });
+    expect(subTurns.find((t) => t.modelId === FAST_MODEL.id)).toEqual({
+      modelId: FAST_MODEL.id,
+      imageCount: 0,
+      docCount: 0,
+    });
+    expect(parentDocCount).toBe(1);
+
+    // Text-only catalog must not forward images to a non-vision model
+    const textOnlySubImages: number[] = [];
+    const textOnlyRes = await runAdaptiveAgentLoop({
+      prompt: 'Fix this bug',
+      images: SAMPLE_IMAGES,
+      documents: SAMPLE_DOCS,
+      sessionId: 's_dag_looker_text_only_catalog',
+      model: FAST_MODEL,
+      availableModels: [FAST_MODEL],
+      decision: routeTaskAndModel(FAST_MODEL, visualProfile, DIY, 'omo-dag'),
+      diy: DIY,
+      workspace: createMemWorkspace(),
+      streamTurn: async (req) => {
+        if (req.sessionId.includes('-sub-')) {
+          textOnlySubImages.push(req.messages.find((m) => m.role === 'user')?.images?.length ?? 0);
+        }
+        return makeOkTurn(req.model, 'Done');
+      },
+    });
+    expect(textOnlyRes.ok).toBe(true);
+    expect(textOnlySubImages).toEqual([0, 0]);
+  });
+
+  it('never leaks parent documents or images into delegate_subagent and respects multimodal-context-firewall in child loops', async () => {
+    // 1. delegate_subagent must receive neither parent images nor parent documents
+    const piDiy: OsmatDiyProfile = { ...DIY, defaultHarnessMode: 'pi-minimal' };
+    let parentTurn = 0;
+    const delegatedAttachments: Array<{ imageCount: number; docCount: number }> = [];
+    const delegateRes = await runAdaptiveAgentLoop({
+      prompt: 'Audit module',
+      images: SAMPLE_IMAGES,
+      documents: SAMPLE_DOCS,
+      sessionId: 's_delegate_no_leak',
+      model: WORKHORSE_MODEL,
+      decision: routeTaskAndModel(WORKHORSE_MODEL, analyzeTaskPrompt('Audit module', 'desktop'), piDiy, 'pi-minimal'),
+      diy: piDiy,
+      workspace: createMemWorkspace(),
+      streamTurn: async (req) => {
+        const userMsg = req.messages.find((m) => m.role === 'user');
+        if (req.sessionId.includes('-sub-')) {
+          delegatedAttachments.push({
+            imageCount: userMsg?.images?.length ?? 0,
+            docCount: userMsg?.documents?.length ?? 0,
+          });
+          return makeOkTurn(req.model, 'Subagent audit report.');
+        }
+        parentTurn += 1;
+        if (parentTurn === 1) {
+          const input = { role: 'Auditor', task: 'Check src/index.ts', readonly: true };
+          return makeOkTurn(req.model, '', [{ id: 'tc_sub_1', name: 'delegate_subagent', input, inputJson: JSON.stringify(input) }]);
+        }
+        return makeOkTurn(req.model, 'Final parent answer.');
+      },
+    });
+    expect(delegateRes.ok).toBe(true);
+    expect(delegatedAttachments).toEqual([{ imageCount: 0, docCount: 0 }]);
+
+    // 2. multimodal-context-firewall strips images inside the multimodal-looker child loop
+    const fwDiy: OsmatDiyProfile = { ...DIY, forcedGuards: ['multimodal-context-firewall'] };
+    const fwProfile = analyzeTaskPrompt('Fix this visual bug', 'desktop');
+    fwProfile.hasVisualInput = true;
+    const fwDecision = routeTaskAndModel(WORKHORSE_MODEL, fwProfile, fwDiy, 'omo-dag');
+    expect(fwDecision.enabledGuards).toContain('multimodal-context-firewall');
+    const fwSubAttachments: Array<{ imageCount: number; docCount: number }> = [];
+    const fwRes = await runAdaptiveAgentLoop({
+      prompt: 'Fix this visual bug',
+      images: SAMPLE_IMAGES,
+      documents: SAMPLE_DOCS,
+      sessionId: 's_dag_looker_firewall',
+      model: WORKHORSE_MODEL,
+      availableModels: [FAST_MODEL, WORKHORSE_MODEL],
+      decision: fwDecision,
+      diy: fwDiy,
+      workspace: createMemWorkspace(),
+      streamTurn: async (req) => {
+        if (req.sessionId.includes('-sub-')) {
+          const userMsg = req.messages.find((m) => m.role === 'user');
+          fwSubAttachments.push({
+            imageCount: userMsg?.images?.length ?? 0,
+            docCount: userMsg?.documents?.length ?? 0,
+          });
+        }
+        return makeOkTurn(req.model, 'Done');
+      },
+    });
+    expect(fwRes.ok).toBe(true);
+    expect(fwSubAttachments).toEqual([
+      { imageCount: 0, docCount: 0 },
+      { imageCount: 0, docCount: 0 },
+    ]);
+  });
 });
