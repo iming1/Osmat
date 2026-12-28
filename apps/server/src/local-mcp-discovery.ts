@@ -606,6 +606,7 @@ export async function importDiscoveredLocalMcpServers(
     skipped,
     content: saved.content,
     servers: saved.servers,
+    ...(saved.configuredNamesByScope ? { configuredNamesByScope: saved.configuredNamesByScope } : {}),
     configPaths: saved.configPaths,
     configErrors: saved.configErrors,
     checkedAt: saved.checkedAt,

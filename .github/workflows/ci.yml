@@ -187,7 +187,7 @@ jobs:
 
       - name: Test Windows SQLite, local discovery and workspace operations
         run: >-
-          npx vitest run
+          npx vitest run --maxWorkers=2
           apps/server/test/abort-cancel-approval-push.test.ts
           apps/server/test/magpie-discovery-cache.test.ts
           apps/server/test/local-mcp-discovery.test.ts

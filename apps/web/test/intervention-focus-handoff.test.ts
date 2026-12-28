@@ -594,6 +594,7 @@ describe('all five jump entry points invoke scheduleRemoteInterventionFocus with
       vi.stubGlobal('Notification', FakeNotification);
       vi.stubGlobal('window', {
         Notification: FakeNotification,
+        location: new URL('http://127.0.0.1:4390/'),
         focus: vi.fn(),
         setTimeout: vi.fn(() => 1),
         clearTimeout: vi.fn(),
