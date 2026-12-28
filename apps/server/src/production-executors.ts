@@ -679,7 +679,7 @@ export function createServerHostToolHandlers(options: ServerHostToolHandlerOptio
         const st = await stat(join(options.workspace.rootDir, readRes.path)).catch(() => null);
         const error = st && st.size > 8 * 1024 * 1024
           ? `File "${readRes.path}" (${Math.round(st.size / (1024 * 1024))} MiB) exceeds 8 MiB code_outline limit.`
-          : `File "${readRes.path}" appears to be binary (contains NUL bytes) and cannot be outlined as UTF-8 text.`;
+          : `File "${readRes.path}" appears to be binary (contains NUL bytes or invalid UTF-8) and cannot be outlined as UTF-8 text.`;
         return { ok: false, path: readRes.path, symbols: [], error };
       }
       const outlined = extractCodeOutlineFromText(readRes.path, readRes.content);

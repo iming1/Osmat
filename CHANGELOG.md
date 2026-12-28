@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 统一工作区文件二进制检测与截断前缀 UTF-8 解码（`workspace-fs-helpers.ts` 新增 `decodeUtf8Prefix`）：在 NUL 字节检查之外启用严格 `TextDecoder('utf-8', { fatal: true, ignoreBOM: true })` 校验，并在截断读取时裁剪末尾最多 3 字节不完整多字节 UTF-8 序列；覆盖 `isBinaryBuffer`、`readBoundedTextFile`、`workspace-ops.ts` 读写改删、`workspace-browser.ts` 预览（返回 415 `binary_file`）、`workspace-git-diff.ts` 未跟踪/重建差异与 `prompt-mention-resolver.ts` 文件提及，同时保持 `.pdf`/`.docx`/`.xlsx`/`.pptx` 文档提取优先。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
