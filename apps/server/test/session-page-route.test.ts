@@ -364,4 +364,63 @@ describe('GET /v1/sessions/:id paginated bounds, ETag/304, gzip & DELETE evictio
     expect(restoredBody.totalEntries).toBe(4);
     expect(restoredBody.session.entries.map((e) => e.id)).toEqual(['v-e3', 'v-e4']);
   });
+
+  it('normalizes legacy flat prefixes when computing siblingBranches for active-branch pages', async () => {
+    const { srv, url } = await bootServer();
+
+    // Legacy flat root fork: branch 1 leaf resolves to a1 (deepest flat descendant), not u1
+    const rootFork = srv.productStore.createSession({ sessionId: 'sess-legacy-root-fork', title: 'Legacy Root Fork' });
+    srv.productStore.appendSessionEntriesFast(rootFork.sessionId, [
+      { id: 'u1', parentId: null, timestamp: '2026-12-27T00:00:00.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Turn 1 orig' },
+      { id: 'a1', parentId: null, timestamp: '2026-12-27T00:00:01.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Reply 1 orig' },
+      { id: 'u1_new', parentId: null, timestamp: '2026-12-27T00:00:02.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Turn 1 edit' },
+      { id: 'a1_new', parentId: 'u1_new', timestamp: '2026-12-27T00:00:03.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Reply 1 edit' },
+    ]);
+
+    const rootRes = await fetch(`${url}/v1/sessions/${rootFork.sessionId}?branch=active&tail=1&limit=10`);
+    expect(rootRes.status).toBe(200);
+    const rootBody = (await rootRes.json()) as PaginatedSessionPayload;
+    expect(rootBody.session.entries.map((e) => e.id)).toEqual(['u1_new', 'a1_new']);
+    expect(rootBody.siblingBranches).toEqual({
+      u1_new: {
+        index: 1,
+        total: 2,
+        prevLeafId: 'a1',
+        nextLeafId: null,
+        siblings: [
+          { entryId: 'u1', leafId: 'a1' },
+          { entryId: 'u1_new', leafId: 'a1_new' },
+        ],
+      },
+    });
+
+    // Legacy flat mid-session fork: pairs u2/u2b under a1 without falsely pairing u1 with u2
+    const midFork = srv.productStore.createSession({ sessionId: 'sess-legacy-mid-fork', title: 'Legacy Mid Fork' });
+    srv.productStore.appendSessionEntriesFast(midFork.sessionId, [
+      { id: 'u1', parentId: null, timestamp: '2026-12-27T00:00:00.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Turn 1' },
+      { id: 'a1', parentId: null, timestamp: '2026-12-27T00:00:01.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Reply 1' },
+      { id: 'u2', parentId: null, timestamp: '2026-12-27T00:00:02.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Turn 2 orig' },
+      { id: 'a2', parentId: null, timestamp: '2026-12-27T00:00:03.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Reply 2 orig' },
+      { id: 'u2b', parentId: 'a1', timestamp: '2026-12-27T00:00:04.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Turn 2 edit' },
+      { id: 'a2b', parentId: 'u2b', timestamp: '2026-12-27T00:00:05.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Reply 2 edit' },
+    ]);
+
+    const midRes = await fetch(`${url}/v1/sessions/${midFork.sessionId}?branch=active&tail=1&limit=10`);
+    expect(midRes.status).toBe(200);
+    const midBody = (await midRes.json()) as PaginatedSessionPayload;
+    expect(midBody.session.entries.map((e) => e.id)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
+    expect(midBody.siblingBranches?.u1).toBeUndefined();
+    expect(midBody.siblingBranches).toEqual({
+      u2b: {
+        index: 1,
+        total: 2,
+        prevLeafId: 'a2',
+        nextLeafId: null,
+        siblings: [
+          { entryId: 'u2', leafId: 'a2' },
+          { entryId: 'u2b', leafId: 'a2b' },
+        ],
+      },
+    });
+  });
 });
