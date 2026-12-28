@@ -48,6 +48,7 @@ internal data class RemoteWork(
     val pausedMs: Long = 0,
 ) {
     val key get() = "ah:$runnerId::$hubSessionId"
+    val effectiveApprovalTurnId get() = turnId.trim().ifEmpty { approval?.turnId?.trim().orEmpty() }
     val overlayId get() = "$key:$startedAtMs"
     val timerStartedAtMs get() = if (running && !reconnecting && startedAtMs > 0) startedAtMs + pausedMs else 0L
     val waiting get() = state == "waiting" || state == "waiting_input"
@@ -58,6 +59,8 @@ internal data class RemoteWork(
     val stopped get() = state in setOf("interrupted", "stopped", "cancelled", "canceled", "exited", "terminated")
 
     fun matchesTurn(otherTurn: String) = turnId.isBlank() || otherTurn.isBlank() || turnId == otherTurn
+
+    fun matchesPushTurn(turn: String) = turn.isBlank() || effectiveApprovalTurnId.isEmpty() || effectiveApprovalTurnId == turn
 
     fun matchesSessionKey(sessionKey: String): Boolean = matchesAgentHubSessionKey(key, sessionKey)
 }
@@ -229,22 +232,19 @@ internal class RemoteWorkMonitor(
     fun finishFromPush(key: String, turnId: String, sentAtMs: Long) {
         val cleanKey = key.trim()
         if (cleanKey.isEmpty()) return
-        var changed = false
-        for ((watchedKey, work) in watching.entries.toList()) {
-            if (!work.matchesSessionKey(cleanKey)) continue
-            if (!work.matchesTurn(turnId)) continue
-            val skewToleranceMs = if (turnId.isNotBlank() && work.turnId == turnId) {
-                AgentHubFcmPayloadHandler.COMPLETION_CLOCK_SKEW_MS
-            } else {
-                0L
-            }
-            val minValidSentAtMs = (work.startedAtMs - skewToleranceMs).coerceAtLeast(0L)
-            if (sentAtMs > 0 && sentAtMs < minValidSentAtMs) continue
-            watching.remove(watchedKey)
-            retractClearedInterventions(work, null)
-            changed = true
+        val matching = watching.values.filter { it.matchesSessionKey(cleanKey) && it.matchesPushTurn(turnId) }
+        if (matching.size > 1) {
+            refreshAuthoritativeState()
+            return
         }
-        if (changed) sync()
+        val work = matching.singleOrNull() ?: return
+        val skewToleranceMs = if (turnId.isNotBlank() && work.effectiveApprovalTurnId == turnId) {
+            AgentHubFcmPayloadHandler.COMPLETION_CLOCK_SKEW_MS
+        } else 0L
+        if (sentAtMs > 0 && sentAtMs < work.startedAtMs - skewToleranceMs) return
+        watching.remove(work.key)
+        retractClearedInterventions(work, null)
+        sync()
     }
 
     fun cancelApprovalFromPush(approvalId: String, sessionKey: String? = null, turnId: String = "") {
@@ -254,7 +254,7 @@ internal class RemoteWorkMonitor(
         val cleanTurn = turnId.trim()
         val matching = watching.entries.toList().filter { (_, work) ->
             (cleanSession.isEmpty() || work.matchesSessionKey(cleanSession)) &&
-                work.matchesTurn(cleanTurn) &&
+                work.matchesPushTurn(cleanTurn) &&
                 work.approval?.id?.trim() == cleanId
         }
         if (matching.isEmpty()) return
@@ -391,7 +391,7 @@ internal class RemoteWorkMonitor(
     }
 
     private fun approvalNotificationKey(work: RemoteWork, approvalId: String): String =
-        "${work.key}:${work.turnId.trim()}:${approvalId.trim()}"
+        "${work.key}:${work.effectiveApprovalTurnId}:${approvalId.trim()}"
 
     private fun notifyApprovalIfNeeded(work: RemoteWork) {
         if (!work.waiting) return
@@ -422,12 +422,14 @@ internal class RemoteWorkMonitor(
     private fun retractClearedInterventions(previous: RemoteWork, next: RemoteWork?) {
         val prevApprovalId = previous.approval?.id?.trim().orEmpty()
         val nextApprovalId = if (next?.waiting == true) next.approval?.id?.trim().orEmpty() else ""
+        val prevApprovalTurnId = previous.effectiveApprovalTurnId
+        val nextApprovalTurnId = next?.effectiveApprovalTurnId.orEmpty()
         val sameApproval = prevApprovalId == nextApprovalId &&
-            (next == null || previous.turnId.trim() == next.turnId.trim())
+            (next == null || prevApprovalTurnId == nextApprovalTurnId)
         if (previous.waiting && prevApprovalId.isNotEmpty() && !sameApproval) {
-            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, previous.turnId)
+            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, prevApprovalTurnId)
             onRetractNotification(scopedId)
-            if (previous.turnId.isNotBlank()) {
+            if (prevApprovalTurnId.isNotEmpty()) {
                 val sessionOnlyId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key)
                 if (sessionOnlyId != scopedId && AgentHubFcmPayloadHandler.isActiveInterventionNotification(sessionOnlyId)) {
                     onRetractNotification(sessionOnlyId)

@@ -135,6 +135,7 @@
 - 切换工作区时自动重置技能与命令的编辑表单、删除确认及错误提示，并中止进行中的技能正文加载请求；`loadSkillForEdit` 直接拒绝 `project` 作用域与内置技能，避免跨工作区残留草稿或触发 409 冲突。
 - Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
 - Android 通知栏审批透传 `sessionId` 与 `runId` 作用域并拒绝空白 `approvalId`，避免并发会话同名工具调用串台；锁屏拦截与解析失败（`scope_mismatch`、`ambiguous_tool_call_id`、`service_unavailable`、`not_found`）改为在 `osmat_alerts_v3` 渠道更新中文反馈提示并按可恢复性保留重试或打开应用入口，仅在审批成功解析后立即清除通知。
+- Android 收到远端回复、空闲或错误推送时，按会话与轮次撤回已结束的审批和提问通知，冷启动或关闭回复提醒时也会清理。桌面观测缺少轮次时采用审批轮次；未标工作站且匹配多台电脑时不批量撤回。
 - 修复 Web 端解析内联文本附件时被附件内部 Markdown 代码块提前截断的问题：`codexTranscript.ts` 改用感知嵌套代码围栏（反引号与波浪线）的线性扫描器剥离附件外层包装，避免附件正文泄漏到消息气泡、破坏侧栏首句标题或导致 Codex 接管回放出现重复用户消息。
 - 运行中追加消息在轮次刚结束收到显式 4xx 拒绝时，轮询补接先等待进行中的 steer 请求完成，并按条目 ID 与 runId 匹配恢复到普通待发队列；5xx 或网络异常等不确定结果仍保留暂停态避免盲重放。
 - Web 网关无 `Retry-After` 头的 HTTP 429 改用有界指数退避（5s 起步、保留已有更长冷却、成功或切换鉴权后清零）；SSE 401/403 同步暂停 store `authGuardRef` 并驱动 `gatewayPhase` 进入 `auth_required`；唤醒控制器合并冷却窗内多事件突发为单次唤醒（仅非强制唤醒后收到更强 `forceRevive` 时补发）并监听 `pageshow`（`persisted === true`），收紧唤醒窗口内直连重连的重复同步；`server-hub` 已配置远端网关时按 `gatewayPhase` 展示降级状态，`offline_cached` 无错误文案时显示中英文离线缓存提示条。
