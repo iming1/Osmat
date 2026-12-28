@@ -256,7 +256,7 @@ describe('Osmat v2.7.7 UX Feedback & Latest-First Sync Regressions', () => {
     const v263Css = readFileSync(resolve(import.meta.dirname, '../src/styles/agenthub-v263.css'), 'utf8');
     const ctxCss = readFileSync(resolve(import.meta.dirname, '../src/styles/context-sidebar.css'), 'utf8');
     expect(v263Css).not.toMatch(/\.ah-activity-body\s*\{[^}]*border-left/);
-    expect(ctxCss).toMatch(/\.ctx-nav-right\s*\{[^}]*overflow:\s*visible/);
+    expect(ctxCss).toMatch(/\.ctx-sidebar-header \.remote-icon-btn\s*\{[^}]*flex:\s*none/);
   });
 
   it('renders valid non-nested SettingsNavRow and top-layer hint toggletip for truncated secondary copy', () => {

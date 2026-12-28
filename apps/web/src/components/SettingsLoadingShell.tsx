@@ -6,15 +6,15 @@
 
 import { MESSAGES, useI18n, type OsmatLocale } from '../i18n/messages';
 
-const NAV_SKELETON_COUNT = 7;
-
 export function SettingsLoadingShell({
   open,
   isMobile,
+  gateway,
   locale,
 }: {
   open: boolean;
   isMobile: boolean;
+  gateway?: boolean;
   locale?: OsmatLocale;
 }) {
   const { locale: ctxLocale } = useI18n();
@@ -36,12 +36,12 @@ export function SettingsLoadingShell({
       <div className="settings-md-body">
         {!isMobile ? (
           <aside className="settings-md-nav" aria-hidden="true">
-            {Array.from({ length: NAV_SKELETON_COUNT }, (_, idx) => (
-              <div
-                key={idx}
-                className="osmat-skeleton-card"
-                style={{ height: 46, borderRadius: 13 }}
-              />
+            {[2, 3, gateway ? 2 : 3].map((count, group) => (
+              <div key={group} className="settings-nav-group">
+                {Array.from({ length: count }, (_, idx) => (
+                  <div key={idx} className="osmat-skeleton-card" style={{ height: 48, borderRadius: 13 }} />
+                ))}
+              </div>
             ))}
           </aside>
         ) : null}

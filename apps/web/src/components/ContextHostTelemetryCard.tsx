@@ -52,6 +52,7 @@ export interface ContextHostTelemetryCardProps {
   remoteDesktop?: RemoteDesktopStore;
   onOpenAgentHubRunner?: () => void;
   onBeforeNavigate?: () => void;
+  onBindWorkstation?: () => void;
   variant?: 'compact' | 'spacious';
 }
 
@@ -61,6 +62,7 @@ export function ContextHostTelemetryCard({
   remoteDesktop,
   onOpenAgentHubRunner,
   onBeforeNavigate,
+  onBindWorkstation,
   variant = 'compact',
 }: ContextHostTelemetryCardProps) {
   const { locale } = useI18n();
@@ -281,7 +283,7 @@ export function ContextHostTelemetryCard({
 
   return (
     <section
-      className={`ctx-overview-section ctx-host-section${variant === 'spacious' ? ' is-spacious' : ''}`}
+      className={`ctx-host-section${variant === 'spacious' ? ' is-spacious' : ''}`}
       aria-label={sectionHeading}
     >
       <div className="ctx-section-head">
@@ -338,17 +340,17 @@ export function ContextHostTelemetryCard({
               ? 'Connect an AgentHub workstation in Settings to inspect PC hardware and open Remote Control.'
               : '绑定电脑工作站后，可在此实时查看硬件负载并一键进入远程操控。'}
           </p>
-          <button
+          {onBindWorkstation && <button
             type="button"
             className="btn btn-compact btn-subtle"
             onClick={() => {
               onBeforeNavigate?.();
-              store.setSettingsOpen(true);
+              onBindWorkstation();
             }}
           >
             <IconSliders size={13} />
             <span>{isEn ? 'Bind Workstation' : '前往绑定工作站'}</span>
-          </button>
+          </button>}
         </div>
       ) : (
         <div className="ctx-host-card">

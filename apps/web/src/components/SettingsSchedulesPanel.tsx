@@ -7,7 +7,8 @@ import type { ScheduledTask, ScheduleKind, ScheduleRunRecord } from '@osmat/prot
 import { useI18n } from '../i18n/messages';
 import { fetchProductJson, jsonPost, resolveHubApiUrl } from '../state/productApiClient';
 import type { OsmatProductStore } from '../types/product';
-import { IconArrowLeft } from './Icons';
+import { DetailTitle } from './DetailTitle';
+import { registerOverlayBackHandler } from '../utils/overlayBackStack';
 import {
   InlineErrorBanner,
   ModalDialog,
@@ -43,6 +44,7 @@ export function SettingsSchedulesPanel({ store, onBack, onOpenSession }: {
   const [loadError, setLoadError] = useState('');
   const [retryingLoad, setRetryingLoad] = useState(false);
   const [editing, setEditing] = useState<ScheduledTask | 'new' | null>(null);
+  useEffect(() => editing ? registerOverlayBackHandler(() => setEditing(null)) : undefined, [editing]);
   const [deleting, setDeleting] = useState<ScheduledTask | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [runs, setRuns] = useState<ScheduleRunRecord[] | null>(null);
@@ -169,20 +171,15 @@ export function SettingsSchedulesPanel({ store, onBack, onOpenSession }: {
   const statusLabel: Record<ScheduleRunRecord['status'], string> = isEn
     ? { running: 'Running', ok: 'Finished', failed: 'Failed', skipped: 'Skipped', interrupted: 'Interrupted' }
     : { running: '运行中', ok: '已完成', failed: '失败', skipped: '已跳过', interrupted: '已中断' };
+  const editorTitle = editing === 'new' ? (isEn ? 'New task' : '新建任务') : (isEn ? 'Edit task' : '编辑任务');
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={editing ? () => setEditing(null) : onBack}>
-          <IconArrowLeft size={14} />
-          <span>{editing ? (isEn ? 'Back to tasks' : '返回任务列表') : (isEn ? 'Back to Plugins' : '返回执行器与设备')}</span>
-        </button>
-        <strong>{isEn ? 'Scheduled Tasks' : '定时任务'}</strong>
-      </div>
+      <DetailTitle title={editing ? editorTitle : isEn ? 'Scheduled Tasks' : '定时任务'} onBack={editing ? () => setEditing(null) : onBack} />
 
       {editing ? (
         <form className="settings-pane-stack" onSubmit={(event) => { void submit(event); }}>
-          <SettingsSection title={editing === 'new' ? (isEn ? 'New task' : '新建任务') : (isEn ? 'Edit task' : '编辑任务')}>
+          <SettingsSection>
             <SettingsFieldRow title={isEn ? 'Name' : '名称'}>
               <input className="field-input" aria-label={isEn ? 'Name' : '名称'} maxLength={80} value={name} onChange={(event) => setName(event.target.value)} />
             </SettingsFieldRow>

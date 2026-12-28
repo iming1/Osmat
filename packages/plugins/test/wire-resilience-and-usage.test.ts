@@ -33,6 +33,32 @@ function byteStream(text: string): ReadableStream<Uint8Array> {
 }
 
 describe('Wire Client Retry Guards, Responses Dedup & Usage Accounting (@osmat/plugins)', () => {
+  it.each(['none', 'prefix', 'complete'])('preserves all Responses messages with %s streamed before completion', async mode => {
+    const output = ['前言', '完整答案'].map((text, index) => ({
+      type: 'message', id: `item-${index}`, content: [{ type: 'output_text', text }],
+    }));
+    const deltas: string[] = [];
+    const parsed = await parseOpenAiResponsesSse(byteStream([
+      mode === 'none' ? '' : sseFrame({ type: 'response.output_text.delta', item_id: 'item-0', delta: mode === 'prefix' ? '前' : '前言' }),
+      mode === 'none' ? '' : sseFrame({ type: 'response.output_item.done', output_index: 0, item: output[0] }),
+      sseFrame({ type: 'response.completed', response: { output } }),
+    ].join('')), {
+      markFirstDelta: () => {},
+      onEvent: event => { if (event.type === 'text_delta') deltas.push(event.delta); },
+    });
+    expect(parsed.streamError).toBeUndefined();
+    expect(parsed.text).toBe('前言完整答案');
+    expect(deltas.join('')).toBe(parsed.text);
+  });
+
+  it('does not report a delta-only Responses stream as complete when the connection closes', async () => {
+    const chunk = sseFrame({ type: 'response.output_text.delta', delta: 'partial' });
+    const parsed = await parseOpenAiResponsesSse(byteStream(chunk), { markFirstDelta: () => {} });
+    expect(parsed.text).toBe('partial');
+    expect(parsed.stopReason).toBe('error');
+    expect(parsed.streamError).toContain('Unexpected EOF');
+  });
+
   it('honors retry-after-ms and Retry-After up to 60s, emits clean backoff abort error, rejects non-SSE HTTP 200, and guards empty SSE streams', async () => {
     const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
 

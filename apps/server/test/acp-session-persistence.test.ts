@@ -167,6 +167,9 @@ describe('OsmatAcpServer SQLite persistence, LRU cache, and transactional error 
     // Start long-running turn on activeSid
     const activePromise = acp.handleRpcLine(rpc(5, 'session/prompt', { sessionId: activeSid, prompt: 'HOLD_ACTIVE' }));
     await activeStarted;
+    const inFlight = parseLast(await acp.handleRpcLine(rpc(6, 'session/load', { sessionId: activeSid })));
+    const pending = (inFlight.result as { items: Array<{ id: string; role: string; content: string }> }).items;
+    expect(pending).toEqual([expect.objectContaining({ role: 'user', content: 'HOLD_ACTIVE' })]);
 
     // Create 260 more sessions while periodically touching hotSid
     for (let i = 0; i < 260; i += 1) {
@@ -198,6 +201,8 @@ describe('OsmatAcpServer SQLite persistence, LRU cache, and transactional error 
     releaseActiveTurn();
     const activeRes = parseLast(await activePromise);
     expect((activeRes.result as { stopReason: string }).stopReason).toBe('end_turn');
+    const settled = parseLast(await acp.handleRpcLine(rpc(903, 'agenthub/history', { sessionId: activeSid })));
+    expect((settled.result as { items: unknown[] }).items).toEqual([pending[0], expect.objectContaining({ role: 'assistant' })]);
   });
 
   it('rolls back pre-turn state on pre-stream errors without mutating title, history, or entries', async () => {

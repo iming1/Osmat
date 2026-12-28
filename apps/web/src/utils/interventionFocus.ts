@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
+import { canAutoFocusInput } from './useImeCompositionGuard';
 import { approvalAttemptKey, questionAttemptKey } from '../state/agentHubFsm';
 import type { GlobalRemoteApproval, GlobalRemoteQuestion } from '../state/agentHubInterventions';
 import { nativeApprovalKey, setReviewedNativeApprovalKey } from '../state/nativeApprovalStore';
@@ -136,7 +137,7 @@ export function handoffInterventionFocus(options: {
     return 'intervention';
   }
   if (options.fallbackTarget) {
-    options.fallbackTarget.focus({ preventScroll: true });
+    if (options.fallbackTarget.tagName !== 'TEXTAREA' || canAutoFocusInput()) options.fallbackTarget.focus({ preventScroll: true });
     return 'composer';
   }
   return 'none';
