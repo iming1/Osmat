@@ -116,6 +116,7 @@ export const AGENTHUB_PANEL_MESSAGES_ZH = {
   ahRunnerBoundGatewayLabel: '绑定网关',
   ahRunnerGatewayMismatch: (gw: string) =>
     `当前平台网关（${gw}）与已绑定网关不一致，请点击下方按钮重新绑定。`,
+  ahRunnerAccountMismatch: '当前登录账号与本机执行器已绑定账号不一致，请点击下方按钮重新绑定。',
   ahRunnerConfigDirLabel: '配置目录',
   ahRunnerConsoleUrlLabel: '本地控制端口',
   ahRunnerBinaryLabel: '执行器程序',
@@ -349,6 +350,7 @@ export const AGENTHUB_PANEL_MESSAGES_EN = {
   ahRunnerBoundGatewayLabel: 'Bound Gateway',
   ahRunnerGatewayMismatch: (gw: string) =>
     `Current platform gateway (${gw}) differs from the bound gateway. Click below to rebind.`,
+  ahRunnerAccountMismatch: 'Current signed-in account does not match the bound runner account. Click below to rebind.',
   ahRunnerConfigDirLabel: 'Config Directory',
   ahRunnerConsoleUrlLabel: 'Local Control Port',
   ahRunnerBinaryLabel: 'Runner Binary',

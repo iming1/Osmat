@@ -89,6 +89,24 @@ export interface RunnerBindActionState {
   busyLabel: string;
 }
 
+export function mergeHubAccountBindingStatus(
+  base: DesktopOsmatRunnerStatus,
+  hubStatus:
+    | Partial<Pick<DesktopOsmatRunnerStatus, 'accountBindingConfirmed' | 'accountBindingMismatch'>>
+    | null
+    | undefined,
+): DesktopOsmatRunnerStatus {
+  if (!hubStatus) return base;
+  const next: DesktopOsmatRunnerStatus = { ...base };
+  if (typeof hubStatus.accountBindingConfirmed === 'boolean') {
+    next.accountBindingConfirmed = hubStatus.accountBindingConfirmed;
+  }
+  if (typeof hubStatus.accountBindingMismatch === 'boolean') {
+    next.accountBindingMismatch = hubStatus.accountBindingMismatch;
+  }
+  return next;
+}
+
 export function resolveRunnerBindAction(
   status: DesktopOsmatRunnerStatus | null,
   hasAgentHubAuth: boolean | undefined,
@@ -100,7 +118,12 @@ export function resolveRunnerBindAction(
   if (!status.boundGateway) {
     return { forceRebind: false, idleLabel: m.ahRunnerBindIdle, busyLabel: m.ahRunnerBindBusy };
   }
-  if (isGatewayMismatch(status.boundGateway, configuredBaseUrl) || status.remoteConnected === false) {
+  if (
+    isGatewayMismatch(status.boundGateway, configuredBaseUrl) ||
+    status.remoteConnected === false ||
+    status.accountBindingMismatch === true ||
+    status.accountBindingConfirmed === false
+  ) {
     return { forceRebind: true, idleLabel: m.ahRunnerRebindIdle, busyLabel: m.ahRunnerRebindBusy };
   }
   return null;

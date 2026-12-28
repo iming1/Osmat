@@ -30,6 +30,7 @@ import {
   executeAutoBindRunner,
   formatLocalClockTime,
   isGatewayMismatch,
+  mergeHubAccountBindingStatus,
   normalizeGatewayUrl,
   raceWithAbortSignal,
   requestAutoBindRunner,
@@ -84,6 +85,9 @@ export function AgentHubRunnerSidecarCard({
   const isAndroidStandalone =
     store.connectionMode === 'android-standalone' ||
     (store.hostCapabilities.platform === 'android' && store.connectionMode !== 'server-hub');
+  const hasAgentHubAuth = Boolean(store.settings.hasAgentHubAuth);
+  const agentHubAuthFingerprint = store.settings.agentHubAuthFingerprint ?? '';
+  const agentHubBaseUrl = store.settings.agentHubBaseUrl ?? '';
 
   const loadStatus = useCallback(async () => {
     if (isAndroidStandalone) return;
@@ -103,6 +107,28 @@ export function AgentHubRunnerSidecarCard({
         if (!mountedRef.current || ctrl.signal.aborted || seq !== loadSeqRef.current) return;
         if (nativeRes.ok) {
           applyFreshStatus(nativeRes.data);
+          if (
+            hasAgentHubAuth &&
+            nativeRes.data.running &&
+            nativeRes.data.boundGateway &&
+            !isGatewayMismatch(nativeRes.data.boundGateway, agentHubBaseUrl) &&
+            typeof nativeRes.data.accountBindingMismatch !== 'boolean'
+          ) {
+            try {
+              const hubRes = await fetchWithAndroidLoopbackAuth(
+                resolveHubApiUrl('/v1/desktop/osmat-runner/status'),
+                { signal: ctrl.signal },
+              );
+              const hubData = (await raceWithAbortSignal(hubRes.json(), ctrl.signal).catch(() => null)) as {
+                runner?: DesktopOsmatRunnerStatus;
+              } | null;
+              if (mountedRef.current && !ctrl.signal.aborted && seq === loadSeqRef.current && hubRes.ok && hubData?.runner) {
+                setStatus((prev) => (prev ? mergeHubAccountBindingStatus(prev, hubData.runner) : prev));
+              }
+            } catch {
+              // Best-effort account mismatch merge; preserve Tauri IPC status.
+            }
+          }
         } else {
           setErrorMsg(m.ahRunnerDesktopStatusErr(nativeRes.error || m.ahRunnerDesktopCallErr));
         }
@@ -149,10 +175,7 @@ export function AgentHubRunnerSidecarCard({
         setLoading(false);
       }
     }
-  }, [applyFreshStatus, inTauri, isAndroidStandalone, m]);
-
-  const agentHubAuthFingerprint = store.settings.agentHubAuthFingerprint ?? '';
-  const agentHubBaseUrl = store.settings.agentHubBaseUrl ?? '';
+  }, [agentHubBaseUrl, applyFreshStatus, hasAgentHubAuth, inTauri, isAndroidStandalone, m]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -405,6 +428,7 @@ export function AgentHubRunnerSidecarCard({
 
   const stateBadge = resolveRunnerStateBadge(status, locale);
   const gatewayMismatch = isGatewayMismatch(status?.boundGateway, store.settings.agentHubBaseUrl);
+  const accountBindingMismatch = Boolean(hasAgentHubAuth && status?.accountBindingMismatch === true);
   const configuredGateway = normalizeGatewayUrl(store.settings.agentHubBaseUrl);
   const bindAction = resolveRunnerBindAction(
     status,
@@ -503,6 +527,16 @@ export function AgentHubRunnerSidecarCard({
                 <IconAlertFence size={13} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                   {m.ahRunnerGatewayMismatch(configuredGateway)}
+                </span>
+              </div>
+            ) : accountBindingMismatch ? (
+              <div
+                role="status"
+                style={{ display: 'flex', alignItems: 'flex-start', gap: 6, color: 'var(--warn-ink)', fontSize: 12, minWidth: 0 }}
+              >
+                <IconAlertFence size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                  {m.ahRunnerAccountMismatch}
                 </span>
               </div>
             ) : null}
