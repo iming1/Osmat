@@ -4,7 +4,7 @@
  * and supports synthetic declarative plugin fixtures without executing third-party code.
  * Author: Tanner
  */
-import { createContext, useContext, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type {
   OsmatPluginManifest,
   PluginSettingsValues,
@@ -287,10 +287,4 @@ export function createHostPluginRegistry(
     getStageStateSnapshot,
     resolveStageDocumentTitle,
   };
-}
-
-export const HostPluginRegistryContext = createContext<HostPluginRegistry | null>(null);
-
-export function useOptionalHostPluginRegistry(): HostPluginRegistry | null {
-  return useContext(HostPluginRegistryContext);
 }
