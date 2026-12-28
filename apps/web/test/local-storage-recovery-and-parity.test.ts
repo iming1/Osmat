@@ -209,6 +209,217 @@ describe('BUG 1: localStorage QuotaExceededError compaction and explicit warning
     expect(res.sessions[0]?.entries).toHaveLength(1);
     expect(res.sessions[1]?.entries).toHaveLength(1);
   });
+
+  it('evicts bootstrap SWR cache before compacting inactive sessions when SWR eviction frees enough quota', () => {
+    const inactive = makeSession({
+      sessionId: 'sess_inactive',
+      title: 'Inactive Session',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      entries: [makeEntry('e1', 'user', 'I'.repeat(1800))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_active',
+      title: 'Active Session',
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e2', 'user', 'A'.repeat(1200))],
+    });
+
+    const fullPayload = [inactive, active];
+    const fullBytes = LS_PRODUCT_KEYS.sessions.length + JSON.stringify(fullPayload).length;
+    const swrBlob = JSON.stringify({ cachedAt: Date.now(), filler: 'S'.repeat(7000) });
+    const { store, dispatched } = installMockWindow({
+      initial: { [BOOTSTRAP_SWR_KEY]: swrBlob },
+      maxTotalBytes: fullBytes + 200,
+    });
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, { activeSessionId: 'sess_active' });
+      expect(result).toEqual({
+        ok: true,
+        status: 'compacted',
+        key: LS_PRODUCT_KEYS.sessions,
+        compactedSessions: 0,
+        compactedEntries: 0,
+      });
+      expect(store.has(BOOTSTRAP_SWR_KEY)).toBe(false);
+      expect(warnings).toHaveLength(0);
+      expect(dispatched).toHaveLength(0);
+
+      const saved = JSON.parse(store.get(LS_PRODUCT_KEYS.sessions) ?? '[]') as PersistentChatSession[];
+      expect(saved.find((s) => s.sessionId === 'sess_inactive')?.entries).toHaveLength(1);
+      expect(saved.find((s) => s.sessionId === 'sess_active')?.entries).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+
+  it('evicts bootstrap SWR cache and escalates to session compaction when SWR eviction alone is insufficient', () => {
+    const inactive = makeSession({
+      sessionId: 'sess_inactive',
+      title: 'Inactive Session',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      entries: [makeEntry('e1', 'user', 'I'.repeat(5000))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_active',
+      title: 'Active Session',
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e2', 'user', 'A'.repeat(4500))],
+    });
+
+    const fullPayload = [inactive, active];
+    const fullBytes = LS_PRODUCT_KEYS.sessions.length + JSON.stringify(fullPayload).length;
+    const swrBlob = JSON.stringify({ cachedAt: Date.now(), filler: 'S'.repeat(7000) });
+    const { store, dispatched } = installMockWindow({
+      initial: { [BOOTSTRAP_SWR_KEY]: swrBlob },
+      // Full payload + SWR > quota, full payload alone > quota, compacted payload without SWR <= quota.
+      maxTotalBytes: fullBytes - 1000,
+    });
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, { activeSessionId: 'sess_active' });
+      expect(result.ok).toBe(true);
+      expect(result.status).toBe('compacted');
+      expect(result.compactedSessions).toBe(1);
+      expect(result.compactedEntries).toBe(1);
+      expect(store.has(BOOTSTRAP_SWR_KEY)).toBe(false);
+      expect(warnings).toHaveLength(0);
+      expect(dispatched).toHaveLength(0);
+
+      const saved = JSON.parse(store.get(LS_PRODUCT_KEYS.sessions) ?? '[]') as PersistentChatSession[];
+      expect(saved.find((s) => s.sessionId === 'sess_active')?.entries).toHaveLength(1);
+      expect(saved.find((s) => s.sessionId === 'sess_inactive')?.entries).toEqual([]);
+    } finally {
+      off();
+    }
+  });
+
+  it('stops immediately with status error when Stage 1 retry throws a non-quota error without compacting sessions', () => {
+    const inactive = makeSession({
+      sessionId: 'sess_inactive',
+      title: 'Inactive Session',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      entries: [makeEntry('e1', 'user', 'I'.repeat(1200))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_active',
+      title: 'Active Session',
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e2', 'user', 'A'.repeat(600))],
+    });
+    const fullPayload = [inactive, active];
+    const { store, dispatched } = installMockWindow({
+      initial: { [BOOTSTRAP_SWR_KEY]: JSON.stringify({ filler: 'S'.repeat(2000) }) },
+    });
+
+    const securityErr = new Error('Storage access denied');
+    securityErr.name = 'SecurityError';
+    let setCalls = 0;
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      setCalls += 1;
+      if (setCalls === 1) throw createQuotaError('Quota exceeded');
+      throw securityErr;
+    });
+
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, { activeSessionId: 'sess_active' });
+      expect(result).toEqual({
+        ok: false,
+        status: 'error',
+        key: LS_PRODUCT_KEYS.sessions,
+        error: securityErr,
+      });
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expect(store.has(BOOTSTRAP_SWR_KEY)).toBe(false);
+      expect(warnings).toHaveLength(0);
+      expect(dispatched).toHaveLength(0);
+    } finally {
+      off();
+    }
+  });
+
+  it('escalates to session compaction even if removing bootstrap SWR cache throws', () => {
+    const inactive = makeSession({
+      sessionId: 'sess_inactive',
+      title: 'Inactive Session',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      entries: [makeEntry('e1', 'user', 'I'.repeat(2400))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_active',
+      title: 'Active Session',
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e2', 'user', 'A'.repeat(600))],
+    });
+    const fullPayload = [inactive, active];
+    const swrBlob = JSON.stringify({ filler: 'S'.repeat(1000) });
+    const fullBytes = LS_PRODUCT_KEYS.sessions.length + JSON.stringify(fullPayload).length;
+    const swrBytes = BOOTSTRAP_SWR_KEY.length + swrBlob.length;
+    const { store } = installMockWindow({
+      initial: { [BOOTSTRAP_SWR_KEY]: swrBlob },
+      maxTotalBytes: swrBytes + fullBytes - 800,
+    });
+    vi.spyOn(window.localStorage, 'removeItem').mockImplementation(() => {
+      throw new Error('removeItem blocked');
+    });
+
+    const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, { activeSessionId: 'sess_active' });
+    expect(result.ok).toBe(true);
+    expect(result.status).toBe('compacted');
+    expect(result.compactedSessions).toBe(1);
+    expect(result.compactedEntries).toBe(1);
+    expect(store.has(BOOTSTRAP_SWR_KEY)).toBe(true);
+  });
+
+  it('emits quota warning when both SWR eviction and session compaction still exceed quota', () => {
+    const inactive = makeSession({
+      sessionId: 'sess_inactive',
+      title: 'Inactive Session',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      entries: [makeEntry('e1', 'user', 'I'.repeat(1200))],
+    });
+    const active = makeSession({
+      sessionId: 'sess_active',
+      title: 'Active Session',
+      updatedAt: '2026-12-26T12:00:00.000Z',
+      entries: [makeEntry('e2', 'user', 'A'.repeat(3000))],
+    });
+    const fullPayload = [inactive, active];
+    const { store, dispatched } = installMockWindow({
+      initial: { [BOOTSTRAP_SWR_KEY]: JSON.stringify({ filler: 'S'.repeat(2000) }) },
+      maxTotalBytes: 1500,
+    });
+    const warnings: Array<{ key: string; activeSessionId?: string }> = [];
+    const off = onLocalStorageQuotaWarning((detail) => warnings.push(detail));
+
+    try {
+      const result = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, { activeSessionId: 'sess_active' });
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe('quota_exceeded');
+      expect(result.compactedSessions).toBe(1);
+      expect(result.compactedEntries).toBe(1);
+      expect(store.has(BOOTSTRAP_SWR_KEY)).toBe(false);
+      expect(warnings).toEqual([{ key: LS_PRODUCT_KEYS.sessions, activeSessionId: 'sess_active' }]);
+      expect(dispatched.some((ev) => ev.type === OSMAT_LOCAL_STORAGE_QUOTA_EVENT)).toBe(true);
+
+      const silentResult = writeLocalJson(LS_PRODUCT_KEYS.sessions, fullPayload, {
+        activeSessionId: 'sess_active',
+        silentQuotaWarning: true,
+      });
+      expect(silentResult.ok).toBe(false);
+      expect(silentResult.status).toBe('quota_exceeded');
+      expect(warnings).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
 });
 
 describe('BUG 2: Corrupt or missing entries/todos hydration recovery', () => {

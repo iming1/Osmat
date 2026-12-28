@@ -2,48 +2,21 @@
  * Osmat — HTTP 410 replay_gap recovery, Android loopback 401 token refresh retry, and SSE attach helpers (`productSseReplayRecovery.ts`).
  * Author: Tanner
  */
+import { isAndroidLoopbackRequestUrl } from './productAndroidBridge';
 import {
-  getAndroidLoopbackToken,
-  isAndroidLoopbackRequestUrl,
-  withAndroidLoopbackAuth,
-} from './productAndroidBridge';
+  fetchWithAndroidLoopbackAuth,
+  isAndroidLoopbackTokenRequiredError,
+  readJsonObjectSafe,
+  readLoopbackAuthTokenHeader,
+  refreshAndroidLoopbackTokenSingleFlight,
+} from './androidLoopbackFetch';
+
+export {
+  fetchWithAndroidLoopbackAuth,
+  fetchWithAndroidLoopbackAuth as fetchWithLoopbackTokenRetry,
+};
 
 export const MAX_REPLAY_GAP_RESYNCS = 2;
-
-function isAndroidLoopbackTokenRequiredError(
-  status: number,
-  data: Record<string, unknown> | null,
-  url: string,
-): boolean {
-  return status === 401 && isAndroidLoopbackRequestUrl(url) && data?.code === 'LOOPBACK_TOKEN_REQUIRED';
-}
-
-function readLoopbackAuthTokenHeader(init: RequestInit): string {
-  return new Headers(init.headers).get('X-Osmat-Token')?.trim() ?? '';
-}
-
-function tryBuildLoopbackTokenRetryInit(
-  url: string,
-  baseInit: RequestInit,
-  failedToken: string,
-): RequestInit | null {
-  if (!isAndroidLoopbackRequestUrl(url)) return null;
-  const retryInit = withAndroidLoopbackAuth(url, baseInit, true);
-  const nextToken = readLoopbackAuthTokenHeader(retryInit);
-  if (!nextToken || nextToken === failedToken) return null;
-  return retryInit;
-}
-
-async function readJsonObjectSafe(res: Response): Promise<Record<string, unknown> | null> {
-  try {
-    const parsed: unknown = await res.json();
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 export async function fetchWithHeaderTimeout(
   url: string,
@@ -58,21 +31,6 @@ export async function fetchWithHeaderTimeout(
   } finally {
     clearTimeout(timer);
   }
-}
-
-export async function fetchWithLoopbackTokenRetry(
-  url: string,
-  baseInit: RequestInit,
-  doFetch: (targetUrl: string, init: RequestInit) => Promise<Response> = fetch,
-): Promise<Response> {
-  const authedInit = withAndroidLoopbackAuth(url, baseInit);
-  const res = await doFetch(url, authedInit);
-  if (res.status !== 401 || !isAndroidLoopbackRequestUrl(url)) return res;
-  const data = await readJsonObjectSafe(res.clone());
-  if (!isAndroidLoopbackTokenRequiredError(res.status, data, url)) return res;
-  const retryInit = tryBuildLoopbackTokenRetryInit(url, baseInit, readLoopbackAuthTokenHeader(authedInit));
-  if (!retryInit) return res;
-  return doFetch(url, retryInit);
 }
 
 export interface ReplayGapInfo {
@@ -269,7 +227,8 @@ export async function runAttachActiveRunLoop<TEvent extends { type: string }>(pa
           const data = await readJsonObjectSafe(res);
           if (isAndroidLoopbackTokenRequiredError(res.status, data, url)) {
             const failedToken = readLoopbackAuthTokenHeader(reqInit);
-            const refreshed = getAndroidLoopbackToken(true);
+            const refreshed = await refreshAndroidLoopbackTokenSingleFlight(failedToken);
+            if (params.signal.aborted) return false;
             if (refreshed && refreshed !== failedToken) {
               authRetried = true;
               continue;

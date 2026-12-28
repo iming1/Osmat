@@ -44,6 +44,7 @@ import {
   tokenizeForFts,
   type SessionSearchHit,
 } from './product-sqlite-search.js';
+import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export { isCorruptSqliteError, quarantineCorruptSqliteFiles, tryLoadNodeSqlite, type SessionSearchHit, type SessionSummaryRow };
 
@@ -160,16 +161,7 @@ export class ProductSqliteEngine {
           chmodSync(this.dbPath, 0o600);
         } catch { /* ignore on platforms without POSIX chmod */ }
         this.initSchema();
-        const checkRow = this.db.prepare('PRAGMA quick_check(1)').get();
-        if (checkRow && typeof checkRow === 'object') {
-          const result = Object.values(checkRow)[0];
-          if (result !== 'ok') {
-            throw Object.assign(
-              new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
-              { errcode: 11 },
-            );
-          }
-        }
+        runStartupQuickCheckIfNeeded(this.db, this.dbPath, { recoveryPending });
         this.hasUnicodeLower = this.registerUnicodeLower();
         this.prepareStatements();
         this.migrateLegacyJsonIfNeeded(maxCheckpoints, skipLegacyMigration);
@@ -760,16 +752,15 @@ export class ProductSqliteEngine {
 
   close(): void {
     if (this.closed) return;
+    let flushOk = true;
     try {
       this.flushSync();
-    } catch { /* ignore on shutdown */ }
+    } catch {
+      flushOk = false;
+    }
     this.closed = true;
-    try {
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch { /* ignore */ }
-    try {
-      this.db.close();
-    } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db, flushOk ? this.dbPath : undefined);
+    if (!flushOk) clearCleanSqliteClose(this.dbPath);
   }
 
   /** Releases the handle without flushing or checkpointing, so a quarantined WAL keeps its original bytes. */
@@ -778,5 +769,6 @@ export class ProductSqliteEngine {
     try {
       this.db.close();
     } catch { /* ignore */ }
+    clearCleanSqliteClose(this.dbPath);
   }
 }

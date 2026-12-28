@@ -431,7 +431,7 @@ function resolveMergedDesktopActive(
 }
 
 const IDLE_OR_TERMINAL_EXECUTION_STATE_RE =
-  /^(?:idle|completed|done|failed|error|interrupted|stopped|cancelled|canceled|exited|terminated)$/i;
+  /^(?:idle|releasing_control|completed|done|failed|error|interrupted|stopped|cancelled|canceled|exited|terminated)$/i;
 
 function isIdleOrTerminalExecutionState(value: unknown): boolean {
   return typeof value === 'string' && IDLE_OR_TERMINAL_EXECUTION_STATE_RE.test(value.trim());
@@ -575,9 +575,11 @@ export function mergeDedupedRemoteSessions(
     let existingIdx = hubIdx ?? provIdx;
 
     if (hubIdx !== undefined && provIdx !== undefined && hubIdx !== provIdx) {
-      const keepProv = resolveCrossIdSessionPrecedence(
-        buildCrossIdPrecedenceInput(getAt(provIdx), binding, liveHostGen),
-      ).keepExisting;
+      const keepProv =
+        resolveCrossIdSessionPrecedence(
+          buildCrossIdPrecedenceInput(getAt(provIdx), binding, liveHostGen),
+        ).keepExisting &&
+        shouldReplaceDedupedBaseSession(getAt(hubIdx), getAt(provIdx), liveHostGen);
       const droppedIdx = keepProv ? hubIdx : provIdx;
       existingIdx = keepProv ? provIdx : hubIdx;
       collapseDedupedSessionSlot(merged, prepended, sessionIdxByKey, sessionIdxByProviderKey, droppedIdx, existingIdx);
@@ -664,6 +666,11 @@ export function mergeDedupedRemoteSessions(
         (sameHubId
           ? isIdleOrTerminalExecutionState(resolvedExecState)
           : (prev.current_turn_id !== undefined || prevBinding.current_turn_id !== undefined));
+      const clearIncomingZombieTurnId =
+        effectiveIncomingStale &&
+        freshTurnId === undefined &&
+        binding.current_turn_id !== undefined &&
+        isIdleOrTerminalExecutionState(resolvedExecState);
       setAt(existingIdx, {
         ...prev,
         gateway_history: prev.gateway_history === true && sameHubId,
@@ -678,21 +685,20 @@ export function mergeDedupedRemoteSessions(
           ? { current_turn_id: freshTurnId }
           : !effectiveIncomingStale && binding.current_turn_id !== undefined
             ? { current_turn_id: binding.current_turn_id }
-            : clearStaleTurnId
+            : clearStaleTurnId || clearIncomingZombieTurnId
               ? { current_turn_id: null }
               : {}),
         ...(maxActivityMs > 0 ? { last_activity_at_ms: maxActivityMs } : {}),
         ...(safeWsPath ? { workspace_path: safeWsPath } : {}),
         binding: {
-          ...prevBinding,
-          ...binding,
+          ...(effectiveIncomingStale ? { ...binding, ...prevBinding } : { ...prevBinding, ...binding }),
           ...(resolvedHostGen ? { host_generation: resolvedHostGen } : {}),
           ...(effectiveIncomingStale && freshExecState !== undefined ? { execution_state: freshExecState } : {}),
           ...(effectiveIncomingStale && freshControl !== undefined ? { control_connected: freshControl } : {}),
           ...(resolvedDesktopActive !== undefined ? { desktop_active: resolvedDesktopActive } : {}),
           ...(effectiveIncomingStale && freshTurnId !== undefined
             ? { current_turn_id: freshTurnId }
-            : clearStaleTurnId
+            : clearStaleTurnId || clearIncomingZombieTurnId
               ? { current_turn_id: null }
               : {}),
           ...(maxActivityMs > 0 ? { last_activity_at_ms: maxActivityMs } : {}),

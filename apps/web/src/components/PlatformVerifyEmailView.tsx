@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  PlatformAccountError,
   confirmPlatformEmailVerification,
   confirmPlatformPasswordReset,
   isPermanentVerificationTokenError,
@@ -191,6 +192,14 @@ export function VerifyEmailView({
   );
 }
 
+const RESET_PASSWORD_FIELD_ERROR_CODES = new Set(['invalid_password', 'password_unchanged']);
+
+function isPermanentResetTokenError(error: unknown): boolean {
+  if (!(error instanceof PlatformAccountError)) return false;
+  if (RESET_PASSWORD_FIELD_ERROR_CODES.has(error.code)) return false;
+  return error.code === 'invalid_password_reset' || isPermanentVerificationTokenError(error);
+}
+
 export function ResetPasswordView({
   locale,
   onToggleLocale,
@@ -210,11 +219,16 @@ export function ResetPasswordView({
   const [phase, setPhase] = useState<'ready' | 'saving' | 'changed' | 'invalid'>(validToken ? 'ready' : 'invalid');
   const [error, setError] = useState('');
   const pwRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
 
   useDocumentMetadata({ locale, title: resolveGatewayDocumentTitle('reset-password', locale) });
 
   useEffect(() => {
+    mountedRef.current = true;
     scrubUrlHashToken();
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -229,10 +243,12 @@ export function ResetPasswordView({
     setPhase('saving');
     try {
       await confirmPlatformPasswordReset({ token, password });
+      if (!mountedRef.current) return;
       setPhase('changed');
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(platformAccountErrorMessage(err, isEn));
-      setPhase('ready');
+      setPhase(isPermanentResetTokenError(err) ? 'invalid' : 'ready');
     }
   };
 
@@ -254,7 +270,9 @@ export function ResetPasswordView({
                   : (isEn ? 'Set a new password' : '设置新密码')}
             </h1>
             {phase === 'invalid' ? (
-              <p className="osmat-auth-sub">{isEn ? 'This reset link is invalid or incomplete.' : '重置链接无效或不完整。'}</p>
+              <p className="osmat-auth-sub">
+                {error || (isEn ? 'This reset link is invalid or incomplete.' : '重置链接无效或不完整。')}
+              </p>
             ) : phase === 'changed' ? (
               <p className="osmat-auth-sub">{isEn ? 'All existing web sessions have been signed out. Sign in with your new password.' : '已有网页会话已全部撤销，请使用新密码重新登录。'}</p>
             ) : null}
@@ -295,6 +313,11 @@ export function ResetPasswordView({
               <button type="submit" className="osmat-auth-submit" disabled={phase === 'saving'}>
                 {phase === 'saving' ? (isEn ? 'Updating…' : '正在更新…') : (isEn ? 'Update password' : '更新密码')}
               </button>
+              <div style={{ textAlign: 'center' }}>
+                <a className="osmat-auth-link-btn" href="/">
+                  {isEn ? 'Back to sign in' : '返回登录'}
+                </a>
+              </div>
             </form>
           ) : (
             <a className="osmat-auth-submit" href="/">

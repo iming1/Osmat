@@ -31,6 +31,7 @@ import {
 import {
   disablePlatformWebPush,
   enablePlatformWebPush,
+  formatPlatformWebPushToast,
   inspectPlatformWebPush,
   type PlatformWebPushStatus,
 } from '../lib/platformPush';
@@ -435,36 +436,51 @@ export function PlatformNotificationsPanel({
   const currentUserId = account?.user.user_id;
   const [pushStatus, setPushStatus] = useState<PlatformWebPushStatus | 'loading'>('loading');
   const [pushBusy, setPushBusy] = useState(false);
+  const pushBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const userGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      userGenRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
+    userGenRef.current += 1;
+    pushBusyRef.current = false;
+    setPushBusy(false);
     setPushStatus('loading');
     void inspectPlatformWebPush(currentUserId).then((st) => { if (active) setPushStatus(st); });
     return () => { active = false; };
   }, [currentUserId]);
 
   const togglePush = async (next: boolean) => {
+    if (pushBusyRef.current) return;
+    pushBusyRef.current = true;
     setPushBusy(true);
+    const gen = userGenRef.current;
     try {
       const result = next ? await enablePlatformWebPush(currentUserId) : await disablePlatformWebPush();
+      if (!mountedRef.current || userGenRef.current !== gen) return;
       setPushStatus(result);
-      store.pushToast(
-        result === 'subscribed'
-          ? (isEn ? 'Browser push notifications enabled' : '已开启浏览器后台推送')
-          : result === 'denied'
-            ? (isEn ? 'Notification permission denied in browser settings' : '浏览器通知权限被拒绝，请在站点设置中允许')
-            : result === 'disabled'
-              ? (isEn ? 'Server Web Push is not configured' : '服务器未启用 Web Push 推送')
-              : (isEn ? 'Browser push notifications disabled' : '已关闭浏览器后台推送'),
-      );
+      store.pushToast(formatPlatformWebPushToast(result, next, isEn));
     } catch {
+      if (!mountedRef.current || userGenRef.current !== gen) return;
       store.pushToast(isEn ? 'Failed to update push subscription' : '更新浏览器推送订阅失败');
     } finally {
-      setPushBusy(false);
+      if (mountedRef.current && userGenRef.current === gen) {
+        pushBusyRef.current = false;
+        setPushBusy(false);
+      }
     }
   };
 
   const pushLabel = formatPlatformWebPushLabel(pushStatus, isEn);
+  const pushDisabled = pushBusy || pushStatus === 'loading' || pushStatus === 'unsupported' || pushStatus === 'disabled';
 
   return (
     <div className="settings-pane-stack">
@@ -474,8 +490,9 @@ export function PlatformNotificationsPanel({
           title={isEn ? 'Web Push Notifications' : '开启 Web Push 推送'}
           detail={pushLabel}
           checked={pushStatus === 'subscribed'}
+          disabled={pushDisabled}
           onChange={(next) => {
-            if (pushBusy || pushStatus === 'loading' || pushStatus === 'unsupported' || pushStatus === 'disabled') return;
+            if (pushDisabled) return;
             void togglePush(next);
           }}
         />
