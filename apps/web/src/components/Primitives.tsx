@@ -34,6 +34,7 @@ import {
   resolveOsmatTheme,
   type OsmatThemeMode,
 } from '../utils/osmatTheme';
+import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { useBottomSheetPhysics } from '../utils/useBottomSheetPhysics';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
 import { DetailHelpToggletip } from './DetailHelpTip';
@@ -497,25 +498,53 @@ export function HelpTip({ label, content }: { id?: string; label: string; conten
     }
     const pop = popRef.current;
     if (!pop || typeof window === 'undefined') return;
+    const rawZoom = getActiveCssZoom();
+    const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
     const rect = pop.getBoundingClientRect();
-    const vpW = window.visualViewport?.width ?? window.innerWidth;
+    const left = rect.left / zoom;
+    const right = rect.right / zoom;
+    const vpW = (window.visualViewport?.width ?? window.innerWidth) / zoom;
     const gutter = 12;
     let delta = 0;
-    if (rect.left < gutter) delta = gutter - rect.left;
-    else if (rect.right > vpW - gutter) delta = vpW - gutter - rect.right;
+    if (left < gutter) delta = gutter - left;
+    else if (right > vpW - gutter) delta = vpW - gutter - right;
     setShiftX(Math.round(delta));
   }, [open]);
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
+    if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) {
         closeImmediately();
       }
     };
-    document.addEventListener('pointerdown', onPointerDown);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      const popEl = popRef.current;
+      if (
+        popEl &&
+        target &&
+        (target === popEl || (typeof target === 'object' && 'nodeType' in target && popEl.contains(target as Node)))
+      ) {
+        return;
+      }
+      closeImmediately();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('pointerdown', onPointerDown);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('scroll', onScroll, true);
+      window.addEventListener('resize', closeImmediately);
+    }
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('pointerdown', onPointerDown);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', closeImmediately);
+      }
     };
   }, [closeImmediately, open]);
 

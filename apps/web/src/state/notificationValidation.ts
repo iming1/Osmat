@@ -78,6 +78,8 @@ export interface NtfyDraftValues {
 
 export interface NtfyPrefsShape extends NtfyDraftValues {
   ntfyEnabled: boolean;
+  fcmEnabled?: boolean;
+  soundEnabled?: boolean;
 }
 
 export type TestPushMode = 'main' | 'ntfy';
@@ -115,6 +117,8 @@ export function prepareTestPushNotification<T extends NtfyPrefsShape>(opts: {
         ntfyTopic: cleanTopic,
         ntfyToken: (drafts?.ntfyToken ?? '').trim(),
         ntfyEnabled: true,
+        fcmEnabled: false,
+        soundEnabled: false,
       },
     };
   }
@@ -315,6 +319,11 @@ export function resolveMasterNotificationDetail(opts: {
     return masterNotifChecked
       ? (isEn ? 'Browser notifications are active when this tab is in the background.' : '浏览器通知已允许，标签页切至后台时自动提醒。')
       : (isEn ? 'Browser notifications are paused.' : '浏览器通知已暂停，打开后恢复后台提醒。');
+  }
+  if (effectivePermState === 'blocked') {
+    return isEn
+      ? 'Browser notifications are blocked for this site. Allow them in your browser address bar, or rely on the in-app banner below.'
+      : '浏览器站点通知当前已禁用，请在浏览器地址栏站点权限中允许通知；应用内横幅与远程推送仍可正常工作。';
   }
   return isEn
     ? 'Enable browser notifications for background tabs, or rely on the in-app banner below.'

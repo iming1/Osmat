@@ -5,6 +5,7 @@ import android.os.Looper
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.MobileNodeRelayWorker
 import dev.tanner.osmat.keepalive.RemoteWorkMonitor
+import dev.tanner.osmat.keepalive.isRunnerlessAgentHubSessionKey
 import dev.tanner.osmat.keepalive.matchesAgentHubSessionKey
 import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.serialization.json.Json
@@ -54,25 +55,27 @@ internal object QuestionNotificationReconciler {
         }
         if (matched.isEmpty()) return CancelResolution()
         val resolvedTurn = resolveUniqueTurnId(cleanTurn, matched)
-        if (cleanSession.isNotEmpty()) {
-            if (resolvedTurn == null) {
-                return CancelResolution(ambiguousEntries = matched)
-            }
-            return CancelResolution(
-                cancelIds = matched.map { it.id }.distinct(),
-                matchedSessionKey = cleanSession,
-                matchedTurnId = resolvedTurn,
-            )
+        if (!isSingleSessionScope(matched) || resolvedTurn == null) {
+            return CancelResolution(ambiguousEntries = matched)
         }
-        if (isSingleSessionScope(matched) && resolvedTurn != null) {
-            val resolvedSession = matched.mapNotNull { it.sessionId?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull()
-            return CancelResolution(
-                cancelIds = matched.map { it.id }.distinct(),
-                matchedSessionKey = resolvedSession,
-                matchedTurnId = resolvedTurn,
-            )
+        return CancelResolution(
+            cancelIds = matched.map { it.id }.distinct(),
+            matchedSessionKey = resolveMatchedSessionKey(cleanSession, matched),
+            matchedTurnId = resolvedTurn,
+        )
+    }
+
+    internal fun resolveMatchedSessionKey(
+        cleanSession: String,
+        matched: List<AgentHubFcmPayloadHandler.ActiveNotificationEntry>,
+    ): String? {
+        if (cleanSession.isNotEmpty() && !isRunnerlessAgentHubSessionKey(cleanSession)) {
+            return cleanSession
         }
-        return CancelResolution(ambiguousEntries = matched)
+        val entrySessions = matched.mapNotNull { it.sessionId?.trim()?.takeIf(String::isNotEmpty) }
+        return entrySessions.firstOrNull { !isRunnerlessAgentHubSessionKey(it) }
+            ?: entrySessions.firstOrNull()
+            ?: cleanSession.takeIf { it.isNotEmpty() }
     }
 
     private fun resolveUniqueTurnId(

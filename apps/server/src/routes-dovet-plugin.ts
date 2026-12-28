@@ -406,6 +406,17 @@ export async function handleDovetPluginRoute(
     if (method === 'POST' && pathname === '/v1/plugins/dovet/probe') {
       const body = await readJsonBody(req);
       const storedRaw = ctx.dovetPluginStore.getRawConfig();
+      const rawDraftServerUrl = typeof body.serverUrl === 'string' ? body.serverUrl.trim() : '';
+      if (!storedRaw.enabled && !rawDraftServerUrl) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'DOVET_PLUGIN_DISABLED',
+          error: 'DOVET_PLUGIN_DISABLED',
+          enabled: false,
+          message: 'Dovet 跨端互传插件尚未启用，请先启用插件或显式提供探测地址。',
+        });
+        return true;
+      }
       const draftOverrides: { serverUrl?: string; autoDiscoverLocalConfig?: boolean } = {
         ...(typeof body.serverUrl === 'string' ? { serverUrl: body.serverUrl } : {}),
         ...(typeof body.autoDiscoverLocalConfig === 'boolean'
