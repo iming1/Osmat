@@ -21,17 +21,14 @@ internal object AgentHubFcmCompletionCleanup {
         val cleanSession = sessionKey?.trim().orEmpty()
         if (cleanSession.isEmpty()) return emptyList()
         val cleanTurn = turnId?.trim().orEmpty()
-        return activeEntries
-            .asSequence()
-            .filter { entry ->
-                entry.isIntervention &&
-                    entry.id != OsmatKeepAliveService.NOTIFICATION_ID &&
-                    matchesAgentHubSessionKey(entry.sessionId, cleanSession) &&
-                    matchesTurnId(entry.turnId, cleanTurn)
-            }
-            .map { it.id }
-            .distinct()
-            .toList()
+        val matching = activeEntries.filter { entry ->
+            entry.isIntervention &&
+                entry.id != OsmatKeepAliveService.NOTIFICATION_ID &&
+                matchesAgentHubSessionKey(entry.sessionId, cleanSession) &&
+                matchesTurnId(entry.turnId, cleanTurn)
+        }
+        if (!QuestionNotificationReconciler.isSingleSessionScope(matching)) return emptyList()
+        return matching.map { it.id }.distinct()
     }
 
     internal fun cancelActiveInterventions(

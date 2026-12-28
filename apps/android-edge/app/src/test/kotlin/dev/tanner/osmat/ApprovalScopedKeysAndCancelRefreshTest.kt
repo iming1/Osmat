@@ -161,11 +161,14 @@ class ApprovalScopedKeysAndCancelRefreshTest {
             ioDispatcher = dispatcher,
             pollGateway = { _, requested ->
                 pollCount++
-                val current = requested["ah:pc-1::hub-1"] ?: return@RemoteWorkMonitor 200 to emptyList()
-                200 to listOf(
-                    current.copy(
-                        state = "waiting",
-                        approval = WorkApproval(id = "ap-queued-2", turnId = "turn-2", tool = "bash", target = "deploy"),
+                val current = requested["ah:pc-1::hub-1"] ?: return@RemoteWorkMonitor RemoteWorkMonitor.GatewayPollResult(200, emptyList())
+                RemoteWorkMonitor.GatewayPollResult(
+                    200,
+                    listOf(
+                        current.copy(
+                            state = "waiting",
+                            approval = WorkApproval(id = "ap-queued-2", turnId = "turn-2", tool = "bash", target = "deploy"),
+                        ),
                     ),
                 )
             },
@@ -344,7 +347,7 @@ class ApprovalScopedKeysAndCancelRefreshTest {
             ioDispatcher = dispatcher,
             pollGateway = { _, _ ->
                 refreshPolls++
-                200 to emptyList()
+                RemoteWorkMonitor.GatewayPollResult(200, emptyList())
             },
         )
         monitor.bind(testGatewayClient())
@@ -606,6 +609,30 @@ class ApprovalScopedKeysAndCancelRefreshTest {
             ),
         )
         assertEquals(listOf(200_101), resolvedBlankCompletion)
+    }
+
+    @Test
+    fun `completion does not retract ambiguous runner or stale approval turn`() {
+        val retracted = mutableListOf<Int>()
+        val monitor = RemoteWorkMonitor({}, {}, onRetractNotification = { retracted.add(it) })
+        val first = RemoteWork(
+            "pc-1", "hub-1", "", 1_000L, state = "waiting", start = true,
+            approval = WorkApproval("ap-1", "turn-1"),
+        )
+        val second = first.copy(runnerId = "pc-2")
+        val active = listOf(first, second).map { work ->
+            monitor.update(work)
+            AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", work.key, "turn-1"),
+                null, work.key, true, turnId = "turn-1",
+            )
+        }
+        assertTrue(AgentHubFcmCompletionCleanup.resolveNotificationIdsForCompletedTurn("ah::hub-1", "turn-1", active).isEmpty())
+        monitor.finishFromPush("ah::hub-1", "turn-1", 2_000L)
+        monitor.finishFromPush(first.key, "turn-old", 2_000L)
+        assertTrue(retracted.isEmpty())
+        monitor.finishFromPush(first.key, "turn-1", 2_000L)
+        assertEquals(listOf(active.first().id), retracted)
     }
 
     private fun testGatewayClient(): AgentHubGatewayClient {
