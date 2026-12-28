@@ -382,7 +382,7 @@ class AndroidRunRegistry(
                         )
                     }
                 } finally {
-                    releaseRunWakeLock(entry, closing = true)
+                    releaseRunWakeLock(entry)
                 }
             }
             entry.job = createdJob
@@ -734,9 +734,9 @@ class AndroidRunRegistry(
         }
     }
 
-    private fun releaseRunWakeLock(entry: ActiveRunEntry, closing: Boolean) {
+    private fun releaseRunWakeLock(entry: ActiveRunEntry) {
         val leaseToRelease = synchronized(lock) {
-            if (closing) entry.wakeClosed = true
+            entry.wakeClosed = true
             val lease = entry.activeWakeLease
             entry.activeWakeLease = null
             lease

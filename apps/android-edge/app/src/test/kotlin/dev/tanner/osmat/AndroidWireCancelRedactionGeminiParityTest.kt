@@ -1,6 +1,7 @@
 package dev.tanner.osmat
 
 import com.sun.net.httpserver.HttpServer
+import dev.tanner.osmat.keepalive.LoopbackHttpSupport
 import dev.tanner.osmat.keepalive.OnDeviceAgentHelpers
 import dev.tanner.osmat.keepalive.OnDeviceAgentRunner
 import dev.tanner.osmat.keepalive.PhoneDirectWireClient
@@ -98,6 +99,23 @@ class AndroidWireCancelRedactionGeminiParityTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun cancelledResponseReadDoesNotReopenDisconnectedConnection() {
+        var reads = 0
+        val connection = object : HttpURLConnection(URI.create("http://127.0.0.1/test").toURL()) {
+            override fun disconnect() {}
+            override fun usingProxy(): Boolean = false
+            override fun connect() {}
+            override fun getResponseCode(): Int {
+                reads++
+                throw IOException("disconnected")
+            }
+        }
+        val failure = runCatching { LoopbackHttpSupport.readResponseCodeSafely(connection) { true } }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals(1, reads)
     }
 
     @Test

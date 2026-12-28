@@ -289,7 +289,10 @@ jobs:
           docker cp "$CID:/etc/nginx/conf.d/default.conf" "$TMP_DIR/default.conf"
           grep -qF "listen 0.0.0.0:3100;" "$TMP_DIR/default.conf"
           grep -qF "proxy_pass http://127.0.0.1:3101;" "$TMP_DIR/default.conf"
-          ! grep -qE '\$\{(WEB_|GATEWAY_)' "$TMP_DIR/default.conf"
+          if grep -qE '\$\{(WEB_|GATEWAY_)' "$TMP_DIR/default.conf"; then
+            echo "::error::Nginx template contains unresolved variables"
+            exit 1
+          fi
 
       - name: Cache Hub image layers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

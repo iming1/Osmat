@@ -31,7 +31,10 @@ internal object OverlayExternalLinkHandoff {
         if (url.any { it.isISOControl() }) return false
         if (normalized != "mailto") {
             val normalizedHost = host?.trim()?.lowercase(Locale.US)?.trimEnd('.').orEmpty()
-            if (normalizedHost.isEmpty() || normalizedHost in BLOCKED_LOOPBACK_HOSTS) return false
+            if (normalizedHost.isEmpty() || normalizedHost in BLOCKED_LOOPBACK_HOSTS ||
+                normalizedHost.endsWith(".localhost") || normalizedHost.startsWith("127.") &&
+                normalizedHost.all { it.isDigit() || it == '.' }
+            ) return false
         }
         return true
     }

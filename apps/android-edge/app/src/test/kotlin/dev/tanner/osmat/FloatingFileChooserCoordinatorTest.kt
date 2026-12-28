@@ -331,6 +331,9 @@ class FloatingFileChooserCoordinatorTest {
             ),
         )
         assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://localhost:4391/", "http", "localhost"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://app.localhost/", "http", "app.localhost"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://127.0.0.2/", "http", "127.0.0.2"))
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://127.example.com/", "https", "127.example.com"))
         assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://LOCALHOST.:4391/", "https", "LOCALHOST."))
         assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://  localhost. :4391/", "http", "  localhost. "))
         assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://[::1]:4391/", "http", "[::1]"))

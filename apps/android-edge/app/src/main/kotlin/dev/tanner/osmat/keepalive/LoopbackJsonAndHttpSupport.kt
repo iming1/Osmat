@@ -54,10 +54,11 @@ internal object LoopbackHttpSupport {
      * ("No authentication challenges found" / "Received authentication challenge is null") when
      * an upstream returns HTTP 401 without a `WWW-Authenticate` header (e.g. Magpie / AgentHub / Dovet JSON APIs).
      */
-    fun readResponseCodeSafely(conn: HttpURLConnection): Int {
+    fun readResponseCodeSafely(conn: HttpURLConnection, isCancelled: () -> Boolean = { false }): Int {
         return try {
             conn.responseCode
         } catch (ioe: IOException) {
+            if (isCancelled()) throw ioe
             val recovered = runCatching { conn.responseCode }.getOrDefault(-1)
                 .takeIf { it in 100..599 }
                 ?: conn.getHeaderField(0)
