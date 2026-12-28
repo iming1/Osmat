@@ -727,6 +727,12 @@ async function main() {
     });
 
     const { url } = await server.start(0, '127.0.0.1');
+    const installed = await fetch(`${url}/v1/plugins/magpie/lifecycle/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    if (!installed.ok) throw new Error(`Local disabled-plugin setup failed: ${installed.status}`);
     const launched = await launchChromeCdp(browserBin, profile.dir);
     child = launched.child;
     cdp = launched.cdp;

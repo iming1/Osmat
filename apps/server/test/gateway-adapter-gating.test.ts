@@ -15,8 +15,16 @@ import { OsmatHubStore } from '../src/store.js';
 
 describe('Server gateway adapter & origin-gated Magpie headers', () => {
   const dirs: string[] = [];
+  const stores: ProductStore[] = [];
+
+  function openStore(dataDir: string) {
+    const store = new ProductStore({ dataDir });
+    stores.push(store);
+    return store;
+  }
 
   afterEach(() => {
+    while (stores.length) stores.pop()!.close();
     while (dirs.length > 0) {
       rmSync(dirs.pop()!, { recursive: true, force: true });
     }
@@ -25,7 +33,7 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
   function createStores() {
     const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-adapter-'));
     dirs.push(dir);
-    const productStore = new ProductStore({ dataDir: dir });
+    const productStore = openStore(dir);
     const magpiePluginStore = new MagpiePluginStore({ dataDir: dir, productStore });
     const hubStore = new OsmatHubStore();
     return { productStore, magpiePluginStore, hubStore };
@@ -298,7 +306,7 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
   it('propagates Magpie headers across multi-page discovery only when enabled and same-origin, and enforces shared total timeout budget', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-pages-'));
     dirs.push(dir);
-    const productStore = new ProductStore({ dataDir: dir });
+    const productStore = openStore(dir);
     const hubStore = new OsmatHubStore();
     const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
 
@@ -431,7 +439,7 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
   it('drops Magpie headers, routing overrides, and price enrichment for in-flight discovery and wire streams when uninstalled mid-flight', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-uninstall-'));
     dirs.push(dir);
-    const productStore = new ProductStore({ dataDir: dir });
+    const productStore = openStore(dir);
     const hubStore = new OsmatHubStore();
     const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
 
@@ -569,7 +577,7 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
   it('reads updated Magpie headers on the next turn after same-origin plugin config or state switches', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-switch-'));
     dirs.push(dir);
-    const productStore = new ProductStore({ dataDir: dir });
+    const productStore = openStore(dir);
     const hubStore = new OsmatHubStore();
     const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
 
@@ -660,7 +668,7 @@ describe('Server gateway adapter & origin-gated Magpie headers', () => {
   it('paginates multi-page Gemini discovery with adapter gating, cursor progression, and model deduplication', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'osmat-gw-gemini-pages-'));
     dirs.push(dir);
-    const productStore = new ProductStore({ dataDir: dir });
+    const productStore = openStore(dir);
     const hubStore = new OsmatHubStore();
     const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
 

@@ -12,16 +12,19 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { projectActiveBranchEntries } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
   PersistentChatSession,
   RunStreamSseEvent,
+  SessionTreeEntry,
   TurnRestoreResponse,
   WireTurnRequest,
   WireTurnResult,
 } from '@osmat/protocol';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductStore } from '../src/product-store.js';
+import { resolveTurnRestoreTarget } from '../src/turn-restore.js';
 
 function parseSseFrames(rawSse: string): Array<{ event: string; data: RunStreamSseEvent & Record<string, unknown> }> {
   const frames: Array<{ event: string; data: RunStreamSseEvent & Record<string, unknown> }> = [];
@@ -444,5 +447,143 @@ describe('@osmat/server turn-linked checkpoints and batch restore', () => {
     expect(readFileSync(fileA, 'utf8')).toBe('export const a = "v0";\n');
     expect(existsSync(fileB)).toBe(false);
     expect(freshConfirm.session?.activeLeafId).toBeNull();
+  });
+
+  it('restores legacy flat sessions to the preceding entry on user turn >= 2 without clearing prior history', async () => {
+    const dataDir = await makeDir('osmat-tr-flat-data-');
+    const workspaceDir = await makeDir('osmat-tr-flat-ws-');
+    mkdirSync(join(workspaceDir, 'src'), { recursive: true });
+    const fileA = join(workspaceDir, 'src/flat.ts');
+    writeFileSync(fileA, 'export const flat = "v2";\n', 'utf8');
+
+    const srv = createOsmatServer({ port: 0, dataDir, workspaceDir, skipAdbProbe: true });
+    activeServers.push(srv);
+    const { url } = await srv.start(0, '127.0.0.1');
+
+    const now = new Date().toISOString();
+    const flatEntries: SessionTreeEntry[] = [
+      { id: 'u1', kind: 'user', content: 'First turn', createdAt: now },
+      { id: 'a1', kind: 'assistant', content: 'First reply', createdAt: now },
+      { id: 'u2', kind: 'user', content: 'Second turn', createdAt: now },
+      { id: 'a2', kind: 'assistant', content: 'Second reply', createdAt: now },
+    ];
+
+    const seedFlatSession = (sessionId: string): void => {
+      srv.productStore.createSession({
+        sessionId,
+        title: 'Legacy Flat Session',
+        workspacePath: workspaceDir,
+        entries: flatEntries,
+      });
+    };
+
+    seedFlatSession('sess_flat_conv');
+    seedFlatSession('sess_flat_both');
+    srv.productStore.addCheckpoint({
+      checkpointId: 'cp_flat_u2',
+      sessionId: 'sess_flat_both',
+      turnId: 'u2',
+      entryId: 'a2',
+      workspacePath: workspaceDir,
+      filePath: 'src/flat.ts',
+      existedBefore: true,
+      existsAfter: true,
+      beforeContent: 'export const flat = "v1";\n',
+      afterContent: 'export const flat = "v2";\n',
+      additions: 1,
+      deletions: 1,
+      diffPatch: '@@ -1 +1 @@\n-export const flat = "v1";\n+export const flat = "v2";',
+      createdAt: now,
+      rolledBack: false,
+    });
+
+    // Dry-run preview on "u2" must target "a1" without mutating disk or session
+    const previewRes = await fetch(`${url}/v1/sessions/sess_flat_both/turns/u2/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'both', preview: true }),
+    });
+    expect(previewRes.status).toBe(200);
+    const previewBody = (await previewRes.json()) as TurnRestoreResponse;
+    expect(previewBody.ok).toBe(true);
+    expect(previewBody.targetLeafId).toBe('a1');
+    expect(previewBody.checkpointIds).toEqual(['cp_flat_u2']);
+    expect(readFileSync(fileA, 'utf8')).toBe('export const flat = "v2";\n');
+
+    // mode='conversation' on "u2" persists activeLeafId="a1" and preserves ["u1", "a1"]
+    const convRes = await fetch(`${url}/v1/sessions/sess_flat_conv/turns/u2/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'conversation' }),
+    });
+    expect(convRes.status).toBe(200);
+    const convBody = (await convRes.json()) as TurnRestoreResponse;
+    expect(convBody.ok).toBe(true);
+    expect(convBody.targetLeafId).toBe('a1');
+    expect(convBody.session?.activeLeafId).toBe('a1');
+    expect(
+      projectActiveBranchEntries(convBody.session!.entries, convBody.session!.activeLeafId).map((e) => e.id),
+    ).toEqual(['u1', 'a1']);
+
+    // mode='both' on "u2" rolls back the turn-2 checkpoint AND preserves ["u1", "a1"]
+    const bothRes = await fetch(`${url}/v1/sessions/sess_flat_both/turns/u2/restore`, {
+      method: 'POST', headers: jsonHeaders,
+      body: JSON.stringify({ mode: 'both' }),
+    });
+    expect(bothRes.status).toBe(200);
+    const bothBody = (await bothRes.json()) as TurnRestoreResponse;
+    expect(bothBody.ok).toBe(true);
+    expect(bothBody.targetLeafId).toBe('a1');
+    expect(bothBody.session?.activeLeafId).toBe('a1');
+    expect(bothBody.rolledBackIds).toEqual(['cp_flat_u2']);
+    expect(readFileSync(fileA, 'utf8')).toBe('export const flat = "v1";\n');
+    expect(
+      projectActiveBranchEntries(bothBody.session!.entries, bothBody.session!.activeLeafId).map((e) => e.id),
+    ).toEqual(['u1', 'a1']);
+  });
+
+  it('preserves edge-case turn restore targets for first user turn, assistant entry, and tree-linked sessions', () => {
+    const now = new Date().toISOString();
+    const baseSession: Omit<PersistentChatSession, 'entries' | 'activeLeafId'> = {
+      sessionId: 'sess_edge',
+      title: 'Edge',
+      pinned: false,
+      archived: false,
+      workspaceLabel: 'ws',
+      agentId: 'osmat',
+      strengthProfile: 'auto',
+      effort: '',
+      modelId: 'anthropic/claude-opus-4-6',
+      harnessMode: 'pi-sovereign',
+      executionPlane: 'desktop',
+      createdAt: now,
+      updatedAt: now,
+      todos: [],
+    };
+
+    const flatSession: PersistentChatSession = {
+      ...baseSession,
+      entries: [
+        { id: 'u1', kind: 'user', content: 'First', createdAt: now },
+        { id: 'a1', kind: 'assistant', content: 'Reply 1', createdAt: now },
+        { id: 'u2', kind: 'user', content: 'Second', createdAt: now },
+        { id: 'a2', kind: 'assistant', content: 'Reply 2', createdAt: now },
+      ],
+    };
+    expect(resolveTurnRestoreTarget(flatSession, 'u1')?.targetLeafId).toBeNull();
+    expect(resolveTurnRestoreTarget(flatSession, 'a1')?.targetLeafId).toBe('a1');
+    expect(resolveTurnRestoreTarget(flatSession, 'u2')?.targetLeafId).toBe('a1');
+
+    const treeSession: PersistentChatSession = {
+      ...baseSession,
+      activeLeafId: 'a2',
+      entries: [
+        { id: 'u1', kind: 'user', content: 'First', createdAt: now, parentId: null },
+        { id: 'a1', kind: 'assistant', content: 'Reply 1', createdAt: now, parentId: 'u1' },
+        { id: 'u2', kind: 'user', content: 'Second', createdAt: now, parentId: 'a1' },
+        { id: 'a2', kind: 'assistant', content: 'Reply 2', createdAt: now, parentId: 'u2' },
+      ],
+    };
+    expect(resolveTurnRestoreTarget(treeSession, 'u1')?.targetLeafId).toBeNull();
+    expect(resolveTurnRestoreTarget(treeSession, 'a1')?.targetLeafId).toBe('a1');
+    expect(resolveTurnRestoreTarget(treeSession, 'u2')?.targetLeafId).toBe('a1');
   });
 });
