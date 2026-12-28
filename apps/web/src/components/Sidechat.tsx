@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { canAutoFocusInput } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { splitThinkingContent } from '../lib/agenthubRemoteFold';
 import { makeClientCmdId } from '../lib/agenthubRemoteClient';
 import { fetchProductJson, resolveHubApiUrl } from '../state/productApiClient';
@@ -35,6 +35,7 @@ export function Sidechat({ open, onClose, store, remote, isEn }: {
   const [quote, setQuote] = useState('');
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
+  const imeGuard = useImeCompositionGuard({ scopeKey: open });
   useNativeModalDialog(dialog, open, onClose);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -80,9 +81,8 @@ export function Sidechat({ open, onClose, store, remote, isEn }: {
     }
   };
   return (
-    <dialog ref={dialog} className="sidechat" aria-label="Sidechat" onClick={event => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
+    <dialog ref={dialog} className="sidechat" aria-label="Sidechat"
+      {...({ closedby: 'any' } as Record<string, unknown>)}>
       <div className="sidechat-panel">
         <div className="sidechat-title">
           <strong>Sidechat</strong>
@@ -113,10 +113,15 @@ export function Sidechat({ open, onClose, store, remote, isEn }: {
         <form onSubmit={event => { event.preventDefault(); void send(); }}>
           <textarea ref={input} rows={2} maxLength={4000} value={draft} readOnly={Boolean(pending)}
             aria-label={isEn ? 'Side question' : '侧聊问题'} placeholder={isEn ? 'Ask here…' : '输入问题…'}
+            {...imeGuard.inputProps}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              if (imeGuard.isComposingKeyEvent(event)) return;
+              const modKey = event.ctrlKey || event.metaKey;
+              if (!canAutoFocusInput() && !modKey) return;
+              if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
+                if (event.repeat) return;
                 void send();
               }
             }} />

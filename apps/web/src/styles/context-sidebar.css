@@ -98,8 +98,9 @@
 
 /* Mobile (`<= 700px`) — True Hermes-Twin BottomSheet (50%+ Open Upper Live Dismiss Area) */
 .osmat-context-sidebar.is-mobile-sheet {
-  position: fixed; left: 0; right: 0; bottom: 0; top: auto; padding-top: 0;
-  width: 100%; min-width: 0; max-width: 100%; height: auto; max-height: 80dvh;
+  position: fixed; left: 0; right: 0; bottom: var(--vv-bottom-inset, 0px); top: auto; padding-top: 0;
+  width: 100%; min-width: 0; max-width: 100%; height: auto;
+  max-height: min(80dvh, calc(var(--vvh, 100dvh) - var(--safe-top, 0px) - 16px));
   border-left: 0; border-top: 1px solid var(--remote-line);
   border-radius: 22px 22px 0 0; background: var(--cds-surface-popover);
   box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.22); z-index: 160;
