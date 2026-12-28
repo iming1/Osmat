@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复本机执行器账号绑定状态在服务端路由与 Windows Tauri 桌面卡片间的遗漏与不一致：在 `POST /v1/desktop/{osmat,agenthub}-runner/{migrate-legacy,start,stop}` 与 `GET /v1/agenthub/overview` 统一通过 `enrichRunnerAccountBindingStatus` 补齐 `accountBindingConfirmed` / `accountBindingMismatch`（保留既有响应结构与 `409 EXTERNAL_RUNNER_PROTECTED`）；`hasConfirmedRunnerBindingFor` 改为复用 `normalizeRunnerBindGatewayUrl` 统一默认端口（`:443`/`:80`）与尾斜杠比对，消除误报账号不一致与空 `tailnetRoutes`；抽离 `enrichTauriRunnerStatusWithHubBinding` 并在 Tauri 卡片的 `loadStatus`（不再跳过已停止状态）及全部变更操作回调中合并账号绑定态，避免横幅与重新绑定入口被覆写清空。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
