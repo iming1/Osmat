@@ -20,6 +20,7 @@ import {
 } from './Icons';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { registerOverlayBackHandler } from './Primitives';
+import { PromptSnippetsPanel } from './PromptSnippetsPanel';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export interface CommandsHubTabProps {
@@ -399,7 +400,25 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <PromptSnippetsPanel store={store} isEn={isEn} />
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <strong style={{ fontSize: '0.84375rem', fontWeight: 600 }}>
+            {isEn ? 'Slash Commands (.Osmat/commands)' : '斜杠命令（.Osmat/commands）'}
+          </strong>
+          {canMutate ? (
+            <button
+              type="button"
+              className="btn btn-compact btn-subtle"
+              onClick={() => { setCreating(true); setCreateError(''); }}
+            >
+              <IconPlus size={14} />
+              <span>{isEn ? 'Add Global Command' : '新建全局命令'}</span>
+            </button>
+          ) : null}
+        </div>
       {commands.length === 0 ? (
         <div className="stat-tile" style={{ gap: 6 }}>
           <strong style={{ fontSize: '0.875rem', fontWeight: 600 }}>
@@ -407,8 +426,8 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
           </strong>
           <span className="muted-text" style={{ fontSize: '0.78125rem' }}>
             {isEn
-              ? 'Add Markdown files to ~/.Osmat/commands/ (global) or <workspace>/.Osmat/commands/ (project), or create a global command below. Use $ARGUMENTS to inject trailing text.'
-              : '在 ~/.Osmat/commands/（全局）或 <workspace>/.Osmat/commands/（项目）中放置 Markdown 文件，或在下方新建全局命令。正文中可用 $ARGUMENTS 替换参数文本。'}
+              ? 'Add Markdown files to ~/.Osmat/commands/ (global) or <workspace>/.Osmat/commands/ (project), or create a global command above. Use $ARGUMENTS or {{var}} placeholders.'
+              : '在 ~/.Osmat/commands/（全局）或 <workspace>/.Osmat/commands/（项目）中放置 Markdown 文件，或在上方新建全局命令。正文中可用 $ARGUMENTS 或 {{var}} 占位符。'}
           </span>
         </div>
       ) : (
@@ -443,19 +462,7 @@ export function CommandsHubTab({ store, isEn }: CommandsHubTabProps) {
           })}
         </div>
       )}
-
-      {canMutate ? (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto' }}>
-          <button
-            type="button"
-            className="btn btn-compact btn-subtle"
-            onClick={() => { setCreating(true); setCreateError(''); }}
-          >
-            <IconPlus size={14} />
-            <span>{isEn ? 'Add Global Command' : '新建全局命令'}</span>
-          </button>
-        </div>
-      ) : null}
+      </div>
     </div>
   );
 }

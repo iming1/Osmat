@@ -7,6 +7,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SessionGroup } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import type { SessionExportAction } from '../lib/sessionExport';
 import { useMenuPopoverKeyboard } from '../utils/useAccessibleOverlay';
@@ -20,6 +21,7 @@ import {
   IconRestore,
 } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
+import { SessionMoveToGroupMenu } from './SidebarGroupSection';
 
 export interface SessionExportMenuProps {
   variant: 'pill' | 'icon';
@@ -133,6 +135,10 @@ export function SessionExportMenu({
 export interface RemoteSessionRowMenuProps {
   title: string;
   showArchived: boolean;
+  groups?: readonly SessionGroup[];
+  currentGroupId?: string | null;
+  onMoveToGroup?: (groupId: string | null) => void;
+  onCreateGroup?: () => void;
   onExport: (action: SessionExportAction) => void | Promise<unknown>;
   onToggleArchive: () => void;
 }
@@ -140,6 +146,10 @@ export interface RemoteSessionRowMenuProps {
 export function RemoteSessionRowMenu({
   title,
   showArchived,
+  groups,
+  currentGroupId,
+  onMoveToGroup,
+  onCreateGroup,
   onExport,
   onToggleArchive,
 }: RemoteSessionRowMenuProps) {
@@ -244,6 +254,16 @@ export function RemoteSessionRowMenu({
             <IconCopy size={14} />
             <span>{t.copyAsMarkdown}</span>
           </button>
+          {onMoveToGroup ? (
+            <SessionMoveToGroupMenu
+              groups={groups ?? []}
+              currentGroupId={currentGroupId}
+              isEn={isEn}
+              onMoveToGroup={onMoveToGroup}
+              onCreateGroup={onCreateGroup}
+              onAfterSelect={closeAndRestoreFocus}
+            />
+          ) : null}
           <button
             type="button"
             role="menuitem"
