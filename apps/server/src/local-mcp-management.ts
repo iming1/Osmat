@@ -140,6 +140,7 @@ interface ParsedConfigInventory {
   enabled: LocalMcpServerConfig[];
   unapproved: InactiveConfigEntry[];
   disabled: InactiveConfigEntry[];
+  configuredNamesByScope: { global: string[]; workspace: string[] };
   configPaths: { global: string; workspace: string | null };
   configErrors: LocalMcpConfigError[];
 }
@@ -160,10 +161,11 @@ function collectConfigErrorsAndDisabled(options: LocalMcpManagementOptions): Par
   }
   const disabledMap = new Map<string, InactiveConfigEntry>();
   const unapprovedMap = new Map<string, InactiveConfigEntry>();
+  const configuredGlobalNames = new Set<string>();
+  const configuredWorkspaceNames = new Set<string>();
   const allowProjectOverride = options.allowProjectOverride === true;
-  const hasDistinctWorkspaceFile = Boolean(
-    workspacePath && !isSameCanonicalPath(workspacePath, globalPath) && existsSync(workspacePath),
-  );
+  const sameAsGlobal = Boolean(workspacePath && isSameCanonicalPath(workspacePath, globalPath));
+  const hasDistinctWorkspaceFile = Boolean(workspacePath && !sameAsGlobal && existsSync(workspacePath));
   const workspaceApproved = hasDistinctWorkspaceFile
     ? isProjectMcpApproved(options.workspaceRoot, options.osmatHomeDir)
     : true;
@@ -209,6 +211,8 @@ function collectConfigErrorsAndDisabled(options: LocalMcpManagementOptions): Par
     for (const [rawName, val] of Object.entries(serverMap)) {
       const name = rawName.trim();
       if (!name || !isPlainRecord(val)) continue;
+      if (scope === 'workspace') configuredWorkspaceNames.add(name);
+      else configuredGlobalNames.add(name);
       const isHttp = typeof val.url === 'string' && /^https?:\/\//i.test(val.url.trim());
       const hasCommand = typeof val.command === 'string' && Boolean(val.command.trim());
       const transport: 'stdio' | 'http' = isHttp ? 'http' : 'stdio';
@@ -249,6 +253,10 @@ function collectConfigErrorsAndDisabled(options: LocalMcpManagementOptions): Par
     enabled,
     unapproved: Array.from(unapprovedMap.values()),
     disabled: Array.from(disabledMap.values()),
+    configuredNamesByScope: {
+      global: Array.from(configuredGlobalNames),
+      workspace: sameAsGlobal ? Array.from(configuredGlobalNames) : Array.from(configuredWorkspaceNames),
+    },
     configPaths: { global: globalPath, workspace: workspacePath },
     configErrors,
   };
@@ -347,6 +355,7 @@ export async function probeLocalMcpServersStatus(
 
   return {
     servers: [...probed, ...unapprovedStatuses, ...disabledStatuses],
+    configuredNamesByScope: inventory.configuredNamesByScope,
     configPaths: inventory.configPaths,
     configErrors: inventory.configErrors,
     checkedAt,

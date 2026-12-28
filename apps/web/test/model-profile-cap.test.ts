@@ -29,7 +29,6 @@ const captured = vi.hoisted(() => ({
   formOnSubmit: null as ((e: FormEvent<HTMLFormElement>) => void) | null,
 }));
 
-vi.mock('../src/components/GenerationParamsFields', () => ({ GenerationParamsFields: () => null }));
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return {
@@ -54,6 +53,8 @@ vi.mock('react', async (importOriginal) => {
       return cur.refs[idx] as { current: T };
     },
     useMemo: <T,>(fn: () => T, deps?: unknown[]) => (captured.harness ? fn() : actual.useMemo(fn, deps)),
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]) => (captured.harness ? fn : actual.useCallback(fn, deps ?? [])),
+    useId: () => (captured.harness ? `test-id-${captured.harness.refCursor++}` : actual.useId()),
     useEffect: () => {},
   };
 });

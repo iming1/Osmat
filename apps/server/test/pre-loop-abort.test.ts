@@ -133,6 +133,7 @@ describe('@osmat/server POST /v1/runs/stream pre-loop abort', () => {
       },
     });
     activeServers.push(srv);
+    srv.productStore.updateSettings({ upstreamBaseUrl: 'http://127.0.0.1:39991' });
     const { url } = await srv.start(0, '127.0.0.1');
 
     const streamRes = await fetch(`${url}/v1/runs/stream`, {
@@ -221,7 +222,7 @@ describe('@osmat/server POST /v1/runs/stream pre-loop abort', () => {
       });
       activeServers.push(srv);
       const { url } = await srv.start(0, '127.0.0.1');
-      srv.productStore.updateSettings({ defaultModelId: '' });
+      srv.productStore.updateSettings({ defaultModelId: '', upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}` });
 
       const [resA, resB] = await Promise.all([
         fetch(`${url}/v1/runs/stream`, {
@@ -285,6 +286,7 @@ describe('@osmat/server POST /v1/runs/stream pre-loop abort', () => {
       streamTurnOverride: instantStreamTurn,
     });
     activeServers.push(srv);
+    srv.productStore.updateSettings({ upstreamBaseUrl: 'http://127.0.0.1:39993' });
     const { url } = await srv.start(0, '127.0.0.1');
 
     const streamRes = await fetch(`${url}/v1/runs/stream`, {

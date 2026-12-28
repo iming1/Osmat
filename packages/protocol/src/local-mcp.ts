@@ -49,6 +49,10 @@ export interface LocalMcpConfigReadResult {
 
 export interface LocalMcpStatusSnapshot {
   servers: LocalMcpServerStatus[];
+  configuredNamesByScope?: {
+    global: string[];
+    workspace: string[];
+  };
   configPaths: {
     global: string;
     workspace: string | null;

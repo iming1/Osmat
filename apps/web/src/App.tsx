@@ -43,11 +43,7 @@ import {
   syncDesktopWindowZoom,
   useTauriDesktopLifecycle,
 } from './utils/tauriHostBridge';
-import {
-  subscribeDesktopNotificationClick,
-  takePendingDesktopNotificationTarget,
-  type DesktopNotificationTarget,
-} from './utils/tauriNotificationBridge';
+import { useDesktopNotificationDeepLink } from './state/useDesktopNotificationDeepLink';
 import { resolveEffectivePrimaryStage, useDisabledPluginStageReset } from './utils/pluginStageGuard';
 import { MOBILE_LAYOUT_QUERY, useMobileGesturesAndViewport } from './utils/useMobileGesturesAndViewport';
 import { resolveWorkspaceDocumentTitle, useDocumentMetadata } from './utils/useDocumentMetadata';
@@ -384,30 +380,17 @@ export function App() {
     onOpenLocalSession: openLocalSessionWithTransition,
   });
 
-  const openRemoteRef = useRef(openRemoteSessionWithTransition);
-  openRemoteRef.current = openRemoteSessionWithTransition;
-  const openLocalRef = useRef(openLocalSessionWithTransition);
-  openLocalRef.current = openLocalSessionWithTransition;
-
-  useEffect(() => {
-    if (!inTauriHost) return;
-    let cancelled = false;
-    const handleTarget = (target: DesktopNotificationTarget) => {
-      if (target.runnerId && target.hubSessionId) {
-        openRemoteRef.current(target.runnerId, target.hubSessionId);
-      } else if (target.sessionId) {
-        openLocalRef.current(target.sessionId);
-      }
-    };
-    const unsubscribe = subscribeDesktopNotificationClick(handleTarget);
-    void takePendingDesktopNotificationTarget().then((pending) => {
-      if (!cancelled && pending) handleTarget(pending);
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [inTauriHost]);
+  useDesktopNotificationDeepLink({
+    enabled: inTauriHost,
+    bootstrapped: store.bootstrapped === true,
+    activeLocalSessionId: store.activeSessionId,
+    activeRemoteTarget: agentHub.activeTarget,
+    agentHubConfigured: agentHub.configured,
+    agentHubFromCache: agentHub.fromCache,
+    agentHubLastSyncedAt: agentHub.lastSyncedAt,
+    onOpenRemoteSession: openRemoteSessionWithTransition,
+    onOpenLocalSession: openLocalSessionWithTransition,
+  });
 
   useEffect(() => {
     headerLatchRef.current.reset(false);

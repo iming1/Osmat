@@ -20,6 +20,7 @@ export interface DesktopUiActivityReport {
   platform?: string;
   focused?: boolean;
   visible?: boolean;
+  seq?: number;
 }
 
 export interface DesktopPresenceRouteContext {
@@ -33,9 +34,14 @@ function isDisallowedMobilePlatform(platform: string | undefined): boolean {
   return lower.includes('android') || lower.includes('ios') || lower.includes('mobile');
 }
 
+function normalizeSeq(seq: unknown): number | undefined {
+  return typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 ? seq : undefined;
+}
+
 export class DesktopActivityTracker {
   private readonly ttlMs: number;
   private readonly activeClients = new Map<string, number>();
+  private readonly lastSeq = new Map<string, { seq: number; updatedAtMs: number }>();
 
   constructor(options: { ttlMs?: number } = {}) {
     this.ttlMs = typeof options.ttlMs === 'number' && options.ttlMs > 0
@@ -49,6 +55,11 @@ export class DesktopActivityTracker {
         this.activeClients.delete(id);
       }
     }
+    for (const [id, entry] of this.lastSeq.entries()) {
+      if (nowMs - entry.updatedAtMs > this.ttlMs) {
+        this.lastSeq.delete(id);
+      }
+    }
   }
 
   public recordActivity(report: DesktopUiActivityReport, nowMs = Date.now()): { accepted: boolean; activityState: 'active' | 'unknown' } {
@@ -57,6 +68,20 @@ export class DesktopActivityTracker {
       return { accepted: false, activityState: this.getActivityState(nowMs) };
     }
     const clientId = (report.clientId ?? '').trim().slice(0, 64) || 'desktop-default';
+    const seq = normalizeSeq(report.seq);
+    if (seq !== undefined) {
+      const prev = this.lastSeq.get(clientId);
+      if (prev !== undefined && seq <= prev.seq) {
+        return { accepted: false, activityState: this.getActivityState(nowMs) };
+      }
+      this.lastSeq.delete(clientId);
+      this.lastSeq.set(clientId, { seq, updatedAtMs: nowMs });
+      while (this.lastSeq.size > MAX_TRACKED_DESKTOP_CLIENTS) {
+        const oldest = this.lastSeq.keys().next().value;
+        if (oldest === undefined) break;
+        this.lastSeq.delete(oldest);
+      }
+    }
     const isFocusedActive = report.active === true && report.focused !== false && report.visible !== false;
     if (isFocusedActive) {
       this.activeClients.delete(clientId);
@@ -160,6 +185,7 @@ export async function handleDesktopPresenceRoute(
           platform: typeof body.platform === 'string' ? body.platform : undefined,
           focused: typeof body.focused === 'boolean' ? body.focused : undefined,
           visible: typeof body.visible === 'boolean' ? body.visible : undefined,
+          seq: normalizeSeq(body.seq),
         })
       : { accepted: false, activityState: 'unknown' as const };
     sendJson(res, 200, {

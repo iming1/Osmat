@@ -4,7 +4,11 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
+import {
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  resolveGatewayAdapter,
+} from './gateway-adapter-resolver.js';
 import { maskSecretKey } from './product-store.js';
 import { resolveProfileApiKeyForProbe } from './model-provider-profiles.js';
 import type { OsmatProductRouteOptions } from './routes-product.js';
@@ -32,7 +36,9 @@ export async function handleModelProbeRoute(
       : typeof body.apiBaseUrl === 'string' && body.apiBaseUrl.trim()
         ? body.apiBaseUrl.trim()
         : '';
-  const effectiveBase = overrideBase || saved.upstreamBaseUrl || options.magpieUrl || '';
+  const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
+  const fallbackMagpieUrl = resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
+  const effectiveBase = overrideBase || saved.upstreamBaseUrl?.trim() || fallbackMagpieUrl;
   if (!effectiveBase.trim()) {
     sendJson(res, 400, {
       ok: false,
@@ -44,7 +50,7 @@ export async function handleModelProbeRoute(
     });
     return;
   }
-  const savedPrimaryBase = saved.upstreamBaseUrl || options.magpieUrl;
+  const savedPrimaryBase = saved.upstreamBaseUrl?.trim() || fallbackMagpieUrl;
   const sameOriginWithPrimary = !overrideBase || hasSameUrlOrigin(effectiveBase, savedPrimaryBase);
   const clearApiKey = body.clearApiKey === true || body.clearUpstreamApiKey === true;
   const rawBodyKey =
@@ -85,6 +91,7 @@ export async function handleModelProbeRoute(
     timeoutMs: 8_000,
     gatewayAdapter,
     omitDefaultPlaceholderKey: true,
+    skipEnvFallback: !allowFallbackMagpie,
   });
   const status = discovery.connected ? 200 : discovery.invalidEndpoint ? 400 : 502;
   sendJson(res, status, {

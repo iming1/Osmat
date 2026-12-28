@@ -5,7 +5,7 @@
  * - Supports Tab navigation, IME-safe Enter submit, and Escape / Android back via `registerOverlayBackHandler`
  * Author: Tanner
  */
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { substitutePromptVariables, substituteSlashCommandTemplate } from '@osmat/harness';
 import type { PromptVariableDescriptor } from '@osmat/protocol';
 import { useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
@@ -69,18 +69,32 @@ export function ComposerVariableFillPopover({
   const isComposing = (e: ReactKeyboardEvent<HTMLElement>) =>
     localImeGuard.isComposingKeyEvent(e) || Boolean(externalImeGuard?.isComposingKeyEvent(e));
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const handleConfirm = () => {
     if (localImeGuard.isComposing() || externalImeGuard?.isComposing()) return;
     onConfirm(previewText);
   };
 
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLFormElement>) => {
-    if (isComposing(e)) return;
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(e)) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       onClose();
+      return;
+    }
+    const targetTag = (e.target as { tagName?: string } | null)?.tagName?.toUpperCase();
+    if (e.key === 'Enter' && targetTag === 'INPUT') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.shiftKey) {
+        handleConfirm();
+      }
     }
   };
 
@@ -90,6 +104,7 @@ export function ComposerVariableFillPopover({
       data-composer-popover="prompt-variables"
       role="dialog"
       aria-label={isEn ? `Fill prompt variables: ${request.title}` : `填写提示词变量：${request.title}`}
+      onKeyDown={handleKeyDown}
     >
       <div className="composer-prompt-head">
         <strong className="composer-prompt-title">{request.title}</strong>
@@ -103,7 +118,7 @@ export function ComposerVariableFillPopover({
         </button>
       </div>
 
-      <form className="composer-var-form" onSubmit={handleSubmit} onKeyDown={handleKeyDown}>
+      <div className="composer-var-form">
         <div className="composer-var-fields">
           {request.variables.map((descriptor, idx) => {
             const inputId = `${baseId}-var-${idx}`;
@@ -137,12 +152,12 @@ export function ComposerVariableFillPopover({
           <button type="button" className="btn btn-compact btn-subtle" onClick={onClose}>
             <span>{isEn ? 'Cancel' : '取消'}</span>
           </button>
-          <button type="submit" className="btn btn-compact btn-primary">
+          <button type="button" className="btn btn-compact btn-primary" onClick={handleConfirm}>
             <IconCheck size={14} />
             <span>{request.mode === 'send' ? (isEn ? 'Send' : '发送') : (isEn ? 'Insert' : '插入')}</span>
           </button>
         </div>
-      </form>
+      </div>
     </div>
   );
 }

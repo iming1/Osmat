@@ -11,130 +11,42 @@
  *   (`productStore` model profiles, `startInstruction`, and `magpie-plugin.json` masked secrets
  *   and disabled/enabled state survive restart without leaking plaintext secrets).
  *
- * Note: Dynamic plugin install/uninstall cases from upstream A1/A2/P2/O1-O3 are intentionally
- * omitted here and will extend this suite once those upstream contracts merge.
+ * - Phase 5: Cross-restart uninstall continuity (`POST /v1/plugins/magpie/lifecycle/uninstall`
+ *   deletes `magpie-plugin.json`, enforces 404 + zero outbound traffic across restart, preserves
+ *   `productStore` profiles/instructions, and keeps direct non-Magpie `/v1/runs/stream` working).
+ * - Phase 6: Cross-restart explicit legacy migration (`POST /v1/plugins/magpie/lifecycle/migrate`
+ *   from seeded `magpie-plugin.json` preserves `migratedFromLegacy: true`, masked credentials, and
+ *   same-origin read-only `:3425` `/v1/plugins/magpie/models` access across restart).
+ *
+ * Note: Merged O1 install/migrate/uninstall lifecycle contracts are locked here; external dynamic
+ * plugin packaging remains pending upstream sync.
  * Author: Tanner
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PublicMagpiePluginConfig, WireStreamFn } from '@osmat/protocol';
+import type { PublicMagpiePluginConfig } from '@osmat/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import type { PublicProductSettings } from '../src/product-settings-helpers.js';
-
-const JSON_HEADERS = { 'Content-Type': 'application/json' };
-const MAGPIE_FIXTURE_URL = 'https://magpie-fixture.example.test:3425';
-const MAGPIE_CONTROL_URL = 'http://127.0.0.1:3430';
-const MAGPIE_API_KEY = 'mp-o4-secret-key-9876';
-const MAGPIE_CF_CLIENT_ID = 'cf-o4-client-id';
-const MAGPIE_CF_CLIENT_SECRET = 'cf-o4-client-secret-5432';
-const OPENAI_PROFILE_API_KEY = 'sk-openai-o4-non-magpie-4321';
-const NON_MAGPIE_MODEL_ID = 'gpt-5-mini';
-const START_INSTRUCTION = 'Respond concisely and keep non-Magpie runs isolated.';
-
-interface UpstreamCall {
-  url: string;
-  method: string;
-  auth: string | null;
-  cfId: string | null;
-  cfSecret: string | null;
-}
-
-interface CapturedTurn {
-  modelId: string;
-  toolNames: string[];
-  extraHeaders?: Record<string, string>;
-}
-
-function createReadOnlyMagpieFixture(calls: UpstreamCall[]): typeof fetch {
-  return (async (input, init) => {
-    const url = String(input);
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    calls.push({
-      url,
-      method: (init?.method ?? 'GET').toUpperCase(),
-      auth: headers.Authorization ?? null,
-      cfId: headers['CF-Access-Client-Id'] ?? null,
-      cfSecret: headers['CF-Access-Client-Secret'] ?? null,
-    });
-
-    if (url.endsWith('/api/hello')) {
-      return new Response(
-        JSON.stringify({ service: 'magpie', version: '0.1.5568', models_count: 2 }),
-        { status: 200, headers: JSON_HEADERS },
-      );
-    }
-    if (url.endsWith('/v1/magpie/limit')) {
-      return new Response(
-        JSON.stringify({ full: true, daily_budget_usd: 25, daily_spent_usd: 3.5 }),
-        { status: 200, headers: JSON_HEADERS },
-      );
-    }
-    if (url.includes('/v1/magpie/statusline')) {
-      return new Response(
-        JSON.stringify({ text: 'Codex 88% · $3.50 today', compact: '88% · $3.50', active_requests: 0 }),
-        { status: 200, headers: JSON_HEADERS },
-      );
-    }
-    if (url.endsWith('/v1/magpie/quotas/cards')) {
-      return new Response(
-        JSON.stringify({
-          cards: [{ id: 'card-o4', provider: 'openai', label: 'Codex Plus', remaining_pct: 88 }],
-        }),
-        { status: 200, headers: JSON_HEADERS },
-      );
-    }
-    if (url.endsWith('/v1/models')) {
-      return new Response(
-        JSON.stringify({
-          data: [
-            { id: 'anthropic/claude-opus-4-6', owned_by: 'anthropic' },
-            { id: 'openai/gpt-5', owned_by: 'openai' },
-          ],
-        }),
-        { status: 200, headers: JSON_HEADERS },
-      );
-    }
-    if (url.endsWith('/v1/magpie/mcp')) {
-      return new Response(
-        JSON.stringify({ servers: ['web-search', 'docs'] }),
-        { status: 200, headers: JSON_HEADERS },
-      );
-    }
-    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
-  }) as typeof fetch;
-}
-
-function createNonMagpieStreamOverride(captured: CapturedTurn[]): WireStreamFn {
-  return async (req) => {
-    captured.push({
-      modelId: req.model.id,
-      toolNames: req.tools.map((t) => t.name),
-      extraHeaders: req.extraHeaders ? { ...req.extraHeaders } : undefined,
-    });
-    const reply = `DIRECT_NON_MAGPIE_OK:${req.model.id}`;
-    req.onEvent?.({ type: 'text_delta', delta: reply });
-    return {
-      ok: true,
-      protocolUsed: 'openai-completions',
-      stopReason: 'end_turn',
-      text: reply,
-      thinking: '',
-      toolCalls: [],
-      resolvedModel: req.model.id,
-      resolvedProvider: 'openai',
-      ttftMs: 5,
-      usage: { inputTokens: 12, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    };
-  };
-}
-
-function assertNoPlaintextSecrets(serialized: string): void {
-  expect(serialized).not.toContain(MAGPIE_API_KEY);
-  expect(serialized).not.toContain(MAGPIE_CF_CLIENT_SECRET);
-  expect(serialized).not.toContain(OPENAI_PROFILE_API_KEY);
-}
+import {
+  assertNoPlaintextSecrets,
+  createNonMagpieStreamOverride,
+  createReadOnlyMagpieFixture,
+  filterMagpieCalls,
+  JSON_HEADERS,
+  MAGPIE_API_KEY,
+  MAGPIE_CF_CLIENT_ID,
+  MAGPIE_CF_CLIENT_SECRET,
+  MAGPIE_CONTROL_URL,
+  MAGPIE_FIXTURE_URL,
+  NON_MAGPIE_MODEL_ID,
+  OPENAI_PROFILE_API_KEY,
+  START_INSTRUCTION,
+  type CapturedTurn,
+  type MagpieLifecycleSnapshot,
+  type UpstreamCall,
+} from './o4-plugin-migration-helpers.js';
 
 describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings preservation', () => {
   const servers: OsmatServerHandle[] = [];
@@ -199,6 +111,48 @@ describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings
     expect(res.status).toBe(200);
     const bodyText = await res.text();
     assertNoPlaintextSecrets(bodyText);
+  }
+
+  async function assertNonMagpieSettingsPreserved(baseUrl: string): Promise<void> {
+    const res = await fetch(`${baseUrl}/v1/product/settings`);
+    expect(res.status).toBe(200);
+    const bodyText = await res.text();
+    assertNoPlaintextSecrets(bodyText);
+    const settings = (JSON.parse(bodyText) as {
+      ok: boolean;
+      settings: PublicProductSettings;
+    }).settings;
+    expect(settings.startInstruction).toBe(START_INSTRUCTION);
+    expect(settings.activeModelProfileId).toBe('prof_openai_direct');
+    expect(settings.modelProfiles).toHaveLength(1);
+    expect(settings.modelProfiles[0]).toMatchObject({
+      id: 'prof_openai_direct',
+      name: 'OpenAI Direct',
+      presetId: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModelId: NON_MAGPIE_MODEL_ID,
+      hasApiKey: true,
+    });
+  }
+
+  async function assertDirectNonMagpieRun(
+    baseUrl: string,
+    prompt: string,
+    capturedTurns: CapturedTurn[],
+  ): Promise<void> {
+    capturedTurns.length = 0;
+    const runRes = await fetch(`${baseUrl}/v1/runs/stream`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ prompt, modelId: NON_MAGPIE_MODEL_ID }),
+    });
+    expect(runRes.status).toBe(200);
+    const sse = await runRes.text();
+    assertNoPlaintextSecrets(sse);
+    expect(sse).toContain(`DIRECT_NON_MAGPIE_OK:${NON_MAGPIE_MODEL_ID}`);
+    expect(capturedTurns).toHaveLength(1);
+    expect(capturedTurns[0]!.toolNames).not.toContain('magpie_mcp');
+    expect(capturedTurns[0]!.extraHeaders?.['X-Magpie-Account']).toBeUndefined();
   }
 
   it('locks Phase 1-4 lifecycle: cold startup -> enable :3425 & reject :3430 -> disable & non-Magpie continuity -> cross-restart preservation', async () => {
@@ -522,5 +476,278 @@ describe('@osmat/server O4 plugin migration lifecycle and cross-restart settings
     expect(dashJson.hello?.version).toBe('0.1.5568');
     expect(upstreamCalls.length).toBeGreaterThan(0);
     expect(upstreamCalls.every((c) => c.auth === `Bearer ${MAGPIE_API_KEY}`)).toBe(true);
+  });
+
+  it('persists Magpie uninstall across server restart without resurrecting config or disrupting non-Magpie runs', async () => {
+    const dataDir = makeTempDir('osmat-o4-uninstall-data-');
+    const workspaceDir = makeTempDir('osmat-o4-uninstall-ws-');
+    const upstreamCalls: UpstreamCall[] = [];
+    const capturedTurns: CapturedTurn[] = [];
+    const mockFetch = createReadOnlyMagpieFixture(upstreamCalls);
+
+    const { srv: srv1, url: url1 } = await bootIsolatedServer({
+      dataDir,
+      workspaceDir,
+      fetchImpl: mockFetch,
+      capturedTurns,
+    });
+
+    await seedNonMagpieSettings(url1);
+
+    const installRes = await fetch(`${url1}/v1/plugins/magpie/lifecycle/install`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(installRes.status).toBe(200);
+
+    const enableRes = await fetch(`${url1}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        enabled: true,
+        reusePrimaryEndpoint: false,
+        baseUrl: MAGPIE_FIXTURE_URL,
+        apiKey: MAGPIE_API_KEY,
+        cfClientId: MAGPIE_CF_CLIENT_ID,
+        cfClientSecret: MAGPIE_CF_CLIENT_SECRET,
+        pinnedAccount: 'acct-uninstall-check',
+        enabledMcpServers: ['web-search'],
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+    assertNoPlaintextSecrets(await enableRes.text());
+
+    const pluginFile = join(dataDir, 'magpie-plugin.json');
+    expect(existsSync(pluginFile)).toBe(true);
+
+    const uninstallRes = await fetch(`${url1}/v1/plugins/magpie/lifecycle/uninstall`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: '{}',
+    });
+    expect(uninstallRes.status).toBe(200);
+    const uninstallText = await uninstallRes.text();
+    assertNoPlaintextSecrets(uninstallText);
+    const uninstallJson = JSON.parse(uninstallText) as {
+      ok: boolean;
+      lifecycle: MagpieLifecycleSnapshot;
+    };
+    expect(uninstallJson.ok).toBe(true);
+    expect(uninstallJson.lifecycle).toMatchObject({
+      state: 'not_installed',
+      installed: false,
+      enabled: false,
+      storeInitialized: false,
+      hasLegacyConfig: false,
+      migratedFromLegacy: false,
+    });
+    expect(existsSync(pluginFile)).toBe(false);
+
+    upstreamCalls.length = 0;
+    const postUninstallCfgRes = await fetch(`${url1}/v1/plugins/magpie/config`);
+    expect(postUninstallCfgRes.status).toBe(404);
+    const postUninstallCfgText = await postUninstallCfgRes.text();
+    assertNoPlaintextSecrets(postUninstallCfgText);
+    expect(JSON.parse(postUninstallCfgText)).toMatchObject({
+      ok: false,
+      code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+    });
+    expect(upstreamCalls).toEqual([]);
+
+    await assertDirectNonMagpieRun(url1, 'run after uninstall before restart', capturedTurns);
+    expect(filterMagpieCalls(upstreamCalls)).toEqual([]);
+
+    await srv1.productStore.flush();
+    await srv1.shutdown();
+    servers.pop();
+
+    const { url: url2 } = await bootIsolatedServer({
+      dataDir,
+      workspaceDir,
+      fetchImpl: mockFetch,
+      capturedTurns,
+    });
+
+    upstreamCalls.length = 0;
+    const lifecycleAfterRestartRes = await fetch(`${url2}/v1/plugins/magpie/lifecycle`);
+    expect(lifecycleAfterRestartRes.status).toBe(200);
+    const lifecycleAfterRestartText = await lifecycleAfterRestartRes.text();
+    assertNoPlaintextSecrets(lifecycleAfterRestartText);
+    const lifecycleAfterRestart = (JSON.parse(lifecycleAfterRestartText) as {
+      ok: boolean;
+      lifecycle: MagpieLifecycleSnapshot;
+    }).lifecycle;
+    expect(lifecycleAfterRestart).toMatchObject({
+      state: 'not_installed',
+      installed: false,
+      enabled: false,
+      storeInitialized: false,
+      hasLegacyConfig: false,
+      migratedFromLegacy: false,
+    });
+    expect(existsSync(pluginFile)).toBe(false);
+
+    const cfgAfterRestartRes = await fetch(`${url2}/v1/plugins/magpie/config`);
+    expect(cfgAfterRestartRes.status).toBe(404);
+    expect(await cfgAfterRestartRes.json()).toMatchObject({
+      ok: false,
+      code: 'MAGPIE_PLUGIN_NOT_INSTALLED',
+    });
+
+    await assertNonMagpieSettingsPreserved(url2);
+    await assertDirectNonMagpieRun(url2, 'run after uninstall and restart', capturedTurns);
+    expect(filterMagpieCalls(upstreamCalls)).toEqual([]);
+  });
+
+  it('persists explicit legacy magpie-plugin.json migration and read-only :3425 credentials across server restart', async () => {
+    const dataDir = makeTempDir('osmat-o4-migrate-data-');
+    const workspaceDir = makeTempDir('osmat-o4-migrate-ws-');
+    const upstreamCalls: UpstreamCall[] = [];
+    const capturedTurns: CapturedTurn[] = [];
+    const mockFetch = createReadOnlyMagpieFixture(upstreamCalls);
+
+    writeFileSync(
+      join(dataDir, 'magpie-plugin.json'),
+      JSON.stringify({
+        enabled: true,
+        reusePrimaryEndpoint: false,
+        baseUrl: MAGPIE_FIXTURE_URL,
+        apiKey: MAGPIE_API_KEY,
+        cfClientId: MAGPIE_CF_CLIENT_ID,
+        cfClientSecret: MAGPIE_CF_CLIENT_SECRET,
+        pinnedAccount: 'acct-legacy-migrate',
+        enabledMcpServers: ['docs'],
+      }),
+      'utf8',
+    );
+
+    const { srv: srv1, url: url1 } = await bootIsolatedServer({
+      dataDir,
+      workspaceDir,
+      fetchImpl: mockFetch,
+      capturedTurns,
+    });
+
+    await seedNonMagpieSettings(url1);
+
+    // Cold boot must not auto-load legacy config or make outbound calls
+    const coldLifecycleRes = await fetch(`${url1}/v1/plugins/magpie/lifecycle`);
+    expect(coldLifecycleRes.status).toBe(200);
+    const coldLifecycleText = await coldLifecycleRes.text();
+    assertNoPlaintextSecrets(coldLifecycleText);
+    expect((JSON.parse(coldLifecycleText) as { lifecycle: Record<string, unknown> }).lifecycle).toMatchObject({
+      state: 'not_installed',
+      installed: false,
+      enabled: false,
+      storeInitialized: false,
+      hasLegacyConfig: true,
+      migratedFromLegacy: false,
+    });
+
+    const coldCfgRes = await fetch(`${url1}/v1/plugins/magpie/config`);
+    expect(coldCfgRes.status).toBe(404);
+    expect(await coldCfgRes.json()).toMatchObject({ ok: false, code: 'MAGPIE_PLUGIN_NOT_INSTALLED' });
+    expect(upstreamCalls).toEqual([]);
+
+    // Explicit legacy migration activates the plugin and masks credentials
+    const migrateRes = await fetch(`${url1}/v1/plugins/magpie/lifecycle/migrate`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: '{}',
+    });
+    expect(migrateRes.status).toBe(200);
+    const migrateText = await migrateRes.text();
+    assertNoPlaintextSecrets(migrateText);
+    const migrateJson = JSON.parse(migrateText) as {
+      ok: boolean;
+      lifecycle: { state: string; installed: boolean; enabled: boolean; migratedFromLegacy: boolean; storeInitialized: boolean };
+      config: PublicMagpiePluginConfig;
+    };
+    expect(migrateJson.ok).toBe(true);
+    expect(migrateJson.lifecycle).toMatchObject({
+      state: 'installed_enabled',
+      installed: true,
+      enabled: true,
+      migratedFromLegacy: true,
+      storeInitialized: true,
+    });
+    expect(migrateJson.config).toMatchObject({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: MAGPIE_FIXTURE_URL,
+      hasApiKey: true,
+      cfClientId: MAGPIE_CF_CLIENT_ID,
+      hasCfSecret: true,
+      pinnedAccount: 'acct-legacy-migrate',
+      enabledMcpServers: ['docs'],
+    });
+    expect(migrateJson.config.apiKeyMasked).toMatch(/^mp-o.*9876$/);
+
+    await srv1.productStore.flush();
+    await srv1.shutdown();
+    servers.pop();
+
+    const { url: url2 } = await bootIsolatedServer({
+      dataDir,
+      workspaceDir,
+      fetchImpl: mockFetch,
+      capturedTurns,
+    });
+
+    const lifecycleAfterRestartRes = await fetch(`${url2}/v1/plugins/magpie/lifecycle`);
+    expect(lifecycleAfterRestartRes.status).toBe(200);
+    const lifecycleAfterRestartText = await lifecycleAfterRestartRes.text();
+    assertNoPlaintextSecrets(lifecycleAfterRestartText);
+    expect((JSON.parse(lifecycleAfterRestartText) as { lifecycle: Record<string, unknown> }).lifecycle).toMatchObject({
+      state: 'installed_enabled',
+      installed: true,
+      enabled: true,
+      migratedFromLegacy: true,
+    });
+
+    const cfgAfterRestartRes = await fetch(`${url2}/v1/plugins/magpie/config`);
+    expect(cfgAfterRestartRes.status).toBe(200);
+    const cfgAfterRestartText = await cfgAfterRestartRes.text();
+    assertNoPlaintextSecrets(cfgAfterRestartText);
+    const cfgAfterRestart = (JSON.parse(cfgAfterRestartText) as { ok: boolean; config: PublicMagpiePluginConfig }).config;
+    expect(cfgAfterRestart).toMatchObject({
+      enabled: true,
+      reusePrimaryEndpoint: false,
+      baseUrl: MAGPIE_FIXTURE_URL,
+      effectiveBaseUrl: MAGPIE_FIXTURE_URL,
+      hasApiKey: true,
+      cfClientId: MAGPIE_CF_CLIENT_ID,
+      hasCfSecret: true,
+      pinnedAccount: 'acct-legacy-migrate',
+      enabledMcpServers: ['docs'],
+    });
+    expect(cfgAfterRestart.apiKeyMasked).toMatch(/^mp-o.*9876$/);
+
+    await assertNonMagpieSettingsPreserved(url2);
+
+    // Same-origin read-only :3425 /v1/plugins/magpie/models works immediately after restart
+    upstreamCalls.length = 0;
+    const modelsAfterRestartRes = await fetch(`${url2}/v1/plugins/magpie/models`);
+    expect(modelsAfterRestartRes.status).toBe(200);
+    const modelsAfterRestartText = await modelsAfterRestartRes.text();
+    assertNoPlaintextSecrets(modelsAfterRestartText);
+    const modelsAfterRestart = JSON.parse(modelsAfterRestartText) as {
+      ok: boolean;
+      count: number;
+      models: Array<{ id: string }>;
+    };
+    expect(modelsAfterRestart.ok).toBe(true);
+    expect(modelsAfterRestart.count).toBe(2);
+    expect(modelsAfterRestart.models.map((m) => m.id)).toEqual(['anthropic/claude-opus-4-6', 'openai/gpt-5']);
+    expect(upstreamCalls).toEqual([
+      {
+        url: `${MAGPIE_FIXTURE_URL}/v1/models`,
+        method: 'GET',
+        auth: `Bearer ${MAGPIE_API_KEY}`,
+        cfId: MAGPIE_CF_CLIENT_ID,
+        cfSecret: MAGPIE_CF_CLIENT_SECRET,
+      },
+    ]);
   });
 });

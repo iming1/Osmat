@@ -23,7 +23,11 @@ import { handleAutomationRoute, type AutomationServices } from './routes-automat
 import { SERVER_VERSION } from './index.js';
 import type { DovetPluginStore } from './dovet-plugin-store.js';
 import type { FcmPushService } from './fcm-push.js';
-import { resolveGatewayAdapter } from './gateway-adapter-resolver.js';
+import {
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  resolveGatewayAdapter,
+} from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
@@ -163,8 +167,8 @@ export async function handleOsmatProductRoute(
 
   if (method === 'GET' && pathname === '/v1/product/bootstrap') {
     const settings = productStore.getSettings();
-    const allowFallbackMagpie = options.magpieLifecycle ? options.magpieLifecycle.isEnabled() : Boolean(options.magpieUrl);
-    const effectiveMagpieUrl = settings.upstreamBaseUrl.trim() || (allowFallbackMagpie ? options.magpieUrl : '') || '';
+    const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
+    const effectiveMagpieUrl = settings.upstreamBaseUrl.trim() || resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
     const effectiveApiKey =
       settings.upstreamBaseUrl.trim() && hasSameUrlOrigin(effectiveMagpieUrl, settings.upstreamBaseUrl)
         ? settings.upstreamApiKey

@@ -43,6 +43,7 @@ export interface LocalMcpSaveResponse {
   saved?: boolean;
   content?: string;
   servers?: LocalMcpServerStatus[];
+  configuredNamesByScope?: LocalMcpStatusSnapshot['configuredNamesByScope'];
   configPaths?: { global: string; workspace: string | null };
   configErrors?: LocalMcpConfigError[];
   checkedAt?: string;
@@ -65,6 +66,7 @@ export interface LocalMcpTrustResponse {
   approved?: boolean;
   sha256?: string | null;
   servers?: LocalMcpServerStatus[];
+  configuredNamesByScope?: LocalMcpStatusSnapshot['configuredNamesByScope'];
   configPaths?: { global: string; workspace: string | null };
   configErrors?: LocalMcpConfigError[];
   checkedAt?: string;
@@ -95,6 +97,16 @@ export function validateLocalMcpJsonClient(rawText: string, isEn: boolean): Loca
   };
 }
 
+function parseConfiguredNamesByScope(raw: unknown): LocalMcpStatusSnapshot['configuredNamesByScope'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  if (!Array.isArray(rec.global) || !Array.isArray(rec.workspace)) return undefined;
+  return {
+    global: rec.global.filter((item): item is string => typeof item === 'string'),
+    workspace: rec.workspace.filter((item): item is string => typeof item === 'string'),
+  };
+}
+
 function buildQuery(params: Record<string, string | undefined>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
@@ -111,9 +123,11 @@ export async function fetchLocalMcpStatus(
   const url = resolveHubApiUrl(`/v1/mcp/local/status${buildQuery({ workspacePath })}`);
   const res = await fetchProductJson(url, { method: 'GET', signal }, 18_000);
   if (res.ok && res.data?.ok === true) {
+    const configuredNamesByScope = parseConfiguredNamesByScope(res.data.configuredNamesByScope);
     return {
       ok: true,
       servers: Array.isArray(res.data.servers) ? (res.data.servers as LocalMcpServerStatus[]) : [],
+      ...(configuredNamesByScope ? { configuredNamesByScope } : {}),
       configPaths: (res.data.configPaths as { global: string; workspace: string | null }) ?? { global: '~/.Osmat/mcp.json', workspace: null },
       configErrors: Array.isArray(res.data.configErrors) ? (res.data.configErrors as LocalMcpConfigError[]) : [],
       checkedAt: typeof res.data.checkedAt === 'string' ? res.data.checkedAt : new Date().toISOString(),
@@ -168,11 +182,13 @@ export async function trustLocalMcpWorkspaceApi(
     18_000,
   );
   if (res.ok && res.data?.ok === true) {
+    const configuredNamesByScope = parseConfiguredNamesByScope(res.data.configuredNamesByScope);
     return {
       ok: true,
       approved: Boolean(res.data.approved),
       sha256: typeof res.data.sha256 === 'string' ? res.data.sha256 : null,
       servers: Array.isArray(res.data.servers) ? (res.data.servers as LocalMcpServerStatus[]) : [],
+      ...(configuredNamesByScope ? { configuredNamesByScope } : {}),
       configPaths: res.data.configPaths as { global: string; workspace: string | null } | undefined,
       configErrors: Array.isArray(res.data.configErrors) ? (res.data.configErrors as LocalMcpConfigError[]) : [],
       checkedAt: typeof res.data.checkedAt === 'string' ? res.data.checkedAt : undefined,
@@ -237,6 +253,7 @@ export async function saveLocalMcpConfig(
     18_000,
   );
   if (res.ok && res.data?.ok === true) {
+    const configuredNamesByScope = parseConfiguredNamesByScope(res.data.configuredNamesByScope);
     return {
       ok: true,
       scope,
@@ -244,6 +261,7 @@ export async function saveLocalMcpConfig(
       saved: true,
       content: typeof res.data.content === 'string' ? res.data.content : content,
       servers: Array.isArray(res.data.servers) ? (res.data.servers as LocalMcpServerStatus[]) : [],
+      ...(configuredNamesByScope ? { configuredNamesByScope } : {}),
       configPaths: res.data.configPaths as { global: string; workspace: string | null } | undefined,
       configErrors: Array.isArray(res.data.configErrors) ? (res.data.configErrors as LocalMcpConfigError[]) : [],
       checkedAt: typeof res.data.checkedAt === 'string' ? res.data.checkedAt : undefined,
@@ -313,6 +331,7 @@ export interface LocalMcpImportResponse {
   skipped?: string[];
   content?: string;
   servers?: LocalMcpServerStatus[];
+  configuredNamesByScope?: LocalMcpStatusSnapshot['configuredNamesByScope'];
   configPaths?: { global: string; workspace: string | null };
   configErrors?: LocalMcpConfigError[];
   checkedAt?: string;
@@ -368,6 +387,7 @@ export async function importLocalMcpServers(
     18_000,
   );
   if (res.ok && res.data?.ok === true) {
+    const configuredNamesByScope = parseConfiguredNamesByScope(res.data.configuredNamesByScope);
     return {
       ok: true,
       scope: params.scope,
@@ -378,6 +398,7 @@ export async function importLocalMcpServers(
       skipped: Array.isArray(res.data.skipped) ? (res.data.skipped as string[]) : [],
       content: typeof res.data.content === 'string' ? res.data.content : undefined,
       servers: Array.isArray(res.data.servers) ? (res.data.servers as LocalMcpServerStatus[]) : [],
+      ...(configuredNamesByScope ? { configuredNamesByScope } : {}),
       configPaths: res.data.configPaths as { global: string; workspace: string | null } | undefined,
       configErrors: Array.isArray(res.data.configErrors) ? (res.data.configErrors as LocalMcpConfigError[]) : [],
       checkedAt: typeof res.data.checkedAt === 'string' ? res.data.checkedAt : undefined,

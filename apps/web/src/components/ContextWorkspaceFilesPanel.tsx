@@ -20,12 +20,14 @@ import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export function ContextWorkspaceFilesPanel({
   store,
+  active = true,
   dovetPlugin,
   remote,
   workspaceName,
   refresh,
 }: {
   store: OsmatProductStore;
+  active?: boolean;
   dovetPlugin?: DovetPluginStore;
   remote?: RemoteSessionInfo | null;
   workspaceName?: string;
@@ -109,13 +111,14 @@ export function ContextWorkspaceFilesPanel({
   }, [closePreview, isRemote, hasLocalWorkspace, runnerId, hubSessionId, selectedWorkspacePath, subPath]);
 
   useEffect(() => {
+    if (!active) return;
     if (lastRefreshRef.current === refresh) return;
     lastRefreshRef.current = refresh;
     const activePath = previewPathRef.current;
     if (activePath && (isRemote || hasLocalWorkspace)) {
       void openFile(activePath, { preservePreview: true });
     }
-  }, [refresh, isRemote, hasLocalWorkspace, openFile]);
+  }, [active, refresh, isRemote, hasLocalWorkspace, openFile]);
 
   useEffect(() => {
     const syncLoadedSubPath = (next: string | null) => {
@@ -134,6 +137,10 @@ export function ContextWorkspaceFilesPanel({
         return;
       }
     }
+    if (!active) {
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     setError('');
@@ -147,16 +154,18 @@ export function ContextWorkspaceFilesPanel({
     setLoading(true);
     const load = async () => {
       if (!isRemote) {
+        let nextTruncated = false;
         const items = await listWorkspaceTree(subPath || undefined, {
           signal,
           throwOnError: true,
           onTruncated: (isTruncated) => {
-            if (!signal.aborted) setTruncated(isTruncated);
+            nextTruncated = isTruncated;
           },
         });
         if (!signal.aborted) {
           syncLoadedSubPath(subPath);
           setFiles(items);
+          setTruncated(nextTruncated);
         }
         return;
       }
@@ -182,7 +191,7 @@ export function ContextWorkspaceFilesPanel({
     return () => {
       controller.abort();
     };
-  }, [contextKey, isRemote, hasLocalWorkspace, runnerId, hubSessionId, listWorkspaceTree, subPath, refresh, retryCount]);
+  }, [active, contextKey, isRemote, hasLocalWorkspace, runnerId, hubSessionId, listWorkspaceTree, subPath, refresh, retryCount]);
 
   const goParent = () => {
     if (preview || previewLoadingPath) {

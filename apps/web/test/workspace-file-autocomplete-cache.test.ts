@@ -522,4 +522,53 @@ describe('workspace file autocomplete cache sequences and error propagation', ()
     await Promise.resolve();
     expect(listWorkspaceTree).toHaveBeenCalledWith('My Docs/Meeting @Notes', { recursive: false, workspacePath: '/ws', throwOnError: true });
   });
+
+  it('never calls listWorkspaceTree for @url:, @terminal:, or @git while still loading @file:"My Docs/', async () => {
+    const h = createHarness();
+    const listWorkspaceTree = vi.fn<OsmatProductStore['listWorkspaceTree']>(async (subPath) => {
+      if (!subPath) return [mkFile('My Docs', true)];
+      if (subPath === 'My Docs') return [mkFile('My Docs/spec.md')];
+      throw new Error(`unexpected subPath: ${subPath}`);
+    });
+    const store = {
+      connectionMode: 'server-hub' as const,
+      skills: [],
+      checkpoints: [],
+      listWorkspaceTree,
+      setComposerText: vi.fn(),
+      openWelcome: vi.fn(),
+      openContextSidebar: vi.fn(),
+      pushToast: vi.fn(),
+      sendPrompt: vi.fn(async () => true),
+    };
+    const renderDraft = (draft: string) =>
+      renderWithHarness(h, () => useComposerAutocompleteController({
+        composerText: draft,
+        composerTextRef: { current: draft },
+        textareaRef: { current: null },
+        draftScopeKey: 'scope-gate',
+        currentWsPath: '/ws',
+        disabled: false,
+        isCurrentSessionRunning: false,
+        isEn: true,
+        writeDraft: vi.fn(),
+        store,
+      }));
+
+    const ctrl = renderDraft('Read @url:https://example.com/docs/a');
+    await Promise.resolve();
+    for (const draft of ['Read @url:https://example.com/docs/ab', 'Debug @terminal:bg/42', 'Check @git']) {
+      ctrl.syncCursorFromTextarea({ selectionStart: draft.length, value: draft } as HTMLTextAreaElement);
+      renderDraft(draft);
+      await Promise.resolve();
+    }
+    expect(listWorkspaceTree).toHaveBeenCalledTimes(0);
+
+    const typedQuoted = 'Inspect @file:"My Docs/';
+    ctrl.syncCursorFromTextarea({ selectionStart: typedQuoted.length, value: typedQuoted } as HTMLTextAreaElement);
+    renderDraft(typedQuoted);
+    await Promise.resolve();
+    expect(listWorkspaceTree).toHaveBeenCalledWith('', { recursive: true, workspacePath: '/ws', throwOnError: true });
+    expect(listWorkspaceTree).toHaveBeenCalledWith('My Docs', { recursive: false, workspacePath: '/ws', throwOnError: true });
+  });
 });

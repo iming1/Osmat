@@ -360,4 +360,150 @@ class SessionHistoryTrimmerTest {
         assertEquals("cmd-61", session["commandId"]?.jsonPrimitive?.contentOrNull)
         assertEquals("indeterminate", session["status"]?.jsonPrimitive?.contentOrNull)
     }
+
+    @Test
+    fun trimMessagesAtTurnBoundaryPreservesPreCheckpointKeepRecentTurnsAndRehydrates() {
+        val preTurns = (1..80).flatMap { i ->
+            listOf(
+                SecureConfigStore.StoredSessionMessage("user", "pre-user-$i"),
+                SecureConfigStore.StoredSessionMessage("assistant", "pre-assistant-$i"),
+            )
+        }
+        val marker = SecureConfigStore.StoredSessionMessage(
+            role = "compaction",
+            content = "Summary of turns 1..78",
+            keepRecentTurns = 2,
+            foldOnly = false,
+            checkpointContext = SecureConfigStore.StoredContext(initialRequest = "pre-user-1"),
+        )
+        val postTurns = listOf(
+            SecureConfigStore.StoredSessionMessage("user", "post-user-1"),
+            SecureConfigStore.StoredSessionMessage("assistant", "post-assistant-1"),
+        )
+        val history = preTurns + marker + postTurns
+        assertEquals(163, history.size)
+
+        val trimmed = SessionStoreSupport.trimMessagesAtTurnBoundary(history)
+        assertEquals(7, trimmed.size)
+        assertEquals(
+            listOf("pre-user-79", "pre-assistant-79", "pre-user-80", "pre-assistant-80", "Summary of turns 1..78", "post-user-1", "post-assistant-1"),
+            trimmed.map { it.content },
+        )
+
+        val rehydrated = OnDeviceAgentHelpers.rehydrateConversation(trimmed).messages
+        assertEquals(7, rehydrated.size)
+        val cpHeader = rehydrated.first() as PhoneDirectWireClient.AgentMessage.User
+        assertEquals("Summary of turns 1..78", cpHeader.checkpointSummary)
+        assertEquals("pre-user-79", (rehydrated[1] as PhoneDirectWireClient.AgentMessage.User).content)
+        assertEquals("pre-assistant-79", (rehydrated[2] as PhoneDirectWireClient.AgentMessage.Assistant).content)
+        assertEquals("pre-user-80", (rehydrated[3] as PhoneDirectWireClient.AgentMessage.User).content)
+        assertEquals("pre-assistant-80", (rehydrated[4] as PhoneDirectWireClient.AgentMessage.Assistant).content)
+        assertEquals("post-user-1", (rehydrated[5] as PhoneDirectWireClient.AgentMessage.User).content)
+        assertEquals("post-assistant-1", (rehydrated[6] as PhoneDirectWireClient.AgentMessage.Assistant).content)
+    }
+
+    @Test
+    fun trimMessagesAtTurnBoundaryClampsLargePreCheckpointWindowToRawStartWithoutOrphanTools() {
+        fun toolPair(id: String): List<SecureConfigStore.StoredSessionMessage> = listOf(
+            SecureConfigStore.StoredSessionMessage(
+                role = "assistant",
+                content = "",
+                toolCalls = listOf(SecureConfigStore.StoredToolCall(id, "exec_shell", """{"command":"echo $id"}""")),
+            ),
+            SecureConfigStore.StoredSessionMessage(
+                role = "tool",
+                content = "ok-$id",
+                toolCallId = id,
+                toolName = "exec_shell",
+            ),
+        )
+
+        // Earlier turn (2) + 2 kept turns before checkpoint (1 + 60 + 2 = 63) -> windowStart = 2
+        val preWindow = listOf(
+            SecureConfigStore.StoredSessionMessage("user", "earlier-turn"),
+            SecureConfigStore.StoredSessionMessage("assistant", "earlier-reply"),
+            SecureConfigStore.StoredSessionMessage("user", "big-turn-1"),
+        ) + (1..30).flatMap { toolPair("pre$it") } + listOf(
+            SecureConfigStore.StoredSessionMessage("user", "big-turn-2"),
+            SecureConfigStore.StoredSessionMessage("assistant", "big-reply-2"),
+        )
+        val marker = SecureConfigStore.StoredSessionMessage(
+            role = "compaction",
+            content = "Compacted summary",
+            keepRecentTurns = 2,
+            foldOnly = false,
+            checkpointContext = SecureConfigStore.StoredContext(initialRequest = "earlier-turn"),
+        )
+        // 120 post-checkpoint messages -> total = 65 + 1 + 120 = 186 (> 160), rawStart = 26 > windowStart (2)
+        // Index 26 is the tool result for pre12 (index 2 = big-turn-1, 3..4 = pre1, ..., 25..26 = pre12)
+        val postTurns = listOf(
+            SecureConfigStore.StoredSessionMessage("user", "post-start"),
+            SecureConfigStore.StoredSessionMessage("assistant", "post-reply"),
+        ) + (1..59).flatMap { toolPair("post$it") }
+        val history = preWindow + marker + postTurns
+        assertEquals(186, history.size)
+        assertEquals("tool", history[26].role)
+
+        val trimmed = SessionStoreSupport.trimMessagesAtTurnBoundary(history)
+        assertTrue("Expected <= 160 messages, got ${trimmed.size}", trimmed.size <= SessionStoreSupport.MAX_STRUCTURED_MESSAGES_PER_SESSION)
+        assertEquals(159, trimmed.size)
+        assertEquals("assistant", trimmed.first().role)
+        assertEquals("pre13", trimmed.first().toolCalls.single().id)
+        assertTrue("Compaction marker must be retained", trimmed.any { it.role == "compaction" && it.content == "Compacted summary" })
+        assertEquals("ok-post59", trimmed.last().content)
+
+        val rehydrated = OnDeviceAgentHelpers.rehydrateConversation(trimmed).messages
+        val toolResults = rehydrated.filterIsInstance<PhoneDirectWireClient.AgentMessage.ToolResult>()
+        val toolCalls = rehydrated.filterIsInstance<PhoneDirectWireClient.AgentMessage.Assistant>().flatMap { it.toolCalls }
+        assertEquals(toolCalls.map { it.id }, toolResults.map { it.toolCallId })
+        assertTrue("Zero interrupted tool placeholders expected", toolResults.none { it.isError })
+    }
+
+    @Test
+    fun trimMessagesAtTurnBoundaryHandlesZeroKeepRecentTurnsAndEarlierFullCheckpointScope() {
+        val preTurns = (1..80).flatMap { i ->
+            listOf(
+                SecureConfigStore.StoredSessionMessage("user", "u$i"),
+                SecureConfigStore.StoredSessionMessage("assistant", "a$i"),
+            )
+        }
+        val postTurns = listOf(
+            SecureConfigStore.StoredSessionMessage("user", "after-u"),
+            SecureConfigStore.StoredSessionMessage("assistant", "after-a"),
+        )
+
+        // 1. keepRecentTurns = 0 starts cleanly at compaction marker
+        val zeroKeepMarker = SecureConfigStore.StoredSessionMessage(
+            role = "compaction",
+            content = "zero-keep-summary",
+            keepRecentTurns = 0,
+            foldOnly = false,
+        )
+        val trimmedZero = SessionStoreSupport.trimMessagesAtTurnBoundary(preTurns + zeroKeepMarker + postTurns)
+        assertEquals(listOf(zeroKeepMarker) + postTurns, trimmedZero)
+
+        // 2. Zero turns before checkpoint (only earlier compaction immediately preceding) starts at latest marker
+        val earlierCp = SecureConfigStore.StoredSessionMessage(
+            role = "compaction",
+            content = "earlier-summary",
+            keepRecentTurns = 2,
+            foldOnly = false,
+        )
+        val immediateCp = SecureConfigStore.StoredSessionMessage(
+            role = "compaction",
+            content = "latest-summary",
+            keepRecentTurns = 2,
+            foldOnly = false,
+        )
+        val trimmedNoTurns = SessionStoreSupport.trimMessagesAtTurnBoundary(preTurns + earlierCp + immediateCp + postTurns)
+        assertEquals(listOf(immediateCp) + postTurns, trimmedNoTurns)
+
+        // 3. Scoped after earlier full checkpoint: does not pull turns from before earlierCp
+        val betweenTurns = listOf(
+            SecureConfigStore.StoredSessionMessage("user", "between-u"),
+            SecureConfigStore.StoredSessionMessage("assistant", "between-a"),
+        )
+        val trimmedScoped = SessionStoreSupport.trimMessagesAtTurnBoundary(preTurns + earlierCp + betweenTurns + immediateCp + postTurns)
+        assertEquals(betweenTurns + listOf(immediateCp) + postTurns, trimmedScoped)
+    }
 }
