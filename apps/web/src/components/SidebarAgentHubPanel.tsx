@@ -767,7 +767,11 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
             ) : null}
           </div>
         )}
-        <SidebarStatusBanner error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn} />
+        <SidebarStatusBanner
+          error={hub.error} gatewayPhase={hub.gatewayPhase} isEn={isEn}
+          onSignIn={product.openSettings}
+          onRetry={hub.refreshSnapshot ? () => void hub.refreshSnapshot!({ forceHello: true }) : undefined}
+        />
       </nav>
       <SidebarGroupDialog
         dialog={groupCtl.dialog} groups={sessionGroups} isEn={isEn}

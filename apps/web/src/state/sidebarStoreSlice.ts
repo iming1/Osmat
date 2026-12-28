@@ -46,6 +46,7 @@ export interface SidebarProductSlice {
   setSessionFilter: (filter: SessionFilterKind) => void;
   selectSession: (id: string) => void;
   setDrawerOpen: (open: boolean) => void;
+  openSettings?: () => void;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   assignSessionGroup: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
@@ -85,6 +86,7 @@ export interface SidebarAgentHubSlice {
   warmRemoteSession: (runnerId: string, hubSessionId: string) => void;
   selectRemoteSession: (runnerId: string, hubSessionId: string) => void;
   resumeCandidate: AgentHubGlobalStore['resumeCandidate'];
+  refreshSnapshot?: AgentHubGlobalStore['refreshSnapshot'];
   clearRemoteTarget: () => void;
 }
 
@@ -108,6 +110,10 @@ export function extractSidebarProductSlice(store: OsmatProductStore): SidebarPro
     setSessionFilter: store.setSessionFilter ?? NOOP,
     selectSession: store.selectSession ?? NOOP,
     setDrawerOpen: store.setDrawerOpen ?? NOOP,
+    openSettings: () => {
+      if (store.drawerOpen) store.setDrawerOpen?.(false);
+      store.setSettingsOpen?.(true);
+    },
     pushToast: store.pushToast ?? NOOP,
     archiveSession: store.archiveSession ?? ASYNC_FALSE,
     assignSessionGroup: store.assignSessionGroup ?? ASYNC_FALSE,
@@ -149,6 +155,7 @@ export function extractSidebarAgentHubSlice(agentHub: AgentHubGlobalStore): Side
     warmRemoteSession: agentHub.warmRemoteSession ?? NOOP,
     selectRemoteSession: agentHub.selectRemoteSession ?? NOOP,
     resumeCandidate: agentHub.resumeCandidate ?? ASYNC_NULL,
+    refreshSnapshot: agentHub.refreshSnapshot ?? ASYNC_NOOP,
     clearRemoteTarget: agentHub.clearRemoteTarget ?? NOOP,
   };
 }
@@ -168,6 +175,10 @@ export function useSidebarStoreSlice(
       setSessionFilter: (filter: SessionFilterKind) => storeRef.current.setSessionFilter?.(filter),
       selectSession: (id: string) => storeRef.current.selectSession?.(id),
       setDrawerOpen: (open: boolean) => storeRef.current.setDrawerOpen?.(open),
+      openSettings: () => {
+        if (storeRef.current.drawerOpen) storeRef.current.setDrawerOpen?.(false);
+        storeRef.current.setSettingsOpen?.(true);
+      },
       pushToast: (message: string, actionLabel?: string, onAction?: () => void) =>
         storeRef.current.pushToast?.(message, actionLabel, onAction),
       archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) =>
@@ -210,6 +221,10 @@ export function useSidebarStoreSlice(
         agentHubRef.current.resumeCandidate
           ? agentHubRef.current.resumeCandidate(...args)
           : Promise.resolve(null)) as AgentHubGlobalStore['resumeCandidate'],
+      refreshSnapshot: ((...args: Parameters<AgentHubGlobalStore['refreshSnapshot']>) =>
+        agentHubRef.current.refreshSnapshot
+          ? agentHubRef.current.refreshSnapshot(...args)
+          : Promise.resolve()) as AgentHubGlobalStore['refreshSnapshot'],
       clearRemoteTarget: () => agentHubRef.current.clearRemoteTarget?.(),
       getActiveRemoteExportContext: () => ({
         activeTarget: agentHubRef.current.activeTarget ?? null,
