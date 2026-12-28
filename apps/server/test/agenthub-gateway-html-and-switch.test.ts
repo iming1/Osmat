@@ -158,7 +158,7 @@ describe('AgentHub gateway proxy validation, account reset, and local fallback',
       body: JSON.stringify({ command: { action: 'send', text: 'hello' } }),
     });
     expect(postRes.status).toBe(502);
-    expect(await postRes.json()).toMatchObject({ ok: false, error: 'AGENTHUB_INVALID_RESPONSE' });
+    expect(await postRes.json()).toMatchObject({ ok: false, error: 'command_outcome_unknown', indeterminate: true });
     expect(tailnetPosts).toBe(1);
     expect(publicPosts).toBe(0);
 
@@ -182,7 +182,8 @@ describe('AgentHub gateway proxy validation, account reset, and local fallback',
 
     const postDirect = await client.proxyJson('POST', '/v3/remote/runners/remote-desk/commands', { x: 1 });
     expect(postDirect.status).toBe(502);
-    expect(postDirect.code).toBe('AGENTHUB_INVALID_RESPONSE');
+    expect(postDirect.code).toBe('command_outcome_unknown');
+    expect(postDirect.body.indeterminate).toBe(true);
     expect(getHits).toEqual([TAILNET_A]);
     getHits.length = 0;
     const getAfter = await client.proxyJson('GET', '/v3/remote/sessions');
