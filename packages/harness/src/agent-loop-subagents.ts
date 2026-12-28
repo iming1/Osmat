@@ -10,6 +10,7 @@ import type {
   TaskCategory,
   WireToolCall,
 } from '@osmat/protocol';
+import { resolveEffectiveSessionAllowedTools } from './agent-loop-approval.js';
 import { readonlySegmentEnd, type PrefetchGuardParams } from './agent-loop-turn-helpers.js';
 import { analyzeTaskPrompt } from './adaptive-router.js';
 import {
@@ -155,9 +156,10 @@ export async function runIsolatedDelegatedSubagent(
       maxTurns: Math.min(10, Math.max(4, Math.floor(maxTurns / 2))),
       subagentDepth: subagentDepth + 1,
       readonlySubagent: readonly,
-      sessionAllowedTools: Array.from(sessionAllowedTools),
+      sessionAllowedTools: Array.from(resolveEffectiveSessionAllowedTools(sessionAllowedTools, parentOptions.getSessionAllowedTools)),
+      getSessionAllowedTools: parentOptions.getSessionAllowedTools,
       onAllowToolInSession: (toolName) => {
-        if (sessionAllowedTools.has(toolName)) return;
+        if (!parentOptions.getSessionAllowedTools && sessionAllowedTools.has(toolName)) return;
         sessionAllowedTools.add(toolName);
         parentOptions.onAllowToolInSession?.(toolName);
       },

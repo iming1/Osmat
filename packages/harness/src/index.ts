@@ -175,6 +175,7 @@ export {
   isReadonlyToolCall,
   isStrictReadonlyToolName,
   resolveCanonicalToolName,
+  resolveEffectiveSessionAllowedTools,
   resolvePermissionPolicy,
 } from './agent-loop-approval.js';
 

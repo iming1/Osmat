@@ -312,15 +312,16 @@ export function saveStandaloneSessionTurn(
 }
 
 export async function compileStandalonePrompt(params: {
-  sessionId?: string; modelId: string; strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; executionPlane: ExecutionPlane;
+  sessionId?: string; modelId: string; strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy | null; executionPlane: ExecutionPlane;
   startInstruction: string; memory: DeclarativeMemoryState; skills: SkillDocument[];
   hostCapabilities: ProductHostCapabilities; models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt> {
   const {
     SessionPromptCache: CacheCtor,
     analyzeTaskPrompt,
-    buildHarnessToolSchemas,
     compileThreeTierSystemPrompt,
+    initializeLoopToolSurface,
+    resolvePermissionPolicy,
     routeTaskAndModel,
   } = await loadHarness();
   if (!localPromptCache) localPromptCache = new CacheCtor();
@@ -333,9 +334,19 @@ export async function compileStandalonePrompt(params: {
       : params.strengthProfile === 'weak-omo' ? (params.harnessMode === 'omo-dag' ? 'omo-dag' : 'omo-guarded')
       : params.harnessMode;
   const decision = routeTaskAndModel(model, analyzeTaskPrompt('Inspect workspace and execute task.', surface), diy, effectiveMode);
-  const activeTools = buildHarnessToolSchemas(decision, { tiered: true, surface });
+  const effectivePolicy = resolvePermissionPolicy(params.permissionPolicy ?? undefined, decision);
+  const { activeTools } = initializeLoopToolSurface({
+    decision,
+    surface,
+    adbConnected: (params.hostCapabilities.adbDevicesCount ?? 0) > 0,
+    subagentDepth: 0,
+    readonlySubagent: false,
+    permissionPolicy: effectivePolicy,
+    options: { tieredTools: true },
+  });
   const args = {
-    model, decision, diy, strengthProfile: params.strengthProfile, capabilities: params.hostCapabilities, skills: params.skills,
+    model, decision, diy, strengthProfile: params.strengthProfile, permissionPolicy: effectivePolicy,
+    capabilities: params.hostCapabilities, skills: params.skills,
     memory: params.memory, startInstruction: params.startInstruction,
     activeToolNames: activeTools.map((t) => t.name), toolSchemas: activeTools,
   };

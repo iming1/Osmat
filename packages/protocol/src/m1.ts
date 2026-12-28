@@ -544,6 +544,7 @@ export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
   /** Limits the run to these tools; everything else is neither offered nor executed. */
   allowedToolNames?: ReadonlySet<string>;
   sessionAllowedTools?: string[];
+  getSessionAllowedTools?: () => readonly string[] | ReadonlySet<string>;
   onAllowToolInSession?: (toolName: string) => void;
   availableModels?: ModelDescriptor[];
   keepRecentTokens?: number;

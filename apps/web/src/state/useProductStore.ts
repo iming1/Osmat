@@ -443,7 +443,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     deferInitialPreview: activeSessionPagination?.hasMoreOlder,
     isActiveSessionRunning: Boolean(activeSessionId && streamingRun?.sessionId === activeSessionId),
     sessionsRef,
-    selectedModelId, strengthProfile, selectedWorkspacePath, harnessMode, executionPlane,
+    selectedModelId, strengthProfile, selectedWorkspacePath, harnessMode, permissionPolicy, executionPlane,
     startInstruction: settings.startInstruction, memory, skills, hostCapabilities, models,
     refreshCompiledPromptRef,
   });

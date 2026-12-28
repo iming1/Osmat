@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复运行中会话撤销工具免确认未即时生效及规划模式（Plan Mode）提示词预览不一致的问题：在 `@osmat/protocol` 的 `LiveAgentLoopOptions` 新增可选 `getSessionAllowedTools` 回调，在 `@osmat/harness` 抽离 `resolveEffectiveSessionAllowedTools` 并在每次审批门控、并发只读预取及委派子代理/DAG 子循环中动态读取实时会话白名单，服务端 `POST /v1/runs/stream` 绑定当前权威会话的实时 `allowedTools`；同时打通 `POST /v1/prompt/compile`、`compileStandalonePrompt`、`useCompiledPromptSync`、`buildCompiledPromptScopeKey` 与 `PromptSkillsMemoryPage` 工具范围页的 `permissionPolicy` 透传，使规划模式预览隐藏写工具、展示只读状态并与运行态系统提示词哈希保持一致。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

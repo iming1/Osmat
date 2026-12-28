@@ -593,7 +593,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
 
       const prefetch = {
         callIdx, toolCalls: turnRes.toolCalls, toolSchemaMap, deferredToolPool, decision, permissionPolicy,
-        autoApprove: options.autoApprove, sessionAllowedTools,
+        autoApprove: options.autoApprove, sessionAllowedTools, getSessionAllowedTools: options.getSessionAllowedTools,
         lastCallName, lastCallSig, lastCallInput, consecutiveRepeats, signal: batchAbort.signal,
       };
       planConcurrentReadonlyPrefetch({

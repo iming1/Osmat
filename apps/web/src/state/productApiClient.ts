@@ -7,7 +7,7 @@ import {
   type CompiledSystemPrompt, type DeclarativeMemoryState, type EmbeddedAgentDescriptor, type ExecutionPlane,
   type FileCheckpointRecord, type HarnessMode, type MemoryMutationResult, type MemoryTargetFile,
   type ModelDescriptor, type ModelStrengthProfile, type NativeShizukuLiveStatus, type NativeTermuxLiveStatus,
-  type PersistentChatSession, type ProductHostCapabilities, type SessionTreeEntry, type SkillDocument,
+  type PermissionPolicy, type PersistentChatSession, type ProductHostCapabilities, type SessionTreeEntry, type SkillDocument,
   type TerminalExecResult, type TodoChecklistItem, type WorkspaceDirectoryEntry,
 } from '@osmat/protocol';
 import type {
@@ -710,7 +710,7 @@ export {
 
 export async function compileProductPrompt(params: {
   sessionId?: string; activeLeafId?: string | null; modelId: string; strengthProfile?: ModelStrengthProfile; workspacePath?: string;
-  harnessMode: HarnessMode; executionPlane: ExecutionPlane; startInstruction: string;
+  harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy | null; executionPlane: ExecutionPlane; startInstruction: string;
   memory: DeclarativeMemoryState; skills: SkillDocument[]; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt | null> {
@@ -720,7 +720,7 @@ export async function compileProductPrompt(params: {
       sessionId: params.sessionId, ...(params.activeLeafId !== undefined ? { activeLeafId: params.activeLeafId } : {}),
       modelId: params.modelId, strengthProfile: params.strengthProfile,
       workspacePath: params.workspacePath, tiered: true,
-      harnessMode: params.harnessMode, executionPlane: params.executionPlane,
+      harnessMode: params.harnessMode, ...(params.permissionPolicy ? { permissionPolicy: params.permissionPolicy } : {}), executionPlane: params.executionPlane,
       startInstruction: params.startInstruction, invalidate: params.invalidate,
     }));
     if (res.ok && res.data?.prompt) return res.data.prompt as CompiledSystemPrompt;

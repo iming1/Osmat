@@ -107,6 +107,10 @@ export async function handleProductRuntimeRoute(
         : (existingSession?.strengthProfile ?? 'auto');
     const rawMode: HarnessMode = typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : (existingSession?.harnessMode ?? settings.defaultHarnessMode);
     const harnessMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
+    const { permissionPolicy: effectivePermissionPolicy } = resolveRuntimePermissionConfig({
+      requestedPolicy: parseRequestedPermissionPolicy(body.permissionPolicy),
+      requestedMode: harnessMode,
+    });
     const executionPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (existingSession?.executionPlane ?? settings.defaultExecutionPlane);
     // A standalone preview may ignore an unknown path. Session previews must match execution.
     const resolvedWsRoot = !sessionId && typeof body.workspacePath === 'string'
@@ -143,7 +147,7 @@ export async function handleProductRuntimeRoute(
     const extraTools = composeExtraToolRuntimes([magpieRuntime, ...sessionToolRuntimes(options, previewRoot, sessionId ?? '')]).extraTools ?? [];
     const { activeTools, deferredToolPool, toolSchemaMap } = initializeLoopToolSurface({
       decision, surface: decision.executionPlane === 'phone-direct-api' ? 'android' : 'desktop', adbConnected,
-      subagentDepth: 0, readonlySubagent: false,
+      subagentDepth: 0, readonlySubagent: false, permissionPolicy: effectivePermissionPolicy,
       options: { tieredTools: useTieredTools, extraTools, allowedToolNames: leadRunLimits(options.teams, sessionId ?? '')?.toolNames, priorEntries: existingSession?.entries, activeLeafId: effectiveActiveLeafId },
     });
     const deferredTools = deferredToolPool.filter((tool) => !toolSchemaMap.has(tool.name));
@@ -153,7 +157,7 @@ export async function handleProductRuntimeRoute(
     const resolvedRules = resolveEnabledProjectRules(productStore.osmatHome?.rootDir, previewRoot);
 
     const compileParams = {
-      model, decision, diy, strengthProfile, capabilities, agentsMdContent: resolvedRules.content,
+      model, decision, diy, strengthProfile, permissionPolicy: effectivePermissionPolicy, capabilities, agentsMdContent: resolvedRules.content,
       skills: scopedSkills.skills,
       memory: own.memoryStore.getState(),
       startInstruction: own.startInstruction, activeToolNames: activeTools.map(tool => tool.name), toolSchemas: activeTools, registeredTools, conversationDate: conversationDate(existingSession?.createdAt),
@@ -604,6 +608,7 @@ export async function handleProductRuntimeRoute(
         tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,
         sessionAllowedTools: session.allowedTools,
+        getSessionAllowedTools: () => (isRunStillAuthoritative() ? productStore.getSession(session!.sessionId)?.allowedTools ?? [] : []),
         onAllowToolInSession: (toolName) => {
           if (isRunStillAuthoritative()) productStore.allowToolInSession(session!.sessionId, toolName, runEpoch);
         },

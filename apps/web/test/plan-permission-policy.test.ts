@@ -66,6 +66,8 @@ import {
   AgentHubComposerPopover,
   ComposerRemoteLaunchPermissionControl,
 } from '../src/components/ComposerRemoteControls';
+import { PromptSkillsMemoryPage } from '../src/components/PromptSkillsMemoryPage';
+import { compileStandalonePrompt } from '../src/state/productSseClient';
 import type { OsmatProductStore } from '../src/types/product';
 
 /**
@@ -271,5 +273,69 @@ describe('@osmat/web — plan permission policy across local & remote composers'
     (strictBtn.props.onClick as () => void)();
     expect(permissionPolicy).toBeNull();
     expect(harnessMode).toBe('omo-guarded');
+  });
+
+  it('compiles standalone prompts in Plan Mode without mutating tools and with <plan_mode_readonly>', async () => {
+    const emptyMemory = {
+      memoryEntries: [], userEntries: [], memoryChars: 0, memoryLimit: 2200, userChars: 0, userLimit: 1375, updatedAt: '',
+    };
+    const planPrompt = await compileStandalonePrompt({
+      modelId: 'claude-opus-4.6',
+      harnessMode: 'pi-sovereign',
+      permissionPolicy: 'plan',
+      executionPlane: 'desktop-host',
+      startInstruction: '',
+      memory: emptyMemory,
+      skills: [],
+      hostCapabilities: { platform: 'browser', workspaceRoot: '/ws' },
+      models: [],
+    });
+    expect(planPrompt.activeToolNames).toContain('read_file');
+    expect(planPrompt.activeToolNames).toContain('todo_write');
+    expect(planPrompt.activeToolNames).not.toContain('write_file');
+    expect(planPrompt.activeToolNames).not.toContain('edit_file');
+    expect(planPrompt.activeToolNames).not.toContain('exec_shell');
+    expect(planPrompt.combinedText).toContain('<plan_mode_readonly>');
+  });
+
+  it('renders PromptSkillsMemoryPage Tools tab in Plan Mode with read-only pill and no mutating tools', () => {
+    const store = {
+      connectionMode: 'standalone',
+      gatewayBaseUrl: '',
+      hostCapabilities: { platform: 'browser', workspaceRoot: '/ws', adbDevicesCount: 0 },
+      selectedModelId: 'claude-opus-4.6',
+      selectedWorkspacePath: '/ws',
+      models: [],
+      skills: [],
+      commands: [],
+      settings: { promptSnippets: [] },
+      rulesSummary: { enabledCount: 0 },
+      permissionPolicy: 'plan',
+      compiledPrompt: {
+        layers: [],
+        combinedText: '<plan_mode_readonly>',
+        systemBlocks: [],
+        totalTokens: 100,
+        toolSchemaTokens: 50,
+        stablePrefixHash: 'plan-prefix',
+        cachePrefixPreserved: true,
+        compiledAt: '2026-12-28T00:00:00Z',
+        activeSkillIds: [],
+        activeToolNames: ['read_file', 'todo_write'],
+      },
+      activeSession: null,
+      refreshCompiledPrompt: vi.fn(async () => {}),
+      refreshBootstrap: vi.fn(async () => {}),
+      pushToast: vi.fn(),
+    } as unknown as OsmatProductStore;
+
+    const html = renderToStaticMarkup(
+      createElement(PromptSkillsMemoryPage, { store, initialTab: 'tools' }),
+    );
+    expect(html).toContain('data-plan-mode-readonly="true"');
+    expect(html).toContain('read_file');
+    expect(html).not.toContain('>write_file<');
+    expect(html).not.toContain('>edit_file<');
+    expect(html).not.toContain('>exec_shell<');
   });
 });

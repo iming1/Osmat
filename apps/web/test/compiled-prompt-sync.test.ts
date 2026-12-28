@@ -59,7 +59,7 @@ vi.mock('../src/state/productApiClient', () => ({
   compileProductPrompt: (...args: unknown[]) => compileProductPromptMock(...args),
 }));
 
-import { createRunStreamEventProcessor } from '../src/state/productRunStreamProcessor';
+import { buildCompiledPromptScopeKey, createRunStreamEventProcessor } from '../src/state/productRunStreamProcessor';
 import { useCompiledPromptSync, type UseCompiledPromptSyncParams } from '../src/state/useCompiledPromptSync';
 import type { ActiveStreamingRun } from '../src/types/product';
 
@@ -395,5 +395,30 @@ describe('useCompiledPromptSync', () => {
     expect(compileProductPromptMock).toHaveBeenCalledTimes(3);
     expect(compileProductPromptMock.mock.calls[2]?.[0]).toMatchObject({ invalidate: true });
     expect(renderHook(idleAfterModel).compiledPrompt?.stablePrefixHash).toBe('forced-refresh');
+  });
+
+  it('forwards permissionPolicy, re-syncs when toggling Plan Mode, and tags distinct scope keys', async () => {
+    compileProductPromptMock
+      .mockResolvedValueOnce(makePrompt('default-hash', 2000, 500, ['read_file', 'write_file']))
+      .mockResolvedValueOnce(makePrompt('plan-hash', 1800, 300, ['read_file', 'todo_write']));
+
+    const base = makeBaseParams({ bootstrapped: true, permissionPolicy: null });
+    renderHook(base);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(1);
+    expect(compileProductPromptMock.mock.calls[0]?.[0]).toMatchObject({ permissionPolicy: null });
+
+    const inPlan = { ...base, permissionPolicy: 'plan' as const };
+    renderHook(inPlan);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(compileProductPromptMock).toHaveBeenCalledTimes(2);
+    expect(compileProductPromptMock.mock.calls[1]?.[0]).toMatchObject({ permissionPolicy: 'plan' });
+    expect(renderHook(inPlan).compiledPrompt?.activeToolNames).toEqual(['read_file', 'todo_write']);
+
+    const defaultScope = buildCompiledPromptScopeKey({ sessionId: 'sess-a', harnessMode: 'pi-sovereign', permissionPolicy: null });
+    const fullScope = buildCompiledPromptScopeKey({ sessionId: 'sess-a', harnessMode: 'pi-sovereign', permissionPolicy: 'full' });
+    const planScope = buildCompiledPromptScopeKey({ sessionId: 'sess-a', harnessMode: 'pi-sovereign', permissionPolicy: 'plan' });
+    expect(defaultScope).toBe(fullScope);
+    expect(planScope).not.toBe(defaultScope);
   });
 });

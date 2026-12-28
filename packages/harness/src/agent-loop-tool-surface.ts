@@ -11,6 +11,7 @@ import {
   evaluateToolApprovalRequirement,
   isReadonlyToolCall,
   isStrictReadonlyToolName,
+  resolveEffectiveSessionAllowedTools,
 } from './agent-loop-approval.js';
 import {
   ABORTED_LOOP_MESSAGE,
@@ -309,11 +310,15 @@ export async function enforcePreToolApprovalGate(params: {
   emitToolEnd: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', isError: boolean, content: string) => void;
 }): Promise<PreToolApprovalOutcome> {
   if (params.permissionPolicy === 'plan' || !params.options.awaitToolApproval) return 'proceed';
+  const effectiveSessionAllowedTools = resolveEffectiveSessionAllowedTools(
+    params.sessionAllowedTools,
+    params.options.getSessionAllowedTools,
+  );
   const approvalReq = evaluateToolApprovalRequirement({
     call: params.call,
     policy: params.permissionPolicy,
     autoApprove: params.options.autoApprove,
-    sessionAllowedTools: params.sessionAllowedTools,
+    sessionAllowedTools: effectiveSessionAllowedTools,
     extraToolAliases: params.extraToolAliases,
   });
   if (!approvalReq) return 'proceed';
