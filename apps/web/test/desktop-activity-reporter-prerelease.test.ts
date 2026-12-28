@@ -20,6 +20,7 @@ vi.mock('react', async (importOriginal) => {
 });
 
 import type { OsmatProductStore } from '../src/types/product';
+import { resetActiveConnectionInfo, setActiveConnectionInfo } from '../src/state/productBootstrapConn';
 import { resetAndroidLoopbackTokenCacheForTest } from '../src/state/productSseClient';
 import { useDesktopActivityReporter } from '../src/state/useDesktopActivityReporter';
 import { runPreReleaseFlush } from '../src/utils/experienceContinuity';
@@ -30,6 +31,7 @@ const origFetch = globalThis.fetch;
 
 afterEach(() => {
   activeEffectHarness = null;
+  resetActiveConnectionInfo();
   resetAndroidLoopbackTokenCacheForTest();
   (globalThis as { window?: unknown }).window = origWindow;
   (globalThis as { document?: unknown }).document = origDocument;
@@ -194,5 +196,125 @@ describe('useDesktopActivityReporter pre-release flush', () => {
     expect(thirdFlushResolved).toBe(true);
     unmountThird();
     expect(requests).toHaveLength(7);
+  });
+
+  it('increments monotonic seq, aborts in-flight active requests on blur/pagehide, and flushes/re-reports on hubOrigin switch', async () => {
+    const winListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    let hidden = false;
+    let focused = true;
+
+    const dispatchWin = (type: string) => {
+      for (const fn of Array.from(winListeners.get(type) ?? [])) fn();
+    };
+
+    (globalThis as { window?: unknown }).window = {
+      location: { hostname: '127.0.0.1', protocol: 'http:', port: '4390', origin: 'http://127.0.0.1:4390', pathname: '/', search: '' },
+      addEventListener: (type: string, fn: () => void) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    };
+    (globalThis as { document?: unknown }).document = {
+      get hidden() {
+        return hidden;
+      },
+      hasFocus: () => focused,
+      addEventListener: (type: string, fn: () => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+
+    const requests: Array<{ url: string; init?: RequestInit; body: Record<string, unknown> }> = [];
+    const pendingActiveResolvers: Array<() => void> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      requests.push({ url: String(input), init, body });
+      if (body.active === true) {
+        await new Promise<void>((resolve, reject) => {
+          if (init?.signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          pendingActiveResolvers.push(resolve);
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, accepted: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-a.local:4390', androidOrigin: null });
+
+    const harness: ActivityEffectHarness = { cleanups: [] };
+    activeEffectHarness = harness;
+    useDesktopActivityReporter('server-hub');
+    activeEffectHarness = null;
+
+    // 1. Initial active: true has seq 1 and an AbortSignal targeting hub-a
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe('http://hub-a.local:4390/v1/desktop/presence');
+    expect(requests[0]!.body).toMatchObject({ active: true, seq: 1 });
+    expect(requests[0]!.init?.signal).toBeDefined();
+    expect(requests[0]!.init?.signal?.aborted).toBe(false);
+
+    // 2. blur aborts in-flight active: true immediately and sends inactive with seq 2
+    focused = false;
+    dispatchWin('blur');
+    expect(requests[0]!.init?.signal?.aborted).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.url).toBe('http://hub-a.local:4390/v1/desktop/presence');
+    expect(requests[1]!.body).toMatchObject({ active: false, seq: 2 });
+    await Promise.resolve();
+
+    // 3. focus sends active: true (seq 3); pagehide aborts it immediately and sends keepalive inactive (seq 4)
+    focused = true;
+    dispatchWin('focus');
+    expect(requests).toHaveLength(3);
+    expect(requests[2]!.body).toMatchObject({ active: true, seq: 3 });
+    expect(requests[2]!.init?.signal?.aborted).toBe(false);
+
+    dispatchWin('pagehide');
+    expect(requests[2]!.init?.signal?.aborted).toBe(true);
+    expect(requests).toHaveLength(4);
+    expect(requests[3]!.body).toMatchObject({ active: false, seq: 4 });
+    expect(requests[3]!.init?.keepalive).toBe(true);
+    await Promise.resolve();
+
+    // 4. Re-focus (seq 5) on hub-a, then switch hubOrigin to hub-b -> aborts hub-a active, flushes active: false (seq 6, keepalive) to hub-a, reports active: true (seq 7) to hub-b
+    dispatchWin('focus');
+    expect(requests).toHaveLength(5);
+    expect(requests[4]!.url).toBe('http://hub-a.local:4390/v1/desktop/presence');
+    expect(requests[4]!.body).toMatchObject({ active: true, seq: 5 });
+
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-b.local:4390', androidOrigin: null });
+    expect(requests[4]!.init?.signal?.aborted).toBe(true);
+    expect(requests).toHaveLength(7);
+    expect(requests[5]!.url).toBe('http://hub-a.local:4390/v1/desktop/presence');
+    expect(requests[5]!.body).toMatchObject({ active: false, seq: 6 });
+    expect(requests[5]!.init?.keepalive).toBe(true);
+    expect(requests[6]!.url).toBe('http://hub-b.local:4390/v1/desktop/presence');
+    expect(requests[6]!.body).toMatchObject({ active: true, seq: 7 });
+
+    // 5. Switch hubOrigin while unfocused -> flushes active: false (seq 8) to hub-b and does not report active to hub-c
+    focused = false;
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-c.local:4390', androidOrigin: null });
+    expect(requests[6]!.init?.signal?.aborted).toBe(true);
+    expect(requests).toHaveLength(8);
+    expect(requests[7]!.url).toBe('http://hub-b.local:4390/v1/desktop/presence');
+    expect(requests[7]!.body).toMatchObject({ active: false, seq: 8 });
+    expect(requests[7]!.init?.keepalive).toBe(true);
+
+    // Cleanup unsubscribes connection listener
+    for (const cleanup of harness.cleanups.splice(0)) cleanup();
+    focused = true;
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-d.local:4390', androidOrigin: null });
+    expect(requests).toHaveLength(8);
   });
 });
