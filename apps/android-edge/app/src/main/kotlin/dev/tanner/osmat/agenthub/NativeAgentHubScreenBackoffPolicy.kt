@@ -18,6 +18,7 @@ class NativeAgentHubScreenBackoffPolicy(
     val screenOffHeartbeatIntervalMs: Long = SCREEN_OFF_HEARTBEAT_INTERVAL_MS,
     val interactiveUnconfiguredIdleMs: Long = UNCONFIGURED_IDLE_MS,
     val screenOffUnconfiguredIdleMs: Long = SCREEN_OFF_UNCONFIGURED_IDLE_MS,
+    val maxRetryAfterMs: Long = NativeAgentHubStreamPolicy.MAX_RETRY_AFTER_MS,
 ) {
     fun maxBackoffMs(screenInteractive: Boolean): Long =
         if (screenInteractive) interactiveMaxBackoffMs else screenOffMaxBackoffMs
@@ -34,9 +35,9 @@ class NativeAgentHubScreenBackoffPolicy(
         return (base * 2L).coerceAtMost(cap)
     }
 
-    fun clampRetryAfterMs(retryAfterMs: Long, screenInteractive: Boolean): Long {
+    fun clampRetryAfterMs(retryAfterMs: Long, @Suppress("UNUSED_PARAMETER") screenInteractive: Boolean = true): Long {
         val minMs = NativeAgentHubStreamPolicy.MIN_RETRY_AFTER_MS
-        val maxMs = maxBackoffMs(screenInteractive).coerceAtLeast(minMs)
+        val maxMs = maxRetryAfterMs.coerceAtLeast(minMs)
         return retryAfterMs.coerceIn(minMs, maxMs)
     }
 
