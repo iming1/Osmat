@@ -127,6 +127,17 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
   const imeGuard = useImeCompositionGuard({ scopeKey: open ? 'open' : 'closed' });
   const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
   const isRendered = models.length >= MIN_COMPARE_TARGETS;
+  const availableTags = useMemo(() => getAvailableCapabilityTags(models), [models]);
+  const effectiveTags = useMemo(
+    () => activeTags.filter((tag) => availableTags.includes(tag)),
+    [activeTags, availableTags],
+  );
+  const trimmedQuery = query.trim();
+  const { pinned, remaining, ordered } = useMemo(
+    () => filterAndPartitionModels(models, { query: trimmedQuery, activeTags: effectiveTags, pinnedModelIds }),
+    [models, trimmedQuery, effectiveTags, pinnedModelIds],
+  );
+  const pinnedSet = useMemo(() => new Set(pinned.map((m) => m.id)), [pinned]);
 
   useEffect(() => {
     if (!open) {
@@ -196,17 +207,6 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
 
   const count = selectedModelIds.length;
   const active = count >= MIN_COMPARE_TARGETS;
-  const availableTags = useMemo(() => getAvailableCapabilityTags(models), [models]);
-  const effectiveTags = useMemo(
-    () => activeTags.filter((tag) => availableTags.includes(tag)),
-    [activeTags, availableTags],
-  );
-  const trimmedQuery = query.trim();
-  const { pinned, remaining, ordered } = useMemo(
-    () => filterAndPartitionModels(models, { query: trimmedQuery, activeTags: effectiveTags, pinnedModelIds }),
-    [models, trimmedQuery, effectiveTags, pinnedModelIds],
-  );
-  const pinnedSet = useMemo(() => new Set(pinned.map((m) => m.id)), [pinned]);
   const toggleTag = (tag: ModelCapabilityTag) =>
     setActiveTags((prev) => (prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]));
 

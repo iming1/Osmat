@@ -12,11 +12,14 @@ import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelDescriptor } from '@osmat/protocol';
 
-type HookState = { value: unknown };
-type EffectRec = { deps?: unknown[]; create: () => void | (() => void); cleanup?: () => void };
+type HookKind = 'state' | 'ref' | 'memo' | 'effect' | 'layoutEffect';
+type HookState = { kind: 'state'; value: unknown };
+type EffectRec = { kind: 'effect' | 'layoutEffect'; deps?: unknown[]; create: () => void | (() => void); cleanup?: () => void };
+type HookSlot = HookState | EffectRec | { kind: 'ref'; current: unknown } | { kind: 'memo'; deps?: unknown[]; value: unknown };
 type HookHarness = {
-  hooks: Array<HookState | EffectRec | { current: unknown } | { deps?: unknown[]; value: unknown }>;
+  hooks: HookSlot[];
   cursor: number;
+  expectedHookCount: number | null;
   pendingEffects: Array<() => void>;
 };
 
@@ -24,7 +27,13 @@ let activeHarness: HookHarness | null = null;
 const mockLocale = { current: 'en' as 'en' | 'zh' };
 
 function createHookHarness(): HookHarness {
-  return { hooks: [], cursor: 0, pendingEffects: [] };
+  return { hooks: [], cursor: 0, expectedHookCount: null, pendingEffects: [] };
+}
+
+function assertHookKind(slot: HookSlot | undefined, expected: HookKind, idx: number): void {
+  if (slot && slot.kind !== expected) {
+    throw new Error(`Hook order changed at index ${idx}: expected ${slot.kind}, got ${expected}`);
+  }
 }
 
 function renderWithHarness<T>(h: HookHarness, fn: () => T): T {
@@ -33,6 +42,15 @@ function renderWithHarness<T>(h: HookHarness, fn: () => T): T {
   activeHarness = h;
   try {
     const out = fn();
+    if (h.expectedHookCount === null) {
+      h.expectedHookCount = h.cursor;
+    } else if (h.cursor !== h.expectedHookCount) {
+      throw new Error(
+        h.cursor > h.expectedHookCount
+          ? `Rendered more hooks than during the previous render (${h.cursor} > ${h.expectedHookCount})`
+          : `Rendered fewer hooks than expected (${h.cursor} < ${h.expectedHookCount})`,
+      );
+    }
     const effects = h.pendingEffects.splice(0);
     for (const run of effects) run();
     return out;
@@ -63,8 +81,9 @@ vi.mock('react', async () => {
     useState: (initial: unknown) => {
       const h = activeHarness!;
       const idx = h.cursor++;
+      assertHookKind(h.hooks[idx], 'state', idx);
       if (!h.hooks[idx]) {
-        h.hooks[idx] = { value: typeof initial === 'function' ? (initial as () => unknown)() : initial };
+        h.hooks[idx] = { kind: 'state', value: typeof initial === 'function' ? (initial as () => unknown)() : initial };
       }
       const slot = h.hooks[idx] as HookState;
       const setState = (next: unknown) => {
@@ -75,17 +94,19 @@ vi.mock('react', async () => {
     useRef: (initial: unknown) => {
       const h = activeHarness!;
       const idx = h.cursor++;
-      if (!h.hooks[idx]) h.hooks[idx] = { current: initial };
+      assertHookKind(h.hooks[idx], 'ref', idx);
+      if (!h.hooks[idx]) h.hooks[idx] = { kind: 'ref', current: initial };
       return h.hooks[idx];
     },
     useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
     useMemo: <T,>(factory: () => T, deps?: unknown[]): T => {
       const h = activeHarness!;
       const idx = h.cursor++;
-      const prev = h.hooks[idx] as { deps?: unknown[]; value: T } | undefined;
+      assertHookKind(h.hooks[idx], 'memo', idx);
+      const prev = h.hooks[idx] as { kind: 'memo'; deps?: unknown[]; value: T } | undefined;
       if (!prev || depsChanged(prev.deps, deps)) {
         const value = factory();
-        h.hooks[idx] = { deps, value };
+        h.hooks[idx] = { kind: 'memo', deps, value };
         return value;
       }
       return prev.value;
@@ -93,9 +114,10 @@ vi.mock('react', async () => {
     useEffect: (create: () => void | (() => void), deps?: unknown[]) => {
       const h = activeHarness!;
       const idx = h.cursor++;
+      assertHookKind(h.hooks[idx], 'effect', idx);
       const prev = h.hooks[idx] as EffectRec | undefined;
       if (!prev || depsChanged(prev.deps, deps)) {
-        const rec: EffectRec = { deps, create, cleanup: prev?.cleanup };
+        const rec: EffectRec = { kind: 'effect', deps, create, cleanup: prev?.cleanup };
         h.hooks[idx] = rec;
         h.pendingEffects.push(() => {
           rec.cleanup?.();
@@ -107,9 +129,10 @@ vi.mock('react', async () => {
     useLayoutEffect: (create: () => void | (() => void), deps?: unknown[]) => {
       const h = activeHarness!;
       const idx = h.cursor++;
+      assertHookKind(h.hooks[idx], 'layoutEffect', idx);
       const prev = h.hooks[idx] as EffectRec | undefined;
       if (!prev || depsChanged(prev.deps, deps)) {
-        const rec: EffectRec = { deps, create, cleanup: prev?.cleanup };
+        const rec: EffectRec = { kind: 'layoutEffect', deps, create, cleanup: prev?.cleanup };
         h.hooks[idx] = rec;
         h.pendingEffects.push(() => {
           rec.cleanup?.();
@@ -501,6 +524,63 @@ describe('MultiModelTargetPicker pinned ordering, capability chips, and roving t
     expect(stopPropagation).toHaveBeenCalledTimes(1);
     expect(onTogglePinModel).toHaveBeenCalledWith('deepseek/deepseek-r1');
     expect(onChangeSelected).not.toHaveBeenCalled();
+  });
+
+  it('keeps hook count and order stable when the same mounted instance transitions across 0 -> 2 -> 1 models', () => {
+    vi.stubGlobal('window', {
+      innerWidth: 1280,
+      innerHeight: 800,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      visualViewport: { width: 1280, height: 800, offsetTop: 0, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+    vi.stubGlobal('document', {
+      body: {},
+      documentElement: { style: {} },
+      activeElement: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const h = createHookHarness();
+    harnesses.push(h);
+    const cardRef = {
+      current: { getBoundingClientRect: () => ({ left: 20, top: 600, width: 500, right: 520, bottom: 680 }) },
+    } as unknown as React.RefObject<HTMLFormElement | null>;
+
+    const renderWithModels = (models: ModelDescriptor[], open = false) =>
+      renderWithHarness(h, () =>
+        MultiModelTargetPicker({
+          models,
+          selectedModelIds: [],
+          onChangeSelected: vi.fn(),
+          pinnedModelIds: ['anthropic/claude-sonnet-4'],
+          onTogglePinModel: vi.fn(),
+          open,
+          onToggle: vi.fn(),
+          onClose: vi.fn(),
+          isEn: true,
+          isMobile: false,
+          composerCardRef: cardRef,
+        }),
+      );
+
+    // 0 models: early-returns null
+    expect(renderWithModels([], false)).toBeNull();
+    const initialHookCount = h.expectedHookCount;
+    expect(initialHookCount).toBeGreaterThan(0);
+
+    // 0 -> 2 models on the same mounted instance: renders trigger & popover without hook mismatch
+    expect(renderWithModels(CATALOG.slice(0, 2), true)).not.toBeNull();
+    const openTree = renderWithModels(CATALOG.slice(0, 2), true);
+    const options = collectElements(openTree, (el) => el.type === 'button' && el.props.role === 'option');
+    expect(options).toHaveLength(2);
+    expect(extractText(options[0]!)).toContain('Claude Sonnet 4');
+    expect(h.cursor).toBe(initialHookCount);
+
+    // 2 -> 1 model on the same mounted instance: returns null without hook mismatch
+    expect(renderWithModels(CATALOG.slice(0, 1), false)).toBeNull();
+    expect(h.cursor).toBe(initialHookCount);
   });
 });
 
