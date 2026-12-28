@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复本地 MCP 工作区首次保存自动信任授权并立即拉起 stdio 进程、以及多编辑器同名候选默认全选导致导入返回 400 `duplicate_selection` 的问题：`saveLocalMcpConfigAndReload` 不再在保存 `.Osmat/mcp.json` 时自动调用 `approveProjectMcpConfig`，统一由 `POST /v1/mcp/local/trust` 完成显式 SHA-256 信任授权；同步对齐 `LocalMcpAddDialog` 与 `LocalMcpCatalogDialog` 的工作区 stdio 中英文信任提示，并在 `LocalMcpImportDialog` 中按服务名默认仅勾选首个非冲突候选、勾选同名来源时自动互斥取消同级选项并展示 `Same name` / `同名来源` 徽标（服务端 `duplicate_selection` 校验保持不变）。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
