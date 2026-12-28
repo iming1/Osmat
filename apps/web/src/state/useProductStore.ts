@@ -587,6 +587,12 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     deletedSessionIdsRef, sendPromptRef, commandsRef, suggestedReplies: options?.suggestedReplies,
   });
 
+  const { resetCompareRun, ...compareActions } = useCompareRunActions({
+    connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
+    activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
+  });
+
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
     clearPromptSuggestion();
@@ -594,7 +600,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setDocumentsByScope({});
     resetPagination();
     resetStateForGatewaySwitch({
-      runEpochRef, runAbortRef, manualAbortedRef, setLastRunAborted, streamingRunRef, setStreamingRun,
+      runEpochRef, runAbortRef, resetCompareRun, manualAbortedRef, setLastRunAborted, streamingRunRef, setStreamingRun,
       liveEntriesRef, activeRunSettledRef, queuedBySessionRef, setQueuedBySession, clearAllApprovals,
       submittingApprovalIdsRef, approvalSnapshotRef, selectSessionAbortRef, selectSessionSeqRef, promptCompileSeqRef,
       setActiveSessionId, sessionsRef, setSessions, setSessionsUnavailable, settingsRef, setSettings, setWorkspaces,
@@ -604,7 +610,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
       setExecutionPlaneState, setOsmatHome, setCompiledPrompt, setServerVersion, setHostCapabilities, setMagpieConnected,
       setAgents, setAndroidStatus, hydratedSessionLruRef, deletedSessionIdsRef, setGatewayBaseUrl,
     }, url, { persistStorage });
-  }, [clearAllApprovals, clearPromptSuggestion, resetPagination, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
+  }, [clearAllApprovals, clearPromptSuggestion, resetCompareRun, resetPagination, setActiveSessionId, setAgents, setAndroidStatus, setMemory, setSkills, setWorkspaces]);
   const saveGatewayBaseUrl = useCallback(async (url: string) => {
     applyGatewaySwitch(url, true);
     await refreshBootstrap();
@@ -682,11 +688,6 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({
     gatewayScopeSeqRef, streamingRunRef, activeSessionIdRef, setSessions, setCheckpoints,
     setCompiledPrompt, refreshCompiledPromptRef, pushToast,
-  });
-  const compareActions = useCompareRunActions({
-    connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
-    quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
-    activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
   });
 
   const rollbackCheckpoint = useCallback(async (checkpointId: string) => {

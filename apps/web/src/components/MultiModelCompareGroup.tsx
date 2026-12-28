@@ -327,7 +327,7 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
               </button>
             ) : null}
 
-            {!isStreaming && onRetryTarget && userEntryId ? (
+            {!isStreaming && onRetryTarget && userEntryId && (mode === 'historical' || Boolean(compareGroupId)) ? (
               <button
                 type="button"
                 className="btn btn-compact btn-subtle"

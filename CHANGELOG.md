@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 加固多模型并行对比生命周期与网关切换隔离：用 `AbortController` 集合追踪全部活跃对比流并暴露 `resetCompareRun` 接入网关切换重置，切换网关时立即中止在途请求与 SSE 流、清空活跃对比态与所选模型并按 `runEpochRef` 围栏跳过跨租户会话刷新和草稿清理；拦截活跃对比期间的新建或跨分组重试，同组单卡重试支持独立流生命周期与全组中止，实时卡片重试按钮要求具备 `compareGroupId`，并将 `/v1/runs/compare` 请求的 `agentId` 对齐 `targetSession?.agentId || selectedAgentId || 'osmat'`。
 - 提示词库的方向键和回车使用同一个活动项，焦点保留在搜索框；选项不再逐个进入 Tab 顺序，长列表滚动到当前选择。
 - 修复双栏差异表（`SplitDiffTable`）无障碍语义与闲置行内评论按钮对比度：移除 `<table>` 上的 `role="presentation"` 与空占位单元格的 `aria-hidden="true"`，补齐 `.visually-hidden` 的本地化 `<caption>` 与四列 `<th scope="col">` 表头，在 `SplitDiffTable` 与 `UnifiedDiffViewer` 共享区分旧版/新版侧的 `formatDiffCommentButtonLabel`，并移除 `.ah-diff-comment-trigger` 的闲置 `opacity: 0.45`（单栏可评论行同步解除 `.ah-diff-gutter` 降透明度）；同时在 `cds-tokens.css` 新增 `--osmat-target-min: 24px` / `--osmat-target-coarse: 44px` 令牌，为 Insights 趋势柱与热力图格子、差异视图模式切换/评论触发/关闭按钮、模型对比移除与清除按钮以及 `HelpTip` 触发器统一落实 WCAG 2.2 SC 2.5.8 最小 24x24 CSS px 点击热区（粗指针保留 44x44 `::after` 扩展）。
 - 修复共享提示词库浮层（`ComposerPromptPicker`，同时服务 Osmat 原生与 AgentHub 远端输入框）的 WCAG 2.2 SC 4.1.2 辅助功能缺失：复用 `useComboboxAria` 为搜索框暴露完整 combobox ARIA 属性并在空结果时清空 `aria-controls` / `aria-activedescendant`，为 `listbox` 与每个 `option` 绑定确定性 `id` 并同步裁剪后的 `safeActiveIndex`，同时为 Agent 范围切换按钮补充 `aria-pressed` 并新增行为单元测试。
