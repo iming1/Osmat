@@ -8,6 +8,7 @@
 import type { ArbiterConflictCode, CollabDispatchMode, WriteScopeSpec } from '@osmat/protocol';
 import { evaluateGitCommandPolicy, parseGitInvocation } from './collab-git-parser.js';
 import { inspectFindExecGitPolicy, inspectFindExecShellMutation } from './collab-shell-find.js';
+import { inspectSedMutation } from './collab-shell-sed.js';
 import {
   collectShellStdinScripts,
   inspectScriptInterpreterStdin,
@@ -210,36 +211,7 @@ function inspectCommandMutation(
     return NO_MUTATION;
   }
 
-  if (cmd === 'sed') {
-    let inPlace = false;
-    let hasScriptFlag = false;
-    const pos: ShellToken[] = [];
-    let endOpts = false;
-    for (let i = 0; i < args.length; i += 1) {
-      const tok = args[i]!;
-      const v = tok.value;
-      if (!endOpts && v === '--') {
-        endOpts = true;
-        continue;
-      }
-      if (!endOpts && v.startsWith('-') && v.length > 1) {
-        if (v === '-i' || v === '--in-place' || v.startsWith('--in-place=') || /^-[a-zA-Z]*i/.test(v)) {
-          inPlace = true;
-          if (v === '-i' && i + 1 < args.length && args[i + 1]!.value === '' && args[i + 1]!.quoted) i += 1;
-        } else if ((v === '-e' || v === '-f' || v === '--expression' || v === '--file') && i + 1 < args.length) {
-          hasScriptFlag = true;
-          i += 1;
-        } else if (v.startsWith('--expression=') || v.startsWith('--file=')) {
-          hasScriptFlag = true;
-        }
-        continue;
-      }
-      pos.push(tok);
-    }
-    if (!inPlace) return NO_MUTATION;
-    const targets = hasScriptFlag ? pos : pos.slice(1);
-    return makeMutation('sed_in_place', targets, targets.length === 0 || viaXargs ? 'sed -i has dynamic or missing target files.' : undefined);
-  }
+  if (cmd === 'sed') return inspectSedMutation(args, viaXargs);
 
   if (cmd === 'perl') {
     let inPlace = false;

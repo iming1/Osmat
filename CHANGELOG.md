@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `@osmat/harness` Shell 守卫对 `sed` 粘连/组合短参数与脚本写文件的漏判：抽离纯同构模块 `packages/harness/src/collab-shell-sed.ts`（`inspectSedMutation`），按左到右解析 `-i` 备份后缀（保持 `-i.bak`/`-ie`/`-i ''` 语义）、`-e`/`-f` 粘连与组合短参（如 `-es/a/b/`、`-nes/a/b/`、`-fscript.sed`、`-nfscript.sed`）及 `--expression`/`--file`，扫描静态内联脚本中的 `w`/`W`/`s///w` 写文件命令（跳过正则、`s///` 替换体、`y///` 转换及 `/dev/null`）并对 `-f`/`--file`、动态脚本和空写入目标执行 fail-closed 拦截，同步补充回归与目标提取单测。
 - 提示词库的方向键和回车使用同一个活动项，焦点保留在搜索框；选项不再逐个进入 Tab 顺序，长列表滚动到当前选择。
 - 修复双栏差异表（`SplitDiffTable`）无障碍语义与闲置行内评论按钮对比度：移除 `<table>` 上的 `role="presentation"` 与空占位单元格的 `aria-hidden="true"`，补齐 `.visually-hidden` 的本地化 `<caption>` 与四列 `<th scope="col">` 表头，在 `SplitDiffTable` 与 `UnifiedDiffViewer` 共享区分旧版/新版侧的 `formatDiffCommentButtonLabel`，并移除 `.ah-diff-comment-trigger` 的闲置 `opacity: 0.45`（单栏可评论行同步解除 `.ah-diff-gutter` 降透明度）；同时在 `cds-tokens.css` 新增 `--osmat-target-min: 24px` / `--osmat-target-coarse: 44px` 令牌，为 Insights 趋势柱与热力图格子、差异视图模式切换/评论触发/关闭按钮、模型对比移除与清除按钮以及 `HelpTip` 触发器统一落实 WCAG 2.2 SC 2.5.8 最小 24x24 CSS px 点击热区（粗指针保留 44x44 `::after` 扩展）。
 - 修复共享提示词库浮层（`ComposerPromptPicker`，同时服务 Osmat 原生与 AgentHub 远端输入框）的 WCAG 2.2 SC 4.1.2 辅助功能缺失：复用 `useComboboxAria` 为搜索框暴露完整 combobox ARIA 属性并在空结果时清空 `aria-controls` / `aria-activedescendant`，为 `listbox` 与每个 `option` 绑定确定性 `id` 并同步裁剪后的 `safeActiveIndex`，同时为 Agent 范围切换按钮补充 `aria-pressed` 并新增行为单元测试。
