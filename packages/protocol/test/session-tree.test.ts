@@ -7,11 +7,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  indexSiblingBranches,
   normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchParentIdForEntry,
   resolveBranchTodos,
+  sameBranchSiblingInfo,
   truncateSessionTreeEntries,
+  type BranchSiblingInfo,
   type SessionTreeEntry,
 } from '../src/index.js';
 
@@ -288,5 +291,125 @@ describe('session-tree legacy flat branch helpers', () => {
     const keepTwo = truncateSessionTreeEntries(mixed, { keepCount: 2 });
     expect(keepTwo?.entries.map((e) => e.id)).toEqual(['e0', 'e1']);
     expect(keepTwo?.activeLeafId).toBe('e1');
+  });
+
+  it('indexSiblingBranches normalizes legacy flat sessions, filters includedEntryIds, and guards cycles', () => {
+    // Pure legacy flat session has no branches
+    expect(indexSiblingBranches(legacyFlat).size).toBe(0);
+    expect(indexSiblingBranches([mk('only', null, 'user', 'Only')]).size).toBe(0);
+
+    // Root user-only siblings remain paired
+    const rootUsers: SessionTreeEntry[] = [
+      mk('ru1', null, 'user', 'Root v1'),
+      mk('ru2', null, 'user', 'Root v2'),
+    ];
+    expect(indexSiblingBranches(rootUsers).get('ru2')).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'ru1',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'ru1', leafId: 'ru1' },
+        { entryId: 'ru2', leafId: 'ru2' },
+      ],
+    });
+
+    // Legacy flat root fork resolves deepest leaf on inactive flat prefix
+    const rootFork: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Turn 1 original'),
+      mk('a1', null, 'assistant', 'Reply 1 original'),
+      mk('u1_new', null, 'user', 'Turn 1 edited'),
+      mk('a1_new', 'u1_new', 'assistant', 'Reply 1 edited'),
+    ];
+    const rootForkIndex = indexSiblingBranches(rootFork);
+    expect(rootForkIndex.get('u1_new')).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'a1',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'u1', leafId: 'a1' },
+        { entryId: 'u1_new', leafId: 'a1_new' },
+      ],
+    });
+
+    // Legacy flat mid-session fork pairs u2/u2b without falsely pairing u1 and supports includedEntryIds filtering
+    const midFork: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Turn 1'),
+      mk('a1', null, 'assistant', 'Reply 1'),
+      mk('u2', null, 'user', 'Turn 2 original'),
+      mk('a2', null, 'assistant', 'Reply 2 original'),
+      mk('u2b', 'a1', 'user', 'Turn 2 edited'),
+      mk('a2b', 'u2b', 'assistant', 'Reply 2 edited'),
+    ];
+    const filtered = indexSiblingBranches(midFork, new Set(['u1', 'a1', 'u2b', 'a2b']));
+    expect(filtered.has('u1')).toBe(false);
+    expect(filtered.has('u2')).toBe(false);
+    expect(filtered.get('u2b')).toEqual({
+      index: 1,
+      total: 2,
+      prevLeafId: 'a2',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'u2', leafId: 'a2' },
+        { entryId: 'u2b', leafId: 'a2b' },
+      ],
+    });
+    expect(indexSiblingBranches(midFork, new Set()).size).toBe(0);
+
+    // Cycle in parentId links (a1 -> c1 -> c2 -> c1) terminates cleanly without hanging
+    const directCycle: SessionTreeEntry[] = [
+      mk('u1', null, 'user', 'Root'),
+      mk('a1', 'u1', 'assistant', 'Branch A'),
+      mk('a2', 'u1', 'assistant', 'Branch B'),
+      mk('c1', 'a1', 'user', 'C1'),
+      mk('c2', 'c1', 'assistant', 'C2'),
+      mk('c1', 'c2', 'user', 'C1 loop'),
+    ];
+    const cycIndex = indexSiblingBranches(directCycle);
+    expect(cycIndex.get('a2')?.prevLeafId).toBe('c2');
+  });
+
+  it('sameBranchSiblingInfo compares fields and sibling targets structurally', () => {
+    const base: BranchSiblingInfo = {
+      index: 1,
+      total: 2,
+      prevLeafId: 'a2',
+      nextLeafId: null,
+      siblings: [
+        { entryId: 'u2', leafId: 'a2' },
+        { entryId: 'u2b', leafId: 'a2b' },
+      ],
+    };
+    const equalCopy: BranchSiblingInfo = {
+      ...base,
+      siblings: base.siblings.map((s) => ({ ...s })),
+    };
+
+    expect(sameBranchSiblingInfo(base, base)).toBe(true);
+    expect(sameBranchSiblingInfo(base, equalCopy)).toBe(true);
+    expect(sameBranchSiblingInfo(base, { ...equalCopy, index: 0 })).toBe(false);
+    expect(sameBranchSiblingInfo(base, { ...equalCopy, total: 3 })).toBe(false);
+    expect(sameBranchSiblingInfo(base, { ...equalCopy, prevLeafId: 'other' })).toBe(false);
+    expect(sameBranchSiblingInfo(base, { ...equalCopy, nextLeafId: 'a3' })).toBe(false);
+    expect(sameBranchSiblingInfo(base, { ...equalCopy, siblings: [equalCopy.siblings[0]!] })).toBe(false);
+    expect(
+      sameBranchSiblingInfo(base, {
+        ...equalCopy,
+        siblings: [
+          { entryId: 'u2', leafId: 'a2' },
+          { entryId: 'u2c', leafId: 'a2b' },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      sameBranchSiblingInfo(base, {
+        ...equalCopy,
+        siblings: [
+          { entryId: 'u2', leafId: 'a2' },
+          { entryId: 'u2b', leafId: 'a2_other' },
+        ],
+      }),
+    ).toBe(false);
   });
 });
