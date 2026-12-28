@@ -683,6 +683,11 @@ class SecureConfigStore private constructor(
         sessionDiskStore.writeSession(updated)
         val evictedIds = previous.mapNotNull { old -> old.id.takeIf { it !in nextIds } }
         val unpersistedFailures = sessionDiskStore.evictSessions(evictedIds)
+        for (evictedId in evictedIds) {
+            if (evictedId !in unpersistedFailures) {
+                sessionEpochs.bump(evictedId)
+            }
+        }
         val published = if (unpersistedFailures.isEmpty()) {
             next
         } else {
