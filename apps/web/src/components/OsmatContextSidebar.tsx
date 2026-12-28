@@ -141,10 +141,8 @@ export function OsmatContextSidebar({
   );
   const sessionCheckpoints = useMemo<readonly FileCheckpointRecord[]>(
     () => {
-      if (!needsReviewDiffs || hasActiveRemote) return EMPTY_CHECKPOINTS;
-      return store.activeSession
-        ? store.checkpoints.filter((c) => c.sessionId === store.activeSession!.sessionId)
-        : store.checkpoints;
+      if (!needsReviewDiffs || hasActiveRemote || !store.activeSession) return EMPTY_CHECKPOINTS;
+      return store.checkpoints.filter((c) => c.sessionId === store.activeSession!.sessionId);
     },
     [hasActiveRemote, needsReviewDiffs, store.activeSession, store.checkpoints],
   );
@@ -446,6 +444,7 @@ export function OsmatContextSidebar({
                     <ContextWorkspaceFilesPanel
                       key={activeRemoteSession ? `${activeRemoteSession.runnerId}:${activeRemoteSession.hubSessionId}` : rawWs}
                       store={store}
+                      active={active}
                       remote={activeRemoteSession}
                       workspaceName={currentWsName}
                       refresh={filesRefresh}
