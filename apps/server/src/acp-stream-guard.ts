@@ -5,7 +5,7 @@
  * bounded 128-char cross-chunk overlap window), and `tool_end`.
  * Author: Tanner
  */
-import type { RunStreamSseEvent } from '@osmat/protocol';
+import type { RunStreamSseEvent, SessionTreeEntry } from '@osmat/protocol';
 import {
   buildRedactedMemoryEnvelope,
   findReferencedMemoryTarget,
@@ -27,10 +27,12 @@ export interface AcpTurnProgress {
   currentTurn: number;
   pendingTurnText: string;
   pendingTurnThinking: string;
+  completedEntries: SessionTreeEntry[];
 }
 
 export interface AcpLoopStreamGuard {
   onLoopEvent(ev: RunStreamSseEvent): void;
+  onEntry(entry: SessionTreeEntry): void;
   getTurnProgress(): AcpTurnProgress;
   clear(): void;
 }
@@ -47,6 +49,7 @@ export function createAcpLoopStreamGuard(pushUpdate: AcpPushUpdateFn): AcpLoopSt
   let currentTurn = 0;
   let pendingTurnText = '';
   let pendingTurnThinking = '';
+  const completedEntries: SessionTreeEntry[] = [];
   const taintedCalls = new Set<string>();
   const taintedTargets = new Map<string, 'MEMORY.md' | 'USER.md'>();
   const tailByCallId = new Map<string, string>();
@@ -147,10 +150,23 @@ export function createAcpLoopStreamGuard(pushUpdate: AcpPushUpdateFn): AcpLoopSt
     }
   };
 
+  const onEntry = (entry: SessionTreeEntry): void => {
+    if (entry.kind === 'assistant' || entry.kind === 'tool_call' || entry.kind === 'tool_result') {
+      completedEntries.push(entry);
+    }
+  };
+
   return {
     onLoopEvent,
-    getTurnProgress: () => ({ currentTurn, pendingTurnText, pendingTurnThinking }),
+    onEntry,
+    getTurnProgress: () => ({
+      currentTurn,
+      pendingTurnText,
+      pendingTurnThinking,
+      completedEntries: [...completedEntries],
+    }),
     clear: () => {
+      completedEntries.length = 0;
       taintedCalls.clear();
       taintedTargets.clear();
       tailByCallId.clear();

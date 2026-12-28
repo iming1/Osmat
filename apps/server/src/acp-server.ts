@@ -666,6 +666,7 @@ export class OsmatAcpServer {
         maxTurns,
         priorEntries: session.entries,
         signal: abort.signal,
+        onEntry: streamGuard.onEntry,
         onLoopEvent: streamGuard.onLoopEvent,
       });
 
@@ -682,6 +683,7 @@ export class OsmatAcpServer {
         resolvedMode: decision.resolvedMode,
         fallbackModelId: loopRes.resolvedModel || model.id,
         wasCancelled,
+        loopOk: loopRes.ok,
         currentTurn,
         pendingTurnText,
         pendingTurnThinking,
@@ -722,7 +724,7 @@ export class OsmatAcpServer {
         session.cancelled ||
         abort.signal.aborted ||
         (this.cancelGenerations.get(session.sessionId) ?? 0) !== expectedCancelGen;
-      const { pendingTurnText, pendingTurnThinking } = streamGuard.getTurnProgress();
+      const { pendingTurnText, pendingTurnThinking, completedEntries } = streamGuard.getTurnProgress();
       recoverCaughtAcpTurn({
         session,
         store: this.sessionStore,
@@ -734,6 +736,7 @@ export class OsmatAcpServer {
         wasCancelled,
         pendingTurnText,
         pendingTurnThinking,
+        completedEntries,
         caughtAt: nowIso(),
       });
       if (wasCancelled) {

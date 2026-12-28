@@ -20,7 +20,7 @@ import type {
   WireTokenUsage,
 } from '@osmat/protocol';
 import { bootstrapScopedAgentContext } from './context-bootstrap.js';
-import { appendLoopEntriesToAcpHistory, OSMAT_SESSION_PREFIX } from './acp-session-helpers.js';
+import { appendLoopEntriesToAcpHistory, isVisibleAcpMessageEntry, OSMAT_SESSION_PREFIX } from './acp-session-helpers.js';
 import type { AcpSessionState } from './acp-server.js';
 import {
   closeSqliteWithWalTruncate,
@@ -264,27 +264,30 @@ export function settleCompletedAcpTurn(params: {
   resolvedMode: ResolvedHarnessMode;
   fallbackModelId: string;
   wasCancelled: boolean;
+  loopOk: boolean;
   currentTurn: number;
   pendingTurnText: string;
   pendingTurnThinking: string;
   settledAt: string;
 }): void {
-  const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, wasCancelled, currentTurn, pendingTurnText, pendingTurnThinking, settledAt } = params;
+  const { session, store, snap, loopEntries, resolvedMode, fallbackModelId, wasCancelled, loopOk, currentTurn, pendingTurnText, pendingTurnThinking, settledAt } = params;
   if (loopEntries.length > snap.priorEntryCount) {
     session.entries = loopEntries;
   }
   const newEntries = session.entries.slice(snap.priorEntryCount);
-  if (wasCancelled && (pendingTurnText || pendingTurnThinking)) {
-    const recordedAssistantCount = newEntries.filter((e) => e.kind === 'assistant').length;
+  if ((wasCancelled || !loopOk) && (pendingTurnText || pendingTurnThinking)) {
+    const recordedAssistantCount = newEntries.filter(
+      (e) => e.kind === 'assistant' && isVisibleAcpMessageEntry(e),
+    ).length;
     if (recordedAssistantCount < Math.max(1, currentTurn)) {
       const partialEntry: SessionTreeEntry = {
-        id: `${session.sessionId}-aborted-${randomUUID().slice(0, 8)}`,
+        id: `${session.sessionId}-${wasCancelled ? 'aborted' : 'partial'}-${randomUUID().slice(0, 8)}`,
         parentId: session.entries.at(-1)?.id ?? null,
         timestamp: settledAt,
         harnessMode: resolvedMode,
         modelId: fallbackModelId,
         kind: 'assistant',
-        title: 'Cancelled Partial Assistant Reply',
+        title: wasCancelled ? 'Cancelled Partial Assistant Reply' : 'Partial Assistant Reply',
         content: pendingTurnText,
         ...(pendingTurnThinking ? { thinking: pendingTurnThinking } : {}),
       };
@@ -340,32 +343,92 @@ export function recoverCaughtAcpTurn(params: {
   wasCancelled: boolean;
   pendingTurnText: string;
   pendingTurnThinking: string;
+  completedEntries?: SessionTreeEntry[];
   caughtAt: string;
 }): void {
-  const { session, store, snap, promptText, promptImages, resolvedMode, modelId, wasCancelled, pendingTurnText, pendingTurnThinking, caughtAt } = params;
-  if (pendingTurnText || pendingTurnThinking) {
-    const [userEntry, partialEntry] = buildPartialTurnEntries({
-      sessionId: session.sessionId,
-      parentId: session.entries.slice(0, snap.priorEntryCount).at(-1)?.id ?? null,
-      promptText,
-      promptImages,
-      userTimestamp: caughtAt,
-      assistantTimestamp: caughtAt,
-      harnessMode: resolvedMode,
-      modelId,
-      wasCancelled,
-      pendingTurnText,
-      pendingTurnThinking,
-    });
+  const {
+    session,
+    store,
+    snap,
+    promptText,
+    promptImages,
+    resolvedMode,
+    modelId,
+    wasCancelled,
+    pendingTurnText,
+    pendingTurnThinking,
+    completedEntries,
+    caughtAt,
+  } = params;
+  const priorEntries = session.entries.slice(0, snap.priorEntryCount);
+  const preservedEntries: SessionTreeEntry[] = [...session.entries.slice(snap.priorEntryCount)];
+  const seenIds = new Set(preservedEntries.map((e) => e.id));
+  for (const entry of completedEntries ?? []) {
+    if (!seenIds.has(entry.id)) {
+      seenIds.add(entry.id);
+      preservedEntries.push(entry);
+    }
+  }
+  const hasPartial = Boolean(pendingTurnText || pendingTurnThinking);
+  const hasCompletedIntermediate = preservedEntries.some(
+    (e) => e.kind === 'assistant' || e.kind === 'tool_call' || e.kind === 'tool_result',
+  );
+  if (hasPartial || hasCompletedIntermediate) {
+    const newEntries: SessionTreeEntry[] = [...preservedEntries];
+    const hasUserEntry = newEntries.some((e) => e.kind === 'user');
+    if (!hasUserEntry) {
+      const [userEntry] = buildPartialTurnEntries({
+        sessionId: session.sessionId,
+        parentId: priorEntries.at(-1)?.id ?? null,
+        promptText,
+        promptImages,
+        userTimestamp: caughtAt,
+        assistantTimestamp: caughtAt,
+        harnessMode: resolvedMode,
+        modelId,
+        wasCancelled,
+        pendingTurnText,
+        pendingTurnThinking,
+      });
+      newEntries.unshift(userEntry);
+    }
+    if (hasPartial) {
+      const partialEntry: SessionTreeEntry = {
+        id: `${session.sessionId}-${wasCancelled ? 'aborted' : 'partial'}-${randomUUID().slice(0, 8)}`,
+        parentId: newEntries.at(-1)?.id ?? priorEntries.at(-1)?.id ?? null,
+        timestamp: caughtAt,
+        harnessMode: resolvedMode,
+        modelId,
+        kind: 'assistant',
+        title: wasCancelled ? 'Cancelled Partial Assistant Reply' : 'Partial Assistant Reply',
+        content: pendingTurnText,
+        ...(pendingTurnThinking ? { thinking: pendingTurnThinking } : {}),
+      };
+      newEntries.push(partialEntry);
+    }
     session.title = snap.nextTitle;
     session.modelId = snap.requestedModelId;
     session.cancelled = wasCancelled;
     session.updatedAt = caughtAt;
-    session.entries = [...session.entries.slice(0, snap.priorEntryCount), userEntry, partialEntry];
-    session.history.length = snap.priorHistoryCount + 1;
+    session.entries = [...priorEntries, ...newEntries];
+    if (session.history.length > snap.priorHistoryCount) {
+      session.history.length = snap.priorHistoryCount + 1;
+    } else {
+      session.history.push({
+        id: `usr_${randomUUID().slice(0, 8)}`,
+        role: 'user',
+        kind: 'message',
+        text: promptText,
+        content: promptText,
+        status: 'completed',
+        timestamp: caughtAt,
+        harnessMode: resolvedMode,
+        modelId,
+      });
+    }
     appendLoopEntriesToAcpHistory({
       history: session.history,
-      entries: [partialEntry],
+      entries: newEntries,
       resolvedMode,
       fallbackModelId: modelId,
     });
@@ -379,7 +442,7 @@ export function recoverCaughtAcpTurn(params: {
       lastAccessedAt: caughtAt,
       historyCount: session.history.length,
       entrySeqStart: snap.priorEntryCount,
-      newEntries: [userEntry, partialEntry],
+      newEntries,
       historySeqStart: snap.priorHistoryCount,
       newHistoryItems: session.history.slice(snap.priorHistoryCount),
     });
