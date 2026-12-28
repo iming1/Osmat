@@ -3,7 +3,9 @@
  * Author: Tanner
  */
 import { describe, expect, it } from 'vitest';
-import { detectDestructiveGitCommand } from '../src/collab-guards.js';
+import { parseGitInvocation } from '../src/collab-git-parser.js';
+import { detectDestructiveGitCommand, evaluateWriteScope } from '../src/collab-guards.js';
+import { detectShellMutationGuard } from '../src/collab-shell-guard.js';
 
 describe('collab-git-parser branch and update-ref hardening', () => {
   it('blocks forced branch rewrites targeting main/master in isolated_worktree mode', () => {
@@ -312,5 +314,188 @@ describe('collab-git-parser config override hardening', () => {
     expect(res.blocked).toBe(true);
     expect(res.code).toBe('DESTRUCTIVE_GIT_BLOCKED');
     expect(res.matchedRule).toBe('git_commit_all');
+  });
+});
+
+describe('collab-git-parser and shell guard bypass hardening', () => {
+  const modes = ['readonly', 'scoped_shared', 'isolated_worktree'] as const;
+  const srcScope = { allowGlobs: ['src/**'] };
+
+  it('flags --git-dir and --git-dir= as cwdOverrideInvalid and blocks git rm/mv while allowing read-only queries', () => {
+    const tok = (value: string) => ({ value, quoted: false, dynamic: false, hasGlob: false });
+    expect(parseGitInvocation([tok('--git-dir'), tok('.git'), tok('rm'), tok('src/a.ts')]).cwdOverrideInvalid).toBe(true);
+    expect(parseGitInvocation([tok('--git-dir=.git'), tok('mv'), tok('src/a.ts'), tok('src/b.ts')]).cwdOverrideInvalid).toBe(true);
+    expect(parseGitInvocation([tok('--git-dir')]).cwdOverrideInvalid).toBe(true);
+
+    for (const cmd of [
+      'git --git-dir=.git rm src/a.ts',
+      'git --git-dir .git rm src/a.ts',
+      'git --git-dir=.git mv src/a.ts src/b.ts',
+      'git --git-dir .git mv src/a.ts src/b.ts',
+    ]) {
+      const res = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(res.blocked, cmd).toBe(true);
+      expect(res.reason, cmd).toContain('--git-dir');
+    }
+
+    for (const cmd of [
+      'git --git-dir=.git --work-tree=. stash show',
+      'git --git-dir .git status',
+      'git --git-dir=.git log -n 1',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'readonly').blocked, `readonly: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `scoped_shared: ${cmd}`).toBe(false);
+    }
+  });
+
+  it('blocks mutating git config across all collaborative modes while allowing read-only queries', () => {
+    const blockedCases = [
+      'git config user.name "Evil"',
+      'git config core.hooksPath /tmp/hooks',
+      'git config --local core.fsmonitor "sh -c evil"',
+      'git config --add safe.directory "*"',
+      'git config --replace-all user.name foo',
+      'git config --unset user.name',
+      'git config --unset-all user.name',
+      'git config --rename-section old new',
+      'git config --remove-section old',
+      'git config --edit',
+      'git config -e',
+      'git config -le',
+      'git config --list --edit',
+      'git config set core.hooksPath /tmp/hooks',
+      'git config unset user.name',
+      'git config edit',
+      'git config rename-section old new',
+      'git config remove-section old',
+      'git config --unknown-flag user.name',
+      'git config -x user.name',
+    ];
+
+    for (const mode of modes) {
+      const expectedRule = mode === 'readonly' ? 'readonly_git_mutation' : 'git_config_mutation';
+      for (const cmd of blockedCases) {
+        const res = detectDestructiveGitCommand(cmd, mode, srcScope);
+        expect(res.blocked, `${mode}: ${cmd}`).toBe(true);
+        expect(res.code, `${mode}: ${cmd}`).toBe('DESTRUCTIVE_GIT_BLOCKED');
+        expect(res.matchedRule, `${mode}: ${cmd}`).toBe(expectedRule);
+      }
+    }
+
+    const allowedCases = [
+      'git config --list',
+      'git config -l',
+      'git config -lz',
+      'git config --list --show-origin',
+      'git config --get user.name',
+      'git config --get-all user.name',
+      'git config --get-regexp "^user\\."',
+      'git config list',
+      'git config list --local',
+      'git config get user.name',
+      'git config get --all user.name',
+      'git config user.name',
+      'git config --local user.name',
+      'git config --file .git/config user.name',
+      'git config --type=bool core.bare',
+      'git config --help',
+      'git config -h',
+    ];
+
+    for (const mode of modes) {
+      for (const cmd of allowedCases) {
+        const res = detectDestructiveGitCommand(cmd, mode, srcScope);
+        expect(res.blocked, `${mode}: ${cmd}`).toBe(false);
+      }
+    }
+  });
+
+  it('blocks non-list git worktree commands across all collaborative modes while allowing git worktree list', () => {
+    const blockedCases = [
+      'git worktree add ../wt-escape',
+      'git worktree remove ../wt-escape',
+      'git worktree prune',
+      'git worktree move ../a ../b',
+      'git worktree lock ../wt-a',
+      'git worktree unlock ../wt-a',
+      'git worktree repair',
+    ];
+
+    for (const mode of modes) {
+      const expectedRule = mode === 'readonly' ? 'readonly_git_mutation' : 'git_worktree_mutation';
+      for (const cmd of blockedCases) {
+        const res = detectDestructiveGitCommand(cmd, mode, srcScope);
+        expect(res.blocked, `${mode}: ${cmd}`).toBe(true);
+        expect(res.code, `${mode}: ${cmd}`).toBe('DESTRUCTIVE_GIT_BLOCKED');
+        expect(res.matchedRule, `${mode}: ${cmd}`).toBe(expectedRule);
+      }
+    }
+
+    for (const mode of modes) {
+      for (const cmd of ['git worktree list', 'git worktree list --porcelain', 'git worktree --help', 'git worktree -h']) {
+        expect(detectDestructiveGitCommand(cmd, mode, srcScope).blocked, `${mode}: ${cmd}`).toBe(false);
+      }
+    }
+  });
+
+  it('blocks git fetch refspecs and --refmap in readonly and scoped_shared while preserving plain and slot-local fetches', () => {
+    const blockedCases = [
+      'git fetch origin feat:slot-a',
+      'git fetch . HEAD:refs/heads/main',
+      'git fetch . +HEAD:refs/heads/other',
+      'git fetch --refmap=refs/heads/*:refs/heads/* origin',
+      'git fetch --refmap refs/heads/*:refs/heads/* origin',
+      'git fetch -- origin HEAD:other',
+    ];
+
+    for (const cmd of blockedCases) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.matchedRule, `readonly: ${cmd}`).toBe('readonly_git_mutation');
+
+      const shared = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(shared.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(shared.matchedRule, `scoped_shared: ${cmd}`).toBe('git_fetch_refspec');
+    }
+
+    for (const cmd of [
+      'git fetch',
+      'git fetch origin',
+      'git fetch origin main',
+      'git fetch https://github.com/example/repo.git main',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'readonly').blocked, `readonly: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `scoped_shared: ${cmd}`).toBe(false);
+    }
+
+    expect(detectDestructiveGitCommand('git fetch origin feat:slot-a', 'isolated_worktree').blocked).toBe(false);
+  });
+
+  it('blocks git am and git apply in scoped_shared and fails closed in shell mutation guard', () => {
+    const amPolicy = detectDestructiveGitCommand('git am patch.mbox', 'scoped_shared', srcScope);
+    expect(amPolicy.blocked).toBe(true);
+    expect(amPolicy.code).toBe('DESTRUCTIVE_GIT_BLOCKED');
+    expect(amPolicy.matchedRule).toBe('git_history_rewrite');
+
+    const applyPolicy = detectDestructiveGitCommand('git apply patch.diff', 'scoped_shared', srcScope);
+    expect(applyPolicy.blocked).toBe(true);
+    expect(applyPolicy.code).toBe('DESTRUCTIVE_GIT_BLOCKED');
+    expect(applyPolicy.matchedRule).toBe('git_apply');
+
+    const amShell = detectShellMutationGuard('git am patch.mbox', 'scoped_shared', srcScope, evaluateWriteScope);
+    expect(amShell.blocked).toBe(true);
+    expect(amShell.matchedRule).toBe('git_am_unparseable');
+
+    const applyShell = detectShellMutationGuard('git apply patch.diff', 'scoped_shared', srcScope, evaluateWriteScope);
+    expect(applyShell.blocked).toBe(true);
+    expect(applyShell.matchedRule).toBe('git_apply_unparseable');
+
+    for (const cmd of ['git apply --help', 'git apply -h']) {
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, cmd).toBe(false);
+      expect(detectShellMutationGuard(cmd, 'scoped_shared', srcScope, evaluateWriteScope).blocked, cmd).toBe(false);
+    }
+
+    expect(detectDestructiveGitCommand('git apply patch.diff', 'isolated_worktree').blocked).toBe(false);
+    expect(detectDestructiveGitCommand('git am patch.mbox', 'isolated_worktree').blocked).toBe(false);
   });
 });

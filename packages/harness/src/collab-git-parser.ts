@@ -49,8 +49,6 @@ const GIT_VALUELESS_GLOBAL_FLAGS = new Set([
 ]);
 
 const GIT_VALUE_GLOBAL_FLAGS = new Set([
-  '--git-dir',
-  '--work-tree',
   '--namespace',
   '--super-prefix',
   '--attr-source',
@@ -79,7 +77,64 @@ const READONLY_MUTATING_SUBCOMMANDS = new Set([
   'update-ref',
 ]);
 
-const SHARED_HISTORY_REWRITE_SUBCOMMANDS = new Set(['rebase', 'merge', 'pull', 'cherry-pick']);
+const SHARED_HISTORY_REWRITE_SUBCOMMANDS = new Set(['rebase', 'merge', 'pull', 'cherry-pick', 'am']);
+
+const GIT_CONFIG_READONLY_ACTION_FLAGS = new Set([
+  '--list',
+  '-l',
+  '--get',
+  '--get-all',
+  '--get-regexp',
+  '--get-urlmatch',
+  '--get-color',
+  '--get-colorbool',
+  '--help',
+  '-h',
+]);
+
+const GIT_CONFIG_READONLY_VALUELESS_FLAGS = new Set([
+  '--local',
+  '--global',
+  '--system',
+  '--worktree',
+  '--includes',
+  '--no-includes',
+  '--show-origin',
+  '--show-scope',
+  '--name-only',
+  '--null',
+  '-z',
+  '--bool',
+  '--int',
+  '--bool-or-int',
+  '--bool-or-str',
+  '--path',
+  '--expiry-date',
+  '--no-type',
+  '--all',
+  '--regexp',
+  '--fixed-value',
+  '--quiet',
+  '-q',
+]);
+
+const GIT_CONFIG_READONLY_VALUE_FLAGS = new Set([
+  '-f',
+  '--file',
+  '--blob',
+  '--type',
+  '--default',
+  '--value',
+  '--url',
+]);
+
+const GIT_CONFIG_MUTATING_SUBCOMMANDS = new Set([
+  'set',
+  'unset',
+  'edit',
+  'rename-section',
+  'remove-section',
+]);
 
 // `git commit` options that require a value (separate next token or attached via `=` / trailing short chars)
 const COMMIT_REQUIRED_VALUE_LONG_FLAGS = new Set([
@@ -170,12 +225,12 @@ export function parseGitInvocation(args: readonly ShellToken[]): ParsedGitInvoca
       i += 1;
       continue;
     }
-    if (v === '--work-tree') {
+    if (v === '--work-tree' || v === '--git-dir') {
       cwdOverrideInvalid = true;
       i += i + 1 < args.length ? 2 : 1;
       continue;
     }
-    if (v.startsWith('--work-tree=')) {
+    if (v.startsWith('--work-tree=') || v.startsWith('--git-dir=')) {
       cwdOverrideInvalid = true;
       i += 1;
       continue;
@@ -279,6 +334,93 @@ function hasMainRefspecDestination(token: string): boolean {
   const colonIdx = token.indexOf(':');
   if (colonIdx === -1) return false;
   return isMainBranchRef(token.slice(colonIdx + 1));
+}
+
+function hasRefspecDestination(token: string): boolean {
+  const colonIdx = token.indexOf(':');
+  if (colonIdx === -1) return false;
+  const dst = token.slice(colonIdx + 1);
+  return dst.length > 0 && !dst.startsWith('//');
+}
+
+function hasFetchRefspecTarget(args: readonly ShellToken[]): boolean {
+  let endOpts = false;
+  for (const tok of args) {
+    const v = tok.value;
+    if (!endOpts && v === '--') {
+      endOpts = true;
+      continue;
+    }
+    if (!endOpts && v.startsWith('-') && v.length > 1) {
+      if (v === '--refmap' || v.startsWith('--refmap=')) return true;
+      continue;
+    }
+    if (hasRefspecDestination(v)) return true;
+  }
+  return false;
+}
+
+function hasGitConfigMutation(args: readonly ShellToken[]): boolean {
+  if (args.length === 0) return false;
+  let hasReadOnlyAction = false;
+  let endOpts = false;
+  let positionalCount = 0;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const v = args[i]!.value;
+    if (!endOpts && v === '--') {
+      endOpts = true;
+      continue;
+    }
+    if (!endOpts && v.startsWith('-') && v.length > 1) {
+      if (GIT_CONFIG_READONLY_ACTION_FLAGS.has(v)) {
+        hasReadOnlyAction = true;
+        continue;
+      }
+      if (GIT_CONFIG_READONLY_VALUELESS_FLAGS.has(v)) {
+        continue;
+      }
+      if (GIT_CONFIG_READONLY_VALUE_FLAGS.has(v)) {
+        if (i + 1 < args.length) i += 1;
+        continue;
+      }
+      if (v.startsWith('--')) {
+        const eqIdx = v.indexOf('=');
+        if (eqIdx !== -1 && GIT_CONFIG_READONLY_VALUE_FLAGS.has(v.slice(0, eqIdx))) {
+          continue;
+        }
+        return true;
+      }
+      if (v.startsWith('-f') && v.length > 2) {
+        continue;
+      }
+      for (let j = 1; j < v.length; j += 1) {
+        const ch = v[j]!;
+        if (ch === 'l' || ch === 'h') {
+          hasReadOnlyAction = true;
+          continue;
+        }
+        if (ch === 'z' || ch === 'q') continue;
+        return true;
+      }
+      continue;
+    }
+
+    if (positionalCount === 0 && !endOpts && !hasReadOnlyAction) {
+      const firstPos = v.toLowerCase();
+      if (firstPos === 'list' || firstPos === 'get') {
+        hasReadOnlyAction = true;
+        continue;
+      }
+      if (GIT_CONFIG_MUTATING_SUBCOMMANDS.has(firstPos)) {
+        return true;
+      }
+    }
+    positionalCount += 1;
+  }
+
+  if (hasReadOnlyAction) return false;
+  return positionalCount !== 1;
 }
 
 function hasFetchMainRefspecTarget(args: readonly ShellToken[]): boolean {
@@ -423,12 +565,28 @@ function evaluateGitSubcommandPolicy(parsed: ParsedGitInvocation, mode: CollabDi
     if (sub === 'stash' && (firstArg === 'list' || firstArg === 'show')) return { blocked: false };
     if (
       READONLY_MUTATING_SUBCOMMANDS.has(sub) ||
+      (sub === 'config' && hasGitConfigMutation(args)) ||
+      (sub === 'worktree' && firstArg !== 'list' && firstArg !== '--help' && firstArg !== '-h') ||
+      (sub === 'fetch' && hasFetchRefspecTarget(args)) ||
       (sub === 'branch' && (hasBranchMutationFlag(args, 'readonly') || hasPositionalBranchCreation(args))) ||
       (sub === 'symbolic-ref' && hasSymbolicRefMutation(args))
     ) {
       return blockedGit('readonly_git_mutation', 'This agent is running in readonly mode; mutating git commands are blocked.');
     }
     return { blocked: false };
+  }
+
+  if (sub === 'config' && hasGitConfigMutation(args)) {
+    return blockedGit(
+      'git_config_mutation',
+      'Mutating git config is forbidden in collaborative modes because it can persist hooks, aliases, or repository settings across agents.',
+    );
+  }
+  if (sub === 'worktree' && firstArg !== 'list' && firstArg !== '--help' && firstArg !== '-h') {
+    return blockedGit(
+      'git_worktree_mutation',
+      'Mutating git worktree commands are forbidden in collaborative modes; use Osmat-managed worktree slots instead.',
+    );
   }
 
   if (mode === 'scoped_shared') {
@@ -474,7 +632,19 @@ function evaluateGitSubcommandPolicy(parsed: ParsedGitInvocation, mode: CollabDi
     if (SHARED_HISTORY_REWRITE_SUBCOMMANDS.has(sub)) {
       return blockedGit(
         'git_history_rewrite',
-        'git rebase/merge/pull is forbidden while multiple agents share one working tree; use Osmat Merge Queue.',
+        'git rebase/merge/pull/cherry-pick/am is forbidden while multiple agents share one working tree; use Osmat Merge Queue.',
+      );
+    }
+    if (sub === 'apply' && firstArg !== '--help' && firstArg !== '-h') {
+      return blockedGit(
+        'git_apply',
+        'git apply is forbidden in shared working-tree mode because it can modify arbitrary files outside your write scope.',
+      );
+    }
+    if (sub === 'fetch' && hasFetchRefspecTarget(args)) {
+      return blockedGit(
+        'git_fetch_refspec',
+        'Updating local refs via git fetch refspecs or --refmap is forbidden in shared working-tree mode.',
       );
     }
     if (sub === 'update-ref') {
