@@ -28,6 +28,7 @@ import {
 } from './osmat-home.js';
 import { WorkspaceDreams } from './workspace-dreams.js';
 import { ProductRunRegistry } from './product-run-registry.js';
+import type { SteerRunConfig } from './steer-config.js';
 import {
   ProductSqliteEngine, tryLoadNodeSqlite,
   type SessionSearchHit, type SessionSummaryRow,
@@ -740,8 +741,8 @@ export class ProductStore {
     return this.runRegistry.resolvePendingApproval(approvalIdOrToolCallId, decision, scope);
   }
 
-  enqueueSteer(runId: string, message: WireUserMessage) {
-    return this.runRegistry.enqueueSteer(runId, message);
+  enqueueSteer(runId: string, message: WireUserMessage, expectedConfig?: SteerRunConfig) {
+    return this.runRegistry.enqueueSteer(runId, message, expectedConfig);
   }
 
   drainSteer(runId: string, expectedCtrl?: ActiveRunController) {
