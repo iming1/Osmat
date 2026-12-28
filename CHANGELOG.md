@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复本机直连指令回执（`LocalCommandReceiptBuffer`）的代次围栏与可重试错误误写终态问题：`finalizeLocalExecuteResult` 与 `recordTranslatedLocalExecuteReceipt` 不再将可重试的 `503`（`pre_delivery: true`，如 `daemon_starting`/`host_queue_full`）与 `409`（`host_generation_mismatch`/`stale_host_generation`）写入终态 `rejected`（保留 `indeterminate` 与真实 `400` 终态语义），使同 `client_cmd_id` 重试可正常记录 `accepted`；为 `LocalCommandReceiptBuffer.record`、`ingestRawEventReceipts` 及四条异步回写路径（`executeCommandDirect`、`readSessionDirect`、`fetchLocalEventsFallback`/`fetchLocalEventsPaginated`、`reconcilePendingLocalReceipts`）补齐 `expectedClearEpoch` 围栏，并在 `routes-agenthub-v3.ts` 向 `executeCommandDirect` 透传客户端断连与切账号（`invalidateAccountCaches`）组合 `AbortSignal`，消除切账号后的跨账号回执串台。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
