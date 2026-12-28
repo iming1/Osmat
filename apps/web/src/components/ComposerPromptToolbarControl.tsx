@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { extractPromptVariables, matchSlashCommandPrompt, substitutePromptVariables } from '@osmat/harness';
 import type { PromptSnippet, SlashCommandDocument } from '@osmat/protocol';
 import { insertTextAtCursor } from '../state/promptSnippetsStore';
-import type { ImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconFileText } from './Icons';
 import { ComposerPromptPicker } from './ComposerPromptPicker';
 import { ComposerVariableFillPopover, type PendingVariableFillRequest } from './ComposerVariableFillPopover';
@@ -112,7 +112,7 @@ export function useComposerPromptControl(params: {
       setPickerOpen(false);
       window.requestAnimationFrame(() => {
         const active = typeof document !== 'undefined' ? document.activeElement : null;
-        if (!active || active === document.body) {
+        if (canAutoFocusInput() && (!active || active === document.body)) {
           textareaRef.current?.focus();
         }
       });
@@ -121,7 +121,7 @@ export function useComposerPromptControl(params: {
     onStartVariableFill: (req) => setPendingVariableFill(req),
     onCloseVariableFill: () => {
       setPendingVariableFill(null);
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+      if (canAutoFocusInput()) window.requestAnimationFrame(() => textareaRef.current?.focus());
     },
     onInsertText: handleInsertText,
     onSendFilledText,
@@ -149,7 +149,7 @@ export function applyCursorPromptInsertion(params: {
   window.requestAnimationFrame(() => {
     const field = params.textareaRef.current;
     if (!field) return;
-    field.focus();
+    if (canAutoFocusInput()) field.focus();
     try {
       field.setSelectionRange(nextCursor, nextCursor);
     } catch {

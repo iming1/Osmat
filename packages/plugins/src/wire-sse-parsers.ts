@@ -1,6 +1,7 @@
 import type { WireStopReason, WireStreamEvent, WireThinkingBlock, WireTokenUsage, WireToolCall } from '@osmat/protocol';
 import {
   createOpenRouterReasoningDetailsAccumulator,
+  createResponseTextCollector,
   forEachJsonSsePayload,
   formatStructuredWireError,
 } from './wire-protocol-helpers.js';
@@ -452,6 +453,7 @@ export async function parseOpenAiResponsesSse(
     chunks: string[];
   }
   const pendingItems = new Map<string, PendingResponseToolItem>();
+  const messages = createResponseTextCollector(col.addText);
   let sawAnyFrame = false;
   let sawResponseLifecycleStart = false;
   let sawResponseTerminal = false;
@@ -500,7 +502,7 @@ export async function parseOpenAiResponsesSse(
       sawAnyFrame = true;
       const ev = nonEmptyStr(payload.type) || frame.event || '';
 
-    if (ev === 'response.output_text.delta' || ev === 'response.refusal.delta') col.addText(payload.delta);
+    if (ev === 'response.output_text.delta' || ev === 'response.refusal.delta') messages.delta(payload);
     else if (ev === 'response.reasoning_summary_text.delta' || ev === 'response.reasoning_text.delta') col.addThinking(payload.delta);
     else if (ev === 'response.output_item.added') {
       const item = asRecord(payload.item);
@@ -531,7 +533,8 @@ export async function parseOpenAiResponsesSse(
       if (pending && args) pending.doneArgs = args;
     } else if (ev === 'response.output_item.done') {
       const item = asRecord(payload.item);
-      if (item?.type === 'function_call') {
+      if (item?.type === 'message') messages.complete(item, payload.output_index);
+      else if (item?.type === 'function_call') {
         ctx.markFirstDelta();
         const itemId = nonEmptyStr(item.id);
         const pending = resolvePendingItem(item.id, payload.output_index);
@@ -574,15 +577,8 @@ export async function parseOpenAiResponsesSse(
             if (itemId) callIdByItemId.set(itemId, cid);
             fallbackCallIdByIdx.set(outIdx, cid);
             emitOnce(cid, nonEmptyStr(item.name) || pending?.name || 'unknown', resolveToolArgs(item.arguments, pending));
-          } else if (item?.type === 'message' && col.state.text.length === 0 && Array.isArray(item.content)) {
-            for (const partRaw of item.content) {
-              const part = asRecord(partRaw);
-              if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') {
-                col.addText(part.text);
-              } else if (part?.type === 'refusal') {
-                col.addText(typeof part.refusal === 'string' ? part.refusal : part.text);
-              }
-            }
+          } else if (item?.type === 'message') {
+            messages.complete(item, outIdx);
           }
         }
       }
@@ -621,17 +617,14 @@ export async function parseOpenAiResponsesSse(
       const model = asRecord(payload.response)?.model;
       if (nonEmptyStr(model)) col.state.payloadModel = String(model);
     }
-    });
+    }, () => { if (!sawResponseLifecycleStart) sawResponseTerminal = true; });
   }, signal, idleTimeoutMs);
 
-  const remainingPending = new Set(pendingItems.values());
   if (!col.state.streamError && !sawAnyFrame) {
     col.state.streamError = 'Unexpected EOF: OpenAI Responses SSE stream closed with no events';
-  } else if (!col.state.streamError && (remainingPending.size > 0 || (sawResponseLifecycleStart && !sawResponseTerminal))) {
+  } else if (!col.state.streamError && (pendingItems.size > 0 || !sawResponseTerminal)) {
     col.state.streamError = 'Unexpected EOF: OpenAI Responses SSE stream closed before terminal event';
-  }
-  if (!col.state.streamError) {
-    for (const p of remainingPending) emitOnce(p.callId, p.name, p.chunks.join('') || p.initialArgs);
+    col.setStop('error');
   }
   return col.finish();
 }

@@ -1,8 +1,6 @@
 /**
  * Session-scoped compiled system prompt synchronization hook (`useCompiledPromptSync.ts`).
  * - Clears stale `compiledPrompt` and bumps sequence guard on session switch or gateway reset.
- * - Hydrates the active session's compiled prompt via debounced read-only preview once bootstrapped,
- *   even when the Prompts sidebar and Settings modal are closed.
  * Author: Tanner
  */
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
@@ -24,6 +22,7 @@ export interface UseCompiledPromptSyncParams {
   bootstrapped: boolean;
   activeSessionId: string;
   activeLeafId?: string | null;
+  deferInitialPreview?: boolean;
   isActiveSessionRunning?: boolean;
   sessionsRef: MutableRefObject<PersistentChatSession[]>;
   selectedModelId: string;
@@ -53,6 +52,7 @@ export function useCompiledPromptSync(params: UseCompiledPromptSyncParams): UseC
     bootstrapped,
     activeSessionId,
     activeLeafId,
+    deferInitialPreview = false,
     isActiveSessionRunning = false,
     sessionsRef,
     selectedModelId,
@@ -71,17 +71,20 @@ export function useCompiledPromptSync(params: UseCompiledPromptSyncParams): UseC
 
   const [compiledPrompt, setCompiledPrompt] = useState<CompiledSystemPrompt | null>(null);
   const promptCompileSeqRef = useRef<number>(0);
+  const previewStarted = useRef(false);
   const prevSessionIdRef = useRef<string>(activeSessionId);
   const isActiveSessionRunningRef = useRef<boolean>(isActiveSessionRunning);
   isActiveSessionRunningRef.current = isActiveSessionRunning;
 
   const resetCompiledPrompt = useCallback(() => {
     promptCompileSeqRef.current += 1;
+    previewStarted.current = false;
     setCompiledPrompt(null);
   }, []);
 
   const refreshCompiledPrompt = useCallback(
     async (invalidate = false, overrideLeafId?: string | null) => {
+      previewStarted.current = true;
       const seq = ++promptCompileSeqRef.current;
       const targetLeafId =
         overrideLeafId !== undefined
@@ -143,13 +146,17 @@ export function useCompiledPromptSync(params: UseCompiledPromptSyncParams): UseC
   }, [activeSessionId, resetCompiledPrompt]);
 
   useEffect(() => {
-    if (!bootstrapped || isActiveSessionRunning) return;
+    if (isActiveSessionRunning) {
+      previewStarted.current = true;
+      return;
+    }
+    if (!bootstrapped || (deferInitialPreview && !previewStarted.current)) return;
     const timer = setTimeout(() => {
       if (isActiveSessionRunningRef.current) return;
       void refreshCompiledPrompt(false);
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [bootstrapped, activeSessionId, activeLeafId, isActiveSessionRunning, refreshCompiledPrompt, debounceMs]);
+  }, [bootstrapped, activeSessionId, activeLeafId, deferInitialPreview, isActiveSessionRunning, refreshCompiledPrompt, debounceMs]);
 
   return {
     compiledPrompt,

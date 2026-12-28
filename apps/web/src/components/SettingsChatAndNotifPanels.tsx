@@ -14,8 +14,8 @@ import { useDraftEndpointCapability } from '../state/useSharedDraft';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
+import { DetailTitle } from './DetailTitle';
 import {
-  IconArrowLeft,
   IconCopy,
   IconFileText,
   IconFolder,
@@ -112,13 +112,7 @@ export function SettingsChatPanel({
   if (subView === 'skills') {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('main')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Chat & Behavior' : '返回对话与交互'}</span>
-          </button>
-          <strong>{isEn ? 'Skills & Tools' : '技能与工具'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'Skills & Tools' : '技能与工具'} onBack={() => setSubView('main')} />
         <div className="settings-embedded-surface">
           <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 220 }} />}>
             <PromptSkillsMemoryPage store={store} isMobile={isMobile} />
@@ -131,13 +125,7 @@ export function SettingsChatPanel({
   if (subView === 'osmat-home') {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('main')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Chat & Behavior' : '返回对话与交互'}</span>
-          </button>
-          <strong>{isEn ? '.Osmat Local Directory' : '.Osmat 本地配置与记忆'}</strong>
-        </div>
+        <DetailTitle title={isEn ? '.Osmat Local Directory' : '.Osmat 本地配置与记忆'} onBack={() => setSubView('main')} />
 
         <SettingsSection title={isEn ? 'Standard Agent Home Directory' : '标准 Agent 本地目录'}>
           <div className="settings-inline-pad settings-inline-form">
@@ -227,15 +215,9 @@ export function SettingsChatPanel({
   if (subView === 'display') {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('main')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Chat & Behavior' : '返回对话与交互'}</span>
-          </button>
-          <strong>{isEn ? 'Display & Reading' : '对话显示偏好'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'Display & Reading' : '对话显示偏好'} onBack={() => setSubView('main')} />
 
-        <SettingsSection title={isEn ? 'Reading & Formatting' : '阅读与排版显示'}>
+        <SettingsSection>
           <SettingsSwitchRow
             title={t.rowShowTime}
             detail={t.rowShowTimeDetail}

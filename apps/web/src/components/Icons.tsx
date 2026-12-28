@@ -3,7 +3,7 @@ import {
   Check, ChevronDown, ChevronRight, CircleQuestionMark, Copy, Cpu, Download, Ellipsis, ExternalLink,
   Eye, EyeOff, FileText, Folder, FolderPlus, FolderX, GitBranch, Globe, HardDrive, Hash, History,
   Image, Keyboard, Layers, LogOut, MemoryStick, Menu, MessageSquareText, Minimize2, Monitor, Moon, Music2,
-  Network, OctagonAlert, PanelLeftClose, PanelLeftOpen, PanelRight,
+  Network, OctagonAlert, PanelLeftClose, PanelLeftOpen,
   Paperclip, PencilLine, Play, Plug, Plus, Printer, Quote, RefreshCw, Search, Send, SendHorizontal,
   ShieldCheck, ShoppingCart, Slash, SlidersHorizontal, Smartphone, Sparkles, Square,
   SquareCheck, SquareCode, Sun, Terminal, Trash2, Volume2, Workflow, X, type LucideIcon, type LucideProps,
@@ -75,7 +75,6 @@ export const IconRestore = icon(ArchiveRestore);
 export const IconSearch = icon(Search);
 export const IconSend = icon(Send);
 export const IconShieldKey = icon(ShieldCheck);
-export const IconSidebarRight = icon(PanelRight);
 export const IconSlash = icon(Slash);
 export const IconSliders = icon(SlidersHorizontal);
 export const IconSpark = icon(Sparkles);

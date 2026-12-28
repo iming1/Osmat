@@ -4,7 +4,8 @@
  */
 import type { FormEvent } from 'react';
 import { useI18n } from '../i18n/messages';
-import { IconArrowLeft, IconCheck, IconSend } from './Icons';
+import { IconCheck, IconSend } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import { SettingsDivider, SettingsSection, SettingsSwitchRow } from './Primitives';
 
 export function SettingsNtfySubPanel({
@@ -41,15 +42,9 @@ export function SettingsNtfySubPanel({
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={onBack}>
-          <IconArrowLeft size={14} />
-          <span>{isEn ? 'Back to Notifications' : '返回通知与提醒'}</span>
-        </button>
-        <strong>{t.rowNtfy}</strong>
-      </div>
+      <DetailTitle title={t.rowNtfy} onBack={onBack} />
 
-      <SettingsSection title={t.rowNtfy}>
+      <SettingsSection>
         <SettingsSwitchRow
           title={isEn ? 'Enable ntfy Push' : '启用 ntfy 远程推送'}
           detail={t.rowNtfyDetail}

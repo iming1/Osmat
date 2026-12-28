@@ -12,6 +12,7 @@ import {
   restoreFindBarFocus,
 } from '../utils/readingControlFocus';
 import { isImeComposingEvent } from '../utils/useAccessibleOverlay';
+import { canAutoFocusInput } from '../utils/useImeCompositionGuard';
 import {
   clearMarkdownSegmentsCache,
   locateActiveFindMark,
@@ -522,7 +523,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
         <input
           ref={inputRef}
           type="search"
-          autoFocus
+          autoFocus={canAutoFocusInput()}
           placeholder={locale === 'en' ? 'Find in conversation…' : '在当前对话中搜索关键词…'}
           aria-label={findLabel}
           value={query}

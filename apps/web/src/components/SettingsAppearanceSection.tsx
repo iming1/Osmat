@@ -13,7 +13,8 @@ import {
   type UpdateUiPrefsFn,
 } from '../state/uiPreferences';
 import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
-import { IconArrowLeft, IconMonitor, IconMoon, IconSpark, IconSun } from './Icons';
+import { IconMonitor, IconMoon, IconSpark, IconSun } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import {
   SegmentedControl,
   SettingsDivider,
@@ -89,15 +90,8 @@ export function SettingsAppearanceSection({
   if (subView === 'background') {
     return (
       <div id="sec-appearance" ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Appearance' : '返回外观与背景'}</span>
-          </button>
-          <strong>{t.bgSheetTitle}</strong>
-        </div>
-
-        <SettingsSection title={t.bgSheetTitle}>
+        <DetailTitle title={t.bgSheetTitle} onBack={() => setSubView('root')} />
+        <SettingsSection>
           <div className="settings-inline-pad">
             <SettingsBackgroundSheet
               open

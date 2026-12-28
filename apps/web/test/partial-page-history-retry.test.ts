@@ -330,6 +330,25 @@ describe('Partial-page cache state and multi-page history retry', () => {
     expect(store.historyFailed).toBe(false);
   });
 
+  it('keeps a partial page readable but does not mark the transcript verified while the last page is pending', async () => {
+    const last = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'https://osmat.test');
+      if (url.pathname.endsWith(`/${HUB_ID}`)) return Response.json(makeDetailResponse(400));
+      if (!url.pathname.includes('/events')) return Response.json(makeSessionsSnapshot());
+      if (url.searchParams.has('after')) return last.promise;
+      return Response.json({ cursor: 400, has_more: true, events: [makeMessageEvent(100, 'first', 'First', 'turn-1')] });
+    }));
+    const target = { runnerId: RUNNER_ID, hubSessionId: HUB_ID };
+    renderStore(target);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(renderStore(target).activeItems[0]?.text).toBe('First');
+    expect(renderStore(target).historyVerified).toBe(false);
+    last.resolve(Response.json({ cursor: 400, has_more: false, events: [makeMessageEvent(400, 'last', 'Last', 'turn-2')] }));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(renderStore(target).historyVerified).toBe(true);
+  });
+
   it('allows preloader.warm() to refetch after partial page-1 display instead of skipping for 15 seconds', async () => {
     const page1Events = [makeMessageEvent(100, 'msg-1', 'Page 1 warm check', 'turn-1')];
     const page2Events = [makeMessageEvent(300, 'msg-2', 'Page 2 warm recovered', 'turn-2')];
