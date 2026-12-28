@@ -260,6 +260,7 @@ export class MagpiePluginStore {
     const nextReusePrimary =
       typeof patch.reusePrimaryEndpoint === 'boolean' ? patch.reusePrimaryEndpoint : this.config.reusePrimaryEndpoint;
     const hasBaseUrlPatch = typeof patch.baseUrl === 'string';
+    const hasEndpointPatch = typeof patch.reusePrimaryEndpoint === 'boolean' || hasBaseUrlPatch;
     const rawNextBaseUrl = hasBaseUrlPatch ? stripCredentialCrLf(patch.baseUrl!) : this.config.baseUrl;
 
     const candidateTargetUrl = this.resolveTargetBaseUrl({
@@ -267,9 +268,10 @@ export class MagpiePluginStore {
       baseUrl: rawNextBaseUrl,
     });
     const nextOrigin = extractNormalizedOrigin(candidateTargetUrl);
+    const rebindOrigin = !nextReusePrimary || (nextEnabled && (hasEndpointPatch || !this.config.boundOrigin));
     const originChanged = prevOrigin !== nextOrigin;
     const credOriginChanged = Boolean(this.config.credentialOrigin && this.config.credentialOrigin !== nextOrigin);
-    const clearStaleCreds = originChanged || credOriginChanged;
+    const clearStaleCreds = rebindOrigin && (originChanged || credOriginChanged);
 
     const rawApiKey = typeof patch.apiKey === 'string' ? stripCredentialCrLf(patch.apiKey) : '';
     const cleanApiKey =
@@ -302,6 +304,17 @@ export class MagpiePluginStore {
       nextCfClientSecret = cleanCfSecret;
     }
 
+    const cleanPinnedAccount =
+      typeof patch.pinnedAccount === 'string' ? stripCredentialCrLf(patch.pinnedAccount).slice(0, 120) : undefined;
+    const hasCredentialPatch = Boolean(
+      cleanApiKey ||
+        patch.clearApiKey === true ||
+        cleanCfId !== undefined ||
+        cleanCfSecret ||
+        patch.clearCfSecret === true ||
+        cleanPinnedAccount !== undefined,
+    );
+
     const hasEffectiveCfHeaders = Boolean(nextCfClientId.trim() || nextCfClientSecret.trim());
     let nextBaseUrl = rawNextBaseUrl;
     if (hasBaseUrlPatch && rawNextBaseUrl) {
@@ -316,17 +329,25 @@ export class MagpiePluginStore {
       reusePrimaryEndpoint: nextReusePrimary,
       baseUrl: nextBaseUrl,
     });
+    const effectiveOrigin = extractNormalizedOrigin(effectiveTargetUrl);
+    const originMatchesTarget = rebindOrigin || this.config.boundOrigin === effectiveOrigin;
+    if (hasCredentialPatch && !originMatchesTarget) {
+      throw new MagpieCloudError(
+        409,
+        'MAGPIE_ORIGIN_CHANGED',
+        'Primary endpoint origin changed; confirm the Magpie endpoint before updating credentials.',
+      );
+    }
     const effectiveTargetChanged = prevTargetUrl !== effectiveTargetUrl;
     const enablingPlugin = patch.enabled === true && !this.config.enabled;
-    if (effectiveTargetUrl && (hasEffectiveCfHeaders || effectiveTargetChanged || enablingPlugin)) {
-      const effectiveValidation = validateMagpieEndpoint(effectiveTargetUrl, hasEffectiveCfHeaders);
+    const validateCfForTarget = originMatchesTarget && hasEffectiveCfHeaders;
+    if (effectiveTargetUrl && (validateCfForTarget || effectiveTargetChanged || enablingPlugin)) {
+      const effectiveValidation = validateMagpieEndpoint(effectiveTargetUrl, validateCfForTarget);
       if (!effectiveValidation.ok) {
         throw new MagpieCloudError(400, effectiveValidation.code, effectiveValidation.message);
       }
     }
 
-    const cleanPinnedAccount =
-      typeof patch.pinnedAccount === 'string' ? stripCredentialCrLf(patch.pinnedAccount).slice(0, 120) : undefined;
     let nextPinnedAccount = this.config.pinnedAccount;
     if (clearStaleCreds) {
       nextPinnedAccount =
@@ -346,15 +367,18 @@ export class MagpiePluginStore {
     this.config.cfClientSecret = nextCfClientSecret;
     this.config.pinnedAccount = nextPinnedAccount;
 
-    const effectiveOrigin = extractNormalizedOrigin(effectiveTargetUrl);
     const hasStoredCreds = Boolean(
       this.config.apiKey.trim() ||
         this.config.cfClientId.trim() ||
         this.config.cfClientSecret.trim() ||
         this.config.pinnedAccount.trim(),
     );
-    this.config.credentialOrigin = hasStoredCreds ? effectiveOrigin : '';
-    this.config.boundOrigin = effectiveOrigin;
+    if (originMatchesTarget) {
+      this.config.credentialOrigin = hasStoredCreds ? effectiveOrigin : '';
+    }
+    if (rebindOrigin) {
+      this.config.boundOrigin = effectiveOrigin;
+    }
 
     if (patch.enabledMcpServers !== undefined) {
       this.config.enabledMcpServers = sanitizeMcpServers(patch.enabledMcpServers);

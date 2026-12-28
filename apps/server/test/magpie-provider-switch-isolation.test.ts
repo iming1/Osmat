@@ -2,13 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { classifyModel, streamWireModelTurn } from '@osmat/plugins';
+import { classifyModel, MagpieCloudError, streamWireModelTurn } from '@osmat/plugins';
 import {
   attachGatewayAdapterToStreamTurn,
   resolveGatewayAdapter,
 } from '../src/gateway-adapter-resolver.js';
 import { createOsmatServer, type OsmatServer } from '../src/index.js';
 import { discoverMagpieModelsReadOnly } from '../src/magpie-model-discovery.js';
+import { MagpiePluginLifecycleHost } from '../src/magpie-plugin-lifecycle.js';
 import { MagpiePluginStore } from '../src/magpie-plugin-store.js';
 import { ProductStore } from '../src/product-store.js';
 import { OsmatHubStore } from '../src/store.js';
@@ -475,5 +476,139 @@ describe('Magpie boundOrigin gating across primary provider switches', () => {
     expect(magpiePluginStore.resolveEffectiveConnection().originBound).toBe(true);
     expect(resolveGatewayAdapter(magpiePluginStore, MAGPIE_URL)).toBeDefined();
     expect(resolveGatewayAdapter(magpiePluginStore, OPENAI_URL)).toBeUndefined();
+  });
+
+  it('preserves boundOrigin and saved credentials across non-endpoint patches, disabling, and lifecycle disable after a primary switch', () => {
+    const dir = makeDir('osmat-mp-rebind-gate-');
+    const productStore = new ProductStore({ dataDir: dir });
+    stores.push(productStore);
+    productStore.updateSettings({ upstreamBaseUrl: MAGPIE_URL, upstreamApiKey: 'sk-magpie-live' });
+
+    const lifecycle = new MagpiePluginLifecycleHost({ dataDir: dir, productStore });
+    lifecycle.install({ enabled: true });
+    const store = lifecycle.getStoreIfInstalled()!;
+    // Fresh install binds boundOrigin to the initial primary origin
+    expect(store.resolveEffectiveConnection().originBound).toBe(true);
+
+    store.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      cfClientId: 'cf-id-saved',
+      cfClientSecret: 'cf-secret-saved',
+      pinnedAccount: 'acct-saved',
+      enabledMcpServers: ['docs'],
+    });
+
+    // Switch primary to OpenAI -> unbound
+    productStore.updateSettings({ upstreamBaseUrl: OPENAI_URL, upstreamApiKey: 'sk-openai-live' });
+    expect(store.resolveEffectiveConnection().originBound).toBe(false);
+
+    // 1. Non-endpoint patch ({ enabledMcpServers: [] }) must not rebind or wipe credentials
+    store.updateConfig({ enabledMcpServers: [] });
+    expect(store.resolveEffectiveConnection().originBound).toBe(false);
+    expect(store.modelHeaders(OPENAI_URL, { purpose: 'wire', sessionId: 'sess-oai' })).toBeUndefined();
+    expect(resolveGatewayAdapter(store, OPENAI_URL)).toBeUndefined();
+    expect(store.getRawConfig()).toMatchObject({
+      cfClientId: 'cf-id-saved',
+      cfClientSecret: 'cf-secret-saved',
+      pinnedAccount: 'acct-saved',
+      enabledMcpServers: [],
+    });
+
+    // 2. Disabling via lifecycle.disable() must not rebind or wipe credentials
+    lifecycle.disable();
+    expect(store.resolveEffectiveConnection().originBound).toBe(false);
+    expect(store.getRawConfig()).toMatchObject({
+      enabled: false,
+      cfClientId: 'cf-id-saved',
+      cfClientSecret: 'cf-secret-saved',
+      pinnedAccount: 'acct-saved',
+    });
+
+    // 3. Saving disabled with reusePrimaryEndpoint=true (as MagpiePluginSheet does) must not rebind or wipe credentials
+    store.updateConfig({ enabled: false, reusePrimaryEndpoint: true, baseUrl: '' });
+    expect(store.resolveEffectiveConnection().originBound).toBe(false);
+    expect(store.getRawConfig()).toMatchObject({
+      cfClientId: 'cf-id-saved',
+      cfClientSecret: 'cf-secret-saved',
+      pinnedAccount: 'acct-saved',
+    });
+
+    // 4. Disabling after switching primary to a local plain-HTTP endpoint must not fail CF-HTTPS validation
+    productStore.updateSettings({ upstreamBaseUrl: 'http://127.0.0.1:11434/v1', upstreamApiKey: '' });
+    store.updateConfig({ enabled: false });
+    expect(store.resolveEffectiveConnection().originBound).toBe(false);
+
+    // 5. Switching primary back to the original Magpie host restores originBound and saved credentials without re-entry
+    productStore.updateSettings({ upstreamBaseUrl: MAGPIE_URL, upstreamApiKey: 'sk-magpie-live' });
+    lifecycle.enable();
+    const restored = store.resolveEffectiveConnection();
+    expect(restored.originBound).toBe(true);
+    expect(restored.cfClientId).toBe('cf-id-saved');
+    expect(restored.cfClientSecret).toBe('cf-secret-saved');
+    expect(restored.pinnedAccount).toBe('acct-saved');
+    expect(store.modelHeaders(MAGPIE_URL, { purpose: 'wire', sessionId: 'sess-restored' })).toEqual({
+      'X-Magpie-Account': 'acct-saved',
+      'CF-Access-Client-Id': 'cf-id-saved',
+      'CF-Access-Client-Secret': 'cf-secret-saved',
+      'X-Magpie-Session': 'sess-restored',
+    });
+  });
+
+  it('rejects credential-only patches with 409 MAGPIE_ORIGIN_CHANGED while unbound and still allows explicit endpoint rebinding', () => {
+    const { productStore, magpiePluginStore } = createStores();
+    productStore.updateSettings({ upstreamBaseUrl: MAGPIE_URL, upstreamApiKey: 'sk-magpie-live' });
+    magpiePluginStore.updateConfig({
+      enabled: true,
+      reusePrimaryEndpoint: true,
+      cfClientId: 'cf-id-orig',
+      cfClientSecret: 'cf-secret-orig',
+      pinnedAccount: 'acct-orig',
+    });
+
+    productStore.updateSettings({ upstreamBaseUrl: OPENAI_URL, upstreamApiKey: 'sk-openai-live' });
+    expect(magpiePluginStore.resolveEffectiveConnection().originBound).toBe(false);
+
+    const credentialPatches = [
+      { apiKey: 'sk-new' },
+      { clearApiKey: true },
+      { cfClientId: 'cf-new' },
+      { cfClientSecret: 'cf-secret-new' },
+      { clearCfSecret: true },
+      { pinnedAccount: 'acct-new' },
+    ];
+    for (const patch of credentialPatches) {
+      let caught: unknown;
+      try {
+        magpiePluginStore.updateConfig(patch);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MagpieCloudError);
+      expect((caught as MagpieCloudError).status).toBe(409);
+      expect((caught as MagpieCloudError).errorCode).toBe('MAGPIE_ORIGIN_CHANGED');
+    }
+
+    // Stored credentials and boundOrigin remain intact after rejected writes
+    expect(magpiePluginStore.resolveEffectiveConnection().originBound).toBe(false);
+    expect(magpiePluginStore.getRawConfig()).toMatchObject({
+      cfClientId: 'cf-id-orig',
+      cfClientSecret: 'cf-secret-orig',
+      pinnedAccount: 'acct-orig',
+    });
+
+    // Explicit endpoint confirmation rebinds to the new host and clears stale credentials
+    productStore.updateSettings({ upstreamBaseUrl: MAGPIE_NEXT_URL, upstreamApiKey: 'sk-magpie-next' });
+    magpiePluginStore.updateConfig({ enabled: true, reusePrimaryEndpoint: true });
+    const rebound = magpiePluginStore.resolveEffectiveConnection();
+    expect(rebound.originBound).toBe(true);
+    expect(rebound.cfClientId).toBe('');
+    expect(rebound.cfClientSecret).toBe('');
+    expect(rebound.pinnedAccount).toBe('');
+    expect(magpiePluginStore.getRawConfig()).toMatchObject({
+      cfClientId: '',
+      cfClientSecret: '',
+      pinnedAccount: '',
+    });
   });
 });
