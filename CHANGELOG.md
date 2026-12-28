@@ -70,6 +70,7 @@
 
 ### 文档
 
+- 同步 O4 跨端插件迁移与验收指南（`docs/13-PLUGIN-MIGRATION-ACCEPTANCE.md`）：区分已合入 `main` 的 O1–O3 宿主契约（可选 Magpie 生命周期宿主与适配器边界、Web 宿主插件槽位注册表与中性 `GatewayModelAdapter`）与剩余阻断项（`vendor/agenthub` 锁定于 `2.8.81`、上游 CLI 路由对等、外部动态插件包与 Android 动态宿主），保留内置 Magpie 移除硬阻断；将旅程 2、旅程 4 与回滚清单对齐至已合入的 `GET/POST /v1/plugins/magpie/lifecycle/*` 路由及显式旧配置迁移（与 `docs/05-PLUGIN-ECOSYSTEM.md` 一致），保留 Android 独立备份限制与卸载数据丢失硬停告警，并在第 4 节 Headless Browser 验证边界模板补齐 `npm run smoke:plugin-migration`。
 - 新增 O4 跨端插件迁移、回滚与验收权威指南（`docs/13-PLUGIN-MIGRATION-ACCEPTANCE.md`），并在 `docs/00-INDEX.md` 与 `docs/05-PLUGIN-ECOSYSTEM.md` 建立索引：明确 A1–A3/P2/O1–O3 契约先行与内置 Magpie 移除阻断门禁，覆盖 Windows / Web / Android 全旅程（无插件冷启动、启用配置、只读 `:3425` 云端数据红线、停用回滚、非 Magpie 模型连续性、升级配置保留与 Android 脱离 PC/AgentHub 独立本地运行），并提供区分 Fixture、Headless Browser、Android JVM、Windows Rust/Tauri/WebView2、Android 模拟器与真机的可复用验证边界报告模板。
 
 ### 测试
