@@ -382,6 +382,7 @@ describe('MultiModelTargetPicker keyboard & ARIA accessibility', () => {
 
     const dialogNode = new A11yDomNode('div', { role: 'dialog', tabindex: '-1' });
     const { container: lbNode, nodes: optNodes } = buildRoleContainer('listbox', options);
+    dialogNode.append(new A11yDomNode('button', { 'aria-label': 'Close' }));
     dialogNode.append(lbNode);
     attachRef(dialogEl, dialogNode as never);
     flushEffects(h);
@@ -389,25 +390,30 @@ describe('MultiModelTargetPicker keyboard & ARIA accessibility', () => {
     // Focus moved inside portaled dialog (first aria-selected="true" option)
     expect(doc.activeElement).toBe(optNodes[0]);
 
+    const pressOptionKey = (key: string, target: A11yDomNode) => {
+      const event = createKeyEvent(key, lbNode, target);
+      (listboxEl.props.onKeyDownCapture as ((event: unknown) => void) | undefined)?.(event);
+      dialogNode.dispatch('keydown', event);
+      (listboxEl.props.onKeyDown as ((event: unknown) => void) | undefined)?.(event);
+      return event;
+    };
+
     // End skips disabled 5th option and lands on 4th option without double-handling by dialog listener
-    const evEnd = createKeyEvent('End', lbNode, optNodes[0]!);
-    (listboxEl.props.onKeyDown as (ev: unknown) => void)(evEnd);
-    expect(evEnd.defaultPrevented).toBe(true);
-    dialogNode.dispatch('keydown', evEnd);
+    expect(pressOptionKey('End', optNodes[0]!).defaultPrevented).toBe(true);
     expect(doc.activeElement).toBe(optNodes[3]);
     expect(optNodes[4]!.focusCalls).toBe(0);
 
     // ArrowDown wraps from 4th enabled option back to 1st, skipping disabled 5th
-    const evWrap = createKeyEvent('ArrowDown', lbNode, optNodes[3]!);
-    (listboxEl.props.onKeyDown as (ev: unknown) => void)(evWrap);
-    dialogNode.dispatch('keydown', evWrap);
+    pressOptionKey('ArrowDown', optNodes[3]!);
+    expect(doc.activeElement).toBe(optNodes[0]);
+    pressOptionKey('ArrowUp', optNodes[0]!);
+    expect(doc.activeElement).toBe(optNodes[3]);
+    pressOptionKey('Home', optNodes[3]!);
     expect(doc.activeElement).toBe(optNodes[0]);
 
     // Space and Enter are not swallowed by listbox and toggle selection without closing
     for (const key of [' ', 'Enter']) {
-      const evToggle = createKeyEvent(key, lbNode, optNodes[0]!);
-      (listboxEl.props.onKeyDown as (ev: unknown) => void)(evToggle);
-      expect(evToggle.defaultPrevented).toBe(false);
+      expect(pressOptionKey(key, optNodes[0]!).defaultPrevented).toBe(false);
     }
     (options[0]!.props.onClick as () => void)();
     expect(onChangeSelected).toHaveBeenCalledWith(['model-2', 'model-3', 'model-4']);
@@ -419,10 +425,7 @@ describe('MultiModelTargetPicker keyboard & ARIA accessibility', () => {
     expect(onClose).not.toHaveBeenCalled();
 
     // Non-composing Escape closes dialog and restores focus to trigger button
-    const evEsc = createKeyEvent('Escape', lbNode, optNodes[0]!);
-    (listboxEl.props.onKeyDown as (ev: unknown) => void)(evEsc);
-    expect(evEsc.defaultPrevented).toBe(false);
-    dialogNode.dispatch('keydown', evEsc);
+    expect(pressOptionKey('Escape', optNodes[0]!).defaultPrevented).toBe(true);
     expect(onClose).toHaveBeenCalledTimes(1);
 
     renderPicker();

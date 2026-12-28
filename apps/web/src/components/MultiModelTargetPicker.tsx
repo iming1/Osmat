@@ -244,7 +244,7 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
                 role="listbox"
                 aria-labelledby={headingId}
                 aria-multiselectable="true"
-                onKeyDown={(event) => {
+                onKeyDownCapture={(event) => {
                   handleRovingSelectionKeyDown(event, { mode: 'listbox' });
                 }}
               >
