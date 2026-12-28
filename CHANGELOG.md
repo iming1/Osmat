@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 `@osmat/harness` 中 OMO-DAG 与子代理附件透传及模型归属不一致问题：`runIsolatedDelegatedSubagent` 支持显式传入 `images` 并固定将 `documents` 置为 `undefined`，防止父轮次 PDF 附件泄漏到所有委派子代理；`executeLiveOmoDagPrelude` 仅在 `dag-explore` 节点为 `multimodal-looker` 且目标模型支持图像输入时透传 `options.images`（继续受子循环 `multimodal-context-firewall` 守卫约束）；`planFrontierDag` 按 `exploreCategory` 解析 `dag-explore.assignedModel`，避免首帧 `dag_update` 误报纯文本快模型，并补充回归测试。
+
 - Windows CI 的 8 组服务端测试改为最多两个并发进程，降低临时工作树和桌面运行时同时启动时的资源压力。保留全部用例和原 15 秒单测超时。
 
 - 桌面失焦上报失败后，若已重新聚焦或切换网关，旧请求不再重试为新会话发送离线状态。
