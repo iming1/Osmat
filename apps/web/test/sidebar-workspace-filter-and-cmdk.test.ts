@@ -1,0 +1,295 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { PersistentChatSession, WorkspaceDirectoryEntry } from '@osmat/protocol';
+import { MESSAGES } from '../src/i18n/messages';
+import '../src/i18n/registerModalMessages';
+import {
+  buildCommandPaletteItems,
+  filterPaletteEntries,
+  PALETTE_GROUP_ORDER,
+} from '../src/components/commandPaletteItems';
+import { SidebarFilterControls } from '../src/components/SidebarFilterControls';
+import { deriveAgentHubSessionStatus, type AgentHubSidebarItem } from '../src/lib/agenthubSessionTree';
+import { buildWorkspacePaletteEntries } from '../src/lib/commandPaletteWorkspaceEntries';
+import {
+  buildWorkspaceFilterOptions,
+  canonicalWorkspaceKey,
+  combineConversations,
+  filterConversations,
+  LOCAL_DEVICE,
+  resolveCrossSessionSearchScope,
+} from '../src/lib/conversationList';
+import type { OsmatProductStore } from '../src/types/product';
+
+function makeLocalSession(overrides: Partial<PersistentChatSession> & { sessionId: string }): PersistentChatSession {
+  const { sessionId, ...rest } = overrides;
+  return {
+    sessionId,
+    title: `Local ${sessionId}`,
+    createdAt: '2026-04-01T10:00:00.000Z',
+    updatedAt: '2026-04-01T10:00:00.000Z',
+    modelId: 'openai/gpt-4.1',
+    harnessMode: 'auto',
+    executionPlane: 'auto',
+    workspacePath: '',
+    workspaceLabel: '',
+    ...rest,
+  };
+}
+
+function makeRemoteItem(overrides: Partial<AgentHubSidebarItem> & { key: string; runnerId: string }): AgentHubSidebarItem {
+  const { key, runnerId, ...rest } = overrides;
+  return {
+    kind: 'session',
+    key,
+    runnerId,
+    runnerLabel: runnerId,
+    runnerOnline: true,
+    title: `Remote ${key}`,
+    agent: 'claude_code',
+    normalizedAgent: 'claude',
+    workspacePath: '',
+    workspaceLeaf: '',
+    lastActivityAtMs: Date.parse('2026-04-01T11:00:00.000Z'),
+    status: deriveAgentHubSessionStatus({ executionState: 'idle', pendingCount: 0, isEn: true }),
+    pendingCount: 0,
+    canOpen: true,
+    ...rest,
+  };
+}
+
+describe('canonicalWorkspaceKey & buildWorkspaceFilterOptions', () => {
+  it('normalizes Windows and POSIX paths and excludes opaque ws-* IDs and dot paths', () => {
+    expect(canonicalWorkspaceKey('D:\\Workspace\\Osmat\\')).toBe('d:/workspace/osmat');
+    expect(canonicalWorkspaceKey('d:/workspace/osmat')).toBe('d:/workspace/osmat');
+    expect(canonicalWorkspaceKey('D: Workspace/Osmat/')).toBe('d:/workspace/osmat');
+    expect(canonicalWorkspaceKey('/home/tanner/repos/Osmat///')).toBe('/home/tanner/repos/Osmat');
+    expect(canonicalWorkspaceKey('/home/tanner/repos/osmat')).toBe('/home/tanner/repos/osmat');
+    expect(canonicalWorkspaceKey('')).toBe('');
+    expect(canonicalWorkspaceKey('.')).toBe('');
+    expect(canonicalWorkspaceKey('ws-Agent-Nexus-1a2b3c4d')).toBe('');
+    expect(canonicalWorkspaceKey('ws-2026-04-01-new-chat')).toBe('');
+  });
+
+  it('merges equivalent paths, detects duplicate basenames, and preserves 0-count selected workspace', () => {
+    const opts = buildWorkspaceFilterOptions(
+      [
+        { workspacePath: 'd:/workspace/osmat' },
+        { workspacePath: 'D:\\Workspace\\Osmat\\' },
+        { workspacePath: '/work/team-a/api' },
+        { workspacePath: '/work/team-b/api/' },
+        { workspacePath: 'ws-12345678' },
+        { workspacePath: '' },
+      ],
+      '/missing/repo',
+      true,
+    );
+
+    expect(opts[0]).toEqual({ id: 'all', label: 'All workspaces', count: 6 });
+    const osmat = opts.find((o) => o.id === 'd:/workspace/osmat');
+    expect(osmat).toMatchObject({
+      label: 'Osmat',
+      count: 2,
+      displayPath: 'D:/Workspace/Osmat',
+      duplicateLabel: false,
+    });
+    const apiA = opts.find((o) => o.id === '/work/team-a/api');
+    const apiB = opts.find((o) => o.id === '/work/team-b/api');
+    expect(apiA?.duplicateLabel).toBe(true);
+    expect(apiB?.duplicateLabel).toBe(true);
+    expect(opts.find((o) => o.id === '/missing/repo')).toMatchObject({
+      label: 'repo',
+      count: 0,
+    });
+  });
+});
+
+describe('dual-track filterConversations & resolveCrossSessionSearchScope', () => {
+  const localSessions = [
+    makeLocalSession({ sessionId: 'loc-osmat-1', title: 'Osmat Local Fix', workspacePath: 'D:\\Workspace\\Osmat', workspaceLabel: 'Osmat', agentId: 'osmat' }),
+    makeLocalSession({ sessionId: 'loc-other-1', title: 'Other Repo', workspacePath: 'D:/Workspace/Other', workspaceLabel: 'Other', agentId: 'osmat' }),
+    makeLocalSession({ sessionId: 'loc-empty', title: 'Scratchpad', workspacePath: '', workspaceLabel: '', agentId: 'osmat' }),
+  ];
+  const remoteItems = [
+    makeRemoteItem({ key: 'rem-osmat-claude', runnerId: 'runner-1', title: 'Osmat Claude', agent: 'claude_code', normalizedAgent: 'claude', workspacePath: 'd:/workspace/osmat/' }),
+    makeRemoteItem({ key: 'rem-other-codex', runnerId: 'runner-1', title: 'Other Codex', agent: 'codex', normalizedAgent: 'codex', workspacePath: 'D: Workspace/Other' }),
+    makeRemoteItem({ key: 'rem-opaque', runnerId: 'runner-1', title: 'Opaque Temp', agent: 'codex', normalizedAgent: 'codex', workspacePath: 'ws-abcdef1234' }),
+  ];
+  const combined = combineConversations(localSessions, remoteItems, undefined, undefined, undefined, true);
+
+  it('filters local and remote conversations together and recalculates agentOptions counts for active workspace', () => {
+    const allResult = filterConversations(combined, 'all', 'all', '', true, 'all');
+    expect(allResult.workspaceOptions.map((o) => [o.id, o.count])).toEqual([
+      ['all', 6],
+      ['d:/workspace/osmat', 2],
+      ['d:/workspace/other', 2],
+    ]);
+    expect(allResult.agentOptions.find((o) => o.id === 'all')?.count).toBe(6);
+
+    const osmatResult = filterConversations(combined, 'all', 'all', '', true, 'D:\\Workspace\\Osmat\\');
+    expect(osmatResult.items.map((item) => item.key).sort()).toEqual(['local:loc-osmat-1', 'rem-osmat-claude']);
+    expect(osmatResult.agentOptions).toEqual([
+      { id: 'all', label: 'All agents', count: 2 },
+      { id: 'claude', label: 'Claude Code', count: 1 },
+      { id: 'osmat', label: 'Osmat', count: 1 },
+    ]);
+
+    const osmatClaude = filterConversations(combined, 'all', 'claude', '', true, 'd:/workspace/osmat');
+    expect(osmatClaude.items.map((item) => item.key)).toEqual(['rem-osmat-claude']);
+  });
+
+  it('scopes cross-session search to local sessions matching active workspace, device, and agent', () => {
+    const osmatScope = resolveCrossSessionSearchScope({
+      device: 'all',
+      selectedAgentId: 'all',
+      selectedWorkspaceKey: 'D:\\Workspace\\Osmat',
+      tabPool: combined,
+    });
+    expect(osmatScope.enabled).toBe(true);
+    expect([...(osmatScope.allowedSessionIds ?? [])]).toEqual(['loc-osmat-1']);
+
+    const mismatchAgentScope = resolveCrossSessionSearchScope({
+      device: LOCAL_DEVICE,
+      selectedAgentId: 'claude',
+      selectedWorkspaceKey: 'd:/workspace/osmat',
+      tabPool: combined,
+    });
+    expect(mismatchAgentScope).toEqual({ enabled: false, allowedSessionIds: null });
+  });
+});
+
+describe('command palette workspaces group', () => {
+  const workspaces: WorkspaceDirectoryEntry[] = [
+    { id: 'w-osmat', label: 'Osmat', path: 'D:\\Workspace\\Osmat', gitBranch: 'main', gitRepoName: 'Osmat' },
+    { id: 'w-bench', label: 'TrailBench', path: '/home/tanner/work/TrailBench', gitBranch: 'feat/evals', gitRepoName: 'TrailBench' },
+  ];
+
+  it('places workspaces after models and before sessions while keeping models right after actions', () => {
+    expect(PALETTE_GROUP_ORDER.indexOf('models')).toBe(PALETTE_GROUP_ORDER.indexOf('actions') + 1);
+    expect(PALETTE_GROUP_ORDER.indexOf('workspaces')).toBeGreaterThan(PALETTE_GROUP_ORDER.indexOf('models'));
+    expect(PALETTE_GROUP_ORDER.indexOf('workspaces')).toBeLessThan(PALETTE_GROUP_ORDER.indexOf('sessions'));
+  });
+
+  it('indexes store.workspaces with compact path keywords, git branch, current badge, and executes selectWorkspacePath', () => {
+    const selectWorkspacePath = vi.fn().mockResolvedValue({ ok: true });
+    const onClose = vi.fn();
+    const onSwitchStage = vi.fn();
+
+    const store = {
+      workspaces,
+      selectedWorkspacePath: 'd:/workspace/osmat/',
+      activeSession: null,
+      sessions: [],
+      skills: [],
+      models: [],
+      checkpoints: [],
+      settings: {},
+      selectWorkspacePath,
+      openContextSidebar: vi.fn(),
+      openWelcome: vi.fn(),
+      setStrengthProfile: vi.fn(),
+      setCheckpointsModalOpen: vi.fn(),
+      refreshBootstrap: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      setFindInChatOpen: vi.fn(),
+      setSelectedModelId: vi.fn(),
+      selectSession: vi.fn(),
+      setActivePage: vi.fn(),
+      toggleSkill: vi.fn(),
+    } as unknown as OsmatProductStore;
+
+    const entries = buildCommandPaletteItems({
+      store,
+      resolvedTheme: 'light',
+      isPlatformGateway: false,
+      showMobileOnly: false,
+      isEn: true,
+      t: MESSAGES.en,
+      onClose,
+      onSwitchStage,
+      onToggleQuickTheme: vi.fn(),
+    });
+
+    const wsEntries = entries.filter((entry) => entry.group === 'workspaces');
+    expect(wsEntries).toHaveLength(2);
+    expect(wsEntries[0]).toMatchObject({ id: 'ws-w-osmat', label: 'Osmat', badge: 'Current' });
+    expect(wsEntries[1]).toMatchObject({ id: 'ws-w-bench', label: 'TrailBench', badge: 'feat/evals' });
+
+    const byBranch = filterPaletteEntries(entries, 'feat/evals');
+    expect(byBranch.map((entry) => entry.id)).toEqual(['ws-w-bench']);
+
+    const byPath = filterPaletteEntries(entries, 'work/TrailBench');
+    expect(byPath.map((entry) => entry.id)).toEqual(['ws-w-bench']);
+
+    wsEntries[1]!.run();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSwitchStage).toHaveBeenCalledWith('local', { clearRemote: true });
+    expect(selectWorkspacePath).toHaveBeenCalledWith('/home/tanner/work/TrailBench');
+
+    expect(buildWorkspacePaletteEntries({
+      isPlatformGateway: true,
+      workspaces,
+      selectedWorkspacePath: '',
+      labels: { currentBadge: 'Current' },
+      onSelectWorkspace: vi.fn(),
+    })).toEqual([]);
+  });
+});
+
+describe('SidebarFilterControls workspace select visibility', () => {
+  const baseProps = {
+    isEn: true,
+    device: 'all',
+    deviceCount: 1,
+    hasSeparateLocal: false,
+    sortedRunners: [],
+    runnerLabels: new Map<string, string>(),
+    selectedAgentId: 'all',
+    agentOptions: [{ id: 'all', label: 'All agents', count: 1 }],
+    searchQuery: '',
+    searchShortcutTitle: 'Ctrl+K',
+    searchInputRef: { current: null },
+    onChangeDevice: vi.fn(),
+    onChangeAgent: vi.fn(),
+    onChangeWorkspace: vi.fn(),
+    onOpenSearch: vi.fn(),
+    onClearSearch: vi.fn(),
+  };
+
+  it('hides workspace select when fewer than 2 distinct workspaces exist and none is selected', () => {
+    const html = renderToStaticMarkup(createElement(SidebarFilterControls, {
+      ...baseProps,
+      selectedWorkspaceKey: 'all',
+      workspaceOptions: [
+        { id: 'all', label: 'All workspaces', count: 2 },
+        { id: 'd:/workspace/osmat', label: 'Osmat', count: 2 },
+      ],
+    }));
+    expect(html).not.toContain('ah-sb-workspace-select');
+  });
+
+  it('renders workspace select when 2+ distinct workspaces exist or a specific workspace is selected', () => {
+    const twoWsHtml = renderToStaticMarkup(createElement(SidebarFilterControls, {
+      ...baseProps,
+      selectedWorkspaceKey: 'all',
+      workspaceOptions: [
+        { id: 'all', label: 'All workspaces', count: 3 },
+        { id: 'd:/workspace/osmat', label: 'Osmat', count: 2 },
+        { id: 'd:/workspace/other', label: 'Other', count: 1 },
+      ],
+    }));
+    expect(twoWsHtml).toContain('ah-sb-workspace-select');
+    expect(twoWsHtml).toContain('Filter by workspace');
+
+    const activeSingleHtml = renderToStaticMarkup(createElement(SidebarFilterControls, {
+      ...baseProps,
+      selectedWorkspaceKey: 'd:/workspace/osmat',
+      workspaceOptions: [
+        { id: 'all', label: 'All workspaces', count: 0 },
+        { id: 'd:/workspace/osmat', label: 'Osmat', count: 0 },
+      ],
+    }));
+    expect(activeSingleHtml).toContain('ah-sb-workspace-select');
+  });
+});
