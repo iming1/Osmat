@@ -4,7 +4,7 @@ import { MESSAGES, type OsmatLocale } from '../i18n/messages';
 import { composerPermission, type ComposerPermission } from '../lib/composerPermissions';
 import { dictationLanguage, insertDictation, startDictation, type DictationPhase, type DictationSession } from '../utils/dictation';
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
-import type { ImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconArrowUp, IconCheck, IconChevronDown, IconClose, IconShieldKey, IconStop } from './Icons';
 import { ComposerPromptToolbarControl, type ComposerPromptToolbarConfig } from './ComposerPromptToolbarControl';
 import { registerOverlayBackHandler } from './Primitives';
@@ -234,7 +234,7 @@ export function useComposerVoice(
           if (event.phase === 'final') origin.committed = true;
           reset();
           if (event.phase === 'error') {
-            if (event.text === 'unsupported') textareaRef.current?.focus();
+            if (event.text === 'unsupported' && canAutoFocusInput()) textareaRef.current?.focus();
             if (event.text !== 'aborted') onToast?.(copy[voiceError(event.text)]);
             return;
           }
@@ -252,7 +252,7 @@ export function useComposerVoice(
           if (origin.draftScopeKey) writeSessionDraft(origin.draftScopeKey, value);
           requestAnimationFrame(() => {
             if (textareaRef.current !== field || field.value !== value) return;
-            if (window.matchMedia('(pointer: fine)').matches) field.focus({ preventScroll: true });
+            if (canAutoFocusInput()) field.focus({ preventScroll: true });
             field.setSelectionRange(cursor, cursor);
           });
         } else {
@@ -265,7 +265,7 @@ export function useComposerVoice(
     } catch (error) {
       if (sessionToken.current === token) reset();
       const code = error instanceof Error ? error.message : '';
-      if (code === 'unsupported') textareaRef.current?.focus();
+      if (code === 'unsupported' && canAutoFocusInput()) textareaRef.current?.focus();
       onToast?.(copy[voiceError(code)]);
     }
   };

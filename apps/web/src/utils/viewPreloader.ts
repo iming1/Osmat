@@ -167,15 +167,6 @@ export function preloadContextPanel(tab: RightSidebarTabId): Promise<unknown> | 
   return null;
 }
 
-export function preloadAllContextPanels(includeMobilePanels = false): void {
-  void preloadContextSidebar();
-  void preloadContextPanel('files');
-  void preloadContextPanel('prompts');
-  if (includeMobilePanels) {
-    void preloadContextPanel('devices');
-  }
-}
-
 function scheduleIdle(cb: () => void, timeoutMs: number): () => void {
   if (typeof window === 'undefined') return () => {};
   const ric = (window as unknown as {

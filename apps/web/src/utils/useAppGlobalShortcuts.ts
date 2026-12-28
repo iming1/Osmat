@@ -58,8 +58,7 @@ export function useAppGlobalShortcuts({
           s.setFindInChatOpen(false);
         } else if ((isMobile || isCompactOverlay) && s.rightSidebarOpen) {
           event.preventDefault();
-          if (s.rightSidebarTab !== 'overview') s.setRightSidebarTab('overview');
-          else s.setRightSidebarOpen(false);
+          s.setRightSidebarOpen(false);
         } else if (isMobile && s.drawerOpen) {
           event.preventDefault();
           s.setDrawerOpen(false);
@@ -84,9 +83,8 @@ export function useAppGlobalShortcuts({
       } else if (action === 'toggle-shortcuts-modal') {
         setShortcutsModalOpen((prev) => !prev);
       } else if (action === 'focus-sidebar-search') {
-        if (isMobile) s.setDrawerOpen(true);
-        else if (s.sidebarCollapsed) s.toggleSidebarCollapsed();
-        window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.ah-sb-search-box input')?.focus());
+        if (isMobile) s.setDrawerOpen(false);
+        s.setCommandPaletteOpen(true);
       } else if (action === 'open-dovet') {
         switchStageRef.current('dovet');
         window.requestAnimationFrame(() => document.getElementById('osmat-main-content')?.focus({ preventScroll: true }));
@@ -94,7 +92,8 @@ export function useAppGlobalShortcuts({
         if (isMobile) s.setDrawerOpen(!s.drawerOpen);
         else s.toggleSidebarCollapsed();
       } else if (action === 'toggle-right-sidebar') {
-        s.setRightSidebarOpen(!s.rightSidebarOpen);
+        if (s.rightSidebarOpen && s.rightSidebarTab === 'review') s.setRightSidebarOpen(false);
+        else s.openContextSidebar('review');
       } else if (action === 'toggle-find-in-chat') {
         s.setFindInChatOpen(!s.findInChatOpen);
       }

@@ -126,6 +126,7 @@ import { ComposerRemoteAgentPopover } from '../src/components/ComposerRemoteTarg
 import { ComposerSlashAndFileMenu } from '../src/components/ComposerSlashAndFileMenu';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from '../src/components/ComposerToolsPopovers';
 import { OsmatRemoteComposer } from '../src/components/OsmatRemoteComposer';
+import { SessionActionsMenu } from '../src/components/SessionActionsMenu';
 import { I18nProvider } from '../src/i18n/messages';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import { DEFAULT_PRODUCT_SETTINGS } from '../src/state/productApiClient';
@@ -266,6 +267,41 @@ describe('useAccessibleOverlay pure helpers & focus lifecycle', () => {
     setComposerTextValue('');
   });
 
+  it('offers remote control first and selects a live workstation by ID, never the local PC or a cached duplicate', () => {
+    const harness = createHookHarness();
+    const store = makeStubStore({ connectionMode: 'server-hub' });
+    const onOpenDesktop = vi.fn();
+    const online = makeRunner({ id: 'online' });
+    const runners = [makeRunner({ id: 'offline', online: false }), makeRunner({ id: 'self', localDirect: true }), online, online];
+    const render = (fromCache = false) => {
+      harness.cursor = 0;
+      return SessionActionsMenu({
+        store, hasActiveChat: true, dark: false, isMobile: false, onOpenDesktop,
+        onNew: vi.fn(), onExport: vi.fn(), onFind: vi.fn(), onSidechat: vi.fn(), onTheme: vi.fn(), onManageRemote: vi.fn(),
+        agentHub: { runners, fromCache, sessions: [], browserOnline: true } as Parameters<typeof SessionActionsMenu>[0]['agentHub'],
+      });
+    };
+    const items = (cached = false) => collectElements(render(cached), element => element.props?.role === 'menuitem');
+    harnessRef.current = harness;
+    try {
+      const trigger = findElement(render(), element => element.props?.['aria-haspopup'] === 'menu');
+      (trigger!.props.onClick as () => void)();
+      const first = items()[0]!;
+      expect(renderToStaticMarkup(first)).toContain('远控');
+      (first.props.onClick as () => void)();
+      const choices = items();
+      expect(choices).toHaveLength(4);
+      expect(choices[1]!.props.disabled).toBe(false);
+      expect(choices[2]!.props.disabled).toBe(true);
+      expect(items(true)[1]!.props.disabled).toBe(true);
+      (items()[1]!.props.onClick as () => void)();
+      expect(onOpenDesktop).toHaveBeenCalledWith(expect.objectContaining({ runnerId: 'online' }));
+      expect(items()).toHaveLength(0);
+    } finally {
+      harnessRef.current = null;
+    }
+  });
+
   it('builds combobox ARIA props deterministically for open, closed, out-of-bounds, and empty states', () => {
     const getOptionId = (idx: number) => `lb-1-opt-${idx}`;
     const openState = buildComboboxAriaProps({ open: true, activeIndex: 1, itemCount: 3, listboxId: 'lb-1', getOptionId });
@@ -368,7 +404,7 @@ describe('CommandPaletteModal & CheckpointsModal accessibility', () => {
     const preventReal = vi.fn();
     onKeyDown({ key: 'Enter', isComposing: false, nativeEvent: { isComposing: false, keyCode: 13 }, preventDefault: preventReal, timeStamp: 500 });
     expect(preventReal).toHaveBeenCalledTimes(1);
-    expect(openContextSidebar).toHaveBeenCalledWith('overview');
+    expect(openContextSidebar).toHaveBeenCalledWith('review');
   });
 
   it('clamps stale activeIdx when filtered results shrink under an unchanged query and normalizes state across regrowth, empty results, and IME guards', () => {

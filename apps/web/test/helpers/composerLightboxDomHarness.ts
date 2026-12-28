@@ -146,7 +146,7 @@ export function setupFakeDom() {
     sessionStorage: storage,
     getComputedStyle: () => ({ getPropertyValue: () => '0' }),
     visualViewport: { width: 1280, height: 800, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {} },
-    matchMedia: () => ({ matches: true }),
+    matchMedia: (query: string) => ({ matches: !query.includes('pointer: coarse') }),
     requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
     cancelAnimationFrame: () => {},
     addEventListener: (t: string, fn: (e: unknown) => void) => (winListeners.get(t) ?? winListeners.set(t, new Set()).get(t)!).add(fn),

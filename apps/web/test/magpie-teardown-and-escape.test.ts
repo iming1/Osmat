@@ -86,8 +86,8 @@ function collectText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(collectText).join(' ');
   if (typeof node === 'object' && 'props' in node) {
-    const props = (node as ReactElement<{ children?: ReactNode }>).props;
-    return collectText(props?.children);
+    const props = (node as ReactElement<{ children?: ReactNode; title?: string }>).props;
+    return collectText(props.children ?? props.title);
   }
   return '';
 }

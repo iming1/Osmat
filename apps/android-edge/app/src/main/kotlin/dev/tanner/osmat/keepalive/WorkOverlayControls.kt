@@ -30,6 +30,7 @@ internal data class OverlayColors(val dark: Boolean, val accent: Int, val accent
 internal class WorkOverlayControls(
     private val ctx: Context,
     onBack: () -> Unit,
+    onFullscreen: () -> Unit,
     onCollapse: () -> Unit,
     onClose: () -> Unit,
     onDrag: View.OnTouchListener,
@@ -42,11 +43,14 @@ internal class WorkOverlayControls(
         val themeValue = android.util.TypedValue()
         context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, themeValue, true)
         setBackgroundResource(themeValue.resourceId)
-        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setPadding(dp(12), dp(12), dp(12), dp(12))
         setOnClickListener { click() }
     }
 
     val back = action(R.string.work_back, R.drawable.ic_work_expand, onBack).apply { rotation = 90f }
+    private val fullscreen = action(R.string.work_fullscreen, R.drawable.ic_work_fullscreen, onFullscreen)
     private val collapse = action(R.string.work_collapse, R.drawable.ic_work_expand, onCollapse)
     private val close = action(R.string.work_close, R.drawable.ic_work_close, onClose)
     private val grip = GradientDrawable().apply { cornerRadius = dp(2).toFloat() }
@@ -54,13 +58,15 @@ internal class WorkOverlayControls(
     private val handleSurface = GradientDrawable()
     val toolbar = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(6), 0, dp(6), 0)
         addView(back)
+        addView(fullscreen)
         addView(FrameLayout(ctx).apply {
             contentDescription = ctx.getString(R.string.work_move)
-            setPadding(dp(44), 0, 0, 0)
             setOnTouchListener(onDrag)
-            addView(View(ctx).apply { background = grip }, FrameLayout.LayoutParams(dp(38), dp(4), Gravity.CENTER))
-        }, LinearLayout.LayoutParams(0, dp(44), 1f))
+            addView(View(ctx).apply { background = grip }, FrameLayout.LayoutParams(dp(36), dp(4), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
         addView(collapse)
         addView(close)
     }
@@ -69,7 +75,7 @@ internal class WorkOverlayControls(
         background = handleSurface
         isFocusable = true
         setOnTouchListener(onDrag)
-        addView(handleMark, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        addView(handleMark, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
         visibility = View.GONE
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -87,8 +93,9 @@ internal class WorkOverlayControls(
     }
 
     fun applyColors(colors: OverlayColors, active: Boolean) {
-        for (button in listOf(back, collapse, close)) button.setColorFilter(colors.ink)
-        grip.setColor(colors.muted)
+        for (button in listOf(back, fullscreen, collapse, close)) button.setColorFilter(colors.muted)
+        grip.setColor(if (active) colors.accentInk else colors.muted)
+        grip.alpha = if (active) 255 else 110
         handleSurface.setColor(if (active) colors.accentInk else colors.surface)
         handleSurface.setStroke(dp(1), (colors.muted and 0x00ffffff) or 0x40000000)
         handleMark.setColorFilter(if (active) colors.surface else colors.muted)

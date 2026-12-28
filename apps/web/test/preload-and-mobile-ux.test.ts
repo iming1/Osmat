@@ -75,14 +75,14 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
       windowInnerH: 800,
       isMobile: true,
       triggerRect: { left: 68.57, top: 739.43, width: 108 },
-      cardRect: { left: 10, top: 690, width: 340 },
+      cardRect: { left: 10, top: 690, bottom: 790, width: 340 },
     });
     expect(mobile360).not.toBeNull();
     expect(mobile360!.left).toBe(12);
     expect(mobile360!.right).toBe(12);
     expect(mobile360!.width).toBe('auto');
-    expect(mobile360!.bottom).toBe(800 - 690 + 8); // sits cleanly above composer card
-    expect(mobile360!.maxHeight).toBeLessThanOrEqual(690 - 64);
+    expect(mobile360!.bottom).toBe(800 - 790 + 8);
+    expect(mobile360!.maxHeight).toBeLessThanOrEqual(790 - 64);
 
     // Desktop right-edge clamp (trigger near right edge of 1440px screen)
     const desktopRight = computeComposerPopoverBounds({
@@ -126,7 +126,7 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     expect(permBounds!.bottom).toBe(800 - 718 + 10);
   });
 
-  it('centers the effort picker on its button while clearing the card and viewport edges', () => {
+  it('clears the desktop card but overlays the phone card, clamped to either edge', () => {
     const desktop = {
       vpW: 1440, vpH: 900, windowInnerH: 900, isMobile: false, cssZoom: 1.25,
       cardRect: { left: 300, top: 750, width: 950 },
@@ -134,28 +134,28 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
       desiredDesktopWidth: 264, align: 'center' as const,
     };
     expect(computeComposerPopoverBounds(desktop)).toMatchObject({ left: 484, width: 264, bottom: 130 });
-    const mobile = { ...desktop, vpW: 390, isMobile: true, cssZoom: 1, cardRect: { left: 12, top: 750, width: 366 } };
+    const mobile = { ...desktop, vpW: 390, isMobile: true, cssZoom: 1, cardRect: { left: 12, top: 750, bottom: 880, width: 366 } };
     for (const [buttonLeft, left] of [[16, 12], [185, 73], [310, 114]] as const) {
       const triggerRect = { left: buttonLeft, top: 820, width: 40 };
-      expect(computeComposerPopoverBounds({ ...mobile, triggerRect })).toMatchObject({ left, width: 264, bottom: 158 });
+      expect(computeComposerPopoverBounds({ ...mobile, triggerRect })).toMatchObject({ left, width: 264, bottom: 28 });
     }
   });
 
   it('keeps the menu inside a shifted visual viewport while the keyboard is moving', () => {
     const viewport = {
       vpW: 390, vpH: 400, vpOffsetTop: 90, windowInnerH: 844, isMobile: true,
-      triggerRect: null, cardRect: { left: 12, top: 380, width: 366 },
+      triggerRect: null, cardRect: { left: 12, top: 280, bottom: 380, width: 366 },
     };
     const aboveCard = computeComposerPopoverBounds(viewport)!;
     expect(aboveCard.bottom).toBe(844 - 380 + 8);
     expect(aboveCard.maxHeight).toBe(380 - 90 - 64 - 8);
     const behindKeyboard = computeComposerPopoverBounds({
-      ...viewport, cardRect: { ...viewport.cardRect, top: 720 },
+      ...viewport, cardRect: { ...viewport.cardRect, top: 720, bottom: 820 },
     })!;
     expect(behindKeyboard.bottom).toBe(844 - (90 + 400) + 8);
     expect(behindKeyboard.maxHeight).toBe(400 - 64 - 8);
     const short = computeComposerPopoverBounds({
-      ...viewport, vpH: 240, cardRect: { ...viewport.cardRect, top: 128 },
+      ...viewport, vpH: 240, cardRect: { ...viewport.cardRect, top: 128, bottom: 218 },
     })!;
     expect(short.bottom).toBe(844 - (90 + 240) + 8);
     expect(short.maxHeight).toBe(220);
@@ -398,7 +398,7 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     const baseStore = {
       connectionMode: 'server-hub',
       rightSidebarOpen: true,
-      rightSidebarTab: 'overview',
+      rightSidebarTab: 'review',
       rightSidebarWidth: 420,
       workspaces: [workspaceEntry],
       selectedWorkspacePath: 'D:/DemoSpace',
@@ -425,7 +425,6 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
       memory: { memoryEntries: [], userEntries: [], memoryChars: 0, memoryLimit: 2200, userChars: 0, userLimit: 1375, updatedAt: '' },
       hostCapabilities: { platform: 'windows', workspaceRoot: 'D:/DemoSpace' },
       setRightSidebarOpen: () => {},
-      setRightSidebarTab: () => {},
       setRightSidebarWidth: () => {},
       pushToast: () => {},
       selectWorkspacePath: async () => {},
@@ -448,6 +447,7 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     const mobileStore = {
       ...baseStore,
       connectionMode: 'android-standalone',
+      rightSidebarTab: 'devices',
       hostCapabilities: { platform: 'android', workspaceRoot: '' },
     } as unknown as OsmatProductStore;
     const mobileSidebarHtml = renderToStaticMarkup(
@@ -460,6 +460,7 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     expect(mobileSidebarHtml).not.toContain('context-sidebar-resizer');
     expect(mobileSidebarHtml).not.toContain('内置终端');
     expect(mobileSidebarHtml).toContain('设备协同');
+    expect(mobileSidebarHtml).not.toContain('辅助面板');
 
     const login = renderToStaticMarkup(createElement(I18nProvider, { locale: 'en', setLocale: () => {} },
       createElement(SettingsConnectionPanel, { store: baseStore, initialSubView: 'agenthub' })));
@@ -539,7 +540,7 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     expect(monoHtml).toContain('./icons/models/openai.svg');
   });
 
-  it('renders DetailHelpToggletip with toggle popover action and aligns SettingsLoadingShell two-column geometry (7 nav items)', () => {
+  it('renders DetailHelpToggletip with toggle popover action and aligns local and gateway SettingsLoadingShell navigation', () => {
     const tipHtml = renderToStaticMarkup(
       createElement(DetailHelpToggletip, {
         title: '自动压缩时机',
@@ -563,7 +564,9 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     expect(desktopShellHtml).toContain('class="settings-md-detail-inner"');
     expect(desktopShellHtml).not.toContain('ht-settings-column');
     const navMatch = desktopShellHtml.match(/<aside class="settings-md-nav"[^>]*>([\s\S]*?)<\/aside>/);
-    expect((navMatch?.[1].match(/osmat-skeleton-card/g) ?? []).length).toBe(7);
+    expect((navMatch?.[1].match(/osmat-skeleton-card/g) ?? []).length).toBe(8);
+    const gatewayShell = renderToStaticMarkup(createElement(SettingsLoadingShell, { open: true, isMobile: false, gateway: true }));
+    expect(gatewayShell.match(/<aside[^>]*>([\s\S]*?)<\/aside>/)?.[1].match(/osmat-skeleton-card/g)).toHaveLength(7);
 
     const mobileShellHtml = renderToStaticMarkup(
       createElement(SettingsLoadingShell, { open: true, isMobile: true }),
@@ -605,7 +608,7 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
     const state = {
       drawerOpen: false,
       rightSidebarOpen: false,
-      rightSidebarTab: 'overview' as 'overview',
+      rightSidebarTab: 'review' as const,
       settingsOpen: false,
       commandPaletteOpen: false,
       checkpointsModalOpen: false,
@@ -700,26 +703,20 @@ describe('@osmat/web preload, popover bounds & desktop/mobile UX regressions', (
       findInChatOpen: false,
       drawerOpen: false,
       rightSidebarOpen: true,
-      rightSidebarTab: 'files' as 'overview' | 'files',
-      setRightSidebarTab(tab: 'overview' | 'files') { this.rightSidebarTab = tab; },
+      rightSidebarTab: 'files',
       setRightSidebarOpen(open: boolean) { this.rightSidebarOpen = open; },
       setDrawerOpen(open: boolean) { this.drawerOpen = open; },
     };
     const asStore = store as unknown as OsmatProductStore;
 
-    // Compact overlay (701px-1120px): sub-tab steps back to overview first, second Back closes overlay
-    expect(handleOsmatAndroidBack(asStore, false, true)).toBe(true);
-    expect(store.rightSidebarTab).toBe('overview');
-    expect(store.rightSidebarOpen).toBe(true);
     expect(handleOsmatAndroidBack(asStore, false, true)).toBe(true);
     expect(store.rightSidebarOpen).toBe(false);
+    expect(store.rightSidebarTab).toBe('files');
 
-    // Wide desktop (>1120px): docked right sidebar stays open on overview
     store.rightSidebarOpen = true;
     expect(handleOsmatAndroidBack(asStore, false, false)).toBe(false);
     expect(store.rightSidebarOpen).toBe(true);
 
-    // Mobile (<=700px): closes overlay right sidebar on overview
     expect(handleOsmatAndroidBack(asStore, true, false)).toBe(true);
     expect(store.rightSidebarOpen).toBe(false);
   });

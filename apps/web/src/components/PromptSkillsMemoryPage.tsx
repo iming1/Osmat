@@ -18,7 +18,8 @@ import { useI18n } from '../i18n/messages';
 import { loadSkillForEdit, updateProductSession } from '../state/productApiClient';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
-import { IconAlertFence, IconArrowLeft, IconChevronRight, IconClose, IconCodeLab, IconFileText, IconPlus } from './Icons';
+import { IconAlertFence, IconChevronRight, IconClose, IconCodeLab, IconFileText, IconPlus } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import { SkillInstallPanel } from './SkillInstallPanel';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { ModernSwitch, ZeroShiftTabs, registerOverlayBackHandler, type TabSpec } from './Primitives';
@@ -300,13 +301,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
               if (creatingMode) {
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div className="settings-sub-back-bar">
-                      <button type="button" className="btn btn-compact btn-subtle" onClick={() => setCreatingMode(false)}>
-                        <IconArrowLeft size={14} />
-                        <span>{isEn ? 'Back to Skills' : '返回技能列表'}</span>
-                      </button>
-                      <strong>{isEn ? 'Add Custom Skill' : '添加自定义技能'}</strong>
-                    </div>
+                    <DetailTitle title={isEn ? 'Add Custom Skill' : '添加自定义技能'} onBack={() => setCreatingMode(false)} />
 
                     <form onSubmit={(e) => void handleCreateSkill(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       <div className="grid-2" style={{ gap: 10 }}>
@@ -416,11 +411,7 @@ export function PromptSkillsMemoryPage({ store, isMobile = false, initialTab = '
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                     <div className="settings-sub-back-bar" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSelectedSkillId(null)}>
-                          <IconArrowLeft size={14} />
-                          <span>{isEn ? 'Back to Skills' : '返回技能列表'}</span>
-                        </button>
-                        <strong>{selectedSkill.name}</strong>
+                        <DetailTitle title={selectedSkill.name} onBack={() => setSelectedSkillId(null)} />
                         <span className={scopeBadge.className}>{scopeBadge.label}</span>
                       </div>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

@@ -13,7 +13,8 @@ import { DEFAULT_UI_PREFS, type OsmatCrossDevicePrefs, type OsmatUiPreferences }
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { OsmatProductStore } from '../types/product';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
-import { IconArrowLeft, IconMonitor, IconPhone, IconShieldKey } from './Icons';
+import { IconMonitor, IconPhone, IconShieldKey } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import { InlineErrorBanner, SettingsDivider, SettingsInfoRow, SettingsSection, SettingsSwitchRow } from './Primitives';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
@@ -214,13 +215,7 @@ export function SettingsCrossDevicePanel({
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={onBack}>
-          <IconArrowLeft size={14} />
-          <span>{isEn ? 'Back to Plugins & Devices' : '返回执行器与插件'}</span>
-        </button>
-        <strong>{isEn ? 'Cross-Device & Remote Control' : '跨端互控与远程操控'}</strong>
-      </div>
+      <DetailTitle title={isEn ? 'Cross-device permissions' : '跨端控制权限'} onBack={onBack} />
 
       {configStatus === 'error' ? (
         <InlineErrorBanner

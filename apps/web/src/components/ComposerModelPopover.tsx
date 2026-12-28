@@ -1,7 +1,7 @@
 /**
  * Osmat v2.5.0 — Viewport-Aware Model & Preferences Popover (`ComposerModelPopover.tsx`).
  * - Portaled to `document.body` with live visualViewport clamping so it NEVER clips past
- *   mobile (320px–390px) right/left edges, NEVER overlaps the trigger pill, and stays scrollable
+ *   mobile (320px–390px) right/left edges, overlays the mobile composer, and stays scrollable
  *   above the virtual keyboard when `更多偏好` is expanded.
  * Author: Tanner
  */
@@ -14,7 +14,7 @@ import { selectModelProfile, type ModelProviderProfile } from '../state/modelPro
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
-import { createImeCompositionGuard, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, createImeCompositionGuard, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { intentPreloadHandlers, preloadSettingsPage } from '../utils/viewPreloader';
 import { GenerationParamsFields } from './GenerationParamsFields';
 import { IconCheck, IconChevronRight, IconClose, IconSearch, IconSliders } from './Icons';
@@ -40,7 +40,7 @@ export interface PopoverRectInput {
   windowInnerH: number;
   isMobile: boolean;
   triggerRect: { left: number; top: number; width: number; right?: number } | null;
-  cardRect: { left: number; top: number; width: number; right?: number } | null;
+  cardRect: { left: number; top: number; width: number; right?: number; bottom?: number } | null;
   desiredDesktopWidth?: number;
   align?: 'start' | 'center' | 'end';
   cssZoom?: number;
@@ -71,7 +71,8 @@ export function computeComposerPopoverBounds(input: PopoverRectInput): {
   const centered = input.align === 'center';
   const gap = input.isMobile ? 8 : 10;
   const viewportTop = (input.vpOffsetTop ?? 0) / z;
-  const top = (input.isMobile || centered) && card ? card.top : trigger.top;
+  const top = input.isMobile && input.cardRect?.bottom != null ? input.cardRect.bottom / z
+    : centered && card ? card.top : trigger.top;
   const viewportBottom = viewportTop + input.vpH / z;
   const constrained = top - viewportTop - 64 - gap < 136;
   const anchorTop = constrained ? viewportBottom : Math.min(top, viewportBottom);
@@ -79,7 +80,7 @@ export function computeComposerPopoverBounds(input: PopoverRectInput): {
   const maxHeight = Math.min(520, Math.max(0, availAbove));
   const bottom = Math.max(VIEWPORT_GUTTER, Math.round(windowInnerH - anchorTop + gap));
 
-  if ((input.isMobile || vpW <= 700) && !centered) {
+  if ((input.isMobile || vpW <= 700) && !centered && !input.desiredDesktopWidth) {
     return {
       left: VIEWPORT_GUTTER,
       right: VIEWPORT_GUTTER,
@@ -89,7 +90,7 @@ export function computeComposerPopoverBounds(input: PopoverRectInput): {
     };
   }
 
-  const width = Math.min(input.desiredDesktopWidth ?? 320, Math.floor(vpW - VIEWPORT_GUTTER * 2));
+  const width = Math.max(0, Math.min(input.desiredDesktopWidth ?? 320, Math.floor(vpW - VIEWPORT_GUTTER * 2)));
   const idealLeft = centered
     ? trigger.left + (trigger.width - width) / 2
     : input.align === 'end' ? trigger.right - width : trigger.left;
@@ -302,7 +303,7 @@ function queryVisiblePopoverElement(container: HTMLElement, selector: string): H
 
 export function findInitialPopoverFocusTarget(container: HTMLElement): HTMLElement | null {
   return (
-    queryVisiblePopoverElement(container, 'input[type="search"]:not(:disabled)') ??
+    (canAutoFocusInput() ? queryVisiblePopoverElement(container, 'input[type="search"]:not(:disabled)') : null) ??
     queryVisiblePopoverElement(
       container,
       'button[aria-checked="true"]:not(:disabled), button[aria-selected="true"]:not(:disabled), button[aria-pressed="true"]:not(:disabled)',
@@ -386,7 +387,7 @@ export function useComposerPopoverFocus({
     if (!container) return;
     keyboardDismissRef.current = false;
     const initialTarget = findInitialPopoverFocusTarget(container) ?? (container.hasAttribute?.('tabindex') ? container : null);
-    initialTarget?.focus();
+    initialTarget?.focus({ preventScroll: true });
   }, [open, ready, focusKey, containerRef]);
 
   useEffect(() => {

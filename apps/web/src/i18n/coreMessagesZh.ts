@@ -42,8 +42,7 @@ export const CORE_MESSAGES_ZH = {
   exportShort: '导出',
   switchToLight: '切换到浅色外观',
   switchToDark: '切换到深色外观',
-  openAuxPanel: '打开辅助侧栏',
-  closeAuxPanel: '收起辅助侧栏',
+  remoteControl: '远控与设备',
   minimizeTray: '最小化到系统托盘',
   awaitingConfirm: '等待确认',
   confirmPromptPrefix: '请确认：',
@@ -180,8 +179,6 @@ export const CORE_MESSAGES_ZH = {
     '给出下一步最稳妥的执行建议',
   ],
 
-  // Auxiliary Panel
-  auxTitle: '辅助面板',
   tabCollab: '并行协作',
   tabTeam: 'Agent 团队',
   tabBoard: '任务看板',
@@ -363,7 +360,7 @@ export const CORE_MESSAGES_ZH = {
   lazyLoadingSession: '正在加载会话…',
   lazyLoadingDovet: '正在加载 Dovet…',
   lazyLoadingMagpie: '正在加载 Magpie…',
-  lazyLoadingSidebar: '正在加载辅助侧栏…',
+  lazyLoadingSidebar: '正在加载工具…',
   lazyLoadingCommandPalette: '正在加载命令面板…',
   lazyLoadingCheckpoints: '正在加载检查点…',
   lazyLoadingSettings: '正在加载设置…',

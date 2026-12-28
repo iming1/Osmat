@@ -195,8 +195,10 @@ describe('tail-first session pagination client and store hydration', () => {
     });
 
     // 1. Initial loadHistory fetches only the newest tail page of the active branch.
-    const hydrated = await render().loadHistory('sess-huge');
+    const [hydrated, reselected] = await Promise.all([render().loadHistory('sess-huge'), render().loadHistory('sess-huge')]);
     expect(hydrated).not.toBeNull();
+    expect(reselected).toBe(hydrated);
+    expect(requestedUrls).toHaveLength(1);
     expect(requestedUrls[0]).toBe(`/v1/sessions/sess-huge?branch=active&tail=1&limit=${DEFAULT_SESSION_PAGE_LIMIT}`);
     expect(sessions[0]!.entries).toHaveLength(100);
     expect(sessions[0]!.entries[0]!.id).toBe('huge-1101');
@@ -300,7 +302,7 @@ describe('tail-first session pagination client and store hydration', () => {
 
     const ok = await switchLeaf('s-branch', 'leafB');
     expect(ok).toBe(true);
-    expect(hydrateBranch).toHaveBeenCalledWith('s-branch');
+    expect(hydrateBranch).toHaveBeenCalledWith('s-branch', 'leafB');
     expect(sessions[0]!.activeLeafId).toBe('leafB');
     expect(sessions[0]!.entries.map((e) => e.id)).toEqual(['u1', 'leafB']);
   });
@@ -344,7 +346,7 @@ describe('tail-first session pagination client and store hydration', () => {
     const streamingRunRef = { current: null as ActiveStreamingRun | null };
     const setHistory = vi.fn();
 
-    let resolvePageFetch!: (res: Response) => void;
+    const pages: Array<(res: Response) => void> = [];
     vi.stubGlobal('fetch', vi.fn(async (_input: string | URL, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
         return Response.json({
@@ -356,9 +358,7 @@ describe('tail-first session pagination client and store hydration', () => {
           },
         });
       }
-      return await new Promise<Response>((resolve) => {
-        resolvePageFetch = resolve;
-      });
+      return new Promise<Response>(resolve => pages.push(resolve));
     }));
 
     const { render } = mountPaginationHook({
@@ -373,17 +373,18 @@ describe('tail-first session pagination client and store hydration', () => {
       setHistory,
     });
 
+    const refreshCompiledPrompt = vi.fn();
     const switchLeaf = createBranchSwitcher(setSessions, vi.fn(), {
       activeSessionIdRef,
       sessionsRef,
-      hydrateBranch: (sid) => render().loadHistory(sid),
+      hydrateBranch: render().loadHistory,
+      refreshCompiledPrompt,
     });
 
+    const previous = render().loadHistory('s-race');
+    await vi.waitFor(() => expect(pages).toHaveLength(1));
     const switchPromise = switchLeaf('s-race', 'leafB');
-    // Wait until fetchProductSessionPage is in flight.
-    await vi.waitFor(() => {
-      expect(resolvePageFetch).toBeTypeOf('function');
-    });
+    await vi.waitFor(() => expect(pages).toHaveLength(2));
 
     // Simulate React flushing any queued setSessions while GET /v1/sessions/:id is still in flight.
     flushSessions();
@@ -392,7 +393,7 @@ describe('tail-first session pagination client and store hydration', () => {
     expect(sessions[0]!.entries.map((e) => e.id)).toEqual(['u1', 'leafA']);
 
     // Resolve the paginated GET for the newly active branch B.
-    resolvePageFetch(Response.json({
+    pages[1]!(Response.json({
       ok: true,
       session: {
         ...makeSession('s-race', branchB, 'leafB'),
@@ -406,9 +407,12 @@ describe('tail-first session pagination client and store hydration', () => {
     }));
 
     const ok = await switchPromise;
+    pages[0]!(Response.json({ ok: true, session: makeSession('s-race', branchA, 'leafA') }));
+    expect(await previous).toBeNull();
     flushSessions();
 
     expect(ok).toBe(true);
+    expect(refreshCompiledPrompt).toHaveBeenCalledWith(false, 'leafB');
     expect(sessions[0]!.activeLeafId).toBe('leafB');
     expect(sessions[0]!.entries.map((e) => e.id)).toEqual(['u1', 'leafB']);
     expect(sessions[0]!.todos).toEqual([{ id: 'todo-b', title: 'Branch B todo', status: 'pending' }]);
