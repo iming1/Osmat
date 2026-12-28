@@ -108,8 +108,9 @@ export function useDesktopActivityReporter(connectionMode: ConnectionRuntimeMode
     const sendInactive = async (keepalive = false): Promise<void> => {
       abortInFlightActive();
       if (inFlightInactive) {
+        const waitingGen = activeGen;
         const ok = await inFlightInactive;
-        if (ok || !keepalive) return;
+        if (ok || !keepalive || waitingGen !== activeGen) return;
         if (inFlightInactive) {
           await inFlightInactive;
           return;

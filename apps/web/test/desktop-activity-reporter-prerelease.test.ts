@@ -196,6 +196,20 @@ describe('useDesktopActivityReporter pre-release flush', () => {
     expect(thirdFlushResolved).toBe(true);
     unmountThird();
     expect(requests).toHaveLength(7);
+
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-a.local:4390', androidOrigin: null });
+    const unmountFourth = mountReporter('server-hub');
+    dispatchWin('blur');
+    const oldFlush = runPreReleaseFlush(180);
+    setActiveConnectionInfo({ mode: 'server-hub', hubOrigin: 'http://hub-b.local:4390', androidOrigin: null });
+    expect(requests.at(-1)?.body.active).toBe(true);
+    const beforeFailure = requests.length;
+    pendingInactiveResolvers.shift()!(500);
+    await oldFlush;
+    expect(requests).toHaveLength(beforeFailure);
+    pendingInactiveResolvers.shift()!(200);
+    unmountFourth();
+    pendingInactiveResolvers.shift()!(200);
   });
 
   it('increments monotonic seq, aborts in-flight active requests on blur/pagehide, and flushes/re-reports on hubOrigin switch', async () => {
