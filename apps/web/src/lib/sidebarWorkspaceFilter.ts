@@ -125,6 +125,30 @@ export function shouldShowWorkspaceFilter(
   return false;
 }
 
+export function conversationWorkspaceKey(
+  item: WorkspacePathCarrier,
+  hostPlatform?: string | null,
+): string {
+  const itemPlatform = item.kind && item.kind !== 'local'
+    ? item.platform
+    : (item.platform ?? hostPlatform);
+  return canonicalWorkspaceKey(item.workspacePath, itemPlatform);
+}
+
+export function resolveSelectedWorkspaceKey(
+  selectedWorkspaceKey: string,
+  items: readonly WorkspacePathCarrier[],
+  hostPlatform?: string | null,
+): string {
+  if (selectedWorkspaceKey === 'all') return 'all';
+  for (const item of items) {
+    if (conversationWorkspaceKey(item, hostPlatform) === selectedWorkspaceKey) {
+      return selectedWorkspaceKey;
+    }
+  }
+  return canonicalWorkspaceKey(selectedWorkspaceKey, hostPlatform) || selectedWorkspaceKey;
+}
+
 export function buildWorkspaceFilterOptions(
   items: readonly WorkspacePathCarrier[],
   selectedWorkspaceKey: string,

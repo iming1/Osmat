@@ -211,6 +211,53 @@ describe('dual-track filterConversations & resolveCrossSessionSearchScope', () =
     });
     expect(mismatchAgentScope).toEqual({ enabled: false, allowedSessionIds: null });
   });
+
+  it('keeps list filtering and cross-session search scope aligned for mixed-platform ~/Repo workspaces', () => {
+    const mixedCombined = combineConversations(
+      [
+        makeLocalSession({ sessionId: 'loc-home-repo', title: 'Win Local Repo', workspacePath: '~/Repo', workspaceLabel: 'Repo', agentId: 'osmat' }),
+      ],
+      [
+        makeRemoteItem({ key: 'rem-home-repo', runnerId: 'runner-posix', title: 'POSIX Remote Repo', agent: 'claude_code', normalizedAgent: 'claude', workspacePath: '~/Repo' }),
+      ],
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+
+    const allFiltered = filterConversations(mixedCombined, 'all', 'all', '', true, 'all', 'win32');
+    expect(allFiltered.workspaceOptions.map((opt) => ({ id: opt.id, count: opt.count, duplicateLabel: opt.duplicateLabel }))).toEqual([
+      { id: 'all', count: 2, duplicateLabel: undefined },
+      { id: '~/repo', count: 1, duplicateLabel: true },
+      { id: '~/Repo', count: 1, duplicateLabel: true },
+    ]);
+
+    // Selecting the POSIX remote canonical option '~/Repo' must exclude the Windows local session in both list and search scope
+    const remoteFiltered = filterConversations(mixedCombined, 'all', 'all', '', true, '~/Repo', 'win32');
+    expect(remoteFiltered.items.map((item) => item.key)).toEqual(['rem-home-repo']);
+    const remoteSearchScope = resolveCrossSessionSearchScope({
+      device: 'all',
+      selectedAgentId: 'all',
+      selectedWorkspaceKey: '~/Repo',
+      hostPlatform: 'win32',
+      tabPool: mixedCombined,
+    });
+    expect(remoteSearchScope).toEqual({ enabled: false, allowedSessionIds: null });
+
+    // Selecting the Windows local canonical option '~/repo' must include only the local session in both list and search scope
+    const localFiltered = filterConversations(mixedCombined, 'all', 'all', '', true, '~/repo', 'win32');
+    expect(localFiltered.items.map((item) => item.key)).toEqual(['local:loc-home-repo']);
+    const localSearchScope = resolveCrossSessionSearchScope({
+      device: 'all',
+      selectedAgentId: 'all',
+      selectedWorkspaceKey: '~/repo',
+      hostPlatform: 'win32',
+      tabPool: mixedCombined,
+    });
+    expect(localSearchScope.enabled).toBe(true);
+    expect([...(localSearchScope.allowedSessionIds ?? [])]).toEqual(['loc-home-repo']);
+  });
 });
 
 describe('command palette workspaces group', () => {

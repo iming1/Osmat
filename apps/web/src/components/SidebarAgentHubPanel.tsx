@@ -8,14 +8,15 @@ import {
 } from '../lib/agenthubSessionTree';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import {
-  canonicalWorkspaceKey,
   combineConversations,
   conversationSelectionKey,
+  conversationWorkspaceKey,
   filterConversations,
   isSidebarScopeHydrating,
   partitionConversationsByTab,
   resolveCrossSessionSearchScope,
   resolveDeviceFilter,
+  resolveSelectedWorkspaceKey,
   sidebarEntryKey,
   type ClusterGroup,
   type Conversation,
@@ -457,16 +458,15 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
     && searchScope.enabled;
   const searchScopeHint = useMemo(() => {
     if (!showCrossSessionSearch) return undefined;
-    const targetWorkspace = selectedWorkspaceKey === 'all'
-      ? 'all'
-      : (canonicalWorkspaceKey(selectedWorkspaceKey) || selectedWorkspaceKey);
+    const devicePool = device === 'all' ? tabPool : tabPool.filter((item) => item.runnerId === device);
+    const targetWorkspace = resolveSelectedWorkspaceKey(selectedWorkspaceKey, devicePool, hostPlatform);
     const hasOutOfScopePeers = (device === 'all' && deviceCount > 1)
       || tabPool.some((item) => item.kind !== 'local'
         && (device === 'all' || item.runnerId === device)
-        && (targetWorkspace === 'all' || canonicalWorkspaceKey(item.workspacePath) === targetWorkspace)
+        && (targetWorkspace === 'all' || conversationWorkspaceKey(item, hostPlatform) === targetWorkspace)
         && (selectedAgentId === 'all' || item.normalizedAgent === selectedAgentId));
     return hasOutOfScopePeers ? (isEn ? 'Local Osmat only' : '仅本机 Osmat') : undefined;
-  }, [device, deviceCount, isEn, selectedAgentId, selectedWorkspaceKey, showCrossSessionSearch, tabPool]);
+  }, [device, deviceCount, hostPlatform, isEn, selectedAgentId, selectedWorkspaceKey, showCrossSessionSearch, tabPool]);
   const scopeHydrating = isSidebarScopeHydrating({
     loading: hub.loading,
     device,

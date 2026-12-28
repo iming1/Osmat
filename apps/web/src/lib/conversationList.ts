@@ -9,11 +9,20 @@ import { normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
 import {
   buildWorkspaceFilterOptions,
   canonicalWorkspaceKey,
+  conversationWorkspaceKey,
+  resolveSelectedWorkspaceKey,
   shouldShowWorkspaceFilter,
   type WorkspaceFilterOption,
 } from './sidebarWorkspaceFilter';
 
-export { buildWorkspaceFilterOptions, canonicalWorkspaceKey, shouldShowWorkspaceFilter, type WorkspaceFilterOption };
+export {
+  buildWorkspaceFilterOptions,
+  canonicalWorkspaceKey,
+  conversationWorkspaceKey,
+  resolveSelectedWorkspaceKey,
+  shouldShowWorkspaceFilter,
+  type WorkspaceFilterOption,
+};
 
 export const LOCAL_DEVICE = 'local:';
 
@@ -268,14 +277,15 @@ export function resolveCrossSessionSearchScope(params: {
     return { enabled: false, allowedSessionIds: null };
   }
   const targetAgent = selectedAgentId === 'all' ? 'all' : normalizeAgentProviderId(selectedAgentId);
-  const targetWorkspace = selectedWorkspaceKey === 'all'
-    ? 'all'
-    : (canonicalWorkspaceKey(selectedWorkspaceKey, hostPlatform) || selectedWorkspaceKey);
+  const devicePool = device === 'all'
+    ? tabPool
+    : tabPool.filter((item) => item.runnerId === device || (device === LOCAL_DEVICE && item.kind === 'local'));
+  const targetWorkspace = resolveSelectedWorkspaceKey(selectedWorkspaceKey, devicePool, hostPlatform);
   const allowed = new Set<string>();
   for (const item of tabPool) {
     if (item.kind !== 'local') continue;
     if (targetAgent !== 'all' && item.normalizedAgent !== targetAgent) continue;
-    if (targetWorkspace !== 'all' && canonicalWorkspaceKey(item.workspacePath, hostPlatform) !== targetWorkspace) continue;
+    if (targetWorkspace !== 'all' && conversationWorkspaceKey(item, hostPlatform) !== targetWorkspace) continue;
     allowed.add(item.session.sessionId);
   }
   if (allowed.size === 0) {
@@ -295,15 +305,10 @@ export function filterConversations(
 ) {
   const devicePool = device === 'all' ? items : items.filter(item => item.runnerId === device);
   const workspaceOptions = buildWorkspaceFilterOptions(devicePool, workspace, isEn, hostPlatform);
-  const targetWorkspace = workspace === 'all'
-    ? 'all'
-    : (workspaceOptions.some((opt) => opt.id === workspace)
-      ? workspace
-      : (canonicalWorkspaceKey(workspace, hostPlatform) || workspace));
+  const targetWorkspace = resolveSelectedWorkspaceKey(workspace, devicePool, hostPlatform);
   const pool = targetWorkspace === 'all'
     ? devicePool
-    : devicePool.filter(item =>
-      canonicalWorkspaceKey(item.workspacePath, item.kind === 'local' ? hostPlatform : undefined) === targetWorkspace);
+    : devicePool.filter(item => conversationWorkspaceKey(item, hostPlatform) === targetWorkspace);
   const counts = new Map<string, number>();
   for (const item of pool) counts.set(item.normalizedAgent, (counts.get(item.normalizedAgent) ?? 0) + 1);
   if (agent !== 'all' && !counts.has(agent)) counts.set(agent, 0);
