@@ -61,6 +61,7 @@ import { SettingsLocalMcpPanel } from './SettingsLocalMcpPanel';
 import { SettingsBackupCard } from './SettingsBackupCard';
 import { SettingsDiagnosticsCard } from './SettingsDiagnosticsCard';
 import { ClientUpdateRow } from './ClientUpdateRow';
+import { DesktopHotkeySettingRow } from './DesktopHotkeySettingRow';
 
 export type PluginSubView =
   | 'root'
@@ -573,6 +574,8 @@ export function SettingsSystemPanel({
                 disabled={launchAtLoginPending}
                 onChange={(on) => { void handleToggleLaunchAtLogin(on); }}
               />
+              <SettingsDivider />
+              <DesktopHotkeySettingRow isEn={isEn} onToast={store.pushToast} />
               <SettingsDivider />
             </>
           ) : null}
