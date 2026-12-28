@@ -523,6 +523,8 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       '**' + '$$a '.repeat(500),
       '**' + '$10** '.repeat(500),
       '*' + '$5* '.repeat(500),
+      '*' + '$f^*(x) '.repeat(500),
+      '_' + '$x_{i+1} '.repeat(500),
     ];
     const startMs = performance.now();
     for (const input of pathologicalInputs) {
@@ -643,5 +645,23 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
     expect(thinkingHtml).toContain('<mark class="chat-find-mark">$10.00</mark>');
     expect(thinkingHtml).toContain('<code class="md-math-inline md-math-fallback">x</code>');
     expect(countMarkdownOccurrences(multiPriceDoc, '$10.00')).toBe(1);
+
+    // Valid italic math containing tight * / _ (superscripts, multiplication, braced/macro subscripts) must stay intact
+    const validItalicMathCases: Array<[string, string]> = [
+      ['*$f^*(x)$*', '<em><code class="md-math-inline md-math-fallback">f^*(x)</code></em>'],
+      ['*$f^{*}(x)$*', '<em><code class="md-math-inline md-math-fallback">f^{*}(x)</code></em>'],
+      ['*$A^*$*', '<em><code class="md-math-inline md-math-fallback">A^*</code></em>'],
+      ['*$a*b$*', '<em><code class="md-math-inline md-math-fallback">a*b</code></em>'],
+      ['*$5*(x+1)$*', '<em><code class="md-math-inline md-math-fallback">5*(x+1)</code></em>'],
+      ['_$x_{i+1}$_', '<em><code class="md-math-inline md-math-fallback">x_{i+1}</code></em>'],
+      ['_$x_\\alpha$_', '<em><code class="md-math-inline md-math-fallback">x_\\alpha</code></em>'],
+    ];
+    for (const [input, expected] of validItalicMathCases) {
+      const html = renderToStaticMarkup(
+        createElement(MarkdownView, { content: input, isStreaming: false }),
+      );
+      expect(html).toContain(expected);
+      expect(countMarkdownOccurrences(input, '$')).toBe(0);
+    }
   });
 });

@@ -43,8 +43,11 @@ const INLINE_BOLD_ITALIC_STAR_ATOM = inlineSpanAtom('*', '\\*\\*\\*');
 const INLINE_BOLD_ITALIC_UNDERSCORE_ATOM = inlineSpanAtom('_', '___(?![A-Za-z0-9_])');
 const INLINE_BOLD_STAR_ATOM = inlineSpanAtom('*', '\\*\\*');
 const INLINE_BOLD_UNDERSCORE_ATOM = inlineSpanAtom('_', '__(?![A-Za-z0-9_])');
-const INLINE_ITALIC_STAR_ATOM = inlineSpanAtom('*', '(?<!\\s)\\*(?!\\*)');
-const INLINE_ITALIC_UNDERSCORE_ATOM = inlineSpanAtom('_', '(?<!\\s)_(?![A-Za-z0-9_])');
+const INLINE_ITALIC_STAR_ATOM = inlineSpanAtom(
+  '*',
+  '(?<!\\s|\\^|\\{)\\*(?!\\*|[A-Za-z0-9{\\\\]|\\((?!\\$))',
+);
+const INLINE_ITALIC_UNDERSCORE_ATOM = inlineSpanAtom('_', '(?<!\\s)_(?![A-Za-z0-9_{\\\\])');
 
 const INLINE_TOKEN_SOURCE = [
   '(`{2,})([^\\n]+?)\\1',
