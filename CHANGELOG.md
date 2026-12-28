@@ -22,6 +22,9 @@
 - 为 `MagpiePluginStore` 持久化归一化 `boundOrigin` 并在 `MagpieEffectiveConnection` 暴露 `originBound`，在 `modelHeaders` 与 `resolveGatewayAdapter` 中门控同源绑定状态：当启用 `reusePrimaryEndpoint` 并切换主模型服务商至非 Magpie 端点时，不再向第三方端点发送 `X-Magpie-Session`、`X-Magpie-Prices`、`X-Magpie-Drawers`、`X-Magpie-Account` 或 `CF-Access-*` 请求头，且跳过 `magpie_price` 注入；切回原 Magpie origin 后自动恢复路由，旧版 `magpie-plugin.json` 启动加载时自动迁移。
 - 修复 Android 端切换主模型服务商后 Magpie `pinnedAccount` 与 `reusePrimaryEndpoint` 跨源残留问题：将 `pinnedAccount` 纳入 `credentialOrigin` 绑定与跨源清理，并在主网关切换至不同 origin 时解绑 `reusePrimaryEndpoint` 且保留原 Magpie 地址，确保新服务商的对话与模型探测请求不再携带 `X-Magpie-*` 或 `CF-Access-*` 请求头。
 
+- 官方 Magpie ACP 适配器保留仅配置 Cloudflare Access 的同源请求；本地中转仅允许本次调用的探测与模型读取，禁止跟随重定向，显式路径缺失时不加载其他脚本。更新插件验收和回退指南。
+- Android 特权桥接无法及时确认当前页面时拒绝访问，不复用上一个页面的信任状态；加载重试保留独立的恢复策略。
+- 修复 Android 端切换主模型服务商后 Magpie `pinnedAccount` 与 `reusePrimaryEndpoint` 跨源残留问题：将 `pinnedAccount` 纳入 `credentialOrigin` 绑定与跨源清理，并在主网关切换至不同 origin 时解绑 `reusePrimaryEndpoint` 且保留原 Magpie 地址，确保新服务商的对话与模型探测请求不再携带 `X-Magpie-*` 或 `CF-Access-*` 请求头。
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
