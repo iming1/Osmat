@@ -97,7 +97,7 @@ export function CommandPaletteModal({
   onOpenSettingsUsage?: () => void;
   onOpenSettingsRunner?: () => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
-  onFindRemote?: (runnerId: string, hubSessionId: string, query: string) => void;
+  onFindRemote?: (runnerId: string, hubSessionId: string, query: string, itemId?: string) => void;
   onToggleQuickTheme: () => void;
   onOpenShortcuts?: () => void;
   onOpenForkDialog?: (sessionId: string) => void;
@@ -346,9 +346,9 @@ export function CommandPaletteModal({
       const extraMatches = remoteHit.matches && remoteHit.matches.length > 1 ? remoteHit.matches.slice(1) : [];
       const totalMatches = Math.max(remoteHit.matchCount ?? 1, remoteHit.matches?.length ?? 1);
       const isExpanded = expandedHitKeys.has(expandKey);
-      const openRemote = () => {
+      const openRemote = (itemId?: string) => {
         dialogRef.current?.close();
-        onFindRemote?.(session.runnerId, session.hubSessionId, cleanQuery);
+        onFindRemote?.(session.runnerId, session.hubSessionId, cleanQuery, itemId);
       };
       snippets.push({
         id: `hit-${session.runnerId}-${session.hubSessionId}`,
@@ -360,7 +360,7 @@ export function CommandPaletteModal({
         agent: session.agent,
         sessionKey: `ah:${session.runnerId}::${session.hubSessionId}`,
         keywords: '',
-        run: openRemote,
+        run: () => openRemote(remoteHit.matches?.[0]?.itemId),
       });
       if (isExpanded && extraMatches.length > 0) {
         extraMatches.forEach((match, idx) => {
@@ -374,7 +374,7 @@ export function CommandPaletteModal({
             agent: session.agent,
             sessionKey: `ah:${session.runnerId}::${session.hubSessionId}`,
             keywords: '',
-            run: openRemote,
+            run: () => openRemote(match.itemId),
           });
         });
       }

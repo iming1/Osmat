@@ -37,7 +37,7 @@ import { AgentHubTurnList } from './AgentHubTurnList';
 import { LiveTurnProgress } from './LiveTurnProgress';
 import { RemoteLinkContext } from './MarkdownCodeAndBlocks';
 import { RemotePageDialog } from './RemotePageDialog';
-import { TimelineFindBar } from './TimelineFindBar';
+import { TimelineFindBar, type TimelineFindTargetItem } from './TimelineFindBar';
 import { JumpToLatest } from './TimelineMessageActions';
 
 export interface AgentHubMainStageProps {
@@ -49,6 +49,7 @@ export interface AgentHubMainStageProps {
   textSize?: string;
   findInChatOpen?: boolean;
   findInChatQuery?: string;
+  findInChatTarget?: TimelineFindTargetItem | null;
   onFindInChatOpenChange?: (open: boolean) => void;
   onFindInChatQueryChange?: (query: string) => void;
   onOpenDesktop?: RemoteDesktopStore['openRemoteDesktop'];
@@ -68,6 +69,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   textSize,
   findInChatOpen = false,
   findInChatQuery = '',
+  findInChatTarget = null,
   onFindInChatOpenChange,
   onFindInChatQueryChange,
   onOpenDesktop,
@@ -169,7 +171,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   });
 
   const find = useRemoteTimelineFind({
-    turns: allTurns, findInChatOpen, findInChatQuery, showReasoning, showToolActivity, locale,
+    turns: allTurns, findInChatOpen, findInChatQuery, findInChatTarget, showReasoning, showToolActivity, locale,
     findLabel: t.findInChat, clearLabel: isEn ? 'Clear search' : '清空搜索', closeLabel: isEn ? 'Done' : '完成',
     sessionScopeKey, hiddenEarlierCount, stageInnerRef, getScrollHost, viewportStage,
     setWindowLimit, onFindInChatOpenChange, onFindInChatQueryChange,

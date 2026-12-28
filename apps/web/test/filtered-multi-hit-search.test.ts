@@ -40,7 +40,7 @@ vi.mock('react', async (importOriginal) => {
   return {
     ...actual,
     useId: () => 'filtered-search-test-id',
-    useContext: () => new Set<string>(),
+    useContext: (ctx: { _currentValue?: unknown }) => ctx._currentValue,
     useState(init: unknown) {
       const h = box.current;
       if (!h) return actual.useState(init);
@@ -67,10 +67,15 @@ vi.mock('react', async (importOriginal) => {
 
 import { searchProductSessions, type SessionSearchHit } from '../src/state/sessionSearchClient';
 import { searchSyncedMessages } from '../src/lib/searchSyncedMessages';
+import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
+import { useRemoteTimelineFind } from '../src/lib/remoteChatFind';
+import { usePendingRemoteFind } from '../src/state/usePendingRemoteFind';
+import { CommandPaletteModal } from '../src/components/CommandPaletteAndCheckpoints';
 import { SidebarSearchHits, type SidebarSearchHitsProps } from '../src/components/SidebarSearchHits';
 import { useSessionSearchJump } from '../src/state/useSessionSearchJump';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import type { ConversationItem, RemoteSessionInfo } from '../src/lib/agenthubRemoteFold';
+import type { OsmatProductStore } from '../src/types/product';
 
 const HitsFn = (SidebarSearchHits as unknown as { type: (p: SidebarSearchHitsProps) => ReactNode }).type;
 const originalFetch = globalThis.fetch;
@@ -211,6 +216,235 @@ describe('searchSyncedMessages dual-track role/time filtering and multi-hit grou
     });
     expect(toolHits).toHaveLength(1);
     expect(toolHits[0]!.matches[0]?.itemId).toBe('i3');
+
+    const allHits = await searchSyncedMessages(hub, 'deploy config', ctrl.signal, {
+      role: 'all',
+      updatedAfterMs: now - 7 * 86_400_000,
+      hitsPerSession: 5,
+    });
+    expect(allHits).toHaveLength(1);
+    expect(allHits[0]!.matchCount).toBe(4);
+    expect(allHits[0]!.matches.map((m) => m.itemId)).toEqual(['i4', 'i3', 'i2', 'i1']);
+  });
+
+  it('includes tool-only remote sessions under All and omitted role filter just like local search', async () => {
+    const toolOnlySession: RemoteSessionInfo = {
+      runnerId: 'r1',
+      hubSessionId: 'hub-tool-only',
+      title: 'Tool Only Remote Session',
+      agent: 'codex',
+      workspacePath: '/repo',
+      executionState: 'idle',
+      controlConnected: false,
+      hostGeneration: 'gen-1',
+      online: true,
+      lastActivityAtMs: Date.parse('2026-12-28T12:00:00.000Z'),
+    };
+    const hub = {
+      sessions: [toolOnlySession],
+      activeSession: toolOnlySession,
+      activeItems: [{ id: 'tool-1', kind: 'tool', text: 'needle in tool output' } as ConversationItem],
+    } as unknown as AgentHubGlobalStore;
+
+    const ctrl = new AbortController();
+    const defaultHits = await searchSyncedMessages(hub, 'needle', ctrl.signal, { hitsPerSession: 5 });
+    const allHits = await searchSyncedMessages(hub, 'needle', ctrl.signal, { role: 'all', hitsPerSession: 5 });
+    const toolHits = await searchSyncedMessages(hub, 'needle', ctrl.signal, { role: 'tool', hitsPerSession: 5 });
+    const userHits = await searchSyncedMessages(hub, 'needle', ctrl.signal, { role: 'user', hitsPerSession: 5 });
+
+    expect(defaultHits).toHaveLength(1);
+    expect(defaultHits[0]!.matches[0]?.itemId).toBe('tool-1');
+    expect(defaultHits[0]!.matches[0]?.role).toBe('tool');
+    expect(allHits).toHaveLength(1);
+    expect(allHits[0]!.matches[0]?.itemId).toBe('tool-1');
+    expect(toolHits).toHaveLength(1);
+    expect(toolHits[0]!.matches[0]?.itemId).toBe('tool-1');
+    expect(userHits).toHaveLength(0);
+  });
+});
+
+describe('Remote multi-hit navigation targets selected match itemId', () => {
+  it('passes distinct itemIds from CommandPaletteModal and jumps to earlier vs later remote items', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      location: new URL('http://127.0.0.1:4391/'),
+    });
+
+    const remoteSession: RemoteSessionInfo = {
+      runnerId: 'r1',
+      hubSessionId: 'hub-multi',
+      title: 'Remote Multi Hit',
+      agent: 'codex',
+      workspacePath: '/repo',
+      executionState: 'idle',
+      controlConnected: false,
+      hostGeneration: 'gen-1',
+      online: true,
+      lastActivityAtMs: Date.parse('2026-12-28T12:00:00.000Z'),
+    };
+    const items: ConversationItem[] = [
+      { id: 'item-early', kind: 'user', text: 'First deploy config check' },
+      { id: 'item-mid', kind: 'assistant', text: 'Middle deploy config answer' },
+      { id: 'item-late', kind: 'assistant', text: 'Latest deploy config answer' },
+    ];
+    const hub = {
+      endpointKey: 'ep-1',
+      runners: [],
+      sessions: [remoteSession],
+      activeSession: remoteSession,
+      activeItems: items,
+      pendingCountForSession: () => 0,
+    } as unknown as AgentHubGlobalStore;
+
+    const findCalls: Array<{ runnerId: string; hubSessionId: string; query: string; itemId?: string }> = [];
+    const store = {
+      commandPaletteOpen: true,
+      sessionSearchQuery: 'deploy config',
+      connectionMode: 'standalone',
+      hostCapabilities: { platform: 'web' },
+      sessions: [],
+      activeSessionId: '',
+      activePage: 'chat',
+      models: [],
+      selectedModelId: '',
+      skills: [],
+      checkpoints: [],
+      setCommandPaletteOpen: vi.fn(),
+      setActivePage: vi.fn(),
+      selectSession: vi.fn(),
+    } as unknown as OsmatProductStore;
+
+    const h = createHarness();
+    box.current = h;
+    const renderPalette = () => {
+      h.stateIdx = 0;
+      h.refIdx = 0;
+      h.effectIdx = 0;
+      return CommandPaletteModal({
+        store,
+        agentHub: hub,
+        themeMode: 'dark',
+        onToggleQuickTheme: vi.fn(),
+        onFindRemote: (runnerId, hubSessionId, query, itemId) => {
+          findCalls.push({ runnerId, hubSessionId, query, itemId });
+        },
+      });
+    };
+
+    renderPalette();
+    flushEffects(h);
+    await vi.advanceTimersByTimeAsync(220);
+
+    const collapsedTree = renderPalette();
+    const expandBtns = findButtons(collapsedTree, (p) => String(p.className ?? '').includes('cmdk-hit-expand'));
+    expect(expandBtns).toHaveLength(1);
+    (expandBtns[0]!.props as { onClick: (e: { stopPropagation: () => void }) => void }).onClick({ stopPropagation: () => {} });
+
+    const expandedTree = renderPalette();
+    const optionBtns = findButtons(expandedTree, (p) => p.role === 'option');
+    const primaryBtn = optionBtns.find((b) => String(b.props && (b.props as { id?: string }).id).includes('0') || !String((b.props as { className?: string }).className ?? '').includes('cmdk-item-subhit'));
+    const subBtns = optionBtns.filter((b) => String((b.props as { className?: string }).className ?? '').includes('cmdk-item-subhit'));
+    expect(primaryBtn).toBeDefined();
+    expect(subBtns).toHaveLength(2);
+
+    (primaryBtn!.props as { onClick: () => void }).onClick();
+    (subBtns[1]!.props as { onClick: () => void }).onClick();
+
+    expect(findCalls).toEqual([
+      { runnerId: 'r1', hubSessionId: 'hub-multi', query: 'deploy config', itemId: 'item-late' },
+      { runnerId: 'r1', hubSessionId: 'hub-multi', query: 'deploy config', itemId: 'item-early' },
+    ]);
+
+    // Verify usePendingRemoteFind + useRemoteTimelineFind jump to the exact selected item
+    const turns = items.map((item) => ({
+      blocks: buildTurnRenderBlocks([item], { agent: 'codex', mergeAdjacentTools: true, showReasoning: false, showToolActivity: true }),
+    }));
+
+    const pendingHarness = createHarness();
+    let findOpen = false;
+    let findQuery = '';
+    const renderPending = (activeKey: string) => {
+      const invoke = () => {
+        box.current = pendingHarness;
+        pendingHarness.stateIdx = 0;
+        pendingHarness.refIdx = 0;
+        pendingHarness.effectIdx = 0;
+        return usePendingRemoteFind(
+          activeKey,
+          (open) => { findOpen = open; },
+          (q) => { findQuery = q; },
+        );
+      };
+      invoke();
+      flushEffects(pendingHarness);
+      return invoke();
+    };
+
+    const remoteKey = 'ah:r1::hub-multi';
+    // 1. Cross-session jump to latest item ('item-late')
+    const p0 = renderPending('local-1');
+    p0.requestRemoteFind('r1', 'hub-multi', 'deploy config', 'item-late');
+    const p1 = renderPending(remoteKey);
+    expect(findOpen).toBe(true);
+    expect(findQuery).toBe('deploy config');
+    expect(p1.findInChatTarget?.itemId).toBe('item-late');
+
+    const findHarness = createHarness();
+    const expandedTo: number[] = [];
+    const renderFind = (target: typeof p1.findInChatTarget, hiddenEarlierCount = 0) => {
+      const invoke = () => {
+        box.current = findHarness;
+        findHarness.stateIdx = 0;
+        findHarness.refIdx = 0;
+        findHarness.effectIdx = 0;
+        return useRemoteTimelineFind({
+          turns,
+          findInChatOpen: findOpen,
+          findInChatQuery: findQuery,
+          findInChatTarget: target,
+          showReasoning: false,
+          showToolActivity: true,
+          locale: 'en',
+          findLabel: 'Find',
+          clearLabel: 'Clear',
+          closeLabel: 'Done',
+          sessionScopeKey: remoteKey,
+          hiddenEarlierCount,
+          stageInnerRef: { current: null },
+          getScrollHost: () => null,
+          viewportStage: {
+            jumpToMessage: () => true,
+            keepAnchorPosition: () => {},
+            keepHistoryPosition: (start) => expandedTo.push(start),
+            notifyStreamingFrame: () => {},
+          },
+          setWindowLimit: () => {},
+        });
+      };
+      invoke();
+      flushEffects(findHarness);
+      const res = invoke();
+      flushEffects(findHarness);
+      return res;
+    };
+
+    const lateRes = renderFind(p1.findInChatTarget, 1);
+    const lateMatch = lateRes.findIndex.matches[lateRes.findBarProps.currentIndex];
+    expect(lateMatch?.entryId).toBe('item-late');
+    expect(lateRes.findBarProps.currentIndex).toBe(2);
+
+    // 2. Same-session jump to earlier item ('item-early') updates active match and expands hidden history
+    p1.requestRemoteFind('r1', 'hub-multi', 'deploy config', 'item-early');
+    const p2 = renderPending(remoteKey);
+    expect(p2.findInChatTarget?.itemId).toBe('item-early');
+
+    const earlyRes = renderFind(p2.findInChatTarget, 1);
+    const earlyMatch = earlyRes.findIndex.matches[earlyRes.findBarProps.currentIndex];
+    expect(earlyMatch?.entryId).toBe('item-early');
+    expect(earlyRes.findBarProps.currentIndex).toBe(0);
+    expect(expandedTo).toContain(0);
   });
 });
 

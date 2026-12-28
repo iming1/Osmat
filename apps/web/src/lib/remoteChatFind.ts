@@ -14,7 +14,7 @@ import {
   formatCleanToolHeader,
   isRedactedPathOnly,
 } from '../components/AgentHubToolCard';
-import { useTimelineFindController } from '../components/TimelineFindBar';
+import { useTimelineFindController, type TimelineFindTargetItem } from '../components/TimelineFindBar';
 import type { ToolGroupRevealTarget } from '../components/TimelineToolGroupCard';
 import { toolPreview } from '../components/ToolActivitySummary';
 import {
@@ -161,6 +161,7 @@ export function useRemoteTimelineFind({
   turns,
   findInChatOpen,
   findInChatQuery,
+  findInChatTarget = null,
   showReasoning,
   showToolActivity,
   locale,
@@ -179,6 +180,7 @@ export function useRemoteTimelineFind({
   turns: ReadonlyArray<FindTurn>;
   findInChatOpen: boolean;
   findInChatQuery: string;
+  findInChatTarget?: TimelineFindTargetItem | null;
   showReasoning: boolean;
   showToolActivity: boolean;
   locale: 'zh' | 'en';
@@ -229,6 +231,7 @@ export function useRemoteTimelineFind({
   } = useTimelineFindController({
     isOpen: findInChatOpen,
     externalQuery: findInChatQuery,
+    targetItem: findInChatTarget,
     scopeKey: sessionScopeKey,
     locale,
     findLabel,

@@ -202,9 +202,15 @@ export interface TimelineFindBarProps {
   onClose: () => void;
 }
 
+export interface TimelineFindTargetItem {
+  itemId: string;
+  nonce: number;
+}
+
 export interface UseTimelineFindControllerOptions<TUnit> {
   isOpen?: boolean;
   externalQuery: string;
+  targetItem?: TimelineFindTargetItem | null;
   scopeKey: string;
   locale: 'zh' | 'en';
   findLabel: string;
@@ -237,6 +243,7 @@ export interface TimelineFindControllerResult {
 export function useTimelineFindController<TUnit,>({
   isOpen = true,
   externalQuery,
+  targetItem = null,
   scopeKey,
   locale,
   findLabel,
@@ -263,6 +270,7 @@ export function useTimelineFindController<TUnit,>({
 
   useTimelineFindCacheCleanup(isOpen, scopeKey, onCleanupCache);
   const activeKey = useRef('');
+  const lastHandledTargetNonceRef = useRef<number>(0);
 
   const lastExternalQueryRef = useRef(externalQuery);
   const prevIsOpenRef = useRef(isOpen);
@@ -334,6 +342,13 @@ export function useTimelineFindController<TUnit,>({
     }
   }, [units, syncedUnits, flush, optionsKey, findQuery, cancelRefresh]);
 
+  const pendingTargetIdx = useMemo(() => {
+    if (!findQuery || !targetItem?.itemId || lastHandledTargetNonceRef.current === targetItem.nonce) return -1;
+    return findIndex.matches.findIndex(
+      (match) => match.entryId === targetItem.itemId || match.toolItemId === targetItem.itemId,
+    );
+  }, [findIndex.matches, findQuery, targetItem]);
+
   useEffect(() => {
     if (prevFindQueryRef.current === findQuery) return;
     prevFindQueryRef.current = findQuery;
@@ -343,9 +358,21 @@ export function useTimelineFindController<TUnit,>({
     else setRevealToken(0);
   }, [findQuery]);
 
+  useEffect(() => {
+    if (!targetItem?.itemId || !findQuery) return;
+    if (lastHandledTargetNonceRef.current === targetItem.nonce) return;
+    if (pendingTargetIdx < 0) return;
+    lastHandledTargetNonceRef.current = targetItem.nonce;
+    activeKey.current = getFindMatchStableKey(findIndex.matches[pendingTargetIdx] ?? null);
+    setActiveMatchIndex(pendingTargetIdx);
+    setRevealToken((tok) => tok + 1);
+  }, [findIndex.matches, findQuery, pendingTargetIdx, targetItem]);
+
   const clampedMatchIndex = useMemo(
-    () => queryChanged ? 0 : resolveAnchoredFindMatchIndex(findIndex.matches, activeKey.current, activeMatchIndex),
-    [findIndex.matches, queryChanged, activeMatchIndex],
+    () => pendingTargetIdx >= 0
+      ? pendingTargetIdx
+      : queryChanged ? 0 : resolveAnchoredFindMatchIndex(findIndex.matches, activeKey.current, activeMatchIndex),
+    [findIndex.matches, pendingTargetIdx, queryChanged, activeMatchIndex],
   );
   const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;
   useEffect(() => {
@@ -390,16 +417,18 @@ export function useTimelineFindController<TUnit,>({
 
   const handleQueryChange = useCallback(
     (next: string) => {
+      if (targetItem) lastHandledTargetNonceRef.current = targetItem.nonce;
       lastExternalQueryRef.current = next;
       setLocalFindQuery(next);
       onExternalQueryChange?.(next);
     },
-    [onExternalQueryChange],
+    [onExternalQueryChange, targetItem],
   );
 
   const stepFindMatch = useCallback(
     (delta: 1 | -1) => {
       if (!findQuery) return;
+      if (targetItem) lastHandledTargetNonceRef.current = targetItem.nonce;
       cancelRefresh();
       const latest = latestUnits.current;
       const index = latest === indexedUnits ? findIndex : buildIndex(latest, findQuery, cache);
@@ -411,10 +440,11 @@ export function useTimelineFindController<TUnit,>({
       setActiveMatchIndex(next);
       setRevealToken((tok) => tok + 1);
     },
-    [findQuery, cancelRefresh, indexedUnits, findIndex, buildIndex, cache, clampedMatchIndex],
+    [findQuery, targetItem, cancelRefresh, indexedUnits, findIndex, buildIndex, cache, clampedMatchIndex],
   );
 
   const handleClear = useCallback(() => {
+    if (targetItem) lastHandledTargetNonceRef.current = targetItem.nonce;
     cancelRefresh();
     activeKey.current = '';
     lastExternalQueryRef.current = '';
@@ -423,7 +453,7 @@ export function useTimelineFindController<TUnit,>({
     setActiveMatchIndex(0);
     setRevealToken(0);
     onExternalQueryChange?.('');
-  }, [onExternalQueryChange, cancelRefresh]);
+  }, [onExternalQueryChange, cancelRefresh, targetItem]);
 
   const handleClose = useCallback(() => {
     onCleanupCache();

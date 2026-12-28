@@ -53,7 +53,7 @@ export function discoverySearchEntries(
 }
 
 function matchesSyncedRole(kind: string, role?: SessionSearchRoleFilter): kind is 'user' | 'assistant' | 'tool' {
-  if (!role || role === 'all') return kind === 'user' || kind === 'assistant';
+  if (!role || role === 'all') return kind === 'user' || kind === 'assistant' || kind === 'tool';
   return kind === role;
 }
 

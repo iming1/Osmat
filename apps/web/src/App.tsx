@@ -28,6 +28,7 @@ import { SessionReadProvider } from './state/sessionReadState';
 import { useAgentHubStore } from './state/useAgentHubStore';
 import { useDeferredOptionalPlugins } from './state/useDeferredOptionalPlugins';
 import { useProductStore } from './state/useProductStore';
+import { usePendingRemoteFind } from './state/usePendingRemoteFind';
 import { useRemoteDesktopStore } from './state/useRemoteDesktopStore';
 import { useMobileComposerFold } from './utils/useMobileComposerFold';
 import {
@@ -437,15 +438,7 @@ export function App() {
   const hasActiveChat = Boolean(localChatId) || showRemoteSession;
   const activeKey = agentHub.activeSession ? `ah:${agentHub.activeSession.runnerId}::${agentHub.activeSession.hubSessionId}` : localChatId ?? '';
   const { setFindInChatOpen, setFindInChatQuery } = store;
-  const pendingFind = useRef<{ key: string; query: string } | null>(null);
-  useEffect(() => {
-    const target = pendingFind.current;
-    pendingFind.current = null;
-    if (target && target.key === activeKey) {
-      setFindInChatQuery(target.query);
-      setFindInChatOpen(true);
-    } else setFindInChatOpen(false);
-  }, [activeKey, setFindInChatOpen, setFindInChatQuery]);
+  const { findInChatTarget, requestRemoteFind } = usePendingRemoteFind(activeKey, setFindInChatOpen, setFindInChatQuery);
 
   useAppGlobalShortcuts({
     storeRef,
@@ -597,6 +590,7 @@ export function App() {
                       onOpenDesktop={remoteDesktop.openRemoteDesktop}
                       isMobile={isMobile} chatPrefs={prefs.chat} textSize={prefs.textSize} onScroll={handleChatScroll}
                       findInChatOpen={store.findInChatOpen} findInChatQuery={store.findInChatQuery}
+                      findInChatTarget={findInChatTarget}
                       onFindInChatOpenChange={store.setFindInChatOpen} onFindInChatQueryChange={store.setFindInChatQuery}
                     />
                   </LazyStageSlot>
@@ -712,10 +706,8 @@ export function App() {
               onOpenSettingsUsage={() => openSettingsAt('usage')}
               onOpenSettingsRunner={() => openSettingsAt('remote', 'runner')}
               onOpenRemoteSession={openRemoteSessionWithTransition}
-              onFindRemote={(runnerId, hubSessionId, query) => {
-                const key = `ah:${runnerId}::${hubSessionId}`;
-                if (key !== activeKey) pendingFind.current = { key, query };
-                else { setFindInChatQuery(query); setFindInChatOpen(true); }
+              onFindRemote={(runnerId, hubSessionId, query, itemId) => {
+                requestRemoteFind(runnerId, hubSessionId, query, itemId);
                 openRemoteSessionWithTransition(runnerId, hubSessionId);
               }}
               onToggleQuickTheme={toggleQuickTheme}
