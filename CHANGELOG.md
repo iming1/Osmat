@@ -48,6 +48,7 @@
 
 ### 修复
 
+- 修复撤销工作区 MCP 信任或停用/删除项目级 `.Osmat/mcp.json` 服务时，由 `ownerId` 作用域（如 `OsmatAcpServer`）预热的本地 MCP stdio 子进程与 Streamable HTTP 会话未被立即回收的问题（`apps/server/src/mcp-pool.ts`、`apps/server/src/mcp-config.ts`）：在 `ScopeSignatureRecord` 与 `McpPoolScopeProvenance` 中记录规范化的 `homeDir` 与 `projectFile`，并在 `reconcileMcpPoolScope` 中按同 `homeDir` 且同 `projectFile` 清扫兄弟作用域陈旧的 `projectSigs` 与空记录，保留跨主目录、跨工作区与显式 `options.servers` 隔离，并补充 `apps/server/test/mcp-pool-prune-and-headers.test.ts` 回归测试。
 - 修复远端 Insights 面板（`AgentHubInsightsPanel`）在缓存超过 60 秒新鲜期且无请求报错时停留在过期态无法自动刷新的问题：统一 `visibilitychange`、`online` 与 `osmat:power-resumed` 恢复监听，在标签页可见、未加载中且网络可用时自动刷新过期缓存（离线仅标记过期不发起无效请求），并补充恢复与防重入回归测试。
 - 修复侧边栏远端会话树在仅列出单个工作站时将 `selectedRunnerId: "all"` 折叠为该单一工作站 ID 导致其余离线/缓存工作站会话被隐藏的问题（`apps/web/src/lib/agenthubSessionTree.ts`）：在 `buildAgentHubSidebarModel` 中始终保留 `selectedRunnerId === "all"` 对应的 `effectiveRunnerId === "all"`（显式单工作站筛选、空值回退与 `activeRunner` 推导保持不变），并新增独立回归测试 `apps/web/test/sidebar-all-runner-filter.test.ts`。
 - 修复模型发现管线在内置能力回填后未重算分层导致旗舰模型误降级的问题（`packages/plugins/src/model-discovery-pipeline.ts`）：在 `parseDiscoveredModelsPayload` 中将内置目录回填调整至 `gatewayAdapter.enrichModelDescriptor` 之前，并在 `backfillModelDescriptorFromBuiltin` 回填 `displayName`/`reasoning`/`supportedEfforts`/`contextWindow`/`maxOutputTokens` 时同步重算 `tier`、`tierScore` 与 `tierReasons`（保留显式上游覆写、`live.preferredWireApi`、`override:pinned-*` 分层锁定及 `price`/`price:*` 评分增量），恢复稀疏 `/v1/models` 响应下 `anthropic/claude-opus-4-6` 与 `openai/gpt-5.4-pro` 的 `frontier` 分类与 DAG 验收门路由。
