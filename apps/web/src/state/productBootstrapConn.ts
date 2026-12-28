@@ -4,7 +4,7 @@
  * cold-start SWR snapshots prime remote routing before live bootstrap finishes.
  * Author: Tanner
  */
-import type { ConnectionRuntimeMode } from '../types/product';
+import type { ConnectionRuntimeMode, ProductSettingsState } from '../types/product';
 import type { ProductBootstrapPayload } from './productAndroidBridge';
 
 export interface ActiveConnectionState {
@@ -74,4 +74,34 @@ export function primeActiveConnectionFromBootstrap(
     androidOrigin: typeof payload.androidOrigin === 'string' ? payload.androidOrigin : null,
   });
   return getActiveConnectionInfo();
+}
+
+export function buildPlatformGatewayBootstrap(params: {
+  serverVersion: string;
+  origin: string;
+  settings: ProductSettingsState;
+  memory: ProductBootstrapPayload['memory'];
+  hostCapabilities: ProductBootstrapPayload['hostCapabilities'];
+  agents: ProductBootstrapPayload['agents'];
+}): ProductBootstrapPayload {
+  return {
+    serverVersion: params.serverVersion,
+    connectionMode: 'platform-gateway',
+    connectionLabel: '云端网关已连接',
+    sessions: [],
+    memory: params.memory,
+    skills: [],
+    checkpoints: [],
+    settings: {
+      ...params.settings,
+      agentHubBaseUrl: params.origin,
+      hasAgentHubAuth: true,
+    },
+    hostCapabilities: params.hostCapabilities,
+    models: [],
+    magpieConnected: false,
+    androidStatus: null,
+    agents: params.agents,
+    workspaces: [],
+  };
 }
