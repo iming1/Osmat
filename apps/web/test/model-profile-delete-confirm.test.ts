@@ -51,6 +51,8 @@ vi.mock('react', async (importOriginal) => {
       return cur.refs[idx] as { current: T };
     },
     useMemo: <T,>(fn: () => T, deps?: unknown[]) => (h.harness ? fn() : actual.useMemo(fn, deps)),
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]) => (h.harness ? fn : actual.useCallback(fn, deps ?? [])),
+    useId: () => (h.harness ? `test-id-${h.harness.refCursor++}` : actual.useId()),
     useEffect: () => {},
   };
 });
