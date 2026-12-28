@@ -339,12 +339,16 @@ export function applyLaunchDispatchOutcomeToOptimisticPrompt(
   const separate = !supportsAtomicInitialPrompt && connectSucceeded;
   if (separate || supportsAtomicInitialPrompt) {
     const promptCommand = separate ? initialPromptCommand : connectCommand;
-    return applyDispatchOutcomeToOptimisticPrompt(
+    const next = applyDispatchOutcomeToOptimisticPrompt(
       prompts,
       (item) => item.clientCmdId === promptClientCmdId,
       result,
       { hostGeneration, command: promptCommand },
       fallbackErrorMessage,
+    );
+    if (!separate) return next;
+    return next.map((item) =>
+      item.clientCmdId === promptClientCmdId && item.launch ? { ...item, launch: undefined } : item,
     );
   }
   const reconciledCmdId = result.clientCmdId || launchClientCmdId;

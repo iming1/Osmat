@@ -130,8 +130,8 @@ export interface AgentHubComposerProps {
   onQueueIndexChange?: (index: number) => void;
   canSendGoalNow?: boolean;
   promptDraft: string;
-  draftScopeKey?: string;
   suggestedReplies?: boolean;
+  draftScopeKey?: string;
   promptSuggestion?: string;
   onDismissPromptSuggestion?: () => void;
   queuedPrompt: string;
@@ -189,8 +189,8 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   queueIndex = 0,
   onQueueIndexChange,
   promptDraft,
-  draftScopeKey,
   suggestedReplies = false,
+  draftScopeKey,
   promptSuggestion,
   onDismissPromptSuggestion,
   queuedPrompt,

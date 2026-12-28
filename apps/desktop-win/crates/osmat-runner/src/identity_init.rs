@@ -2,11 +2,11 @@
 // Osmat Native Runner Core — Corrupt Identity Quarantine & Bounded Jailed `device init`
 
 use crate::config::read_valid_runner_json;
-use osmat_win_driver::exec_jailed_prepared_command;
+use osmat_win_driver::exec_jailed_prepared_command_with_cancel;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const RUNNER_IDENTITY_INIT_TIMEOUT_MS: u64 = 5_000;
@@ -51,7 +51,11 @@ fn ensure_runner_identity_initialized_with_timeout(
     binary_path: &Path,
     osmat_dir: &Path,
     timeout_ms: u64,
+    shutting_down: Option<&AtomicBool>,
 ) -> Result<PathBuf, String> {
+    if shutting_down.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("APP_SHUTTING_DOWN".to_string());
+    }
     let identity_path = osmat_dir.join("identity.json");
     if read_valid_runner_json(&identity_path, true).is_some() {
         return Ok(identity_path);
@@ -60,14 +64,26 @@ fn ensure_runner_identity_initialized_with_timeout(
     if identity_path.symlink_metadata().is_ok() {
         let _ = backup_invalid_runner_identity_file(&identity_path)?;
     }
+    if shutting_down.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("APP_SHUTTING_DOWN".to_string());
+    }
 
     let mut cmd = Command::new(binary_path);
     cmd.env_remove("AGENT_PLATFORM_IDENTITY")
         .args(["device", "init", "--identity"])
         .arg(&identity_path);
 
-    let res = exec_jailed_prepared_command(&mut cmd, timeout_ms)
-        .map_err(|e| format!("Failed to run osmat-runner device init: {e}"))?;
+    let res = exec_jailed_prepared_command_with_cancel(&mut cmd, timeout_ms, shutting_down)
+        .map_err(|e| {
+            if e == "APP_SHUTTING_DOWN" {
+                e
+            } else {
+                format!("Failed to run osmat-runner device init: {e}")
+            }
+        })?;
+    if shutting_down.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("APP_SHUTTING_DOWN".to_string());
+    }
     if res.timed_out {
         return Err(format!(
             "osmat-runner device init timed out after {}ms (surviving processes: {})",
@@ -93,11 +109,13 @@ fn ensure_runner_identity_initialized_with_timeout(
 pub fn ensure_runner_identity_initialized(
     binary_path: &Path,
     osmat_dir: &Path,
+    shutting_down: Option<&AtomicBool>,
 ) -> Result<PathBuf, String> {
     ensure_runner_identity_initialized_with_timeout(
         binary_path,
         osmat_dir,
         RUNNER_IDENTITY_INIT_TIMEOUT_MS,
+        shutting_down,
     )
 }
 
@@ -131,7 +149,7 @@ mod tests {
         fs::write(&identity_path, original).unwrap();
 
         let missing_bin = tmp.path().join("nonexistent-osmat-runner.exe");
-        let out = ensure_runner_identity_initialized(&missing_bin, &osmat_dir)
+        let out = ensure_runner_identity_initialized(&missing_bin, &osmat_dir, None)
             .expect("valid identity must return without invoking binary");
         assert_eq!(out, identity_path);
         assert_eq!(fs::read_to_string(&identity_path).unwrap(), original);
@@ -161,7 +179,7 @@ mod tests {
             "@echo off\necho {\"device_id\":\"dev-reinit-456\"}>\"%~4\"\n",
         );
 
-        let out = ensure_runner_identity_initialized(&fake_runner, &osmat_dir)
+        let out = ensure_runner_identity_initialized(&fake_runner, &osmat_dir, None)
             .expect("corrupt identity should be backed up and reinitialized");
         assert_eq!(out, identity_path);
 
@@ -204,7 +222,7 @@ mod tests {
             "@echo off\nif defined AGENT_PLATFORM_IDENTITY (\n  echo leaked=%AGENT_PLATFORM_IDENTITY%>&2\n  exit /b 9\n)\necho {\"device_id\":\"dev-clean-env-789\"}>\"%~4\"\n",
         );
 
-        let result = ensure_runner_identity_initialized(&fake_runner, &osmat_dir);
+        let result = ensure_runner_identity_initialized(&fake_runner, &osmat_dir, None);
 
         match prev {
             Some(v) => env::set_var("AGENT_PLATFORM_IDENTITY", v),
@@ -231,8 +249,9 @@ mod tests {
         );
 
         let started = std::time::Instant::now();
-        let err = ensure_runner_identity_initialized_with_timeout(&hung_runner, &osmat_dir, 400)
-            .expect_err("hung device init must time out");
+        let err =
+            ensure_runner_identity_initialized_with_timeout(&hung_runner, &osmat_dir, 400, None)
+                .expect_err("hung device init must time out");
         assert!(
             err.contains("timed out after 400ms"),
             "unexpected timeout error: {err}"
@@ -245,5 +264,18 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(4),
             "bounded timeout should return promptly"
         );
+    }
+
+    #[test]
+    fn aborts_identity_init_immediately_when_shutting_down() {
+        let tmp = TempDir::new().expect("tempdir");
+        let osmat_dir = tmp.path().join("runner");
+        let missing_bin = tmp.path().join("nonexistent-osmat-runner.exe");
+        let shutting_down = AtomicBool::new(true);
+        let err =
+            ensure_runner_identity_initialized(&missing_bin, &osmat_dir, Some(&shutting_down))
+                .expect_err("must abort immediately during shutdown");
+        assert_eq!(err, "APP_SHUTTING_DOWN");
+        assert!(!osmat_dir.exists(), "must not create runner dir on abort");
     }
 }
