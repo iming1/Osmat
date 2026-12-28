@@ -6,11 +6,61 @@
  * Author: Tanner
  */
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import { hasForbiddenPathSegment, isPathInsideRoot, isRelativeEscape } from './workspace-path-guard.js';
 
 export const MAX_READ_FILE_BYTES = 16 * 1024 * 1024;
+export const BINARY_CHECK_BYTES = 8_192;
+
+export function isBinaryBuffer(buf: Buffer): boolean {
+  return buf.subarray(0, Math.min(BINARY_CHECK_BYTES, buf.length)).includes(0);
+}
+
+/** Count lines directly over raw UTF-8 Buffer bytes without decoding or regex splitting; returns undefined if binary (NUL byte). */
+export function countLinesInBuffer(buf: Buffer): number | undefined {
+  const len = buf.length;
+  if (len === 0) return 0;
+  let lines = 1;
+  for (let i = 0; i < len; i += 1) {
+    const b = buf[i]!;
+    if (b === 0) return undefined;
+    if (b === 10) lines += 1;
+    else if (b === 13 && (i + 1 >= len || buf[i + 1] !== 10)) lines += 1;
+  }
+  return lines;
+}
+
+export type BoundedTextFileResult =
+  | { ok: true; buf: Buffer }
+  | { ok: false; error: string };
+
+export async function readBoundedTextFile(
+  absPath: string,
+  relPath: string,
+  action: 'edit' | 'write',
+): Promise<BoundedTextFileResult> {
+  const st = await stat(absPath);
+  if (!st.isFile()) {
+    return { ok: false, error: `Not a regular file: "${relPath}"` };
+  }
+  if (st.size > MAX_READ_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `File "${relPath}" (${Math.round(st.size / (1024 * 1024))} MiB) exceeds 16 MiB text ${action} limit.`,
+    };
+  }
+  const buf = await readFile(absPath);
+  if (isBinaryBuffer(buf)) {
+    const verb = action === 'edit' ? 'edited' : 'overwritten';
+    return {
+      ok: false,
+      error: `File "${relPath}" appears to be binary (contains NUL bytes) and cannot be ${verb} as UTF-8 text.`,
+    };
+  }
+  return { ok: true, buf };
+}
 
 export function hasForbiddenSegment(relOrPath: string): boolean {
   if (!relOrPath) return false;

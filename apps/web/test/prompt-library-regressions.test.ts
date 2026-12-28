@@ -299,11 +299,17 @@ function confirmToolbarVariablePopover(config: ComposerPromptToolbarConfig): voi
   const popoverTree = runHarness(popoverHarness, () =>
     ComposerVariableFillPopover(popoverEl!.props as unknown as Parameters<typeof ComposerVariableFillPopover>[0]),
   );
-  const formEl = findElement(popoverTree, (el) => el.type === 'form');
-  expect(formEl).not.toBeNull();
-  (formEl!.props.onSubmit as (e: FormEvent<HTMLFormElement>) => void)({
-    preventDefault: vi.fn(),
-  } as unknown as FormEvent<HTMLFormElement>);
+  expect(findElement(popoverTree, (el) => el.type === 'form')).toBeNull();
+  const confirmBtn = findElement(
+    popoverTree,
+    (el) =>
+      el.type === 'button' &&
+      el.props.type === 'button' &&
+      typeof el.props.className === 'string' &&
+      el.props.className.includes('btn-primary'),
+  );
+  expect(confirmBtn).not.toBeNull();
+  (confirmBtn!.props.onClick as () => void)();
   unmountHarness(popoverHarness);
   unmountHarness(controlHarness);
 }

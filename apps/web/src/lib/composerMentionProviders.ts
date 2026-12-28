@@ -180,10 +180,12 @@ export function parseTypedMentionPrefix(query: string): {
 } | null {
   const match = /^(model|url|terminal|file|dir):(.*)$/i.exec(query);
   if (!match) return null;
-  return {
-    provider: match[1]!.toLowerCase() as 'model' | 'url' | 'terminal' | 'file' | 'dir',
-    argument: match[2] ?? '',
-  };
+  const provider = match[1]!.toLowerCase() as 'model' | 'url' | 'terminal' | 'file' | 'dir';
+  const rawArg = match[2] ?? '';
+  const argument = provider === 'file' || provider === 'dir'
+    ? rawArg.replace(/^"+|"+$/g, '')
+    : rawArg;
+  return { provider, argument };
 }
 
 export function parseModelMentionsFromPrompt(
@@ -254,10 +256,26 @@ export function buildTypedArgumentMentionItem(
   };
 }
 
+export function extractWorkspaceTreeQuery(query: string, bareQuoted = false): string | null {
+  if (bareQuoted) return query;
+  const parsed = parseTypedMentionPrefix(query);
+  if (parsed) {
+    return parsed.provider === 'file' || parsed.provider === 'dir' ? parsed.argument : null;
+  }
+  const lower = query.trim().toLowerCase();
+  if (lower === 'git' || lower === 'terminal') return null;
+  if (/^[a-z][a-z0-9_-]*:/i.test(query)) return null;
+  return query;
+}
+
+export function isWorkspaceTreeMentionQuery(query: string, bareQuoted = false): boolean {
+  return extractWorkspaceTreeQuery(query, bareQuoted) !== null;
+}
+
 export function stripTypedFileQueryPrefix(query: string): string {
   const parsed = parseTypedMentionPrefix(query);
   if (parsed && (parsed.provider === 'file' || parsed.provider === 'dir')) {
-    return parsed.argument.replace(/^"/, '');
+    return parsed.argument;
   }
   return query;
 }
@@ -270,9 +288,17 @@ export function formatWorkspaceMentionItem(
   const useQuotes = quoted || /\s/.test(item.path);
   const labelPrefix = prefix ? `@${prefix}:` : '@';
   const suffix = item.isDir && !prefix ? '/' : '';
+  const needsExplicitFilePrefix = !prefix
+    && !item.isDir
+    && !item.path.includes('/')
+    && !item.path.includes('\\')
+    && !item.path.includes('.');
+  const effectiveInsertPrefix = prefix ?? (needsExplicitFilePrefix ? 'file' : undefined);
   let insertText: string;
-  if (prefix) {
-    insertText = useQuotes ? `@${prefix}:"${item.path}" ` : `@${prefix}:${item.path} `;
+  if (effectiveInsertPrefix) {
+    insertText = useQuotes
+      ? `@${effectiveInsertPrefix}:"${item.path}" `
+      : `@${effectiveInsertPrefix}:${item.path} `;
   } else if (useQuotes) {
     insertText = item.isDir ? `@"${item.path}/` : `@"${item.path}" `;
   } else {

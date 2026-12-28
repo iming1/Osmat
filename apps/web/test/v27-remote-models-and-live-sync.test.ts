@@ -191,8 +191,10 @@ describe('New conversation preferences', () => {
     );
     vi.stubGlobal('fetch', fetch);
     const failed = vi.fn();
-    await syncSessionChoice({ ...session, composer: undefined }, failed);
+    rememberRemoteSession('pc', 'hub', { ...readRemoteChoice(session), ...patch }, patch, { scope: 'legacy-v27' });
+    await syncSessionChoice({ ...session, composer: undefined }, failed, 'legacy-v27');
     expect(fetch).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
     await syncSessionChoice(session, failed);
     expect(failed).toHaveBeenCalledTimes(1);
     await syncSessionChoice(session);

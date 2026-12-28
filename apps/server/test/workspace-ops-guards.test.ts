@@ -4,9 +4,10 @@
  */
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeLineHash2 } from '@osmat/harness';
+import { createServerHostToolHandlers } from '../src/production-executors.js';
 import { createProtectedDataDirContext, hasForbiddenSegment, resolveJailedWorkspacePath } from '../src/workspace-jail.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
 
@@ -247,5 +248,123 @@ describe('NodeWorkspaceOperations guards, range deletion, and shell cache', () =
     const createRes = await ws.writeFile({ path: 'fresh.txt', content: 'hello\n' });
     expect(createRes.ok).toBe(true);
     expect(statSync(join(root, 'fresh.txt')).mode & 0o111).toBe(0);
+  });
+
+  it('excludes all 7 forbidden credential directories from listFilePaths, listFiles, and grepSearch while keeping .config siblings', async () => {
+    const { root, ws } = createWorkspace();
+    const needle = 'SENTINEL_CRED_TOKEN_9F2A';
+    const writeSeed = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content, 'utf8');
+    };
+
+    const forbiddenFiles = [
+      '.aws/credentials',
+      '.kube/config',
+      '.gnupg/secring.gpg',
+      '.docker/config.json',
+      '.azure/accessTokens.json',
+      '.agenthub/token',
+      '.config/gcloud/credentials.db',
+      '.config/gcloud/access_tokens.txt',
+      '.config/GCLOUD/upper_token.txt',
+    ];
+    for (const rel of forbiddenFiles) {
+      writeSeed(rel, `secret=${needle} (${rel})\n`);
+    }
+    writeSeed('.config/app.json', `{"marker":"${needle}"}\n`);
+    writeSeed('src/index.ts', `export const tag = "${needle}";\n`);
+
+    const paths = await ws.listFilePaths();
+    expect(paths).toEqual(['.config/app.json', 'src/index.ts']);
+
+    const configPaths = await ws.listFilePaths('.config');
+    expect(configPaths).toEqual(['.config/app.json']);
+
+    const listed = await ws.listFiles();
+    expect(listed.map((f) => f.path)).toEqual(['.config/app.json', 'src/index.ts']);
+
+    const handlers = createServerHostToolHandlers({ workspace: ws, skipAdbProbe: true });
+    const grepRes = await handlers.grepSearch!({ query: needle, maxResults: 50 });
+    expect(grepRes.matches.map((m) => m.path)).toEqual(['.config/app.json', 'src/index.ts']);
+  });
+
+  it('enforces path jail and rejects symlinks in grepSearch even when listFilePaths yields unsafe paths', async () => {
+    const { root, ws } = createWorkspace();
+    const outsideRoot = mkdtempSync(join(tmpdir(), 'osmat-ws-outside-'));
+    tempDirs.push(outsideRoot);
+
+    const needle = 'GREP_GUARD_NEEDLE_7C4D';
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, '.aws'), { recursive: true });
+    mkdirSync(join(root, '.config', 'gcloud'), { recursive: true });
+    writeFileSync(join(root, 'src', 'valid.ts'), `const ok = "${needle}";\n`, 'utf8');
+    writeFileSync(join(root, '.aws', 'credentials'), `aws_secret=${needle}\n`, 'utf8');
+    writeFileSync(join(root, '.config', 'gcloud', 'token.txt'), `gcloud=${needle}\n`, 'utf8');
+    const outsideFile = join(outsideRoot, 'outside-secret.txt');
+    writeFileSync(outsideFile, `outside=${needle}\n`, 'utf8');
+
+    const escapeRel = relative(ws.rootDir, outsideFile).replaceAll('\\', '/');
+    const injectedPaths = [
+      '.aws/credentials',
+      '.config/gcloud/token.txt',
+      escapeRel,
+      `src/../${escapeRel}`,
+      'src/valid.ts',
+    ];
+
+    if (process.platform !== 'win32') {
+      symlinkSync(join(root, 'src', 'valid.ts'), join(root, 'src', 'in-jail-link.ts'));
+      symlinkSync(outsideFile, join(root, 'src', 'escape-link.ts'));
+      injectedPaths.push('src/in-jail-link.ts', 'src/escape-link.ts');
+    }
+
+    const handlers = createServerHostToolHandlers({
+      workspace: {
+        rootDir: ws.rootDir,
+        readFile: (p) => ws.readFile(p),
+        listFilePaths: async () => injectedPaths,
+      },
+      skipAdbProbe: true,
+    });
+
+    const grepRes = await handlers.grepSearch!({ query: needle, maxResults: 50 });
+    expect(grepRes.matches.map((m) => m.path)).toEqual(['src/valid.ts']);
+  });
+
+  it('rejects binary, non-regular, and over-16-MiB targets in writeFile without modifying disk bytes', async () => {
+    const { root, ws } = createWorkspace();
+
+    const binPath = join(root, 'asset.bin');
+    const binOriginal = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x66, 0x6f, 0x6f, 0xff]);
+    writeFileSync(binPath, binOriginal);
+    const binWrite = await ws.writeFile({ path: 'asset.bin', content: 'overwritten\n' });
+    expect(binWrite.ok).toBe(false);
+    expect(binWrite.error).toMatch(/binary/i);
+    expect(readFileSync(binPath).equals(binOriginal)).toBe(true);
+
+    mkdirSync(join(root, 'subdir'));
+    const dirWrite = await ws.writeFile({ path: 'subdir', content: 'nope\n' });
+    expect(dirWrite.ok).toBe(false);
+    expect(dirWrite.error).toMatch(/not a regular file/i);
+
+    const bigPath = join(root, 'oversized.txt');
+    const seventeenMiB = Buffer.alloc(17 * 1024 * 1024, 0x61);
+    writeFileSync(bigPath, seventeenMiB);
+    const bigWrite = await ws.writeFile({ path: 'oversized.txt', content: 'shrunk\n' });
+    expect(bigWrite.ok).toBe(false);
+    expect(bigWrite.error).toMatch(/16 MiB/i);
+    expect(readFileSync(bigPath).length).toBe(seventeenMiB.length);
+
+    // Normal UTF-8 text overwrite preserves CRLF and validates readToken.
+    const crlfPath = join(root, 'notes.txt');
+    writeFileSync(crlfPath, 'line1\r\nline2\r\n', 'utf8');
+    const readRes = await ws.readFile({ path: 'notes.txt' });
+    expect(readRes.ok).toBe(true);
+    const okWrite = await ws.writeFile({ path: 'notes.txt', content: 'line1\nline3\n', readToken: readRes.readToken });
+    expect(okWrite.ok).toBe(true);
+    expect(okWrite.lineEnding).toBe('CRLF');
+    expect(readFileSync(crlfPath, 'utf8')).toBe('line1\r\nline3\r\n');
   });
 });

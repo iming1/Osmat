@@ -54,9 +54,11 @@ import {
 import {
   canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
+  formatQuotedPrompt,
   REMOTE_PAYLOAD_TOO_LARGE_EN,
   REMOTE_PAYLOAD_TOO_LARGE_ZH,
 } from '../lib/composerSubmitPreflight';
+import type { QuotedSnippet } from '../types/product';
 import { ComposerFoldedPill } from './ComposerAuxiliaryBars';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
 import { useComposerPromptControl } from './ComposerPromptToolbarControl';
@@ -135,7 +137,8 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   queuedPrompt,
   queuedAttachmentCount = 0,
   attachments = [],
-  hasQuotes = false,
+  quotes = [],
+  hasQuotes = quotes.length > 0,
   setAttachments,
   onPromptDraftChange,
   onSubmitPrompt,
@@ -189,6 +192,8 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   }, [sessionScopeKey]);
   const attachmentsRef = useRef<RemoteAttachmentPayload[]>(attachments);
   attachmentsRef.current = attachments;
+  const quotesRef = useRef<ReadonlyArray<QuotedSnippet>>(quotes);
+  quotesRef.current = quotes;
   const intakeQueueRef = useRef<SerializedAttachmentQueue | null>(null);
   if (!intakeQueueRef.current) intakeQueueRef.current = createSerializedAttachmentQueue();
   const canSend = Boolean(promptDraft.trim() || attachments.length > 0 || hasQuotes);
@@ -353,18 +358,24 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
       permission_mode: permissionMode,
     };
+    const getEffectivePromptDraft = () => {
+      const currentQuotes = quotesRef.current;
+      return currentQuotes.length > 0
+        ? formatQuotedPrompt(promptDraftRef.current, currentQuotes)
+        : promptDraftRef.current;
+    };
     return enqueueAgentHubAttachments(files, {
       queue: intakeQueueRef.current!,
       expectedScopeKey,
       getCurrentScopeKey: () => sessionScopeKeyRef.current,
       getAttachments: () => attachmentsRef.current,
-      getPromptDraft: () => promptDraftRef.current,
+      getPromptDraft: getEffectivePromptDraft,
       commitAttachments: (next) =>
         commitAgentHubAttachmentsWithBudget({
           attachmentsRef,
           setAttachments,
           incoming: next,
-          getPromptDraft: () => promptDraftRef.current,
+          getPromptDraft: getEffectivePromptDraft,
           session,
           commandExtra,
           isEn,
@@ -433,6 +444,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       hubSessionId: session.hubSessionId,
       hostGeneration: session.hostGeneration ?? null,
       promptText: prompt,
+      quotes: quotes.length > 0 ? quotes : undefined,
       attachments: wireAttachments,
       model: resolvedModel,
       effort: resolvedEffort,

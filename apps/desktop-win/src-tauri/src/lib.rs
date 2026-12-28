@@ -13,6 +13,7 @@ pub mod runner_runtime;
 pub mod single_instance;
 mod toast_activation;
 pub(crate) mod tray_and_selftest;
+pub mod webview_recovery;
 pub mod win32_shell;
 mod window_events;
 pub mod window_lifecycle;
@@ -72,6 +73,10 @@ pub(crate) fn mark_quit_requested() {
     QUIT_REQUESTED.store(true, Ordering::SeqCst);
 }
 
+pub(crate) fn next_open_attempt_seq() -> u64 {
+    OPEN_ATTEMPT_SEQ.fetch_add(1, Ordering::SeqCst) + 1
+}
+
 pub(crate) fn request_app_quit(app: &AppHandle) {
     mark_quit_requested();
     mark_active_single_instance_server_shutting_down();
@@ -95,7 +100,12 @@ pub(crate) fn request_app_quit(app: &AppHandle) {
     });
 }
 
-fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: bool) -> bool {
+fn uncloak_and_reveal_main(
+    app: &AppHandle,
+    expected_gen: u64,
+    activate_focus: bool,
+    pending_eval_script: Option<String>,
+) -> bool {
     if app.get_webview_window("main").is_none() {
         return false;
     }
@@ -134,6 +144,9 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
         if plan.focus {
             let _ = live_win.set_focus();
         }
+        if let Some(script) = pending_eval_script {
+            let _ = live_win.eval(&script);
+        }
     })
     .is_ok()
 }
@@ -156,15 +169,15 @@ pub(crate) fn open_or_focus_main_window_with_seq(
     if QUIT_REQUESTED.load(Ordering::SeqCst) {
         return (0, Ok(false));
     }
-    let attempt_seq = OPEN_ATTEMPT_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let attempt_seq = next_open_attempt_seq();
     let _ = init_theme_preference();
     if let Some(win) = app.get_webview_window("main") {
         if let ExistingWindowAction::RevealNow {
             generation,
             activate_focus: focus,
-        } = window_lifecycle::on_open_or_focus_existing(activate_focus)
+        } = window_lifecycle::on_open_or_focus_existing(activate_focus, eval_script.clone())
         {
-            let _ = uncloak_and_reveal_main(app, generation, focus);
+            let _ = uncloak_and_reveal_main(app, generation, focus, None);
             if let Some(script) = eval_script {
                 let _ = win.eval(&script);
             }
@@ -214,6 +227,9 @@ pub(crate) fn open_or_focus_main_window_with_seq(
             return (attempt_seq, Err(msg));
         }
     };
+
+    webview_recovery::on_window_created(gen);
+    webview_recovery::attach_process_failed_handler(app, &win, gen);
 
     let saved_zoom = get_zoom_factor();
     if (saved_zoom - 1.0).abs() > 0.001 && win.set_zoom(saved_zoom).is_err() {
@@ -279,6 +295,7 @@ pub(crate) fn open_or_focus_main_window_with_seq(
                     &fallback_handle,
                     claim.generation,
                     claim.activate_focus,
+                    claim.pending_eval_script,
                 );
             }
         }
@@ -311,6 +328,7 @@ fn release_main_webview_for_generation(app: &AppHandle, expected_generation: Opt
     if window_lifecycle::begin_release_window(expected_generation).is_none() {
         return false;
     }
+    webview_recovery::on_window_released();
     reset_emitted_maximized_state();
     clear_caption_hit_rects();
     if let Some(win) = app.get_webview_window("main") {
@@ -349,6 +367,52 @@ fn release_main_webview_for_generation(app: &AppHandle, expected_generation: Opt
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn force_release_dead_main_webview(app: &AppHandle, expected_generation: u64) -> bool {
+    let _guard = window_create_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if window_lifecycle::current_window_generation() != expected_generation {
+        return false;
+    }
+    window_lifecycle::on_release_window();
+    webview_recovery::on_window_released();
+    reset_emitted_maximized_state();
+    clear_caption_hit_rects();
+    if let Some(win) = app.get_webview_window("main") {
+        window_state::capture_and_persist_window_placement(&win);
+        window_state::set_pending_restore_maximized(false);
+        let destroy_token = window_lifecycle::begin_main_window_destroy();
+        match win.destroy() {
+            Ok(()) => {
+                if window_lifecycle::wait_for_main_window_destroyed(
+                    destroy_token,
+                    window_lifecycle::WINDOW_DESTROY_TIMEOUT,
+                ) {
+                    return true;
+                }
+                eprintln!(
+                    "Osmat dead main window destroy timed out after {}ms (gen={expected_generation})",
+                    window_lifecycle::WINDOW_DESTROY_TIMEOUT.as_millis()
+                );
+            }
+            Err(err) => {
+                window_lifecycle::cancel_main_window_destroy(destroy_token);
+                eprintln!(
+                    "Osmat dead main window destroy failed (gen={expected_generation}): {err}"
+                );
+            }
+        }
+        if app.get_webview_window("main").is_some() {
+            window_lifecycle::restore_alive_after_release_failure();
+        }
+        false
+    } else {
+        window_state::set_pending_restore_maximized(false);
+        true
+    }
+}
+
 #[tauri::command]
 async fn osmat_first_frame_ready(
     app: AppHandle,
@@ -363,7 +427,17 @@ async fn osmat_first_frame_ready(
         FIRST_FRAME_SEQ.store(next, Ordering::SeqCst);
         if !QUIT_REQUESTED.load(Ordering::SeqCst) {
             if let Some(claim) = window_lifecycle::claim_initial_reveal(window_gen) {
-                let _ = uncloak_and_reveal_main(&app, claim.generation, claim.activate_focus);
+                webview_recovery::on_first_frame_ready(claim.generation);
+                let _ = uncloak_and_reveal_main(
+                    &app,
+                    claim.generation,
+                    claim.activate_focus,
+                    claim.pending_eval_script,
+                );
+            } else if let Some(gen) =
+                window_gen.filter(|&g| window_lifecycle::current_window_generation() == g)
+            {
+                webview_recovery::on_first_frame_ready(gen);
             }
         }
         next
