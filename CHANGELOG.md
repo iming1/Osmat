@@ -48,6 +48,7 @@
 
 ### 修复
 
+- 修复磁盘技能存在重复前置 `id` 时删除后复活、切换或编辑在重载后回退的问题（`apps/server/src/osmat-home-skills.ts`）：将 `resolveExistingSkillFilePath` 统一为与同步/异步加载器一致的 `collectDiskSkillCandidates` 字母序首次命中及 `0 < size <= 256 KiB` 校验；移除 `removeCustomSkillFromOsmatHome` 删除打包目录后的提前返回，遍历清理全部同 `id` 副本及目录名与前置 `id` 不一致的含 `.osmat-origin.json` 打包目录（保留非空普通用户目录），并补充回归测试。
 - 修复远端 Insights 面板（`AgentHubInsightsPanel`）在缓存超过 60 秒新鲜期且无请求报错时停留在过期态无法自动刷新的问题：统一 `visibilitychange`、`online` 与 `osmat:power-resumed` 恢复监听，在标签页可见、未加载中且网络可用时自动刷新过期缓存（离线仅标记过期不发起无效请求），并补充恢复与防重入回归测试。
 - 修复侧边栏远端会话树在仅列出单个工作站时将 `selectedRunnerId: "all"` 折叠为该单一工作站 ID 导致其余离线/缓存工作站会话被隐藏的问题（`apps/web/src/lib/agenthubSessionTree.ts`）：在 `buildAgentHubSidebarModel` 中始终保留 `selectedRunnerId === "all"` 对应的 `effectiveRunnerId === "all"`（显式单工作站筛选、空值回退与 `activeRunner` 推导保持不变），并新增独立回归测试 `apps/web/test/sidebar-all-runner-filter.test.ts`。
 - 修复模型发现管线在内置能力回填后未重算分层导致旗舰模型误降级的问题（`packages/plugins/src/model-discovery-pipeline.ts`）：在 `parseDiscoveredModelsPayload` 中将内置目录回填调整至 `gatewayAdapter.enrichModelDescriptor` 之前，并在 `backfillModelDescriptorFromBuiltin` 回填 `displayName`/`reasoning`/`supportedEfforts`/`contextWindow`/`maxOutputTokens` 时同步重算 `tier`、`tierScore` 与 `tierReasons`（保留显式上游覆写、`live.preferredWireApi`、`override:pinned-*` 分层锁定及 `price`/`price:*` 评分增量），恢复稀疏 `/v1/models` 响应下 `anthropic/claude-opus-4-6` 与 `openai/gpt-5.4-pro` 的 `frontier` 分类与 DAG 验收门路由。

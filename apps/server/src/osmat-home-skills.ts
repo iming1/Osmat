@@ -180,32 +180,21 @@ function allocateSkillFilePath(skillsDir: string, slug: string): string {
 }
 
 function resolveExistingSkillFilePath(skillsDir: string, skillId: string): string | null {
-  if (!skillsDir || !existsSync(skillsDir)) return null;
-  let rootReal: string;
-  try {
-    rootReal = realpathSync(skillsDir);
-  } catch {
-    return null;
-  }
-  const slug = sanitizeSkillSlug(skillId);
-  const directNested = join(skillsDir, slug, 'SKILL.md');
-  if (existsSync(directNested) && resolveWithinSkillsRoot(rootReal, directNested) && matchesSkillFileId(directNested, slug, slug)) {
-    return directNested;
-  }
-  const directFlat = join(skillsDir, `${slug}.md`);
-  if (existsSync(directFlat) && resolveWithinSkillsRoot(rootReal, directFlat) && matchesSkillFileId(directFlat, slug, slug)) {
-    return directFlat;
-  }
-
   const collected = collectDiskSkillCandidates(skillsDir);
   if (!collected) return null;
-  let flatFallback: string | null = null;
+  const slug = sanitizeSkillSlug(skillId);
   for (const cand of collected.candidates) {
-    if (!matchesSkillFileId(cand.filePath, cand.fallbackId, slug)) continue;
-    if (cand.isNested) return cand.filePath;
-    if (!flatFallback) flatFallback = cand.filePath;
+    try {
+      const safePath = resolveWithinSkillsRoot(collected.rootReal, cand.filePath);
+      if (!safePath) continue;
+      const st = statSync(safePath);
+      if (!st.isFile() || st.size === 0 || st.size > 256 * 1024) continue;
+      if (matchesSkillFileId(safePath, cand.fallbackId, slug)) {
+        return safePath;
+      }
+    } catch { /* ignore unreadable skill file */ }
   }
-  return flatFallback;
+  return null;
 }
 
 /** Loads custom Markdown playbooks from `<skillsDir>/<name>.md` (excluding README.md) and `<skillsDir>/<name>/SKILL.md`. */
@@ -266,21 +255,23 @@ export function removeCustomSkillFromOsmatHome(skillsDir: string, skillId: strin
   const collected = collectDiskSkillCandidates(skillsDir);
   if (!collected) return;
   const slug = sanitizeSkillSlug(skillId);
-  const bundledDir = join(skillsDir, slug);
-  const bundledSkill = join(bundledDir, 'SKILL.md');
-  if (
-    existsSync(join(bundledDir, SKILL_ORIGIN_FILE)) &&
-    existsSync(bundledSkill) &&
-    resolveWithinSkillsRoot(collected.rootReal, bundledSkill) &&
-    matchesSkillFileId(bundledSkill, slug, slug)
-  ) {
-    try {
-      rmSync(bundledDir, { recursive: true, force: true });
-      return;
-    } catch { /* non-fatal; continue scanning other matches */ }
-  }
   for (const cand of collected.candidates) {
     if (!matchesSkillFileId(cand.filePath, cand.fallbackId, slug)) continue;
+    if (cand.isNested) {
+      const parentDir = dirname(cand.filePath);
+      const safeParent = resolveWithinSkillsRoot(collected.rootReal, parentDir);
+      if (
+        safeParent &&
+        safeParent !== collected.rootReal &&
+        existsSync(join(safeParent, SKILL_ORIGIN_FILE)) &&
+        resolveWithinSkillsRoot(collected.rootReal, cand.filePath)
+      ) {
+        try {
+          rmSync(safeParent, { recursive: true, force: true });
+          continue;
+        } catch { /* non-fatal; fall through to remove SKILL.md */ }
+      }
+    }
     try {
       rmSync(cand.filePath, { force: true });
     } catch { /* isolate per-entry delete failure */ }
