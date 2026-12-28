@@ -232,4 +232,95 @@ describe('Skill frontmatter ID verification and empty PATCH rejection', () => {
     expect(existsSync(upperPath)).toBe(false);
     expect(readdirSync(skillsDir)).toEqual(['Release.Md']);
   });
+
+  it('removes all duplicate-ID files and mismatched bundled folders on delete without resurrecting or wiping non-empty user folders', async () => {
+    const home = makeTempDir('osmat-skill-dup-delete-');
+    const skillsDir = join(home, 'skills');
+    const bundledExactDir = join(skillsDir, 'deploy');
+    const bundledMismatchedDir = join(skillsDir, 'custom-deploy-bundle');
+    const userFolderDir = join(skillsDir, 'user-deploy');
+    mkdirSync(bundledExactDir, { recursive: true });
+    mkdirSync(bundledMismatchedDir, { recursive: true });
+    mkdirSync(userFolderDir, { recursive: true });
+
+    const flatDuplicate = join(skillsDir, 'deploy.md');
+    writeFileSync(join(bundledExactDir, 'SKILL.md'), '---\nid: deploy\nname: Deploy Bundled\n---\n# Deploy\nBUNDLED_EXACT\n', 'utf8');
+    writeFileSync(join(bundledExactDir, SKILL_ORIGIN_FILE), '{"source":"git"}\n', 'utf8');
+    writeFileSync(join(bundledExactDir, 'helper.sh'), '#!/bin/sh\necho ok\n', 'utf8');
+
+    writeFileSync(join(bundledMismatchedDir, 'SKILL.md'), '---\nid: deploy\nname: Deploy Mismatched\n---\n# Deploy\nBUNDLED_MISMATCHED\n', 'utf8');
+    writeFileSync(join(bundledMismatchedDir, SKILL_ORIGIN_FILE), '{"source":"git"}\n', 'utf8');
+    writeFileSync(join(bundledMismatchedDir, 'asset.txt'), 'bundled asset\n', 'utf8');
+
+    writeFileSync(flatDuplicate, '---\nid: deploy\nname: Deploy Flat\n---\n# Deploy\nFLAT_DUPLICATE\n', 'utf8');
+
+    writeFileSync(join(userFolderDir, 'SKILL.md'), '---\nid: deploy\nname: Deploy User\n---\n# Deploy\nUSER_FOLDER\n', 'utf8');
+    writeFileSync(join(userFolderDir, 'notes.txt'), 'keep user note\n', 'utf8');
+
+    const store = new ProductStore({ dataDir: home });
+    try {
+      await store.syncDiskSkillsIfStaleAsync(true);
+      expect(store.listSkills().find((s) => s.id === 'deploy')).toBeDefined();
+
+      const delRes = store.deleteSkill('deploy');
+      expect(delRes.ok).toBe(true);
+
+      expect(existsSync(bundledExactDir)).toBe(false);
+      expect(existsSync(bundledMismatchedDir)).toBe(false);
+      expect(existsSync(flatDuplicate)).toBe(false);
+      expect(existsSync(join(userFolderDir, 'SKILL.md'))).toBe(false);
+      expect(readFileSync(join(userFolderDir, 'notes.txt'), 'utf8')).toBe('keep user note\n');
+
+      await store.syncDiskSkillsIfStaleAsync(true);
+      expect(store.listSkills().find((s) => s.id === 'deploy')).toBeUndefined();
+      expect(loadDiskSkillsFromOsmatHome(skillsDir).find((s) => s.id === 'deploy')).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
+  it('aligns toggleSkill and patchSkill write target with alphabetical first-seen load order across sync and reload', async () => {
+    const home = makeTempDir('osmat-skill-dup-order-');
+    const skillsDir = join(home, 'skills');
+    const nestedDir = join(skillsDir, 'deploy');
+    mkdirSync(nestedDir, { recursive: true });
+
+    const flatFirst = join(skillsDir, 'a-deploy.md');
+    const nestedSecond = join(nestedDir, 'SKILL.md');
+    writeFileSync(flatFirst, '---\nid: deploy\nname: Deploy Alpha\nenabled: true\n---\n# Deploy Alpha\nALPHA_INITIAL\n', 'utf8');
+    writeFileSync(nestedSecond, '---\nid: deploy\nname: Deploy Nested\nenabled: true\n---\n# Deploy Nested\nNESTED_INITIAL\n', 'utf8');
+
+    const store = new ProductStore({ dataDir: home });
+    try {
+      await store.syncDiskSkillsIfStaleAsync(true);
+      const initial = store.listSkills().find((s) => s.id === 'deploy');
+      expect(initial?.name).toBe('Deploy Alpha');
+      expect(initial?.enabled).toBe(true);
+
+      const toggleRes = store.toggleSkill('deploy', false);
+      expect(toggleRes.ok).toBe(true);
+      expect(readFileSync(flatFirst, 'utf8')).toContain('enabled: false');
+      expect(readFileSync(nestedSecond, 'utf8')).toContain('enabled: true');
+
+      const patchRes = store.patchSkill('deploy', { content: '# Deploy Alpha\nALPHA_PATCHED' });
+      expect(patchRes.ok).toBe(true);
+      expect(readFileSync(flatFirst, 'utf8')).toContain('ALPHA_PATCHED');
+      expect(readFileSync(nestedSecond, 'utf8')).toContain('NESTED_INITIAL');
+
+      await store.syncDiskSkillsIfStaleAsync(true);
+      const afterSync = store.listSkills().find((s) => s.id === 'deploy');
+      expect(afterSync?.enabled).toBe(false);
+      expect(afterSync?.content).toContain('ALPHA_PATCHED');
+
+      const freshSync = loadDiskSkillsFromOsmatHome(skillsDir).find((s) => s.id === 'deploy');
+      expect(freshSync?.enabled).toBe(false);
+      expect(freshSync?.content).toContain('ALPHA_PATCHED');
+
+      const freshAsync = (await loadDiskSkillsFromOsmatHomeAsync(skillsDir)).find((s) => s.id === 'deploy');
+      expect(freshAsync?.enabled).toBe(false);
+      expect(freshAsync?.content).toContain('ALPHA_PATCHED');
+    } finally {
+      store.close();
+    }
+  });
 });
