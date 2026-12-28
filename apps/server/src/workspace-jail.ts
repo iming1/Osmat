@@ -8,6 +8,7 @@
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
+import { stripLeadingSlashWindowsDrivePath } from '@osmat/harness';
 
 import { hasForbiddenPathSegment, isPathInsideRoot, isRelativeEscape } from './workspace-path-guard.js';
 
@@ -145,11 +146,12 @@ export function resolveJailedWorkspacePath(
   if (trimmed.startsWith('//')) {
     throw new Error(`WorkspaceBoundaryError: UNC path "${trimmed}" rejected.`);
   }
-  const drivePrefix = process.platform === 'win32' && /^[a-z]:\//i.test(trimmed);
-  if ((drivePrefix ? trimmed.slice(2) : trimmed).includes(':')) {
+  const normalized = stripLeadingSlashWindowsDrivePath(trimmed, process.platform);
+  const drivePrefix = process.platform === 'win32' && /^[a-z]:\//i.test(normalized);
+  if ((drivePrefix ? normalized.slice(2) : normalized).includes(':')) {
     throw new Error(`WorkspaceBoundaryError: NTFS alternate data stream ":" in "${rawPath}" rejected.`);
   }
-  const candidate = resolve(realRoot, trimmed);
+  const candidate = resolve(realRoot, normalized);
   const rel = relative(realRoot, candidate);
   if (isRelativeEscape(rel) || (!allowRoot && rel === '')) {
     throw new Error(`WorkspaceBoundaryError: path "${rawPath}" escapes workspace root.`);
