@@ -175,6 +175,44 @@ describe('messageTranslationStore', () => {
       text: 'Retry succeeded',
     });
   });
+
+  it('marks premature EOF without done event as retryable incomplete_stream and does not reuse it as done cache', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeSseResponse([
+          'event: text_delta\ndata: {"type":"text_delta","delta":"hello"}\n\n',
+        ]),
+      )
+      .mockResolvedValueOnce(
+        makeSseResponse([
+          'event: text_delta\ndata: {"type":"text_delta","delta":"hello world"}\n\n',
+          'event: done\ndata: {"type":"done","stopReason":"end_turn","ttftMs":2,"usage":{"inputTokens":2,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0}}\n\n',
+        ]),
+      );
+
+    await startMessageTranslation('msg-eof', '你好，世界', 'en', { fetchImpl: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getMessageTranslationSnapshot('msg-eof')).toMatchObject({
+      open: true,
+      targetLanguage: 'en',
+      status: 'error',
+      errorCode: 'incomplete_stream',
+      text: 'hello',
+    });
+
+    // Closing and re-opening the same message+language must NOT reuse the incomplete cache entry
+    closeMessageTranslation('msg-eof');
+    expect(getMessageTranslationSnapshot('msg-eof')).toBeNull();
+
+    await startMessageTranslation('msg-eof', '你好，世界', 'en', { fetchImpl: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(getMessageTranslationSnapshot('msg-eof')).toMatchObject({
+      open: true,
+      targetLanguage: 'en',
+      status: 'done',
+      text: 'hello world',
+    });
+  });
 });
 
 describe('MessageTranslationBlock & AgentHubMessageCard rendering', () => {

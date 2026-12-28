@@ -42,6 +42,11 @@ function formatTranslationErrorMessage(errorCode: string | undefined, error: str
       ? 'No default model is configured. Configure a model in Settings, then retry.'
       : '尚未配置默认模型，请先在设置中配置模型后重试。';
   }
+  if (errorCode === 'incomplete_stream') {
+    return isEn
+      ? 'Translation stream ended early. Showing partial text; retry to complete.'
+      : '翻译流提前中断，当前仅显示部分译文，可点击重试重新翻译。';
+  }
   if (error && error.trim() && error !== errorCode) {
     return error;
   }

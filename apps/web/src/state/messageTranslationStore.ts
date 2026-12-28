@@ -306,11 +306,19 @@ export function startMessageTranslation(
           errorCode: 'stream_error',
           error: streamError,
         });
-      } else if (finished || accumulated.trim()) {
+      } else if (finished && accumulated.trim()) {
         translationCache.set(key, {
           targetLanguage: langCode,
           status: 'done',
           text: accumulated,
+        });
+      } else if (!finished && accumulated.trim()) {
+        translationCache.set(key, {
+          targetLanguage: langCode,
+          status: 'error',
+          text: accumulated,
+          errorCode: 'incomplete_stream',
+          error: 'Translation stream ended before completion.',
         });
       } else {
         translationCache.set(key, {
