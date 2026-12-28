@@ -449,10 +449,11 @@ describe('LocalOsmatRunnerDirectClient event recovery and verified host_generati
     expect(liveRunner.host_generation).toBe('gen-2');
     expect((liveRunner.hello as Record<string, unknown>).host_generation).toBe('gen-2');
     expect(invalidateCount).toBe(1);
-    expect(forceCalls).toEqual([false]);
-    // Subsequent status lookup (e.g. executeCommandDirect) must receive force=true so sidecar converges to gen-2
-    expect(await client.resolveLocalRunnerId()).toBe(runnerId);
     expect(forceCalls).toEqual([false, true]);
+    expect(cachedGen).toBe('gen-2');
+    // Sidecar already converged to gen-2 during reconciliation; subsequent lookup uses cached gen-2 status
+    expect(await client.resolveLocalRunnerId()).toBe(runnerId);
+    expect(forceCalls).toEqual([false, true, false]);
     expect(cachedGen).toBe('gen-2');
 
     // 3. Mixed old (gen-1) and new (gen-2) bindings: already gen-2 runner must NOT downgrade to gen-1

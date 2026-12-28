@@ -124,7 +124,7 @@ class MiniCdp {
   }
 }
 
-async function launchChrome(browserBin: string, profileDir: string): Promise<{ child: ChildProcess; cdp: MiniCdp }> {
+function launchChrome(browserBin: string, profileDir: string): ChildProcess {
   const args = [
     '--headless=new',
     '--disable-gpu',
@@ -140,14 +140,21 @@ async function launchChrome(browserBin: string, profileDir: string): Promise<{ c
     '--remote-debugging-port=0',
     'about:blank',
   ];
-  const child = spawn(browserBin, args, {
+  return spawn(browserBin, args, {
     detached: process.platform !== 'win32',
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+}
+
+async function connectChrome(child: ChildProcess): Promise<MiniCdp> {
   const wsUrl = await new Promise<string>((res, rej) => {
     let stderrBuf = '';
-    const timer = setTimeout(() => rej(new Error(`Chrome DevTools WS timeout.\n${stderrBuf}`)), 10_000);
+    const timer = setTimeout(() => rej(new Error(`Chrome DevTools WS timeout.\n${stderrBuf}`)), 30_000);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      rej(error);
+    });
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrBuf += chunk.toString('utf8');
       const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
@@ -167,7 +174,7 @@ async function launchChrome(browserBin: string, profileDir: string): Promise<{ c
     ws.addEventListener('open', () => res(), { once: true });
     ws.addEventListener('error', () => rej(new Error('CDP WebSocket failed to open')), { once: true });
   });
-  return { child, cdp: new MiniCdp(ws) };
+  return new MiniCdp(ws);
 }
 
 function loadProductionCssBundle(): string {
@@ -226,9 +233,8 @@ describe.skipIf(!browserBin)('Sticky scroll containers: WCAG 2.2 SC 2.4.11 focus
   beforeAll(async () => {
     cssBundle = loadProductionCssBundle();
     profile = prepareSafeProfileDir(browserBin!);
-    const launched = await launchChrome(browserBin!, profile.dir);
-    child = launched.child;
-    cdp = launched.cdp;
+    child = launchChrome(browserBin!, profile.dir);
+    cdp = await connectChrome(child);
 
     const target = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
     const attached = await cdp.send<{ sessionId: string }>('Target.attachToTarget', {
@@ -246,7 +252,7 @@ describe.skipIf(!browserBin)('Sticky scroll containers: WCAG 2.2 SC 2.4.11 focus
     }, sessionId);
     const tree = await cdp.send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree', {}, sessionId);
     frameId = tree.frameTree.frame.id;
-  }, 15_000);
+  }, 45_000);
 
   afterAll(async () => {
     const proc = child;
@@ -259,7 +265,7 @@ describe.skipIf(!browserBin)('Sticky scroll containers: WCAG 2.2 SC 2.4.11 focus
       : Promise.resolve();
     try { await cdp?.send('Browser.close'); } catch { /* ignore */ }
     cdp?.close();
-    killTree(proc?.pid);
+    if (proc && proc.exitCode === null && proc.signalCode === null) killTree(proc.pid);
     await exited;
     if (profile?.temporary) {
       try {
