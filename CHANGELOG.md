@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `DovetRelayClient.openFileStream` 在上游中继返回非 `identity` 的 `Content-Encoding`（如 `gzip`、`deflate` 或组合编码）时保留压缩前线长 `contentLength` 导致 `/v1/plugins/dovet/file` 代理下载截断与原始 HTTP 客户端报 `HPE_INVALID_CONSTANT` 的问题：保留解析后的线长用于 `DOVET_MAX_FILE_BYTES` 上限守卫，流式路径将解压后 `contentLength` 置为 `null`（`arrayBuffer()` 回退路径返回 `bytes.byteLength`），未压缩与 `identity` 响应保持精确 `Content-Length` 与截断校验不变，并补充单测与代理集成回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
