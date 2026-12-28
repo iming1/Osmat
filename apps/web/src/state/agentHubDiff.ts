@@ -81,6 +81,7 @@ export interface AgentHubGlobalStore {
   activePendingApprovals: RemotePendingApproval[];
   activePendingQuestions: RemotePendingQuestion[];
   loadingHistory: boolean;
+  historyVerified?: boolean;
   historyFailed: boolean;
   historyError?: string;
   hasPendingOptimisticPrompt: boolean;

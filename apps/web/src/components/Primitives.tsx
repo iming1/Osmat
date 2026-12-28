@@ -358,10 +358,10 @@ export function BottomSheet({
 /* ==========================================================================
    4. Hermes-Twin Grouped Settings Primitives (`Section`, `NavRow`, `Field`)
    ========================================================================== */
-export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
+export function SettingsSection({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <section className="ht-section" aria-label={title}>
-      <h2 className="ht-section-label">{title}</h2>
+      {title && <h2 className="ht-section-label">{title}</h2>}
       <div className="ht-section-card">{children}</div>
     </section>
   );

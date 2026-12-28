@@ -17,9 +17,9 @@ import type { OsmatProductStore } from '../types/product';
 import { formatLocalizedConnectionLabel } from '../utils/copyLabels';
 import { ensureDesktopLocalHub, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
+import { DetailTitle } from './DetailTitle';
 import {
   IconAlertFence,
-  IconArrowLeft,
   IconMonitor,
   IconRefresh,
   IconShieldKey,
@@ -318,13 +318,7 @@ export function SettingsConnectionPanel({
   if (subView === 'agenthub') {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Account & Models' : '返回账号与模型'}</span>
-          </button>
-          <strong>{isEn ? 'Unified Platform Account (AgentHub)' : '统一平台账号与工作站网关'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'AgentHub account' : '平台账号与工作站网关'} onBack={() => setSubView('root')} />
 
         <SettingsSection title={isEn ? 'Platform Account & osmat-runner Single Sign-In' : 'AgentHub 统一登录'}>
           <form onSubmit={(e) => void handleSaveAgentHub(e)} className="settings-inline-pad settings-inline-form">
@@ -466,13 +460,7 @@ export function SettingsConnectionPanel({
   if (subView === 'gateway') {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Account & Models' : '返回账号与模型'}</span>
-          </button>
-          <strong>{isEn ? 'Local Hub Control Plane' : '本机控制面地址'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'Local Hub' : '本机控制面地址'} onBack={() => setSubView('root')} />
 
         <SettingsSection title={isEn ? 'Workspace Hub URL' : '工作台控制面'}>
           <form onSubmit={(e) => void handleSaveGateway(e)} className="settings-inline-pad settings-inline-form">

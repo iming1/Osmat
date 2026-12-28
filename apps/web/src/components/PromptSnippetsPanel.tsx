@@ -19,7 +19,6 @@ import type { OsmatProductStore } from '../types/product';
 import {
   IconAlertFence,
   IconArrowDown,
-  IconArrowLeft,
   IconArrowUp,
   IconChevronRight,
   IconEdit,
@@ -29,6 +28,7 @@ import {
 } from './Icons';
 import { InlineConfirmDelete } from './InlineConfirmDelete';
 import { registerOverlayBackHandler } from './Primitives';
+import { DetailTitle } from './DetailTitle';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
 
 export interface PromptSnippetsPanelProps {
@@ -214,13 +214,7 @@ export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
   if (creating) {
     return (
       <div className="prompt-snippets-section">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => { setCreating(false); setFormError(''); }}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back' : '返回'}</span>
-          </button>
-          <strong>{isEn ? 'New Prompt Snippet' : '新建提示词'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'New Prompt Snippet' : '新建提示词'} onBack={() => { setCreating(false); setFormError(''); }} />
 
         <form onSubmit={(e) => void handleCreate(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="grid-2" style={{ gap: 10 }}>
@@ -282,17 +276,7 @@ export function PromptSnippetsPanel({ store, isEn }: PromptSnippetsPanelProps) {
     const vars = extractPromptVariables(selectedSnippet.body);
     return (
       <div className="prompt-snippets-section">
-        <div className="settings-sub-back-bar">
-          <button
-            type="button"
-            className="btn btn-compact btn-subtle"
-            onClick={() => { setSelectedId(null); setEditing(false); setConfirmDelete(false); setFormError(''); }}
-          >
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back' : '返回'}</span>
-          </button>
-          <strong>{selectedSnippet.title}</strong>
-        </div>
+        <DetailTitle title={selectedSnippet.title} onBack={() => { setSelectedId(null); setEditing(false); setConfirmDelete(false); setFormError(''); }} />
 
         {editing ? (
           <form onSubmit={(e) => void handleSaveEdit(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
