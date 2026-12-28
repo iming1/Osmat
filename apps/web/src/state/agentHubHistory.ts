@@ -414,8 +414,9 @@ export function mergeHistoryWithLiveEvents(
   live: RemoteEventEnvelope[],
 ) {
   const { events: history, detail, direct, truncatedReset, cursorMeta } = result;
-  if (!live.length || truncatedReset) return history;
+  if (!live.length) return history;
   if (direct) {
+    if (truncatedReset) return history;
     // Local snapshots have no gateway watermark. A read started before the last stream
     // update cannot supersede it. Keep the live cache and its cursor together.
     const index = live.findLastIndex(event => extractSnapshotItemsArray(event));
@@ -427,13 +428,19 @@ export function mergeHistoryWithLiveEvents(
     return mergeStreamFrames(null, history, live.slice(through + 1));
   }
   const epoch = previous?.cursorMeta.replayEpoch;
-  if (epoch && detail && epoch !== detail.replay_epoch) return history;
+  const detailEpoch = detail?.replay_epoch;
+  if (truncatedReset) {
+    if (!epoch || !detailEpoch || epoch !== detailEpoch || cursorMeta.cursor <= 0) return history;
+  } else if (epoch && detail && epoch !== detailEpoch) {
+    return history;
+  }
   if (live === history) return history;
   if (previous?.direct && live[0]?.cursor !== 0) return history;
   const merged = mergeTranscriptEvents(history, live, cursorMeta.cursor);
-  if (!truncatedReset && merged.length === 0 && hasTranscriptContent(live)) return null;
+  if (truncatedReset) return merged;
+  if (merged.length === 0 && hasTranscriptContent(live)) return null;
   const lastSnapshotIndex = merged.findLastIndex(event => extractSnapshotItemsArray(event));
-  if (lastSnapshotIndex < 0) return !truncatedReset && hasLoadedSnapshot(live) ? null : merged;
+  if (lastSnapshotIndex < 0) return hasLoadedSnapshot(live) ? null : merged;
   const lastSnapshot = merged[lastSnapshotIndex]!;
   const liveForCheck = lastSnapshotIndex === merged.length - 1
     ? live

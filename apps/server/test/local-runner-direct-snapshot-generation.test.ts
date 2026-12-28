@@ -110,6 +110,9 @@ describe('LocalOsmatRunnerDirectClient snapshot generation retry and cache fenci
           },
         };
       }
+      if (url.pathname === '/api/discover') {
+        return { status: 200, body: { result: { candidates: [], available_agents: [] } } };
+      }
       return { status: 200, body: { result: {} } };
     });
 
