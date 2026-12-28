@@ -83,6 +83,7 @@ vi.mock('react', async () => {
   };
 });
 
+import { findMessageCard } from '../src/utils/chatViewportAnchors';
 import {
   DETAIL_CLICK_SELECTOR,
   DETAIL_SCROLL_SELECTOR,
@@ -94,9 +95,11 @@ import {
   resetScrollMapCacheForTest,
   saveScrollPosition,
 } from '../src/utils/experienceContinuity';
+import { locateActiveFindMark } from '../src/utils/timelineFindIndex';
 import { useOsmatChatViewportStage } from '../src/utils/useChatViewportStage';
 import {
   CompareCard,
+  getCompareShellAnchorId,
   MultiModelCompareGroup,
   type HistoricalCompareGroup,
 } from '../src/components/MultiModelCompareGroup';
@@ -434,7 +437,8 @@ describe('MultiModelCompareGroup DOM anchors, streaming markdown & CompareCard i
       }),
     );
 
-    expect(liveHtml).toContain('class="compare-group-shell" data-message-id="a_live_1"');
+    expect(liveHtml).toContain('class="compare-group-shell" data-message-id="compare:cmp_live_1"');
+    expect(liveHtml).not.toContain('class="compare-group-shell" data-message-id="a_live_1"');
     expect(liveHtml).toContain('data-message-id="a_live_1" data-compare-model="claude-sonnet-4"');
     expect(liveHtml).toContain('data-message-id="a_live_2" data-compare-model="gpt-4o"');
     expect(liveHtml).toContain('data-message-id="a_live_3" data-compare-model="gemini-2.5-pro"');
@@ -444,7 +448,7 @@ describe('MultiModelCompareGroup DOM anchors, streaming markdown & CompareCard i
     // Only the completed card (run_c) triggers syntax highlighting; streaming card (run_a) skips it
     expect(hookBox.highlightCalls).toBe(1);
 
-    // Historical group renders .compare-fold-btn and data-message-id on shell & all sibling cards
+    // Historical group renders .compare-fold-btn and independent shell anchor & card data-message-id
     const siblings: SessionTreeEntry[] = [
       { id: 'a1', parentId: 'u1', kind: 'assistant', modelId: 'claude-sonnet-4', content: 'A1', timestamp: '2026-01-01T00:00:01Z' },
       { id: 'a2', parentId: 'u1', kind: 'assistant', modelId: 'gpt-4o', content: 'A2', timestamp: '2026-01-01T00:00:02Z' },
@@ -462,8 +466,191 @@ describe('MultiModelCompareGroup DOM anchors, streaming markdown & CompareCard i
       }),
     );
     expect(histHtml).toContain('compare-fold-btn');
-    expect(histHtml).toContain('class="compare-group-shell" data-message-id="a1"');
+    expect(histHtml).toContain('class="compare-group-shell" data-message-id="compare:u1"');
+    expect(histHtml).not.toContain('class="compare-group-shell" data-message-id="a1"');
+    expect(histHtml).toContain('data-message-id="a1" data-compare-model="claude-sonnet-4"');
     expect(histHtml).toContain('data-message-id="a2" data-compare-model="gpt-4o"');
+    expect(getCompareShellAnchorId('cmp_1', 'u1')).toBe('compare:cmp_1');
+    expect(getCompareShellAnchorId(undefined, 'u1')).toBe('compare:u1');
+  });
+
+  it('locates find marks and jump targets on 2nd and 3rd compare cards when all cards share the same search term', () => {
+    const siblings: SessionTreeEntry[] = [
+      {
+        id: 'a1',
+        parentId: 'u_find',
+        kind: 'assistant',
+        modelId: 'claude-sonnet-4',
+        thinking: 'Card 1 thinking needle',
+        content: 'Card 1 body needle',
+        timestamp: '2026-01-01T00:00:01Z',
+      },
+      {
+        id: 'a2',
+        parentId: 'u_find',
+        kind: 'assistant',
+        modelId: 'gpt-4o',
+        thinking: 'Card 2 thinking needle',
+        content: 'Card 2 body needle',
+        timestamp: '2026-01-01T00:00:02Z',
+      },
+      {
+        id: 'a3',
+        parentId: 'u_find',
+        kind: 'assistant',
+        modelId: 'gemini-2.5-pro',
+        thinking: 'Card 3 thinking needle',
+        content: 'Card 3 body needle',
+        timestamp: '2026-01-01T00:00:03Z',
+      },
+    ];
+    const group: HistoricalCompareGroup = {
+      userEntryId: 'u_find',
+      compareGroupId: 'cmp_find',
+      siblings,
+      hasExplicitCompareGroup: true,
+    };
+
+    for (const activeId of ['a2', 'a3'] as const) {
+      const html = renderToStaticMarkup(
+        createElement(MultiModelCompareGroup, {
+          mode: 'historical',
+          historicalGroup: group,
+          activeEntryId: activeId,
+          modelById: MODEL_BY_ID,
+          isMobile: false,
+          showReasoning: true,
+          findQuery: 'needle',
+        }),
+      );
+
+      const shellMatch = /<section class="compare-group-shell" data-message-id="([^"]+)"/.exec(html);
+      expect(shellMatch?.[1]).toBe('compare:cmp_find');
+      const cardMatches = Array.from(html.matchAll(/<article class="compare-card[^"]*" data-message-id="([^"]+)"/g)).map(
+        (m) => m[1]!,
+      );
+      expect(cardMatches).toEqual(['a1', 'a2', 'a3']);
+      expect(new Set([shellMatch![1]!, ...cardMatches]).size).toBe(4);
+
+      // Build a pre-order nested DOM tree mirroring <section.compare-group-shell> -> <article.compare-card>
+      interface SyntheticMark {
+        cardId: string;
+        inThinking: boolean;
+        getAttribute: (name: string) => string | null;
+        closest: (selector: string) => unknown;
+      }
+      interface SyntheticNode {
+        kind: 'shell' | 'card' | 'thinking';
+        messageId?: string;
+        top: number;
+        height: number;
+        offsetHeight: number;
+        children: SyntheticNode[];
+        marks: SyntheticMark[];
+        getBoundingClientRect: () => DOMRect;
+        querySelector: (sel: string) => SyntheticNode | null;
+        querySelectorAll: (sel: string) => SyntheticMark[];
+      }
+
+      const makeMark = (cardId: string, inThinking: boolean): SyntheticMark => ({
+        cardId,
+        inThinking,
+        getAttribute: (name: string) => (name === 'data-find-occurrence' ? '0' : null),
+        closest: (sel: string) => (inThinking && sel === '.ah-thinking-accordion' ? { kind: 'thinking' } : null),
+      });
+
+      const makeNode = (
+        kind: SyntheticNode['kind'],
+        top: number,
+        height: number,
+        messageId?: string,
+      ): SyntheticNode => {
+        const node: SyntheticNode = {
+          kind,
+          messageId,
+          top,
+          height,
+          offsetHeight: height,
+          children: [],
+          marks: [],
+          getBoundingClientRect: () => ({
+            top: node.top,
+            bottom: node.top + node.height,
+            left: 0,
+            right: 400,
+            width: 400,
+            height: node.height,
+            x: 0,
+            y: node.top,
+            toJSON: () => ({}),
+          }),
+          querySelector(sel: string): SyntheticNode | null {
+            const idMatch = /^\[data-message-id="(.+)"\]$/.exec(sel);
+            const visit = (cur: SyntheticNode): SyntheticNode | null => {
+              if (idMatch && cur.messageId === idMatch[1]) return cur;
+              if (sel === '.ah-thinking-accordion' && cur.kind === 'thinking') return cur;
+              for (const child of cur.children) {
+                const hit = visit(child);
+                if (hit) return hit;
+              }
+              return null;
+            };
+            for (const child of node.children) {
+              const hit = visit(child);
+              if (hit) return hit;
+            }
+            return null;
+          },
+          querySelectorAll(sel: string): SyntheticMark[] {
+            if (sel !== 'mark.chat-find-mark') return [];
+            const out: SyntheticMark[] = [...node.marks];
+            for (const child of node.children) {
+              out.push(...child.querySelectorAll(sel));
+            }
+            return out;
+          },
+        };
+        return node;
+      };
+
+      const root = makeNode('shell', 0, 800);
+      const shellNode = makeNode('shell', 100, 600, shellMatch![1]!);
+      root.children.push(shellNode);
+      const cardTops: Record<string, number> = { a1: 140, a2: 320, a3: 500 };
+      for (const cardId of cardMatches) {
+        const cardNode = makeNode('card', cardTops[cardId]!, 150, cardId);
+        const thinkingNode = makeNode('thinking', cardTops[cardId]!, 40);
+        thinkingNode.marks.push(makeMark(cardId, true));
+        cardNode.children.push(thinkingNode);
+        cardNode.marks.push(makeMark(cardId, false));
+        shellNode.children.push(cardNode);
+      }
+
+      const bodyHit = locateActiveFindMark(root as unknown as HTMLElement, {
+        blockId: activeId,
+        blockKind: 'entry',
+        entryId: activeId,
+        inThinking: false,
+        localOccurrenceIndex: 0,
+      }) as unknown as SyntheticMark | null;
+      expect(bodyHit?.cardId).toBe(activeId);
+      expect(bodyHit?.inThinking).toBe(false);
+
+      const thinkingHit = locateActiveFindMark(root as unknown as HTMLElement, {
+        blockId: activeId,
+        blockKind: 'entry',
+        entryId: activeId,
+        inThinking: true,
+        localOccurrenceIndex: 0,
+      }) as unknown as SyntheticMark | null;
+      expect(thinkingHit?.cardId).toBe(activeId);
+      expect(thinkingHit?.inThinking).toBe(true);
+
+      const jumpCard = findMessageCard(root as unknown as HTMLElement, activeId) as unknown as SyntheticNode | null;
+      expect(jumpCard?.kind).toBe('card');
+      expect(jumpCard?.messageId).toBe(activeId);
+      expect(jumpCard?.top).toBe(cardTops[activeId]);
+    }
   });
 
   it('isolates CompareCard via React.memo and keeps unaffected sibling targets referentially stable', () => {

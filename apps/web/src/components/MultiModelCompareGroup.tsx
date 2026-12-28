@@ -23,6 +23,15 @@ import { ThinkingBlock } from './TimelineToolGroupCard';
 
 export type CompareDesktopLayout = 'horizontal' | 'grid';
 
+export function getCompareShellAnchorId(
+  compareGroupId?: string | null,
+  userEntryId?: string | null,
+  fallbackKey?: string | null,
+): string | undefined {
+  const key = compareGroupId || userEntryId || fallbackKey;
+  return key ? `compare:${key}` : undefined;
+}
+
 export interface HistoricalCompareGroup {
   userEntryId: string;
   compareGroupId?: string;
@@ -456,15 +465,12 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
   const streamingCount = cards.filter((c) => c.status === 'streaming').length;
   const userEntryId = mode === 'live' ? (liveRun?.userEntryId ?? '') : (historicalGroup?.userEntryId ?? '');
   const compareGroupId = mode === 'live' ? liveRun?.compareGroupId : historicalGroup?.compareGroupId;
-  const shellMessageId =
-    (activeEntryId && cards.some((c) => c.entryId === activeEntryId)
-      ? activeEntryId
-      : cards.find((c) => c.entryId)?.entryId) || undefined;
+  const shellAnchorId = getCompareShellAnchorId(compareGroupId, userEntryId, cards[0]?.key);
 
   const handleDesktopLayoutChange = (nextLayout: CompareDesktopLayout) => {
     if (nextLayout === desktopLayout) return;
     onKeepAnchorPosition?.(
-      shellMessageId ? { preferredId: shellMessageId, sourceId: shellMessageId, targetId: shellMessageId } : undefined,
+      shellAnchorId ? { preferredId: shellAnchorId, sourceId: shellAnchorId, targetId: shellAnchorId } : undefined,
     );
     setDesktopLayout(nextLayout);
   };
@@ -501,7 +507,7 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
   return (
     <section
       className="compare-group-shell"
-      data-message-id={shellMessageId}
+      data-message-id={shellAnchorId}
       data-compare-layout={isMobile ? 'tabs' : desktopLayout}
       aria-label={isEn ? 'Parallel model comparison' : '多模型并行对比'}
     >

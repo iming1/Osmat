@@ -17,7 +17,11 @@ import type { AnchorCaptureSpec } from '../utils/useChatViewportStage';
 import { IconAlertFence, IconChevronRight, IconLayers, IconRefresh, IconSliders } from './Icons';
 import { TurnDuration } from './LiveTurnProgress';
 import { MarkdownView } from './MarkdownView';
-import { MultiModelCompareGroup, type HistoricalCompareGroup } from './MultiModelCompareGroup';
+import {
+  getCompareShellAnchorId,
+  MultiModelCompareGroup,
+  type HistoricalCompareGroup,
+} from './MultiModelCompareGroup';
 import { RemoteMessageImages } from './RemoteMessageImages';
 import { SearchHitBadge } from './SearchHitBadge';
 import {
@@ -407,6 +411,7 @@ export const OsmatHistoricalTurnItem = memo(function OsmatHistoricalTurnItem({
       ? (compareModeByUser[compareGroup.userEntryId] ?? (compareGroup.hasExplicitCompareGroup ? 'expanded' : 'folded'))
       : 'folded';
     if (compareGroup && compareViewMode === 'expanded') {
+      const compareShellAnchorId = getCompareShellAnchorId(compareGroup.compareGroupId, compareGroup.userEntryId);
       return (
         <MultiModelCompareGroup
           key={`cmp_${compareGroup.userEntryId}`}
@@ -423,7 +428,11 @@ export const OsmatHistoricalTurnItem = memo(function OsmatHistoricalTurnItem({
           onKeepAnchorPosition={onKeepAnchorPosition}
           onStreamingFrame={onStreamingFrame}
           onFoldToPager={() => {
-            onKeepAnchorPosition?.({ preferredId: entry.id, sourceId: entry.id, targetId: entry.id });
+            onKeepAnchorPosition?.({
+              preferredId: entry.id,
+              sourceId: compareShellAnchorId ?? entry.id,
+              targetId: entry.id,
+            });
             setCompareModeByUser((prev) => ({ ...prev, [compareGroup.userEntryId]: 'folded' }));
           }}
         />
