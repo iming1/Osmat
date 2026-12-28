@@ -249,6 +249,11 @@ class AndroidRunRegistry(
                 }
             }
 
+            if (entry.cancelled.get()) {
+                clearPendingApproval(entry, approvalId)
+                throw CancellationException("Run aborted while waiting for approval.")
+            }
+
             val resolvedEventJson = buildJsonObject {
                 put("type", "approval_resolved")
                 put("runId", entry.runId)
@@ -615,7 +620,7 @@ class AndroidRunRegistry(
         }
         if (pending != null) {
             dismissApprovalNotification(pending.approvalId)
-            pending.deferred.complete(ApprovalDecision(approved = false, reason = reason))
+            pending.deferred.cancel(CancellationException(reason))
         }
         runCatching { entry.abortConnectionHook?.invoke() }
         val activeProc = entry.activeProcess
@@ -668,7 +673,7 @@ class AndroidRunRegistry(
         }
         if (pending != null) {
             dismissApprovalNotification(pending.approvalId)
-            pending.deferred.complete(ApprovalDecision(approved = false, reason = "Run finished."))
+            pending.deferred.cancel(CancellationException("Run finished."))
         }
         notifySubscribersClosed(subscribersToClose)
         if (synchronized(lock) { entry.runId !in activeRuns }) {
