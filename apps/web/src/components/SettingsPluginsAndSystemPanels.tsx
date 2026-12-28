@@ -308,7 +308,7 @@ export function SettingsPluginsPanel({
   const primaryCrossEnabled = isMobileHost ? cross.enablePcControlTools : cross.enablePhoneControlTools;
 
   if (devicesOnly) return (
-    <div ref={containerRef} className="settings-pane-stack">
+    <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
       <SettingsSection title={isEn ? 'Workstations' : '工作站'}>
         <SettingsNavRow
           icon={<IconMonitor size={15} />}
@@ -345,7 +345,7 @@ export function SettingsPluginsPanel({
     </div>
   );
   return (
-    <div ref={containerRef} className="settings-pane-stack">
+    <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
       {store.connectionMode === 'server-hub' ? (
         <SettingsSection title={isEn ? 'Automation' : '自动化'}>
           <SettingsNavRow
