@@ -514,6 +514,9 @@ export type CodemodeSandboxRunner = (
     signal?: AbortSignal;
     productionOnly?: boolean;
     readTokensByPath?: Map<string, string>;
+    hostHandlers?: ExtendedHostToolHandlers;
+    memoryStore?: DeclarativeMemoryStorePort | null;
+    sessionId?: string;
   },
 ) => Promise<CodemodeExecutionResult>;
 

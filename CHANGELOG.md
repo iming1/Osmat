@@ -22,6 +22,7 @@
 - 多模型对比弹窗内，方向键在可选模型间循环，跳过禁用项，不再跳到清空或关闭按钮。Esc 关闭后焦点回到触发按钮。移动端回复和差异来源标签支持方向键、Home 和 End，并为读屏软件关联当前面板。
 - 修复多模型并行对比路由（`POST /v1/runs/compare`）调用 `readWorkspaceAgentsMd` 时遗漏 `productStore.osmatHome?.rootDir` 导致规则回退读取 `~/.Osmat` 的问题，使自定义配置目录下的全局规则生效且已停用的工作区 `AGENTS.md` 保持过滤，并补充 HTTP 回归测试。
 - 修复 `@osmat/harness` 中 OMO-DAG 模型透传与升级解析守卫：将升级后的 `activeModel` 透传至串行与并发预取的 `delegate_subagent` 子代理，Wave 1 全部失败时保留用户主模型并同步 `dag-deep-low.assignedModel`，并将 `ESCALATE:` 升级信号解析收紧为代码块外的独立行指令以拒绝否定或引用文本误触发。
+- 修复 `codemode` 缺少隔离沙箱执行器时静默回退至宿主 V8 域的问题：`dispatchWorkspaceOrCodemodeTool` 在 `codemodeRunner` 未配置时改为直接 fail closed，委派子代理改为透传隔离 `hostHandlers`、`memoryStore: null` 与子 `sessionId` 的作用域执行器，服务端 QuickJS WASM 闭包同步尊重子代理覆盖项，并移除预览执行器锁释放后的 `journal.reduce` 原型调用。
 - Magpie 卸载、重装或切换连接后，旧的设置保存与生命周期刷新回执不再重新启用已失效的配置。保留未提供生命周期接口的宿主读取配置的能力。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。

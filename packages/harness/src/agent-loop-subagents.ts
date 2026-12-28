@@ -121,6 +121,16 @@ export async function runIsolatedDelegatedSubagent(
     checkpoint.checkpointId = remapped.checkpointId;
   };
 
+  const scopedCodemodeRunner: LiveAgentLoopOptions['codemodeRunner'] = parentOptions.codemodeRunner
+    ? (code, cmOpts) =>
+        parentOptions.codemodeRunner!(code, {
+          ...cmOpts,
+          hostHandlers: isolatedHandlers,
+          memoryStore: null,
+          sessionId: childSessionId,
+        })
+    : undefined;
+
   let subRes: LiveAgentLoopResult;
   try {
     subRes = await runLoop({
@@ -138,7 +148,7 @@ export async function runIsolatedDelegatedSubagent(
       initialMemory: undefined,
       memoryStore: undefined,
       onMemoryMutated: undefined,
-      codemodeRunner: undefined,
+      codemodeRunner: scopedCodemodeRunner,
       coordinationContext: undefined,
       extraTools: undefined,
       extraToolExecutor: undefined,
