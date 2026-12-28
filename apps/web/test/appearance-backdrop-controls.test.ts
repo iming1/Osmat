@@ -8,6 +8,7 @@
  * 4. `prefers-reduced-motion: reduce` video `autoPlay`/`loop` gating in preview and backdrop.
  * Author: Tanner
  */
+import { readFileSync } from 'node:fs';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -706,6 +707,71 @@ describe('probeCustomMediaLoadable and SettingsBackgroundSheet pre-apply validat
 
     expect(updateUiPrefs).toHaveBeenCalledTimes(1);
     expect(toasts).toEqual(['Background URL applied']);
+  });
+});
+
+describe('SettingsBackgroundSheet stage controls and <=520px responsive contract', () => {
+  const renderStage = (mode: OsmatUiPreferences['background']['mode']) =>
+    renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en', setLocale: () => {} },
+        createElement(SettingsBackgroundSheet, {
+          open: true,
+          inline: true,
+          resolvedTheme: 'dark',
+          onClose: () => {},
+          prefs: makePrefs({ background: { ...DEFAULT_UI_PREFS.background, mode } }),
+          updateUiPrefs: () => {},
+          customMediaObjectUrl: '',
+          setCustomMediaObjectUrl: () => {},
+          onToast: () => {},
+        }),
+      ),
+    );
+
+  it('renders preset and DIY controls inside .bg-source-stage and .bg-source-meta-row, and centers short modes', () => {
+    const presetHtml = renderStage('preset');
+    expect(presetHtml).toContain('class="bg-source-stage"');
+    expect(presetHtml).toContain('class="bg-source-panel-stack"');
+    expect(presetHtml.match(/class="bg-preset-card/g)).toHaveLength(6);
+    expect(presetHtml).toContain('class="bg-source-meta-row"');
+    expect(presetHtml).toContain('aria-label="Motion Speed"');
+    expect(presetHtml).toContain('aria-label="Glow Saturation"');
+
+    const diyHtml = renderStage('diy');
+    expect(diyHtml).toContain('class="bg-source-stage"');
+    expect(diyHtml).toContain('class="diy-color-grid"');
+    expect(diyHtml.match(/class="diy-color-picker"/g)).toHaveLength(3);
+    expect(diyHtml).toContain('class="bg-source-meta-row"');
+    expect(diyHtml).toContain('aria-label="Motion Speed"');
+    expect(diyHtml).toContain('aria-label="Glow Saturation"');
+
+    for (const shortMode of ['none', 'default', 'media'] as const) {
+      const html = renderStage(shortMode);
+      expect(html).toContain('class="bg-source-stage"');
+      expect(html).toContain('class="bg-source-centered"');
+    }
+  });
+
+  it('keeps desktop .bg-source-stage locked at 168px and relaxes height/overflow inside @media (max-width: 520px)', () => {
+    const css = readFileSync(new URL('../src/styles/settings-page.css', import.meta.url), 'utf8');
+    const baseStage = css.match(/\.bg-source-stage\s*\{([^}]*)\}/);
+    expect(baseStage?.[1]).toMatch(/\bheight:\s*168px\b/);
+    expect(baseStage?.[1]).toMatch(/\bmin-height:\s*168px\b/);
+    expect(baseStage?.[1]).toMatch(/\bmax-height:\s*168px\b/);
+    expect(baseStage?.[1]).toMatch(/\boverflow-y:\s*auto\b/);
+    expect(css).toMatch(/\.bg-source-stage\s*>\s*\*\s*\{[^}]*\bmargin-block:\s*auto\b/);
+
+    const mobileBlock = css.match(/@media\s*\(max-width:\s*520px\)\s*\{([\s\S]*?)\n\}/);
+    expect(mobileBlock).not.toBeNull();
+    const mobileStage = mobileBlock![1].match(/\.bg-source-stage\s*\{([^}]*)\}/);
+    expect(mobileStage).not.toBeNull();
+    expect(mobileStage![1]).toMatch(/\bheight:\s*auto\b/);
+    expect(mobileStage![1]).toMatch(/\bmax-height:\s*none\b/);
+    expect(mobileStage![1]).toMatch(/\boverflow-y:\s*visible\b/);
+    expect(mobileStage![1]).not.toMatch(/!important/i);
+    expect(mobileBlock![1]).toMatch(/\.bg-source-meta-row\s*\{[^}]*\bgrid-template-columns:\s*1fr\b/);
   });
 });
 

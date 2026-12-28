@@ -15,8 +15,11 @@ import { computeRetryDelayMs, delayWithAbort, RETRYABLE_TRANSIENT_HTTP_STATUSES 
 import {
   type AgentHubProxyResponse,
   type BufferedRemoteResponse,
+  buildProxyJsonResponse,
   buildAgentHubHeaders,
   buildLoginErrorResponse,
+  computeTailnetBudgetMs,
+  computeTailnetPhaseTimeoutMs,
   describeGatewayFetchError,
   type ExpectedStreamMediaType,
   extractAgentHubSessionCookie,
@@ -28,7 +31,6 @@ import {
   isValidJsonProxyResponse,
   normalizeRemoteV3Path,
   parseJsonObject,
-  parseRetryAfterMeta,
   readBoundedErrorBody,
   readFirstStreamChunkWithSignal,
   readResponseTextWithSignal,
@@ -270,13 +272,16 @@ export class AgentHubGatewayClient {
     const callerSignal = request.signal;
     const overallTimeout = AbortSignal.timeout(request.timeoutMs);
     const reqSignal = callerSignal ? AbortSignal.any([callerSignal, overallTimeout]) : overallTimeout;
-    const connectTimeoutMs = Math.min(TAILNET_CONNECT_MS, Math.max(250, Math.floor(request.timeoutMs / 2)));
-    const bodyTimeoutMs = Math.min(TAILNET_BODY_TIMEOUT_MS, Math.max(250, Math.floor(request.timeoutMs / 2)));
+    const tailnetDeadlineMs = isGet ? Date.now() + computeTailnetBudgetMs(request.timeoutMs) : undefined;
     const authFingerprint = this.getStatusSummary().authFingerprint;
     const routes = new Set(this.boundRoutes?.(base, authFingerprint).map(tailnetOrigin));
 
     for (const route of routes) {
       if (!route || route === base) continue;
+      const connectTimeoutMs = tailnetDeadlineMs !== undefined
+        ? computeTailnetPhaseTimeoutMs(TAILNET_CONNECT_MS, tailnetDeadlineMs)
+        : undefined;
+      if (connectTimeoutMs !== undefined && connectTimeoutMs <= 0) break;
       const gate = this.tailnetRoutes.tryAcquire(route, request.method);
       if (!gate.allowed) continue;
       const headers = { ...request.headers };
@@ -285,7 +290,7 @@ export class AgentHubGatewayClient {
       const routeAbort = isGet ? new AbortController() : undefined;
       const routeSignal = routeAbort ? AbortSignal.any([reqSignal, routeAbort.signal]) : reqSignal;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      if (routeAbort) {
+      if (routeAbort && connectTimeoutMs !== undefined) {
         timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway connect timeout', 'TimeoutError')), connectTimeoutMs);
         timer.unref?.();
       }
@@ -306,26 +311,38 @@ export class AgentHubGatewayClient {
             return null;
           }
         }
-        if (routeAbort) {
+        const isAuthError = response.status === 401 || response.status === 403;
+        const retryAfter = isAuthError ? null : response.headers.get('retry-after');
+        const keepStatus = isAuthError || response.status === 429;
+        if (routeAbort && tailnetDeadlineMs !== undefined) {
+          const bodyTimeoutMs = computeTailnetPhaseTimeoutMs(TAILNET_BODY_TIMEOUT_MS, tailnetDeadlineMs);
+          if (bodyTimeoutMs <= 0) {
+            void response.body?.cancel().catch(() => undefined);
+            if (keepStatus) {
+              if (callerSignal?.aborted) throw callerSignal.reason ?? new DOMException('Request aborted', 'AbortError');
+              return { ok: false, status: response.status, contentType, retryAfter, text: '' };
+            }
+            routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError'));
+            throw routeAbort.signal.reason;
+          }
           timer = setTimeout(() => routeAbort.abort(new DOMException('Gateway body timeout', 'TimeoutError')), bodyTimeoutMs);
           timer.unref?.();
         }
-        const isAuthError = response.status === 401 || response.status === 403;
         try {
           const text = await readResponseTextWithSignal(response, routeSignal);
           if (response.ok && !isValidJsonProxyResponse(response.status, contentType, text)) {
             this.tailnetRoutes.markCooldown(route, epoch);
             if (isGet) return null;
-            return { ok: response.ok, status: response.status, contentType, retryAfter: response.headers.get('retry-after'), text };
+            return { ok: response.ok, status: response.status, contentType, retryAfter, text };
           }
           if (!isRetryableGatewayStatus) {
             this.tailnetRoutes.markHealthy(route, epoch, gate.releaseProbe);
           }
-          return { ok: response.ok, status: response.status, contentType, retryAfter: isAuthError ? null : response.headers.get('retry-after'), text };
+          return { ok: response.ok, status: response.status, contentType, retryAfter, text };
         } catch (err) {
           void response.body?.cancel().catch(() => undefined);
-          if (isAuthError && !callerSignal?.aborted) {
-            return { ok: false, status: response.status, contentType, retryAfter: null, text: '' };
+          if (keepStatus && !callerSignal?.aborted) {
+            return { ok: false, status: response.status, contentType, retryAfter, text: '' };
           }
           throw err;
         }
@@ -567,19 +584,7 @@ export class AgentHubGatewayClient {
             if (waitMs > 0) await delayWithAbort(waitMs, effectiveSignal);
             continue;
           }
-          if (response.ok && !isValidJsonProxyResponse(response.status, response.contentType, response.text)) {
-            return this.fail(502, 'AGENTHUB_INVALID_RESPONSE', `AgentHub Gateway returned an invalid response (${host}${safePath}).`, {
-              host, path: safePath, ...(response.contentType ? { contentType: response.contentType } : {}),
-            });
-          }
-          const parsed = parseJsonObject(response.text, 1024);
-          return {
-            ok: response.ok,
-            status: response.status,
-            code: response.ok ? undefined : (typeof parsed.error === 'string' ? parsed.error : `HTTP_${response.status}`),
-            ...parseRetryAfterMeta(response.retryAfter),
-            body: response.ok ? { ok: true, ...parsed } : { ok: false, ...parsed },
-          };
+          return buildProxyJsonResponse(method, response);
         } catch (err) {
           if (effectiveSignal?.aborted || (method === 'GET' && sessionEpoch !== this.accountEpoch)) {
             return this.fail(499, 'CLIENT_ABORTED', 'Client disconnected.');
