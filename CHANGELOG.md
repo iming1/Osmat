@@ -41,6 +41,7 @@
 
 ### 修复
 
+- 修复远端会话在首 token 前即发生 `turn/failed` 后永久拦截后续快照与刷新的问题（`apps/web/src/state/agentHubSnapshotGuard.ts`）：在 `missingStreamContent` 与 `snapshotConfirmsStreamingTail` 中区分 `turn/failed` 生命周期帧与承载消息/工具内容的流式帧——面对与当前快照完全一致或回退的旧快照继续拒绝以保留错误提示横幅，在快照推进到新条目或新轮次后放行 SSE 快照、后台刷新与手动 `forceFull` 刷新；同时在 `isFrameConfirmed` 中允许后续已确认的完成消息推进 `confirmedMessageIndex` 越过前置 `turn/failed`，并补充 `apps/web/test/snapshot-guard-turn-failed.test.ts` 回归与 `N=50` 基准测试。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
 - 修复远端排队消息重试破坏 FIFO 顺序、忽略 `runningSend: "queue"` 偏好、队列清空重填后残留 `queueIndex` 遮蔽失败队首，以及空闲阻塞态误报"等待当前轮次结束"的问题（`AgentHubComposerDock.tsx`、`codexControlView.ts`、`AgentHubMainStage.tsx`）：仅允许队首（`selectedIndex === 0`）按 `runningSend` 意图决定轮次中 steer（保留非失败项显式 `Send Now`），通过 `useEffect` 在队列清空、缩短或队首新转入失败时重置 `queueIndex` 为 `0`（重置后仍支持手动翻页），并为桌面端占用、释放/切换控制权、浏览器/工作站离线、待审批/提问、运行中与待受理乐观消息输出精确中英双语提示文案。

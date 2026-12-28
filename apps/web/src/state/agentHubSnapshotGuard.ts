@@ -411,6 +411,10 @@ function isFrameConfirmed(
 ): boolean {
   const event = toCoreRemoteEvent(frame).payload.event;
   if (event?.kind === 'item/completed') return analysis.confirmedCompletedIndices.has(index);
+  if (event?.kind === 'turn/failed') {
+    const lastConfirmed = analysis.confirmedCompleted.at(-1);
+    return Boolean(lastConfirmed && lastConfirmed.index > index);
+  }
   const frameTurn = analysis.turnByIndex[index];
   const itemId = extractFrameItemId(event?.raw?.params);
   if (itemId) {
@@ -559,6 +563,34 @@ function hasTurnlessOutputProgression(
   return Boolean(lastAfter && (!lastBefore || !sameEventValue(lastAfter, lastBefore)));
 }
 
+function snapshotAdvancesPast(before: HistoryItem[] | null, after: HistoryItem[]): boolean {
+  if (!before) return after.some(hasMessageBody);
+  if (sameEventValue(before, after) || after.length === 0) return false;
+  const lastAfterTurn = after.findLast(item => item?.turn_id)?.turn_id;
+  if (lastAfterTurn && !before.some(item => item?.turn_id === lastAfterTurn)) return true;
+  const beforeKeyCounts = new Map<string, number>();
+  for (const item of before) {
+    const key = historyEntryKey(item);
+    beforeKeyCounts.set(key, (beforeKeyCounts.get(key) ?? 0) + 1);
+  }
+  for (const item of after) {
+    const key = historyEntryKey(item);
+    const remaining = beforeKeyCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      beforeKeyCounts.set(key, remaining - 1);
+      continue;
+    }
+    if (hasMessageBody(item)) return true;
+  }
+  return after.length >= before.length && after.some((item, idx) => {
+    const prev = before[idx];
+    if (!prev || sameEventValue(item, prev)) return false;
+    const trimmedTool = item.kind === 'tool' && prev.kind === 'tool' &&
+      item.status === prev.status && (item.output ?? '') === '';
+    return !trimmedTool;
+  });
+}
+
 function snapshotConfirmsStreamingTail(
   before: HistoryItem[] | null,
   after: HistoryItem[],
@@ -571,8 +603,15 @@ function snapshotConfirmsStreamingTail(
   let itemlessAssistantDeltaText = '';
   const streamItems = new Map<string, { itemId: string; turnId: string | undefined; hasStreamedOutput: boolean }>();
   let streamDeltaText = '';
+  let hasTurnFailed = false;
+  let hasItemFrame = false;
   for (const { frame, turnId } of missing) {
     const event = toCoreRemoteEvent(frame).payload.event;
+    if (event?.kind === 'turn/failed') {
+      hasTurnFailed = true;
+      continue;
+    }
+    hasItemFrame = true;
     const params = event?.raw?.params;
     if (!params) continue;
     const itemId = extractFrameItemId(params);
@@ -594,6 +633,10 @@ function snapshotConfirmsStreamingTail(
       streamItems.set(key, { itemId, turnId, hasStreamedOutput: Boolean(prev?.hasStreamedOutput || hasDelta) });
     }
     if (typeof params.delta === 'string') streamDeltaText += params.delta;
+  }
+
+  if (!hasItemFrame) {
+    return hasTurnFailed && snapshotAdvancesPast(before, after);
   }
 
   if (streamItems.size > 0) {
@@ -661,15 +704,22 @@ export function missingStreamContent(events: RemoteEventEnvelope[], snapshot: Re
   const analysis = analyzeConfirmedEvents(tail, after, before);
   const completedFrames: ScopedTailFrame[] = [];
   const streamingMissing: ScopedTailFrame[] = [];
+  let hasUnconfirmedTurnFailed = false;
   for (let i = 0; i < tail.length; i++) {
     const frame = tail[i]!;
     if (isFrameConfirmed(frame, i, analysis) || !hasTranscriptContent([frame])) continue;
     const ev = toCoreRemoteEvent(frame).payload.event;
+    if (ev?.kind === 'turn/failed') {
+      hasUnconfirmedTurnFailed = true;
+      continue;
+    }
     const scoped: ScopedTailFrame = { frame, turnId: analysis.turnByIndex[i] };
     if (ev?.kind === 'item/completed') completedFrames.push(scoped);
     else streamingMissing.push(scoped);
   }
-  if (!completedFrames.length && !streamingMissing.length) return false;
+  if (!completedFrames.length && !streamingMissing.length) {
+    return hasUnconfirmedTurnFailed ? !snapshotAdvancesPast(before, after) : false;
+  }
   if (before && sameEventValue(before, after)) return true;
   if (!completedFrames.length) return !snapshotConfirmsStreamingTail(before, after, streamingMissing);
   if (!before) return true;
