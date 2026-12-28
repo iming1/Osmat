@@ -7,7 +7,7 @@
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n/messages';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import {
   createDeduplicatedToastPusher,
   isMaskedApiKeyPlaceholder,
@@ -203,10 +203,10 @@ export function SettingsConnectionPanel({
     const bound = createBoundedAbort(10_000);
     try {
       const logoutUrl = resolveHubApiUrl('/v1/agenthub/logout');
-      const res = await fetch(
-        logoutUrl,
-        withAndroidLoopbackAuth(logoutUrl, { method: 'POST', signal: bound.ctrl.signal }),
-      );
+      const res = await fetchWithAndroidLoopbackAuth(logoutUrl, {
+        method: 'POST',
+        signal: bound.ctrl.signal,
+      });
       const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
         if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;
         return null;

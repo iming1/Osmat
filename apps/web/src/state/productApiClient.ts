@@ -30,7 +30,7 @@ import {
   saveStandaloneSessionTurn, sliceEntriesForBranch,
 } from './productSseClient';
 import { mergeAndroidLiveToolCatalog } from './androidToolCatalog';
-import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
+import { fetchWithAndroidLoopbackAuth } from './androidLoopbackFetch';
 import {
   buildPlatformGatewayBootstrap, getActiveConnectionInfo, primeActiveConnectionFromBootstrap,
   resetActiveConnectionInfo, setActiveConnectionInfo,
@@ -43,7 +43,7 @@ import { clientVersion } from '../lib/clientRelease';
 import { notifyPromptSnippetsChanged } from './promptSnippetsStore';
 
 export {
-  DEFAULT_PRODUCT_SETTINGS, getActiveConnectionInfo, getAndroidLoopbackToken, getDesktopHubToken,
+  DEFAULT_PRODUCT_SETTINGS, fetchWithAndroidLoopbackAuth, getActiveConnectionInfo, getAndroidLoopbackToken, getDesktopHubToken,
   isAndroidLoopbackHostRuntime, isAndroidLoopbackRequestUrl, isDesktopLocalHubRequestUrl,
   resetAndroidLoopbackTokenCacheForTest, resolveLoopbackStreamAuthHeaders, sortSessionsList,
   withAndroidLoopbackAuth, type ProductBootstrapPayload,
@@ -116,7 +116,7 @@ export async function fetchProductJson(url: string, init: RequestInit = {}, time
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const signal = init.signal ? AbortSignal.any([init.signal, ctrl.signal]) : ctrl.signal;
-    const res = await fetchWithLoopbackTokenRetry(url, { ...init, signal });
+    const res = await fetchWithAndroidLoopbackAuth(url, { ...init, signal });
     if (!(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) {
       return { ok: false, status: res.status, data: null as Record<string, unknown> | null };
     }
