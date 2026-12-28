@@ -21,11 +21,17 @@
  *
  * Author: Tanner
  */
-import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  dismissDiscoveryDialog,
+  findBrowserBin,
+  launchChromeCdp,
+  prepareSafeProfileDir,
+  stopChildProcess,
+} from './smoke-cdp-harness.mjs';
 import {
   MOCK_MODEL_PRIMARY,
   MOCK_MODEL_SECONDARY,
@@ -35,222 +41,13 @@ import {
   startMockMagpieServer,
 } from './smoke-plugin-mock-magpie.mjs';
 
+export { launchChromeCdp };
+
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
 const ssIdx = args.indexOf('--screenshots');
 const screenshotsDir = ssIdx >= 0 && args[ssIdx + 1] ? resolve(args[ssIdx + 1]) : null;
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function findBrowserBin() {
-  const candidates = [
-    process.env.OSMAT_SMOKE_CHROME,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter(Boolean);
-  for (const bin of candidates) {
-    if (existsSync(bin)) return bin;
-  }
-  return null;
-}
-
-function prepareSafeProfileDir(browserBin) {
-  const isEdge = /msedge/i.test(browserBin);
-  const shared = join(homedir(), '.cache', isEdge ? 'headless-edge-profile' : 'headless-chrome-profile');
-  if (existsSync(join(shared, 'Local State'))) return { dir: shared, temporary: false };
-  const dir = mkdtempSync(join(tmpdir(), 'osmat-smoke-plugin-chrome-'));
-  // Pre-write Local State to prevent Windows LogonUser blank-password 4625 lockout.
-  writeFileSync(
-    join(dir, 'Local State'),
-    JSON.stringify({
-      password_manager: {
-        os_password_blank: false,
-        os_password_last_changed: '9223372036854775807',
-      },
-    }),
-    'utf8',
-  );
-  return { dir, temporary: true };
-}
-
-function killTree(pid) {
-  if (!pid || pid <= 0) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  } else {
-    try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
-    try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
-  }
-}
-
-async function stopChildProcess(child, timeoutMs = 5_000) {
-  if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise((done) => {
-    const finish = () => {
-      clearTimeout(timer);
-      child.off('exit', finish);
-      child.off('close', finish);
-      child.off('error', finish);
-      done();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    timer.unref?.();
-    child.once('exit', finish);
-    child.once('close', finish);
-    child.once('error', finish);
-  });
-  killTree(child.pid);
-  await exited;
-}
-
-class CdpClient {
-  constructor(ws) {
-    this.ws = ws;
-    this.seq = 0;
-    this.pending = new Map();
-    this.events = [];
-    ws.addEventListener('message', (evt) => {
-      const msg = JSON.parse(String(evt.data));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve: res, reject: rej } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) rej(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
-        else res(msg.result);
-      } else if (msg.method) {
-        this.events.push(msg);
-      }
-    });
-  }
-
-  send(method, params = {}, sessionId) {
-    const id = ++this.seq;
-    const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((res, rej) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        rej(new Error(`CDP timeout waiting for ${method}`));
-      }, 15_000);
-      this.pending.set(id, {
-        resolve: (val) => { clearTimeout(timer); res(val); },
-        reject: (err) => { clearTimeout(timer); rej(err); },
-      });
-      this.ws.send(JSON.stringify(payload));
-    });
-  }
-
-  async eval(sessionId, expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    }, sessionId);
-    if (res.exceptionDetails) {
-      throw new Error(`Page eval error: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
-    }
-    return res.result?.value;
-  }
-
-  close() {
-    try { this.ws.close(); } catch { /* ignore */ }
-  }
-}
-
-export async function launchChromeCdp(browserBin, profileDir, options = {}) {
-  const { devToolsTimeoutMs = 15_000, wsHandshakeTimeoutMs = 15_000 } = options;
-  const chromeArgs = [
-    '--headless=new',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-extensions',
-    '--disable-sync',
-    '--mute-audio',
-    ...(process.platform === 'linux' && Boolean(process.env.CI)
-      ? ['--no-sandbox', '--disable-dev-shm-usage']
-      : []),
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-port=0',
-    'about:blank',
-  ];
-  const child = spawn(browserBin, chromeArgs, {
-    windowsHide: true,
-    detached: process.platform !== 'win32',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let ws = null;
-  try {
-    const wsUrl = await new Promise((res, rej) => {
-      let stderrBuf = '';
-      const cleanup = () => {
-        clearTimeout(timer);
-        child.stderr?.off('data', onData);
-        child.off('exit', onExit);
-        child.off('error', onError);
-      };
-      const onData = (chunk) => {
-        stderrBuf += chunk.toString('utf8');
-        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
-        if (m) {
-          cleanup();
-          res(m[1]);
-        }
-      };
-      const onExit = (code, signal) => {
-        cleanup();
-        rej(new Error(`Chrome exited prematurely (${signal || `code ${code}`}).\n${stderrBuf}`));
-      };
-      const onError = (err) => {
-        cleanup();
-        rej(new Error(`Failed to spawn Chrome: ${err.message}`));
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        rej(new Error(`Chrome failed to expose DevTools WS within ${devToolsTimeoutMs}ms.\n${stderrBuf}`));
-      }, devToolsTimeoutMs);
-      child.stderr?.on('data', onData);
-      child.once('exit', onExit);
-      child.once('error', onError);
-    });
-    ws = new WebSocket(wsUrl);
-    await new Promise((res, rej) => {
-      const cleanup = () => {
-        clearTimeout(timer);
-        ws.removeEventListener('open', onOpen);
-        ws.removeEventListener('error', onWsError);
-        ws.removeEventListener('close', onWsClose);
-      };
-      const onOpen = () => { cleanup(); res(); };
-      const onWsError = (e) => {
-        cleanup();
-        rej(new Error(`CDP WebSocket error: ${e.message || 'failed'}`));
-      };
-      const onWsClose = (e) => {
-        cleanup();
-        rej(new Error(`CDP WebSocket closed before open (code ${e.code})`));
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        rej(new Error(`CDP WebSocket handshake timed out after ${wsHandshakeTimeoutMs}ms`));
-      }, wsHandshakeTimeoutMs);
-      ws.addEventListener('open', onOpen);
-      ws.addEventListener('error', onWsError);
-      ws.addEventListener('close', onWsClose);
-    });
-    return { child, cdp: new CdpClient(ws) };
-  } catch (err) {
-    if (ws) {
-      ws.addEventListener('error', () => {}, { once: true });
-      try { ws.close(); } catch { /* ignore */ }
-    }
-    await stopChildProcess(child);
-    throw err;
-  }
-}
 
 async function waitForAppMount(cdp, sessionId, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
@@ -278,24 +75,6 @@ async function reloadAndWaitForMount(cdp, sessionId) {
     await delay(80);
   }
   return waitForAppMount(cdp, sessionId);
-}
-
-async function dismissDiscoveryDialog(cdp, sessionId) {
-  await cdp.eval(sessionId, `(async () => {
-    for (let i = 0; i < 35; i++) {
-      if (performance.getEntriesByType('resource').some(e => e.name.endsWith('/v1/local-integrations/discover'))) break;
-      await new Promise(r => setTimeout(r, 100));
-    }
-    const sel = 'dialog.local-int-dialog[open]';
-    for (let i = 0; i < 15; i++) {
-      const close = document.querySelector(sel + ' .remote-search-clear');
-      if (close) { close.click(); break; }
-      await new Promise(r => setTimeout(r, 50));
-    }
-    for (let i = 0; i < 15 && document.querySelector(sel); i++) {
-      await new Promise(r => setTimeout(r, 50));
-    }
-  })()`);
 }
 
 function collectRuntimeErrors(cdp, fromIndex) {
@@ -361,7 +140,7 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, serverFetchGuard, fai
       failures.push('[Phase 1] App failed to mount after clean localStorage reset.');
       return;
     }
-    await dismissDiscoveryDialog(cdp, sessionId);
+    await dismissDiscoveryDialog(cdp, sessionId, { discoveryAttempts: 35, openAttempts: 15, closeAttempts: 15 });
     await delay(250);
 
     const phase1 = await cdp.eval(sessionId, `(() => {
@@ -632,7 +411,7 @@ async function runLifecycleSmoke(cdp, baseUrl, mockMagpie, serverFetchGuard, fai
       failures.push('[Phase 3] App failed to mount after full page reload.');
       return;
     }
-    await dismissDiscoveryDialog(cdp, sessionId);
+    await dismissDiscoveryDialog(cdp, sessionId, { discoveryAttempts: 35, openAttempts: 15, closeAttempts: 15 });
     await delay(300);
 
     const postReload = await cdp.eval(sessionId, `(async () => {
@@ -705,7 +484,7 @@ async function main() {
 
   let mockMagpie = null;
   let server = null;
-  const profile = prepareSafeProfileDir(browserBin);
+  const profile = prepareSafeProfileDir(browserBin, 'osmat-smoke-plugin-chrome-');
   let child = null;
   let cdp = null;
   const failures = [];

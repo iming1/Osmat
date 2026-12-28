@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 将 `scripts/smoke-viewport.mjs` 与 `scripts/smoke-plugin-migration.mjs` 重复的原生 Node 22+ CDP 浏览器发现、防锁号配置目录、启动、发现弹窗关闭与进程树清理逻辑抽取为共享模块 `scripts/smoke-cdp-harness.mjs`，统一 Linux CI 启动参数、45s 超时与异步进程回收，两份冒烟脚本均降至 630 行以内。
+
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
