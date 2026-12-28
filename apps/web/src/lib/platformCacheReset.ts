@@ -44,6 +44,8 @@ const COMPOSER_KEY_PREFIX = 'osmat.composer.';
 const DRAFT_SYNC_KEY_PREFIX = 'osmat.draft-sync:';
 const ARCHIVED_REMOTE_KEY_PREFIX = 'osmat.archivedRemoteSessions.v1';
 const ARCHIVED_REMOTE_SCOPE_KEY = `${ARCHIVED_REMOTE_KEY_PREFIX}.scope`;
+const REMOTE_GROUPS_KEY_PREFIX = 'osmat.remoteSessionGroups.v1';
+const REMOTE_GROUPS_SCOPE_KEY = `${REMOTE_GROUPS_KEY_PREFIX}.scope`;
 const REMOTE_LAUNCH_AGENT_KEY_PREFIX = 'osmat.v26.remote-launch-agent.';
 const REMOTE_COMPOSER_SCOPES = new Set(['target', 'pending', 'session', 'remote', 'permission']);
 
@@ -62,7 +64,8 @@ export function isTenantScopedDynamicKey(key: string): boolean {
     isRemoteComposerStorageKey(key) ||
     key.startsWith(REMOTE_LAUNCH_AGENT_KEY_PREFIX) ||
     key.startsWith(DRAFT_SYNC_KEY_PREFIX) ||
-    key.startsWith(ARCHIVED_REMOTE_KEY_PREFIX)
+    key.startsWith(ARCHIVED_REMOTE_KEY_PREFIX) ||
+    key.startsWith(REMOTE_GROUPS_KEY_PREFIX)
   );
 }
 
@@ -111,6 +114,6 @@ export function clearPlatformTenantCaches(): void {
     hook();
   }
   if (hasWindow) {
-    safeRemoveStorageKeys(local, [ARCHIVED_REMOTE_SCOPE_KEY]);
+    safeRemoveStorageKeys(local, [ARCHIVED_REMOTE_SCOPE_KEY, REMOTE_GROUPS_SCOPE_KEY]);
   }
 }

@@ -366,11 +366,13 @@ describe('LocalSessionActions accessibility & keyboard focus', () => {
     rendered = openMenu();
     const focusBeforeDelete = triggerNode.focusCalls;
     (rendered.menuItemEls[6]!.props.onClick as (ev: unknown) => void)({ stopPropagation: vi.fn() });
-    expect(store.deleteSession).toHaveBeenCalledWith(session.sessionId);
+    expect(store.deleteSession).not.toHaveBeenCalled();
     rendered = renderAndBind();
     flushEffects(h);
     expect(rendered.menuEl).toBeNull();
     expect(triggerNode.focusCalls).toBe(focusBeforeDelete);
+    const deleteSheet = findElement(rendered.tree, (el) => el.props.open === true && typeof el.props.title === 'string');
+    expect(deleteSheet).not.toBeNull();
 
     unmountHarness(h);
   });

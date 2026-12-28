@@ -175,6 +175,8 @@ export function useSidebarWindowing(params: UseSidebarWindowingParams): UseSideb
   } = params;
 
   const isActive = itemKeys.length > threshold;
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   const heightCacheRef = useRef<Map<string, number>>(new Map());
   const mountedElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
@@ -314,19 +316,21 @@ export function useSidebarWindowing(params: UseSidebarWindowingParams): UseSideb
         const cachedHeight = heightCacheRef.current.get(key);
         const prevHeight = cachedHeight ?? defaultRowHeight;
         if (Math.abs(measured - prevHeight) >= 0.5) {
-          const scrollEl = scrollContainerRef.current;
-          if (scrollEl && scrollEl.scrollTop > 0) {
-            const keys = itemKeysRef.current;
-            let rowTop = 0;
-            for (let i = 0; i < keys.length; i += 1) {
-              if (keys[i] === key) break;
-              rowTop += (heightCacheRef.current.get(keys[i]!) ?? defaultRowHeight) + gap;
-            }
-            const delta = computeScrollAnchorAdjustment(rowTop, scrollEl.scrollTop, prevHeight, measured);
-            if (Math.abs(delta) >= 0.5) scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
-          }
           heightCacheRef.current.set(key, measured);
-          scheduleMeasureBump();
+          if (isActiveRef.current) {
+            const scrollEl = scrollContainerRef.current;
+            if (scrollEl && scrollEl.scrollTop > 0) {
+              const keys = itemKeysRef.current;
+              let rowTop = 0;
+              for (let i = 0; i < keys.length; i += 1) {
+                if (keys[i] === key) break;
+                rowTop += (heightCacheRef.current.get(keys[i]!) ?? defaultRowHeight) + gap;
+              }
+              const delta = computeScrollAnchorAdjustment(rowTop, scrollEl.scrollTop, prevHeight, measured);
+              if (Math.abs(delta) >= 0.5) scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
+            }
+            scheduleMeasureBump();
+          }
         } else if (cachedHeight === undefined) {
           heightCacheRef.current.set(key, measured);
         }

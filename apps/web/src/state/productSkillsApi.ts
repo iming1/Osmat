@@ -6,10 +6,10 @@
 import type { SkillCategory, SkillDocument } from '@osmat/protocol';
 import {
   fetchProductJson,
+  fetchWithAndroidLoopbackAuth,
   getActiveConnectionInfo,
   jsonPost,
   resolveHubApiUrl,
-  withAndroidLoopbackAuth,
 } from './productApiClient';
 import { mutateStandaloneSkills } from './productSseClient';
 
@@ -27,9 +27,8 @@ export async function fetchProductSkills(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8_000);
   try {
-    const authedInit = withAndroidLoopbackAuth(url, signal ? { signal } : {});
-    const effectiveSignal = authedInit.signal ? AbortSignal.any([authedInit.signal, ctrl.signal]) : ctrl.signal;
-    const res = await fetch(url, { ...authedInit, signal: effectiveSignal });
+    const effectiveSignal = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
+    const res = await fetchWithAndroidLoopbackAuth(url, { signal: effectiveSignal });
     if (!res.ok || signal?.aborted) return null;
     if (!(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return null;
     const data = (await res.json()) as Record<string, unknown>;

@@ -254,6 +254,10 @@ class SecureConfigStore private constructor(
 
     fun removeSecret(key: String) = secrets.remove(key)
 
+    fun <T> withConfigLock(block: () -> T): T = synchronized(configLock, block)
+
+    fun requireSecretsReadable(vararg keys: String) = secrets.requireReadable(*keys)
+
     fun isHandoffCompleted(): Boolean = getSecret(KEY_HANDOFF_COMPLETED) == "true"
 
     fun setHandoffCompleted(completed: Boolean) = putSecret(KEY_HANDOFF_COMPLETED, if (completed) "true" else "false")

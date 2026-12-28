@@ -25,6 +25,7 @@ import {
 import { resetActiveConnectionInfo } from './productBootstrapConn';
 import { EMPTY_DECLARATIVE_MEMORY, resetStandaloneMemoryStore } from './productSseClient';
 import { resetEphemeralTenantStores } from './ephemeralStores';
+import { notifyPromptSnippetsChanged } from './promptSnippetsStore';
 import { invalidateSessionDraftMirror } from '../utils/experienceContinuity';
 import type { ApprovalSnapshotTracker } from './nativeApprovalStore';
 
@@ -181,6 +182,7 @@ export function resetStateForGatewaySwitch(
   deps.setSessionsUnavailable(undefined);
   deps.settingsRef.current = DEFAULT_PRODUCT_SETTINGS;
   deps.setSettings(DEFAULT_PRODUCT_SETTINGS);
+  notifyPromptSnippetsChanged([]);
   deps.setWorkspaces([]);
   deps.workspaceExplicitlyClearedRef.current = false;
   deps.setSelectedWorkspacePathState('');

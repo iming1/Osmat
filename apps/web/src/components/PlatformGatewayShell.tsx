@@ -453,6 +453,8 @@ export function PlatformGatewayShell({ children, onBootPreload }: { children: Re
   const [bootError, setBootError] = useState<unknown>(null);
   const [authNoticeKey, setAuthNoticeKey] = useState<'' | 'expired'>('');
   const recheckingRef = useRef(false);
+  const signingOutRef = useRef(false);
+  const authGenRef = useRef(0);
   const { applyAccountScope, forgetAccountScope } = usePlatformTenantScope();
 
   const toggleLocale = useCallback(() => {
@@ -550,33 +552,40 @@ export function PlatformGatewayShell({ children, onBootPreload }: { children: Re
   }, [account, applyAccountScope, enabled]);
 
   const signOut = useCallback(async () => {
-    await performPlatformSignOut();
-    syncRemoteDeepLinkTargetToWindow(null);
-    forgetAccountScope();
-    setLocaleState(readStoredLocale({ includeQuery: false }));
-    setThemeMode(readStoredOsmatTheme());
-    setAuthNoticeKey('');
-    setBootError(null);
-    setAccount(null);
-  }, []);
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    authGenRef.current += 1;
+    try {
+      await performPlatformSignOut();
+      syncRemoteDeepLinkTargetToWindow(null);
+      forgetAccountScope();
+      setLocaleState(readStoredLocale({ includeQuery: false }));
+      setThemeMode(readStoredOsmatTheme());
+      setAuthNoticeKey('');
+      setBootError(null);
+      setAccount(null);
+    } finally {
+      signingOutRef.current = false;
+    }
+  }, [forgetAccountScope]);
 
   const notifyAuthExpired = useCallback(() => {
-    if (recheckingRef.current) return;
+    if (recheckingRef.current || signingOutRef.current) return;
     recheckingRef.current = true;
+    const gen = authGenRef.current;
     void recheckPlatformAuthSession()
       .then((expired) => {
-        if (expired) {
-          forgetAccountScope();
-          setLocaleState(readStoredLocale({ includeQuery: false }));
-          setThemeMode(readStoredOsmatTheme());
-          setAuthNoticeKey('expired');
-          setBootError(null);
-          setAccount(null);
-        }
+        if (!expired || signingOutRef.current || authGenRef.current !== gen) return;
+        forgetAccountScope();
+        setLocaleState(readStoredLocale({ includeQuery: false }));
+        setThemeMode(readStoredOsmatTheme());
+        setAuthNoticeKey('expired');
+        setBootError(null);
+        setAccount(null);
       })
       .catch(() => { /* keep active view on transient network glitch */ })
       .finally(() => { recheckingRef.current = false; });
-  }, []);
+  }, [forgetAccountScope]);
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return;
@@ -672,6 +681,7 @@ export function PlatformGatewayShell({ children, onBootPreload }: { children: Re
         onToggleTheme={toggleTheme}
         notice={authNotice}
         onAuthenticated={(signedIn) => {
+          authGenRef.current += 1;
           clearPlatformTenantCaches();
           markGatewayAuthHint();
           applyAccountScope(signedIn);

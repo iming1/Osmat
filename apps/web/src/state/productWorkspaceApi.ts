@@ -8,9 +8,9 @@ import type {
   WorkspaceDirectoryEntry,
   WorkspaceTreeFileItem,
 } from '@osmat/protocol';
-import { withAndroidLoopbackAuth } from './productAndroidBridge';
 import {
   fetchProductJson,
+  fetchWithAndroidLoopbackAuth,
   getActiveConnectionInfo,
   jsonPost,
   resolveHubApiUrl,
@@ -147,9 +147,8 @@ export async function fetchProductWorkspaceFiles(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new DOMException('读取目录超时，请稍后重试', 'TimeoutError')), 3_000);
   try {
-    const authedInit = withAndroidLoopbackAuth(url, signal ? { signal } : {});
-    const reqSignal = authedInit.signal ? AbortSignal.any([authedInit.signal, ctrl.signal]) : ctrl.signal;
-    const res = await fetch(url, { ...authedInit, signal: reqSignal });
+    const reqSignal = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
+    const res = await fetchWithAndroidLoopbackAuth(url, { signal: reqSignal });
     const isJson = (res.headers.get('content-type') ?? '').toLowerCase().includes('application/json');
     const data = isJson ? ((await res.json().catch(() => null)) as Record<string, unknown> | null) : null;
     if (res.ok && data && data.ok !== false && Array.isArray(data.files)) {
