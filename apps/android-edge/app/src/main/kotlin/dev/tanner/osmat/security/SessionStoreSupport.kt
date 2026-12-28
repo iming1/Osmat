@@ -271,7 +271,7 @@ internal object SessionStoreSupport {
         while (out.isNotEmpty()) {
             val last = out.last()
             if (last.role == "assistant" && last.toolCalls.isNotEmpty()) {
-                if (last.content.isNotEmpty() || extractEffectiveThinking(last).isNotEmpty()) {
+                if (SessionThinkingPolicy.hasVisibleAssistantContent(last)) {
                     out[out.lastIndex] = last.copy(toolCalls = emptyList())
                 } else {
                     out.removeAt(out.lastIndex)
@@ -455,16 +455,7 @@ internal object SessionStoreSupport {
     }
 
     internal fun extractEffectiveThinking(msg: SecureConfigStore.StoredSessionMessage): String =
-        msg.thinking.ifBlank {
-            msg.reasoningContent.ifBlank {
-                msg.thinkingBlocks.mapNotNull { it.thinking.takeIf(String::isNotBlank) }.joinToString("\n")
-            }
-        }
-
-    private fun hasEffectiveThinking(msg: SecureConfigStore.StoredSessionMessage): Boolean =
-        msg.thinking.isNotBlank() ||
-            msg.reasoningContent.isNotBlank() ||
-            msg.thinkingBlocks.any { it.thinking.isNotBlank() }
+        SessionThinkingPolicy.extractPlainThinking(msg)
 
     internal fun resolveSearchEntryId(
         record: SecureConfigStore.StoredSessionRecord,
@@ -486,10 +477,7 @@ internal object SessionStoreSupport {
                 }
 
                 msg.role == "assistant" -> {
-                    val hasAssistantEntry = msg.content.isNotEmpty() ||
-                        msg.toolCalls.isEmpty() ||
-                        hasEffectiveThinking(msg)
-                    if (hasAssistantEntry) {
+                    if (SessionThinkingPolicy.hasAssistantTreeEntry(msg)) {
                         val eid = claimUniqueId(baseId, fallbackMsgId, usedEntryIds)
                         if (idx == targetMessageIndex) return eid
                     }
@@ -606,14 +594,14 @@ internal object SessionStoreSupport {
                 }
 
                 msg.role == "assistant" -> {
-                    val effectiveThinking = extractEffectiveThinking(msg)
                     val parsedToolArgs = if (collectJson != null && msg.toolCalls.isNotEmpty()) {
                         msg.toolCalls.map { parseJsonObjectOrEmpty(it.argumentsJson) }
                     } else emptyList()
-                    if (msg.content.isNotEmpty() || effectiveThinking.isNotEmpty() || msg.toolCalls.isEmpty()) {
+                    if (SessionThinkingPolicy.hasAssistantTreeEntry(msg)) {
                         val eid = claimUniqueId(baseId, fallbackMsgId, usedEntryIds)
                         refs.add(ProjectedEntryRef(eid, listOf(fallbackMsgId, baseId), "assistant", idx))
                         if (collectJson != null) {
+                            val effectiveThinking = SessionThinkingPolicy.extractPlainThinking(msg)
                             val parentSnap = prevEntryId
                             collectJson.add(buildJsonObject {
                                 put("id", eid)
