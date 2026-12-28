@@ -99,7 +99,7 @@ describe('executeUnknownOutcomeRetry idempotency and terminal_failure ID rotatio
 
     expect(secondOutcome).toBe('reconciled');
     expect(postedCmdIds).toEqual(['cmd_orig_1']); // Zero duplicate POST writes on recovery
-    expect(onReconciled).toHaveBeenCalledWith('turn_committed_1', expect.objectContaining({ hub_session_id: 'hub_1' }));
+    expect(onReconciled).toHaveBeenCalledWith('turn_committed_1', expect.objectContaining({ hub_session_id: 'hub_1' }), 'accepted', 15);
     expect(prompts[0]).toMatchObject({
       status: 'sent',
       clientCmdId: 'cmd_orig_1',
