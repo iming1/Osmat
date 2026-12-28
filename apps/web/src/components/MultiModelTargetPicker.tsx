@@ -149,6 +149,7 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
       });
     };
     update();
+    void import('../styles/compare-cards.css');
     window.addEventListener('resize', update);
     window.visualViewport?.addEventListener('resize', update);
     return () => {

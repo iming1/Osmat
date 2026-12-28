@@ -2,7 +2,7 @@
  * Osmat v2.0.0 Real-Time SSE Run Streamer & Standalone Browser Fallback (`productSseClient.ts`).
  * Author: Tanner
  */
-import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
+import { classifyModel } from '@osmat/plugins/model-catalog';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { readStoredUiPrefs } from './uiPreferences';
 import {
@@ -316,13 +316,16 @@ export async function compileStandalonePrompt(params: {
   startInstruction: string; memory: DeclarativeMemoryState; skills: SkillDocument[];
   hostCapabilities: ProductHostCapabilities; models: ModelDescriptor[]; invalidate?: boolean;
 }): Promise<CompiledSystemPrompt> {
-  const {
-    SessionPromptCache: CacheCtor,
-    analyzeTaskPrompt,
-    buildHarnessToolSchemas,
-    compileThreeTierSystemPrompt,
-    routeTaskAndModel,
-  } = await loadHarness();
+  const [
+    {
+      SessionPromptCache: CacheCtor,
+      analyzeTaskPrompt,
+      buildHarnessToolSchemas,
+      compileThreeTierSystemPrompt,
+      routeTaskAndModel,
+    },
+    { DEFAULT_DIY_PROFILE },
+  ] = await Promise.all([loadHarness(), import('@osmat/plugins/registry')]);
   if (!localPromptCache) localPromptCache = new CacheCtor();
   const effectiveModelId = params.modelId.trim() || params.models[0]?.id || 'default';
   const model = params.models.find((m) => m.id === effectiveModelId) ?? classifyModel({ id: effectiveModelId });

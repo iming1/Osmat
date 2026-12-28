@@ -6,7 +6,7 @@
  * - Still reconciles over HTTP when a receipt or turn end carries no session ID, which upstream drops.
  * Author: Tanner
  */
-import { parseRetryAfterMs } from '@osmat/plugins';
+import { parseRetryAfterMs } from '@osmat/plugins/http-resilience';
 import { parseDirectSseBatch as parseCoreSseBatch, type DirectSseBatchResult, type StreamFrame } from '@xiaoran7/agenthub-remote-core/transport';
 import { dispatchPlatformAuthExpired, isPlatformGatewayBuild } from './platformGateway';
 import { computeHeaderlessRateLimitBackoffMs } from './rateLimitCooldown';

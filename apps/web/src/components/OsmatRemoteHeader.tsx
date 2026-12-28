@@ -4,7 +4,7 @@
  * eliminating mode errors between Local Osmat Chat and Remote AgentHub Workstations.
  * Author: Tanner
  */
-import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Suspense, lazy, memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { formatShortcutLabel } from '../constants/keyboardShortcuts';
 import { useI18n } from '../i18n/messages';
 import { useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
@@ -15,7 +15,7 @@ import { toolActivity } from '../lib/turnActivity';
 import { SessionUnreadDot } from '../state/sessionReadState';
 import { programLabel } from './TurnProgressIndicator';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
-import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
+import type { SessionExportAction } from '../lib/sessionExport';
 import { bindHeaderScrolledHost } from '../state/ephemeralStores';
 import { getNativeApprovalsList, selectPrimaryNativeApproval } from '../state/nativeApprovalStore';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
@@ -44,7 +44,8 @@ import { useRealElapsedLabel, useStabilizedStatusLabel } from './LiveTurnProgres
 import { resolveOsmatTheme, type OsmatThemeMode } from './Primitives';
 import { SessionExportMenu } from './SessionExportMenu';
 import { SessionActionsMenu } from './SessionActionsMenu';
-import { Sidechat } from './Sidechat';
+
+const LazySidechat = lazy(() => import('./Sidechat').then((m) => ({ default: m.Sidechat })));
 
 export interface OsmatRemoteHeaderProps {
   store: OsmatProductStore;
@@ -238,20 +239,22 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
     }
     if (remoteSession && agentHub) {
       const runner = agentHub.runners.find((r) => r.id === remoteSession.runnerId);
-      void runRemoteSessionExport(action, {
-        session: remoteSession,
-        runnerId: remoteSession.runnerId,
-        runnerOnline: Boolean(runner?.online ?? remoteSession.online),
-        runners: agentHub.runners,
-        sessions: agentHub.sessions,
-        verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId,
-        activeTarget: agentHub.activeTarget,
-        activeItems: agentHub.activeItems,
-        activePlanSteps: agentHub.activePlanSteps,
-        streamConnected: agentHub.streamState === 'connected',
-        pushToast: store.pushToast,
-        isEn,
-      });
+      void import('../lib/sessionExport').then(({ runRemoteSessionExport }) =>
+        runRemoteSessionExport(action, {
+          session: remoteSession,
+          runnerId: remoteSession.runnerId,
+          runnerOnline: Boolean(runner?.online ?? remoteSession.online),
+          runners: agentHub.runners,
+          sessions: agentHub.sessions,
+          verifiedLocalRunnerId: agentHub.verifiedLocalRunnerId,
+          activeTarget: agentHub.activeTarget,
+          activeItems: agentHub.activeItems,
+          activePlanSteps: agentHub.activePlanSteps,
+          streamConnected: agentHub.streamState === 'connected',
+          pushToast: store.pushToast,
+          isEn,
+        }),
+      );
     }
   };
 
@@ -483,8 +486,11 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <DesktopWindowControls inTauriHost={inTauriHost} />
         </div>
       </header>
-      {hasActiveChat && <Sidechat key={chatKey} store={store} remote={agentHub} isEn={isEn}
-        open={sidechatKey === chatKey} onClose={() => setSidechatKey(null)} />}
+      {hasActiveChat && sidechatKey === chatKey ? (
+        <Suspense fallback={null}>
+          <LazySidechat key={chatKey} store={store} remote={agentHub} isEn={isEn} open onClose={() => setSidechatKey(null)} />
+        </Suspense>
+      ) : null}
 
       {showInAppBanner && isMobile && !store.drawerOpen && primaryNativeApproval ? (
         <div className="remote-mobile-attention-banner" role="region" aria-label={t.awaitingConfirm} inert={inert || undefined}>
