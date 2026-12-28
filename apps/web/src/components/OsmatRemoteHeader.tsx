@@ -108,10 +108,11 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
   const remoteSession = !inPluginStage ? agentHub?.activeSession ?? null : null;
   const activeSession = remoteSession || inPluginStage ? null : store.activeSession;
   const hasActiveChat = Boolean(activeSession || remoteSession);
+  const canSidechat = store.connectionMode === 'server-hub' || store.connectionMode === 'android-standalone';
   const chatKey = JSON.stringify([store.connectionMode, store.gatewayBaseUrl, agentHub?.endpointKey, store.settings?.agentHubAuthFingerprint,
     remoteSession?.runnerId, remoteSession?.hubSessionId, activeSession?.sessionId]);
   const [sidechatKey, setSidechatKey] = useState<string | null>(null);
-  useEffect(() => setSidechatKey(null), [chatKey]);
+  useEffect(() => setSidechatKey(null), [chatKey, canSidechat]);
   const sessionCheckpointCount = activeSession
     ? store.checkpoints.filter((c) => c.sessionId === activeSession.sessionId).length
     : 0;
@@ -434,9 +435,11 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
                 <span>{t.findInChat}</span>
               </button>
 
-              <button type="button" className="header-action-pill" onClick={() => setSidechatKey(chatKey)}>
-                <IconChat size={15} /><span>{isEn ? 'Sidechat' : '侧聊'}</span>
-              </button>
+              {canSidechat ? (
+                <button type="button" className="header-action-pill" onClick={() => setSidechatKey(chatKey)}>
+                  <IconChat size={15} /><span>{isEn ? 'Sidechat' : '侧聊'}</span>
+                </button>
+              ) : null}
               <SessionExportMenu variant="pill" onSelectAction={handleHeaderExport} />
             </>
           ) : null}
@@ -475,7 +478,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
             onTheme={onToggleQuickTheme}
             onFind={() => store.setFindInChatOpen(!store.findInChatOpen)}
             onExport={handleHeaderExport}
-            onSidechat={() => setSidechatKey(chatKey)}
+            onSidechat={canSidechat ? () => setSidechatKey(chatKey) : undefined}
             onOpenDesktop={onOpenDesktop}
             onManageRemote={onManageRemote}
           />
@@ -483,7 +486,7 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <DesktopWindowControls inTauriHost={inTauriHost} />
         </div>
       </header>
-      {hasActiveChat && <Sidechat key={chatKey} store={store} remote={agentHub} isEn={isEn}
+      {hasActiveChat && canSidechat && <Sidechat key={chatKey} store={store} remote={agentHub} isEn={isEn}
         open={sidechatKey === chatKey} onClose={() => setSidechatKey(null)} />}
 
       {showInAppBanner && isMobile && !store.drawerOpen && primaryNativeApproval ? (
