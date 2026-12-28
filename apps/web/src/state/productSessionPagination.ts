@@ -186,7 +186,7 @@ export function mergeSiblingBranchDescriptors(
   loadedEntries: readonly SessionTreeEntry[],
   previousIndex?: ReadonlyMap<string, BranchSiblingInfo>,
 ): Map<string, BranchSiblingInfo> {
-  if (!serverDescriptors) return new Map(localIndex);
+  if (!serverDescriptors) return localIndex instanceof Map ? localIndex : new Map(localIndex);
   const merged = new Map<string, BranchSiblingInfo>();
   const loadedIds = new Set(loadedEntries.map((entry) => entry.id));
   for (const [entryId, info] of Object.entries(serverDescriptors)) {
@@ -197,6 +197,8 @@ export function mergeSiblingBranchDescriptors(
   for (const [entryId, info] of localIndex.entries()) {
     merged.set(entryId, info);
   }
+  if (previousIndex instanceof Map && previousIndex.size === merged.size &&
+      [...merged].every(([entryId, info]) => previousIndex.get(entryId) === info)) return previousIndex;
   return merged;
 }
 
