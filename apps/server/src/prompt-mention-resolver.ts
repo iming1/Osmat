@@ -55,6 +55,7 @@ export interface ResolvePromptMentionsParams {
   workspaceRoot?: string;
   hasWorkspace: boolean;
   sessionId?: string;
+  scopeKey?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   dnsLookup?: DnsLookupAllFn;
@@ -344,14 +345,15 @@ function resolveTerminalMention(
   manager: Pick<BackgroundProcessManager, 'listTasks' | 'getLogs'>,
   perMentionLimit: number,
   sessionId?: string,
+  scopeKey?: string,
 ): ResolvedMentionItem {
   if (mention.target !== 'latest') {
-    const res = manager.getLogs(mention.target, perMentionLimit, workspaceRoot, sessionId);
+    const res = manager.getLogs(mention.target, perMentionLimit, workspaceRoot, sessionId, scopeKey);
     if (!res.ok) return { ...mention, ok: false, error: res.error };
     const header = `Terminal task ${res.task.taskId} (${res.task.status}): ${res.task.command}`;
     return { ...mention, ok: true, content: `${header}\n${res.logs || '(no output yet)'}` };
   }
-  const tasks = manager.listTasks(workspaceRoot, sessionId);
+  const tasks = manager.listTasks(workspaceRoot, sessionId, scopeKey);
   if (tasks.length === 0) {
     return { ...mention, ok: false, error: 'No background terminal tasks found in this workspace.' };
   }
@@ -360,7 +362,7 @@ function resolveTerminalMention(
     return b.startedAt.localeCompare(a.startedAt);
   });
   const latest = sorted[0]!;
-  const res = manager.getLogs(latest.taskId, perMentionLimit, workspaceRoot, sessionId);
+  const res = manager.getLogs(latest.taskId, perMentionLimit, workspaceRoot, sessionId, scopeKey);
   if (!res.ok) return { ...mention, ok: false, error: res.error };
   const header = `Terminal task ${res.task.taskId} (${res.task.status}): ${res.task.command}`;
   return { ...mention, target: res.task.taskId, ok: true, content: `${header}\n${res.logs || '(no output yet)'}` };
@@ -419,7 +421,14 @@ export async function resolvePromptMentions(
         return resolveGitMention(mention, params.workspaceRoot, gitDiffCollector);
       }
       if (mention.kind === 'terminal') {
-        return resolveTerminalMention(mention, params.workspaceRoot, bgProcessManager, perMentionLimit, params.sessionId);
+        return resolveTerminalMention(
+          mention,
+          params.workspaceRoot,
+          bgProcessManager,
+          perMentionLimit,
+          params.sessionId,
+          params.scopeKey,
+        );
       }
       return resolveFileOrDirMention(mention, params.workspaceRoot, perMentionLimit);
     }),

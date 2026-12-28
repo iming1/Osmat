@@ -192,7 +192,7 @@ describe('Background process session ownership and lease guards', () => {
 
       await expect
         .poll(() => {
-          const logs = sharedBgProcessManager.getLogs(taskAId, 2000, workspaceDir, 'sess-http-a');
+          const logs = sharedBgProcessManager.getLogs(taskAId, 2000, workspaceDir, 'sess-http-a', 'scoped_shared');
           return logs.ok ? logs.logs : '';
         }, { timeout: 8000 })
         .toContain('SECRET_A');
@@ -230,17 +230,28 @@ describe('Background process session ownership and lease guards', () => {
         expect(String(resRO.get(key)?.error)).toContain('READONLY_MODE');
       }
 
+      // Same session A switching to a different lease (readonly or unrestricted) cannot see scoped_shared task
+      const resASwitched = await runHttp(
+        { sessionId: 'sess-http-a', collabMode: 'readonly' },
+        [
+          { id: 'list_a_ro', name: 'bg_process', input: { action: 'list' } },
+          { id: 'logs_a_ro', name: 'bg_process', input: { action: 'logs', taskId: taskAId } },
+        ],
+      );
+      expect(resASwitched.get('list_a_ro')).toMatchObject({ ok: true, count: 0, tasks: [] });
+      expect(String(resASwitched.get('logs_a_ro')?.error)).toContain(`Unknown background taskId "${taskAId}"`);
+
       // Session A's task is still running and untouched
-      const logsA = sharedBgProcessManager.getLogs(taskAId, 2000, workspaceDir, 'sess-http-a');
+      const logsA = sharedBgProcessManager.getLogs(taskAId, 2000, workspaceDir, 'sess-http-a', 'scoped_shared');
       expect(logsA.ok).toBe(true);
       if (logsA.ok) {
         expect(logsA.task.status).toBe('running');
         expect(logsA.logs).not.toContain('hijack');
       }
 
-      // Workspace-level teardown stops tasks across all sessions
+      // Workspace-level teardown stops tasks across all sessions regardless of ownerId/scopeKey
       await sharedBgProcessManager.stopTasksForWorkspace(workspaceDir);
-      const afterStop = sharedBgProcessManager.getLogs(taskAId, 2000, workspaceDir, 'sess-http-a');
+      const afterStop = sharedBgProcessManager.getLogs(taskAId, 2000, workspaceDir, 'sess-http-a', 'scoped_shared');
       expect(afterStop).toMatchObject({ ok: true, task: { status: 'stopped' } });
     } finally {
       await server.shutdown();
@@ -410,6 +421,117 @@ describe('Background process session ownership and lease guards', () => {
       expect(resC.mentions[0]?.error).toContain('No background terminal tasks');
       expect(resC.mentions[1]?.ok).toBe(false);
       expect(resC.mentions[1]?.error).toContain(`Unknown background taskId "${taskA.task.taskId}"`);
+    } finally {
+      await mgr.stopAll();
+    }
+  });
+
+  it('isolates same sessionId across scopeKey lease switches for list, logs, write_stdin, stop, and @terminal mentions', async () => {
+    const ws = makeTempDir();
+    const mgr = new BackgroundProcessManager();
+    const rtLeaseA = buildBgProcessToolsRuntime({
+      workspaceRoot: ws,
+      manager: mgr,
+      sessionId: 'sess-lease',
+      scopeKey: 'scoped_shared:slot-a',
+    });
+    const rtLeaseATrimmed = buildBgProcessToolsRuntime({
+      workspaceRoot: ws,
+      manager: mgr,
+      sessionId: '  sess-lease  ',
+      scopeKey: '  scoped_shared:slot-a  ',
+    });
+    const rtLeaseB = buildBgProcessToolsRuntime({
+      workspaceRoot: ws,
+      manager: mgr,
+      sessionId: 'sess-lease',
+      scopeKey: 'scoped_shared:slot-b',
+    });
+    const rtUnrestricted = buildBgProcessToolsRuntime({
+      workspaceRoot: ws,
+      manager: mgr,
+      sessionId: 'sess-lease',
+    });
+    const rtBlankScope = buildBgProcessToolsRuntime({
+      workspaceRoot: ws,
+      manager: mgr,
+      sessionId: 'sess-lease',
+      scopeKey: '   ',
+    });
+
+    const exec = async (rt: typeof rtLeaseA, input: Record<string, unknown>) =>
+      JSON.parse((await rt.execute({ name: 'bg_process', input }))!.content) as Record<string, unknown>;
+
+    try {
+      const started = await exec(rtLeaseA, {
+        action: 'start',
+        command: echoStdinCommand('LEASE_A_TOKEN'),
+        label: 'lease-a-task',
+      });
+      expect(started.ok).toBe(true);
+      const taskId = (started.task as { taskId: string }).taskId;
+
+      await expect
+        .poll(async () => {
+          const logs = await exec(rtLeaseATrimmed, { action: 'logs', taskId });
+          return logs.ok ? String(logs.logs ?? '') : '';
+        }, { timeout: 8000 })
+        .toContain('LEASE_A_TOKEN');
+
+      // Matching normalized (sessionId, scopeKey) can list and write stdin
+      expect(await exec(rtLeaseATrimmed, { action: 'list' })).toMatchObject({ ok: true, count: 1 });
+      expect(await exec(rtLeaseATrimmed, { action: 'write_stdin', taskId, input: 'ok-from-a' })).toMatchObject({ ok: true });
+
+      // Same sessionId with a different scopeKey, unrestricted scope, or blank scope is isolated on all operations
+      for (const otherRt of [rtLeaseB, rtUnrestricted, rtBlankScope]) {
+        expect(await exec(otherRt, { action: 'list' })).toMatchObject({ ok: true, count: 0, tasks: [] });
+        for (const req of [
+          { action: 'logs', taskId },
+          { action: 'write_stdin', taskId, input: 'hijack' },
+          { action: 'stop', taskId },
+        ]) {
+          const res = await exec(otherRt, req);
+          expect(res.ok).toBe(false);
+          expect(String(res.error)).toContain(`Unknown background taskId "${taskId}"`);
+        }
+      }
+
+      // @terminal:latest and @terminal:<taskId> enforce normalized (sessionId, scopeKey)
+      const sameLeaseMention = await resolvePromptMentions({
+        prompt: `Check @terminal and @terminal:${taskId}`,
+        workspaceRoot: ws,
+        hasWorkspace: true,
+        sessionId: '  sess-lease  ',
+        scopeKey: '  scoped_shared:slot-a  ',
+        bgProcessManager: mgr,
+      });
+      expect(sameLeaseMention.mentions[0]?.ok).toBe(true);
+      expect(sameLeaseMention.mentions[0]?.target).toBe(taskId);
+      expect(sameLeaseMention.mentions[1]?.ok).toBe(true);
+      expect(sameLeaseMention.contextBlock).toContain('LEASE_A_TOKEN');
+
+      for (const otherScope of ['scoped_shared:slot-b', undefined, '   ']) {
+        const switchedMention = await resolvePromptMentions({
+          prompt: `Check @terminal and @terminal:${taskId}`,
+          workspaceRoot: ws,
+          hasWorkspace: true,
+          sessionId: 'sess-lease',
+          scopeKey: otherScope,
+          bgProcessManager: mgr,
+        });
+        expect(switchedMention.mentions[0]?.ok).toBe(false);
+        expect(switchedMention.mentions[0]?.error).toContain('No background terminal tasks');
+        expect(switchedMention.mentions[1]?.ok).toBe(false);
+        expect(switchedMention.mentions[1]?.error).toContain(`Unknown background taskId "${taskId}"`);
+      }
+
+      // Sessionless management inspection and workspace/global teardown remain unaffected
+      expect(mgr.listTasks(ws)).toHaveLength(1);
+      await mgr.stopTasksForWorkspace(ws);
+      expect(mgr.getLogs(taskId, 2000, ws, 'sess-lease', 'scoped_shared:slot-a')).toMatchObject({
+        ok: true,
+        task: { status: 'stopped' },
+      });
     } finally {
       await mgr.stopAll();
     }

@@ -186,6 +186,13 @@ function normalizeOptionalTag(value?: string): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+export function formatBgProcessScopeKey(
+  lease?: { restricted?: boolean; mode?: string; slotId?: string },
+): string | undefined {
+  if (!lease?.restricted || !lease.mode) return undefined;
+  return lease.slotId ? `${lease.mode}:${lease.slotId}` : lease.mode;
+}
+
 function normalizePositiveLimit(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
 }
@@ -359,29 +366,53 @@ export class BackgroundProcessManager {
     return { ok: true, task: toSnapshot(managed) };
   }
 
-  private getOwnedTask(taskId: string, workspaceRoot?: string, ownerId?: string): ManagedBackgroundTask | null {
+  private parseTaskFilter(
+    workspaceRoot?: string,
+    ownerId?: string,
+    scopeKey?: string,
+  ): { valid: false } | { valid: true; root?: string; owner?: string; checkScope: boolean; scope?: string } {
+    const root = workspaceRoot === undefined ? undefined : normalizeWorkspaceRoot(workspaceRoot);
+    if (workspaceRoot !== undefined && !root) return { valid: false };
+    const owner = ownerId === undefined ? undefined : normalizeOptionalTag(ownerId);
+    if (ownerId !== undefined && !owner) return { valid: false };
+    const scope = scopeKey === undefined ? undefined : normalizeOptionalTag(scopeKey);
+    if (scopeKey !== undefined && !scope) return { valid: false };
+    return { valid: true, root: root ?? undefined, owner, checkScope: owner !== undefined || scope !== undefined, scope };
+  }
+
+  private matchesTaskFilter(
+    task: ManagedBackgroundTask,
+    filter: { root?: string; owner?: string; checkScope: boolean; scope?: string },
+  ): boolean {
+    if (filter.root !== undefined && task.workspaceRoot !== filter.root) return false;
+    if (filter.owner !== undefined && task.ownerId !== filter.owner) return false;
+    if (filter.checkScope && task.scopeKey !== filter.scope) return false;
+    return true;
+  }
+
+  private getOwnedTask(
+    taskId: string,
+    workspaceRoot?: string,
+    ownerId?: string,
+    scopeKey?: string,
+  ): ManagedBackgroundTask | null {
     const task = this.tasks.get(taskId.trim());
     if (!task) return null;
-    if (workspaceRoot !== undefined && task.workspaceRoot !== normalizeWorkspaceRoot(workspaceRoot)) return null;
-    if (ownerId !== undefined) {
-      const filterOwner = normalizeOptionalTag(ownerId);
-      if (!filterOwner || task.ownerId !== filterOwner) return null;
-    }
+    const filter = this.parseTaskFilter(workspaceRoot, ownerId, scopeKey);
+    if (!filter.valid || !this.matchesTaskFilter(task, filter)) return null;
     return task;
   }
 
-  getTask(taskId: string, workspaceRoot?: string, ownerId?: string): BackgroundTaskSnapshot | null {
-    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
+  getTask(taskId: string, workspaceRoot?: string, ownerId?: string, scopeKey?: string): BackgroundTaskSnapshot | null {
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId, scopeKey);
     return task ? toSnapshot(task) : null;
   }
 
-  listTasks(workspaceRoot?: string, ownerId?: string): BackgroundTaskSnapshot[] {
-    const filterRoot = workspaceRoot === undefined ? undefined : normalizeWorkspaceRoot(workspaceRoot);
-    if (workspaceRoot !== undefined && !filterRoot) return [];
-    const filterOwner = ownerId === undefined ? undefined : normalizeOptionalTag(ownerId);
-    if (ownerId !== undefined && !filterOwner) return [];
+  listTasks(workspaceRoot?: string, ownerId?: string, scopeKey?: string): BackgroundTaskSnapshot[] {
+    const filter = this.parseTaskFilter(workspaceRoot, ownerId, scopeKey);
+    if (!filter.valid) return [];
     return Array.from(this.tasks.values())
-      .filter((t) => (filterRoot === undefined || t.workspaceRoot === filterRoot) && (filterOwner === undefined || t.ownerId === filterOwner))
+      .filter((t) => this.matchesTaskFilter(t, filter))
       .map(toSnapshot);
   }
 
@@ -390,8 +421,9 @@ export class BackgroundProcessManager {
     tailChars = 8_000,
     workspaceRoot?: string,
     ownerId?: string,
+    scopeKey?: string,
   ): { ok: true; task: BackgroundTaskSnapshot; logs: string } | { ok: false; error: string } {
-    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId, scopeKey);
     if (!task) return { ok: false, error: `Unknown background taskId "${taskId}".` };
     const bounded = Math.max(200, Math.min(32_000, Math.floor(tailChars)));
     return { ok: true, task: toSnapshot(task), logs: readTaskLogTail(task, bounded) };
@@ -403,8 +435,9 @@ export class BackgroundProcessManager {
     appendNewline = true,
     workspaceRoot?: string,
     ownerId?: string,
+    scopeKey?: string,
   ): { ok: boolean; error?: string } {
-    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId, scopeKey);
     if (!task) return { ok: false, error: `Unknown background taskId "${taskId}".` };
     if (task.status !== 'running' || !task.child.stdin || task.child.stdin.destroyed) {
       return { ok: false, error: `Task "${taskId}" is not running or stdin is closed.` };
@@ -417,8 +450,9 @@ export class BackgroundProcessManager {
     taskId: string,
     workspaceRoot?: string,
     ownerId?: string,
+    scopeKey?: string,
   ): Promise<{ ok: true; task: BackgroundTaskSnapshot } | { ok: false; error: string }> {
-    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId);
+    const task = this.getOwnedTask(taskId, workspaceRoot, ownerId, scopeKey);
     if (!task) return { ok: false, error: `Unknown background taskId "${taskId}".` };
     const shouldKill = task.groupHandle ? task.groupHandle.isActive() : task.status === 'running';
     if (shouldKill) {
@@ -523,12 +557,18 @@ export function buildBgProcessToolsRuntime(options: {
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
     if (action === 'list') {
-      const tasks = manager.listTasks(options.workspaceRoot, options.sessionId);
+      const tasks = manager.listTasks(options.workspaceRoot, options.sessionId, options.scopeKey);
       return { ok: true, isError: false, content: JSON.stringify({ ok: true, count: tasks.length, tasks }) };
     }
     if (action === 'logs') {
       const tailChars = typeof call.input.tailChars === 'number' ? call.input.tailChars : 8_000;
-      const res = manager.getLogs(String(call.input.taskId ?? ''), tailChars, options.workspaceRoot, options.sessionId);
+      const res = manager.getLogs(
+        String(call.input.taskId ?? ''),
+        tailChars,
+        options.workspaceRoot,
+        options.sessionId,
+        options.scopeKey,
+      );
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
     if (action === 'write_stdin') {
@@ -539,7 +579,7 @@ export function buildBgProcessToolsRuntime(options: {
       const taskId = String(call.input.taskId ?? '');
       const stdinInput = String(call.input.input ?? '');
       if (options.shellError) {
-        const task = manager.getTask(taskId, options.workspaceRoot, options.sessionId);
+        const task = manager.getTask(taskId, options.workspaceRoot, options.sessionId, options.scopeKey);
         if (!task) {
           return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unknown background taskId "${taskId}".` }) };
         }
@@ -552,6 +592,7 @@ export function buildBgProcessToolsRuntime(options: {
         call.input.newline !== false,
         options.workspaceRoot,
         options.sessionId,
+        options.scopeKey,
       );
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
@@ -562,14 +603,14 @@ export function buildBgProcessToolsRuntime(options: {
       }
       const taskId = String(call.input.taskId ?? '');
       if (options.shellError) {
-        const task = manager.getTask(taskId, options.workspaceRoot, options.sessionId);
+        const task = manager.getTask(taskId, options.workspaceRoot, options.sessionId, options.scopeKey);
         if (!task) {
           return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unknown background taskId "${taskId}".` }) };
         }
         const error = options.shellError(task.command, task.cwd);
         if (error) return { ok: false, isError: true, content: JSON.stringify({ ok: false, error }) };
       }
-      const res = await manager.stopTask(taskId, options.workspaceRoot, options.sessionId);
+      const res = await manager.stopTask(taskId, options.workspaceRoot, options.sessionId, options.scopeKey);
       return { ok: res.ok, isError: !res.ok, content: JSON.stringify(res) };
     }
     return { ok: false, isError: true, content: JSON.stringify({ ok: false, error: `Unsupported bg_process action "${action}".` }) };

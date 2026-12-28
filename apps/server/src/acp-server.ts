@@ -44,7 +44,7 @@ import {
   resolveAcpSession,
   resolveWireSessionId,
 } from './acp-session-helpers.js';
-import { BackgroundProcessManager, buildBgProcessToolsRuntime } from './bg-process-manager.js';
+import { BackgroundProcessManager, buildBgProcessToolsRuntime, formatBgProcessScopeKey } from './bg-process-manager.js';
 import { bootstrapScopedAgentContext, type ScopedAgentContext } from './context-bootstrap.js';
 import { DesktopNativeBridge } from './desktop-bridge.js';
 import { composeExtraToolRuntimes } from './dovet-agent-tools.js';
@@ -622,7 +622,7 @@ export class OsmatAcpServer {
           workspaceRoot: prep.effectiveRoot,
           manager: this.bgProcessManager,
           sessionId: session.sessionId,
-          scopeKey: prep.restricted ? (prep.slotId ? `${prep.mode}:${prep.slotId}` : prep.mode) : undefined,
+          scopeKey: formatBgProcessScopeKey(prep),
           shellError: prep.shellError,
           readonly: prep.mode === 'readonly',
         }),
