@@ -44,24 +44,14 @@ export function createDiffAggregationCache(): DiffAggregationMemoState {
 }
 
 /**
- * Extracts and aggregates diffs across `tools`, reusing the prior aggregated array when
- * extracted `ParsedDiffStats` references are unchanged and reusing unchanged per-file
- * aggregated objects when only another file changes.
+ * Aggregates pre-extracted `ParsedDiffStats`, reusing the prior aggregated array when
+ * input references are unchanged and reusing unchanged per-file aggregated objects when
+ * only another file changes.
  */
-export function aggregateToolDiffsCached(
-  tools: ReadonlyArray<DiffableToolItem>,
+export function aggregateParsedDiffsCached(
+  nextRaw: ParsedDiffStats[],
   cache: DiffAggregationMemoState,
 ): ParsedDiffStats[] {
-  const nextRaw: ParsedDiffStats[] = [];
-  for (let i = 0; i < tools.length; i += 1) {
-    const extracted = extractAllToolDiffs(tools[i]!);
-    if (extracted && extracted.diffs.length > 0) {
-      for (let j = 0; j < extracted.diffs.length; j += 1) {
-        nextRaw.push(extracted.diffs[j]!);
-      }
-    }
-  }
-
   if (nextRaw.length === 0) {
     cache.rawDiffs = EMPTY_DIFFS;
     cache.aggregated = EMPTY_DIFFS;
@@ -119,4 +109,47 @@ export function aggregateToolDiffsCached(
   cache.byFileKey = nextByFileKey;
   cache.aggregated = nextAggregated;
   return nextAggregated;
+}
+
+/**
+ * Extracts and aggregates diffs across `tools`, reusing the prior aggregated array when
+ * extracted `ParsedDiffStats` references are unchanged and reusing unchanged per-file
+ * aggregated objects when only another file changes.
+ */
+export function aggregateToolDiffsCached(
+  tools: ReadonlyArray<DiffableToolItem>,
+  cache: DiffAggregationMemoState,
+): ParsedDiffStats[] {
+  const nextRaw: ParsedDiffStats[] = [];
+  for (let i = 0; i < tools.length; i += 1) {
+    const extracted = extractAllToolDiffs(tools[i]!);
+    if (extracted && extracted.diffs.length > 0) {
+      for (let j = 0; j < extracted.diffs.length; j += 1) {
+        nextRaw.push(extracted.diffs[j]!);
+      }
+    }
+  }
+  return aggregateParsedDiffsCached(nextRaw, cache);
+}
+
+/**
+ * Extracts and aggregates diffs across flat session transcript items, skipping non-tool
+ * items (`item.kind && item.kind !== 'tool'`) in one pass before calling `extractAllToolDiffs`.
+ */
+export function aggregateSessionDiffsCached(
+  items: ReadonlyArray<DiffableToolItem>,
+  cache: DiffAggregationMemoState,
+): ParsedDiffStats[] {
+  const nextRaw: ParsedDiffStats[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (item.kind && item.kind !== 'tool') continue;
+    const extracted = extractAllToolDiffs(item);
+    if (extracted && extracted.diffs.length > 0) {
+      for (let j = 0; j < extracted.diffs.length; j += 1) {
+        nextRaw.push(extracted.diffs[j]!);
+      }
+    }
+  }
+  return aggregateParsedDiffsCached(nextRaw, cache);
 }

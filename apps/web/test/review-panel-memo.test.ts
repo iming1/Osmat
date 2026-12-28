@@ -108,6 +108,7 @@ vi.mock('react', async (importOriginal) => {
 
 import { ContextReviewPanel, type ContextReviewPanelProps } from '../src/components/ContextFilesAndReview';
 import { OsmatContextSidebar } from '../src/components/OsmatContextSidebar';
+import * as diffAggregationCache from '../src/lib/diffAggregationCache';
 import * as reviewPanelHelpers from '../src/lib/reviewPanelHelpers';
 import * as universalDiffParser from '../src/lib/universalDiffParser';
 import * as workspaceGitDiffClient from '../src/lib/workspaceGitDiffClient';
@@ -355,7 +356,7 @@ describe('ContextReviewPanel React.memo, OsmatContextSidebar tab-gating, and act
       ],
     } as unknown as AgentHubGlobalStore;
 
-    const spy = vi.spyOn(universalDiffParser, 'extractSessionDiffsFromItems');
+    const spy = vi.spyOn(diffAggregationCache, 'aggregateSessionDiffsCached');
     const h = createHarness();
     try {
       renderPanel({ store, agentHub: hub1, active: true }, h);
@@ -396,7 +397,7 @@ describe('ContextReviewPanel React.memo, OsmatContextSidebar tab-gating, and act
     } as unknown as AgentHubGlobalStore;
     const hub3 = { ...hub2, activeItems: activeItems2 } as unknown as AgentHubGlobalStore;
 
-    const remoteSpy = vi.spyOn(universalDiffParser, 'extractSessionDiffsFromItems');
+    const remoteSpy = vi.spyOn(diffAggregationCache, 'aggregateSessionDiffsCached');
     const hRemote = createHarness();
     try {
       // Overview tab: computes once
@@ -517,5 +518,185 @@ describe('ContextReviewPanel React.memo, OsmatContextSidebar tab-gating, and act
     } finally {
       cleanupHarness(h);
     }
+  });
+
+  it('preserves remoteSessionDiffs ref and skips ContextReviewPanel re-renders across streaming text/thinking deltas', () => {
+    const memoComp = ContextReviewPanel as unknown as MemoComponent<ContextReviewPanelProps>;
+    const runner = { id: 'r1', online: true, localDirect: false, hostGeneration: 'g1', workspaces: ['/remote/repo'], remoteFsSupported: true };
+    const session = { runnerId: 'r1', hubSessionId: 'h1', workspacePath: '/remote/repo', status: 'running' };
+    const toolA = {
+      id: 't1',
+      kind: 'tool' as const,
+      title: 'Edit: src/a.ts',
+      command: JSON.stringify({ file_path: 'src/a.ts', old_string: 'const a = 1;', new_string: 'const a = 2;' }),
+    };
+    const toolB = {
+      id: 't2',
+      kind: 'tool' as const,
+      title: 'Edit: src/b.ts',
+      command: JSON.stringify({ file_path: 'src/b.ts', old_string: 'const b = 1;', new_string: 'const b = 2;' }),
+    };
+    const store = makeMockStore({ rightSidebarTab: 'review' });
+    const h = createHarness();
+
+    const extractReviewProps = (tree: ReactNode): ContextReviewPanelProps => {
+      const el = findElement(tree, (node) => node.props?.remoteSessionDiffs !== undefined);
+      expect(el).not.toBeNull();
+      return el!.props as unknown as ContextReviewPanelProps;
+    };
+
+    try {
+      const makeHub = (items: unknown[]) => ({
+        activeSession: session,
+        activeRunner: runner,
+        runners: [runner],
+        activeItems: items,
+      }) as unknown as AgentHubGlobalStore;
+
+      // First render visits 'review' tab via effect; second render mounts ContextReviewPanel.
+      const baseItems = [
+        toolA,
+        toolB,
+        { id: 'th-1', kind: 'thinking' as const, text: 'Inspecting files...' },
+        { id: 'as-1', kind: 'assistant' as const, text: 'Initial reply' },
+      ];
+      renderWithHarness(OsmatContextSidebar, { store, agentHub: makeHub(baseItems), isMobile: false }, h);
+      const initialTree = renderWithHarness(OsmatContextSidebar, { store, agentHub: makeHub(baseItems), isMobile: false }, h);
+      let prevProps = extractReviewProps(initialTree);
+      const initialDiffs = prevProps.remoteSessionDiffs!;
+      expect(initialDiffs).toHaveLength(2);
+      const initialFileA = initialDiffs[0]!;
+      const initialLinesA = initialFileA.lines;
+      const initialLinesB = initialDiffs[1]!.lines;
+
+      let refChanges = 0;
+      let panelRerenders = 0;
+      for (let i = 1; i <= 20; i += 1) {
+        const nextItems = [
+          toolA,
+          toolB,
+          { id: 'th-1', kind: 'thinking' as const, text: `Inspecting files... step ${i}` },
+          { id: 'as-1', kind: 'assistant' as const, text: `Streaming token ${i}` },
+        ];
+        const tree = renderWithHarness(OsmatContextSidebar, { store, agentHub: makeHub(nextItems), isMobile: false }, h);
+        const nextProps = extractReviewProps(tree);
+        if (nextProps.remoteSessionDiffs !== initialDiffs) refChanges += 1;
+        if (!memoComp.compare!(prevProps, nextProps)) panelRerenders += 1;
+        expect(nextProps.remoteSessionDiffs![0]!.lines).toBe(initialLinesA);
+        expect(nextProps.remoteSessionDiffs![1]!.lines).toBe(initialLinesB);
+        prevProps = nextProps;
+      }
+      expect(refChanges).toBe(0);
+      expect(panelRerenders).toBe(0);
+
+      // Modifying src/b.ts produces a fresh array and fresh src/b.ts stat while preserving src/a.ts identity.
+      const toolB2 = {
+        id: 't3',
+        kind: 'tool' as const,
+        title: 'Edit: src/b.ts',
+        command: JSON.stringify({ file_path: 'src/b.ts', old_string: 'const b = 2;', new_string: 'const b = 3;' }),
+      };
+      const updatedTree = renderWithHarness(
+        OsmatContextSidebar,
+        { store, agentHub: makeHub([toolA, toolB, toolB2, { id: 'as-1', kind: 'assistant' as const, text: 'Done' }]), isMobile: false },
+        h,
+      );
+      const updatedProps = extractReviewProps(updatedTree);
+      expect(updatedProps.remoteSessionDiffs).not.toBe(initialDiffs);
+      expect(memoComp.compare!(prevProps, updatedProps)).toBe(false);
+      expect(updatedProps.remoteSessionDiffs![0]).toBe(initialFileA);
+      expect(updatedProps.remoteSessionDiffs![0]!.lines).toBe(initialLinesA);
+      expect(updatedProps.remoteSessionDiffs![1]).not.toBe(initialDiffs[1]);
+    } finally {
+      cleanupHarness(h);
+    }
+  });
+
+  it('ignores non-tool assistant/thinking/user diff blocks in aggregateSessionDiffsCached', () => {
+    const fakeDiffMarkdown = [
+      'Here is an example patch:',
+      '```diff',
+      '--- a/src/fake.ts',
+      '+++ b/src/fake.ts',
+      '@@ -1,1 +1,1 @@',
+      '-const fake = 1;',
+      '+const fake = 2;',
+      '```',
+    ].join('\n');
+    const items = [
+      { id: 'u1', kind: 'user' as const, text: fakeDiffMarkdown },
+      { id: 'th1', kind: 'thinking' as const, text: fakeDiffMarkdown },
+      {
+        id: 't1',
+        kind: 'tool' as const,
+        title: 'Edit: src/real.ts',
+        command: JSON.stringify({ file_path: 'src/real.ts', old_string: 'real1', new_string: 'real2' }),
+      },
+      { id: 'a1', kind: 'assistant' as const, text: fakeDiffMarkdown },
+    ];
+
+    const cache = diffAggregationCache.createDiffAggregationCache();
+    const cached = diffAggregationCache.aggregateSessionDiffsCached(items, cache);
+    const baseline = universalDiffParser.extractSessionDiffsFromItems(items);
+    expect(cached).toEqual(baseline);
+    expect(cached.map((d) => d.filePath)).toEqual(['src/real.ts']);
+  });
+
+  it('keeps extractNativeFallbackToolDiffs stable with cache and invalidates on new tool diffs, checkpoints, or empty entries', () => {
+    const toolEntry1 = {
+      id: 'tc-1',
+      kind: 'tool_call' as const,
+      parentId: null,
+      timestamp: '2026-12-25T00:00:00.000Z',
+      harnessMode: 'pi-sovereign' as const,
+      toolName: 'edit_file',
+      toolInput: JSON.stringify({ file_path: 'src/native-a.ts', old_string: '1', new_string: '2' }),
+    };
+    const toolEntry2 = {
+      id: 'tc-2',
+      kind: 'tool_call' as const,
+      parentId: null,
+      timestamp: '2026-12-25T00:00:01.000Z',
+      harnessMode: 'pi-sovereign' as const,
+      toolName: 'edit_file',
+      toolInput: JSON.stringify({ file_path: 'src/native-b.ts', old_string: 'a', new_string: 'b' }),
+    };
+    const assistantEntry = (text: string) => ({
+      id: 'as-1',
+      kind: 'assistant' as const,
+      parentId: null,
+      timestamp: '2026-12-25T00:00:02.000Z',
+      harnessMode: 'pi-sovereign' as const,
+      content: text,
+    });
+
+    const cache = diffAggregationCache.createDiffAggregationCache();
+    const first = reviewPanelHelpers.extractNativeFallbackToolDiffs([toolEntry1, assistantEntry('hello')], [], cache);
+    expect(first).toHaveLength(1);
+
+    // Streaming assistant updates with unchanged tool entries -> exact same array & lines reference
+    const second = reviewPanelHelpers.extractNativeFallbackToolDiffs([toolEntry1, assistantEntry('hello world')], [], cache);
+    expect(second).toBe(first);
+    expect(second[0]!.lines).toBe(first[0]!.lines);
+
+    // New tool diff arrives -> fresh array, unchanged file keeps identity
+    const third = reviewPanelHelpers.extractNativeFallbackToolDiffs([toolEntry1, toolEntry2, assistantEntry('done')], [], cache);
+    expect(third).not.toBe(first);
+    expect(third).toHaveLength(2);
+    expect(third[0]).toBe(first[0]);
+
+    // Checkpoint covers src/native-a.ts -> immediately drops it and preserves src/native-b.ts identity
+    const fourth = reviewPanelHelpers.extractNativeFallbackToolDiffs(
+      [toolEntry1, toolEntry2],
+      [{ filePath: './src/native-a.ts' }],
+      cache,
+    );
+    expect(fourth).toHaveLength(1);
+    expect(fourth[0]).toBe(third[1]);
+
+    // Empty entries clear cache cleanly
+    const fifth = reviewPanelHelpers.extractNativeFallbackToolDiffs([], [], cache);
+    expect(fifth).toEqual([]);
+    expect(cache.aggregated).toEqual([]);
   });
 });

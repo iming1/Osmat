@@ -7,8 +7,13 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSPropertie
 import '../styles/context-sidebar.css';
 import { useI18n } from '../i18n/messages';
 import { workspaceLeafLabel } from '../lib/agenthubSessionTree';
+import {
+  aggregateSessionDiffsCached,
+  createDiffAggregationCache,
+  type DiffAggregationMemoState,
+} from '../lib/diffAggregationCache';
 import { extractNativeFallbackToolDiffs } from '../lib/reviewPanelHelpers';
-import { extractSessionDiffsFromItems, type ParsedDiffStats } from '../lib/universalDiffParser';
+import type { ParsedDiffStats } from '../lib/universalDiffParser';
 import {
   RIGHT_SIDEBAR_DEFAULT_WIDTH,
   clampRightSidebarWidth,
@@ -130,13 +135,18 @@ export function OsmatContextSidebar({
 
   const needsReviewDiffs = store.rightSidebarOpen && (tab === 'overview' || tab === 'review');
 
+  const remoteDiffCacheRef = useRef<DiffAggregationMemoState | null>(null);
+  const nativeDiffCacheRef = useRef<DiffAggregationMemoState | null>(null);
   const hasActiveRemote = Boolean(activeRemoteSession);
   const activeRemoteItems = agentHub?.activeItems;
   const remoteSessionDiffs = useMemo<readonly ParsedDiffStats[]>(
-    () =>
-      needsReviewDiffs && hasActiveRemote && activeRemoteItems
-        ? extractSessionDiffsFromItems(activeRemoteItems)
-        : EMPTY_DIFFS,
+    () => {
+      if (!needsReviewDiffs || !hasActiveRemote || !activeRemoteItems) {
+        return EMPTY_DIFFS;
+      }
+      remoteDiffCacheRef.current ??= createDiffAggregationCache();
+      return aggregateSessionDiffsCached(activeRemoteItems, remoteDiffCacheRef.current);
+    },
     [activeRemoteItems, hasActiveRemote, needsReviewDiffs],
   );
   const sessionCheckpoints = useMemo<readonly FileCheckpointRecord[]>(
@@ -147,10 +157,17 @@ export function OsmatContextSidebar({
     [hasActiveRemote, needsReviewDiffs, store.activeSession, store.checkpoints],
   );
   const nativeFallbackToolDiffs = useMemo<readonly ParsedDiffStats[]>(
-    () =>
-      needsReviewDiffs && !hasActiveRemote && store.activeSession
-        ? extractNativeFallbackToolDiffs(store.activeSession.entries, sessionCheckpoints)
-        : EMPTY_DIFFS,
+    () => {
+      if (!needsReviewDiffs || hasActiveRemote || !store.activeSession) {
+        return EMPTY_DIFFS;
+      }
+      nativeDiffCacheRef.current ??= createDiffAggregationCache();
+      return extractNativeFallbackToolDiffs(
+        store.activeSession.entries,
+        sessionCheckpoints,
+        nativeDiffCacheRef.current,
+      );
+    },
     [hasActiveRemote, needsReviewDiffs, sessionCheckpoints, store.activeSession],
   );
   const nativeReviewCount =

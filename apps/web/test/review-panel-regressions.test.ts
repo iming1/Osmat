@@ -13,6 +13,7 @@ import { collectNodes, mountReviewPanel, textOf } from './reviewPanelTestHarness
 import { ContextReviewPanel } from '../src/components/ContextFilesAndReview';
 import { OsmatContextSidebar } from '../src/components/OsmatContextSidebar';
 import { I18nProvider } from '../src/i18n/messages';
+import * as diffAggregationCache from '../src/lib/diffAggregationCache';
 import {
   extractNativeFallbackToolDiffs,
   resolveReviewGitTarget,
@@ -616,10 +617,10 @@ describe('ContextReviewPanel & OsmatContextSidebar integration', () => {
       activeItems,
     } as unknown as AgentHubGlobalStore;
 
-    const spy = vi.spyOn(universalDiffParser, 'extractSessionDiffsFromItems');
+    const spy = vi.spyOn(diffAggregationCache, 'aggregateSessionDiffsCached');
     try {
       const precomputed = universalDiffParser.extractSessionDiffsFromItems(activeItems);
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledTimes(0);
 
       const sidebarHtml = renderToStaticMarkup(
         createElement(
@@ -628,7 +629,7 @@ describe('ContextReviewPanel & OsmatContextSidebar integration', () => {
           createElement(OsmatContextSidebar, { store, agentHub, isMobile: false }),
         ),
       );
-      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenCalledTimes(1);
       expect(sidebarHtml).toContain('<span class="sidebar-count-badge tabular">1</span>');
 
       // Passing precomputed remoteSessionDiffs into ContextReviewPanel must trigger 0 extra extractions
@@ -644,7 +645,7 @@ describe('ContextReviewPanel & OsmatContextSidebar integration', () => {
           }),
         ),
       );
-      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenCalledTimes(1);
       expect(reviewHtml).toContain('src/demo.ts');
       expect(reviewHtml).toContain('1 files changed');
     } finally {
