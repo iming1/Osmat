@@ -9,7 +9,7 @@ import {
   subagentPreviewSessionId,
   type DiscoverySubagent,
 } from '@xiaoran7/agenthub-remote-core/subagents';
-import type { RemoteSubagentInfo } from './agenthubRemoteFold';
+import type { RemoteSessionInfo, RemoteSubagentInfo } from './agenthubRemoteFold';
 
 const CLAUDE_SUB_ID_RE = /^claude_sub_(.+?)__(.+)$/i;
 
@@ -191,4 +191,145 @@ export function subagentsEqual(
     }
   }
   return true;
+}
+
+function cleanSubagentState(state: string | undefined): string | undefined {
+  const trimmed = state?.trim().toLowerCase();
+  return trimmed && trimmed !== 'unknown' ? trimmed : undefined;
+}
+
+function isLiveSubagentState(state: string | undefined): boolean {
+  return Boolean(state && (RUNNING_EXECUTION_STATE_RE.test(state) || WAITING_EXECUTION_STATE_RE.test(state)));
+}
+
+function mergeSubagentEntry(base: RemoteSubagentInfo, incoming: RemoteSubagentInfo): RemoteSubagentInfo {
+  const baseAt = base.lastActivityAtMs;
+  const incAt = incoming.lastActivityAtMs;
+  const lastActivityAtMs =
+    typeof baseAt === 'number' && typeof incAt === 'number'
+      ? Math.max(baseAt, incAt)
+      : (baseAt ?? incAt);
+  const baseState = cleanSubagentState(base.executionState);
+  const incState = cleanSubagentState(incoming.executionState);
+  const incFresher = typeof incAt === 'number' && (baseAt === undefined || incAt > baseAt);
+  const executionState = !baseState
+    ? (incoming.executionState ?? base.executionState)
+    : incState && (incFresher || (baseAt === undefined && incAt === undefined && !isLiveSubagentState(baseState) && isLiveSubagentState(incState)))
+      ? incoming.executionState
+      : base.executionState;
+  const id = base.id || incoming.id;
+  const title = base.title || incoming.title;
+  const description = base.description || incoming.description;
+  const kind = base.kind || incoming.kind;
+  const parent = base.parent || incoming.parent;
+  const depth = base.depth ?? incoming.depth;
+  const model = base.model || incoming.model;
+  const totalTokens = base.totalTokens ?? incoming.totalTokens;
+  return {
+    providerSessionId: base.providerSessionId || incoming.providerSessionId,
+    ...(id ? { id } : {}),
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    ...(kind ? { kind } : {}),
+    ...(parent ? { parent } : {}),
+    ...(depth !== undefined ? { depth } : {}),
+    ...(executionState !== undefined ? { executionState } : {}),
+    ...(model ? { model } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(lastActivityAtMs !== undefined ? { lastActivityAtMs } : {}),
+  };
+}
+
+/**
+ * Merges bound and candidate `RemoteSubagentInfo` lists by runner-scoped canonical keys.
+ * Preserves all unique subagents, keeps bound metadata as base while preferring fresher
+ * `executionState` and `lastActivityAtMs` on canonical key collisions, and returns `undefined`
+ * when both inputs are empty or absent.
+ */
+export function mergeSubagentLists(
+  runnerId: string,
+  provider: string | undefined,
+  boundSubs: ReadonlyArray<RemoteSubagentInfo> | undefined,
+  candSubs: ReadonlyArray<RemoteSubagentInfo> | undefined,
+): RemoteSubagentInfo[] | undefined {
+  const bLen = boundSubs?.length ?? 0;
+  const cLen = candSubs?.length ?? 0;
+  if (bLen === 0 && cLen === 0) return undefined;
+
+  const merged: RemoteSubagentInfo[] = [];
+  const indexByCanonical = new Map<string, number>();
+
+  const ingest = (list: ReadonlyArray<RemoteSubagentInfo> | undefined) => {
+    if (!list?.length) return;
+    for (const sub of list) {
+      const keys = runnerId
+        ? canonicalSubagentLookupKeys(runnerId, sub.providerSessionId, provider, sub.id)
+        : [(sub.providerSessionId || sub.id || '').trim().toLowerCase()].filter(Boolean);
+      let existingIdx: number | undefined;
+      for (const k of keys) {
+        const hit = indexByCanonical.get(k);
+        if (hit !== undefined) {
+          existingIdx = hit;
+          break;
+        }
+      }
+      if (existingIdx !== undefined) {
+        merged[existingIdx] = mergeSubagentEntry(merged[existingIdx]!, sub);
+        for (const k of keys) indexByCanonical.set(k, existingIdx);
+      } else {
+        const nextIdx = merged.length;
+        merged.push(sub);
+        for (const k of keys) indexByCanonical.set(k, nextIdx);
+      }
+    }
+  };
+
+  ingest(boundSubs);
+  ingest(candSubs);
+  return merged.length > 0 ? merged : undefined;
+}
+
+function sessionHostGenerationRank(runnerGen: string | undefined, sessionGen: string | undefined): number {
+  const r = (runnerGen ?? '').trim();
+  const s = (sessionGen ?? '').trim();
+  if (!r || !s) return 1;
+  return s === r ? 2 : 0;
+}
+
+function boundOnlineRank(session: RemoteSessionInfo): number {
+  if (session.online) return session.gatewayHistory ? 1 : 2;
+  return session.gatewayHistory ? -1 : 0;
+}
+
+function boundLiveStateRank(session: RemoteSessionInfo): number {
+  const st = session.executionState.trim().toLowerCase();
+  if (WAITING_EXECUTION_STATE_RE.test(st)) return 4;
+  if (RUNNING_EXECUTION_STATE_RE.test(st) || Boolean(session.desktopActive)) return 3;
+  if (session.controlConnected) return 2;
+  if (st === 'reconnecting' || st === 'connecting' || st === 'releasing_control') return 1;
+  return 0;
+}
+
+/**
+ * Ranks duplicate bound `RemoteSessionInfo` records for the same canonical session key.
+ * Precedence: `hostGeneration` match > online & non-`gatewayHistory` > live `executionState` /
+ * `desktopActive` / `controlConnected` > `lastActivityAtMs` > lexicographic `hubSessionId`.
+ */
+export function isBetterBoundRemoteSession(
+  candidate: RemoteSessionInfo,
+  existing: RemoteSessionInfo,
+  runnerHostGeneration?: string,
+): boolean {
+  const genDiff =
+    sessionHostGenerationRank(runnerHostGeneration, candidate.hostGeneration) -
+    sessionHostGenerationRank(runnerHostGeneration, existing.hostGeneration);
+  if (genDiff !== 0) return genDiff > 0;
+  const onlineDiff = boundOnlineRank(candidate) - boundOnlineRank(existing);
+  if (onlineDiff !== 0) return onlineDiff > 0;
+  const stateDiff = boundLiveStateRank(candidate) - boundLiveStateRank(existing);
+  if (stateDiff !== 0) return stateDiff > 0;
+  if (candidate.controlConnected !== existing.controlConnected) return candidate.controlConnected;
+  const activityDiff = (candidate.lastActivityAtMs ?? 0) - (existing.lastActivityAtMs ?? 0);
+  if (activityDiff !== 0) return activityDiff > 0;
+  return candidate.hubSessionId < existing.hubSessionId;
 }

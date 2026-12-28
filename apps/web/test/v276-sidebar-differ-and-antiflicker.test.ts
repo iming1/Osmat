@@ -377,18 +377,18 @@ describe('Live turn anti-flicker stability', () => {
     expect(cache.getCachedRemoteSessionEvents('r', 'hub')).toBeFalsy();
   });
 
-  it('stabilizeEvents ignores volatile cursor/binding ticks when snapshot items are unchanged', () => {
+  it('stabilizeEvents ignores volatile binding ticks on zero-cursor local snapshots when items are unchanged', () => {
     const items = [{ id: '1', role: 'user', text: 'hi' }, { id: '2', role: 'assistant', text: 'hello' }];
     const prev: RemoteEventEnvelope[] = [
       {
-        cursor: 1,
+        cursor: 0,
         runner_id: 'r1',
         payload: { type: 'event', event: { kind: 'history/snapshot', binding: { ts: 100 }, raw: { params: { items } } } },
       },
     ];
     const next: RemoteEventEnvelope[] = [
       {
-        cursor: 99,
+        cursor: 0,
         runner_id: 'r1',
         payload: { type: 'event', event: { kind: 'history/snapshot', binding: { ts: 200 }, raw: { params: { items: structuredClone(items) } } } },
       },
