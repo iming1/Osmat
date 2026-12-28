@@ -138,31 +138,25 @@ class NativeAgentHubScreenOffBackoffTest {
     fun retryAfterHeaderRespectsActiveScreenStateBounds() {
         val policy = NativeAgentHubScreenBackoffPolicy()
 
-        assertEquals(15_000L, policy.clampRetryAfterMs(90_000L, screenInteractive = true))
-        assertEquals(90_000L, policy.clampRetryAfterMs(90_000L, screenInteractive = false))
-        assertEquals(120_000L, policy.clampRetryAfterMs(300_000L, screenInteractive = false))
+        assertEquals(45_000L, policy.clampRetryAfterMs(45_000L, screenInteractive = true))
+        assertEquals(60_000L, policy.clampRetryAfterMs(90_000L, screenInteractive = true))
+        assertEquals(60_000L, policy.clampRetryAfterMs(90_000L, screenInteractive = false))
+        assertEquals(60_000L, policy.clampRetryAfterMs(300_000L, screenInteractive = false))
         assertEquals(50L, policy.clampRetryAfterMs(0L, screenInteractive = false))
 
         val interactiveDirective = NativeAgentHubStreamPolicy.classifyNon2xx(
             statusCode = 503,
-            retryAfterHeader = "90",
-            maxRetryAfterMs = policy.maxBackoffMs(screenInteractive = true),
+            retryAfterHeader = "45",
+            maxRetryAfterMs = policy.maxRetryAfterMs,
         )
-        assertEquals(UpstreamHttpDirective.DisconnectAndBackoff(15_000L), interactiveDirective)
+        assertEquals(UpstreamHttpDirective.DisconnectAndBackoff(45_000L), interactiveDirective)
 
-        val screenOffDirective = NativeAgentHubStreamPolicy.classifyNon2xx(
+        val cappedDirective = NativeAgentHubStreamPolicy.classifyNon2xx(
             statusCode = 503,
             retryAfterHeader = "90",
-            maxRetryAfterMs = policy.maxBackoffMs(screenInteractive = false),
+            maxRetryAfterMs = policy.maxRetryAfterMs,
         )
-        assertEquals(UpstreamHttpDirective.DisconnectAndBackoff(90_000L), screenOffDirective)
-
-        val screenOffClampedDirective = NativeAgentHubStreamPolicy.classifyNon2xx(
-            statusCode = 503,
-            retryAfterHeader = "999",
-            maxRetryAfterMs = policy.maxBackoffMs(screenInteractive = false),
-        )
-        assertEquals(UpstreamHttpDirective.DisconnectAndBackoff(120_000L), screenOffClampedDirective)
+        assertEquals(UpstreamHttpDirective.DisconnectAndBackoff(60_000L), cappedDirective)
     }
 
     @Test

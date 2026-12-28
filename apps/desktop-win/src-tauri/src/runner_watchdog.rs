@@ -51,7 +51,21 @@ pub(super) fn spawn_runner_watchdog_once() {
                 if !wd.record_managed_probe_failure() {
                     continue;
                 }
-                let reaped = {
+                let confirm = probe_runner_http_api(port, 500);
+                let confirm_now = Instant::now();
+                let reaped = if confirm.reachable {
+                    if wd.record_healthy(confirm_now, true)
+                        || get_last_error().as_deref() == Some(MANAGED_UNRESPONSIVE_LAST_ERROR_MSG)
+                    {
+                        set_last_error(None);
+                    }
+                    false
+                } else if confirm.starting && wd.record_managed_starting(probed_pid, confirm_now) {
+                    if get_last_error().as_deref() == Some(MANAGED_UNRESPONSIVE_LAST_ERROR_MSG) {
+                        set_last_error(None);
+                    }
+                    false
+                } else {
                     let _guard = runner_lock().lock().unwrap_or_else(|e| e.into_inner());
                     let epoch_changed = wd.sync_reset_epoch(
                         WATCHDOG_RESET_GEN.load(Ordering::SeqCst),
@@ -72,30 +86,9 @@ pub(super) fn spawn_runner_watchdog_once() {
                         }
                         false
                     } else {
-                        let confirm = probe_runner_http_api(port, 500);
-                        let confirm_now = Instant::now();
-                        if confirm.reachable {
-                            if wd.record_healthy(confirm_now, true)
-                                || get_last_error().as_deref()
-                                    == Some(MANAGED_UNRESPONSIVE_LAST_ERROR_MSG)
-                            {
-                                set_last_error(None);
-                            }
-                            false
-                        } else if confirm.starting
-                            && wd.record_managed_starting(probed_pid, confirm_now)
-                        {
-                            if get_last_error().as_deref()
-                                == Some(MANAGED_UNRESPONSIVE_LAST_ERROR_MSG)
-                            {
-                                set_last_error(None);
-                            }
-                            false
-                        } else {
-                            set_last_error(Some(MANAGED_UNRESPONSIVE_LAST_ERROR_MSG.to_string()));
-                            reap_managed_runner_locked();
-                            true
-                        }
+                        set_last_error(Some(MANAGED_UNRESPONSIVE_LAST_ERROR_MSG.to_string()));
+                        reap_managed_runner_locked();
+                        true
                     }
                 };
                 if !reaped {
