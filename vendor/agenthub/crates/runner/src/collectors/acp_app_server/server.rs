@@ -25,6 +25,36 @@ fn convert_image_block_to_acp(block: &Value) -> Option<Value> {
     None
 }
 
+fn is_node_program(program_path: &Path) -> bool {
+    program_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
+}
+
+fn is_allowed_plugin_parent_env_key(key: &str, include_node_path: bool) -> bool {
+    let upper = key.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "PATH" | "HOME" | "USERPROFILE" | "SYSTEMROOT" | "COMSPEC" | "TEMP" | "TMP" | "LANG"
+    ) || (upper.starts_with("LC_") && upper.len() > 3)
+        || (include_node_path && upper == "NODE_PATH")
+}
+
+fn apply_plugin_env_allowlist(command: &mut Command, program_path: &Path) {
+    let include_node_path =
+        is_node_program(program_path) || is_node_program(Path::new(command.get_program()));
+    command.env_clear();
+    for (key, value) in std::env::vars_os() {
+        if key
+            .to_str()
+            .is_some_and(|k| is_allowed_plugin_parent_env_key(k, include_node_path))
+        {
+            command.env(key, value);
+        }
+    }
+}
+
 impl AcpAppServer {
     pub fn start(
         program_path: impl AsRef<Path>,
@@ -59,6 +89,9 @@ impl AcpAppServer {
             .stderr(Stdio::piped());
         if let Some(dir) = working_dir {
             command.current_dir(dir);
+        }
+        if !inject_gateway_env {
+            apply_plugin_env_allowlist(&mut command, path);
         }
         for (k, v) in extra_env {
             if !k.trim().is_empty() {
@@ -302,40 +335,14 @@ impl AcpAppServer {
             "id": request_id,
             "params": params
         }))?;
-
-        let deadline = Instant::now() + self.response_timeout;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(CollectorError::Timeout {
-                    program: self.program.clone(),
-                    timeout_ms: self.response_timeout.as_millis(),
-                });
-            }
-            let message = self.read_message(request_id, remaining)?;
-            if message.get("method").is_some()
-                || message.get("id").and_then(Value::as_u64) != Some(request_id)
-            {
-                self.pending_messages.push_back(message);
-                continue;
-            }
-            if let Some(error) = message.get("error") {
-                return Err(CollectorError::Protocol {
-                    program: self.program.clone(),
-                    code: error
-                        .get("code")
-                        .map(Value::to_string)
-                        .unwrap_or_else(|| "unknown".into()),
-                    message: sanitize_protocol_message(
-                        error
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("error"),
-                    ),
-                });
-            }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
-        }
+        wait_for_jsonrpc_response(
+            &self.receiver,
+            &mut self.pending_messages,
+            &self.program,
+            request_id,
+            self.response_timeout,
+            Some(&self.stderr),
+        )
     }
 
     pub fn respond_permission(&mut self, id: Value, decision: &str) -> Result<(), CollectorError> {
@@ -424,51 +431,18 @@ impl AcpAppServer {
         while let Some(msg) = self.pending_messages.pop_front() {
             incoming.push(msg);
         }
-        let mut terminal_err: Option<CollectorError> = None;
-        loop {
-            match self.receiver.try_recv() {
-                Ok(ProtocolRead::Message(msg)) => incoming.push(msg),
-                Ok(ProtocolRead::LineTooLarge) => {
-                    terminal_err = Some(CollectorError::ProtocolLineTooLarge {
-                        program: self.program.clone(),
-                        limit: crate::collectors::MAX_PROTOCOL_LINE_BYTES,
-                    });
-                    break;
-                }
-                Ok(ProtocolRead::InvalidJson(source)) => {
-                    terminal_err = Some(CollectorError::InvalidJson {
-                        program: self.program.clone(),
-                        source,
-                    });
-                    break;
-                }
-                Ok(ProtocolRead::Io(source)) => {
-                    terminal_err = Some(CollectorError::Io {
-                        program: self.program.clone(),
-                        source,
-                    });
-                    break;
-                }
-                Ok(ProtocolRead::Eof) => {
-                    self.eof_reached = true;
-                    terminal_err = Some(CollectorError::UnexpectedEof {
-                        program: self.program.clone(),
-                        request_id: self.next_request_id,
-                    });
-                    break;
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.eof_reached = true;
-                    terminal_err = Some(CollectorError::ReaderStopped {
-                        program: self.program.clone(),
-                    });
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
+        if let Err(err) = drain_protocol_messages(
+            &self.receiver,
+            &self.program,
+            self.next_request_id,
+            &mut incoming,
+        ) {
+            if matches!(
+                err,
+                CollectorError::UnexpectedEof { .. } | CollectorError::ReaderStopped { .. }
+            ) {
+                self.eof_reached = true;
             }
-        }
-
-        if let Some(err) = terminal_err {
             if incoming.is_empty() {
                 return Err(err);
             }
@@ -488,57 +462,6 @@ impl AcpAppServer {
         }
 
         Ok(normalized)
-    }
-
-    fn read_message(
-        &mut self,
-        request_id: u64,
-        timeout: Duration,
-    ) -> Result<Value, CollectorError> {
-        let deadline = Instant::now() + timeout;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(CollectorError::Timeout {
-                program: self.program.clone(),
-                timeout_ms: timeout.as_millis(),
-            });
-        }
-        match self.receiver.recv_timeout(remaining) {
-            Ok(ProtocolRead::Message(message)) => Ok(message),
-            Ok(ProtocolRead::LineTooLarge) => Err(CollectorError::ProtocolLineTooLarge {
-                program: self.program.clone(),
-                limit: crate::collectors::MAX_PROTOCOL_LINE_BYTES,
-            }),
-            Ok(ProtocolRead::InvalidJson(source)) => Err(CollectorError::InvalidJson {
-                program: self.program.clone(),
-                source,
-            }),
-            Ok(ProtocolRead::Io(source)) => Err(CollectorError::Io {
-                program: self.program.clone(),
-                source,
-            }),
-            Ok(ProtocolRead::Eof) => {
-                let stderr = self.last_stderr();
-                if !stderr.is_empty() {
-                    Err(CollectorError::Exit {
-                        program: self.program.clone(),
-                        status: stderr,
-                    })
-                } else {
-                    Err(CollectorError::UnexpectedEof {
-                        program: self.program.clone(),
-                        request_id,
-                    })
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => Err(CollectorError::Timeout {
-                program: self.program.clone(),
-                timeout_ms: timeout.as_millis(),
-            }),
-            Err(RecvTimeoutError::Disconnected) => Err(CollectorError::ReaderStopped {
-                program: self.program.clone(),
-            }),
-        }
     }
 }
 

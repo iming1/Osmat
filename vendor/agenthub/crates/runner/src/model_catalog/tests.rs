@@ -162,3 +162,143 @@ fn save_disk_cache_to_writes_atomically_without_leaving_temp_files() {
         "no temporary files may linger after persist"
     );
 }
+
+#[test]
+fn discover_active_upstream_aligns_with_desktop_claude_settings_precedence() {
+    let _env_lock = crate::claude_gateway::GATEWAY_TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(
+        home.join(".claude").join("settings.json"),
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://settings.example/v1","ANTHROPIC_AUTH_TOKEN":"sk-settings-key"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(home.join(".config").join("magpie")).unwrap();
+    fs::write(
+        home.join(".config").join("magpie").join("providers.json"),
+        r#"[{"name":"Fallback","anthropic":"https://magpie.example/v1","key":"sk-magpie-key"}]"#,
+    )
+    .unwrap();
+
+    let always_reachable = |_: &str| true;
+    let no_models = |_: &str, _: &str| Vec::new();
+    let ctx = crate::claude_gateway::DesktopDiscoveryContext {
+        home_dir: Some(home.clone()),
+        appdata_dir: None,
+        search_roots: Vec::new(),
+        env_gateway: None,
+        cc_desktop: None,
+        is_reachable: &always_reachable,
+        fetch_models: &no_models,
+    };
+
+    // When only Desktop discovery has candidates, explicit ~/.claude/settings.json wins over Magpie.
+    let hit = discovery::discover_active_upstream_with(
+        || None,
+        || None,
+        || None,
+        || None,
+        || crate::claude_gateway::discover_claude_desktop_gateway_with(&ctx),
+        || false,
+    );
+    assert_eq!(
+        hit,
+        Some((
+            "https://settings.example/v1".to_string(),
+            "sk-settings-key".to_string(),
+            "claude-settings".to_string(),
+        ))
+    );
+
+    // When settings.json endpoint is unreachable, default-off Desktop discovery skips Magpie.
+    let only_magpie = |url: &str| url == "https://magpie.example/v1";
+    let fallback_ctx = crate::claude_gateway::DesktopDiscoveryContext {
+        home_dir: Some(home),
+        appdata_dir: None,
+        search_roots: Vec::new(),
+        env_gateway: None,
+        cc_desktop: None,
+        is_reachable: &only_magpie,
+        fetch_models: &no_models,
+    };
+    {
+        let prev = std::env::var_os(crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
+        unsafe {
+            std::env::remove_var(crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV);
+        }
+        let default_hit = discovery::discover_active_upstream_with(
+            || None,
+            || None,
+            || None,
+            || None,
+            || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
+            || false,
+        );
+        assert_eq!(default_hit, None);
+
+        // With explicit legacy opt-in, Desktop fallback resolves to Magpie.
+        unsafe {
+            std::env::set_var(
+                crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+                "0",
+            );
+        }
+        let fallback_hit = discovery::discover_active_upstream_with(
+            || None,
+            || None,
+            || None,
+            || None,
+            || crate::claude_gateway::discover_claude_desktop_gateway_with(&fallback_ctx),
+            || false,
+        );
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(
+                    crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+                    v,
+                ),
+                None => std::env::remove_var(
+                    crate::claude_gateway::DISABLE_BUILTIN_MAGPIE_DISCOVERY_ENV,
+                ),
+            }
+        }
+        assert_eq!(
+            fallback_hit,
+            Some((
+                "https://magpie.example/v1".to_string(),
+                "sk-magpie-key".to_string(),
+                "magpie:Fallback".to_string(),
+            ))
+        );
+    }
+
+    // Higher upstream tiers (Claude Code) continue to override Desktop discovery.
+    let claude_code_hit = discovery::discover_active_upstream_with(
+        || {
+            Some(crate::claude_gateway::ClaudeGatewayProfile::new(
+                "https://claude-code.example/v1",
+                "sk-cc-key",
+                "environment",
+                Vec::new(),
+            ))
+        },
+        || None,
+        || None,
+        || None,
+        || crate::claude_gateway::discover_claude_desktop_gateway_with(&ctx),
+        || false,
+    );
+    assert_eq!(
+        claude_code_hit,
+        Some((
+            "https://claude-code.example/v1".to_string(),
+            "sk-cc-key".to_string(),
+            "environment".to_string(),
+        ))
+    );
+}
+
+mod notices;
