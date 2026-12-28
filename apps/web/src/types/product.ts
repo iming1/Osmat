@@ -5,8 +5,9 @@
 import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
-  ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
-  RunErrorCode, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
+  ProjectRuleCreateInput, ProjectRulePatchInput, ProjectRulesSummary, PromptSnippet, ReasoningEffort,
+  RunErrorCode, SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
   WireDocumentAttachment, WireImageAttachment, WireTokenUsage, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
@@ -64,6 +65,8 @@ export interface ProductSettingsState {
   fcmEnabled?: boolean;
   notificationsEnabled?: boolean;
   autoApprove?: AutoApproveSettings;
+  sessionGroups?: SessionGroup[];
+  promptSnippets?: PromptSnippet[];
 }
 
 export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelProfiles'> & {
@@ -299,6 +302,7 @@ export interface OsmatProductStore {
   ) => void;
   togglePinSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
+  assignSessionGroup?: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   branchFromEntry: (sessionId: string, entryId: string) => Promise<void>;
   forkSession?: (opts: import('../state/productBranchSwitcher').ForkSessionOptions) => Promise<PersistentChatSession | null>;
@@ -398,7 +402,7 @@ export interface OsmatProductStore {
 
   // Prompt, Skills & Memory
   settings: ProductSettingsState;
-  updateSettings: (patch: ProductSettingsPatch) => Promise<boolean>;
+  updateSettings: (patch: ProductSettingsPatch, opts?: { silent?: boolean }) => Promise<boolean>;
   compiledPrompt: CompiledSystemPrompt | null;
   refreshCompiledPrompt: (invalidate?: boolean) => Promise<void>;
   memory: DeclarativeMemoryState;
@@ -424,6 +428,11 @@ export interface OsmatProductStore {
   createCommand?: (input: { id: string; description?: string; body: string }) => Promise<{ ok: boolean; error?: string }>;
   patchCommand?: (id: string, patch: { description?: string; body?: string }) => Promise<{ ok: boolean; error?: string }>;
   deleteCommand?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  rulesSummary?: ProjectRulesSummary;
+  refreshRules?: () => Promise<void>;
+  createRule?: (input: ProjectRuleCreateInput) => Promise<{ ok: boolean; error?: string }>;
+  patchRule?: (input: ProjectRulePatchInput) => Promise<{ ok: boolean; error?: string }>;
+  deleteRule?: (id: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Built-in Terminal, Shizuku, Termux & Media
   terminalEngine: TerminalEngineKind;

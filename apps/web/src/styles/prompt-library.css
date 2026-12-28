@@ -1,0 +1,317 @@
+/* Osmat Client-Synced Prompt Library & Inline Variable Popover (`prompt-library.css`)
+ * Weights restricted to 400/500/600; high-contrast >= 4.5:1; local popover mount.
+ */
+
+.remote-composer-card {
+  position: relative;
+}
+
+.composer-prompt-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.composer-prompt-popover {
+  position: absolute;
+  right: 0;
+  left: auto;
+  bottom: calc(100% + 10px);
+  z-index: 96;
+  width: min(380px, 100%);
+  max-width: 100%;
+  max-height: min(360px, 56vh);
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--remote-line);
+  background: var(--cds-surface-popover);
+  box-shadow: var(--cds-shadow-popover);
+  color: var(--remote-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.composer-var-popover {
+  width: min(420px, 100%);
+  max-height: min(420px, 64vh);
+}
+
+.composer-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composer-prompt-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.composer-prompt-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--remote-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-prompt-scope-btn {
+  border: 1px solid var(--remote-line);
+  background: transparent;
+  color: var(--remote-secondary);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.composer-prompt-scope-btn:hover,
+.composer-prompt-scope-btn.is-active {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.composer-prompt-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--remote-secondary);
+  cursor: pointer;
+}
+
+.composer-prompt-icon-btn:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.composer-prompt-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  min-height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--remote-line);
+  background: var(--cds-surface-input, var(--remote-surface));
+  color: var(--remote-secondary);
+}
+
+.composer-prompt-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--remote-ink);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  outline: none;
+}
+
+.composer-prompt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.composer-prompt-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--remote-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-prompt-item:hover,
+.composer-prompt-item.is-active {
+  background: var(--remote-hover);
+}
+
+.composer-prompt-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composer-prompt-item-title {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--remote-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-prompt-var-badge {
+  flex: none;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--remote-line);
+  color: var(--remote-secondary);
+}
+
+.composer-prompt-item-desc {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--remote-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-prompt-empty {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--remote-secondary);
+}
+
+.composer-var-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.composer-var-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: 190px;
+  padding-right: 2px;
+  overscroll-behavior: contain;
+}
+
+.composer-var-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.composer-var-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--remote-secondary);
+}
+
+.composer-var-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--remote-line);
+  background: var(--cds-surface-input, var(--remote-surface));
+  color: var(--remote-ink);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.composer-var-preview {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-hover);
+  color: var(--remote-secondary);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  max-height: 68px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.composer-var-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Prompt Snippets Panel in CommandsHubTab */
+.prompt-snippets-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prompt-snippets-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prompt-snippets-search {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.prompt-snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+}
+
+.prompt-snippet-reorder {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.prompt-snippet-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prompt-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--remote-line);
+  background: transparent;
+  color: var(--remote-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prompt-agent-chip.is-selected {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+  border-color: var(--accent, var(--remote-ink));
+}

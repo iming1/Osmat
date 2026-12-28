@@ -495,6 +495,7 @@ export type LocalSessionPatch = Partial<
     | 'title'
     | 'pinned'
     | 'archived'
+    | 'groupId'
     | 'workspacePath'
     | 'workspaceLabel'
     | 'agentId'

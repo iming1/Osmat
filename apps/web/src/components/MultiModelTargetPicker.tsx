@@ -42,6 +42,7 @@ export function submitLocalOrComparePrompt(params: {
   compareModelIds: readonly string[];
   cleanedPrompt: string;
   composerText: string;
+  expandedPrompt?: string;
   submittedDraft: string;
   submittedScopeKey: string;
   draftScopeKeyRef: MutableRefObject<string>;
@@ -71,7 +72,7 @@ export function submitLocalOrComparePrompt(params: {
     });
     return;
   }
-  void store.sendPrompt(undefined, undefined, { onAccepted });
+  void store.sendPrompt(params.expandedPrompt, undefined, { onAccepted });
 }
 
 export interface MultiModelTargetPickerProps {

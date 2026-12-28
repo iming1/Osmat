@@ -6,15 +6,17 @@
  */
 import type { MutableRefObject } from 'react';
 import { expandSlashCommandPrompt } from '@osmat/harness';
-import { MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
+import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
 import { DEFAULT_PERMISSION, isComposerPermission, remotePermissionSettings, type ComposerPermission } from './composerPermissions';
 import { buildRemoteReservedSlashCommandIds, isCodexGoalCommand } from './agentSlashCommands';
 import { resolveWireWorkspaceId } from './agenthubSessionTree';
 import { resolveRunnerRemoteAgents } from './agenthubWorkspaceFormat';
 import { exceedsUtf8Bytes, type RemoteRunnerInfo } from './agenthubRemoteClient';
+import { runningSendIntent } from './sendIntent';
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
 import type { RemoteLaunchTarget } from '../components/ComposerRemoteTargetPicker';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
+import type { RunningSendMode } from '../state/uiPreferences';
 import type { ComposerImageAttachment, OsmatProductStore, QuotedSnippet } from '../types/product';
 
 export const REMOTE_PAYLOAD_TOO_LARGE_ZH = '远端单条消息的附件总量过大，请移除部分附件后重试';
@@ -23,6 +25,55 @@ export const REMOTE_PAYLOAD_TOO_LARGE_EN =
 export const REMOTE_ATTACHMENT_TOO_LARGE_ZH = '远端单张图片不能超过 6 MiB，请移除超大图片后重试';
 export const REMOTE_ATTACHMENT_TOO_LARGE_EN =
   'Remote images must be 6 MiB or smaller per file. Remove oversized images and try again.';
+
+export function buildTargetScopeKey(
+  draftScopeKey: string,
+  runnerId: string,
+  workspacePath: string,
+  remoteAgentId: string,
+  localAgentId: string,
+): string {
+  return JSON.stringify([draftScopeKey, runnerId, workspacePath, remoteAgentId, localAgentId || 'osmat']);
+}
+
+export function isWithinLocalImageBudget(images: ReadonlyArray<{ sizeBytes: number }>): boolean {
+  return (
+    images.every((img) => img.sizeBytes <= MAX_IMAGE_FILE_BYTES) &&
+    images.reduce((sum, img) => sum + img.sizeBytes, 0) <= MAX_IMAGE_TOTAL_BYTES
+  );
+}
+
+export function resolveComposerGitBadgeState(params: {
+  workspaces: OsmatProductStore['workspaces'];
+  selectedWorkspacePath: string;
+  currentWsPath: string;
+  hostCapabilities: OsmatProductStore['hostCapabilities'];
+}) {
+  const activeWorkspaceEntry =
+    params.workspaces.find(
+      (w) => w.path === params.selectedWorkspacePath || (params.currentWsPath && w.path.toLowerCase() === params.currentWsPath.toLowerCase()),
+    ) ?? null;
+  const matchesRoot = Boolean(params.currentWsPath && params.currentWsPath === params.hostCapabilities.workspaceRoot);
+  return {
+    activeWorkspaceEntry,
+    activeGitBranch: activeWorkspaceEntry?.gitBranch || (matchesRoot ? params.hostCapabilities.gitBranch : undefined),
+    activeGitDirty: activeWorkspaceEntry?.gitDirtyCount ?? (matchesRoot ? params.hostCapabilities.gitDirtyCount : undefined) ?? 0,
+    activeGitAhead: activeWorkspaceEntry?.gitAhead ?? 0,
+    activeGitBehind: activeWorkspaceEntry?.gitBehind ?? 0,
+  };
+}
+
+export function buildStrengthItems(t: {
+  tierAuto: string; tierAutoDesc: string;
+  tierPi: string; tierPiDesc: string;
+  tierOmo: string; tierOmoDesc: string;
+}): ReadonlyArray<{ value: 'auto' | 'strong-pi' | 'weak-omo'; label: string; desc: string }> {
+  return [
+    { value: 'auto', label: t.tierAuto, desc: t.tierAutoDesc },
+    { value: 'strong-pi', label: t.tierPi, desc: t.tierPiDesc },
+    { value: 'weak-omo', label: t.tierOmo, desc: t.tierOmoDesc },
+  ];
+}
 
 export interface RemoteAttachmentWireItem {
   name: string;
@@ -467,42 +518,23 @@ export function preflightRemoteLaunch(params: {
   return { ok: true, initialPrompt, attachments };
 }
 
-export function dispatchLocalFollowUp(
-  store: OsmatProductStore,
-  rawText: string,
-  intent: 'queue' | 'steer',
-  scopeKey: string,
-  draftScopeKeyRef: MutableRefObject<string>,
-  composerTextRef: MutableRefObject<string>,
-  isEn: boolean,
-): void {
-  const sessionId = store.activeSession?.sessionId;
-  const text = rawText.trim();
-  const fullText = formatQuotedPrompt(text ? expandSlashCommandPrompt(text, store.commands ?? []).text : '', store.quotes);
-  const images = store.attachedImages ?? [];
-  const documents = store.attachedDocuments ?? [];
-  const queuedImages = images.length ? images.map(({ mediaType, dataBase64, name }) => ({ mediaType, dataBase64, name })) : undefined;
-  const queuedDocs = documents.length
-    ? documents.map(({ mediaType, dataBase64, name, extractedText }) => ({ mediaType, dataBase64, name, extractedText }))
-    : undefined;
-  const submitted = composerTextRef.current;
-  const quoteIds = store.quotes.map((quote) => quote.id);
-  const clearSubmitted = () => {
-    const clearText = draftScopeKeyRef.current === scopeKey && shouldClearSubmittedDraft(composerTextRef.current, submitted);
-    clearAcceptedLocalDraft(scopeKey, submitted, draftScopeKeyRef.current, composerTextRef);
-    if (clearText) store.setComposerText('');
-    if (quoteIds.length) store.clearQuotes(sessionId ?? '', quoteIds);
-    if (images.length) store.clearImageAttachments?.(sessionId ?? '', images.map((image) => image.id));
-    if (documents.length) store.clearDocumentAttachments?.(sessionId ?? '', documents.map((doc) => doc.id));
-  };
-  if (intent === 'queue') {
-    if (queuedDocs) store.enqueuePrompt(fullText, sessionId, queuedImages, queuedDocs);
-    else store.enqueuePrompt(fullText, sessionId, queuedImages);
-    clearSubmitted();
-    store.pushToast(isEn ? 'Queued for next turn' : '已排入下一轮自动发送');
-  } else {
-    void store.steerActiveRun(fullText, queuedImages, { targetSessionId: sessionId, onAccepted: clearSubmitted, ...(queuedDocs ? { documents: queuedDocs } : {}) });
-  }
+export function resolveRemoteLaunchReservedSlashCommandIds(params: {
+  activeRemoteLaunch: RemoteLaunchTarget | null;
+  activeRemoteAgentId: string;
+  runner?: Pick<RemoteRunnerInfo, 'codexGoal'> | null;
+  agentHub?: Pick<AgentHubGlobalStore, 'activeSession' | 'activeNativeCommands'>;
+}): ReadonlySet<string> | undefined {
+  const { activeRemoteLaunch, activeRemoteAgentId, runner, agentHub } = params;
+  if (!activeRemoteLaunch) return undefined;
+  const remoteNativeCommands =
+    agentHub?.activeSession?.runnerId === activeRemoteLaunch.runnerId
+    && agentHub.activeSession.agent === activeRemoteAgentId
+      ? agentHub.activeNativeCommands
+      : undefined;
+  return buildRemoteReservedSlashCommandIds(
+    Boolean(runner?.codexGoal && activeRemoteAgentId === 'codex'),
+    remoteNativeCommands,
+  );
 }
 
 export function submitRemoteWorkspaceLaunch(params: {
@@ -517,6 +549,7 @@ export function submitRemoteWorkspaceLaunch(params: {
     'quotes' | 'pushToast' | 'setComposerText' | 'clearQuotes' | 'clearImageAttachments' | 'removeImageAttachment'
   > & Partial<Pick<OsmatProductStore, 'commands'>>;
   composerText: string;
+  alreadyExpanded?: boolean;
   composerTextRef: MutableRefObject<string>;
   draftScopeKey: string;
   draftScopeKeyRef?: MutableRefObject<string>;
@@ -531,8 +564,8 @@ export function submitRemoteWorkspaceLaunch(params: {
 }): void {
   const {
     activeRemoteLaunch, activeRemoteAgentId, agentHub, desktop, isPlatformGateway = false, isEn, store, composerText,
-    composerTextRef, draftScopeKey, draftScopeKeyRef, attachedImages, remoteModelId, effectiveRemoteEffort,
-    remotePermissionMode, launchingRemoteRef, setLaunchingRemote, setOpenMenu, onOpenRemoteSession,
+    alreadyExpanded = false, composerTextRef, draftScopeKey, draftScopeKeyRef, attachedImages, remoteModelId,
+    effectiveRemoteEffort, remotePermissionMode, launchingRemoteRef, setLaunchingRemote, setOpenMenu, onOpenRemoteSession,
   } = params;
   if (launchingRemoteRef.current) return;
   const runner = agentHub?.runners.find((r) => r.id === activeRemoteLaunch.runnerId);
@@ -557,16 +590,13 @@ export function submitRemoteWorkspaceLaunch(params: {
     setOpenMenu('workspace');
     return;
   }
-  const remoteNativeCommands =
-    agentHub?.activeSession?.runnerId === activeRemoteLaunch.runnerId
-    && agentHub.activeSession.agent === activeRemoteAgentId
-      ? agentHub.activeNativeCommands
-      : undefined;
-  const reservedSlashCommandIds = buildRemoteReservedSlashCommandIds(
-    Boolean(runner.codexGoal && activeRemoteAgentId === 'codex'),
-    remoteNativeCommands,
-  );
-  const expandedText = composerText.trim()
+  const reservedSlashCommandIds = resolveRemoteLaunchReservedSlashCommandIds({
+    activeRemoteLaunch,
+    activeRemoteAgentId,
+    runner,
+    agentHub,
+  });
+  const expandedText = !alreadyExpanded && composerText.trim()
     ? expandSlashCommandPrompt(composerText, store.commands ?? [], reservedSlashCommandIds).text
     : composerText;
   const preflight = preflightRemoteLaunch({
@@ -633,16 +663,6 @@ export function submitRemoteWorkspaceLaunch(params: {
     });
 }
 
-export function buildTargetScopeKey(
-  draftScopeKey: string,
-  runnerId: string,
-  workspacePath: string,
-  remoteAgentId: string,
-  localAgentId: string,
-): string {
-  return JSON.stringify([draftScopeKey, runnerId, workspacePath, remoteAgentId, localAgentId || 'osmat']);
-}
-
 export function resolveComposerWorkspaceInfo(
   activeSession: OsmatProductStore['activeSession'],
   selectedWorkspacePath: string,
@@ -664,4 +684,55 @@ export function resolveComposerWorkspaceInfo(
     currentWsLabel = leaf === '.' ? '' : leaf;
   }
   return { currentWsPath, currentWsLabel };
+}
+
+export function submitMidRunPrompt(params: {
+  rawText: string;
+  alternate?: boolean;
+  alreadyExpanded?: boolean;
+  runningSend?: RunningSendMode;
+  locale: string;
+  store: OsmatProductStore;
+  attachedImages: ComposerImageAttachment[];
+  composerTextRef: MutableRefObject<string>;
+  draftScopeKey: string;
+  draftScopeKeyRef: MutableRefObject<string>;
+}): void {
+  const {
+    rawText, alternate = false, alreadyExpanded = false, runningSend, locale, store,
+    attachedImages, composerTextRef, draftScopeKey, draftScopeKeyRef,
+  } = params;
+  const trimmed = rawText.trim();
+  const text = trimmed ? (alreadyExpanded ? trimmed : expandSlashCommandPrompt(trimmed, store.commands ?? []).text) : '';
+  const activeSid = store.activeSession?.sessionId;
+  const fullText = formatQuotedPrompt(text, store.quotes);
+  const queuedImgs = attachedImages.length > 0
+    ? attachedImages.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64, name: img.name }))
+    : undefined;
+  const submittedDraft = composerTextRef.current;
+  const submittedScopeKey = draftScopeKey;
+  const submittedSessionId = activeSid ?? '';
+  const submittedQuoteIds = store.quotes.map((q) => q.id);
+  const submittedImageIds = attachedImages.map((img) => img.id);
+  const documents = store.attachedDocuments ?? [];
+  const queuedDocs = documents.length
+    ? documents.map(({ mediaType, dataBase64, name, extractedText }) => ({ mediaType, dataBase64, name, extractedText }))
+    : undefined;
+  const clearSubmitted = () => {
+    const clearLiveText = draftScopeKeyRef.current === submittedScopeKey
+      && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft);
+    clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
+    if (clearLiveText) store.setComposerText('');
+    if (submittedQuoteIds.length > 0) store.clearQuotes(submittedSessionId, submittedQuoteIds);
+    if (submittedImageIds.length > 0) store.clearImageAttachments?.(submittedSessionId, submittedImageIds);
+    if (queuedDocs) store.clearDocumentAttachments?.(submittedSessionId, documents.map(doc => doc.id));
+  };
+  if (runningSendIntent(runningSend, alternate) === 'queue') {
+    if (queuedDocs) store.enqueuePrompt(fullText, activeSid, queuedImgs, queuedDocs);
+    else store.enqueuePrompt(fullText, activeSid, queuedImgs);
+    clearSubmitted();
+    store.pushToast(locale === 'en' ? 'Queued for next turn' : '已排入下一轮自动发送');
+  } else {
+    void store.steerActiveRun(fullText, queuedImgs, { targetSessionId: activeSid, onAccepted: clearSubmitted, ...(queuedDocs ? { documents: queuedDocs } : {}) });
+  }
 }

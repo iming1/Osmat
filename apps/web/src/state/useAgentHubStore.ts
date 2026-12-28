@@ -19,6 +19,7 @@ import {
 } from './agentHubDiff';
 import { createIdempotencyGuard, useNetworkStatus } from '../utils/experienceContinuity';
 import { syncRemoteArchives, formatArchiveSyncFailureToast } from './archivedSessionsStore';
+import { syncRemoteGroupScope } from './sessionGroupsStore';
 import { resetRemoteComposerCapabilities, syncPendingChoices } from './remoteSessionPreferences';
 import {
   applyBindingUpdatesToSessions, interventionKey, questionKey,
@@ -299,6 +300,7 @@ export function useAgentHubStore(params: {
           (archiveScope, changes) => requestRemoteV3Json('/archives', { scope: archiveScope, changes }, undefined, undefined, AbortSignal.timeout(12_000)),
           (kind) => onToastRef.current(formatArchiveSyncFailureToast(kind)), scope.endpoint, scope.account);
       }
+      syncRemoteGroupScope(snap.archives?.scope, scope.endpoint, scope.account);
       if (!snap.gateway) syncPendingChoices(snap.sessions, scope);
       const prevRunners = runnersRef.current;
       const merged = mergeSlimRunnersWithoutFlash(prevRunners, snap.runners);

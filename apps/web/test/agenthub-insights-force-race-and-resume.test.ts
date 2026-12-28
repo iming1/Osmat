@@ -326,6 +326,21 @@ describe('AgentHubInsightsPanel: offline recovery & offline power-resume stalene
     return { fakeWin, winListeners };
   }
 
+  function createDocumentStub(initialVisibility: 'visible' | 'hidden' = 'visible') {
+    const docListeners = new Map<string, Set<() => void>>();
+    const fakeDoc = {
+      visibilityState: initialVisibility,
+      addEventListener: (type: string, fn: () => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    return { fakeDoc, docListeners };
+  }
+
   it('Case C1: registers online listener after offline initial load failure and auto-recovers on reconnect', async () => {
     vi.useFakeTimers();
     const t0 = new Date('2026-12-26T10:00:00Z').getTime();
@@ -466,5 +481,197 @@ describe('AgentHubInsightsPanel: offline recovery & offline power-resume stalene
 
     if (typeof cleanup === 'function') cleanup();
     expect(winListeners.get(OSMAT_POWER_RESUMED_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('Case C3: refreshes expired cache (errorMsg === "") on online after offline osmat:power-resumed and stays silent after cleanup', async () => {
+    vi.useFakeTimers();
+    const t0 = new Date('2026-12-26T13:00:00Z').getTime();
+    vi.setSystemTime(t0);
+
+    let tokens = 2000;
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(makeSummary(tokens))));
+    vi.stubGlobal('fetch', fetchMock);
+    const nav = { onLine: true };
+    vi.stubGlobal('navigator', nav);
+    const { fakeWin, winListeners } = createWindowStub();
+    const { fakeDoc, docListeners } = createDocumentStub('visible');
+    vi.stubGlobal('window', fakeWin);
+    vi.stubGlobal('document', fakeDoc);
+
+    const h: HookHarness = { states: [], refs: [], stateIdx: 0, refIdx: 0, effects: [], cleanups: [] };
+    harnessBox.current = h;
+    const render = () => {
+      h.stateIdx = 0; h.refIdx = 0; h.effects = [];
+      return AgentHubInsightsPanel({ runners, onToast: () => {} });
+    };
+
+    // 1. Initial fresh load (errorMsg === '')
+    render();
+    h.effects[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((h.states[7] as RemoteUsageDigest | null)?.tokens).toBe(2000);
+    expect(h.states[6]).toBe('');
+    expect(h.states[13]).toBe(false);
+
+    // 2. Mount recovery effect, go offline, sleep past TTL, and wake via osmat:power-resumed
+    render();
+    let cleanup = h.effects[1]!();
+    nav.onLine = false;
+    tokens = 6400;
+    vi.setSystemTime(t0 + INSIGHTS_FRESH_TTL_MS + 5_000);
+    for (const fn of winListeners.get(OSMAT_POWER_RESUMED_EVENT) ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.states[13]).toBe(true);
+    expect(h.states[6]).toBe('');
+    expect(fetchMock).toHaveBeenCalledTimes(1); // zero doomed fetches while offline
+
+    // 3. Re-render with isStale === true; listeners stay attached and online refreshes automatically
+    if (typeof cleanup === 'function') cleanup();
+    render();
+    cleanup = h.effects[1]!();
+    expect(winListeners.get('online')?.size ?? 0).toBe(1);
+    expect(winListeners.get(OSMAT_POWER_RESUMED_EVENT)?.size ?? 0).toBe(1);
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(1);
+
+    nav.onLine = true;
+    for (const fn of winListeners.get('online') ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((h.states[7] as RemoteUsageDigest | null)?.tokens).toBe(6400);
+    expect(h.states[13]).toBe(false);
+
+    // 4. Cleanup removes all listeners and prevents post-unmount fetches
+    if (typeof cleanup === 'function') cleanup();
+    expect(winListeners.get('online')?.size ?? 0).toBe(0);
+    expect(winListeners.get(OSMAT_POWER_RESUMED_EVENT)?.size ?? 0).toBe(0);
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    vi.setSystemTime(t0 + INSIGHTS_FRESH_TTL_MS * 3);
+    for (const fn of winListeners.get('online') ?? []) fn();
+    for (const fn of winListeners.get(OSMAT_POWER_RESUMED_EVENT) ?? []) fn();
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('Case C4: refreshes expired cache on visibilitychange when visible and online, skipping hidden and offline states', async () => {
+    vi.useFakeTimers();
+    const t0 = new Date('2026-12-26T14:00:00Z').getTime();
+    vi.setSystemTime(t0);
+
+    let tokens = 2000;
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(makeSummary(tokens))));
+    vi.stubGlobal('fetch', fetchMock);
+    const nav = { onLine: true };
+    vi.stubGlobal('navigator', nav);
+    const { fakeWin, winListeners } = createWindowStub();
+    const { fakeDoc, docListeners } = createDocumentStub('hidden');
+    vi.stubGlobal('window', fakeWin);
+    vi.stubGlobal('document', fakeDoc);
+
+    const h: HookHarness = { states: [], refs: [], stateIdx: 0, refIdx: 0, effects: [], cleanups: [] };
+    harnessBox.current = h;
+    const render = () => {
+      h.stateIdx = 0; h.refIdx = 0; h.effects = [];
+      return AgentHubInsightsPanel({ runners, onToast: () => {} });
+    };
+
+    render();
+    h.effects[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    render();
+    const cleanup = h.effects[1]!();
+    tokens = 7100;
+    vi.setSystemTime(t0 + INSIGHTS_FRESH_TTL_MS + 10_000);
+
+    // Hidden document skips both online and visibilitychange refreshes
+    for (const fn of winListeners.get('online') ?? []) fn();
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Visible while offline marks stale without firing a doomed fetch
+    fakeDoc.visibilityState = 'visible';
+    nav.onLine = false;
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.states[13]).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Visible while online refreshes expired cache automatically
+    nav.onLine = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((h.states[7] as RemoteUsageDigest | null)?.tokens).toBe(7100);
+    expect(h.states[13]).toBe(false);
+
+    if (typeof cleanup === 'function') cleanup();
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+  });
+
+  it('Case C5: refreshes expired cache on online osmat:power-resumed and avoids duplicate fetches when fresh or loading', async () => {
+    vi.useFakeTimers();
+    const t0 = new Date('2026-12-26T15:00:00Z').getTime();
+    vi.setSystemTime(t0);
+
+    let tokens = 2000;
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(makeSummary(tokens))));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('navigator', { onLine: true });
+    const { fakeWin, winListeners } = createWindowStub();
+    const { fakeDoc, docListeners } = createDocumentStub('visible');
+    vi.stubGlobal('window', fakeWin);
+    vi.stubGlobal('document', fakeDoc);
+
+    const h: HookHarness = { states: [], refs: [], stateIdx: 0, refIdx: 0, effects: [], cleanups: [] };
+    harnessBox.current = h;
+    const render = () => {
+      h.stateIdx = 0; h.refIdx = 0; h.effects = [];
+      return AgentHubInsightsPanel({ runners, onToast: () => {} });
+    };
+
+    render();
+    h.effects[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    render();
+    let cleanup = h.effects[1]!();
+
+    // Fresh cache: zero duplicate fetches across all three resume events
+    vi.setSystemTime(t0 + 10_000);
+    for (const fn of winListeners.get('online') ?? []) fn();
+    for (const fn of winListeners.get(OSMAT_POWER_RESUMED_EVENT) ?? []) fn();
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(h.states[13]).toBe(false);
+
+    // Loading guard: expired cache does not trigger overlapping fetch while loading === true
+    if (typeof cleanup === 'function') cleanup();
+    h.states[5] = true; // loading = true
+    render();
+    cleanup = h.effects[1]!();
+    tokens = 8200;
+    vi.setSystemTime(t0 + INSIGHTS_FRESH_TTL_MS + 2_000);
+    for (const fn of winListeners.get(OSMAT_POWER_RESUMED_EVENT) ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Once loading finishes, online osmat:power-resumed refreshes expired cache automatically
+    if (typeof cleanup === 'function') cleanup();
+    h.states[5] = false; // loading = false
+    render();
+    cleanup = h.effects[1]!();
+    for (const fn of winListeners.get(OSMAT_POWER_RESUMED_EVENT) ?? []) fn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((h.states[7] as RemoteUsageDigest | null)?.tokens).toBe(8200);
+    expect(h.states[13]).toBe(false);
+
+    if (typeof cleanup === 'function') cleanup();
   });
 });
