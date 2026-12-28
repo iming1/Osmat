@@ -15,6 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[path = "lifecycle_guard.rs"]
+mod lifecycle_guard;
+pub use lifecycle_guard::{
+    check_startup_generation, commit_spawned_runner_if_current, request_managed_runner_stop,
+    wait_for_legacy_runner_release, LegacyTakeoverWaitOutcome, StartupCommitOutcome,
+};
+
 pub const RUNNER_PREFS_SAVE_FAILED_MSG: &str = "保存 osmat-runner 自动启动偏好失败";
 
 #[derive(Debug, Clone, Serialize)]
@@ -299,6 +306,7 @@ where
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::atomic::AtomicU64;
 
     fn unique_temp_path(name: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -564,5 +572,118 @@ mod tests {
         assert!(ensure_ok_called);
         assert!(load_runner_prefs_from(&valid_dir).auto_start_with_osmat);
         let _ = fs::remove_dir_all(&valid_dir);
+    }
+
+    #[test]
+    fn request_managed_runner_stop_completes_promptly_while_slow_probe_runs() {
+        let state_lock = Mutex::new(());
+        let shutting_down = AtomicBool::new(false);
+        let stop_requested = AtomicBool::new(false);
+        let watchdog_armed = AtomicBool::new(true);
+        let lifecycle_gen = AtomicU64::new(0);
+        let mut wake_calls = 0usize;
+        let mut reap_calls = 0usize;
+
+        let started = Instant::now();
+        let next_gen = request_managed_runner_stop(
+            &state_lock,
+            &shutting_down,
+            &stop_requested,
+            &watchdog_armed,
+            &lifecycle_gen,
+            || wake_calls += 1,
+            || reap_calls += 1,
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "stop must complete promptly when state_lock is not held by slow probes"
+        );
+        assert_eq!(next_gen, 1);
+        assert_eq!(lifecycle_gen.load(Ordering::SeqCst), 1);
+        assert!(shutting_down.load(Ordering::SeqCst));
+        assert!(stop_requested.load(Ordering::SeqCst));
+        assert!(!watchdog_armed.load(Ordering::SeqCst));
+        assert_eq!(wake_calls, 1);
+        assert_eq!(reap_calls, 2);
+
+        // Even if state_lock is artificially held, stop never blocks indefinitely.
+        let _held = state_lock.lock().unwrap();
+        let blocked_started = Instant::now();
+        let next_gen_2 = request_managed_runner_stop(
+            &state_lock,
+            &shutting_down,
+            &stop_requested,
+            &watchdog_armed,
+            &lifecycle_gen,
+            || wake_calls += 1,
+            || reap_calls += 1,
+        );
+        assert!(
+            blocked_started.elapsed() < Duration::from_millis(300),
+            "stop must remain bounded even if state_lock is contended"
+        );
+        assert_eq!(next_gen_2, 2);
+    }
+
+    #[test]
+    fn commit_spawned_runner_reaps_immediately_when_generation_is_superseded() {
+        let state_lock = Mutex::new(());
+        let shutting_down = AtomicBool::new(false);
+        let stop_requested = AtomicBool::new(false);
+        let watchdog_armed = AtomicBool::new(true);
+        let lifecycle_gen = AtomicU64::new(0);
+        let start_gen = lifecycle_gen.load(Ordering::SeqCst);
+
+        // Concurrent quit supersedes `start_gen` before commit.
+        let _ = request_managed_runner_stop(
+            &state_lock,
+            &shutting_down,
+            &stop_requested,
+            &watchdog_armed,
+            &lifecycle_gen,
+            || {},
+            || {},
+        );
+
+        let mut committed = None;
+        let mut reaped = None;
+        let outcome = commit_spawned_runner_if_current(
+            &state_lock,
+            start_gen,
+            &shutting_down,
+            &stop_requested,
+            &lifecycle_gen,
+            42u32,
+            |v| committed = Some(v),
+            |v| reaped = Some(v),
+        );
+        assert_eq!(outcome, StartupCommitOutcome::ShuttingDown);
+        assert_eq!(committed, None, "stale child must never be committed");
+        assert_eq!(reaped, Some(42), "stale child must be reaped immediately");
+    }
+
+    #[test]
+    fn legacy_takeover_wait_exits_immediately_when_shutting_down() {
+        let shutting_down = AtomicBool::new(false);
+        let lifecycle_gen = AtomicU64::new(3);
+        let mut probes = 0usize;
+        let mut sleeps = 0usize;
+
+        let outcome = wait_for_legacy_runner_release(
+            Duration::from_secs(4),
+            Duration::from_millis(120),
+            3,
+            &shutting_down,
+            &lifecycle_gen,
+            || {
+                probes += 1;
+                shutting_down.store(true, Ordering::SeqCst);
+                true
+            },
+            |_| sleeps += 1,
+        );
+        assert_eq!(outcome, LegacyTakeoverWaitOutcome::ShuttingDown);
+        assert_eq!(probes, 1);
+        assert_eq!(sleeps, 0, "must exit before sleeping once shutdown is set");
     }
 }

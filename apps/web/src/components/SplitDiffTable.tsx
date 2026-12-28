@@ -66,26 +66,28 @@ export const SplitDiffTable = memo(function SplitDiffTable({
     return (
       <>
         <td className={`ah-diff-split-ln is-${kind} is-${side} tabular${isSelected ? ' is-comment-active' : ''}`}>
-          <span className="ah-diff-split-ln-num">{cell.lineNumber ?? ''}</span>
-          {isCommentable ? (
-            <button
-              type="button"
-              className={`ah-diff-comment-trigger${isSelected ? ' is-active' : ''}`}
-              aria-label={commentButtonLabel(cell, isEn)}
-              aria-expanded={isSelected}
-              onClick={() =>
-                onOpenComment({
-                  sourceIndex: cell.sourceIndex,
-                  side,
-                  lineKind: kind,
-                  lineNumber: cell.lineNumber,
-                  lineText: cell.line.text,
-                })
-              }
-            >
-              <IconPlus size={10} />
-            </button>
-          ) : null}
+          <span className="ah-diff-split-ln-inner">
+            <span className="ah-diff-split-ln-num">{cell.lineNumber ?? ''}</span>
+            {isCommentable ? (
+              <button
+                type="button"
+                className={`ah-diff-comment-trigger${isSelected ? ' is-active' : ''}`}
+                aria-label={commentButtonLabel(cell, isEn)}
+                aria-expanded={isSelected}
+                onClick={() =>
+                  onOpenComment({
+                    sourceIndex: cell.sourceIndex,
+                    side,
+                    lineKind: kind,
+                    lineNumber: cell.lineNumber,
+                    lineText: cell.line.text,
+                  })
+                }
+              >
+                <IconPlus size={10} />
+              </button>
+            ) : null}
+          </span>
         </td>
         <td className={`ah-diff-split-code is-${kind} is-${side}${isSelected ? ' is-comment-active' : ''}`}>
           <span className="ah-diff-code">{cell.line.text || ' '}</span>
