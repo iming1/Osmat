@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `@osmat/harness` 同名冲突扩展工具（`extra__*` 及 `extraToolAliases` 别名）绕过 Plan Mode 与 `strict` 审批守卫的问题：`initializeLoopToolSurface` 先完成冲突改名再执行 Plan Mode 只读过滤，拒绝暴露发生冲突的扩展工具且不为跳过项占位；`isReadonlyToolCall` 与 `evaluateToolApprovalRequirement` 新增 `isAliasedExtraTool` 判定，使别名扩展工具在 Plan Mode 与 `strict` 模式下保持 fail-closed 且不继承内置工具的 `sessionAllowedTools` 放行，同时保留 `resolveCanonicalToolName` 对高危/灾难命令与分类审批的收紧校验。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
