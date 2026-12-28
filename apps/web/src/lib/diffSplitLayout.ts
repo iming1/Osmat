@@ -7,6 +7,7 @@
  * Author: Tanner
  */
 import type { ParsedDiffLine } from './universalDiffParser';
+import { extractDiffHeaderPath } from './unifiedDiffHunkHelpers';
 
 export type DiffViewMode = 'unified' | 'split';
 
@@ -132,6 +133,22 @@ export function buildSplitDiffRows(lines: ReadonlyArray<ParsedDiffLine>): SplitD
   return rows;
 }
 
+function fenceMarkdownInlineCode(text: string): string {
+  let maxRun = 0;
+  let currentRun = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '`') {
+      currentRun += 1;
+      if (currentRun > maxRun) maxRun = currentRun;
+    } else {
+      currentRun = 0;
+    }
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPadding = text.startsWith('`') || text.endsWith('`');
+  return needsPadding ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
 /**
  * Resolves a fallback file path from unified diff `+++ ` / `--- ` meta lines when `filePath`
  * is not explicitly supplied by the caller.
@@ -144,14 +161,12 @@ export function inferDiffFilePath(
   if (trimmed) return trimmed;
   let oldCandidate = '';
   for (const line of lines) {
-    if (line.kind !== 'meta') continue;
-    if (line.text.startsWith('+++ ')) {
-      const candidate = line.text.slice(4).split('\t')[0]?.trim().replace(/^[ab]\//, '') ?? '';
-      if (candidate && candidate !== '/dev/null' && candidate !== 'dev/null') return candidate;
-    } else if (line.text.startsWith('--- ')) {
-      const candidate = line.text.slice(4).split('\t')[0]?.trim().replace(/^[ab]\//, '') ?? '';
-      if (candidate && candidate !== '/dev/null' && candidate !== 'dev/null') oldCandidate = candidate;
-    }
+    if (line.kind !== 'meta' || !/^(?:\+\+\+|---) /.test(line.text)) continue;
+    const path = extractDiffHeaderPath(line.text);
+    if (!path || path === '/dev/null' || path === 'dev/null') continue;
+    const candidate = path.replace(/^[ab]\//, '');
+    if (line.text.startsWith('+++ ')) return candidate;
+    oldCandidate = candidate;
   }
   return oldCandidate || undefined;
 }
@@ -173,7 +188,7 @@ export function formatDiffLineCommentQuote(input: {
   const label = input.lineNumber !== undefined ? `${cleanPath}:L${input.lineNumber}` : cleanPath;
   const normalizedLine = input.lineText.replace(/\r?\n/g, ' ').trimEnd();
   const cleanNote = input.note.trim();
-  const codeExcerpt = normalizedLine.trim() ? `\`${normalizedLine}\`` : '';
+  const codeExcerpt = normalizedLine.trim() ? fenceMarkdownInlineCode(normalizedLine) : '';
   const quoteText = cleanNote
     ? (codeExcerpt ? `${codeExcerpt}\n${cleanNote}` : cleanNote)
     : (codeExcerpt || label);

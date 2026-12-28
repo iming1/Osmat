@@ -453,7 +453,7 @@ class RemoteInterventionNotificationTest {
                 ioDispatcher = dispatcher,
                 pollGateway = { _, _ ->
                     pollCount++
-                    200 to emptyList()
+                    RemoteWorkMonitor.GatewayPollResult(200, emptyList())
                 },
             )
             monitor.bind(gateway)
