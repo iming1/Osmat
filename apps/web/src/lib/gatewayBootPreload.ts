@@ -261,10 +261,15 @@ export async function consumeGatewaySessionsPreload(
   if (!entry || entry.consumed || entry.generation !== preloadGeneration || entry.scope !== expectedScope) {
     return null;
   }
-  entry.consumed = true;
-  pendingPreload = null;
   const result = await awaitWithCallerAbort(entry.promise, signal);
-  if (entry.generation !== preloadGeneration || !result) {
+  if (signal?.aborted || entry.generation !== preloadGeneration || entry.consumed) {
+    return null;
+  }
+  entry.consumed = true;
+  if (pendingPreload === entry) {
+    pendingPreload = null;
+  }
+  if (!result) {
     return null;
   }
   if (result.ok && result.data) {
