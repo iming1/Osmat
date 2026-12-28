@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复本机 Runner 迁移后解绑回弹与状态守卫：在 `~/.Osmat/runner/legacy-migration.json` 原子持久化迁移标记，解绑删除 `binding.json` 后不再回退或重拷 `~/.agenthub/binding.json`（保留现有 `binding.json` / `device.json` 的同设备 mtime 增量刷新与无损回滚）；`hasConfirmedBindingFor` 要求 `binding.registered === true` 以对齐上游 Runner；`stop()` 在外部 Runner 处于 `daemon_starting`（`runnerStarting`）时返回 `409 EXTERNAL_RUNNER_PROTECTED`，并将元数据与绑定校验辅助函数下沉至 `osmat-runner-migration.ts`。
+
 - Windows CI 的 8 组服务端测试改为最多两个并发进程，降低临时工作树和桌面运行时同时启动时的资源压力。保留全部用例和原 15 秒单测超时。
 
 - 桌面失焦上报失败后，若已重新聚焦或切换网关，旧请求不再重试为新会话发送离线状态。

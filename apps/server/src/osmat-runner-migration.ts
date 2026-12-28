@@ -9,13 +9,26 @@ import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
-import { isValidRunnerIdentityFile } from './runner-status-probe.js';
+import {
+  extractBoundGatewayFromBinding,
+  isValidRunnerIdentityFile,
+  readPlainJsonFile,
+  type DesktopRunnerPublicMeta,
+} from './runner-status-probe.js';
+
+const LEGACY_MIGRATION_MARKER = 'legacy-migration.json';
+const TRACKED_RUNNER_FILES = ['identity.json', 'device.json', 'binding.json'] as const;
 
 export interface LegacyRunnerMigrationResult {
   ok: true;
   targetDir: string;
   migratedFiles: string[];
   skippedFiles: string[];
+}
+
+export function isLegacyBindingMigrated(runnerDir: string): boolean {
+  const marker = readJsonFileSafe<Record<string, unknown>>(join(resolve(runnerDir), LEGACY_MIGRATION_MARKER));
+  return marker?.bindingMigrated === true;
 }
 
 export function isFileStrictlyNewer(
@@ -105,7 +118,9 @@ export function migrateLegacyRunnerConfigToDir(
   mkdirSync(targetDir, { recursive: true });
   const migratedFiles: string[] = [];
   const skippedFiles: string[] = [];
-  for (const name of ['identity.json', 'device.json', 'binding.json']) {
+  const bindingAlreadyMigrated = isLegacyBindingMigrated(targetDir);
+  let bindingConfirmedOrCopied = false;
+  for (const name of TRACKED_RUNNER_FILES) {
     const src = join(legacyDir, name);
     const dst = join(targetDir, name);
     if (!existsSync(src)) continue;
@@ -114,12 +129,20 @@ export function migrateLegacyRunnerConfigToDir(
       continue;
     }
     const isIdentity = name === 'identity.json';
+    const isBinding = name === 'binding.json';
     const validSrc = readValidRunnerJson(src, isIdentity);
     if (!validSrc) {
       skippedFiles.push(name);
       continue;
     }
     const validDst = readValidRunnerJson(dst, isIdentity);
+    if (isBinding && validDst) {
+      bindingConfirmedOrCopied = true;
+    }
+    if (isBinding && !validDst && bindingAlreadyMigrated) {
+      skippedFiles.push(name);
+      continue;
+    }
     if (isIdentity && validDst) {
       skippedFiles.push(name);
       continue;
@@ -143,9 +166,21 @@ export function migrateLegacyRunnerConfigToDir(
       } catch {
         /* best-effort mtime alignment */
       }
+      if (isBinding) bindingConfirmedOrCopied = true;
       migratedFiles.push(name);
     } catch {
       skippedFiles.push(name);
+    }
+  }
+  if (targetDir !== legacyDir && bindingConfirmedOrCopied && !bindingAlreadyMigrated) {
+    try {
+      writeAtomicUtf8Sync(
+        join(targetDir, LEGACY_MIGRATION_MARKER),
+        `${JSON.stringify({ version: 1, bindingMigrated: true, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+        false,
+      );
+    } catch {
+      /* non-fatal best-effort marker persistence */
     }
   }
   return { ok: true, targetDir, migratedFiles, skippedFiles };
@@ -156,6 +191,135 @@ export function migrateLegacyRunnerConfig(
   legacyAgentHubDir = join(homedir(), '.agenthub'),
 ): LegacyRunnerMigrationResult {
   return migrateLegacyRunnerConfigToDir(join(resolve(osmatHomeDir), 'runner'), legacyAgentHubDir);
+}
+
+function readFreshestRunnerJson(
+  osmatRunnerDir: string,
+  legacyAgentHubDir: string,
+  file: string,
+): Record<string, unknown> | null {
+  const osmatPath = join(osmatRunnerDir, file);
+  const legacyPath = join(legacyAgentHubDir, file);
+  if (file === 'identity.json') {
+    return readValidRunnerJson(osmatPath, true)?.data ?? readValidRunnerJson(legacyPath, true)?.data ?? null;
+  }
+  const osmatData = readPlainJsonFile(osmatPath);
+  if (file === 'binding.json' && !osmatData && isLegacyBindingMigrated(osmatRunnerDir)) {
+    return null;
+  }
+  const rawLegacy = readPlainJsonFile(legacyPath);
+  const legacyData =
+    rawLegacy && isLegacyRunnerFileCompatible(osmatRunnerDir, legacyAgentHubDir, rawLegacy) ? rawLegacy : null;
+  if (osmatData && legacyData && isFileStrictlyNewer(legacyPath, osmatPath)) return legacyData;
+  return osmatData ?? legacyData;
+}
+
+export function readCandidateRunnerTexts(
+  osmatRunnerDir: string,
+  legacyAgentHubDir: string,
+  file: string,
+): string[] {
+  const osmatPath = join(osmatRunnerDir, file);
+  const legacyPath = join(legacyAgentHubDir, file);
+  const order =
+    existsSync(osmatPath) && existsSync(legacyPath) && isFileStrictlyNewer(legacyPath, osmatPath)
+      ? [legacyPath, osmatPath]
+      : [osmatPath, legacyPath];
+  const out: string[] = [];
+  for (const p of order) {
+    if (!existsSync(p)) continue;
+    try {
+      const text = readFileSync(p, 'utf8').trim();
+      if (text && !out.includes(text)) out.push(text);
+    } catch {
+      /* ignore unreadable token file */
+    }
+  }
+  return out;
+}
+
+/** Reads strictly non-secret public fields comparing `~/.Osmat/runner/` and `~/.agenthub/` by mtime. */
+export function readRunnerPublicMetadata(
+  osmatRunnerDir: string,
+  legacyAgentHubDir: string,
+): DesktopRunnerPublicMeta {
+  const osmatHasAny = TRACKED_RUNNER_FILES.some((f) => existsSync(join(osmatRunnerDir, f)));
+  const legacyHasAny = TRACKED_RUNNER_FILES.some((f) => existsSync(join(legacyAgentHubDir, f)));
+  const bindingMigrated = isLegacyBindingMigrated(osmatRunnerDir);
+  const legacyMigrationAvailable = TRACKED_RUNNER_FILES.some((f) => {
+    const legacyPath = join(legacyAgentHubDir, f);
+    const osmatPath = join(osmatRunnerDir, f);
+    const isIdentity = f === 'identity.json';
+    const legacyValid = readValidRunnerJson(legacyPath, isIdentity);
+    if (!legacyValid) return false;
+    const osmatValid = Boolean(readValidRunnerJson(osmatPath, isIdentity));
+    if (isIdentity) return !osmatValid;
+    if (f === 'binding.json' && !osmatValid && bindingMigrated) return false;
+    if (!isLegacyRunnerFileCompatible(osmatRunnerDir, legacyAgentHubDir, legacyValid.data)) return false;
+    return !osmatValid || isFileStrictlyNewer(legacyPath, osmatPath);
+  });
+  const configSource: DesktopRunnerPublicMeta['configSource'] = osmatHasAny
+    ? 'osmat-home'
+    : legacyHasAny
+      ? 'agenthub-legacy'
+      : 'none';
+  const activeDir = configSource === 'agenthub-legacy' ? legacyAgentHubDir : osmatRunnerDir;
+
+  const identity = readFreshestRunnerJson(osmatRunnerDir, legacyAgentHubDir, 'identity.json');
+  const device = readFreshestRunnerJson(osmatRunnerDir, legacyAgentHubDir, 'device.json');
+  const binding = readFreshestRunnerJson(osmatRunnerDir, legacyAgentHubDir, 'binding.json');
+
+  const deviceId =
+    typeof identity?.device_id === 'string' && identity.device_id.trim()
+      ? identity.device_id.trim()
+      : null;
+  const deviceName =
+    typeof device?.device_name === 'string' && device.device_name.trim()
+      ? device.device_name.trim()
+      : typeof device?.name === 'string' && device.name.trim()
+        ? device.name.trim()
+        : null;
+  const boundGateway = extractBoundGatewayFromBinding(binding);
+  const unifiedHomeActive = Boolean(readValidRunnerJson(join(osmatRunnerDir, 'identity.json'), true));
+  return {
+    deviceId,
+    deviceName,
+    boundGateway,
+    configDir: activeDir,
+    configSource,
+    unifiedHomeActive,
+    legacyMigrationAvailable,
+  };
+}
+
+/** Checks strictly persisted binding.json + identity.json (by mtime; optional authFingerprint via gateway-sync.json). */
+export function hasConfirmedRunnerBindingFor(
+  osmatRunnerDir: string,
+  legacyAgentHubDir: string,
+  gatewayUrl: string,
+  expectedAuthFingerprint?: string,
+) {
+  const target = gatewayUrl.trim().replace(/\/+$/, '').toLowerCase();
+  if (!target) return { bound: false, deviceId: null, boundGateway: null, routes: [] };
+  const identity = readFreshestRunnerJson(osmatRunnerDir, legacyAgentHubDir, 'identity.json');
+  const binding = readFreshestRunnerJson(osmatRunnerDir, legacyAgentHubDir, 'binding.json');
+  const deviceId = typeof identity?.device_id === 'string' && identity.device_id.trim() ? identity.device_id.trim() : null;
+  const boundGateway = extractBoundGatewayFromBinding(binding);
+  const expectedFp = expectedAuthFingerprint?.trim() ?? '';
+  const fpMatched = !expectedFp || (readRunnerGatewayHintFromDir(osmatRunnerDir)?.authFingerprint ?? '') === expectedFp;
+  const matched = Boolean(
+    fpMatched &&
+      binding?.registered === true &&
+      deviceId &&
+      boundGateway &&
+      boundGateway.replace(/\/+$/, '').toLowerCase() === target &&
+      (!binding?.device_id || binding.device_id === deviceId),
+  );
+  const routes = matched && binding?.device_id === deviceId ? [
+    ...(Array.isArray(binding?.preferred_gateways) ? binding.preferred_gateways : []),
+    ...(Array.isArray(binding?.fallback_gateways) ? binding.fallback_gateways : []),
+  ].filter((value): value is string => typeof value === 'string') : [];
+  return { bound: matched, deviceId, boundGateway, routes };
 }
 
 /**

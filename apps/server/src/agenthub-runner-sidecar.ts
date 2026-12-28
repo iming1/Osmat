@@ -8,21 +8,22 @@
  * Author: Tanner
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  isFileStrictlyNewer,
-  isLegacyRunnerFileCompatible,
   liveCodexEndpoint,
   migrateLegacyRunnerConfigToDir,
-  readRunnerGatewayHintFromDir,
-  readValidRunnerJson,
   resolveDefaultOsmatHomeDir,
   syncRunnerGatewayHintToDir,
   type LegacyRunnerMigrationResult,
 } from './osmat-home.js';
+import {
+  hasConfirmedRunnerBindingFor,
+  readCandidateRunnerTexts,
+  readRunnerPublicMetadata,
+} from './osmat-runner-migration.js';
 import { killProcessTreeSafe } from './process-tree.js';
 import { controlMcpEntry } from './control-entry.js';
 import {
@@ -36,19 +37,16 @@ import {
   buildRunnerPortConflictResult,
   buildRunnerStartFailedResult,
   classifyAndBuildDesktopRunnerStatus,
-  extractBoundGatewayFromBinding,
   formatManagedRunnerExitError,
   isRunnerSupervisedByHost,
   isValidRunnerIdentityFile,
   KeyedSerialQueue,
   locateBinaryOnPath,
   probeLocalRunnerStatus,
-  readPlainJsonFile,
   resolveHostSupervisedWaitMs,
   stripRunnerIdentityEnv,
   waitForHostSupervisedRunner,
   waitForStartingRunner,
-  type DesktopRunnerPublicMeta,
   type DesktopRunnerState,
   type DesktopRunnerStatus,
   type LocalStatusProbe,
@@ -159,91 +157,8 @@ export class AgentHubRunnerSidecarManager {
     return resolved;
   }
 
-  private readFreshestRunnerJson(file: string): Record<string, unknown> | null {
-    const osmatPath = join(this.osmatRunnerDir, file);
-    const legacyPath = join(this.agentHubHomeDir, file);
-    if (file === 'identity.json') {
-      return readValidRunnerJson(osmatPath, true)?.data ?? readValidRunnerJson(legacyPath, true)?.data ?? null;
-    }
-    const osmatData = readPlainJsonFile(osmatPath);
-    const rawLegacy = readPlainJsonFile(legacyPath);
-    const legacyData = rawLegacy && isLegacyRunnerFileCompatible(this.osmatRunnerDir, this.agentHubHomeDir, rawLegacy) ? rawLegacy : null;
-    if (osmatData && legacyData && isFileStrictlyNewer(legacyPath, osmatPath)) return legacyData;
-    return osmatData ?? legacyData;
-  }
-
-  private readCandidateRunnerTexts(file: string): string[] {
-    const osmatPath = join(this.osmatRunnerDir, file);
-    const legacyPath = join(this.agentHubHomeDir, file);
-    const order =
-      existsSync(osmatPath) && existsSync(legacyPath) && isFileStrictlyNewer(legacyPath, osmatPath)
-        ? [legacyPath, osmatPath]
-        : [osmatPath, legacyPath];
-    const out: string[] = [];
-    for (const p of order) {
-      if (!existsSync(p)) continue;
-      try {
-        const text = readFileSync(p, 'utf8').trim();
-        if (text && !out.includes(text)) out.push(text);
-      } catch {
-        /* ignore unreadable token file */
-      }
-    }
-    return out;
-  }
-
-  /** Reads strictly non-secret public fields comparing `~/.Osmat/runner/` and `~/.agenthub/` by mtime. */
-  private readPublicMetadata(): DesktopRunnerPublicMeta {
-    const tracked = ['identity.json', 'device.json', 'binding.json'];
-    const osmatHasAny = tracked.some((f) => existsSync(join(this.osmatRunnerDir, f)));
-    const legacyHasAny = tracked.some((f) => existsSync(join(this.agentHubHomeDir, f)));
-    const legacyMigrationAvailable = tracked.some((f) => {
-      const legacyPath = join(this.agentHubHomeDir, f);
-      const osmatPath = join(this.osmatRunnerDir, f);
-      const isIdentity = f === 'identity.json';
-      const legacyValid = readValidRunnerJson(legacyPath, isIdentity);
-      if (!legacyValid) return false;
-      const osmatValid = Boolean(readValidRunnerJson(osmatPath, isIdentity));
-      if (isIdentity) return !osmatValid;
-      if (!isLegacyRunnerFileCompatible(this.osmatRunnerDir, this.agentHubHomeDir, legacyValid.data)) return false;
-      return !osmatValid || isFileStrictlyNewer(legacyPath, osmatPath);
-    });
-    const configSource: DesktopRunnerPublicMeta['configSource'] = osmatHasAny
-      ? 'osmat-home'
-      : legacyHasAny
-        ? 'agenthub-legacy'
-        : 'none';
-    const activeDir = configSource === 'agenthub-legacy' ? this.agentHubHomeDir : this.osmatRunnerDir;
-
-    const identity = this.readFreshestRunnerJson('identity.json');
-    const device = this.readFreshestRunnerJson('device.json');
-    const binding = this.readFreshestRunnerJson('binding.json');
-
-    const deviceId =
-      typeof identity?.device_id === 'string' && identity.device_id.trim()
-        ? identity.device_id.trim()
-        : null;
-    const deviceName =
-      typeof device?.device_name === 'string' && device.device_name.trim()
-        ? device.device_name.trim()
-        : typeof device?.name === 'string' && device.name.trim()
-          ? device.name.trim()
-          : null;
-    const boundGateway = extractBoundGatewayFromBinding(binding);
-    const unifiedHomeActive = Boolean(readValidRunnerJson(join(this.osmatRunnerDir, 'identity.json'), true));
-    return {
-      deviceId,
-      deviceName,
-      boundGateway,
-      configDir: activeDir,
-      configSource,
-      unifiedHomeActive,
-      legacyMigrationAvailable,
-    };
-  }
-
   public getCandidateLocalWebTokens(): string[] {
-    return this.readCandidateRunnerTexts('local-web.token');
+    return readCandidateRunnerTexts(this.osmatRunnerDir, this.agentHubHomeDir, 'local-web.token');
   }
 
   public migrateLegacyConfig(): LegacyRunnerMigrationResult {
@@ -260,29 +175,18 @@ export class AgentHubRunnerSidecarManager {
 
   /** Checks strictly persisted binding.json + identity.json (by mtime; optional authFingerprint via gateway-sync.json). */
   public hasConfirmedBindingFor(gatewayUrl: string, expectedAuthFingerprint?: string) {
-    const target = gatewayUrl.trim().replace(/\/+$/, '').toLowerCase();
-    if (!target) return { bound: false, deviceId: null, boundGateway: null, routes: [] };
-    const identity = this.readFreshestRunnerJson('identity.json');
-    const binding = this.readFreshestRunnerJson('binding.json');
-    const deviceId = typeof identity?.device_id === 'string' && identity.device_id.trim() ? identity.device_id.trim() : null;
-    const boundGateway = extractBoundGatewayFromBinding(binding);
-    const expectedFp = expectedAuthFingerprint?.trim() ?? '';
-    const fpMatched = !expectedFp || (readRunnerGatewayHintFromDir(this.osmatRunnerDir)?.authFingerprint ?? '') === expectedFp;
-    const matched = Boolean(
-      fpMatched && deviceId && boundGateway && boundGateway.replace(/\/+$/, '').toLowerCase() === target &&
-      (!binding?.device_id || binding.device_id === deviceId),
+    return hasConfirmedRunnerBindingFor(
+      this.osmatRunnerDir,
+      this.agentHubHomeDir,
+      gatewayUrl,
+      expectedAuthFingerprint,
     );
-    const routes = matched && binding?.registered === true && binding.device_id === deviceId ? [
-      ...(Array.isArray(binding?.preferred_gateways) ? binding.preferred_gateways : []),
-      ...(Array.isArray(binding?.fallback_gateways) ? binding.fallback_gateways : []),
-    ].filter((value): value is string => typeof value === 'string') : [];
-    return { bound: matched, deviceId, boundGateway, routes };
   }
 
   private async probeLocalStatusDetailed(timeoutMs = 4_000): Promise<LocalStatusProbe> {
     return probeLocalRunnerStatus(
       this.port,
-      this.readCandidateRunnerTexts('local-web.token'),
+      readCandidateRunnerTexts(this.osmatRunnerDir, this.agentHubHomeDir, 'local-web.token'),
       this.fetchImpl,
       timeoutMs,
     );
@@ -325,7 +229,7 @@ export class AgentHubRunnerSidecarManager {
     const probeEpoch = this.statusEpoch;
     const run = (async (): Promise<DesktopRunnerStatus> => {
       const binaryPath = this.resolveBinaryPath();
-      const meta = this.readPublicMetadata();
+      const meta = readRunnerPublicMetadata(this.osmatRunnerDir, this.agentHubHomeDir);
       const managedAlive = this.isManagedAlive();
       const managedPid = managedAlive ? (this.managedChild?.pid ?? null) : null;
       const liveProbe = await this.probeLocalStatusDetailed();
@@ -563,7 +467,7 @@ export class AgentHubRunnerSidecarManager {
     }
     if (!reapedManaged) {
       const current = await this.getStatus(true);
-      if (current.state === 'external_running' || current.hostNotRunning) {
+      if (current.state === 'external_running' || current.hostNotRunning || current.runnerStarting) {
         return buildExternalRunnerProtectedResult(current);
       }
       return { ok: true, statusCode: 200, status: current, message: '本机托管 Runner 未在运行' };
@@ -707,7 +611,7 @@ export class AgentHubRunnerSidecarManager {
     }
 
     try {
-      const candidateTokens = this.readCandidateRunnerTexts('local-web.token');
+      const candidateTokens = readCandidateRunnerTexts(this.osmatRunnerDir, this.agentHubHomeDir, 'local-web.token');
       const tokenAttempts = candidateTokens.length > 0 ? candidateTokens : [null];
       let resp: Response | null = null;
       for (let i = 0; i < tokenAttempts.length; i += 1) {
