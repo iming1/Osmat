@@ -43,12 +43,18 @@
 
 ### 测试
 
+- 真实浏览器焦点回归在启动时即登记 Chrome 子进程，连接失败也会清理。给 CI 冷启动预留 30 秒，保留所有焦点和布局断言。
+
 - 桌面 Rust 门禁也覆盖工作台和随包依赖的变更：`apps/web/`、`packages/harness/`、`packages/mobile-bridge/` 与 `packages/plugins/`。
 - 新增 Android JVM 独立无 PC 迁移回归测试（`apps/android-edge/app/src/test/kotlin/dev/tanner/osmat/AndroidO4MigrationRegressionTest.kt`），验证空 `agentHubBaseUrl` 与禁用 Magpie 下的本机直连 Agent 运行及 `403 MAGPIE_PLUGIN_DISABLED` 门禁、启用本地只读 Magpie 夹具返回归一化遥测并拒绝 `:3430` 控制面（`400`）、关闭 Magpie 后零上游流量与直连对话连续性，以及重启 `LoopbackControlServer` 后 `SecureConfigStore` 配置与本地会话持久化。
 - 新增隔离服务端回归测试 `apps/server/test/o4-plugin-migration-lifecycle.test.ts`，锁定 O4 无插件冷启动、启用只读 `:3425` Magpie 数据并拦截 `:3430` 写入、禁用后非 Magpie 模型连续运行，以及同目录跨重启保留 `productStore` 模型配置、`startInstruction` 与 `magpie-plugin.json` 脱敏凭据和开关状态的契约。
 
 ### 修复
 
+- 修复 Web 端实时压缩同毫秒 ID 碰撞、按轮次恢复后上下文用量环残留与 `CheckpointsModal` 误禁用"恢复此轮"按钮的问题（`ephemeralStores.ts`、`productRunStreamProcessor.ts`、`turnRestoreApi.ts`、`useProductStore.ts`、`CheckpointsModal.tsx`）：为 `buildLiveCompactionEntries` 新增可选单调序号 `seq` 并在 `createRunStreamEventProcessor` 中以 `compactionSeq` + `syncCompactionSeq` 递增避免同毫秒 `compaction_done` 丢条目；在 `restoreTurn` 变更对话叶节点（`mode !== 'files'`）时清除 `sessionRunUsage` 并按需重置与刷新当前会话 `compiledPrompt`；将 `CheckpointsModal` 的流式禁用判断收窄至目标会话维度并移除 `activeCount === 0` 禁用限制，支持文件已回滚后继续仅恢复对话。
+- 修复历史扁平会话在续接树状轮次或分叉后的截断与分支切换异常（`packages/protocol/src/session-tree.ts`、`apps/web/src/state/productSessionTree.ts`）：在 `truncateSessionTreeEntries`（当存在树链接时）、`buildSiblingBranchIndex` 与 `resolveLeafIdContainingEntry` 中复用 `@osmat/protocol` 的 `normalizeLegacyFlatEntryParents` 归一化前置扁平条目（现代树状会话保持零拷贝快路径，不改动服务端写时存储迁移），修复混合会话 `beforeEntryId`/`afterEntryId` 截断遗留孤立条目或丢失 `activeLeafId`、根分叉隐藏首条助手回复、中段分叉误配对且缺失切换器及搜索跳转停留在非最深叶节点的问题，并补充协议与 Web 回归单测。
+- 修复 `POST /v1/runs/stream` 零增量或早停轮次（`loopRes.entries.length <= priorCount`）回退为完整历史 `loopRes.entries` 导致重写全部 SQLite/FTS 历史行、篡改非最新分支 `activeLeafId` 并推送过时助手回复通知的问题（`apps/server/src/routes-product-runtime.ts`）：零增量时将 `deltaEntries` 置为空数组，并仅在 `deltaEntries.length > 0` 时调用 `appendSessionEntriesFast` 与 `dispatchRunOutcomeFcmPush`，保留既有预循环中止与错误路径用户条目落盘语义，补充 `apps/server/test/zero-delta-branch-preservation.test.ts` 回归测试。
+- 加固工作树顺序合并前置检查、安全中止与清理重试（`apps/server/src/worktree-merge-helpers.ts`、`apps/server/src/worktree-slot-manager.ts`、`apps/server/src/routes-collab.ts`）：合并前检查主仓库进行中的 Git 操作标记并返回 `MAIN_GIT_OPERATION_IN_PROGRESS`（保持槽位 `active`、HTTP `409`）；`safeAbortGitOperation` 仅在 `--git-dir` 存在 `MERGE_HEAD` 或 `rebase-merge`/`rebase-apply` 时执行 `--abort`，避免误中止或覆盖原始 Git 错误；`verifyMainBaseMatch` 支持游离 HEAD 提交 SHA 校验并继续拦截偏移后的 `MAIN_BRANCH_MISMATCH`；`mergeSlot` 对磁盘残留的 `merged` 槽位支持幂等清理重试，并补充 `apps/server/test/worktree-merge-guards.test.ts` 回归测试。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
 - ACP 桥接在回合结束、取消、出错或断流时先结束未完成工具；无调用 ID 的工具也沿用输入的记忆脱敏标记。校验 JSON-RPC 版本、方法和 ID，通知成功或失败都不回包，保留显式 `null` ID 的响应。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
@@ -368,6 +374,7 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
+- `POST /v1/runs/stream` 在写入 SQLite 前按截断预览校验分支和叶子。找不到截断锚点时保留原历史；被裁掉、不存在、空白或非字符串的叶子 ID 返回 400，重启后历史不变。仍支持显式 `null` 和分支父节点优先级。
 
 ## [2.11.7] - 2026-12-26
 

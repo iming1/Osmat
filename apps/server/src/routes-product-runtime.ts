@@ -7,7 +7,7 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
+import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
 import type {
   ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy,
   TerminalEngineKind,
@@ -20,8 +20,8 @@ import { validateMagpieEndpoint } from '@osmat/plugins';
 import { getOrCreateWorkspaceOps, probeHostCapabilities } from './host-capabilities.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
 import {
-  assertValidPatchActiveLeafId, createRunCheckpointHandler, InvalidActiveLeafIdError,
-  isRunAuthoritativeForSession, materializeLegacyFlatSessionParents,
+  createRunCheckpointHandler, InvalidActiveLeafIdError, isRunAuthoritativeForSession,
+  materializeLegacyFlatSessionParents, resolveAndValidateStreamRunLeaf,
 } from './product-store-helpers.js';
 import {
   createDetachedRunEventSink, dispatchRunOutcomeFcmPush, handleDetachedRunControlRoute, sanitizeIncomingImages,
@@ -285,12 +285,15 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_branch_parent', message: '分支父节点须为有效消息 ID 或 null。' });
       return true;
     }
+    let explicitActiveLeaf: string | null | undefined;
     try {
-      const entries = session?.entries ?? [];
-      const retained = truncateBefore && branchParent
-        ? truncateSessionTreeEntries(entries, { beforeEntryId: truncateBefore })?.entries ?? []
-        : entries;
-      assertValidPatchActiveLeafId(retained, branchParent);
+      explicitActiveLeaf = resolveAndValidateStreamRunLeaf({
+        entries: session?.entries ?? [],
+        hasBranchParent,
+        branchParent,
+        truncateBefore,
+        rawActiveLeafId: body.activeLeafId,
+      });
     } catch (err) {
       if (!(err instanceof InvalidActiveLeafIdError)) throw err;
       sendJson(res, 400, { ok: false, error: err.code, message: err.message });
@@ -308,13 +311,6 @@ export async function handleProductRuntimeRoute(
       if (truncateBefore) {
         session = productStore.truncateSessionEntries(session.sessionId, { beforeEntryId: truncateBefore }) ?? session;
       }
-      const explicitActiveLeaf = !hasBranchParent && Object.prototype.hasOwnProperty.call(body, 'activeLeafId')
-        ? (body.activeLeafId === null
-          ? null
-          : typeof body.activeLeafId === 'string' && body.activeLeafId.trim()
-            ? body.activeLeafId.trim()
-            : undefined)
-        : undefined;
       const persistModel = body.persistModel !== false;
       const shouldRetitle = !session.title.trim() || session.title === 'New Session' || session.title === '新建对话' || session.title === 'Untitled';
       session = productStore.updateSession(session.sessionId, {
@@ -607,9 +603,9 @@ export async function handleProductRuntimeRoute(
       });
       sink.flushPendingDelta();
       // Epoch-fenced final persist: upsert full deltaEntries so post-stream fields (receiptCheck, dagSnapshot) persist!
-      const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : loopRes.entries;
+      const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : [];
       if (isRunStillAuthoritative()) {
-        productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
+        if (deltaEntries.length > 0) productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
         if (body.suggestNextPrompt === true && requestedAgentId === 'osmat' && loopRes.ok && loopRes.turnsExecuted > 0 && !runSignal.aborted) {
           const entries = loopRes.entries.slice(priorCount);
           const answer = entries.findLast(entry => entry.kind === 'assistant' && typeof entry.content === 'string' && entry.content.trim());
@@ -624,14 +620,16 @@ export async function handleProductRuntimeRoute(
           productStore.dreams.schedule(effectiveWsRoot, dreamSummarizer(store, options, model.id));
         }
       }
-      dispatchRunOutcomeFcmPush(options, {
-        kind: 'reply',
-        aborted: runCtrl.abortController.signal.aborted,
-        sessionId: session.sessionId,
-        sessionTitle: session.title,
-        runId: runCtrl.runId,
-        deltaEntries,
-      });
+      if (deltaEntries.length > 0) {
+        dispatchRunOutcomeFcmPush(options, {
+          kind: 'reply',
+          aborted: runCtrl.abortController.signal.aborted,
+          sessionId: session.sessionId,
+          sessionTitle: session.title,
+          runId: runCtrl.runId,
+          deltaEntries,
+        });
+      }
     } catch (err) {
       activeSink?.flushPendingDelta();
       const runCtrl = activeRunCtrl;

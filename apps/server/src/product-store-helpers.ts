@@ -12,6 +12,7 @@ import {
   projectActiveBranchEntries,
   resolveBranchTodos,
   resolveEffectiveSessionLeafId,
+  truncateSessionTreeEntries,
 } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
@@ -475,7 +476,7 @@ export class InvalidActiveLeafIdError extends Error {
   readonly activeLeafId: string;
 
   constructor(activeLeafId: string) {
-    super(`Active leaf entry "${activeLeafId}" does not exist in session.`);
+    super(activeLeafId ? `Active leaf entry "${activeLeafId}" does not exist in session.` : 'Active leaf must be a non-empty entry ID or null.');
     this.name = 'InvalidActiveLeafIdError';
     this.activeLeafId = activeLeafId;
   }
@@ -491,6 +492,28 @@ export function assertValidPatchActiveLeafId(
   if (!entries.some((e) => e.id === trimmed)) {
     throw new InvalidActiveLeafIdError(trimmed);
   }
+}
+
+export function resolveAndValidateStreamRunLeaf(input: {
+  entries: readonly SessionTreeEntry[];
+  hasBranchParent: boolean;
+  branchParent: string | null;
+  truncateBefore: string;
+  rawActiveLeafId: unknown;
+}): string | null | undefined {
+  const retained = input.truncateBefore
+    ? (truncateSessionTreeEntries(input.entries, { beforeEntryId: input.truncateBefore })?.entries ?? input.entries)
+    : input.entries;
+  if (input.hasBranchParent) {
+    assertValidPatchActiveLeafId(retained, input.branchParent);
+    return undefined;
+  }
+  const raw = input.rawActiveLeafId;
+  if (raw === undefined || raw === null) return raw;
+  if (typeof raw !== 'string' || !raw.trim()) throw new InvalidActiveLeafIdError('');
+  const leaf = raw.trim();
+  assertValidPatchActiveLeafId(retained, leaf);
+  return leaf;
 }
 
 export function syncBranchTodosToSessionAndMeta(
