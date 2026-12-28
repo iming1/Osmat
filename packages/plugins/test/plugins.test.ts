@@ -1,32 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_DIY_PROFILE,
-  classifyMagpieModel,
+  classifyModel,
   cloneDiyProfile,
-  getBuiltinModelCatalog,
+  createMagpieGatewayAdapter,
+  getDefaultModelCatalog,
   getDefaultPluginManifests,
   getUnconnectedAgentHubFleet,
   parseAndPruneDiyJsonc,
   stripJsoncToCleanJson,
   validateAndPruneDiyProfile,
+  type RawMagpieModel,
 } from '../src/index.js';
 
 describe('@osmat/plugins', () => {
+  const magpieAdapter = createMagpieGatewayAdapter();
+  const classifyWithMagpie = (raw: RawMagpieModel, overrideTier?: Parameters<typeof classifyModel>[1]) =>
+    magpieAdapter.enrichModelDescriptor!(classifyModel(raw, overrideTier), raw as unknown as Record<string, unknown>);
+
   it('only offers declared, locally supported effort levels even for reasoning models', () => {
     const model = { id: 'example', reasoning: true };
-    expect(classifyMagpieModel(model).supportedEfforts).toEqual([]);
-    expect(classifyMagpieModel({ id: 'example' }).supportedEfforts).toEqual([]);
-    expect(classifyMagpieModel({ ...model, supported_reasoning_levels: [], supportedEfforts: ['high'] }).supportedEfforts).toEqual([]);
-    expect(classifyMagpieModel({ ...model, supported_reasoning_levels: [
+    expect(classifyModel(model).supportedEfforts).toEqual([]);
+    expect(classifyModel({ id: 'example' }).supportedEfforts).toEqual([]);
+    expect(classifyModel({ ...model, supported_reasoning_levels: [], supportedEfforts: ['high'] }).supportedEfforts).toEqual([]);
+    expect(classifyModel({ ...model, supported_reasoning_levels: [
       { effort: 'xhigh' }, 'none', 'low', 'low', 'custom',
     ] }).supportedEfforts).toEqual(['none', 'low', 'xhigh']);
-    expect(classifyMagpieModel({ ...model, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] }).supportedEfforts).toEqual(['medium']);
-    expect(classifyMagpieModel({ ...model, supportedEfforts: ['high'] }).supportedEfforts).toEqual(['high']);
+    expect(classifyModel({ ...model, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] }).supportedEfforts).toEqual(['medium']);
+    expect(classifyModel({ ...model, supportedEfforts: ['high'] }).supportedEfforts).toEqual(['high']);
   });
 
-  it('classifies all 6 builtin models into their target capability tiers & wire APIs', () => {
-    const catalog = getBuiltinModelCatalog();
-    expect(catalog).toHaveLength(6);
+  it('classifies default catalog models and Magpie virtual groups into their target capability tiers & wire APIs', () => {
+    const catalog = getDefaultModelCatalog();
+    expect(catalog).toHaveLength(5);
 
     const byId = new Map(catalog.map((m) => [m.id, m]));
 
@@ -53,18 +59,30 @@ describe('@osmat/plugins', () => {
     expect(deepseek.contextWindow).toBe(128_000);
     expect(deepseek.modalities.input).toEqual(['text']);
 
-    const fastGroup = byId.get('group/fast-flash')!;
+    const fastGroup = classifyWithMagpie({
+      id: 'group/fast-flash',
+      display_name: 'Magpie Virtual Group · Fast Flash',
+      owned_by: 'magpie-group',
+      reasoning: false,
+      supported_reasoning_levels: [{ effort: 'none' }, { effort: 'low' }],
+      context_window: 64_000,
+      max_output_tokens: 8_192,
+      native_endpoints: ['/v1/chat/completions'],
+      modalities: { input: ['text'], output: ['text'] },
+      magpie_price: { input: 0.08, output: 0.3, cache_read: 0.02 },
+    });
     expect(fastGroup.tier).toBe('fast_weak');
     expect(fastGroup.isVirtualGroup).toBe(true);
     expect(fastGroup.contextWindow).toBe(64_000);
+    expect(fastGroup.price).toEqual({ input: 0.08, output: 0.3, cacheRead: 0.02 });
 
     const termuxEdge = byId.get('local/qwen3-8b-termux')!;
     expect(termuxEdge.tier).toBe('fast_weak');
     expect(termuxEdge.contextWindow).toBe(32_000);
   });
 
-  it('supports manual tierOverrides in classifyMagpieModel and getBuiltinModelCatalog', () => {
-    const overridden = classifyMagpieModel(
+  it('supports manual tierOverrides in classifyModel and getDefaultModelCatalog', () => {
+    const overridden = classifyWithMagpie(
       {
         id: 'openai/gpt-5-mini',
         context_window: 128_000,
@@ -78,7 +96,7 @@ describe('@osmat/plugins', () => {
     expect(overridden.tier).toBe('workhorse');
     expect(overridden.tierReasons.some((r) => r.startsWith('override:'))).toBe(true);
 
-    const catalog = getBuiltinModelCatalog({ 'local/qwen3-8b-termux': 'workhorse' });
+    const catalog = getDefaultModelCatalog({ 'local/qwen3-8b-termux': 'workhorse' });
     const termux = catalog.find((m) => m.id === 'local/qwen3-8b-termux')!;
     expect(termux.tier).toBe('workhorse');
   });
@@ -352,7 +370,7 @@ describe('@osmat/plugins', () => {
     expect(controlPortPruned.profile.liveApiEndpoint).toBe('');
     expect(controlPortPruned.diagnostics.some((d) => d.path === 'liveApiEndpoint')).toBe(true);
 
-    const emptyPrice = classifyMagpieModel({
+    const emptyPrice = classifyWithMagpie({
       id: 'openai/unknown-meta',
       magpie_price: {},
       context_window: 0,
@@ -362,7 +380,7 @@ describe('@osmat/plugins', () => {
     expect(emptyPrice.contextWindow).toBe(128_000);
     expect(emptyPrice.maxOutputTokens).toBe(8_192);
 
-    const freeModel = classifyMagpieModel({
+    const freeModel = classifyWithMagpie({
       id: 'local/free-model',
       magpie_price: { input: 0, output: 0 },
     });
@@ -373,7 +391,7 @@ describe('@osmat/plugins', () => {
   });
 
   it('normalizes capitalized owned_by with native_endpoints and never demotes frontier models via display_name speed labels', () => {
-    const anthropicCap = classifyMagpieModel({
+    const anthropicCap = classifyWithMagpie({
       id: 'anthropic/claude-opus-4-6',
       display_name: 'Claude Opus 4.6 Fast',
       owned_by: 'Anthropic',
@@ -388,7 +406,7 @@ describe('@osmat/plugins', () => {
     expect(anthropicCap.tier).toBe('frontier');
     expect(anthropicCap.tierScore).toBeGreaterThanOrEqual(75);
 
-    const edgeDisplay = classifyMagpieModel({
+    const edgeDisplay = classifyWithMagpie({
       id: 'openai/gpt-5.4-pro',
       display_name: 'GPT-5.4 Pro Edge',
       owned_by: 'OpenAI',
@@ -401,7 +419,7 @@ describe('@osmat/plugins', () => {
     });
     expect(edgeDisplay.tier).toBe('frontier');
 
-    const googleCap = classifyMagpieModel({
+    const googleCap = classifyModel({
       id: 'google/gemini-2.5-pro',
       display_name: 'Gemini 2.5 Pro',
       owned_by: 'Google',
@@ -410,7 +428,7 @@ describe('@osmat/plugins', () => {
     });
     expect(googleCap.preferredWireApi).toBe('gemini-generate-content');
 
-    const slugDemoted = classifyMagpieModel({
+    const slugDemoted = classifyWithMagpie({
       id: 'openai/gpt-5-mini',
       display_name: 'GPT-5 Mini',
       owned_by: 'OpenAI',
@@ -425,7 +443,7 @@ describe('@osmat/plugins', () => {
   });
 
   it('defaults bare OpenAI-compatible models to openai-completions and parses standard gateway metadata', () => {
-    const bareClaude = classifyMagpieModel({ id: 'anthropic/claude-sonnet-4-6', owned_by: 'anthropic' });
+    const bareClaude = classifyModel({ id: 'anthropic/claude-sonnet-4-6', owned_by: 'anthropic' });
     expect(bareClaude.preferredWireApi).toBe('openai-completions');
     expect(bareClaude.modalitiesUnknown).toBe(true);
     expect(bareClaude.contextWindowUnknown).toBe(true);
@@ -434,7 +452,7 @@ describe('@osmat/plugins', () => {
     expect(bareClaude.supportedEffortsUnknown).toBe(true);
     expect(bareClaude.supportedEfforts).toEqual([]);
 
-    const explicitNoReasoning = classifyMagpieModel({
+    const explicitNoReasoning = classifyModel({
       id: 'anthropic/claude-sonnet-4-6',
       owned_by: 'anthropic',
       reasoning: false,
@@ -445,7 +463,7 @@ describe('@osmat/plugins', () => {
     expect(explicitNoReasoning.reasoningUnknown).toBeUndefined();
     expect(explicitNoReasoning.supportedEffortsUnknown).toBeUndefined();
 
-    const explicitReasoningFalseOnly = classifyMagpieModel({
+    const explicitReasoningFalseOnly = classifyModel({
       id: 'anthropic/claude-sonnet-4-6',
       owned_by: 'anthropic',
       reasoning: false,
@@ -455,7 +473,7 @@ describe('@osmat/plugins', () => {
     expect(explicitReasoningFalseOnly.reasoningUnknown).toBeUndefined();
     expect(explicitReasoningFalseOnly.supportedEffortsUnknown).toBeUndefined();
 
-    const explicitEmptyEffortsOnly = classifyMagpieModel({
+    const explicitEmptyEffortsOnly = classifyModel({
       id: 'anthropic/claude-sonnet-4-6',
       owned_by: 'anthropic',
       supported_reasoning_levels: [],
@@ -463,7 +481,7 @@ describe('@osmat/plugins', () => {
     expect(explicitEmptyEffortsOnly.supportedEfforts).toEqual([]);
     expect(explicitEmptyEffortsOnly.supportedEffortsUnknown).toBeUndefined();
 
-    const explicitParamsNoReasoning = classifyMagpieModel({
+    const explicitParamsNoReasoning = classifyModel({
       id: 'anthropic/claude-sonnet-4-6',
       owned_by: 'anthropic',
       supported_parameters: ['tools', 'max_tokens'],
@@ -473,11 +491,11 @@ describe('@osmat/plugins', () => {
     expect(explicitParamsNoReasoning.reasoningUnknown).toBeUndefined();
     expect(explicitParamsNoReasoning.supportedEffortsUnknown).toBeUndefined();
 
-    const bareGemini = classifyMagpieModel({ id: 'google/gemini-2.5-pro', owned_by: 'google' });
+    const bareGemini = classifyModel({ id: 'google/gemini-2.5-pro', owned_by: 'google' });
     expect(bareGemini.preferredWireApi).toBe('openai-completions');
     expect(bareGemini.modalitiesUnknown).toBe(true);
 
-    const explicitDefaultLimits = classifyMagpieModel({
+    const explicitDefaultLimits = classifyModel({
       id: 'anthropic/claude-sonnet-4-6',
       owned_by: 'anthropic',
       context_length: 128_000,
@@ -488,7 +506,7 @@ describe('@osmat/plugins', () => {
     expect(explicitDefaultLimits.contextWindowUnknown).toBeUndefined();
     expect(explicitDefaultLimits.maxOutputTokensUnknown).toBeUndefined();
 
-    const openRouterModel = classifyMagpieModel({
+    const openRouterModel = classifyModel({
       id: 'anthropic/claude-sonnet-4-6',
       owned_by: 'anthropic',
       context_length: 200_000,
@@ -509,7 +527,7 @@ describe('@osmat/plugins', () => {
     expect(openRouterModel.reasoning).toBe(true);
     expect(openRouterModel.supportedEfforts).toEqual(['low', 'medium', 'high']);
 
-    const vllmTextOnly = classifyMagpieModel({
+    const vllmTextOnly = classifyModel({
       id: 'Qwen/Qwen3-32B',
       max_model_len: 131_072,
       max_completion_tokens: 16_384,

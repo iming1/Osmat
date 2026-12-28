@@ -25,7 +25,7 @@ import {
 import { ProductStore } from '../src/product-store.js';
 import { NodeWorkspaceOperations } from '../src/workspace-ops.js';
 import { runAdaptiveAgentLoop, analyzeTaskPrompt, routeTaskAndModel } from '@osmat/harness';
-import { DEFAULT_DIY_PROFILE, getBuiltinModelCatalog } from '@osmat/plugins';
+import { DEFAULT_DIY_PROFILE, getDefaultModelCatalog } from '@osmat/plugins';
 import type { FileCheckpointRecord, PersistentChatSession, SessionTreeEntry, WireTurnRequest, WireTurnResult } from '@osmat/protocol';
 
 const cleanupDirs: string[] = [];
@@ -503,7 +503,7 @@ describe('Osmat v2.5.0 100x Performance Engine (SQLite WAL + FTS5 + HTTP + Paral
     expect(Buffer.byteLength(originalLarge, 'utf8')).toBeGreaterThan(100 * 1024);
     writeFileSync(join(wsRoot, 'large.ts'), originalLarge, 'utf8');
 
-    const model = getBuiltinModelCatalog()[0]!;
+    const model = getDefaultModelCatalog()[0]!;
     const decision = routeTaskAndModel(model, analyzeTaskPrompt('Update large.ts'), DEFAULT_DIY_PROFILE, 'omo-guarded');
     let turn = 0;
     const loopRes = await runAdaptiveAgentLoop({

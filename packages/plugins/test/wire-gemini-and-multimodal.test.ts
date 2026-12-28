@@ -5,7 +5,7 @@ import {
   buildGeminiGenerateContentBody,
   buildOpenAiCompletionsBody,
   buildOpenAiResponsesBody,
-  classifyMagpieModel,
+  classifyModel,
   parseGeminiGenerateContentSse,
   parseOpenAiResponsesSse,
   resolveGeminiStreamUrl,
@@ -140,7 +140,7 @@ describe('@osmat/plugins Gemini thoughtSignature, multimodal batching & Anthropi
   });
 
   it('omits empty Anthropic multimodal tool_result text, replays ordered thinkingBlocks, clamps max_tokens, and prefers Gemini wire in Magpie', async () => {
-    const gemModel = classifyMagpieModel({ id: 'google/gemini-2.5-pro', endpoints: ['/v1beta/models/gemini-2.5-pro:generateContent'] });
+    const gemModel = classifyModel({ id: 'google/gemini-2.5-pro', endpoints: ['/v1beta/models/gemini-2.5-pro:generateContent'] });
     expect(gemModel.preferredWireApi).toBe('gemini-generate-content');
 
     let capturedAnthropicBody: Record<string, unknown> | null = null;

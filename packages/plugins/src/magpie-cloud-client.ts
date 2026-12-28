@@ -22,7 +22,8 @@ import type {
   MagpieUsageLedgerPage,
   MagpieUsageSummaryResponse,
 } from '@osmat/protocol';
-import { classifyMagpieModel, type RawMagpieModel } from './magpie-plugin.js';
+import { createMagpieGatewayAdapter, type RawMagpieModel } from './magpie-plugin.js';
+import { classifyModel } from './model-catalog.js';
 import {
   OSMAT_FRESH_SOCKET_SYMBOL,
   computeRetryDelayMs,
@@ -46,6 +47,8 @@ import {
   normalizeUsageSummary,
   parseMcpRpcResponse,
 } from './magpie-cloud-normalizers.js';
+
+const MAGPIE_GATEWAY_ADAPTER = createMagpieGatewayAdapter();
 
 export interface MagpieCloudClientOptions {
   baseUrl: string;
@@ -332,7 +335,15 @@ export class MagpieCloudClient {
     const list = Array.isArray(o.data) ? (o.data as RawMagpieModel[]) : [];
     return list
       .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
-      .map((raw) => classifyMagpieModel(raw));
+      .map((raw) => {
+        const base = classifyModel(raw);
+        return (
+          MAGPIE_GATEWAY_ADAPTER.enrichModelDescriptor?.(
+            base,
+            raw as unknown as Record<string, unknown>,
+          ) ?? base
+        );
+      });
   }
 
   public async getStatusline(signal?: AbortSignal): Promise<MagpieStatuslinePayload> {

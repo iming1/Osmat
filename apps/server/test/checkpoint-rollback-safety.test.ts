@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { analyzeTaskPrompt, dispatchWorkspaceOrCodemodeTool, routeTaskAndModel } from '@osmat/harness';
-import { DEFAULT_DIY_PROFILE, getBuiltinModelCatalog } from '@osmat/plugins';
+import { DEFAULT_DIY_PROFILE, getDefaultModelCatalog } from '@osmat/plugins';
 import type { FileCheckpointRecord } from '@osmat/protocol';
 import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { tryLoadNodeSqlite } from '../src/product-sqlite.js';
@@ -102,7 +102,7 @@ describe('Checkpoint rollback metadata lookup & missing/corrupt blob safety', ()
     const dataDir = makeTempDir('osmat-rb-empty-data-');
     const workspaceRoot = makeTempDir('osmat-rb-empty-ws-');
     const workspace = new NodeWorkspaceOperations(workspaceRoot);
-    const decision = routeTaskAndModel(getBuiltinModelCatalog()[0]!, analyzeTaskPrompt('Update files'), DEFAULT_DIY_PROFILE, 'pi-sovereign');
+    const decision = routeTaskAndModel(getDefaultModelCatalog()[0]!, analyzeTaskPrompt('Update files'), DEFAULT_DIY_PROFILE, 'pi-sovereign');
     const store = new ProductStore({ dataDir, workspaceRoot });
     try {
       for (const name of ['write_file', 'delete_file']) {

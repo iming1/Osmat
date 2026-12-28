@@ -5,16 +5,11 @@ import type {
   GatewayResponseRouteMeta,
   MagpieRouteHop,
   MagpieRouteTelemetry,
-  ModelCapabilityTier,
   ModelDescriptor,
   ModelPricePerMillion,
   OsmatPluginManifest,
 } from '@osmat/protocol';
 import {
-  DEFAULT_RAW_MODELS,
-  classifyModel,
-  cloneModelDescriptor,
-  normalizeRawModel,
   resolveTierFromScore,
   type RawModelMetadata,
 } from './model-catalog.js';
@@ -60,7 +55,6 @@ function normalizeMagpiePrice(rawPrice: RawMagpieModel['magpie_price']): ModelPr
 function enrichMagpieModelDescriptor(
   base: ModelDescriptor,
   raw?: Partial<RawMagpieModel>,
-  overrideTier?: ModelCapabilityTier,
 ): ModelDescriptor {
   const isMagpieVirtualGroup =
     Boolean(base.isVirtualGroup) ||
@@ -86,7 +80,7 @@ function enrichMagpieModelDescriptor(
     }
   }
   const clampedScore = Math.max(0, Math.min(100, score));
-  const hasPinnedOverride = overrideTier ?? (reasons.some((r) => r.startsWith('override:pinned-')) ? base.tier : undefined);
+  const hasPinnedOverride = reasons.some((r) => r.startsWith('override:pinned-')) ? base.tier : undefined;
   const tier = resolveTierFromScore(clampedScore, hasPinnedOverride);
 
   return {
@@ -141,77 +135,6 @@ export function createMagpieGatewayAdapter(
       return enrichMagpieModelDescriptor(model, raw as Partial<RawMagpieModel> | undefined);
     },
   };
-}
-
-/** @deprecated Use `normalizeRawModel` from `@osmat/plugins` instead. */
-export function normalizeRawMagpieModel(item: unknown): RawMagpieModel | null {
-  return normalizeRawModel(item) as RawMagpieModel | null;
-}
-
-/** @deprecated Use `classifyModel` (with optional `GatewayModelAdapter.enrichModelDescriptor`) instead. */
-export function classifyMagpieModel(
-  raw: RawMagpieModel,
-  overrideTier?: ModelCapabilityTier,
-): ModelDescriptor {
-  const base = classifyModel(raw, overrideTier);
-  return enrichMagpieModelDescriptor(base, raw, overrideTier);
-}
-
-const MAGPIE_BUILTIN_PRICE_MAP: Readonly<Record<string, NonNullable<RawMagpieModel['magpie_price']>>> = {
-  'anthropic/claude-opus-4-6': { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
-  'openai/gpt-5.4-pro': { input: 10, output: 40, cache_read: 2.5 },
-  'anthropic/claude-sonnet-4-6': { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
-  'workbuddy/deepseek-v4.1-flash': { input: 0.35, output: 1.4, cache_read: 0.07 },
-  'local/qwen3-8b-termux': { input: 0, output: 0 },
-};
-
-const MAGPIE_VIRTUAL_GROUP_RAW_MODEL: RawMagpieModel = {
-  id: 'group/fast-flash',
-  display_name: 'Magpie Virtual Group · Fast Flash',
-  owned_by: 'magpie-group',
-  reasoning: false,
-  supported_reasoning_levels: [{ effort: 'none' }, { effort: 'low' }],
-  context_window: 64_000,
-  max_output_tokens: 8_192,
-  native_endpoints: ['/v1/chat/completions'],
-  modalities: { input: ['text'], output: ['text'] },
-  magpie_price: { input: 0.08, output: 0.3, cache_read: 0.02 },
-};
-
-const BUILTIN_MAGPIE_RAW_MODELS: readonly RawMagpieModel[] = [
-  ...DEFAULT_RAW_MODELS.slice(0, 4).map((raw) => ({
-    ...raw,
-    ...(MAGPIE_BUILTIN_PRICE_MAP[raw.id] ? { magpie_price: MAGPIE_BUILTIN_PRICE_MAP[raw.id] } : {}),
-  })),
-  MAGPIE_VIRTUAL_GROUP_RAW_MODEL,
-  ...DEFAULT_RAW_MODELS.slice(4).map((raw) => ({
-    ...raw,
-    ...(MAGPIE_BUILTIN_PRICE_MAP[raw.id] ? { magpie_price: MAGPIE_BUILTIN_PRICE_MAP[raw.id] } : {}),
-  })),
-];
-
-let CACHED_BASE_MODEL_CATALOG: readonly ModelDescriptor[] | null = null;
-
-function getBaseModelCatalogReadOnly(): readonly ModelDescriptor[] {
-  if (!CACHED_BASE_MODEL_CATALOG) {
-    CACHED_BASE_MODEL_CATALOG = BUILTIN_MAGPIE_RAW_MODELS.map((raw) => classifyMagpieModel(raw));
-  }
-  return CACHED_BASE_MODEL_CATALOG;
-}
-
-/** @deprecated Use `getDefaultModelCatalog` from `@osmat/plugins` instead. */
-export function getBuiltinModelCatalog(
-  tierOverrides?: Record<string, ModelCapabilityTier>,
-): ModelDescriptor[] {
-  const base = getBaseModelCatalogReadOnly();
-  const hasOverrides = tierOverrides !== undefined && Object.keys(tierOverrides).length > 0;
-  if (!hasOverrides) {
-    return base.map(cloneModelDescriptor);
-  }
-  return BUILTIN_MAGPIE_RAW_MODELS.map((raw, i) => {
-    const override = tierOverrides[raw.id];
-    return override === undefined ? cloneModelDescriptor(base[i]!) : classifyMagpieModel(raw, override);
-  });
 }
 
 export function simulateMagpieRoute(
