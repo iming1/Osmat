@@ -11,6 +11,7 @@ import { usePromptSnippets } from '../state/promptSnippetsStore';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
 import { remotePermissionToComposer } from '../lib/composerPermissions';
 import {
+  canSteerQueuedEntry,
   canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
   formatQuotedPrompt,
@@ -594,9 +595,20 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       queue.setAttachments(files => [...files, ...attachments], targetSession);
     }
   }, [appendLocalDraft, draftScope, queue, session.hubSessionId, session.runnerId, sessionScopeKey, syncDrafts]);
+  const canFlushQueuedNow = canSteerQueuedEntry({
+    canSteer,
+    prompt: bufferedText,
+    queueIndex: selectedIndex,
+    queueHeadPaused,
+    entryState: bufferedPayload?.state,
+    queueBusy: queue.busy,
+    currentTurnId: session.currentTurnId,
+  });
   const handleFlushQueuedNow = useCallback(() => {
-    if (bufferedPayload && canSteer && session.currentTurnId) void queue.steer(bufferedPayload.id, session.currentTurnId);
-  }, [bufferedPayload, canSteer, queue, session.currentTurnId]);
+    if (canFlushQueuedNow && bufferedPayload && session.currentTurnId) {
+      void queue.steer(bufferedPayload.id, session.currentTurnId);
+    }
+  }, [bufferedPayload, canFlushQueuedNow, queue, session.currentTurnId]);
   const handleEditQueued = useCallback(async () => {
     if (!bufferedPayload || editingQueuedRef.current) return;
     const target = bufferedPayload;
@@ -738,6 +750,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
         canEnqueuePrompt={canEnqueuePrompt}
         writeBlockedReason={writeBlockedReason}
         canSteer={canSteer}
+        canFlushQueuedNow={canFlushQueuedNow}
         runningSend={runningSend}
         queueLength={queued.length}
         sendingQueued={queue.busy || bufferedPayload?.state === 'sending'}

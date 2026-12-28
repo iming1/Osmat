@@ -119,6 +119,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   canSendGoalNow = false,
   contextUsage,
   canSteer = false,
+  canFlushQueuedNow,
   runningSend,
   queueLength = 1,
   sendingQueued = false,
@@ -571,6 +572,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
         sendingQueued={sendingQueued}
         canSend={canSend}
         canSteer={canSteer}
+        canFlushQueuedNow={canFlushQueuedNow}
         retryDisabled={writeBlocked || Boolean(retryDisabledReason)}
         retryDisabledReason={retryDisabledReason}
         onQueueIndexChange={onQueueIndexChange}

@@ -5,6 +5,7 @@
  * Author: Tanner
  */
 import { memo } from 'react';
+import { canSteerQueuedEntry } from '../lib/composerSubmitPreflight';
 import { formatRemoteQueueError, isIndeterminateRemoteQueueError } from '../state/useRemotePromptQueue';
 import { IconChevronDown } from './Icons';
 
@@ -20,6 +21,7 @@ export interface AgentHubQueuedBannerProps {
   sendingQueued: boolean;
   canSend: boolean;
   canSteer: boolean;
+  canFlushQueuedNow?: boolean;
   retryDisabled?: boolean;
   retryDisabledReason?: string;
   onQueueIndexChange?: (index: number) => void;
@@ -41,6 +43,7 @@ export const AgentHubQueuedBanner = memo(function AgentHubQueuedBanner({
   sendingQueued,
   canSend,
   canSteer,
+  canFlushQueuedNow,
   retryDisabled = false,
   retryDisabledReason,
   onQueueIndexChange,
@@ -69,6 +72,15 @@ export const AgentHubQueuedBanner = memo(function AgentHubQueuedBanner({
       : showHeadPaused
         ? (isEn ? `Queued (${queueLength}) · Head paused ` : `队列（${queueLength}）· 队首暂停 `)
         : (isEn ? `Queued (${queueLength}) ` : `队列（${queueLength}）`);
+  const showSendNow = canFlushQueuedNow ?? canSteerQueuedEntry({
+    canSteer,
+    prompt: queuedPrompt,
+    queueIndex,
+    queueHeadPaused,
+    entryState: queuedState ?? 'waiting',
+    queueBusy: sendingQueued,
+    currentTurnId: 'standalone',
+  });
   const editTooltip = canSend
     ? (isEn ? 'Append to current draft' : '追加到当前草稿')
     : undefined;
@@ -111,7 +123,7 @@ export const AgentHubQueuedBanner = memo(function AgentHubQueuedBanner({
             <span>{isEn ? 'Retry' : '重试'}</span>
           </button>
         ) : null}
-        {canSteer && !isFailed && !queuedPrompt.startsWith('/') && !sendingQueued ? (
+        {showSendNow ? (
           <button type="button" className="remote-card-mini-copy" onClick={onFlushQueuedNow}>
             <span>{isEn ? 'Send Now' : '立即发送'}</span>
           </button>
