@@ -82,4 +82,91 @@ describe('collab shell guard attached inline script flags', () => {
       expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `scoped_shared: ${cmd}`).toBe(false);
     }
   });
+
+  it('parses attached and clustered sed flags, inspects w/W/s///w writes, and fails closed on -f or dynamic scripts', () => {
+    // Out-of-scope or uninspectable sed mutations must be blocked in both readonly and scoped_shared
+    for (const cmd of [
+      'sed -i -es/a/b/ package.json',
+      'sed -i -nes/a/b/ package.json',
+      'sed -i -ne "s/a/b/" package.json',
+      'sed -i --expression=s/a/b/ package.json',
+      'sed -i -fscript.sed package.json',
+      'sed -i -nfscript.sed package.json',
+      'sed -i -f script.sed src/ok.ts',
+      'sed -i --file=script.sed src/ok.ts',
+      'sed -i.bak "s/a/b/" package.json',
+      'sed -ie "s/a/b/" package.json',
+      "sed -i '' 's/a/b/' package.json",
+      'sed -f script.sed src/ok.ts',
+      'sed -fscript.sed src/ok.ts',
+      'sed -nfscript.sed src/ok.ts',
+      'sed --file=script.sed src/ok.ts',
+      'sed -n "w package.json" src/ok.ts',
+      'sed -n "1,5W package.json" src/ok.ts',
+      'sed -n -ewpackage.json src/ok.ts',
+      'sed -n -newpackage.json src/ok.ts',
+      'sed "s/foo/bar/w package.json" src/ok.ts',
+      'sed "s|foo|bar|gw package.json" src/ok.ts',
+      'sed -i "s/foo/bar/w package.json" src/ok.ts',
+      'sed -n "w" src/ok.ts',
+      'sed "s/foo/bar/w" src/ok.ts',
+      'sed -e "$SCRIPT" src/ok.ts',
+      'sed -e"$SCRIPT" src/ok.ts',
+      'sed --expression="$SCRIPT" src/ok.ts',
+      'sed "$SCRIPT" src/ok.ts',
+      'sed -i -es/a/b/',
+      'sed -i -e',
+    ]) {
+      const ro = detectDestructiveGitCommand(cmd, 'readonly');
+      expect(ro.blocked, `readonly: ${cmd}`).toBe(true);
+      expect(ro.code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+
+      const scoped = detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope);
+      expect(scoped.blocked, `scoped_shared: ${cmd}`).toBe(true);
+      expect(scoped.code, `scoped_shared: ${cmd}`).toBe('OUT_OF_SCOPE');
+    }
+
+    // In-scope sed mutations (in-place and script writes) are blocked in readonly and allowed in scoped_shared
+    for (const cmd of [
+      'sed -i -es/a/b/ src/ok.ts',
+      'sed -i -nes/a/b/ src/ok.ts',
+      'sed -i -ne "s/a/b/" src/ok.ts',
+      'sed -i.bak "s/a/b/" src/ok.ts',
+      'sed -ie "s/a/b/" src/ok.ts',
+      "sed -i '' 's/a/b/' src/ok.ts",
+      'sed -n "w src/out.ts" src/ok.ts',
+      'sed -n "1,5W src/out.ts" src/ok.ts',
+      'sed "s/a/b/gw src/out.ts" src/ok.ts',
+      'sed -i "s/a/b/w src/out.ts" src/ok.ts',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'readonly').code, `readonly: ${cmd}`).toBe('READONLY_MODE');
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `in-scope: ${cmd}`).toBe(false);
+    }
+
+    // Protected hotspots are enforced for sed script writes and attached -e flags
+    const hotspotScope = { allowGlobs: ['**'], allowHotspots: false };
+    for (const cmd of ['sed -i -es/a/b/ package.json', 'sed -n "w package.json" src/ok.ts', 'sed "s/a/b/w package.json" src/ok.ts']) {
+      const res = detectDestructiveGitCommand(cmd, 'scoped_shared', hotspotScope);
+      expect(res.blocked, `hotspot: ${cmd}`).toBe(true);
+      expect(res.code, `hotspot: ${cmd}`).toBe('HOTSPOT_PROTECTED');
+    }
+
+    // Safe read-only sed commands and /dev/null writes remain allowed in both modes
+    for (const cmd of [
+      "sed -n '1,20p' src/auth.ts",
+      "sed -e 's/word/work/g' src/auth.ts",
+      "sed -e 's/a/w package.json/g' src/auth.ts",
+      "sed -e 'y/abc/wxy/' src/auth.ts",
+      "sed -e '/w package.json/d' src/auth.ts",
+      "sed -e '\\#w package.json#d' src/auth.ts",
+      "sed -e 's/[w/]/x/g' src/auth.ts",
+      "sed '1i world' src/auth.ts",
+      "sed -n 'w /dev/null' src/auth.ts",
+      "sed 's/a/b/w /dev/null' src/auth.ts",
+      'sed -n "1,20p" "$INPUT_FILE"',
+    ]) {
+      expect(detectDestructiveGitCommand(cmd, 'readonly').blocked, `readonly: ${cmd}`).toBe(false);
+      expect(detectDestructiveGitCommand(cmd, 'scoped_shared', srcScope).blocked, `scoped_shared: ${cmd}`).toBe(false);
+    }
+  });
 });
