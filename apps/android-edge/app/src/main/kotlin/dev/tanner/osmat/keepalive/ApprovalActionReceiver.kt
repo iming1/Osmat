@@ -186,6 +186,68 @@ class ApprovalActionReceiver : BroadcastReceiver() {
         val runId: String?,
     )
 
+    internal class RecentInlineResolutionTracker(
+        private val ttlMs: Long = RECENT_RESOLUTION_TTL_MS,
+        private val maxEntries: Int = MAX_RECENT_RESOLUTIONS,
+    ) {
+        private data class Entry(
+            val resolvedApprovalId: String,
+            val requestedApprovalId: String,
+            val sessionId: String?,
+            val runId: String?,
+            val resolvedAtMs: Long,
+        )
+
+        private val lock = Any()
+        private val entries = ArrayDeque<Entry>()
+
+        fun record(
+            resolvedApprovalId: String,
+            requestedApprovalId: String,
+            sessionId: String?,
+            runId: String?,
+            nowMs: Long,
+        ) = synchronized(lock) {
+            pruneLocked(nowMs)
+            entries.addLast(
+                Entry(
+                    resolvedApprovalId = resolvedApprovalId,
+                    requestedApprovalId = requestedApprovalId,
+                    sessionId = sessionId,
+                    runId = runId,
+                    resolvedAtMs = nowMs,
+                ),
+            )
+            while (entries.size > maxEntries) {
+                entries.removeFirst()
+            }
+        }
+
+        fun wasRecentlyResolved(
+            approvalId: String,
+            sessionId: String?,
+            runId: String?,
+            nowMs: Long,
+        ): Boolean = synchronized(lock) {
+            pruneLocked(nowMs)
+            entries.any { entry ->
+                (entry.resolvedApprovalId == approvalId || entry.requestedApprovalId == approvalId) &&
+                    (sessionId == null || entry.sessionId == sessionId) &&
+                    (runId == null || entry.runId == runId)
+            }
+        }
+
+        private fun pruneLocked(nowMs: Long) {
+            val iterator = entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (nowMs < entry.resolvedAtMs || nowMs - entry.resolvedAtMs > ttlMs) {
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
     companion object {
         const val ACTION_EMERGENCY_STOP = "dev.tanner.osmat.ACTION_EMERGENCY_STOP"
         const val ACTION_APPROVE = "dev.tanner.osmat.action.APPROVAL_APPROVE"
@@ -195,6 +257,10 @@ class ApprovalActionReceiver : BroadcastReceiver() {
         const val EXTRA_RUN_ID = "run_id"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
         const val DEFAULT_APPROVAL_NOTIF_ID = OsmatKeepAliveService.INLINE_APPROVAL_NOTIF_ID_BASE
+        internal const val RECENT_RESOLUTION_TTL_MS = 10_000L
+        internal const val MAX_RECENT_RESOLUTIONS = 64
+
+        private val defaultRecentInlineResolutions = RecentInlineResolutionTracker()
 
         internal fun feedbackStringRes(kind: FeedbackKind): Pair<Int, Int> = when (kind) {
             FeedbackKind.LOCKSCREEN_UNLOCK_REQUIRED ->
@@ -239,6 +305,7 @@ class ApprovalActionReceiver : BroadcastReceiver() {
             sessionId: String? = null,
             runId: String? = null,
             nowMs: Long = System.currentTimeMillis(),
+            recentResolutions: RecentInlineResolutionTracker = defaultRecentInlineResolutions,
         ): Boolean {
             if (action != ACTION_APPROVE && action != ACTION_DENY) return false
             val cleanApprovalId = approvalId.trim()
@@ -281,10 +348,20 @@ class ApprovalActionReceiver : BroadcastReceiver() {
             )
 
             if (result.found) {
+                val resolvedApprovalId = result.approvalId?.trim()?.takeIf { it.isNotEmpty() } ?: cleanApprovalId
+                val resolvedSessionId = result.sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: cleanSessionId
+                val resolvedRunId = result.runId?.trim()?.takeIf { it.isNotEmpty() } ?: cleanRunId
+                recentResolutions.record(
+                    resolvedApprovalId = resolvedApprovalId,
+                    requestedApprovalId = cleanApprovalId,
+                    sessionId = resolvedSessionId,
+                    runId = resolvedRunId,
+                    nowMs = nowMs,
+                )
                 val payload = buildJsonObject {
-                    put("approvalId", result.approvalId ?: cleanApprovalId)
-                    (result.sessionId ?: cleanSessionId)?.let { put("sessionId", it) }
-                    (result.runId ?: cleanRunId)?.let { put("runId", it) }
+                    put("approvalId", resolvedApprovalId)
+                    resolvedSessionId?.let { put("sessionId", it) }
+                    resolvedRunId?.let { put("runId", it) }
                     put("approved", approved)
                     put("resumed", true)
                     put("decision", if (approved) "approved" else "denied")
@@ -292,6 +369,17 @@ class ApprovalActionReceiver : BroadcastReceiver() {
                     put("timestampMs", nowMs)
                 }.toString()
                 publish("approval.resolved", payload)
+                cancelNotification(notifId)
+                return true
+            }
+
+            if (result.conflict == null && recentResolutions.wasRecentlyResolved(
+                    approvalId = cleanApprovalId,
+                    sessionId = cleanSessionId,
+                    runId = cleanRunId,
+                    nowMs = nowMs,
+                )
+            ) {
                 cancelNotification(notifId)
                 return true
             }

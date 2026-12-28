@@ -621,3 +621,116 @@ fn post_reap_external_running_reuses_readonly_instead_of_spawning_duplicate() {
     assert_eq!(*terminated.lock().unwrap(), vec![1]);
     assert!(dropped.load(Ordering::SeqCst));
 }
+
+#[test]
+fn stop_completes_promptly_while_slow_probe_holds_op_lock() {
+    let op_lock = std::sync::Arc::new(Mutex::new(()));
+    let state_lock = std::sync::Arc::new(Mutex::new(()));
+    let shutting_down = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_requested = std::sync::Arc::new(AtomicBool::new(false));
+    let watchdog_armed = std::sync::Arc::new(AtomicBool::new(true));
+    let lifecycle_gen = std::sync::Arc::new(AtomicU64::new(0));
+    let probe_entered = std::sync::Arc::new(AtomicBool::new(false));
+
+    let op_bg = op_lock.clone();
+    let sd_bg = shutting_down.clone();
+    let gen_bg = lifecycle_gen.clone();
+    let entered_bg = probe_entered.clone();
+    let bg = thread::spawn(move || {
+        let _op_guard = op_bg.lock().unwrap();
+        let start_gen = gen_bg.load(Ordering::SeqCst);
+        entered_bg.store(true, Ordering::SeqCst);
+        wait_for_legacy_runner_release(
+            Duration::from_secs(4),
+            Duration::from_millis(20),
+            start_gen,
+            &sd_bg,
+            &gen_bg,
+            || true,
+            thread::sleep,
+        )
+    });
+
+    while !probe_entered.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let started = Instant::now();
+    let next_gen = request_managed_runner_stop(
+        &state_lock,
+        &shutting_down,
+        &stop_requested,
+        &watchdog_armed,
+        &lifecycle_gen,
+        || {},
+        || {},
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "stop must not stall behind slow probe or takeover wait"
+    );
+    assert_eq!(next_gen, 1);
+    let wait_outcome = bg.join().unwrap();
+    assert_eq!(wait_outcome, LegacyTakeoverWaitOutcome::ShuttingDown);
+}
+
+#[test]
+fn superseded_startup_returns_app_shutting_down_and_reaps_child_and_cage() {
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/d", "/c", "ping", "-n", "6", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let child = cmd.spawn().expect("spawn live child");
+    let terminated = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let dropped = std::sync::Arc::new(AtomicBool::new(false));
+    let cage = SpyJobCage {
+        terminated_codes: terminated.clone(),
+        dropped: dropped.clone(),
+    };
+    let child_slot: Mutex<Option<Child>> = Mutex::new(None);
+    let cage_slot: Mutex<Option<SpyJobCage>> = Mutex::new(None);
+    let state_lock = Mutex::new(());
+    let shutting_down = AtomicBool::new(false);
+    let stop_requested = AtomicBool::new(false);
+    let watchdog_armed = AtomicBool::new(true);
+    let lifecycle_gen = AtomicU64::new(0);
+    let start_gen = lifecycle_gen.load(Ordering::SeqCst);
+
+    let _ = request_managed_runner_stop(
+        &state_lock,
+        &shutting_down,
+        &stop_requested,
+        &watchdog_armed,
+        &lifecycle_gen,
+        || {},
+        || {},
+    );
+
+    let commit_res = commit_spawned_runner_if_current(
+        &state_lock,
+        start_gen,
+        &shutting_down,
+        &stop_requested,
+        &lifecycle_gen,
+        (child, cage),
+        |(c, g)| {
+            *cage_slot.lock().unwrap() = Some(g);
+            *child_slot.lock().unwrap() = Some(c);
+        },
+        |(mut c, g)| {
+            runner_process_hygiene::ReapableJobCage::terminate_cage(&g, 1);
+            let _ = c.kill();
+            let _ = c.wait();
+            drop(g);
+        },
+    );
+    let action = outcome_for_startup_abort(commit_res).expect("must return APP_SHUTTING_DOWN");
+    assert!(!action.ok);
+    assert_eq!(action.error.as_deref(), Some("APP_SHUTTING_DOWN"));
+    assert!(child_slot.lock().unwrap().is_none(), "no orphaned child");
+    assert!(cage_slot.lock().unwrap().is_none(), "no orphaned cage");
+    assert_eq!(*terminated.lock().unwrap(), vec![1]);
+    assert!(dropped.load(Ordering::SeqCst));
+}
