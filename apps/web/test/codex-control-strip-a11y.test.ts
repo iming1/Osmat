@@ -9,6 +9,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AgentHubControlStrip } from '../src/components/AgentHubControlStrip';
+import { ACCENT_PALETTES } from '../src/utils/accentTokens';
 
 type Rgb = [number, number, number];
 type Rgba = [number, number, number, number];
@@ -205,7 +206,7 @@ describe('AgentHubControlStrip accessibility, glass exclusion & backdrop scrim',
       /:root\[data-has-backdrop="true"\]\s+\.ah-context-strip\.is-unified\s*\{([^}]+)\}/,
     );
     const darkScrimMatch = uxCss.match(
-      /:root\[data-has-backdrop="true"\]\[data-theme="dark"\]\s+\.ah-context-strip\.is-unified\s*\{([^}]+)\}/,
+      /:root\[data-has-backdrop="true"\]\[data-theme="dark"\]\s+\.ah-context-strip\.is-unified[^{]*\{([^}]+)\}/,
     );
     expect(lightScrimMatch, 'Missing light backdrop scrim for .ah-context-strip.is-unified').not.toBeNull();
     expect(darkScrimMatch, 'Missing dark backdrop scrim for .ah-context-strip.is-unified').not.toBeNull();
@@ -252,5 +253,63 @@ describe('AgentHubControlStrip accessibility, glass exclusion & backdrop scrim',
     expect(composerCss).toMatch(
       /:root\[data-osmat-floating\]\s+\.ah-context-strip\.is-unified\s*\{\s*padding-block:\s*1px;\s*min-height:\s*26px;\s*\}/,
     );
+  });
+
+  it('uses dark smoked-glass scrim in light + default wallpaper + ultra-glass mode with >= 4.5:1 WCAG AA contrast', () => {
+    const stylesDir = resolve(process.cwd(), 'apps/web/src/styles');
+    const glassCss = readFileSync(resolve(stylesDir, 'mchose-glass.css'), 'utf8');
+    const uxCss = readFileSync(resolve(stylesDir, 'ux-v269.css'), 'utf8');
+
+    const smokedGlassRootSelector =
+      ':root[data-glass-active="true"][data-backdrop-kind="default"][data-ultra-glass="true"]:not([data-theme="dark"])';
+    const smokedGlassBlockMatch = glassCss.match(
+      /:root\[data-glass-active="true"\]\[data-theme="dark"\],\s*:root\[data-glass-active="true"\]\[data-backdrop-kind="default"\]\[data-ultra-glass="true"\]:not\(\[data-theme="dark"\]\)\s*\{([^}]+)\}/,
+    );
+    expect(smokedGlassBlockMatch, 'Missing smoked-glass token block in mchose-glass.css').not.toBeNull();
+    const smokedTokens = smokedGlassBlockMatch![1]!;
+
+    const darkScrimRuleMatch = uxCss.match(
+      /(:root\[data-has-backdrop="true"\]\[data-theme="dark"\][^{]*)\{([^}]+)\}/,
+    );
+    expect(darkScrimRuleMatch, 'Missing dark scrim rule in ux-v269.css').not.toBeNull();
+    expect(
+      darkScrimRuleMatch![1]!,
+      'Dark scrim rule must cover light + default wallpaper + ultra-glass smoked-glass selector',
+    ).toContain(
+      `:root[data-has-backdrop="true"]${smokedGlassRootSelector.slice(':root'.length)} .ah-context-strip.is-unified`,
+    );
+
+    const smokedScrim = parseRgbaColor(
+      darkScrimRuleMatch![2]!.match(/background\s*:\s*([^;]+);/)?.[1] ?? '',
+    );
+    const dangerTint = parseRgbaColor(extractCssVar(smokedTokens, '--danger-tint'));
+
+    for (const [label, wallpaper] of [
+      ['#000', [0, 0, 0] as Rgb],
+      ['#fff', [255, 255, 255] as Rgb],
+    ] as const) {
+      const bg = compositeOver(smokedScrim, wallpaper);
+      const dangerPillBg = compositeOver(dangerTint, bg);
+
+      for (const token of ['--remote-ink', '--remote-secondary', '--remote-green', '--remote-red']) {
+        const fg = parseHexColor(extractCssVar(smokedTokens, token));
+        expect(
+          contrastRatio(fg, bg),
+          `Light ultra-glass scrim ${token} on ${label}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(
+        contrastRatio(parseHexColor(extractCssVar(smokedTokens, '--remote-red')), dangerPillBg),
+        `Light ultra-glass scrim danger pill on ${label}`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // applyAccentTokensToStyle switches --cds-clay-ink to darkInk when isUltraGlass is true
+      for (const [accentId, palette] of Object.entries(ACCENT_PALETTES)) {
+        expect(
+          contrastRatio(parseHexColor(palette.darkInk), bg),
+          `Light ultra-glass scrim ${accentId} darkInk on ${label}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 });
