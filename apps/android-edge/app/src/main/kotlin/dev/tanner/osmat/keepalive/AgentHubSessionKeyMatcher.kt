@@ -18,6 +18,16 @@ private fun parseAgentHubSessionKey(cleanKey: String): ParsedAgentHubSessionKey?
 }
 
 /**
+ * Returns true when [key] is a valid runnerless AgentHub session key (`ah::<hubSessionId>`).
+ */
+internal fun isRunnerlessAgentHubSessionKey(key: String?): Boolean {
+    val clean = key?.trim().orEmpty()
+    if (!clean.startsWith("ah:")) return false
+    val parsed = parseAgentHubSessionKey(clean) ?: return false
+    return parsed.runnerId.isEmpty()
+}
+
+/**
  * Symmetric session-key matcher shared across foreground suppression, notification-shade cleanup,
  * completion deduplication, and [RemoteWorkMonitor].
  *
