@@ -41,14 +41,14 @@ import {
 } from './magpie-plugin-lifecycle.js';
 import { MagpiePluginStore } from './magpie-plugin-store.js';
 import {
-  createBuiltinMagpiePluginAdapter,
-  MAGPIE_CUTOVER_GATE_CHECKLIST,
-  type MagpieCutoverGateMilestone,
-  type MagpieEffectiveConnection,
-  type MagpiePluginAdapter,
-  type MagpiePluginAdapterFactory,
-  type MagpiePluginRouteOptions,
+  createBuiltinMagpiePluginAdapter, MAGPIE_CUTOVER_GATE_CHECKLIST,
+  type MagpieCutoverGateMilestone, type MagpieEffectiveConnection,
+  type MagpiePluginAdapter, type MagpiePluginAdapterFactory, type MagpiePluginRouteOptions,
 } from './magpie-plugin-adapter.js';
+import {
+  createOfficialMagpiePluginAdapter, invokeOfficialMagpieAcp, resolveOfficialMagpieAdapterEntry,
+  type MagpiePluginAdapterMode, type OfficialMagpiePluginAdapterOptions,
+} from './official-magpie-plugin-adapter.js';
 import { OsmatDiskPersistence, type PersistedHubSnapshot } from './persistence.js';
 import { migrateLegacyRunnerConfig, resolveDefaultOsmatHomeDir, syncRunnerGatewayHint, type LegacyRunnerMigrationResult, type OsmatHomeLayout } from './osmat-home.js';
 import { killProcessTreeSafe } from './process-tree.js';
@@ -82,9 +82,11 @@ export { createAdbPhoneHandlers, parseUiAutomatorXml };
 export { AgentHubGatewayClient, AgentHubRunnerSidecarManager };
 export { DovetPluginStore, FcmPushService, OSMAT_FCM_CHANNEL_ID, buildSignedGoogleJwtAssertion, killProcessTreeSafe, MagpiePluginLifecycleHost, MagpiePluginStore, RegisteredWorkspaceBrowser, type FcmPushServiceOptions, type MagpiePluginLifecycleState, type MagpiePluginLifecycleStatus };
 export {
-  createBuiltinMagpiePluginAdapter, MAGPIE_CUTOVER_GATE_CHECKLIST,
-  type MagpieCutoverGateMilestone, type MagpieEffectiveConnection,
-  type MagpiePluginAdapter, type MagpiePluginAdapterFactory, type MagpiePluginRouteOptions,
+  createBuiltinMagpiePluginAdapter, createOfficialMagpiePluginAdapter, invokeOfficialMagpieAcp,
+  MAGPIE_CUTOVER_GATE_CHECKLIST, resolveOfficialMagpieAdapterEntry,
+  type MagpieCutoverGateMilestone, type MagpieEffectiveConnection, type MagpiePluginAdapter,
+  type MagpiePluginAdapterFactory, type MagpiePluginAdapterMode, type MagpiePluginRouteOptions,
+  type OfficialMagpiePluginAdapterOptions,
 };
 export { DesktopNativeBridge, type DesktopNativeBridgeOptions, type DriverExecInvocation };
 export { DesktopSystemTelemetryService, probeOpenUuConfigMetadata };
@@ -124,6 +126,8 @@ export interface OsmatServerOptions {
   streamTurnOverride?: WireStreamFn;
   fetchImpl?: typeof fetch;
   magpiePluginAdapter?: MagpiePluginAdapter | MagpiePluginAdapterFactory;
+  magpieAdapterMode?: MagpiePluginAdapterMode;
+  magpieOfficialAdapterPath?: string;
   onShutdownRequested?: () => void;
 }
 
@@ -286,6 +290,8 @@ export function createOsmatServer(options: OsmatServerOptions = {}): OsmatServer
     productStore,
     fallbackMagpieUrl: options.magpieUrl,
     adapter: injectedMagpieAdapter,
+    adapterMode: options.magpieAdapterMode,
+    officialAdapterEntryPath: options.magpieOfficialAdapterPath,
     onStateChanged: (prevAdapter) => {
       prevAdapter?.invalidateDashboardCache();
       invalidateMagpieDiscoveryCache(store);

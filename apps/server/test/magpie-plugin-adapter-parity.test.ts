@@ -9,14 +9,17 @@
  *   rejection on disable, and forced dashboard cache eviction.
  * Author: Tanner
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createBuiltinMagpiePluginAdapter,
+  createOfficialMagpiePluginAdapter,
   createOsmatServer,
   MAGPIE_CUTOVER_GATE_CHECKLIST,
+  resolveOfficialMagpieAdapterEntry,
   type MagpiePluginAdapter,
   type MagpiePluginAdapterFactory,
   type OsmatServerHandle,
@@ -465,4 +468,19 @@ export function runMagpiePluginAdapterParitySuite(
   });
 }
 
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+const FALLBACK_OFFICIAL_ADAPTER_FIXTURE = resolve(TEST_DIR, 'fixtures', 'official-magpie-acp-adapter.mjs');
+
+function resolveParityOfficialAdapterEntry(): string {
+  const discovered = resolveOfficialMagpieAdapterEntry();
+  if (discovered && existsSync(discovered)) return discovered;
+  return FALLBACK_OFFICIAL_ADAPTER_FIXTURE;
+}
+
 runMagpiePluginAdapterParitySuite('builtin-magpie', (ctx) => createBuiltinMagpiePluginAdapter(ctx));
+runMagpiePluginAdapterParitySuite('official-magpie-acp', (ctx) =>
+  createOfficialMagpiePluginAdapter({
+    ...ctx,
+    adapterEntryPath: resolveParityOfficialAdapterEntry(),
+  }),
+);
