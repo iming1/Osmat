@@ -86,6 +86,7 @@ export function useDovetPluginStore(params: {
   const pendingPages = useRef(new Set<PendingPage>());
   const configGenRef = useRef<number>(0);
   const configAbortRef = useRef<AbortController | null>(null);
+  const saveSeqRef = useRef<number>(0);
   const serviceRevision = useRef(0);
   const revision = serviceRevision.current;
   const pagesRef = useRef(roomPages);
@@ -122,6 +123,8 @@ export function useDovetPluginStore(params: {
   activeRoomRef.current = activeRoom;
   const stageActiveRef = useRef(isDovetStageActive);
   stageActiveRef.current = isDovetStageActive;
+  const connectionModeRef = useRef<string>(connectionMode);
+  connectionModeRef.current = connectionMode;
   const configRef = useRef(config);
 
   const abortPendingConfigLoad = useCallback(() => {
@@ -163,6 +166,8 @@ export function useDovetPluginStore(params: {
   const reloadConfig = useCallback(async () => {
     abortPendingConfigLoad();
     if (isDovetModeBlocked(connectionMode)) {
+      saveSeqRef.current += 1;
+      setSavingConfig(false);
       applyConfig(DEFAULT_DOVET_PUBLIC_CONFIG);
       if (connectionMode === 'platform-gateway') setConfigLoaded(true);
       return;
@@ -186,8 +191,10 @@ export function useDovetPluginStore(params: {
 
   useEffect(() => () => {
     configGenRef.current += 1;
+    saveSeqRef.current += 1;
     configAbortRef.current?.abort();
     configAbortRef.current = null;
+    setSavingConfig(false);
   }, []);
 
   const refreshChannels = useCallback(async () => {
@@ -506,13 +513,20 @@ export function useDovetPluginStore(params: {
   }, [recordSeenIds, requestPage]);
 
   const saveConfig = useCallback(async (patch: DovetPluginConfigPatch): Promise<boolean> => {
+    if (isDovetModeBlocked(connectionModeRef.current)) return false;
+    const seq = ++saveSeqRef.current;
     setSavingConfig(true);
+    abortPendingConfigLoad();
     try {
       const res = await updateDovetPluginConfig(patch);
+      if (seq !== saveSeqRef.current || isDovetModeBlocked(connectionModeRef.current)) {
+        return false;
+      }
       if (!res.ok || !res.data?.config) {
         onToastRef.current(res.message ?? '保存 Dovet 插件配置失败');
         return false;
       }
+      abortPendingConfigLoad();
       applyConfig(res.data.config, Boolean(patch.authCode || patch.clearAuthCode));
       setConfigLoaded(true);
       if (patch.enabled !== undefined || patch.enableAgentTools !== undefined || patch.serverUrl !== undefined) {
@@ -520,9 +534,11 @@ export function useDovetPluginStore(params: {
       }
       return true;
     } finally {
-      setSavingConfig(false);
+      if (seq === saveSeqRef.current) {
+        setSavingConfig(false);
+      }
     }
-  }, [applyConfig]);
+  }, [abortPendingConfigLoad, applyConfig]);
 
   const probeConnection = useCallback(
     (

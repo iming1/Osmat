@@ -57,7 +57,12 @@ export function SettingsFcmPushPanel({
   const [status, setStatus] = useState<FcmPushStatusResponse | null>(null);
   const [ahFcmStatus, setAhFcmStatus] = useState<AgentHubFcmStatusResponse | null>(null);
   const [ahFcmConfigured, setAhFcmConfigured] = useState<boolean>(false);
+  const [ahFcmError, setAhFcmError] = useState<boolean>(false);
   const [ahFcmBusy, setAhFcmBusy] = useState<boolean>(false);
+  const [removingIds, setRemovingIds] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef<boolean>(true);
+  const refreshSeqRef = useRef<number>(0);
+  const removingIdsRef = useRef<Set<string>>(new Set());
   const syncingRef = useRef<boolean>(false);
   const testingRef = useRef<boolean>(false);
   const ahFcmBusyRef = useRef<boolean>(false);
@@ -68,24 +73,55 @@ export function SettingsFcmPushPanel({
   const [manualToken, setManualToken] = useState<string>('');
   const [manualDeviceName, setManualDeviceName] = useState<string>('');
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+    };
+  }, []);
+
   const refreshAll = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    const mode = store.connectionMode;
     setAndroidStatus(readAndroidFcmBridgeStatus());
+    if (mode !== 'server-hub') {
+      setStatus(null);
+    }
+    if (mode === 'browser-local') {
+      setAhFcmConfigured(false);
+      setAhFcmStatus(null);
+      setAhFcmError(false);
+    }
     setLoading(true);
     try {
       const [hubFcm, ahFcm] = await Promise.all([
-        store.connectionMode === 'server-hub' ? fetchFcmPushStatus() : Promise.resolve(null),
-        store.connectionMode !== 'browser-local' ? fetchAgentHubFcmStatus().catch(() => null) : Promise.resolve(null),
+        mode === 'server-hub' ? fetchFcmPushStatus().catch(() => null) : Promise.resolve(null),
+        mode !== 'browser-local' ? fetchAgentHubFcmStatus().catch(() => null) : Promise.resolve(null),
       ]);
-      if (hubFcm) setStatus(hubFcm);
-      if (ahFcm?.ok && ahFcm.data) {
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return;
+      setStatus(mode === 'server-hub' ? hubFcm : null);
+      if (mode === 'browser-local') {
+        setAhFcmConfigured(false);
+        setAhFcmStatus(null);
+        setAhFcmError(false);
+      } else if (ahFcm?.ok && ahFcm.data) {
         setAhFcmConfigured(true);
         setAhFcmStatus(ahFcm.data);
+        setAhFcmError(false);
+      } else if (ahFcm?.errorCode === 'AGENTHUB_NOT_CONFIGURED') {
+        setAhFcmConfigured(false);
+        setAhFcmStatus(null);
+        setAhFcmError(false);
       } else {
-        setAhFcmConfigured(ahFcm?.errorCode !== 'AGENTHUB_NOT_CONFIGURED' && Boolean(ahFcm));
-        if (!ahFcm?.ok) setAhFcmStatus(null);
+        setAhFcmConfigured(true);
+        setAhFcmStatus(null);
+        setAhFcmError(true);
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && refreshSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [store.connectionMode]);
 
@@ -154,10 +190,31 @@ export function SettingsFcmPushPanel({
   };
 
   const handleRemoveDevice = async (id: string) => {
-    const res = await removeFcmDeviceToken(id);
-    if (res.ok && res.status) {
-      setStatus(res.status);
-      store.pushToast(isEn ? 'Removed push device' : '已移除该推送设备');
+    if (removingIdsRef.current.has(id)) return;
+    removingIdsRef.current.add(id);
+    setRemovingIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      const res = await removeFcmDeviceToken(id);
+      if (!mountedRef.current) return;
+      if (res.ok && res.status) {
+        setStatus(res.status);
+        store.pushToast(isEn ? 'Removed push device' : '已移除该推送设备');
+      } else {
+        store.pushToast(isEn ? 'Failed to remove push device' : '移除推送设备失败，请重试');
+      }
+    } catch {
+      if (mountedRef.current) {
+        store.pushToast(isEn ? 'Failed to remove push device' : '移除推送设备失败，请重试');
+      }
+    } finally {
+      removingIdsRef.current.delete(id);
+      if (mountedRef.current) {
+        setRemovingIds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
     }
   };
 
@@ -216,20 +273,33 @@ export function SettingsFcmPushPanel({
         });
         if (res.ok && res.data) {
           updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, agentHubFcmEnabled: true } }));
+          setAhFcmError(false);
           setAhFcmStatus({ enabled: res.data.enabled, registered_devices: res.data.registered_devices });
           store.pushToast(isEn ? 'Subscribed to AgentHub Gateway FCM push' : '已开启 AgentHub 远端工作站推送');
         } else {
           store.pushToast(res.errorMessage || (isEn ? 'Failed to register with AgentHub Gateway' : '注册至 AgentHub 网关失败'));
         }
       } else {
-        if (resolved) {
-          const res = await unregisterAgentHubFcmToken(resolved.token);
-          if (res.ok && res.data) {
-            setAhFcmStatus((prev) => ({
-              enabled: prev?.enabled ?? true,
-              registered_devices: res.data!.registered_devices,
-            }));
-          }
+        if (!resolved) {
+          store.pushToast(
+            isEn
+              ? 'No Android FCM token available to unregister from AgentHub Gateway'
+              : '未检测到本机 FCM 令牌，无法从 AgentHub 网关注销推送',
+          );
+          return;
+        }
+        const res = await unregisterAgentHubFcmToken(resolved.token);
+        if (!res.ok) {
+          store.pushToast(
+            res.errorMessage || (isEn ? 'Failed to unregister from AgentHub Gateway' : '从 AgentHub 网关注销推送失败'),
+          );
+          return;
+        }
+        if (res.data) {
+          setAhFcmStatus((prev) => ({
+            enabled: prev?.enabled ?? true,
+            registered_devices: res.data!.registered_devices,
+          }));
         }
         updateUiPrefs((p) => ({ ...p, notifications: { ...p.notifications, agentHubFcmEnabled: false } }));
         store.pushToast(isEn ? 'Unsubscribed Osmat from AgentHub Gateway FCM push' : '已关闭并注销 AgentHub 远端推送');
@@ -261,6 +331,9 @@ export function SettingsFcmPushPanel({
       setAhFcmBusy(false);
     }
   };
+
+  const isServerHub = store.connectionMode === 'server-hub';
+  const hubStatus = isServerHub ? status : null;
 
   return (
     <div className="settings-pane-stack">
@@ -297,17 +370,17 @@ export function SettingsFcmPushPanel({
         <div className="settings-inline-pad settings-inline-form">
           <div className="settings-status-banner">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className={`pill ${status?.configured ? 'pill-ok' : 'pill-warn'}`}>
-                {status?.configured
-                  ? (isEn ? `Ready · ${status.projectId}` : `服务账号已就绪 · ${status.projectId}`)
-                  : store.connectionMode !== 'server-hub'
-                    ? (isEn ? 'Local Hub Offline' : '本机控制面未连接')
+              <span className={`pill ${hubStatus?.configured ? 'pill-ok' : 'pill-warn'}`}>
+                {!isServerHub
+                  ? (isEn ? 'Local Hub Offline' : '本机控制面未连接')
+                  : hubStatus?.configured
+                    ? (isEn ? `Ready · ${hubStatus.projectId}` : `服务账号已就绪 · ${hubStatus.projectId}`)
                     : (isEn ? 'Service Account Missing' : '未检测到服务账号')}
               </span>
               <span className="muted-text" style={{ fontSize: '0.8125rem' }}>
                 {isEn
-                  ? `${status?.deviceCount ?? 0} registered device(s)`
-                  : `已登记 ${status?.deviceCount ?? 0} 台手机设备`}
+                  ? `${hubStatus?.deviceCount ?? 0} registered device(s)`
+                  : `已登记 ${hubStatus?.deviceCount ?? 0} 台手机设备`}
               </span>
             </span>
             <button
@@ -384,9 +457,9 @@ export function SettingsFcmPushPanel({
             </div>
           ) : null}
 
-          {status && status.devices.length > 0 ? (
+          {hubStatus && hubStatus.devices.length > 0 ? (
             <div className="local-int-settings-list">
-              {status.devices.map((dev) => (
+              {hubStatus.devices.map((dev) => (
                 <div key={dev.id} className="local-int-card">
                   <div className="local-int-card-head">
                     <div className="local-int-title-wrap">
@@ -400,6 +473,7 @@ export function SettingsFcmPushPanel({
                       type="button"
                       className="remote-search-clear"
                       aria-label={isEn ? 'Remove device' : '移除设备'}
+                      disabled={Boolean(removingIds[dev.id])}
                       onClick={() => void handleRemoveDevice(dev.id)}
                     >
                       <IconClose size={13} />
@@ -443,7 +517,7 @@ export function SettingsFcmPushPanel({
               <button
                 type="button"
                 className="btn btn-compact btn-subtle"
-                disabled={testing || !status?.configured || (status?.deviceCount ?? 0) === 0}
+                disabled={testing || !isServerHub || !hubStatus?.configured || (hubStatus?.deviceCount ?? 0) === 0}
                 onClick={() => void handleTestPush()}
               >
                 <IconSend size={13} />
@@ -484,12 +558,14 @@ export function SettingsFcmPushPanel({
         <div className="settings-inline-pad settings-inline-form">
           <div className="settings-status-banner">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className={`pill ${ahFcmStatus?.enabled ? 'pill-ok' : 'pill-muted'}`}>
+              <span className={`pill ${ahFcmStatus?.enabled ? 'pill-ok' : ahFcmError ? 'pill-warn' : 'pill-muted'}`}>
                 {!ahFcmConfigured
                   ? (isEn ? 'AgentHub Not Bound' : '未绑定 AgentHub 网关')
-                  : ahFcmStatus?.enabled
-                    ? (isEn ? 'Gateway FCM Ready' : '网关 FCM 已就绪')
-                    : (isEn ? 'Gateway FCM Disabled' : '网关未启用 FCM')}
+                  : ahFcmError
+                    ? (isEn ? 'Gateway Unreachable' : '网关不可达')
+                    : ahFcmStatus?.enabled
+                      ? (isEn ? 'Gateway FCM Ready' : '网关 FCM 已就绪')
+                      : (isEn ? 'Gateway FCM Disabled' : '网关未启用 FCM')}
               </span>
               {ahFcmStatus ? (
                 <span className="muted-text" style={{ fontSize: '0.8125rem' }}>

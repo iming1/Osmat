@@ -100,12 +100,33 @@ export function matchesLocalRunnerIdentity(
   );
 }
 
+export function isCacheableLocalLiveSnapshot(snap: LocalRunnerLiveSnapshot | null | undefined): boolean {
+  if (!snap) return false;
+  if (snap.candidates === null) return false;
+  if (detectBindingHostGenerationMismatch(snap.hostGeneration, snap.sessions)) return false;
+  return true;
+}
+
+export function toLocalLightSnapshot(snap: LocalRunnerLiveSnapshot): LocalRunnerLightSnapshot {
+  return {
+    runnerId: snap.runnerId,
+    deviceName: snap.deviceName,
+    hostGeneration: snap.hostGeneration,
+    port: snap.port,
+    sessions: snap.sessions,
+    pendingApprovals: snap.pendingApprovals,
+    pendingQuestions: snap.pendingQuestions,
+    cursor: snap.cursor,
+  };
+}
+
 export function getFreshCachedLiveCatalog(
   cachedLive: CachedSnapshotEntry<LocalRunnerLiveSnapshot> | null,
   expectedIdentity?: LocalRunnerIdentity | null,
   now = Date.now(),
 ): LocalRunnerLiveSnapshot | undefined {
   if (!cachedLive || now - cachedLive.at >= LOCAL_SNAPSHOT_TTL_MS) return undefined;
+  if (!isCacheableLocalLiveSnapshot(cachedLive.snap)) return undefined;
   if (expectedIdentity && !matchesLocalRunnerIdentity(cachedLive.snap, expectedIdentity)) return undefined;
   return cachedLive.snap;
 }
@@ -129,19 +150,7 @@ export function selectFreshCachedLightSnapshot(
       ? cachedLive
       : null;
   if (light && (!live || light.at >= live.at)) return light.snap;
-  if (live) {
-    const s = live.snap;
-    return {
-      runnerId: s.runnerId,
-      deviceName: s.deviceName,
-      hostGeneration: s.hostGeneration,
-      port: s.port,
-      sessions: s.sessions,
-      pendingApprovals: s.pendingApprovals,
-      pendingQuestions: s.pendingQuestions,
-      cursor: s.cursor,
-    };
-  }
+  if (live) return toLocalLightSnapshot(live.snap);
   return null;
 }
 
@@ -289,6 +298,118 @@ export function parseLocalLiveSnapshot(params: {
     codexTurnSteer: discoverResOk && typeof discoverObj.codex_turn_steer === 'boolean' ? discoverObj.codex_turn_steer : undefined,
     models: normalizeModelsPayload(modelsResJson),
     cursor: payload.cursor,
+  };
+}
+
+export interface LocalLiveCatalogFetchResult {
+  statusRes: { ok: boolean; json: unknown | null };
+  snapRes: { ok: boolean; json: unknown | null };
+  discoverRes: { ok: boolean; json: unknown | null };
+  modelsRes: { ok: boolean; json: unknown | null } | null;
+}
+
+export async function reconcileLocalLiveCatalogMismatch(params: {
+  initialStatus: VerifiedLocalRunnerStatus;
+  parsed: LocalRunnerLiveSnapshot;
+  getVerifiedStatus: () => Promise<VerifiedLocalRunnerStatus | null>;
+  fetchCatalog: (port: number) => Promise<LocalLiveCatalogFetchResult>;
+  filterOnPersistentMismatch?: boolean;
+  defaultRunnerId?: string;
+}): Promise<{
+  snapshot: LocalRunnerLiveSnapshot;
+  allowLiveCache: boolean;
+  allowLightCache: boolean;
+}> {
+  const {
+    initialStatus,
+    parsed,
+    getVerifiedStatus,
+    fetchCatalog,
+    filterOnPersistentMismatch = true,
+    defaultRunnerId = LOCAL_UNBOUND_RUNNER_ID,
+  } = params;
+  const refreshed = await getVerifiedStatus();
+  if (!refreshed) {
+    return {
+      snapshot: filterOnPersistentMismatch
+        ? { ...parsed, sessions: filterBindingsMatchingHostGeneration(parsed.hostGeneration, parsed.sessions) }
+        : parsed,
+      allowLiveCache: false,
+      allowLightCache: false,
+    };
+  }
+
+  const initialRunnerId = initialStatus.deviceId?.trim() || defaultRunnerId;
+  const refreshedRunnerId = refreshed.deviceId?.trim() || defaultRunnerId;
+  const statusChanged =
+    refreshed.port !== initialStatus.port ||
+    refreshed.hostGeneration !== initialStatus.hostGeneration ||
+    refreshedRunnerId !== initialRunnerId;
+  const parsedDrifted =
+    parsed.hostGeneration !== initialStatus.hostGeneration ||
+    parsed.hostGeneration !== refreshed.hostGeneration;
+  const needsRetry =
+    statusChanged ||
+    parsedDrifted ||
+    detectBindingHostGenerationMismatch(refreshed.hostGeneration, parsed.sessions);
+
+  if (!needsRetry) {
+    return {
+      snapshot: parsed,
+      allowLiveCache: isCacheableLocalLiveSnapshot(parsed),
+      allowLightCache: true,
+    };
+  }
+
+  const retry = await fetchCatalog(refreshed.port);
+  const retryParsed = retry.snapRes.ok
+    ? parseLocalLiveSnapshot({
+        status: refreshed,
+        statusResJson: retry.statusRes.json,
+        snapResJson: retry.snapRes.json,
+        discoverResOk: retry.discoverRes.ok,
+        discoverResJson: retry.discoverRes.json,
+        modelsResJson: retry.modelsRes?.json,
+        defaultRunnerId,
+      })
+    : null;
+  if (!retryParsed) {
+    const sessions = filterOnPersistentMismatch
+      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, parsed.sessions)
+      : parsed.sessions;
+    return {
+      snapshot: {
+        ...parsed,
+        runnerId: refreshedRunnerId,
+        deviceName: refreshed.deviceName?.trim() || '本机 osmat-runner',
+        port: refreshed.port,
+        hostGeneration: refreshed.hostGeneration,
+        sessions,
+      },
+      allowLiveCache: false,
+      allowLightCache: false,
+    };
+  }
+
+  const retryDrifted = retryParsed.hostGeneration !== refreshed.hostGeneration;
+  const retryMismatch =
+    detectBindingHostGenerationMismatch(refreshed.hostGeneration, retryParsed.sessions) ||
+    detectBindingHostGenerationMismatch(retryParsed.hostGeneration, retryParsed.sessions);
+  if (retryDrifted || retryMismatch) {
+    const sessions = filterOnPersistentMismatch
+      ? filterBindingsMatchingHostGeneration(refreshed.hostGeneration, retryParsed.sessions)
+      : retryParsed.sessions;
+    return {
+      snapshot: { ...retryParsed, sessions },
+      allowLiveCache: false,
+      allowLightCache: false,
+    };
+  }
+
+  return {
+    snapshot: retryParsed,
+    allowLiveCache: isCacheableLocalLiveSnapshot(retryParsed),
+    allowLightCache: true,
   };
 }
 
