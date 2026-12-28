@@ -5,6 +5,7 @@ import type * as ContractsInsights from "../../contracts/src/insights.js";
 import type * as ContractsPlugins from "../../contracts/src/plugins.js";
 import type * as ContractsRemote from "../../contracts/src/remote.js";
 import {
+  ACP_EXTENSION_METHODS,
   ACP_SCHEMA_VERSION,
   REMOTE_PROTOCOL_VERSION,
   buildCommandAttemptKey,
@@ -15,6 +16,7 @@ import {
   emptyRemoteUsageDigest,
   extractReadyRunnerIds,
   extractRunningBackgroundTasksFromItems,
+  extractSnapshotBindingUpdates,
   fetchSessionEventsSince,
   isWebAwaitingPromptDelivery,
   normalizeLatexDelimiters,
@@ -32,6 +34,8 @@ import {
   validateAcpSessionUpdateNotification,
   type AgentPlugin,
   type ConversationItem,
+  type PluginCapabilities,
+  type PluginCategory,
   type RemoteBinding,
   type RemoteCommand,
   type RemoteCommandRecord,
@@ -61,12 +65,15 @@ const _parityChecks: [
     ContractsInsights.RemoteUsageSummaryResponse
   >,
   AssertEqual<AgentPlugin, ContractsPlugins.AgentPlugin>,
-] = [true, true, true, true, true, true, true, true];
+  AssertEqual<PluginCategory, ContractsPlugins.PluginCategory>,
+  AssertEqual<PluginCapabilities, ContractsPlugins.PluginCapabilities>,
+] = [true, true, true, true, true, true, true, true, true, true];
 
 test("protocol parity and constants remain aligned with @agent-pulse/contracts", () => {
   assert.equal(REMOTE_PROTOCOL_VERSION, "v3");
   assert.equal(ACP_SCHEMA_VERSION, 1);
-  assert.equal(_parityChecks.length, 8);
+  assert.equal(_parityChecks.length, 10);
+  assert.ok(ACP_EXTENSION_METHODS.includes("agenthub/probe"));
   assert.equal(emptyRemoteUsageDigest("7d").period, "7d");
 });
 
@@ -295,6 +302,7 @@ test("createRafBatcher flushes via microtask without relying on rAF when hidden"
 });
 
 test("ACP contract validators verify manifests, JSON-RPC responses, and session updates", () => {
+  // Legacy ACP manifest omitting category and capabilities remains valid
   assert.equal(
     validateAcpPluginManifest({
       schema_version: 1,
@@ -309,6 +317,88 @@ test("ACP contract validators verify manifests, JSON-RPC responses, and session 
     }).ok,
     true,
   );
+  // Read-only tool manifest
+  assert.equal(
+    validateAcpPluginManifest({
+      schema_version: 1,
+      id: "ro_tool",
+      name: "Read-only Tool",
+      version: "1.0.0",
+      category: "tool",
+      capabilities: {
+        discover: true,
+        history: true,
+        launch: false,
+        resume: false,
+        models: false,
+        approvals: false,
+      },
+      runtime: {
+        protocol: "acp",
+        command: "node",
+        args: ["adapter.mjs"],
+      },
+    }).ok,
+    true,
+  );
+  // Non-session gateway manifest
+  assert.equal(
+    validateAcpPluginManifest({
+      schema_version: 1,
+      id: "gw_bridge",
+      name: "Gateway Bridge",
+      version: "1.0.0",
+      category: "gateway",
+      capabilities: {
+        discover: false,
+        history: false,
+        launch: false,
+        resume: false,
+        models: false,
+        approvals: false,
+      },
+      runtime: {
+        protocol: "acp",
+        command: "node",
+        args: ["adapter.mjs"],
+      },
+    }).ok,
+    true,
+  );
+  // Reject unknown capability keys
+  const unknownCap = validateAcpPluginManifest({
+    schema_version: 1,
+    id: "bad_cap_plugin",
+    name: "Bad Cap Plugin",
+    version: "1.0.0",
+    category: "agent",
+    capabilities: {
+      discover: true,
+      unknown_cap: true,
+    },
+    runtime: {
+      protocol: "acp",
+      command: "node",
+      args: ["adapter.mjs"],
+    },
+  });
+  assert.equal(unknownCap.ok, false);
+  assert.ok(unknownCap.errors.some((e) => e.includes("unknown_cap")));
+  // Reject invalid category
+  const invalidCategory = validateAcpPluginManifest({
+    schema_version: 1,
+    id: "bad_cat_plugin",
+    name: "Bad Category Plugin",
+    version: "1.0.0",
+    category: "unknown",
+    runtime: {
+      protocol: "acp",
+      command: "node",
+      args: ["adapter.mjs"],
+    },
+  });
+  assert.equal(invalidCategory.ok, false);
+  assert.ok(invalidCategory.errors.some((e) => e.includes("category")));
   assert.equal(
     validateAcpPluginManifest({ schema_version: 2, id: "BAD", name: "" }).ok,
     false,
@@ -1080,4 +1170,127 @@ test("upsertSnapshotSessions rejects stale host_generation overwrites and applie
     afterGenTransition.sessions[0]?.binding.host_generation,
     "gen-2",
   );
+});
+
+test("parseDirectSseBatch and extractSnapshotBindingUpdates ignore receipt_replay stale bindings while preserving live receipts and command acks", () => {
+  const idleBinding: RemoteBinding = {
+    hub_session_id: "hub-1",
+    provider_session_id: "prov-1",
+    workspace_path: "ws-alpha",
+    host_generation: "gen-1",
+    control_connected: false,
+    execution_state: "idle",
+    current_turn_id: null,
+  };
+  const staleRunningBinding: RemoteBinding = {
+    ...idleBinding,
+    control_connected: true,
+    execution_state: "running",
+    current_turn_id: "turn-1",
+  };
+  const liveRunningBinding: RemoteBinding = {
+    ...idleBinding,
+    control_connected: true,
+    execution_state: "running",
+    current_turn_id: "turn-2",
+  };
+
+  const replayFrame = {
+    id: "20",
+    event: "remote",
+    data: JSON.stringify({
+      cursor: 20,
+      runner_id: "r1",
+      payload: {
+        type: "receipt",
+        receipt_replay: true,
+        receipt: {
+          client_cmd_id: "cmd-replay-1",
+          hub_session_id: "hub-1",
+          status: "accepted",
+          code: null,
+          result: {
+            binding: staleRunningBinding,
+            turn: { id: "turn-1" },
+          },
+        },
+      },
+    }),
+  };
+
+  // 1. parseDirectSseBatch skips stale latestBinding but still delivers receipt event for pending command ack.
+  const directReplay = parseDirectSseBatch([replayFrame], "r1", "hub-1");
+  assert.equal(directReplay.relevant, true);
+  assert.equal(directReplay.needsDetailReconcile, true);
+  assert.equal(directReplay.latestBinding, null);
+  assert.equal(directReplay.events.length, 1);
+  assert.equal(
+    directReplay.events[0]?.payload.receipt?.client_cmd_id,
+    "cmd-replay-1",
+  );
+  assert.equal(directReplay.events[0]?.payload.receipt?.status, "accepted");
+
+  // 2. extractSnapshotBindingUpdates ignores receipt_replay so upsertSnapshotSessions keeps idle / control_connected: false (0 stale overwrites).
+  const replayUpdates = extractSnapshotBindingUpdates([replayFrame]);
+  assert.equal(replayUpdates.length, 0);
+
+  const idleSnapshot = {
+    cursor: 19,
+    runners: [
+      {
+        runner_id: "r1",
+        online: true,
+        revoked: false,
+        hello: { host_generation: "gen-1", workspaces: ["ws-alpha"] },
+      },
+    ],
+    sessions: [{ runner_id: "r1", online: true, binding: idleBinding }],
+  };
+  const afterReplay = upsertSnapshotSessions(idleSnapshot, replayUpdates);
+  assert.equal(afterReplay, idleSnapshot);
+  assert.equal(afterReplay.sessions[0]?.binding.execution_state, "idle");
+  assert.equal(afterReplay.sessions[0]?.binding.control_connected, false);
+  assert.equal(afterReplay.sessions[0]?.binding.current_turn_id, null);
+
+  // 3. Detached session is not resurrected by receipt_replay.
+  const detachedSnapshot = { ...idleSnapshot, sessions: [] };
+  const afterDetachedReplay = upsertSnapshotSessions(
+    detachedSnapshot,
+    replayUpdates,
+  );
+  assert.equal(afterDetachedReplay, detachedSnapshot);
+  assert.equal(afterDetachedReplay.sessions.length, 0);
+
+  // 4. Normal live receipt (receipt_replay unset) still extracts binding and updates snapshot.
+  const liveFrame = {
+    id: "21",
+    event: "remote",
+    data: JSON.stringify({
+      cursor: 21,
+      runner_id: "r1",
+      payload: {
+        type: "receipt",
+        receipt: {
+          client_cmd_id: "cmd-live-2",
+          hub_session_id: "hub-1",
+          status: "accepted",
+          code: null,
+          result: {
+            binding: liveRunningBinding,
+            turn: { id: "turn-2" },
+          },
+        },
+      },
+    }),
+  };
+  const directLive = parseDirectSseBatch([liveFrame], "r1", "hub-1");
+  assert.deepEqual(directLive.latestBinding, liveRunningBinding);
+  assert.equal(directLive.events.length, 1);
+
+  const liveUpdates = extractSnapshotBindingUpdates([liveFrame]);
+  assert.equal(liveUpdates.length, 1);
+  const afterLive = upsertSnapshotSessions(idleSnapshot, liveUpdates);
+  assert.equal(afterLive.sessions[0]?.binding.execution_state, "running");
+  assert.equal(afterLive.sessions[0]?.binding.control_connected, true);
+  assert.equal(afterLive.sessions[0]?.binding.current_turn_id, "turn-2");
 });
