@@ -215,6 +215,10 @@ export interface BootstrapRefreshResult {
   models: readonly ModelDescriptor[];
 }
 
+export type WorkspaceGitRefreshResult =
+  | { ok: true; workspace: WorkspaceDirectoryEntry }
+  | { ok: false; error: string; aborted: boolean };
+
 export interface OsmatProductStore {
   promptSuggestion?: import('../lib/promptSuggestion').NativePromptSuggestion;
   clearPromptSuggestion?: () => void;
@@ -264,7 +268,7 @@ export interface OsmatProductStore {
   workspaces: WorkspaceDirectoryEntry[];
   selectedWorkspacePath: string;
   selectWorkspacePath: (path: string, signal?: AbortSignal) => Promise<{ ok: boolean; error?: string }>;
-  refreshWorkspaceGit?: (path?: string) => Promise<WorkspaceDirectoryEntry | null>;
+  refreshWorkspaceGit?: (path?: string, signal?: AbortSignal) => Promise<WorkspaceGitRefreshResult>;
   browseWorkspaceDir: (path?: string, signal?: AbortSignal) => Promise<WorkspaceBrowseResult>;
   listWorkspaceTree: (subPath?: string, opts?: { recursive?: boolean; workspacePath?: string; onTruncated?: (truncated: boolean) => void; signal?: AbortSignal; throwOnError?: boolean }) => Promise<WorkspaceTreeFileItem[]>;
   readWorkspaceFile: (relPath: string, signal?: AbortSignal) => Promise<{ ok: boolean; path: string; content: string; truncated: boolean }>;

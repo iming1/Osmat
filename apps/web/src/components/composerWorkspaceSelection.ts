@@ -4,6 +4,27 @@
  */
 import type { WorkspaceDirectoryEntry } from '@osmat/protocol';
 
+export function normalizeWorkspacePathKey(rawPath?: string | null): string {
+  const trimmed = (rawPath ?? '').trim();
+  if (!trimmed) return '';
+  const slashes = trimmed.replace(/\\/g, '/');
+  if (/^\/+$/.test(slashes)) return '/';
+  const collapsed = /^\/\/[^/]/.test(slashes)
+    ? `//${slashes.slice(2).replace(/\/+/g, '/')}`
+    : slashes.replace(/\/+/g, '/');
+  const withDrive = /^[A-Z]:(?:\/|$)/.test(collapsed)
+    ? `${collapsed[0]!.toLowerCase()}${collapsed.slice(1)}`
+    : collapsed;
+  if (withDrive === '/' || /^[a-z]:\/$/.test(withDrive)) return withDrive;
+  return withDrive.replace(/\/+$/, '');
+}
+
+export function isSameWorkspacePath(left?: string | null, right?: string | null): boolean {
+  const a = normalizeWorkspacePathKey(left);
+  const b = normalizeWorkspacePathKey(right);
+  return Boolean(a && b && a === b);
+}
+
 export function formatCompactPath(rawPath: string): string {
   const parts = rawPath.split(/[/\\]+/).filter(Boolean);
   if (parts.length <= 2) return rawPath;

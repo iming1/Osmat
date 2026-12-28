@@ -33,6 +33,7 @@ import {
   confirmWorkspaceSelection,
   filterSavedWorkspaces,
   formatCompactPath,
+  isSameWorkspacePath,
 } from './composerWorkspaceSelection';
 import {
   IconBranch, IconCheck, IconChevronRight, IconClose, IconDovet,
@@ -83,16 +84,27 @@ export function ComposerWorkspaceMenu({
   const [keyboardNavActive, setKeyboardNavActive] = useState<boolean>(false);
   const [reconnecting, setReconnecting] = useState<boolean>(false);
   const [refreshingGit, setRefreshingGit] = useState<boolean>(false);
+  const [gitRefreshError, setGitRefreshError] = useState<string | null>(null);
   const [boxStyle, setBoxStyle] = useState<CSSProperties | null>(null);
   const [isMobileSheet, setIsMobileSheet] = useState<boolean>(isMobile);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const gitRefreshAbortRef = useRef<AbortController | null>(null);
   const imeGuard = useImeCompositionGuard({ scopeKey: dirMode });
   const submission = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => {
     submission.current?.abort();
     submission.current = null;
   }, [dirMode, store.activeSession?.sessionId]);
+
+  useEffect(() => {
+    setGitRefreshError(null);
+    setRefreshingGit(false);
+    return () => {
+      gitRefreshAbortRef.current?.abort();
+      gitRefreshAbortRef.current = null;
+    };
+  }, [dirMode, currentWsPath, store.selectedWorkspacePath]);
 
   useEffect(() => {
     setDirMode(initialMode);
@@ -184,11 +196,28 @@ export function ComposerWorkspaceMenu({
 
   const handleRefreshGit = async () => {
     if (!store.refreshWorkspaceGit) return;
+    gitRefreshAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    gitRefreshAbortRef.current = ctrl;
     setRefreshingGit(true);
+    setGitRefreshError(null);
     try {
-      await store.refreshWorkspaceGit(currentWsPath || undefined);
+      const res = await store.refreshWorkspaceGit(currentWsPath || undefined, ctrl.signal);
+      if (ctrl.signal.aborted || gitRefreshAbortRef.current !== ctrl) return;
+      if (res && !res.ok && !res.aborted) {
+        setGitRefreshError(res.error || (isEn ? 'Failed to refresh Git status.' : '刷新 Git 状态失败，请重试'));
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted || gitRefreshAbortRef.current !== ctrl) return;
+      const msg = err instanceof Error && err.message
+        ? err.message
+        : (isEn ? 'Failed to refresh Git status.' : '刷新 Git 状态失败，请重试');
+      setGitRefreshError(msg);
     } finally {
-      setRefreshingGit(false);
+      if (!ctrl.signal.aborted && gitRefreshAbortRef.current === ctrl) {
+        gitRefreshAbortRef.current = null;
+        setRefreshingGit(false);
+      }
     }
   };
 
@@ -237,10 +266,18 @@ export function ComposerWorkspaceMenu({
 
   const resolvedActiveWs =
     activeWorkspace ??
-    store.workspaces.find((w) => w.path === store.selectedWorkspacePath || w.path === currentWsPath) ??
+    store.workspaces.find((w) => isSameWorkspacePath(w.path, store.selectedWorkspacePath) || isSameWorkspacePath(w.path, currentWsPath)) ??
     null;
 
-  const dirtyCount = resolvedActiveWs?.gitDirtyCount ?? store.hostCapabilities.gitDirtyCount ?? 0;
+  const activeWsPath = resolvedActiveWs?.path || currentWsPath || '';
+  const canUseHostGitFallback =
+    resolvedActiveWs?.isGitRepo !== false &&
+    isSameWorkspacePath(activeWsPath, store.hostCapabilities.workspaceRoot);
+  const hostFallbackBranch = canUseHostGitFallback ? (store.hostCapabilities.gitBranch || null) : null;
+  const dirtyCount =
+    resolvedActiveWs?.isGitRepo === false
+      ? null
+      : (resolvedActiveWs?.gitDirtyCount ?? (canUseHostGitFallback ? (store.hostCapabilities.gitDirtyCount ?? null) : null));
   const onlineRunnerLabels = useMemo(
     () => buildRunnerDeviceLabelMap(agentHub?.onlineRunners ?? [], isEn, agentHub?.verifiedLocalRunnerId),
     [agentHub?.onlineRunners, agentHub?.verifiedLocalRunnerId, isEn],
@@ -378,11 +415,12 @@ export function ComposerWorkspaceMenu({
         <ComposerWorkspaceGitCard
           workspace={resolvedActiveWs}
           fallbackLabel={currentWsLabel}
-          fallbackBranch={store.hostCapabilities.gitBranch || 'HEAD'}
+          fallbackBranch={hostFallbackBranch}
           dirtyCount={dirtyCount}
           isEn={isEn}
           canRefresh={canBrowseOrGit}
           refreshing={refreshingGit}
+          error={gitRefreshError}
           tabReviewLabel={t.tabReview}
           tabFilesLabel={t.tabFiles}
           onRefresh={() => void handleRefreshGit()}
@@ -519,7 +557,10 @@ export function ComposerWorkspaceMenu({
                     type="button"
                     className="remote-search-clear"
                     aria-label={isEn ? 'Clear search' : '清空搜索'}
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      searchInputRef.current?.focus({ preventScroll: true });
+                    }}
                   >
                     <IconClose size={12} />
                   </button>
