@@ -1,0 +1,58 @@
+/* Accessible header & tail-follow controls for bounded ToolCodeSection output. Author: Tanner */
+.ah-tool-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 10px 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--remote-line) 72%, transparent);
+}
+.ah-tool-section-head .ah-tool-section-label {
+  padding: 0;
+}
+.ah-tool-output-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ah-tool-output-meta {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--remote-secondary);
+  font-weight: 500;
+}
+.ah-tool-output-reveal-btn,
+.ah-tool-output-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 28px;
+  padding: 2px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-panel);
+  color: var(--remote-ink);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.ah-tool-output-reveal-btn:hover,
+.ah-tool-output-jump-btn:hover {
+  background: var(--remote-hover);
+}
+.ah-tool-output-reveal-btn:focus-visible,
+.ah-tool-output-jump-btn:focus-visible {
+  outline: 2px solid var(--cds-clay);
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  .ah-tool-output-reveal-btn,
+  .ah-tool-output-jump-btn {
+    min-block-size: 40px;
+    padding: 6px 12px;
+  }
+}
