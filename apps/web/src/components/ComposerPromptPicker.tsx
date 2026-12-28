@@ -9,6 +9,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { extractPromptVariables } from '@osmat/harness';
 import type { PromptSnippet } from '@osmat/protocol';
 import { filterPromptSnippets } from '../state/promptSnippetsStore';
+import { useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconClose, IconSearch } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
@@ -35,6 +36,7 @@ export function ComposerPromptPicker({
   const searchId = useId();
   const localImeGuard = useImeCompositionGuard({ scopeKey: 'prompt-picker' });
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const [query, setQuery] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -50,9 +52,23 @@ export function ComposerPromptPicker({
     [snippets, query, activeAgentId, showAllAgents],
   );
 
+  const safeActiveIndex =
+    filtered.length === 0 ? -1 : activeIndex >= 0 && activeIndex < filtered.length ? activeIndex : 0;
+
+  const combobox = useComboboxAria({
+    open: filtered.length > 0,
+    activeIndex: safeActiveIndex,
+    itemCount: filtered.length,
+  });
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query, showAllAgents]);
+
+  useEffect(() => {
+    if (activeIndex !== 0 && activeIndex !== safeActiveIndex) setActiveIndex(0);
+    if (safeActiveIndex >= 0) activeOptionRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, safeActiveIndex, filtered]);
 
   useEffect(() => {
     window.requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -87,36 +103,19 @@ export function ComposerPromptPicker({
       }
       return;
     }
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filtered.length);
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((safeActiveIndex + delta + filtered.length) % filtered.length);
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
-      if (!e.shiftKey) {
-        const target = filtered[activeIndex] ?? filtered[0];
+      if (!e.shiftKey && safeActiveIndex >= 0) {
+        const target = filtered[safeActiveIndex];
         if (target) onSelectSnippet(target);
       }
-    }
-  };
-
-  const handleListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (isComposing(e) || filtered.length === 0) return;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filtered.length);
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
     }
   };
 
@@ -135,6 +134,7 @@ export function ComposerPromptPicker({
             <button
               type="button"
               className={`composer-prompt-scope-btn${showAllAgents ? ' is-active' : ''}`}
+              aria-pressed={showAllAgents}
               onClick={() => setShowAllAgents((prev) => !prev)}
             >
               {showAllAgents ? (isEn ? 'All agents' : '全部 Agent') : (isEn ? 'This agent' : '当前 Agent')}
@@ -173,6 +173,7 @@ export function ComposerPromptPicker({
           id={searchId}
           type="text"
           className="composer-prompt-search-input"
+          {...combobox.comboboxProps}
           value={query}
           placeholder={isEn ? 'Search prompts…' : '搜索提示词…'}
           onChange={(e) => setQuery(e.target.value)}
@@ -191,17 +192,21 @@ export function ComposerPromptPicker({
         </div>
       ) : (
         <div
+          id={combobox.listboxId}
           className="composer-prompt-list"
           role="listbox"
           aria-label={isEn ? 'Saved prompts' : '已保存提示词'}
-          onKeyDown={handleListKeyDown}
         >
           {filtered.map((snippet, idx) => {
             const varCount = extractPromptVariables(snippet.body).length;
-            const isSelected = idx === activeIndex;
+            const isSelected = idx === safeActiveIndex;
             return (
               <button
                 key={snippet.id}
+                id={combobox.getOptionId(idx)}
+                ref={isSelected ? activeOptionRef : null}
+                tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()}
                 type="button"
                 role="option"
                 aria-selected={isSelected}

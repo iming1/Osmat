@@ -653,10 +653,14 @@
   height: 68px;
   padding: 6px 2px 2px;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-x: contain;
 }
 .ah-trend-bar-btn {
   flex: 1 1 0;
-  min-width: 4px;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   height: 100%;
   display: flex;
   align-items: flex-end;
@@ -710,7 +714,7 @@
 }
 .ah-heatmap-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(12px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--osmat-target-min), 1fr));
   gap: 3px;
   padding: 2px;
   min-width: 0;
@@ -718,6 +722,8 @@
 .ah-heatmap-cell {
   aspect-ratio: 1 / 1;
   width: 100%;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   border: 0;
   border-radius: 3px;
   padding: 0;

@@ -6,7 +6,7 @@
  * - Live local Git working-tree diff (`/v1/workspaces/diff`) for both Osmat & local AgentHub sessions
  * Author: Tanner
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import {
   extractNativeFallbackToolDiffs,
@@ -35,6 +35,7 @@ import {
 } from './CheckpointRollbackControl';
 import { UnifiedDiffViewer, type DiffLineCommentPayload } from './UnifiedDiffViewer';
 import { useCheckpointDiffs } from '../state/useCheckpointDiffs';
+import { handleRovingTabKeyDown } from '../utils/useAccessibleOverlay';
 
 function statusBadgeLabel(status: string, isEn: boolean): string {
   switch (status) {
@@ -127,6 +128,7 @@ function ContextReviewPanelImpl({
 }: ContextReviewPanelProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
+  const tabIdPrefix = useId();
   const isEnRef = useRef(isEn);
   isEnRef.current = isEn;
   const [sourceTab, setSourceTab] = useState<'session' | 'git'>('session');
@@ -298,14 +300,34 @@ function ContextReviewPanelImpl({
     };
   }, [hasActiveRemote, osmatCheckpoints, osmatFallbackToolDiffs, remoteSessionDiffs]);
 
+  const sessionTabId = `${tabIdPrefix}-diff-tab-session`;
+  const gitTabId = `${tabIdPrefix}-diff-tab-git`;
+  const diffPanelId = `${tabIdPrefix}-diff-panel`;
+  const activeDiffTabId = effectiveSourceTab === 'git' ? gitTabId : sessionTabId;
+
   return (
     <div className="ctx-panel-stack">
       <div className="ctx-review-toolbar">
-        <div className="ctx-review-tabs" role="tablist" aria-label={isEn ? 'Diff source' : '变更来源'}>
+        <div
+          className="ctx-review-tabs"
+          role="tablist"
+          aria-label={isEn ? 'Diff source' : '变更来源'}
+          onKeyDown={(event) => {
+            handleRovingTabKeyDown(
+              event,
+              canInspectGit ? (['session', 'git'] as const) : (['session'] as const),
+              effectiveSourceTab,
+              setSourceTab,
+            );
+          }}
+        >
           <button
+            id={sessionTabId}
             type="button"
             role="tab"
+            tabIndex={effectiveSourceTab === 'session' ? 0 : -1}
             aria-selected={effectiveSourceTab === 'session'}
+            aria-controls={diffPanelId}
             className={`ctx-review-tab${effectiveSourceTab === 'session' ? ' active' : ''}`}
             onClick={() => setSourceTab('session')}
           >
@@ -314,9 +336,12 @@ function ContextReviewPanelImpl({
           </button>
           {canInspectGit ? (
             <button
+              id={gitTabId}
               type="button"
               role="tab"
+              tabIndex={effectiveSourceTab === 'git' ? 0 : -1}
               aria-selected={effectiveSourceTab === 'git'}
+              aria-controls={diffPanelId}
               className={`ctx-review-tab${effectiveSourceTab === 'git' ? ' active' : ''}`}
               onClick={() => setSourceTab('git')}
             >
@@ -340,6 +365,7 @@ function ContextReviewPanelImpl({
         ) : null}
       </div>
 
+      <div id={diffPanelId} role="tabpanel" aria-labelledby={activeDiffTabId} className="ctx-panel-stack">
       {effectiveSourceTab === 'git' ? (
         gitError && !gitDiff ? (
           <div className="ctx-empty-box" role="alert">
@@ -665,6 +691,7 @@ function ContextReviewPanelImpl({
           })}
         </>
       )}
+      </div>
     </div>
   );
 }

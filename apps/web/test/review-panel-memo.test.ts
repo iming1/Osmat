@@ -98,6 +98,11 @@ vi.mock('react', async (importOriginal) => {
       if (!h) return actual.useContext(ctx as never);
       return ctx._currentValue;
     },
+    useId() {
+      const h = harnessBox.current;
+      if (!h) return actual.useId();
+      return ':r-review-memo:';
+    },
   };
 });
 

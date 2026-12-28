@@ -29,6 +29,11 @@
 }
 
 .ah-diff-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   border: 0;
   background: transparent;
   color: var(--remote-secondary);
@@ -67,6 +72,14 @@
 
 .ah-diff-line.is-commentable {
   position: relative;
+  display: flex;
+  align-items: center;
+  min-height: var(--osmat-target-min);
+}
+
+.ah-diff-line.is-commentable .ah-diff-gutter {
+  align-items: center;
+  opacity: 1;
 }
 
 .ah-diff-line.is-comment-active {
@@ -77,8 +90,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   padding: 0;
   margin-right: 4px;
   border-radius: 4px;
@@ -87,15 +100,7 @@
   color: var(--remote-muted);
   cursor: pointer;
   flex-shrink: 0;
-  opacity: 0.45;
-  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-}
-
-.ah-diff-line:hover .ah-diff-comment-trigger,
-.ah-diff-split-row:hover .ah-diff-comment-trigger,
-.ah-diff-comment-trigger:focus-visible,
-.ah-diff-comment-trigger.is-active {
-  opacity: 1;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .ah-diff-comment-trigger:hover,
@@ -125,11 +130,15 @@
 }
 
 .ah-diff-split-col-ln {
-  width: 66px;
+  width: 72px;
 }
 
 .ah-diff-split-col-code {
-  width: calc(50% - 66px);
+  width: calc(50% - 72px);
+}
+
+.ah-diff-split-row {
+  height: var(--osmat-target-min);
 }
 
 .ah-diff-split-full-cell {
@@ -170,6 +179,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 3px;
+  min-height: var(--osmat-target-min);
   max-width: 100%;
 }
 
@@ -184,7 +194,7 @@
 }
 
 .ah-diff-split-code {
-  padding: 0 8px;
+  padding: 3px 8px;
   vertical-align: top;
   min-width: 0;
   overflow: hidden;
@@ -272,8 +282,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   padding: 0;
   border: 0;
   border-radius: 6px;

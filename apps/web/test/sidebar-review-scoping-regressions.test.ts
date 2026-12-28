@@ -87,6 +87,7 @@ async function mountReviewPanelWithMocks(
     const actual = await vi.importActual<typeof import('react')>('react');
     return {
       ...actual,
+      useId: () => ':r-sidebar-review:',
       useRef: <T,>(init: T) => {
         const idx = rIdx++;
         if (!refs[idx]) refs[idx] = { current: init };

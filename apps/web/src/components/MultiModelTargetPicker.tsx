@@ -4,7 +4,7 @@
  * with `@model:` mentions in the prompt text. Uses viewport-clamped portal positioning.
  * Author: Tanner
  */
-import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelDescriptor } from '@osmat/protocol';
 import { parseModelMentionsFromPrompt } from '../lib/composerMentionProviders';
@@ -12,7 +12,8 @@ import { clearAcceptedLocalDraft, shouldClearSubmittedDraft } from '../lib/compo
 import { triggerOsmatHaptic } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
-import { computeComposerPopoverBounds } from './ComposerModelPopover';
+import { handleRovingSelectionKeyDown, resolveRovingTabIndex } from '../utils/useAccessibleOverlay';
+import { computeComposerPopoverBounds, useComposerPopoverFocus } from './ComposerModelPopover';
 import { IconCheck, IconClose, IconLayers } from './Icons';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
@@ -100,9 +101,21 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
   composerCardRef,
   disabled = false,
 }: MultiModelTargetPickerProps) {
+  const autoId = useId();
+  const headingId = `osmat-compare-picker-title-${autoId}`;
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
   const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
+  const isRendered = models.length >= MIN_COMPARE_TARGETS;
+
+  useComposerPopoverFocus({
+    open: open && isRendered,
+    ready: Boolean(popoverStyle),
+    containerRef: popoverRef,
+    triggerRef: wrapRef,
+    onEscape: onClose,
+  });
 
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') {
@@ -144,7 +157,7 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
     };
   }, [open, isMobile, composerCardRef]);
 
-  if (models.length < MIN_COMPARE_TARGETS) return null;
+  if (!isRendered) return null;
 
   const toggleModel = (modelId: string) => {
     if (selectedSet.has(modelId)) {
@@ -157,6 +170,13 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
 
   const count = selectedModelIds.length;
   const active = count >= MIN_COMPARE_TARGETS;
+  const rovingOptionStates = models.map((m) => {
+    const checked = selectedSet.has(m.id);
+    return {
+      active: checked,
+      disabled: !checked && count >= MAX_COMPARE_TARGETS,
+    };
+  });
   const label = isEn ? 'Compare' : '对比';
   const ariaLabel = count > 0
     ? (isEn ? `Compare models (${count} selected)` : `多模型对比（已选 ${count} 个）`)
@@ -181,6 +201,8 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
       {open && popoverStyle && typeof document !== 'undefined'
         ? createPortal(
             <div
+              ref={popoverRef}
+              tabIndex={-1}
               className="composer-popover compare-picker-popover"
               style={popoverStyle}
               role="dialog"
@@ -189,7 +211,7 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
             >
               <div className="compare-picker-header">
                 <div className="compare-picker-title-row">
-                  <span className="compare-picker-title">
+                  <span id={headingId} className="compare-picker-title">
                     {isEn ? 'Parallel Compare (2–4)' : '并行模型对比 (2–4)'}
                   </span>
                   <span className="compare-picker-hint tabular">
@@ -217,8 +239,16 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
                 </div>
               </div>
 
-              <div className="compare-picker-list" role="listbox" aria-multiselectable="true">
-                {models.map((m) => {
+              <div
+                className="compare-picker-list"
+                role="listbox"
+                aria-labelledby={headingId}
+                aria-multiselectable="true"
+                onKeyDownCapture={(event) => {
+                  handleRovingSelectionKeyDown(event, { mode: 'listbox' });
+                }}
+              >
+                {models.map((m, idx) => {
                   const checked = selectedSet.has(m.id);
                   const limitReached = !checked && count >= MAX_COMPARE_TARGETS;
                   return (
@@ -226,6 +256,7 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
                       key={m.id}
                       type="button"
                       role="option"
+                      tabIndex={resolveRovingTabIndex(rovingOptionStates, idx)}
                       aria-selected={checked}
                       disabled={limitReached}
                       className={`compare-picker-item${checked ? ' is-selected' : ''}`}

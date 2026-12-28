@@ -201,12 +201,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   border: none;
   background: transparent;
   color: var(--remote-secondary, #475569);
   padding: 2px;
   border-radius: 999px;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .compare-target-chip-remove:hover {
@@ -219,13 +222,18 @@
 }
 
 .compare-selected-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--osmat-target-min);
+  min-height: var(--osmat-target-min);
   border: none;
   background: transparent;
   color: var(--remote-secondary, #475569);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  padding: 2px 4px;
+  padding: 2px 6px;
 }
 
 .compare-selected-clear:hover {
