@@ -87,7 +87,7 @@ export function App() {
   const [forkSessionId, setForkSessionId] = useState<string | null>(null);
   const settingsNavSeqRef = useRef(0);
 
-  const openModelSettingsRef = useRef<() => void>(() => {});
+  const openSettingsRef = useRef<(category: SettingsCategoryId, subView?: string) => void>(() => {});
   const [themeMode, setThemeMode] = useState<OsmatThemeMode>(readStoredOsmatTheme);
   const themeModeRef = useRef<OsmatThemeMode>(themeMode);
   themeModeRef.current = themeMode;
@@ -101,7 +101,7 @@ export function App() {
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const store = useProductStore({
-    onOpenModelSettings: () => openModelSettingsRef.current(),
+    onOpenSettings: (category, subView) => openSettingsRef.current(category as SettingsCategoryId, subView),
     initialLocalSessionId: initialStage.lastLocalSessionId,
     suggestedReplies: prefs.chat.suggestedReplies,
   });
@@ -243,7 +243,7 @@ export function App() {
     },
     [store],
   );
-  openModelSettingsRef.current = () => openSettingsAt('connection', 'model');
+  openSettingsRef.current = openSettingsAt;
   const openGatewaySettings = () => store.connectionMode === 'platform-gateway' ? openSettingsAt('remote') : openSettingsAt('connection', 'agenthub');
 
   const switchPrimaryStage = useCallback(

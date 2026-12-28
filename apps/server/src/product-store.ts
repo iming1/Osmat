@@ -685,6 +685,7 @@ export class ProductStore {
       ...(this.settings.sessionGroups ? { sessionGroups: this.settings.sessionGroups.map((group) => ({ ...group })) } : {}),
       ...(this.settings.modelProfiles ? { modelProfiles: this.settings.modelProfiles.map((p) => ({ ...p })) } : {}),
       ...(this.settings.promptSnippets ? { promptSnippets: this.settings.promptSnippets.map((s) => ({ ...s, agentIds: [...s.agentIds] })) } : {}),
+      ...(this.settings.webSearch ? { webSearch: { ...this.settings.webSearch } } : {}),
     };
   }
 

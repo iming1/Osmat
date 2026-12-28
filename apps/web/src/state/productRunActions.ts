@@ -69,7 +69,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
   const {
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
+    strengthProfile, selectedModelId, harnessMode, permissionPolicy, webSearchMode, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
@@ -384,7 +384,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         prompt: fullPrompt, ...(useImages.length > 0 ? { images: useImages } : {}), ...(useDocs.length > 0 ? { documents: useDocs } : {}),
         modelId: runModelId, ...(opts?.persistModel !== undefined ? { persistModel: opts.persistModel } : {}),
         agentId: runAgentId, workspacePath: runWsPath, strengthProfile: runProfile,
-        harnessMode: runHarness, permissionPolicy: runPermissionPolicy, executionPlane: runPlane, effort: runEffort,
+        harnessMode: runHarness, permissionPolicy: runPermissionPolicy, webSearchMode, executionPlane: runPlane, effort: runEffort,
         generationParams: targetSession?.generationParams ?? generationParams,
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),

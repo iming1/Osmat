@@ -255,17 +255,20 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
 .composer-voice-status { color: var(--remote-secondary); font-size: 0.875rem; line-height: 1.5; }
 .composer-voice-status svg { color: var(--danger-ink); flex: none; }
 .composer-voice-status span { white-space: nowrap; overflow: hidden; }
+.composer-tool-btn.is-web-search-on { color: var(--cds-clay-ink); background: var(--remote-hover); }
+.composer-tool-btn.is-web-search-off { opacity: 0.72; }
+.composer-web-search-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; margin: 4px 6px; border-radius: 10px; background: var(--remote-hover); font-size: 0.78125rem; line-height: 1.4; color: var(--remote-ink); }
 @container composer-options (max-width: 23em) {
   .composer-tool-caret { display: none; }
   .composer-tool-btn { font-size: 0.8125rem; gap: 4px; padding-inline: 6px; }
 }
 @container composer-options (max-width: 19em) {
-  .composer-tool-btn.is-permission { width: var(--composer-control); padding: 0; }
-  .composer-tool-btn.is-permission .composer-tool-label { display: none; }
+  .composer-tool-btn.is-permission, .composer-tool-btn.is-web-search { width: var(--composer-control); padding: 0; }
+  .composer-tool-btn.is-permission .composer-tool-label, .composer-tool-btn.is-web-search .composer-tool-label { display: none; }
   .composer-tool-btn.is-model { padding-inline: 4px; }
 }
 @container composer-options (max-width: 13em) {
-  .composer-tool-btn:not(.is-icon-only, .is-permission) { padding-inline: 4px; }
+  .composer-tool-btn:not(.is-icon-only, .is-permission, .is-web-search) { padding-inline: 4px; }
   .composer-tool-btn.is-model { gap: 4px; }
 }
 @container composer-options (max-width: 10em) {

@@ -40,7 +40,7 @@ import {
 import { consumeTopOverlayBack, registerOverlayBackHandler, type OsmatThemeMode } from './Primitives';
 import { SettingsAppearanceSection } from './SettingsAppearanceSection';
 import { clientVersion } from '../lib/clientRelease';
-import { SettingsChatPanel, SettingsNotificationsPanel } from './SettingsChatAndNotifPanels';
+import { SettingsChatPanel, SettingsNotificationsPanel, type ChatSubView } from './SettingsChatAndNotifPanels';
 import { SettingsConnectionPanel, formatHostSummary } from './SettingsConnectionPanel';
 import { SettingsPluginsPanel, SettingsSystemPanel, type PluginSubView } from './SettingsPluginsAndSystemPanels';
 import { SettingsUsagePanel, type UsageSubView } from './SettingsUsagePanel';
@@ -147,6 +147,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
   const [connSubTarget, setConnSubTarget] = useState<{ view?: 'root' | 'model' | 'agenthub' | 'gateway'; seq: number }>({ seq: 0 });
+  const [chatSubTarget, setChatSubTarget] = useState<{ view?: ChatSubView; seq: number }>({ seq: 0 });
   const [mobileDrillOpen, setMobileDrillOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const searchOrigin = useRef('');
@@ -234,26 +235,21 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     setDrillDir(isMobile ? 'forward' : 'none');
     if (isMobile) setMobileDrillOpen(true);
     const requestedSub = (externalNavTarget.subView ?? externalNavTarget.pluginSubView)?.trim() || undefined;
+    setConnSubTarget({ seq: 0 });
+    setPluginSubTarget({ seq: 0 });
+    setUsageView('root');
     if (externalNavTarget.category === 'plugins' || externalNavTarget.category === 'remote') {
       setPluginSubTarget({ view: (requestedSub as PluginSubView | undefined) ?? 'root', seq: externalNavTarget.seq });
-      setConnSubTarget({ seq: 0 });
-      setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
       const validUsageSub =
         requestedSub === 'local' ||
         requestedSub === 'workstations' ||
         Boolean(requestedSub && usagePlugins.some((p) => p.id === requestedSub && p.manifest.enabled));
       setUsageView(validUsageSub && requestedSub ? requestedSub : 'root');
-      setConnSubTarget({ seq: 0 });
-      setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
       setConnSubTarget({ view: (requestedSub as 'root' | 'model' | 'agenthub' | 'gateway' | undefined) ?? 'root', seq: externalNavTarget.seq });
-      setPluginSubTarget({ seq: 0 });
-      setUsageView('root');
-    } else {
-      setConnSubTarget({ seq: 0 });
-      setPluginSubTarget({ seq: 0 });
-      setUsageView('root');
+    } else if (externalNavTarget.category === 'chat') {
+      setChatSubTarget({ view: (requestedSub as ChatSubView | undefined) ?? 'main', seq: externalNavTarget.seq });
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [externalNavTarget, isMobile, enabledUsagePluginKey]);
@@ -423,7 +419,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
         label: t.secChat,
         summary: isEn ? 'Thinking, Tools & Skills' : '思考过程 · 工具合并 · 技能',
         icon: <IconChat size={16} />,
-        keywords: `${t.secChat} steer queue reasoning 思考过程 tool 工具合并 上下文 压缩 compact context 技能 skills .osmat 配置 目录 代码换行 shortcuts 快捷键 keyboard 键盘`,
+        keywords: `${t.secChat} steer queue reasoning 思考过程 tool 工具合并 上下文 压缩 compact context web search 联网搜索 searxng brave tavily duckduckgo 技能 skills .osmat 配置 目录 代码换行 shortcuts 快捷键 keyboard 键盘`,
       },
       {
         id: 'notifications',
@@ -616,6 +612,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
             isMobile={isMobile}
             draftEndpoint={activeDraftEndpoint}
             onOpenShortcuts={onOpenShortcuts}
+            initialSubView={chatSubTarget.view}
+            initialSubViewSeq={chatSubTarget.seq}
           />
         );
       case 'notifications':

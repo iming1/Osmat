@@ -16,11 +16,16 @@ import type {
   CompactionPayload, CompiledSystemPrompt, ContextEditPayload, DagNodeState, DeclarativeMemoryState, ExecutionPlane, FileCheckpointRecord,
   HarnessMode, MemoryMutationResult, MemoryTargetFile, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile,
   PermissionPolicy, PersistentChatSession, ProductHostCapabilities, RunStreamSseEvent, SessionTreeEntry,
-  SkillCategory, SkillDocument, TodoChecklistItem, TodoChecklistStatus, WireDocumentAttachment, WireImageAttachment, WireTokenUsage,
+  SkillCategory, SkillDocument, TodoChecklistItem, TodoChecklistStatus, WebSearchMode, WireDocumentAttachment, WireImageAttachment, WireTokenUsage,
 } from '@osmat/protocol';
 import type { ConnectionRuntimeMode, MainPageId, ProductEffortLevel, ProductSettingsState } from '../types/product';
 import { getSessionActiveBranchEntries } from './productSessionTree';
 import { resolveUnifiedWebEndpointAndProfiles, sanitizeProfilesForStorage } from './modelProviderProfiles';
+import {
+  DEFAULT_PUBLIC_WEB_SEARCH_SETTINGS,
+  normalizePublicWebSearchSettings,
+  sanitizeWebSearchForStorage,
+} from './webSearchSettings';
 import {
   buildAttachEventsHeaders, fetchWithHeaderTimeout, fetchWithLoopbackTokenRetry, runAttachActiveRunLoop,
   type OnReplayGapCallback, type ReplayGapInfo,
@@ -77,6 +82,7 @@ export const DEFAULT_PRODUCT_SETTINGS: ProductSettingsState = {
   sidebarPages: ['chat', 'terminal', 'prompts', 'devices'],
   smartPcActiveMute: true, fcmEnabled: true, notificationsEnabled: true,
   autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS }, promptSnippets: [], sessionGroups: [],
+  webSearch: { ...DEFAULT_PUBLIC_WEB_SEARCH_SETTINGS },
 };
 
 export type NormalizedRunStreamEvent = (
@@ -87,7 +93,7 @@ export type NormalizedRunStreamEvent = (
 export interface StreamProductRunParams {
   connectionMode: ConnectionRuntimeMode; streamUrl: string; runId: string; sessionId: string;
   prompt: string; images?: WireImageAttachment[]; documents?: WireDocumentAttachment[]; modelId: string; persistModel?: boolean; agentId?: string; workspacePath?: string;
-  strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy;
+  strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy; webSearchMode?: WebSearchMode;
   truncateBeforeEntryId?: string; branchParentId?: string | null; executionPlane: ExecutionPlane;
   effort: ProductEffortLevel; generationParams?: ModelGenerationParams; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; signal: AbortSignal; onEvent: (event: NormalizedRunStreamEvent) => void;
@@ -171,7 +177,13 @@ export async function mutateStandaloneSkills(
 }
 
 export function sanitizeSettingsForStorage(settings: ProductSettingsState): ProductSettingsState {
-  return { ...settings, upstreamApiKey: '', agentHubToken: '', modelProfiles: sanitizeProfilesForStorage(settings.modelProfiles) };
+  return {
+    ...settings,
+    upstreamApiKey: '',
+    agentHubToken: '',
+    modelProfiles: sanitizeProfilesForStorage(settings.modelProfiles),
+    webSearch: sanitizeWebSearchForStorage(settings.webSearch),
+  };
 }
 
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
@@ -269,6 +281,7 @@ export function normalizeProductSettings(raw: Record<string, unknown> | Partial<
     promptSnippets: Array.isArray(src.promptSnippets)
       ? normalizePromptSnippets(src.promptSnippets)
       : normalizePromptSnippets(saved.promptSnippets),
+    webSearch: normalizePublicWebSearchSettings(src.webSearch, normalizePublicWebSearchSettings(saved.webSearch)),
   };
 }
 
@@ -573,6 +586,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
       ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
       ...(params.strengthProfile ? { strengthProfile: params.strengthProfile } : {}),
       ...(params.permissionPolicy ? { permissionPolicy: params.permissionPolicy } : {}),
+      ...(params.webSearchMode ? { webSearchMode: params.webSearchMode } : {}),
       ...(params.truncateBeforeEntryId ? { truncateBeforeEntryId: params.truncateBeforeEntryId } : {}),
       ...(params.branchParentId !== undefined ? { branchParentId: params.branchParentId } : {}),
       ...(params.persistModel !== undefined ? { persistModel: params.persistModel } : {}),

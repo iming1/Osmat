@@ -20,6 +20,7 @@ import type {
   TerminalEngineKind,
   TerminalExecRequest,
   TerminalExecResult,
+  WebSearchSettings,
   WireStreamFn,
   WorkspaceOperations,
 } from '@osmat/protocol';
@@ -434,6 +435,7 @@ export interface ServerHostToolHandlerOptions extends Partial<ExtendedHostToolHa
   adbRunner?: AdbCommandRunner;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  webSearchConfig?: Partial<WebSearchSettings>;
 }
 
 export function createDesktopHandlers(desktopBridge?: DesktopNativeBridge): ExtendedHostToolHandlers {
@@ -740,6 +742,7 @@ export function createServerHostToolHandlers(options: ServerHostToolHandlerOptio
         maxResults,
         signal: options.signal,
         fetchImpl: options.fetchImpl,
+        webSearchConfig: options.webSearchConfig,
       });
     },
 

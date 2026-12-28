@@ -40,6 +40,7 @@ import { MultiModelSelectedBar, MultiModelTargetPicker, resolveEffectiveCompareT
 import { ComposerRemoteLaunchPermissionControl, RemoteModelControl } from './ComposerRemoteControls';
 import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { ComposerWebSearchButton } from './ComposerWebSearchButton';
 import { useComposerPromptControl } from './ComposerPromptToolbarControl';
 import { nativePromptSuggestion, resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from './ComposerToolsPopovers';
@@ -78,7 +79,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const composerText = useComposerText();
-  const [openMenu, setOpenMenu] = useState<'add' | 'workspace' | 'git' | 'model' | 'compare' | 'remote-agent' | 'remote-model' | 'remote-permission' | 'context' | 'permission' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'add' | 'workspace' | 'git' | 'model' | 'compare' | 'remote-agent' | 'remote-model' | 'remote-permission' | 'context' | 'permission' | 'web-search' | null>(null);
   const preserveWorkspaceScopeRef = useRef<string | null>(null);
   const [delegateRunner, setDelegateRunner] = useState<RemoteRunnerInfo | null>(null);
   const [launchingRemote, setLaunchingRemote] = useState<boolean>(false);
@@ -752,6 +753,8 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
                   ) : null}
 
                   {localPermissionControl}
+                  <ComposerWebSearchButton store={store} open={openMenu === 'web-search'} isEn={isEn} isMobile={isMobile} composerCardRef={formRef}
+                    onToggle={() => setOpenMenu((prev) => (prev === 'web-search' ? null : 'web-search'))} onClose={() => setOpenMenu(null)} />
                 </>
               )}
             </div>
