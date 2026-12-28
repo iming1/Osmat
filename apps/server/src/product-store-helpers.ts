@@ -6,15 +6,11 @@
 import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import {
-  deriveBranchPreview,
-  isReasoningEffort,
-  normalizeGenerationParams,
-  normalizeLegacyFlatEntryParents,
-  projectActiveBranchEntries,
-  resolveBranchTodos,
-  resolveEffectiveSessionLeafId,
-  truncateSessionTreeEntries,
+  deriveBranchPreview, isReasoningEffort, normalizeAssistantInstruction, normalizeGenerationParams,
+  normalizeLegacyFlatEntryParents, projectActiveBranchEntries, resolveBranchTodos,
+  resolveEffectiveSessionLeafId, truncateSessionTreeEntries,
 } from '@osmat/protocol';
+import { applySessionPersonaPatch } from './assistant-persona-runtime.js';
 import type {
   FileCheckpointRecord,
   ModelGenerationParams,
@@ -100,7 +96,7 @@ export interface ProductStoreOptions {
 
 export type CreateSessionInput = Partial<Pick<
   PersistentChatSession,
-  'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
+  'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'assistantId' | 'assistantInstruction' | 'strengthProfile'
   | 'modelId' | 'effort' | 'generationParams' | 'harnessMode' | 'executionPlane'
   | 'pinned' | 'archived' | 'groupId' | 'entries' | 'todos' | 'parentSessionId' | 'branchedFromEntryId'
   | 'activeLeafId' | 'allowedTools'
@@ -116,7 +112,7 @@ export type UpdateSessionPatch = Partial<Pick<
   PersistentChatSession,
   'title' | 'pinned' | 'archived' | 'groupId' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
   | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'
->> & { generationParams?: ModelGenerationParams | null };
+>> & { generationParams?: ModelGenerationParams | null; assistantId?: string | null; assistantInstruction?: string | null };
 
 export type PersistentChatSessionSummary = PersistentChatSession & {
   entryCount?: number;
@@ -166,6 +162,8 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
     workspaceLabel: s.workspaceLabel,
     ...(s.workspacePath ? { workspacePath: s.workspacePath } : {}),
     agentId: s.agentId ?? 'osmat',
+    ...(s.assistantId ? { assistantId: s.assistantId } : {}),
+    ...(s.assistantInstruction ? { assistantInstruction: s.assistantInstruction } : {}),
     strengthProfile: s.strengthProfile ?? 'auto',
     effort: s.effort ?? '',
     ...(s.generationParams ? { generationParams: { ...s.generationParams } } : {}),
@@ -199,6 +197,8 @@ export function summaryRowToSession(
     workspaceLabel: meta.workspaceLabel,
     ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
     agentId: meta.agentId,
+    ...(meta.assistantId ? { assistantId: meta.assistantId } : {}),
+    ...(meta.assistantInstruction ? { assistantInstruction: meta.assistantInstruction } : {}),
     strengthProfile: meta.strengthProfile,
     effort: meta.effort,
     ...(meta.generationParams ? { generationParams: { ...meta.generationParams } } : {}),
@@ -297,6 +297,8 @@ export function buildBranchedSessionInput(
     workspaceLabel: source.workspaceLabel,
     workspacePath: source.workspacePath,
     agentId: source.agentId,
+    ...(source.assistantId ? { assistantId: source.assistantId } : {}),
+    ...(source.assistantInstruction ? { assistantInstruction: source.assistantInstruction } : {}),
     strengthProfile: source.strengthProfile,
     effort: source.effort,
     ...(source.generationParams ? { generationParams: { ...source.generationParams } } : {}),
@@ -475,6 +477,8 @@ export function buildNewSessionRecord(
     workspaceLabel: derivedLabel,
     ...(cleanWsPath ? { workspacePath: resolve(cleanWsPath) } : {}),
     agentId: input.agentId?.trim() || 'osmat',
+    ...(input.assistantId?.trim() ? { assistantId: input.assistantId.trim() } : {}),
+    ...(normalizeAssistantInstruction(input.assistantInstruction) ? { assistantInstruction: normalizeAssistantInstruction(input.assistantInstruction) } : {}),
     strengthProfile: input.strengthProfile && VALID_STRENGTH_PROFILES.has(input.strengthProfile) ? input.strengthProfile : 'auto',
     effort: isReasoningEffort(input.effort) ? input.effort : '',
     ...(generationParams ? { generationParams } : {}),
@@ -592,6 +596,8 @@ export function applySessionMetaPatch(
   if (typeof patch.agentId === 'string' && patch.agentId.trim() && patch.agentId.trim() !== meta.agentId) {
     meta.agentId = patch.agentId.trim(); changed = true;
   }
+  const personaPatch = applySessionPersonaPatch(meta, patch);
+  if (personaPatch.changed) { changed = true; if (personaPatch.invalidateCache) invalidateCache = true; }
   if (patch.strengthProfile && VALID_STRENGTH_PROFILES.has(patch.strengthProfile) && patch.strengthProfile !== meta.strengthProfile) {
     meta.strengthProfile = patch.strengthProfile; invalidateCache = true; changed = true;
   }
@@ -645,6 +651,8 @@ export function applySessionMetaPatch(
       if (meta.workspacePath) hot.workspacePath = meta.workspacePath;
       else delete hot.workspacePath;
       hot.agentId = meta.agentId; hot.strengthProfile = meta.strengthProfile; hot.effort = meta.effort;
+      if (meta.assistantId) hot.assistantId = meta.assistantId; else delete hot.assistantId;
+      if (meta.assistantInstruction) hot.assistantInstruction = meta.assistantInstruction; else delete hot.assistantInstruction;
       if (meta.generationParams) hot.generationParams = { ...meta.generationParams };
       else delete hot.generationParams;
       hot.modelId = meta.modelId; hot.harnessMode = meta.harnessMode;

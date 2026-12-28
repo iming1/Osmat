@@ -3,6 +3,7 @@
  * Author: Tanner
  */
 import type {
+  AssistantPersona,
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
@@ -67,6 +68,7 @@ export interface ProductSettingsState {
   autoApprove?: AutoApproveSettings;
   sessionGroups?: SessionGroup[];
   promptSnippets?: PromptSnippet[];
+  assistantPersonas?: AssistantPersona[];
 }
 
 export type ProductSettingsPatch = Omit<Partial<ProductSettingsState>, 'modelProfiles'> & {
@@ -261,6 +263,8 @@ export interface OsmatProductStore {
   agents: EmbeddedAgentDescriptor[];
   selectedAgentId: string;
   setSelectedAgentId: (agentId: string) => void;
+  selectedAssistantId?: string;
+  setSelectedAssistantId?: (assistantId: string) => void;
   workspaces: WorkspaceDirectoryEntry[];
   selectedWorkspacePath: string;
   selectWorkspacePath: (path: string, signal?: AbortSignal) => Promise<{ ok: boolean; error?: string }>;
@@ -289,6 +293,8 @@ export interface OsmatProductStore {
     title?: string;
     workspacePath?: string;
     agentId?: string;
+    assistantId?: string;
+    assistantInstruction?: string;
     strengthProfile?: ModelStrengthProfile;
     modelId?: string;
     harnessMode?: HarnessMode;

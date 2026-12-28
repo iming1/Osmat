@@ -3,7 +3,7 @@
  * Author: Tanner
  */
 import { useCallback, useRef, useState } from 'react';
-import { hasTodoWriteEntries, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
+import { hasTodoWriteEntries, resolveBranchTodos, resolveSessionAssistantInstruction, truncateSessionTreeEntries } from '@osmat/protocol';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import { firstPromptTitle } from '../lib/codexTranscript';
 import { formatQuotedPrompt, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
@@ -68,7 +68,7 @@ export type {
 export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
   const {
-    connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
+    connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId, selectedAssistantId,
     strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
@@ -220,9 +220,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         sid = branch.sessionId;
         setActiveSessionId(sid);
       } else if (!sid) {
+        const pickedPersona = selectedAssistantId ? settings.assistantPersonas?.find((p) => p.id === selectedAssistantId) : undefined;
         const created = await createProductSession({
           title: autoTitle, workspacePath: selectedWorkspacePath || undefined,
-          agentId: selectedAgentId || 'osmat', strengthProfile,
+          agentId: selectedAgentId || 'osmat',
+          ...(pickedPersona ? { assistantId: pickedPersona.id, assistantInstruction: pickedPersona.systemInstruction } : {}),
+          strengthProfile,
           modelId: selectedModelId, effort: effortLevel, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
         });
         if (runEpochRef.current !== entryEpoch) return false;
@@ -378,12 +381,15 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
 
     let sawTerminal = false;
     let streamError: unknown = null;
+    const runAssistantInstruction = resolveSessionAssistantInstruction(targetSession, settings.assistantPersonas);
     try {
       await streamProductRun({
         connectionMode, streamUrl: resolveHubApiUrl('/v1/runs/stream'), runId, sessionId: sid,
         prompt: fullPrompt, ...(useImages.length > 0 ? { images: useImages } : {}), ...(useDocs.length > 0 ? { documents: useDocs } : {}),
         modelId: runModelId, ...(opts?.persistModel !== undefined ? { persistModel: opts.persistModel } : {}),
-        agentId: runAgentId, workspacePath: runWsPath, strengthProfile: runProfile,
+        agentId: runAgentId, ...(targetSession?.assistantId ? { assistantId: targetSession.assistantId } : {}),
+        ...(runAssistantInstruction ? { assistantInstruction: runAssistantInstruction } : {}),
+        workspacePath: runWsPath, strengthProfile: runProfile,
         harnessMode: runHarness, permissionPolicy: runPermissionPolicy, executionPlane: runPlane, effort: runEffort,
         generationParams: targetSession?.generationParams ?? generationParams,
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),

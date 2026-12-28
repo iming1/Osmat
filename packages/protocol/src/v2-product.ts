@@ -169,6 +169,8 @@ export interface PersistentChatSession {
   workspaceLabel: string;
   workspacePath?: string;
   agentId?: string;
+  assistantId?: string;
+  assistantInstruction?: string;
   strengthProfile?: ModelStrengthProfile;
   modelId: string;
   effort?: ReasoningEffort | '';

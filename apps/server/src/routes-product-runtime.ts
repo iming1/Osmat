@@ -30,6 +30,7 @@ import {
 import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers, executeInteractiveTerminal } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
+import { resolveEffectiveSessionStartInstruction, resolveSessionCreationPersonaDefaults } from './assistant-persona-runtime.js';
 import { leadRunLimits } from './routes-teams.js';
 import { parseDispatchMode, parseWriteScopeInput } from './routes-collab.js';
 import { resolveEnabledProjectRules } from './rules-sync.js';
@@ -149,7 +150,13 @@ export async function handleProductRuntimeRoute(
     const deferredTools = deferredToolPool.filter((tool) => !toolSchemaMap.has(tool.name));
     const deferredToolNames = deferredTools.map((tool) => tool.name);
     const registeredTools = [...activeTools, ...deferredTools].map(({ name, description }) => ({ name, description }));
-    const own = botRunContext(options, sessionId ?? '', typeof body.startInstruction === 'string' ? body.startInstruction : settings.startInstruction);
+    const effectiveStartInstruction = resolveEffectiveSessionStartInstruction({
+      options, sessionId: sessionId ?? '', session: existingSession, settings,
+      baseStartInstruction: typeof body.startInstruction === 'string' ? body.startInstruction : settings.startInstruction,
+      overrideAssistantId: typeof body.assistantId === 'string' ? body.assistantId : undefined,
+      overrideAssistantInstruction: typeof body.assistantInstruction === 'string' ? body.assistantInstruction : undefined,
+    });
+    const own = botRunContext(options, sessionId ?? '', effectiveStartInstruction);
     const resolvedRules = resolveEnabledProjectRules(productStore.osmatHome?.rootDir, previewRoot);
 
     const compileParams = {
@@ -285,7 +292,17 @@ export async function handleProductRuntimeRoute(
     let session = requestedSessionId ? productStore.getSession(requestedSessionId) : undefined;
     const autoTitle = effectivePrompt.replace(/\s+/g, ' ').slice(0, 64);
 
-    const requestedModelId = typeof body.modelId === 'string' && body.modelId.trim() ? body.modelId.trim() : (session?.modelId ?? settings.defaultModelId);
+    const parsedGenParams = parseGenerationParamsFromBody(body);
+    if (!parsedGenParams.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGenParams.field, message: parsedGenParams.message });
+      return true;
+    }
+    const personaDefaultsForNew = !session
+      ? resolveSessionCreationPersonaDefaults({ body, settings, parsedGenParams: parsedGenParams.value, hasExplicitGenParams: parsedGenParams.hasField })
+      : null;
+    const requestedModelId = typeof body.modelId === 'string' && body.modelId.trim()
+      ? body.modelId.trim()
+      : (session?.modelId ?? personaDefaultsForNew?.modelId ?? settings.defaultModelId);
     const requestedAgentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : (session?.agentId ?? 'osmat');
     const strengthProfile: ModelStrengthProfile =
       body.strengthProfile === 'strong-pi' || body.strengthProfile === 'weak-omo' || body.strengthProfile === 'auto'
@@ -297,12 +314,7 @@ export async function handleProductRuntimeRoute(
     const explicitBodyEffort = body.effort === '' ? '' : isReasoningEffort(body.effort) ? body.effort : undefined;
     const requestedEffort = explicitBodyEffort !== undefined
       ? explicitBodyEffort
-      : (isReasoningEffort(session?.effort) ? session.effort : '');
-    const parsedGenParams = parseGenerationParamsFromBody(body);
-    if (!parsedGenParams.ok) {
-      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGenParams.field, message: parsedGenParams.message });
-      return true;
-    }
+      : (isReasoningEffort(session?.effort) ? session.effort : (personaDefaultsForNew?.effort ?? ''));
     const requestedPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (session?.executionPlane ?? settings.defaultExecutionPlane);
     const requestedWsPath = resolveBinding(body.workspacePath, session?.workspacePath);
     if (requestedWsPath === null) return true;
@@ -332,9 +344,10 @@ export async function handleProductRuntimeRoute(
       session = productStore.createSession({
         sessionId: requestedSessionId, title: autoTitle,
         workspacePath: requestedWsPath, agentId: requestedAgentId, strengthProfile,
+        ...(personaDefaultsForNew ?? {}),
         ...(explicitBodyEffort !== undefined ? { effort: explicitBodyEffort } : {}),
-        ...(parsedGenParams.hasField && parsedGenParams.value ? { generationParams: parsedGenParams.value } : {}),
-        modelId: requestedModelId, harnessMode: requestedMode, executionPlane: requestedPlane,
+        ...(requestedModelId ? { modelId: requestedModelId } : {}),
+        harnessMode: requestedMode, executionPlane: requestedPlane,
       });
     } else {
       if (truncateBefore) {
@@ -425,7 +438,10 @@ export async function handleProductRuntimeRoute(
       releaseCollabLease = collabPrep?.release;
       const effectiveWorkspace = baseWorkspace;
       const lead = leadRunLimits(options.teams, session.sessionId);
-      const own = botRunContext(options, session.sessionId, settings.startInstruction);
+      const effectiveStartInstruction = resolveEffectiveSessionStartInstruction({
+        options, sessionId: session.sessionId, session, settings,
+      });
+      const own = botRunContext(options, session.sessionId, effectiveStartInstruction);
       const guardedWorkspace = collabPrep?.workspace ?? baseWorkspace;
 
       // External CLIs (Claude Code / Codex / Gemini CLI / OpenCode) run through the official

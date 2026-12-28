@@ -9,6 +9,8 @@ import {
   normalizeAutoApproveSettings,
   normalizeSessionGroups,
   normalizePromptSnippets,
+  normalizeAssistantPersonas,
+  type AssistantPersona,
   type AutoApproveSettings,
   type ExecutionPlane,
   type HarnessMode,
@@ -54,6 +56,7 @@ export interface ProductSettings {
   autoApprove?: AutoApproveSettings;
   sessionGroups?: SessionGroup[];
   promptSnippets?: PromptSnippet[];
+  assistantPersonas?: AssistantPersona[];
 }
 
 export interface PublicProductSettings extends Omit<ProductSettings, 'upstreamApiKey' | 'modelProfiles' | 'agentHubToken' | 'agentHubCookie' | 'agentHubCfClientSecret'> {
@@ -130,6 +133,7 @@ export function normalizeProductSettings(base: ProductSettings, patch: Partial<P
     autoApprove: normalizeAutoApproveSettings(patch.autoApprove, normalizeAutoApproveSettings(base.autoApprove)),
     sessionGroups: normalizeSessionGroups(patch.sessionGroups ?? base.sessionGroups),
     promptSnippets: normalizePromptSnippets(patch.promptSnippets ?? base.promptSnippets),
+    assistantPersonas: normalizeAssistantPersonas(patch.assistantPersonas ?? base.assistantPersonas),
   };
 }
 
@@ -168,6 +172,7 @@ export function buildDefaultProductSettings(magpieUrl?: string, seedMagpieUrlDef
       autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS },
       sessionGroups: [],
       promptSnippets: [],
+      assistantPersonas: [],
     },
   };
 }
@@ -189,6 +194,7 @@ export function toPublicProductSettings(settings: ProductSettings): PublicProduc
     autoApprove: normalizeAutoApproveSettings(settings.autoApprove),
     sessionGroups: normalizeSessionGroups(settings.sessionGroups),
     promptSnippets: normalizePromptSnippets(settings.promptSnippets),
+    assistantPersonas: normalizeAssistantPersonas(settings.assistantPersonas),
     upstreamBaseUrl: cleanBaseUrl(unified.upstreamBaseUrl),
     defaultModelId: unified.defaultModelId,
     sidebarPages: [...rest.sidebarPages],

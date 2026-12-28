@@ -41,6 +41,7 @@ import { sanitizeIncomingImages } from './product-run-stream.js';
 import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
+import { resolveEffectiveSessionStartInstruction } from './assistant-persona-runtime.js';
 import { readWorkspaceAgentsMd } from './context-bootstrap.js';
 import {
   attachGatewayAdapterToStreamTurn,
@@ -371,7 +372,10 @@ export async function handleCompareRuntimeRoute(
   const maxTurns = typeof body.maxTurns === 'number' && Number.isFinite(body.maxTurns)
     ? Math.max(1, Math.min(MAX_COMPARE_TURNS, Math.floor(body.maxTurns)))
     : MAX_COMPARE_TURNS;
-  const own = botRunContext(options, session.sessionId, settings.startInstruction);
+  const effectiveStartInstruction = resolveEffectiveSessionStartInstruction({
+    options, sessionId: session.sessionId, session, settings,
+  });
+  const own = botRunContext(options, session.sessionId, effectiveStartInstruction);
   const agentsMdContent = readWorkspaceAgentsMd(effectiveWsRoot, productStore.osmatHome?.rootDir);
   const effectiveDiy = { ...store.getDiyProfile(), defaultExecutionPlane: requestedPlane };
 

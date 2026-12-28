@@ -39,6 +39,9 @@ export interface UseProductSessionActionsParams {
   connectionMode: ConnectionRuntimeMode;
   selectedWorkspacePath: string;
   selectedAgentId: string;
+  selectedAssistantId?: string;
+  assistantPersonas?: ReadonlyArray<import('@osmat/protocol').AssistantPersona>;
+  generationParams?: import('@osmat/protocol').ModelGenerationParams;
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   effortLevel: ProductEffortLevel;
@@ -102,7 +105,7 @@ function getGroupAssignTracker(sessionsRef: MutableRefObject<PersistentChatSessi
 
 export function useProductSessionActions(params: UseProductSessionActionsParams) {
   const {
-    connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
+    connectionMode, selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas, generationParams, strengthProfile,
     selectedModelId, effortLevel, harnessMode, executionPlane,
     sessionsRef, activeSessionIdRef, pendingRestoreSessionIdRef, selectSessionSeqRef,
     gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef,
@@ -114,16 +117,22 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
   } = params;
 
   const createNewSession = useCallback(async (opts?: {
-    title?: string; workspacePath?: string; agentId?: string; strengthProfile?: ModelStrengthProfile;
+    title?: string; workspacePath?: string; agentId?: string; assistantId?: string; assistantInstruction?: string; strengthProfile?: ModelStrengthProfile;
     modelId?: string; harnessMode?: HarnessMode; executionPlane?: ExecutionPlane; initialPrompt?: string;
   }) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const effectiveAssistantId = opts?.assistantId ?? (selectedAssistantId || undefined);
+    const pickedPersona = effectiveAssistantId ? assistantPersonas?.find((p) => p.id === effectiveAssistantId) : undefined;
+    const effectiveAssistantInstruction = opts?.assistantInstruction ?? pickedPersona?.systemInstruction;
     const created = await createProductSession({
       title: opts?.title ?? (firstPromptTitle(opts?.initialPrompt ?? '') || '新建对话'),
       workspacePath: opts?.workspacePath ?? (selectedWorkspacePath || undefined),
       agentId: opts?.agentId ?? (selectedAgentId || 'osmat'),
+      ...(effectiveAssistantId ? { assistantId: effectiveAssistantId } : {}),
+      ...(effectiveAssistantInstruction ? { assistantInstruction: effectiveAssistantInstruction } : {}),
       strengthProfile: opts?.strengthProfile ?? strengthProfile,
       effort: effortLevel,
+      ...(generationParams ? { generationParams } : {}),
       modelId: opts?.modelId ?? selectedModelId,
       harnessMode: opts?.harnessMode ?? harnessMode,
       executionPlane: opts?.executionPlane ?? executionPlane,
@@ -147,7 +156,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     if (opts?.initialPrompt?.trim()) void sendPromptRef.current(opts.initialPrompt.trim(), created.sessionId);
     return created.sessionId;
   }, [
-    selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, effortLevel,
+    selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas, generationParams, strengthProfile, selectedModelId, effortLevel,
     harnessMode, executionPlane, gatewayScopeSeqRef, deletedSessionIdsRef, activeSessionIdRef,
     quotesByScopeRef, imagesByScopeRef, setQuotesByScope, setImagesByScope, setSessions,
     setActiveSessionId, setActivePageState, setDrawerOpen, sendPromptRef, pushToast,

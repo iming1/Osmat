@@ -6,7 +6,8 @@ import { DEFAULT_DIY_PROFILE, classifyModel } from '@osmat/plugins';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import { readStoredUiPrefs } from './uiPreferences';
 import {
-  DEFAULT_AUTO_APPROVE_SETTINGS, hasTodoWriteEntries, isHarnessMode, normalizeAutoApproveSettings, normalizePromptSnippets,
+  DEFAULT_AUTO_APPROVE_SETTINGS, composeEffectiveSystemInstruction, hasTodoWriteEntries, isHarnessMode,
+  normalizeAssistantPersonas, normalizeAutoApproveSettings, normalizePromptSnippets,
   normalizeSessionGroups, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries,
 } from '@osmat/protocol';
 import type {
@@ -76,7 +77,7 @@ export const DEFAULT_PRODUCT_SETTINGS: ProductSettingsState = {
   hasUpstreamApiKey: false, upstreamApiKeyMasked: '', modelProfiles: [], activeModelProfileId: '',
   sidebarPages: ['chat', 'terminal', 'prompts', 'devices'],
   smartPcActiveMute: true, fcmEnabled: true, notificationsEnabled: true,
-  autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS }, promptSnippets: [], sessionGroups: [],
+  autoApprove: { ...DEFAULT_AUTO_APPROVE_SETTINGS }, promptSnippets: [], sessionGroups: [], assistantPersonas: [],
 };
 
 export type NormalizedRunStreamEvent = (
@@ -86,7 +87,7 @@ export type NormalizedRunStreamEvent = (
 
 export interface StreamProductRunParams {
   connectionMode: ConnectionRuntimeMode; streamUrl: string; runId: string; sessionId: string;
-  prompt: string; images?: WireImageAttachment[]; documents?: WireDocumentAttachment[]; modelId: string; persistModel?: boolean; agentId?: string; workspacePath?: string;
+  prompt: string; images?: WireImageAttachment[]; documents?: WireDocumentAttachment[]; modelId: string; persistModel?: boolean; agentId?: string; assistantId?: string; assistantInstruction?: string; workspacePath?: string;
   strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy;
   truncateBeforeEntryId?: string; branchParentId?: string | null; executionPlane: ExecutionPlane;
   effort: ProductEffortLevel; generationParams?: ModelGenerationParams; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
@@ -269,6 +270,9 @@ export function normalizeProductSettings(raw: Record<string, unknown> | Partial<
     promptSnippets: Array.isArray(src.promptSnippets)
       ? normalizePromptSnippets(src.promptSnippets)
       : normalizePromptSnippets(saved.promptSnippets),
+    assistantPersonas: Array.isArray(src.assistantPersonas)
+      ? normalizeAssistantPersonas(src.assistantPersonas)
+      : normalizeAssistantPersonas(saved.assistantPersonas),
   };
 }
 
@@ -545,7 +549,8 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
     const [memStore, skillReg] = await Promise.all([getStandaloneMemoryStore(), getStandaloneSkillsRegistry()]);
     const promptObj = await compileStandalonePrompt({
       sessionId: params.sessionId, modelId: params.modelId, strengthProfile: params.strengthProfile, harnessMode: params.harnessMode,
-      executionPlane: params.executionPlane, startInstruction: params.settings.startInstruction,
+      executionPlane: params.executionPlane,
+      startInstruction: composeEffectiveSystemInstruction({ assistantInstruction: params.assistantInstruction, startInstruction: params.settings.startInstruction }),
       memory: memStore.getState(), skills: skillReg.list(),
       hostCapabilities: params.hostCapabilities, models: params.models,
     });
@@ -570,6 +575,8 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
       ...(params.images && params.images.length > 0 ? { images: params.images } : {}),
       ...(params.documents && params.documents.length > 0 ? { documents: params.documents } : {}),
       ...(params.agentId ? { agentId: params.agentId } : {}),
+      ...(params.assistantId ? { assistantId: params.assistantId } : {}),
+      ...(params.assistantInstruction ? { assistantInstruction: params.assistantInstruction } : {}),
       ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
       ...(params.strengthProfile ? { strengthProfile: params.strengthProfile } : {}),
       ...(params.permissionPolicy ? { permissionPolicy: params.permissionPolicy } : {}),

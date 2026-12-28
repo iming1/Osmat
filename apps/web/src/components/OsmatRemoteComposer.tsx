@@ -40,6 +40,7 @@ import { MultiModelSelectedBar, MultiModelTargetPicker, resolveEffectiveCompareT
 import { ComposerRemoteLaunchPermissionControl, RemoteModelControl } from './ComposerRemoteControls';
 import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { useComposerPersonaControl } from './ComposerPersonaPicker';
 import { useComposerPromptControl } from './ComposerPromptToolbarControl';
 import { nativePromptSuggestion, resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
 import { ComposerAddMenuPopover, ComposerPermissionPopover } from './ComposerToolsPopovers';
@@ -335,6 +336,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     itemCount: acMatch?.items.length ?? 0,
   });
 
+  const personaPicker = useComposerPersonaControl({ store, isEn, disabled: Boolean(activeRemoteLaunch), onWillOpen: () => setOpenMenu(null) });
   const promptControl = useComposerPromptControl({
     snippets: store.settings?.promptSnippets ?? [],
     activeAgentId: activeAutocompleteAgentId,
@@ -689,7 +691,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
             />
           </ComposerInput>
 
-          <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} canSend={canSendIdle && !launchingRemote}
+          <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} personaPicker={activeRemoteLaunch ? undefined : personaPicker} canSend={canSendIdle && !launchingRemote}
             sendLabel={isCurrentSessionRunning ? (queueDefault ? t.sendQueue : t.sendSteer) : t.sendBtn}
             onStop={isCurrentSessionRunning ? stopRun : undefined} stopLabel={t.stopBtn}>
             <div ref={addWrapRef} className="remote-attach-menu-wrap">

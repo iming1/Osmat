@@ -6,10 +6,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
-import type {
-  CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord,
-  HarnessMode, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, PermissionPolicy,
-  PersistentChatSession, ProductHostCapabilities, WireDocumentAttachment, WireImageAttachment,
+import {
+  composeEffectiveSystemInstruction, resolveSessionAssistantInstruction,
+  type CompiledSystemPrompt, type ExecutionPlane, type FileCheckpointRecord,
+  type HarnessMode, type ModelDescriptor, type ModelGenerationParams, type ModelStrengthProfile, type PermissionPolicy,
+  type PersistentChatSession, type ProductHostCapabilities, type WireDocumentAttachment, type WireImageAttachment,
 } from '@osmat/protocol';
 import type {
   ActiveStreamingRun, BootstrapRefreshResult, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
@@ -25,11 +26,8 @@ import { useSessionSearchJump } from './useSessionSearchJump';
 import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './productAndroidBridge';
 import { resetActiveConnectionInfo } from './productBootstrapConn';
 import {
-  DEFAULT_BUILTIN_AGENTS, DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS,
-  fetchProductBootstrap, getActiveConnectionInfo,
-  getStoredGatewayBaseUrl, readCachedProductBootstrap, resolveHubApiUrl,
-  rollbackProductCheckpoint, sortSessionsList,
-  updateProductSession, updateProductSettings,
+  DEFAULT_BUILTIN_AGENTS, DEFAULT_HOST_CAPABILITIES, DEFAULT_PRODUCT_SETTINGS, fetchProductBootstrap, getActiveConnectionInfo,
+  getStoredGatewayBaseUrl, readCachedProductBootstrap, resolveHubApiUrl, rollbackProductCheckpoint, sortSessionsList, updateProductSession, updateProductSettings,
 } from './productApiClient';
 import { useCompiledPromptSync } from './useCompiledPromptSync';
 import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRegistry } from './productSseClient';
@@ -109,6 +107,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const [executionPlane, setExecutionPlaneState] = useState<ExecutionPlane>(DEFAULT_PRODUCT_SETTINGS.defaultExecutionPlane);
   const [effortLevel, setEffortLevelState] = useState<ProductEffortLevel>(initialComposer?.effort ?? '');
   const [draftGenerationParams, setDraftGenerationParams] = useState<ModelGenerationParams | undefined>(undefined);
+  const [draftAssistantId, setDraftAssistantId] = useState<string>('');
   const restoreComposer = useCallback((next: ReturnType<typeof localComposerDefaults>) => {
     setSelectedAgentIdState(next.agentId);
     setSelectedModelIdState(next.modelId);
@@ -224,12 +223,17 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setStrengthProfileState(mode.strengthProfile);
   }, [activeSessionId, selectedAgentId, selectedWorkspacePath, settings.defaultHarnessMode]);
 
-  const syncActiveSessionConfig = useCallback((patch: Partial<Pick<PersistentChatSession, 'modelId' | 'effort' | 'agentId' | 'strengthProfile' | 'harnessMode' | 'executionPlane'>> & { generationParams?: ModelGenerationParams | null }) => {
+  const syncActiveSessionConfig = useCallback((patch: Partial<Pick<PersistentChatSession, 'modelId' | 'effort' | 'agentId' | 'strengthProfile' | 'harnessMode' | 'executionPlane'>> & { generationParams?: ModelGenerationParams | null; assistantId?: string | null; assistantInstruction?: string | null }) => {
     const sid = activeSessionIdRef.current;
     if (!sid) return;
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const token = sessionPatchSeqRef.current.next(sid);
-    setSessions((prev) => prev.map((s) => (s.sessionId === sid ? { ...s, ...patch, generationParams: 'generationParams' in patch ? (patch.generationParams ?? undefined) : s.generationParams } : s)));
+    setSessions((prev) => prev.map((s) => (s.sessionId === sid ? {
+      ...s, ...patch,
+      generationParams: 'generationParams' in patch ? (patch.generationParams ?? undefined) : s.generationParams,
+      assistantId: 'assistantId' in patch ? (patch.assistantId ?? undefined) : s.assistantId,
+      assistantInstruction: 'assistantInstruction' in patch ? (patch.assistantInstruction ?? undefined) : s.assistantInstruction,
+    } : s)));
     void updateProductSession(sid, patch)
       .then((updated) => {
         if (!updated || !scopeGuard.isCurrent() || !sessionPatchSeqRef.current.isCurrent(sid, token)) return;
@@ -434,6 +438,12 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }, [connectionMode, rightSidebarOpen, rightSidebarTab, bootstrapSeq, connectionModeRef, reconcileSkills, setMemory, setSkills]);
 
   const activeSession = useMemo(() => sessions.find((s) => s.sessionId === activeSessionId) ?? null, [sessions, activeSessionId]);
+  const selectedAssistantId = activeSession ? (activeSession.assistantId ?? '') : draftAssistantId;
+  const effectivePreviewStartInstruction = useMemo(() => {
+    const sessionRef = activeSession ?? (draftAssistantId ? { assistantId: draftAssistantId } : null);
+    const personaInstr = resolveSessionAssistantInstruction(sessionRef, settings.assistantPersonas);
+    return composeEffectiveSystemInstruction({ assistantInstruction: personaInstr, startInstruction: settings.startInstruction });
+  }, [activeSession, draftAssistantId, settings.assistantPersonas, settings.startInstruction]);
   const sessionHistory = history?.id === activeSessionId ? history.state : undefined;
   const activeSessionPagination = activeSessionId ? paginationBySession[activeSessionId] ?? null : null;
   const summaryOnly = activeSession?.entries.length === 0 && knownSessionEntryCount(activeSession) > 0;
@@ -444,7 +454,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     isActiveSessionRunning: Boolean(activeSessionId && streamingRun?.sessionId === activeSessionId),
     sessionsRef,
     selectedModelId, strengthProfile, selectedWorkspacePath, harnessMode, executionPlane,
-    startInstruction: settings.startInstruction, memory, skills, hostCapabilities, models,
+    startInstruction: effectivePreviewStartInstruction, memory, skills, hostCapabilities, models,
     refreshCompiledPromptRef,
   });
   setCompiledPromptRef.current = setCompiledPrompt;
@@ -475,6 +485,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     restoreComposer(defaults);
     setExecutionPlaneState(settings.defaultExecutionPlane);
     setDraftGenerationParams(undefined);
+    setDraftAssistantId('');
     setSelectedWorkspacePathState(defaults.workspacePath);
     workspaceExplicitlyClearedRef.current = !defaults.workspacePath;
     if (defaults.workspacePath) setTerminalCwd(defaults.workspacePath);
@@ -493,6 +504,18 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const setGenerationParams = useCallback((next: ModelGenerationParams | undefined) => {
     if (!activeSessionIdRef.current) setDraftGenerationParams(next);
     else syncActiveSessionConfig({ generationParams: next ?? null });
+  }, [syncActiveSessionConfig]);
+  const setSelectedAssistantId = useCallback((nextId: string) => {
+    const cleanId = nextId.trim();
+    const persona = cleanId ? settingsRef.current.assistantPersonas?.find((p) => p.id === cleanId) : undefined;
+    if (!activeSessionIdRef.current) {
+      setDraftAssistantId(persona ? persona.id : '');
+      if (persona?.modelId) { composerRef.current.modelId = persona.modelId; setSelectedModelIdState(persona.modelId); }
+      if (persona?.effort !== undefined) { composerRef.current.effort = persona.effort; setEffortLevelState(persona.effort); }
+      setDraftGenerationParams(persona?.generationParams ? { ...persona.generationParams } : undefined);
+      return;
+    }
+    syncActiveSessionConfig({ assistantId: persona ? persona.id : null, assistantInstruction: persona ? persona.systemInstruction : null });
   }, [syncActiveSessionConfig]);
   const setEffortLevel = useCallback((effort: ProductEffortLevel) => {
     composerRef.current.effort = effort;
@@ -577,7 +600,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     reattachActiveSessionRun, steerActiveRun, abortRun, resolvePendingApproval,
     regenerateFromEntry, editUserEntryAndRerun, retryLastTurn,
   } = useProductRunActions({
-    connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
+    connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId, selectedAssistantId,
     strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
     quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
@@ -590,7 +613,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   });
 
   const { resetCompareRun, ...compareActions } = useCompareRunActions({
-    connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    connectionMode, models, selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas: settings.assistantPersonas, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
     activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
   });
@@ -676,7 +699,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     exportSessionMarkdown,
     exportSession,
   } = useProductSessionActions({
-    connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
+    connectionMode, selectedWorkspacePath, selectedAgentId, selectedAssistantId, assistantPersonas: settings.assistantPersonas, generationParams, strengthProfile,
     selectedModelId, effortLevel, harnessMode, executionPlane,
     sessionsRef, activeSessionIdRef, pendingRestoreSessionIdRef, selectSessionSeqRef,
     gatewayScopeSeqRef, deletedSessionIdsRef, quotesByScopeRef, imagesByScopeRef,
@@ -725,7 +748,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     checkpointsModalOpen: modals.checkpoints, setCheckpointsModalOpen, settingsOpen: modals.settings, setSettingsOpen,
     launchModalOpen: modals.launch, setLaunchModalOpen, findInChatOpen: modals.find, setFindInChatOpen,
     findInChatQuery, setFindInChatQuery, serverVersion, connectionMode, connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl,
-    hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId,
+    hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId, selectedAssistantId, setSelectedAssistantId,
     workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory, activeSessionPagination,
@@ -754,7 +777,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     modals.palette, setCommandPaletteOpen, modals.checkpoints, setCheckpointsModalOpen, modals.settings, setSettingsOpen,
     modals.launch, setLaunchModalOpen, modals.find, setFindInChatOpen, findInChatQuery, serverVersion, connectionMode,
     connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl, hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap,
-    agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
+    agents, selectedAgentId, setSelectedAgentId, selectedAssistantId, setSelectedAssistantId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history, paginationBySession, loadOlderHistory,
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession, assignSessionGroup,

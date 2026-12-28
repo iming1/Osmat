@@ -577,6 +577,7 @@ internal class LoopbackSessionAndRunRoutes(
             keepRecentTurns = policy?.get("keepRecentTurns").intOrNull()?.takeIf { it in 1..20 } ?: 2,
             permissionPolicy = permissionPolicy,
             effort = effort,
+            assistantInstruction = body["assistantInstruction"].strOrNull()?.trim()?.takeIf { it.isNotEmpty() },
             truncateBeforeEntryId = truncateBeforeEntryId,
             enableApprovals = enableApprovals,
         )

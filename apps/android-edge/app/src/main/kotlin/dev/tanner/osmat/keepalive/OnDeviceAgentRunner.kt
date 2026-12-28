@@ -70,6 +70,7 @@ class OnDeviceAgentRunner(
         val harnessMode: String = "auto",
         val permissionPolicy: String = "auto",
         val effort: String? = null,
+        val assistantInstruction: String? = null,
         val truncateBeforeEntryId: String? = null,
         val enableApprovals: Boolean = true,
         val thresholdPct: Int = 78,
@@ -240,7 +241,7 @@ class OnDeviceAgentRunner(
             return err
         }
 
-        fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy)
+        fun buildPrompt() = OnDeviceAgentHelpers.buildSystemPrompt(configStore, storedCfg.startInstruction, resolvedMode, params.permissionPolicy, params.assistantInstruction.orEmpty())
         var systemPrompt = buildPrompt()
         var checkpointNumber = 0
         fun stageCheckpoint(note: String, keep: Int, foldOnly: Boolean = false, overflowRecovery: Boolean = false): OnDeviceCompactionSupport.StagedCompaction {
