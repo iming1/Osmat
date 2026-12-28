@@ -12,6 +12,7 @@ import { buildUnifiedDiffPatch } from '@osmat/harness/unified-diff';
 import {
   buildStructuredPatchLines,
   consumeHunkBudget,
+  extractDiffHeaderPath,
   extractSearchReplacePairs,
   hasValidUnifiedDiff,
   isGitExtendedHeader,
@@ -202,21 +203,6 @@ export function annotateUnifiedLines(
   return { lines, added, removed };
 }
 
-function extractDiffHeaderPath(headerLine: string): string {
-  const raw = headerLine.slice(4);
-  const tabIdx = raw.indexOf('\t');
-  const pathPart = (tabIdx >= 0 ? raw.slice(0, tabIdx) : raw).trim();
-  if (
-    pathPart.length >= 2 &&
-    ((pathPart.startsWith('"') && pathPart.endsWith('"')) ||
-      (pathPart.startsWith("'") && pathPart.endsWith("'")) ||
-      (pathPart.startsWith('`') && pathPart.endsWith('`')))
-  ) {
-    return pathPart.slice(1, -1).trim();
-  }
-  return pathPart;
-}
-
 function trimUnifiedPatch(raw: string): string {
   // Trailing spaces and tabs are hunk content; only remove terminal line delimiters.
   let end = raw.length;
@@ -246,7 +232,9 @@ function buildParsedFromUnified(rawPatch: string, fallbackTitle = ''): ParsedDif
       : isNewNull
         ? 'deleted'
         : 'modified';
-  const filePath = cleanFilePath(!isNewNull && newPath ? newPath : oldPath, fallbackTitle);
+  const selectedPath = !isNewNull && newPath ? newPath : oldPath;
+  const gitPath = /^[ab]\//.test(selectedPath) ? selectedPath.slice(2).replace(REDACTED_RE, '').trim() : '';
+  const filePath = gitPath || cleanFilePath(selectedPath, fallbackTitle);
   const { lines, added, removed } = annotateUnifiedLines(rawLines);
   if (lines.length === 0) return null;
 

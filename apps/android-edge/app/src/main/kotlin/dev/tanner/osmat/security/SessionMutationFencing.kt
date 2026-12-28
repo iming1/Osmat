@@ -9,7 +9,7 @@ import java.util.UUID
 
 /**
  * In-memory per-session monotonic epoch tracker used under [SecureConfigStore]'s `sessionIoLock`
- * to fence late runner flushes after destructive session mutations (`deleteSession` / `truncateSession`).
+ * to fence late runner flushes after destructive session mutations (`deleteSession` / `truncateSession` / capacity eviction).
  *
  * Author: Tanner
  */
