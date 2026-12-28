@@ -175,6 +175,13 @@ export function PlatformAccountPanel({
   const curPwRef = useRef<HTMLInputElement | null>(null);
   const newPwRef = useRef<HTMLInputElement | null>(null);
   const workspaceSwitchingRef = useRef(false);
+  const signingOutRef = useRef(false);
+  const sessionsAbortRef = useRef<AbortController | null>(null);
+  const sessionsReqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  const userId = account?.user.user_id;
   const workspaceBusy = hasBusyPrefix('ws:');
   const pwFormId = `${baseId}-pw-form`;
   const pwErrorId = `${baseId}-pw-error`;
@@ -185,21 +192,58 @@ export function PlatformAccountPanel({
     setPwErrorField(null);
   };
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionsReqIdRef.current += 1;
+      sessionsAbortRef.current?.abort();
+      sessionsAbortRef.current = null;
+    };
+  }, []);
+
   const loadSessions = useCallback(async () => {
+    sessionsAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    sessionsAbortRef.current = ctrl;
+    const reqId = ++sessionsReqIdRef.current;
     setSessionsLoading(true);
     try {
-      setSessions(await fetchPlatformWebSessions());
+      const nextSessions = await fetchPlatformWebSessions(ctrl.signal);
+      if (!mountedRef.current || ctrl.signal.aborted || sessionsReqIdRef.current !== reqId) return;
+      setSessions(nextSessions);
       setSessionsError('');
     } catch (err) {
-      setSessionsError(platformAccountErrorMessage(err, isEn));
+      if (!mountedRef.current || ctrl.signal.aborted || sessionsReqIdRef.current !== reqId) return;
+      if ((err as { name?: unknown } | null)?.name === 'AbortError') return;
+      setSessionsError(platformAccountErrorMessage(err, isEnRef.current));
     } finally {
-      setSessionsLoading(false);
+      if (sessionsAbortRef.current === ctrl) {
+        sessionsAbortRef.current = null;
+      }
+      if (mountedRef.current && sessionsReqIdRef.current === reqId) {
+        setSessionsLoading(false);
+      }
     }
-  }, [isEn]);
+  }, []);
 
   useEffect(() => {
-    void loadSessions();
-  }, [account?.user.user_id, loadSessions]);
+    sessionsReqIdRef.current += 1;
+    sessionsAbortRef.current?.abort();
+    sessionsAbortRef.current = null;
+    setSessions(null);
+    setSessionsError('');
+    if (userId) {
+      void loadSessions();
+    } else {
+      setSessionsLoading(false);
+    }
+    return () => {
+      sessionsReqIdRef.current += 1;
+      sessionsAbortRef.current?.abort();
+      sessionsAbortRef.current = null;
+    };
+  }, [userId, loadSessions]);
 
   if (!account) return null;
 
@@ -330,6 +374,16 @@ export function PlatformAccountPanel({
         workspaceSwitchingRef.current = false;
       }
     });
+  };
+
+  const handleSignOut = async () => {
+    if (isBusy('signout') || signingOutRef.current) return;
+    signingOutRef.current = true;
+    try {
+      await runWithBusyKey('signout', () => signOut());
+    } finally {
+      signingOutRef.current = false;
+    }
   };
 
   return (
@@ -528,9 +582,14 @@ export function PlatformAccountPanel({
                 {isEn ? 'Revoke others' : '注销其他设备'}
               </button>
             ) : null}
-            <button type="button" className="btn btn-compact btn-subtle" onClick={() => void signOut()}>
+            <button
+              type="button"
+              className="btn btn-compact btn-subtle"
+              disabled={isBusy('signout')}
+              onClick={() => void handleSignOut()}
+            >
               <IconLogOut size={14} />
-              <span>{isEn ? 'Sign out' : '退出登录'}</span>
+              <span>{isBusy('signout') ? (isEn ? 'Signing out…' : '退出中…') : (isEn ? 'Sign out' : '退出登录')}</span>
             </button>
           </div>
         </div>
@@ -569,9 +628,15 @@ export function PlatformAccountPanel({
                       onClick={() => void runWithBusyKey(sess.session_id, async () => {
                         try {
                           await revokePlatformWebSession(sess.session_id);
+                          sessionsReqIdRef.current += 1;
+                          sessionsAbortRef.current?.abort();
+                          sessionsAbortRef.current = null;
+                          if (!mountedRef.current) return;
+                          setSessionsLoading(false);
                           setSessions((prev) => prev?.filter((item) => item.session_id !== sess.session_id) ?? []);
                           store.pushToast(isEn ? 'Session revoked' : '会话已撤销');
                         } catch (err) {
+                          if (!mountedRef.current) return;
                           store.pushToast(platformAccountErrorMessage(err, isEn));
                         }
                       })}
