@@ -57,6 +57,14 @@ export function sessionControlKey(
   return session ? `${session.runnerId}::${session.hubSessionId}` : null;
 }
 
+export function isSameActiveRemoteTarget(
+  current: Pick<RemoteSessionInfo, 'runnerId' | 'hubSessionId'> | null | undefined,
+  runnerId: string,
+  hubSessionId: string,
+): boolean {
+  return Boolean(current && current.runnerId === runnerId && current.hubSessionId === hubSessionId);
+}
+
 export { sameProviderSessionId };
 
 export type ConfirmedControlBinding = Pick<
@@ -394,7 +402,7 @@ export function resolveCodexControlView(input: CodexControlViewInput): CodexCont
     !isRemoteRunning &&
     !effectiveReleasing &&
     !effectiveCmdBusy;
-  const interventionsBlocked = effectiveCmdBusy || effectiveReleasing || desktopOccupied;
+  const interventionsBlocked = controlPending || effectiveReleasing || desktopOccupied;
   const writeBlockedReason = desktopOccupied
     ? (isEn
       ? 'Active in Codex Desktop. Close or release it on desktop before sending.'
@@ -443,7 +451,11 @@ export function resolveCodexControlView(input: CodexControlViewInput): CodexCont
   const idle = !waiting && !session.currentTurnId && !isRemoteRunning;
   const canRelease =
     isControlled &&
+    !fromCache &&
+    browserOnline &&
     session.online &&
+    runner?.online !== false &&
+    (!runner?.hostGeneration || runner.hostGeneration === session.hostGeneration) &&
     runner?.sessionRelease !== false &&
     idle &&
     !hasQueued &&

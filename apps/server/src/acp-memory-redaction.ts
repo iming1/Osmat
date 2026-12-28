@@ -366,6 +366,65 @@ export function formatTaintedToolContentForAcp(
   );
 }
 
+export interface MemoryToolCallTaint {
+  tainted: boolean;
+  target?: 'MEMORY.md' | 'USER.md';
+}
+
+function extractMemoryTargetFromRecord(
+  rec: Record<string, unknown> | null,
+): 'MEMORY.md' | 'USER.md' | undefined {
+  if (!rec) return undefined;
+  const fromTarget = normalizeKnownMemoryTarget(rec.target);
+  if (fromTarget) return fromTarget;
+  if (Array.isArray(rec.memoryTargets)) {
+    for (const item of rec.memoryTargets) {
+      const normalized = normalizeKnownMemoryTarget(item);
+      if (normalized) return normalized;
+    }
+  }
+  return normalizeKnownMemoryTarget(rec.name);
+}
+
+export function inspectMemoryToolCallTaint(
+  toolName: string | undefined,
+  toolInput?: unknown,
+  rawContent?: string,
+): MemoryToolCallTaint {
+  const defaultName = resolveDefaultMemoryName(toolName);
+  const directTarget =
+    findReferencedMemoryTarget(toolInput) ?? findReferencedMemoryTarget(rawContent);
+  const inputTop = asRecord(toolInput);
+  const inputEnvelope = inputTop && isRedactedEnvelopeRecord(inputTop, defaultName) ? inputTop : null;
+  const inputMemRec = toolInput !== undefined ? findMemoryBearingRecord(toolInput, defaultName) : null;
+  const fromRaw =
+    typeof rawContent === 'string' && rawContent
+      ? findMemoryBearingRecordFromRaw(rawContent, defaultName)
+      : null;
+  const contentEnvelope =
+    fromRaw?.topRecord && isRedactedEnvelopeRecord(fromRaw.topRecord, defaultName)
+      ? fromRaw.topRecord
+      : null;
+  const contentMemRec = fromRaw?.memoryRecord ?? null;
+  const tainted = Boolean(
+    isMemoryToolName(toolName) ||
+      directTarget !== undefined ||
+      inputEnvelope !== null ||
+      inputMemRec !== null ||
+      contentEnvelope !== null ||
+      contentMemRec !== null,
+  );
+  if (!tainted) return { tainted: false };
+  const target =
+    directTarget ??
+    extractMemoryTargetFromRecord(inputEnvelope) ??
+    extractMemoryTargetFromRecord(inputMemRec) ??
+    extractMemoryTargetFromRecord(contentEnvelope) ??
+    extractMemoryTargetFromRecord(contentMemRec) ??
+    normalizeKnownMemoryTarget(extractTruncatedTarget(rawContent));
+  return target ? { tainted: true, target } : { tainted: true };
+}
+
 export function redactMemoryToolInput(
   toolName: string | undefined,
   input: unknown,
@@ -616,6 +675,72 @@ function formatToolContentForAcp(toolName, rawText, forceRedact = false, hintedT
     else if (count !== undefined) summary = 'Private memory (' + count + ' entries, body redacted)';
   }
   return JSON.stringify({ redacted: true, name, summary, view: DEFAULT_MEMORY_VIEW });
+}
+
+function extractMemoryTargetFromRecord(rec) {
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return undefined;
+  const fromTarget = normalizeKnownMemoryTarget(rec.target);
+  if (fromTarget) return fromTarget;
+  if (Array.isArray(rec.memoryTargets)) {
+    for (const item of rec.memoryTargets) {
+      const normalized = normalizeKnownMemoryTarget(item);
+      if (normalized) return normalized;
+    }
+  }
+  return normalizeKnownMemoryTarget(rec.name);
+}
+
+function findMemoryBearingInInput(val, defaultName) {
+  if (val === undefined || val === null) return { envelope: null, memRec: null };
+  const topObj = typeof val === 'object' && !Array.isArray(val) ? val : null;
+  if (isRedactedEnvelope(topObj, defaultName)) return { envelope: topObj, memRec: null };
+  const state = { depthExceeded: false };
+  const found = scanMemoryBearingRecord(val, 0, state);
+  if (found) return { envelope: null, memRec: found };
+  if (state.depthExceeded) {
+    try {
+      const serialized = typeof val === 'string' ? val : JSON.stringify(val);
+      return { envelope: null, memRec: buildResidualMemoryMarkerRecord(serialized) };
+    } catch {
+      return { envelope: null, memRec: null };
+    }
+  }
+  return { envelope: null, memRec: null };
+}
+
+function inspectMemoryToolCallTaint(toolName, toolInput, rawContent) {
+  const cleanName = typeof toolName === 'string' ? toolName.trim() : '';
+  const isMemTool = isMemoryToolName(cleanName);
+  const defaultName = cleanName && !isMemTool ? sanitizeShortLabel(cleanName, 'MEMORY.md', 80) : 'MEMORY.md';
+  const directTarget = findReferencedMemoryTarget(toolInput) || findReferencedMemoryTarget(rawContent);
+  const inputHit = findMemoryBearingInInput(toolInput, defaultName);
+  let contentEnvelope = null;
+  let contentMemRec = null;
+  if (typeof rawContent === 'string' && rawContent) {
+    const parsedVal = tryParseJsonValue(rawContent);
+    const topObj = parsedVal && typeof parsedVal === 'object' && !Array.isArray(parsedVal) ? parsedVal : null;
+    if (isRedactedEnvelope(topObj, defaultName)) {
+      contentEnvelope = topObj;
+    } else if (parsedVal !== null) {
+      const state = { depthExceeded: false };
+      contentMemRec = scanMemoryBearingRecord(parsedVal, 0, state)
+        || (state.depthExceeded ? buildResidualMemoryMarkerRecord(rawContent) : null);
+    } else {
+      contentMemRec = buildResidualMemoryMarkerRecord(rawContent);
+    }
+  }
+  const tainted = Boolean(
+    isMemTool || directTarget || inputHit.envelope || inputHit.memRec || contentEnvelope || contentMemRec,
+  );
+  if (!tainted) return { tainted: false };
+  const target =
+    directTarget ||
+    extractMemoryTargetFromRecord(inputHit.envelope) ||
+    extractMemoryTargetFromRecord(inputHit.memRec) ||
+    extractMemoryTargetFromRecord(contentEnvelope) ||
+    extractMemoryTargetFromRecord(contentMemRec) ||
+    normalizeKnownMemoryTarget(extractTruncatedTarget(rawContent));
+  return target ? { tainted: true, target } : { tainted: true };
 }
 
 function formatTaintedToolContentForAcp(toolName, rawText, hintedTarget) {

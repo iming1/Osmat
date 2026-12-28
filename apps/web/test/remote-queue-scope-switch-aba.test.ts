@@ -90,7 +90,7 @@ import { AgentHubComposerDock, type AgentHubComposerDockProps } from '../src/com
 import type { RemoteSessionInfo } from '../src/lib/agenthubRemoteClient';
 import type { OptimisticRemoteAttachment } from '../src/state/agentHubFsm';
 import { clearPromptImages, restorePromptImages } from '../src/state/remotePromptImages';
-import { useRemotePromptQueue, type RemoteQueueEntry } from '../src/state/useRemotePromptQueue';
+import { formatRemoteQueueError, useRemotePromptQueue, type RemoteQueueEntry } from '../src/state/useRemotePromptQueue';
 import { buildSessionDraftScopeKey } from '../src/state/useSharedDraft';
 import { readSessionDraft } from '../src/utils/experienceContinuity';
 
@@ -423,7 +423,7 @@ describe('Remote prompt queue & composer dock A->B->A scope-switch regressions',
     expect(crossSessionLeaks).toBe(0);
   });
 
-  it('isolates Session B from Session A late 200 snapshots, rememberSentImages, and error toasts when staying on Session B', async () => {
+  it('isolates Session B from Session A late 200 snapshots and rememberSentImages while surfacing same-endpoint failure toasts', async () => {
     stubBrowserEnv();
     const sessionA = makeSession('hub-iso-a');
     const sessionB = makeSession('hub-iso-b');
@@ -469,14 +469,14 @@ describe('Remote prompt queue & composer dock A->B->A scope-switch regressions',
     );
     expect(restoredB[0]?.images).toBeUndefined();
 
-    // Start a failing write on Session A, switch to Session B before it fails -> no toast shown on Session B
+    // Start a failing write on Session A, switch to Session B on the same endpoint before it fails -> error toast still notifies user
     const qA2 = runHarness(qh, () => useRemotePromptQueue('ep-iso', false, sessionA, [], (m) => toasts.push(m)));
     const p2 = qA2.enqueue({ prompt: 'a-fail' });
     await vi.waitFor(() => expect(rejectSecond).not.toBeNull());
     runHarness(qh, () => useRemotePromptQueue('ep-iso', false, sessionB, [], (m) => toasts.push(m)));
     rejectSecond!();
     expect(await p2).toBe(false);
-    expect(toasts).toEqual([]);
+    expect(toasts).toEqual([formatRemoteQueueError('NETWORK_ERROR', false)]);
 
     unmountHarness(qh);
   });

@@ -13,11 +13,18 @@ import {
   type SetStateAction,
   type UIEvent,
 } from 'react';
-import { resolveMobileComposerFolded } from './chatViewportStage';
+import {
+  clearProgrammaticScrollTop,
+  consumeProgrammaticScrollTop,
+  resolveBottomEpsilon,
+  resolveMobileComposerFolded,
+} from './chatViewportStage';
+import { getActiveCssZoom } from './tauriHostBridge';
 
 export interface UseMobileComposerFoldOptions {
   enabled: boolean;
   resetKey?: string | number | boolean | null;
+  getScrollHost?: () => HTMLElement | null;
   isPromptFocused?: () => boolean;
   onScroll?: (event: UIEvent<HTMLDivElement>) => void;
 }
@@ -38,11 +45,14 @@ export function isFocusedTextareaIn(container: ParentNode | null): boolean {
 export function useMobileComposerFold({
   enabled,
   resetKey,
+  getScrollHost,
   isPromptFocused,
   onScroll: onScrollProp,
 }: UseMobileComposerFoldOptions): UseMobileComposerFoldResult {
   const [folded, setFolded] = useState(false);
   const lastScrollTopRef = useRef(0);
+  const getScrollHostRef = useRef(getScrollHost);
+  getScrollHostRef.current = getScrollHost;
   const isPromptFocusedRef = useRef(isPromptFocused);
   isPromptFocusedRef.current = isPromptFocused;
   const onScrollPropRef = useRef(onScrollProp);
@@ -50,7 +60,9 @@ export function useMobileComposerFold({
 
   useEffect(() => {
     setFolded(false);
-    lastScrollTopRef.current = 0;
+    const host = getScrollHostRef.current?.();
+    clearProgrammaticScrollTop(host);
+    lastScrollTopRef.current = host ? host.scrollTop : 0;
   }, [enabled, resetKey]);
 
   const onScroll = useCallback(
@@ -59,7 +71,12 @@ export function useMobileComposerFold({
       if (!enabled) return;
       const el = event.currentTarget;
       const curTop = el.scrollTop;
-      const prevTop = lastScrollTopRef.current;
+      const programmaticTop = consumeProgrammaticScrollTop(el);
+      if (programmaticTop !== undefined && Math.abs(curTop - programmaticTop) <= resolveBottomEpsilon(getActiveCssZoom())) {
+        lastScrollTopRef.current = curTop;
+        return;
+      }
+      const prevTop = programmaticTop ?? lastScrollTopRef.current;
       lastScrollTopRef.current = curTop;
       const distToBottom = el.scrollHeight - curTop - el.clientHeight;
       const promptFocused = Boolean(isPromptFocusedRef.current?.());

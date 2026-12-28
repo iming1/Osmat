@@ -13,7 +13,7 @@ import {
 import { formatShortModelLabel, normalizeAgentProviderId } from '../lib/agenthubSessionTree';
 import { canonicalSubagentLookupKeys, resolveRemoteSubagentFamily } from '../lib/agenthubSubagentTree';
 import { subagentLabels } from '../lib/agenthubSubagentHelpers';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { IconChevronRight, IconSwarm } from './Icons';
@@ -116,7 +116,7 @@ export const AgentHubSwarmPanel = memo(function AgentHubSwarmPanel({
     const seq = ++reqSeqRef.current;
     try {
       const url = resolveHubApiUrl(`/v1/antigravity/swarm/${encodeURIComponent(lookupId)}`);
-      const res = await fetch(url, withAndroidLoopbackAuth(url, { method: 'GET', signal: ctrl.signal }));
+      const res = await fetchWithAndroidLoopbackAuth(url, { method: 'GET', signal: ctrl.signal });
       if (!res.ok || seq !== reqSeqRef.current) return;
       const body = (await res.json()) as { ok?: boolean; swarm?: SwarmSnapshot | null };
       if (seq !== reqSeqRef.current) return;

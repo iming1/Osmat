@@ -366,10 +366,14 @@ class MagpieCloudGatewayClientTest {
                 assertTrue(mcpCallBody.contains("MAGPIE_PLUGIN_DISABLED"))
                 assertEquals(0, upstreamHits.get())
 
-                // /config and /probe remain accessible while disabled
+                // /config remains accessible while disabled; /probe requires an explicit draft baseUrl
                 val (cfgCode, _) = httpRequest(port, "GET", "/v1/plugins/magpie/config")
                 assertEquals(200, cfgCode)
-                val (probeCode, probeBody) = httpRequest(port, "POST", "/v1/plugins/magpie/probe", "{}")
+                val (emptyProbeCode, emptyProbeBody) = httpRequest(port, "POST", "/v1/plugins/magpie/probe", "{}")
+                assertEquals(403, emptyProbeCode)
+                assertTrue(emptyProbeBody.contains("MAGPIE_PLUGIN_DISABLED"))
+                assertEquals(0, upstreamHits.get())
+                val (probeCode, probeBody) = httpRequest(port, "POST", "/v1/plugins/magpie/probe", """{"baseUrl":"http://127.0.0.1:${server.address.port}"}""")
                 assertEquals(200, probeCode)
                 assertTrue(probeBody.contains("\"ok\":true"))
 

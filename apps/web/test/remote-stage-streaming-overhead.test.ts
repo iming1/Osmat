@@ -121,7 +121,7 @@ import { AgentHubComposerDock } from '../src/components/AgentHubComposerDock';
 import { AgentHubMainStage } from '../src/components/AgentHubMainStage';
 import { AgentHubSwarmPanel } from '../src/components/AgentHubSwarmPanel';
 import { AgentHubTurnItem, AgentHubTurnList } from '../src/components/AgentHubTurnList';
-import { OsmatHistoricalTurns } from '../src/components/OsmatHistoricalTurns';
+import { OsmatHistoricalTurnItem, OsmatHistoricalTurns } from '../src/components/OsmatHistoricalTurns';
 import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
 import { RemoteMessageImages } from '../src/components/RemoteMessageImages';
 import { MessageMoreMenu } from '../src/components/TimelineMessageActions';
@@ -162,6 +162,9 @@ function collectElements(node: ReactNode, targetType: unknown, out: ReactElement
   }
   if (isValidElement<Record<string, unknown>>(node)) {
     if (node.type === targetType) out.push(node);
+    if (node.type === OsmatHistoricalTurnItem) {
+      collectElements(renderWithHarness(OsmatHistoricalTurnItem, node.props, createHarness()), targetType, out);
+    }
     collectElements(node.props?.children as ReactNode, targetType, out);
   }
   return out;

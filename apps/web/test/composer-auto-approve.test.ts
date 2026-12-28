@@ -161,7 +161,7 @@ import type { OsmatProductStore } from '../src/types/product';
 
 describe('@osmat/web — composer strict mode and auto-approve matrix', () => {
   it('exposes strict, auto, and bypassPermissions with omo-guarded mapping', () => {
-    expect(COMPOSER_PERMISSIONS.map((m) => m.id)).toEqual(['strict', 'auto', 'bypassPermissions']);
+    expect(COMPOSER_PERMISSIONS.map((m) => m.id)).toEqual(['plan', 'strict', 'auto', 'bypassPermissions']);
     expect(localComposerPermission('omo-guarded').id).toBe('strict');
     expect(localComposerPermission('auto').id).toBe('auto');
     expect(localComposerPermission('pi-sovereign').id).toBe('bypassPermissions');

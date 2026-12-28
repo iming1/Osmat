@@ -1,6 +1,6 @@
 import type { ExecutionPlane, ModelCapabilityTier, ReasoningEffort } from './model.js';
 import type { RunErrorCode } from './run-error.js';
-import type { WireImageAttachment, WireThinkingBlock, WireToolCall } from './m1.js';
+import type { WireDocumentAttachment, WireImageAttachment, WireThinkingBlock, WireToolCall } from './m1.js';
 
 /**
  * Adaptive Harness modes uniting Pi's Sovereign Minimalism with OMO's Heavy Guardrails & DAG.
@@ -75,6 +75,8 @@ export interface SystemPromptDelta {
   toolsAdded: string[];
   toolsRemoved: string[];
   cachePrefixPreserved: boolean;
+  /** Tool-surface mode that produced this delta (`tiered` vs `full` snapshot). */
+  toolSurfaceMode?: 'tiered' | 'full';
 }
 
 export interface CompactionPayload {
@@ -144,6 +146,8 @@ export interface SessionTreeEntry {
   memoryWorkspace?: string | null;
   id: string;
   parentId: string | null;
+  /** Optional parallel model comparison group identifier shared by sibling replies under one user turn. */
+  compareGroupId?: string;
   timestamp: string;
   kind: SessionEntryKind;
   harnessMode: ResolvedHarnessMode;
@@ -155,6 +159,7 @@ export interface SessionTreeEntry {
   redactedThinking?: string;
   thinkingBlocks?: WireThinkingBlock[];
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   toolCallId?: string;
   toolCalls?: WireToolCall[];
   toolName?: string;

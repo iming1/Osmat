@@ -597,6 +597,38 @@ describe('AgentHubComposerDock synchronous clear on submit and deterministic rol
 });
 
 describe('Persisted in-flight clientCmdId journal and reload reconciliation', () => {
+  it('does not replay a hydrated command after changing endpoint during reconciliation', async () => {
+    installFakeBrowser();
+    const path = '/sessions/runner-1/hub-a/queue';
+    const key = JSON.stringify(['https://gw.example.com', path]);
+    const draft = { prompt: 'queued command' };
+    await enqueueRemoteQueueDraft(draft, key, new Map(), async (_, mark) => {
+      mark?.();
+      return false;
+    }, () => 'original-id');
+    const retry = new Map<string, QueueRetryEntry>();
+    hydrateRemoteQueueRetryMap(retry);
+    let valid = true;
+    const requests: string[] = [];
+    const result = await enqueueRemoteQueueDraft(draft, key, retry, (body, onBeforeDispatch) =>
+      executeRemoteQueueRequest(path, { key, revision: undefined, loading: false, writing: false }, body, {
+        isCurrentScope: () => valid,
+        isScopeValid: () => valid,
+        onSnapshot: vi.fn(),
+        toast: vi.fn(),
+        onBeforeDispatch,
+        requestJson: async (_path, payload) => {
+          requests.push((payload as RemoteQueueActionBody).action);
+          valid = false;
+          return { revision: 'r1', items: [] } as never;
+        },
+      }),
+    );
+    expect(requests).toEqual(['list']);
+    expect(result).toEqual({ ok: false, id: 'original-id' });
+    expect(retry.get(key)?.id).toBe('original-id');
+  });
+
   it('persists queue clientCmdId before keepalive write, hydrates on reload, and reconciles against queue & detail (N=20)', async () => {
     let freshQueueCmdId = 0;
     for (let i = 0; i < 20; i += 1) {

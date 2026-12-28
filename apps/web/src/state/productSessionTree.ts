@@ -4,11 +4,15 @@
  * Author: Tanner
  */
 import {
+  normalizeGenerationParams,
+  normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
+  type ModelGenerationParams,
   type PersistentChatSession,
   type SessionTreeEntry,
   type TodoChecklistItem,
+  type WireDocumentAttachment,
   type WireImageAttachment,
 } from '@osmat/protocol';
 
@@ -19,6 +23,7 @@ export interface QueuedFollowUpItem {
   sessionId: string;
   text: string;
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   createdAt: number;
 }
 
@@ -102,11 +107,12 @@ export function buildSiblingBranchIndex(
 ): Map<string, BranchSiblingInfo> {
   const index = new Map<string, BranchSiblingInfo>();
   if (entries.length < 2 || (!entries.some(entry => entry.parentId) && entries.some(entry => entry.kind !== 'user'))) {
-    return index;
+    return previousIndex instanceof Map && previousIndex.size === 0 ? previousIndex : index;
   }
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const lastChild = new Map<string, string>();
   const groups = new Map<string, string[]>();
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     if (entry.parentId) lastChild.set(entry.parentId, entry.id);
     if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
     const key = `${entry.kind}:${entry.parentId ?? ''}`;
@@ -141,6 +147,16 @@ export function buildSiblingBranchIndex(
       index.set(entryId, prevInfo && sameBranchSiblingInfo(prevInfo, nextInfo) ? prevInfo : nextInfo);
     });
   }
+  if (previousIndex instanceof Map && previousIndex.size === index.size) {
+    let unchanged = true;
+    for (const [entryId, info] of index) {
+      if (previousIndex.get(entryId) !== info) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return previousIndex;
+  }
   return index;
 }
 
@@ -170,8 +186,9 @@ export function resolveLeafIdContainingEntry(
   if (activeBranch.some((e) => e.id === target)) {
     return { found: true, onActiveBranch: true, targetLeafId: null };
   }
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const lastChild = new Map<string, string>();
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     if (entry.parentId) lastChild.set(entry.parentId, entry.id);
   }
   let current = target;
@@ -254,12 +271,14 @@ export function createQueuedFollowUpItem(
   sessionId: string,
   text: string,
   images?: WireImageAttachment[],
+  documents?: WireDocumentAttachment[],
 ): QueuedFollowUpItem {
   return {
     id: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     sessionId,
     text,
     ...(images && images.length > 0 ? { images: images.map((img) => ({ ...img })) } : {}),
+    ...(documents && documents.length > 0 ? { documents: documents.map((doc) => ({ ...doc })) } : {}),
     createdAt: Date.now(),
   };
 }
@@ -352,7 +371,9 @@ export function mergeLoadedSessionIntoList(
           return resolved;
         }
         if (session.activeLeafId !== before?.activeLeafId) {
-          if (session.entries.length && !isEntriesStale?.(session.entries)) {
+          const sessionHasActiveLeaf =
+            !session.activeLeafId || session.entries.some((entry) => entry.id === session.activeLeafId);
+          if (session.entries.length && sessionHasActiveLeaf && !isEntriesStale?.(session.entries)) {
             if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
               resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
               return resolved;
@@ -489,7 +510,7 @@ export type LocalSessionPatch = Partial<
     | 'activeLeafId'
     | 'allowedTools'
   >
->;
+> & { generationParams?: ModelGenerationParams | null };
 
 /**
  * Mirrors server-hub `assertValidPatchActiveLeafId` + `applySessionMetaPatch` + branch todo projection
@@ -500,7 +521,7 @@ export function applyLocalSessionPatch(
   patch: LocalSessionPatch,
   updatedAt = new Date().toISOString(),
 ): PersistentChatSession | null {
-  const { activeLeafId: patchActiveLeafId, ...restPatch } = patch;
+  const { activeLeafId: patchActiveLeafId, generationParams: patchGenParams, ...restPatch } = patch;
   let nextActiveLeafId = session.activeLeafId;
   if (patchActiveLeafId !== undefined) {
     if (patchActiveLeafId === null) {
@@ -519,6 +540,11 @@ export function applyLocalSessionPatch(
   }
   const leafChanged = nextActiveLeafId !== session.activeLeafId;
   const next: PersistentChatSession = { ...session, ...restPatch, updatedAt };
+  if (Object.prototype.hasOwnProperty.call(patch, 'generationParams')) {
+    const cleanGen = normalizeGenerationParams(patchGenParams);
+    if (cleanGen) next.generationParams = cleanGen;
+    else delete next.generationParams;
+  }
   if (patchActiveLeafId !== undefined) {
     if (nextActiveLeafId !== undefined) next.activeLeafId = nextActiveLeafId;
     else delete next.activeLeafId;

@@ -27,23 +27,24 @@ import {
   DEFAULT_PRODUCT_SETTINGS, EMPTY_DECLARATIVE_MEMORY, clearStandaloneMemoryStorage, compileStandalonePrompt,
   formatSessionMarkdown, getStandaloneMemoryStore, getStandaloneSkillsRegistry, mutateStandaloneMemory,
   normalizeProductSettings, sanitizeSettingsForStorage,
-  saveStandaloneSessionTurn, sliceEntriesForBranch,
+  saveStandaloneSessionTurn,
 } from './productSseClient';
+import { buildBranchRequestBody, normalizeBranchSessionTarget, sliceEntriesForBranchTarget, type BranchSessionTarget } from './sessionForkHelpers';
 import { mergeAndroidLiveToolCatalog } from './androidToolCatalog';
-import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
+import { fetchWithAndroidLoopbackAuth } from './androidLoopbackFetch';
 import {
   buildPlatformGatewayBootstrap, getActiveConnectionInfo, primeActiveConnectionFromBootstrap,
   resetActiveConnectionInfo, setActiveConnectionInfo,
 } from './productBootstrapConn';
 import { probeDirectModels } from './productModelProbe';
-import { applyLocalSessionPatch, type LocalSessionPatch } from './productSessionTree';
+import { applyLocalSessionPatch, knownSessionEntryCount, type LocalSessionPatch } from './productSessionTree';
 import { getDesktopLocalHubToken, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { clientVersion } from '../lib/clientRelease';
 import { notifyPromptSnippetsChanged } from './promptSnippetsStore';
 
 export {
-  DEFAULT_PRODUCT_SETTINGS, getActiveConnectionInfo, getAndroidLoopbackToken, getDesktopHubToken,
+  DEFAULT_PRODUCT_SETTINGS, fetchWithAndroidLoopbackAuth, getActiveConnectionInfo, getAndroidLoopbackToken, getDesktopHubToken,
   isAndroidLoopbackHostRuntime, isAndroidLoopbackRequestUrl, isDesktopLocalHubRequestUrl,
   resetAndroidLoopbackTokenCacheForTest, resolveLoopbackStreamAuthHeaders, sortSessionsList,
   withAndroidLoopbackAuth, type ProductBootstrapPayload,
@@ -116,7 +117,7 @@ export async function fetchProductJson(url: string, init: RequestInit = {}, time
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const signal = init.signal ? AbortSignal.any([init.signal, ctrl.signal]) : ctrl.signal;
-    const res = await fetchWithLoopbackTokenRetry(url, { ...init, signal });
+    const res = await fetchWithAndroidLoopbackAuth(url, { ...init, signal });
     if (!(res.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) {
       return { ok: false, status: res.status, data: null as Record<string, unknown> | null };
     }
@@ -501,7 +502,7 @@ export async function fetchProductSession(sessionId: string, signal?: AbortSigna
 
 export async function createProductSession(opts?: {
   sessionId?: string; title?: string; workspacePath?: string; workspaceLabel?: string; agentId?: string;
-  effort?: PersistentChatSession['effort'];
+  effort?: PersistentChatSession['effort']; generationParams?: PersistentChatSession['generationParams'];
   strengthProfile?: ModelStrengthProfile; modelId?: string; harnessMode?: HarnessMode; executionPlane?: ExecutionPlane;
   allowedTools?: string[]; activeLeafId?: string | null; parentSessionId?: string; branchedFromEntryId?: string;
 }): Promise<PersistentChatSession | null> {
@@ -516,11 +517,13 @@ export async function createProductSession(opts?: {
   const agentId = opts?.agentId?.trim() || 'osmat';
   const strengthProfile = opts?.strengthProfile ?? 'auto';
   const effort = opts?.effort ?? '';
+  const generationParams = opts?.generationParams;
 
   const mode = getActiveConnectionInfo().mode;
   if (mode === 'server-hub') {
     const res = await fetchJson(resolveHubApiUrl('/v1/sessions'), jsonPost('POST', {
-      sessionId, title, workspacePath, agentId, strengthProfile, modelId, effort, harnessMode, executionPlane,
+      sessionId, title, workspacePath, agentId, strengthProfile, modelId, effort,
+      ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
     }));
     return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
@@ -545,7 +548,7 @@ export async function createProductSession(opts?: {
   const created: PersistentChatSession = {
     sessionId, title, pinned: false, archived: false, workspaceLabel: wsLabel,
     ...(workspacePath ? { workspacePath } : {}), agentId, strengthProfile,
-    modelId, effort, harnessMode, executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
+    modelId, effort, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane, createdAt: now, updatedAt: now, entries: [], todos: [],
     ...(opts?.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
     ...(opts?.branchedFromEntryId ? { branchedFromEntryId: opts.branchedFromEntryId } : {}),
     ...(opts?.activeLeafId !== undefined ? { activeLeafId: opts.activeLeafId } : {}),
@@ -604,35 +607,35 @@ export async function deleteProductSession(sessionId: string): Promise<boolean> 
 }
 
 export async function branchProductSession(
-  sessionId: string, entryId: string | { beforeEntryId: string },
+  sessionId: string, entryId?: BranchSessionTarget,
   fallbackSource?: PersistentChatSession | null, isScopeCurrent?: () => boolean,
 ): Promise<PersistentChatSession | null> {
   const canPersist = captureApiScopeCheck(isScopeCurrent);
   const mode = getActiveConnectionInfo().mode;
+  const target = normalizeBranchSessionTarget(entryId);
+  const body = buildBranchRequestBody(target);
   if (mode === 'android-standalone') {
-    const body = typeof entryId === 'string' ? { entryId } : entryId;
     const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', body));
     if (!res.ok || !res.data?.session || !canPersist()) return null;
     const mapped = mapAndroidRecordToSession(res.data.session as Record<string, unknown>, readLocalJson(LS_PRODUCT_KEYS.androidOverlay, {}));
     syncAndroidSessionOverlay(mapped);
     return mapped;
   }
-  if (typeof entryId !== 'string') return null;
   if (mode === 'server-hub') {
-    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', { entryId }));
+    const res = await fetchJson(resolveHubApiUrl(`/v1/sessions/${encodeURIComponent(sessionId)}/branch`), jsonPost('POST', body));
     return res.ok && res.data?.session ? (res.data.session as PersistentChatSession) : null;
   }
   if (!canPersist()) return null;
   const src = fallbackSource ?? (await fetchProductSession(sessionId));
   if (!canPersist()) return null;
-  const sliced = src ? sliceEntriesForBranch(src.entries, entryId) : null;
-  if (!src || !sliced) return null;
-  const resolvedEntryId = entryId?.trim() || sliced.at(-1)?.id;
-  const branchTodos = resolveBranchTodos(src.entries, resolvedEntryId ?? null, src.todos);
+  const slicedRes = src ? sliceEntriesForBranchTarget(src.entries, src.activeLeafId, target) : null;
+  if (!src || !slicedRes) return null;
+  const { sliced, resolvedEntryId, activeLeafId, copyFallbackTodos } = slicedRes;
+  const branchTodos = resolveBranchTodos(src.entries, resolvedEntryId ?? null, copyFallbackTodos ? src.todos : []);
   const created = await createProductSession({
-    title: `${src.title} (分支)`,
+    title: target.newTitle || `${src.title} (分支)`,
     modelId: src.modelId,
-    effort: src.effort,
+    effort: src.effort, ...(src.generationParams ? { generationParams: src.generationParams } : {}),
     harnessMode: src.harnessMode,
     executionPlane: src.executionPlane,
     ...(src.workspacePath ? { workspacePath: src.workspacePath } : {}),
@@ -640,15 +643,13 @@ export async function branchProductSession(
     ...(src.agentId ? { agentId: src.agentId } : {}),
     ...(src.strengthProfile ? { strengthProfile: src.strengthProfile } : {}),
     parentSessionId: src.sessionId,
-    ...(resolvedEntryId ? { branchedFromEntryId: resolvedEntryId, activeLeafId: resolvedEntryId } : {}),
+    ...(resolvedEntryId ? { branchedFromEntryId: resolvedEntryId } : {}),
+    ...(activeLeafId !== undefined ? { activeLeafId } : {}),
     ...(src.allowedTools && src.allowedTools.length > 0 ? { allowedTools: [...src.allowedTools] } : {}),
   });
   if (!created || !canPersist()) return null;
   return persistLocalSessionTurn(created.sessionId, sliced, branchTodos) ?? {
-    ...created,
-    entries: sliced,
-    todos: branchTodos,
-    ...(resolvedEntryId ? { activeLeafId: resolvedEntryId } : {}),
+    ...created, entries: sliced, todos: branchTodos, ...(activeLeafId !== undefined ? { activeLeafId } : {}),
   };
 }
 
@@ -660,7 +661,8 @@ export async function exportProductSessionMarkdown(sessionId: string, fallbackSe
       return { markdown: res.data.markdown, filename: res.data.filename };
     }
   }
-  const target = fallbackSession ?? (await fetchProductSession(sessionId));
+  const target = fallbackSession && knownSessionEntryCount(fallbackSession) === fallbackSession.entries.length
+    ? fallbackSession : await fetchProductSession(sessionId);
   return target ? formatSessionMarkdown(target) : null;
 }
 

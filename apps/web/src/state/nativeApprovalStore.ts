@@ -5,6 +5,7 @@
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { NON_SESSION_BYPASSABLE_APPROVAL_CODES } from '@osmat/harness';
 import { registerPlatformTenantCacheResetHook } from '../lib/platformCacheReset';
 import type { ActiveStreamingRun, ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval } from '../types/product';
 import { getActiveConnectionInfo, resolveHubApiUrl } from './productApiClient';
@@ -64,6 +65,15 @@ export function nativeApprovalKey(approval: Pick<PendingRuntimeApproval, 'sessio
   const id = approval.id?.trim() ?? '';
   if (!sessionId && !runId && !id) return '';
   return JSON.stringify([sessionId, runId, id]);
+}
+
+export function supportsSessionApproval(approval: Pick<PendingRuntimeApproval, 'code' | 'risk'>): boolean {
+  const code = approval.code?.trim().toUpperCase() ?? '';
+  const risk = approval.risk?.trim() ?? '';
+  if (risk.toLowerCase() === 'critical') return false;
+  if (code && NON_SESSION_BYPASSABLE_APPROVAL_CODES.has(code)) return false;
+  if (risk && NON_SESSION_BYPASSABLE_APPROVAL_CODES.has(risk.toUpperCase())) return false;
+  return true;
 }
 
 function isCompositeApprovalKey(value: string): boolean {

@@ -13,18 +13,21 @@ import type {
   SkillDocument,
   TodoChecklistItem,
 } from '@osmat/protocol';
+import { decodeGenerationParamsJson } from './generation-params-helpers.js';
 import {
   loadPersistedCheckpoints, loadPersistedSessions, readJsonFileStrict,
   validateJsonArray, validatePlainJsonObject,
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
 import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
+import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
   buildFtsMatchQuery, buildSessionSearchPlan, escapeLikePattern, extractEntryContent, extractRawSnippet,
   requiresLikeFallback, rowToFtsSearchHit, rowToLikeSearchHit, tokenizeForFts,
   type SessionSearchHit, type SessionSearchPlan,
 } from './product-sqlite-search.js';
+export { closeSqliteWithWalTruncate } from './sqlite-quick-check.js';
 
 export interface SqliteStatementLike {
   run: (...params: unknown[]) => { changes?: number | bigint; lastInsertRowid?: number | bigint };
@@ -58,6 +61,7 @@ export interface SessionSummaryRow {
   agentId: string;
   strengthProfile: PersistentChatSession['strengthProfile'];
   effort?: PersistentChatSession['effort'];
+  generationParams?: PersistentChatSession['generationParams'];
   modelId: string;
   harnessMode: PersistentChatSession['harnessMode'];
   executionPlane: PersistentChatSession['executionPlane'];
@@ -148,6 +152,7 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
       allowedTools = [];
     }
   }
+  const generationParams = decodeGenerationParamsJson(row.generation_params_json);
   return {
     sessionId: String(row.session_id),
     title: String(row.title ?? '新建对话'),
@@ -159,6 +164,7 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
     agentId: String(row.agent_id ?? 'osmat'),
     strengthProfile: (row.strength_profile as PersistentChatSession['strengthProfile']) || 'auto',
     effort: (row.effort as PersistentChatSession['effort']) || '',
+    ...(generationParams ? { generationParams } : {}),
     modelId: String(row.model_id ?? ''),
     harnessMode: (row.harness_mode as PersistentChatSession['harnessMode']) || 'auto',
     executionPlane: (row.execution_plane as PersistentChatSession['executionPlane']) || 'hybrid-auto',
@@ -218,6 +224,7 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     agent_id TEXT NOT NULL DEFAULT 'osmat',
     strength_profile TEXT NOT NULL DEFAULT 'auto',
     effort TEXT NOT NULL DEFAULT '',
+    generation_params_json TEXT,
     model_id TEXT NOT NULL DEFAULT '',
     harness_mode TEXT NOT NULL DEFAULT 'auto',
     execution_plane TEXT NOT NULL DEFAULT 'hybrid-auto',
@@ -298,7 +305,7 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
   }
 }
 
-const PRODUCT_SQLITE_SCHEMA_VERSION = 11;
+const PRODUCT_SQLITE_SCHEMA_VERSION = 12;
 
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
@@ -331,18 +338,11 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     const sessionColumns = new Set(
       db.prepare('PRAGMA table_info(sessions)').all().map((column) => String(column.name)),
     );
-    if (!sessionColumns.has('effort')) {
-      db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
-    }
-    if (!sessionColumns.has('active_leaf_id')) {
-      db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
-    }
-    if (!sessionColumns.has('allowed_tools_json')) {
-      db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
-    }
-    if (!sessionColumns.has('group_id')) {
-      db.exec('ALTER TABLE sessions ADD COLUMN group_id TEXT');
-    }
+    if (!sessionColumns.has('effort')) db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
+    if (!sessionColumns.has('generation_params_json')) db.exec('ALTER TABLE sessions ADD COLUMN generation_params_json TEXT');
+    if (!sessionColumns.has('active_leaf_id')) db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
+    if (!sessionColumns.has('allowed_tools_json')) db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
+    if (!sessionColumns.has('group_id')) db.exec('ALTER TABLE sessions ADD COLUMN group_id TEXT');
 
     const legacy = db.prepare("SELECT v FROM kv_store WHERE k = 'session_ext_map'").get();
     if (legacy) {
@@ -527,6 +527,7 @@ export function quarantineCorruptSqliteFiles(
       fsOps.renameSync(dbPath, backupPath);
       moved.push({ from: dbPath, to: backupPath });
     }
+    clearCleanSqliteClose(dbPath);
     return { backupPath, quarantinedFiles: moved.map((item) => item.to) };
   } catch (err) {
     rollbackMoved();
@@ -586,16 +587,7 @@ export function openSqliteWithCorruptRecovery(
         chmodSync(dbPath, 0o600);
       } catch { /* ignore on platforms without POSIX chmod */ }
       init(db);
-      const checkRow = db.prepare('PRAGMA quick_check(1)').get();
-      if (checkRow && typeof checkRow === 'object') {
-        const result = Object.values(checkRow)[0];
-        if (result !== 'ok') {
-          throw Object.assign(
-            new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
-            { errcode: 11 },
-          );
-        }
-      }
+      runStartupQuickCheckIfNeeded(db, dbPath);
       return db;
     } catch (err) {
       if (attempt === 0 && isCorruptSqliteError(err)) {
@@ -616,15 +608,6 @@ export function openSqliteWithCorruptRecovery(
     }
   }
   throw new Error(`[${label}] Failed to open SQLite database "${dbPath}"`);
-}
-
-export function closeSqliteWithWalTruncate(db: SqliteDatabaseLike): void {
-  try {
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-  } catch { /* ignore */ }
-  try {
-    db.close();
-  } catch { /* ignore */ }
 }
 
 export const LEGACY_JSON_SKIPPED = 'skipped';

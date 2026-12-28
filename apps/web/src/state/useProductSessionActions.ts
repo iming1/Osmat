@@ -9,6 +9,7 @@ import { firstPromptTitle } from '../lib/codexTranscript';
 import {
   deliverSessionExport,
   formatLocalSessionExport,
+  getSessionExportFailureToast,
   resolveFullLocalSession,
   type SessionExportAction,
 } from '../lib/sessionExport';
@@ -27,7 +28,7 @@ import {
   getActiveConnectionInfo, resolveHubApiUrl,
   sortSessionsList, updateProductSession,
 } from './productApiClient';
-import { runGuardedBranchFromEntry } from './productBranchSwitcher';
+import { runGuardedBranchFromEntry, runGuardedSessionFork, type ForkSessionOptions } from './productBranchSwitcher';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
 import { applyConfirmedSessionPatch } from './sessionPatchMerge';
 import { abortActiveProductRun } from './productSseClient';
@@ -73,6 +74,7 @@ export interface UseProductSessionActionsParams {
   setStreamingRun: Dispatch<SetStateAction<ActiveStreamingRun | null>>;
   clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   clearImageAttachments: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
+  clearDocumentAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
 }
 
@@ -108,7 +110,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     activeRunSettledRef, sendPromptRef, setSessions, setActiveSessionId,
     setPendingRestoreSessionId, setActivePageState, setDrawerOpen, setQuotesByScope,
     setImagesByScope, setQueuedBySession, clearSessionApproval, setLastRunAborted,
-    setStreamingRun, clearQuotes, clearImageAttachments, pushToast,
+    setStreamingRun, clearQuotes, clearImageAttachments, clearDocumentAttachments, pushToast,
   } = params;
 
   const createNewSession = useCallback(async (opts?: {
@@ -288,6 +290,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     setQueuedBySession(nextQ);
     clearQuotes(id);
     clearImageAttachments(id);
+    clearDocumentAttachments?.(id);
     clearSessionApproval(id);
     setSessions((prev) => prev.filter((s) => s.sessionId !== id));
     if (wasActive) setActiveSessionId('');
@@ -318,13 +321,22 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     connectionMode, gatewayScopeSeqRef, sessionsRef, activeSessionIdRef, pendingRestoreSessionIdRef,
     deletedSessionIdsRef, queuedBySessionRef, streamingRunRef, activeRunSettledRef,
     runEpochRef, manualAbortedRef, runAbortRef, setQueuedBySession, clearQuotes,
-    clearImageAttachments, clearSessionApproval, setSessions, setActiveSessionId,
+    clearImageAttachments, clearDocumentAttachments, clearSessionApproval, setSessions, setActiveSessionId,
     setPendingRestoreSessionId, setLastRunAborted, setStreamingRun, pushToast,
   ]);
 
   const branchFromEntry = useCallback(async (sessionId: string, entryId: string) => {
     await runGuardedBranchFromEntry({
       sessionId, entryId, sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
+      setSessions, setActiveSessionId, setActivePageState, pushToast,
+    });
+  }, [sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef, setSessions, setActiveSessionId, setActivePageState, pushToast]);
+
+  const forkSession = useCallback(async (opts: ForkSessionOptions): Promise<PersistentChatSession | null> => {
+    return runGuardedSessionFork({
+      ...opts,
+      allowInactiveActivation: true,
+      sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef,
       setSessions, setActiveSessionId, setActivePageState, pushToast,
     });
   }, [sessionsRef, activeSessionIdRef, selectSessionSeqRef, gatewayScopeSeqRef, setSessions, setActiveSessionId, setActivePageState, pushToast]);
@@ -359,7 +371,11 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
       pushToast(delivered.ok ? m.toastSessionCopiedMarkdown : m.toastSessionCopyFailed);
       return;
     }
-    if (delivered.ok && delivered.filename) pushToast(m.toastSessionExported(delivered.filename));
+    if (!delivered.ok) {
+      pushToast(getSessionExportFailureToast(action));
+      return;
+    }
+    if (delivered.filename) pushToast(m.toastSessionExported(delivered.filename));
   }, [gatewayScopeSeqRef, sessionsRef, pushToast]);
 
   const applySessionPatch = useCallback(
@@ -382,6 +398,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     assignSessionGroup,
     deleteSession,
     branchFromEntry,
+    forkSession,
     exportSessionMarkdown,
     exportSession,
   };
