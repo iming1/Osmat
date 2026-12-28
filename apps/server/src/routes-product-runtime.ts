@@ -47,6 +47,7 @@ import { isRealUserTurnEntry } from './workspace-dreams.js';
 import { dreamSummarizer } from './routes-workspace-dreams.js';
 import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
 import { resolvePreviewPrompt } from './prompt-preview.js';
+import { formatBgProcessScopeKey } from './bg-process-manager.js';
 import { resolvePromptMentions } from './prompt-mention-resolver.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
@@ -573,7 +574,7 @@ export async function handleProductRuntimeRoute(
       const mentionRes = !manual
         ? await waitSetup(resolvePromptMentions({
             prompt: effectivePrompt, workspaceRoot: effectiveWsRoot, hasWorkspace: Boolean(requestedWsPath),
-            signal: runSignal, fetchImpl: options.fetchImpl,
+            sessionId: session.sessionId, scopeKey: formatBgProcessScopeKey(collabPrep), signal: runSignal, fetchImpl: options.fetchImpl,
           }))
         : null;
       if (runSignal.aborted) {

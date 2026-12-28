@@ -3,7 +3,7 @@
  * Extracted from `routes-product-runtime.ts` to keep route handlers cohesive and <= 800 lines.
  * Author: Tanner
  */
-import { buildBgProcessToolsRuntime } from './bg-process-manager.js';
+import { buildBgProcessToolsRuntime, formatBgProcessScopeKey } from './bg-process-manager.js';
 import { buildCrossDeviceAgentToolsRuntime } from './cross-device-bridge.js';
 import { buildDovetAgentToolsRuntime, type ExtraToolRuntime } from './dovet-agent-tools.js';
 import { buildLocalMcpToolsRuntime } from './mcp-client.js';
@@ -38,7 +38,13 @@ export function sessionToolRuntimes(
       fetchImpl,
       signal,
     }),
-    buildBgProcessToolsRuntime({ workspaceRoot, shellError: lease?.shellError, readonly: lease?.mode === 'readonly' }),
+    buildBgProcessToolsRuntime({
+      workspaceRoot,
+      sessionId,
+      scopeKey: formatBgProcessScopeKey(lease),
+      shellError: lease?.shellError,
+      readonly: lease?.mode === 'readonly',
+    }),
     buildDovetAgentToolsRuntime({
       dovetPluginStore,
       workspaceRoot,

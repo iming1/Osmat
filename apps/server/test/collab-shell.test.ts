@@ -109,9 +109,9 @@ it('isolates two workers by real root, including stdin, deleted directories and 
   });
   const b = buildBgProcessToolsRuntime({ workspaceRoot: wsB, manager });
   const command = `node -e "process.stdin.on('data', d => console.log('echo:' + d.toString().trim())); setTimeout(() => process.exit(), 30000)"`;
-  const call = async (runtime: typeof a, action: string, taskId?: string) => {
+  const call = async (runtime: typeof a, action: string, taskId?: string, stdinText = 'safe stdin payload') => {
     const result = await runtime.execute({
-      name: 'bg_process', input: { action, taskId, command, input: 'text about git reset --hard HEAD' },
+      name: 'bg_process', input: { action, taskId, command, input: stdinText },
     });
     return JSON.parse(result!.content);
   };
@@ -129,9 +129,10 @@ it('isolates two workers by real root, including stdin, deleted directories and 
     expect((await call(reader, 'stop', first.taskId)).error).toContain('READONLY_MODE');
     expect((await call(reader, 'stop', 'bg_nonexistent')).error).toContain('READONLY_MODE');
     expect((await call(a, 'logs', first.taskId)).task.status).toBe('running');
-    expect((await call(a, 'write_stdin', first.taskId)).ok).toBe(true);
+    expect((await call(a, 'write_stdin', first.taskId, 'text about git reset --hard HEAD')).error).toBe('blocked');
+    expect((await call(a, 'write_stdin', first.taskId, 'safe stdin payload')).ok).toBe(true);
     await expect.poll(async () => (await call(reader, 'logs', first.taskId)).logs, { timeout: 10000 })
-      .toContain('echo:text about git reset --hard HEAD');
+      .toContain('echo:safe stdin payload');
 
     await manager.stopTasksForWorkspace(alias);
     expect((await call(a, 'logs', first.taskId)).task.status).toBe('stopped');
