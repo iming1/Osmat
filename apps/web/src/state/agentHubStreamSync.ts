@@ -44,6 +44,7 @@ export const WAKE_RESYNC_GATE_WINDOW_MS = 5_000;
 
 export interface AgentHubStreamSyncDeps {
   endpointKey: string;
+  activeEndpointKeyRef?: MutableRefObject<string>;
   globalCursorRef: MutableRefObject<number>;
   snapshotCursorRef: MutableRefObject<number>;
   cursorRegressionRef: MutableRefObject<GatewayCursorRegressionState>;
@@ -74,6 +75,7 @@ export interface AgentHubStreamSyncDeps {
 export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => void {
   const {
     endpointKey,
+    activeEndpointKeyRef,
     globalCursorRef,
     snapshotCursorRef,
     cursorRegressionRef,
@@ -122,8 +124,11 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     if (next) commitActiveEvents(next, remoteTargetCacheKey(target));
   });
 
+  const isInactive = () =>
+    disposed || Boolean(activeEndpointKeyRef && activeEndpointKeyRef.current !== endpointKey);
+
   const ensureStreamStarted = () => {
-    if (disposed || unsubStream !== null) return;
+    if (isInactive() || unsubStream !== null) return;
     if (authGuardRef.current.isPaused()) {
       setDisconnected();
       return;
@@ -132,7 +137,7 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     if (remainingMs > 0) {
       setDisconnected();
       timersRef.current.schedule(cooldownTimerKey, () => {
-        if (!disposed) ensureStreamStarted();
+        if (!isInactive()) ensureStreamStarted();
       }, remainingMs);
       return;
     }
@@ -240,10 +245,10 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
       },
       () => snapshotCursorRef.current,
       (paused) => {
-        if (!disposed) authGuardRef.current.setPaused(paused);
+        if (!isInactive()) authGuardRef.current.setPaused(paused);
       },
       (retryAfterMs) => {
-        if (!disposed) bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
+        if (!isInactive()) bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
       },
       () => authGuardRef.current.isPaused(),
       () => rateLimitRef.current.getRemainingMs(endpointKey, now()),
@@ -251,7 +256,7 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
   };
 
   const unsubAuth = authGuardRef.current.subscribe(() => {
-    if (!disposed && !authGuardRef.current.isPaused()) ensureStreamStarted();
+    if (!isInactive() && !authGuardRef.current.isPaused()) ensureStreamStarted();
   });
   ensureStreamStarted();
 
@@ -259,7 +264,7 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     isHidden: isAppInBackground,
     now,
     onWake: ({ staleThresholdMs }) => {
-      if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey, now())) return;
+      if (isInactive() || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey, now())) return;
       ensureStreamStarted();
       wakeResyncWindowUntilMs = now() + WAKE_RESYNC_GATE_WINDOW_MS;
       wakeReconnectGateArmed = true;

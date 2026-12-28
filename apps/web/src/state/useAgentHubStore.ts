@@ -43,6 +43,7 @@ import { verifiedLocalDeviceId } from '../lib/agenthubRunnerLabels';
 import { canReadLocalRunner, createSnapshotRequestRunner, resolveVerifiedLocalDeviceProof, type VerifiedLocalDeviceProof } from './agentHubSnapshot';
 import { resolveGatewaySnapshotFeedback } from './agentHubGatewayFeedback';
 import { createAuthPauseGuard, startAuthGuardedInterval, startAuthGuardedPoller } from '../lib/remoteStreamGuard';
+import { createAgentHubPollerGate } from './agentHubPollerGate';
 import { bindRateLimitCooldown, createRateLimitCooldownTracker, resolveRateLimitedPollDelayMs, syncRateLimitFromFeedback } from '../lib/rateLimitCooldown';
 import { createRunnerHelloTracker } from './agentHubHelloTracker';
 import { hydrateRunnersHello, selectRunnersNeedingHello } from './agentHubRunnerHello';
@@ -89,11 +90,12 @@ export function useAgentHubStore(params: {
     connectionEpochRef.current += 1;
     helloEpochRef.current += 1;
     snapshotRunner.current.abort();
-    authGuardRef.current.setPaused(false);
     resetRemoteStreamAuthBlocks();
     rateLimitRef.current.clear();
     clearAgentHubInsightsCache();
   });
+  const activeEndpointKeyRef = useRef(endpointKey);
+  activeEndpointKeyRef.current = endpointKey;
   const draftScopeRef = useRef(draftScope); draftScopeRef.current = draftScope;
   const platformTenantScopeRef = useRef(platformTenantScope); platformTenantScopeRef.current = platformTenantScope;
   const cached = initial.cache;
@@ -188,6 +190,10 @@ export function useAgentHubStore(params: {
   const recordRateLimit = useCallback((retryAfterMs?: number) => {
     bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
   }, [endpointKey]);
+  const pollerGate = useMemo(() => createAgentHubPollerGate({
+    endpointKey, authGuard: authGuardRef.current, rateLimit: rateLimitRef.current,
+    onAuthError: pauseAuth, onRateLimited: recordRateLimit,
+  }), [endpointKey, pauseAuth, recordRateLimit]);
   const historySource = useCallback(() => ({
     sessions: sessionsRef.current, runners: runnersRef.current, alreadyPreviewed: autoPreviewedKeysRef.current,
     streamConnected: streamStateRef.current === 'connected',
@@ -565,6 +571,7 @@ export function useAgentHubStore(params: {
 
     return startAgentHubStreamSync({
       endpointKey,
+      activeEndpointKeyRef,
       globalCursorRef,
       snapshotCursorRef,
       cursorRegressionRef,
@@ -613,7 +620,10 @@ export function useAgentHubStore(params: {
   }, [activeTarget, commitActiveEvents, endpointKey, refreshActiveHistory]);
 
   const promptTitleVersion = usePromptTitleVersion();
-  const titles = useRemoteSessionTitles(endpointKey, sessions, runners, configured && !fromCache && network.online, peekRemoteSession, activeTarget);
+  const titles = useRemoteSessionTitles(
+    endpointKey, sessions, runners, configured && !fromCache && network.online && !authPaused,
+    peekRemoteSession, activeTarget, pollerGate,
+  );
   const namedRunners = useMemo(() => applyTitlesToRunners(runners, titles, titleKey), [runners, titles]);
   const enrichedSessions = useMemo(() => includePendingLaunches(enrichSessionsWithRunners(sessions, runners,
     session => peekRemoteSession(session)?.promptTitle ?? titles.get(titleKey(session.runnerId, session.providerSessionId ?? ''))),
@@ -718,8 +728,8 @@ export function useAgentHubStore(params: {
   }, []);
   const pushToast = useCallback((message: string) => { onToastRef.current(message); }, []);
 
-  const queue = useRemotePromptQueue(endpointKey, configured && !fromCache && !error && network.online,
-    activeSession, optimisticPrompts, pushToast, params.isEn);
+  const queue = useRemotePromptQueue(endpointKey, configured && !fromCache && !error && network.online && !authPaused,
+    activeSession, optimisticPrompts, pushToast, params.isEn, pollerGate);
   const actions = useAgentHubActions({
     runners, sessionsRef, navigationEpochRef, connectionEpochRef, activeTargetRef, activeSession, activeRunner, canonicalItems: activeFolded.items, optimisticPrompts, setOptimisticPrompts,
     setSessions, setActiveTarget, setControlPhase, setGlobalApprovals, setGlobalQuestions,
