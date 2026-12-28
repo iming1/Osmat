@@ -203,6 +203,132 @@ export type WireStreamEvent =
     }
   | { type: 'error'; message: string; statusCode?: number };
 
+export interface ModelGenerationParams {
+  temperature?: number;
+  topP?: number;
+  maxOutputTokens?: number;
+}
+
+export const GENERATION_TEMPERATURE_MIN = 0;
+export const GENERATION_TEMPERATURE_MAX = 2;
+export const GENERATION_TOP_P_MIN = 0;
+export const GENERATION_TOP_P_MAX = 1;
+export const GENERATION_MAX_OUTPUT_TOKENS_MIN = 1;
+
+export type GenerationParamsValidationResult =
+  | { ok: true; value: ModelGenerationParams | undefined }
+  | { ok: false; field: string; message: string };
+
+export function validateGenerationParams(raw: unknown): GenerationParamsValidationResult {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, field: 'generationParams', message: 'generationParams must be a plain object.' };
+  }
+  const src = raw as Record<string, unknown>;
+  const out: ModelGenerationParams = {};
+  if (src.temperature !== undefined && src.temperature !== null) {
+    if (
+      typeof src.temperature !== 'number' ||
+      !Number.isFinite(src.temperature) ||
+      src.temperature < GENERATION_TEMPERATURE_MIN ||
+      src.temperature > GENERATION_TEMPERATURE_MAX
+    ) {
+      return {
+        ok: false,
+        field: 'generationParams.temperature',
+        message: `temperature must be a finite number between ${GENERATION_TEMPERATURE_MIN} and ${GENERATION_TEMPERATURE_MAX}.`,
+      };
+    }
+    out.temperature = src.temperature;
+  }
+  if (src.topP !== undefined && src.topP !== null) {
+    if (
+      typeof src.topP !== 'number' ||
+      !Number.isFinite(src.topP) ||
+      src.topP < GENERATION_TOP_P_MIN ||
+      src.topP > GENERATION_TOP_P_MAX
+    ) {
+      return {
+        ok: false,
+        field: 'generationParams.topP',
+        message: `topP must be a finite number between ${GENERATION_TOP_P_MIN} and ${GENERATION_TOP_P_MAX}.`,
+      };
+    }
+    out.topP = src.topP;
+  }
+  if (src.maxOutputTokens !== undefined && src.maxOutputTokens !== null) {
+    if (
+      typeof src.maxOutputTokens !== 'number' ||
+      !Number.isInteger(src.maxOutputTokens) ||
+      src.maxOutputTokens < GENERATION_MAX_OUTPUT_TOKENS_MIN
+    ) {
+      return {
+        ok: false,
+        field: 'generationParams.maxOutputTokens',
+        message: `maxOutputTokens must be a positive integer (>= ${GENERATION_MAX_OUTPUT_TOKENS_MIN}).`,
+      };
+    }
+    out.maxOutputTokens = src.maxOutputTokens;
+  }
+  return {
+    ok: true,
+    value:
+      out.temperature !== undefined || out.topP !== undefined || out.maxOutputTokens !== undefined
+        ? out
+        : undefined,
+  };
+}
+
+export function normalizeGenerationParams(raw: unknown): ModelGenerationParams | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: ModelGenerationParams = {};
+  if (
+    typeof src.temperature === 'number' &&
+    Number.isFinite(src.temperature) &&
+    src.temperature >= GENERATION_TEMPERATURE_MIN &&
+    src.temperature <= GENERATION_TEMPERATURE_MAX
+  ) {
+    out.temperature = src.temperature;
+  }
+  if (
+    typeof src.topP === 'number' &&
+    Number.isFinite(src.topP) &&
+    src.topP >= GENERATION_TOP_P_MIN &&
+    src.topP <= GENERATION_TOP_P_MAX
+  ) {
+    out.topP = src.topP;
+  }
+  if (
+    typeof src.maxOutputTokens === 'number' &&
+    Number.isInteger(src.maxOutputTokens) &&
+    src.maxOutputTokens >= GENERATION_MAX_OUTPUT_TOKENS_MIN
+  ) {
+    out.maxOutputTokens = src.maxOutputTokens;
+  }
+  return out.temperature !== undefined || out.topP !== undefined || out.maxOutputTokens !== undefined
+    ? out
+    : undefined;
+}
+
+export function resolveEffectiveGenerationParams(
+  ...layers: ReadonlyArray<ModelGenerationParams | undefined>
+): ModelGenerationParams | undefined {
+  const out: ModelGenerationParams = {};
+  for (const layer of layers) {
+    const clean = normalizeGenerationParams(layer);
+    if (!clean) continue;
+    if (out.temperature === undefined && clean.temperature !== undefined) out.temperature = clean.temperature;
+    if (out.topP === undefined && clean.topP !== undefined) out.topP = clean.topP;
+    if (out.maxOutputTokens === undefined && clean.maxOutputTokens !== undefined) {
+      out.maxOutputTokens = clean.maxOutputTokens;
+    }
+  }
+  return out.temperature !== undefined || out.topP !== undefined || out.maxOutputTokens !== undefined
+    ? out
+    : undefined;
+}
+
 export interface WireTurnRequest {
   endpointBase: string;
   apiKey: string;
@@ -213,7 +339,10 @@ export interface WireTurnRequest {
   systemBlocks: string[];
   messages: WireConversationMessage[];
   tools: WireToolSchema[];
+  temperature?: number;
+  topP?: number;
   maxOutputTokens?: number;
+  generationParams?: ModelGenerationParams;
   extraHeaders?: Record<string, string>;
   gatewayAdapter?: GatewayModelAdapter;
   fetchImpl?: typeof fetch;
@@ -421,6 +550,7 @@ export interface LiveAgentLoopOptions extends ExtendedHostToolHandlers {
   initialSkills?: SkillDocument[];
   initialTodos?: TodoChecklistItem[];
   strengthProfile?: ModelStrengthProfile;
+  generationParams?: ModelGenerationParams;
   tieredTools?: boolean;
   extraTools?: WireToolSchema[];
   extraToolExecutor?: (

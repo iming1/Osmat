@@ -13,6 +13,7 @@ import {
   resolveThinkingBudgetTokens,
   resolveWireUserText,
 } from './wire-protocol-helpers.js';
+import { resolveGeminiGenerationConfig } from './wire-generation-params.js';
 
 /**
  * Native Google Gemini `/v1beta/models/{model}:streamGenerateContent?alt=sse` protocol adapter.
@@ -162,9 +163,6 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
   const wireContents = contents.map(({ role, parts }) => ({ role, parts }));
 
   const systemText = request.systemBlocks.filter(Boolean).join('\n\n');
-  const generationConfig: Record<string, unknown> = {};
-  const modelMaxOut =
-    request.model.maxOutputTokens && request.model.maxOutputTokens > 0 ? request.model.maxOutputTokens : undefined;
   const effort = request.effort;
   const thinkingBudget =
     request.model.reasoning &&
@@ -173,19 +171,7 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
     request.model.supportedEfforts.includes(effort)
       ? resolveThinkingBudgetTokens(effort, 'gemini-generate-content')
       : 0;
-  if (thinkingBudget > 0) {
-    const requestedMax = request.maxOutputTokens && request.maxOutputTokens > 0 ? request.maxOutputTokens : 4096;
-    let maxOutputTokens = Math.max(requestedMax, thinkingBudget + 4096);
-    if (modelMaxOut !== undefined) maxOutputTokens = Math.min(maxOutputTokens, modelMaxOut);
-    generationConfig.maxOutputTokens = maxOutputTokens;
-    if (maxOutputTokens > 1024) {
-      const cappedBudget = thinkingBudget >= maxOutputTokens ? Math.max(512, maxOutputTokens - 1024) : thinkingBudget;
-      generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: cappedBudget };
-    }
-  } else if (request.maxOutputTokens !== undefined && request.maxOutputTokens > 0) {
-    generationConfig.maxOutputTokens =
-      modelMaxOut !== undefined ? Math.min(request.maxOutputTokens, modelMaxOut) : request.maxOutputTokens;
-  }
+  const generationConfig = resolveGeminiGenerationConfig(request, { thinkingBudget });
 
   return {
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),

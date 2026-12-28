@@ -468,10 +468,14 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     let streamedText = '';
     const invokeWireTurn = (overrideMessages?: WireConversationMessage[]) => {
       streamedText = '';
+      const genParams = options.generationParams;
       return streamTurn({
         endpointBase, apiKey, sessionId, model: activeModel, effort: activeEffort,
         systemBlocks: activePrompt.systemBlocks, messages: (overrideMessages ?? messages).slice(), tools: wireTools,
-        maxOutputTokens: activeModel.maxOutputTokens > 0 ? activeModel.maxOutputTokens : undefined, signal,
+        ...(genParams ? { generationParams: genParams } : {}),
+        ...(genParams?.temperature !== undefined ? { temperature: genParams.temperature } : {}),
+        ...(genParams?.topP !== undefined ? { topP: genParams.topP } : {}),
+        maxOutputTokens: genParams?.maxOutputTokens ?? (activeModel.maxOutputTokens > 0 ? activeModel.maxOutputTokens : undefined), signal,
         onEvent: (event) => {
           if (event.type === 'thinking_delta') {
             onStreamDelta?.({ kind: 'thinking', text: event.delta, turn });

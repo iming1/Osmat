@@ -90,6 +90,9 @@ open class PhoneDirectWireClient(
         val prompt: String,
         val protocol: WireProtocol = WireProtocol.CHAT_COMPLETIONS,
         val sessionId: String? = null,
+        val temperature: Double? = null,
+        val topP: Double? = null,
+        val maxOutputTokens: Int? = null,
     )
 
     data class WireTurnOutcome(
@@ -172,6 +175,8 @@ open class PhoneDirectWireClient(
         val protocol: WireProtocol = WireProtocol.CHAT_COMPLETIONS,
         val sessionId: String? = null,
         val maxOutputTokens: Int = 4096,
+        val temperature: Double? = null,
+        val topP: Double? = null,
         val extraHeaders: Map<String, String> = emptyMap(),
         val reasoningEffort: String? = null,
         val thinkingBudgetTokens: Int = 0,
@@ -200,6 +205,7 @@ open class PhoneDirectWireClient(
         AgentWireRequest(
             baseUrl = request.baseUrl, apiKey = request.apiKey, modelId = request.modelId,
             messages = listOf(AgentMessage.User(request.prompt)), protocol = request.protocol, sessionId = request.sessionId,
+            maxOutputTokens = request.maxOutputTokens ?: 4096, temperature = request.temperature, topP = request.topP,
         ),
     )
 
@@ -210,6 +216,7 @@ open class PhoneDirectWireClient(
             request = AgentWireRequest(
                 baseUrl = request.baseUrl, apiKey = request.apiKey, modelId = request.modelId,
                 messages = listOf(AgentMessage.User(request.prompt)), protocol = request.protocol, sessionId = request.sessionId,
+                maxOutputTokens = request.maxOutputTokens ?: 4096, temperature = request.temperature, topP = request.topP,
             ),
             onTextDelta = onDelta,
         )

@@ -172,6 +172,7 @@ export interface PersistentChatSession {
   strengthProfile?: ModelStrengthProfile;
   modelId: string;
   effort?: ReasoningEffort | '';
+  generationParams?: import('./m1.js').ModelGenerationParams;
   harnessMode: HarnessMode;
   executionPlane: ExecutionPlane;
   createdAt: string;

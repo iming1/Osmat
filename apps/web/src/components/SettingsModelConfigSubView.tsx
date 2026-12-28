@@ -4,7 +4,7 @@
  * Author: Tanner
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
-import type { ModelDescriptor } from '@osmat/protocol';
+import type { ModelDescriptor, ModelGenerationParams } from '@osmat/protocol';
 import {
   getModelProviderPreset,
   getPresetDisplayName,
@@ -31,6 +31,7 @@ import {
 } from '../state/productConfigActions';
 import type { OsmatProductStore } from '../types/product';
 import { CdsSelect, type CdsSelectOption } from './CdsSelect';
+import { GenerationParamsFields } from './GenerationParamsFields';
 import { IconAlertFence, IconArrowLeft, IconCheck, IconEye, IconEyeOff, IconPlug, IconRefresh } from './Icons';
 import { ModelProviderProfileBar } from './ModelProviderProfileBar';
 import { ModelVendorIcon } from './ModelVendorIcon';
@@ -90,6 +91,10 @@ export function SettingsModelConfigSubView({
     initialActiveProfile?.defaultModelId ?? store.settings.defaultModelId,
   );
   const [defaultModelDirty, setDefaultModelDirty] = useState<boolean>(false);
+  const [generationParamsDraft, setGenerationParamsDraft] = useState<ModelGenerationParams | undefined>(
+    initialActiveProfile?.generationParams,
+  );
+  const [generationParamsDirty, setGenerationParamsDirty] = useState<boolean>(false);
 
   const storeRef = useRef<OsmatProductStore>(store);
   storeRef.current = store;
@@ -125,6 +130,8 @@ export function SettingsModelConfigSubView({
     setShowDraftKey(false);
     setDefaultModelDraft(profile?.defaultModelId ?? '');
     setDefaultModelDirty(false);
+    setGenerationParamsDraft(profile?.generationParams);
+    setGenerationParamsDirty(false);
     setManualModelEntry(false);
   };
 
@@ -149,6 +156,7 @@ export function SettingsModelConfigSubView({
     if (!upstreamUrlDirty) setUpstreamUrlDraft(target.baseUrl);
     if (!apiKeyDirty && !clearStoredKey) setUpstreamKeyDraft(target.apiKey || '');
     if (!defaultModelDirty) setDefaultModelDraft(target.defaultModelId);
+    if (!generationParamsDirty) setGenerationParamsDraft(target.generationParams);
   }, [
     isNewDraft,
     savedProfiles,
@@ -159,6 +167,7 @@ export function SettingsModelConfigSubView({
     apiKeyDirty,
     clearStoredKey,
     defaultModelDirty,
+    generationParamsDirty,
   ]);
 
   const effectiveHasStoredKey = isNewDraft
@@ -434,6 +443,7 @@ export function SettingsModelConfigSubView({
         hasApiKey: clearStoredKey ? false : shouldSaveKey ? true : keepStoredKey ? effectiveHasStoredKey : false,
         apiKeyMasked: clearStoredKey ? '' : keepStoredKey ? effectiveMaskedKey : '',
         defaultModelId: trimmedModel,
+        ...(generationParamsDraft ? { generationParams: generationParamsDraft } : {}),
       };
 
       const nextList = exists
@@ -464,6 +474,7 @@ export function SettingsModelConfigSubView({
       setClearStoredKey(false);
       setShowDraftKey(false);
       setDefaultModelDirty(false);
+      setGenerationParamsDirty(false);
       await syncAfterSettingsSave(trimmedModel);
       if (originIssue === 'origin_changed_key_not_reused') {
         pushUniqueToast(
@@ -664,6 +675,18 @@ export function SettingsModelConfigSubView({
               </div>
             )}
           </div>
+
+          <GenerationParamsFields
+            variant="settings"
+            idPrefix={`${baseId}-gen`}
+            value={generationParamsDraft}
+            modelMaxOutputTokens={effectiveModels.find((m) => m.id === defaultModelDraft)?.maxOutputTokens}
+            disabled={busy}
+            onChange={(next) => {
+              setGenerationParamsDraft(next);
+              setGenerationParamsDirty(true);
+            }}
+          />
 
           {connTestResult ? (
             <div

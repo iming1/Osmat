@@ -6,7 +6,8 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
-  ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
+  ModelGenerationParams, ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
+  WireImageAttachment,
 } from '@osmat/protocol';
 import type {
   ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
@@ -41,6 +42,7 @@ export interface ProductRunActionsDeps {
   permissionPolicy?: PermissionPolicy | null;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
+  generationParams?: ModelGenerationParams;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
   clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;

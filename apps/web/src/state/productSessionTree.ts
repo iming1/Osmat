@@ -4,8 +4,10 @@
  * Author: Tanner
  */
 import {
+  normalizeGenerationParams,
   projectActiveBranchEntries,
   resolveBranchTodos,
+  type ModelGenerationParams,
   type PersistentChatSession,
   type SessionTreeEntry,
   type TodoChecklistItem,
@@ -488,7 +490,7 @@ export type LocalSessionPatch = Partial<
     | 'activeLeafId'
     | 'allowedTools'
   >
->;
+> & { generationParams?: ModelGenerationParams | null };
 
 /**
  * Mirrors server-hub `assertValidPatchActiveLeafId` + `applySessionMetaPatch` + branch todo projection
@@ -499,7 +501,7 @@ export function applyLocalSessionPatch(
   patch: LocalSessionPatch,
   updatedAt = new Date().toISOString(),
 ): PersistentChatSession | null {
-  const { activeLeafId: patchActiveLeafId, ...restPatch } = patch;
+  const { activeLeafId: patchActiveLeafId, generationParams: patchGenParams, ...restPatch } = patch;
   let nextActiveLeafId = session.activeLeafId;
   if (patchActiveLeafId !== undefined) {
     if (patchActiveLeafId === null) {
@@ -518,6 +520,11 @@ export function applyLocalSessionPatch(
   }
   const leafChanged = nextActiveLeafId !== session.activeLeafId;
   const next: PersistentChatSession = { ...session, ...restPatch, updatedAt };
+  if (Object.prototype.hasOwnProperty.call(patch, 'generationParams')) {
+    const cleanGen = normalizeGenerationParams(patchGenParams);
+    if (cleanGen) next.generationParams = cleanGen;
+    else delete next.generationParams;
+  }
   if (patchActiveLeafId !== undefined) {
     if (nextActiveLeafId !== undefined) next.activeLeafId = nextActiveLeafId;
     else delete next.activeLeafId;

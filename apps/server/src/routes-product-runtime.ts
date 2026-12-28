@@ -45,6 +45,7 @@ import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
 import { parseRequestedPermissionPolicy, resolveRuntimePermissionConfig } from './runtime-permission-policy.js';
+import { parseGenerationParamsFromBody, resolveRunGenerationParams } from './generation-params-helpers.js';
 import { discoverMagpieModelsReadOnly, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import type { OsmatHubStore } from './store.js';
 
@@ -273,6 +274,11 @@ export async function handleProductRuntimeRoute(
     const requestedEffort = explicitBodyEffort !== undefined
       ? explicitBodyEffort
       : (isReasoningEffort(session?.effort) ? session.effort : '');
+    const parsedGenParams = parseGenerationParamsFromBody(body);
+    if (!parsedGenParams.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGenParams.field, message: parsedGenParams.message });
+      return true;
+    }
     const requestedPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (session?.executionPlane ?? settings.defaultExecutionPlane);
     const requestedWsPath = resolveBinding(body.workspacePath, session?.workspacePath);
     if (requestedWsPath === null) return true;
@@ -300,6 +306,7 @@ export async function handleProductRuntimeRoute(
         sessionId: requestedSessionId, title: autoTitle,
         workspacePath: requestedWsPath, agentId: requestedAgentId, strengthProfile,
         ...(explicitBodyEffort !== undefined ? { effort: explicitBodyEffort } : {}),
+        ...(parsedGenParams.hasField && parsedGenParams.value ? { generationParams: parsedGenParams.value } : {}),
         modelId: requestedModelId, harnessMode: requestedMode, executionPlane: requestedPlane,
       });
     } else {
@@ -320,6 +327,7 @@ export async function handleProductRuntimeRoute(
         ...(requestedWsPath ? { workspacePath: requestedWsPath } : {}),
         ...(explicitActiveLeaf !== undefined ? { activeLeafId: explicitActiveLeaf } : {}),
         ...(persistModel && explicitBodyEffort !== undefined ? { effort: explicitBodyEffort } : {}),
+        ...(persistModel && parsedGenParams.hasField ? { generationParams: parsedGenParams.value ?? null } : {}),
         agentId: requestedAgentId, strengthProfile,
         ...(persistModel ? { modelId: requestedModelId } : {}),
         harnessMode: requestedMode, executionPlane: requestedPlane,
@@ -557,9 +565,17 @@ export async function handleProductRuntimeRoute(
         collabPrep?.coordinationContext, lead?.context, mentionRes?.contextBlock,
         useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
       ].filter(Boolean).join('\n\n');
+      const resolvedGenerationParams = resolveRunGenerationParams({
+        requestParams: parsedGenParams.value,
+        hasExplicitRequestParams: parsedGenParams.hasField,
+        sessionParams: session.generationParams,
+        modelProfiles: settings.modelProfiles,
+        activeModelProfileId: settings.activeModelProfileId,
+      });
       const loopRes = await runAdaptiveAgentLoop({
         prompt: effectivePrompt, images: attachedImages, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
-        strengthProfile, tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
+        strengthProfile, ...(resolvedGenerationParams ? { generationParams: resolvedGenerationParams } : {}),
+        tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,
         sessionAllowedTools: session.allowedTools,
         onAllowToolInSession: (toolName) => {

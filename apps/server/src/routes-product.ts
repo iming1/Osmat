@@ -30,6 +30,7 @@ import { maskSecretKey, type ProductSettings, type ProductStore } from './produc
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
 import { MAX_PROFILES, parseModelProfilesPatchFromBody } from './model-provider-profiles.js';
+import { parseGenerationParamsFromBody, validateProfilePatchesGenerationParams } from './generation-params-helpers.js';
 import { handleModelProbeRoute } from './routes-product-models.js';
 import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
@@ -364,6 +365,11 @@ export async function handleOsmatProductRoute(
       });
       return true;
     }
+    const profileGenCheck = validateProfilePatchesGenerationParams(body.modelProfiles);
+    if (!profileGenCheck.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: profileGenCheck.field, message: profileGenCheck.message });
+      return true;
+    }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
     if ((profilesPatch.modelProfiles?.length ?? 0) > MAX_PROFILES) {
       sendJson(res, 400, {
@@ -464,6 +470,11 @@ export async function handleOsmatProductRoute(
       });
       return true;
     }
+    const parsedGen = parseGenerationParamsFromBody(body);
+    if (!parsedGen.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
+      return true;
+    }
     const session = productStore.createSession({
       sessionId,
       title: typeof body.title === 'string' ? body.title : undefined,
@@ -472,6 +483,7 @@ export async function handleOsmatProductRoute(
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
       strengthProfile: typeof body.strengthProfile === 'string' ? (body.strengthProfile as ModelStrengthProfile) : undefined,
       effort: isReasoningEffort(body.effort) ? body.effort : '',
+      ...(parsedGen.hasField && parsedGen.value ? { generationParams: parsedGen.value } : {}),
       modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
       harnessMode: typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : undefined,
       executionPlane: typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : undefined,
@@ -561,6 +573,11 @@ export async function handleOsmatProductRoute(
         }
         validatedWorkspacePath = reg;
       }
+      const parsedGen = parseGenerationParamsFromBody(body);
+      if (!parsedGen.ok) {
+        sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
+        return true;
+      }
       const prevWorkspacePath = productStore.getSessionWorkspacePath(sid);
       let updated: ReturnType<ProductStore['updateSession']>;
       try {
@@ -573,6 +590,7 @@ export async function handleOsmatProductRoute(
           ...(typeof body.agentId === 'string' ? { agentId: body.agentId } : {}),
           ...(typeof body.strengthProfile === 'string' ? { strengthProfile: body.strengthProfile as ModelStrengthProfile } : {}),
           ...(body.effort === '' || isReasoningEffort(body.effort) ? { effort: body.effort } : {}),
+          ...(parsedGen.hasField ? { generationParams: parsedGen.value ?? null } : {}),
           ...(typeof body.modelId === 'string' ? { modelId: body.modelId } : {}),
           ...(typeof body.harnessMode === 'string' ? { harnessMode: body.harnessMode as HarnessMode } : {}),
           ...(typeof body.executionPlane === 'string' ? { executionPlane: body.executionPlane as ExecutionPlane } : {}),
