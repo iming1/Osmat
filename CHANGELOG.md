@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 对齐 Android 远端问题推送刷新与身份提取逻辑至审批路径：在 `RemoteWorkMonitor.cancelQuestionFromPush` 清除已匹配问题（含无 runner 与指定 runner 分支）后按前台/后台模式统一触发 `refreshAuthoritativeState()`，使同轮后续问题或完成态即时浮现；抽离 `RemoteQuestionIdentity.resolve` 替代 `remoteQuestionId`，在 `reconcile` 中保留桌面观测空 `current_turn_id` 场景下的 `turn_id` 并按审批同规则确定性选取首个待回答问题（跨轮或空 `turn_id` 歧义仍返回 `null`），并补充对应单测。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
