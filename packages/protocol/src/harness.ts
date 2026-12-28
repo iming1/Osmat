@@ -75,6 +75,8 @@ export interface SystemPromptDelta {
   toolsAdded: string[];
   toolsRemoved: string[];
   cachePrefixPreserved: boolean;
+  /** Tool-surface mode that produced this delta (`tiered` vs `full` snapshot). */
+  toolSurfaceMode?: 'tiered' | 'full';
 }
 
 export interface CompactionPayload {

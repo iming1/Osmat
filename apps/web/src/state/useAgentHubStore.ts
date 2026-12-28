@@ -282,8 +282,12 @@ export function useAgentHubStore(params: {
       if (feedback.nextError !== null) {
         backoffAttemptRef.current = feedback.nextBackoffAttempt;
         const wasAuthPaused = authGuardRef.current.isPaused();
-        authGuardRef.current.setPaused(feedback.authError);
         syncRateLimitFromFeedback(rateLimitRef.current, endpointKey, feedback);
+        if (feedback.authError) {
+          authGuardRef.current.setPaused(true);
+        } else if (!offline && !pending) {
+          authGuardRef.current.setPaused(false);
+        }
         setError(feedback.nextError);
         if (wasAuthPaused && !feedback.authError && !offline && !pending) {
           resetRemoteStreamAuthBlocks();

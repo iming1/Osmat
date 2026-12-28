@@ -138,7 +138,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const adbConnected = (options.hostCapabilities?.adbDevicesCount ?? 0) > 0;
   const readonlySubagent = subagentDepth > 0 && options.readonlySubagent === true;
 
-  const { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor } =
+  const { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor, toolSurfaceMode } =
     initializeLoopToolSurface({ options, decision, surface, adbConnected, subagentDepth, readonlySubagent, permissionPolicy });
 
   const currentToolNames = (): string[] => activeTools.map((t) => t.name);
@@ -193,7 +193,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   appendEntry({
     kind: 'system_delta',
     title: `System Delta (${decision.resolvedMode})`,
-    systemDelta: { ...buildPiSystemDelta(baseSections, nextSections, [], currentToolNames()), toolsAdded: currentToolNames() },
+    systemDelta: { ...buildPiSystemDelta(baseSections, nextSections, [], currentToolNames()), toolsAdded: currentToolNames(), toolSurfaceMode },
     content: `Activated ${decision.resolvedMode} with ${activeTools.length} tools (prefix=${activePrompt.stablePrefixHash}).`,
   });
 

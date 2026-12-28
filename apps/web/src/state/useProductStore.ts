@@ -681,7 +681,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     togglePinSession,
     archiveSession,
     deleteSession,
-    branchFromEntry,
+    branchFromEntry, forkSession,
     exportSessionMarkdown,
     exportSession,
   } = useProductSessionActions({
@@ -696,7 +696,10 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setStreamingRun, clearQuotes, clearImageAttachments, clearDocumentAttachments, pushToast,
   });
 
-  const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({ gatewayScopeSeqRef, streamingRunRef, setSessions, setCheckpoints, pushToast });
+  const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({
+    gatewayScopeSeqRef, streamingRunRef, activeSessionIdRef, setSessions, setCheckpoints,
+    setCompiledPrompt, refreshCompiledPromptRef, pushToast,
+  });
   const compareActions = useCompareRunActions({
     connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
@@ -742,7 +745,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
-    archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
+    archiveSession, deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane,
     effortLevel, setEffortLevel, generationParams, setGenerationParams,
@@ -769,7 +772,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
-    deleteSession, branchFromEntry, switchSessionBranchLeaf,
+    deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane, effortLevel, generationParams, setGenerationParams,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,

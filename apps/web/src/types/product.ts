@@ -10,6 +10,7 @@ import type {
   TurnRestoreMode, TurnRestoreResponse,
   WireDocumentAttachment, WireImageAttachment, WireTokenUsage, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
+import type { SessionExportAction } from '../lib/sessionExport';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
 import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/modelProviderProfiles';
 
@@ -300,12 +301,13 @@ export interface OsmatProductStore {
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   branchFromEntry: (sessionId: string, entryId: string) => Promise<void>;
+  forkSession?: (opts: import('../state/productBranchSwitcher').ForkSessionOptions) => Promise<PersistentChatSession | null>;
   switchSessionBranchLeaf?: (sessionId: string, leafId: string) => Promise<boolean | void>;
   searchJumpTarget?: SearchJumpTarget | null;
   clearSearchJumpTarget?: () => void;
   jumpToSessionEntry?: (sessionId: string, entryId?: string, query?: string) => Promise<void>;
   exportSessionMarkdown: (sessionId: string) => Promise<void>;
-  exportSession?: (sessionId: string, action: 'markdown' | 'json' | 'copy-markdown') => Promise<void>;
+  exportSession?: (sessionId: string, action: SessionExportAction) => Promise<void>;
 
   // Composer, Tiering, Streaming, Steer & Quotes
   selectedModelId: string;

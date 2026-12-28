@@ -28,7 +28,7 @@ export interface ComposerAutocompleteItem {
   description: string;
   badge?: string;
   icon?: MentionProviderId;
-  action?: 'compact' | 'new_session' | 'open_review' | 'focus_tree' | 'insert_text';
+  action?: 'compact' | 'new_session' | 'open_review' | 'focus_tree' | 'open_fork' | 'insert_text';
   insertText?: string;
 }
 
@@ -206,6 +206,14 @@ export function resolveComposerAutocomplete(params: {
               badge: isEn ? 'Context' : '上下文',
               action: 'compact',
               insertText: '/compact ',
+            },
+            {
+              id: 'cmd:fork',
+              mode: 'slash',
+              label: '/fork',
+              description: isEn ? 'Fork the current session or branch before a prior turn' : '分支当前会话或从任意历史轮次之前派生新会话',
+              badge: isEn ? 'Branch' : '分支',
+              action: 'open_fork',
             },
             {
               id: 'cmd:new',

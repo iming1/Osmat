@@ -5,6 +5,7 @@
  */
 import {
   normalizeGenerationParams,
+  normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
   type ModelGenerationParams,
@@ -106,11 +107,12 @@ export function buildSiblingBranchIndex(
 ): Map<string, BranchSiblingInfo> {
   const index = new Map<string, BranchSiblingInfo>();
   if (entries.length < 2 || (!entries.some(entry => entry.parentId) && entries.some(entry => entry.kind !== 'user'))) {
-    return index;
+    return previousIndex instanceof Map && previousIndex.size === 0 ? previousIndex : index;
   }
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const lastChild = new Map<string, string>();
   const groups = new Map<string, string[]>();
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     if (entry.parentId) lastChild.set(entry.parentId, entry.id);
     if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
     const key = `${entry.kind}:${entry.parentId ?? ''}`;
@@ -145,6 +147,16 @@ export function buildSiblingBranchIndex(
       index.set(entryId, prevInfo && sameBranchSiblingInfo(prevInfo, nextInfo) ? prevInfo : nextInfo);
     });
   }
+  if (previousIndex instanceof Map && previousIndex.size === index.size) {
+    let unchanged = true;
+    for (const [entryId, info] of index) {
+      if (previousIndex.get(entryId) !== info) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return previousIndex;
+  }
   return index;
 }
 
@@ -174,8 +186,9 @@ export function resolveLeafIdContainingEntry(
   if (activeBranch.some((e) => e.id === target)) {
     return { found: true, onActiveBranch: true, targetLeafId: null };
   }
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const lastChild = new Map<string, string>();
-  for (const entry of entries) {
+  for (const entry of normalizedEntries) {
     if (entry.parentId) lastChild.set(entry.parentId, entry.id);
   }
   let current = target;

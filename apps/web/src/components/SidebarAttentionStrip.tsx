@@ -7,6 +7,7 @@ import { memo } from 'react';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteFold';
 import type { GlobalRemoteApproval, GlobalRemoteQuestion } from '../state/agentHubInterventions';
 import { selectUrgentRemoteIntervention } from '../state/agentHubInterventionOrder';
+import { jumpToUrgentIntervention } from '../utils/interventionFocus';
 import { IconShieldKey } from './Icons';
 
 export interface SidebarAttentionStripProps {
@@ -81,7 +82,7 @@ export const SidebarAttentionStrip = memo(function SidebarAttentionStrip({
         <button
           type="button"
           className="ah-sb-attention-jump"
-          onClick={() => onJump(top.item.runnerId, top.item.hubSessionId)}
+          onClick={() => jumpToUrgentIntervention(top, { openRemoteSession: onJump })}
         >
           {actionLabel}
         </button>
