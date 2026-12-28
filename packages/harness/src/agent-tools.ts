@@ -24,16 +24,15 @@ import {
   type ToolDispatchOutcome,
 } from './production-tools.js';
 
+import { normalizeWorkspacePath } from './workspace-path.js';
+
 export type { ToolDispatchOutcome } from './production-tools.js';
+export { normalizeWorkspacePath } from './workspace-path.js';
 
 /**
  * Browser-safe 19-tool (+ `context_checkpoint`) schema builder and workspace/codemode dispatcher.
  * Author: Tanner
  */
-
-export function normalizeWorkspacePath(rawPath: string): string {
-  return rawPath.replace(/\\/g, '/').trim().replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
-}
 
 export function stableJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);

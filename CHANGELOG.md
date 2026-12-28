@@ -71,6 +71,7 @@
 
 - 修复输入框统一 `@` 引用三项边界问题：支持 `@file:"..."` / `@dir:"..."` 带引号含空格路径补全并在模糊匹配前剥离引号；在 `ComposerSlashAndFileMenu` 门控 `@url:` / `@terminal:` / `@git` 等非文件前缀不再触发工作区树拉取，同时在 `createWorkspaceFilesCacheController` 按工作区代次负缓存失败子目录查询以消除逐键报错风暴；裸 `@` 选择无扩展名根目录文件（如 `Makefile`）时插入 `@file:Makefile`，保持服务端 `@username` 零误报。
 - 修复 `@osmat/harness` 审批等待异常逃逸导致工具与运行态未结算的问题：在 `enforcePreToolApprovalGate`（工具前审批）与 `handlePostToolApprovalPause`（工具后审批）中为 `awaitToolApproval` 补充 `try/catch`，中止态统一经 `settleAbortedToolCall` 结算并返回 `'aborted'`，非中止传输/非 `Error` 拒绝则安全格式化错误信息、补发 `status: 'failed'` 的 `tool_result`/`tool_end`、跳过同批次剩余工具、排空预取任务并输出终态 `run_error`，同时保持用户显式拒绝（`'blocked'` + `approval_gate`）与 `CashierHardFence` 硬阻断旁路行为不变。
+- 将 `@osmat/harness` 工作区路径规范化抽离为共享纯函数模块 `packages/harness/src/workspace-path.ts`（统一折叠冗余斜杠、`.` 与内部 `..` 段并保留越界 `..` 段），复用于 `agent-tools.ts`、`agent-loop-helpers.ts`（含压缩摘要文件列表）与 `omo-guards.ts`，修复等价路径别名导致检查点缓存陈旧与误触 `read-before-write-lock` 的问题并补充回归测试。
 
 ### 新增
 
