@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   } | null,
 }));
 
+vi.mock('../src/components/GenerationParamsFields', () => ({ GenerationParamsFields: () => null }));
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return {

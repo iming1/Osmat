@@ -70,6 +70,7 @@ const CheckpointsModal = lazy(() => preloadCommandPalette().then((m) => ({ defau
 const KeyboardShortcutsModal = lazy(() => preloadKeyboardShortcuts().then((m) => ({ default: m.KeyboardShortcutsModal })));
 const OsmatSettingsPage = lazy(() => preloadSettingsPage().then((m) => ({ default: m.OsmatSettingsPage })));
 const OsmatRemoteTimeline = lazy(() => import('./components/OsmatRemoteTimeline').then((m) => ({ default: m.OsmatRemoteTimeline })));
+const SessionForkDialog = lazy(() => import('./components/SessionForkDialog').then((m) => ({ default: m.SessionForkDialog })));
 
 export function resolveEffectiveDesktopZoom(
   hostPlatform: string | undefined,
@@ -86,6 +87,7 @@ export function App() {
   const stageTrail = useRef<Array<{ stage: PrimaryStageId; plugin?: string }>>([]);
   const [settingsNavTarget, setSettingsNavTarget] = useState<SettingsExternalNavTarget | null>(null);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('connection');
+  const [forkSessionId, setForkSessionId] = useState<string | null>(null);
   const settingsNavSeqRef = useRef(0);
 
   const openModelSettingsRef = useRef<() => void>(() => {});
@@ -434,6 +436,11 @@ export function App() {
 
   const storeRef = useRef(store);
   storeRef.current = store;
+  const openForkSession = useCallback((sid: string) => {
+    if (!sid) return;
+    if (isMobile) storeRef.current.setDrawerOpen(false);
+    setForkSessionId(sid);
+  }, [isMobile]);
   const switchStageRef = useRef(switchPrimaryStage);
   const stageBackRef = useRef(backStage);
   stageBackRef.current = backStage;
@@ -471,9 +478,11 @@ export function App() {
       ? enabledStagePlugins.find((plugin) => plugin.id === effectivePrimaryStage)
       : undefined;
   const isLocalStageVisible = !showRemoteSession && !activePluginStage && !store.settingsOpen;
+  const localScrollRef = useRef<HTMLDivElement | null>(null);
   const nativeComposerFold = useMobileComposerFold({
     enabled: isMobile && isLocalStageVisible && Boolean(store.activeSession),
     resetKey: store.activeSessionId ?? '',
+    getScrollHost: () => localScrollRef.current,
     isPromptFocused: () => typeof document !== 'undefined' && document.activeElement?.id === 'osmat-remote-prompt',
     onScroll: handleChatScroll,
   });
@@ -548,6 +557,7 @@ export function App() {
           primaryStage={effectivePrimaryStage}
           onSwitchStage={switchPrimaryStage}
           onOpenRemoteSession={openRemoteSessionWithTransition}
+          onForkSession={openForkSession}
           isMobile={isMobile}
         />
 
@@ -616,12 +626,13 @@ export function App() {
                 inert={(showRemoteSession || Boolean(activePluginStage)) || undefined}
               >
                 <div className="remote-session-view">
-                  <div className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={nativeComposerFold.onScroll}>
+                  <div ref={localScrollRef} className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={nativeComposerFold.onScroll}>
                     {store.activeSession === null ? (
                       <OsmatWelcome
                         store={store}
                         agentHub={agentHub}
                         isMobile={isMobile}
+                        showInAppBanner={prefs.notifications.inAppBanner}
                         onOpenRemoteSession={openRemoteSessionWithTransition}
                         onOpenWorkstationSettings={() => openSettingsAt('plugins')}
                         onOpenModelSettings={() => openSettingsAt('connection', 'model')}
@@ -666,6 +677,7 @@ export function App() {
                       runningSend={prefs.chat.runningSend}
                       suggestedReplies={prefs.chat.suggestedReplies}
                       onExpandFolded={nativeComposerFold.expand}
+                      onOpenForkDialog={() => { if (store.activeSession) setForkSessionId(store.activeSession.sessionId); }}
                     />
                   </div>
                 ) : null}
@@ -698,6 +710,7 @@ export function App() {
               agentHub={agentHub}
               isMobile={isMobile}
               themeMode={themeMode}
+              keybindings={prefs.keybindings}
               onSwitchStage={switchPrimaryStage}
               onOpenAgentHubSidebar={openAgentHubSidebar}
               onOpenSettingsUsage={() => openSettingsAt('usage')}
@@ -705,7 +718,13 @@ export function App() {
               onOpenRemoteSession={openRemoteSessionWithTransition}
               onToggleQuickTheme={toggleQuickTheme}
               onOpenShortcuts={() => setShortcutsModalOpen(true)}
+              onOpenForkDialog={openForkSession}
             />
+          </LazyStageSlot>
+        ) : null}
+        {forkSessionId ? (
+          <LazyStageSlot scope="session-fork-dialog" locale={prefs.locale} fallbackVariant="modal" onDismiss={() => setForkSessionId(null)}>
+            <SessionForkDialog open={Boolean(forkSessionId)} sessionId={forkSessionId} store={store} onClose={() => setForkSessionId(null)} onForked={() => switchPrimaryStage('local', { clearRemote: true })} />
           </LazyStageSlot>
         ) : null}
         {store.checkpointsModalOpen ? (

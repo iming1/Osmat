@@ -20,6 +20,7 @@ import { getActiveConnectionInfo } from './productApiClient';
 import { readAndroidFcmBridgeStatus } from './productConfigActions';
 import { approvalKey } from './useVisibleApprovals';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
+import { jumpToUrgentIntervention } from '../utils/interventionFocus';
 import type { OsmatNotificationPrefs } from './uiPreferences';
 import { dispatchOsmatNotification } from './uiPreferences';
 import type { AgentHubGlobalStore } from './useAgentHubStore';
@@ -335,7 +336,13 @@ export function useAppNotifications(params: {
         approval.detail || approval.title,
         localNotifPrefs,
         false,
-        approval.sessionId && onOpenLocalSession ? () => onOpenLocalSession(approval.sessionId) : undefined,
+        approval.sessionId && onOpenLocalSession
+          ? () =>
+              jumpToUrgentIntervention(
+                { kind: 'native-approval', item: approval },
+                { openLocalSession: (sid) => { if (sid) onOpenLocalSession(sid); } },
+              )
+          : undefined,
         localAlreadyHandled,
         { type: 'approval', sessionId: approval.sessionId, approvalId: approval.approvalId || approval.id },
       );
@@ -366,7 +373,7 @@ export function useAppNotifications(params: {
         app.description || app.commandPreview || app.sessionTitle || (locale === 'en' ? 'Open conversation' : '打开对话查看详情'),
         notifications.agentHubFcmEnabled ? { ...notifications, fcmEnabled: false } : notifications,
         false,
-        () => onOpenRemoteSession(app.runnerId, app.hubSessionId),
+        () => jumpToUrgentIntervention({ kind: 'approval', item: app }, { openRemoteSession: onOpenRemoteSession }),
         approvalAlreadyHandled,
         {
           type: 'approval',
@@ -413,7 +420,7 @@ export function useAppNotifications(params: {
         q.prompt || q.sessionTitle || (locale === 'en' ? 'Open conversation to answer' : '打开对话回复提问'),
         notifications.agentHubFcmEnabled ? { ...notifications, fcmEnabled: false } : notifications,
         false,
-        () => onOpenRemoteSession(q.runnerId, q.hubSessionId),
+        () => jumpToUrgentIntervention({ kind: 'question', item: q }, { openRemoteSession: onOpenRemoteSession }),
         questionAlreadyHandled,
         {
           type: 'approval',

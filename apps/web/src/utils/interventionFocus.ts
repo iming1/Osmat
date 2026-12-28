@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { approvalAttemptKey, questionAttemptKey } from '../state/agentHubFsm';
+import type { GlobalRemoteApproval, GlobalRemoteQuestion } from '../state/agentHubInterventions';
+import { nativeApprovalKey, setReviewedNativeApprovalKey } from '../state/nativeApprovalStore';
+import type { PendingRuntimeApproval } from '../types/product';
 
 export const INTERVENTION_ATTR = 'data-osmat-intervention';
 export const INTERVENTION_KEY_ATTR = 'data-intervention-key';
@@ -29,7 +32,7 @@ export function findRemoteInterventionCard(
   root: ParentNode | null = typeof document !== 'undefined' ? document : null,
   options?: FindInterventionCardOptions,
 ): HTMLElement | null {
-  if (!root) return null;
+  if (!root || typeof root.querySelector !== 'function') return null;
   if (key) {
     const exact = root.querySelector<HTMLElement>(
       `[${INTERVENTION_ATTR}="${kind}"][${INTERVENTION_KEY_ATTR}="${cssEscapeValue(key)}"]`,
@@ -71,6 +74,50 @@ export function scheduleRemoteInterventionFocus(
   } else {
     run();
   }
+}
+
+export type UrgentInterventionJumpTarget =
+  | { kind: 'approval'; item: GlobalRemoteApproval }
+  | { kind: 'question'; item: GlobalRemoteQuestion }
+  | { kind: 'native-approval'; item: PendingRuntimeApproval };
+
+export interface UrgentInterventionJumpHandlers {
+  openRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  openLocalSession?: (sessionId?: string) => void;
+}
+
+export function jumpToUrgentIntervention(
+  target: UrgentInterventionJumpTarget,
+  handlers: UrgentInterventionJumpHandlers,
+): void {
+  if (target.kind === 'native-approval') {
+    const key = nativeApprovalKey(target.item);
+    handlers.openLocalSession?.(target.item.sessionId);
+    setReviewedNativeApprovalKey(key);
+    scheduleRemoteInterventionFocus('native-approval', key);
+    return;
+  }
+  handlers.openRemoteSession?.(target.item.runnerId, target.item.hubSessionId);
+  if (target.kind === 'approval') {
+    scheduleRemoteInterventionFocus('approval', approvalAttemptKey(target.item.runnerId, target.item));
+    return;
+  }
+  scheduleRemoteInterventionFocus('question', questionAttemptKey(target.item.runnerId, target.item));
+}
+
+export interface WelcomeUrgentBannerSuppressionOptions {
+  showInAppBanner: boolean;
+  hasRemoteUrgent: boolean;
+  hasPrimaryNativeApproval?: boolean;
+  drawerOpen?: boolean;
+}
+
+export function shouldSuppressWelcomeUrgentBanner(
+  options: WelcomeUrgentBannerSuppressionOptions,
+): boolean {
+  if (!options.showInAppBanner || !options.hasRemoteUrgent) return false;
+  if (options.drawerOpen || options.hasPrimaryNativeApproval) return false;
+  return true;
 }
 
 export function handoffInterventionFocus(options: {

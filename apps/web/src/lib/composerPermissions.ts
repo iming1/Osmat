@@ -3,7 +3,13 @@ import {
   type AutoApproveCategory,
   type AutoApproveSettings,
   type HarnessMode,
+  type PermissionPolicy,
 } from '@osmat/protocol';
+
+const planPermission = {
+  id: 'plan', harnessMode: 'auto', zh: '规划模式', en: 'Plan Mode', shortEn: 'Plan',
+  descZh: '只读调研并输出方案，禁止修改文件与执行命令', descEn: 'Read-only inspection and planning; blocks edits and commands',
+} as const;
 
 const strictPermission = {
   id: 'strict', harnessMode: 'omo-guarded', zh: '严格模式', en: 'Strict Mode', shortEn: 'Strict',
@@ -16,6 +22,7 @@ const autoPermission = {
 } as const;
 
 export const COMPOSER_PERMISSIONS = [
+  planPermission,
   strictPermission,
   autoPermission,
   {
@@ -95,11 +102,22 @@ export function composerPermission(mode: unknown) {
   return COMPOSER_PERMISSIONS.find(item => item.id === (mode || DEFAULT_PERMISSION)) ?? autoPermission;
 }
 
-export function localComposerPermission(mode: HarnessMode) {
-  return COMPOSER_PERMISSIONS.find(item => item.harnessMode === mode) ?? autoPermission;
+export function localComposerPermission(mode: HarnessMode, permissionPolicy?: PermissionPolicy | null) {
+  if (permissionPolicy === 'plan') return planPermission;
+  return COMPOSER_PERMISSIONS.find(item => item.id !== 'plan' && item.harnessMode === mode) ?? autoPermission;
+}
+
+export function remotePermissionToComposer(raw: unknown): ComposerPermission {
+  if (raw === 'plan') return 'plan';
+  if (raw === 'bypassPermissions') return 'bypassPermissions';
+  if (raw === 'default' || raw === 'strict') return 'strict';
+  return 'auto';
 }
 
 export function remotePermissionSettings(mode: ComposerPermission = DEFAULT_PERMISSION) {
+  if (mode === 'plan') {
+    return { permission_mode: 'plan', sandbox: 'read-only', approval_policy: 'untrusted' };
+  }
   if (mode === 'bypassPermissions') {
     return { permission_mode: 'bypassPermissions', sandbox: 'danger-full-access', approval_policy: 'never' };
   }

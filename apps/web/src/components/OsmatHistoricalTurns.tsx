@@ -4,7 +4,7 @@
  * re-render historical native turns or inline `RemoteMessageImages`.
  * Author: Tanner
  */
-import { memo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { classifyRunError, isModelSettingsRecoverableError } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { toCachedWireImages } from '../lib/remoteImageWireCache';
@@ -13,9 +13,10 @@ import type { BranchSiblingInfo } from '../state/productSessionTree';
 import type { OsmatProductStore, SearchJumpTarget } from '../types/product';
 import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
 import type { TimelineFindMatch } from '../utils/timelineFindIndex';
-import { IconAlertFence, IconChevronRight, IconRefresh, IconSliders } from './Icons';
+import { IconAlertFence, IconChevronRight, IconLayers, IconRefresh, IconSliders } from './Icons';
 import { TurnDuration } from './LiveTurnProgress';
 import { MarkdownView } from './MarkdownView';
+import { MultiModelCompareGroup, type HistoricalCompareGroup } from './MultiModelCompareGroup';
 import { RemoteMessageImages } from './RemoteMessageImages';
 import { SearchHitBadge } from './SearchHitBadge';
 import {
@@ -43,6 +44,9 @@ export interface OsmatHistoricalTurnsProps {
   models: OsmatProductStore['models'];
   modelById: ReadonlyMap<string, OsmatProductStore['models'][number]>;
   siblingBranches: ReadonlyMap<string, BranchSiblingInfo>;
+  compareSiblingMap?: ReadonlyMap<string, HistoricalCompareGroup>;
+  onPromoteCompareEntry?: (entryId: string) => void;
+  onRetryCompareTarget?: (modelId: string, userEntryId: string, compareGroupId?: string) => void;
   isStreamingSession: boolean;
   isAnySessionStreaming: boolean;
   isMobile: boolean;
@@ -76,13 +80,97 @@ export interface OsmatHistoricalTurnsProps {
   onRetryLastTurn?: () => void;
 }
 
-export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
-  turns,
+const EMPTY_MATCHING_BLOCK_IDS: ReadonlySet<string> = new Set();
+
+function turnHasEntryId(turn: NativeTurnSlice, entryId: string): boolean {
+  for (let i = 0; i < turn.items.length; i += 1) {
+    const block = turn.items[i];
+    if (block?.kind === 'entry' && block.entry.id === entryId) return true;
+  }
+  return false;
+}
+
+function turnHasBlockId(turn: NativeTurnSlice, blockId: string): boolean {
+  for (let i = 0; i < turn.items.length; i += 1) {
+    const block = turn.items[i];
+    if (!block) continue;
+    if ((block.kind === 'entry' ? block.entry.id : block.id) === blockId) return true;
+  }
+  return false;
+}
+
+function turnHasJumpTarget(turn: NativeTurnSlice, entryId: string): boolean {
+  for (let i = 0; i < turn.items.length; i += 1) {
+    const block = turn.items[i];
+    if (!block) continue;
+    if (block.kind === 'entry') {
+      if (block.entry.id === entryId) return true;
+    } else if (block.items.some((item) => item.id === entryId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function turnHasMatchingBlock(turn: NativeTurnSlice, matchingBlockIds: ReadonlySet<string>): boolean {
+  for (let i = 0; i < turn.items.length; i += 1) {
+    const block = turn.items[i];
+    if (!block) continue;
+    if (matchingBlockIds.has(block.kind === 'entry' ? block.entry.id : block.id)) return true;
+  }
+  return false;
+}
+
+export interface OsmatHistoricalTurnItemProps extends Pick<OsmatHistoricalTurnsProps, 'compareSiblingMap' | 'onPromoteCompareEntry' | 'onRetryCompareTarget'> {
+  turn: NativeTurnSlice;
+  sessionModelId?: string;
+  models: OsmatProductStore['models'];
+  modelById: ReadonlyMap<string, OsmatProductStore['models'][number]>;
+  siblingBranches: ReadonlyMap<string, BranchSiblingInfo>;
+  isStreamingTail: boolean;
+  isAnySessionStreaming: boolean;
+  isMobile: boolean;
+  showReasoning: boolean;
+  showToolActivity: boolean;
+  mergeAdjacentTools: boolean;
+  showTimestamps: boolean;
+  showSuggestedReplies: boolean;
+  lastAssistantEntryId: string;
+  activeJumpTarget: SearchJumpTarget | null;
+  findQuery: string;
+  isFinding: boolean;
+  matchingBlockIds: ReadonlySet<string>;
+  activeFindMatch: TimelineFindMatch | null;
+  revealToken: number;
+  editingEntryId: string | null;
+  editingDraft: string;
+  onEditingDraftChange: (value: string) => void;
+  onCancelEditEntry: () => void;
+  onSubmitInlineEdit: (entryId: string, rawDraft: string) => Promise<void>;
+  onAddQuote: OsmatProductStore['addQuote'];
+  onSendPrompt: OsmatProductStore['sendPrompt'];
+  onClearSearchJumpTarget?: OsmatProductStore['clearSearchJumpTarget'];
+  onOpenModelSettings?: () => void;
+  onSwitchBranch?: (leafId: string, forkEntryId?: string, targetEntryId?: string) => void;
+  onBranchEntry?: (entryId: string) => void;
+  onRestoreEntry?: (entryId: string) => void;
+  onStartEditEntry?: (entryId: string, content: string) => void;
+  onUserRetryEntry?: (entryId: string, content: string) => void;
+  onAssistantRegenerateEntry?: (entryId: string) => void;
+  onAssistantRegenerateWithModel?: (entryId: string, modelId: string) => void;
+  onRetryLastTurn?: () => void;
+}
+
+export const OsmatHistoricalTurnItem = memo(function OsmatHistoricalTurnItem({
+  turn,
   sessionModelId,
   models,
   modelById,
   siblingBranches,
-  isStreamingSession,
+  compareSiblingMap,
+  onPromoteCompareEntry,
+  onRetryCompareTarget,
+  isStreamingTail,
   isAnySessionStreaming,
   isMobile,
   showReasoning,
@@ -93,6 +181,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
   lastAssistantEntryId,
   activeJumpTarget,
   findQuery,
+  isFinding,
   matchingBlockIds,
   activeFindMatch,
   revealToken,
@@ -113,27 +202,29 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
   onAssistantRegenerateEntry,
   onAssistantRegenerateWithModel,
   onRetryLastTurn,
-}: OsmatHistoricalTurnsProps) {
+}: OsmatHistoricalTurnItemProps) {
   const { locale, t } = useI18n();
-  if (turns.length === 0) return null;
+  const [compareModeByUser, setCompareModeByUser] = useState<Record<string, 'expanded' | 'folded'>>({});
+  const activeRevealBlockId = activeFindMatch && revealToken > 0 ? activeFindMatch.blockId : '';
+  const activeRevealToolItemId = activeFindMatch?.toolItemId;
+  const localOccurrenceIndex = activeFindMatch?.localOccurrenceIndex;
+  const activeRevealInThinking = Boolean(activeFindMatch?.inThinking);
+  const activeGroupRevealTarget = useMemo<ToolGroupRevealTarget | undefined>(
+    () => (activeRevealBlockId && revealToken > 0
+      ? { token: revealToken, toolItemId: activeRevealToolItemId, inThinking: activeRevealInThinking, localOccurrenceIndex }
+      : undefined),
+    [activeRevealBlockId, revealToken, activeRevealToolItemId, activeRevealInThinking, localOccurrenceIndex],
+  );
 
   const renderSearchHitBadge = () => (
     <SearchHitBadge isEn={locale === 'en'} onDismiss={onClearSearchJumpTarget} />
   );
 
-  const renderBlock = (block: TimelineBlock, showActions: boolean, durationMs?: number) => {
+  const renderBlock = (block: TimelineBlock, showActions: boolean, durationMs?: number, turnUserTimestamp?: string) => {
     if (block.kind === 'tool_group') {
       const matchedToolHit = activeJumpTarget && block.items.some((i) => i.id === activeJumpTarget.entryId);
       const groupHasFindMatch = Boolean(findQuery && matchingBlockIds.has(block.id));
-      const groupRevealTarget: ToolGroupRevealTarget | undefined =
-        activeFindMatch && activeFindMatch.blockId === block.id && revealToken > 0
-          ? {
-              token: revealToken,
-              toolItemId: activeFindMatch.toolItemId,
-              inThinking: activeFindMatch.inThinking,
-              localOccurrenceIndex: activeFindMatch.localOccurrenceIndex,
-            }
-          : undefined;
+      const groupRevealTarget = block.id === activeRevealBlockId ? activeGroupRevealTarget : undefined;
       const card = (
         <ToolGroupCard
           key={block.id}
@@ -247,6 +338,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
               onBranchEntry={onBranchEntry}
               onRestoreEntry={onRestoreEntry}
               onRetryEntry={text.trim() ? onUserRetryEntry : undefined}
+              exportSource="local"
             />
           ) : null}
         </div>
@@ -274,7 +366,7 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
     const modelObj = modelById.get(entry.modelId ?? sessionModelId ?? '') ?? models[0];
     const modelName = modelObj?.displayName ?? entry.modelId ?? 'Osmat Agent';
     const bodyText = entry.content ?? '';
-    const isLatestAssistant = !isStreamingSession && entry.id === lastAssistantEntryId;
+    const isLatestAssistant = !isStreamingTail && entry.id === lastAssistantEntryId;
     const isFailedEntry = Boolean(
       entry.isError || entry.toolStatus === 'failed' || isMissingModelErrorText(bodyText),
     );
@@ -294,6 +386,29 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
     const showInlineThinking = showReasoning && !block.omitThinking && Boolean(entry.thinking?.trim());
     if (!isAssistantEntryVisible(entry, { showInlineThinking, isFailedEntry })) {
       return null;
+    }
+
+    const compareGroup = compareSiblingMap?.get(entry.id);
+    const compareViewMode = compareGroup
+      ? (compareModeByUser[compareGroup.userEntryId] ?? (compareGroup.hasExplicitCompareGroup ? 'expanded' : 'folded'))
+      : 'folded';
+    if (compareGroup && compareViewMode === 'expanded') {
+      return (
+        <MultiModelCompareGroup
+          key={`cmp_${compareGroup.userEntryId}`}
+          mode="historical"
+          historicalGroup={compareGroup}
+          userTimestamp={turnUserTimestamp}
+          activeEntryId={entry.id}
+          modelById={modelById}
+          isMobile={isMobile}
+          showReasoning={showReasoning}
+          findQuery={entryHighlightQuery}
+          onPromoteEntry={onPromoteCompareEntry}
+          onRetryTarget={isAnySessionStreaming ? undefined : onRetryCompareTarget}
+          onFoldToPager={() => setCompareModeByUser((prev) => ({ ...prev, [compareGroup.userEntryId]: 'folded' }))}
+        />
+      );
     }
 
     return (
@@ -377,6 +492,8 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
                 retryModels={models}
                 onRetryWithModel={onAssistantRegenerateWithModel}
                 onRetry={!onAssistantRegenerateEntry && isLatestAssistant ? onRetryLastTurn : undefined}
+                exportSource="local"
+                thinking={entry.thinking}
               />
             ) : siblingBranches.has(entry.id) ? (
               <MessageActionRow
@@ -391,12 +508,24 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
                 retryDisabled={isAnySessionStreaming}
                 branchSiblingInfo={siblingBranches.get(entry.id) ?? null}
                 onSwitchBranch={onSwitchBranch}
+                exportSource="local"
+                thinking={entry.thinking}
               />
             ) : null}
             {durationMs !== undefined && showActions ? <TurnDuration durationMs={durationMs} isEn={locale === 'en'} /> : null}
+            {compareGroup && compareViewMode === 'folded' ? (
+              <button
+                type="button"
+                className="btn btn-compact btn-subtle compare-expand-btn"
+                onClick={() => setCompareModeByUser((prev) => ({ ...prev, [compareGroup.userEntryId]: 'expanded' }))}
+              >
+                <IconLayers size={12} />
+                <span>{locale === 'en' ? `Compare (${compareGroup.siblings.length})` : `并排对比 (${compareGroup.siblings.length})`}</span>
+              </button>
+            ) : null}
             {isJumpHit ? renderSearchHitBadge() : null}
           </footer>}
-          {showSuggestedReplies && isLatestAssistant && !isFailedEntry && !findQuery ? (
+          {showSuggestedReplies && isLatestAssistant && !isFailedEntry && !isFinding ? (
             <div className="timeline-followup-row">
               {buildContextualFollowups(bodyText, locale, t.suggestedFollowups).map((chip) => (
                 <button key={chip} type="button" className="timeline-followup-chip" onClick={() => void onSendPrompt(chip)}>
@@ -410,19 +539,125 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
     );
   };
 
+  const start = turn.items[0];
+  const turnUserTimestamp = start?.kind === 'entry' && start.entry.kind === 'user' ? start.entry.timestamp : undefined;
+  const answer = turn.items.findLast((block) => block.kind === 'entry' && block.entry.kind === 'assistant');
+  const durationMs = !isFinding && !isStreamingTail &&
+    start?.kind === 'entry' && start.entry.kind === 'user' && answer?.kind === 'entry'
+    ? Date.parse(answer.entry.timestamp) - Date.parse(start.entry.timestamp) : undefined;
+
+  return (
+    <div className="osmat-turn-group" data-turn-index={turn.turnIndex}>
+      {turn.items.map((block) => renderBlock(block, block === answer && !isStreamingTail, durationMs, turnUserTimestamp))}
+    </div>
+  );
+});
+
+export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
+  turns,
+  sessionModelId,
+  models,
+  modelById,
+  siblingBranches,
+  compareSiblingMap,
+  onPromoteCompareEntry,
+  onRetryCompareTarget,
+  isStreamingSession,
+  isAnySessionStreaming,
+  isMobile,
+  showReasoning,
+  showToolActivity,
+  mergeAdjacentTools,
+  showTimestamps,
+  showSuggestedReplies,
+  lastAssistantEntryId,
+  activeJumpTarget,
+  findQuery,
+  matchingBlockIds,
+  activeFindMatch,
+  revealToken,
+  editingEntryId,
+  editingDraft,
+  onEditingDraftChange,
+  onCancelEditEntry,
+  onSubmitInlineEdit,
+  onAddQuote,
+  onSendPrompt,
+  onClearSearchJumpTarget,
+  onOpenModelSettings,
+  onSwitchBranch,
+  onBranchEntry,
+  onRestoreEntry,
+  onStartEditEntry,
+  onUserRetryEntry,
+  onAssistantRegenerateEntry,
+  onAssistantRegenerateWithModel,
+  onRetryLastTurn,
+}: OsmatHistoricalTurnsProps) {
+  if (turns.length === 0) return null;
+
+  const isFinding = Boolean(findQuery);
+  const activeLastAssistantEntryId = isStreamingSession ? '' : lastAssistantEntryId;
+  const hasFindMatches = isFinding && matchingBlockIds.size > 0;
+
   return (
     <>
       {turns.map((turn, turnIdx) => {
         const isLastTurn = turnIdx === turns.length - 1;
         const start = turn.items[0];
-        const answer = turn.items.findLast((block) => block.kind === 'entry' && block.entry.kind === 'assistant');
-        const durationMs = !findQuery && !(isLastTurn && isStreamingSession) &&
-          start?.kind === 'entry' && start.entry.kind === 'user' && answer?.kind === 'entry'
-          ? Date.parse(answer.entry.timestamp) - Date.parse(start.entry.timestamp) : undefined;
+        const hasComparison = compareSiblingMap?.size && turn.items.some((block) => block.kind === 'entry' && compareSiblingMap.has(block.entry.id));
+        const turnKey = start?.kind === 'entry' ? start.entry.id : start?.id ?? turn.key;
+        const turnEditing = Boolean(editingEntryId && turnHasEntryId(turn, editingEntryId));
+        const turnActiveFindMatch = activeFindMatch && turnHasBlockId(turn, activeFindMatch.blockId) ? activeFindMatch : null;
+        const turnJumpTarget = activeJumpTarget && turnHasJumpTarget(turn, activeJumpTarget.entryId) ? activeJumpTarget : null;
+        const turnHasFindMatch = hasFindMatches && turnHasMatchingBlock(turn, matchingBlockIds);
+        const turnLastAssistantEntryId = activeLastAssistantEntryId && turnHasEntryId(turn, activeLastAssistantEntryId)
+          ? activeLastAssistantEntryId
+          : '';
         return (
-          <div key={start?.kind === 'entry' ? start.entry.id : start?.id ?? turn.key} className="osmat-turn-group" data-turn-index={turn.turnIndex}>
-            {turn.items.map((block) => renderBlock(block, block === answer && !(isLastTurn && isStreamingSession), durationMs))}
-          </div>
+          <OsmatHistoricalTurnItem
+            key={turnKey}
+            turn={turn}
+            sessionModelId={sessionModelId}
+            models={models}
+            modelById={modelById}
+            siblingBranches={siblingBranches}
+            compareSiblingMap={hasComparison ? compareSiblingMap : undefined}
+            onPromoteCompareEntry={hasComparison ? onPromoteCompareEntry : undefined}
+            onRetryCompareTarget={hasComparison ? onRetryCompareTarget : undefined}
+            isStreamingTail={isLastTurn && isStreamingSession}
+            isAnySessionStreaming={isAnySessionStreaming}
+            isMobile={isMobile}
+            showReasoning={showReasoning}
+            showToolActivity={showToolActivity}
+            mergeAdjacentTools={mergeAdjacentTools}
+            showTimestamps={showTimestamps}
+            showSuggestedReplies={showSuggestedReplies}
+            lastAssistantEntryId={turnLastAssistantEntryId}
+            activeJumpTarget={turnJumpTarget}
+            findQuery={turnHasFindMatch ? findQuery : ''}
+            isFinding={isFinding}
+            matchingBlockIds={turnHasFindMatch ? matchingBlockIds : EMPTY_MATCHING_BLOCK_IDS}
+            activeFindMatch={turnActiveFindMatch}
+            revealToken={turnActiveFindMatch ? revealToken : 0}
+            editingEntryId={turnEditing ? editingEntryId : null}
+            editingDraft={turnEditing ? editingDraft : ''}
+            onEditingDraftChange={onEditingDraftChange}
+            onCancelEditEntry={onCancelEditEntry}
+            onSubmitInlineEdit={onSubmitInlineEdit}
+            onAddQuote={onAddQuote}
+            onSendPrompt={onSendPrompt}
+            onClearSearchJumpTarget={onClearSearchJumpTarget}
+            onOpenModelSettings={onOpenModelSettings}
+            onSwitchBranch={onSwitchBranch}
+            onBranchEntry={onBranchEntry}
+            onRestoreEntry={onRestoreEntry}
+            onStartEditEntry={onStartEditEntry}
+            onUserRetryEntry={onUserRetryEntry}
+            onAssistantRegenerateEntry={onAssistantRegenerateEntry}
+            onAssistantRegenerateWithModel={onAssistantRegenerateWithModel}
+            onRetryLastTurn={onRetryLastTurn}
+          />
         );
       })}
     </>

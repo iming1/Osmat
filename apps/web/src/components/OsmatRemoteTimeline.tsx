@@ -8,6 +8,8 @@ import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState
 import type { MagpieSessionRouteResponse } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { buildSiblingBranchIndex, getSessionActiveBranchEntries, type BranchSiblingInfo } from '../state/productSessionTree';
+import { buildCachedNativeTurns, createNativeTurnCache, type NativeTurnCache } from '../lib/nativeTurnCache';
+import { DEFAULT_SESSION_PAGE_LIMIT, mergeSiblingBranchDescriptors } from '../state/productSessionPagination';
 import { hasNativePromptSuggestion } from '../lib/promptSuggestion';
 import type { OsmatChatUiPrefs } from '../state/uiPreferences';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -15,11 +17,11 @@ import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import { countChatFindMatches } from '../utils/chatFindMatch';
 import { EMPTY_NATIVE_WINDOW_PIN, resolveStableHistoryStart, type NativeWindowPinState } from '../utils/chatViewportAnchors';
-import { groupVisibleIntoTurns } from '../utils/chatViewportStage';
 import { readHistoryStart } from '../utils/experienceContinuity';
 import { useBranchPagerFocusRestore } from '../utils/readingControlFocus';
 import { useOsmatChatViewportStage } from '../utils/useChatViewportStage';
 import { LiveTurnProgress } from './LiveTurnProgress';
+import { buildCompareSiblingMap, MultiModelCompareGroup } from './MultiModelCompareGroup';
 import { OsmatHistoricalTurns } from './OsmatHistoricalTurns';
 import type { TimelineFindActiveState } from './TimelineFindController';
 import { JumpToLatest } from './TimelineMessageActions';
@@ -90,18 +92,22 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   const sessionId = session?.sessionId ?? '';
   const allEntries = session?.entries ?? [];
   const prevSiblingBranchesRef = useRef<Map<string, BranchSiblingInfo>>(new Map());
+  const serverSiblingBranches = store.activeSessionPagination?.siblingBranches;
   const siblingBranches = useMemo(() => {
-    const next = buildSiblingBranchIndex(allEntries, prevSiblingBranchesRef.current);
+    const local = buildSiblingBranchIndex(allEntries, prevSiblingBranchesRef.current);
+    const next = mergeSiblingBranchDescriptors(local, serverSiblingBranches, allEntries, prevSiblingBranchesRef.current);
     prevSiblingBranchesRef.current = next;
     return next;
-  }, [allEntries]);
+  }, [allEntries, serverSiblingBranches]);
+  const compareSiblingMap = useMemo(() => buildCompareSiblingMap(allEntries), [allEntries]);
   const entries = useMemo(
     () => getSessionActiveBranchEntries(allEntries, session?.activeLeafId),
     [allEntries, session?.activeLeafId],
   );
   const liveRun = session && store.streamingRun?.sessionId === session.sessionId ? store.streamingRun : null;
-  const isStreamingSession = liveRun !== null;
-  const isAnySessionStreaming = store.streamingRun !== null;
+  const liveCompareRun = session && store.activeCompareRun?.sessionId === session.sessionId ? store.activeCompareRun : null;
+  const isStreamingSession = liveRun !== null || liveCompareRun !== null;
+  const isAnySessionStreaming = store.streamingRun !== null || store.activeCompareRun != null;
   const activeTodos = liveRun && liveRun.todos.length > 0 ? liveRun.todos : (session?.todos ?? []);
 
   const magpieEnabled = Boolean(magpiePlugin?.config.enabled);
@@ -126,18 +132,37 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     return next;
   }, [entries, isStreamingSession, mergeAdjacentTools]);
   const modelById = useMemo(() => new Map(store.models.map((m) => [m.id, m])), [store.models]);
+  const prevVisibleToolGroupsRef = useRef<Map<string, Extract<TimelineBlock, { kind: 'tool_group' }>>>(new Map());
   const visibleBlocks = useMemo(() => {
-    return blocks.flatMap((b): TimelineBlock[] => {
-      if (b.kind !== 'tool_group') return [b];
+    const prevGroups = prevVisibleToolGroupsRef.current;
+    const nextGroups = new Map<string, Extract<TimelineBlock, { kind: 'tool_group' }>>();
+    const next: TimelineBlock[] = [];
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i]!;
+      if (b.kind !== 'tool_group') {
+        next.push(b);
+        continue;
+      }
       const nextItems = showToolActivity || b.items.length === 0 ? b.items : EMPTY_TOOL_ITEMS;
       const nextThinking = showReasoning || !b.thinkingSegments || b.thinkingSegments.length === 0
         ? b.thinkingSegments
         : EMPTY_THINKING_SEGMENTS;
       const hasThinking = Boolean(nextThinking && nextThinking.length > 0);
-      if (nextItems.length === 0 && !hasThinking) return [];
-      if (nextItems === b.items && nextThinking === b.thinkingSegments) return [b];
-      return [{ ...b, items: nextItems, thinkingSegments: nextThinking }];
-    });
+      if (nextItems.length === 0 && !hasThinking) continue;
+      if (nextItems === b.items && nextThinking === b.thinkingSegments) {
+        next.push(b);
+        nextGroups.set(b.id, b);
+        continue;
+      }
+      const prev = prevGroups.get(b.id);
+      const filtered = prev && prev.items === nextItems && prev.thinkingSegments === nextThinking
+        ? prev
+        : { ...b, items: nextItems, thinkingSegments: nextThinking };
+      next.push(filtered);
+      nextGroups.set(b.id, filtered);
+    }
+    prevVisibleToolGroupsRef.current = nextGroups;
+    return next;
   }, [blocks, showReasoning, showToolActivity]);
 
   const rawFindQuery = store.findInChatOpen ? store.findInChatQuery.trim() : '';
@@ -202,8 +227,12 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   });
   windowPinRef.current = resolvedHistoryWindow.nextPinState;
   const hiddenEarlierCount = resolvedHistoryWindow.hiddenEarlierCount;
-  const { turns } = useMemo(
-    () => groupVisibleIntoTurns(visibleBlocks, hiddenEarlierCount, (block) => block.kind === 'entry' && block.entry.kind === 'user'),
+  const nativeTurnCacheRef = useRef<NativeTurnCache | null>(null);
+  if (!nativeTurnCacheRef.current) {
+    nativeTurnCacheRef.current = createNativeTurnCache();
+  }
+  const turns = useMemo(
+    () => buildCachedNativeTurns(nativeTurnCacheRef.current!, visibleBlocks, hiddenEarlierCount),
     [visibleBlocks, hiddenEarlierCount],
   );
 
@@ -260,6 +289,17 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     setWindowLimit(visibleBlocks.length - start);
     setExpandClicks(count => count + 1);
   };
+  const hasMoreOlder = Boolean(store.activeSessionPagination?.hasMoreOlder && store.loadOlderHistory);
+  const loadingOlder = Boolean(store.activeSessionPagination?.loadingOlder);
+  const loadOlderHistory = store.loadOlderHistory;
+  const keepHistoryPosition = viewportStage.keepHistoryPosition;
+  const handleLoadOlderHistory = useCallback(() => {
+    if (!sessionId || !loadOlderHistory || loadingOlder) return;
+    windowPinRef.current = EMPTY_NATIVE_WINDOW_PIN;
+    keepHistoryPosition(0);
+    setWindowLimit((prev) => Math.max(prev, visibleBlocks.length) + DEFAULT_SESSION_PAGE_LIMIT);
+    void loadOlderHistory(sessionId);
+  }, [keepHistoryPosition, loadOlderHistory, loadingOlder, sessionId, visibleBlocks.length]);
 
   const switchSessionBranchLeaf = store.switchSessionBranchLeaf;
   const branchFromEntry = store.branchFromEntry;
@@ -362,6 +402,24 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
   }, [retryLastTurn]);
   const stableRetryLastTurn = retryLastTurn ? handleRetryLastTurn : undefined;
 
+  const { retryCompareTarget, abortCompareTarget, abortCompareGroup } = store;
+  const handlePromoteCompareEntry = useCallback(
+    (entryId: string) => {
+      if (!sessionId || !switchSessionBranchLeaf) return;
+      const sib = siblingBranches.get(entryId);
+      const targetLeafId = sib?.siblings.find((s) => s.entryId === entryId)?.leafId ?? entryId;
+      void switchSessionBranchLeaf(sessionId, targetLeafId);
+    },
+    [sessionId, siblingBranches, switchSessionBranchLeaf],
+  );
+  const handleRetryCompareTarget = useCallback(
+    (modelId: string, userEntryId: string, compareGroupId?: string) => {
+      if (!sessionId || !retryCompareTarget) return;
+      void retryCompareTarget({ sessionId, userEntryId, modelId, compareGroupId });
+    },
+    [sessionId, retryCompareTarget],
+  );
+
   if (!session) return null;
 
   const renderTurnTail = () => (
@@ -387,6 +445,21 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
         <LiveStreamingTurn
           sessionId={session.sessionId} liveRun={liveRun} showReasoning={showReasoning}
           showToolActivity={showToolActivity} findQuery={findQuery} onStreamingFrame={viewportStage.notifyStreamingFrame}
+        />
+      ) : null}
+      {liveCompareRun ? (
+        <MultiModelCompareGroup
+          mode="live"
+          liveRun={liveCompareRun}
+          activeEntryId={session.activeLeafId}
+          modelById={modelById}
+          isMobile={isMobile}
+          showReasoning={showReasoning}
+          findQuery={findQuery}
+          onPromoteEntry={handlePromoteCompareEntry}
+          onStopTarget={abortCompareTarget ? (rid) => { void abortCompareTarget(rid); } : undefined}
+          onStopAll={abortCompareGroup ? (gid) => { void abortCompareGroup(gid); } : undefined}
+          onRetryTarget={handleRetryCompareTarget}
         />
       ) : null}
     </>
@@ -467,6 +540,19 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
               </>
             )}
           </div>
+        ) : hasMoreOlder ? (
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 8, padding: '4px 0 8px' }}>
+            <button
+              type="button"
+              className="btn btn-compact"
+              disabled={loadingOlder}
+              onClick={handleLoadOlderHistory}
+            >
+              {loadingOlder
+                ? (locale === 'en' ? 'Loading earlier messages…' : '正在加载更早消息…')
+                : (locale === 'en' ? 'Load earlier messages' : '加载更早消息')}
+            </button>
+          </div>
         ) : null}
 
         <OsmatHistoricalTurns
@@ -475,6 +561,9 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
           models={store.models}
           modelById={modelById}
           siblingBranches={siblingBranches}
+          compareSiblingMap={compareSiblingMap}
+          onPromoteCompareEntry={handlePromoteCompareEntry}
+          onRetryCompareTarget={retryCompareTarget ? handleRetryCompareTarget : undefined}
           isStreamingSession={isStreamingSession}
           isAnySessionStreaming={isAnySessionStreaming}
           isMobile={isMobile}

@@ -307,9 +307,10 @@ export function truncateSessionTreeEntries(
     };
   }
 
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
   const childrenByParent = new Map<string, string[]>();
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i]!;
+  for (let i = 0; i < normalizedEntries.length; i += 1) {
+    const entry = normalizedEntries[i]!;
     const parentId = typeof entry.parentId === 'string' ? entry.parentId.trim() : '';
     if (!parentId) continue;
     let children = childrenByParent.get(parentId);
@@ -342,7 +343,7 @@ export function truncateSessionTreeEntries(
   }
 
   const nextEntries = entries.filter((e) => !removedIds.has(e.id));
-  const target = entries[targetIdx]!;
+  const target = normalizedEntries[targetIdx]!;
   const targetParent = typeof target.parentId === 'string' && target.parentId.trim() ? target.parentId.trim() : null;
   let activeLeafId: string | null;
   if (beforeId) {

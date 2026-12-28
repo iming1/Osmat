@@ -5,12 +5,19 @@
  */
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES } from '@osmat/protocol';
+import {
+  MAX_DOCUMENT_FILE_BYTES,
+  MAX_DOCUMENT_TOTAL_BYTES,
+  MAX_EXTRACTED_DOCUMENT_CHARS,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_IMAGE_TOTAL_BYTES,
+} from '@osmat/protocol';
 import type {
   HardwareApprovalRequest,
   RunStreamSseEvent,
   ToolApprovalDecision,
   ToolApprovalRequest,
+  WireDocumentAttachment,
   WireImageAttachment,
 } from '@osmat/protocol';
 import { createHardwareApprovalRequest, signHardwareApproval } from '@osmat/mobile-bridge';
@@ -130,6 +137,39 @@ export function sanitizeIncomingImages(raw: unknown): WireImageAttachment[] | un
       mediaType: mediaType as WireImageAttachment['mediaType'],
       dataBase64,
       ...(typeof rec.name === 'string' && rec.name.trim() ? { name: rec.name.trim().slice(0, 120) } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+const VALID_DOCUMENT_MIMES = new Set(['application/pdf']);
+const STRICT_DOC_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function sanitizeIncomingDocuments(raw: unknown): WireDocumentAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: WireDocumentAttachment[] = [];
+  let total = 0;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return undefined;
+    const rec = item as Record<string, unknown>;
+    const mediaType = typeof rec.mediaType === 'string' ? rec.mediaType.trim().toLowerCase() : '';
+    const dataBase64 = typeof rec.dataBase64 === 'string' ? rec.dataBase64.replace(/\s+/g, '') : '';
+    if (!VALID_DOCUMENT_MIMES.has(mediaType) || !dataBase64) return undefined;
+    if (dataBase64.length % 4 !== 0 || !STRICT_DOC_BASE64_RE.test(dataBase64)) return undefined;
+    const bytes = Buffer.byteLength(dataBase64, 'base64');
+    total += bytes;
+    if (bytes <= 0 || bytes > MAX_DOCUMENT_FILE_BYTES || total > MAX_DOCUMENT_TOTAL_BYTES) return undefined;
+    const head = Buffer.from(dataBase64.slice(0, 1400), 'base64').toString('latin1');
+    if (!head.includes('%PDF-')) return undefined;
+    const extractedText =
+      typeof rec.extractedText === 'string' && rec.extractedText.trim()
+        ? rec.extractedText.trim().slice(0, MAX_EXTRACTED_DOCUMENT_CHARS)
+        : undefined;
+    out.push({
+      mediaType: 'application/pdf',
+      dataBase64,
+      ...(typeof rec.name === 'string' && rec.name.trim() ? { name: rec.name.trim().slice(0, 160) } : {}),
+      ...(extractedText ? { extractedText } : {}),
     });
   }
   return out.length > 0 ? out : undefined;

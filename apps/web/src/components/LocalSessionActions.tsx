@@ -67,11 +67,13 @@ export function LocalSessionActions({
   session,
   store,
   onRename,
+  onFork,
   groups,
   onMoveToGroup,
   onCreateGroup,
 }: SessionProps & {
   onRename: () => void;
+  onFork?: () => void;
   groups?: readonly SessionGroup[];
   onMoveToGroup?: (groupId: string | null) => void;
   onCreateGroup?: () => void;
@@ -142,6 +144,12 @@ export function LocalSessionActions({
             onClick={event => { event?.stopPropagation?.(); closeMenu(); onRename(); }}>
             {t.rename}
           </button>
+          {onFork ? (
+            <button type="button" role="menuitem" className="session-menu-item"
+              onClick={event => { event?.stopPropagation?.(); closeMenu(); onFork(); }}>
+              {t.forkSession}
+            </button>
+          ) : null}
           <button type="button" role="menuitem" className="session-menu-item"
             onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.togglePinSession(id); }}>
             {session.pinned ? t.unpinChat : t.pinChat}
@@ -168,6 +176,18 @@ export function LocalSessionActions({
               onAfterSelect={closeAndRestoreFocus}
             />
           ) : null}
+          <button type="button" role="menuitem" className="session-menu-item"
+            onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'html'); }}>
+            {t.exportHtml}
+          </button>
+          <button type="button" role="menuitem" className="session-menu-item"
+            onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'print'); }}>
+            {t.exportPrintPdf}
+          </button>
+          <button type="button" role="menuitem" className="session-menu-item"
+            onClick={event => { event?.stopPropagation?.(); closeAndRestoreFocus(); void store.exportSession?.(id, 'png'); }}>
+            {t.exportPng}
+          </button>
           <button type="button" role="menuitem" className="session-menu-item"
             onClick={event => { event?.stopPropagation?.(); closeMenu(); void store.archiveSession(id, !session.archived); }}>
             {session.archived ? t.unarchiveChat : t.archiveChat}

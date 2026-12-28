@@ -98,6 +98,7 @@ export interface SidebarAgentHubPanelProps {
   onOpenLocalSession?: (sessionId: string) => void;
   onOpenLocalSessionEntry?: (sessionId: string, entryId?: string, query?: string) => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onForkSession?: (sessionId: string) => void;
 }
 
 export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
@@ -109,6 +110,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   onOpenLocalSession,
   onOpenLocalSessionEntry,
   onOpenRemoteSession,
+  onForkSession,
 }: SidebarAgentHubPanelProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -680,6 +682,7 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     onOpen={handleOpenItem}
                     onWarm={scheduleWarm}
                     onCancelWarm={cancelWarm}
+                    onForkSession={onForkSession}
                     onToggleArchive={handleToggleSingleArchive} onExportRemote={handleExportRemote}
                     groups={sessionGroups}
                     currentGroupId={resolveConversationGroupId(item, groupCtl.validGroupIds, groupCtl.remoteGroups.getGroupId)}

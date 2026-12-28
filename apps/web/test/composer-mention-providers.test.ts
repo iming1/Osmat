@@ -34,9 +34,9 @@ const SAMPLE_FILES: WorkspaceTreeFileItem[] = [
 
 describe('Unified @ mention providers & dual-track composer autocomplete', () => {
   it('filters providers by local vs remote capability flags', () => {
-    expect(COMPOSER_MENTION_PROVIDERS.map((p) => p.id)).toEqual(['git', 'url', 'terminal', 'file', 'dir']);
+    expect(COMPOSER_MENTION_PROVIDERS.map((p) => p.id)).toEqual(['git', 'url', 'terminal', 'file', 'dir', 'model']);
     expect(getEnabledMentionProviders(LOCAL_MENTION_CAPABILITIES).map((p) => p.id)).toEqual([
-      'git', 'url', 'terminal', 'file', 'dir',
+      'git', 'url', 'terminal', 'file', 'dir', 'model',
     ]);
     expect(getEnabledMentionProviders(REMOTE_MENTION_CAPABILITIES)).toEqual([]);
     expect(hasAnyMentionCapability(REMOTE_MENTION_CAPABILITIES)).toBe(false);

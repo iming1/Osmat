@@ -34,8 +34,15 @@ export const SUPERSEDED_IN_SESSION = 'Superseded by a new run in this session.';
 
 export class ProductRunRegistry {
   private readonly activeRuns = new Map<string, ActiveRunController>();
-  private readonly activeRunsBySession = new Map<string, ActiveRunController>();
+  private readonly activeRunsBySession = new Map<string, Set<ActiveRunController>>();
   private readonly recentFinished = new Map<string, ActiveRunController>();
+
+  private removeSessionRunRef(ctrl: ActiveRunController): void {
+    const group = this.activeRunsBySession.get(ctrl.sessionId);
+    if (!group) return;
+    group.delete(ctrl);
+    if (group.size === 0) this.activeRunsBySession.delete(ctrl.sessionId);
+  }
 
   private pruneRecentFinished(): void {
     const now = Date.now();
@@ -118,24 +125,29 @@ export class ProductRunRegistry {
     this.notifyFinishListeners(ctrl);
     ctrl.subscribers.clear();
     if (this.activeRuns.get(ctrl.runId) === ctrl) this.activeRuns.delete(ctrl.runId);
-    if (this.activeRunsBySession.get(ctrl.sessionId) === ctrl) this.activeRunsBySession.delete(ctrl.sessionId);
+    this.removeSessionRunRef(ctrl);
     this.recentFinished.set(ctrl.runId, ctrl);
     this.pruneRecentFinished();
   }
 
-  registerRun(runId: string | undefined, sessionId: string): ActiveRunController {
+  registerRun(runId: string | undefined, sessionId: string, opts?: { compareGroupId?: string }): ActiveRunController {
     const cleanRunId = runId?.trim() || `run_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const priorSessionRun = this.activeRunsBySession.get(sessionId);
-    if (priorSessionRun) {
-      this.terminateRunWithError(priorSessionRun, SUPERSEDED_IN_SESSION);
+    const cleanGroupId = opts?.compareGroupId?.trim() || undefined;
+    const priorSessionRuns = this.activeRunsBySession.get(sessionId);
+    if (priorSessionRuns) {
+      for (const prior of [...priorSessionRuns]) {
+        if (cleanGroupId && prior.compareGroupId === cleanGroupId) continue;
+        this.terminateRunWithError(prior, SUPERSEDED_IN_SESSION);
+      }
     }
     const priorSameId = this.activeRuns.get(cleanRunId);
-    if (priorSameId && priorSameId !== priorSessionRun) {
+    if (priorSameId) {
       this.terminateRunWithError(priorSameId, 'Superseded by a new run.');
     }
     const ctrl: ActiveRunController = {
       runId: cleanRunId,
       sessionId,
+      ...(cleanGroupId ? { compareGroupId: cleanGroupId } : {}),
       startedAt: new Date().toISOString(),
       status: 'running',
       abortController: new AbortController(),
@@ -148,7 +160,12 @@ export class ProductRunRegistry {
     };
     this.recentFinished.delete(cleanRunId);
     this.activeRuns.set(cleanRunId, ctrl);
-    this.activeRunsBySession.set(sessionId, ctrl);
+    let sessionSet = this.activeRunsBySession.get(sessionId);
+    if (!sessionSet) {
+      sessionSet = new Set();
+      this.activeRunsBySession.set(sessionId, sessionSet);
+    }
+    sessionSet.add(ctrl);
     return ctrl;
   }
 
@@ -283,6 +300,7 @@ export class ProductRunRegistry {
       out.push({
         runId: ctrl.runId,
         sessionId: ctrl.sessionId,
+        ...(ctrl.compareGroupId ? { compareGroupId: ctrl.compareGroupId } : {}),
         status: ctrl.status,
         startedAt: ctrl.startedAt,
         lastSeq: ctrl.lastSeq,
@@ -298,9 +316,7 @@ export class ProductRunRegistry {
     if (!ctrl) return;
     this.cancelPendingApproval(ctrl, 'Run finished.');
     this.activeRuns.delete(key);
-    if (this.activeRunsBySession.get(ctrl.sessionId) === ctrl) {
-      this.activeRunsBySession.delete(ctrl.sessionId);
-    }
+    this.removeSessionRunRef(ctrl);
     if (ctrl.status === 'running' || ctrl.status === 'awaiting_approval') {
       ctrl.status = ctrl.abortController.signal.aborted ? 'failed' : 'completed';
     }
@@ -314,7 +330,10 @@ export class ProductRunRegistry {
 
   getActiveRun(runIdOrSessionId: string): ActiveRunController | undefined {
     const key = runIdOrSessionId.trim();
-    return this.activeRuns.get(key) ?? this.activeRunsBySession.get(key);
+    const direct = this.activeRuns.get(key);
+    if (direct) return direct;
+    const sessionSet = this.activeRunsBySession.get(key);
+    return sessionSet ? sessionSet.values().next().value : undefined;
   }
 
   getPromptSuggestion(runId: string, sessionId: string): ActiveRunController['promptSuggestion'] {
@@ -354,11 +373,28 @@ export class ProductRunRegistry {
     return { ok: true, sessionId: ctrl.sessionId };
   }
 
+  abortCompareGroup(compareGroupId: string): { ok: boolean; abortedRunIds: string[]; sessionId?: string } {
+    const cleanGroupId = compareGroupId.trim();
+    if (!cleanGroupId) return { ok: false, abortedRunIds: [] };
+    const abortedRunIds: string[] = [];
+    let sessionId: string | undefined;
+    for (const ctrl of [...this.activeRuns.values()]) {
+      if (ctrl.compareGroupId !== cleanGroupId) continue;
+      ctrl.abortController.abort();
+      this.cancelPendingApproval(ctrl, 'Compare group aborted by user.');
+      abortedRunIds.push(ctrl.runId);
+      sessionId ??= ctrl.sessionId;
+    }
+    return { ok: abortedRunIds.length > 0, abortedRunIds, ...(sessionId ? { sessionId } : {}) };
+  }
+
   abortSessionRun(sessionId: string): boolean {
     const cleanSessionId = sessionId.trim();
-    const ctrl = this.activeRunsBySession.get(cleanSessionId);
-    if (!ctrl) return false;
-    this.terminateRunWithError(ctrl, 'Session run aborted.');
+    const sessionSet = this.activeRunsBySession.get(cleanSessionId);
+    if (!sessionSet || sessionSet.size === 0) return false;
+    for (const ctrl of [...sessionSet]) {
+      this.terminateRunWithError(ctrl, 'Session run aborted.');
+    }
     return true;
   }
 

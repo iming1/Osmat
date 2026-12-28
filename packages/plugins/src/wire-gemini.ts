@@ -9,10 +9,16 @@ import {
 import {
   forEachJsonSsePayload,
   modelSupportsImageInput,
+  modelSupportsPdfInput,
   normalizeWireEndpointBase,
   resolveThinkingBudgetTokens,
   resolveWireUserText,
 } from './wire-protocol-helpers.js';
+import { resolveGeminiGenerationConfig } from './wire-generation-params.js';
+import {
+  resolveWireUserTextWithDocuments,
+  toGeminiDocumentParts,
+} from './wire-documents.js';
 
 /**
  * Native Google Gemini `/v1beta/models/{model}:streamGenerateContent?alt=sse` protocol adapter.
@@ -65,6 +71,7 @@ function toGeminiFunctionDeclarations(tools: WireToolSchema[]): Array<Record<str
 
 export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record<string, unknown> {
   const allowImages = modelSupportsImageInput(request.model);
+  const allowPdf = modelSupportsPdfInput(request.model);
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>>; isFunctionResponse?: boolean }> = [];
   const pushOrMerge = (role: 'user' | 'model', parts: Array<Record<string, unknown>>, isFunctionResponse = false): void => {
     if (parts.length === 0) return;
@@ -81,9 +88,15 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
     const msg = request.messages[idx]!;
     if (msg.role === 'user') {
       const hasImages = Boolean(msg.images?.length);
-      const text = resolveWireUserText(msg.content, hasImages, allowImages);
+      const docParts = allowPdf ? toGeminiDocumentParts(msg.documents) : [];
+      const text = resolveWireUserTextWithDocuments(
+        resolveWireUserText(msg.content, hasImages, allowImages),
+        msg.documents,
+        allowPdf,
+      );
       const parts: Array<Record<string, unknown>> = [];
       if (text.length > 0) parts.push({ text });
+      parts.push(...docParts);
       if (allowImages) {
         for (const img of msg.images ?? []) {
           parts.push({ inlineData: { mimeType: img.mediaType, data: img.dataBase64 } });
@@ -162,9 +175,6 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
   const wireContents = contents.map(({ role, parts }) => ({ role, parts }));
 
   const systemText = request.systemBlocks.filter(Boolean).join('\n\n');
-  const generationConfig: Record<string, unknown> = {};
-  const modelMaxOut =
-    request.model.maxOutputTokens && request.model.maxOutputTokens > 0 ? request.model.maxOutputTokens : undefined;
   const effort = request.effort;
   const thinkingBudget =
     request.model.reasoning &&
@@ -173,19 +183,7 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
     request.model.supportedEfforts.includes(effort)
       ? resolveThinkingBudgetTokens(effort, 'gemini-generate-content')
       : 0;
-  if (thinkingBudget > 0) {
-    const requestedMax = request.maxOutputTokens && request.maxOutputTokens > 0 ? request.maxOutputTokens : 4096;
-    let maxOutputTokens = Math.max(requestedMax, thinkingBudget + 4096);
-    if (modelMaxOut !== undefined) maxOutputTokens = Math.min(maxOutputTokens, modelMaxOut);
-    generationConfig.maxOutputTokens = maxOutputTokens;
-    if (maxOutputTokens > 1024) {
-      const cappedBudget = thinkingBudget >= maxOutputTokens ? Math.max(512, maxOutputTokens - 1024) : thinkingBudget;
-      generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: cappedBudget };
-    }
-  } else if (request.maxOutputTokens !== undefined && request.maxOutputTokens > 0) {
-    generationConfig.maxOutputTokens =
-      modelMaxOut !== undefined ? Math.min(request.maxOutputTokens, modelMaxOut) : request.maxOutputTokens;
-  }
+  const generationConfig = resolveGeminiGenerationConfig(request, { thinkingBudget });
 
   return {
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),

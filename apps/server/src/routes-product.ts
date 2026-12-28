@@ -28,8 +28,10 @@ import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { MagpiePluginLifecycleHost } from './magpie-plugin-lifecycle.js';
 import { maskSecretKey, type ProductSettings, type ProductStore } from './product-store.js';
 import { InvalidActiveLeafIdError } from './product-store-helpers.js';
+import { clampSessionPageLimit, clampSessionPageOffset, computeSiblingBranchDescriptors } from './session-page-helpers.js';
 import { invalidatePreviewPromptCache } from './prompt-preview.js';
 import { MAX_PROFILES, parseModelProfilesPatchFromBody } from './model-provider-profiles.js';
+import { parseGenerationParamsFromBody, validateProfilePatchesGenerationParams } from './generation-params-helpers.js';
 import { handleModelProbeRoute } from './routes-product-models.js';
 import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
@@ -47,6 +49,7 @@ import { getOrCreateWorkspaceOps, handleProductRuntimeRoute, probeHostCapabiliti
 import { handleLocalMcpRoute } from './routes-local-mcp.js';
 import { handleConfigBackupRoute } from './routes-config-backup.js';
 import { handleDiagnosticsRoute } from './routes-diagnostics.js';
+import { handleDocumentExtractRoute } from './routes-document-extract.js';
 import { handleNotificationsRoute } from './routes-notifications.js';
 import {
   discoverMagpieModelsReadOnly,
@@ -365,6 +368,11 @@ export async function handleOsmatProductRoute(
       });
       return true;
     }
+    const profileGenCheck = validateProfilePatchesGenerationParams(body.modelProfiles);
+    if (!profileGenCheck.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: profileGenCheck.field, message: profileGenCheck.message });
+      return true;
+    }
     const profilesPatch = parseModelProfilesPatchFromBody(body);
     if ((profilesPatch.modelProfiles?.length ?? 0) > MAX_PROFILES) {
       sendJson(res, 400, {
@@ -467,6 +475,11 @@ export async function handleOsmatProductRoute(
       });
       return true;
     }
+    const parsedGen = parseGenerationParamsFromBody(body);
+    if (!parsedGen.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
+      return true;
+    }
     const session = productStore.createSession({
       sessionId,
       title: typeof body.title === 'string' ? body.title : undefined,
@@ -475,6 +488,7 @@ export async function handleOsmatProductRoute(
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
       strengthProfile: typeof body.strengthProfile === 'string' ? (body.strengthProfile as ModelStrengthProfile) : undefined,
       effort: isReasoningEffort(body.effort) ? body.effort : '',
+      ...(parsedGen.hasField && parsedGen.value ? { generationParams: parsedGen.value } : {}),
       modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
       harnessMode: typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : undefined,
       executionPlane: typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : undefined,
@@ -489,16 +503,22 @@ export async function handleOsmatProductRoute(
   if (branchMatch) {
     const sid = decodeURIComponent(branchMatch[1]!);
     const body = await readJsonBody(req);
-    const entryId = typeof body.entryId === 'string' && body.entryId.trim() ? body.entryId.trim() : undefined;
+    const rawBeforeEntry = body.beforeEntryId;
+    const beforeEntryId = typeof rawBeforeEntry === 'string' ? rawBeforeEntry.trim() : undefined;
+    if (rawBeforeEntry !== undefined && !beforeEntryId) {
+      sendJson(res, 400, { ok: false, error: 'invalid_entry_id', message: 'beforeEntryId must be a non-empty string.' });
+      return true;
+    }
+    const entryId = !beforeEntryId && typeof body.entryId === 'string' && body.entryId.trim() ? body.entryId.trim() : undefined;
     const newTitle =
       typeof body.newTitle === 'string' && body.newTitle.trim()
         ? body.newTitle.trim()
         : typeof body.title === 'string' && body.title.trim()
           ? body.title.trim()
           : undefined;
-    const branched = productStore.branchSession(sid, entryId, newTitle);
+    const branched = productStore.branchSession(sid, entryId, newTitle, beforeEntryId ? { beforeEntryId } : undefined);
     if (!branched) {
-      sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" or entry "${entryId ?? ''}" not found.` });
+      sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" or entry "${beforeEntryId ?? entryId ?? ''}" not found.` });
       return true;
     }
     sendJson(res, 200, { ok: true, session: branched });
@@ -524,22 +544,34 @@ export async function handleOsmatProductRoute(
       const activeBranchOnly = reqUrl.searchParams.get('branch') === 'active';
       const limitParam = reqUrl.searchParams.get('limit');
       const offsetParam = reqUrl.searchParams.get('offset');
+      const tailParam = reqUrl.searchParams.get('tail');
+      const tail = tailParam === '1' || tailParam === 'true';
       const sRev = productStore.getSessionRevision(sid);
       if (sRev === undefined) {
         sendJson(res, 404, { ok: false, error: 'not_found', message: `Session "${sid}" not found.` });
         return true;
       }
       const { cache, bootNonce } = getProductResponseCache(productStore);
-      if (limitParam !== null) {
-        const limitRaw = Number.parseInt(limitParam, 10);
-        const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 100;
-        const offsetRaw = Number.parseInt(offsetParam ?? '0', 10);
-        const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
-        const cacheKey = `sess:${sid}:${activeBranchOnly ? 'active' : 'all'}:p:${offset}:${limit}`;
-        const etag = `W/"${activeBranchOnly ? 'sipa' : 'sip'}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}-${offset}-${limit}"`;
+      if (limitParam !== null || tail) {
+        const limitRaw = limitParam !== null ? Number.parseInt(limitParam, 10) : undefined;
+        const limit = clampSessionPageLimit(limitRaw);
+        const offsetRaw = offsetParam !== null ? Number.parseInt(offsetParam, 10) : undefined;
+        const reqOffset = clampSessionPageOffset(offsetRaw);
+        const modeTag = tail ? 't' : 'p';
+        const etagPrefix = tail ? (activeBranchOnly ? 'sita' : 'sit') : (activeBranchOnly ? 'sipa' : 'sip');
+        const cacheKey = `sess:${sid}:${activeBranchOnly ? 'active' : 'all'}:${modeTag}:${reqOffset}:${limit}`;
+        const etag = `W/"${etagPrefix}-${bootNonce}-${sRev}-${encodeURIComponent(sid)}-${reqOffset}-${limit}"`;
         cache.send(req, res, cacheKey, etag, () => {
-          const page = productStore.getSessionPage(sid, { offset, limit, activeBranchOnly })!;
-          return { ok: true, session: page.session, totalEntries: page.totalEntries, offset, limit };
+          const page = productStore.getSessionPage(sid, { offset: reqOffset, limit, activeBranchOnly, tail })!;
+          return {
+            ok: true,
+            session: page.session,
+            totalEntries: page.totalEntries,
+            offset: page.offset,
+            limit: page.limit,
+            hasMore: page.hasMore,
+            ...(page.siblingBranches ? { siblingBranches: page.siblingBranches } : {}),
+          };
         });
         return true;
       }
@@ -548,7 +580,12 @@ export async function handleOsmatProductRoute(
       cache.send(req, res, cacheKey, etag, () => {
         const session = productStore.getSession(sid)!;
         if (!activeBranchOnly) return { ok: true, session };
-        return { ok: true, session: { ...session, entries: projectActiveBranchEntries(session.entries, session.activeLeafId) } };
+        const activeEntries = projectActiveBranchEntries(session.entries, session.activeLeafId);
+        return {
+          ok: true,
+          session: { ...session, entries: activeEntries },
+          siblingBranches: computeSiblingBranchDescriptors(session.entries, activeEntries),
+        };
       });
       return true;
     }
@@ -564,6 +601,11 @@ export async function handleOsmatProductRoute(
         }
         validatedWorkspacePath = reg;
       }
+      const parsedGen = parseGenerationParamsFromBody(body);
+      if (!parsedGen.ok) {
+        sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGen.field, message: parsedGen.message });
+        return true;
+      }
       const prevWorkspacePath = productStore.getSessionWorkspacePath(sid);
       let updated: ReturnType<ProductStore['updateSession']>;
       try {
@@ -577,6 +619,7 @@ export async function handleOsmatProductRoute(
           ...(typeof body.agentId === 'string' ? { agentId: body.agentId } : {}),
           ...(typeof body.strengthProfile === 'string' ? { strengthProfile: body.strengthProfile as ModelStrengthProfile } : {}),
           ...(body.effort === '' || isReasoningEffort(body.effort) ? { effort: body.effort } : {}),
+          ...(parsedGen.hasField ? { generationParams: parsedGen.value ?? null } : {}),
           ...(typeof body.modelId === 'string' ? { modelId: body.modelId } : {}),
           ...(typeof body.harnessMode === 'string' ? { harnessMode: body.harnessMode as HarnessMode } : {}),
           ...(typeof body.executionPlane === 'string' ? { executionPlane: body.executionPlane as ExecutionPlane } : {}),
@@ -619,7 +662,7 @@ export async function handleOsmatProductRoute(
     return handleTurnRestoreRoute(req, res, sid, turnId, store, options, (id) => {
       const { cache: respCache } = getProductResponseCache(productStore);
       respCache.delete(`sess:${id}`);
-      respCache.delete(`sess:${id}:active`);
+      respCache.deletePrefix(`sess:${id}:`);
     });
   }
 
@@ -706,6 +749,7 @@ export async function handleOsmatProductRoute(
   if (await handleAutomationRoute(req, res, pathname, method, options)) return true;
   if (await handleConfigBackupRoute(req, res, reqUrl, store, options)) return true;
   if (await handleDiagnosticsRoute(req, res, reqUrl, store, options)) return true;
+  if (await handleDocumentExtractRoute(req, res, pathname, method)) return true;
   if (await handleLocalMcpRoute(req, res, reqUrl, options)) return true;
   if (await handleSkillSourcesRoute(req, res, reqUrl, productStore)) return true;
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;

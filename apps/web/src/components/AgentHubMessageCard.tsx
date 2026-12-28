@@ -204,6 +204,7 @@ export const AgentHubMessageCard = memo(function AgentHubMessageCard({
             onQuote={onQuote}
             onRetry={handleRetryPrompt}
             retryDisabled={retryDisabled}
+            exportSource="remote"
           />
         ) : null}
       </div>
@@ -230,6 +231,8 @@ export const AgentHubMessageCard = memo(function AgentHubMessageCard({
       onQuote={onQuote}
       onRetry={handleRetryPrompt}
       retryDisabled={retryDisabled}
+      exportSource="remote"
+      thinking={parsed.thinking ?? undefined}
     />
   );
 

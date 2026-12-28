@@ -29,7 +29,7 @@ const STATUS_GENERIC_HOLD_MS = 1400;
 const GENERIC_STATUS_LABEL_RE =
   /^(?:Thinking|Working|正在思考|正在处理|正在思考与回复…|Thinking…|本机实时同步中…|Live syncing locally…)$/i;
 
-export function TurnDuration({ durationMs, isEn }: { durationMs: number; isEn: boolean }) {
+export const TurnDuration = memo(function TurnDuration({ durationMs, isEn }: { durationMs: number; isEn: boolean }) {
   if (!Number.isFinite(durationMs) || durationMs < 0) return null;
   const elapsed = durationMs < 1000 ? '<1s' : formatElapsedCompact(durationMs / 1000);
   return (
@@ -37,7 +37,7 @@ export function TurnDuration({ durationMs, isEn }: { durationMs: number; isEn: b
       {isEn ? 'Worked for' : '用时'} {elapsed}
     </time>
   );
-}
+});
 
 export function computeStatusLabelTransitionDelayMs(
   prevLabel: string,

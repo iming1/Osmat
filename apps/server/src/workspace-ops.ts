@@ -25,6 +25,7 @@ import {
   resolveJailedWorkspacePath,
 } from './workspace-jail.js';
 import { decodeUtf8Tail, Utf8TailRing } from './utf8-output.js';
+import { tryReadWorkspaceDocument } from './workspace-document-reader.js';
 
 const MAX_READ_LINES = 2_000;
 const MAX_SLICE_BYTES = 50 * 1024;
@@ -339,6 +340,8 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
         return failRead(resolved.relPath, `File "${resolved.relPath}" (${Math.round(st.size / (1024 * 1024))} MiB) exceeds 16 MiB text read limit.`);
       }
       const rawBuf = await readFile(resolved.absPath);
+      const docRes = tryReadWorkspaceDocument(rawBuf, resolved.relPath, params, (p, t) => this.setReadToken(p, t));
+      if (docRes) return docRes;
       if (isBinaryBuffer(rawBuf)) {
         return failRead(resolved.relPath, `File "${resolved.relPath}" appears to be binary (contains NUL bytes) and cannot be read as UTF-8 text.`);
       }

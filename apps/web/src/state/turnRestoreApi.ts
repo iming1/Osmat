@@ -5,6 +5,7 @@
  */
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type {
+  CompiledSystemPrompt,
   FileCheckpointRecord,
   PersistentChatSession,
   TurnRestoreMode,
@@ -13,6 +14,7 @@ import type {
 } from '@osmat/protocol';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import type { ActiveStreamingRun } from '../types/product';
+import { clearSessionRunUsage } from './ephemeralStores';
 import { getActiveConnectionInfo, resolveHubApiUrl } from './productApiClient';
 import { fetchWithLoopbackTokenRetry } from './productSseReplayRecovery';
 import { captureGatewayScopeGuard } from './productGatewaySwitch';
@@ -86,13 +88,19 @@ export async function requestTurnRestore(
 export interface TurnRestoreActionsDeps {
   gatewayScopeSeqRef: MutableRefObject<number>;
   streamingRunRef: MutableRefObject<ActiveStreamingRun | null>;
+  activeSessionIdRef?: MutableRefObject<string>;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
   setCheckpoints: Dispatch<SetStateAction<FileCheckpointRecord[]>>;
+  setCompiledPrompt?: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
+  refreshCompiledPromptRef?: MutableRefObject<(invalidate?: boolean, overrideLeafId?: string | null) => Promise<void>>;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
 }
 
 export function useTurnRestoreActions(deps: TurnRestoreActionsDeps) {
-  const { gatewayScopeSeqRef, streamingRunRef, setSessions, setCheckpoints, pushToast } = deps;
+  const {
+    gatewayScopeSeqRef, streamingRunRef, activeSessionIdRef, setSessions, setCheckpoints,
+    setCompiledPrompt, refreshCompiledPromptRef, pushToast,
+  } = deps;
 
   const previewTurnRestore = useCallback(
     async (
@@ -150,6 +158,13 @@ export function useTurnRestoreActions(deps: TurnRestoreActionsDeps) {
         pushToast(res.message ?? res.error ?? getActiveStoreMessages().toastRollbackFailed);
         return res;
       }
+      if (res.session && mode !== 'files') {
+        clearSessionRunUsage(sessionId);
+        if (!activeSessionIdRef || activeSessionIdRef.current === sessionId) {
+          setCompiledPrompt?.(null);
+          void refreshCompiledPromptRef?.current(false, res.session.activeLeafId);
+        }
+      }
       const count = res.rolledBackIds?.length ?? 0;
       const summary = mode === 'conversation'
         ? '已恢复对话到所选节点'
@@ -159,7 +174,7 @@ export function useTurnRestoreActions(deps: TurnRestoreActionsDeps) {
       pushToast(summary);
       return res;
     },
-    [gatewayScopeSeqRef, pushToast, setCheckpoints, setSessions, streamingRunRef],
+    [activeSessionIdRef, gatewayScopeSeqRef, pushToast, refreshCompiledPromptRef, setCheckpoints, setCompiledPrompt, setSessions, streamingRunRef],
   );
 
   return { previewTurnRestore, restoreTurn };

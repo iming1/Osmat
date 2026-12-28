@@ -583,4 +583,89 @@ describe('Side-effect-free /v1/prompt/compile parity with /v1/runs/stream', () =
     expect(capturedBodies).toHaveLength(4);
     expect(capturedBodies[3]!.reasoning_effort).toBe('high');
   });
+
+  it('keeps /v1/prompt/compile aligned with live 7-tool pi-sovereign baseline after a 0-tool omo-guarded turn', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'osmat-mixed-preview-data-'));
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'osmat-mixed-preview-ws-'));
+    tempDirs.push(dataDir, workspaceDir);
+
+    const observedWireCounts: number[] = [];
+    const streamTurnOverride = async (req: WireTurnRequest): Promise<WireTurnResult> => {
+      observedWireCounts.push(req.tools.length);
+      return {
+        ok: true,
+        protocolUsed: req.model.preferredWireApi,
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 2,
+        thinking: '',
+        text: 'Done.',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 500, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      };
+    };
+
+    server = createOsmatServer({
+      port: 0, dataDir, workspaceDir, skipAdbProbe: true, streamTurnOverride,
+    });
+    const { url } = await server.start(0, '127.0.0.1');
+    const sessionId = 'sess_mixed_strategy_compile_parity';
+
+    // Turn 1: 0-tool omo-guarded run (non-tiered)
+    const r1 = await fetch(`${url}/v1/runs/stream`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'openai/gpt-5.4', strengthProfile: 'weak-omo',
+        harnessMode: 'omo-guarded', tieredTools: false, disableApprovals: true,
+        prompt: 'Summarize workspace status.',
+      }),
+    });
+    expect(r1.status).toBe(200);
+    await r1.text();
+    expect(observedWireCounts[0]).toBeGreaterThan(7);
+
+    // Baseline cold-start preview (no session history)
+    const coldPreview = (await (await fetch(`${url}/v1/prompt/compile`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', tieredTools: true,
+      }),
+    })).json()) as CompiledSystemPrompt & { ok: boolean; deferredToolNames: string[] };
+
+    // Preview in pi-sovereign after 0-tool omo-guarded turn: must match cold-start 7-tool baseline identically
+    const preview = (await (await fetch(`${url}/v1/prompt/compile`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', tieredTools: true,
+      }),
+    })).json()) as CompiledSystemPrompt & { ok: boolean; deferredToolNames: string[] };
+
+    expect(preview.ok).toBe(true);
+    expect(preview.activeToolNames).toHaveLength(7);
+    expect(preview.activeToolNames).toEqual(coldPreview.activeToolNames);
+    expect(preview.activeToolNames).toContain('tool_search');
+    expect(preview.activeToolNames).not.toContain('grep_search');
+    expect(preview.deferredToolNames).toEqual(coldPreview.deferredToolNames);
+    expect(preview.deferredToolNames).toContain('grep_search');
+
+    // Turn 2: live pi-sovereign run matches preview identically
+    const r2 = await fetch(`${url}/v1/runs/stream`, {
+      method: 'POST', headers: JSON_HEADERS,
+      body: JSON.stringify({
+        sessionId, modelId: 'anthropic/claude-opus-4-6', strengthProfile: 'strong-pi',
+        harnessMode: 'pi-sovereign', tieredTools: true, disableApprovals: true,
+        prompt: 'Inspect workspace and verify changes.',
+      }),
+    });
+    expect(r2.status).toBe(200);
+    const ev2 = parseSseData(await r2.text());
+    const liveCompiled = ev2.find((e) => e.type === 'prompt_compiled') as
+      | { prompt: CompiledSystemPrompt }
+      | undefined;
+    expect(observedWireCounts[1]).toBe(7);
+    expect(liveCompiled?.prompt.activeToolNames).toEqual(preview.activeToolNames);
+  });
 });

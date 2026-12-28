@@ -1,0 +1,310 @@
+/**
+ * Osmat — Multi-Model Target Picker & Selected Targets Bar (`MultiModelTargetPicker.tsx`).
+ * Allows picking 2–4 configured models in the composer for parallel comparison and merges
+ * with `@model:` mentions in the prompt text. Uses viewport-clamped portal positioning.
+ * Author: Tanner
+ */
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import type { ModelDescriptor } from '@osmat/protocol';
+import { parseModelMentionsFromPrompt } from '../lib/composerMentionProviders';
+import { clearAcceptedLocalDraft, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
+import { triggerOsmatHaptic } from '../state/uiPreferences';
+import type { OsmatProductStore } from '../types/product';
+import { getActiveCssZoom } from '../utils/tauriHostBridge';
+import { computeComposerPopoverBounds } from './ComposerModelPopover';
+import { IconCheck, IconClose, IconLayers } from './Icons';
+import { ModelVendorIcon } from './ModelVendorIcon';
+
+export const MIN_COMPARE_TARGETS = 2;
+export const MAX_COMPARE_TARGETS = 4;
+
+export function resolveEffectiveCompareTargets(
+  pickerModelIds: readonly string[],
+  composerText: string,
+  models: ReadonlyArray<Pick<ModelDescriptor, 'id' | 'displayName'>>,
+): { modelIds: string[]; mentionedModelIds: string[]; cleanedPrompt: string } {
+  const { mentionedModelIds, cleanedPrompt } = parseModelMentionsFromPrompt(composerText, models);
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const id of [...pickerModelIds, ...mentionedModelIds]) {
+    const clean = id.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    merged.push(clean);
+    if (merged.length >= MAX_COMPARE_TARGETS) break;
+  }
+  return { modelIds: merged, mentionedModelIds, cleanedPrompt };
+}
+
+export function submitLocalOrComparePrompt(params: {
+  store: OsmatProductStore;
+  compareModelIds: readonly string[];
+  cleanedPrompt: string;
+  composerText: string;
+  expandedPrompt?: string;
+  submittedDraft: string;
+  submittedScopeKey: string;
+  draftScopeKeyRef: MutableRefObject<string>;
+  composerTextRef: MutableRefObject<string>;
+}): void {
+  const {
+    store,
+    compareModelIds,
+    cleanedPrompt,
+    composerText,
+    submittedDraft,
+    submittedScopeKey,
+    draftScopeKeyRef,
+    composerTextRef,
+  } = params;
+  const onAccepted = () => {
+    triggerOsmatHaptic('confirm');
+    clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
+    if (draftScopeKeyRef.current === submittedScopeKey && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft)) {
+      store.setComposerText('');
+    }
+  };
+  if (compareModelIds.length >= MIN_COMPARE_TARGETS && store.sendComparePrompt) {
+    void store.sendComparePrompt([...compareModelIds], {
+      overrideText: cleanedPrompt !== composerText ? cleanedPrompt : undefined,
+      onAccepted,
+    });
+    return;
+  }
+  void store.sendPrompt(params.expandedPrompt, undefined, { onAccepted });
+}
+
+export interface MultiModelTargetPickerProps {
+  models: readonly ModelDescriptor[];
+  selectedModelIds: readonly string[];
+  onChangeSelected: (next: string[]) => void;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  isEn: boolean;
+  isMobile: boolean;
+  composerCardRef: RefObject<HTMLFormElement | null>;
+  disabled?: boolean;
+}
+
+export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
+  models,
+  selectedModelIds,
+  onChangeSelected,
+  open,
+  onToggle,
+  onClose,
+  isEn,
+  isMobile,
+  composerCardRef,
+  disabled = false,
+}: MultiModelTargetPickerProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
+  const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setPopoverStyle(null);
+      return;
+    }
+    const update = () => {
+      const triggerRect = wrapRef.current?.getBoundingClientRect() ?? null;
+      const cardRect = composerCardRef.current?.getBoundingClientRect() ?? null;
+      const vv = window.visualViewport;
+      const bounds = computeComposerPopoverBounds({
+        vpW: vv?.width ?? window.innerWidth,
+        vpH: vv?.height ?? window.innerHeight,
+        vpOffsetTop: vv?.offsetTop ?? 0,
+        windowInnerH: window.innerHeight,
+        isMobile,
+        triggerRect,
+        cardRect,
+        desiredDesktopWidth: 312,
+        cssZoom: getActiveCssZoom(),
+      });
+      if (!bounds) return;
+      setPopoverStyle({
+        position: 'fixed',
+        left: bounds.left,
+        right: bounds.right,
+        bottom: bounds.bottom,
+        width: bounds.width,
+        maxHeight: bounds.maxHeight,
+        zIndex: 1300,
+      });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+    };
+  }, [open, isMobile, composerCardRef]);
+
+  if (models.length < MIN_COMPARE_TARGETS) return null;
+
+  const toggleModel = (modelId: string) => {
+    if (selectedSet.has(modelId)) {
+      onChangeSelected(selectedModelIds.filter((id) => id !== modelId));
+      return;
+    }
+    if (selectedModelIds.length >= MAX_COMPARE_TARGETS) return;
+    onChangeSelected([...selectedModelIds, modelId]);
+  };
+
+  const count = selectedModelIds.length;
+  const active = count >= MIN_COMPARE_TARGETS;
+  const label = isEn ? 'Compare' : '对比';
+  const ariaLabel = count > 0
+    ? (isEn ? `Compare models (${count} selected)` : `多模型对比（已选 ${count} 个）`)
+    : (isEn ? 'Compare 2 to 4 models in parallel' : '选择 2–4 个模型并行对比');
+
+  return (
+    <div ref={wrapRef} className="composer-tier-wrap" data-composer-popover="compare-models">
+      <button
+        type="button"
+        className={`composer-tool-btn compare-picker-trigger${open || active ? ' active' : ''}`}
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        title={ariaLabel}
+        disabled={disabled}
+        onClick={onToggle}
+      >
+        <IconLayers size={15} />
+        <span className="composer-tool-label">{label}</span>
+        {count > 0 ? <span className="compare-picker-count tabular">{count}</span> : null}
+      </button>
+
+      {open && popoverStyle && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              className="composer-popover compare-picker-popover"
+              style={popoverStyle}
+              role="dialog"
+              aria-label={isEn ? 'Select models to compare' : '选择并行对比模型'}
+              data-composer-popover="compare-models-menu"
+            >
+              <div className="compare-picker-header">
+                <div className="compare-picker-title-row">
+                  <span className="compare-picker-title">
+                    {isEn ? 'Parallel Compare (2–4)' : '并行模型对比 (2–4)'}
+                  </span>
+                  <span className="compare-picker-hint tabular">
+                    {count}/{MAX_COMPARE_TARGETS}
+                  </span>
+                </div>
+                <div className="compare-picker-header-actions">
+                  {count > 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn-compact btn-subtle"
+                      onClick={() => onChangeSelected([])}
+                    >
+                      {isEn ? 'Clear' : '清空'}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-compact btn-subtle"
+                    onClick={onClose}
+                    aria-label={isEn ? 'Close' : '关闭'}
+                  >
+                    <IconClose size={13} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="compare-picker-list" role="listbox" aria-multiselectable="true">
+                {models.map((m) => {
+                  const checked = selectedSet.has(m.id);
+                  const limitReached = !checked && count >= MAX_COMPARE_TARGETS;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="option"
+                      aria-selected={checked}
+                      disabled={limitReached}
+                      className={`compare-picker-item${checked ? ' is-selected' : ''}`}
+                      onClick={() => toggleModel(m.id)}
+                    >
+                      <span className={`compare-picker-check${checked ? ' is-checked' : ''}`} aria-hidden="true">
+                        {checked ? <IconCheck size={12} /> : null}
+                      </span>
+                      <ModelVendorIcon modelId={m.id} provider={m.provider} size={15} />
+                      <span className="compare-picker-item-text">
+                        <span className="compare-picker-item-name">{m.displayName || m.id}</span>
+                        <span className="compare-picker-item-meta">{m.provider}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="compare-picker-footer">
+                {count < MIN_COMPARE_TARGETS
+                  ? (isEn ? 'Pick at least 2 models or type @model: in prompt (read-only mode)' : '选择 2–4 个模型或在输入框用 @model: 指定（只读安全执行）')
+                  : (isEn ? `Ready: ${count} models will stream side by side (read-only)` : `已就绪：将并行流式对比 ${count} 个模型（只读模式）`)}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+});
+
+export const MultiModelSelectedBar = memo(function MultiModelSelectedBar({
+  modelIds,
+  models,
+  isEn,
+  onRemove,
+  onClear,
+}: {
+  modelIds: readonly string[];
+  models: readonly ModelDescriptor[];
+  isEn: boolean;
+  onRemove: (modelId: string) => void;
+  onClear: () => void;
+}) {
+  if (modelIds.length === 0) return null;
+  const byId = new Map(models.map((m) => [m.id, m]));
+  return (
+    <div className="compare-selected-bar" role="region" aria-label={isEn ? 'Selected compare models' : '已选并行对比模型'}>
+      <span className="compare-selected-label">
+        <IconLayers size={13} />
+        <span>{isEn ? 'Compare:' : '并排对比:'}</span>
+      </span>
+      <div className="compare-selected-chips">
+        {modelIds.map((id) => {
+          const m = byId.get(id);
+          return (
+            <span key={id} className="compare-target-chip">
+              <ModelVendorIcon modelId={id} provider={m?.provider} size={12} />
+              <span className="compare-target-chip-name">{m?.displayName || id}</span>
+              <button
+                type="button"
+                className="compare-target-chip-remove"
+                aria-label={isEn ? `Remove ${m?.displayName || id}` : `移除 ${m?.displayName || id}`}
+                onClick={() => onRemove(id)}
+              >
+                <IconClose size={11} />
+              </button>
+            </span>
+          );
+        })}
+      </div>
+      {modelIds.length < MIN_COMPARE_TARGETS ? (
+        <span className="compare-selected-need">
+          {isEn ? 'Add 1 more' : '再选 1 个'}
+        </span>
+      ) : null}
+      <button type="button" className="compare-selected-clear" onClick={onClear}>
+        {isEn ? 'Clear' : '清除'}
+      </button>
+    </div>
+  );
+});

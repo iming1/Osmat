@@ -5,12 +5,13 @@
 import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
-  ModelDescriptor, ModelStrengthProfile, NativeShizukuLiveStatus, PersistentChatSession, ProductHostCapabilities,
+  ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
   ProjectRuleCreateInput, ProjectRulePatchInput, ProjectRulesSummary, PromptSnippet, ReasoningEffort,
-  SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  RunErrorCode, SessionGroup, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
-  WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
+  WireDocumentAttachment, WireImageAttachment, WireTokenUsage, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
+import type { SessionExportAction } from '../lib/sessionExport';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
 import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/modelProviderProfiles';
 
@@ -94,6 +95,52 @@ export interface ActiveStreamingRun {
   liveDagNodes?: DagNodeState[];
 }
 
+export interface CompareTargetLiveState {
+  runId: string;
+  modelId: string;
+  resolvedModel?: string;
+  targetIndex: number;
+  status: 'streaming' | 'completed' | 'failed' | 'aborted';
+  entryId?: string | null;
+  thinkingText: string;
+  assistantText: string;
+  activeTools: ActiveStreamingRun['activeTools'];
+  errorMessage?: string;
+  errorCode?: RunErrorCode;
+  startedAtMs: number;
+  durationMs: number | null;
+  ttftMs: number | null;
+  usage: WireTokenUsage | null;
+}
+
+export interface ActiveCompareRun {
+  compareGroupId: string;
+  sessionId: string;
+  userEntryId: string;
+  prompt: string;
+  images?: WireImageAttachment[];
+  startedAtMs: number;
+  targets: CompareTargetLiveState[];
+}
+
+export interface SendComparePromptOptions {
+  overrideText?: string;
+  targetSessionId?: string;
+  sharedUserEntryId?: string;
+  compareGroupId?: string;
+  images?: WireImageAttachment[];
+  onAccepted?: () => void;
+}
+
+export interface RetryCompareTargetParams {
+  sessionId: string;
+  userEntryId: string;
+  modelId: string;
+  compareGroupId?: string;
+  prompt?: string;
+  images?: WireImageAttachment[];
+}
+
 export interface QuotedSnippet {
   id: string;
   label: string;
@@ -106,6 +153,15 @@ export interface ComposerImageAttachment {
   mediaType: WireImageAttachment['mediaType'];
   dataBase64: string;
   sizeBytes: number;
+}
+
+export interface ComposerDocumentAttachment {
+  id: string;
+  name: string;
+  mediaType: WireDocumentAttachment['mediaType'];
+  dataBase64: string;
+  sizeBytes: number;
+  extractedText?: string;
 }
 
 export interface ProductToast {
@@ -219,6 +275,8 @@ export interface OsmatProductStore {
   sessions: PersistentChatSession[];
   sessionsUnavailable?: boolean;
   sessionHistory?: 'loading' | 'failed';
+  activeSessionPagination?: import('../state/productSessionPagination').SessionPaginationState | null;
+  loadOlderHistory?: (sessionId?: string) => Promise<boolean>;
   activeSessionId: string;
   persistedLocalSessionId?: string | null;
   activeSession: PersistentChatSession | null;
@@ -249,12 +307,13 @@ export interface OsmatProductStore {
   assignSessionGroup?: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
   deleteSession: (id: string, opts?: { silent?: boolean }) => Promise<boolean>;
   branchFromEntry: (sessionId: string, entryId: string) => Promise<void>;
+  forkSession?: (opts: import('../state/productBranchSwitcher').ForkSessionOptions) => Promise<PersistentChatSession | null>;
   switchSessionBranchLeaf?: (sessionId: string, leafId: string) => Promise<boolean | void>;
   searchJumpTarget?: SearchJumpTarget | null;
   clearSearchJumpTarget?: () => void;
   jumpToSessionEntry?: (sessionId: string, entryId?: string, query?: string) => Promise<void>;
   exportSessionMarkdown: (sessionId: string) => Promise<void>;
-  exportSession?: (sessionId: string, action: 'markdown' | 'json' | 'copy-markdown') => Promise<void>;
+  exportSession?: (sessionId: string, action: SessionExportAction) => Promise<void>;
 
   // Composer, Tiering, Streaming, Steer & Quotes
   selectedModelId: string;
@@ -263,10 +322,14 @@ export interface OsmatProductStore {
   setStrengthProfile: (profile: ModelStrengthProfile) => void;
   harnessMode: HarnessMode;
   setHarnessMode: (mode: HarnessMode) => void;
+  permissionPolicy?: PermissionPolicy | null;
+  setPermissionPolicy?: (policy: PermissionPolicy | null) => void;
   executionPlane: ExecutionPlane;
   setExecutionPlane: (plane: ExecutionPlane) => void;
   effortLevel: ProductEffortLevel;
   setEffortLevel: (level: ProductEffortLevel) => void;
+  generationParams?: ModelGenerationParams;
+  setGenerationParams?: (params: ModelGenerationParams | undefined) => void;
   composerText: string;
   setComposerText: (text: string) => void;
   quotes: QuotedSnippet[];
@@ -277,7 +340,18 @@ export interface OsmatProductStore {
   addImageAttachments?: (images: ComposerImageAttachment[]) => void;
   removeImageAttachment?: (id: string) => void;
   clearImageAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
+  attachedDocuments?: ComposerDocumentAttachment[];
+  addDocumentAttachments?: (documents: ComposerDocumentAttachment[]) => void;
+  removeDocumentAttachment?: (id: string) => void;
+  clearDocumentAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   streamingRun: ActiveStreamingRun | null;
+  compareModelIds?: string[];
+  setCompareModelIds?: (modelIds: string[]) => void;
+  activeCompareRun?: ActiveCompareRun | null;
+  sendComparePrompt?: (modelIds: string[], opts?: SendComparePromptOptions) => Promise<boolean>;
+  abortCompareTarget?: (runId: string) => Promise<void>;
+  abortCompareGroup?: (compareGroupId?: string) => Promise<void>;
+  retryCompareTarget?: (params: RetryCompareTargetParams) => Promise<boolean>;
   lastRunAborted?: boolean;
   lastRunOutcome?: LastRunOutcome;
   queuedPrompt: string | null;
@@ -288,6 +362,7 @@ export interface OsmatProductStore {
     targetSessionId?: string,
     opts?: {
       images?: WireImageAttachment[];
+      documents?: WireDocumentAttachment[];
       truncateBeforeEntryId?: string;
       branchParentId?: string | null;
       modelId?: string;
@@ -298,9 +373,9 @@ export interface OsmatProductStore {
   steerActiveRun: (
     text: string,
     images?: WireImageAttachment[],
-    opts?: { queuedId?: string; targetSessionId?: string; onAccepted?: () => void },
+    opts?: { queuedId?: string; targetSessionId?: string; documents?: WireDocumentAttachment[]; onAccepted?: () => void },
   ) => Promise<boolean>;
-  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[]) => void;
+  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => void;
   removeQueuedPrompt?: (itemId: string) => void;
   promoteQueuedPromptToSteer?: (itemId: string) => Promise<void>;
   abortRun: () => Promise<void>;

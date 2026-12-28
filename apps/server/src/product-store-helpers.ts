@@ -8,16 +8,20 @@ import { basename, resolve } from 'node:path';
 import {
   deriveBranchPreview,
   isReasoningEffort,
+  normalizeGenerationParams,
   normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
   resolveEffectiveSessionLeafId,
+  truncateSessionTreeEntries,
 } from '@osmat/protocol';
 import type {
   FileCheckpointRecord,
+  ModelGenerationParams,
   PersistentChatSession, RunStreamSseEvent, SessionTreeEntry, SkillDocument, TodoChecklistItem, ToolApprovalDecision, WireUserMessage,
 } from '@osmat/protocol';
 import { getBuiltinSkills } from '@osmat/harness';
+import { sameGenerationParams } from './generation-params-helpers.js';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSummaryRow } from './product-sqlite.js';
 import { beginCorruptSqliteQuarantine, extractRawSnippet, isCorruptSqliteError } from './product-sqlite-schema.js';
 import {
@@ -59,6 +63,7 @@ export interface PendingRunApprovalState {
 export interface ActiveRunSummary {
   runId: string;
   sessionId: string;
+  compareGroupId?: string;
   status: 'running' | 'awaiting_approval' | 'completed' | 'failed';
   startedAt: string;
   lastSeq: number;
@@ -68,6 +73,7 @@ export interface ActiveRunSummary {
 export interface ActiveRunController {
   runId: string;
   sessionId: string;
+  compareGroupId?: string;
   startedAt: string;
   status: 'running' | 'awaiting_approval' | 'completed' | 'failed';
   abortController: AbortController;
@@ -94,7 +100,7 @@ export interface ProductStoreOptions {
 export type CreateSessionInput = Partial<Pick<
   PersistentChatSession,
   'sessionId' | 'title' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
-  | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane'
+  | 'modelId' | 'effort' | 'generationParams' | 'harnessMode' | 'executionPlane'
   | 'pinned' | 'archived' | 'groupId' | 'entries' | 'todos' | 'parentSessionId' | 'branchedFromEntryId'
   | 'activeLeafId' | 'allowedTools'
 >>;
@@ -102,14 +108,14 @@ export type CreateSessionInput = Partial<Pick<
 /** What a run of a conversation takes from it. "Always allow" grants are left out: they belong to that one conversation. */
 export type SessionRunSettings = Pick<
   PersistentChatSession,
-  'modelId' | 'workspacePath' | 'agentId' | 'strengthProfile' | 'effort' | 'harnessMode' | 'executionPlane'
+  'modelId' | 'workspacePath' | 'agentId' | 'strengthProfile' | 'effort' | 'generationParams' | 'harnessMode' | 'executionPlane'
 >;
 
 export type UpdateSessionPatch = Partial<Pick<
   PersistentChatSession,
   'title' | 'pinned' | 'archived' | 'groupId' | 'workspaceLabel' | 'workspacePath' | 'agentId' | 'strengthProfile'
   | 'modelId' | 'effort' | 'harnessMode' | 'executionPlane' | 'todos' | 'activeLeafId' | 'allowedTools'
->>;
+>> & { generationParams?: ModelGenerationParams | null };
 
 export type PersistentChatSessionSummary = PersistentChatSession & {
   entryCount?: number;
@@ -143,6 +149,7 @@ export function cloneEntry(entry: SessionTreeEntry): SessionTreeEntry {
 
 export const cloneSession = (s: PersistentChatSession): PersistentChatSession => ({
   ...s,
+  ...(s.generationParams ? { generationParams: { ...s.generationParams } } : {}),
   entries: s.entries.map(cloneEntry),
   todos: s.todos.map((t) => ({ ...t })),
   ...(s.allowedTools ? { allowedTools: [...s.allowedTools] } : {}),
@@ -160,6 +167,7 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
     agentId: s.agentId ?? 'osmat',
     strengthProfile: s.strengthProfile ?? 'auto',
     effort: s.effort ?? '',
+    ...(s.generationParams ? { generationParams: { ...s.generationParams } } : {}),
     modelId: s.modelId,
     harnessMode: s.harnessMode,
     executionPlane: s.executionPlane,
@@ -191,6 +199,7 @@ export function summaryRowToSession(
     agentId: meta.agentId,
     strengthProfile: meta.strengthProfile,
     effort: meta.effort,
+    ...(meta.generationParams ? { generationParams: { ...meta.generationParams } } : {}),
     modelId: meta.modelId,
     harnessMode: meta.harnessMode,
     executionPlane: meta.executionPlane,
@@ -249,13 +258,21 @@ export function buildBranchedSessionInput(
   source: PersistentChatSession,
   entryId?: string,
   newTitle?: string,
+  opts?: { beforeEntryId?: string },
 ): CreateSessionInput | undefined {
-  const explicitEntryId = entryId?.trim() || undefined;
+  const beforeEntryId = opts?.beforeEntryId?.trim() || undefined;
+  const explicitEntryId = beforeEntryId ? undefined : (entryId?.trim() || undefined);
   const effectiveLeafId = resolveEffectiveSessionLeafId(source.entries, source.activeLeafId);
   let sliced: SessionTreeEntry[];
   let resolvedEntryId: string | undefined;
   let branchedActiveLeafId: string | null | undefined;
-  if (explicitEntryId) {
+  if (beforeEntryId) {
+    const upToTarget = sliceEntriesUpToBranch(source.entries, beforeEntryId);
+    if (upToTarget === null) return undefined;
+    sliced = upToTarget.slice(0, -1);
+    resolvedEntryId = sliced.at(-1)?.id;
+    branchedActiveLeafId = resolvedEntryId ?? null;
+  } else if (explicitEntryId) {
     const explicitSliced = sliceEntriesUpToBranch(source.entries, explicitEntryId);
     if (explicitSliced === null) return undefined;
     sliced = explicitSliced;
@@ -270,7 +287,7 @@ export function buildBranchedSessionInput(
     resolvedEntryId = activeSliced ? (effectiveLeafId ?? undefined) : undefined;
     branchedActiveLeafId = resolvedEntryId;
   }
-  const copyFallbackTodos = source.activeLeafId !== null
+  const copyFallbackTodos = !beforeEntryId && source.activeLeafId !== null
     && (effectiveLeafId !== null ? resolvedEntryId === effectiveLeafId : source.entries.length === 0);
   const branchTodos = resolveBranchTodos(source.entries, resolvedEntryId ?? null, copyFallbackTodos ? source.todos : []);
   return {
@@ -280,6 +297,7 @@ export function buildBranchedSessionInput(
     agentId: source.agentId,
     strengthProfile: source.strengthProfile,
     effort: source.effort,
+    ...(source.generationParams ? { generationParams: { ...source.generationParams } } : {}),
     modelId: source.modelId,
     harnessMode: source.harnessMode,
     executionPlane: source.executionPlane,
@@ -400,7 +418,7 @@ export function isRunAuthoritativeForSession(
   return (
     store.getSessionRevision(sessionId) !== undefined &&
     store.getSessionEpoch(sessionId) === runEpoch &&
-    store.getActiveRun(sessionId) === runCtrl
+    (store.getActiveRun(runCtrl.runId) === runCtrl || store.getActiveRun(sessionId) === runCtrl)
   );
 }
 
@@ -440,6 +458,7 @@ export function buildNewSessionRecord(
       : typeof input.activeLeafId === 'string' && input.activeLeafId.trim()
         ? input.activeLeafId.trim()
         : undefined;
+  const generationParams = normalizeGenerationParams(input.generationParams);
   const resolvedGroupId = typeof input.groupId === 'string' && input.groupId.trim()
     ? input.groupId.trim()
     : input.groupId === null
@@ -456,6 +475,7 @@ export function buildNewSessionRecord(
     agentId: input.agentId?.trim() || 'osmat',
     strengthProfile: input.strengthProfile && VALID_STRENGTH_PROFILES.has(input.strengthProfile) ? input.strengthProfile : 'auto',
     effort: isReasoningEffort(input.effort) ? input.effort : '',
+    ...(generationParams ? { generationParams } : {}),
     modelId: input.modelId?.trim() || defaults.settings.defaultModelId,
     harnessMode: input.harnessMode && VALID_MODES.has(input.harnessMode) ? input.harnessMode : defaults.settings.defaultHarnessMode,
     executionPlane: input.executionPlane && VALID_PLANES.has(input.executionPlane) ? input.executionPlane : defaults.settings.defaultExecutionPlane,
@@ -475,7 +495,7 @@ export class InvalidActiveLeafIdError extends Error {
   readonly activeLeafId: string;
 
   constructor(activeLeafId: string) {
-    super(`Active leaf entry "${activeLeafId}" does not exist in session.`);
+    super(activeLeafId ? `Active leaf entry "${activeLeafId}" does not exist in session.` : 'Active leaf must be a non-empty entry ID or null.');
     this.name = 'InvalidActiveLeafIdError';
     this.activeLeafId = activeLeafId;
   }
@@ -491,6 +511,28 @@ export function assertValidPatchActiveLeafId(
   if (!entries.some((e) => e.id === trimmed)) {
     throw new InvalidActiveLeafIdError(trimmed);
   }
+}
+
+export function resolveAndValidateStreamRunLeaf(input: {
+  entries: readonly SessionTreeEntry[];
+  hasBranchParent: boolean;
+  branchParent: string | null;
+  truncateBefore: string;
+  rawActiveLeafId: unknown;
+}): string | null | undefined {
+  const retained = input.truncateBefore
+    ? (truncateSessionTreeEntries(input.entries, { beforeEntryId: input.truncateBefore })?.entries ?? input.entries)
+    : input.entries;
+  if (input.hasBranchParent) {
+    assertValidPatchActiveLeafId(retained, input.branchParent);
+    return undefined;
+  }
+  const raw = input.rawActiveLeafId;
+  if (raw === undefined || raw === null) return raw;
+  if (typeof raw !== 'string' || !raw.trim()) throw new InvalidActiveLeafIdError('');
+  const leaf = raw.trim();
+  assertValidPatchActiveLeafId(retained, leaf);
+  return leaf;
 }
 
 export function syncBranchTodosToSessionAndMeta(
@@ -557,6 +599,14 @@ export function applySessionMetaPatch(
   if ((patch.effort === '' || isReasoningEffort(patch.effort)) && patch.effort !== meta.effort) {
     meta.effort = patch.effort; changed = true;
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'generationParams')) {
+    const nextGen = normalizeGenerationParams(patch.generationParams);
+    if (!sameGenerationParams(meta.generationParams, nextGen)) {
+      if (nextGen) meta.generationParams = nextGen;
+      else delete meta.generationParams;
+      changed = true;
+    }
+  }
   if (patch.harnessMode && VALID_MODES.has(patch.harnessMode) && patch.harnessMode !== meta.harnessMode) {
     meta.harnessMode = patch.harnessMode; invalidateCache = true; changed = true;
   }
@@ -593,6 +643,8 @@ export function applySessionMetaPatch(
       if (meta.workspacePath) hot.workspacePath = meta.workspacePath;
       else delete hot.workspacePath;
       hot.agentId = meta.agentId; hot.strengthProfile = meta.strengthProfile; hot.effort = meta.effort;
+      if (meta.generationParams) hot.generationParams = { ...meta.generationParams };
+      else delete hot.generationParams;
       hot.modelId = meta.modelId; hot.harnessMode = meta.harnessMode;
       hot.executionPlane = meta.executionPlane; hot.todos = meta.todos;
       if (meta.activeLeafId !== undefined) hot.activeLeafId = meta.activeLeafId;
