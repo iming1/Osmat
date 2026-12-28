@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
+
 - 同一会话流式追加时复用未变化的分支索引，避免历史轮次因分页重复渲染。
 
 - 分页返回活跃分支长度和全会话条目数，避免导出只含尾页或遗漏其他分支。向前翻页时丢弃来自不同分支的响应。

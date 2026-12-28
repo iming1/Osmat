@@ -2,6 +2,7 @@ package dev.tanner.osmat
 
 import dev.tanner.osmat.keepalive.HttpOriginGuard
 import dev.tanner.osmat.keepalive.KeepAliveStateLatch
+import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.OnDeviceAgentHelpers
 import dev.tanner.osmat.keepalive.OnDeviceAgentRunner
 import dev.tanner.osmat.keepalive.OnDeviceContextTools
@@ -155,6 +156,23 @@ class OnDeviceRuntimeAndSecurityTest {
         assertTrue(WebViewSecurityPolicy.isTrustedBridgeOrigin("http://127.0.0.1:4391/index.html", 4391))
         assertFalse(WebViewSecurityPolicy.isTrustedBridgeOrigin("https://evil.example/index.html", 4391))
         assertFalse(WebViewSecurityPolicy.isTrustedBridgeOrigin("http://127.0.0.1:9999/index.html", 4391))
+    }
+
+    @Test
+    fun webViewSecurityPolicy_resolvesNavigationLoopbackPortFallbackOrder() {
+        assertEquals(43912, WebViewSecurityPolicy.resolveNavigationLoopbackPort(43912, 43911))
+        assertEquals(43911, WebViewSecurityPolicy.resolveNavigationLoopbackPort(null, 43911))
+        assertEquals(43911, WebViewSecurityPolicy.resolveNavigationLoopbackPort(0, 43911))
+        assertEquals(43911, WebViewSecurityPolicy.resolveNavigationLoopbackPort(-1, 43911))
+        assertEquals(
+            LoopbackControlServer.DEFAULT_PORT,
+            WebViewSecurityPolicy.resolveNavigationLoopbackPort(null, 0),
+        )
+        assertEquals(
+            LoopbackControlServer.DEFAULT_PORT,
+            WebViewSecurityPolicy.resolveNavigationLoopbackPort(0, -1),
+        )
+        assertEquals(5000, WebViewSecurityPolicy.resolveNavigationLoopbackPort(0, 0, defaultPort = 5000))
     }
 
     @Test

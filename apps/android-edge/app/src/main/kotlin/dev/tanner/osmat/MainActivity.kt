@@ -477,7 +477,7 @@ class MainActivity : FragmentActivity() {
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 val host = uri.host?.lowercase().orEmpty()
                 val path = uri.path.orEmpty()
-                val loopbackPort = keepAliveService?.boundPort ?: LoopbackControlServer.DEFAULT_PORT
+                val loopbackPort = WebViewSecurityPolicy.resolveNavigationLoopbackPort(keepAliveService?.boundPort, loadedLoopbackPort)
                 val isTrustedLoopback =
                     scheme == "http" && host == LoopbackControlServer.LOOPBACK_HOST && uri.port == loopbackPort
                 val isTrustedAsset = WebViewSecurityPolicy.isTrustedAssetPath(scheme, path)
