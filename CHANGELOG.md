@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 同步 `vendor/agenthub` 与 `agenthub-compat.json` 至上游 `xiaoran7/agenthub` `6d30daee3b51`（含 A1/A2/A3 插件宿主契约），新增可选官方 P2 Magpie ACP 适配器 `apps/server/src/official-magpie-plugin-adapter.ts`（经 stdio JSON-RPC 2.0 桥接 `initialize`/`agenthub/probe`/`agenthub/models`，严守 `:3425` 只读边界、阻断 `:3430` 与同源凭据隔离），并在 `MagpiePluginLifecycleHost` 中支持按需选择 `official-acp` 或保留 `builtin-magpie` 回退与 `not_installed` 惰性初始化；已在 `magpie-plugin-adapter-parity.test.ts` 中对两套适配器全量通过四生命周期状态契约测试。
+
 - 同一会话流式追加时复用未变化的分支索引，避免历史轮次因分页重复渲染。
 
 - 分页返回活跃分支长度和全会话条目数，避免导出只含尾页或遗漏其他分支。向前翻页时丢弃来自不同分支的响应。

@@ -1,15 +1,89 @@
 use super::*;
 
+/// Structured result of Claude gateway discovery, separating the resolved profile from
+/// any secret-free migration guidance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeGatewayDiscoveryOutcome {
+    pub profile: Option<ClaudeGatewayProfile>,
+    pub migration_hint: Option<String>,
+}
+
+#[cfg(test)]
+pub(crate) use crate::TEST_ENV_LOCK as GATEWAY_TEST_ENV_LOCK;
+
 /// Discovers active Claude gateway configuration for a specific client (`desktop == true` for Claude Desktop,
 /// `desktop == false` for Claude Code CLI).
 /// For Claude Desktop sessions, if desktop-specific profile discovery yields no viable endpoint,
 /// it smoothly falls back to the universal Claude Code gateway before returning None.
 pub fn discover_claude_gateway_for_client(desktop: bool) -> Option<ClaudeGatewayProfile> {
+    discover_claude_gateway_outcome_for_client(desktop).profile
+}
+
+/// Discovers active Claude gateway configuration and any secret-free migration guidance
+/// for a specific client (`desktop == true` for Claude Desktop, `desktop == false` for Claude Code CLI).
+pub fn discover_claude_gateway_outcome_for_client(desktop: bool) -> ClaudeGatewayDiscoveryOutcome {
+    discover_claude_gateway_outcome_for_client_with(
+        desktop,
+        discover_claude_desktop_gateway_outcome,
+        discover_claude_code_gateway,
+    )
+}
+
+pub(crate) fn discover_claude_gateway_outcome_for_client_with<D, C>(
+    desktop: bool,
+    discover_desktop: D,
+    discover_code: C,
+) -> ClaudeGatewayDiscoveryOutcome
+where
+    D: FnOnce() -> ClaudeGatewayDiscoveryOutcome,
+    C: FnOnce() -> Option<ClaudeGatewayProfile>,
+{
     if desktop {
-        discover_claude_desktop_gateway().or_else(discover_claude_code_gateway)
+        let desktop_outcome = discover_desktop();
+        if desktop_outcome.profile.is_some() {
+            return desktop_outcome;
+        }
+        if let Some(profile) = discover_code() {
+            return ClaudeGatewayDiscoveryOutcome {
+                profile: Some(profile),
+                migration_hint: None,
+            };
+        }
+        desktop_outcome
     } else {
-        discover_claude_code_gateway()
+        ClaudeGatewayDiscoveryOutcome {
+            profile: discover_code(),
+            migration_hint: None,
+        }
     }
+}
+
+/// Discovers and applies the active Claude gateway profile to a child CLI command,
+/// emitting any secret-free migration hint when present.
+pub fn apply_claude_gateway_for_client(
+    desktop: bool,
+    command: &mut Command,
+    model_override: &mut Option<String>,
+    session_id: Option<&str>,
+) -> Option<ClaudeGatewayProfile> {
+    let outcome = discover_claude_gateway_outcome_for_client(desktop);
+    apply_claude_gateway_outcome(outcome, command, model_override, session_id)
+}
+
+pub(crate) fn apply_claude_gateway_outcome(
+    outcome: ClaudeGatewayDiscoveryOutcome,
+    command: &mut Command,
+    model_override: &mut Option<String>,
+    session_id: Option<&str>,
+) -> Option<ClaudeGatewayProfile> {
+    if let Some(hint) = outcome.migration_hint.as_deref() {
+        eprintln!("[Runner] {hint}");
+    }
+    if let Some(gateway) = outcome.profile {
+        gateway.inject_into_command_with_session(command, model_override, session_id);
+        return Some(gateway);
+    }
+    None
 }
 
 /// Discovers active gateway configuration for OpenAI Codex CLI (`codex`).
@@ -243,36 +317,101 @@ pub(crate) fn gateway_pair_from_values(
 
 /// Discovers active gateway configuration specifically for Claude Desktop (`claude-desktop`).
 pub fn discover_claude_desktop_gateway() -> Option<ClaudeGatewayProfile> {
+    discover_claude_desktop_gateway_outcome().profile
+}
+
+/// Discovers active gateway configuration and any secret-free migration hint
+/// specifically for Claude Desktop (`claude-desktop`).
+pub fn discover_claude_desktop_gateway_outcome() -> ClaudeGatewayDiscoveryOutcome {
     #[cfg(not(test))]
-    if let Ok(guard) = CLAUDE_DESKTOP_GATEWAY_CACHE.read()
+    if !is_builtin_magpie_discovery_disabled()
+        && let Ok(guard) = CLAUDE_DESKTOP_GATEWAY_CACHE.read()
         && let Some((cached_at, ref cached)) = *guard
         && cached_at.elapsed() < Duration::from_secs(10)
     {
-        return cached.clone();
+        return ClaudeGatewayDiscoveryOutcome {
+            profile: cached.clone(),
+            migration_hint: None,
+        };
     }
 
-    let profile = discover_claude_desktop_gateway_uncached();
+    let outcome = discover_claude_desktop_gateway_outcome_uncached();
 
     #[cfg(not(test))]
-    if let Ok(mut guard) = CLAUDE_DESKTOP_GATEWAY_CACHE.write() {
-        *guard = Some((Instant::now(), profile.clone()));
+    if !is_builtin_magpie_discovery_disabled()
+        && let Ok(mut guard) = CLAUDE_DESKTOP_GATEWAY_CACHE.write()
+    {
+        *guard = Some((Instant::now(), outcome.profile.clone()));
     }
 
-    profile
+    outcome
 }
 
+pub(crate) struct DesktopDiscoveryContext<'a> {
+    pub(crate) home_dir: Option<PathBuf>,
+    pub(crate) appdata_dir: Option<PathBuf>,
+    pub(crate) search_roots: Vec<PathBuf>,
+    pub(crate) env_gateway: Option<(String, String)>,
+    pub(crate) cc_desktop: Option<CcSwitchActiveProvider>,
+    pub(crate) is_reachable: &'a dyn Fn(&str) -> bool,
+    pub(crate) fetch_models: &'a dyn Fn(&str, &str) -> Vec<ClaudeGatewayModel>,
+}
+
+fn live_appdata_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGatewayProfile> {
-    let cc_desktop = discover_cc_switch_provider_for_app("claude-desktop");
-    let roots = gateway_search_roots();
+    discover_claude_desktop_gateway_outcome_uncached().profile
+}
+
+pub(crate) fn discover_claude_desktop_gateway_outcome_uncached() -> ClaudeGatewayDiscoveryOutcome {
+    let ctx = DesktopDiscoveryContext {
+        home_dir: crate::collectors::home_dir(),
+        appdata_dir: live_appdata_dir(),
+        search_roots: gateway_search_roots(),
+        env_gateway: discover_environment_gateway(),
+        cc_desktop: discover_cc_switch_provider_for_app("claude-desktop"),
+        is_reachable: &is_gateway_url_reachable,
+        fetch_models: &fetch_live_upstream_models,
+    };
+    discover_claude_desktop_gateway_outcome_with(&ctx)
+}
+
+#[cfg(test)]
+pub(crate) fn discover_claude_desktop_gateway_with(
+    ctx: &DesktopDiscoveryContext<'_>,
+) -> Option<ClaudeGatewayProfile> {
+    discover_claude_desktop_gateway_outcome_with(ctx).profile
+}
+
+pub(crate) fn discover_claude_desktop_gateway_outcome_with(
+    ctx: &DesktopDiscoveryContext<'_>,
+) -> ClaudeGatewayDiscoveryOutcome {
+    let resolved = |profile: ClaudeGatewayProfile| ClaudeGatewayDiscoveryOutcome {
+        profile: Some(profile),
+        migration_hint: None,
+    };
+    let cc_desktop = ctx.cc_desktop.as_ref();
+    let roots = &ctx.search_roots;
 
     // 1. Explicit process environment variables take precedence only as a pair.
-
-    if let Some((base_url, auth_token)) = discover_environment_gateway()
-        && is_gateway_url_reachable(&base_url)
+    if let Some((base_url, auth_token)) = ctx.env_gateway.as_ref()
+        && (ctx.is_reachable)(base_url)
     {
-        let namespace = ClaudeGatewayProfile::namespace_for_endpoint(&base_url, &auth_token);
+        let namespace = ClaudeGatewayProfile::namespace_for_endpoint(base_url, auth_token);
         let mut models = if namespace == GatewayModelNamespace::RouteAlias
-            && let Some(ref cc) = cc_desktop
+            && let Some(cc) = cc_desktop
             && !cc.models.is_empty()
         {
             cc.models.clone()
@@ -280,24 +419,24 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
             Vec::new()
         };
         if models.is_empty() && namespace == GatewayModelNamespace::RouteAlias {
-            models = discover_config_library_models_in_roots(&roots);
+            models = discover_config_library_models_in_roots(roots);
         }
         if models.is_empty() {
-            models = fetch_live_upstream_models(&base_url, &auth_token);
+            models = (ctx.fetch_models)(base_url, auth_token);
         }
-        return Some(ClaudeGatewayProfile::new(
-            base_url,
-            auth_token,
+        return resolved(ClaudeGatewayProfile::new(
+            base_url.clone(),
+            auth_token.clone(),
             "environment",
             models,
         ));
     }
 
     // 2. Discover from Claude Desktop's applied configLibrary (`Claude-3p/configLibrary/<appliedId>.json`)
-    if let Some((base_url, auth_token, mut models, source_name)) = discover_config_library(&roots) {
+    if let Some((base_url, auth_token, mut models, source_name)) = discover_config_library(roots) {
         let is_ccs_token = auth_token.starts_with("ccs-");
         let is_ccs_target = is_cc_switch_endpoint(&base_url);
-        let reachable = is_gateway_url_reachable(&base_url);
+        let reachable = (ctx.is_reachable)(&base_url);
 
         // Internal ccs-* tokens are only valid when communicating directly with a running
         // CC Switch proxy (loopback, Tailnet /claude-desktop, or port 15721). If the endpoint is non-CCS
@@ -307,15 +446,15 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
         let should_bypass = !reachable || orphan_ccs;
 
         if should_bypass
-            && let Some(ref cc) = cc_desktop
+            && let Some(cc) = cc_desktop
             && let Some(ref upstream_url) = cc.upstream_base_url
             && let Some(ref upstream_token) = cc.upstream_auth_token
             && is_token_compatible_with_endpoint(upstream_url, upstream_token)
-            && is_gateway_url_reachable(upstream_url)
+            && (ctx.is_reachable)(upstream_url)
         {
             let mut upstream_models = cc.upstream_models.clone();
             if upstream_models.is_empty() {
-                upstream_models = fetch_live_upstream_models(upstream_url, upstream_token);
+                upstream_models = (ctx.fetch_models)(upstream_url, upstream_token);
             }
             let profile = ClaudeGatewayProfile::new(
                 upstream_url.clone(),
@@ -325,7 +464,7 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
             );
             // This branch explicitly bypasses the local route translator. Route
             // aliases are only meaningful when requests actually traverse CCS.
-            return Some(profile.with_model_namespace(GatewayModelNamespace::Upstream));
+            return resolved(profile.with_model_namespace(GatewayModelNamespace::Upstream));
         }
 
         // Only adopt configLibrary directly if the endpoint is reachable and not an orphaned ccs-* token
@@ -333,19 +472,19 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
             let namespace = ClaudeGatewayProfile::namespace_for_endpoint(&base_url, &auth_token);
             if models.is_empty() {
                 if namespace == GatewayModelNamespace::RouteAlias {
-                    if let Some(ref cc) = cc_desktop {
+                    if let Some(cc) = cc_desktop {
                         models = cc.models.clone();
                     }
-                } else if let Some(ref cc) = cc_desktop
+                } else if let Some(cc) = cc_desktop
                     && cc_switch_manages_live_url(cc, Some(&base_url))
                     && !cc.upstream_models.is_empty()
                 {
                     models = cc.upstream_models.clone();
                 } else {
-                    models = fetch_live_upstream_models(&base_url, &auth_token);
+                    models = (ctx.fetch_models)(&base_url, &auth_token);
                 }
             }
-            return Some(ClaudeGatewayProfile::new(
+            return resolved(ClaudeGatewayProfile::new(
                 base_url,
                 auth_token,
                 source_name,
@@ -355,33 +494,33 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
     }
 
     // 3. Discover from unexpired, reachable host-creds-*.json (active local proxy loopback)
-    if let Some((proxy_url, proxy_token, source_name)) = discover_host_creds(&roots) {
+    if let Some((proxy_url, proxy_token, source_name)) = discover_host_creds(roots) {
         let namespace = ClaudeGatewayProfile::namespace_for_endpoint(&proxy_url, &proxy_token);
         let mut models = if namespace == GatewayModelNamespace::RouteAlias {
-            if let Some(ref cc) = cc_desktop
+            if let Some(cc) = cc_desktop
                 && !cc.models.is_empty()
             {
                 cc.models.clone()
             } else {
-                discover_config_library_models_in_roots(&roots)
+                discover_config_library_models_in_roots(roots)
             }
-        } else if let Some(ref cc) = cc_desktop
+        } else if let Some(cc) = cc_desktop
             && !cc.upstream_models.is_empty()
         {
             cc.upstream_models.clone()
         } else {
-            fetch_live_upstream_models(&proxy_url, &proxy_token)
+            (ctx.fetch_models)(&proxy_url, &proxy_token)
         };
         if models.is_empty()
-            && let Some(ref cc) = cc_desktop
+            && let Some(cc) = cc_desktop
             && let Some(ref upstream_url) = cc.upstream_base_url
             && let Some(ref upstream_token) = cc.upstream_auth_token
             && is_token_compatible_with_endpoint(upstream_url, upstream_token)
-            && is_gateway_url_reachable(upstream_url)
+            && (ctx.is_reachable)(upstream_url)
         {
-            models = fetch_live_upstream_models(upstream_url, upstream_token);
+            models = (ctx.fetch_models)(upstream_url, upstream_token);
         }
-        return Some(ClaudeGatewayProfile::new(
+        return resolved(ClaudeGatewayProfile::new(
             proxy_url,
             proxy_token,
             source_name,
@@ -391,21 +530,21 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
 
     // 4. Fallback directly to cc-switch.db upstream if local proxy is unavailable
     if let Some(cc) = cc_desktop
-        && let Some(upstream_url) = cc.upstream_base_url
-        && let Some(upstream_token) = cc.upstream_auth_token
-        && is_token_compatible_with_endpoint(&upstream_url, &upstream_token)
-        && is_gateway_url_reachable(&upstream_url)
+        && let Some(ref upstream_url) = cc.upstream_base_url
+        && let Some(ref upstream_token) = cc.upstream_auth_token
+        && is_token_compatible_with_endpoint(upstream_url, upstream_token)
+        && (ctx.is_reachable)(upstream_url)
     {
         // Direct upstream connection bypasses CC Switch's local route translator, so prefer
         // upstream target model IDs rather than local route aliases.
-        let mut models = cc.upstream_models;
+        let mut models = cc.upstream_models.clone();
         if models.is_empty() {
-            models = fetch_live_upstream_models(&upstream_url, &upstream_token);
+            models = (ctx.fetch_models)(upstream_url, upstream_token);
         }
-        return Some(
+        return resolved(
             ClaudeGatewayProfile::new(
-                upstream_url,
-                upstream_token,
+                upstream_url.clone(),
+                upstream_token.clone(),
                 format!("cc-switch:upstream:{}", cc.name),
                 models,
             )
@@ -413,35 +552,71 @@ pub(crate) fn discover_claude_desktop_gateway_uncached() -> Option<ClaudeGateway
         );
     }
 
-    // 5. Magpie or Claude settings fallback
-    if let Some((base_url, auth_token, models, source_name)) = discover_magpie_provider()
-        && is_gateway_url_reachable(&base_url)
-    {
-        return Some(ClaudeGatewayProfile::new(
-            base_url,
-            auth_token,
-            source_name,
-            models,
-        ));
-    }
+    let home = ctx.home_dir.as_deref();
+    let magpie_paths = magpie_provider_candidate_paths_for(home, ctx.appdata_dir.as_deref());
+    resolve_claude_desktop_fallback_in(
+        &magpie_paths,
+        home,
+        current_builtin_magpie_fallback(),
+        has_enabled_gateway_plugin(),
+        ctx.is_reachable,
+        ctx.fetch_models,
+    )
+}
 
-    if let Some((base_url, auth_token, models, source_name)) = discover_claude_settings_env()
-        && is_gateway_url_reachable(&base_url)
-    {
-        return Some(ClaudeGatewayProfile::new(
-            base_url,
-            auth_token,
-            source_name,
-            models,
-        ));
+pub(crate) fn resolve_claude_desktop_fallback_in<R, F>(
+    magpie_paths: &[PathBuf],
+    home: Option<&Path>,
+    magpie_fallback: BuiltinMagpieFallback,
+    gateway_plugin_enabled: bool,
+    is_reachable: R,
+    fetch_models: F,
+) -> ClaudeGatewayDiscoveryOutcome
+where
+    R: Fn(&str) -> bool,
+    F: Fn(&str, &str) -> Vec<ClaudeGatewayModel>,
+{
+    let profile = discover_claude_settings_env_in(home, &is_reachable, &fetch_models)
+        .or_else(|| match magpie_fallback {
+            BuiltinMagpieFallback::Enabled => {
+                discover_magpie_provider_in(magpie_paths, &is_reachable, &fetch_models)
+            }
+            BuiltinMagpieFallback::Disabled => None,
+        })
+        .map(|(url, token, models, source)| ClaudeGatewayProfile::new(url, token, source, models));
+    let migration_hint = magpie_migration_notice_in(
+        magpie_fallback,
+        profile.is_some(),
+        gateway_plugin_enabled,
+        magpie_paths,
+    )
+    .map(|notice| notice.summary.to_string());
+    ClaudeGatewayDiscoveryOutcome {
+        profile,
+        migration_hint,
     }
-
-    None
 }
 
 /// Discovers gateway env vars directly from `~/.claude/settings.json`.
 pub fn discover_claude_settings_env() -> Option<(String, String, Vec<ClaudeGatewayModel>, String)> {
-    let home = crate::collectors::home_dir()?;
+    let home = crate::collectors::home_dir();
+    discover_claude_settings_env_in(
+        home.as_deref(),
+        is_gateway_url_reachable,
+        fetch_live_upstream_models,
+    )
+}
+
+pub(crate) fn discover_claude_settings_env_in<R, F>(
+    home: Option<&Path>,
+    is_reachable: R,
+    fetch_models: F,
+) -> Option<(String, String, Vec<ClaudeGatewayModel>, String)>
+where
+    R: Fn(&str) -> bool,
+    F: Fn(&str, &str) -> Vec<ClaudeGatewayModel>,
+{
+    let home = home?;
     let path = home.join(".claude").join("settings.json");
     let val: Value =
         crate::collectors::read_bounded_json_de(&path, 4 * 1024 * 1024, "claude-settings")
@@ -462,84 +637,14 @@ pub fn discover_claude_settings_env() -> Option<(String, String, Vec<ClaudeGatew
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    if !is_token_compatible_with_endpoint(&base_url, &auth_token)
-        || !is_gateway_url_reachable(&base_url)
-    {
+    if !is_token_compatible_with_endpoint(&base_url, &auth_token) || !is_reachable(&base_url) {
         return None;
     }
-    let live_models = fetch_live_upstream_models(&base_url, &auth_token);
+    let live_models = fetch_models(&base_url, &auth_token);
     Some((
         base_url,
         auth_token,
         live_models,
         "claude-settings".to_string(),
     ))
-}
-
-/// Discovers active gateway from magpie configuration (`~/.config/magpie/providers.json` or `%APPDATA%/magpie/providers.json`).
-pub fn discover_magpie_provider() -> Option<(String, String, Vec<ClaudeGatewayModel>, String)> {
-    let mut candidate_paths = Vec::new();
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-        {
-            candidate_paths.push(appdata.join("magpie").join("providers.json"));
-        }
-    }
-    if let Some(home) = crate::collectors::home_dir() {
-        candidate_paths.push(home.join(".config").join("magpie").join("providers.json"));
-    }
-
-    for path in candidate_paths {
-        let Ok(Some(val)) = crate::collectors::read_bounded_json_de::<Value>(
-            &path,
-            4 * 1024 * 1024,
-            "magpie-providers",
-        ) else {
-            continue;
-        };
-        let Some(providers) = val.as_array() else {
-            continue;
-        };
-        for p in providers {
-            let key = p.get("key").and_then(Value::as_str).unwrap_or("").trim();
-            let name = p.get("name").and_then(Value::as_str).unwrap_or("").trim();
-            let anthropic_base = p
-                .get("anthropic")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-
-            let (base_url, auth_token) = if !anthropic_base.is_empty() {
-                if !is_token_compatible_with_endpoint(anthropic_base, key) {
-                    continue;
-                }
-                (anthropic_base.to_string(), key.to_string())
-            } else {
-                let local_url = "http://127.0.0.1:3425/v1";
-                let token = if key.is_empty() {
-                    "magpie"
-                } else if is_token_compatible_with_endpoint(local_url, key) {
-                    key
-                } else {
-                    continue;
-                };
-                (local_url.to_string(), token.to_string())
-            };
-
-            if !is_gateway_url_reachable(&base_url) {
-                continue;
-            }
-            let live_models = fetch_live_upstream_models(&base_url, &auth_token);
-            let display_name = if name.is_empty() {
-                "magpie".to_string()
-            } else {
-                format!("magpie:{name}")
-            };
-            return Some((base_url, auth_token, live_models, display_name));
-        }
-    }
-    None
 }

@@ -1,6 +1,7 @@
 use std::{
+    fs,
     net::{IpAddr, ToSocketAddrs},
-    path::Path,
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -16,8 +17,8 @@ use ureq::{
 use url::{Host, Url};
 
 use super::types::{
-    DEFAULT_PLUGIN_REGISTRY_URL, PluginManifest, PluginRuntimeSpec, is_reserved_native_agent,
-    validate_relative_path,
+    DEFAULT_PLUGIN_REGISTRY_URL, InstalledPluginRecord, PluginManifest, PluginRuntimeSpec,
+    is_gateway_category, is_reserved_native_agent, validate_relative_path,
 };
 
 pub(crate) fn allow_insecure_plugin_urls() -> bool {
@@ -382,31 +383,43 @@ pub fn validate_remote_url(raw: &str, require_https: bool) -> Result<Url, String
 
 pub fn is_forbidden_plugin_env_key(key: &str) -> bool {
     let upper = key.trim().to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "NODE_OPTIONS"
-            | "LD_PRELOAD"
-            | "LD_LIBRARY_PATH"
-            | "DYLD_INSERT_LIBRARIES"
-            | "DYLD_LIBRARY_PATH"
-            | "PATH"
-            | "PATHEXT"
-            | "COMSPEC"
-            | "SHELL"
-            | "IFS"
-            | "BASH_ENV"
-            | "ENV"
-            | "PYTHONSTARTUP"
-            | "PYTHONPATH"
-            | "RUBYOPT"
-            | "PERL5OPT"
-    )
+    upper.starts_with("AGENTHUB_")
+        || matches!(
+            upper.as_str(),
+            "NODE_OPTIONS"
+                | "NODE_PATH"
+                | "NODE_TLS_REJECT_UNAUTHORIZED"
+                | "NODE_EXTRA_CA_CERTS"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+                | "SSL_KEYLOG_FILE"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "NO_PROXY"
+                | "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+                | "DYLD_INSERT_LIBRARIES"
+                | "DYLD_LIBRARY_PATH"
+                | "PATH"
+                | "PATHEXT"
+                | "COMSPEC"
+                | "SHELL"
+                | "IFS"
+                | "BASH_ENV"
+                | "ENV"
+                | "PYTHONSTARTUP"
+                | "PYTHONPATH"
+                | "RUBYOPT"
+                | "PERL5OPT"
+        )
 }
 
 fn is_forbidden_node_arg(arg: &str) -> bool {
-    let t = arg.trim();
+    let trimmed = arg.trim();
+    let flag = trimmed.split_once('=').map_or(trimmed, |(name, _)| name);
     matches!(
-        t,
+        flag,
         "-e" | "--eval"
             | "-p"
             | "--print"
@@ -416,12 +429,40 @@ fn is_forbidden_node_arg(arg: &str) -> bool {
             | "--loader"
             | "--experimental-loader"
             | "--experimental-vm-modules"
-    ) || t.starts_with("--eval=")
-        || t.starts_with("--print=")
-        || t.starts_with("--require=")
-        || t.starts_with("--import=")
-        || t.starts_with("--loader=")
-        || t.starts_with("--experimental-loader=")
+            | "--env-file"
+            | "--env-file-if-exists"
+            | "--inspect"
+            | "--inspect-brk"
+            | "--inspect-port"
+            | "--inspect-wait"
+            | "-C"
+            | "--conditions"
+    )
+}
+
+pub fn resolve_contained_entrypoint(
+    install_dir: &Path,
+    raw_relative: &str,
+    err_prefix: &str,
+) -> Result<PathBuf, String> {
+    let rel = validate_relative_path(raw_relative)?;
+    let candidate = install_dir.join(&rel);
+    let meta =
+        fs::symlink_metadata(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("unsafe_plugin_entrypoint_symlink:{raw_relative}"));
+    }
+    if !meta.is_file() {
+        return Err(format!("{err_prefix}:{raw_relative}"));
+    }
+    let canonical_root =
+        fs::canonicalize(install_dir).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+    let canonical_target =
+        fs::canonicalize(&candidate).map_err(|_| format!("{err_prefix}:{raw_relative}"))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(format!("unsafe_plugin_entrypoint_escape:{raw_relative}"));
+    }
+    Ok(dunce::simplified(&canonical_target).to_path_buf())
 }
 
 pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Result<(), String> {
@@ -446,10 +487,7 @@ pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Re
         if !lower.ends_with(".mjs") && !lower.ends_with(".js") {
             return Err(format!("invalid_node_entrypoint:{first_arg}"));
         }
-        let rel = validate_relative_path(first_arg)?;
-        if !install_dir.join(rel).is_file() {
-            return Err(format!("missing_plugin_entrypoint:{first_arg}"));
-        }
+        resolve_contained_entrypoint(install_dir, first_arg, "missing_plugin_entrypoint")?;
         for arg in &spec.args {
             if is_forbidden_node_arg(arg) {
                 return Err(format!("forbidden_node_runtime_arg:{arg}"));
@@ -459,10 +497,7 @@ pub fn validate_runtime_spec(spec: &PluginRuntimeSpec, install_dir: &Path) -> Re
         if !allow_native_plugins() {
             return Err(format!("forbidden_runtime_command:{cmd}"));
         }
-        let rel = validate_relative_path(cmd)?;
-        if !install_dir.join(rel).is_file() {
-            return Err(format!("forbidden_runtime_command:{cmd}"));
-        }
+        resolve_contained_entrypoint(install_dir, cmd, "forbidden_runtime_command")?;
     }
     Ok(())
 }
@@ -498,4 +533,136 @@ pub fn validate_manifest_identifiers(manifest: &PluginManifest) -> Result<(), St
         validate_plugin_identifier_token(alias, "invalid_plugin_alias")?;
     }
     Ok(())
+}
+
+/// Resolves a workspace path to a canonical form suitable for prefix containment
+/// checks. Existing paths are canonicalized directly; non-existent children are
+/// resolved from their deepest existing ancestor while rejecting `..` traversal
+/// or relative paths so lexical segments cannot bypass allowlist roots.
+pub(crate) fn canonicalize_workspace_for_scope(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = dunce::canonicalize(path) {
+        return Some(canonical);
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut missing_tail = Vec::new();
+    let mut cursor = path;
+    loop {
+        if let Ok(canonical_ancestor) = dunce::canonicalize(cursor) {
+            let mut out = canonical_ancestor;
+            for part in missing_tail.into_iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        let name = cursor.file_name()?;
+        if name == "." || name == ".." {
+            return None;
+        }
+        missing_tail.push(name.to_os_string());
+        cursor = cursor.parent()?;
+    }
+}
+
+/// Canonicalizes and validates operator-configured `allowed_workspaces` entries
+/// before persisting them to `state.json`.
+pub(crate) fn normalize_allowed_workspaces<I, S>(workspaces: I) -> Result<Vec<String>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = Vec::new();
+    for entry in workspaces {
+        let trimmed = entry.as_ref().trim();
+        if trimmed.is_empty() || trimmed == "." {
+            return Err("invalid_allowed_workspace".into());
+        }
+        let raw_path = Path::new(trimmed);
+        if crate::remote_network::is_forbidden_workspace_dir(raw_path) {
+            return Err("workspace_path_forbidden".into());
+        }
+        let canonical =
+            dunce::canonicalize(raw_path).map_err(|_| "invalid_allowed_workspace".to_string())?;
+        if !canonical.is_dir() {
+            return Err("invalid_allowed_workspace".into());
+        }
+        if crate::remote_network::is_forbidden_workspace_dir(&canonical) {
+            return Err("workspace_path_forbidden".into());
+        }
+        let normalized = canonical.to_string_lossy().to_string();
+        if !out.iter().any(|existing| existing == &normalized) {
+            out.push(normalized);
+        }
+    }
+    Ok(out)
+}
+
+/// Validates a workspace path against the global denylist and, when configured,
+/// the plugin record's optional `allowed_workspaces` roots.
+pub(crate) fn validate_plugin_workspace_path(
+    rec: &InstalledPluginRecord,
+    path: &Path,
+    is_forbidden: &dyn Fn(&Path) -> bool,
+) -> Result<(), &'static str> {
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if is_forbidden(&canonical) || is_forbidden(path) {
+        return Err("workspace_path_forbidden");
+    }
+    if rec.allowed_workspaces.is_empty() {
+        return Ok(());
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        && dunce::canonicalize(path).is_err()
+    {
+        return Err("workspace_path_not_allowed");
+    }
+    let Some(scoped_target) = canonicalize_workspace_for_scope(path) else {
+        return Err("workspace_path_not_allowed");
+    };
+    if is_forbidden(&scoped_target) {
+        return Err("workspace_path_forbidden");
+    }
+    for root_raw in &rec.allowed_workspaces {
+        let trimmed = root_raw.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        let root_path = Path::new(trimmed);
+        let Some(scoped_root) = canonicalize_workspace_for_scope(root_path) else {
+            continue;
+        };
+        if is_forbidden(&scoped_root) || is_forbidden(root_path) {
+            continue;
+        }
+        if scoped_target.starts_with(&scoped_root) {
+            return Ok(());
+        }
+    }
+    Err("workspace_path_not_allowed")
+}
+
+/// Returns `true` when `record` is allowed to read conversation history for
+/// `workspace` without violating gateway or workspace boundary policies.
+pub(crate) fn is_plugin_history_allowed(
+    record: &InstalledPluginRecord,
+    workspace: Option<&Path>,
+) -> bool {
+    if is_gateway_category(&record.manifest.category) || !record.manifest.capabilities.history {
+        return false;
+    }
+    match workspace {
+        Some(path) => {
+            if path.as_os_str().is_empty() {
+                return record.allowed_workspaces.is_empty();
+            }
+            validate_plugin_workspace_path(
+                record,
+                path,
+                &crate::remote_network::is_forbidden_workspace_dir,
+            )
+            .is_ok()
+        }
+        None => record.allowed_workspaces.is_empty(),
+    }
 }
