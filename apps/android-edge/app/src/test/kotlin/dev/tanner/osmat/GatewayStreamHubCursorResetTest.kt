@@ -5,6 +5,7 @@ import dev.tanner.osmat.keepalive.GatewayStreamHub
 import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.LoopbackEventsSseHandler
 import dev.tanner.osmat.keepalive.LoopbackHttpCodec
+import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.serialization.json.Json
@@ -312,6 +313,28 @@ class GatewayStreamHubCursorResetTest {
             val (freshCode, freshBody) = readFullHttpResponse(port, "/v1/events?after=0&replayOnly=1")
             assertEquals(200, freshCode)
             assertEquals(listOf(3L, 4L, 5L, 6L), parseSseIds(freshBody))
+        }
+    }
+
+    @Test
+    fun replayRetainsCursorBoundariesAfterListenerRebind() {
+        val hub = GatewayStreamHub(maxRingCapacity = 4)
+        withLoopbackServer(streamHub = hub) { server, initialPort ->
+            assertTrue(initialPort > 0)
+            for (seq in 1..5) hub.publish("tick", """{"seq":$seq}""")
+            checkNotNull(server.socketLifecycle.activeServerSocket).close()
+            assertEquals(0, server.boundPort)
+
+            val port = OsmatKeepAliveService.ensureLoopbackServerStarted(server)
+            assertTrue(port > 0)
+            hub.publish("tick", """{"seq":6}""")
+
+            val (gapCode, gapBody) = readFullHttpResponse(port, "/v1/events?after=1&replayOnly=1")
+            assertEquals(410, gapCode)
+            assertEquals("replay_gap", Json.parseToJsonElement(gapBody).jsonObject["error"]!!.jsonPrimitive.content)
+            val (code, body) = readFullHttpResponse(port, "/v1/events?after=2&replayOnly=1")
+            assertEquals(200, code)
+            assertEquals(listOf(3L, 4L, 5L, 6L), parseSseIds(body))
         }
     }
 

@@ -16,6 +16,8 @@
 1. **`OsmatKeepAliveService`（`127.0.0.1:4391`）**：Android 息屏后会挂起 WebView JS 定时器与 `fetch`。Osmat 将端侧推理流（`PhoneDirectWireClient` / `OnDeviceAgentRunner`）与插件代理置于 `specialUse` 服务（含 `KeepAliveStateLatch` 三态锁与有界 10 分钟 `PARTIAL_WAKE_LOCK`；默认 `DEFAULT_PERSISTENT_KEEPALIVE = false`，仅在用户开启常驻保活时维持前台通知与原生上游保活流），暴露校验 `Host`/`Origin`/`Sec-Fetch-Site`、256-bit `X-Osmat-Token` 与负载上限（常规 `1 MiB`、运行流 `28 MiB`、上传 `32 MiB`、远端指令/队列 `10 MiB`，超限返回 `413`）的回环 HTTP/SSE 服务；亮屏后前端凭游标补齐状态，转发外部网关前自动剥离 `osmat_token`。
 2. **OriginOS / vivo Android 17 真机适配**：`VivoPowerGuide` 直跳 `com.iqoo.powersaving` 引导开启"允许后台耗电"防 `fast_freezer` 冻结；`SecureConfigStore` 采用 AndroidKeyStore 原生随机 IV 兼容硬件 `randomizedEncryptionRequired`；`VirtualDisplay`（`displayId != 0`）禁调 `uiautomator` 且锁屏态诚实返回 `USER_UNLOCK_REQUIRED`；复用 Shizuku 检测并提示放宽 Android 12+ `max_phantom_processes`（32 子进程 `signal 9` 限制）。
 
+**监听重绑与事件回放**：进程和 `GatewayStreamHub` 仍存活时，重建监听不应重置事件序号。`GatewayStreamHubCursorResetTest.replayRetainsCursorBoundariesAfterListenerRebind` 在容量为 4 的缓冲区写入事件 1–5，关闭监听套接字，经 `ensureLoopbackServerStarted` 重绑后再写入事件 6。此时 `/v1/events?after=1&replayOnly=1` 应返回 HTTP 410 `replay_gap`，`after=2` 应返回 HTTP 200，依次回放 3、4、5、6，无重复或缺失。该 JVM 测试不覆盖进程被系统回收后的恢复。
+
 ---
 
 ## 3. `SkillPiiScrubber` 归纳技能导出四维脱敏
