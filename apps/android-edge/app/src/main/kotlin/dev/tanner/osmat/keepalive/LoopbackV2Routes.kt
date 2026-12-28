@@ -390,18 +390,14 @@ internal class LoopbackV2Routes(
                     return true
                 }
                 val cmd = body["command"].strOrNull().orEmpty()
-                val workdir = body["workdir"].strOrNull()?.trim().orEmpty()
+                val sessionId = body["sessionId"].strOrNull() ?: EmbeddedPosixShell.DEFAULT_SESSION_ID
+                val workdir = body["workdir"].strOrNull()
                 val timeoutMs = body["timeoutMs"].longOrNull() ?: EmbeddedPosixShell.DEFAULT_TIMEOUT_MS
-                val effectiveCmd = if (workdir.isNotEmpty() && !workdir.contains('\n') && !workdir.contains('\r')) {
-                    val escapedDir = workdir.replace("'", "'\"'\"'")
-                    "cd '$escapedDir' && $cmd"
-                } else {
-                    cmd
-                }
                 val outcome = runBlocking {
-                    posixShell.execute(effectiveCmd, engine = EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX, timeoutMs = timeoutMs)
+                    posixShell.execute(command = cmd, sessionId = sessionId, engine = EmbeddedPosixShell.ENGINE_EMBEDDED_TERMUX, timeoutMs = timeoutMs, workdir = workdir)
                 }
-                respond(200, outcome.toJson().toString())
+                val status = if (outcome.errorCode == "EMPTY_COMMAND" || outcome.errorCode == "INVALID_WORKDIR") 400 else 200
+                respond(status, outcome.toJson().toString())
                 return true
             }
 
