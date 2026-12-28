@@ -684,17 +684,9 @@ internal class AndroidCrossDevicePcClient(
     fun buildPeersResponseJson(): AgentHubGatewayClient.GatewayCallResult {
         val warnings = mutableListOf<String>()
         val sessRes = agentHubClient.proxyJson("GET", "/v3/remote/sessions", null)
-        if (sessRes.status == 429) {
-            return AgentHubGatewayClient.GatewayCallResult(
-                ok = false,
-                status = sessRes.status,
-                bodyJson = normalizeGatewayError(
-                    res = sessRes,
-                    defaultMessage = "Failed to fetch cross-device peers (HTTP ${sessRes.status}).",
-                ),
-                retryAfter = sessRes.retryAfter,
-            )
-        }
+        AndroidCrossDeviceWorkspaceResolver.buildPropagatedPeerError(sessRes) { res, msg ->
+            normalizeGatewayError(res = res, defaultMessage = msg)
+        }?.let { return it }
         if (!sessRes.ok) warnings += extractGatewayWarning(sessRes)
         val pcs = runCatching {
             if (!sessRes.ok) return@runCatching buildJsonArray {}
@@ -724,6 +716,9 @@ internal class AndroidCrossDevicePcClient(
         }.getOrDefault(buildJsonArray {})
 
         val mobileRes = agentHubClient.proxyJson("GET", "/v3/remote/mobile-nodes", null)
+        AndroidCrossDeviceWorkspaceResolver.buildPropagatedPeerError(mobileRes) { res, msg ->
+            normalizeGatewayError(res = res, defaultMessage = msg)
+        }?.let { return it }
         if (!mobileRes.ok) warnings += extractGatewayWarning(mobileRes)
         val phones = runCatching {
             if (!mobileRes.ok) return@runCatching buildJsonArray {}

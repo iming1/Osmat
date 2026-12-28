@@ -67,6 +67,13 @@ data class NetworkCapabilityTransition(
     val shouldTriggerRecovery: Boolean,
 )
 
+data class ReconnectDecision(
+    val shouldIncrementTransientRetries: Boolean,
+    val shouldNotifyHeartbeat: Boolean,
+    val shouldResetBackoff: Boolean,
+    val skipSleep: Boolean,
+)
+
 /**
  * Bounded per-client SSE queue that fails fast on overflow instead of evicting the oldest frame.
  * Once overflowed or invalidated, all subsequent producer inserts are rejected and a single
@@ -124,7 +131,8 @@ class FailFastSseQueue<T : Any>(
 
 object NativeAgentHubStreamPolicy {
     const val MIN_RETRY_AFTER_MS = 50L
-    const val MAX_BACKGROUND_RETRY_AFTER_MS = 60_000L
+    const val MAX_RETRY_AFTER_MS = 60_000L
+    const val MAX_BACKGROUND_RETRY_AFTER_MS = MAX_RETRY_AFTER_MS
     const val TRANSIENT_GRACE_WINDOW_MS = 4_000L
 
     fun parseRelayQuery(forwardQuery: String): ParsedRelayQuery {
@@ -176,7 +184,7 @@ object NativeAgentHubStreamPolicy {
     fun parseRetryAfterMs(
         retryAfterHeader: String?,
         minMs: Long = MIN_RETRY_AFTER_MS,
-        maxMs: Long = MAX_BACKGROUND_RETRY_AFTER_MS,
+        maxMs: Long = MAX_RETRY_AFTER_MS,
         nowEpochMs: Long = System.currentTimeMillis(),
     ): Long? {
         val trimmed = retryAfterHeader?.trim()
@@ -199,7 +207,7 @@ object NativeAgentHubStreamPolicy {
         statusCode: Int,
         retryAfterHeader: String?,
         nowEpochMs: Long = System.currentTimeMillis(),
-        maxRetryAfterMs: Long = MAX_BACKGROUND_RETRY_AFTER_MS,
+        maxRetryAfterMs: Long = MAX_RETRY_AFTER_MS,
     ): UpstreamHttpDirective = when {
         statusCode == 401 || statusCode == 403 -> {
             UpstreamHttpDirective.PauseAuth
@@ -478,11 +486,34 @@ object NativeAgentHubStreamPolicy {
         return Triple(totalBytes, evicted, oldest)
     }
 
+    fun evaluateReconnectDecision(
+        networkAvailable: Boolean,
+        paused: Boolean,
+        connectedAtMs: Long,
+        hasTransientDisconnect: Boolean,
+        forcedHandover: Boolean,
+        backoffResetRequested: Boolean,
+        receivedAnyFrame: Boolean,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): ReconnectDecision {
+        val activeNetwork = networkAvailable && !paused
+        val hadConnection = connectedAtMs > 0L
+        val stableConnection = hadConnection && (nowEpochMs - connectedAtMs) >= 10_000L
+        val shouldReset = forcedHandover || backoffResetRequested || receivedAnyFrame || stableConnection
+        val shouldIncrementTransient = activeNetwork && !hadConnection && hasTransientDisconnect && !forcedHandover
+        return ReconnectDecision(
+            shouldIncrementTransientRetries = shouldIncrementTransient,
+            shouldNotifyHeartbeat = activeNetwork && hadConnection,
+            shouldResetBackoff = shouldReset,
+            skipSleep = forcedHandover && activeNetwork,
+        )
+    }
+
     /** Opens and configures an upstream `/v3/remote/stream` GET `HttpURLConnection`. */
     fun openUpstreamSseConnection(
         targetUrl: String,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int,
+        readTimeoutMs: Int = AgentHubGatewayClient.SSE_PRE_HEADER_READ_TIMEOUT_MS,
         sentCursor: String?,
         attachCredentials: (HttpURLConnection) -> Unit,
     ): HttpURLConnection = (URI(targetUrl).toURL().openConnection() as HttpURLConnection).apply {
