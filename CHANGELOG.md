@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复桌面宿主托管（`tauri-host`）执行器启动中（`runnerStarting`）被自动绑定预检误判为 `409 RUNNER_NOT_RUNNING` 的问题，并在登录后自动绑定改用实时状态探测（`getStatus(true)`）；同时在服务端与 Web 端（含 Tauri 桌面模式）暴露 `accountBindingConfirmed` / `accountBindingMismatch`，同网关切换账号后在执行器卡片展示账号不一致提示与主操作重新绑定按钮（`forceRebind: true`）。
+
 - Windows CI 的 8 组服务端测试改为最多两个并发进程，降低临时工作树和桌面运行时同时启动时的资源压力。保留全部用例和原 15 秒单测超时。
 
 - 桌面失焦上报失败后，若已重新聚焦或切换网关，旧请求不再重试为新会话发送离线状态。
