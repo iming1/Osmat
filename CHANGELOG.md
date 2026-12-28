@@ -41,6 +41,7 @@
 
 ### 修复
 
+- 修复模型发现管线在内置能力回填后未重算分层导致旗舰模型误降级的问题（`packages/plugins/src/model-discovery-pipeline.ts`）：在 `parseDiscoveredModelsPayload` 中将内置目录回填调整至 `gatewayAdapter.enrichModelDescriptor` 之前，并在 `backfillModelDescriptorFromBuiltin` 回填 `displayName`/`reasoning`/`supportedEfforts`/`contextWindow`/`maxOutputTokens` 时同步重算 `tier`、`tierScore` 与 `tierReasons`（保留显式上游覆写、`live.preferredWireApi`、`override:pinned-*` 分层锁定及 `price`/`price:*` 评分增量），恢复稀疏 `/v1/models` 响应下 `anthropic/claude-opus-4-6` 与 `openai/gpt-5.4-pro` 的 `frontier` 分类与 DAG 验收门路由。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
 - 修复远端排队消息重试破坏 FIFO 顺序、忽略 `runningSend: "queue"` 偏好、队列清空重填后残留 `queueIndex` 遮蔽失败队首，以及空闲阻塞态误报"等待当前轮次结束"的问题（`AgentHubComposerDock.tsx`、`codexControlView.ts`、`AgentHubMainStage.tsx`）：仅允许队首（`selectedIndex === 0`）按 `runningSend` 意图决定轮次中 steer（保留非失败项显式 `Send Now`），通过 `useEffect` 在队列清空、缩短或队首新转入失败时重置 `queueIndex` 为 `0`（重置后仍支持手动翻页），并为桌面端占用、释放/切换控制权、浏览器/工作站离线、待审批/提问、运行中与待受理乐观消息输出精确中英双语提示文案。
