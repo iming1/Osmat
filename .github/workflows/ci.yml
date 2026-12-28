@@ -84,6 +84,9 @@ jobs:
       - name: Run viewport smoke suite
         run: npm run smoke:viewport
 
+      - name: Run plugin migration smoke suite
+        run: npm run smoke:plugin-migration
+
   test-android-jvm:
     name: Test Android JVM
     runs-on: ubuntu-latest
@@ -187,7 +190,7 @@ jobs:
 
       - name: Test Windows SQLite, local discovery and workspace operations
         run: >-
-          npx vitest run
+          npx vitest run --maxWorkers=2
           apps/server/test/abort-cancel-approval-push.test.ts
           apps/server/test/magpie-discovery-cache.test.ts
           apps/server/test/local-mcp-discovery.test.ts

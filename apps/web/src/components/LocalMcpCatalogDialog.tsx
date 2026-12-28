@@ -94,10 +94,21 @@ export function LocalMcpCatalogDialog({
   const activeTarget = activeEntry ? formatLocalMcpCatalogTarget(activeEntry) : '';
 
   const selectEntry = (nextId: string) => {
-    if (nextId === activeEntry?.id) return;
+    if (nextId === selectedId) return;
     setSelectedId(nextId);
     setFieldValues({});
     setError('');
+  };
+
+  const applyFilter = (nextQuery: string, nextCategory: LocalMcpCatalogCategory | 'all') => {
+    setQuery(nextQuery);
+    setCategory(nextCategory);
+    setError('');
+    const nextFiltered = filterLocalMcpCatalog(LOCAL_MCP_CATALOG, nextQuery, nextCategory);
+    if (!nextFiltered.some((item) => item.id === selectedId)) {
+      setSelectedId(nextFiltered[0]?.id ?? '');
+      setFieldValues({});
+    }
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -164,10 +175,7 @@ export function LocalMcpCatalogDialog({
               className="field-input"
               placeholder={isEn ? 'Search servers or packages…' : '搜索服务名称或包名…'}
               value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setError('');
-              }}
+              onChange={(e) => applyFilter(e.target.value, category)}
             />
           </label>
         </div>
@@ -177,10 +185,7 @@ export function LocalMcpCatalogDialog({
             type="button"
             className={`local-mcp-catalog-pill${category === 'all' ? ' is-active' : ''}`}
             aria-pressed={category === 'all'}
-            onClick={() => {
-              setCategory('all');
-              setError('');
-            }}
+            onClick={() => applyFilter(query, 'all')}
           >
             {isEn ? 'All' : '全部'}
           </button>
@@ -192,10 +197,7 @@ export function LocalMcpCatalogDialog({
                 type="button"
                 className={`local-mcp-catalog-pill${active ? ' is-active' : ''}`}
                 aria-pressed={active}
-                onClick={() => {
-                  setCategory(cat.id);
-                  setError('');
-                }}
+                onClick={() => applyFilter(query, cat.id)}
               >
                 {isEn ? cat.labelEn : cat.labelZh}
               </button>

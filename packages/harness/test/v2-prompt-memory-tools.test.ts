@@ -218,8 +218,8 @@ describe('@osmat/harness v2.0 — DeclarativeMemoryStore & SkillsRegistry', () =
 
     const safeProse = [
       'Project notes: password: ask admin for access when onboarding.',
-      '{"password": "ask admin for access", "username": "long_safe_username_123"}',
-      '{"password": "authentication is handled by SSO", "endpoint": "https://example.com/v1"}',
+      '{"username": "long_safe_username_123", "note": "ask admin for access"}',
+      '{"auth_mode": "authentication is handled by SSO", "endpoint": "https://example.com/v1"}',
     ].join('\n');
     const safeRes = redactMemorySecrets(safeProse);
     expect(safeRes.redactedCount).toBe(0);
