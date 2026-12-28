@@ -254,7 +254,27 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
   const [activeCompareRun, setActiveCompareRun] = useState<ActiveCompareRun | null>(null);
   const activeCompareRunRef = useRef<ActiveCompareRun | null>(null);
   activeCompareRunRef.current = activeCompareRun;
-  const compareStreamAbortRef = useRef<AbortController | null>(null);
+  const compareStreamAbortsRef = useRef<Set<AbortController>>(new Set());
+  const startingCompareCtrlRef = useRef<AbortController | null>(null);
+
+  const updateActiveCompareRun = useCallback((next: SetStateAction<ActiveCompareRun | null>) => {
+    const resolved = typeof next === 'function' ? next(activeCompareRunRef.current) : next;
+    activeCompareRunRef.current = resolved;
+    setActiveCompareRun(resolved);
+  }, []);
+
+  const resetCompareRun = useCallback(() => {
+    for (const ctrl of compareStreamAbortsRef.current) {
+      ctrl.abort();
+    }
+    compareStreamAbortsRef.current.clear();
+    if (startingCompareCtrlRef.current) {
+      startingCompareCtrlRef.current = null;
+      startingRunRef.current = false;
+    }
+    updateActiveCompareRun(null);
+    setCompareModelIdsState([]);
+  }, [startingRunRef, updateActiveCompareRun]);
 
   const setCompareModelIds = useCallback((next: string[]) => {
     const seen = new Set<string>();
@@ -283,12 +303,20 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
       pushToast('并行模型对比需要连接到 Osmat 本地/服务端运行时');
       return false;
     }
-    if (streamingRunRef.current || startingRunRef.current) {
+    const initialSid = opts?.targetSessionId ?? activeSessionIdRef.current;
+    const activeCompare = activeCompareRunRef.current;
+    const isSameActiveCompareGroup = Boolean(
+      activeCompare
+      && isSingleRetry
+      && opts?.compareGroupId
+      && activeCompare.sessionId === initialSid
+      && activeCompare.compareGroupId === opts.compareGroupId,
+    );
+    if (streamingRunRef.current || startingRunRef.current || (activeCompare && !isSameActiveCompareGroup)) {
       pushToast('当前会话正在执行中，请等待完成或先停止');
       return false;
     }
 
-    const initialSid = opts?.targetSessionId ?? activeSessionIdRef.current;
     if (initialSid && deletedSessionIdsRef.current.has(initialSid)) return false;
 
     const attachScope = resolveAttachmentScopeKey(initialSid);
@@ -304,11 +332,12 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     if (!fullPrompt && !isSingleRetry) return false;
 
     const autoTitle = firstPromptTitle(rawBody || fullPrompt) || '模型对比';
+    const streamAbortCtrl = new AbortController();
+    startingCompareCtrlRef.current = streamAbortCtrl;
     startingRunRef.current = true;
     const entryEpoch = runEpochRef.current;
     let sid = initialSid;
     let response: Response;
-    const streamAbortCtrl = new AbortController();
 
     try {
       if (!sid) {
@@ -346,7 +375,7 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
           modelIds,
           ...(opts?.sharedUserEntryId ? { sharedUserEntryId: opts.sharedUserEntryId } : {}),
           ...(opts?.compareGroupId ? { compareGroupId: opts.compareGroupId } : {}),
-          agentId: 'osmat',
+          agentId: targetSession?.agentId || selectedAgentId || 'osmat',
           workspacePath: targetSession?.workspacePath || selectedWorkspacePath || undefined,
           strengthProfile: targetSession?.strengthProfile ?? strengthProfile,
           harnessMode: targetSession?.harnessMode ?? harnessMode,
@@ -356,14 +385,20 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
         signal: streamAbortCtrl.signal,
       });
 
+      compareStreamAbortsRef.current.add(streamAbortCtrl);
       response = await fetch(url, reqInit);
+      if (runEpochRef.current !== entryEpoch) {
+        compareStreamAbortsRef.current.delete(streamAbortCtrl);
+        return false;
+      }
       if (!response.ok || !response.body) {
+        compareStreamAbortsRef.current.delete(streamAbortCtrl);
         let errMsg = `并行对比请求失败 (${response.status})`;
         try {
           const payload = (await response.json()) as { message?: string };
           if (payload?.message) errMsg = payload.message;
         } catch { /* ignore */ }
-        pushToast(errMsg);
+        if (runEpochRef.current === entryEpoch) pushToast(errMsg);
         return false;
       }
 
@@ -376,9 +411,8 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
       opts?.onAccepted?.();
       if (!opts?.targetSessionId && activeSessionIdRef.current === sid) setActivePageState('chat');
 
-      compareStreamAbortRef.current = streamAbortCtrl;
       if (!isSingleRetry) {
-        setActiveCompareRun({
+        updateActiveCompareRun({
           compareGroupId: opts?.compareGroupId || '',
           sessionId: sid,
           userEntryId: opts?.sharedUserEntryId || '',
@@ -402,12 +436,16 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
         });
       }
     } catch (err) {
-      if (!streamAbortCtrl.signal.aborted) {
+      compareStreamAbortsRef.current.delete(streamAbortCtrl);
+      if (!streamAbortCtrl.signal.aborted && runEpochRef.current === entryEpoch) {
         pushToast(err instanceof Error && err.message ? err.message : '并行对比启动失败');
       }
       return false;
     } finally {
-      startingRunRef.current = false;
+      if (startingCompareCtrlRef.current === streamAbortCtrl) {
+        startingCompareCtrlRef.current = null;
+        startingRunRef.current = false;
+      }
     }
 
     // Consume multiplexed SSE stream
@@ -418,12 +456,13 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
       let pendingCr = false;
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || runEpochRef.current !== entryEpoch) break;
         const norm = normalizeSseChunk(decoder.decode(value, { stream: true }), pendingCr);
         pendingCr = norm.pendingCr;
         buf += norm.text;
         let idx = buf.indexOf('\n\n');
         while (idx !== -1) {
+          if (runEpochRef.current !== entryEpoch) break;
           const block = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
           const parsed = parseSseBlock(block);
@@ -431,15 +470,17 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
             try {
               const ev = JSON.parse(parsed.data) as CompareSsePayload;
               if (ev.type === 'compare_done') {
+                if (runEpochRef.current !== entryEpoch) break;
                 // Reconcile persisted session entries from server
                 const refreshed = await fetchProductSession(sid);
+                if (runEpochRef.current !== entryEpoch) break;
                 if (refreshed && !deletedSessionIdsRef.current.has(sid)) {
                   setSessions((prev) =>
                     sortSessionsList(prev.map((s) => (s.sessionId === sid ? refreshed : s))),
                   );
                 }
-              } else {
-                setActiveCompareRun((prev) => applyCompareSseEvent(prev, ev));
+              } else if (runEpochRef.current === entryEpoch) {
+                updateActiveCompareRun((prev) => applyCompareSseEvent(prev, ev));
               }
             } catch { /* ignore malformed frame */ }
           }
@@ -449,14 +490,16 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     } catch {
       // Stream aborted or network ended; reconcile below
     } finally {
-      if (compareStreamAbortRef.current === streamAbortCtrl) {
-        compareStreamAbortRef.current = null;
+      compareStreamAbortsRef.current.delete(streamAbortCtrl);
+      if (runEpochRef.current === entryEpoch) {
+        const refreshed = await fetchProductSession(sid).catch(() => null);
+        if (runEpochRef.current === entryEpoch && refreshed && !deletedSessionIdsRef.current.has(sid)) {
+          setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sid ? refreshed : s))));
+        }
+        if (runEpochRef.current === entryEpoch && compareStreamAbortsRef.current.size === 0) {
+          updateActiveCompareRun((prev) => (prev && prev.sessionId === sid ? null : prev));
+        }
       }
-      const refreshed = await fetchProductSession(sid).catch(() => null);
-      if (refreshed && !deletedSessionIdsRef.current.has(sid)) {
-        setSessions((prev) => sortSessionsList(prev.map((s) => (s.sessionId === sid ? refreshed : s))));
-      }
-      setActiveCompareRun((prev) => (prev && prev.sessionId === sid ? null : prev));
     }
     return true;
   }, [
@@ -483,6 +526,7 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     startingRunRef,
     streamingRunRef,
     strengthProfile,
+    updateActiveCompareRun,
   ]);
 
   const abortCompareTarget = useCallback(async (runId: string) => {
@@ -490,14 +534,14 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     if (!cleanId) return;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
     await abortActiveProductRun(base, connectionMode, cleanId);
-    setActiveCompareRun((prev) =>
+    updateActiveCompareRun((prev) =>
       updateTarget(prev, cleanId, (t) =>
         t.status === 'streaming'
           ? { ...t, status: 'aborted', errorMessage: 'Run aborted by user.', durationMs: Date.now() - t.startedAtMs }
           : t,
       ),
     );
-  }, [connectionMode]);
+  }, [connectionMode, updateActiveCompareRun]);
 
   const abortCompareGroup = useCallback(async (compareGroupId?: string) => {
     const targetGroupId = (compareGroupId || activeCompareRunRef.current?.compareGroupId || '').trim();
@@ -505,7 +549,9 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
       const url = resolveHubApiUrl(`/v1/runs/compare/${encodeURIComponent(targetGroupId)}/abort`);
       await fetchProductJson(url, { method: 'POST' }, 5_000).catch(() => {});
     }
-    compareStreamAbortRef.current?.abort();
+    for (const ctrl of compareStreamAbortsRef.current) {
+      ctrl.abort();
+    }
   }, []);
 
   const retryCompareTarget = useCallback(async (params: RetryCompareTargetParams): Promise<boolean> => {
@@ -526,5 +572,6 @@ export function useCompareRunActions(deps: CompareRunActionsDeps) {
     abortCompareTarget,
     abortCompareGroup,
     retryCompareTarget,
+    resetCompareRun,
   };
 }

@@ -68,6 +68,7 @@ export function captureGatewayScopeGuard(
 export interface GatewaySwitchResetDeps {
   runEpochRef: MutableRefObject<number>;
   runAbortRef: MutableRefObject<AbortController | null>;
+  resetCompareRun?: () => void;
   manualAbortedRef: MutableRefObject<boolean>;
   setLastRunAborted: Dispatch<SetStateAction<boolean>>;
   streamingRunRef: MutableRefObject<ActiveStreamingRun | null>;
@@ -152,6 +153,7 @@ export function resetStateForGatewaySwitch(
   deps.selectSessionAbortRef.current = null;
   deps.runAbortRef.current?.abort();
   deps.runAbortRef.current = null;
+  deps.resetCompareRun?.();
 
   deps.manualAbortedRef.current = false;
   deps.setLastRunAborted(false);
