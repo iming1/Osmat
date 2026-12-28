@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复部分网关快照（`partial` / `pending`）误用全局游标污染遗漏活跃会话 `bindingCursor` 的问题：`retainMissingSessions` 显式返回 `retainedSessionKeys` 并经 `applyRetainedSnapshot` 透传至 `stabilizeSessions` / `reconcileSessionSnapshot`，对遗漏在线会话保留原 `bindingCursor` 与并发 SSE 更新，确保中间游标的延迟 SSE/历史完成事件正常结算，同时保持实测会话游标围栏与 `unavailable` 真实离线转换不变。
+
 - 合并两套插件设置方案，保留单一宿主注册表。凭据不回填，留空不覆盖，显式清除单独传递；测试在删除临时目录前关闭网关数据存储。迁移冒烟显式安装停用的本地测试插件，区分未安装与已停用。
 
 - Magpie 未安装时不再从环境预填上游地址；隐藏、停用或切换插件时退出过期的遥测页，输入法组字期间保留弹层。
