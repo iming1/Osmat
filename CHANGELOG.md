@@ -9,6 +9,7 @@
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
+- 加固 `scripts/smoke-plugin-migration.mjs` 在 Linux CI 下的 Headless Chrome 启动参数（补齐 `--password-store=basic`、`--disable-crash-reporter` 与 CI 默认 45 秒 DevTools 超时，保留调用方覆盖项），并更新 `AGENTS.md` 的 `verify-node` 本地复现文档以包含 `npm run smoke:plugin-migration`。
 
 - Windows CI 的 8 组服务端测试改为最多两个并发进程，降低临时工作树和桌面运行时同时启动时的资源压力。保留全部用例和原 15 秒单测超时。
 

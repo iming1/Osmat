@@ -160,7 +160,10 @@ class CdpClient {
 }
 
 export async function launchChromeCdp(browserBin, profileDir, options = {}) {
-  const { devToolsTimeoutMs = 15_000, wsHandshakeTimeoutMs = 15_000 } = options;
+  const {
+    devToolsTimeoutMs = process.env.CI ? 45_000 : 15_000,
+    wsHandshakeTimeoutMs = 15_000,
+  } = options;
   const chromeArgs = [
     '--headless=new',
     '--disable-gpu',
@@ -171,7 +174,7 @@ export async function launchChromeCdp(browserBin, profileDir, options = {}) {
     '--disable-sync',
     '--mute-audio',
     ...(process.platform === 'linux' && Boolean(process.env.CI)
-      ? ['--no-sandbox', '--disable-dev-shm-usage']
+      ? ['--no-sandbox', '--disable-dev-shm-usage', '--password-store=basic', '--disable-crash-reporter']
       : []),
     `--user-data-dir=${profileDir}`,
     '--remote-debugging-port=0',
