@@ -1,9 +1,12 @@
 package dev.tanner.osmat
 
 import com.sun.net.httpserver.HttpServer
+import dev.tanner.osmat.keepalive.LoopbackControlServer
 import dev.tanner.osmat.keepalive.OnDeviceAgentHelpers
 import dev.tanner.osmat.magpie.MagpieCloudGatewayClient
 import dev.tanner.osmat.magpie.MagpieErrorRedactionSupport
+import dev.tanner.osmat.magpie.MagpieFanoutCoordinator
+import dev.tanner.osmat.magpie.MagpieModelProbeSupport
 import dev.tanner.osmat.privilege.EmbeddedPosixShell
 import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.coroutines.runBlocking
@@ -21,8 +24,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
@@ -538,5 +543,226 @@ class MagpieRedactionAndFanoutTest {
             serverExec.shutdownNow()
             wsDir.deleteRecursively()
         }
+    }
+
+    private fun postLoopbackJson(port: Int, path: String, bodyJson: String): Pair<Int, String> {
+        val conn = (URI("http://127.0.0.1:$port$path").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5_000
+            readTimeout = 10_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            outputStream.use { it.write(bodyJson.toByteArray(StandardCharsets.UTF_8)) }
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            code to stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun awaitTimedWaiting(thread: Thread) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (thread.state != Thread.State.TIMED_WAITING && thread.isAlive && System.nanoTime() < deadline) {
+            Thread.sleep(5L)
+        }
+    }
+
+    @Test
+    fun `disabled probe rejects empty baseUrl with 403 and zero upstream calls while allowing explicit draft baseUrl`() {
+        val upstreamHits = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            server.createContext("/") { ex ->
+                upstreamHits.incrementAndGet()
+                val body = when (ex.requestURI.path) {
+                    "/api/hello" -> """{"service":"magpie","version":"1.0"}"""
+                    "/v1/models" -> """{"data":[{"id":"gpt-5"}]}"""
+                    else -> """{"ok":true}"""
+                }.toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            server.start()
+
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey())
+            val savedUrl = "http://127.0.0.1:${server.address.port}"
+            store.saveMagpiePluginConfig(
+                enabled = false,
+                reusePrimaryEndpoint = false,
+                baseUrl = savedUrl,
+                apiKey = "mp-disabled-stored-secret",
+            )
+            LoopbackControlServer(requestedPort = 0, configStore = store).use { loopback ->
+                val port = loopback.start()
+                val (emptyCode, emptyBody) = postLoopbackJson(port, "/v1/plugins/magpie/probe", "{}")
+                assertEquals(403, emptyCode)
+                assertTrue(emptyBody.contains("MAGPIE_PLUGIN_DISABLED"))
+                assertEquals(0, upstreamHits.get())
+
+                val (blankCode, blankBody) = postLoopbackJson(port, "/v1/plugins/magpie/probe", """{"baseUrl":"   "}""")
+                assertEquals(403, blankCode)
+                assertTrue(blankBody.contains("MAGPIE_PLUGIN_DISABLED"))
+                assertEquals(0, upstreamHits.get())
+
+                val (draftCode, draftBody) = postLoopbackJson(port, "/v1/plugins/magpie/probe", """{"baseUrl":"$savedUrl"}""")
+                assertEquals(200, draftCode)
+                assertTrue(draftBody.contains("\"ok\":true"))
+                assertTrue(upstreamHits.get() > 0)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `resolveProbeConnection clears cfClientId and cfClientSecret on explicit empty cfClientId`() {
+        val eff = MagpieCloudGatewayClient.ResolvedConnection(
+            baseUrl = "https://gw.example.com",
+            apiKey = "mp-saved-key",
+            cfClientId = "cf-saved-id",
+            cfClientSecret = "cf-saved-secret",
+            pinnedAccount = "acc-1",
+        )
+        val emptyId = MagpieModelProbeSupport.resolveProbeConnection(eff, baseUrlOverride = "https://gw.example.com/v1", cfClientIdOverride = "")
+        assertEquals("", emptyId.cfClientId)
+        assertEquals("", emptyId.cfClientSecret)
+        assertEquals("mp-saved-key", emptyId.apiKey)
+
+        val blankId = MagpieModelProbeSupport.resolveProbeConnection(eff, baseUrlOverride = "https://gw.example.com", cfClientIdOverride = "   ", cfClientSecretOverride = "cf-new-secret")
+        assertEquals("", blankId.cfClientId)
+        assertEquals("", blankId.cfClientSecret)
+
+        val emptySec = MagpieModelProbeSupport.resolveProbeConnection(eff, baseUrlOverride = "https://gw.example.com", cfClientSecretOverride = "  ")
+        assertEquals("cf-saved-id", emptySec.cfClientId)
+        assertEquals("", emptySec.cfClientSecret)
+
+        val maskedSec = MagpieModelProbeSupport.resolveProbeConnection(eff, baseUrlOverride = "https://gw.example.com", cfClientSecretOverride = "••••••••")
+        assertEquals("cf-saved-id", maskedSec.cfClientId)
+        assertEquals("cf-saved-secret", maskedSec.cfClientSecret)
+
+        val clearFlag = MagpieModelProbeSupport.resolveProbeConnection(eff, baseUrlOverride = "https://gw.example.com", cfClientIdOverride = "cf-ignored", cfClientSecretOverride = "cf-sec-ignored", clearCfSecret = true)
+        assertEquals("", clearFlag.cfClientId)
+        assertEquals("", clearFlag.cfClientSecret)
+    }
+
+    @Test
+    fun `forceRefresh hands off fresh snapshot to coalesced waiters while cancelling superseded owner`() {
+        val firstArrived = CountDownLatch(1)
+        val blockFirst = CountDownLatch(1)
+        val helloCalls = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val serverExec = Executors.newFixedThreadPool(32)
+        val ownerExec = Executors.newSingleThreadExecutor()
+        try {
+            server.executor = serverExec
+            server.createContext("/") { ex ->
+                val body = when {
+                    ex.requestURI.path != "/api/hello" -> """{"ok":true}"""
+                    helloCalls.incrementAndGet() == 1 -> {
+                        firstArrived.countDown()
+                        blockFirst.await(5, TimeUnit.SECONDS)
+                        """{"service":"magpie","version":"stale-v1"}"""
+                    }
+                    else -> """{"service":"magpie","version":"fresh-v2"}"""
+                }.toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            server.start()
+
+            val (_, client) = configuredClient(server.address.port)
+            val ownerFuture = ownerExec.submit<MagpieCloudGatewayClient.GatewayCallResult> { client.dashboard("24h", forceRefresh = false) }
+            assertTrue(firstArrived.await(3, TimeUnit.SECONDS))
+
+            val waiterResRef = AtomicReference<MagpieCloudGatewayClient.GatewayCallResult>()
+            val waiterThread = Thread { waiterResRef.set(client.dashboard("24h", forceRefresh = false)) }.apply { start() }
+            awaitTimedWaiting(waiterThread)
+
+            assertTrue(client.dashboard("24h", forceRefresh = true).ok)
+            waiterThread.join(3_000L)
+            val waiterRes = waiterResRef.get()
+            assertNotNull(waiterRes)
+            assertTrue("Coalesced waiter should receive fresh forceRefresh snapshot", waiterRes.ok)
+            val waiterObj = json.parseToJsonElement(waiterRes.bodyJson).jsonObject
+            assertEquals("fresh-v2", waiterObj["hello"]?.jsonObject?.get("version")?.jsonPrimitive?.content)
+            assertEquals(0, waiterObj["degradedEndpoints"]!!.jsonArray.size)
+
+            val ownerRes = ownerFuture.get(2, TimeUnit.SECONDS)
+            assertTrue(json.parseToJsonElement(ownerRes.bodyJson).jsonObject["degradedEndpoints"]!!.jsonArray.isNotEmpty())
+        } finally {
+            blockFirst.countDown()
+            ownerExec.shutdownNow()
+            server.stop(0)
+            serverExec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `DashboardCache cancels coalesced waiters on clear and avoids untracked fallback handles on failure`() {
+        val okPair = MagpieCloudGatewayClient.GatewayCallResult(true, 200, """{"ok":true}""") to true
+        val clearCache = MagpieFanoutCoordinator.DashboardCache(8_000L, 4, 5_000L)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val clearFetches = AtomicInteger(0)
+        val handleRef = AtomicReference<MagpieFanoutCoordinator.FanoutHandle?>()
+        val owner1 = Thread {
+            clearCache.getOrFetch("24h", forceRefresh = false) { handle ->
+                clearFetches.incrementAndGet()
+                handleRef.set(handle)
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                MagpieCloudGatewayClient.GatewayCallResult(false, 499, """{"ok":false}""", errorCode = "MAGPIE_REQUEST_ABORTED") to false
+            }
+        }.apply { start() }
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+        val waiter1Ref = AtomicReference<MagpieCloudGatewayClient.GatewayCallResult>()
+        val waiter1 = Thread { waiter1Ref.set(clearCache.getOrFetch("24h", forceRefresh = false) { clearFetches.incrementAndGet(); okPair }) }.apply { start() }
+        awaitTimedWaiting(waiter1)
+
+        clearCache.clear()
+        waiter1.join(2_000L)
+        val waiter1Res = waiter1Ref.get()
+        assertNotNull(waiter1Res)
+        assertFalse(waiter1Res.ok)
+        assertEquals(499, waiter1Res.status)
+        assertEquals("MAGPIE_REQUEST_ABORTED", waiter1Res.errorCode)
+        assertTrue(handleRef.get()!!.isCancelled())
+        assertEquals(1, clearFetches.get())
+        release.countDown()
+        owner1.join(2_000L)
+
+        val failCache = MagpieFanoutCoordinator.DashboardCache(8_000L, 4, 5_000L)
+        val failEntered = CountDownLatch(1)
+        val failRelease = CountDownLatch(1)
+        val failFetches = AtomicInteger(0)
+        val owner2 = Thread {
+            runCatching {
+                failCache.getOrFetch("24h", forceRefresh = false) {
+                    failFetches.incrementAndGet()
+                    failEntered.countDown()
+                    failRelease.await(5, TimeUnit.SECONDS)
+                    throw IllegalStateException("upstream boom")
+                }
+            }
+        }.apply { start() }
+        assertTrue(failEntered.await(2, TimeUnit.SECONDS))
+        val waiter2Ref = AtomicReference<MagpieCloudGatewayClient.GatewayCallResult>()
+        val waiter2 = Thread { waiter2Ref.set(failCache.getOrFetch("24h", forceRefresh = false) { failFetches.incrementAndGet(); okPair }) }.apply { start() }
+        awaitTimedWaiting(waiter2)
+        failRelease.countDown()
+
+        waiter2.join(2_000L)
+        val waiter2Res = waiter2Ref.get()
+        assertNotNull(waiter2Res)
+        assertFalse(waiter2Res.ok)
+        assertEquals(502, waiter2Res.status)
+        assertEquals("MAGPIE_DASHBOARD_FAILED", waiter2Res.errorCode)
+        assertEquals(1, failFetches.get())
+        owner2.join(2_000L)
     }
 }

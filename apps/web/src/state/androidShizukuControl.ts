@@ -3,7 +3,7 @@
  * Author: Tanner
  */
 import type { NativeShizukuLiveStatus } from '@osmat/protocol';
-import { resolveAndroidNativeUrl, resolveHubApiUrl, withAndroidLoopbackAuth } from './productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveAndroidNativeUrl, resolveHubApiUrl } from './productApiClient';
 
 export const DEFAULT_SHIZUKU_APPROVAL_TIMEOUT_MS = 60_000;
 
@@ -201,14 +201,11 @@ export function subscribeShizukuApprovalEvents(params: SubscribeShizukuApprovalP
 
   void (async () => {
     try {
-      const res = await fetch(
-        url,
-        withAndroidLoopbackAuth(url, {
-          method: 'GET',
-          headers: { Accept: 'text/event-stream' },
-          signal: controller.signal,
-        }),
-      );
+      const res = await fetchWithAndroidLoopbackAuth(url, {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
       if (!res.ok || !res.body) {
         if (!settled && !disposed) onTimeoutOrEnded?.();
         return;

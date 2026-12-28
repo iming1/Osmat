@@ -354,6 +354,28 @@ async function reconcilePendingPushRotationFromServiceWorker(
   }
 }
 
+export function formatPlatformWebPushToast(
+  result: PlatformWebPushStatus,
+  next: boolean,
+  isEn: boolean,
+): string {
+  if (result === 'subscribed') {
+    return isEn ? 'Browser push notifications enabled' : '已开启浏览器后台推送';
+  }
+  if (result === 'denied') {
+    return isEn
+      ? 'Notification permission denied in browser settings'
+      : '浏览器通知权限被拒绝，请在站点设置中允许';
+  }
+  if (result === 'disabled') {
+    return isEn ? 'Server Web Push is not configured' : '服务器未启用 Web Push 推送';
+  }
+  if (next && result === 'unsubscribed') {
+    return isEn ? 'Notification permission was not granted' : '未授予浏览器通知权限';
+  }
+  return isEn ? 'Browser push notifications disabled' : '已关闭浏览器后台推送';
+}
+
 export function attachPlatformWebPushSubscriptionSync(
   currentUserId: string | null | undefined,
   nav: Partial<Pick<Navigator, 'serviceWorker'>> | undefined = typeof navigator !== 'undefined' ? navigator : undefined,

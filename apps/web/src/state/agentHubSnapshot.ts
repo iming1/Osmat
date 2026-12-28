@@ -48,6 +48,7 @@ function applyRetainedSnapshot(
     runners: retained.runners,
     sessions: retained.sessions,
     cursor: retained.snapshotCursor,
+    ...(retained.retainedSessionKeys.size > 0 ? { retainedSessionKeys: retained.retainedSessionKeys } : {}),
     ...(gateway ? { gateway } : {}),
   };
 }

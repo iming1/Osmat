@@ -29,6 +29,8 @@ internal object DovetGuards {
     private val DRIVE_SEGMENT_RE = Regex("^[A-Za-z]:$")
     private val SHORT_83_SEGMENT_RE = Regex("~\\d+(?:\\.|$)")
     private val WIN_RESERVED_DEVICE_RE = Regex("^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..+)?$", RegexOption.IGNORE_CASE)
+    private val IPV4_RE = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val HEX_WORD_RE = Regex("^[0-9a-f]{1,4}$", RegexOption.IGNORE_CASE)
 
     val SAFE_INLINE_EXTS = setOf(
         "png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "ico",
@@ -65,15 +67,83 @@ internal object DovetGuards {
         Regex("^(?:desktop\\.ini|thumbs\\.db|\\.ds_store)$", RegexOption.IGNORE_CASE),
     )
 
+    internal fun canonicalizeHost(rawHost: String): String =
+        rawHost.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.US)
+
+    internal fun parseIpv4Octets(host: String): IntArray? {
+        val m = IPV4_RE.matchEntire(host) ?: return null
+        val octets = IntArray(4) { idx -> m.groupValues[idx + 1].toIntOrNull() ?: return null }
+        return if (octets.any { it !in 0..255 }) null else octets
+    }
+
+    private fun parseIpv6Half(side: String, allowIpv4Tail: Boolean): List<Int>? {
+        if (side.isEmpty()) return emptyList()
+        val parts = side.split(':')
+        val words = ArrayList<Int>(parts.size + 1)
+        for (i in parts.indices) {
+            val part = parts[i]
+            if (allowIpv4Tail && i == parts.lastIndex && '.' in part) {
+                val octets = parseIpv4Octets(part) ?: return null
+                words.add((octets[0] shl 8) or octets[1])
+                words.add((octets[2] shl 8) or octets[3])
+                continue
+            }
+            if (!HEX_WORD_RE.matches(part)) return null
+            words.add(part.toInt(16))
+        }
+        return words
+    }
+
+    internal fun parseIpv6Words(rawHost: String): IntArray? {
+        val host = rawHost.substringBefore('%')
+        if (':' !in host) return null
+        val halves = host.split("::")
+        if (halves.size > 2) return null
+        if (halves.size == 1) {
+            val words = parseIpv6Half(halves[0], allowIpv4Tail = true) ?: return null
+            return if (words.size == 8) words.toIntArray() else null
+        }
+        val left = parseIpv6Half(halves[0], allowIpv4Tail = false) ?: return null
+        val right = parseIpv6Half(halves[1], allowIpv4Tail = true) ?: return null
+        val missing = 8 - (left.size + right.size)
+        if (missing < 1) return null
+        return IntArray(8) { idx ->
+            when {
+                idx < left.size -> left[idx]
+                idx < left.size + missing -> 0
+                else -> right[idx - left.size - missing]
+            }
+        }
+    }
+
+    internal fun isCloudMetadataHost(hostLower: String): Boolean {
+        if (hostLower == "metadata.google.internal" || hostLower == "metadata.goog") return true
+        val v4 = parseIpv4Octets(hostLower)
+        if (v4 != null) return v4[0] == 169 && v4[1] == 254
+        val w = parseIpv6Words(hostLower) ?: return false
+        val isLinkLocalV4Tail = w[6] == 0xa9fe
+        // IPv6-mapped IPv4 (::ffff:169.254.0.0/112) & IPv4-compatible (::169.254.0.0/112)
+        if (isLinkLocalV4Tail && w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0 && w[4] == 0 && (w[5] == 0xffff || w[5] == 0)) {
+            return true
+        }
+        // SIIT (::ffff:0:169.254.0.0/112)
+        if (isLinkLocalV4Tail && w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0 && w[4] == 0xffff && w[5] == 0) {
+            return true
+        }
+        // NAT64 well-known prefix (64:ff9b::169.254.0.0/112)
+        if (isLinkLocalV4Tail && w[0] == 0x0064 && w[1] == 0xff9b && w[2] == 0 && w[3] == 0 && w[4] == 0 && w[5] == 0) {
+            return true
+        }
+        // AWS IPv6 IMDS (fd00:ec2::254)
+        return w[0] == 0xfd00 && w[1] == 0x0ec2 && w[2] == 0 && w[3] == 0 && w[4] == 0 && w[5] == 0 && w[6] == 0 && w[7] == 0x0254
+    }
+
     internal fun isAllowedPlaintextHost(rawHost: String): Boolean {
-        val host = rawHost.trim().trim('[', ']').lowercase(Locale.US)
+        val host = canonicalizeHost(rawHost)
         if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".ts.net") || host.endsWith(".local")) {
             return true
         }
-        val parts = host.split('.')
-        if (parts.size != 4) return false
-        val octets = parts.map { it.toIntOrNull() ?: return false }
-        if (octets.any { it !in 0..255 }) return false
+        val octets = parseIpv4Octets(host) ?: return false
         val a = octets[0]
         val b = octets[1]
         return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
@@ -103,10 +173,20 @@ internal object DovetGuards {
         if (!uri.userInfo.isNullOrEmpty() || !uri.rawUserInfo.isNullOrEmpty()) {
             throw DovetUrlException("DOVET_CREDENTIALS_IN_URL", "禁止在 Dovet URL 中内嵌账号密码。")
         }
-        val rawHost = uri.host?.takeIf { it.isNotBlank() }
-            ?: throw DovetUrlException("DOVET_INVALID_URL", "Dovet 服务地址缺少主机名。")
-        val hostLower = rawHost.trim('[', ']').lowercase(Locale.US)
-        if (hostLower.startsWith("169.254.") || hostLower == "metadata.google.internal") {
+        val rawHost = uri.host?.takeIf { it.isNotBlank() } ?: run {
+            val rawAuth = uri.rawAuthority?.trim().orEmpty()
+            val fallbackHost = if (rawAuth.startsWith("[") && ']' in rawAuth) {
+                rawAuth.substring(0, rawAuth.indexOf(']') + 1)
+            } else {
+                rawAuth.substringBefore(':')
+            }
+            if (fallbackHost.isNotEmpty() && isCloudMetadataHost(canonicalizeHost(fallbackHost))) {
+                throw DovetUrlException("DOVET_METADATA_BLOCKED", "禁止将 Dovet 地址指向云实例元数据网段。")
+            }
+            throw DovetUrlException("DOVET_INVALID_URL", "Dovet 服务地址缺少主机名。")
+        }
+        val hostLower = canonicalizeHost(rawHost)
+        if (isCloudMetadataHost(hostLower)) {
             throw DovetUrlException("DOVET_METADATA_BLOCKED", "禁止将 Dovet 地址指向云实例元数据网段。")
         }
         if (scheme == "http" && !isAllowedPlaintextHost(hostLower)) {

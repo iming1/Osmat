@@ -21,6 +21,7 @@ import {
   discardGatewayBootPreload,
   getGatewaySessionsPreloadRateLimit,
   hasGatewayAuthHint,
+  hasMatchingGatewaySessionsPreload,
   isGatewayAuthTokenRoute,
   markGatewayAuthHint,
   maybeStartGatewayBootPreload,
@@ -399,23 +400,91 @@ describe('gateway cold-start preload and eager leak elimination', () => {
     }
   });
 
-  it('does not bind shared single-flight preload fetch to a single consumer AbortSignal', async () => {
+  it('does not bind shared single-flight preload fetch to a single consumer AbortSignal and keeps preload intact for the next live caller', async () => {
     let capturedSignal: AbortSignal | undefined;
     let resolveFetch!: (res: Response) => void;
-    vi.stubGlobal('fetch', vi.fn((_url: string | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn((_url: string | URL, init?: RequestInit) => {
       capturedSignal = init?.signal ?? undefined;
       return new Promise<Response>((resolve) => { resolveFetch = resolve; });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const scope = 'user-a:ws-a';
+    void startGatewaySessionsPreload(scope);
+
+    // 1. Aborting the first caller must neither abort the shared fetch nor discard the pending preload.
+    const abortedCtrl = new AbortController();
+    const pendingAborted = consumeGatewaySessionsPreload(scope, abortedCtrl.signal);
+    abortedCtrl.abort();
+    expect(await pendingAborted).toBeNull();
+    expect(capturedSignal?.aborted).not.toBe(true);
+    expect(hasMatchingGatewaySessionsPreload(scope)).toBe(true);
+
+    // 2. A second live caller adopts the same in-flight preload with only 1 GET /v3/remote/sessions call.
+    const applied: Array<{ cursor: number; titles: string[] }> = [];
+    const liveCtrl = new AbortController();
+    const liveRead = readSessionSnapshots(
+      liveCtrl.signal,
+      false,
+      () => ({ cursor: 0, runners: [], sessions: [] }),
+      (snap) => { applied.push({ cursor: snap.cursor, titles: snap.sessions.map((s) => s.title) }); },
+      scope,
+    );
+
+    resolveFetch(makeJsonResponse({
+      cursor: 12,
+      runners: [{ runner_id: 'r-1', online: true, device_name: 'Studio PC' }],
+      sessions: [{ runner_id: 'r-1', hub_session_id: 's-1', title: 'Recovered Preload', provider: 'codex' }],
+    }));
+    await liveRead;
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(applied).toEqual([{ cursor: 12, titles: ['Recovered Preload'] }]);
+
+    // 3. After live consumption, a subsequent consume returns null.
+    expect(hasMatchingGatewaySessionsPreload(scope)).toBe(false);
+    expect(await consumeGatewaySessionsPreload(scope)).toBeNull();
+  });
+
+  it('allows at most one concurrent live caller to adopt a pending preload and invalidates on discard or non-429 failure', async () => {
+    let resolveFirst!: (res: Response) => void;
+    let resolveDiscarded!: (res: Response) => void;
+    let resolveError!: (res: Response) => void;
+    let reqIdx = 0;
+    vi.stubGlobal('fetch', vi.fn(() => {
+      reqIdx += 1;
+      if (reqIdx === 1) return new Promise<Response>((resolve) => { resolveFirst = resolve; });
+      if (reqIdx === 2) return new Promise<Response>((resolve) => { resolveDiscarded = resolve; });
+      return new Promise<Response>((resolve) => { resolveError = resolve; });
     }));
 
-    void startGatewaySessionsPreload('user-a:ws-a');
+    const scope = 'user-a:ws-a';
 
-    const consumerCtrl = new AbortController();
-    const pendingConsume = consumeGatewaySessionsPreload('user-a:ws-a', consumerCtrl.signal);
-    consumerCtrl.abort();
-    expect(await pendingConsume).toBeNull();
-    expect(capturedSignal?.aborted).not.toBe(true);
+    // 1. Two concurrent live callers racing on the same entry: exactly one adopts it, the other gets null.
+    void startGatewaySessionsPreload(scope);
+    const caller1 = consumeGatewaySessionsPreload(scope);
+    const caller2 = consumeGatewaySessionsPreload(scope);
+    resolveFirst(makeJsonResponse({ cursor: 5, runners: [], sessions: [] }));
+    const [res1, res2] = await Promise.all([caller1, caller2]);
+    expect([res1, res2].filter((r) => r?.ok === true)).toHaveLength(1);
+    expect([res1, res2].filter((r) => r === null)).toHaveLength(1);
+    expect(hasMatchingGatewaySessionsPreload(scope)).toBe(false);
 
-    resolveFetch(makeJsonResponse({ cursor: 1, runners: [], sessions: [] }));
+    // 2. discardGatewayBootPreload() (generation bump) invalidates an awaited pending entry.
+    void startGatewaySessionsPreload(scope);
+    const awaitedBeforeDiscard = consumeGatewaySessionsPreload(scope);
+    discardGatewayBootPreload();
+    expect(hasMatchingGatewaySessionsPreload(scope)).toBe(false);
+    resolveDiscarded(makeJsonResponse({ cursor: 6, runners: [], sessions: [] }));
+    expect(await awaitedBeforeDiscard).toBeNull();
+
+    // 3. A non-429 error response still marks the entry consumed so later readers do not re-await it.
+    void startGatewaySessionsPreload(scope);
+    const errorConsumer = consumeGatewaySessionsPreload(scope);
+    resolveError(new Response('Internal Error', { status: 500, headers: { 'content-type': 'text/plain' } }));
+    expect(await errorConsumer).toBeNull();
+    expect(hasMatchingGatewaySessionsPreload(scope)).toBe(false);
+    expect(await consumeGatewaySessionsPreload(scope)).toBeNull();
   });
 
   it('wires memoized preloadGatewayApp into PlatformGatewayShell via AppEntryGateway', () => {

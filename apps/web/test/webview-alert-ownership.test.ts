@@ -78,6 +78,35 @@ describe('resolveWebViewAlertOwnership', () => {
       }),
     ).toEqual({ localAlreadyHandled: false, agentHubRemoteAlreadyHandled: false });
   });
+
+  it('gates hasSyncRemoteWork suppression on per-session native coverage when agentHubFcmEnabled is false', () => {
+    expect(
+      resolveWebViewAlertOwnership({
+        connectionMode: 'android-standalone',
+        notifications: { fcmEnabled: false, agentHubFcmEnabled: false },
+        hasAndroidBridge: true,
+        hasSyncRemoteWork: true,
+      }).agentHubRemoteAlreadyHandled,
+    ).toBe(false);
+    expect(
+      resolveWebViewAlertOwnership({
+        connectionMode: 'android-standalone',
+        notifications: { fcmEnabled: false, agentHubFcmEnabled: false },
+        hasAndroidBridge: true,
+        hasSyncRemoteWork: true,
+        nativeRemoteSessionCovered: true,
+      }).agentHubRemoteAlreadyHandled,
+    ).toBe(true);
+    expect(
+      resolveWebViewAlertOwnership({
+        connectionMode: 'android-standalone',
+        notifications: { fcmEnabled: false, agentHubFcmEnabled: true },
+        hasAndroidBridge: true,
+        hasSyncRemoteWork: true,
+        nativeRemoteSessionCovered: false,
+      }).agentHubRemoteAlreadyHandled,
+    ).toBe(true);
+  });
 });
 
 describe('useAppNotifications WebView alert gating', () => {
@@ -648,6 +677,94 @@ describe('useAppNotifications WebView alert gating', () => {
       }),
     );
 
+    expect(postAlertNotification).not.toHaveBeenCalled();
+  });
+
+  it('delivers unselected remote failure/completion alerts when syncRemoteWork exists and agentHubFcmEnabled=false, while suppressing selected and FCM-enabled sessions', () => {
+    const syncPayloads: Array<Record<string, unknown>> = [];
+    const postAlertNotification = vi.fn(() => true);
+    let overlayEnabled = false;
+    vi.stubGlobal('window', {
+      OsmatAndroidBridge: {
+        isAppInForeground: () => false,
+        postAlertNotification,
+        playAlertSound: vi.fn(() => true),
+        setTaskAlerts: vi.fn(),
+        syncRemoteWork: (payload: string) => syncPayloads.push(JSON.parse(payload)),
+        isWorkOverlayEnabled: () => overlayEnabled,
+      },
+    });
+    const makeRemote = (hubSessionId: string, title: string, executionState: string) => ({
+      runnerId: 'pc-1', hubSessionId, title, agent: 'codex', workspacePath: '.',
+      online: true, controlConnected: true, executionState, currentTurnId: `turn-${hubSessionId}`, hostGeneration: 'gen-1',
+    });
+    const runners = [{ id: 'pc-1', deviceName: 'Workstation', online: true }];
+
+    // 1) workOverlayEnabled=false, agentHubFcmEnabled=false: selected fails (suppressed), unselected fails & completes (delivered)
+    const sel1 = makeRemote('hub-sel', 'Selected Task', 'running');
+    const unselFail = makeRemote('hub-unsel-fail', 'Unselected Fail', 'running');
+    const unselDone = makeRemote('hub-unsel-done', 'Unselected Done', 'running');
+    renderNotificationsHook(makeBaseParams({
+      connectionMode: 'android-standalone',
+      notifications: { fcmEnabled: false, agentHubFcmEnabled: false, notifyReplies: true, notifyErrors: true },
+      agentHubSessions: [sel1, unselFail, unselDone],
+      agentHubActiveSession: sel1,
+      agentHubRunners: runners,
+    }));
+    renderNotificationsHook(makeBaseParams({
+      connectionMode: 'android-standalone',
+      notifications: { fcmEnabled: false, agentHubFcmEnabled: false, notifyReplies: true, notifyErrors: true },
+      agentHubSessions: [
+        { ...sel1, executionState: 'failed' },
+        { ...unselFail, executionState: 'failed' },
+        { ...unselDone, executionState: 'completed' },
+      ],
+      agentHubActiveSession: { ...sel1, executionState: 'failed' },
+      agentHubRunners: runners,
+    }));
+    expect(postAlertNotification).toHaveBeenCalledTimes(2);
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('Unselected Fail'), expect.any(String), 'ah:pc-1::hub-unsel-fail');
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('Unselected Done'), expect.any(String), 'ah:pc-1::hub-unsel-done');
+    expect(syncPayloads.some((p) => p.hubSessionId === 'hub-sel' && p.notifyOnFinish === true)).toBe(true);
+
+    // 2) workOverlayEnabled=true (notifyOnFinish=false for unselected) still delivers unselected failure
+    postAlertNotification.mockClear();
+    overlayEnabled = true;
+    const unselOverlay = makeRemote('hub-unsel-ov', 'Overlay Unselected', 'running');
+    renderNotificationsHook(makeBaseParams({
+      connectionMode: 'android-standalone',
+      notifications: { fcmEnabled: false, agentHubFcmEnabled: false, notifyErrors: true },
+      agentHubSessions: [sel1, unselOverlay],
+      agentHubActiveSession: sel1,
+      agentHubRunners: runners,
+    }));
+    renderNotificationsHook(makeBaseParams({
+      connectionMode: 'android-standalone',
+      notifications: { fcmEnabled: false, agentHubFcmEnabled: false, notifyErrors: true },
+      agentHubSessions: [sel1, { ...unselOverlay, executionState: 'failed' }],
+      agentHubActiveSession: sel1,
+      agentHubRunners: runners,
+    }));
+    expect(postAlertNotification).toHaveBeenCalledTimes(1);
+    expect(postAlertNotification).toHaveBeenCalledWith(expect.stringContaining('Overlay Unselected'), expect.any(String), 'ah:pc-1::hub-unsel-ov');
+
+    // 3) agentHubFcmEnabled=true suppresses unselected remote alerts (0 duplicates)
+    postAlertNotification.mockClear();
+    const unselFcm = makeRemote('hub-unsel-fcm', 'FCM Unselected', 'running');
+    renderNotificationsHook(makeBaseParams({
+      connectionMode: 'android-standalone',
+      notifications: { fcmEnabled: false, agentHubFcmEnabled: true, notifyErrors: true },
+      agentHubSessions: [sel1, unselFcm],
+      agentHubActiveSession: sel1,
+      agentHubRunners: runners,
+    }));
+    renderNotificationsHook(makeBaseParams({
+      connectionMode: 'android-standalone',
+      notifications: { fcmEnabled: false, agentHubFcmEnabled: true, notifyErrors: true },
+      agentHubSessions: [sel1, { ...unselFcm, executionState: 'failed' }],
+      agentHubActiveSession: sel1,
+      agentHubRunners: runners,
+    }));
     expect(postAlertNotification).not.toHaveBeenCalled();
   });
 });
