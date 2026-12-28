@@ -22,6 +22,7 @@ export interface MagpieEffectiveConnection {
   cfClientId: string;
   cfClientSecret: string;
   pinnedAccount: string;
+  originBound: boolean;
 }
 
 export interface MagpiePluginRouteOptions {

@@ -40,6 +40,7 @@ export function magpieToolSchema(allowedServers: string[]): WireToolSchema {
 
 type StoredMagpiePluginConfig = MagpiePluginConfig & {
   credentialOrigin: string;
+  boundOrigin: string;
 };
 
 const DEFAULT_MAGPIE_PLUGIN_CONFIG: StoredMagpiePluginConfig = {
@@ -52,6 +53,7 @@ const DEFAULT_MAGPIE_PLUGIN_CONFIG: StoredMagpiePluginConfig = {
   pinnedAccount: '',
   enabledMcpServers: [],
   credentialOrigin: '',
+  boundOrigin: '',
 };
 
 function stripEmbeddedUrlCredentials(rawUrl: string): string {
@@ -115,6 +117,7 @@ export class MagpiePluginStore {
       pinnedAccount: typeof raw.pinnedAccount === 'string' ? stripCredentialCrLf(raw.pinnedAccount) : '',
       enabledMcpServers: sanitizeMcpServers(raw.enabledMcpServers),
       credentialOrigin: '',
+      boundOrigin: '',
     };
     const hasStoredCreds = Boolean(
       loaded.apiKey || loaded.cfClientId || loaded.cfClientSecret || loaded.pinnedAccount,
@@ -123,6 +126,13 @@ export class MagpiePluginStore {
       loaded.credentialOrigin = extractNormalizedOrigin(raw.credentialOrigin);
     } else if (hasStoredCreds) {
       loaded.credentialOrigin = extractNormalizedOrigin(this.resolveTargetBaseUrl(loaded));
+    }
+    if (typeof raw.boundOrigin === 'string') {
+      loaded.boundOrigin = extractNormalizedOrigin(raw.boundOrigin);
+    } else if (loaded.credentialOrigin) {
+      loaded.boundOrigin = loaded.credentialOrigin;
+    } else if (loaded.enabled) {
+      loaded.boundOrigin = extractNormalizedOrigin(this.resolveTargetBaseUrl(loaded));
     }
     return loaded;
   }
@@ -155,7 +165,7 @@ export class MagpiePluginStore {
   ): Record<string, string> | undefined {
     if (!this.config.enabled) return;
     const connection = this.resolveEffectiveConnection();
-    if (!connection.baseUrl || !hasSameUrlOrigin(endpointBase, connection.baseUrl)) return;
+    if (!connection.originBound || !connection.baseUrl || !hasSameUrlOrigin(endpointBase, connection.baseUrl)) return;
     const headers: Record<string, string> = {};
     if (connection.pinnedAccount) headers['X-Magpie-Account'] = connection.pinnedAccount;
     if (endpointBase.toLowerCase().startsWith('https://') && connection.cfClientId && connection.cfClientSecret) {
@@ -178,6 +188,7 @@ export class MagpiePluginStore {
     cfClientId: string;
     cfClientSecret: string;
     pinnedAccount: string;
+    originBound: boolean;
   } {
     const primary = this.productStore.getSettings();
     const primaryBase = (primary.upstreamBaseUrl || this.fallbackMagpieUrl || '').trim();
@@ -190,6 +201,10 @@ export class MagpiePluginStore {
       baseUrl: this.config.baseUrl,
     });
     const currentOrigin = extractNormalizedOrigin(baseUrl);
+    const originBound = Boolean(
+      currentOrigin &&
+        (!effectiveReusePrimary || (this.config.boundOrigin && this.config.boundOrigin === currentOrigin)),
+    );
     const storedCredsMatchOrigin = Boolean(
       currentOrigin &&
         this.config.credentialOrigin &&
@@ -217,6 +232,7 @@ export class MagpiePluginStore {
       cfClientId: storedCredsMatchOrigin ? this.config.cfClientId.trim() : '',
       cfClientSecret: storedCredsMatchOrigin ? this.config.cfClientSecret.trim() : '',
       pinnedAccount: storedCredsMatchOrigin ? this.config.pinnedAccount.trim() : '',
+      originBound,
     };
   }
 
@@ -330,13 +346,15 @@ export class MagpiePluginStore {
     this.config.cfClientSecret = nextCfClientSecret;
     this.config.pinnedAccount = nextPinnedAccount;
 
+    const effectiveOrigin = extractNormalizedOrigin(effectiveTargetUrl);
     const hasStoredCreds = Boolean(
       this.config.apiKey.trim() ||
         this.config.cfClientId.trim() ||
         this.config.cfClientSecret.trim() ||
         this.config.pinnedAccount.trim(),
     );
-    this.config.credentialOrigin = hasStoredCreds ? nextOrigin : '';
+    this.config.credentialOrigin = hasStoredCreds ? effectiveOrigin : '';
+    this.config.boundOrigin = effectiveOrigin;
 
     if (patch.enabledMcpServers !== undefined) {
       this.config.enabledMcpServers = sanitizeMcpServers(patch.enabledMcpServers);
