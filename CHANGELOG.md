@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 切换主模型来源后，Magpie 看板、模型列表和 MCP 不再向未确认的新来源发请求。通用模型探测仍可用，切回绑定源或重新确认插件设置即可恢复。
+- 服务端与 Web 共用同级会话分支索引和比较规则；移除未使用的 Web 注册表上下文、辅助导出及旧 Magpie 模型目录包装函数。备份回滚测试在大小写不敏感的文件系统上也会先建立原始命令。
 - Android 直连请求取消后不再为恢复 HTTP 状态码重新读取已断开的连接；外链移交额外排除 `*.localhost` 和 `127.*` 数字回环地址。容器检查在 Nginx 模板变量残留时明确失败。
 - CI 新增按路径触发的 `docker-checks` 门禁并接入 `ci-gate`（`.github/workflows/ci.yml`、`AGENTS.md`）：在 `nginx:1.29-alpine` 内校验 `deploy/nginx/osmat-platform-web.conf.template` 的 `envsubst` 渲染与 `nginx -t`，通过 Buildx 缓存构建 `deploy/hub.Dockerfile` 与 `deploy/platform-web.Dockerfile`，并启动容器实测 `/v1/health` 与 `/manifest.webmanifest` HTTP 200 冒烟探活，同时在 `AGENTS.md` 补充本地复现命令。
 - 修复 `@osmat/harness` 中 OMO-DAG 与子代理附件透传及模型归属不一致问题：`runIsolatedDelegatedSubagent` 支持显式传入 `images` 并固定将 `documents` 置为 `undefined`，防止父轮次 PDF 附件泄漏到所有委派子代理；`executeLiveOmoDagPrelude` 仅在 `dag-explore` 节点为 `multimodal-looker` 且目标模型支持图像输入时透传 `options.images`（继续受子循环 `multimodal-context-firewall` 守卫约束）；`planFrontierDag` 按 `exploreCategory` 解析 `dag-explore.assignedModel`，避免首帧 `dag_update` 误报纯文本快模型，并补充回归测试。
@@ -15,16 +17,10 @@
 - Android 推送通知对账逻辑抽离为包内共享的 `InterventionNotificationReconciler`（统一目标匹配、网关快照对账、后台线程执行与 JSON/会话键解析），`ApprovalNotificationReconciler` 与 `QuestionNotificationReconciler` 保持薄门面并消除二者跨文件依赖。
 - 官方 Magpie ACP 适配器保留仅配置 Cloudflare Access 的同源请求；本地中转仅允许本次调用的探测与模型读取，禁止跟随重定向，显式路径缺失时不加载其他脚本。更新插件验收和回退指南。
 - Android 特权桥接无法及时确认当前页面时拒绝访问，不复用上一个页面的信任状态；加载重试保留独立的恢复策略。
-- 加固 `scripts/smoke-plugin-migration.mjs` 在 Linux CI 下的 Headless Chrome 启动参数（补齐 `--password-store=basic`、`--disable-crash-reporter` 与 CI 默认 45 秒 DevTools 超时，保留调用方覆盖项），并更新 `AGENTS.md` 的 `verify-node` 本地复现文档以包含 `npm run smoke:plugin-migration`。
-- 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
-- Android 推送通知对账逻辑抽离为包内共享的 `InterventionNotificationReconciler`（统一目标匹配、网关快照对账、后台线程执行与 JSON/会话键解析），`ApprovalNotificationReconciler` 与 `QuestionNotificationReconciler` 保持薄门面并消除二者跨文件依赖。
 
 - 为 `MagpiePluginStore` 持久化归一化 `boundOrigin` 并在 `MagpieEffectiveConnection` 暴露 `originBound`，在 `modelHeaders` 与 `resolveGatewayAdapter` 中门控同源绑定状态：当启用 `reusePrimaryEndpoint` 并切换主模型服务商至非 Magpie 端点时，不再向第三方端点发送 `X-Magpie-Session`、`X-Magpie-Prices`、`X-Magpie-Drawers`、`X-Magpie-Account` 或 `CF-Access-*` 请求头，且跳过 `magpie_price` 注入；切回原 Magpie origin 后自动恢复路由，旧版 `magpie-plugin.json` 启动加载时自动迁移。
 - 修复 Android 端切换主模型服务商后 Magpie `pinnedAccount` 与 `reusePrimaryEndpoint` 跨源残留问题：将 `pinnedAccount` 纳入 `credentialOrigin` 绑定与跨源清理，并在主网关切换至不同 origin 时解绑 `reusePrimaryEndpoint` 且保留原 Magpie 地址，确保新服务商的对话与模型探测请求不再携带 `X-Magpie-*` 或 `CF-Access-*` 请求头。
 
-- 官方 Magpie ACP 适配器保留仅配置 Cloudflare Access 的同源请求；本地中转仅允许本次调用的探测与模型读取，禁止跟随重定向，显式路径缺失时不加载其他脚本。更新插件验收和回退指南。
-- Android 特权桥接无法及时确认当前页面时拒绝访问，不复用上一个页面的信任状态；加载重试保留独立的恢复策略。
-- 修复 Android 端切换主模型服务商后 Magpie `pinnedAccount` 与 `reusePrimaryEndpoint` 跨源残留问题：将 `pinnedAccount` 纳入 `credentialOrigin` 绑定与跨源清理，并在主网关切换至不同 origin 时解绑 `reusePrimaryEndpoint` 且保留原 Magpie 地址，确保新服务商的对话与模型探测请求不再携带 `X-Magpie-*` 或 `CF-Access-*` 请求头。
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。

@@ -491,6 +491,14 @@ describe('@osmat/server /v1/plugins/magpie/* cloud-only read-only plugin routes'
       body: JSON.stringify({ upstreamBaseUrl: 'https://primary-b.example.com' }),
     });
     seenHeaders.length = 0;
+    expect((await fetch(`${url}/v1/plugins/magpie/models`)).status).toBe(409);
+    expect(seenHeaders).toHaveLength(0);
+    const confirm = await fetch(`${url}/v1/plugins/magpie/config`, {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ enabled: true, reusePrimaryEndpoint: true }),
+    });
+    expect(confirm.status).toBe(200);
     expect((await fetch(`${url}/v1/plugins/magpie/models`)).status).toBe(200);
     expect(seenHeaders.length).toBeGreaterThan(0);
     expect(seenHeaders.every((h) => h.auth === null && h.cfId === null && h.cfSec === null)).toBe(true);

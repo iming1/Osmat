@@ -332,6 +332,12 @@ describe('Magpie boundOrigin gating across primary provider switches', () => {
     ).toBe(200);
 
     seenDiscoveryRequests.length = 0;
+    for (const route of ['dashboard', 'models']) {
+      const response = await fetch(`${url}/v1/plugins/magpie/${route}`);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'MAGPIE_ORIGIN_CHANGED' });
+    }
+    expect(seenDiscoveryRequests).toHaveLength(0);
     const probeRes = await fetch(`${url}/v1/models/probe`, {
       method: 'POST',
       headers: JSON_HEADERS,
