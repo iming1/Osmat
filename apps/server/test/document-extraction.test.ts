@@ -264,4 +264,63 @@ describe('@osmat/server document extraction, HTTP API validation & workspace rea
     const grep = await handlers.grepSearch!({ query: 'Architecture overview', subPath: '.' });
     expect(grep.matches.map((m) => m.path)).toEqual(['readme.txt']);
   });
+
+  it('decodes UTF-16BE surrogate pairs, ligatures, BMP ranges, array-form beginbfrange, and skips malformed targets without throwing', async () => {
+    const bfrangeCmap = [
+      'beginbfrange',
+      '<0001> <0002> <D83DDE00>',
+      '<0003> <0004> <D83DDFFF>',
+      '<0005> <0005> <00660069>',
+      '<0006> <0008> <0041>',
+      '<0009> <000B> [<0066006C> <D83DDE80> <4F60>]',
+      '<000C> <000C> <>',
+      '<000D> <000D> <004>',
+      '<000E> <000E> <D83D>',
+      '<000F> <000F> <DC00>',
+      '<0010> <0010> <110000>',
+      '<0011> <0012> <D7FF>',
+      '<0013> <0014> <DBFFDFFF>',
+      '<0015> <0016> [<004> <005A>]',
+      'endbfrange',
+    ].join('\n');
+
+    const bfrangePdf = buildSimplePdf([
+      { body: bfrangeCmap, flate: true },
+      { body: 'BT /F1 12 Tf <000100020003000400050006000700080009000A000B000C000D000E000F0010001100120013001400150016> Tj ET' },
+    ]);
+
+    const expected = `${String.fromCodePoint(0x1f600, 0x1f601, 0x1f7ff, 0x1f800)}fiABCfl${String.fromCodePoint(0x1f680)}你\uD7FF${String.fromCodePoint(0x10ffff)}Z`;
+
+    // 1. Direct extractDocumentText
+    const direct = extractDocumentText({ buffer: bfrangePdf, name: 'bfrange.pdf' });
+    expect(direct.ok).toBe(true);
+    if (direct.ok) {
+      expect(direct.text).toBe(expected);
+    }
+
+    // 2. HTTP POST /v1/documents/extract
+    const dir = await mkdtemp(join(tmpdir(), 'osmat-doc-bfrange-'));
+    tempDirs.push(dir);
+    const server = createOsmatServer({ port: 0, workspaceRoot: dir, dataDir: join(dir, '.osmat-data') });
+    activeServers.push(server);
+    const { url } = await server.start(0);
+
+    const httpRes = await fetch(`${url}/v1/documents/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'bfrange.pdf', dataBase64: bfrangePdf.toString('base64') }),
+    });
+    expect(httpRes.status).toBe(200);
+    const httpJson = (await httpRes.json()) as { ok: boolean; text: string };
+    expect(httpJson.ok).toBe(true);
+    expect(httpJson.text).toBe(expected);
+
+    // 3. Workspace NodeWorkspaceOperations.readFile
+    await writeFile(join(dir, 'bfrange.pdf'), bfrangePdf);
+    const ws = new NodeWorkspaceOperations(dir);
+    const wsRead = await ws.readFile({ path: 'bfrange.pdf' });
+    expect(wsRead.ok).toBe(true);
+    expect(wsRead.content).toContain('[Extracted PDF document: bfrange.pdf');
+    expect(wsRead.content).toContain(expected);
+  });
 });
