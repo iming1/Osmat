@@ -48,6 +48,7 @@
 
 ### 修复
 
+- 修复 Kibitzer 记忆提示门禁（`packages/plugins/src/memory-kibitzer.ts`）在省略或传入非有限 `injectedLinesCount` 时绕过 200 行合并上限及中英文祈使句改写后复检失败的问题：省略时按 `120 + nudgeOwnLines <= 200` 校验（80 行放行、81 行拦截），显式 `Infinity`/`-Infinity`/`NaN` 直接拒绝并返回有限回退行数；补齐英文弯撇号 `don’t`、多空格 `do  not`/`run  command` 及中文冒号 `:`/`：` 与 `请务必`/`请切勿`/`请必须`/`请严禁` 拦截规则；改写前先规整空白与前导标点并执行最多 3 轮有界迭代替换与自校验兜底，补充 `packages/plugins/test/kibitzer.test.ts` 回归测试。
 - 修复远端 Insights 面板（`AgentHubInsightsPanel`）在缓存超过 60 秒新鲜期且无请求报错时停留在过期态无法自动刷新的问题：统一 `visibilitychange`、`online` 与 `osmat:power-resumed` 恢复监听，在标签页可见、未加载中且网络可用时自动刷新过期缓存（离线仅标记过期不发起无效请求），并补充恢复与防重入回归测试。
 - 修复侧边栏远端会话树在仅列出单个工作站时将 `selectedRunnerId: "all"` 折叠为该单一工作站 ID 导致其余离线/缓存工作站会话被隐藏的问题（`apps/web/src/lib/agenthubSessionTree.ts`）：在 `buildAgentHubSidebarModel` 中始终保留 `selectedRunnerId === "all"` 对应的 `effectiveRunnerId === "all"`（显式单工作站筛选、空值回退与 `activeRunner` 推导保持不变），并新增独立回归测试 `apps/web/test/sidebar-all-runner-filter.test.ts`。
 - 修复模型发现管线在内置能力回填后未重算分层导致旗舰模型误降级的问题（`packages/plugins/src/model-discovery-pipeline.ts`）：在 `parseDiscoveredModelsPayload` 中将内置目录回填调整至 `gatewayAdapter.enrichModelDescriptor` 之前，并在 `backfillModelDescriptorFromBuiltin` 回填 `displayName`/`reasoning`/`supportedEfforts`/`contextWindow`/`maxOutputTokens` 时同步重算 `tier`、`tierScore` 与 `tierReasons`（保留显式上游覆写、`live.preferredWireApi`、`override:pinned-*` 分层锁定及 `price`/`price:*` 评分增量），恢复稀疏 `/v1/models` 响应下 `anthropic/claude-opus-4-6` 与 `openai/gpt-5.4-pro` 的 `frontier` 分类与 DAG 验收门路由。
