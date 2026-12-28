@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Windows 桌面端异步本机恢复误取消已排队远端通知深链的问题（`useProductStore.ts`、`product.ts`、`useDesktopNotificationDeepLink.ts`、`App.tsx`）：在 `useProductStore` 新增单调计数 `localNavigationSeq` 并为 `setActiveSessionId` 增加 `{ automatic?: boolean }` 参数，仅在 `resolveBootstrapLocalSession` 与 `fetchActiveProductRuns` 两处自动恢复调用传入 `{ automatic: true }`，所有用户主动切换会话、新建对话与网关切换重置继续递增计数；`useDesktopNotificationDeepLink` 改为按 `baselineLocalNavigationSeq` 判定显式本机导航，使冷启动或托盘唤醒后的延迟自动恢复不再丢弃待打开的远端 Toast 目标，同时保留用户手动切换时的取消语义并补充回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
