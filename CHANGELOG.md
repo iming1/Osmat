@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Android 推送通知对账逻辑抽离为包内共享的 `InterventionNotificationReconciler`（统一目标匹配、网关快照对账、后台线程执行与 JSON/会话键解析），`ApprovalNotificationReconciler` 与 `QuestionNotificationReconciler` 保持薄门面并消除二者跨文件依赖。
+
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
