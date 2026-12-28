@@ -89,7 +89,45 @@ export async function probeDesktopControl(
 type TauriCandidateOutcome<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'error'; error: string }
+  | { kind: 'aborted' }
   | { kind: 'unavailable' };
+
+interface TauriCandidateOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+const DEFAULT_TAURI_IPC_TIMEOUT_MS = 2_400;
+const TAURI_IPC_TIMEOUT_ERROR = '请求超时，请确认本机桌面服务正在运行。';
+
+function createTauriIpcAbort(options?: TauriCandidateOptions) {
+  const callerSignal = options?.signal;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TAURI_IPC_TIMEOUT_MS;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  let callerAborted = Boolean(callerSignal?.aborted);
+  const onCallerAbort = () => {
+    callerAborted = true;
+    ctrl.abort();
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) ctrl.abort();
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  return {
+    signal: ctrl.signal,
+    isCallerAborted: () => callerAborted || Boolean(callerSignal?.aborted),
+    isTimedOut: () => timedOut,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
 
 function formatUnknownError(err: unknown): string | undefined {
   if (typeof err === 'string') return asNonEmptyString(err);
@@ -109,37 +147,67 @@ function isTauriCommandMissingError(message: string | undefined): boolean {
 async function tryTauriCandidatesDetailed<T>(
   commands: readonly string[],
   args?: Record<string, unknown>,
+  options?: TauriCandidateOptions,
 ): Promise<TauriCandidateOutcome<T>> {
   if (!isTauriDesktopHost()) return { kind: 'unavailable' };
-  for (const cmd of commands) {
-    try {
-      const res = await invokeTauriCommand<T>(cmd, args);
-      if (res !== undefined && res !== null) return { kind: 'ok', value: res };
-    } catch (err) {
-      const msg = formatUnknownError(err);
-      if (isTauriCommandMissingError(msg)) {
-        continue;
+  if (options?.signal?.aborted) return { kind: 'aborted' };
+  const bound = createTauriIpcAbort(options);
+  try {
+    for (const cmd of commands) {
+      if (bound.isCallerAborted()) return { kind: 'aborted' };
+      if (bound.isTimedOut() || bound.signal.aborted) {
+        return { kind: 'error', error: TAURI_IPC_TIMEOUT_ERROR };
       }
-      return { kind: 'error', error: msg ?? `Tauri 命令 ${cmd} 执行失败。` };
+      try {
+        const res = await raceBodyWithSignal(invokeTauriCommand<T>(cmd, args), bound.signal);
+        if (bound.isCallerAborted()) return { kind: 'aborted' };
+        if (res !== undefined && res !== null) return { kind: 'ok', value: res };
+      } catch (err) {
+        if (bound.isCallerAborted()) return { kind: 'aborted' };
+        if (bound.isTimedOut() || bound.signal.aborted) {
+          return { kind: 'error', error: TAURI_IPC_TIMEOUT_ERROR };
+        }
+        const msg = formatUnknownError(err);
+        if (isTauriCommandMissingError(msg)) {
+          continue;
+        }
+        return { kind: 'error', error: msg ?? `Tauri 命令 ${cmd} 执行失败。` };
+      }
     }
+    return { kind: 'unavailable' };
+  } finally {
+    bound.cleanup();
   }
-  return { kind: 'unavailable' };
 }
 
 async function tryTauriCandidates<T>(
   commands: readonly string[],
   args?: Record<string, unknown>,
+  options?: TauriCandidateOptions,
 ): Promise<T | null> {
   if (!isTauriDesktopHost()) return null;
-  for (const cmd of commands) {
-    try {
-      const res = await invokeTauriCommand<T>(cmd, args);
-      if (res !== undefined && res !== null) return res;
-    } catch {
-      // Try next command candidate
+  if (options?.signal?.aborted) return null;
+  const bound = createTauriIpcAbort(options);
+  try {
+    for (const cmd of commands) {
+      if (bound.isCallerAborted() || bound.isTimedOut() || bound.signal.aborted) {
+        return null;
+      }
+      try {
+        const res = await raceBodyWithSignal(invokeTauriCommand<T>(cmd, args), bound.signal);
+        if (bound.isCallerAborted()) return null;
+        if (res !== undefined && res !== null) return res;
+      } catch {
+        if (bound.isCallerAborted() || bound.isTimedOut() || bound.signal.aborted) {
+          return null;
+        }
+        // Try next command candidate
+      }
     }
+    return null;
+  } finally {
+    bound.cleanup();
   }
-  return null;
 }
 
 interface DesktopJsonResponse {
@@ -325,16 +393,17 @@ export async function fetchDesktopSnapshot(signal?: AbortSignal): Promise<Deskto
     return { source: 'disconnected', hostStatus: null, windows: [], windowsOk: false, aborted: true, error: '请求已取消' };
   }
   const ipcHost = unwrapHostStatus(
-    await tryTauriCandidates(['osmat_desktop_host_status', 'osmat_host_doctor']),
+    await tryTauriCandidates(['osmat_desktop_host_status', 'osmat_host_doctor'], undefined, { signal }),
   );
   if (signal?.aborted) {
     return { source: 'disconnected', hostStatus: null, windows: [], windowsOk: false, aborted: true, error: '请求已取消' };
   }
-  const ipcWinsOutcome = await tryTauriCandidatesDetailed<unknown>([
-    'osmat_desktop_windows',
-    'osmat_list_windows',
-  ]);
-  if (signal?.aborted) {
+  const ipcWinsOutcome = await tryTauriCandidatesDetailed<unknown>(
+    ['osmat_desktop_windows', 'osmat_list_windows'],
+    undefined,
+    { signal },
+  );
+  if (signal?.aborted || ipcWinsOutcome.kind === 'aborted') {
     return { source: 'disconnected', hostStatus: null, windows: [], windowsOk: false, aborted: true, error: '请求已取消' };
   }
   const ipcWins: ParsedWindowsResult | null =
@@ -397,13 +466,29 @@ export async function verifyDesktopFloorJob(signal?: AbortSignal): Promise<{
   result: FloorJobVerificationResult;
 }> {
   if (!signal?.aborted) {
-    const ipc = await tryTauriCandidates<FloorJobVerificationResult>([
-      'osmat_verify_floor_job',
-      'osmat_floor_job_verify',
-    ]);
+    const ipc = await tryTauriCandidates<FloorJobVerificationResult>(
+      ['osmat_verify_floor_job', 'osmat_floor_job_verify'],
+      undefined,
+      { signal, timeoutMs: 4_000 },
+    );
     if (ipc && typeof ipc.survivingProcessesAfterClose === 'number') {
       return { source: 'tauri-ipc', result: ipc };
     }
+  }
+  if (signal?.aborted) {
+    return {
+      source: 'disconnected',
+      result: {
+        ok: false,
+        jobKillOnCloseArmed: false,
+        breakawayAllowed: false,
+        windowsHideApplied: false,
+        spawnedChildPid: 0,
+        survivingProcessesAfterClose: 0,
+        durationMs: 0,
+        detail: '请求已取消',
+      },
+    };
   }
 
   const res = await fetchDesktopJson(
@@ -456,8 +541,20 @@ export async function inspectDesktopWindowUia(
     const ipc = await tryTauriCandidates<DesktopUiaInspectionResult>(
       ['osmat_inspect_uia', 'osmat_desktop_inspect_uia'],
       { hwnd: win.hwnd, maxNodes: 12 },
+      { signal },
     );
     if (ipc && Array.isArray(ipc.nodes)) return ipc;
+  }
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      hwnd: win.hwnd,
+      epoch: 0,
+      foregroundUnchanged: true,
+      nodeCount: 0,
+      nodes: [],
+      error: '请求已取消',
+    };
   }
 
   const res = await fetchDesktopJson('/v1/desktop/inspect-uia', {
@@ -501,8 +598,21 @@ export async function captureDesktopWindowPrint(
     const ipc = await tryTauriCandidates<DesktopPrintWindowResult>(
       ['osmat_capture_window', 'osmat_print_window'],
       { hwnd: win.hwnd },
+      { signal },
     );
     if (ipc && typeof ipc.width === 'number') return ipc;
+  }
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      hwnd: win.hwnd,
+      width: 0,
+      height: 0,
+      bytesWritten: 0,
+      outputPath: '',
+      foregroundUnchanged: true,
+      error: '请求已取消',
+    };
   }
 
   const res = await fetchDesktopJson('/v1/desktop/capture-window', {

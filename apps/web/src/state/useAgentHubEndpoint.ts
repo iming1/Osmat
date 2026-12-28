@@ -108,16 +108,17 @@ export function computeRemoteEndpointScope(
 
 export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpointChange?: () => void) {
   const gateway = usePlatformGateway();
-  const [storedGateway, setStoredGateway] = useState<string>(getStoredGatewayBaseUrl);
+  const liveStoredGateway = getStoredGatewayBaseUrl();
   const [storageOverride, setStorageOverride] = useState<{ propValue: string | undefined; value: string } | null>(null);
   useEffect(() => subscribeGatewayBaseStorage((nextGateway) => {
-    setStoredGateway(nextGateway);
     setStorageOverride({ propValue: settings.gatewayBaseUrl, value: nextGateway });
   }), [settings.gatewayBaseUrl]);
   const effectiveGatewayBaseUrl =
-    storageOverride && storageOverride.propValue === settings.gatewayBaseUrl
+    storageOverride
+      && storageOverride.propValue === settings.gatewayBaseUrl
+      && storageOverride.value === liveStoredGateway
       ? storageOverride.value
-      : (settings.gatewayBaseUrl?.trim() || storedGateway);
+      : (settings.gatewayBaseUrl?.trim() || liveStoredGateway);
   const effectiveSettings = effectiveGatewayBaseUrl === settings.gatewayBaseUrl
     ? settings
     : { ...settings, gatewayBaseUrl: effectiveGatewayBaseUrl };
@@ -169,10 +170,10 @@ export function useAgentHubEndpoint(settings: AgentHubEndpointSettings, onEndpoi
     if (revision !== prevRevision) onEndpointChangeRef.current?.();
   }, [hub, account, stableAccount, changed, revision, draftScope]);
   const writeCache = useCallback((snapshot: CachedAgentHubSnapshot) => {
-    const liveStoredGateway = getStoredGatewayBaseUrl();
-    if ((liveStoredGateway || storedGateway) && hub !== computeGatewayHubHash(liveStoredGateway)) return;
+    const currentStoredGateway = getStoredGatewayBaseUrl();
+    if ((currentStoredGateway || liveStoredGateway) && hub !== computeGatewayHubHash(currentStoredGateway)) return;
     writeCachedAgentHubSnapshot({ ...snapshot, endpoint: { hub, account: stableAccount } });
-  }, [hub, stableAccount, storedGateway]);
+  }, [hub, stableAccount, liveStoredGateway]);
   const platformTenantScope = gateway.enabled ? resolvePlatformTenantScope(gateway.account) : '';
   return { initial, endpointKey: String(revision), draftScope, writeCache, platformTenantScope };
 }

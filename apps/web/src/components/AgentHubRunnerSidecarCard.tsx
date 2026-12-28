@@ -37,6 +37,7 @@ import {
   resolveRunnerStateBadge,
   RUNNER_ACTION_TIMEOUT_MS,
   RUNNER_STATUS_TIMEOUT_MS,
+  sanitizeRunnerBinaryName,
 } from './runnerSidecarHelpers';
 
 export {
@@ -482,6 +483,7 @@ export function AgentHubRunnerSidecarCard({
           const nodeLabel = cleanDeviceName
             ? (cleanDeviceId ? `${cleanDeviceName} (${cleanDeviceId.slice(-6)})` : cleanDeviceName)
             : cleanDeviceId;
+          const binaryLabel = sanitizeRunnerBinaryName(status.binaryName, status.binaryPath);
           return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5, minWidth: 0 }}>
             {nodeLabel ? (
@@ -512,11 +514,11 @@ export function AgentHubRunnerSidecarCard({
               <span className="muted-text" style={{ flexShrink: 0 }}>{m.ahRunnerConsoleUrlLabel}</span>
               <span className="mono" style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'right' }}>{status.consoleUrl}</span>
             </div>
-            {status.binaryPath ? (
+            {binaryLabel ? (
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                 <span className="muted-text">{m.ahRunnerBinaryLabel}</span>
-                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '68%' }} title={status.binaryPath}>
-                  {status.binaryName || status.binaryPath}
+                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '68%' }} title={binaryLabel}>
+                  {binaryLabel}
                 </span>
               </div>
             ) : (

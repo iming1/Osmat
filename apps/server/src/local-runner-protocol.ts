@@ -26,7 +26,14 @@ export interface LocalFallbackEventFrame {
   payload: Record<string, unknown>;
 }
 
-export type LocalReceiptStatus = 'accepted' | 'rejected' | 'indeterminate';
+export type LocalReceiptStatus =
+  | 'accepted'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'rejected'
+  | 'cancelled'
+  | 'indeterminate';
 
 export interface ExtractedRawEventReceipt {
   client_cmd_id: string;
@@ -86,8 +93,25 @@ export function isTurnMismatchConflictCode(code: string | null | undefined): boo
   return normalized === 'turn_changed' || normalized === 'turn_not_active';
 }
 
-function normalizeReceiptStatus(raw: unknown): LocalReceiptStatus | null {
-  if (raw === 'accepted' || raw === 'rejected' || raw === 'indeterminate') return raw;
+export function isIndeterminateHttpStatus(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429 || status === 499;
+}
+
+export function normalizeReceiptStatus(raw: unknown): LocalReceiptStatus | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'canceled') return 'cancelled';
+  if (
+    normalized === 'accepted' ||
+    normalized === 'running' ||
+    normalized === 'succeeded' ||
+    normalized === 'failed' ||
+    normalized === 'rejected' ||
+    normalized === 'cancelled' ||
+    normalized === 'indeterminate'
+  ) {
+    return normalized;
+  }
   return null;
 }
 
@@ -124,6 +148,28 @@ export function normalizeCommandReceiptResponse(
 ): NormalizedCommandReceiptResponse {
   const receipt = asObj(rawBody.receipt);
   if (!receipt || typeof receipt.status !== 'string') {
+    const hasRawFallback = typeof rawBody.raw === 'string';
+    const isEmptyShell = Object.keys(rawBody).every((key) => key === 'ok' || rawBody[key] === undefined);
+    if (baseStatus >= 200 && baseStatus < 300 && (hasRawFallback || isEmptyShell)) {
+      const runnerId = trimNonEmptyString(rawBody.runner_id) ?? options.runnerId;
+      const hubSessionId = trimNonEmptyString(rawBody.hub_session_id) ?? options.fallbackHubSessionId;
+      const commandId = trimNonEmptyString(options.fallbackCommandId);
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          ...(options.localDirect ? { local_direct: true } : {}),
+          indeterminate: true,
+          error: 'command_outcome_unknown',
+          message: '工作站回执未收到，正在核对会话',
+          runner_id: runnerId,
+          ...(hubSessionId !== undefined ? { hub_session_id: hubSessionId } : {}),
+          ...(commandId ? { commandId } : {}),
+        },
+        invalidateRunnerStatus: false,
+        invalidateSnapshots: true,
+      };
+    }
     return {
       status: baseStatus,
       body: rawBody,
@@ -132,7 +178,8 @@ export function normalizeCommandReceiptResponse(
     };
   }
 
-  if (receipt.status === 'accepted' || receipt.status === 'running' || receipt.status === 'succeeded') {
+  const normalizedStatus = normalizeReceiptStatus(receipt.status);
+  if (normalizedStatus === 'accepted' || normalizedStatus === 'running' || normalizedStatus === 'succeeded') {
     return {
       status: baseStatus,
       body: rawBody,
@@ -141,7 +188,7 @@ export function normalizeCommandReceiptResponse(
     };
   }
 
-  if (receipt.status === 'indeterminate') {
+  if (normalizedStatus === 'indeterminate') {
     const runnerId =
       typeof rawBody.runner_id === 'string' && rawBody.runner_id.trim()
         ? rawBody.runner_id.trim()
@@ -176,14 +223,25 @@ export function normalizeCommandReceiptResponse(
     };
   }
 
-  if (receipt.status === 'rejected' || receipt.status === 'failed' || options.localDirect) {
+  if (
+    normalizedStatus === 'rejected' ||
+    normalizedStatus === 'failed' ||
+    normalizedStatus === 'cancelled' ||
+    options.localDirect
+  ) {
     const rawCode =
       typeof receipt.code === 'string' && receipt.code.trim()
         ? receipt.code.trim()
         : typeof receipt.error === 'string' && receipt.error.trim()
           ? receipt.error.trim()
           : '';
-    const code = rawCode || (receipt.status === 'failed' ? 'command_failed' : 'command_rejected');
+    const defaultCode =
+      normalizedStatus === 'failed'
+        ? 'command_failed'
+        : normalizedStatus === 'cancelled'
+          ? 'command_cancelled'
+          : 'command_rejected';
+    const code = rawCode || defaultCode;
     const message =
       typeof receipt.message === 'string' && receipt.message.trim()
         ? receipt.message.trim()
@@ -196,6 +254,7 @@ export function normalizeCommandReceiptResponse(
         ok: false,
         ...(options.localDirect ? { local_direct: true } : {}),
         error: code,
+        ...(normalizedStatus === 'cancelled' ? { code } : {}),
         message,
         receipt,
       },
