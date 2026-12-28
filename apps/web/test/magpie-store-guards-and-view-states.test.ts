@@ -319,8 +319,7 @@ describe('Magpie store guards and view state alignment', () => {
 
       let store = renderStore();
       runPendingEffects(h);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
       store = renderStore();
       expect(store.config.enabled).toBe(true);
 
@@ -363,8 +362,7 @@ describe('Magpie store guards and view state alignment', () => {
       mode = 'server-hub';
       store = renderStore();
       runPendingEffects(h);
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
       store = renderStore();
       store.setSheetOpen(true);
       store = renderStore();
@@ -488,6 +486,7 @@ describe('Magpie store guards and view state alignment', () => {
 
     // Trigger reloadConfig while PATCH is still in flight
     const reloadPromise = store.reloadConfig();
+    await new Promise((r) => setTimeout(r, 0));
     expect(reloadSignal?.aborted).toBe(false);
 
     const savedCfg = makeConfig({ baseUrl: 'http://127.0.0.1:3499', effectiveBaseUrl: 'http://127.0.0.1:3499' });

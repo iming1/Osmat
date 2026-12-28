@@ -128,6 +128,7 @@ const dovetMocks = vi.hoisted(() => ({
 }));
 
 const magpieMocks = vi.hoisted(() => ({
+  fetchMagpiePluginLifecycle: vi.fn(),
   fetchMagpiePluginConfig: vi.fn(),
   updateMagpiePluginConfig: vi.fn(),
   probeMagpiePlugin: vi.fn(),
@@ -146,6 +147,14 @@ vi.mock('../src/lib/dovetPluginClient', async (importOriginal) => {
     fetchDovetChannels: dovetMocks.fetchDovetChannels,
     fetchDovetMessages: dovetMocks.fetchDovetMessages,
     subscribeDovetLiveStream: dovetMocks.subscribeDovetLiveStream,
+  };
+});
+
+vi.mock('../src/lib/magpieLifecycleClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/magpieLifecycleClient')>();
+  return {
+    ...actual,
+    fetchMagpiePluginLifecycle: magpieMocks.fetchMagpiePluginLifecycle,
   };
 });
 
@@ -201,6 +210,21 @@ function setupEnabledHubMocks(): void {
   dovetMocks.fetchDovetMessages.mockResolvedValue({ ok: true, data: { items: [], hasMore: false } });
   dovetMocks.subscribeDovetLiveStream.mockReturnValue(() => {});
 
+  magpieMocks.fetchMagpiePluginLifecycle.mockResolvedValue({
+    ok: true,
+    supported: true,
+    status: 200,
+    lifecycle: {
+      pluginId: 'magpie',
+      state: 'installed_enabled',
+      installed: true,
+      enabled: true,
+      storeInitialized: true,
+      hasLegacyConfig: false,
+      migratedFromLegacy: false,
+      updatedAt: null,
+    },
+  });
   magpieMocks.fetchMagpiePluginConfig.mockResolvedValue(ENABLED_MAGPIE_CONFIG);
   magpieMocks.updateMagpiePluginConfig.mockResolvedValue(ENABLED_MAGPIE_CONFIG);
   magpieMocks.probeMagpiePlugin.mockResolvedValue({ ok: true, status: 200, latencyMs: 5 });
@@ -285,6 +309,7 @@ describe('deferred optional plugin handle gating and dormant stubs', () => {
       renderCycle();
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
       renderCycle();
       const liveCoord = renderCycle();
       expect(liveCoord.shouldMountPluginRuntimes).toBe(true);
@@ -356,6 +381,7 @@ describe('deferred optional plugin handle gating and dormant stubs', () => {
       expect(reconnectingCoord.dovetPlugin.config.enabled).toBe(false);
 
       renderCycle();
+      await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
       renderCycle();

@@ -44,6 +44,7 @@ export interface HostPluginSettingsSlot {
   sectionTitle?: string;
   sectionTitleEn?: string;
   badge?: (isEn: boolean) => HostPluginBadge;
+  showWhenNotInstalled?: boolean;
   renderCustom?: (ctx: HostPluginSettingsRenderContext) => ReactNode;
   subViews?: ReadonlyArray<HostPluginSettingsSubView>;
   values?: PluginSettingsValues;
@@ -207,7 +208,11 @@ export function createHostPluginRegistry(
   ): HostPluginEntry[] => {
     const includeDisabled = opts?.includeDisabled ?? false;
     const requiredCapability = opts?.requiredCapability;
-    return listInstalled()
+    const candidates =
+      slot === 'settings'
+        ? list().filter((entry) => isHostPluginInstalled(entry) || entry.settings?.showWhenNotInstalled === true)
+        : listInstalled();
+    return candidates
       .filter((entry) => {
         if (!hasSlotSupport(entry, slot)) return false;
         if (requiredCapability && !entry.manifest.capabilities.includes(requiredCapability)) {

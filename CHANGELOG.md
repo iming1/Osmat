@@ -5,10 +5,12 @@
 ## [Unreleased]
 
 - 修复多模型对比与差异评审组件的 WCAG 2.2 A 级键盘与 ARIA 无障碍缺陷：`MultiModelTargetPicker` 接入 `useComposerPopoverFocus`、`useId()` 标题 `aria-labelledby` 命名列表与 `handleRovingSelectionKeyDown`/`resolveRovingTabIndex`（打开入焦、方向键跳过禁用项、Escape 关闭还原焦点并保留 IME 组合守卫）；`MultiModelCompareGroup` 移动端回复标签栏与 `ContextFilesAndReview` 变更来源标签栏接入 `useId()` 唯一前缀、`handleRovingTabKeyDown` 漫游焦点以及完整的 `aria-controls`/`role="tabpanel"`/`aria-labelledby` 关联，并补充行为回归测试。
+- Magpie 卸载、重装或切换连接后，旧的设置保存与生命周期刷新回执不再重新启用已失效的配置。保留未提供生命周期接口的宿主读取配置的能力。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。
 - 修复声明式插件设置表单（`DeclarativePluginSettingsForm`）在父组件重渲染传入新引用时误清空未保存草稿、显隐切换、清除状态与校验错误的问题，基于 `pluginId`、字段定义和初始值计算确定性基线键并引入 `isDirty` 守卫（切插件强制重置、保存失败保留草稿重试）；同时为 `.settings-field-row-head` 与 `.declarative-secret-row > input` 补齐无 `!important` 的窄屏换行样式，避免 `390x844` 下密钥行按钮挤压溢出。
 - 切换主模型来源后，Magpie 看板、模型列表和 MCP 不再向未确认的新来源发请求。通用模型探测仍可用，切回绑定源或重新确认插件设置即可恢复。
+- Web 端新增 Magpie 生命周期客户端（`magpieLifecycleClient.ts`）与设置卡片（`MagpiePluginLifecycleCard.tsx`）：支持在 `Settings -> Plugins` 中直接查看未安装状态、全新安装、检测并一键迁移旧版 `magpie-plugin.json`，以及带行内确认和键盘 `Escape` 焦点回退的卸载流程；未安装时跳过 `/v1/plugins/magpie/config` 拉取并隐藏用量、顶栏与控制台入口，卸载时清理遥测、探针状态、持久化激活提示并自动退出 Magpie 视图。
 - 服务端与 Web 共用同级会话分支索引和比较规则；移除未使用的 Web 注册表上下文、辅助导出及旧 Magpie 模型目录包装函数。备份回滚测试在大小写不敏感的文件系统上也会先建立原始命令。
 - Android 直连请求取消后不再为恢复 HTTP 状态码重新读取已断开的连接；外链移交额外排除 `*.localhost` 和 `127.*` 数字回环地址。容器检查在 Nginx 模板变量残留时明确失败。
 - CI 新增按路径触发的 `docker-checks` 门禁并接入 `ci-gate`（`.github/workflows/ci.yml`、`AGENTS.md`）：在 `nginx:1.29-alpine` 内校验 `deploy/nginx/osmat-platform-web.conf.template` 的 `envsubst` 渲染与 `nginx -t`，通过 Buildx 缓存构建 `deploy/hub.Dockerfile` 与 `deploy/platform-web.Dockerfile`，并启动容器实测 `/v1/health` 与 `/manifest.webmanifest` HTTP 200 冒烟探活，同时在 `AGENTS.md` 补充本地复现命令。

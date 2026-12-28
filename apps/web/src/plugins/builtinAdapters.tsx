@@ -26,6 +26,9 @@ export interface BuiltinPluginMessages {
 const LazyMagpiePluginSheet = lazy(() =>
   import('../components/MagpiePluginSheet').then((m) => ({ default: m.MagpiePluginSheet })),
 );
+const LazyMagpiePluginLifecycleCard = lazy(() =>
+  import('./MagpiePluginLifecycleCard').then((m) => ({ default: m.MagpiePluginLifecycleCard })),
+);
 const LazyDovetPluginSheet = lazy(() =>
   import('../components/DovetPluginSheet').then((m) => ({ default: m.DovetPluginSheet })),
 );
@@ -73,12 +76,15 @@ export function createMagpiePluginEntry(params: {
   messages?: BuiltinPluginMessages;
 }): HostPluginEntry {
   const { magpiePlugin, available, store, messages } = params;
-  const enabled = Boolean(magpiePlugin.config?.enabled);
+  const lifecycle = magpiePlugin.lifecycle ?? null;
+  const isLifecycleNotInstalled = lifecycle?.state === 'not_installed';
+  const installed = available && !isLifecycleNotInstalled;
+  const enabled = installed && Boolean(magpiePlugin.config?.enabled);
   const healthyDot = enabled && deriveMagpieHealthStatus(magpiePlugin) === 'connected';
 
   return {
     id: 'magpie',
-    configLoaded: Boolean(magpiePlugin.configLoaded),
+    configLoaded: Boolean(magpiePlugin.configLoaded || lifecycle !== null),
     icon: <IconSpark size={15} />,
     keywords: ['magpie', 'quota', '配额', '账本', '云端网关'],
     manifest: {
@@ -86,7 +92,7 @@ export function createMagpiePluginEntry(params: {
       name: 'Magpie Cloud Gateway',
       version: '1.0.0',
       category: 'gateway',
-      installed: available,
+      installed,
       enabled,
       status: enabled ? (healthyDot ? 'ready' : 'degraded') : 'disabled',
       endpoint: magpiePlugin.config?.effectiveBaseUrl || undefined,
@@ -135,21 +141,32 @@ export function createMagpiePluginEntry(params: {
       detailEn: 'Read-only quotas, usage ledger, route tracing and cloud MCP',
       sectionTitle: 'Magpie 云端网关插件',
       sectionTitleEn: 'Magpie Cloud Gateway Plugin',
-      badge: (isEn) => ({
-        value: enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Off' : '未启用'),
-        tone: enabled ? 'ok' : 'muted',
-      }),
+      showWhenNotInstalled: isLifecycleNotInstalled,
+      badge: (isEn) =>
+        isLifecycleNotInstalled
+          ? { value: isEn ? 'Not installed' : '未安装', tone: 'muted' }
+          : {
+              value: enabled ? (isEn ? 'Enabled' : '已启用') : (isEn ? 'Off' : '未启用'),
+              tone: enabled ? 'ok' : 'muted',
+            },
       renderCustom: ({ onToast, onNavigateSubView }) => (
-        <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 320 }} />}>
-          <LazyMagpiePluginSheet
-            open
-            inline
-            onClose={() => {}}
-            magpiePlugin={magpiePlugin}
-            onToast={onToast}
-            onOpenTelemetry={() => onNavigateSubView('magpie-telemetry')}
-          />
-        </Suspense>
+        <div className="mp-settings-stack">
+          <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 112 }} />}>
+            <LazyMagpiePluginLifecycleCard magpiePlugin={magpiePlugin} onToast={onToast} />
+          </Suspense>
+          {installed ? (
+            <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 320 }} />}>
+              <LazyMagpiePluginSheet
+                open
+                inline
+                onClose={() => {}}
+                magpiePlugin={magpiePlugin}
+                onToast={onToast}
+                onOpenTelemetry={() => onNavigateSubView('magpie-telemetry')}
+              />
+            </Suspense>
+          ) : null}
+        </div>
       ),
       subViews: [
         {

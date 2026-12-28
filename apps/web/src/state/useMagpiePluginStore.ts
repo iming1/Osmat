@@ -30,9 +30,24 @@ import {
   type MagpieProbeOutcome,
   type MagpieRequestOptions,
 } from '../lib/magpiePluginClient';
+import {
+  fetchMagpiePluginLifecycle,
+  installMagpiePlugin,
+  migrateMagpieLegacyPlugin,
+  uninstallMagpiePlugin,
+  type MagpiePluginLifecycleStatus,
+} from '../lib/magpieLifecycleClient';
 import { setClientMagpieProbeState } from './productModelProbe';
 
 export type MagpieUsageWindow = '24h' | '7d' | '30d';
+
+export interface MagpieLifecycleActionOutcome {
+  ok: boolean;
+  lifecycle: MagpiePluginLifecycleStatus | null;
+  config: PublicMagpiePluginConfig | null;
+  error?: string;
+  message?: string;
+}
 
 function isMagpieModeBlocked(connectionMode: string): boolean {
   return connectionMode === 'browser-local' || connectionMode === 'platform-gateway';
@@ -68,6 +83,8 @@ export function shouldClearMagpieTelemetryOnConfigChange(
 export interface MagpiePluginStore {
   config: PublicMagpiePluginConfig;
   configLoaded?: boolean;
+  lifecycle?: MagpiePluginLifecycleStatus | null;
+  lifecycleBusy?: boolean;
   statusline: MagpieStatuslinePayload | null;
   dashboard: MagpieDashboardSnapshot | null;
   statuslineError?: string | null;
@@ -81,6 +98,10 @@ export interface MagpiePluginStore {
   refreshingQuotas: boolean;
   savingConfig: boolean;
   reloadConfig: () => Promise<void>;
+  reloadLifecycle?: () => Promise<MagpiePluginLifecycleStatus | null>;
+  installPlugin?: (options?: { enabled?: boolean }) => Promise<MagpieLifecycleActionOutcome>;
+  migrateLegacyPlugin?: (options?: { enabled?: boolean }) => Promise<MagpieLifecycleActionOutcome>;
+  uninstallPlugin?: () => Promise<MagpieLifecycleActionOutcome>;
   saveConfig: (patch: MagpiePluginConfigPatch) => Promise<boolean>;
   probeConnection: (draft?: MagpieProbeDraft, options?: MagpieRequestOptions) => Promise<MagpieProbeOutcome>;
   refreshDashboard: (windowOverride?: MagpieUsageWindow, options?: { forceRefresh?: boolean }) => Promise<void>;
@@ -106,6 +127,8 @@ export function useMagpiePluginStore(params: {
   saveFailedFallbackRef.current = m.mpSaveFailedFallback;
   const [config, setConfig] = useState<PublicMagpiePluginConfig>(DEFAULT_MAGPIE_PUBLIC_CONFIG);
   const [configLoaded, setConfigLoaded] = useState<boolean>(() => connectionMode === 'platform-gateway');
+  const [lifecycle, setLifecycle] = useState<MagpiePluginLifecycleStatus | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState<boolean>(false);
   const [statusline, setStatusline] = useState<MagpieStatuslinePayload | null>(null);
   const [dashboard, setDashboard] = useState<MagpieDashboardSnapshot | null>(null);
   const [statuslineError, setStatuslineError] = useState<string | null>(null);
@@ -125,6 +148,8 @@ export function useMagpiePluginStore(params: {
   windowRef.current = windowVal;
   const configRef = useRef<PublicMagpiePluginConfig>(config);
   configRef.current = config;
+  const lifecycleRef = useRef<MagpiePluginLifecycleStatus | null>(lifecycle);
+  lifecycleRef.current = lifecycle;
   const enabledRef = useRef<boolean>(config.enabled);
   enabledRef.current = config.enabled;
   const effectiveBaseUrlRef = useRef<string>(config.effectiveBaseUrl);
@@ -135,6 +160,7 @@ export function useMagpiePluginStore(params: {
   const configGenRef = useRef<number>(0);
   const configAbortRef = useRef<AbortController | null>(null);
   const saveSeqRef = useRef<number>(0);
+  const lifecycleSeqRef = useRef<number>(0);
   const statuslineGenRef = useRef<number>(0);
   const statuslineAbortRef = useRef<AbortController | null>(null);
   const dashboardGenRef = useRef<number>(0);
@@ -168,28 +194,89 @@ export function useMagpiePluginStore(params: {
     configAbortRef.current = null;
   }, []);
 
+  const invalidateConfigRequests = useCallback(() => {
+    abortPendingConfigLoad();
+    saveSeqRef.current += 1;
+    setSavingConfig(false);
+  }, [abortPendingConfigLoad]);
+
   const reloadConfig = useCallback(async () => {
     abortPendingConfigLoad();
     if (isMagpieModeBlocked(connectionMode)) {
       configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
       enabledRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG.enabled;
       effectiveBaseUrlRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG.effectiveBaseUrl;
+      lifecycleRef.current = null;
       setConfig(DEFAULT_MAGPIE_PUBLIC_CONFIG);
+      setLifecycle(null);
       if (connectionMode === 'platform-gateway') setConfigLoaded(true);
       return;
     }
     const gen = configGenRef.current;
     const controller = new AbortController();
     configAbortRef.current = controller;
-    const cfg = await fetchMagpiePluginConfig({ signal: controller.signal });
+    const lifecycleRes = await fetchMagpiePluginLifecycle({ signal: controller.signal });
     if (gen !== configGenRef.current || controller.signal.aborted) return;
-    if (cfg) {
-      setConfig(cfg);
-      setConfigLoaded(true);
+    if (lifecycleRes.ok && lifecycleRes.lifecycle) {
+      lifecycleRef.current = lifecycleRes.lifecycle;
+      setLifecycle(lifecycleRes.lifecycle);
+      if (!lifecycleRes.lifecycle.installed) {
+        invalidateConfigRequests();
+        configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
+        enabledRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG.enabled;
+        effectiveBaseUrlRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG.effectiveBaseUrl;
+        setConfig(DEFAULT_MAGPIE_PUBLIC_CONFIG);
+        setConfigLoaded(false);
+        setClientMagpieProbeState(null);
+        return;
+      }
+    } else if (lifecycleRes.supported || (lifecycleRes.status === 0 && lifecycleRef.current)) {
+      return;
+    } else {
+      lifecycleRef.current = null;
+      setLifecycle(null);
     }
-  }, [connectionMode, abortPendingConfigLoad]);
+    const cfg = await fetchMagpiePluginConfig({ signal: controller.signal });
+    if (gen !== configGenRef.current || controller.signal.aborted || !cfg) return;
+    configRef.current = cfg;
+    enabledRef.current = cfg.enabled;
+    effectiveBaseUrlRef.current = cfg.effectiveBaseUrl;
+    setConfig(cfg);
+    setConfigLoaded(true);
+  }, [connectionMode, abortPendingConfigLoad, invalidateConfigRequests]);
+
+  const reloadLifecycle = useCallback(async (): Promise<MagpiePluginLifecycleStatus | null> => {
+    if (isMagpieModeBlocked(connectionModeRef.current)) {
+      lifecycleRef.current = null;
+      setLifecycle(null);
+      return null;
+    }
+    const gen = configGenRef.current;
+    const res = await fetchMagpiePluginLifecycle();
+    if (gen !== configGenRef.current || !res.ok || !res.lifecycle) return null;
+    lifecycleRef.current = res.lifecycle;
+    setLifecycle(res.lifecycle);
+    if (!res.lifecycle.installed) {
+      invalidateConfigRequests();
+      abortAndInvalidateTelemetry();
+      configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
+      enabledRef.current = false;
+      effectiveBaseUrlRef.current = '';
+      setConfig(DEFAULT_MAGPIE_PUBLIC_CONFIG);
+      setConfigLoaded(false);
+      setDashboard(null);
+      setStatusline(null);
+      setSheetOpen(false);
+      setClientMagpieProbeState(null);
+    }
+    return res.lifecycle;
+  }, [abortAndInvalidateTelemetry, invalidateConfigRequests]);
 
   useEffect(() => {
+    lifecycleSeqRef.current += 1;
+    saveSeqRef.current += 1;
+    setLifecycleBusy(false);
+    setSavingConfig(false);
     void reloadConfig();
   }, [connectionMode, primaryBaseUrl, reloadConfig]);
 
@@ -211,6 +298,8 @@ export function useMagpiePluginStore(params: {
 
   // Abort everything on unmount
   useEffect(() => () => {
+    lifecycleSeqRef.current += 1;
+    saveSeqRef.current += 1;
     configGenRef.current += 1;
     configAbortRef.current?.abort();
     statuslineGenRef.current += 1;
@@ -344,8 +433,20 @@ export function useMagpiePluginStore(params: {
       const updated = outcome.config;
       abortPendingConfigLoad();
       configRef.current = updated;
+      enabledRef.current = updated.enabled;
+      effectiveBaseUrlRef.current = updated.effectiveBaseUrl;
       setConfig(updated);
       setConfigLoaded(true);
+      if (lifecycleRef.current) {
+        const syncedLifecycle: MagpiePluginLifecycleStatus = {
+          ...lifecycleRef.current,
+          installed: true,
+          enabled: updated.enabled,
+          state: updated.enabled ? 'installed_enabled' : 'installed_disabled',
+        };
+        lifecycleRef.current = syncedLifecycle;
+        setLifecycle(syncedLifecycle);
+      }
       if (shouldClearMagpieTelemetryOnConfigChange(prevConfig, updated, patch)) {
         abortAndInvalidateTelemetry();
         setDashboard(null);
@@ -370,6 +471,130 @@ export function useMagpiePluginStore(params: {
       }
     }
   }, [abortPendingConfigLoad, abortAndInvalidateTelemetry]);
+
+  const runInstallOrMigrate = useCallback(
+    async (
+      kind: 'install' | 'migrate',
+      options?: { enabled?: boolean },
+    ): Promise<MagpieLifecycleActionOutcome> => {
+      if (isMagpieModeBlocked(connectionModeRef.current)) {
+        return {
+          ok: false,
+          lifecycle: null,
+          config: null,
+          error: 'MODE_BLOCKED',
+          message: 'Plugin unavailable in current connection mode',
+        };
+      }
+      const seq = ++lifecycleSeqRef.current;
+      setLifecycleBusy(true);
+      abortPendingConfigLoad();
+      try {
+        const res =
+          kind === 'migrate'
+            ? await migrateMagpieLegacyPlugin(options)
+            : await installMagpiePlugin(options);
+        if (seq !== lifecycleSeqRef.current) {
+          return { ok: false, lifecycle: null, config: null, error: 'SUPERSEDED', message: 'Request superseded' };
+        }
+        if (!res.ok || !res.lifecycle) {
+          const fallback = kind === 'migrate' ? '迁移 Magpie 旧版配置失败' : '安装 Magpie 插件失败';
+          const detail = res.message?.trim() || res.error?.trim() || fallback;
+          onToastRef.current(detail);
+          return {
+            ok: false,
+            lifecycle: null,
+            config: null,
+            error: res.error,
+            message: detail,
+          };
+        }
+        const nextConfig = res.config ?? DEFAULT_MAGPIE_PUBLIC_CONFIG;
+        invalidateConfigRequests();
+        abortAndInvalidateTelemetry();
+        lifecycleRef.current = res.lifecycle;
+        configRef.current = nextConfig;
+        enabledRef.current = nextConfig.enabled;
+        effectiveBaseUrlRef.current = nextConfig.effectiveBaseUrl;
+        setLifecycle(res.lifecycle);
+        setConfig(nextConfig);
+        setConfigLoaded(true);
+        setDashboard(null);
+        setStatusline(null);
+        setTelemetryVersion((v) => v + 1);
+        if (!nextConfig.enabled) setSheetOpen(false);
+        setClientMagpieProbeState({
+          enabled: nextConfig.enabled === true,
+          origin: nextConfig.effectiveBaseUrl || nextConfig.baseUrl || null,
+        });
+        onToolsChangedRef.current?.();
+        return { ok: true, lifecycle: res.lifecycle, config: nextConfig };
+      } finally {
+        if (seq === lifecycleSeqRef.current) setLifecycleBusy(false);
+      }
+    },
+    [abortPendingConfigLoad, abortAndInvalidateTelemetry, invalidateConfigRequests],
+  );
+
+  const installPlugin = useCallback(
+    (options?: { enabled?: boolean }) => runInstallOrMigrate('install', options),
+    [runInstallOrMigrate],
+  );
+
+  const migrateLegacyPlugin = useCallback(
+    (options?: { enabled?: boolean }) => runInstallOrMigrate('migrate', options),
+    [runInstallOrMigrate],
+  );
+
+  const uninstallPlugin = useCallback(async (): Promise<MagpieLifecycleActionOutcome> => {
+    if (isMagpieModeBlocked(connectionModeRef.current)) {
+      return {
+        ok: false,
+        lifecycle: null,
+        config: null,
+        error: 'MODE_BLOCKED',
+        message: 'Plugin unavailable in current connection mode',
+      };
+    }
+    const seq = ++lifecycleSeqRef.current;
+    setLifecycleBusy(true);
+    abortPendingConfigLoad();
+    try {
+      const res = await uninstallMagpiePlugin();
+      if (seq !== lifecycleSeqRef.current) {
+        return { ok: false, lifecycle: null, config: null, error: 'SUPERSEDED', message: 'Request superseded' };
+      }
+      if (!res.ok || !res.lifecycle) {
+        const detail = res.message?.trim() || res.error?.trim() || '卸载 Magpie 插件失败';
+        onToastRef.current(detail);
+        return {
+          ok: false,
+          lifecycle: null,
+          config: null,
+          error: res.error,
+          message: detail,
+        };
+      }
+      invalidateConfigRequests();
+      abortAndInvalidateTelemetry();
+      configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
+      enabledRef.current = false;
+      effectiveBaseUrlRef.current = '';
+      lifecycleRef.current = res.lifecycle;
+      setConfig(DEFAULT_MAGPIE_PUBLIC_CONFIG);
+      setConfigLoaded(false);
+      setLifecycle(res.lifecycle);
+      setDashboard(null);
+      setStatusline(null);
+      setSheetOpen(false);
+      setTelemetryVersion((v) => v + 1);
+      setClientMagpieProbeState(null);
+      onToolsChangedRef.current?.();
+      return { ok: true, lifecycle: res.lifecycle, config: null };
+    } finally {
+      if (seq === lifecycleSeqRef.current) setLifecycleBusy(false);
+    }
+  }, [abortPendingConfigLoad, abortAndInvalidateTelemetry, invalidateConfigRequests]);
 
   const probeConnection = useCallback(
     (draft?: MagpieProbeDraft, options?: MagpieRequestOptions) => probeMagpiePlugin(draft, options),
@@ -470,6 +695,8 @@ export function useMagpiePluginStore(params: {
   return useMemo<MagpiePluginStore>(() => ({
     config,
     configLoaded,
+    lifecycle,
+    lifecycleBusy,
     statusline,
     dashboard,
     statuslineError,
@@ -483,6 +710,10 @@ export function useMagpiePluginStore(params: {
     refreshingQuotas,
     savingConfig,
     reloadConfig,
+    reloadLifecycle,
+    installPlugin,
+    migrateLegacyPlugin,
+    uninstallPlugin,
     saveConfig,
     probeConnection,
     refreshDashboard,
@@ -492,8 +723,8 @@ export function useMagpiePluginStore(params: {
     invokeMcpTool,
     fetchSessionRoute,
   }), [
-    config, configLoaded, statusline, dashboard, statuslineError, dashboardError, telemetryVersion, windowVal, sheetOpen, loadingDashboard,
-    refreshingQuotas, savingConfig, reloadConfig, saveConfig, probeConnection,
+    config, configLoaded, lifecycle, lifecycleBusy, statusline, dashboard, statuslineError, dashboardError, telemetryVersion, windowVal, sheetOpen, loadingDashboard,
+    refreshingQuotas, savingConfig, reloadConfig, reloadLifecycle, installPlugin, migrateLegacyPlugin, uninstallPlugin, saveConfig, probeConnection,
     refreshDashboard, refreshQuotas, toggleMcpServer, listMcpTools, invokeMcpTool, fetchSessionRoute,
   ]);
 }

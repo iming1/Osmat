@@ -82,11 +82,15 @@ export function useDeferredOptionalPlugins({
 
   useEffect(() => {
     if (!canLoadOptionalPlugins) return;
-    if (!liveMagpiePlugin?.configLoaded && !liveDovetPlugin?.configLoaded) return;
+    const magpieKnown = Boolean(liveMagpiePlugin?.configLoaded || liveMagpiePlugin?.lifecycle);
+    const dovetKnown = Boolean(liveDovetPlugin?.configLoaded);
+    if (!magpieKnown && !dovetKnown) return;
     const current = readOptionalPluginActivationHint();
     const next: OptionalPluginActivationHint = {
-      magpie: liveMagpiePlugin?.configLoaded ? Boolean(liveMagpiePlugin.config.enabled) : current.magpie,
-      dovet: liveDovetPlugin?.configLoaded ? Boolean(liveDovetPlugin.config.enabled) : current.dovet,
+      magpie: magpieKnown
+        ? Boolean(liveMagpiePlugin?.lifecycle?.installed !== false && liveMagpiePlugin?.config.enabled)
+        : current.magpie,
+      dovet: dovetKnown ? Boolean(liveDovetPlugin?.config.enabled) : current.dovet,
     };
     if (next.magpie !== current.magpie || next.dovet !== current.dovet) {
       writeOptionalPluginActivationHint(next);
@@ -94,6 +98,7 @@ export function useDeferredOptionalPlugins({
   }, [
     canLoadOptionalPlugins,
     liveMagpiePlugin?.configLoaded,
+    liveMagpiePlugin?.lifecycle,
     liveMagpiePlugin?.config.enabled,
     liveDovetPlugin?.configLoaded,
     liveDovetPlugin?.config.enabled,
