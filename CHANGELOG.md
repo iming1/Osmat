@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 加固 Web 平台网关认证刷新、启动重试、断线重连与请求清理：`PlatformGatewayShell` 为 `refreshAccount` 与 `notifyAuthExpired` 增加 `mountedRef` / `signingOutRef` / `authGenRef` 代次围栏，防止过期 `/v1/auth/me` 响应在登出或会话失效后复活旧账号；为 `loadBootAccount` 增加 `bootSeqRef` / `bootInFlightRef` 去重与重试禁用态，在重试成功前保留网关错误视图并保护预加载不被陈旧失败误清空；`AccountGateView` 在 `/v1/auth/status` 失败时监听 `online` 与在线态 `OSMAT_POWER_RESUMED_EVENT` 自动重试并清理监听；`platformFetch` 改用 `try / finally` 释放 12 秒回退定时器与 `callerSignal` 中止监听。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
