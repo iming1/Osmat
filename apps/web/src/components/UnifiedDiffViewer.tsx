@@ -21,7 +21,7 @@ import { createCopyFeedbackController } from './AgentHubMessageCard';
 import { DiffLineCommentPopover } from './DiffLineCommentPopover';
 import { IconCheck, IconCopy, IconPlus } from './Icons';
 import { ScrollableCodeRegion } from './ScrollableCodeRegion';
-import { SplitDiffTable } from './SplitDiffTable';
+import { formatDiffCommentButtonLabel, SplitDiffTable } from './SplitDiffTable';
 
 export type { DiffLineCommentPayload, DiffViewMode };
 
@@ -263,11 +263,7 @@ export const UnifiedDiffViewer = memo(function UnifiedDiffViewer({
               <button
                 type="button"
                 className={`ah-diff-comment-trigger${isSelected ? ' is-active' : ''}`}
-                aria-label={
-                  lineNumber !== undefined
-                    ? (isEn ? `Comment on line L${lineNumber}` : `评论第 ${lineNumber} 行`)
-                    : (isEn ? 'Comment on this line' : '评论此行')
-                }
+                aria-label={formatDiffCommentButtonLabel(side, lineNumber, isEn)}
                 aria-expanded={isSelected}
                 onClick={() => {
                   handleOpenComment({

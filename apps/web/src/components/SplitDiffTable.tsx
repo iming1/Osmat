@@ -29,11 +29,19 @@ function buildCommentLabel(filePath: string | undefined, lineNumber: number | un
   return lineNumber !== undefined ? `${base}:L${lineNumber}` : base;
 }
 
-function commentButtonLabel(cell: SplitDiffCell, isEn: boolean): string {
-  if (cell.lineNumber !== undefined) {
-    return isEn ? `Comment on line L${cell.lineNumber}` : `评论第 ${cell.lineNumber} 行`;
+export function formatDiffCommentButtonLabel(
+  side: 'old' | 'new',
+  lineNumber: number | undefined,
+  isEn: boolean,
+): string {
+  if (lineNumber !== undefined) {
+    return isEn
+      ? `Comment on ${side} line L${lineNumber}`
+      : `评论${side === 'old' ? '旧版' : '新版'}第 ${lineNumber} 行`;
   }
-  return isEn ? 'Comment on this line' : '评论此行';
+  return isEn
+    ? `Comment on ${side} line`
+    : `评论${side === 'old' ? '旧版' : '新版'}此行`;
 }
 
 export const SplitDiffTable = memo(function SplitDiffTable({
@@ -46,11 +54,16 @@ export const SplitDiffTable = memo(function SplitDiffTable({
   onSubmitComment,
   onCloseComment,
 }: SplitDiffTableProps) {
+  const trimmedPath = filePath?.trim();
+  const tableCaption = trimmedPath
+    ? (isEn ? `Split diff for ${trimmedPath}` : `${trimmedPath} 双栏代码差异`)
+    : (isEn ? 'Split diff' : '双栏代码差异');
+
   const renderSideCells = (cell: SplitDiffCell | null, side: 'old' | 'new') => {
     if (!cell) {
       return (
         <>
-          <td className={`ah-diff-split-ln is-empty is-${side} tabular`} aria-hidden="true" />
+          <td className={`ah-diff-split-ln is-empty is-${side} tabular`} />
           <td className={`ah-diff-split-code is-empty is-${side}`} />
         </>
       );
@@ -72,7 +85,7 @@ export const SplitDiffTable = memo(function SplitDiffTable({
               <button
                 type="button"
                 className={`ah-diff-comment-trigger${isSelected ? ' is-active' : ''}`}
-                aria-label={commentButtonLabel(cell, isEn)}
+                aria-label={formatDiffCommentButtonLabel(side, cell.lineNumber, isEn)}
                 aria-expanded={isSelected}
                 onClick={() =>
                   onOpenComment({
@@ -97,13 +110,22 @@ export const SplitDiffTable = memo(function SplitDiffTable({
   };
 
   return (
-    <table className="ah-diff-split-table" role="presentation">
+    <table className="ah-diff-split-table">
+      <caption className="visually-hidden">{tableCaption}</caption>
       <colgroup>
         <col className="ah-diff-split-col-ln" />
         <col className="ah-diff-split-col-code" />
         <col className="ah-diff-split-col-ln" />
         <col className="ah-diff-split-col-code" />
       </colgroup>
+      <thead className="visually-hidden">
+        <tr>
+          <th scope="col">{isEn ? 'Old line' : '旧行号'}</th>
+          <th scope="col">{isEn ? 'Old code' : '旧代码'}</th>
+          <th scope="col">{isEn ? 'New line' : '新行号'}</th>
+          <th scope="col">{isEn ? 'New code' : '新代码'}</th>
+        </tr>
+      </thead>
       <tbody>
         {rows.map((row, idx) => {
           if (row.kind === 'hunk' || row.kind === 'meta') {

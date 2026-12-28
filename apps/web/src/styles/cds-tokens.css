@@ -38,6 +38,8 @@
   --radius-control: 12px;
   --radius-pill: 999px;
   --control-h: 42px;
+  --osmat-target-min: 24px;
+  --osmat-target-coarse: 44px;
   --effort-blue: #009bf5;
   --effort-violet: #663ca1;
   --effort-track: light-dark(#e7ebf1, #414550);

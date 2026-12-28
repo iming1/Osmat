@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复双栏差异表（`SplitDiffTable`）无障碍语义与闲置行内评论按钮对比度：移除 `<table>` 上的 `role="presentation"` 与空占位单元格的 `aria-hidden="true"`，补齐 `.visually-hidden` 的本地化 `<caption>` 与四列 `<th scope="col">` 表头，在 `SplitDiffTable` 与 `UnifiedDiffViewer` 共享区分旧版/新版侧的 `formatDiffCommentButtonLabel`，并移除 `.ah-diff-comment-trigger` 的闲置 `opacity: 0.45`（单栏可评论行同步解除 `.ah-diff-gutter` 降透明度）；同时在 `cds-tokens.css` 新增 `--osmat-target-min: 24px` / `--osmat-target-coarse: 44px` 令牌，为 Insights 趋势柱与热力图格子、差异视图模式切换/评论触发/关闭按钮、模型对比移除与清除按钮以及 `HelpTip` 触发器统一落实 WCAG 2.2 SC 2.5.8 最小 24x24 CSS px 点击热区（粗指针保留 44x44 `::after` 扩展）。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。
 - 修复声明式插件设置表单（`DeclarativePluginSettingsForm`）在父组件重渲染传入新引用时误清空未保存草稿、显隐切换、清除状态与校验错误的问题，基于 `pluginId`、字段定义和初始值计算确定性基线键并引入 `isDirty` 守卫（切插件强制重置、保存失败保留草稿重试）；同时为 `.settings-field-row-head` 与 `.declarative-secret-row > input` 补齐无 `!important` 的窄屏换行样式，避免 `390x844` 下密钥行按钮挤压溢出。

@@ -440,7 +440,7 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
       (el) => el.type === 'button' && typeof el.props.className === 'string' && el.props.className.includes('ah-diff-comment-trigger'),
     );
     expect(triggers.length).toBeGreaterThan(0);
-    const line14Trigger = triggers.find((el) => el.props['aria-label'] === '评论第 14 行');
+    const line14Trigger = triggers.find((el) => el.props['aria-label'] === '评论新版第 14 行');
     expect(line14Trigger).toBeDefined();
 
     // Click trigger to open anchored inline popover
@@ -535,8 +535,14 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     expect(htmlZh).toContain('tabindex="0"');
     expect(htmlZh).toContain('双栏');
     expect(htmlZh).toContain('单栏');
-    expect(htmlZh).toContain('ah-diff-split-table');
-    expect(htmlZh).toContain('评论第 14 行');
+    expect(htmlZh).toContain('<table class="ah-diff-split-table">');
+    expect(htmlZh).not.toContain('role="presentation"');
+    expect(htmlZh).toContain('<caption class="visually-hidden">src/auth.ts 双栏代码差异</caption>');
+    expect(htmlZh).toContain('<thead class="visually-hidden"><tr><th scope="col">旧行号</th><th scope="col">旧代码</th><th scope="col">新行号</th><th scope="col">新代码</th></tr></thead>');
+    expect(htmlZh).not.toMatch(/<td class="ah-diff-split-ln is-empty[^"]*"[^>]*aria-hidden="true"/);
+    expect(htmlZh).toContain('评论旧版第 13 行');
+    expect(htmlZh).toContain('评论新版第 14 行');
+    expect(htmlZh).toContain('评论新版第 15 行');
 
     const htmlEn = renderToStaticMarkup(
       createElement(UnifiedDiffViewer, {
@@ -550,7 +556,34 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     );
     expect(htmlEn).toContain('Unified');
     expect(htmlEn).toContain('Split');
-    expect(htmlEn).toContain('Comment on line L14');
+    expect(htmlEn).toContain('<table class="ah-diff-split-table">');
+    expect(htmlEn).not.toContain('role="presentation"');
+    expect(htmlEn).toContain('<caption class="visually-hidden">Split diff for src/auth.ts</caption>');
+    expect(htmlEn).toContain('<thead class="visually-hidden"><tr><th scope="col">Old line</th><th scope="col">Old code</th><th scope="col">New line</th><th scope="col">New code</th></tr></thead>');
+    expect(htmlEn).toContain('Comment on old line L13');
+    expect(htmlEn).toContain('Comment on new line L14');
+    expect(htmlEn).toContain('Comment on new line L15');
+
+    const htmlNoPath = renderToStaticMarkup(
+      createElement(SplitDiffTable, {
+        rows: [
+          {
+            kind: 'pair',
+            left: { sourceIndex: 0, line: { kind: 'ctx', text: ' const a = 1;' }, lineNumber: undefined },
+            right: { sourceIndex: 0, line: { kind: 'ctx', text: ' const a = 1;' }, lineNumber: undefined },
+          },
+        ],
+        isEn: true,
+        canComment: true,
+        activeComment: null,
+        onOpenComment: () => {},
+        onSubmitComment: () => {},
+        onCloseComment: () => {},
+      }),
+    );
+    expect(htmlNoPath).toContain('<caption class="visually-hidden">Split diff</caption>');
+    expect(htmlNoPath).toContain('aria-label="Comment on old line"');
+    expect(htmlNoPath).toContain('aria-label="Comment on new line"');
   });
 
   it('restores trigger focus on Cancel and Escape in Split mode and preserves old-side ctx targetLabel when switching to Unified', () => {
@@ -580,7 +613,7 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
       el.type === 'td' && String(el.props.className).includes('ah-diff-split-ln is-ctx is-old'));
     const line13Trigger = findElements(
       oldCells,
-      (el) => el.type === 'button' && el.props['aria-label'] === 'Comment on line L13',
+      (el) => el.type === 'button' && el.props['aria-label'] === 'Comment on old line L13',
     )[0]!;
     expect(line13Trigger).toBeDefined();
 
@@ -602,7 +635,7 @@ describe('UnifiedDiffViewer responsive toggle & inline comment popover', () => {
     const unifiedPopover = findElements(tree, (el) => el.type === DiffLineCommentPopover)[0]!;
     expect(unifiedPopover.props.targetLabel).toBe('src/auth.ts:L13');
     const activeUnified = findElements(tree, (el) => el.type === 'button' && el.props['aria-expanded'] === true)[0]!;
-    expect(activeUnified.props['aria-label']).toBe('Comment on line L13');
+    expect(activeUnified.props['aria-label']).toBe('Comment on old line L13');
 
     // Switch back to Split and close via Cancel -> restores focus to trigger button
     const splitBtn = findElements(tree, (el) => el.type === 'button' && el.props.children === 'Split')[0]!;

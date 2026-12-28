@@ -387,15 +387,16 @@ dialog.osmat-dialog::backdrop { background: rgba(10, 15, 13, 0.44); backdrop-fil
 /* Progressive Disclosure HelpTip */
 .helptip-inline-wrap { position: relative; display: inline-flex; align-items: center; }
 .helptip-trigger {
-  display: inline-flex; align-items: center; justify-content: center; width: 19px; height: 19px; padding: 0; margin-left: 4px;
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--osmat-target-min); min-height: var(--osmat-target-min); padding: 0; margin-left: 4px; flex-shrink: 0;
   border-radius: 50%; border: 1px solid var(--remote-line-strong); background: var(--cds-surface-1); color: var(--remote-secondary);
   font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer;
 }
 .helptip-trigger:hover { border-color: var(--cds-clay); color: var(--cds-clay-ink); }
 @media (pointer: coarse) {
-  .helptip-trigger { position: relative; }
   .helptip-trigger::after {
-    content: ""; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
+    content: ""; position: absolute; top: 50%; left: 50%;
+    width: var(--osmat-target-coarse); height: var(--osmat-target-coarse); transform: translate(-50%, -50%);
   }
 }
 .helptip-popover {
