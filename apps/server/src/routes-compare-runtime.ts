@@ -42,7 +42,13 @@ import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-regi
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers } from './production-executors.js';
 import { botRunContext } from './routes-bots.js';
 import { readWorkspaceAgentsMd } from './context-bootstrap.js';
-import { attachGatewayAdapterToStreamTurn, resolveGatewayAdapter, resolveUpstreamApiKey } from './gateway-adapter-resolver.js';
+import {
+  attachGatewayAdapterToStreamTurn,
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  resolveGatewayAdapter,
+  resolveUpstreamApiKey,
+} from './gateway-adapter-resolver.js';
 import { PRE_LOOP_ABORT_MESSAGE, PreLoopAbortError, raceWithDetachedAbort } from './pre-loop-abort.js';
 import { resolvePromptMentions } from './prompt-mention-resolver.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
@@ -235,7 +241,8 @@ export async function handleCompareRuntimeRoute(
     : typeof body.apiBaseUrl === 'string' && body.apiBaseUrl.trim()
       ? body.apiBaseUrl.trim()
       : undefined;
-  const configuredStoredBase = settings.upstreamBaseUrl || options.magpieUrl;
+  const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, options.magpieUrl);
+  const configuredStoredBase = settings.upstreamBaseUrl?.trim() || resolveFallbackMagpieUrl(options.magpieLifecycle, options.magpieUrl);
   const configuredBase = requestedBaseOverride || configuredStoredBase;
   const endpointBase = resolveEffectiveUpstreamBase(configuredBase);
   if (endpointBase) {
@@ -452,10 +459,11 @@ export async function handleCompareRuntimeRoute(
           resolveModelDescriptor({
             requestedModelId,
             store,
-            upstreamBaseUrl: configuredBase ?? '',
+            upstreamBaseUrl: configuredBase,
             upstreamApiKey: apiKey,
             probeLiveMagpie: Boolean(configuredBase),
             gatewayAdapter,
+            skipEnvFallback: !allowFallbackMagpie,
             fetchImpl: options.fetchImpl,
           }),
           runSignal,

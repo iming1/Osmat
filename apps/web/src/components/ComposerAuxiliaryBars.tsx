@@ -9,7 +9,7 @@
  * Author: Tanner
  */
 import {
-  Suspense, lazy, useMemo, useRef, useState,
+  Suspense, lazy, useEffect, useMemo, useRef, useState,
   type ChangeEvent, type ClipboardEvent, type DragEvent, type MutableRefObject,
 } from 'react';
 import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES, type ModelDescriptor } from '@osmat/protocol';
@@ -18,11 +18,13 @@ import { useI18n } from '../i18n/messages';
 import { classifyDocumentFile, formatDocumentBytesCompact, processDocumentAttachments } from '../lib/documentAttachmentIntake';
 import {
   buildOsmatRemoteEnvelopeConfig,
+  bytesToBase64,
   createRemoteEnvelopeBudgetTracker,
   createSerializedAttachmentQueue,
   exceedsRemoteCommandBudget,
   handleComposerPasteEvent,
   inferImageMediaType,
+  isTextAttachment,
   isUnsupportedImageFile,
   type RemoteAttachmentWireItem,
   type RemoteCommandEnvelopeParams,
@@ -46,24 +48,8 @@ const AgentHubRemoteFolderModal = lazy(() =>
 import { IconClose, IconFileText, IconPlus, IconQuote, IconShieldKey } from './Icons';
 import { RemoteMessageImages } from './RemoteMessageImages';
 
-const TEXT_ATTACHMENT_EXT_RE =
-  /\.(txt|md|markdown|json|yaml|yml|toml|ini|cfg|conf|env|csv|tsv|log|xml|html|htm|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|kts|c|h|cc|cpp|hpp|cs|php|sql|sh|bash|zsh|ps1|bat|cmd|dockerfile|makefile|gitignore|swift|dart|vue|svelte|graphql|proto)$/i;
 const MAX_TEXT_ATTACHMENT_CHARS = 48_000;
-
-export function isTextAttachment(file: File): boolean {
-  return file.type.startsWith('text/') ||
-    /json|xml|javascript|typescript|yaml|x-sh|x-python/i.test(file.type) ||
-    TEXT_ATTACHMENT_EXT_RE.test(file.name);
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
+export { isTextAttachment };
 
 export interface RemoteImageEnvelopeBudget extends Omit<RemoteCommandEnvelopeParams, 'attachments'> {
   existingAttachments?: ReadonlyArray<RemoteAttachmentWireItem>;
@@ -420,16 +406,27 @@ export function useOsmatComposerAttachmentIntake(params: {
   const fallbackIntakeScopeKeyRef = useRef<string>(resolvedIntakeScopeKey);
   fallbackIntakeScopeKeyRef.current = resolvedIntakeScopeKey;
   const activeIntakeScopeKeyRef = intakeScopeKeyRef ?? fallbackIntakeScopeKeyRef;
+  useEffect(() => {
+    activeIntakeScopeKeyRef.current = resolvedIntakeScopeKey;
+    return () => {
+      activeIntakeScopeKeyRef.current = '';
+    };
+  }, [activeIntakeScopeKeyRef, resolvedIntakeScopeKey]);
 
   const enqueueComposerFiles = (files: FileList | File[]) => {
     const expectedScopeKey = activeIntakeScopeKeyRef.current;
+    if (!expectedScopeKey) return Promise.resolve();
     return attachFilesToComposerQuotes(files, store, isEn, Boolean(activeRemoteLaunch), {
       queue: intakeQueueRef.current!,
       expectedScopeKey,
       activeModel,
       connectionMode: store.connectionMode,
       getCurrentScopeKey: () =>
-        intakeScopeKeyRef ? intakeScopeKeyRef.current : `${draftScopeKeyRef.current}|${activeIntakeScopeKeyRef.current.slice(draftScopeKey.length + 1)}`,
+        !activeIntakeScopeKeyRef.current
+          ? ''
+          : intakeScopeKeyRef
+            ? intakeScopeKeyRef.current
+            : `${draftScopeKeyRef.current}|${activeIntakeScopeKeyRef.current.slice(draftScopeKey.length + 1)}`,
       getLiveState: () => ({
         attachedImages: intakeStateRef.current.attachedImages,
         attachedDocuments: intakeStateRef.current.attachedDocuments,

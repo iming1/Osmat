@@ -24,8 +24,8 @@ import {
 import {
   LOCAL_MENTION_CAPABILITIES,
   REMOTE_MENTION_CAPABILITIES,
+  extractWorkspaceTreeQuery,
   resolveMentionCapabilities,
-  stripTypedFileQueryPrefix,
   type ComposerMentionCapabilities,
   type MentionProviderId,
 } from '../lib/composerMentionProviders';
@@ -139,8 +139,9 @@ export function useComposerAutocompleteController(params: {
   }, [slashActive, store.refreshCommands]);
   const activeAtQuery = useMemo(() => {
     if (disabled || !resolvedMentionCaps.workspaceFiles) return null;
-    const raw = extractActiveAtToken(composerText.slice(0, effectiveCursor))?.query ?? null;
-    return raw === null ? null : stripTypedFileQueryPrefix(raw);
+    const token = extractActiveAtToken(composerText.slice(0, effectiveCursor));
+    if (!token) return null;
+    return extractWorkspaceTreeQuery(token.query, token.quoted && !token.typedQuoted);
   }, [disabled, resolvedMentionCaps.workspaceFiles, composerText, effectiveCursor]);
 
   const cacheKey = `${currentWsPath}|${store.connectionMode ?? ''}|${store.checkpoints?.length ?? 0}`;

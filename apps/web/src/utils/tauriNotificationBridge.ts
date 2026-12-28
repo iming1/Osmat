@@ -50,16 +50,38 @@ export async function notifyDesktopNative(
   }
 }
 
+let startupDrainEpoch = 0;
+let startupDrainInFlight: Promise<DesktopNotificationTarget | null> | null = null;
+let cachedStartupTarget: DesktopNotificationTarget | null = null;
+
+export function clearPendingDesktopNotificationTargetCache(): void {
+  startupDrainEpoch += 1;
+  startupDrainInFlight = null;
+  cachedStartupTarget = null;
+}
+
 export async function takePendingDesktopNotificationTarget(): Promise<DesktopNotificationTarget | null> {
   if (!isTauriDesktopHost()) return null;
-  try {
-    const raw = await invokeTauriCommand<DesktopNotificationTarget | null>(
-      'osmat_take_pending_notification_target',
-    );
-    return normalizeDesktopNotificationTarget(raw) ?? null;
-  } catch {
-    return null;
-  }
+  if (cachedStartupTarget !== null) return cachedStartupTarget;
+  if (startupDrainInFlight !== null) return startupDrainInFlight;
+  const epoch = startupDrainEpoch;
+  const request = invokeTauriCommand<DesktopNotificationTarget | null>(
+    'osmat_take_pending_notification_target',
+  )
+    .then((raw) => {
+      const target = normalizeDesktopNotificationTarget(raw) ?? null;
+      if (startupDrainEpoch !== epoch) return null;
+      cachedStartupTarget = target;
+      return target;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (startupDrainInFlight === request) {
+        startupDrainInFlight = null;
+      }
+    });
+  startupDrainInFlight = request;
+  return request;
 }
 
 export function subscribeDesktopNotificationClick(
@@ -72,6 +94,7 @@ export function subscribeDesktopNotificationClick(
     const detail = (event as CustomEvent<DesktopNotificationTarget | null | undefined>).detail;
     const target = normalizeDesktopNotificationTarget(detail);
     if (!target) return;
+    clearPendingDesktopNotificationTargetCache();
     if (isTauriDesktopHost()) {
       void invokeTauriCommand('osmat_take_pending_notification_target').catch(() => undefined);
     }

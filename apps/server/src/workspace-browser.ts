@@ -610,7 +610,12 @@ export class RegisteredWorkspaceBrowser {
       try {
         realTarget = await realpath(target);
       } catch (err) {
-        return { ok: false, error: classifyWorkspaceFsError(err), workspacePath: root, files: [] };
+        let error = classifyWorkspaceFsError(err);
+        if (process.platform === 'win32' && error === 'path_not_found') {
+          const parent = await this.findNearestExistingAncestor(dirname(target));
+          if (parent && (await lstat(parent).catch(() => null))?.isFile()) error = 'not_a_directory';
+        }
+        return { ok: false, error, workspacePath: root, files: [] };
       }
     }
     if (!isPathInsideRoot(realRoot, realTarget)) {

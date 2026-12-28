@@ -8,7 +8,7 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -39,6 +39,7 @@ import { createProxyAwareServerFetch } from './outbound-http.js';
 import { killProcessTreeSafe } from './process-tree.js';
 import { executeSafeWebFetch, executeSafeWebSearch, stripHtmlToCleanText, validateSafePublicUrl } from './ssrf-fetch.js';
 import { Utf8TailRing } from './utf8-output.js';
+import { hasForbiddenPathSegment, isPathInsideRoot, isRelativeEscape } from './workspace-path-guard.js';
 
 export { executeSafeWebFetch, executeSafeWebSearch, stripHtmlToCleanText, validateSafePublicUrl };
 
@@ -605,6 +606,7 @@ export function createServerHostToolHandlers(options: ServerHostToolHandlerOptio
         return false;
       };
 
+      const rootDir = resolve(options.workspace.rootDir);
       for (let base = 0; base < relPaths.length; base += BATCH_SIZE) {
         effectiveSignal?.throwIfAborted();
         if (matches.length >= cap) {
@@ -615,10 +617,12 @@ export function createServerHostToolHandlers(options: ServerHostToolHandlerOptio
         const loaded = await Promise.all(
           slice.map(async (relPath) => {
             if (BINARY_SKIP_EXTS.has(extname(relPath).toLowerCase())) return null;
-            const full = join(options.workspace.rootDir, relPath);
+            if (hasForbiddenPathSegment(relPath) || isRelativeEscape(relPath)) return null;
+            const full = resolve(rootDir, relPath);
+            if (!isPathInsideRoot(rootDir, full)) return null;
             try {
-              const st = await stat(full);
-              if (!st.isFile() || st.size === 0 || st.size > MAX_GREP_FILE_BYTES) return null;
+              const st = await lstat(full);
+              if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_GREP_FILE_BYTES) return null;
               const buf = await readFile(full, { signal: effectiveSignal });
               if (buf.subarray(0, Math.min(8192, buf.length)).includes(0)) return null;
               if (asciiPlainQuery && !bufferMayMatchPlainAscii(buf)) return null;
