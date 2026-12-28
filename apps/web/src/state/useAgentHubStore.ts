@@ -409,14 +409,17 @@ export function useAgentHubStore(params: {
     let outcome: typeof historyState = hasLoadedHistory(activeEventsRef.current) ? 'ready' : 'failed';
     let failureReason = '';
     let partialPageDisplayed = false;
+    let previewEvents: RemoteEventEnvelope[] = [];
     const showPage = (events: RemoteEventEnvelope[], cursor: number) => {
       if (request.signal.aborted || activeTargetRef.current !== target || !hasLoadedHistory(events)) return;
       partialPageDisplayed = true;
       if (hasLoadedHistory(activeEventsRef.current)) return;
       const partial = mergeTranscriptEvents(events, activeEventsRef.current, cursor);
+      previewEvents = events;
       commitActiveEvents(partial, targetKey);
       setCachedRemoteSessionEvents(target.runnerId, target.hubSessionId, partial, cursor, {
         preserveHttpCursor: true,
+        hasUnverifiedTail: true,
         ...(partial[0] && partial[0].cursor > 0 ? { direct: false } : {}),
       });
       setHistoryState('ready');
@@ -478,7 +481,7 @@ export function useAgentHubStore(params: {
       const { detail, commands: nextCommands, cursorMeta } = result;
       const current = currentSession();
       const { bindingUpdate, nextEvents: merged } = reconcileHistoryRefresh({
-        result, cachedHit, liveEvents: activeEventsRef.current, isBackground, currentSession: current, detailRequestedAt, runnerId: target.runnerId,
+        result, cachedHit, liveEvents: activeEventsRef.current, previewEvents, isBackground, currentSession: current, detailRequestedAt, runnerId: target.runnerId,
       });
       if (bindingUpdate) applyBindings([bindingUpdate], detailRequestedAt);
       outcome = 'ready';

@@ -41,6 +41,7 @@ export interface CachedRemoteSessionEntry {
   commands: RemoteCommandRecord[];
   cursor: number;
   cursorMeta: SessionCursorMeta;
+  hasUnverifiedTail?: boolean;
   fetchedAt: number;
   preloadedFor?: RemoteSessionInfo;
   bindingSnapshot?: CachedRemoteBindingSnapshot;
@@ -164,6 +165,7 @@ export function setCachedRemoteSessionEvents(
     cursorMeta?: Partial<SessionCursorMeta>;
     /** Preserve HTTP-verified `cursorMeta.cursor` when updating cache from live SSE frames. */
     preserveHttpCursor?: boolean;
+    hasUnverifiedTail?: boolean;
     bindingSnapshot?: CachedRemoteBindingSnapshot;
   },
 ): void {
@@ -214,6 +216,7 @@ export function setCachedRemoteSessionEvents(
     commands: nextCommands,
     cursor,
     cursorMeta: nextMeta,
+    hasUnverifiedTail: Boolean(options?.preserveHttpCursor && (options.hasUnverifiedTail || prev?.hasUnverifiedTail || (events.at(-1)?.cursor ?? 0) > nextMeta.cursor)),
     fetchedAt: options?.preserveHttpCursor ? (prev?.fetchedAt ?? 0) : Date.now(),
     preloadedFor: options?.preserveHttpCursor ? prev?.preloadedFor : undefined,
     bindingSnapshot,
