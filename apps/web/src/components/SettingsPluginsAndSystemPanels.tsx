@@ -148,6 +148,8 @@ export function SettingsPluginsPanel({
     connectionMode: store.connectionMode,
     magpiePlugin,
     dovetPlugin,
+    targetSubView: subView,
+    category: 'plugins',
   });
   const fallbackSubView = resolveSettingsPluginSubViewFallback(registry, subView);
 

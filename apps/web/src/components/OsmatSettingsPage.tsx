@@ -124,16 +124,8 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const { locale, t, m } = useI18n();
   const isEn = locale === 'en';
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('connection');
-  const pluginAvailability = resolveOptionalPluginAvailability({
-    connectionMode: store.connectionMode,
-    magpiePlugin,
-    dovetPlugin,
-  });
-  const pluginRuntimePending = isOptionalPluginRuntimePending({
-    connectionMode: store.connectionMode,
-    magpiePlugin,
-    dovetPlugin,
-  });
+  const optionalPluginInput = { connectionMode: store.connectionMode, magpiePlugin, dovetPlugin };
+  const pluginAvailability = resolveOptionalPluginAvailability(optionalPluginInput);
   const effectivePluginRegistry = useResolvedHostPluginRegistry({
     pluginRegistry,
     connectionMode: store.connectionMode,
@@ -148,6 +140,9 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
   const pluginCategoryMeta = buildSettingsPluginCategoryMeta(effectivePluginRegistry, isEn);
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
+  const isUsageSubPending = (targetSubView?: string) =>
+    isOptionalPluginRuntimePending({ ...optionalPluginInput, targetSubView, category: 'usage' });
+  const usageRuntimePending = isUsageSubPending(usageView);
   const [connSubTarget, setConnSubTarget] = useState<{ view?: 'root' | 'model' | 'agenthub' | 'gateway'; seq: number }>({ seq: 0 });
   const [mobileDrillOpen, setMobileDrillOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -241,7 +236,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      setUsageView(resolveExternalUsageSubView(requestedSub, usagePlugins, pluginRuntimePending));
+      setUsageView(resolveExternalUsageSubView(requestedSub, usagePlugins, isUsageSubPending(requestedSub)));
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -254,13 +249,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, enabledUsagePluginKey, pluginRuntimePending]);
+  }, [externalNavTarget, isMobile, enabledUsagePluginKey, usageRuntimePending]);
 
   useEffect(() => {
-    if (shouldResetUsagePluginSubView(usageView, usagePlugins, pluginRuntimePending)) {
+    if (shouldResetUsagePluginSubView(usageView, usagePlugins, usageRuntimePending)) {
       setUsageView('root');
     }
-  }, [usageView, enabledUsagePluginKey, pluginRuntimePending]);
+  }, [usageView, enabledUsagePluginKey, usageRuntimePending]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);
