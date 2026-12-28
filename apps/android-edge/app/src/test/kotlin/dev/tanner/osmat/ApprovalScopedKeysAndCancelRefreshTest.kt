@@ -3,11 +3,13 @@ package dev.tanner.osmat
 import android.app.Activity
 import android.content.SharedPreferences
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
+import dev.tanner.osmat.keepalive.OsmatKeepAliveService
 import dev.tanner.osmat.keepalive.OsmatNotificationHelper
 import dev.tanner.osmat.keepalive.OsmatWorkOverlayManager
 import dev.tanner.osmat.keepalive.RemoteWork
 import dev.tanner.osmat.keepalive.RemoteWorkMonitor
 import dev.tanner.osmat.keepalive.WorkApproval
+import dev.tanner.osmat.push.AgentHubFcmCompletionCleanup
 import dev.tanner.osmat.push.AgentHubFcmPayloadHandler
 import dev.tanner.osmat.push.ApprovalNotificationReconciler
 import dev.tanner.osmat.security.SecureConfigStore
@@ -396,6 +398,241 @@ class ApprovalScopedKeysAndCancelRefreshTest {
             postedIds,
         )
         assertNotEquals(postedIds[0], postedIds[1])
+    }
+
+    @Test
+    fun `desktop-observed blank work turnId falls back to approval turnId for retraction and cross-turn dedup`() {
+        val ctx = TestApprovalActivity(InMemoryApprovalPrefs())
+        val postedIds = mutableListOf<Int>()
+        val emittedTurns = mutableListOf<String>()
+        val retracted = mutableListOf<Int>()
+        val monitor = RemoteWorkMonitor(
+            onChange = {},
+            onFinish = {},
+            onApproval = { work, approval ->
+                emittedTurns.add(approval.turnId)
+                OsmatWorkOverlayManager.handlePolledApproval(
+                    ctx = ctx,
+                    work = work,
+                    approval = approval,
+                    shouldNotify = { true },
+                    isForeground = { false },
+                    postNotification = { _, id, _, _, _ ->
+                        postedIds.add(id)
+                        AgentHubFcmPayloadHandler.trackActiveInterventionNotification(id)
+                        true
+                    },
+                ) != OsmatWorkOverlayManager.PolledApprovalResult.RETRY
+            },
+            onRetractNotification = { retracted.add(it) },
+        )
+
+        val workTurn1 = RemoteWork(
+            runnerId = "pc-1",
+            hubSessionId = "hub-desktop",
+            turnId = "",
+            startedAtMs = 1_000L,
+            state = "waiting",
+            start = true,
+            desktopSessionId = "desk-1",
+            approval = WorkApproval(id = "ap-1", turnId = "turn-desktop-1"),
+        )
+        val expectedIdTurn1 = AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", workTurn1.key, "turn-desktop-1")
+        val sessionOnlyId = AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", workTurn1.key)
+        AgentHubFcmPayloadHandler.trackActiveInterventionNotification(sessionOnlyId)
+
+        monitor.update(workTurn1)
+        assertEquals(listOf("turn-desktop-1"), emittedTurns)
+        assertEquals(listOf(expectedIdTurn1), postedIds)
+
+        // Same approvalId on a subsequent desktop-observed turn must retract turn-desktop-1 (plus active sessionOnly fallback) and not collide in dedup
+        val workTurn2 = workTurn1.copy(
+            start = false,
+            approval = WorkApproval(id = "ap-1", turnId = "turn-desktop-2"),
+        )
+        val expectedIdTurn2 = AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", workTurn1.key, "turn-desktop-2")
+        monitor.update(workTurn2)
+        assertEquals(listOf(expectedIdTurn1, sessionOnlyId), retracted)
+        assertEquals(listOf("turn-desktop-1", "turn-desktop-2"), emittedTurns)
+        assertEquals(listOf(expectedIdTurn1, expectedIdTurn2), postedIds)
+
+        // Clearing approval on turn-desktop-2 retracts turn-desktop-2's exact notification ID
+        retracted.clear()
+        AgentHubFcmPayloadHandler.untrackActiveInterventionNotification(sessionOnlyId)
+        monitor.update(workTurn2.copy(state = "running", approval = null))
+        assertEquals(listOf(expectedIdTurn2), retracted)
+
+        // Account switch while desktop-observed approval is waiting also retracts via approval.turnId
+        retracted.clear()
+        val workTurn3 = workTurn1.copy(
+            start = false,
+            state = "waiting",
+            approval = WorkApproval(id = "ap-3", turnId = "turn-desktop-3"),
+        )
+        val expectedIdTurn3 = AgentHubFcmPayloadHandler.approvalNotificationId("ap-3", workTurn1.key, "turn-desktop-3")
+        monitor.update(workTurn3)
+        monitor.resetForAccountSwitch()
+        assertEquals(listOf(expectedIdTurn3), retracted)
+    }
+
+    @Test
+    fun `cold-process completion pushes cancel matching active interventions even when reply alerts are disabled and isolate others`() {
+        val ctx = TestApprovalActivity(InMemoryApprovalPrefs())
+        val completionTypes = listOf("reply", "desktop_idle", "error")
+        for ((index, pushType) in completionTypes.withIndex()) {
+            AgentHubFcmPayloadHandler.clearDedupCacheForTest()
+            // Disable reply notifications so allowed == false for completion pushes
+            OsmatNotificationHelper.setTaskAlerts(ctx, enabled = true, replies = false, approvals = true)
+
+            val turnId = "turn-$index"
+            val matchingApprovalId = AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", "ah:pc-1::hub-1", turnId)
+            val matchingQuestionId = AgentHubFcmPayloadHandler.questionNotificationId("q-1", "ah:pc-1::hub-1", turnId)
+            val blankTurnInterventionId = AgentHubFcmPayloadHandler.approvalNotificationId("ap-blank", "ah:pc-1::hub-1")
+            val siblingSessionId = AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", "ah:pc-1::hub-2", turnId)
+            val otherTurnId = AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", "ah:pc-1::hub-1", "turn-other")
+            val nonInterventionId = AgentHubFcmPayloadHandler.notificationIdForKey("sess:ah:pc-1::hub-1:reply")
+
+            AgentHubFcmPayloadHandler.trackActiveInterventionNotification(matchingApprovalId)
+            AgentHubFcmPayloadHandler.trackActiveInterventionNotification(matchingQuestionId)
+            AgentHubFcmPayloadHandler.trackActiveInterventionNotification(blankTurnInterventionId)
+            AgentHubFcmPayloadHandler.trackActiveInterventionNotification(siblingSessionId)
+            AgentHubFcmPayloadHandler.trackActiveInterventionNotification(otherTurnId)
+
+            val active = listOf(
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = matchingApprovalId,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = true,
+                    turnId = turnId,
+                    approvalId = "ap-1",
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = matchingQuestionId,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = true,
+                    questionId = "q-1",
+                    turnId = turnId,
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = blankTurnInterventionId,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = true,
+                    turnId = "",
+                    approvalId = "ap-blank",
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = siblingSessionId,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-2",
+                    isIntervention = true,
+                    turnId = turnId,
+                    approvalId = "ap-1",
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = otherTurnId,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = true,
+                    turnId = "turn-other",
+                    approvalId = "ap-1",
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = nonInterventionId,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = false,
+                    turnId = turnId,
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = OsmatKeepAliveService.NOTIFICATION_ID,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = true,
+                    turnId = turnId,
+                ),
+            )
+
+            val canceledIds = mutableListOf<Int>()
+            val delivered = AgentHubFcmPayloadHandler.handleIncoming(
+                context = ctx,
+                data = mapOf(
+                    "type" to pushType,
+                    "event_id" to "evt-complete-$pushType-$index",
+                    "runner_id" to "pc-1",
+                    "hub_session_id" to "hub-1",
+                    "turn_id" to turnId,
+                    "body" to "Turn completed ($pushType)",
+                ),
+                onRemotePushFinished = { _, _, _ -> },
+                cancelNotification = { _, id ->
+                    canceledIds.add(id)
+                    true
+                },
+                activeNotifications = { active },
+            )
+
+            assertFalse(delivered, "Completion push $pushType should not post when replies are disabled")
+            assertEquals(
+                listOf(matchingApprovalId, matchingQuestionId, blankTurnInterventionId),
+                canceledIds,
+                "Completion push $pushType must cancel only matching session/turn interventions",
+            )
+            assertFalse(AgentHubFcmPayloadHandler.isActiveInterventionNotification(matchingApprovalId))
+            assertFalse(AgentHubFcmPayloadHandler.isActiveInterventionNotification(matchingQuestionId))
+            assertFalse(AgentHubFcmPayloadHandler.isActiveInterventionNotification(blankTurnInterventionId))
+            assertTrue(AgentHubFcmPayloadHandler.isActiveInterventionNotification(siblingSessionId))
+            assertTrue(AgentHubFcmPayloadHandler.isActiveInterventionNotification(otherTurnId))
+        }
+
+        // Pure helper also matches when completion turnId is blank while isolating sibling sessions
+        val resolvedBlankCompletion = AgentHubFcmCompletionCleanup.resolveNotificationIdsForCompletedTurn(
+            sessionKey = "ah::hub-1",
+            turnId = "",
+            activeEntries = listOf(
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = 200_101,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-1",
+                    isIntervention = true,
+                    turnId = "turn-any",
+                ),
+                AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                    id = 200_102,
+                    tag = null,
+                    sessionId = "ah:pc-1::hub-2",
+                    isIntervention = true,
+                    turnId = "turn-any",
+                ),
+            ),
+        )
+        assertEquals(listOf(200_101), resolvedBlankCompletion)
+    }
+
+    @Test
+    fun `completion does not retract ambiguous runner or stale approval turn`() {
+        val retracted = mutableListOf<Int>()
+        val monitor = RemoteWorkMonitor({}, {}, onRetractNotification = { retracted.add(it) })
+        val first = RemoteWork(
+            "pc-1", "hub-1", "", 1_000L, state = "waiting", start = true,
+            approval = WorkApproval("ap-1", "turn-1"),
+        )
+        val second = first.copy(runnerId = "pc-2")
+        val active = listOf(first, second).map { work ->
+            monitor.update(work)
+            AgentHubFcmPayloadHandler.ActiveNotificationEntry(
+                AgentHubFcmPayloadHandler.approvalNotificationId("ap-1", work.key, "turn-1"),
+                null, work.key, true, turnId = "turn-1",
+            )
+        }
+        assertTrue(AgentHubFcmCompletionCleanup.resolveNotificationIdsForCompletedTurn("ah::hub-1", "turn-1", active).isEmpty())
+        monitor.finishFromPush("ah::hub-1", "turn-1", 2_000L)
+        monitor.finishFromPush(first.key, "turn-old", 2_000L)
+        assertTrue(retracted.isEmpty())
+        monitor.finishFromPush(first.key, "turn-1", 2_000L)
+        assertEquals(listOf(active.first().id), retracted)
     }
 
     private fun testGatewayClient(): AgentHubGatewayClient {
