@@ -578,6 +578,10 @@ describe('prompt popover form isolation & focus restoration', () => {
     expect(options[0]!.props.id).toEqual(expect.any(String));
     expect(options[1]!.props.id).toEqual(expect.any(String));
     expect(options[0]!.props.id).not.toBe(options[1]!.props.id);
+    expect(options.map((option) => option.props.tabIndex)).toEqual([-1, -1]);
+    const preventDefault = vi.fn();
+    (options[1]!.props.onMouseDown as (event: { preventDefault: () => void }) => void)({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
 
     expect(searchInput.props.role).toBe('combobox');
     expect(searchInput.props['aria-expanded']).toBe(true);

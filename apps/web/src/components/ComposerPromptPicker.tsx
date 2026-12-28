@@ -36,6 +36,7 @@ export function ComposerPromptPicker({
   const searchId = useId();
   const localImeGuard = useImeCompositionGuard({ scopeKey: 'prompt-picker' });
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const [query, setQuery] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -65,10 +66,9 @@ export function ComposerPromptPicker({
   }, [query, showAllAgents]);
 
   useEffect(() => {
-    if (activeIndex !== 0 && (filtered.length === 0 || activeIndex >= filtered.length || activeIndex < 0)) {
-      setActiveIndex(0);
-    }
-  }, [filtered.length, activeIndex]);
+    if (activeIndex !== 0 && activeIndex !== safeActiveIndex) setActiveIndex(0);
+    if (safeActiveIndex >= 0) activeOptionRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, safeActiveIndex, filtered]);
 
   useEffect(() => {
     window.requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -103,20 +103,10 @@ export function ComposerPromptPicker({
       }
       return;
     }
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIndex((prev) => {
-        const base = prev >= 0 && prev < filtered.length ? prev : 0;
-        return (base + 1) % filtered.length;
-      });
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((prev) => {
-        const base = prev >= 0 && prev < filtered.length ? prev : 0;
-        return (base - 1 + filtered.length) % filtered.length;
-      });
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((safeActiveIndex + delta + filtered.length) % filtered.length);
       return;
     }
     if (e.key === 'Enter') {
@@ -126,25 +116,6 @@ export function ComposerPromptPicker({
         const target = filtered[safeActiveIndex];
         if (target) onSelectSnippet(target);
       }
-    }
-  };
-
-  const handleListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (isComposing(e) || filtered.length === 0) return;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIndex((prev) => {
-        const base = prev >= 0 && prev < filtered.length ? prev : 0;
-        return (base + 1) % filtered.length;
-      });
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((prev) => {
-        const base = prev >= 0 && prev < filtered.length ? prev : 0;
-        return (base - 1 + filtered.length) % filtered.length;
-      });
     }
   };
 
@@ -225,7 +196,6 @@ export function ComposerPromptPicker({
           className="composer-prompt-list"
           role="listbox"
           aria-label={isEn ? 'Saved prompts' : '已保存提示词'}
-          onKeyDown={handleListKeyDown}
         >
           {filtered.map((snippet, idx) => {
             const varCount = extractPromptVariables(snippet.body).length;
@@ -234,6 +204,9 @@ export function ComposerPromptPicker({
               <button
                 key={snippet.id}
                 id={combobox.getOptionId(idx)}
+                ref={isSelected ? activeOptionRef : null}
+                tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
