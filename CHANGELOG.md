@@ -375,6 +375,7 @@
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
 - 修复本机直连会话回读（`readSessionDirect`）在 `/api/events` 返回无顶层游标空页时回退并发 `/api/snapshot` 游标导致静默跳过未读回复或误报 `502 CURSOR_REGRESSION` 的问题，空页改为保持 `after` 不变（保留显式 `eventsCursor` 与 `truncated` 重置游标优先级）；同时修复 `submitRunnerCommand` 本地回退云端后在 HTTP 200 归一化 `indeterminate`/`rejected`/`failed` 回执中误展开未水合 `session` 导致游标归零的问题，改为展开已水合 `cloudSession` 以保留 `resolvedCloudCursor`，并新增 `apps/server/test/local-readback-and-failover-cursor.test.ts` 回归测试。
+- 修复 `HelpTip` 在 CSS 缩放下横向夹紧未按 `getActiveCssZoom()` 换算、祖先容器滚动或窗口缩放时不关闭导致浮层漂移，以及触屏端 `.helptip-trigger` 仅 `19x19px` 热区偏小的问题（`Primitives.tsx`、`remote-modals.css`）：将横向边界夹紧坐标按当前缩放比换算（非法值回退 `1`），打开期间监听捕获阶段 `window` `scroll`（忽略浮层自身及内部滚动）与 `resize` 自动关闭并在关闭/卸载时清理监听，在 `@media (pointer: coarse)` 下为 `.helptip-trigger` 补充居中 `44x44px` 透明 `::after` 点击热区（视觉尺寸与层级不变），并新增行为回归测试 `helptip-zoom-scroll-touch.test.ts`。
 
 ## [2.11.7] - 2026-12-26
 
