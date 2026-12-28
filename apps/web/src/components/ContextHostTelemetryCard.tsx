@@ -26,7 +26,7 @@ import {
   toNullablePct,
   type LocalRunnerReadiness,
 } from './contextHostTelemetryHelpers';
-import { createBoundedAbort, raceWithAbortSignal } from './runnerSidecarHelpers';
+import { createBoundedAbort, raceWithAbortSignal, subscribeWakeRefresh } from './runnerSidecarHelpers';
 import {
   IconCpu,
   IconHardDrive,
@@ -71,7 +71,8 @@ export function ContextHostTelemetryCard({
   const canQueryLocalHost =
     !showMobileOnly &&
     store.connectionMode !== 'android-standalone' &&
-    store.connectionMode !== 'platform-gateway';
+    store.connectionMode !== 'platform-gateway' &&
+    store.connectionMode !== 'browser-local';
   const [localHostname, setLocalHostname] = useState<string>('');
   const [localRunnerId, setLocalRunnerId] = useState<string>('');
 
@@ -175,7 +176,10 @@ export function ContextHostTelemetryCard({
       if (!mountedRef.current || signal.aborted || seq !== runnerProbeSeqRef.current) return;
       const url = resolveHubApiUrl('/v1/desktop/osmat-runner/status');
       const res = await fetchWithAndroidLoopbackAuth(url, { signal });
-      const data = (await raceWithAbortSignal(res.json(), signal).catch(() => null)) as {
+      const data = (await raceWithAbortSignal(res.json(), signal).catch((jsonErr) => {
+        if (signal.aborted || bound.isTimedOut()) throw jsonErr;
+        return null;
+      })) as {
         runner?: {
           running?: boolean;
           deviceId?: string | null;
@@ -187,9 +191,19 @@ export function ContextHostTelemetryCard({
       if (res.ok && data?.runner) {
         setLocalRunnerReadiness(resolveLocalRunnerReadiness(data.runner));
         setLocalRunnerId(data.runner.deviceId?.trim() ?? '');
+      } else {
+        setLocalRunnerReadiness(null);
+        setLocalRunnerId('');
       }
     } catch {
-      /* ignore offline or timed-out runner probe */
+      if (
+        mountedRef.current &&
+        seq === runnerProbeSeqRef.current &&
+        (!bound.ctrl.signal.aborted || bound.isTimedOut())
+      ) {
+        setLocalRunnerReadiness(null);
+        setLocalRunnerId('');
+      }
     } finally {
       bound.cleanup();
       if (runnerProbeAbortRef.current === bound.ctrl) {
@@ -216,9 +230,14 @@ export function ContextHostTelemetryCard({
       runnerProbeSeqRef.current += 1;
       runnerProbeAbortRef.current?.abort();
       runnerProbeAbortRef.current = null;
+      setLocalRunnerReadiness(null);
+      setLocalRunnerId('');
       return;
     }
     void probeLocalRunner();
+    return subscribeWakeRefresh(() => {
+      void probeLocalRunner();
+    });
   }, [canQueryLocalHost, agentHubAuthFingerprint, agentHubBaseUrl, probeLocalRunner]);
 
   const prevRunnersRef = useRef(agentHub?.runners);

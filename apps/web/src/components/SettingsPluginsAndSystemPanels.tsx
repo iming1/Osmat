@@ -34,6 +34,7 @@ import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
 import { DetailTitle } from './DetailTitle';
 import { AgentHubRunnerSidecarCard } from './AgentHubRunnerSidecarCard';
 import { ContextHostTelemetryCard } from './ContextHostTelemetryCard';
+import { createBoundedAbort, raceWithAbortSignal, RUNNER_ACTION_TIMEOUT_MS } from './runnerSidecarHelpers';
 import {
   IconHistory,
   IconMonitor,
@@ -434,12 +435,15 @@ export function SettingsSystemPanel({
   const runnerAutoStartSeqRef = useRef(0);
   const launchAtLoginSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const desktopIpcAbortsRef = useRef<Set<AbortController>>(new Set());
   const shizukuApprovalCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      for (const ctrl of desktopIpcAbortsRef.current) ctrl.abort();
+      desktopIpcAbortsRef.current.clear();
       shizukuApprovalCleanupRef.current?.();
       shizukuApprovalCleanupRef.current = null;
     };
@@ -469,9 +473,11 @@ export function SettingsSystemPanel({
     runnerAutoStartPendingRef.current = true;
     setRunnerAutoStartPending(true);
     setRunnerAutoStart(on);
+    const bound = createBoundedAbort(RUNNER_ACTION_TIMEOUT_MS);
+    desktopIpcAbortsRef.current.add(bound.ctrl);
     try {
-      const res = await setDesktopRunnerAutoStart(on);
-      if (!mountedRef.current || seq !== runnerAutoStartSeqRef.current) return;
+      const res = await raceWithAbortSignal(setDesktopRunnerAutoStart(on), bound.ctrl.signal);
+      if (!mountedRef.current || bound.ctrl.signal.aborted || seq !== runnerAutoStartSeqRef.current) return;
       if (res.ok) {
         const applied = typeof res.status?.autoStartWithOsmat === 'boolean' ? res.status.autoStartWithOsmat : on;
         setRunnerAutoStart(applied);
@@ -488,7 +494,18 @@ export function SettingsSystemPanel({
             : `更新 osmat-runner 自动启动失败：${res.error || '桌面端调用异常'}`,
         );
       }
+    } catch (err) {
+      if (!mountedRef.current || seq !== runnerAutoStartSeqRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
+      setRunnerAutoStart(prev);
+      const reason = bound.isTimedOut()
+        ? (isEn ? 'Desktop IPC timed out' : '桌面端调用超时')
+        : (err instanceof Error && err.message ? err.message : (isEn ? 'Desktop IPC error' : '桌面端调用异常'));
+      store.pushToast(
+        isEn ? `Failed to update osmat-runner auto-start: ${reason}` : `更新 osmat-runner 自动启动失败：${reason}`,
+      );
     } finally {
+      bound.cleanup();
+      desktopIpcAbortsRef.current.delete(bound.ctrl);
       if (seq === runnerAutoStartSeqRef.current) {
         runnerAutoStartPendingRef.current = false;
         if (mountedRef.current) setRunnerAutoStartPending(false);
@@ -503,9 +520,11 @@ export function SettingsSystemPanel({
     launchAtLoginPendingRef.current = true;
     setLaunchAtLoginPending(true);
     setLaunchAtLogin(on);
+    const bound = createBoundedAbort(RUNNER_ACTION_TIMEOUT_MS);
+    desktopIpcAbortsRef.current.add(bound.ctrl);
     try {
-      const res = await setDesktopLaunchAtLogin(on);
-      if (!mountedRef.current || seq !== launchAtLoginSeqRef.current) return;
+      const res = await raceWithAbortSignal(setDesktopLaunchAtLogin(on), bound.ctrl.signal);
+      if (!mountedRef.current || bound.ctrl.signal.aborted || seq !== launchAtLoginSeqRef.current) return;
       if (res.ok) {
         setLaunchAtLogin(res.enabled);
         store.pushToast(
@@ -521,7 +540,18 @@ export function SettingsSystemPanel({
             : `更新开机自启设置失败：${res.error || '桌面端调用异常'}`,
         );
       }
+    } catch (err) {
+      if (!mountedRef.current || seq !== launchAtLoginSeqRef.current || (bound.ctrl.signal.aborted && !bound.isTimedOut())) return;
+      setLaunchAtLogin(prev);
+      const reason = bound.isTimedOut()
+        ? (isEn ? 'Desktop IPC timed out' : '桌面端调用超时')
+        : (err instanceof Error && err.message ? err.message : (isEn ? 'Desktop IPC error' : '桌面端调用异常'));
+      store.pushToast(
+        isEn ? `Failed to update launch at login: ${reason}` : `更新开机自启设置失败：${reason}`,
+      );
     } finally {
+      bound.cleanup();
+      desktopIpcAbortsRef.current.delete(bound.ctrl);
       if (seq === launchAtLoginSeqRef.current) {
         launchAtLoginPendingRef.current = false;
         if (mountedRef.current) setLaunchAtLoginPending(false);
