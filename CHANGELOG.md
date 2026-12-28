@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复多模态附件暂存的 4 项边界缺陷：在 `commitAgentHubAttachmentsWithBudget` 与 `syncRemoveRemoteAttachmentById` 中引入单调变更代次守卫延迟微任务 ref 对账，避免同批次删附件后被旧快照污染导致后续有效文件误报超过 10 MiB；为 `readFileAsRemoteAttachment` 补齐 `FileReader.onabort` 与 `readAsDataURL` 异常捕获，防止队列死锁；将 `AgentHubComposerDock` 暂存的 `quotes` 透传至 `AgentHubComposer` 并复用 `formatQuotedPrompt` 计入 10 MiB 暂存预算，对齐暂存与发送前校验；在 `useOsmatComposerAttachmentIntake` 补齐卸载清理副作用，将 `activeIntakeScopeKeyRef.current` 置空以丢弃卸载后晚到的读取结果。
+
 - 同一会话流式追加时复用未变化的分支索引，避免历史轮次因分页重复渲染。
 
 - 分页返回活跃分支长度和全会话条目数，避免导出只含尾页或遗漏其他分支。向前翻页时丢弃来自不同分支的响应。
