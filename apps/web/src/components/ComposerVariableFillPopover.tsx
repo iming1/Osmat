@@ -8,7 +8,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { substitutePromptVariables, substituteSlashCommandTemplate } from '@osmat/harness';
 import type { PromptVariableDescriptor } from '@osmat/protocol';
-import { useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconCheck, IconClose } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
 
@@ -53,7 +53,7 @@ export function ComposerVariableFillPopover({
       initial[v.name] = v.defaultValue ?? '';
     }
     setValues(initial);
-    window.requestAnimationFrame(() => firstInputRef.current?.focus());
+    if (canAutoFocusInput()) window.requestAnimationFrame(() => firstInputRef.current?.focus());
   }, [request]);
 
   useEffect(() => registerOverlayBackHandler(onClose), [onClose]);

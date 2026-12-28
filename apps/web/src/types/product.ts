@@ -18,7 +18,7 @@ import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/m
 export type { QueuedFollowUpItem, ModelProviderProfile, ModelProviderProfilePatch };
 
 export type MainPageId = 'chat' | 'terminal' | 'prompts' | 'devices';
-export type RightSidebarTabId = 'overview' | 'collab' | 'team' | 'board' | 'review' | 'files' | 'prompts' | 'devices';
+export type RightSidebarTabId = 'host' | 'collab' | 'team' | 'board' | 'review' | 'files' | 'prompts' | 'devices' | 'steps';
 export type SessionFilterKind = 'all' | 'pinned' | 'archived';
 export type ConnectionRuntimeMode = 'server-hub' | 'android-standalone' | 'browser-local' | 'platform-gateway';
 export type ProductEffortLevel = ReasoningEffort | '';
@@ -232,8 +232,7 @@ export interface OsmatProductStore {
   rightSidebarWidth?: number;
   setRightSidebarWidth?: (width: number) => void;
   rightSidebarTab: RightSidebarTabId;
-  setRightSidebarTab: (tab: RightSidebarTabId) => void;
-  openContextSidebar: (tab?: RightSidebarTabId) => void;
+  openContextSidebar: (tab: RightSidebarTabId) => void;
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
   checkpointsModalOpen: boolean;

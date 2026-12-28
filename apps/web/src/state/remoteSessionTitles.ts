@@ -37,6 +37,7 @@ export function promptTitleFromEvents(events: readonly RemoteEventEnvelope[]) {
 export function useRemoteSessionTitles(
   endpoint: string, sessions: RemoteSessionInfo[], runners: RemoteRunnerInfo[], online: boolean,
   peek: (target: ActiveRemoteTarget) => { promptTitle?: string } | undefined,
+  active: ActiveRemoteTarget | null,
 ) {
   const [titles, setTitles] = useState(() => new Map<string, string>());
   const pending = useMemo(() => {
@@ -49,11 +50,12 @@ export function useRemoteSessionTitles(
       if (candidate.archived || (candidate.title && !candidate.title.trimStart().startsWith('[附件'))) return [];
       const providerSessionId = candidate.providerSessionId;
       const session = byNative.get(titleKey(runner.id, providerSessionId));
+      if (active?.runnerId === runner.id && active.hubSessionId === (session?.hubSessionId ?? providerSessionId)) return [];
       if ((!session && !runner.localDirect) || (session?.hasExplicitTitle && !session.title.startsWith('[附件'))) return [];
       return [{ runnerId: runner.id, hubSessionId: session?.hubSessionId ?? providerSessionId,
         provider: candidate.provider, providerSessionId, localDirect: Boolean(runner.localDirect) }];
     }) : []);
-  }, [sessions, runners, online]);
+  }, [sessions, runners, online, active]);
   const saveData = Boolean(typeof navigator !== 'undefined' && (navigator as unknown as { connection?: { saveData?: boolean } }).connection?.saveData);
   const target = saveData || titles.size >= MAX_TITLE_PROBES
     ? undefined

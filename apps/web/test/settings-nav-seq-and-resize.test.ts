@@ -27,7 +27,7 @@ function collectElements(node: ReactNode, out: ReactElement<Record<string, unkno
   return out;
 }
 
-async function mountSettingsHarness(opts: { isMobile?: boolean; open?: boolean } = {}) {
+async function mountSettingsHarness(opts: { isMobile?: boolean; open?: boolean; gateway?: boolean } = {}) {
   vi.resetModules();
   const refs: Array<{ current: unknown }> = [];
   const states: Array<{ value: unknown }> = [];
@@ -145,7 +145,7 @@ async function mountSettingsHarness(opts: { isMobile?: boolean; open?: boolean }
   const store = {
     settingsOpen: opts.open ?? true,
     setSettingsOpen,
-    connectionMode: 'server-hub',
+    connectionMode: opts.gateway ? 'platform-gateway' : 'server-hub',
     connectionLabel: '本机控制面',
     hostCapabilities: { platform: opts.isMobile ? 'android' : 'desktop' },
     settings: { hasAgentHubAuth: false, agentHubBaseUrl: '' },
@@ -211,6 +211,25 @@ describe('OsmatSettingsPage sequence-gated shortcut handling & resize continuity
     vi.restoreAllMocks();
   });
 
+  it.each([false, true])('puts remote access second and opens the same category from search or shortcut (gateway: %s)', async gateway => {
+    const harness = await mountSettingsHarness({ isMobile: true, gateway });
+    try {
+      const index = harness.render();
+      expect(index.mobileIndexRows.slice(0, 3).map(row => row.props['data-settings-cat'])).toEqual(['connection', 'remote', 'chat']);
+      (index.searchInput!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: '远控' } });
+      expect(harness.render().mobileIndexRows.map(row => row.props['data-settings-cat'])).toEqual(['remote']);
+      const externalNavTarget = { category: 'remote', seq: 1 };
+      harness.render({ externalNavTarget });
+      const view = harness.render({ externalNavTarget });
+      expect(view.detailInner?.key).toBe('remote:root');
+      expect(view.elements.find(element => element.type === 'h1')?.props.children).toMatchObject({ props: { children: '远控与设备' } });
+      expect(view.searchInput).toBeUndefined();
+      if (!gateway) expect(view.pluginsPanel?.props.devicesOnly).toBe(true);
+    } finally {
+      harness.unmount();
+    }
+  });
+
   it('ignores stale externalNavTarget replays when isMobile or magpiePlugin changes', async () => {
     const h = await mountSettingsHarness({ isMobile: false });
     const mockMagpie = { reloadConfig: vi.fn(async () => {}) } as unknown as MagpiePluginStore;
@@ -257,9 +276,8 @@ describe('OsmatSettingsPage sequence-gated shortcut handling & resize continuity
   it('deterministically resets target sub-views to root and clears non-target sub-views on new shortcuts', async () => {
     const h = await mountSettingsHarness({ isMobile: false });
     try {
-      // 1. Open plugins -> runner (seq 1)
-      h.render({ externalNavTarget: { category: 'plugins', subView: 'runner', seq: 1 } });
-      let view = h.render({ externalNavTarget: { category: 'plugins', subView: 'runner', seq: 1 } });
+      h.render({ externalNavTarget: { category: 'remote', subView: 'runner', seq: 1 } });
+      let view = h.render({ externalNavTarget: { category: 'remote', subView: 'runner', seq: 1 } });
       expect(view.pluginsPanel?.props.initialSubView).toBe('runner');
       expect(view.pluginsPanel?.props.initialSubViewSeq).toBe(1);
 
@@ -281,13 +299,12 @@ describe('OsmatSettingsPage sequence-gated shortcut handling & resize continuity
       expect(view.connPanel?.props.initialSubView).toBe('root');
       expect(view.connPanel?.props.initialSubViewSeq).toBe(4);
 
-      // 5. Shortcut to usage -> local (seq 5), then shortcut to plugins -> host-status (seq 6) clears usageView & connSubTarget
       h.render({ externalNavTarget: { category: 'usage', subView: 'local', seq: 5 } });
       view = h.render({ externalNavTarget: { category: 'usage', subView: 'local', seq: 5 } });
       expect(view.usagePanel?.props.subView).toBe('local');
 
-      h.render({ externalNavTarget: { category: 'plugins', subView: 'host-status', seq: 6 } });
-      view = h.render({ externalNavTarget: { category: 'plugins', subView: 'host-status', seq: 6 } });
+      h.render({ externalNavTarget: { category: 'remote', subView: 'host-status', seq: 6 } });
+      view = h.render({ externalNavTarget: { category: 'remote', subView: 'host-status', seq: 6 } });
       expect(view.pluginsPanel?.props.initialSubView).toBe('host-status');
       expect(view.pluginsPanel?.props.initialSubViewSeq).toBe(6);
 

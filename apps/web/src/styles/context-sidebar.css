@@ -2,8 +2,6 @@
  * Osmat v2.3.0 — Right Context Sidebar & Mobile Hermes-Twin BottomSheet Styles (`context-sidebar.css`).
  * - Desktop (`> 1120px`): Docked 308px / 392px right panel
  * - Split/Tablet (`701px–1120px`): Solid opaque overlay (`min(66vw, 320px)`) leaving >= 34% live dismiss area
- * - Mobile (`<= 700px`): BottomSheet (`border-radius: 22px 22px 0 0`, natural content height on overview
- *   leaving > 52% upper live dismiss area, `80dvh` max when drilled, top pill handle)
  * Author: Tanner
  */
 
@@ -101,7 +99,7 @@
 /* Mobile (`<= 700px`) — True Hermes-Twin BottomSheet (50%+ Open Upper Live Dismiss Area) */
 .osmat-context-sidebar.is-mobile-sheet {
   position: fixed; left: 0; right: 0; bottom: 0; top: auto; padding-top: 0;
-  width: 100%; min-width: 0; max-width: 100%; height: auto; max-height: 62dvh;
+  width: 100%; min-width: 0; max-width: 100%; height: auto; max-height: 80dvh;
   border-left: 0; border-top: 1px solid var(--remote-line);
   border-radius: 22px 22px 0 0; background: var(--cds-surface-popover);
   box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.22); z-index: 160;
@@ -115,9 +113,6 @@
 .osmat-context-sidebar.is-mobile-sheet.is-dragging {
   animation: none;
   transition: none;
-}
-.osmat-context-sidebar.is-mobile-sheet.is-wide {
-  max-height: 80dvh;
 }
 
 .ctx-sheet-handle-bar {
@@ -133,17 +128,11 @@
   min-height: 44px; padding: 4px 12px 8px 14px; border-bottom: 0;
 }
 .ctx-header-title {
+  flex: 1;
   font-size: 0.96875rem; font-weight: 600; letter-spacing: -0.015em; color: var(--remote-ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
-.ctx-back-btn {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 8px; margin-left: -6px;
-  border: 0; border-radius: 999px; background: transparent; color: var(--remote-secondary);
-  font: inherit; font-size: 0.90625rem; cursor: pointer; min-width: 0; white-space: nowrap;
-}
-.ctx-back-btn:hover { background: var(--remote-hover); color: var(--remote-ink); }
-.ctx-back-btn strong { color: var(--remote-ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctx-header-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ctx-sidebar-header .remote-icon-btn { flex: none; width: 40px; height: 40px; }
 
 .ctx-sidebar-body {
   position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -157,34 +146,11 @@
   scroll-padding-bottom: calc(28px + var(--safe-bottom));
 }
 
-.ctx-nav-menu { display: flex; flex-direction: column; gap: 2px; }
-.ctx-nav-row {
-  width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; padding: 6px 8px; border: 0; border-radius: 12px; background: transparent;
-  color: var(--remote-ink); font: inherit; font-size: 0.90625rem; font-weight: 500; cursor: pointer;
-  min-width: 0; text-align: left;
-  transition: background-color 0.14s ease, transform 0.12s ease;
-}
-.ctx-nav-row:hover { background: var(--remote-hover); }
-.ctx-nav-row:active { background: var(--cds-alpha-1); transform: scale(0.985); }
-.ctx-nav-left {
-  display: inline-flex; align-items: center; gap: 9px; flex-shrink: 0; white-space: nowrap;
-}
-.ctx-nav-right {
-  display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px;
-  color: var(--remote-muted); min-width: 0; flex: 0 1 auto; overflow: visible; padding-left: 4px;
-}
-.ctx-nav-right > svg { flex-shrink: 0; }
-.ctx-nav-right .ctx-muted-meta {
-  min-width: 0; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 .ctx-nav-tile {
   width: 30px; height: 30px; border-radius: 8px; background: var(--cds-surface-0);
   color: var(--remote-secondary); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
 
-.ctx-divider { height: 1px; background: var(--remote-line); margin: 2px 4px; }
-.ctx-overview-section { display: flex; flex-direction: column; gap: 8px; padding: 2px; }
 .ctx-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .ctx-section-title, .ctx-section-link { font-size: 12.5px; font-weight: 600; color: var(--remote-secondary); white-space: nowrap; }
 
@@ -279,7 +245,7 @@
 .remote-console[data-embed="artifact"] .ctx-sidebar-body { padding-bottom: 56px; }
 
 /* Right Sidebar Live PC Telemetry & 1-Click Remote Desktop Card (`ContextHostTelemetryCard`) */
-.ctx-host-section { gap: 8px; }
+.ctx-host-section { display: flex; flex-direction: column; gap: 8px; padding: 2px; }
 .ctx-host-refresh-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; border: 1px solid var(--remote-line); border-radius: 8px;
@@ -573,6 +539,7 @@
 .host-telemetry-dialog {
   width: min(640px, calc(100vw / var(--osmat-css-zoom, 1) - 32px));
   max-height: min(calc(84dvh / var(--osmat-css-zoom, 1)), 720px);
+  margin: max(var(--safe-top, 0px), calc(8dvh / var(--osmat-css-zoom, 1))) auto auto;
   padding: 0;
   border: 1px solid var(--remote-line);
   border-radius: 18px;
@@ -608,25 +575,11 @@
   gap: 10px;
   min-width: 0;
 }
-.host-telemetry-dialog-titles {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.host-telemetry-dialog-titles h2 {
+.host-telemetry-dialog-head h2 {
   margin: 0;
   font-size: 1rem;
   font-weight: 600;
   color: var(--remote-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.host-telemetry-dialog-titles p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--remote-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -664,6 +617,5 @@
   gap: 6px;
 }
 @media (max-width: 560px) {
-  .host-telemetry-dialog-titles p { white-space: normal; }
   .host-telemetry-dialog-head-actions .btn span { display: none; }
 }

@@ -720,7 +720,7 @@ describe('OsmatSettingsPage registry-driven search and Usage summary', () => {
       onChange({ target: { value: 'quartz-beacon' } });
       tree = renderPage();
       const matchedText = collectText(tree);
-      expect(matchedText).toContain('Runner, Devices & Plugins');
+      expect(matchedText).toContain('Plugins & Automation');
       expect(matchedText).toContain('Usage & Insights');
       expect(matchedText).not.toContain(MESSAGES.en.settingsNoMatch);
 

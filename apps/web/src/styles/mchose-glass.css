@@ -137,7 +137,7 @@
 :root[data-glass-active="true"] :is(
   .header-glass-group, .remote-main > header .mobile-menu-btn,
   .remote-main > header .expand-btn, .ht-settings-header .remote-icon-btn,
-  .header-action-pill, .mp-header-pill, .header-back-crumb
+  .header-action-pill, .mp-header-pill, .header-back-btn
 ) {
   background: var(--mg-pill);
   border: 1px solid var(--mg-border);

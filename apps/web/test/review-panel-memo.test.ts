@@ -400,15 +400,9 @@ describe('ContextReviewPanel React.memo, OsmatContextSidebar tab-gating, and act
     const remoteSpy = vi.spyOn(diffAggregationCache, 'aggregateSessionDiffsCached');
     const hRemote = createHarness();
     try {
-      // Overview tab: computes once
-      renderWithHarness(OsmatContextSidebar, { store: makeMockStore({ rightSidebarTab: 'overview' }), agentHub: hub1, isMobile: false }, hRemote);
+      renderWithHarness(OsmatContextSidebar, { store: makeMockStore({ rightSidebarTab: 'review' }), agentHub: hub1, isMobile: false }, hRemote);
       expect(remoteSpy).toHaveBeenCalledTimes(1);
 
-      // Recreated activeSession on overview -> 0 extra calls
-      renderWithHarness(OsmatContextSidebar, { store: makeMockStore({ rightSidebarTab: 'overview' }), agentHub: hub2, isMobile: false }, hRemote);
-      expect(remoteSpy).toHaveBeenCalledTimes(1);
-
-      // Drilling from overview -> review keeps needsReviewDiffs === true -> 0 extra calls
       renderWithHarness(OsmatContextSidebar, { store: makeMockStore({ rightSidebarTab: 'review' }), agentHub: hub2, isMobile: false }, hRemote);
       expect(remoteSpy).toHaveBeenCalledTimes(1);
 
@@ -423,7 +417,6 @@ describe('ContextReviewPanel React.memo, OsmatContextSidebar tab-gating, and act
       cleanupHarness(hRemote);
     }
 
-    // Native track: skips extractNativeFallbackToolDiffs on files tab, shares across overview <-> review
     const nativeSession = {
       sessionId: 'sess-native-1',
       workspacePath: '/workspace/demo-repo',
@@ -453,7 +446,7 @@ describe('ContextReviewPanel React.memo, OsmatContextSidebar tab-gating, and act
 
       renderWithHarness(
         OsmatContextSidebar,
-        { store: makeMockStore({ rightSidebarTab: 'overview', activeSession: nativeSession, checkpoints: sharedCheckpoints }), isMobile: false },
+        { store: makeMockStore({ rightSidebarTab: 'review', activeSession: nativeSession, checkpoints: sharedCheckpoints }), isMobile: false },
         hNative,
       );
       expect(nativeSpy).toHaveBeenCalledTimes(1);

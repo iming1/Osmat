@@ -4,6 +4,7 @@
  * Author: Tanner
  */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { canAutoFocusInput } from '../utils/useImeCompositionGuard';
 import { formatRemoteAgentDisplayName } from '../lib/agenthubWorkspaceFormat';
 import type { NativeSlashCommand } from '../lib/agentSlashCommands';
 import {
@@ -215,7 +216,7 @@ export function useComposerAutocompleteController(params: {
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
-      el.focus();
+      if (canAutoFocusInput()) el.focus();
       try { el.setSelectionRange(nextCursor, nextCursor); } catch { /* ignore */ }
     });
   }, [acMatch, composerText, composerTextRef, draftScopeKey, isCurrentSessionRunning, isEn, onOpenForkDialog, store, textareaRef, writeDraft]);

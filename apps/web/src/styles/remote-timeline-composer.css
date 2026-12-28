@@ -221,7 +221,7 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
 .remote-composer-card textarea::placeholder { color: var(--remote-muted); }
 .remote-composer-toolbar { align-items: center; }
 .remote-composer-left, .ah-composer-tools-left {
-  --option-gap: 2px;
+  --option-gap: 6px;
   container: composer-options / inline-size;
   display: flex; align-items: center; gap: var(--option-gap);
   min-width: 0; flex: 1 1 auto;
@@ -265,7 +265,7 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
   .composer-tool-btn.is-model { padding-inline: 4px; }
 }
 @container composer-options (max-width: 13em) {
-  .composer-tool-btn:not(.is-icon-only) { padding-inline: 4px; }
+  .composer-tool-btn:not(.is-icon-only, .is-permission) { padding-inline: 4px; }
   .composer-tool-btn.is-model { gap: 4px; }
 }
 @container composer-options (max-width: 10em) {
@@ -423,12 +423,14 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
   .remote-welcome { padding: 12px 0 20px; }
   .remote-welcome-chips { grid-template-columns: 1fr; gap: 12px; margin-top: 18px; }
   .remote-composer-dock { padding-block: 6px calc(10px + var(--safe-bottom)); }
-  .remote-composer-shell { --composer-gap: 2px; gap: 4px; }
-  .composer-workspace-pill { height: 34px; padding-inline: 9px; }
-  .remote-composer-card { padding: 8px; border-radius: 21px; }
+  .remote-composer-shell { --composer-gap: 6px; gap: 6px; }
+  .composer-workspace-pill { height: 40px; padding-inline: 10px; }
+  .remote-composer-card { padding: 9px; border-radius: 22px; }
+  .remote-composer-toolbar { touch-action: manipulation; }
+  .composer-tool-btn.is-add-plus { background: var(--remote-hover); color: var(--remote-ink); }
 }
 @media (max-width: 359px) {
-  .remote-composer-shell { --composer-gap: 1px; }
+  .remote-composer-shell { --composer-gap: 4px; }
 }
 @media (orientation: landscape) and (min-width: 700px) {
   .remote-console:has(> .remote-sidebar.is-drawer) .remote-composer-dock {
@@ -718,14 +720,21 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
   font-size: 0.78125rem; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer;
 }
 
-/* Floating Session Window (312x468dp) & Narrow Short-Viewport Composer Guard */
 :root[data-osmat-floating] .remote-main { --chat-inset: 8px; }
 :root[data-osmat-floating] .remote-main > header {
-  min-block-size: 44px; padding: 4px 10px; gap: 6px;
+  min-block-size: 38px; padding: 0 8px 4px; gap: 6px; background: var(--remote-bg);
 }
+:root[data-osmat-floating] .remote-main > header :is(.mobile-menu-btn, .header-glass-group) {
+  background: transparent; border-color: transparent; box-shadow: none; backdrop-filter: none;
+}
+:root[data-osmat-floating] .header-remote-sub:not(:has(.header-remote-state)),
+:root[data-osmat-floating] .header-remote-host { display: none; }
+:root[data-osmat-floating] .ah-context-strip.is-unified { padding-block: 1px; min-height: 26px; }
+:root[data-osmat-floating] .remote-scroll-area .remote-md-content { font-size: 1.0625rem; line-height: 1.6; }
 :root[data-osmat-floating] .remote-icon-btn {
   width: 34px; height: 34px; min-inline-size: 34px; min-block-size: 34px;
 }
+:root[data-osmat-floating] .remote-icon-btn > svg { width: 16px; height: 16px; }
 :root[data-osmat-floating] .remote-scroll-area.is-welcome-centered {
   padding-top: 4px; padding-bottom: 8px;
 }

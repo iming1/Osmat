@@ -6,6 +6,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { IconChevronRight, IconTerminal } from './Icons';
+import { toolActivity } from '../lib/turnActivity';
+import { programLabel, TurnProgressIndicator } from './TurnProgressIndicator';
 import '../styles/live-progress.css';
 import {
   collectCurrentTurnTools,
@@ -201,13 +203,14 @@ export const LiveTurnProgress = memo(function LiveTurnProgress({
   );
   const turnKeyNorm = _activeTurnKey ?? '';
   const currentCommand = currentTurnTools.findLast(item => item.status === 'running' && !item.background);
+  const activity = currentCommand ? toolActivity(currentCommand) : isStreamingAssistant ? 'reply' : 'thinking';
   const command = currentCommand && formatCompactToolDetail(currentCommand);
   const localizedResolvedLabel = command && resolvedLabel.startsWith('Running ') && isCommandPreview(resolvedLabel.slice(8), command)
     ? (isEn ? 'Running command' : '正在执行命令') : humanizeToolStatusLabel(resolvedLabel, isEn);
-  const rawStatusLabel = !hasRunningFg && isStreamingAssistant
+  const rawStatusLabel = programLabel(activity, isEn) ?? (!hasRunningFg && isStreamingAssistant
     ? (isEn ? 'Writing a reply' : '正在回复')
     : (resolvedLabel === 'Thinking' || resolvedLabel === 'Working') && fallbackLabel
-      ? fallbackLabel : localizedResolvedLabel;
+      ? fallbackLabel : localizedResolvedLabel);
   const statusLabel = useStabilizedStatusLabel(rawStatusLabel, effectiveExecuting, turnKeyNorm);
   const elapsedLabel = useRealElapsedLabel(startedAtMs, effectiveExecuting && !hasPendingInterventions);
   const hasBg = runningTasks.length > 0;
@@ -288,7 +291,7 @@ export const LiveTurnProgress = memo(function LiveTurnProgress({
       {showLowerRow ? (
         <div className="remote-turn-shimmer-row" role="status" aria-live="polite">
           <div className="remote-live-action-inline">
-            <span className="turn-progress-indicator" aria-hidden="true" />
+            <TurnProgressIndicator inline isEn={isEn} activity={!effectiveExecuting || hasPendingInterventions ? 'waiting' : activity} />
             <span className={lowerShimmerEnabled ? 'remote-text-shimmer' : 'remote-live-status-plain'}>
               {retryingText || statusLabel}
             </span>

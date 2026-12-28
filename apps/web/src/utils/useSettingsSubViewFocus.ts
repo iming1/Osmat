@@ -53,6 +53,8 @@ function findRemountedOpener(
 
 function findSubViewEnterTarget(container: HTMLDivElement | null): HTMLElement | null {
   if (!container) return null;
+  const headerBack = container.closest?.('.settings-page')?.querySelector('.ht-settings-title-group button');
+  if (isFocusableHtmlElement(headerBack)) return headerBack;
   if (typeof container.querySelector === 'function') {
     const backBtn = container.querySelector('.settings-sub-back-bar button');
     if (isFocusableHtmlElement(backBtn) && backBtn.isConnected) return backBtn;
