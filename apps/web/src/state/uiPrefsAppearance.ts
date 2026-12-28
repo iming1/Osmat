@@ -152,6 +152,15 @@ export function isLightUltraGlassActive(
   );
 }
 
+export function isDefaultBackdropDarkInk(
+  isDark: boolean,
+  effectiveBackdropMode: BackgroundMode,
+  veilPct?: number,
+): boolean {
+  const clampedVeil = Math.min(0.75, Math.max(0, (veilPct ?? 14) / 100));
+  return !isDark && effectiveBackdropMode === 'default' && clampedVeil >= 0.35;
+}
+
 export function applyUiPrefsToDom(prefs: OsmatUiPreferences): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -175,6 +184,7 @@ export function applyUiPrefsToDom(prefs: OsmatUiPreferences): void {
   const effectiveBlur = prefs.surfaceStyle === 'solid' ? 0 : computeEffectiveGlassBlurPx(prefs.background);
   const clampedVeil = Math.min(0.75, Math.max(0, (prefs.background.veilPct ?? 14) / 100));
   const isUltraGlass = isLightUltraGlassActive(isDark, prefs.surfaceStyle, prefs.background);
+  const isBackdropDarkInk = isDefaultBackdropDarkInk(isDark, effectiveBackdropMode, prefs.background.veilPct);
   const { accentId, palette: pal } = applyAccentTokensToStyle(
     root.style,
     isDark ? 'dark' : 'light',
@@ -189,6 +199,7 @@ export function applyUiPrefsToDom(prefs: OsmatUiPreferences): void {
     ? TEXT_SCALE_RATIO[prefs.textSize]
     : 1;
   root.style.setProperty('--osmat-font-scale', scaleRatio.toFixed(4));
+  root.dataset.backdropInk = isBackdropDarkInk ? 'dark' : 'light';
   root.dataset.ultraGlass = isUltraGlass ? 'true' : 'false';
   root.dataset.glassBlurZero = effectiveBlur <= 0 ? 'true' : 'false';
   root.style.setProperty('--acrylic-blur', `${effectiveBlur}px`);
