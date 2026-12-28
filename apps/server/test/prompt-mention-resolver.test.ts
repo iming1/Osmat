@@ -60,6 +60,17 @@ describe('Server-side prompt @ mention parser and resolver', () => {
     ]);
   });
 
+  it('resolves explicit @file:Makefile and @file:"My File" for root extensionless files while ignoring bare @alice prose', () => {
+    expect(parsePromptMentions('Explain @file:Makefile')).toEqual([
+      { raw: '@file:Makefile', kind: 'file', target: 'Makefile' },
+    ]);
+    expect(parsePromptMentions('Explain @file:"My File" and @dir:"My Docs"')).toEqual([
+      { raw: '@file:"My File"', kind: 'file', target: 'My File' },
+      { raw: '@dir:"My Docs"', kind: 'dir', target: 'My Docs' },
+    ]);
+    expect(parsePromptMentions('Thanks @alice for reviewing this')).toEqual([]);
+  });
+
   it('resolves @git diff in a real git repo and returns an unresolved notice in a non-git folder', async () => {
     const nonGitDir = await makeDir('osmat-mention-nongit-');
     const nonGitRes = await resolvePromptMentions({
