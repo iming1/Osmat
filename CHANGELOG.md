@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 端上下文折叠误脱敏与远端指令取消回执误判：在 `OnDeviceCompactionSupport` 折叠 `pc_control`/`pc_list_devices`/`context_checkpoint` 结果时输出合法 JSON 并保留会话元数据（`runnerId`、`hubSessionId`、`cursor`、`commandId`、`status`、`state`、`code`、`has_more`、`reset`、`local`）及 AgentHub 账号标签（`agentHubOrigin`、`agentHubAuthFingerprint`），支持 `[Folded ` 与 `"folded":true` 幂等跳过且仅在移图或缩短时折叠；`PcSessionContextSupport` 直接兼容折叠 JSON 与无账号标签冲突的旧版 `[Folded ` 检查点标记（未标或跨账号远端输出继续 fail-closed 返回 `CROSS_ACCOUNT_REDACTED`）；`AndroidCrossDeviceReceiptParser` 按 `Locale.US` 统一归一化回执状态并将 `cancelled`/`canceled` 归类为终态失败（默认 `command_cancelled`、HTTP 400/409）且支持透传 `workspaceId`；抽离 `AndroidCrossDeviceResponseSupport` 替换 `AndroidCrossDevicePcClient` 中的裸 `.take(12_000)` 截断，确保超长网关错误与 `system_status` 响应始终返回合法 JSON，并补充单元测试。
+
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
