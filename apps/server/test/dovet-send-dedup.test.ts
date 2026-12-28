@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DovetRelayError } from '@osmat/plugins';
 import { buildDovetAgentToolsRuntime } from '../src/dovet-agent-tools.js';
 import {
@@ -249,9 +249,12 @@ describe('@osmat/server Dovet send idempotency, shared upload abort ref-counting
     let chunkGateOpened: (() => void) | null = null;
     let waitForChunkGate: Promise<void> | null = null;
     let releaseChunk: (() => void) | null = null;
+    let secondWaiterAttached: (() => void) | null = null;
+    let waitForSecondWaiter: Promise<void> | null = null;
 
     const resetGate = () => {
       waitForChunkGate = new Promise<void>((res) => { chunkGateOpened = res; });
+      waitForSecondWaiter = new Promise<void>((res) => { secondWaiterAttached = res; });
       releaseChunk = null;
     };
 
@@ -308,50 +311,67 @@ describe('@osmat/server Dovet send idempotency, shared upload abort ref-counting
     });
 
     const payload = Buffer.alloc(2 * 1024 * 1024 + 64, 0x42);
+    const origRun = DovetSendDeduplicator.prototype.run;
+    let runCalls = 0;
+    const runSpy = vi.spyOn(DovetSendDeduplicator.prototype, 'run').mockImplementation(function (this: DovetSendDeduplicator, ...args) {
+      const p = origRun.apply(this, args);
+      runCalls += 1;
+      if (runCalls % 2 === 0 && secondWaiterAttached) {
+        const done = secondWaiterAttached;
+        secondWaiterAttached = null;
+        done();
+      }
+      return p;
+    });
 
-    // Case 1: Caller A & Caller B share key "shared-upload-1". A disconnects mid-chunk -> upstream keeps running and B succeeds!
-    resetGate();
-    const reqA = sendRawUpload({ port, fileName: 'shared.bin', body: payload, clientMessageId: 'shared-upload-1' });
-    await waitForChunkGate;
+    try {
+      // Case 1: Caller A & Caller B share key "shared-upload-1". A disconnects mid-chunk -> upstream keeps running and B succeeds!
+      resetGate();
+      const reqA = sendRawUpload({ port, fileName: 'shared.bin', body: payload, clientMessageId: 'shared-upload-1' });
+      await waitForChunkGate;
 
-    const reqB = sendRawUpload({ port, fileName: 'shared.bin', body: payload, clientMessageId: 'shared-upload-1' });
-    // Let reqB finish sending body and attach as second waiter on inFlight entry.
-    await new Promise((r) => setTimeout(r, 40));
+      const reqB = sendRawUpload({ port, fileName: 'shared.bin', body: payload, clientMessageId: 'shared-upload-1' });
+      // Wait deterministically for reqB to finish sending its 2 MiB body and attach as second waiter on inFlight entry.
+      await waitForSecondWaiter;
 
-    reqA.destroy();
-    await reqA.promise.catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(upstreamAborts).toBe(0);
+      reqA.destroy();
+      await reqA.promise.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(upstreamAborts).toBe(0);
 
-    releaseChunk?.();
-    const resB = await reqB.promise;
-    expect(resB.status).toBe(200);
-    const parsedB = JSON.parse(resB.body) as { ok?: boolean; fileMessageId?: number };
-    expect(parsedB.ok).toBe(true);
-    expect(typeof parsedB.fileMessageId).toBe('number');
-    expect(finishPosts).toBe(1);
-    expect(upstreamAborts).toBe(0);
+      releaseChunk?.();
+      const resB = await reqB.promise;
+      expect(resB.status).toBe(200);
+      const parsedB = JSON.parse(resB.body) as { ok?: boolean; fileMessageId?: number };
+      expect(parsedB.ok).toBe(true);
+      expect(typeof parsedB.fileMessageId).toBe('number');
+      expect(finishPosts).toBe(1);
+      expect(upstreamAborts).toBe(0);
 
-    // Case 2: Both callers sharing "shared-upload-2" disconnect -> last waiter leaving aborts upstream immediately!
-    const finishBeforeCase2 = finishPosts;
-    const chunksBeforeCase2 = chunkPosts;
-    resetGate();
-    const reqC = sendRawUpload({ port, fileName: 'abort-all.bin', body: payload, clientMessageId: 'shared-upload-2' });
-    await waitForChunkGate;
-    const reqD = sendRawUpload({ port, fileName: 'abort-all.bin', body: payload, clientMessageId: 'shared-upload-2' });
-    await new Promise((r) => setTimeout(r, 40));
+      // Case 2: Both callers sharing "shared-upload-2" disconnect -> last waiter leaving aborts upstream immediately!
+      const finishBeforeCase2 = finishPosts;
+      const chunksBeforeCase2 = chunkPosts;
+      resetGate();
+      const reqC = sendRawUpload({ port, fileName: 'abort-all.bin', body: payload, clientMessageId: 'shared-upload-2' });
+      await waitForChunkGate;
+      const reqD = sendRawUpload({ port, fileName: 'abort-all.bin', body: payload, clientMessageId: 'shared-upload-2' });
+      await waitForSecondWaiter;
 
-    reqC.destroy();
-    await reqC.promise.catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(upstreamAborts).toBe(0);
+      reqC.destroy();
+      await reqC.promise.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(upstreamAborts).toBe(0);
 
-    reqD.destroy();
-    await reqD.promise.catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 40));
-    expect(upstreamAborts).toBe(1);
-    expect(chunkPosts).toBe(chunksBeforeCase2 + 1);
-    expect(finishPosts).toBe(finishBeforeCase2);
+      reqD.destroy();
+      await reqD.promise.catch(() => undefined);
+      await vi.waitFor(() => {
+        expect(upstreamAborts).toBe(1);
+      }, { timeout: 3_000 });
+      expect(chunkPosts).toBe(chunksBeforeCase2 + 1);
+      expect(finishPosts).toBe(finishBeforeCase2);
+    } finally {
+      runSpy.mockRestore();
+    }
   });
 
   it('enforces dovet_deliver pre-validation, idempotent retries, inbox reconciliation, and 128-char clientMessageId parity', async () => {

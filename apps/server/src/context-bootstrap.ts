@@ -4,7 +4,7 @@
  * and workspace `AGENTS.md` for each `(dataDir/OSMAT_HOME, cwd)` pair.
  * Author: Tanner
  */
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { MemoryTargetFile, SkillDocument, SkillsRegistryPort } from '@osmat/protocol';
 import { DeclarativeMemoryStore, SkillsRegistry } from '@osmat/harness';
@@ -19,10 +19,8 @@ import {
 } from './osmat-home.js';
 import { mergeSeedSkills } from './product-store-helpers.js';
 import { writeAtomicUtf8Sync } from './product-store-io.js';
+import { resolveEnabledProjectRules } from './rules-sync.js';
 import { DiskSkillSynchronizer, resolveSafeProjectSkillsDir, sameRealPath } from './skill-sync.js';
-import { isPathInsideRoot } from './workspace-path-guard.js';
-
-const agentsMdCache = new Map<string, { file: string; mtimeMs: number; content: string }>();
 
 function cloneSkill(skill: SkillDocument): SkillDocument {
   return {
@@ -32,55 +30,8 @@ function cloneSkill(skill: SkillDocument): SkillDocument {
   };
 }
 
-export function readWorkspaceAgentsMd(workspaceRoot: string): string | undefined {
-  const absRoot = resolve(workspaceRoot);
-  let realRoot: string;
-  try {
-    realRoot = realpathSync.native(absRoot);
-    if (!statSync(realRoot).isDirectory()) {
-      agentsMdCache.delete(absRoot);
-      return undefined;
-    }
-  } catch {
-    agentsMdCache.delete(absRoot);
-    return undefined;
-  }
-
-  for (const name of ['AGENTS.md', 'AGENT.md', 'CLAUDE.md']) {
-    const candidate = join(realRoot, name);
-    let st;
-    try {
-      st = lstatSync(candidate, { throwIfNoEntry: false });
-    } catch {
-      agentsMdCache.delete(realRoot);
-      continue;
-    }
-    if (!st) continue;
-    if (st.isSymbolicLink() || !st.isFile()) {
-      agentsMdCache.delete(realRoot);
-      continue;
-    }
-    try {
-      const realCandidate = realpathSync.native(candidate);
-      if (!isPathInsideRoot(realRoot, realCandidate)) {
-        agentsMdCache.delete(realRoot);
-        continue;
-      }
-      const cached = agentsMdCache.get(realRoot);
-      if (cached && cached.file === realCandidate && cached.mtimeMs === st.mtimeMs) return cached.content;
-      const content = readFileSync(realCandidate, 'utf8');
-      if (agentsMdCache.size >= 32) {
-        const oldest = agentsMdCache.keys().next().value;
-        if (oldest !== undefined) agentsMdCache.delete(oldest);
-      }
-      agentsMdCache.set(realRoot, { file: realCandidate, mtimeMs: st.mtimeMs, content });
-      return content;
-    } catch {
-      /* ignore unreadable instruction file */
-    }
-  }
-  agentsMdCache.delete(realRoot);
-  return undefined;
+export function readWorkspaceAgentsMd(workspaceRoot: string, osmatHomeDir?: string): string | undefined {
+  return resolveEnabledProjectRules(osmatHomeDir, workspaceRoot).content;
 }
 
 export interface ScopedAgentContext {
@@ -220,7 +171,7 @@ export function bootstrapScopedAgentContext(options: {
     refreshProjectSkills(targetWorkspaceDir);
   };
 
-  const agentsMdContent = readWorkspaceAgentsMd(workspaceDir);
+  const agentsMdContent = readWorkspaceAgentsMd(workspaceDir, osmatHomeDir);
 
   const ctx: ScopedAgentContext = {
     osmatHomeDir,
@@ -240,7 +191,7 @@ export function bootstrapScopedAgentContext(options: {
     refreshWorkspaceContext: (targetWorkspaceDir?: string) => {
       const effectiveWorkspaceDir = targetWorkspaceDir?.trim() ? resolve(targetWorkspaceDir.trim()) : workspaceDir;
       return {
-        agentsMdContent: readWorkspaceAgentsMd(effectiveWorkspaceDir),
+        agentsMdContent: readWorkspaceAgentsMd(effectiveWorkspaceDir, osmatHomeDir),
       };
     },
   };

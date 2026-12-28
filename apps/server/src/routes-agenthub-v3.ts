@@ -532,7 +532,7 @@ export async function handleEmbeddedAgentHubRoute(
       const targetHubId = decodeURIComponent(detailMatch[2]!);
       return withClientAbort(res, async (signal) => {
         if (!gatewayHistory && await localDirect.matchesLocalRunnerId(targetRunnerId)) {
-          const localDetail = await localDirect.fetchLocalSessionDetailFallback(targetRunnerId, targetHubId);
+          const localDetail = await localDirect.fetchLocalSessionDetailFallback(targetRunnerId, targetHubId, signal);
           if (localDetail.handled) {
             if (!res.writableEnded && !res.destroyed && !signal.aborted) sendJson(res, localDetail.status, localDetail.body);
             return true;

@@ -174,4 +174,61 @@ describe('resolveAnchoredRemoteTurnStart waiting pauses, revisits, and empty-key
       resolveAnchoredRemoteTurnStart(scopePastGrace, 'turn-1', true, 10_000, 20_000 + REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS + 1),
     ).toBe(20_000 + REMOTE_TURN_EMPTY_KEY_FLICKER_GRACE_MS + 1);
   });
+
+  it('preserves elapsed start time on A->B->A back-to-back turn switches with strictly newer activityMs', () => {
+    const scope = 'ws-a::hub-back-to-back';
+
+    // turn-1 starts and advances its mid-turn remote activity watermark to 15_000
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-1', true, 10_000, 10_000)).toBe(10_000);
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-1', true, 15_000, 18_000)).toBe(10_000);
+
+    // User switches away and returns while turn-1 finished and turn-2 has been running since 20_000
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-2', true, 20_000, 45_000)).toBe(20_000);
+    // Subsequent renders for turn-2 keep the preserved anchor
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-2', true, 48_000, 50_000)).toBe(20_000);
+  });
+
+  it('preserves recent activityMs when first running turn follows an initial null-activity idle observation', () => {
+    const scope = 'ws-a::hub-initial-null-idle';
+
+    // Initial idle observation without remote activity timestamp (startedAtMs === 0, lastIdleActivityMs === null)
+    expect(resolveAnchoredRemoteTurnStart(scope, '', false, null, 10_000)).toBeNull();
+    // First running turn arrives with recent remote activityMs = 20_000 at nowMs = 50_000
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-1', true, 20_000, 50_000)).toBe(20_000);
+    // Subsequent ticks keep the anchored start
+    expect(resolveAnchoredRemoteTurnStart(scope, 'turn-1', true, 52_000, 55_000)).toBe(20_000);
+  });
+
+  it('falls back to nowMs on stale/equal activityMs direct switches, future clock skew, and running-to-null-idle disappearances', () => {
+    // Direct turn switch with older or equal activityMs relative to monotonic watermark falls back to nowMs
+    const scopeStaleSwitch = 'ws-a::hub-switch-stale-or-equal';
+    expect(resolveAnchoredRemoteTurnStart(scopeStaleSwitch, 'turn-1', true, 10_000, 10_000)).toBe(10_000);
+    expect(resolveAnchoredRemoteTurnStart(scopeStaleSwitch, 'turn-1', true, 18_000, 20_000)).toBe(10_000);
+    // Equal to lastObservedActivityMs (18_000) -> falls back to nowMs
+    expect(resolveAnchoredRemoteTurnStart(scopeStaleSwitch, 'turn-2', true, 18_000, 35_000)).toBe(35_000);
+    // Older than lastObservedActivityMs (12_000 < 18_000) -> falls back to nowMs
+    expect(resolveAnchoredRemoteTurnStart(scopeStaleSwitch, 'turn-3', true, 12_000, 40_000)).toBe(40_000);
+
+    // Future clock skew (nowMs < activityMs) on direct turn switch falls back to nowMs
+    const scopeFutureSwitch = 'ws-a::hub-switch-future';
+    expect(resolveAnchoredRemoteTurnStart(scopeFutureSwitch, 'turn-1', true, 10_000, 10_000)).toBe(10_000);
+    expect(resolveAnchoredRemoteTurnStart(scopeFutureSwitch, 'turn-2', true, 50_000, 45_000)).toBe(45_000);
+
+    // Future clock skew and >=1h staleness after initial idle(null) fall back to nowMs
+    const scopeNullFuture = 'ws-a::hub-null-idle-future';
+    expect(resolveAnchoredRemoteTurnStart(scopeNullFuture, '', false, null, 10_000)).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeNullFuture, 'turn-1', true, 60_000, 50_000)).toBe(50_000);
+
+    const scopeNullStale = 'ws-a::hub-null-idle-stale';
+    expect(resolveAnchoredRemoteTurnStart(scopeNullStale, '', false, null, 10_000)).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeNullStale, 'turn-1', true, 20_000, 20_000 + 3_600_000)).toBe(
+      20_000 + 3_600_000,
+    );
+
+    // Running -> idle(null) disappearance (prev.startedAtMs > 0) still falls back to nowMs on next turn
+    const scopeDisappear = 'ws-a::hub-running-null-idle-disappear';
+    expect(resolveAnchoredRemoteTurnStart(scopeDisappear, 'turn-1', true, 10_000, 10_000)).toBe(10_000);
+    expect(resolveAnchoredRemoteTurnStart(scopeDisappear, 'turn-1', false, null, 20_000)).toBeNull();
+    expect(resolveAnchoredRemoteTurnStart(scopeDisappear, 'turn-2', true, 30_000, 50_000)).toBe(50_000);
+  });
 });

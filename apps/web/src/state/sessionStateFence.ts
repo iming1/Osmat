@@ -174,7 +174,12 @@ export function reconcileSessionSnapshot(
   snapshotStartedAt?: number,
   snapshotCursor?: number,
   cursorReset = false,
+  retained = false,
 ): RemoteSessionInfo {
+  if (retained) {
+    if (old && old.online && incoming.online) return old;
+    return reconcileSessionSnapshot(old, incoming, snapshotStartedAt, undefined, cursorReset, false);
+  }
   const snapCursor = normalizePositiveCursor(snapshotCursor);
   if (snapshotStartedAt === undefined && snapCursor === undefined) return incoming;
   if (

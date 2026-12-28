@@ -43,6 +43,8 @@ export const RETRYABLE_TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 50
 
 export const DEFAULT_RETRY_AFTER_CAP_MS = 300_000;
 
+const MAX_RETRY_WAIT_MS = 10_000;
+
 const NUMERIC_RETRY_AFTER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
 /**
@@ -74,7 +76,7 @@ export function computeRetryDelayMs(
   attempt: number,
   baseDelayMs: number,
   retryAfterHeader?: string | null,
-  maxDelayMs = 10_000,
+  maxDelayMs = MAX_RETRY_WAIT_MS,
 ): number {
   const parsedRetryAfter = parseRetryAfterMs(retryAfterHeader, maxDelayMs);
   if (parsedRetryAfter !== null) {
@@ -361,6 +363,7 @@ export async function fetchWithIdempotentRetry(params: IdempotentFetchParams): P
     ? params.retryBaseDelayMs
     : 200;
   const baseDelayMs = Math.max(0, Math.min(5_000, Math.round(rawBaseDelayMs)));
+  const startedAt = Date.now();
 
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -405,6 +408,16 @@ export async function fetchWithIdempotentRetry(params: IdempotentFetchParams): P
       }
       if (isIdempotentRead && RETRYABLE_TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < maxRetries) {
         const retryAfter = res.headers.get('retry-after');
+        const parsedRetryAfter = parseRetryAfterMs(retryAfter, DEFAULT_RETRY_AFTER_CAP_MS);
+        if (parsedRetryAfter !== null) {
+          const remainingBudgetMs =
+            Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+              ? Math.max(0, params.timeoutMs - (Date.now() - startedAt))
+              : 0;
+          if (parsedRetryAfter > MAX_RETRY_WAIT_MS || parsedRetryAfter > remainingBudgetMs) {
+            return res;
+          }
+        }
         await res.body?.cancel().catch(() => undefined);
         const waitMs = computeRetryDelayMs(attempt, baseDelayMs, retryAfter);
         if (waitMs > 0) await delayWithAbort(waitMs, params.externalSignal);
