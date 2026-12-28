@@ -109,7 +109,7 @@ export function OsmatContextSidebar({
     <>
       {!docked && <div className="remote-drawer-backdrop open" aria-hidden="true" onClick={close} />}
       <aside ref={asideRef} id="osmat-context-sidebar" tabIndex={-1} aria-labelledby="context-tool-title"
-        role={docked ? undefined : 'dialog'} aria-modal={docked ? undefined : true}
+        role={docked ? undefined : 'dialog'} aria-modal={isMobile ? true : undefined}
         className={`osmat-context-sidebar${isMobile ? ' is-mobile-sheet' : ''}`} style={docked ? { width } : undefined}>
         {docked && store.setRightSidebarWidth && <SidebarResizer side="right" width={width} onResize={store.setRightSidebarWidth} />}
         {isMobile && <div className="ctx-sheet-handle-bar" {...dragBind}><span className="ht-sheet-handle" aria-hidden="true" /></div>}

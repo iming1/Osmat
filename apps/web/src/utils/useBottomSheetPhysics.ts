@@ -98,6 +98,17 @@ export function useBottomSheetPhysics(params: {
       if (!prevTrigger) return;
       const focusTrigger = () => {
         restoreRafRef.current = null;
+        if (typeof document !== 'undefined') {
+          const active = document.activeElement;
+          if (
+            active
+            && active !== document.body
+            && active !== document.documentElement
+            && !panelRef.current?.contains(active)
+          ) {
+            return;
+          }
+        }
         if (prevTrigger.isConnected) {
           try { prevTrigger.focus({ preventScroll: true }); } catch { /* ignore */ }
         }

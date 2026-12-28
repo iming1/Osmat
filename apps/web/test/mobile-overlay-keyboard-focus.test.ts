@@ -148,7 +148,7 @@ afterEach(() => {
 });
 
 describe('OsmatContextSidebar ARIA & unmount-safe focus restoration', () => {
-  it('exposes role="dialog" and aria-modal="true" when non-docked (mobile & tablet) and omits them when docked', () => {
+  it('marks mobile sheet as modal dialog, compact overlay as non-modal dialog, and docked sidebar as aside', () => {
     const store = createMinimalSidebarStore();
 
     const mobileHtml = renderToStaticMarkup(
@@ -158,21 +158,22 @@ describe('OsmatContextSidebar ARIA & unmount-safe focus restoration', () => {
     expect(mobileHtml).toContain('role="dialog"');
     expect(mobileHtml).toContain('aria-modal="true"');
 
-    const tabletHtml = renderToStaticMarkup(
+    const compactOverlayHtml = renderToStaticMarkup(
       createElement(I18nProvider, { locale: 'en' }, createElement(OsmatContextSidebar, { store, isMobile: false, isOverlay: true })),
     );
-    expect(tabletHtml).toContain('role="dialog"');
-    expect(tabletHtml).toContain('aria-modal="true"');
+    expect(compactOverlayHtml).toContain('id="osmat-context-sidebar"');
+    expect(compactOverlayHtml).toContain('role="dialog"');
+    expect(compactOverlayHtml).not.toContain('aria-modal');
 
     const dockedHtml = renderToStaticMarkup(
       createElement(I18nProvider, { locale: 'en' }, createElement(OsmatContextSidebar, { store, isMobile: false, isOverlay: false })),
     );
     expect(dockedHtml).toContain('id="osmat-context-sidebar"');
     expect(dockedHtml).not.toContain('role="dialog"');
-    expect(dockedHtml).not.toContain('aria-modal="true"');
+    expect(dockedHtml).not.toContain('aria-modal');
   });
 
-  it('restores opener focus via requestAnimationFrame when unmounted on close (mobile & tablet overlay)', () => {
+  it('restores opener focus via requestAnimationFrame when unmounted on close (mobile & compact overlay)', () => {
     class FakeElement {
       isConnected = true;
       classList = { add: vi.fn(), remove: vi.fn() };
@@ -229,6 +230,62 @@ describe('OsmatContextSidebar ARIA & unmount-safe focus restoration', () => {
       expect(opener.focus).toHaveBeenCalledTimes(1);
       expect(opener.focus).toHaveBeenCalledWith({ preventScroll: true });
     }
+  });
+
+  it('does not steal focus when compact overlay closes after keyboard focus moved to an uncovered header control', () => {
+    class FakeElement {
+      isConnected = true;
+      classList = { add: vi.fn(), remove: vi.fn() };
+      style: Record<string, string> = {};
+      focus = vi.fn();
+      contains = vi.fn(() => false);
+      querySelector = vi.fn(() => null);
+    }
+
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const flushRaf = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(16);
+    };
+
+    const body = new FakeElement();
+    const opener = new FakeElement();
+    const headerBtn = new FakeElement();
+    const panel = new FakeElement();
+    (globalThis as Record<string, unknown>).HTMLElement = FakeElement;
+    (globalThis as Record<string, unknown>).window = {
+      requestAnimationFrame: vi.fn((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      }),
+      cancelAnimationFrame: vi.fn((id: number) => {
+        rafQueue.delete(id);
+      }),
+    };
+
+    (globalThis as Record<string, unknown>).document = { activeElement: opener, body };
+    const h = createHarness();
+    const panelRef: RefObject<HTMLElement | null> = { current: panel as unknown as HTMLElement };
+    harnessBox.current = h;
+    h.refIdx = 0;
+    h.stateIdx = 0;
+    h.effIdx = 0;
+    // Compact desktop / tablet overlay: open=true, enabled=false
+    useBottomSheetPhysics({ open: true, enabled: false, panelRef, onDismiss: vi.fn() });
+    harnessBox.current = null;
+
+    flushRaf();
+    expect(panel.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    // User Tabs out of the non-modal compact overlay to an uncovered top-header button, which closes the sidebar
+    (globalThis as Record<string, unknown>).document = { activeElement: headerBtn, body };
+    unmountHarness(h);
+    flushRaf();
+
+    expect(opener.focus).not.toHaveBeenCalled();
   });
 
   it('restores pre-captured opener focus when inert blurs document.activeElement to body before mount', () => {
