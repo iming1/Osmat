@@ -47,10 +47,11 @@ pub enum ExistingWindowAction {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialRevealClaim {
     pub generation: u64,
     pub activate_focus: bool,
+    pub pending_eval_script: Option<String>,
 }
 
 #[derive(Debug)]
@@ -58,6 +59,7 @@ pub struct WindowRevealMachine {
     next_generation: u64,
     state: WindowRevealState,
     pending_release_generation: Option<u64>,
+    pending_eval_script: Option<String>,
 }
 
 impl Default for WindowRevealMachine {
@@ -72,6 +74,7 @@ impl WindowRevealMachine {
             next_generation: 0,
             state: WindowRevealState::Closed,
             pending_release_generation: None,
+            pending_eval_script: None,
         }
     }
 
@@ -96,16 +99,24 @@ impl WindowRevealMachine {
             pending_activate_focus: activate_focus,
         };
         self.pending_release_generation = None;
+        self.pending_eval_script = None;
         generation
     }
 
-    pub fn on_open_or_focus_existing(&mut self, activate_focus: bool) -> ExistingWindowAction {
+    pub fn on_open_or_focus_existing(
+        &mut self,
+        activate_focus: bool,
+        eval_script: Option<String>,
+    ) -> ExistingWindowAction {
         self.pending_release_generation = None;
         match self.state {
             WindowRevealState::Cloaked {
                 generation,
                 pending_activate_focus,
             } => {
+                if let Some(script) = eval_script {
+                    self.pending_eval_script = Some(script);
+                }
                 self.state = WindowRevealState::Cloaked {
                     generation,
                     pending_activate_focus: pending_activate_focus || activate_focus,
@@ -147,6 +158,7 @@ impl WindowRevealMachine {
         Some(InitialRevealClaim {
             generation,
             activate_focus: pending_activate_focus,
+            pending_eval_script: self.pending_eval_script.take(),
         })
     }
 
@@ -191,6 +203,7 @@ impl WindowRevealMachine {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.state = WindowRevealState::Closed;
         self.pending_release_generation = None;
+        self.pending_eval_script = None;
         self.next_generation
     }
 }
@@ -207,11 +220,14 @@ pub fn begin_window_create(activate_focus: bool) -> u64 {
         .begin_window_create(activate_focus)
 }
 
-pub fn on_open_or_focus_existing(activate_focus: bool) -> ExistingWindowAction {
+pub fn on_open_or_focus_existing(
+    activate_focus: bool,
+    eval_script: Option<String>,
+) -> ExistingWindowAction {
     main_window_reveal_machine()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .on_open_or_focus_existing(activate_focus)
+        .on_open_or_focus_existing(activate_focus, eval_script)
 }
 
 pub fn claim_initial_reveal(expected_generation: Option<u64>) -> Option<InitialRevealClaim> {
@@ -610,3 +626,7 @@ pub fn parse_single_instance_ack(raw: &str) -> Option<SingleInstanceAck> {
 #[cfg(test)]
 #[path = "window_lifecycle_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "window_lifecycle_pending_script_tests.rs"]
+mod pending_script_tests;
