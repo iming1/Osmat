@@ -40,9 +40,12 @@ export function retainMissingSessions(current: SessionList, previous: SessionLis
   const sessions = current.sessions.map(item => ({ ...item }));
   const byHub = new Map(sessions.map(item => [hubKey(item), item]));
   const byNative = new Map(sessions.filter(item => item.providerSessionId).map(item => [nativeKey(item), item]));
+  const retainedSessionKeys = new Set<string>();
   for (const old of previous.sessions) {
-    const fresh = byHub.get(hubKey(old)) ?? (old.providerSessionId && byNative.get(nativeKey(old)));
+    const key = hubKey(old);
+    const fresh = byHub.get(key) ?? (old.providerSessionId && byNative.get(nativeKey(old)));
     if (!fresh) {
+      retainedSessionKeys.add(key);
       sessions.push(offline ? {
         ...old, online: false, controlConnected: false, desktopActive: false, currentTurnId: null,
         ...(isAnyLiveExecutionState(old.executionState) ? { executionState: 'idle' } : {}),
@@ -62,6 +65,7 @@ export function retainMissingSessions(current: SessionList, previous: SessionLis
   return {
     runners,
     sessions,
+    retainedSessionKeys,
     cursor: previous.cursor,
     snapshotCursor: state === 'partial' ? current.cursor : 0,
   };
