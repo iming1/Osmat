@@ -15,16 +15,20 @@
   <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://github.com/xiaoran7/Osmat/releases/latest">下载</a> · <a href="#快速上手">快速上手</a> · <a href="docs/00-INDEX.md">文档</a> · <a href="#参与贡献">参与贡献</a>
 </p>
 
+**多买 1 分钱，实付反而少了 4.99 元？** 示例商城满 50 元包邮，刚好 50 元却还收运费。Osmat 在电脑上改了一行代码，跑过 3 个边界测试。换到手机，在同一个会话里追问两笔订单各付多少钱。
+
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/osmat-desktop-dark.webp">
-    <img src="docs/images/osmat-desktop.webp" width="76%" alt="Osmat 桌面工作台">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/osmat-desktop-zh-dark.webp">
+    <img src="docs/images/osmat-desktop-zh.webp" width="71%" alt="Osmat 把 shipping.js 的包邮条件从大于改为大于等于。49.99、50 和 50.01 元三笔订单测试全部通过。">
   </picture>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/osmat-mobile-dark.webp">
-    <img src="docs/images/osmat-mobile.webp" width="22%" alt="Osmat 手机工作台">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/osmat-mobile-zh-dark.webp">
+    <img src="docs/images/osmat-mobile-zh.webp" width="26%" alt="手机追问的结果：49.99 元加运费实付 54.99 元，凑到 50 元后免运费，实付 50 元。">
   </picture>
 </p>
+
+代码在 Windows 上运行，手机通过 Chrome 连接同一个 Osmat Hub。为完整显示表格，右图用同一会话在较宽的手机视口重截。[查看 vivo V2405A 真机原图](docs/images/osmat-vivo-zh.webp)
 
 ## 快速上手
 
