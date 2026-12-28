@@ -283,7 +283,7 @@ function collectPdfCmap(streamText: string, cmap: Map<string, string>): void {
       const start = Number.parseInt(lm[1]!, 16);
       const end = Number.parseInt(lm[2]!, 16);
       const width = lm[1]!.length;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end - start > 512) continue;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end - start >= 512) continue;
       if (lm[3] !== undefined) {
         const itemRe = /<([^>]*)>/g;
         let im: RegExpExecArray | null;

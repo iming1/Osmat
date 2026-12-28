@@ -323,4 +323,56 @@ describe('@osmat/server document extraction, HTTP API validation & workspace rea
     expect(wsRead.content).toContain('[Extracted PDF document: bfrange.pdf');
     expect(wsRead.content).toContain(expected);
   });
+
+  it('enforces the inclusive 512-entry beginbfrange cap (allows 512, skips 513 and unsafe integer bounds)', async () => {
+    const array512 = Array.from({ length: 512 }, (_, idx) => (idx === 511 ? '<0051>' : '<0050>')).join(' ');
+    const boundaryCmap = [
+      'beginbfrange',
+      '<0100> <02FF> <4E00>',
+      '<0300> <0500> <5000>',
+      `<0600> <07FF> [${array512}]`,
+      '<0800> <0A00> [<0052> <0053>]',
+      '<1000000000000000> <1000000000000001> <0058>',
+      'endbfrange',
+    ].join('\n');
+
+    const boundaryPdf = buildSimplePdf([
+      { body: boundaryCmap, flate: true },
+      { body: 'BT /F1 12 Tf <010002FF03000500060007FF08000801> Tj ET' },
+    ]);
+
+    const expected = '\u4E00\u4FFFPQ';
+
+    // 1. Direct extractDocumentText
+    const direct = extractDocumentText({ buffer: boundaryPdf, name: 'bfrange-boundary.pdf' });
+    expect(direct.ok).toBe(true);
+    if (direct.ok) {
+      expect(direct.text).toBe(expected);
+    }
+
+    // 2. HTTP POST /v1/documents/extract
+    const dir = await mkdtemp(join(tmpdir(), 'osmat-doc-bfrange-cap-'));
+    tempDirs.push(dir);
+    const server = createOsmatServer({ port: 0, workspaceRoot: dir, dataDir: join(dir, '.osmat-data') });
+    activeServers.push(server);
+    const { url } = await server.start(0);
+
+    const httpRes = await fetch(`${url}/v1/documents/extract`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'bfrange-boundary.pdf', dataBase64: boundaryPdf.toString('base64') }),
+    });
+    expect(httpRes.status).toBe(200);
+    const httpJson = (await httpRes.json()) as { ok: boolean; text: string };
+    expect(httpJson.ok).toBe(true);
+    expect(httpJson.text).toBe(expected);
+
+    // 3. Workspace NodeWorkspaceOperations.readFile
+    await writeFile(join(dir, 'bfrange-boundary.pdf'), boundaryPdf);
+    const ws = new NodeWorkspaceOperations(dir);
+    const wsRead = await ws.readFile({ path: 'bfrange-boundary.pdf' });
+    expect(wsRead.ok).toBe(true);
+    expect(wsRead.content).toContain('[Extracted PDF document: bfrange-boundary.pdf');
+    expect(wsRead.content).toContain(expected);
+  });
 });
