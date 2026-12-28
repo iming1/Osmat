@@ -501,4 +501,84 @@ describe('LocalMcpCatalogDialog & LocalMcpAddDialog initialDraft', () => {
     expect(store.refreshCompiledPrompt).toHaveBeenCalledWith(true);
     hooks.cleanupEffects();
   });
+
+  it('synchronizes selectedId and clears secret fieldValues when search or category filters hide the selected entry', async () => {
+    vi.resetModules();
+    const hooks = createHookHarness();
+    vi.doMock('react', hooks.mockReact);
+    vi.doMock('../src/i18n/messages', () => ({ useI18n: () => ({ locale: 'en' }) }));
+
+    const { LocalMcpCatalogDialog } = await import('../src/components/LocalMcpCatalogDialog');
+
+    const renderCatalog = () => {
+      const tree = hooks.runRender(() =>
+        LocalMcpCatalogDialog({
+          canUseWorkspace: true,
+          initialScope: 'global',
+          existingNamesByScope: { global: new Set(), workspace: new Set() },
+          onClose: vi.fn(),
+          onInstall: vi.fn(async () => ''),
+          onCustomize: vi.fn(),
+        }),
+      );
+      return { tree, elements: collectElements(tree) };
+    };
+
+    let { elements } = renderCatalog();
+
+    // 1. Select github and type a secret token
+    const githubCard = elements.find((el) => el.props['data-catalog-entry'] === 'github')!;
+    (githubCard.props.onClick as () => void)();
+    ({ elements } = renderCatalog());
+
+    const secretInput = elements.find((el) => el.type === 'input' && el.props.type === 'password')!;
+    (secretInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'ghp_filter_secret_123' } });
+    ({ elements } = renderCatalog());
+    expect(elements.find((el) => el.type === 'input' && el.props.type === 'password')?.props.value).toBe('ghp_filter_secret_123');
+
+    // 2. Filter by search query that hides github -> selectedId syncs to filesystem and clears fieldValues
+    const searchInput = elements.find((el) => el.type === 'input' && el.props.type === 'search')!;
+    (searchInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'filesystem' } });
+    ({ elements } = renderCatalog());
+    expect(elements.find((el) => el.props['data-catalog-entry'] === 'filesystem')?.props['aria-pressed']).toBe(true);
+
+    // 3. Clearing the search filter keeps filesystem selected (does not snap back to github)
+    const searchAfter = elements.find((el) => el.type === 'input' && el.props.type === 'search')!;
+    (searchAfter.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '' } });
+    ({ elements } = renderCatalog());
+    expect(elements.find((el) => el.props['data-catalog-entry'] === 'filesystem')?.props['aria-pressed']).toBe(true);
+
+    // 4. Re-selecting github has an empty password field (no stale secret retained)
+    const githubAgain = elements.find((el) => el.props['data-catalog-entry'] === 'github')!;
+    (githubAgain.props.onClick as () => void)();
+    ({ elements } = renderCatalog());
+    expect(elements.find((el) => el.type === 'input' && el.props.type === 'password')?.props.value).toBe('');
+
+    // 5. Type secret again and filter to empty result, then switch category -> secret cleared and fallback selectable
+    const secretAgain = elements.find((el) => el.type === 'input' && el.props.type === 'password')!;
+    (secretAgain.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'ghp_category_secret_456' } });
+    ({ elements } = renderCatalog());
+
+    const categoryPills = elements.filter((el) => el.type === 'button' && String(el.props.className ?? '').includes('local-mcp-catalog-pill'));
+    const githubEntry = LOCAL_MCP_CATALOG.find((item) => item.id === 'github')!;
+    const otherCategoryPill = categoryPills.find((pill) => {
+      const label = textContent(pill).trim();
+      return label !== 'All' && !label.toLowerCase().includes(githubEntry.category.toLowerCase());
+    })!;
+    expect(otherCategoryPill).toBeTruthy();
+    (otherCategoryPill.props.onClick as () => void)();
+    ({ elements } = renderCatalog());
+
+    const allPill = elements.find((el) => el.type === 'button' && textContent(el).trim() === 'All')!;
+    (allPill.props.onClick as () => void)();
+    ({ elements } = renderCatalog());
+
+    // Must not snap back to github; clicking github again shows empty secret
+    expect(elements.find((el) => el.props['data-catalog-entry'] === 'github')?.props['aria-pressed']).toBe(false);
+    (elements.find((el) => el.props['data-catalog-entry'] === 'github')!.props.onClick as () => void)();
+    ({ elements } = renderCatalog());
+    expect(elements.find((el) => el.type === 'input' && el.props.type === 'password')?.props.value).toBe('');
+
+    hooks.cleanupEffects();
+  });
 });
