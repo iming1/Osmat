@@ -35,6 +35,7 @@ import { useCompiledPromptSync } from './useCompiledPromptSync';
 import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRegistry } from './productSseClient';
 import { captureGatewayScopeGuard, resetStateForGatewaySwitch, subscribeGatewayBaseStorage } from './productGatewaySwitch';
 import { useProductRunActions, type ReattachActiveSessionRunOptions, type SendPromptOptions } from './productRunActions';
+import { useCompareRunActions } from './compareRunActions';
 import { useProductSessionActions } from './useProductSessionActions';
 import { useScopedAttachments } from './useScopedAttachments';
 import { useTurnRestoreActions } from './turnRestoreApi';
@@ -696,6 +697,11 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   });
 
   const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({ gatewayScopeSeqRef, streamingRunRef, setSessions, setCheckpoints, pushToast });
+  const compareActions = useCompareRunActions({
+    connectionMode, models, selectedWorkspacePath, selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, setActivePageState, setSessions, setActiveSessionId, pushToast,
+    activeSessionIdRef, sessionsRef, streamingRunRef, startingRunRef, runEpochRef, deletedSessionIdsRef, commandsRef,
+  });
 
   const rollbackCheckpoint = useCallback(async (checkpointId: string) => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
@@ -745,7 +751,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
     attachedDocuments, addDocumentAttachments, removeDocumentAttachment, clearDocumentAttachments,
-    streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
+    streamingRun, ...compareActions, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
@@ -768,7 +774,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane, effortLevel, generationParams, setGenerationParams,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
     attachedDocuments, addDocumentAttachments, removeDocumentAttachment, clearDocumentAttachments,
-    streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
+    streamingRun, compareActions, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
     rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,

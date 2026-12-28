@@ -6,9 +6,9 @@ import type {
   AutoApproveSettings, CompiledSystemPrompt, DagNodeState, DeclarativeMemoryState, EmbeddedAgentDescriptor, ExecutionPlane,
   FileCheckpointRecord, HarnessMode, MemoryMutationResult, MemoryTargetFile,
   ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, NativeShizukuLiveStatus, PermissionPolicy, PersistentChatSession, ProductHostCapabilities, ReasoningEffort,
-  SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
+  RunErrorCode, SkillCategory, SkillDocument, SlashCommandDocument, TerminalEngineKind, TerminalExecResult, TodoChecklistItem,
   TurnRestoreMode, TurnRestoreResponse,
-  WireDocumentAttachment, WireImageAttachment, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
+  WireDocumentAttachment, WireImageAttachment, WireTokenUsage, WorkspaceBrowseResult, WorkspaceDirectoryEntry, WorkspaceTreeFileItem,
 } from '@osmat/protocol';
 import type { QueuedFollowUpItem } from '../state/productSessionTree';
 import type { ModelProviderProfile, ModelProviderProfilePatch } from '../state/modelProviderProfiles';
@@ -89,6 +89,52 @@ export interface ActiveStreamingRun {
   }>;
   todos: TodoChecklistItem[];
   liveDagNodes?: DagNodeState[];
+}
+
+export interface CompareTargetLiveState {
+  runId: string;
+  modelId: string;
+  resolvedModel?: string;
+  targetIndex: number;
+  status: 'streaming' | 'completed' | 'failed' | 'aborted';
+  entryId?: string | null;
+  thinkingText: string;
+  assistantText: string;
+  activeTools: ActiveStreamingRun['activeTools'];
+  errorMessage?: string;
+  errorCode?: RunErrorCode;
+  startedAtMs: number;
+  durationMs: number | null;
+  ttftMs: number | null;
+  usage: WireTokenUsage | null;
+}
+
+export interface ActiveCompareRun {
+  compareGroupId: string;
+  sessionId: string;
+  userEntryId: string;
+  prompt: string;
+  images?: WireImageAttachment[];
+  startedAtMs: number;
+  targets: CompareTargetLiveState[];
+}
+
+export interface SendComparePromptOptions {
+  overrideText?: string;
+  targetSessionId?: string;
+  sharedUserEntryId?: string;
+  compareGroupId?: string;
+  images?: WireImageAttachment[];
+  onAccepted?: () => void;
+}
+
+export interface RetryCompareTargetParams {
+  sessionId: string;
+  userEntryId: string;
+  modelId: string;
+  compareGroupId?: string;
+  prompt?: string;
+  images?: WireImageAttachment[];
 }
 
 export interface QuotedSnippet {
@@ -291,6 +337,13 @@ export interface OsmatProductStore {
   removeDocumentAttachment?: (id: string) => void;
   clearDocumentAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   streamingRun: ActiveStreamingRun | null;
+  compareModelIds?: string[];
+  setCompareModelIds?: (modelIds: string[]) => void;
+  activeCompareRun?: ActiveCompareRun | null;
+  sendComparePrompt?: (modelIds: string[], opts?: SendComparePromptOptions) => Promise<boolean>;
+  abortCompareTarget?: (runId: string) => Promise<void>;
+  abortCompareGroup?: (compareGroupId?: string) => Promise<void>;
+  retryCompareTarget?: (params: RetryCompareTargetParams) => Promise<boolean>;
   lastRunAborted?: boolean;
   lastRunOutcome?: LastRunOutcome;
   queuedPrompt: string | null;

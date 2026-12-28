@@ -30,7 +30,7 @@ import {
   type MentionProviderId,
 } from '../lib/composerMentionProviders';
 import type { OsmatProductStore } from '../types/product';
-import { IconBranch, IconFileText, IconFolder, IconGlobe, IconTerminal } from './Icons';
+import { IconBranch, IconCpu, IconFileText, IconFolder, IconGlobe, IconTerminal } from './Icons';
 
 export {
   LOCAL_MENTION_CAPABILITIES,
@@ -64,7 +64,7 @@ export function useComposerAutocompleteController(params: {
   disableFileMention?: boolean;
   mentionCapabilities?: ComposerMentionCapabilities;
   isCurrentSessionRunning: boolean;
-  store: Pick<OsmatProductStore, 'skills' | 'checkpoints' | 'listWorkspaceTree' | 'setComposerText' | 'openWelcome' | 'openContextSidebar' | 'pushToast' | 'sendPrompt'> & Partial<Pick<OsmatProductStore, 'connectionMode' | 'commands' | 'refreshCommands'>>;
+  store: Pick<OsmatProductStore, 'skills' | 'checkpoints' | 'listWorkspaceTree' | 'setComposerText' | 'openWelcome' | 'openContextSidebar' | 'pushToast' | 'sendPrompt'> & Partial<Pick<OsmatProductStore, 'connectionMode' | 'commands' | 'refreshCommands' | 'models'>>;
   isEn: boolean;
   writeDraft: (scope: string, text: string) => void;
 }) {
@@ -117,6 +117,7 @@ export function useComposerAutocompleteController(params: {
       cursorIndex: effectiveCursor,
       skills: store.skills ?? [],
       workspaceFiles: wsFilesCache,
+      models: store.models ?? [],
       isEn,
       agentId,
       codexGoal,
@@ -125,7 +126,7 @@ export function useComposerAutocompleteController(params: {
       disableFileMention,
       mentionCapabilities: resolvedMentionCaps,
     })),
-    [disabled, composerText, effectiveCursor, store.skills, store.commands, wsFilesCache, isEn, agentId, codexGoal, nativeCommands, disableFileMention, resolvedMentionCaps],
+    [disabled, composerText, effectiveCursor, store.skills, store.commands, store.models, wsFilesCache, isEn, agentId, codexGoal, nativeCommands, disableFileMention, resolvedMentionCaps],
   );
   const slashActive = !disabled && /^\/[^\s]*$/.test(composerText.slice(0, effectiveCursor));
   const wasSlashActiveRef = useRef(false);
@@ -221,6 +222,8 @@ export function useComposerAutocompleteController(params: {
 
 function MentionItemIcon({ kind }: { kind?: MentionProviderId }) {
   switch (kind) {
+    case 'model':
+      return <IconCpu size={14} />;
     case 'git':
       return <IconBranch size={14} />;
     case 'url':

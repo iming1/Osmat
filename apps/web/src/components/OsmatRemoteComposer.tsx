@@ -25,7 +25,7 @@ import {
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
 import { useComposerText } from '../state/ephemeralStores';
 import { countSessionNativeApprovals, getNativeApprovalsList, nativeApprovalKey, selectSessionNativeApproval, useReviewedNativeApprovalKey } from '../state/nativeApprovalStore';
-import { triggerOsmatHaptic, type RunningSendMode } from '../state/uiPreferences';
+import { type RunningSendMode } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
@@ -46,6 +46,7 @@ import { ComposerContextRing } from './ComposerContextRing';
 import { runningSendIntent } from '../lib/sendIntent';
 import { ComposerModelControl } from './ComposerEffortOptions';
 import { ComposerModelList } from './ComposerModelPopover';
+import { MultiModelSelectedBar, MultiModelTargetPicker, resolveEffectiveCompareTargets, submitLocalOrComparePrompt } from './MultiModelTargetPicker';
 import { ComposerRemoteLaunchPermissionControl, RemoteModelControl } from './ComposerRemoteControls';
 import { ComposerRemoteAgentPopover, type RemoteLaunchTarget } from './ComposerRemoteTargetPicker';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
@@ -85,7 +86,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const composerText = useComposerText();
-  const [openMenu, setOpenMenu] = useState<'add' | 'workspace' | 'git' | 'model' | 'remote-agent' | 'remote-model' | 'remote-permission' | 'context' | 'permission' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'add' | 'workspace' | 'git' | 'model' | 'compare' | 'remote-agent' | 'remote-model' | 'remote-permission' | 'context' | 'permission' | null>(null);
   const preserveWorkspaceScopeRef = useRef<string | null>(null);
   const [delegateRunner, setDelegateRunner] = useState<RemoteRunnerInfo | null>(null);
   const [launchingRemote, setLaunchingRemote] = useState<boolean>(false);
@@ -229,8 +230,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     return modelLabel;
   }, [currentAgent, currentModel?.displayName, store.selectedAgentId, store.selectedModelId, t.selectModel]);
 
-  const isCurrentSessionRunning = Boolean(
-    store.activeSession && store.streamingRun?.sessionId === store.activeSession.sessionId,
+  const isCurrentSessionCompareRunning = Boolean(store.activeSession && store.activeCompareRun?.sessionId === store.activeSession.sessionId);
+  const isCurrentSessionRunning = isCurrentSessionCompareRunning || Boolean(store.activeSession && store.streamingRun?.sessionId === store.activeSession.sessionId);
+  const compareTargets = useMemo(
+    () => (activeRemoteLaunch ? { modelIds: [] as string[], mentionedModelIds: [] as string[], cleanedPrompt: composerText } : resolveEffectiveCompareTargets(store.compareModelIds ?? [], composerText, store.models)),
+    [activeRemoteLaunch, store.compareModelIds, composerText, store.models],
   );
   const attachedImages = store.attachedImages ?? [];
   const attachedDocuments = store.attachedDocuments ?? [];
@@ -433,13 +437,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       return;
     }
     if (!checkLocalImages()) return;
-    const submittedDraft = composerTextRef.current;
-    const submittedScopeKey = draftScopeKey;
-    void store.sendPrompt(undefined, undefined, {
-      onAccepted: () => {
-        triggerOsmatHaptic('confirm');
-        clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
-      },
+    submitLocalOrComparePrompt({
+      store, compareModelIds: compareTargets.modelIds, cleanedPrompt: compareTargets.cleanedPrompt,
+      composerText, submittedDraft: composerTextRef.current, submittedScopeKey: draftScopeKey,
+      draftScopeKeyRef, composerTextRef,
     });
   };
 
@@ -664,6 +665,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
             listboxId={acCombobox.listboxId}
             getOptionId={acCombobox.getOptionId}
           />
+          {!activeRemoteLaunch && store.setCompareModelIds && compareTargets.modelIds.length > 0 && (
+            <MultiModelSelectedBar modelIds={compareTargets.modelIds} models={store.models} isEn={isEn}
+              onRemove={(id) => store.setCompareModelIds?.((store.compareModelIds ?? []).filter((m) => m !== id))}
+              onClear={() => store.setCompareModelIds?.([])} />
+          )}
           <ComposerInput suggestion={<ComposerPromptSuggestion
               text={resolveVisibleComposerPromptSuggestion({ suggestedReplies, stageVisible, blocked: Boolean(activeRemoteLaunch || composerText || canSendIdle || store.queuedPrompts?.length || isCurrentSessionRunning || voice.active), text: nativePromptSuggestion(store.activeSession, store.promptSuggestion) })}
               isEn={isEn} onAccept={text => { store.setComposerText(text); textareaRef.current?.focus(); }} onDismiss={store.clearPromptSuggestion} />}
@@ -700,7 +706,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
           <ComposerToolbar voice={voice} canSend={canSendIdle && !launchingRemote}
             sendLabel={isCurrentSessionRunning ? (queueDefault ? t.sendQueue : t.sendSteer) : t.sendBtn}
-            onStop={isCurrentSessionRunning ? () => void store.abortRun() : undefined} stopLabel={t.stopBtn}>
+            onStop={isCurrentSessionRunning ? () => void (isCurrentSessionCompareRunning ? store.abortCompareGroup?.() : store.abortRun()) : undefined} stopLabel={t.stopBtn}>
             <div ref={addWrapRef} className="remote-attach-menu-wrap">
               <button
                 type="button"
@@ -754,6 +760,11 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
                       />
                     )}
                   </ComposerModelControl>
+                  {store.setCompareModelIds && (store.connectionMode === 'server-hub' || store.connectionMode === 'android-standalone') && (store.selectedAgentId === 'osmat' || !store.selectedAgentId) ? (
+                    <MultiModelTargetPicker models={store.models} selectedModelIds={store.compareModelIds ?? []} onChangeSelected={store.setCompareModelIds}
+                      open={openMenu === 'compare'} onToggle={() => setOpenMenu(prev => prev === 'compare' ? null : 'compare')} onClose={() => setOpenMenu(null)}
+                      isEn={isEn} isMobile={isMobile} composerCardRef={formRef} disabled={isCurrentSessionRunning} />
+                  ) : null}
 
                   {localPermissionControl}
                 </>

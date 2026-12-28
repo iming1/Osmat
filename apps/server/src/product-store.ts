@@ -461,6 +461,7 @@ export class ProductStore {
     incomingEntries: SessionTreeEntry[],
     todos?: TodoChecklistItem[],
     expectedEpoch?: number,
+    preserveActiveLeaf = false,
   ): boolean {
     const cleanId = id.trim();
     if (expectedEpoch !== undefined && this.getSessionEpoch(cleanId) !== expectedEpoch) {
@@ -487,7 +488,7 @@ export class ProductStore {
         deltaRows.push({ seq: nextSeq, entry: cloned });
       }
     }
-    if (incomingEntries.length > 0) {
+    if (incomingEntries.length > 0 && !preserveActiveLeaf) {
       const lastAppendedId = incomingEntries[incomingEntries.length - 1]!.id;
       existing.activeLeafId = lastAppendedId;
       meta.activeLeafId = lastAppendedId;
@@ -730,8 +731,8 @@ export class ProductStore {
     return this.getSettings();
   }
 
-  registerRun(runId: string | undefined, sessionId: string): ActiveRunController {
-    return this.runRegistry.registerRun(runId, sessionId);
+  registerRun(runId: string | undefined, sessionId: string, opts?: { compareGroupId?: string }): ActiveRunController {
+    return this.runRegistry.registerRun(runId, sessionId, opts);
   }
 
   finishRun(runId: string, expectedCtrl?: ActiveRunController): void {
@@ -777,6 +778,7 @@ export class ProductStore {
   abortRun(runId: string): { ok: boolean; sessionId?: string } {
     return this.runRegistry.abortRun(runId);
   }
+  abortCompareGroup(compareGroupId: string) { return this.runRegistry.abortCompareGroup(compareGroupId); }
 
   abortAllActiveRuns(): void {
     this.runRegistry.abortAllActiveRuns();

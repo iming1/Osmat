@@ -59,7 +59,7 @@ export interface BuildToolSchemaOptions {
   readonlyOnly?: boolean;
 }
 
-const READONLY_SUBAGENT_TOOLS = new Set([
+export const READONLY_SUBAGENT_TOOLS: ReadonlySet<string> = new Set([
   'list_files',
   'glob_files',
   'grep_search',

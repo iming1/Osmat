@@ -47,6 +47,7 @@ import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
 import { parseRequestedPermissionPolicy, resolveRuntimePermissionConfig } from './runtime-permission-policy.js';
 import { parseGenerationParamsFromBody, resolveRunGenerationParams } from './generation-params-helpers.js';
+import { handleCompareRuntimeRoute } from './routes-compare-runtime.js';
 import { discoverMagpieModelsReadOnly, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import type { OsmatHubStore } from './store.js';
 
@@ -72,6 +73,9 @@ export async function handleProductRuntimeRoute(
   options: OsmatProductRouteOptions,
 ): Promise<boolean> {
   if (await handleDetachedRunControlRoute(req, res, pathname, method, store, options)) {
+    return true;
+  }
+  if (await handleCompareRuntimeRoute(req, res, pathname, method, store, options)) {
     return true;
   }
   const { productStore, workspace, desktopBridge } = options;

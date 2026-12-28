@@ -4,7 +4,7 @@
  * re-render historical native turns or inline `RemoteMessageImages`.
  * Author: Tanner
  */
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { classifyRunError, isModelSettingsRecoverableError } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { toCachedWireImages } from '../lib/remoteImageWireCache';
@@ -13,9 +13,10 @@ import type { BranchSiblingInfo } from '../state/productSessionTree';
 import type { OsmatProductStore, SearchJumpTarget } from '../types/product';
 import { labelDagCategory, labelDagStatus } from '../utils/copyLabels';
 import type { TimelineFindMatch } from '../utils/timelineFindIndex';
-import { IconAlertFence, IconChevronRight, IconRefresh, IconSliders } from './Icons';
+import { IconAlertFence, IconChevronRight, IconLayers, IconRefresh, IconSliders } from './Icons';
 import { TurnDuration } from './LiveTurnProgress';
 import { MarkdownView } from './MarkdownView';
+import { MultiModelCompareGroup, type HistoricalCompareGroup } from './MultiModelCompareGroup';
 import { RemoteMessageImages } from './RemoteMessageImages';
 import { SearchHitBadge } from './SearchHitBadge';
 import {
@@ -43,6 +44,9 @@ export interface OsmatHistoricalTurnsProps {
   models: OsmatProductStore['models'];
   modelById: ReadonlyMap<string, OsmatProductStore['models'][number]>;
   siblingBranches: ReadonlyMap<string, BranchSiblingInfo>;
+  compareSiblingMap?: ReadonlyMap<string, HistoricalCompareGroup>;
+  onPromoteCompareEntry?: (entryId: string) => void;
+  onRetryCompareTarget?: (modelId: string, userEntryId: string, compareGroupId?: string) => void;
   isStreamingSession: boolean;
   isAnySessionStreaming: boolean;
   isMobile: boolean;
@@ -82,6 +86,9 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
   models,
   modelById,
   siblingBranches,
+  compareSiblingMap,
+  onPromoteCompareEntry,
+  onRetryCompareTarget,
   isStreamingSession,
   isAnySessionStreaming,
   isMobile,
@@ -115,13 +122,14 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
   onRetryLastTurn,
 }: OsmatHistoricalTurnsProps) {
   const { locale, t } = useI18n();
+  const [compareModeByUser, setCompareModeByUser] = useState<Record<string, 'expanded' | 'folded'>>({});
   if (turns.length === 0) return null;
 
   const renderSearchHitBadge = () => (
     <SearchHitBadge isEn={locale === 'en'} onDismiss={onClearSearchJumpTarget} />
   );
 
-  const renderBlock = (block: TimelineBlock, showActions: boolean, durationMs?: number) => {
+  const renderBlock = (block: TimelineBlock, showActions: boolean, durationMs?: number, turnUserTimestamp?: string) => {
     if (block.kind === 'tool_group') {
       const matchedToolHit = activeJumpTarget && block.items.some((i) => i.id === activeJumpTarget.entryId);
       const groupHasFindMatch = Boolean(findQuery && matchingBlockIds.has(block.id));
@@ -296,6 +304,29 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
       return null;
     }
 
+    const compareGroup = compareSiblingMap?.get(entry.id);
+    const compareViewMode = compareGroup
+      ? (compareModeByUser[compareGroup.userEntryId] ?? (compareGroup.hasExplicitCompareGroup ? 'expanded' : 'folded'))
+      : 'folded';
+    if (compareGroup && compareViewMode === 'expanded') {
+      return (
+        <MultiModelCompareGroup
+          key={`cmp_${compareGroup.userEntryId}`}
+          mode="historical"
+          historicalGroup={compareGroup}
+          userTimestamp={turnUserTimestamp}
+          activeEntryId={entry.id}
+          modelById={modelById}
+          isMobile={isMobile}
+          showReasoning={showReasoning}
+          findQuery={entryHighlightQuery}
+          onPromoteEntry={onPromoteCompareEntry}
+          onRetryTarget={isAnySessionStreaming ? undefined : onRetryCompareTarget}
+          onFoldToPager={() => setCompareModeByUser((prev) => ({ ...prev, [compareGroup.userEntryId]: 'folded' }))}
+        />
+      );
+    }
+
     return (
       <article key={entry.id} data-message-id={entry.id} className={`remote-message assistant${isJumpHit ? ' search-hit-target' : ''}`}>
         {timeText ? (
@@ -394,6 +425,16 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
               />
             ) : null}
             {durationMs !== undefined && showActions ? <TurnDuration durationMs={durationMs} isEn={locale === 'en'} /> : null}
+            {compareGroup && compareViewMode === 'folded' ? (
+              <button
+                type="button"
+                className="btn btn-compact btn-subtle compare-expand-btn"
+                onClick={() => setCompareModeByUser((prev) => ({ ...prev, [compareGroup.userEntryId]: 'expanded' }))}
+              >
+                <IconLayers size={12} />
+                <span>{locale === 'en' ? `Compare (${compareGroup.siblings.length})` : `并排对比 (${compareGroup.siblings.length})`}</span>
+              </button>
+            ) : null}
             {isJumpHit ? renderSearchHitBadge() : null}
           </footer>}
           {showSuggestedReplies && isLatestAssistant && !isFailedEntry && !findQuery ? (
@@ -419,9 +460,10 @@ export const OsmatHistoricalTurns = memo(function OsmatHistoricalTurns({
         const durationMs = !findQuery && !(isLastTurn && isStreamingSession) &&
           start?.kind === 'entry' && start.entry.kind === 'user' && answer?.kind === 'entry'
           ? Date.parse(answer.entry.timestamp) - Date.parse(start.entry.timestamp) : undefined;
+        const turnUserTimestamp = start?.kind === 'entry' && start.entry.kind === 'user' ? start.entry.timestamp : undefined;
         return (
           <div key={start?.kind === 'entry' ? start.entry.id : start?.id ?? turn.key} className="osmat-turn-group" data-turn-index={turn.turnIndex}>
-            {turn.items.map((block) => renderBlock(block, block === answer && !(isLastTurn && isStreamingSession), durationMs))}
+            {turn.items.map((block) => renderBlock(block, block === answer && !(isLastTurn && isStreamingSession), durationMs, turnUserTimestamp))}
           </div>
         );
       })}

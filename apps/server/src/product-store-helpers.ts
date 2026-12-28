@@ -62,6 +62,7 @@ export interface PendingRunApprovalState {
 export interface ActiveRunSummary {
   runId: string;
   sessionId: string;
+  compareGroupId?: string;
   status: 'running' | 'awaiting_approval' | 'completed' | 'failed';
   startedAt: string;
   lastSeq: number;
@@ -71,6 +72,7 @@ export interface ActiveRunSummary {
 export interface ActiveRunController {
   runId: string;
   sessionId: string;
+  compareGroupId?: string;
   startedAt: string;
   status: 'running' | 'awaiting_approval' | 'completed' | 'failed';
   abortController: AbortController;
@@ -405,7 +407,7 @@ export function isRunAuthoritativeForSession(
   return (
     store.getSessionRevision(sessionId) !== undefined &&
     store.getSessionEpoch(sessionId) === runEpoch &&
-    store.getActiveRun(sessionId) === runCtrl
+    (store.getActiveRun(runCtrl.runId) === runCtrl || store.getActiveRun(sessionId) === runCtrl)
   );
 }
 

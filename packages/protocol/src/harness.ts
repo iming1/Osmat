@@ -144,6 +144,8 @@ export interface SessionTreeEntry {
   memoryWorkspace?: string | null;
   id: string;
   parentId: string | null;
+  /** Optional parallel model comparison group identifier shared by sibling replies under one user turn. */
+  compareGroupId?: string;
   timestamp: string;
   kind: SessionEntryKind;
   harnessMode: ResolvedHarnessMode;
