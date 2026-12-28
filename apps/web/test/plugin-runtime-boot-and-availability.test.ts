@@ -12,9 +12,12 @@ import {
   createDormantMagpiePluginStore,
 } from '../src/state/deferredPluginStubs';
 import {
+  createBuiltinHostPluginRegistry,
+  buildPluginsCategoryKeywordsFromRegistry,
+  buildUsageCategorySummaryFromRegistry,
+} from '../src/plugins';
+import {
   OPTIONAL_PLUGIN_ACTIVATION_HINT_KEY,
-  buildPluginsCategoryKeywords,
-  buildUsageCategorySummary,
   readOptionalPluginActivationHint,
   resolveOptionalPluginAvailability,
   writeOptionalPluginActivationHint,
@@ -651,14 +654,28 @@ describe('plugin availability and Settings/Usage row gating', () => {
   });
 
   it('omits Magpie/Dovet from OsmatSettingsPage Usage summary and search results when unavailable, and includes them when available', async () => {
-    expect(buildUsageCategorySummary(true, false)).toBe('Workstations · Local');
-    expect(buildUsageCategorySummary(true, true)).toBe('Workstations · Magpie · Local');
-    expect(buildUsageCategorySummary(false, false)).toBe('工作站 · 本机');
-    expect(buildUsageCategorySummary(false, true)).toBe('工作站 · Magpie · 本机');
-    expect(buildPluginsCategoryKeywords({ magpieAvailable: false, dovetAvailable: false })).not.toContain('magpie');
-    expect(buildPluginsCategoryKeywords({ magpieAvailable: false, dovetAvailable: false })).not.toContain('dovet');
-    expect(buildPluginsCategoryKeywords({ magpieAvailable: true, dovetAvailable: false })).toContain('magpie');
-    expect(buildPluginsCategoryKeywords({ magpieAvailable: true, dovetAvailable: false })).not.toContain('dovet');
+    const emptyRegistry = createBuiltinHostPluginRegistry({
+      connectionMode: 'server-hub',
+      magpiePlugin: createDormantMagpiePluginStore('server-hub', () => {}),
+      dovetPlugin: createDormantDovetPluginStore('server-hub', () => {}),
+      magpieAvailable: false,
+      dovetAvailable: false,
+    });
+    const magpieOnlyRegistry = createBuiltinHostPluginRegistry({
+      connectionMode: 'server-hub',
+      magpiePlugin: createDormantMagpiePluginStore('server-hub', () => {}),
+      dovetPlugin: createDormantDovetPluginStore('server-hub', () => {}),
+      magpieAvailable: true,
+      dovetAvailable: false,
+    });
+    expect(buildUsageCategorySummaryFromRegistry(emptyRegistry, true)).toBe('Workstations · Local');
+    expect(buildUsageCategorySummaryFromRegistry(magpieOnlyRegistry, true)).toBe('Workstations · Magpie · Local');
+    expect(buildUsageCategorySummaryFromRegistry(emptyRegistry, false)).toBe('工作站 · 本机');
+    expect(buildUsageCategorySummaryFromRegistry(magpieOnlyRegistry, false)).toBe('工作站 · Magpie · 本机');
+    expect(buildPluginsCategoryKeywordsFromRegistry(emptyRegistry).toLowerCase()).not.toContain('magpie');
+    expect(buildPluginsCategoryKeywordsFromRegistry(emptyRegistry).toLowerCase()).not.toContain('dovet');
+    expect(buildPluginsCategoryKeywordsFromRegistry(magpieOnlyRegistry).toLowerCase()).toContain('magpie');
+    expect(buildPluginsCategoryKeywordsFromRegistry(magpieOnlyRegistry).toLowerCase()).not.toContain('dovet');
 
     // Unavailable (dormant stubs in server-hub)
     const dormantH = await mountSettingsPageHarness({

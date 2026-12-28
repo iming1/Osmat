@@ -7,6 +7,8 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import {
   DeclarativePluginSettingsForm,
+  resolveActiveSettingsPluginSubView,
+  resolveSettingsPluginSubViewFallback,
   useResolvedHostPluginRegistry,
   type HostPluginRegistry,
 } from '../plugins';
@@ -141,8 +143,7 @@ export function SettingsPluginsPanel({
   const [runnerParent, setRunnerParent] = useState<PluginSubView>('root');
   const { containerRef, captureOpener } = useSettingsSubViewFocus({ subView, rootView: 'root', settingsOpen });
 
-  const showMagpie = settingsPlugins.some((plugin) => plugin.id === 'magpie');
-  const magpieEnabled = Boolean(magpiePlugin?.config?.enabled);
+  const fallbackSubView = resolveSettingsPluginSubViewFallback(registry, subView);
 
   useEffect(() => {
     if (!settingsOpen && subView !== 'root') {
@@ -151,13 +152,10 @@ export function SettingsPluginsPanel({
   }, [settingsOpen, subView]);
 
   useEffect(() => {
-    if (subView !== 'magpie-telemetry') return;
-    if (!showMagpie || !magpiePlugin) {
-      setSubView('root');
-    } else if (!magpieEnabled) {
-      setSubView('magpie');
+    if (fallbackSubView !== null && fallbackSubView !== subView) {
+      setSubView(fallbackSubView);
     }
-  }, [subView, showMagpie, magpiePlugin, magpieEnabled]);
+  }, [fallbackSubView, subView]);
 
   useEffect(() => {
     if (initialSubView && initialSubViewSeq > 0) {
@@ -173,7 +171,7 @@ export function SettingsPluginsPanel({
   }, [isAndroidHost, subView]);
 
   useEffect(() => {
-    if (!settingsOpen || subView === 'root') return;
+    if (!settingsOpen || subView === 'root' || fallbackSubView === 'root') return;
     return registerOverlayBackHandler(() => {
       const resolvedPluginSub = registry.findSettingsSubView(subView);
       if (resolvedPluginSub) {
@@ -182,7 +180,7 @@ export function SettingsPluginsPanel({
       }
       setSubView(subView === 'runner' ? runnerParent : 'root');
     });
-  }, [settingsOpen, subView, runnerParent, registry]);
+  }, [settingsOpen, subView, fallbackSubView, runnerParent, registry]);
 
   if (subView === 'host-status') {
     return (
@@ -262,7 +260,7 @@ export function SettingsPluginsPanel({
     );
   }
 
-  const resolvedPluginSub = subView !== 'root' ? registry.findSettingsSubView(subView) : null;
+  const resolvedPluginSub = resolveActiveSettingsPluginSubView(registry, subView);
   if (resolvedPluginSub) {
     const { plugin, subView: nestedSubView, parentId } = resolvedPluginSub;
     const renderCtx = {
