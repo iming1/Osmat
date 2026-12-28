@@ -17,6 +17,8 @@
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
 
+- Windows 桌面宿主启动内嵌 Node Hub 时无条件注入 `OSMAT_RUNNER_SUPERVISED_BY_HOST=1` 与 `OSMAT_AUTO_START_RUNNER=0`（即使启动时 `osmat-runner.exe` 缺失也由 Tauri 单一托管，防止 Node 在 `FloorJobCage` 外拉起重复 Runner）；交互式停止 `stop_osmat_runner_interactive` 在获取 `runner_op_lock` 前递增 `RUNNER_LIFECYCLE_GEN` 并唤醒看门狗，旧版 Runner 接管在启动前复检 `op_gen`，显著缩短启动/接管期停止延迟并保持 `409 EXTERNAL_RUNNER_PROTECTED` 外部 Runner 保护不变。
+
 - Windows CI 的 8 组服务端测试改为最多两个并发进程，降低临时工作树和桌面运行时同时启动时的资源压力。保留全部用例和原 15 秒单测超时。
 
 - 桌面失焦上报失败后，若已重新聚焦或切换网关，旧请求不再重试为新会话发送离线状态。

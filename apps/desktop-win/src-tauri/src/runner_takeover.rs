@@ -103,6 +103,10 @@ pub fn takeover_legacy_runner(disable_legacy_autostart: bool) -> RunnerActionOut
         }
     }
 
+    if let Some(outcome) = check_start_phase_guard(op_gen) {
+        return outcome;
+    }
+
     let mut outcome = start_osmat_runner_locked(None, false, true);
     if outcome.ok && outcome.status.managed_by_osmat && disable_legacy_autostart {
         let startup_dir = default_windows_startup_dir();
