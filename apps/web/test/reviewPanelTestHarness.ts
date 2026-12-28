@@ -50,6 +50,7 @@ export async function mountReviewPanel(fetchMock: ReturnType<typeof vi.fn>) {
     const actual = await vi.importActual<typeof import('react')>('react');
     return {
       ...actual,
+      useId: () => ':r-review-panel:',
       useRef: <T,>(init: T) => {
         const idx = rIdx++;
         if (!refs[idx]) refs[idx] = { current: init };

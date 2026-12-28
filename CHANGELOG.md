@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复多模型对比与差异评审组件的 WCAG 2.2 A 级键盘与 ARIA 无障碍缺陷：`MultiModelTargetPicker` 接入 `useComposerPopoverFocus`、`useId()` 标题 `aria-labelledby` 命名列表与 `handleRovingSelectionKeyDown`/`resolveRovingTabIndex`（打开入焦、方向键跳过禁用项、Escape 关闭还原焦点并保留 IME 组合守卫）；`MultiModelCompareGroup` 移动端回复标签栏与 `ContextFilesAndReview` 变更来源标签栏接入 `useId()` 唯一前缀、`handleRovingTabKeyDown` 漫游焦点以及完整的 `aria-controls`/`role="tabpanel"`/`aria-labelledby` 关联，并补充行为回归测试。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。
 - 修复声明式插件设置表单（`DeclarativePluginSettingsForm`）在父组件重渲染传入新引用时误清空未保存草稿、显隐切换、清除状态与校验错误的问题，基于 `pluginId`、字段定义和初始值计算确定性基线键并引入 `isDirty` 守卫（切插件强制重置、保存失败保留草稿重试）；同时为 `.settings-field-row-head` 与 `.declarative-secret-row > input` 补齐无 `!important` 的窄屏换行样式，避免 `390x844` 下密钥行按钮挤压溢出。

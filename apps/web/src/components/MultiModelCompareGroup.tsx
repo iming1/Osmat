@@ -8,10 +8,11 @@
  *   promote button sets `activeLeafId` to that model's entry for follow-up turns.
  * Author: Tanner
  */
-import { memo, useMemo, useState } from 'react';
+import { memo, useId, useMemo, useState } from 'react';
 import { classifyRunError, type ModelDescriptor, type SessionTreeEntry, type WireTokenUsage } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import type { ActiveCompareRun, CompareTargetLiveState } from '../types/product';
+import { handleRovingTabKeyDown } from '../utils/useAccessibleOverlay';
 import { IconAlertFence, IconCheck, IconCopy, IconLayers, IconRefresh, IconStop } from './Icons';
 import { MarkdownView } from './MarkdownView';
 import { ModelVendorIcon } from './ModelVendorIcon';
@@ -191,6 +192,7 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
 }: MultiModelCompareGroupProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
+  const tabIdPrefix = useId();
 
   const cards = useMemo<CompareCardItem[]>(() => {
     if (mode === 'live' && liveRun) {
@@ -216,6 +218,9 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
   if (cards.length === 0) return null;
 
   const safeTabIndex = Math.max(0, Math.min(browsedIndex, cards.length - 1));
+  const mobileTabKeys = cards.map((_, idx) => String(idx));
+  const mobilePanelId = `${tabIdPrefix}-compare-panel`;
+  const activeMobileTabId = `${tabIdPrefix}-compare-tab-${safeTabIndex}`;
   const streamingCount = cards.filter((c) => c.status === 'streaming').length;
   const userEntryId = mode === 'live' ? (liveRun?.userEntryId ?? '') : (historicalGroup?.userEntryId ?? '');
   const compareGroupId = mode === 'live' ? liveRun?.compareGroupId : historicalGroup?.compareGroupId;
@@ -435,16 +440,29 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
 
       {isMobile ? (
         <div className="compare-mobile-tabs-wrap">
-          <div className="compare-mobile-tablist" role="tablist" aria-label={isEn ? 'Model replies' : '模型回复切换'}>
+          <div
+            className="compare-mobile-tablist"
+            role="tablist"
+            aria-label={isEn ? 'Model replies' : '模型回复切换'}
+            onKeyDown={(event) => {
+              handleRovingTabKeyDown(event, mobileTabKeys, String(safeTabIndex), (next) => {
+                setBrowsedIndex(Number(next));
+              });
+            }}
+          >
             {cards.map((card, idx) => {
               const selected = idx === safeTabIndex;
               const isPromoted = Boolean(activeEntryId && card.entryId && card.entryId === activeEntryId);
+              const tabId = `${tabIdPrefix}-compare-tab-${idx}`;
               return (
                 <button
                   key={card.key}
+                  id={tabId}
                   type="button"
                   role="tab"
+                  tabIndex={selected ? 0 : -1}
                   aria-selected={selected}
+                  aria-controls={mobilePanelId}
                   className={`compare-mobile-tab${selected ? ' is-active' : ''}${isPromoted ? ' is-promoted' : ''}`}
                   onClick={() => setBrowsedIndex(idx)}
                 >
@@ -456,7 +474,12 @@ export const MultiModelCompareGroup = memo(function MultiModelCompareGroup({
               );
             })}
           </div>
-          <div role="tabpanel" className="compare-mobile-tabpanel">
+          <div
+            id={mobilePanelId}
+            role="tabpanel"
+            aria-labelledby={activeMobileTabId}
+            className="compare-mobile-tabpanel"
+          >
             {renderCard(cards[safeTabIndex]!)}
           </div>
         </div>
