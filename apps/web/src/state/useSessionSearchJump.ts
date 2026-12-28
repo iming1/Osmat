@@ -17,6 +17,7 @@ type PendingBranchSwitch = {
 export function useSessionSearchJump(deps: {
   applySessionSelection: (sessionId: string) => void;
   loadHistory: (sessionId: string) => Promise<PersistentChatSession | null>;
+  loadFullHistory?: (sessionId: string) => Promise<PersistentChatSession | null>;
   switchSessionBranchLeaf: (sessionId: string, leafId: string) => Promise<boolean | void>;
   sessionsRef: MutableRefObject<PersistentChatSession[]>;
   activeSessionIdRef: MutableRefObject<string>;
@@ -25,6 +26,7 @@ export function useSessionSearchJump(deps: {
   const {
     applySessionSelection,
     loadHistory,
+    loadFullHistory,
     switchSessionBranchLeaf,
     sessionsRef,
     activeSessionIdRef,
@@ -66,6 +68,16 @@ export function useSessionSearchJump(deps: {
     }
 
     let resolved = resolveLeafIdContainingEntry(loaded.entries, cleanEntryId, loaded.activeLeafId);
+    if (!resolved.found && loadFullHistory) {
+      const fullLoaded = await loadFullHistory(sid);
+      if (jumpSeqRef.current !== seq || activeSessionIdRef.current !== sid) return;
+      if (fullLoaded) {
+        loaded = observedTargetLeafId
+          ? { ...fullLoaded, activeLeafId: sessionsRef.current.find((s) => s.sessionId === sid)?.activeLeafId ?? fullLoaded.activeLeafId }
+          : fullLoaded;
+        resolved = resolveLeafIdContainingEntry(loaded.entries, cleanEntryId, loaded.activeLeafId);
+      }
+    }
     if (resolved.found && resolved.onActiveBranch && observedTargetLeafId && observedTargetLeafId !== loaded.activeLeafId) {
       resolved = resolveLeafIdContainingEntry(loaded.entries, cleanEntryId, observedTargetLeafId);
     }
@@ -89,7 +101,7 @@ export function useSessionSearchJump(deps: {
     if (jumpSeqRef.current === seq && activeSessionIdRef.current === sid) {
       setSearchJumpTarget({ sessionId: sid, entryId: cleanEntryId, ...(cleanQuery ? { query: cleanQuery } : {}) });
     }
-  }, [applySessionSelection, loadHistory, switchSessionBranchLeaf, sessionsRef, activeSessionIdRef, streamingRunRef]);
+  }, [applySessionSelection, loadHistory, loadFullHistory, switchSessionBranchLeaf, sessionsRef, activeSessionIdRef, streamingRunRef]);
 
   return { searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry };
 }

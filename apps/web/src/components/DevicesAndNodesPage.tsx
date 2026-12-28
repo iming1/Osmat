@@ -53,6 +53,15 @@ function formatLocalClockTime(ms: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function isFenceBlockedPayload(raw: Record<string, unknown>): boolean {
+  return Boolean(
+    raw.fenceBlocked ||
+      raw.cashierDetected ||
+      raw.cashierBlocked ||
+      raw.code === 'CASHIER_HARD_FENCE_BLOCKED',
+  );
+}
+
 function normalizeObservePayload(
   raw: Record<string, unknown> | null,
   copy: { noTextNode: string; unknownFgPkg: string },
@@ -67,12 +76,7 @@ function normalizeObservePayload(
   const height = Number(screenObj?.height ?? 0);
   const resolution = width > 0 && height > 0 ? `${width} × ${height}` : undefined;
 
-  const fenceBlocked = Boolean(
-    raw.fenceBlocked ||
-      raw.cashierDetected ||
-      raw.cashierBlocked ||
-      raw.code === 'CASHIER_HARD_FENCE_BLOCKED',
-  );
+  const fenceBlocked = isFenceBlockedPayload(raw);
   const fenceDetail =
     typeof raw.detail === 'string' && raw.detail.trim()
       ? raw.detail.trim()
@@ -80,7 +84,9 @@ function normalizeObservePayload(
         ? raw.hint.trim()
         : undefined;
 
-  const b64 = typeof raw.screenshotBase64 === 'string' && raw.screenshotBase64.trim() ? raw.screenshotBase64.trim() : '';
+  const b64 = !fenceBlocked && typeof raw.screenshotBase64 === 'string' && raw.screenshotBase64.trim()
+    ? raw.screenshotBase64.trim()
+    : '';
   const mime = typeof raw.screenshotMime === 'string' && raw.screenshotMime.trim() ? raw.screenshotMime.trim() : 'image/jpeg';
   const screenshotDataUrl = b64 ? (b64.startsWith('data:') ? b64 : `data:${mime};base64,${b64}`) : undefined;
 
@@ -124,7 +130,7 @@ function normalizeObservePayload(
             ? raw.hint
             : undefined;
 
-  const screenshotStale = Boolean(raw._screenshotStale);
+  const screenshotStale = !fenceBlocked && Boolean(raw._screenshotStale);
   const screenshotSampledAt = typeof raw._screenshotSampledAt === 'number' ? raw._screenshotSampledAt : undefined;
   const observedAt = typeof raw._observedAt === 'number' ? raw._observedAt : undefined;
 
@@ -168,7 +174,8 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
   }, [isWindowsDesktop]);
   const [apkDisclosureOpen, setApkDisclosureOpen] = useState<boolean>(false);
   const [apkDisclosureOpened, setApkDisclosureOpened] = useState<boolean>(false);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [screenBusyAction, setScreenBusyAction] = useState<string | null>(null);
+  const [mediaBusyAction, setMediaBusyAction] = useState<string | null>(null);
   const [mediaReceipt, setMediaReceipt] = useState<string>('');
   const [screenError, setScreenError] = useState<string>('');
   const [mediaError, setMediaError] = useState<string>('');
@@ -190,17 +197,18 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
 
   const runScreenOp = async (key: string, fn: () => Promise<Record<string, unknown>>) => {
     const seq = ++screenSeqRef.current;
-    setBusyAction(key);
+    setScreenBusyAction(key);
     setScreenError('');
     try {
       const res = await fn();
       if (!mountedRef.current || seq !== screenSeqRef.current) return;
       const now = Date.now();
       setRawObserve((prev) => {
-        if (res.screen || Array.isArray(res.elements) || res.fenceBlocked || res.code === 'CASHIER_HARD_FENCE_BLOCKED') {
-          const hasNewShot = typeof res.screenshotBase64 === 'string' && res.screenshotBase64.trim().length > 0;
+        const fenced = isFenceBlockedPayload(res);
+        const hasNewShot = typeof res.screenshotBase64 === 'string' && res.screenshotBase64.trim().length > 0;
+        if ((res.screen && typeof res.screen === 'object') || Array.isArray(res.elements) || hasNewShot || fenced) {
           const hasPrevShot = typeof prev?.screenshotBase64 === 'string' && prev.screenshotBase64.trim().length > 0;
-          if (!hasNewShot && hasPrevShot) {
+          if (!fenced && !hasNewShot && hasPrevShot) {
             return {
               ...res,
               screenshotBase64: prev.screenshotBase64,
@@ -213,11 +221,11 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
           return {
             ...res,
             _screenshotStale: false,
-            _screenshotSampledAt: hasNewShot ? now : undefined,
+            _screenshotSampledAt: !fenced && hasNewShot ? now : undefined,
             _observedAt: now,
           };
         }
-        return prev ? { ...prev, statusBanner: res.message ?? res.detail ?? res.hint ?? prev.statusBanner } : res;
+        return prev ? { ...prev, statusBanner: res.message ?? res.detail ?? res.hint ?? prev.statusBanner } : null;
       });
       if (res.ok === false) {
         const msg = String(res.detail ?? res.message ?? res.hint ?? res.error ?? m.devScreenOpFailed);
@@ -233,7 +241,7 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
       store.pushToast(msg);
     } finally {
       if (mountedRef.current && seq === screenSeqRef.current) {
-        setBusyAction(null);
+        setScreenBusyAction(null);
       }
     }
   };
@@ -260,7 +268,7 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
 
   const handleMedia = async (action: 'previous' | 'play_pause' | 'next', label: string) => {
     const seq = ++mediaSeqRef.current;
-    setBusyAction(`media-${action}`);
+    setMediaBusyAction(`media-${action}`);
     setMediaError('');
     try {
       const res = await store.invokeMediaAction(action);
@@ -296,7 +304,7 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
       store.pushToast(msg);
     } finally {
       if (mountedRef.current && seq === mediaSeqRef.current) {
-        setBusyAction(null);
+        setMediaBusyAction(null);
       }
     }
   };
@@ -323,16 +331,16 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
             <button
               type="button"
               className="btn btn-primary btn-compact"
-              disabled={busyAction !== null}
+              disabled={screenBusyAction !== null}
               onClick={() => void handleObserve()}
             >
               <IconRefresh size={13} />
-              <span>{busyAction === 'observe' ? m.devReading : m.devRefreshPhoneScreen}</span>
+              <span>{screenBusyAction === 'observe' ? m.devReading : m.devRefreshPhoneScreen}</span>
             </button>
             <button
               type="button"
               className="btn btn-compact"
-              disabled={busyAction !== null}
+              disabled={screenBusyAction !== null}
               onClick={() => void handleKeyNav('key back', m.devKeyBack)}
             >
               {m.devKeyBack}
@@ -340,7 +348,7 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
             <button
               type="button"
               className="btn btn-compact"
-              disabled={busyAction !== null}
+              disabled={screenBusyAction !== null}
               onClick={() => void handleKeyNav('key home', m.devKeyHome)}
             >
               {m.devKeyHome}
@@ -359,14 +367,14 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
             {mediaReceipt ? <span className="muted-text">· {mediaReceipt}</span> : null}
           </div>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-compact btn-subtle" disabled={busyAction !== null} onClick={() => void handleMedia('previous', m.devMediaPrev)}>
+            <button type="button" className="btn btn-compact btn-subtle" disabled={mediaBusyAction !== null} onClick={() => void handleMedia('previous', m.devMediaPrev)}>
               {m.devMediaPrev}
             </button>
-            <button type="button" className="btn btn-compact btn-primary" disabled={busyAction !== null} onClick={() => void handleMedia('play_pause', m.devMediaPlayPause)}>
+            <button type="button" className="btn btn-compact btn-primary" disabled={mediaBusyAction !== null} onClick={() => void handleMedia('play_pause', m.devMediaPlayPause)}>
               <IconPlay size={12} />
               <span>{m.devMediaPlayPause}</span>
             </button>
-            <button type="button" className="btn btn-compact btn-subtle" disabled={busyAction !== null} onClick={() => void handleMedia('next', m.devMediaNext)}>
+            <button type="button" className="btn btn-compact btn-subtle" disabled={mediaBusyAction !== null} onClick={() => void handleMedia('next', m.devMediaNext)}>
               {m.devMediaNext}
             </button>
           </div>
@@ -480,7 +488,7 @@ export function DevicesAndNodesPage({ store, agentHub }: DevicesAndNodesPageProp
                               <button
                                 type="button"
                                 className="btn btn-compact btn-subtle"
-                                disabled={busyAction !== null || observed.fenceBlocked}
+                                disabled={screenBusyAction !== null || observed.fenceBlocked}
                                 onClick={() => void handleTapElement(el.id)}
                               >
                                 {observed.fenceBlocked ? (

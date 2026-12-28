@@ -14,14 +14,13 @@ import { humanizeToolStatusLabel } from '../lib/liveTurnProgress';
 import { reconnectLabel } from '../lib/remoteTurnRetry';
 import { runRemoteSessionExport, type SessionExportAction } from '../lib/sessionExport';
 import { bindHeaderScrolledHost } from '../state/ephemeralStores';
-import { approvalAttemptKey, questionAttemptKey } from '../state/agentHubFsm';
 import { getNativeApprovalsList, selectPrimaryNativeApproval } from '../state/nativeApprovalStore';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { MagpiePluginStore } from '../state/useMagpiePluginStore';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
-import { scheduleRemoteInterventionFocus } from '../utils/interventionFocus';
+import { jumpToUrgentIntervention } from '../utils/interventionFocus';
 import { intentPreloadHandlers, preloadAllContextPanels } from '../utils/viewPreloader';
 import {
   handleDesktopDragMouseDown,
@@ -483,29 +482,23 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <button
             type="button"
             className="remote-mobile-attention-btn"
-            onClick={() => {
-              const targetSid = primaryNativeApproval.sessionId;
-              const needsSwitch =
-                primaryStage !== 'local' ||
-                Boolean(remoteSession) ||
-                (Boolean(targetSid) && targetSid !== store.activeSession?.sessionId);
-              if (needsSwitch) {
-                onSwitchStage('local', { clearRemote: true });
-                if (targetSid) store.selectSession(targetSid);
-              }
-              const focusBanner = () => {
-                const el = document.getElementById('osmat-approval-banner');
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  el.focus();
-                }
-              };
-              if (needsSwitch) {
-                window.requestAnimationFrame(() => window.requestAnimationFrame(focusBanner));
-              } else {
-                focusBanner();
-              }
-            }}
+            onClick={() =>
+              jumpToUrgentIntervention(
+                { kind: 'native-approval', item: primaryNativeApproval },
+                {
+                  openLocalSession: (targetSid) => {
+                    const needsSwitch =
+                      primaryStage !== 'local' ||
+                      Boolean(remoteSession) ||
+                      (Boolean(targetSid) && targetSid !== store.activeSession?.sessionId);
+                    if (needsSwitch) {
+                      onSwitchStage('local', { clearRemote: true });
+                      if (targetSid) store.selectSession(targetSid);
+                    }
+                  },
+                },
+              )
+            }
           >
             {isEn ? 'Review' : '查看审批'}
           </button>
@@ -528,10 +521,12 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <button
             type="button"
             className="remote-mobile-attention-btn"
-            onClick={() => {
-              onOpenRemoteSession(bannerRemoteApproval.runnerId, bannerRemoteApproval.hubSessionId);
-              scheduleRemoteInterventionFocus('approval', approvalAttemptKey(bannerRemoteApproval.runnerId, bannerRemoteApproval));
-            }}
+            onClick={() =>
+              jumpToUrgentIntervention(
+                { kind: 'approval', item: bannerRemoteApproval },
+                { openRemoteSession: onOpenRemoteSession },
+              )
+            }
           >
             {isEn ? 'Review' : '前往审批'}
           </button>
@@ -555,10 +550,12 @@ export const OsmatRemoteHeader = memo(function OsmatRemoteHeader({
           <button
             type="button"
             className="remote-mobile-attention-btn"
-            onClick={() => {
-              onOpenRemoteSession(bannerRemoteQuestion.runnerId, bannerRemoteQuestion.hubSessionId);
-              scheduleRemoteInterventionFocus('question', questionAttemptKey(bannerRemoteQuestion.runnerId, bannerRemoteQuestion));
-            }}
+            onClick={() =>
+              jumpToUrgentIntervention(
+                { kind: 'question', item: bannerRemoteQuestion },
+                { openRemoteSession: onOpenRemoteSession },
+              )
+            }
           >
             {isEn ? 'Answer' : '前往回复'}
           </button>

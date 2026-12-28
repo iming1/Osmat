@@ -531,4 +531,168 @@ describe('ACP async disposal and bounded stdio shutdown', () => {
       expect(elapsedMs).toBeLessThan(2_000);
     },
   );
+
+  it.each(['EPIPE', 'ERR_STREAM_DESTROYED'] as const)(
+    'handles output %s during active session/prompt without crashing, disposes once, suppresses writes, and reaps child processes',
+    async (code) => {
+      const workload = await startActiveAcpWorkload('stdio');
+      let disposeCalls = 0;
+      const origDispose = workload.acp.dispose.bind(workload.acp);
+      workload.acp.dispose = () => {
+        disposeCalls += 1;
+        return origDispose();
+      };
+
+      const exitCodes: number[] = [];
+      let exitedBeforeResolve: { bg: boolean; mcp: boolean; shell: boolean } | null = null;
+      let resolveExit!: () => void;
+      const exitCalled = new Promise<void>((r) => { resolveExit = r; });
+
+      let bgPid = 0;
+      let mcpPid = 0;
+      let shellPid = 0;
+      const rl = attachAcpStdioServer(workload.acp, workload.input!, workload.output!, {
+        registerSignals: true,
+        shutdownTimeoutMs: 3_000,
+        exit: (exitCode) => {
+          exitCodes.push(exitCode);
+          exitedBeforeResolve = {
+            bg: !isPidAlive(bgPid),
+            mcp: !isPidAlive(mcpPid),
+            shell: !isPidAlive(shellPid),
+          };
+          resolveExit();
+        },
+      });
+      try {
+        ({ bgPid, mcpPid, shellPid } = await startStdioPromptWorkload(workload));
+        expect(isPidAlive(bgPid)).toBe(true);
+        expect(isPidAlive(mcpPid)).toBe(true);
+        expect(isPidAlive(shellPid)).toBe(true);
+
+        let writesAfterError = 0;
+        let errorEmitted = false;
+        const origWrite = workload.output!.write.bind(workload.output!);
+        workload.output!.write = ((...args: Parameters<typeof origWrite>) => {
+          if (errorEmitted) writesAfterError += 1;
+          return origWrite(...args);
+        }) as typeof workload.output!.write;
+
+        const streamErr = Object.assign(new Error(`write ${code}`), { code });
+        errorEmitted = true;
+        workload.output!.emit('error', streamErr);
+        workload.output!.emit('error', streamErr);
+        await exitCalled;
+        await new Promise((r) => setTimeout(r, 30));
+
+        expect(disposeCalls).toBe(1);
+        expect(exitCodes).toEqual([0]);
+        expect(writesAfterError).toBe(0);
+        expect(exitedBeforeResolve).toEqual({ bg: true, mcp: true, shell: true });
+        assertPidExited(bgPid);
+        assertPidExited(mcpPid);
+        assertPidExited(shellPid);
+        expect(workload.output!.listenerCount('error')).toBe(0);
+        expect(workload.input!.listenerCount('error')).toBe(0);
+      } finally {
+        rl.close();
+      }
+    },
+  );
+
+  it('turns subsequent writeLine calls into no-ops on stream error or sync write throw and detaches listeners after dispose', async () => {
+    // 1) Async output error keeps error listener attached during in-flight dispose, suppresses writes, then detaches.
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let writeCount = 0;
+    const origWrite = output.write.bind(output);
+    output.write = ((...args: Parameters<typeof origWrite>) => {
+      writeCount += 1;
+      return origWrite(...args);
+    }) as typeof output.write;
+
+    let capturedEmit: ((line: string) => void) | undefined;
+    let disposeCalls = 0;
+    let releaseDispose!: () => void;
+    const disposeGate = new Promise<void>((r) => { releaseDispose = r; });
+
+    const rl = attachAcpStdioServer(
+      {
+        handleRpcLine: async (_line, onEmit) => {
+          capturedEmit = onEmit;
+          onEmit?.('{"jsonrpc":"2.0","id":1,"result":{}}');
+          return [];
+        },
+        abortAllActiveRuns: () => 0,
+        dispose: () => {
+          disposeCalls += 1;
+          return disposeGate;
+        },
+      },
+      input,
+      output,
+    );
+    try {
+      input.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+      await expect.poll(() => capturedEmit !== undefined, { timeout: 1_000 }).toBe(true);
+      expect(writeCount).toBe(1);
+
+      const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+      output.emit('error', epipe);
+      expect(disposeCalls).toBe(1);
+      // Error listener remains attached until dispose completes so late EPIPE events do not crash Node.
+      expect(output.listenerCount('error')).toBe(1);
+      output.emit('error', epipe);
+      capturedEmit!('{"jsonrpc":"2.0","method":"after-epipe"}');
+      expect(writeCount).toBe(1);
+      expect(disposeCalls).toBe(1);
+
+      releaseDispose();
+      await expect.poll(() => output.listenerCount('error'), { timeout: 1_000 }).toBe(0);
+      expect(input.listenerCount('error')).toBe(0);
+    } finally {
+      rl.close();
+    }
+
+    // 2) Synchronous output.write throw is caught, triggers dispose once, and suppresses further writes.
+    const input2 = new PassThrough();
+    const output2 = new PassThrough();
+    let syncWriteAttempts = 0;
+    output2.write = (() => {
+      syncWriteAttempts += 1;
+      throw Object.assign(new Error('Cannot call write after a stream was destroyed'), {
+        code: 'ERR_STREAM_DESTROYED',
+      });
+    }) as typeof output2.write;
+
+    let capturedEmit2: ((line: string) => void) | undefined;
+    let disposeCalls2 = 0;
+    const rl2 = attachAcpStdioServer(
+      {
+        handleRpcLine: async (_line, onEmit) => {
+          capturedEmit2 = onEmit;
+          onEmit?.('{"jsonrpc":"2.0","id":2,"result":{}}');
+          return [];
+        },
+        abortAllActiveRuns: () => 0,
+        dispose: async () => {
+          disposeCalls2 += 1;
+        },
+      },
+      input2,
+      output2,
+    );
+    try {
+      input2.write('{"jsonrpc":"2.0","id":2,"method":"ping"}\n');
+      await expect.poll(() => disposeCalls2, { timeout: 1_000 }).toBe(1);
+      expect(syncWriteAttempts).toBe(1);
+      capturedEmit2!('{"jsonrpc":"2.0","method":"after-sync-throw"}');
+      expect(syncWriteAttempts).toBe(1);
+      expect(disposeCalls2).toBe(1);
+      await expect.poll(() => output2.listenerCount('error'), { timeout: 1_000 }).toBe(0);
+      expect(input2.listenerCount('error')).toBe(0);
+    } finally {
+      rl2.close();
+    }
+  });
 });

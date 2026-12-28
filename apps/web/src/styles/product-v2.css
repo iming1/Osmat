@@ -54,6 +54,7 @@ dialog.v2-dialog[open] {
 }
 dialog.v2-dialog:where(.checkpoints-dialog) { width: min(780px, calc(100vw / var(--osmat-css-zoom, 1) - 28px)); }
 dialog.v2-dialog:where(.cmdk-dialog) { width: min(600px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(540px, calc(82dvh / var(--osmat-css-zoom, 1))); margin: calc(9dvh / var(--osmat-css-zoom, 1)) auto auto; }
+dialog.v2-dialog:where(.session-fork-dialog) { width: min(600px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(600px, calc(84dvh / var(--osmat-css-zoom, 1))); }
 dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(--osmat-css-zoom, 1) - 24px)); max-height: min(600px, calc(84dvh / var(--osmat-css-zoom, 1))); margin: calc(8dvh / var(--osmat-css-zoom, 1)) auto auto; }
 
 /* W3 Shared Subpage Chrome, Zero-Shift Tablist, Terminal Wells & Cards */
@@ -346,6 +347,13 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
   display: inline-flex; align-items: center; gap: 6px; max-width: min(360px, 100%); min-block-size: 28px; padding: 3px 8px 3px 10px;
   border-radius: 999px; border: 1px solid var(--remote-line-strong); background: var(--step-surface-1); font-size: 0.75rem; color: var(--remote-secondary);
 }
+.composer-doc-tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 2px 6px; }
+.composer-doc-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: min(320px, 100%); min-block-size: 30px; padding: 3px 8px 3px 10px;
+  border-radius: 10px; border: 1px solid var(--remote-line-strong); background: var(--step-surface-1); font-size: 0.75rem; font-weight: 500; color: var(--remote-ink);
+}
+.composer-doc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.composer-doc-size { flex-shrink: 0; font-size: 0.7rem; font-weight: 400; color: var(--remote-secondary); font-variant-numeric: tabular-nums; }
 .composer-queue-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; padding: 7px 12px;
   border-radius: 11px; border: 1px solid var(--remote-line); background: var(--step-surface-1); font-size: 0.8rem; color: var(--remote-secondary);
@@ -382,6 +390,41 @@ mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow:
 .cmdk-search-footer .remote-session-shimmer-label { font-size: 12px; font-weight: 500; }
 .cmdk-search-footer-error { color: var(--danger-ink); font-weight: 500; }
 .cmdk-search-retry { min-block-size: 28px; padding: 3px 12px; font-size: 12px; font-weight: 500; flex-shrink: 0; }
+
+/* Session Fork Dialog */
+.session-fork-header {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px; border-bottom: 1px solid var(--remote-line);
+}
+.session-fork-title-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--remote-ink); }
+.session-fork-title-wrap h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--remote-ink); letter-spacing: -0.01em; }
+.session-fork-title-row {
+  flex-shrink: 0; display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; border-bottom: 1px solid var(--remote-line);
+}
+.session-fork-field-label { flex-shrink: 0; font-size: 12.5px; font-weight: 500; color: var(--remote-secondary); }
+.session-fork-title-input {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--remote-line-strong, var(--remote-line));
+  background: var(--step-surface-1); color: var(--remote-ink); font-size: 13.5px; font-weight: 400;
+}
+.session-fork-title-input:focus-visible { outline: 2px solid var(--cds-clay); outline-offset: -1px; border-color: var(--cds-clay); }
+.session-fork-search-row { padding: 10px 16px; }
+.session-fork-search-row input { font-size: 14px; }
+.session-fork-list { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.session-fork-option-main { display: inline-flex; align-items: flex-start; gap: 9px; min-width: 0; flex: 1; }
+.session-fork-turn-badge { flex-shrink: 0; margin-top: 1px; font-size: 11px; font-weight: 600; }
+.session-fork-time { flex-shrink: 0; font-size: 11.5px; font-weight: 400; color: var(--remote-muted); white-space: nowrap; }
+.session-fork-error {
+  flex-shrink: 0; padding: 8px 16px; border-top: 1px solid var(--remote-line);
+  font-size: 12.5px; font-weight: 500; color: var(--danger-ink);
+}
+.session-fork-footer {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 16px; border-top: 1px solid var(--remote-line); background: var(--remote-surface);
+}
+.session-fork-hint { font-size: 12px; font-weight: 400; color: var(--remote-muted); }
+.session-fork-footer-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 
 /* Keyboard Shortcuts Cheatsheet Modal */
 .shortcuts-header {

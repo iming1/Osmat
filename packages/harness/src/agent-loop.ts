@@ -85,7 +85,7 @@ export { estimateTranscriptTokens, runCompressionCommitFence, type CompressionCo
 let loopEntryRunSeq = 0;
 
 export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promise<LiveAgentLoopResult> {
-  const { prompt, images, sessionId, decision, diy, streamTurn, workspace, codemodeRunner, signal, onEntry, onStreamDelta, onLoopEvent } = options;
+  const { prompt, images, documents, sessionId, decision, diy, streamTurn, workspace, codemodeRunner, signal, onEntry, onStreamDelta, onLoopEvent } = options;
   if (signal?.aborted) {
     onLoopEvent?.({ type: 'run_error', sessionId, turn: 0, message: ABORTED_LOOP_MESSAGE, aborted: true });
     return buildEarlyAbortedLoopResult(options);
@@ -138,8 +138,8 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const adbConnected = (options.hostCapabilities?.adbDevicesCount ?? 0) > 0;
   const readonlySubagent = subagentDepth > 0 && options.readonlySubagent === true;
 
-  const { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor } =
-    initializeLoopToolSurface({ options, decision, surface, adbConnected, subagentDepth, readonlySubagent });
+  const { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor, toolSurfaceMode } =
+    initializeLoopToolSurface({ options, decision, surface, adbConnected, subagentDepth, readonlySubagent, permissionPolicy });
 
   const currentToolNames = (): string[] => activeTools.map((t) => t.name);
   let frozenMemory = memoryStore.getState();
@@ -153,7 +153,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   };
   const branchSlot = createBranchPromptSlotTracker({ promptCache, sessionId, entries, startLeafId: lastEntryId });
   const resolveSystemPrompt = (detachOnMiss = false) => branchSlot.resolvePrompt({
-    model: activeModel, decision, diy, strengthProfile: options.strengthProfile,
+    model: activeModel, decision, diy, strengthProfile: options.strengthProfile, permissionPolicy,
     capabilities: options.hostCapabilities ?? { platform: 'browser', workspaceRoot: workspace.rootDir },
     agentsMdContent: options.agentsMdContent, skills: frozenSkills, memory: frozenMemory,
     startInstruction: options.startInstruction, activeToolNames: currentToolNames(), toolSchemas: activeTools,
@@ -163,7 +163,8 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');
   const hasUserImages = Boolean(images?.length);
   const validUserImages = hasUserImages && allowImages ? images : undefined;
-  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}) });
+  const userDocs = documents?.length ? documents : undefined;
+  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}), ...(userDocs ? { documents: userDocs } : {}) });
   let activeTurnId = options.turnId ?? currentPrompt.id;
 
   onLoopEvent?.({
@@ -192,14 +193,14 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   appendEntry({
     kind: 'system_delta',
     title: `System Delta (${decision.resolvedMode})`,
-    systemDelta: { ...buildPiSystemDelta(baseSections, nextSections, [], currentToolNames()), toolsAdded: currentToolNames() },
+    systemDelta: { ...buildPiSystemDelta(baseSections, nextSections, [], currentToolNames()), toolsAdded: currentToolNames(), toolSurfaceMode },
     content: `Activated ${decision.resolvedMode} with ${activeTools.length} tools (prefix=${activePrompt.stablePrefixHash}).`,
   });
 
   let wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
   const messages: WireConversationMessage[] = [
     ...seedPriorMessages(options.priorEntries, options.activeLeafId, allowImages),
-    { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}) },
+    { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}), ...(userDocs ? { documents: userDocs } : {}) },
   ];
   const totalUsage: WireTokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   let lastTurnUsage: WireTokenUsage | undefined;
@@ -290,7 +291,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const injectSteerMessages = (turn: number, cleaned: WireUserMessage[]): void => {
     const normalized = normalizeSteerMessagesForWire(cleaned, allowImages);
     for (const item of normalized) {
-      const attachment = item.images ? { images: item.images } : {};
+      const attachment = { ...(item.images ? { images: item.images } : {}), ...(item.documents ? { documents: item.documents } : {}) };
       const steerEntry = appendEntry({ kind: 'user', title: 'Live Steer Instruction', content: item.content, ...attachment });
       if (!options.turnId) activeTurnId = steerEntry.id;
       messages.push({ role: 'user', content: item.content, ...attachment });
@@ -299,7 +300,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     onLoopEvent?.({ type: 'steer_applied', sessionId, turn, messages: normalized.map((item) => item.content), steerIds });
   };
 
-  const drainCleanSteers = () => (hostHandlers.drainSteerMessages?.() ?? []).filter(message => Boolean(message.content.trim()) || (allowImages && Boolean(message.images?.length)));
+  const drainCleanSteers = () => (hostHandlers.drainSteerMessages?.() ?? []).filter(message => Boolean(message.content.trim()) || (allowImages && Boolean(message.images?.length)) || Boolean(message.documents?.length));
   const applyPendingSteerMessages = (turn: number): boolean => {
     const cleaned = drainCleanSteers();
     if (cleaned.length === 0) return false;
@@ -468,10 +469,14 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     let streamedText = '';
     const invokeWireTurn = (overrideMessages?: WireConversationMessage[]) => {
       streamedText = '';
+      const genParams = options.generationParams;
       return streamTurn({
         endpointBase, apiKey, sessionId, model: activeModel, effort: activeEffort,
         systemBlocks: activePrompt.systemBlocks, messages: (overrideMessages ?? messages).slice(), tools: wireTools,
-        maxOutputTokens: activeModel.maxOutputTokens > 0 ? activeModel.maxOutputTokens : undefined, signal,
+        ...(genParams ? { generationParams: genParams } : {}),
+        ...(genParams?.temperature !== undefined ? { temperature: genParams.temperature } : {}),
+        ...(genParams?.topP !== undefined ? { topP: genParams.topP } : {}),
+        maxOutputTokens: genParams?.maxOutputTokens ?? (activeModel.maxOutputTokens > 0 ? activeModel.maxOutputTokens : undefined), signal,
         onEvent: (event) => {
           if (event.type === 'thinking_delta') {
             onStreamDelta?.({ kind: 'thinking', text: event.delta, turn });

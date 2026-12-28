@@ -205,7 +205,7 @@ function setup(locale: 'en' | 'zh' = 'en', sessionOverrides: Partial<PersistentC
     let view = render();
     (view.trigger!.props.onClick as () => void)();
     view = render();
-    const deleteItem = view.menuItems[6]!;
+    const deleteItem = view.menuItems.find(item => item.props.children === getMessages(locale).deleteChat)!;
     (deleteItem.props.onClick as (ev: { stopPropagation: () => void }) => void)({ stopPropagation: vi.fn() });
     return render();
   };

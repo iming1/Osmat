@@ -98,9 +98,16 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
   } = deps;
   const now = deps.now ?? Date.now;
   let disposed = false;
+  let unsubStream: (() => void) | null = null;
   let wakeResyncWindowUntilMs = 0;
   let wakeReconnectGateArmed = false;
   let suppressImmediateReconnectResync = false;
+  const cooldownTimerKey = `sse-cooldown:${endpointKey}`;
+
+  const setDisconnected = () => {
+    streamStateRef.current = 'disconnected';
+    setStreamState((prev) => (prev === 'disconnected' ? prev : 'disconnected'));
+  };
 
   const frameBatcher = createRafBatcher<TaggedRemoteFrame>((batch) => {
     if (disposed || batch.length === 0) return;
@@ -115,121 +122,145 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
     if (next) commitActiveEvents(next, remoteTargetCacheKey(target));
   });
 
-  const unsub = subscribeRemoteStream(
-    globalCursorRef.current,
-    (frame) => {
-      if (disposed) return;
-      if (frame.cursor > globalCursorRef.current) globalCursorRef.current = frame.cursor;
-      const receipt = frame.payload.receipt ? toCoreRemoteEvent(frame).payload.receipt : undefined;
-      if (receipt) setOptimisticPrompts((prev) => applyPromptReceipt(prev, frame.runner_id, receipt));
-      if (frame.cursor > 0 && frame.cursor <= snapshotCursorRef.current) return;
-      if (receipt?.result?.binding) {
-        applyBindings(
-          [{ runnerId: frame.runner_id, binding: receipt.result.binding, cursor: frame.cursor > 0 ? frame.cursor : undefined }],
-          now(),
-        );
-      }
-      if (receipt && isAcceptedReceiptForTarget(activeTargetRef.current, frame.runner_id, receipt)) {
-        void refreshActiveHistory(false, { background: true });
-      }
-      applyGlobalStreamFrameToInterventions(
-        frame,
-        setGlobalApprovals,
-        setGlobalQuestions,
-        () => triggerTactileFeedback('warning'),
-      );
-    },
-    (nextState) => {
-      if (disposed) return;
-      streamStateRef.current = nextState;
-      setStreamState((prev) => (prev === nextState ? prev : nextState));
-      if (nextState === 'connected') {
-        backoffAttemptRef.current = 0;
-        if (wakeReconnectGateArmed && now() <= wakeResyncWindowUntilMs) {
-          wakeReconnectGateArmed = false;
-          suppressImmediateReconnectResync = true;
+  const ensureStreamStarted = () => {
+    if (disposed || unsubStream !== null) return;
+    if (authGuardRef.current.isPaused()) {
+      setDisconnected();
+      return;
+    }
+    const remainingMs = rateLimitRef.current.getRemainingMs(endpointKey, now());
+    if (remainingMs > 0) {
+      setDisconnected();
+      timersRef.current.schedule(cooldownTimerKey, () => {
+        if (!disposed) ensureStreamStarted();
+      }, remainingMs);
+      return;
+    }
+    timersRef.current.cancel(cooldownTimerKey);
+    unsubStream = subscribeRemoteStream(
+      globalCursorRef.current,
+      (frame) => {
+        if (disposed) return;
+        if (frame.cursor > globalCursorRef.current) globalCursorRef.current = frame.cursor;
+        const receipt = frame.payload.receipt ? toCoreRemoteEvent(frame).payload.receipt : undefined;
+        if (receipt) setOptimisticPrompts((prev) => applyPromptReceipt(prev, frame.runner_id, receipt));
+        if (frame.cursor > 0 && frame.cursor <= snapshotCursorRef.current) return;
+        if (receipt?.result?.binding) {
+          applyBindings(
+            [{ runnerId: frame.runner_id, binding: receipt.result.binding, cursor: frame.cursor > 0 ? frame.cursor : undefined }],
+            now(),
+          );
         }
-      } else {
-        suppressImmediateReconnectResync = false;
-      }
-    },
-    (meta?: StreamChangeMeta) => {
-      if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey)) return;
-      const inWakeWindow = now() <= wakeResyncWindowUntilMs;
-      if (inWakeWindow && (meta?.replayableReconnect === true || (suppressImmediateReconnectResync && streamStateRef.current === 'connected'))) {
-        suppressImmediateReconnectResync = false;
-        return;
-      }
-      suppressImmediateReconnectResync = false;
-      if (streamStateRef.current === 'disconnected') {
-        wakeReconnectGateArmed = false;
-      }
-      cursorRegressionRef.current.armed = true;
-      preloader.resync();
-      void refreshSnapshot({ silent: true, forceHello: true });
-      if (activeTargetRef.current) {
-        void refreshActiveHistory(false, { background: true, reconcileGap: true });
-      }
-    },
-    (bindingUpdates) => {
-      if (disposed) return;
-      applyBindings(bindingUpdates, now());
-      const affectedRunners = Array.from(new Set(bindingUpdates.map((u) => u.runnerId).filter(Boolean)));
-      if (affectedRunners.length > 0) {
-        timersRef.current.schedule(
-          `hello-bind:${affectedRunners.join(',')}`,
-          () => { void hydrateRunnerHello(affectedRunners, false); },
-          1_200,
+        if (receipt && isAcceptedReceiptForTarget(activeTargetRef.current, frame.runner_id, receipt)) {
+          void refreshActiveHistory(false, { background: true });
+        }
+        applyGlobalStreamFrameToInterventions(
+          frame,
+          setGlobalApprovals,
+          setGlobalQuestions,
+          () => triggerTactileFeedback('warning'),
         );
-      }
-    },
-    (readyRunnerIds) => {
-      if (disposed) return;
-      timersRef.current.schedule(
-        `hello:${readyRunnerIds.join(',')}`,
-        () => { void hydrateRunnerHello(readyRunnerIds, false); },
-        150,
-      );
-    },
-    (rawFrames) => {
-      if (disposed) return;
-      suppressImmediateReconnectResync = false;
-      preloader.accept(rawFrames);
-      const curTarget = activeTargetRef.current;
-      if (!curTarget) return;
-      const batch = parseDirectSseBatch(rawFrames, curTarget.runnerId, curTarget.hubSessionId);
-      if (!batch.relevant) return;
-      enqueueTaggedRemoteFrames(batch.events, curTarget, frameBatcher.push);
-      if (batch.events.some((event) => event.payload.event?.kind === 'turn/completed' && isRemoteFrameForSession(event, curTarget))) {
-        frameBatcher.flush();
-        if (disposed || activeTargetRef.current !== curTarget) return;
-        void refreshActiveHistory(false, { background: true, preferLocal: true, reconcileGap: batch.needsDetailReconcile });
-      } else if (batch.needsDetailReconcile) {
+      },
+      (nextState) => {
+        if (disposed) return;
+        streamStateRef.current = nextState;
+        setStreamState((prev) => (prev === nextState ? prev : nextState));
+        if (nextState === 'connected') {
+          backoffAttemptRef.current = 0;
+          if (wakeReconnectGateArmed && now() <= wakeResyncWindowUntilMs) {
+            wakeReconnectGateArmed = false;
+            suppressImmediateReconnectResync = true;
+          }
+        } else {
+          suppressImmediateReconnectResync = false;
+        }
+      },
+      (meta?: StreamChangeMeta) => {
+        if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey, now())) return;
+        const inWakeWindow = now() <= wakeResyncWindowUntilMs;
+        if (inWakeWindow && (meta?.replayableReconnect === true || (suppressImmediateReconnectResync && streamStateRef.current === 'connected'))) {
+          suppressImmediateReconnectResync = false;
+          return;
+        }
+        suppressImmediateReconnectResync = false;
+        if (streamStateRef.current === 'disconnected') {
+          wakeReconnectGateArmed = false;
+        }
+        cursorRegressionRef.current.armed = true;
+        preloader.resync();
+        void refreshSnapshot({ silent: true, forceHello: true });
+        if (activeTargetRef.current) {
+          void refreshActiveHistory(false, { background: true, reconcileGap: true });
+        }
+      },
+      (bindingUpdates) => {
+        if (disposed) return;
+        applyBindings(bindingUpdates, now());
+        const affectedRunners = Array.from(new Set(bindingUpdates.map((u) => u.runnerId).filter(Boolean)));
+        if (affectedRunners.length > 0) {
+          timersRef.current.schedule(
+            `hello-bind:${affectedRunners.join(',')}`,
+            () => { void hydrateRunnerHello(affectedRunners, false); },
+            1_200,
+          );
+        }
+      },
+      (readyRunnerIds) => {
+        if (disposed) return;
         timersRef.current.schedule(
-          `reconcile:${curTarget.runnerId}::${curTarget.hubSessionId}`,
-          () => {
-            if (activeTargetRef.current === curTarget) {
-              void refreshActiveHistory(false, { background: true, reconcileGap: true });
-            }
-          },
-          120,
+          `hello:${readyRunnerIds.join(',')}`,
+          () => { void hydrateRunnerHello(readyRunnerIds, false); },
+          150,
         );
-      }
-    },
-    () => snapshotCursorRef.current,
-    (paused) => {
-      if (!disposed) authGuardRef.current.setPaused(paused);
-    },
-    (retryAfterMs) => {
-      if (!disposed) bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
-    },
-  );
+      },
+      (rawFrames) => {
+        if (disposed) return;
+        suppressImmediateReconnectResync = false;
+        preloader.accept(rawFrames);
+        const curTarget = activeTargetRef.current;
+        if (!curTarget) return;
+        const batch = parseDirectSseBatch(rawFrames, curTarget.runnerId, curTarget.hubSessionId);
+        if (!batch.relevant) return;
+        enqueueTaggedRemoteFrames(batch.events, curTarget, frameBatcher.push);
+        if (batch.events.some((event) => event.payload.event?.kind === 'turn/completed' && isRemoteFrameForSession(event, curTarget))) {
+          frameBatcher.flush();
+          if (disposed || activeTargetRef.current !== curTarget) return;
+          void refreshActiveHistory(false, { background: true, preferLocal: true, reconcileGap: batch.needsDetailReconcile });
+        } else if (batch.needsDetailReconcile) {
+          timersRef.current.schedule(
+            `reconcile:${curTarget.runnerId}::${curTarget.hubSessionId}`,
+            () => {
+              if (activeTargetRef.current === curTarget) {
+                void refreshActiveHistory(false, { background: true, reconcileGap: true });
+              }
+            },
+            120,
+          );
+        }
+      },
+      () => snapshotCursorRef.current,
+      (paused) => {
+        if (!disposed) authGuardRef.current.setPaused(paused);
+      },
+      (retryAfterMs) => {
+        if (!disposed) bindRateLimitCooldown(rateLimitRef.current, endpointKey).onRateLimited(retryAfterMs);
+      },
+      () => authGuardRef.current.isPaused(),
+      () => rateLimitRef.current.getRemainingMs(endpointKey, now()),
+    );
+  };
+
+  const unsubAuth = authGuardRef.current.subscribe(() => {
+    if (!disposed && !authGuardRef.current.isPaused()) ensureStreamStarted();
+  });
+  ensureStreamStarted();
 
   const detachWake = createAgentHubWakeController({
     isHidden: isAppInBackground,
     now,
     onWake: ({ staleThresholdMs }) => {
-      if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey)) return;
+      if (disposed || authGuardRef.current.isPaused() || rateLimitRef.current.isCoolingDown(endpointKey, now())) return;
+      ensureStreamStarted();
       wakeResyncWindowUntilMs = now() + WAKE_RESYNC_GATE_WINDOW_MS;
       wakeReconnectGateArmed = true;
       suppressImmediateReconnectResync = false;
@@ -246,8 +277,11 @@ export function startAgentHubStreamSync(deps: AgentHubStreamSyncDeps): () => voi
 
   return () => {
     disposed = true;
+    timersRef.current.cancel(cooldownTimerKey);
+    unsubAuth();
     frameBatcher.cancel();
     detachWake();
-    unsub();
+    unsubStream?.();
+    unsubStream = null;
   };
 }

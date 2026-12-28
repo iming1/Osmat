@@ -37,6 +37,7 @@ export interface SidebarSessionRowProps {
   onCreateGroupForItem?: (item: Conversation) => void;
   onStartRename: (sessionId: string) => void;
   onCloseRename: () => void;
+  onForkSession?: (sessionId: string) => void;
 }
 
 function taskCounts(items: readonly Pick<AgentHubSidebarItem, 'status'>[], isEn: boolean) {
@@ -112,6 +113,7 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
   onCreateGroupForItem,
   onStartRename,
   onCloseRename,
+  onForkSession,
 }: SidebarSessionRowProps) {
   const { status, pendingCount } = item.kind === 'local' || batchMode ? item : item.ownActivity ?? item;
   const isRunning = !showArchived && !reconnecting && status.dotClass === 'running';
@@ -198,6 +200,7 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
               <LocalSessionActions
                 session={item.session}
                 store={localActions}
+                onFork={onForkSession ? () => onForkSession(item.session.sessionId) : undefined}
                 groups={groups}
                 onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
                 onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}

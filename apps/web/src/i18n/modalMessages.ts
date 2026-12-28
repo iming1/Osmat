@@ -41,6 +41,7 @@ export const MODAL_MESSAGES_ZH = {
   cmdkSwitchTierPi: '切换为：强模型 · Pi 极简分层',
   cmdkSwitchTierOmo: '切换为：弱模型 · OMO 护栏分层',
   cmdkOpenCheckpoints: '查看文件检查点与一键回滚',
+  cmdkCompactContext: '压缩当前会话上下文 (/compact)',
   cmdkToggleThemeLabel: (theme: 'dark' | 'light') =>
     `切换明暗主题（当前：${theme === 'dark' ? '深色' : '浅色'}）`,
   cmdkRefreshGateway: '刷新工作站与会话状态',
@@ -48,9 +49,13 @@ export const MODAL_MESSAGES_ZH = {
   cmdkOpenSettings: '打开系统与网关设置',
   cmdkKeyboardShortcuts: '查看快捷键列表',
   cmdkFindInChat: '在当前对话中搜索关键词',
+  cmdkForkCurrentSession: '分支当前会话（选择轮次或完整会话）',
   cmdkExportMarkdown: '导出当前会话为 Markdown (.md)',
   cmdkExportJson: '导出当前会话为 JSON (.json)',
   cmdkCopyMarkdown: '复制当前会话为 Markdown',
+  cmdkExportHtml: '导出当前会话为 HTML (.html)',
+  cmdkExportPrintPdf: '打印当前会话或另存为 PDF',
+  cmdkExportPng: '导出当前会话为 PNG 长图 (.png)',
 
   cmdkBadgeArchived: '已归档',
   cmdkBadgePinned: '已置顶',
@@ -136,6 +141,7 @@ export const MODAL_MESSAGES_EN = {
   cmdkSwitchTierPi: 'Switch to: Strong Model · Minimal Pi Tier',
   cmdkSwitchTierOmo: 'Switch to: Lightweight Model · Guarded OMO Tier',
   cmdkOpenCheckpoints: 'View file checkpoints & one-click rollback',
+  cmdkCompactContext: 'Compact conversation context (/compact)',
   cmdkToggleThemeLabel: (theme: 'dark' | 'light') =>
     `Toggle light/dark theme (Current: ${theme === 'dark' ? 'Dark' : 'Light'})`,
   cmdkRefreshGateway: 'Refresh workstation & session status',
@@ -143,9 +149,13 @@ export const MODAL_MESSAGES_EN = {
   cmdkOpenSettings: 'Open system & gateway settings',
   cmdkKeyboardShortcuts: 'Keyboard Shortcuts',
   cmdkFindInChat: 'Find in current conversation',
+  cmdkForkCurrentSession: 'Fork current session',
   cmdkExportMarkdown: 'Export current session as Markdown (.md)',
   cmdkExportJson: 'Export current session as JSON (.json)',
   cmdkCopyMarkdown: 'Copy current session as Markdown',
+  cmdkExportHtml: 'Export current session as HTML (.html)',
+  cmdkExportPrintPdf: 'Print current session or save as PDF',
+  cmdkExportPng: 'Export current session as PNG image (.png)',
 
   cmdkBadgeArchived: 'Archived',
   cmdkBadgePinned: 'Pinned',

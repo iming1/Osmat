@@ -502,4 +502,201 @@ describe('Remote prompt queue hardening (N=20 behavioral probes)', () => {
     cleanupHarness(hEn);
     cleanupHarness(hZh);
   });
+
+  it('completes two chained remove calls and commits revision/items after switching sessions on the same endpoint', async () => {
+    stubBrowserEnv();
+    const sessionA = makeSession('hub-chain-a');
+    const sessionB = makeSession('hub-chain-b');
+    const item1: RemoteQueueEntry = { id: 'q-1', state: 'waiting', command: { text: 'first' } };
+    const item2: RemoteQueueEntry = { id: 'q-2', state: 'waiting', command: { text: 'second' } };
+    const item3: RemoteQueueEntry = { id: 'q-3', state: 'waiting', command: { text: 'third' } };
+    let serverItems: RemoteQueueEntry[] = [item1, item2, item3];
+    let serverRev = 1;
+    const sentRemovals: Array<{ id?: string; revision?: string }> = [];
+    const resolvers: Array<() => void> = [];
+
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { action: string; id?: string; revision?: string };
+      if (payload.action === 'remove') {
+        sentRemovals.push({ id: payload.id, revision: payload.revision });
+        return new Promise<Response>((resolve) => {
+          resolvers.push(() => {
+            serverItems = serverItems.filter((item) => item.id !== payload.id);
+            serverRev += 1;
+            resolve(jsonResponse({ revision: String(serverRev), items: [...serverItems] }));
+          });
+        });
+      }
+      return Promise.resolve(jsonResponse({ revision: String(serverRev), items: [...serverItems] }));
+    }));
+
+    const qh = createHarness();
+    const qA = runHarness(qh, () => useRemotePromptQueue('ep-chain', false, sessionA, [], () => {}));
+    const p1 = qA.remove('q-1');
+    const p2 = qA.remove('q-2');
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+
+    // Switch to Session B on the same endpoint before the first remove finishes
+    const qB = runHarness(qh, () => useRemotePromptQueue('ep-chain', false, sessionB, [], () => {}));
+    expect(qB.items).toEqual([]);
+
+    // First remove settles -> second queued remove must still dispatch with updated revision '2'
+    resolvers[0]!();
+    expect(await p1).toBe(true);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    resolvers[1]!();
+    expect(await p2).toBe(true);
+
+    expect(sentRemovals).toEqual([
+      { id: 'q-1', revision: undefined },
+      { id: 'q-2', revision: '2' },
+    ]);
+
+    // Returning to Session A sees the committed snapshot [item3] without waiting for a poll
+    const qAReturn = runHarness(qh, () => useRemotePromptQueue('ep-chain', false, sessionA, [], () => {}));
+    expect(qAReturn.items).toEqual([item3]);
+    expect(qAReturn.busy).toBe(false);
+
+    cleanupHarness(qh);
+  });
+
+  it('commits in-flight write snapshot and revision to saved[sessionAKey] after switch to prevent queue_conflict on return', async () => {
+    stubBrowserEnv();
+    const sessionA = makeSession('hub-conflict-a');
+    const sessionB = makeSession('hub-conflict-b');
+    const item1: RemoteQueueEntry = { id: 'q-c1', state: 'waiting', command: { text: 'one' } };
+    const item2: RemoteQueueEntry = { id: 'q-c2', state: 'waiting', command: { text: 'two' } };
+    let serverItems: RemoteQueueEntry[] = [item1, item2];
+    let serverRev = 5;
+    let releaseFirst: (() => void) | null = null;
+    const seenRevisions: Array<string | undefined> = [];
+
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { action: string; id?: string; revision?: string };
+      if (payload.action === 'list') {
+        return Promise.resolve(jsonResponse({ revision: String(serverRev), items: [...serverItems] }));
+      }
+      if (payload.action === 'remove') {
+        seenRevisions.push(payload.revision);
+        if (payload.revision !== undefined && payload.revision !== String(serverRev)) {
+          return Promise.resolve(jsonResponse({ error: 'queue_conflict' }, 409));
+        }
+        if (payload.id === 'q-c1') {
+          return new Promise<Response>((resolve) => {
+            releaseFirst = () => {
+              serverItems = serverItems.filter((item) => item.id !== 'q-c1');
+              serverRev += 1;
+              resolve(jsonResponse({ revision: String(serverRev), items: [...serverItems] }));
+            };
+          });
+        }
+        serverItems = serverItems.filter((item) => item.id !== payload.id);
+        serverRev += 1;
+        return Promise.resolve(jsonResponse({ revision: String(serverRev), items: [...serverItems] }));
+      }
+      return Promise.resolve(jsonResponse({ revision: String(serverRev), items: [...serverItems] }));
+    }));
+
+    const qh = createHarness();
+    // Seed initial revision '5' on Session A via ready=true list
+    runHarness(qh, () => useRemotePromptQueue('ep-conflict', true, sessionA, [], () => {}));
+    await vi.waitFor(() => {
+      const q = runHarness(qh, () => useRemotePromptQueue('ep-conflict', true, sessionA, [], () => {}));
+      expect(q.items).toEqual([item1, item2]);
+    });
+
+    // Start remove of q-c1, then switch to Session B before it settles
+    const qA = runHarness(qh, () => useRemotePromptQueue('ep-conflict', false, sessionA, [], () => {}));
+    const p1 = qA.remove('q-c1');
+    await vi.waitFor(() => expect(releaseFirst).not.toBeNull());
+    runHarness(qh, () => useRemotePromptQueue('ep-conflict', false, sessionB, [], () => {}));
+
+    releaseFirst!();
+    expect(await p1).toBe(true);
+
+    // Return to Session A: saved[sessionAKey] is already [item2] and next remove sends revision '6' (no queue_conflict)
+    const qAReturn = runHarness(qh, () => useRemotePromptQueue('ep-conflict', false, sessionA, [], () => {}));
+    expect(qAReturn.items).toEqual([item2]);
+    expect(await qAReturn.remove('q-c2')).toBe(true);
+    expect(seenRevisions).toEqual(['5', '6']);
+    const qAFinal = runHarness(qh, () => useRemotePromptQueue('ep-conflict', false, sessionA, [], () => {}));
+    expect(qAFinal.items).toEqual([]);
+
+    cleanupHarness(qh);
+  });
+
+  it('aborts queued writes and blocks snapshot commits when endpoint changes', async () => {
+    stubBrowserEnv();
+    const sessionA = makeSession('hub-ep-abort');
+    const toasts: string[] = [];
+    const sentIds: string[] = [];
+    let releaseFirst: (() => void) | null = null;
+
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { action: string; id?: string };
+      if (payload.action === 'remove') {
+        sentIds.push(payload.id ?? '');
+        return new Promise<Response>((resolve) => {
+          releaseFirst = () => resolve(jsonResponse({
+            revision: '2',
+            items: [{ id: 'stale-ep1', state: 'waiting', command: { text: 'stale' } }],
+          }));
+        });
+      }
+      return Promise.resolve(jsonResponse({ revision: '2', items: [] }));
+    }));
+
+    const qh = createHarness();
+    const qEp1 = runHarness(qh, () => useRemotePromptQueue('https://gw-a.test', false, sessionA, [], (m) => toasts.push(m)));
+    const p1 = qEp1.remove('q-ep1-1');
+    const p2 = qEp1.remove('q-ep1-2');
+    await vi.waitFor(() => expect(releaseFirst).not.toBeNull());
+
+    // Switch gateway endpoint before first remove settles -> invalidates scope immediately
+    const qEp2 = runHarness(qh, () => useRemotePromptQueue('https://gw-b.test', false, sessionA, [], (m) => toasts.push(m)));
+    expect(qEp2.items).toEqual([]);
+
+    releaseFirst!();
+    expect(await p1).toBe(true);
+    expect(await p2).toBe(false);
+    expect(sentIds).toEqual(['q-ep1-1']);
+    expect(toasts).toEqual([]);
+
+    // Switching back to gw-a.test must not see the stale snapshot from the pre-switch scope
+    const qEp1Return = runHarness(qh, () => useRemotePromptQueue('https://gw-a.test', false, sessionA, [], (m) => toasts.push(m)));
+    expect(qEp1Return.items).toEqual([]);
+
+    cleanupHarness(qh);
+  });
+
+  it('invokes toast when a background withdrawal fails after switching sessions on the same endpoint', async () => {
+    stubBrowserEnv();
+    const sessionA = makeSession('hub-toast-a');
+    const sessionB = makeSession('hub-toast-b');
+    const toasts: string[] = [];
+    let failRemove: (() => void) | null = null;
+
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { action: string };
+      if (payload.action === 'remove') {
+        return new Promise<Response>((resolve) => {
+          failRemove = () => resolve(jsonResponse({ error: 'authentication_required' }, 403));
+        });
+      }
+      return Promise.resolve(jsonResponse({ revision: '1', items: [] }));
+    }));
+
+    const qh = createHarness();
+    const qA = runHarness(qh, () => useRemotePromptQueue('ep-toast', false, sessionA, [], (m) => toasts.push(m), true));
+    const p = qA.remove('q-fail-bg');
+    await vi.waitFor(() => expect(failRemove).not.toBeNull());
+
+    // Switch to Session B on the same endpoint before the withdrawal fails
+    runHarness(qh, () => useRemotePromptQueue('ep-toast', false, sessionB, [], (m) => toasts.push(m), true));
+    failRemove!();
+    expect(await p).toBe(false);
+    expect(toasts).toEqual([formatRemoteQueueError('authentication_required', true)]);
+
+    cleanupHarness(qh);
+  });
 });

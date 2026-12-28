@@ -19,133 +19,9 @@ import {
 import { createGuardedStreamFetch } from '../src/lib/remoteStreamGuard';
 import { formatGatewayFeedbackMessage, parseSnapshotGateway } from '../src/state/agentHubGatewayFeedback';
 
-type Cleanup = (() => void) | void;
-interface EffectSlot {
-  deps?: unknown[];
-  cleanup?: Cleanup;
-}
-
-function depsChanged(prev?: unknown[], next?: unknown[]): boolean {
-  if (!prev || !next || prev.length !== next.length) return true;
-  for (let i = 0; i < prev.length; i += 1) {
-    if (!Object.is(prev[i], next[i])) return true;
-  }
-  return false;
-}
-
-const reactHarness = vi.hoisted(() => {
-  let states: unknown[] = [];
-  let refs: Array<{ current: unknown }> = [];
-  let memos: Array<{ deps?: unknown[]; value: unknown }> = [];
-  let effects: EffectSlot[] = [];
-  let pendingEffects: Array<{ idx: number; fn: () => Cleanup; deps?: unknown[] }> = [];
-  let stateIdx = 0;
-  let refIdx = 0;
-  let memoIdx = 0;
-  let effectIdx = 0;
-  let renderFn: (() => unknown) | null = null;
-  let renderScheduled = false;
-  let latestResult: unknown = null;
-
-  const flushEffects = () => {
-    const batch = pendingEffects;
-    pendingEffects = [];
-    for (const item of batch) {
-      const slot = effects[item.idx];
-      if (slot?.cleanup) slot.cleanup();
-      effects[item.idx] = { deps: item.deps, cleanup: item.fn() };
-    }
-  };
-
-  const render = () => {
-    renderScheduled = false;
-    if (!renderFn) return latestResult;
-    stateIdx = 0;
-    refIdx = 0;
-    memoIdx = 0;
-    effectIdx = 0;
-    latestResult = renderFn();
-    flushEffects();
-    return latestResult;
-  };
-
-  const scheduleRender = () => {
-    if (renderScheduled || !renderFn) return;
-    renderScheduled = true;
-    queueMicrotask(() => {
-      if (renderScheduled) render();
-    });
-  };
-
-  return {
-    reset() {
-      for (const slot of effects) {
-        if (slot?.cleanup) slot.cleanup();
-      }
-      states = [];
-      refs = [];
-      memos = [];
-      effects = [];
-      pendingEffects = [];
-      renderFn = null;
-      renderScheduled = false;
-      latestResult = null;
-    },
-    mount<T>(fn: () => T): { get: () => T; rerender: () => T; unmount: () => void } {
-      this.reset();
-      renderFn = fn;
-      render();
-      return {
-        get: () => latestResult as T,
-        rerender: () => render() as T,
-        unmount: () => this.reset(),
-      };
-    },
-    useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
-      const idx = stateIdx++;
-      if (!(idx in states)) {
-        states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
-      }
-      const setState = (next: T | ((prev: T) => T)) => {
-        const prev = states[idx] as T;
-        const resolved = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
-        if (Object.is(prev, resolved)) return;
-        states[idx] = resolved;
-        scheduleRender();
-      };
-      return [states[idx] as T, setState];
-    },
-    useRef<T>(initial: T): { current: T } {
-      const idx = refIdx++;
-      if (!(idx in refs)) refs[idx] = { current: initial };
-      return refs[idx] as { current: T };
-    },
-    useMemo<T>(factory: () => T, deps?: unknown[]): T {
-      const idx = memoIdx++;
-      const slot = memos[idx];
-      if (!slot || depsChanged(slot.deps, deps)) {
-        const value = factory();
-        memos[idx] = { deps, value };
-        return value;
-      }
-      return slot.value as T;
-    },
-    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps?: unknown[]): T {
-      return this.useMemo(() => fn, deps);
-    },
-    useEffect(fn: () => Cleanup, deps?: unknown[]) {
-      const idx = effectIdx++;
-      const slot = effects[idx];
-      if (!slot || depsChanged(slot.deps, deps)) {
-        pendingEffects.push({ idx, fn, deps });
-      }
-    },
-    useSyncExternalStore<T>(subscribe: (onStoreChange: () => void) => () => void, getSnapshot: () => T): T {
-      const snap = getSnapshot();
-      this.useEffect(() => subscribe(() => scheduleRender()), [subscribe]);
-      return snap;
-    },
-  };
+const { reactHarness } = await vi.hoisted(async () => {
+  const { createReactHookHarness } = await import('./helpers/reactHookHarness');
+  return { reactHarness: createReactHookHarness() };
 });
 
 const preloaderSpy = vi.hoisted(() => ({
@@ -164,6 +40,7 @@ const wakeSpy = vi.hoisted(() => ({
 const streamSpy = vi.hoisted(() => ({
   onReady: null as ((runnerIds: readonly string[]) => void) | null,
   onRawFrames: null as ((frames: ReadonlyArray<{ id?: string; event?: string; data: string }>) => void) | null,
+  subscribeCount: 0,
 }));
 
 vi.mock('react', async (importOriginal) => {
@@ -213,6 +90,7 @@ vi.mock('../src/lib/agenthubRemoteClient', async (importOriginal) => {
       onReady?: (runnerIds: readonly string[]) => void,
       onRawFrames?: (frames: ReadonlyArray<{ id?: string; event?: string; data: string }>) => void,
     ) => {
+      streamSpy.subscribeCount += 1;
       streamSpy.onReady = onReady ?? null;
       streamSpy.onRawFrames = onRawFrames ?? null;
       return () => {
@@ -292,6 +170,7 @@ describe('Web HTTP 429 Retry-After cooldown gating', () => {
     wakeSpy.trigger = null;
     streamSpy.onReady = null;
     streamSpy.onRawFrames = null;
+    streamSpy.subscribeCount = 0;
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -792,5 +671,81 @@ describe('Web HTTP 429 Retry-After cooldown gating', () => {
     expect(cloudHelloUrls).toContain('/v3/remote/runners/cloud-1/hello');
 
     mounted.unmount();
+  });
+
+  it('suppresses 0/5 SSE reconnects across 5 offline/online flaps during 429 Retry-After: 60 cooldown, starts SSE automatically on expiry, and cancels timer on unmount for platform-gateway and server-hub', async () => {
+    vi.useFakeTimers();
+    const mockWin = setupBrowserGlobals();
+    const navState = { onLine: true };
+    vi.stubGlobal('navigator', navState);
+
+    const endpointConfigs = [
+      { label: 'server-hub', agentHubBaseUrl: 'https://hub-flap-429.example.test', gatewayBaseUrl: undefined },
+      { label: 'platform-gateway', agentHubBaseUrl: 'https://gw-flap-429.example.test', gatewayBaseUrl: 'https://gw-flap-429.example.test' },
+    ] as const;
+
+    for (const cfg of endpointConfigs) {
+      let rateLimited = true;
+      streamSpy.subscribeCount = 0;
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/v3/remote/sessions')) {
+          if (rateLimited) {
+            return Response.json(
+              { error: 'rate_limited' },
+              { status: 429, headers: { 'Retry-After': '60' } },
+            );
+          }
+          return Response.json({ ok: true, cursor: 90, runners: [], sessions: [] }, { status: 200 });
+        }
+        return Response.json({ ok: true }, { status: 200 });
+      }));
+
+      const mounted = reactHarness.mount(() => useAgentHubStore({
+        agentHubBaseUrl: cfg.agentHubBaseUrl,
+        gatewayBaseUrl: cfg.gatewayBaseUrl,
+        hasAgentHubAuth: true,
+        agentHubAuthFingerprint: `fp-429-${cfg.label}`,
+        onToast: () => {},
+      }));
+
+      await vi.advanceTimersByTimeAsync(0);
+      const subscribesAfter429 = streamSpy.subscribeCount;
+
+      // 5 offline/online flaps over 15s during 60s Retry-After window -> 0/5 SSE reconnects
+      for (let i = 0; i < 5; i += 1) {
+        navState.onLine = false;
+        mockWin.dispatchEvent(new Event('offline'));
+        await vi.advanceTimersByTimeAsync(1_500);
+        navState.onLine = true;
+        mockWin.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(1_500);
+      }
+      expect(streamSpy.subscribeCount).toBe(subscribesAfter429);
+      expect(mounted.get().streamState).toBe('disconnected');
+
+      // Still blocked at 59.9s; starts automatically at 60s expiry
+      rateLimited = false;
+      await vi.advanceTimersByTimeAsync(44_900);
+      expect(streamSpy.subscribeCount).toBe(subscribesAfter429);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(streamSpy.subscribeCount).toBe(subscribesAfter429 + 1);
+
+      // Re-enter 60s cooldown, flap to schedule cooldown timer, unmount early -> timer is cancelled cleanly
+      rateLimited = true;
+      await mounted.get().refreshSnapshot({ silent: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const subscribesBeforeUnmount = streamSpy.subscribeCount;
+      navState.onLine = false;
+      mockWin.dispatchEvent(new Event('offline'));
+      await vi.advanceTimersByTimeAsync(100);
+      navState.onLine = true;
+      mockWin.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(streamSpy.subscribeCount).toBe(subscribesBeforeUnmount);
+
+      mounted.unmount();
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(streamSpy.subscribeCount).toBe(subscribesBeforeUnmount);
+    }
   });
 });

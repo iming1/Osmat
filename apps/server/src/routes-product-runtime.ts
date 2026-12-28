@@ -7,9 +7,9 @@
  * Author: Tanner
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos, truncateSessionTreeEntries } from '@osmat/protocol';
+import { classifyRunError, deriveBranchPromptKey, isReasoningEffort, parseContextPolicy, resolveBranchTodos } from '@osmat/protocol';
 import type {
-  ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy,
+  ExecutionPlane, HarnessMode, ModelDescriptor, ModelStrengthProfile,
   TerminalEngineKind,
 } from '@osmat/protocol';
 import {
@@ -20,11 +20,12 @@ import { validateMagpieEndpoint } from '@osmat/plugins';
 import { getOrCreateWorkspaceOps, probeHostCapabilities } from './host-capabilities.js';
 import { resolveStrictRegisteredWorkspace, type OsmatProductRouteOptions } from './routes-product.js';
 import {
-  assertValidPatchActiveLeafId, createRunCheckpointHandler, InvalidActiveLeafIdError,
-  isRunAuthoritativeForSession, materializeLegacyFlatSessionParents,
+  createRunCheckpointHandler, InvalidActiveLeafIdError, isRunAuthoritativeForSession,
+  materializeLegacyFlatSessionParents, resolveAndValidateStreamRunLeaf,
 } from './product-store-helpers.js';
 import {
-  createDetachedRunEventSink, dispatchRunOutcomeFcmPush, handleDetachedRunControlRoute, sanitizeIncomingImages,
+  createDetachedRunEventSink, dispatchRunOutcomeFcmPush, handleDetachedRunControlRoute,
+  sanitizeIncomingDocuments, sanitizeIncomingImages,
 } from './product-run-stream.js';
 import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers, executeInteractiveTerminal } from './production-executors.js';
@@ -44,6 +45,9 @@ import { resolvePromptMentions } from './prompt-mention-resolver.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { resolveWorkspaceSkillsAsync } from './skill-sync.js';
 import { resolveModelDescriptor, type MagpieDiscoveryOutcome } from './magpie-model-discovery.js';
+import { parseRequestedPermissionPolicy, resolveRuntimePermissionConfig } from './runtime-permission-policy.js';
+import { parseGenerationParamsFromBody, resolveRunGenerationParams } from './generation-params-helpers.js';
+import { handleCompareRuntimeRoute } from './routes-compare-runtime.js';
 import { discoverMagpieModelsReadOnly, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import type { OsmatHubStore } from './store.js';
 
@@ -69,6 +73,9 @@ export async function handleProductRuntimeRoute(
   options: OsmatProductRouteOptions,
 ): Promise<boolean> {
   if (await handleDetachedRunControlRoute(req, res, pathname, method, store, options)) {
+    return true;
+  }
+  if (await handleCompareRuntimeRoute(req, res, pathname, method, store, options)) {
     return true;
   }
   const { productStore, workspace, desktopBridge } = options;
@@ -204,12 +211,18 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_images' });
       return true;
     }
-    if (!msg.trim() && !images) {
+    const documents = sanitizeIncomingDocuments(body.documents);
+    if (body.documents !== undefined && (!Array.isArray(body.documents) || body.documents.length !== (documents?.length ?? 0))) {
+      sendJson(res, 400, { ok: false, error: 'invalid_documents', message: 'Invalid or oversized PDF document attachment.' });
+      return true;
+    }
+    if (!msg.trim() && !images && !documents) {
       sendJson(res, 400, { ok: false, error: 'invalid_message', message: 'Non-empty steer message is required.' });
       return true;
     }
     const steerId = typeof body.steerId === 'string' && body.steerId.length <= 128 ? body.steerId : undefined;
-    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || '请分析附带的图片。', images, steerId });
+    const defaultSteerText = documents && !images ? '请分析附带的文档。' : '请分析附带的图片。';
+    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || defaultSteerText, images, documents, steerId });
     if (enq.error) {
       sendJson(res, enq.status, { ok: false, error: enq.error });
       return true;
@@ -238,8 +251,13 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_images' });
       return true;
     }
-    if (!prompt && !attachedImages) {
-      sendJson(res, 400, { ok: false, error: 'prompt_required', message: 'Non-empty prompt or image attachment is required.' });
+    const attachedDocuments = sanitizeIncomingDocuments(body.documents);
+    if (body.documents !== undefined && (!Array.isArray(body.documents) || body.documents.length !== (attachedDocuments?.length ?? 0))) {
+      sendJson(res, 400, { ok: false, error: 'invalid_documents', message: 'Invalid or oversized PDF document attachment.' });
+      return true;
+    }
+    if (!prompt && !attachedImages && !attachedDocuments) {
+      sendJson(res, 400, { ok: false, error: 'prompt_required', message: 'Non-empty prompt or attachment is required.' });
       return true;
     }
     const rawRunId = typeof body.runId === 'string' ? body.runId : undefined;
@@ -252,7 +270,7 @@ export async function handleProductRuntimeRoute(
       });
       return true;
     }
-    const effectivePrompt = prompt || '请分析附带的图片。';
+    const effectivePrompt = prompt || (attachedDocuments && !attachedImages ? '请分析附带的文档。' : '请分析附带的图片。');
 
     const settings = productStore.getSettings();
     const requestedSessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
@@ -267,14 +285,16 @@ export async function handleProductRuntimeRoute(
         : (session?.strengthProfile ?? 'auto');
     const rawMode: HarnessMode = typeof body.harnessMode === 'string' ? (body.harnessMode as HarnessMode) : (session?.harnessMode ?? settings.defaultHarnessMode);
     const requestedMode = resolveEffectiveHarnessMode(rawMode, strengthProfile);
-    const permissionPolicy: PermissionPolicy | undefined =
-      body.permissionPolicy === 'strict' || body.permissionPolicy === 'full' || body.permissionPolicy === 'auto'
-        ? body.permissionPolicy
-        : undefined;
+    const permissionPolicy = parseRequestedPermissionPolicy(body.permissionPolicy);
     const explicitBodyEffort = body.effort === '' ? '' : isReasoningEffort(body.effort) ? body.effort : undefined;
     const requestedEffort = explicitBodyEffort !== undefined
       ? explicitBodyEffort
       : (isReasoningEffort(session?.effort) ? session.effort : '');
+    const parsedGenParams = parseGenerationParamsFromBody(body);
+    if (!parsedGenParams.ok) {
+      sendJson(res, 400, { ok: false, error: 'invalid_generation_params', field: parsedGenParams.field, message: parsedGenParams.message });
+      return true;
+    }
     const requestedPlane: ExecutionPlane = typeof body.executionPlane === 'string' ? (body.executionPlane as ExecutionPlane) : (session?.executionPlane ?? settings.defaultExecutionPlane);
     const requestedWsPath = resolveBinding(body.workspacePath, session?.workspacePath);
     if (requestedWsPath === null) return true;
@@ -285,12 +305,15 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_branch_parent', message: '分支父节点须为有效消息 ID 或 null。' });
       return true;
     }
+    let explicitActiveLeaf: string | null | undefined;
     try {
-      const entries = session?.entries ?? [];
-      const retained = truncateBefore && branchParent
-        ? truncateSessionTreeEntries(entries, { beforeEntryId: truncateBefore })?.entries ?? []
-        : entries;
-      assertValidPatchActiveLeafId(retained, branchParent);
+      explicitActiveLeaf = resolveAndValidateStreamRunLeaf({
+        entries: session?.entries ?? [],
+        hasBranchParent,
+        branchParent,
+        truncateBefore,
+        rawActiveLeafId: body.activeLeafId,
+      });
     } catch (err) {
       if (!(err instanceof InvalidActiveLeafIdError)) throw err;
       sendJson(res, 400, { ok: false, error: err.code, message: err.message });
@@ -302,19 +325,13 @@ export async function handleProductRuntimeRoute(
         sessionId: requestedSessionId, title: autoTitle,
         workspacePath: requestedWsPath, agentId: requestedAgentId, strengthProfile,
         ...(explicitBodyEffort !== undefined ? { effort: explicitBodyEffort } : {}),
+        ...(parsedGenParams.hasField && parsedGenParams.value ? { generationParams: parsedGenParams.value } : {}),
         modelId: requestedModelId, harnessMode: requestedMode, executionPlane: requestedPlane,
       });
     } else {
       if (truncateBefore) {
         session = productStore.truncateSessionEntries(session.sessionId, { beforeEntryId: truncateBefore }) ?? session;
       }
-      const explicitActiveLeaf = !hasBranchParent && Object.prototype.hasOwnProperty.call(body, 'activeLeafId')
-        ? (body.activeLeafId === null
-          ? null
-          : typeof body.activeLeafId === 'string' && body.activeLeafId.trim()
-            ? body.activeLeafId.trim()
-            : undefined)
-        : undefined;
       const persistModel = body.persistModel !== false;
       const shouldRetitle = !session.title.trim() || session.title === 'New Session' || session.title === '新建对话' || session.title === 'Untitled';
       session = productStore.updateSession(session.sessionId, {
@@ -322,6 +339,7 @@ export async function handleProductRuntimeRoute(
         ...(requestedWsPath ? { workspacePath: requestedWsPath } : {}),
         ...(explicitActiveLeaf !== undefined ? { activeLeafId: explicitActiveLeaf } : {}),
         ...(persistModel && explicitBodyEffort !== undefined ? { effort: explicitBodyEffort } : {}),
+        ...(persistModel && parsedGenParams.hasField ? { generationParams: parsedGenParams.value ?? null } : {}),
         agentId: requestedAgentId, strengthProfile,
         ...(persistModel ? { modelId: requestedModelId } : {}),
         harnessMode: requestedMode, executionPlane: requestedPlane,
@@ -526,16 +544,12 @@ export async function handleProductRuntimeRoute(
 
       const useTieredTools = body.tieredTools !== false;
       const priorCount = session.entries.length;
-      const effectivePermissionPolicy: PermissionPolicy =
-        permissionPolicy ??
-        (requestedMode === 'omo-guarded'
-          ? 'strict'
-          : requestedMode === 'pi-sovereign'
-            ? 'full'
-            : 'auto');
-      const enableLiveApprovals =
-        body.disableApprovals !== true &&
-        (effectivePermissionPolicy === 'strict' || effectivePermissionPolicy === 'auto' || body.enableApprovals === true);
+      const { permissionPolicy: effectivePermissionPolicy, enableLiveApprovals } = resolveRuntimePermissionConfig({
+        requestedPolicy: permissionPolicy,
+        requestedMode,
+        disableApprovals: body.disableApprovals === true,
+        enableApprovals: body.enableApprovals === true,
+      });
       let availableModels: ModelDescriptor[] | undefined;
       if (!manual && decision.resolvedMode === 'omo-dag') {
         const discovered = liveDiscovery
@@ -562,9 +576,17 @@ export async function handleProductRuntimeRoute(
         collabPrep?.coordinationContext, lead?.context, mentionRes?.contextBlock,
         useDreams && productStore.dreams.context(effectiveWsRoot, effectivePrompt),
       ].filter(Boolean).join('\n\n');
+      const resolvedGenerationParams = resolveRunGenerationParams({
+        requestParams: parsedGenParams.value,
+        hasExplicitRequestParams: parsedGenParams.hasField,
+        sessionParams: session.generationParams,
+        modelProfiles: settings.modelProfiles,
+        activeModelProfileId: settings.activeModelProfileId,
+      });
       const loopRes = await runAdaptiveAgentLoop({
-        prompt: effectivePrompt, images: attachedImages, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
-        strengthProfile, tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
+        prompt: effectivePrompt, images: attachedImages, documents: attachedDocuments, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
+        strengthProfile, ...(resolvedGenerationParams ? { generationParams: resolvedGenerationParams } : {}),
+        tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,
         sessionAllowedTools: session.allowedTools,
         onAllowToolInSession: (toolName) => {
@@ -606,9 +628,9 @@ export async function handleProductRuntimeRoute(
       });
       sink.flushPendingDelta();
       // Epoch-fenced final persist: upsert full deltaEntries so post-stream fields (receiptCheck, dagSnapshot) persist!
-      const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : loopRes.entries;
+      const deltaEntries = loopRes.entries.length > priorCount ? loopRes.entries.slice(priorCount) : [];
       if (isRunStillAuthoritative()) {
-        productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
+        if (deltaEntries.length > 0) productStore.appendSessionEntriesFast(session.sessionId, deltaEntries, loopRes.todos, runEpoch);
         if (body.suggestNextPrompt === true && requestedAgentId === 'osmat' && loopRes.ok && loopRes.turnsExecuted > 0 && !runSignal.aborted) {
           const entries = loopRes.entries.slice(priorCount);
           const answer = entries.findLast(entry => entry.kind === 'assistant' && typeof entry.content === 'string' && entry.content.trim());
@@ -623,14 +645,16 @@ export async function handleProductRuntimeRoute(
           productStore.dreams.schedule(effectiveWsRoot, dreamSummarizer(store, options, model.id));
         }
       }
-      dispatchRunOutcomeFcmPush(options, {
-        kind: 'reply',
-        aborted: runCtrl.abortController.signal.aborted,
-        sessionId: session.sessionId,
-        sessionTitle: session.title,
-        runId: runCtrl.runId,
-        deltaEntries,
-      });
+      if (deltaEntries.length > 0) {
+        dispatchRunOutcomeFcmPush(options, {
+          kind: 'reply',
+          aborted: runCtrl.abortController.signal.aborted,
+          sessionId: session.sessionId,
+          sessionTitle: session.title,
+          runId: runCtrl.runId,
+          deltaEntries,
+        });
+      }
     } catch (err) {
       activeSink?.flushPendingDelta();
       const runCtrl = activeRunCtrl;

@@ -9,6 +9,7 @@ import type {
   ModelDescriptor,
   ModelStrengthProfile,
   OsmatDiyProfile,
+  PermissionPolicy,
   ProductHostCapabilities,
   PromptCachePort,
   PromptTierArchitecture,
@@ -19,6 +20,7 @@ import type {
 import { estimateToolSchemasTokens } from './agent-context.js';
 import { computeDeterministicPrefixHash } from './prefix-hash.js';
 import { PI_STRONG_CORE_TOOLS } from './adaptive-router.js';
+import { buildPlanModeInstructionBlock } from './plan-mode-prompt.js';
 import { PRODUCTION_CODEMODE_DTS } from './production-tool-schemas.js';
 
 /**
@@ -44,6 +46,7 @@ export interface CompileSystemPromptParams {
   deferredToolNames?: string[];
   registeredTools?: CompiledPromptToolDescriptor[];
   strengthProfile?: ModelStrengthProfile;
+  permissionPolicy?: PermissionPolicy;
   conversationDate?: string;
   previousStablePrefixHash?: string;
   compiledAt?: string;
@@ -384,6 +387,9 @@ function buildVolatileLayer(
     blocks.push(`<start_instruction>\n${startInst}\n</start_instruction>`);
   }
 
+  const planModeBlock = buildPlanModeInstructionBlock(params.permissionPolicy);
+  if (planModeBlock) blocks.push(planModeBlock);
+
   if (params.decision.resolvedMode !== 'pi-sovereign' && params.activeToolNames?.includes('codemode')) {
     blocks.push(`<codemode_runtime_api>\n${PRODUCTION_CODEMODE_DTS}\n</codemode_runtime_api>`);
   }
@@ -545,7 +551,7 @@ export function computePromptConfigurationHash(params: CompileSystemPromptParams
     decision.hashlineEnabled, decision.selfCompactionEnabled,
     capabilities?.platform, capabilities?.workspaceRoot, capabilities?.gitBranch,
     params.agentsMdContent?.trim(), params.diy?.customSystemPreamble?.trim(), params.startInstruction?.trim(),
-    params.activeToolNames ?? decision.activeTools, params.conversationDate, activeSkillsFingerprint,
+    params.activeToolNames ?? decision.activeTools, params.permissionPolicy === 'plan' ? 'plan' : '', params.conversationDate, activeSkillsFingerprint,
     toolSchemasFingerprint,
   ]));
 }

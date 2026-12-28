@@ -264,6 +264,15 @@ internal object PhoneWireGeminiAndPayloads {
         }
     }
 
+    private fun validTemperature(raw: Double?): Double? =
+        raw?.takeIf { it.isFinite() && it in 0.0..2.0 }
+
+    private fun validTopP(raw: Double?): Double? =
+        raw?.takeIf { it.isFinite() && it in 0.0..1.0 }
+
+    private fun isOpenAiReasoningModel(modelId: String): Boolean =
+        OPENAI_MAX_COMPLETION_TOKENS_MODEL_REGEX.containsMatchIn(stripProviderPrefix(modelId))
+
     private fun buildAnthropicPayload(req: PhoneDirectWireClient.AgentWireRequest): String {
         val allowImages = req.supportsImageInput
         val budgetTokens = resolveAnthropicThinkingBudget(req)
@@ -378,6 +387,10 @@ internal object PhoneWireGeminiAndPayloads {
             put("max_tokens", safeMaxTokens)
             put("stream", true)
             if (enableThinking) put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", budgetTokens) })
+            if (!enableThinking) {
+                validTemperature(req.temperature)?.let { put("temperature", it) }
+                validTopP(req.topP)?.let { put("top_p", it) }
+            }
             if (req.systemPrompt.isNotBlank()) {
                 put("system", buildJsonArray {
                     add(buildJsonObject {
@@ -424,6 +437,10 @@ internal object PhoneWireGeminiAndPayloads {
                 if (effort != "none") put("summary", "auto")
             })
             if (req.maxOutputTokens > 0) put("max_output_tokens", req.maxOutputTokens)
+            if (!isOpenAiReasoningModel(req.modelId)) {
+                validTemperature(req.temperature)?.let { put("temperature", it) }
+                validTopP(req.topP)?.let { put("top_p", it) }
+            }
             if (req.tools.isNotEmpty()) {
                 put("tools", buildJsonArray {
                     req.tools.forEach { t ->
@@ -509,6 +526,10 @@ internal object PhoneWireGeminiAndPayloads {
             if (effort != null) put("reasoning_effort", effort)
             if (req.maxOutputTokens > 0) {
                 put(if (usesMaxCompletionTokens) "max_completion_tokens" else "max_tokens", req.maxOutputTokens)
+            }
+            if (!usesMaxCompletionTokens) {
+                validTemperature(req.temperature)?.let { put("temperature", it) }
+                validTopP(req.topP)?.let { put("top_p", it) }
             }
             if (req.tools.isNotEmpty()) {
                 put("tools", buildJsonArray {
@@ -758,7 +779,9 @@ internal object PhoneWireGeminiAndPayloads {
                     })
                 })
             }
-            if (req.maxOutputTokens > 0 || thinkingBudget > 0) {
+            val temp = validTemperature(req.temperature)
+            val topP = validTopP(req.topP)
+            if (req.maxOutputTokens > 0 || thinkingBudget > 0 || temp != null || topP != null) {
                 val effectiveMaxOutput = if (thinkingBudget > 0) {
                     maxOf(if (req.maxOutputTokens > 0) req.maxOutputTokens else 4096, thinkingBudget + 4096)
                 } else {
@@ -766,6 +789,8 @@ internal object PhoneWireGeminiAndPayloads {
                 }
                 put("generationConfig", buildJsonObject {
                     if (effectiveMaxOutput > 0) put("maxOutputTokens", effectiveMaxOutput)
+                    temp?.let { put("temperature", it) }
+                    topP?.let { put("topP", it) }
                     if (thinkingBudget > 0) put("thinkingConfig", buildJsonObject { put("includeThoughts", true); put("thinkingBudget", thinkingBudget) })
                 })
             }

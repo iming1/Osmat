@@ -76,7 +76,6 @@ export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
     return groups;
   }, [effectiveList, entryLabelById, isEn]);
   const canTurnRestore = Boolean(store.restoreTurn && store.previewTurnRestore && store.connectionMode === 'server-hub');
-  const isStreaming = store.streamingRun !== null;
 
   const renderCheckpointCard = (cp: (typeof effectiveList)[number]) => (
     <section key={cp.checkpointId} className="stat-tile" style={{ gap: 10 }}>
@@ -172,7 +171,7 @@ export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
           </div>
         ) : groupByTurn && hasLinkedTurns ? (
           groupedTurns.map((group) => {
-            const activeCount = group.items.filter((cp) => !cp.rolledBack).length;
+            const groupStreaming = store.streamingRun?.sessionId === group.sessionId;
             return (
               <div key={group.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '2px 2px 0' }}>
@@ -186,7 +185,7 @@ export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
                     <button
                       type="button"
                       className="btn btn-compact btn-subtle"
-                      disabled={isStreaming || activeCount === 0}
+                      disabled={groupStreaming}
                       onClick={() => setRestoreTurnTarget({ sessionId: group.sessionId, turnId: group.turnId!, label: group.label })}
                     >
                       <IconRestore size={13} />
@@ -208,7 +207,7 @@ export function CheckpointsModal({ store }: { store: OsmatProductStore }) {
           sessionId={restoreTurnTarget.sessionId}
           turnId={restoreTurnTarget.turnId}
           turnLabel={restoreTurnTarget.label}
-          isStreaming={isStreaming}
+          isStreaming={store.streamingRun?.sessionId === restoreTurnTarget.sessionId}
           store={store}
           onClose={() => setRestoreTurnTarget(null)}
         />

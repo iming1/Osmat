@@ -289,6 +289,17 @@ export function modelSupportsImageInput(
   return model.modalities.input.includes('image');
 }
 
+/**
+ * Returns `true` only when the model explicitly declares native `pdf` input
+ * support in `modalities.input` (conservative when `modalitiesUnknown` is true).
+ */
+export function modelSupportsPdfInput(
+  model: Pick<ModelDescriptor, 'modalities' | 'modalitiesUnknown'>,
+): boolean {
+  if (model.modalitiesUnknown) return false;
+  return model.modalities.input.includes('pdf');
+}
+
 export function resolveWireUserText(
   content: string,
   hasImages: boolean,

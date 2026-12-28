@@ -106,6 +106,7 @@ import { I18nProvider } from '../src/i18n/messages';
 import type { RemoteApproval, RemoteQuestion } from '../src/lib/agenthubRemoteClient';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
 import { clearScrollPositions, readMessageAnchor, resetScrollMapCacheForTest } from '../src/utils/experienceContinuity';
+import { markProgrammaticScrollTop } from '../src/utils/chatViewportStage';
 import { INTERVENTION_ATTR, useRemoteInterventionFocusHandoff } from '../src/utils/interventionFocus';
 import { useOsmatChatViewportStage } from '../src/utils/useChatViewportStage';
 import { isFocusedTextareaIn, useMobileComposerFold, type UseMobileComposerFoldOptions } from '../src/utils/useMobileComposerFold';
@@ -610,6 +611,171 @@ describe('reading anchor stability across fold/unfold dock height changes', () =
     expect(card.getBoundingClientRect().top).toBe(60);
     expect(fold.current.folded).toBe(false);
 
+    fold.unmount();
+    stage.unmount();
+  });
+});
+
+describe('programmatic scroll guard and cached stage baseline sync', () => {
+  function createStageHost(initial: { scrollTop: number; scrollHeight: number; clientHeight: number; cardTop: number }) {
+    const state = { ...initial, writes: 0 };
+    const listeners = new Map<string, Set<EventListener>>();
+    const card = {
+      dataset: { messageId: 'msg-12' },
+      offsetHeight: 80,
+      getBoundingClientRect: () => ({ top: state.cardTop - state.scrollTop, bottom: state.cardTop - state.scrollTop + 80, height: 80 }),
+    } as unknown as HTMLElement;
+    const clamp = (v: number) => Math.max(0, Math.min(v, Math.max(0, state.scrollHeight - state.clientHeight)));
+    const host = {
+      get scrollTop() { return state.scrollTop; },
+      set scrollTop(v: number) { state.writes += 1; state.scrollTop = clamp(v); },
+      get scrollHeight() { return state.scrollHeight; },
+      get clientHeight() { return state.clientHeight; },
+      offsetWidth: 390,
+      clientWidth: 390,
+      style: { overflowAnchor: '', setProperty: vi.fn() },
+      getBoundingClientRect: () => ({ top: 0, bottom: state.clientHeight, height: state.clientHeight }),
+      querySelector: (sel: string) => (sel.includes('msg-12') || sel.includes('data-message-id') ? card : null),
+      querySelectorAll: () => [card],
+      addEventListener: (type: string, fn: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => { listeners.get(type)?.delete(fn); },
+      scrollTo: vi.fn((opts?: ScrollToOptions) => { if (typeof opts?.top === 'number') state.scrollTop = clamp(opts.top); }),
+    } as unknown as HTMLElement;
+    const fireNativeScroll = (foldOnScroll: (e: UIEvent<HTMLDivElement>) => void) => {
+      foldOnScroll({ currentTarget: host as unknown as HTMLDivElement } as UIEvent<HTMLDivElement>);
+      for (const fn of listeners.get('scroll') ?? []) fn({ target: host } as unknown as Event);
+    };
+    return { state, card, host, fireNativeScroll };
+  }
+
+  it('keeps composer folded and anchor stable during Load earlier programmatic jump', () => {
+    const { state, card, host, fireNativeScroll } = createStageHost({ scrollTop: 1400, scrollHeight: 2400, clientHeight: 635, cardTop: 1460 });
+    const stage = mountHook(
+      (v: number) => useOsmatChatViewportStage({ getScrollHost: () => host, sessionScopeKey: 'ah:r1::load', hasItems: true, isLoading: false, contentVersion: v }),
+      1,
+    );
+    const fold = mountHook(
+      (props: UseMobileComposerFoldOptions) => useMobileComposerFold(props),
+      { enabled: true, resetKey: 'ah:r1::load', getScrollHost: () => host },
+    );
+    state.scrollTop = 1340;
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(true);
+    expect(card.getBoundingClientRect().top).toBe(120);
+
+    // Load earlier prepends +600px above current anchor -> stage writes host.scrollTop = 1940.
+    stage.current.keepHistoryPosition(0);
+    state.scrollHeight = 3000;
+    state.cardTop = 2060;
+    stage.rerender(2);
+    expect(state.scrollTop).toBe(1940);
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(true);
+    expect(fold.current.lastScrollTopRef.current).toBe(1940);
+    expect(card.getBoundingClientRect().top).toBe(120);
+    fold.unmount();
+    stage.unmount();
+  });
+
+  it('does not falsely fold on display-toggle collapse or browser shrink clamp without JS write', () => {
+    const { state, host, fireNativeScroll } = createStageHost({ scrollTop: 1500, scrollHeight: 2400, clientHeight: 635, cardTop: 1560 });
+    const stage = mountHook(
+      (v: number) => useOsmatChatViewportStage({ getScrollHost: () => host, sessionScopeKey: 'local:collapse', hasItems: true, isLoading: false, contentVersion: v }),
+      1,
+    );
+    const fold = mountHook(
+      (props: UseMobileComposerFoldOptions) => useMobileComposerFold(props),
+      { enabled: true, resetKey: 'local:collapse', getScrollHost: () => host },
+    );
+    state.scrollTop = 1500;
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(true);
+    fold.current.expand();
+    fold.rerender();
+    expect(fold.current.folded).toBe(false);
+
+    // Display toggle (e.g. showToolActivity off) shrinks content above -> stage writes smaller scrollTop (1300).
+    state.scrollHeight = 2200;
+    state.cardTop = 1360;
+    stage.rerender(2);
+    expect(state.scrollTop).toBe(1300);
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(false);
+
+    // Browser shrink clamp without JS write: browser clamps scrollTop to maxTop before notifyStreamingFrame.
+    const writesBefore = state.writes;
+    state.scrollHeight = 1635;
+    state.cardTop = 1080;
+    state.scrollTop = 1000;
+    stage.rerender(3);
+    expect(state.writes).toBe(writesBefore);
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(false);
+    fold.unmount();
+    stage.unmount();
+  });
+
+  it('syncs baseline to host.scrollTop on cached stage return and folds on first upward scroll', () => {
+    const { state, host, fireNativeScroll } = createStageHost({ scrollTop: 1500, scrollHeight: 2600, clientHeight: 635, cardTop: 1560 });
+    markProgrammaticScrollTop(host, 1500);
+    const fold = mountHook(
+      (props: UseMobileComposerFoldOptions) => useMobileComposerFold(props),
+      { enabled: false, resetKey: 'local:cached', getScrollHost: () => host },
+    );
+    fold.rerender({ enabled: true, resetKey: 'local:cached', getScrollHost: () => host });
+    expect(fold.current.lastScrollTopRef.current).toBe(1500);
+    state.scrollTop = 1300;
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(true);
+    fold.unmount();
+  });
+
+  it('tolerates sub-pixel CSS zoom rounding, handles same-frame user scroll, and keeps Jump to latest unfolding', () => {
+    vi.stubGlobal('document', { documentElement: { style: { zoom: '0.75' } } });
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      matchMedia: () => ({ matches: true }),
+    });
+    const { state, host, fireNativeScroll } = createStageHost({ scrollTop: 1600, scrollHeight: 2600, clientHeight: 635, cardTop: 1660 });
+    const stage = mountHook(
+      () => useOsmatChatViewportStage({ getScrollHost: () => host, sessionScopeKey: 'ah:r1::zoom', hasItems: true, isLoading: false, contentVersion: 1 }),
+      undefined,
+    );
+    const fold = mountHook(
+      (props: UseMobileComposerFoldOptions) => useMobileComposerFold(props),
+      { enabled: true, resetKey: 'ah:r1::zoom', getScrollHost: () => host },
+    );
+
+    // Programmatic write at 1600 arrives with +2.5px sub-pixel zoom drift (within resolveBottomEpsilon(0.75) === 3).
+    markProgrammaticScrollTop(host, 1600);
+    state.scrollTop = 1602.5;
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(false);
+    expect(fold.current.lastScrollTopRef.current).toBe(1602.5);
+
+    // Same-frame user upward scroll coalesced with programmatic write uses programmaticTop (1600) as prevTop and folds.
+    markProgrammaticScrollTop(host, 1600);
+    state.scrollTop = 1540;
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(true);
+
+    // Jump to latest (scrollToBottom) is NOT suppressed and unfolds the composer at the bottom.
+    stage.current.scrollToBottom();
+    fireNativeScroll(fold.current.onScroll);
+    fold.rerender();
+    expect(fold.current.folded).toBe(false);
     fold.unmount();
     stage.unmount();
   });

@@ -390,7 +390,8 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       const bypassModeBtn = document.querySelector('[data-composer-popover="permission"] [data-permission="bypassPermissions"]');
       bypassModeBtn?.click();
       await wait();
-      const permissionsOk = modes.length === 3 && selected.length === 1 && selected[0].dataset.permission === 'bypassPermissions' && categoryToggles.length === 5;
+      const hasPlanMode = Array.from(modes).some(mode => mode.dataset.permission === 'plan');
+      const permissionsOk = modes.length === 4 && hasPlanMode && selected.length === 1 && selected[0].dataset.permission === 'bypassPermissions' && categoryToggles.length === 5;
       const input = form.querySelector(mobile ? 'input[accept="image/*"]' : 'input[type=file]');
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 32;

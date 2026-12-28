@@ -6,10 +6,11 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
-  ModelStrengthProfile, PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
+  ModelGenerationParams, ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities,
+  WireDocumentAttachment, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
+  ActiveStreamingRun, ComposerDocumentAttachment, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
   PendingRuntimeApproval, ProductEffortLevel, ProductSettingsState, QueuedFollowUpItem,
   QuotedSnippet,
 } from '../types/product';
@@ -20,6 +21,7 @@ import type { SendPromptOptions } from './productRunBranchActions';
 export interface SteerActiveRunOptions {
   queuedId?: string;
   targetSessionId?: string;
+  documents?: WireDocumentAttachment[];
   onAccepted?: () => void;
 }
 
@@ -38,12 +40,16 @@ export interface ProductRunActionsDeps {
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy | null;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
+  generationParams?: ModelGenerationParams;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;
   imagesByScopeRef: MutableRefObject<Record<string, ComposerImageAttachment[]>>;
+  documentsByScopeRef?: MutableRefObject<Record<string, ComposerDocumentAttachment[]>>;
   clearQuotes: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   clearImageAttachments: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
+  clearDocumentAttachments?: (scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => void;
   pendingApproval: PendingRuntimeApproval | null;
   pendingApprovals: PendingRuntimeApproval[];
   setPendingApprovals: Dispatch<SetStateAction<NativeApprovalMap>>;
@@ -58,7 +64,7 @@ export interface ProductRunActionsDeps {
   setCheckpoints: Dispatch<SetStateAction<FileCheckpointRecord[]>>;
   setCompiledPrompt: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
   setActiveSessionId: (id: string) => void;
-  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[]) => void;
+  enqueuePrompt: (text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => void;
   removeQueuedPrompt: (id: string) => void;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
   onOpenModelSettings?: () => void;

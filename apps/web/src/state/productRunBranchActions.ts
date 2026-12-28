@@ -8,6 +8,7 @@ import {
   resolveBranchParentIdForEntry,
   type PersistentChatSession,
   type SessionTreeEntry,
+  type WireDocumentAttachment,
   type WireImageAttachment,
 } from '@osmat/protocol';
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
@@ -17,6 +18,7 @@ import { getSessionActiveBranchEntries } from './productSessionTree';
 export interface SendPromptOptions {
   queuedId?: string;
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   truncateBeforeEntryId?: string;
   branchParentId?: string | null;
   modelId?: string;

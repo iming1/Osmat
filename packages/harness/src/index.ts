@@ -129,6 +129,7 @@ export {
   normalizeWorkspacePath,
   stableJson,
   LEAD_TOOLS,
+  READONLY_SUBAGENT_TOOLS,
 } from './agent-tools.js';
 export type { BuildToolSchemaOptions } from './agent-tools.js';
 export { initializeLoopToolSurface } from './agent-loop-tool-surface.js';
@@ -171,9 +172,13 @@ export {
   NON_SESSION_BYPASSABLE_APPROVAL_CODES,
   classifyToolApprovalCategory,
   evaluateToolApprovalRequirement,
+  isReadonlyToolCall,
+  isStrictReadonlyToolName,
   resolveCanonicalToolName,
   resolvePermissionPolicy,
 } from './agent-loop-approval.js';
+
+export { buildPlanModeInstructionBlock } from './plan-mode-prompt.js';
 
 export {
   findFirstKeptEntryId,
