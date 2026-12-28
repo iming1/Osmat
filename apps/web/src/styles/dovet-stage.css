@@ -740,6 +740,8 @@
     padding: 6px 12px;
   }
 
+  .dovet-channel-del { opacity: 1; min-width: 32px; min-height: 32px; color: var(--remote-secondary); }
+
   .dovet-column-head {
     padding: 10px 14px;
   }
@@ -760,6 +762,10 @@
   .dovet-field-grid {
     grid-template-columns: 1fr;
   }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .dovet-channel-del { opacity: 1; min-width: 32px; min-height: 32px; color: var(--remote-secondary); }
 }
 
 @media (prefers-reduced-motion: reduce) {

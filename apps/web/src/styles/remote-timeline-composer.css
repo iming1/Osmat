@@ -701,9 +701,9 @@ details.remote-tool[open] > summary .ah-tool-chev { transform: rotate(90deg); }
 @keyframes effort-glow { to { background-position: 100% 50%; } }
 
 /* Inline Composer Dovet Inbox Picker (eagerly imported by OsmatRemoteComposer) */
-.dovet-picker-rooms { display: flex; gap: 6px; margin-bottom: 8px; }
+.dovet-picker-rooms { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .dovet-picker-tab {
-  flex: 1 1 0; height: 32px; border-radius: 10px; border: 1px solid var(--remote-line);
+  flex: 1 0 auto; min-width: 72px; height: 32px; padding: 0 10px; white-space: nowrap; border-radius: 10px; border: 1px solid var(--remote-line);
   background: transparent; color: var(--remote-secondary); font-size: 0.78125rem; font-weight: 500; cursor: pointer;
 }
 .dovet-picker-tab.active {

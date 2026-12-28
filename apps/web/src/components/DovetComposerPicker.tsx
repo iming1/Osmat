@@ -4,7 +4,7 @@
  * directly into the current chat prompt in 1 click without leaving the conversation.
  * Author: Tanner
  */
-import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { DovetMessageItem } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -19,10 +19,38 @@ export interface DovetComposerPickerProps {
   onOpenDovetStage?: () => void;
 }
 
-const PICKER_ROOMS: ReadonlyArray<{ id: string; key: string; zh: string; en: string }> = [
+interface PickerRoomTab {
+  id: string;
+  key: string;
+  label: string;
+}
+
+const FALLBACK_PICKER_ROOMS: ReadonlyArray<{ id: string; key: string; zh: string; en: string }> = [
   { id: 'osmat', key: 'osmat', zh: 'Osmat', en: 'Osmat' },
   { id: '', key: 'pair', zh: '设备互传', en: 'Device Pair' },
 ];
+
+function buildPickerRooms(channels: DovetPluginStore['channels'] | undefined, isEn: boolean): PickerRoomTab[] {
+  if (!channels || channels.length === 0) {
+    return FALLBACK_PICKER_ROOMS.map((item) => ({ id: item.id, key: item.key, label: isEn ? item.en : item.zh }));
+  }
+  const seen = new Set<string>();
+  const tabs: PickerRoomTab[] = [];
+  for (let idx = 0; idx < channels.length; idx += 1) {
+    const ch = channels[idx]!;
+    if (seen.has(ch.room)) continue;
+    seen.add(ch.room);
+    const key = ch.room === '' ? 'pair' : ch.room === 'osmat' ? 'osmat' : `ch-${idx}`;
+    const label =
+      ch.room === '' && ch.builtin && ch.title === '设备互传'
+        ? (isEn ? 'Device Pair' : '设备互传')
+        : (ch.title || ch.room || (isEn ? 'Device Pair' : '设备互传'));
+    tabs.push({ id: ch.room, key, label });
+  }
+  return tabs.length > 0
+    ? tabs
+    : FALLBACK_PICKER_ROOMS.map((item) => ({ id: item.id, key: item.key, label: isEn ? item.en : item.zh }));
+}
 
 function fmtSize(bytes = 0): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -40,23 +68,40 @@ export function DovetComposerPicker({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const pickerId = useId().replace(/:/g, '');
-  const [room, setRoom] = useState<string>('osmat');
+  const pickerRooms = useMemo(() => buildPickerRooms(dovetPlugin.channels, isEn), [dovetPlugin.channels, isEn]);
+  const [room, setRoom] = useState<string>(() =>
+    pickerRooms.some((item) => item.id === 'osmat') ? 'osmat' : (pickerRooms[0]?.id ?? 'osmat'),
+  );
   const [pullingId, setPullingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const serviceRevisionRef = useRef(dovetPlugin.serviceRevision);
+  serviceRevisionRef.current = dovetPlugin.serviceRevision;
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const pullingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const messageKey = (item: DovetMessageItem) => `${dovetPlugin.serviceRevision}:${item.room}:${item.id}`;
   const tabId = (key: string) => `${pickerId}-tab-${key}`;
   const panelId = `${pickerId}-panel`;
-  const activeRoomIdx = PICKER_ROOMS.findIndex((item) => item.id === room);
+  const activeRoomIdx = pickerRooms.findIndex((item) => item.id === room);
   const rovingRoomIdx = activeRoomIdx >= 0 ? activeRoomIdx : 0;
-  const activeTabId = tabId(PICKER_ROOMS[rovingRoomIdx]!.key);
+  const activeTabId = tabId(pickerRooms[rovingRoomIdx]!.key);
 
   const handleRoomKeyDown = (idx: number, e: ReactKeyboardEvent<HTMLButtonElement>) => {
     let nextIdx = -1;
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % PICKER_ROOMS.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + PICKER_ROOMS.length) % PICKER_ROOMS.length;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % pickerRooms.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + pickerRooms.length) % pickerRooms.length;
     else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = PICKER_ROOMS.length - 1;
+    else if (e.key === 'End') nextIdx = pickerRooms.length - 1;
     if (nextIdx < 0) return;
-    const next = PICKER_ROOMS[nextIdx];
+    const next = pickerRooms[nextIdx];
     if (next) {
       e.preventDefault();
       setRoom(next.id);
@@ -71,12 +116,16 @@ export function DovetComposerPicker({
   const items = (dovetPlugin.roomPages.get(room)?.items ?? []).slice(-8).reverse();
 
   const handlePick = async (item: DovetMessageItem) => {
+    if (pullingRef.current) return;
     if (item.type === 'text') {
       store.addQuote(`Dovet · ${item.senderName || item.sender}`, (item.text ?? '').slice(0, 800));
       onClose();
       return;
     }
     const itemKey = messageKey(item);
+    const startRevision = serviceRevisionRef.current;
+    const startRoom = roomRef.current;
+    pullingRef.current = true;
     setPullingId(itemKey);
     try {
       const pulled = await dovetPlugin.pullMessageToWorkspace({
@@ -84,7 +133,14 @@ export function DovetComposerPicker({
         room: item.room,
         workspacePath: store.selectedWorkspacePath || undefined,
       });
-      if (!pulled) return;
+      if (
+        !pulled ||
+        !mountedRef.current ||
+        serviceRevisionRef.current !== startRevision ||
+        roomRef.current !== startRoom
+      ) {
+        return;
+      }
       const preview = pulled.textPreview ? `\n\n预览:\n${pulled.textPreview.slice(0, 600)}` : '';
       store.addQuote(
         `Dovet 文件 · ${pulled.fileName}`,
@@ -97,7 +153,10 @@ export function DovetComposerPicker({
       );
       onClose();
     } finally {
-      setPullingId((cur) => (cur === itemKey ? null : cur));
+      pullingRef.current = false;
+      if (mountedRef.current) {
+        setPullingId((cur) => (cur === itemKey ? null : cur));
+      }
     }
   };
 
@@ -121,7 +180,7 @@ export function DovetComposerPicker({
       </div>
 
       <div className="dovet-picker-rooms" role="tablist" aria-label={isEn ? 'Dovet channels' : 'Dovet 频道'}>
-        {PICKER_ROOMS.map((item, idx) => {
+        {pickerRooms.map((item, idx) => {
           const selected = room === item.id;
           return (
             <button
@@ -136,7 +195,7 @@ export function DovetComposerPicker({
               onClick={() => setRoom(item.id)}
               onKeyDown={(e) => handleRoomKeyDown(idx, e)}
             >
-              <span>{isEn ? item.en : item.zh}</span>
+              <span>{item.label}</span>
             </button>
           );
         })}
