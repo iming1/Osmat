@@ -1,0 +1,350 @@
+/**
+ * Unit & regression tests for cold linear SQLite session pagination and v12 -> v13 `has_branches` migration.
+ * Author: Tanner
+ */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
+import { ProductStore } from '../src/product-store.js';
+import { ProductSqliteEngine, tryLoadNodeSqlite } from '../src/product-sqlite.js';
+import { buildSessionPageFromFull, hasSessionBranches, isStrictlyLinearSessionEntries } from '../src/session-page-helpers.js';
+
+const TS = '2026-12-27T00:00:00.000Z';
+
+function mkEntry(
+  id: string,
+  parentId: string | null,
+  kind: SessionTreeEntry['kind'],
+  content: string,
+  extra?: Partial<SessionTreeEntry>,
+): SessionTreeEntry {
+  return { id, parentId, timestamp: TS, kind, harnessMode: 'pi-sovereign', content, ...extra };
+}
+
+function makeLinearEntries(count: number, withTodo = false): SessionTreeEntry[] {
+  const out: SessionTreeEntry[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const id = `e-${i}`;
+    const parentId = i === 0 ? null : `e-${i - 1}`;
+    if (withTodo && i === 3) {
+      out.push(mkEntry(id, parentId, 'tool_result', JSON.stringify({
+        ok: true,
+        todos: [{ id: 'todo-1', title: 'Linear task', status: 'in_progress' }],
+      }), { toolName: 'todo_write', toolStatus: 'completed' }));
+    } else {
+      out.push(mkEntry(id, parentId, i % 2 === 0 ? 'user' : 'assistant', `Message ${i}`));
+    }
+  }
+  return out;
+}
+
+describe('cold linear SQLite session pagination & v12 -> v13 migration', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!();
+  });
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
+    return dir;
+  }
+
+  function clearHotCache(store: ProductStore): void {
+    const internal = store as unknown as {
+      hotSessions: Map<string, PersistentChatSession>;
+      sessionEntryIndex: Map<string, Map<string, number>>;
+    };
+    internal.hotSessions.clear();
+    internal.sessionEntryIndex.clear();
+  }
+
+  function getHotSessionIds(store: ProductStore): string[] {
+    const internal = store as unknown as { hotSessions: Map<string, PersistentChatSession> };
+    return Array.from(internal.hotSessions.keys());
+  }
+
+  it('classifies strict linearity consistently with protocol session-tree semantics', () => {
+    expect(isStrictlyLinearSessionEntries([])).toBe(true);
+    expect(isStrictlyLinearSessionEntries([mkEntry('u1', null, 'user', 'hi')])).toBe(true);
+    expect(isStrictlyLinearSessionEntries(makeLinearEntries(5))).toBe(true);
+    // Legacy flat with at least one non-user entry is linear
+    expect(isStrictlyLinearSessionEntries([
+      mkEntry('u1', null, 'user', 'hi'),
+      mkEntry('a1', null, 'assistant', 'hello'),
+      mkEntry('u2', null, 'user', 'next'),
+    ])).toBe(true);
+    // All-user flat is NOT linear (root siblings)
+    expect(isStrictlyLinearSessionEntries([
+      mkEntry('u1', null, 'user', 'root 1'),
+      mkEntry('u2', null, 'user', 'root 2'),
+    ])).toBe(false);
+    // Branched tree is NOT linear
+    expect(isStrictlyLinearSessionEntries([
+      mkEntry('u1', null, 'user', 'hi'),
+      mkEntry('a1', 'u1', 'assistant', 'r1'),
+      mkEntry('a2', 'u1', 'assistant', 'r2'),
+    ])).toBe(false);
+    // Continued flat (flat prefix + tree-linked tail) is NOT strictly linear
+    expect(isStrictlyLinearSessionEntries([
+      mkEntry('u1', null, 'user', 'hi'),
+      mkEntry('a1', null, 'assistant', 'r1'),
+      mkEntry('u2', 'a1', 'user', 'next'),
+    ])).toBe(false);
+    expect(hasSessionBranches(makeLinearEntries(3))).toBe(false);
+  });
+
+  it('matches buildSessionPageFromFull byte-for-byte on cold linear, legacy-flat, and empty sessions without populating hotSessions', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await makeTempDir('osmat-cold-linear-parity-');
+
+    const seed = new ProductStore({ dataDir });
+    seed.createSession({ sessionId: 's_linear', title: 'Linear', entries: makeLinearEntries(25, true) });
+    seed.createSession({
+      sessionId: 's_legacy_flat',
+      title: 'Legacy Flat',
+      entries: [
+        mkEntry('f1', null, 'user', 'flat 1'),
+        mkEntry('f2', null, 'assistant', 'flat 2'),
+        mkEntry('f3', null, 'user', 'flat 3'),
+        mkEntry('f4', null, 'assistant', 'flat 4'),
+      ],
+    });
+    seed.createSession({ sessionId: 's_empty', title: 'Empty', entries: [] });
+    await seed.flush();
+    seed.close();
+
+    const store = new ProductStore({ dataDir });
+    cleanups.push(async () => { store.close(); });
+
+    const optionMatrix = [
+      { activeBranchOnly: true, tail: true, limit: 10 },
+      { activeBranchOnly: true, tail: true, limit: 10, offset: 5 },
+      { activeBranchOnly: true, tail: true, limit: 10, offset: 30 },
+      { activeBranchOnly: true, tail: false, limit: 10, offset: 0 },
+      { activeBranchOnly: true, tail: false, limit: 7, offset: 8 },
+      { activeBranchOnly: true, tail: false, limit: 10, offset: 50 },
+      { activeBranchOnly: false, tail: true, limit: 10 },
+      { activeBranchOnly: false, tail: true, limit: 10, offset: 6 },
+      { activeBranchOnly: false, tail: false, limit: 10, offset: 0 },
+      { activeBranchOnly: false, tail: false, limit: 6, offset: 9 },
+      { activeBranchOnly: true, tail: true },
+    ];
+
+    for (const sessionId of ['s_linear', 's_legacy_flat', 's_empty']) {
+      // Load reference full session once on a separate store to compare byte-for-byte
+      const refStore = new ProductStore({ dataDir });
+      const refFull = refStore.getSession(sessionId)!;
+      refStore.close();
+
+      for (const opts of optionMatrix) {
+        clearHotCache(store);
+        const coldPage = store.getSessionPage(sessionId, opts);
+        expect(getHotSessionIds(store)).toEqual([]);
+        const expected = buildSessionPageFromFull(refFull, opts);
+        expect(coldPage).toEqual(expected);
+      }
+    }
+  });
+
+  it('does not populate hotSessions for cold linear active-branch tail-100 reads on 300-entry sessions', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await makeTempDir('osmat-cold-hot-evict-');
+
+    const seed = new ProductStore({ dataDir });
+    seed.createSession({ sessionId: 's_big', title: 'Big Linear' });
+    seed.appendSessionEntriesFast('s_big', makeLinearEntries(300));
+    await seed.flush();
+    seed.close();
+
+    const store = new ProductStore({ dataDir });
+    cleanups.push(async () => { store.close(); });
+    expect(getHotSessionIds(store)).toEqual([]);
+
+    const tailPage = store.getSessionPage('s_big', { activeBranchOnly: true, tail: true, limit: 100 });
+    expect(tailPage?.session.entries).toHaveLength(100);
+    expect(tailPage?.session.entries[0]?.id).toBe('e-200');
+    expect(tailPage?.session.entries[99]?.id).toBe('e-299');
+    expect(tailPage?.offset).toBe(200);
+    expect(tailPage?.hasMore).toBe(true);
+    expect(tailPage?.siblingBranches).toEqual({});
+    expect(getHotSessionIds(store)).toEqual([]);
+
+    const olderPage = store.getSessionPage('s_big', { activeBranchOnly: true, offset: 100, limit: 100 });
+    expect(olderPage?.session.entries).toHaveLength(100);
+    expect(olderPage?.session.entries[0]?.id).toBe('e-100');
+    expect(olderPage?.session.entries[99]?.id).toBe('e-199');
+    expect(getHotSessionIds(store)).toEqual([]);
+  });
+
+  it('safely falls back to buildSessionPageFromFull for branched, all-user flat, non-tail leaf, root leaf, and malformed JSON', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const sqliteMod = tryLoadNodeSqlite()!;
+    const dataDir = await makeTempDir('osmat-cold-fallback-');
+
+    const seed = new ProductStore({ dataDir });
+    // 1. Branched session
+    seed.createSession({
+      sessionId: 's_branched',
+      title: 'Branched',
+      entries: [
+        mkEntry('u1', null, 'user', 'q1'),
+        mkEntry('a1', 'u1', 'assistant', 'r1'),
+        mkEntry('a2', 'u1', 'assistant', 'r2'),
+      ],
+      activeLeafId: 'a2',
+    });
+    // 2. All-user flat session
+    seed.createSession({
+      sessionId: 's_all_user',
+      title: 'All User Flat',
+      entries: [
+        mkEntry('u1', null, 'user', 'root 1'),
+        mkEntry('u2', null, 'user', 'root 2'),
+      ],
+      activeLeafId: 'u2',
+    });
+    // 3. Linear session with non-tail activeLeafId
+    seed.createSession({
+      sessionId: 's_non_tail',
+      title: 'Non-tail Leaf',
+      entries: makeLinearEntries(6),
+      activeLeafId: 'e-2',
+    });
+    // 4. Linear session with explicit root activeLeafId: null
+    seed.createSession({
+      sessionId: 's_root_null',
+      title: 'Explicit Root',
+      entries: makeLinearEntries(4),
+      activeLeafId: null,
+    });
+    // 5. Linear session whose SQLite row will be corrupted with malformed JSON
+    seed.createSession({
+      sessionId: 's_malformed',
+      title: 'Malformed JSON',
+      entries: makeLinearEntries(5),
+    });
+    await seed.flush();
+    seed.close();
+
+    // Corrupt one payload_json row in s_malformed directly in SQLite
+    const rawDb = new sqliteMod.DatabaseSync(join(dataDir, 'osmat-product.db'));
+    rawDb.exec("UPDATE session_entries SET payload_json = '{not-json' WHERE session_id = 's_malformed' AND seq = 4;");
+    rawDb.close();
+
+    const store = new ProductStore({ dataDir });
+    cleanups.push(async () => { store.close(); });
+
+    for (const sessionId of ['s_branched', 's_all_user', 's_non_tail', 's_root_null', 's_malformed']) {
+      clearHotCache(store);
+      const page = store.getSessionPage(sessionId, { activeBranchOnly: true, tail: true, limit: 10 });
+      // Fallback must load into hotSessions and match buildSessionPageFromFull exactly
+      expect(getHotSessionIds(store)).toContain(sessionId);
+      const full = store.getSession(sessionId)!;
+      expect(page).toEqual(buildSessionPageFromFull(full, { activeBranchOnly: true, tail: true, limit: 10 }));
+    }
+
+    // Branched session preserves siblingBranches descriptors
+    const branchedPage = store.getSessionPage('s_branched', { activeBranchOnly: true, tail: true, limit: 10 });
+    expect(branchedPage?.siblingBranches?.a2?.total).toBe(2);
+    // All-user flat returns only [u2] and root sibling descriptor
+    const allUserPage = store.getSessionPage('s_all_user', { activeBranchOnly: true, tail: true, limit: 10 });
+    expect(allUserPage?.session.entries.map((e) => e.id)).toEqual(['u2']);
+    expect(allUserPage?.siblingBranches?.u2?.total).toBe(2);
+    // Explicit root activeLeafId: null returns empty active branch
+    const rootNullPage = store.getSessionPage('s_root_null', { activeBranchOnly: true, tail: true, limit: 10 });
+    expect(rootNullPage?.session.entries).toEqual([]);
+  });
+
+  it('maintains hasBranches across appendSessionEntriesFast and truncateSessionEntries', async () => {
+    if (!tryLoadNodeSqlite()) return;
+    const dataDir = await makeTempDir('osmat-has-branches-lifecycle-');
+
+    const store = new ProductStore({ dataDir });
+    cleanups.push(async () => { store.close(); });
+    store.createSession({ sessionId: 's_life', title: 'Lifecycle' });
+    store.appendSessionEntriesFast('s_life', [
+      mkEntry('u1', null, 'user', 'q1'),
+      mkEntry('a1', 'u1', 'assistant', 'r1'),
+    ]);
+    await store.flush();
+
+    clearHotCache(store);
+    expect(store.getSessionPage('s_life', { activeBranchOnly: true, tail: true, limit: 10 })?.session.entries).toHaveLength(2);
+    expect(getHotSessionIds(store)).toEqual([]);
+
+    // Append a fork from u1 -> becomes branched
+    store.appendSessionEntriesFast('s_life', [mkEntry('a2', 'u1', 'assistant', 'r2')]);
+    await store.flush();
+
+    clearHotCache(store);
+    const branchedPage = store.getSessionPage('s_life', { activeBranchOnly: true, tail: true, limit: 10 });
+    expect(branchedPage?.siblingBranches?.a2?.total).toBe(2);
+    expect(getHotSessionIds(store)).toContain('s_life');
+
+    // Truncate before a2 -> back to strictly linear [u1, a1]
+    store.truncateSessionEntries('s_life', { beforeEntryId: 'a2' });
+    // Move activeLeafId to tail a1 so cold linear tail fast path applies again
+    store.updateSession('s_life', { activeLeafId: 'a1' });
+    await store.flush();
+
+    clearHotCache(store);
+    const linearAgain = store.getSessionPage('s_life', { activeBranchOnly: true, tail: true, limit: 10 });
+    expect(linearAgain?.session.entries.map((e) => e.id)).toEqual(['u1', 'a1']);
+    expect(linearAgain?.siblingBranches).toEqual({});
+    expect(getHotSessionIds(store)).toEqual([]);
+  });
+
+  it('backfills has_branches accurately during SQLite v12 -> v13 migration', async () => {
+    const sqliteMod = tryLoadNodeSqlite();
+    if (!sqliteMod) return;
+    const dataDir = await makeTempDir('osmat-v12-to-v13-');
+
+    const seed = new ProductStore({ dataDir });
+    seed.createSession({ sessionId: 's_mig_linear', title: 'Linear', entries: makeLinearEntries(4) });
+    seed.createSession({
+      sessionId: 's_mig_flat',
+      title: 'Legacy Flat',
+      entries: [mkEntry('f1', null, 'user', 'hi'), mkEntry('f2', null, 'assistant', 'yo')],
+    });
+    seed.createSession({
+      sessionId: 's_mig_branched',
+      title: 'Branched',
+      entries: [
+        mkEntry('u1', null, 'user', 'q1'),
+        mkEntry('a1', 'u1', 'assistant', 'r1'),
+        mkEntry('a2', 'u1', 'assistant', 'r2'),
+      ],
+    });
+    seed.createSession({
+      sessionId: 's_mig_all_user',
+      title: 'All User',
+      entries: [mkEntry('u1', null, 'user', 'r1'), mkEntry('u2', null, 'user', 'r2')],
+    });
+    seed.createSession({ sessionId: 's_mig_malformed', title: 'Malformed', entries: makeLinearEntries(2) });
+    await seed.flush();
+    seed.close();
+
+    // Downgrade DB to v12 by dropping has_branches and corrupting one entry in s_mig_malformed
+    const rawDb = new sqliteMod.DatabaseSync(join(dataDir, 'osmat-product.db'));
+    rawDb.exec("UPDATE session_entries SET payload_json = 'broken' WHERE session_id = 's_mig_malformed' AND seq = 1;");
+    rawDb.exec('ALTER TABLE sessions DROP COLUMN has_branches; PRAGMA user_version = 12;');
+    rawDb.close();
+
+    const upgraded = new ProductSqliteEngine(dataDir, { debounceMs: 0 });
+    cleanups.push(async () => { upgraded.close(); });
+
+    const internal = upgraded as unknown as {
+      db: { prepare: (sql: string) => { get: () => Record<string, unknown> | undefined } };
+    };
+    expect(Number(internal.db.prepare('PRAGMA user_version').get()?.user_version)).toBe(13);
+    expect(upgraded.getSessionMeta('s_mig_linear')?.hasBranches).toBe(false);
+    expect(upgraded.getSessionMeta('s_mig_flat')?.hasBranches).toBe(false);
+    expect(upgraded.getSessionMeta('s_mig_branched')?.hasBranches).toBe(true);
+    expect(upgraded.getSessionMeta('s_mig_all_user')?.hasBranches).toBe(true);
+    expect(upgraded.getSessionMeta('s_mig_malformed')?.hasBranches).toBe(true);
+  });
+});

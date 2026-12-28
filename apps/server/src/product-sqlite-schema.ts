@@ -20,6 +20,7 @@ import {
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
 import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
+import { backfillSessionHasBranches } from './session-page-helpers.js';
 import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
@@ -74,6 +75,7 @@ export interface SessionSummaryRow {
   todos: TodoChecklistItem[];
   entryCount: number;
   lastPreview: string;
+  hasBranches?: boolean;
 }
 
 const BLOB_COMPRESS_THRESHOLD = 4096;
@@ -177,6 +179,7 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
     todos,
     entryCount: Number(row.entry_count ?? 0),
     lastPreview: String(row.last_preview ?? ''),
+    hasBranches: row.has_branches === undefined ? true : Number(row.has_branches) !== 0,
   };
 }
 
@@ -236,7 +239,8 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     allowed_tools_json TEXT NOT NULL DEFAULT '[]',
     todos_json TEXT NOT NULL DEFAULT '[]',
     entry_count INTEGER NOT NULL DEFAULT 0,
-    last_preview TEXT NOT NULL DEFAULT ''
+    last_preview TEXT NOT NULL DEFAULT '',
+    has_branches INTEGER NOT NULL DEFAULT 1
   );
   CREATE INDEX IF NOT EXISTS idx_sessions_list
     ON sessions (archived, pinned DESC, updated_at DESC);
@@ -305,7 +309,7 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
   }
 }
 
-const PRODUCT_SQLITE_SCHEMA_VERSION = 12;
+const PRODUCT_SQLITE_SCHEMA_VERSION = 13;
 
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
@@ -343,6 +347,8 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     if (!sessionColumns.has('active_leaf_id')) db.exec('ALTER TABLE sessions ADD COLUMN active_leaf_id TEXT');
     if (!sessionColumns.has('allowed_tools_json')) db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
     if (!sessionColumns.has('group_id')) db.exec('ALTER TABLE sessions ADD COLUMN group_id TEXT');
+    if (!sessionColumns.has('has_branches')) db.exec('ALTER TABLE sessions ADD COLUMN has_branches INTEGER NOT NULL DEFAULT 1');
+    if (userVer > 0 && userVer < 13) backfillSessionHasBranches(db);
 
     const legacy = db.prepare("SELECT v FROM kv_store WHERE k = 'session_ext_map'").get();
     if (legacy) {

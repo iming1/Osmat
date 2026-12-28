@@ -45,6 +45,7 @@ import {
   tokenizeForFts,
   type SessionSearchHit,
 } from './product-sqlite-search.js';
+import { hasSessionBranches, parseSessionEntryRows } from './session-page-helpers.js';
 import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export { isCorruptSqliteError, quarantineCorruptSqliteFiles, tryLoadNodeSqlite, type SessionSearchHit, type SessionSummaryRow };
@@ -111,7 +112,9 @@ export class ProductSqliteEngine {
   private stSelectSessionsActive!: SqliteStatementLike;
   private stSelectSessionMeta!: SqliteStatementLike;
   private stSelectSessionEntries!: SqliteStatementLike;
-  private stSelectSessionEntriesPage!: SqliteStatementLike;
+  private stSelectSessionEntriesFromSeq!: SqliteStatementLike;
+  private stSelectSessionEntriesTail!: SqliteStatementLike;
+  private stSelectLatestEntryId!: SqliteStatementLike;
   private stUpsertEntry!: SqliteStatementLike;
   private stSelectEntryRowId!: SqliteStatementLike;
   private stSelectSessionEntryRowIds!: SqliteStatementLike;
@@ -204,8 +207,8 @@ export class ProductSqliteEngine {
         agent_id, strength_profile, effort, generation_params_json, model_id, harness_mode, execution_plane,
         created_at, updated_at, parent_session_id, branched_from_entry_id,
         active_leaf_id, allowed_tools_json,
-        todos_json, entry_count, last_preview
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        todos_json, entry_count, last_preview, has_branches
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         title=excluded.title, pinned=excluded.pinned, archived=excluded.archived,
         group_id=excluded.group_id,
@@ -215,7 +218,8 @@ export class ProductSqliteEngine {
         model_id=excluded.model_id, harness_mode=excluded.harness_mode,
         execution_plane=excluded.execution_plane, updated_at=excluded.updated_at,
         active_leaf_id=excluded.active_leaf_id, allowed_tools_json=excluded.allowed_tools_json,
-        todos_json=excluded.todos_json, entry_count=excluded.entry_count, last_preview=excluded.last_preview
+        todos_json=excluded.todos_json, entry_count=excluded.entry_count, last_preview=excluded.last_preview,
+        has_branches=excluded.has_branches
     `);
     this.stDeleteSession = this.db.prepare(`DELETE FROM sessions WHERE session_id = ?`);
     this.stDeleteCheckpointsBySession = this.db.prepare(`DELETE FROM checkpoints WHERE session_id = ?`);
@@ -223,7 +227,9 @@ export class ProductSqliteEngine {
     this.stSelectSessionsActive = this.db.prepare(`SELECT * FROM sessions WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`);
     this.stSelectSessionMeta = this.db.prepare(`SELECT * FROM sessions WHERE session_id = ?`);
     this.stSelectSessionEntries = this.db.prepare(`SELECT payload_json FROM session_entries WHERE session_id = ? ORDER BY seq ASC`);
-    this.stSelectSessionEntriesPage = this.db.prepare(`SELECT payload_json FROM session_entries WHERE session_id = ? ORDER BY seq ASC LIMIT ? OFFSET ?`);
+    this.stSelectSessionEntriesFromSeq = this.db.prepare(`SELECT payload_json FROM session_entries WHERE session_id = ? AND seq >= ? ORDER BY seq ASC LIMIT ?`);
+    this.stSelectSessionEntriesTail = this.db.prepare(`SELECT payload_json FROM session_entries WHERE session_id = ? ORDER BY seq DESC LIMIT ? OFFSET ?`);
+    this.stSelectLatestEntryId = this.db.prepare(`SELECT entry_id FROM session_entries WHERE session_id = ? ORDER BY seq DESC LIMIT 1`);
     this.stUpsertEntry = this.db.prepare(`
       INSERT INTO session_entries (session_id, entry_id, seq, kind, payload_json)
       VALUES (?, ?, ?, ?, ?)
@@ -233,7 +239,7 @@ export class ProductSqliteEngine {
     this.stSelectEntryRowId = this.db.prepare(`SELECT row_id FROM session_entries WHERE session_id = ? AND entry_id = ?`);
     this.stSelectSessionEntryRowIds = this.db.prepare(`SELECT row_id FROM session_entries WHERE session_id = ?`);
     this.stDeleteSessionEntries = this.db.prepare(`DELETE FROM session_entries WHERE session_id = ?`);
-    this.stUpdateSessionStats = this.db.prepare(`UPDATE sessions SET updated_at = ?, entry_count = ?, last_preview = ?, todos_json = ?, active_leaf_id = ? WHERE session_id = ?`);
+    this.stUpdateSessionStats = this.db.prepare(`UPDATE sessions SET updated_at = ?, entry_count = ?, last_preview = ?, todos_json = ?, active_leaf_id = ?, has_branches = ? WHERE session_id = ?`);
     this.stUpdateSessionTodos = this.db.prepare(`UPDATE sessions SET updated_at = ?, todos_json = ? WHERE session_id = ?`);
     this.stUpdateSessionAllowedTools = this.db.prepare(`UPDATE sessions SET allowed_tools_json = ?, updated_at = COALESCE(?, updated_at) WHERE session_id = ?`);
 
@@ -479,6 +485,7 @@ export class ProductSqliteEngine {
       JSON.stringify(todos),
       entryCount,
       lastPreview,
+      s.hasBranches === false ? 0 : 1,
     );
     return title;
   }
@@ -490,7 +497,7 @@ export class ProductSqliteEngine {
     const todos = Array.isArray(s.todos) ? s.todos : [];
     const preview = deriveBranchPreview(entries, s.activeLeafId);
     if (this.ftsMode !== 'none') this.clearSessionFtsByRowIds(s.sessionId);
-    const title = this.runUpsertSession(s, todos, entries.length, preview);
+    const title = this.runUpsertSession({ ...s, hasBranches: hasSessionBranches(entries) }, todos, entries.length, preview);
     this.stDeleteSessionEntries.run(s.sessionId);
     if (this.ftsMode !== 'none') this.upsertSessionTitleFts(s.sessionId, title);
     for (let i = 0; i < entries.length; i += 1) {
@@ -572,28 +579,22 @@ export class ProductSqliteEngine {
     return row ? rowToSessionMeta(row) : undefined;
   }
 
-  getSessionEntries(sessionId: string, opts?: { offset?: number; limit?: number }): SessionTreeEntry[] {
+  getSessionEntries(sessionId: string, opts?: { offset?: number; limit?: number; tail?: boolean }): SessionTreeEntry[] {
     this.flushBeforeRead();
     if (this.closed) return [];
     const rows = opts && typeof opts.limit === 'number'
-      ? this.stSelectSessionEntriesPage.all(sessionId, Math.max(1, opts.limit), Math.max(0, opts.offset ?? 0))
+      ? (opts.tail
+        ? this.stSelectSessionEntriesTail.all(sessionId, Math.max(1, opts.limit), Math.max(0, opts.offset ?? 0)).reverse()
+        : this.stSelectSessionEntriesFromSeq.all(sessionId, Math.max(0, opts.offset ?? 0), Math.max(1, opts.limit)))
       : this.stSelectSessionEntries.all(sessionId);
-    const out: SessionTreeEntry[] = [];
-    for (let i = 0; i < rows.length; i += 1) {
-      try {
-        const parsed: unknown = JSON.parse(String(rows[i]!.payload_json));
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          console.warn(
-            `[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping non-object entry`,
-          );
-          continue;
-        }
-        out.push(parsed as SessionTreeEntry);
-      } catch {
-        console.warn(`[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping entry`);
-      }
-    }
-    return out;
+    return parseSessionEntryRows(sessionId, rows);
+  }
+
+  getLatestSessionEntryId(sessionId: string): string | undefined {
+    this.flushBeforeRead();
+    if (this.closed) return undefined;
+    const row = this.stSelectLatestEntryId.get(sessionId);
+    return typeof row?.entry_id === 'string' ? row.entry_id : undefined;
   }
 
   scheduleCreateSession(session: PersistentChatSession): void {
@@ -625,7 +626,14 @@ export class ProductSqliteEngine {
   scheduleAppendEntries(
     sessionId: string,
     deltaEntries: Array<{ seq: number; entry: SessionTreeEntry }>,
-    stats: { updatedAt: string; entryCount: number; lastPreview: string; todos: TodoChecklistItem[]; activeLeafId?: string | null },
+    stats: {
+      updatedAt: string;
+      entryCount: number;
+      lastPreview: string;
+      todos: TodoChecklistItem[];
+      activeLeafId?: string | null;
+      hasBranches?: boolean;
+    },
   ): void {
     const rows = deltaEntries.map(({ seq, entry }) => ({
       seq,
@@ -636,6 +644,7 @@ export class ProductSqliteEngine {
     }));
     const todosJson = JSON.stringify(stats.todos);
     const encodedActiveLeafId = encodeActiveLeafId(stats.activeLeafId);
+    const hasBranchesFlag = stats.hasBranches === false ? 0 : 1;
     this.enqueue('appendEntries', () => {
       for (let i = 0; i < rows.length; i += 1) {
         const r = rows[i]!;
@@ -650,7 +659,7 @@ export class ProductSqliteEngine {
           }
         }
       }
-      this.stUpdateSessionStats.run(stats.updatedAt, stats.entryCount, stats.lastPreview, todosJson, encodedActiveLeafId, sessionId);
+      this.stUpdateSessionStats.run(stats.updatedAt, stats.entryCount, stats.lastPreview, todosJson, encodedActiveLeafId, hasBranchesFlag, sessionId);
     });
   }
 

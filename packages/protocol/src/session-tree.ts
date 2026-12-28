@@ -162,6 +162,20 @@ export function normalizeLegacyFlatEntryParents(
 }
 
 /**
+ * Formats a single-line sidebar preview (max 140 chars, surrogate-pair safe) for a single
+ * `assistant` or `user` entry, or returns `''` when the entry carries no previewable text.
+ */
+export function formatSessionEntryPreview(entry: SessionTreeEntry): string {
+  if ((entry.kind !== 'assistant' && entry.kind !== 'user') || !entry.content) return '';
+  const normalized = entry.content.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  const end = Math.min(normalized.length, 140);
+  const last = normalized.charCodeAt(end - 1);
+  const next = normalized.charCodeAt(end);
+  return normalized.slice(0, last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF ? end - 1 : end);
+}
+
+/**
  * Derives a single-line sidebar preview (max 140 chars) from the latest non-empty
  * `assistant` or `user` message on the active branch.
  */
@@ -171,16 +185,8 @@ export function deriveBranchPreview(
 ): string {
   const branchEntries = projectActiveBranchEntries(entries, activeLeafId);
   for (let i = branchEntries.length - 1; i >= 0; i -= 1) {
-    const entry = branchEntries[i]!;
-    if ((entry.kind === 'assistant' || entry.kind === 'user') && entry.content) {
-      const normalized = entry.content.replace(/\s+/g, ' ').trim();
-      if (normalized) {
-        const end = Math.min(normalized.length, 140);
-        const last = normalized.charCodeAt(end - 1);
-        const next = normalized.charCodeAt(end);
-        return normalized.slice(0, last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF ? end - 1 : end);
-      }
-    }
+    const preview = formatSessionEntryPreview(branchEntries[i]!);
+    if (preview) return preview;
   }
   return '';
 }
@@ -218,11 +224,15 @@ function isTodoWriteResultEntry(entry: SessionTreeEntry): boolean {
   );
 }
 
+/** Returns `true` when `entry` is a valid, non-error `todo_write` tool result carrying a checklist payload. */
+export function isValidTodoWriteEntry(entry: SessionTreeEntry): boolean {
+  return isTodoWriteResultEntry(entry) && parseTodoWriteToolResult(entry.content) !== null;
+}
+
 export function hasTodoWriteEntries(entries?: readonly SessionTreeEntry[]): boolean {
   if (!entries || entries.length === 0) return false;
   for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i]!;
-    if (isTodoWriteResultEntry(entry) && parseTodoWriteToolResult(entry.content) !== null) {
+    if (isValidTodoWriteEntry(entries[i]!)) {
       return true;
     }
   }

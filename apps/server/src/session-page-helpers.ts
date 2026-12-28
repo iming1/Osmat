@@ -14,7 +14,8 @@ import {
   type PersistentChatSession,
   type SessionTreeEntry,
 } from '@osmat/protocol';
-import { cloneEntry } from './product-store-helpers.js';
+import type { SessionSummaryRow, SqliteDatabaseLike } from './product-sqlite-schema.js';
+import { cloneEntry, summaryRowToSession } from './product-store-helpers.js';
 
 export const DEFAULT_SESSION_PAGE_LIMIT = 100;
 export const MAX_SESSION_PAGE_LIMIT = 500;
@@ -38,6 +39,11 @@ export interface SessionPageResult {
   siblingBranches?: Record<string, SessionBranchSiblingInfo>;
 }
 
+export interface ColdSessionPageReader {
+  getSessionEntries(sessionId: string, opts?: { offset?: number; limit?: number; tail?: boolean }): SessionTreeEntry[];
+  getLatestSessionEntryId(sessionId: string): string | undefined;
+}
+
 export function clampSessionPageLimit(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) return DEFAULT_SESSION_PAGE_LIMIT;
   return Math.max(1, Math.min(MAX_SESSION_PAGE_LIMIT, Math.trunc(raw)));
@@ -46,6 +52,86 @@ export function clampSessionPageLimit(raw: number | undefined): number {
 export function clampSessionPageOffset(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) return 0;
   return Math.max(0, Math.trunc(raw));
+}
+
+/**
+ * Returns `true` when `entries` is strictly linear (matching `packages/protocol/src/session-tree.ts`):
+ * - 0 or 1 entries,
+ * - legacy flat session with no `parentId` links and at least one non-`user` entry, or
+ * - entry 0 has no `parentId` and every entry `i >= 1` sets `parentId` to `entries[i - 1].id`.
+ */
+export function isStrictlyLinearSessionEntries(entries: readonly SessionTreeEntry[]): boolean {
+  if (entries.length <= 1) return true;
+  let hasAnyParentId = false;
+  let hasNonUser = false;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (entry.parentId) hasAnyParentId = true;
+    if (entry.kind !== 'user') hasNonUser = true;
+  }
+  if (!hasAnyParentId) return hasNonUser;
+  if (entries[0]!.parentId) return false;
+  for (let i = 1; i < entries.length; i += 1) {
+    const prevId = entries[i - 1]!.id;
+    if (!prevId || !prevId.trim() || entries[i]!.parentId !== prevId) return false;
+  }
+  return true;
+}
+
+export function hasSessionBranches(entries: readonly SessionTreeEntry[]): boolean {
+  return !isStrictlyLinearSessionEntries(entries);
+}
+
+/** Parses `session_entries` JSON rows while isolating malformed rows with warnings. */
+export function parseSessionEntryRows(
+  sessionId: string,
+  rows: readonly Record<string, unknown>[],
+): SessionTreeEntry[] {
+  const out: SessionTreeEntry[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    try {
+      const parsed: unknown = JSON.parse(String(rows[i]!.payload_json));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        console.warn(
+          `[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping non-object entry`,
+        );
+        continue;
+      }
+      out.push(parsed as SessionTreeEntry);
+    } catch {
+      console.warn(`[product-sqlite] Malformed payload_json for session "${sessionId}" row ${i}; skipping entry`);
+    }
+  }
+  return out;
+}
+
+/** Backfills `sessions.has_branches` during the SQLite v12 -> v13 schema migration. */
+export function backfillSessionHasBranches(db: SqliteDatabaseLike): void {
+  const sessionRows = db.prepare('SELECT session_id FROM sessions').all();
+  if (sessionRows.length === 0) return;
+  const stEntries = db.prepare('SELECT payload_json FROM session_entries WHERE session_id = ? ORDER BY seq ASC');
+  const stUpdate = db.prepare('UPDATE sessions SET has_branches = ? WHERE session_id = ?');
+  for (let i = 0; i < sessionRows.length; i += 1) {
+    const sessionId = String(sessionRows[i]!.session_id);
+    const entryRows = stEntries.all(sessionId);
+    let malformed = false;
+    const entries: SessionTreeEntry[] = [];
+    for (let j = 0; j < entryRows.length; j += 1) {
+      try {
+        const parsed: unknown = JSON.parse(String(entryRows[j]!.payload_json));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          malformed = true;
+          break;
+        }
+        entries.push(parsed as SessionTreeEntry);
+      } catch {
+        malformed = true;
+        break;
+      }
+    }
+    const flag = malformed || hasSessionBranches(entries) ? 1 : 0;
+    stUpdate.run(flag, sessionId);
+  }
 }
 
 export function computeSessionPageSlice(
@@ -86,6 +172,68 @@ export function computeSessionPageSlice(
     offset: reqOffset,
     limit,
     hasMore: reqOffset + slice.length < totalEntries,
+  };
+}
+
+/**
+ * Attempts to serve a cold SQLite session page in O(limit) without populating `hotSessions`.
+ * Returns `undefined` whenever full-tree projection fallback is required.
+ */
+export function tryBuildColdSessionPage(
+  sqlite: ColdSessionPageReader,
+  meta: SessionSummaryRow,
+  opts?: SessionPageOptions,
+): SessionPageResult | undefined {
+  if (!opts || (opts.limit === undefined && !opts.tail)) return undefined;
+
+  if (opts.activeBranchOnly) {
+    if (meta.hasBranches !== false || meta.activeLeafId === null) return undefined;
+    if (meta.activeLeafId !== undefined) {
+      const latestEntryId = sqlite.getLatestSessionEntryId(meta.sessionId);
+      if (latestEntryId === undefined || latestEntryId !== meta.activeLeafId) return undefined;
+    }
+  }
+
+  const totalEntries = meta.entryCount;
+  const reqOffset = clampSessionPageOffset(opts.offset);
+  const limit = opts.limit !== undefined ? clampSessionPageLimit(opts.limit) : DEFAULT_SESSION_PAGE_LIMIT;
+
+  let start: number;
+  let expectedCount: number;
+  let offset: number;
+  let hasMore: boolean;
+
+  if (opts.tail) {
+    const end = Math.max(0, totalEntries - reqOffset);
+    start = Math.max(0, end - limit);
+    expectedCount = end - start;
+    offset = start;
+    hasMore = start > 0;
+  } else {
+    start = reqOffset;
+    const end = Math.min(totalEntries, reqOffset + limit);
+    expectedCount = Math.max(0, end - start);
+    offset = reqOffset;
+    hasMore = reqOffset + expectedCount < totalEntries;
+  }
+
+  let pageEntries: SessionTreeEntry[];
+  if (expectedCount === 0) {
+    pageEntries = [];
+  } else {
+    pageEntries = opts.tail
+      ? sqlite.getSessionEntries(meta.sessionId, { offset: reqOffset, limit: expectedCount, tail: true })
+      : sqlite.getSessionEntries(meta.sessionId, { offset: start, limit });
+    if (pageEntries.length !== expectedCount) return undefined;
+  }
+
+  return {
+    session: { ...summaryRowToSession(meta, pageEntries, false), entryCount: totalEntries },
+    totalEntries,
+    offset,
+    limit,
+    hasMore,
+    ...(opts.activeBranchOnly ? { siblingBranches: {} } : {}),
   };
 }
 

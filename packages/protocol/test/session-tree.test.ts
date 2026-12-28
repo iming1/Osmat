@@ -7,7 +7,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  deriveBranchPreview,
+  formatSessionEntryPreview,
   indexSiblingBranches,
+  isValidTodoWriteEntry,
   normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchParentIdForEntry,
@@ -411,5 +414,45 @@ describe('session-tree legacy flat branch helpers', () => {
         ],
       }),
     ).toBe(false);
+  });
+
+  it('formatSessionEntryPreview matches deriveBranchPreview including 140-char surrogate-pair truncation', () => {
+    expect(formatSessionEntryPreview(mk('u1', null, 'user', '  hello\n\tworld  '))).toBe('hello world');
+    expect(formatSessionEntryPreview(mk('a1', 'u1', 'assistant', '   \n\t '))).toBe('');
+    expect(formatSessionEntryPreview(mk('tc1', 'u1', 'tool_call', 'ignored'))).toBe('');
+    expect(formatSessionEntryPreview(mk('tr1', 'tc1', 'tool_result', 'ignored'))).toBe('');
+
+    const exact140 = 'x'.repeat(140);
+    expect(formatSessionEntryPreview(mk('a2', 'u1', 'assistant', exact140))).toBe(exact140);
+
+    const over140 = `${'y'.repeat(140)}zzz`;
+    expect(formatSessionEntryPreview(mk('a3', 'u1', 'assistant', over140))).toBe('y'.repeat(140));
+
+    // Surrogate pair straddling index 139-140 must not split the high surrogate
+    const surrogateBoundary = mk('a4', 'u1', 'assistant', `${'z'.repeat(139)}😀end`);
+    expect(formatSessionEntryPreview(surrogateBoundary)).toBe('z'.repeat(139));
+    expect(deriveBranchPreview([surrogateBoundary], 'a4')).toBe('z'.repeat(139));
+  });
+
+  it('isValidTodoWriteEntry accepts only valid non-error todo_write tool results', () => {
+    const valid: SessionTreeEntry = {
+      id: 'tw_ok',
+      parentId: 'u1',
+      timestamp: NOW,
+      kind: 'tool_result',
+      harnessMode: 'pi-sovereign',
+      toolName: 'todo_write',
+      toolStatus: 'completed',
+      content: JSON.stringify({ ok: true, todos: [{ id: '1', title: 'Task', status: 'pending' }] }),
+    };
+    expect(isValidTodoWriteEntry(valid)).toBe(true);
+    expect(isValidTodoWriteEntry({ ...valid, isError: true })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, toolStatus: 'failed' })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, toolStatus: 'blocked' })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, toolName: 'bash' })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, kind: 'assistant' })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, content: '{invalid' })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, content: JSON.stringify({ ok: false, todos: [] }) })).toBe(false);
+    expect(isValidTodoWriteEntry({ ...valid, content: JSON.stringify({ ok: true }) })).toBe(false);
   });
 });
