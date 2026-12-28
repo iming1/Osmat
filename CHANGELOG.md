@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复共享提示词库浮层（`ComposerPromptPicker`，同时服务 Osmat 原生与 AgentHub 远端输入框）的 WCAG 2.2 SC 4.1.2 辅助功能缺失：复用 `useComboboxAria` 为搜索框暴露完整 combobox ARIA 属性并在空结果时清空 `aria-controls` / `aria-activedescendant`，为 `listbox` 与每个 `option` 绑定确定性 `id` 并同步裁剪后的 `safeActiveIndex`，同时为 Agent 范围切换按钮补充 `aria-pressed` 并新增行为单元测试。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。
 - 修复声明式插件设置表单（`DeclarativePluginSettingsForm`）在父组件重渲染传入新引用时误清空未保存草稿、显隐切换、清除状态与校验错误的问题，基于 `pluginId`、字段定义和初始值计算确定性基线键并引入 `isDirty` 守卫（切插件强制重置、保存失败保留草稿重试）；同时为 `.settings-field-row-head` 与 `.declarative-secret-row > input` 补齐无 `!important` 的窄屏换行样式，避免 `390x844` 下密钥行按钮挤压溢出。

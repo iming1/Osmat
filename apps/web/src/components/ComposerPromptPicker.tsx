@@ -9,6 +9,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { extractPromptVariables } from '@osmat/harness';
 import type { PromptSnippet } from '@osmat/protocol';
 import { filterPromptSnippets } from '../state/promptSnippetsStore';
+import { useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconClose, IconSearch } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
@@ -50,9 +51,24 @@ export function ComposerPromptPicker({
     [snippets, query, activeAgentId, showAllAgents],
   );
 
+  const safeActiveIndex =
+    filtered.length === 0 ? -1 : activeIndex >= 0 && activeIndex < filtered.length ? activeIndex : 0;
+
+  const combobox = useComboboxAria({
+    open: filtered.length > 0,
+    activeIndex: safeActiveIndex,
+    itemCount: filtered.length,
+  });
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query, showAllAgents]);
+
+  useEffect(() => {
+    if (activeIndex !== 0 && (filtered.length === 0 || activeIndex >= filtered.length || activeIndex < 0)) {
+      setActiveIndex(0);
+    }
+  }, [filtered.length, activeIndex]);
 
   useEffect(() => {
     window.requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -89,19 +105,25 @@ export function ComposerPromptPicker({
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filtered.length);
+      setActiveIndex((prev) => {
+        const base = prev >= 0 && prev < filtered.length ? prev : 0;
+        return (base + 1) % filtered.length;
+      });
       return;
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+      setActiveIndex((prev) => {
+        const base = prev >= 0 && prev < filtered.length ? prev : 0;
+        return (base - 1 + filtered.length) % filtered.length;
+      });
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
-      if (!e.shiftKey) {
-        const target = filtered[activeIndex] ?? filtered[0];
+      if (!e.shiftKey && safeActiveIndex >= 0) {
+        const target = filtered[safeActiveIndex];
         if (target) onSelectSnippet(target);
       }
     }
@@ -111,12 +133,18 @@ export function ComposerPromptPicker({
     if (isComposing(e) || filtered.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filtered.length);
+      setActiveIndex((prev) => {
+        const base = prev >= 0 && prev < filtered.length ? prev : 0;
+        return (base + 1) % filtered.length;
+      });
       return;
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+      setActiveIndex((prev) => {
+        const base = prev >= 0 && prev < filtered.length ? prev : 0;
+        return (base - 1 + filtered.length) % filtered.length;
+      });
     }
   };
 
@@ -135,6 +163,7 @@ export function ComposerPromptPicker({
             <button
               type="button"
               className={`composer-prompt-scope-btn${showAllAgents ? ' is-active' : ''}`}
+              aria-pressed={showAllAgents}
               onClick={() => setShowAllAgents((prev) => !prev)}
             >
               {showAllAgents ? (isEn ? 'All agents' : '全部 Agent') : (isEn ? 'This agent' : '当前 Agent')}
@@ -173,6 +202,7 @@ export function ComposerPromptPicker({
           id={searchId}
           type="text"
           className="composer-prompt-search-input"
+          {...combobox.comboboxProps}
           value={query}
           placeholder={isEn ? 'Search prompts…' : '搜索提示词…'}
           onChange={(e) => setQuery(e.target.value)}
@@ -191,6 +221,7 @@ export function ComposerPromptPicker({
         </div>
       ) : (
         <div
+          id={combobox.listboxId}
           className="composer-prompt-list"
           role="listbox"
           aria-label={isEn ? 'Saved prompts' : '已保存提示词'}
@@ -198,10 +229,11 @@ export function ComposerPromptPicker({
         >
           {filtered.map((snippet, idx) => {
             const varCount = extractPromptVariables(snippet.body).length;
-            const isSelected = idx === activeIndex;
+            const isSelected = idx === safeActiveIndex;
             return (
               <button
                 key={snippet.id}
+                id={combobox.getOptionId(idx)}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
