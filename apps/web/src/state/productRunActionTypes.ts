@@ -6,7 +6,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord, HarnessMode, ModelDescriptor,
-  ModelStrengthProfile, PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
+  ModelStrengthProfile, PermissionPolicy, PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
   ActiveStreamingRun, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
@@ -38,6 +38,7 @@ export interface ProductRunActionsDeps {
   strengthProfile: ModelStrengthProfile;
   selectedModelId: string;
   harnessMode: HarnessMode;
+  permissionPolicy?: PermissionPolicy | null;
   executionPlane: ExecutionPlane;
   effortLevel: ProductEffortLevel;
   quotesByScopeRef: MutableRefObject<Record<string, QuotedSnippet[]>>;

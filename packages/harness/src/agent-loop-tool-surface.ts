@@ -9,6 +9,8 @@ import type {
 import {
   NON_SESSION_BYPASSABLE_APPROVAL_CODES,
   evaluateToolApprovalRequirement,
+  isReadonlyToolCall,
+  isStrictReadonlyToolName,
 } from './agent-loop-approval.js';
 import {
   ABORTED_LOOP_MESSAGE,
@@ -29,6 +31,12 @@ import { rankDeferredTools } from './tool-search.js';
  * Author: Tanner
  */
 
+const PLAN_MODE_RETAINED_BUILTINS = new Set([
+  'todo_write',
+  'context_checkpoint',
+  'delegate_subagent',
+]);
+
 export function initializeLoopToolSurface(params: {
   options: Pick<LiveAgentLoopOptions, 'tieredTools' | 'allowedToolNames' | 'extraTools' | 'extraToolExecutor' | 'priorEntries' | 'activeLeafId'>;
   decision: HarnessDecision;
@@ -36,6 +44,7 @@ export function initializeLoopToolSurface(params: {
   adbConnected: boolean;
   subagentDepth: number;
   readonlySubagent: boolean;
+  permissionPolicy?: PermissionPolicy;
 }): {
   activeTools: WireToolSchema[];
   deferredToolPool: WireToolSchema[];
@@ -44,27 +53,35 @@ export function initializeLoopToolSurface(params: {
   extraToolAliases: Map<string, string>;
   hasCatchAllExtraExecutor: boolean;
 } {
-  const { options, decision, surface, adbConnected, subagentDepth, readonlySubagent } = params;
+  const { options, decision, surface, adbConnected, subagentDepth, readonlySubagent, permissionPolicy } = params;
+  const planMode = !readonlySubagent && permissionPolicy === 'plan';
+  const readonlyOnly = readonlySubagent || planMode;
   const tiered = options.tieredTools ?? decision.resolvedMode === 'pi-sovereign';
   const allowedName = (name: string) => !options.allowedToolNames || options.allowedToolNames.has(name);
   const allowed = (tool: WireToolSchema) => allowedName(tool.name);
   const rawBaseTools = buildHarnessToolSchemas(decision, {
-    tiered, surface, adbConnected, subagentDepth, readonlyOnly: readonlySubagent,
+    tiered, surface, adbConnected, subagentDepth, readonlyOnly,
   });
-  const baseTools = rawBaseTools.filter(allowed);
-  const fullSurfaceTools = tiered && !readonlySubagent
+  const retainedPlanBuiltins = planMode
+    ? buildHarnessToolSchemas(decision, { surface, adbConnected, subagentDepth }).filter(
+        (tool) => PLAN_MODE_RETAINED_BUILTINS.has(tool.name) && !rawBaseTools.some((bt) => bt.name === tool.name),
+      )
+    : [];
+  const baseTools = [...rawBaseTools, ...retainedPlanBuiltins].filter(allowed);
+  const fullSurfaceTools = tiered && !readonlyOnly
     ? buildHarnessToolSchemas(decision, { surface, adbConnected, subagentDepth })
     : [];
   const deferredToolPool: WireToolSchema[] = fullSurfaceTools.filter(
     (s) => allowed(s) && !baseTools.some((bt) => bt.name === s.name),
   );
-  const builtInNames = new Set([...rawBaseTools, ...fullSurfaceTools].map((tool) => tool.name));
+  const builtInNames = new Set([...rawBaseTools, ...retainedPlanBuiltins, ...fullSurfaceTools].map((tool) => tool.name));
   builtInNames.add('tool_search');
   const usedNames = new Set<string>(builtInNames);
   const extraResolved: WireToolSchema[] = [];
   const extraToolAliases = new Map<string, string>();
   if (options.extraTools?.length && !readonlySubagent) {
     for (const tool of options.extraTools) {
+      if (planMode && !isStrictReadonlyToolName(tool.name)) continue;
       let exposedName = tool.name;
       if (usedNames.has(exposedName)) {
         exposedName = `extra__${tool.name}`;
@@ -148,7 +165,7 @@ export function initializeLoopToolSurface(params: {
     }
   }
   const extraToolNames = new Set(extraResolved.map(t => t.name));
-  const hasCatchAllExtraExecutor = Boolean(options.extraToolExecutor && !options.extraTools?.length && !options.allowedToolNames && !readonlySubagent);
+  const hasCatchAllExtraExecutor = Boolean(options.extraToolExecutor && !options.extraTools?.length && !options.allowedToolNames && !readonlyOnly);
   return { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor };
 }
 
@@ -248,7 +265,7 @@ export async function enforcePreToolApprovalGate(params: {
   emitToolExchange: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', content: string, isError: boolean) => void;
   emitToolEnd: (call: WireToolCall, status: 'completed' | 'blocked' | 'failed', isError: boolean, content: string) => void;
 }): Promise<'proceed' | 'blocked' | 'aborted'> {
-  if (!params.options.awaitToolApproval) return 'proceed';
+  if (params.permissionPolicy === 'plan' || !params.options.awaitToolApproval) return 'proceed';
   const approvalReq = evaluateToolApprovalRequirement({
     call: params.call,
     policy: params.permissionPolicy,
@@ -316,6 +333,13 @@ export async function gateAndActivateToolCall(params: {
     hasCatchAllExtraExecutor, readonlySubagent, options, permissionPolicy,
     sessionAllowedTools, extraToolAliases, signal, appendEntry, emitToolExchange, emitToolEnd,
   } = params;
+
+  if (permissionPolicy === 'plan' && !isReadonlyToolCall(call, extraToolAliases)) {
+    const planMsg = `[PLAN_MODE_READONLY] Tool "${call.name}" is blocked in read-only Plan Mode. Switch out of Plan Mode to modify files or execute mutating commands.`;
+    emitToolExchange(call, 'blocked', planMsg, true);
+    emitToolEnd(call, 'blocked', true, planMsg);
+    return 'skip';
+  }
 
   const resolvedToolSchema = resolveToolSchemaForCall(call.name, toolSchemaMap, deferredToolPool);
   if (!resolvedToolSchema && !hasCatchAllExtraExecutor) {

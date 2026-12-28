@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Mic, ShieldAlert, ShieldOff } from 'lucide-react';
+import { ClipboardList, Mic, ShieldAlert, ShieldOff } from 'lucide-react';
 import { MESSAGES, type OsmatLocale } from '../i18n/messages';
 import { composerPermission, type ComposerPermission } from '../lib/composerPermissions';
 import { dictationLanguage, insertDictation, startDictation, type DictationPhase, type DictationSession } from '../utils/dictation';
@@ -312,11 +312,13 @@ export function ComposerPermissionButton({ mode, isEn, open, onClick, buttonRef,
     <button ref={buttonRef} type="button" className="composer-tool-btn is-permission" aria-expanded={open}
       aria-label={ariaLabel}
       title={isEn ? item.descEn : item.descZh} onClick={onClick}>
-      {mode === 'strict'
-        ? <ShieldAlert size={17} strokeWidth={1.85} aria-hidden="true" />
-        : mode === 'auto'
-          ? <IconShieldKey size={17} />
-          : <ShieldOff size={17} strokeWidth={1.85} aria-hidden="true" />}
+      {mode === 'plan'
+        ? <ClipboardList size={17} strokeWidth={1.85} aria-hidden="true" />
+        : mode === 'strict'
+          ? <ShieldAlert size={17} strokeWidth={1.85} aria-hidden="true" />
+          : mode === 'auto'
+            ? <IconShieldKey size={17} />
+            : <ShieldOff size={17} strokeWidth={1.85} aria-hidden="true" />}
       <span className="composer-tool-label">{label}</span>
       {showCount ? <span className="composer-perm-badge tabular">{countText}</span> : null}
       <IconChevronDown size={12} className="composer-tool-caret" />

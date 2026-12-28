@@ -139,7 +139,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const readonlySubagent = subagentDepth > 0 && options.readonlySubagent === true;
 
   const { activeTools, deferredToolPool, toolSchemaMap, extraToolNames, extraToolAliases, hasCatchAllExtraExecutor } =
-    initializeLoopToolSurface({ options, decision, surface, adbConnected, subagentDepth, readonlySubagent });
+    initializeLoopToolSurface({ options, decision, surface, adbConnected, subagentDepth, readonlySubagent, permissionPolicy });
 
   const currentToolNames = (): string[] => activeTools.map((t) => t.name);
   let frozenMemory = memoryStore.getState();
@@ -153,7 +153,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   };
   const branchSlot = createBranchPromptSlotTracker({ promptCache, sessionId, entries, startLeafId: lastEntryId });
   const resolveSystemPrompt = (detachOnMiss = false) => branchSlot.resolvePrompt({
-    model: activeModel, decision, diy, strengthProfile: options.strengthProfile,
+    model: activeModel, decision, diy, strengthProfile: options.strengthProfile, permissionPolicy,
     capabilities: options.hostCapabilities ?? { platform: 'browser', workspaceRoot: workspace.rootDir },
     agentsMdContent: options.agentsMdContent, skills: frozenSkills, memory: frozenMemory,
     startInstruction: options.startInstruction, activeToolNames: currentToolNames(), toolSchemas: activeTools,

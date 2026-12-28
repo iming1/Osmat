@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 新增跨本地与远端输入框的只读规划权限策略（`PermissionPolicy: 'plan'`）：扩展 `@osmat/protocol` 的 `PermissionPolicy`（保持 `HARNESS_MODES` 与 Android 端枚举不变）；在 `@osmat/harness` 工具面与审批门禁中硬过滤写入类内置与扩展工具、保留 `todo_write` / `context_checkpoint` 与只读子代理、对任何变更调用直接返回 `[PLAN_MODE_READONLY]` 且零审批弹窗，并在系统提示词易变层注入 `<plan_mode_readonly>` 约束；抽离服务端权限解析助手 `runtime-permission-policy.ts` 使 `POST /v1/runs/stream` 在规划模式下禁用实时审批；在 Web 本地与远端权限菜单接入「规划模式」（独立持久化本地 `permissionPolicy` 而不改动 `harnessMode`，远端映射为 `permission_mode: "plan"` 与 `sandbox: "read-only"`，不修改 `vendor/agenthub`），并补充 harness、server 与 web 单元测试。
 - Web 端新增宿主侧统一插件 UI 注册表与声明式配置渲染器（`packages/protocol/src/plugin.ts`、`apps/web/src/plugins/`）：在 `@osmat/protocol` 中以可选增量类型扩展 `installed`、6 种受约束配置字段描述符（`boolean`/`text`/`url`/`secret`/`select`/`number`）与 `uiSlots`（`settings`/`usage`/`header`/`stage`）；新增宿主注册表 `createHostPluginRegistry` 与零原生 HTML/第三方 JS 执行的 `DeclarativePluginSettingsForm`，将 `MagpiePluginSheet`、`DovetPluginSheet` 与 `MagpieTelemetrySheet` 迁移为 `React.lazy` 适配器以从设置页主包中剥离插件代码与样式，并将 `PrimaryStageId`、设置/用量面板、顶栏导航、舞台守卫与 `App.tsx` 统一收口为按注册表解析槽位，补充合成声明式插件夹具单测与组件测试。
 - 在本地会话中，可用命令面板切换模型和服务商配置，在模型浮层搜索。远端会话不显示本地切换动作。
 - 工作站、启动引擎和服务商列表支持方向键及 Home / End。键盘导航跳过禁用项，滚动时为粘性表头和查找栏留出空间。

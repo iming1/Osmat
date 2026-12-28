@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord,
-  HarnessMode, ModelDescriptor, ModelStrengthProfile,
+  HarnessMode, ModelDescriptor, ModelStrengthProfile, PermissionPolicy,
   PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
@@ -40,7 +40,7 @@ import { useProductSessionActions } from './useProductSessionActions';
 import { useTurnRestoreActions } from './turnRestoreApi';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
-  rememberLocalMode, rememberLocalModel, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
+  readLocalPermissionPolicy, rememberLocalMode, rememberLocalModel, rememberLocalPermissionPolicy, resolveBootstrapModelCatalog, resolveInitialCatalogSourceBaseUrl,
   resolveRestoredSessionModelAndEffort, resolveSelectedModelEffort,
 } from './composerPreferences';
 import { clearSessionRunUsage, lastUsageBySession, getComposerText, setComposerTextValue } from './ephemeralStores';
@@ -109,6 +109,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const [selectedModelId, setSelectedModelIdState] = useState(initialComposer?.modelId ?? DEFAULT_PRODUCT_SETTINGS.defaultModelId);
   const [strengthProfile, setStrengthProfileState] = useState<ModelStrengthProfile>(initialComposer?.strengthProfile ?? 'auto');
   const [harnessMode, setHarnessModeState] = useState<HarnessMode>(initialComposer?.harnessMode ?? DEFAULT_PRODUCT_SETTINGS.defaultHarnessMode);
+  const [permissionPolicy, setPermissionPolicyState] = useState<PermissionPolicy | null>(initialComposer?.permissionPolicy ?? null);
   const [executionPlane, setExecutionPlaneState] = useState<ExecutionPlane>(DEFAULT_PRODUCT_SETTINGS.defaultExecutionPlane);
   const [effortLevel, setEffortLevelState] = useState<ProductEffortLevel>(initialComposer?.effort ?? '');
   const restoreComposer = useCallback((next: ReturnType<typeof localComposerDefaults>) => {
@@ -116,6 +117,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setSelectedModelIdState(next.modelId);
     setEffortLevelState(next.effort);
     setHarnessModeState(next.harnessMode);
+    setPermissionPolicyState(next.permissionPolicy);
     setStrengthProfileState(next.strengthProfile);
   }, []);
   const [quotesByScope, setQuotesByScope] = useState<Record<string, QuotedSnippet[]>>({});
@@ -243,6 +245,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     if (activeSessionId) return;
     const mode = readLocalMode(selectedAgentId, selectedWorkspacePath, settings.defaultHarnessMode);
     setHarnessModeState(mode.harnessMode);
+    setPermissionPolicyState(readLocalPermissionPolicy(selectedAgentId, selectedWorkspacePath));
     setStrengthProfileState(mode.strengthProfile);
   }, [activeSessionId, selectedAgentId, selectedWorkspacePath, settings.defaultHarnessMode]);
 
@@ -575,6 +578,10 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     rememberLocalMode(selectedAgentId, selectedWorkspacePath, mode, 'auto');
     syncActiveSessionConfig({ harnessMode: mode, strengthProfile: 'auto' });
   }, [selectedAgentId, selectedWorkspacePath, syncActiveSessionConfig]);
+  const setPermissionPolicy = useCallback((policy: PermissionPolicy | null) => {
+    setPermissionPolicyState(policy);
+    rememberLocalPermissionPolicy(selectedAgentId, selectedWorkspacePath, policy);
+  }, [selectedAgentId, selectedWorkspacePath]);
   const setExecutionPlane = useCallback((plane: ExecutionPlane) => { setExecutionPlaneState(plane); syncActiveSessionConfig({ executionPlane: plane }); }, [syncActiveSessionConfig]);
 
   const queuedPrompts = useMemo(() => (activeSessionId ? (queuedBySession[activeSessionId] ?? []) : []), [queuedBySession, activeSessionId]);
@@ -610,7 +617,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     regenerateFromEntry, editUserEntryAndRerun, retryLastTurn,
   } = useProductRunActions({
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
+    strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel,
     quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
@@ -631,7 +638,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
       setActiveSessionId, sessionsRef, setSessions, setSessionsUnavailable, settingsRef, setSettings, setWorkspaces,
       setSelectedWorkspacePathState, workspaceExplicitlyClearedRef, setHistory, setCheckpoints, setMemory, setSkills,
       setModels, catalogSourceBaseUrlRef, composerRef, imagesByScopeRef, setImagesByScope, quotesByScopeRef, setQuotesByScope, bootstrappedOnceRef,
-      setSelectedAgentIdState, setSelectedModelIdState, setEffortLevelState, setHarnessModeState, setStrengthProfileState,
+      setSelectedAgentIdState, setSelectedModelIdState, setEffortLevelState, setHarnessModeState, setPermissionPolicyState, setStrengthProfileState,
       setExecutionPlaneState, setOsmatHome, setCompiledPrompt, setServerVersion, setHostCapabilities, setMagpieConnected,
       setAgents, setAndroidStatus, hydratedSessionLruRef, deletedSessionIdsRef, setGatewayBaseUrl,
     }, url, { persistStorage });
@@ -752,7 +759,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
-    strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane,
+    strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane,
     effortLevel, setEffortLevel,
     get composerText() { return getComposerText(); },
     setComposerText: setComposerTextValue,
@@ -778,7 +785,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
-    setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel,
+    setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane, effortLevel,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
     streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,

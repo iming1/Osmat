@@ -8,6 +8,7 @@ import { memo, useCallback, useEffect, useRef, useState, type ComponentProps, ty
 import { isCodexGoalCommand } from '../lib/agentSlashCommands';
 import { useSlashCommands } from '../state/productCommandsApi';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
+import { remotePermissionToComposer } from '../lib/composerPermissions';
 import {
   canSteerRemoteDraft,
   exceedsRemoteCommandBudget,
@@ -621,14 +622,7 @@ export const AgentHubComposerDock = memo(function AgentHubComposerDock({
       ...(target.command.model ? { model: target.command.model } : {}),
       ...(target.command.effort ? { effort: target.command.effort } : {}),
       ...(target.command.permission_mode
-        ? {
-            permissionMode:
-              target.command.permission_mode === 'bypassPermissions'
-                ? 'bypassPermissions'
-                : target.command.permission_mode === 'default'
-                  ? 'strict'
-                  : 'auto',
-          }
+        ? { permissionMode: remotePermissionToComposer(target.command.permission_mode) }
         : {}),
     };
     const goal = canSendGoalNow && isCodexGoalCommand(payload.prompt);

@@ -18,7 +18,7 @@ import type {
 } from '@osmat/protocol';
 import { accumulateUsage } from './agent-context.js';
 import type { PrefetchedSubagentMap } from './agent-loop-subagents.js';
-import { evaluateToolApprovalRequirement } from './agent-loop-approval.js';
+import { evaluateToolApprovalRequirement, isReadonlyToolCall } from './agent-loop-approval.js';
 import {
   resolveEffectiveLeafId,
   validateToolCallArguments,
@@ -91,6 +91,7 @@ export function readonlySegmentEnd(
       cand.parseError ||
       !candSchema ||
       !eligible(cand) ||
+      (permissionPolicy === 'plan' && !isReadonlyToolCall(cand)) ||
       validateToolCallArguments(cand, candSchema) ||
       evaluateToolApprovalRequirement({ call: cand, policy: permissionPolicy, autoApprove, sessionAllowedTools })
     ) {
