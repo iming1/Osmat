@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 ACP 插件桥接 `session/cancel` 在本地 `activeRuns` 未命中时直接返回成功而未中止外部 Hub 活跃运行的问题，并加固 `OsmatAcpServer` 销毁后的 RPC 门控：在 `acp-session-helpers.ts` 抽离 `buildAcpBridgeExternalCancelSnippet()`，对非空会话查询 `GET /v1/runs/active?sessionId=...` 并逐一调用 `POST /v1/runs/:runId/abort`（404 视为已结束，查询或非 404 中止失败向带 `id` 请求返回 `-32000` 并静默处理通知）；在 `acp-server.ts` 的 `handleRpcLine()` 与 `handlePromptRequest()` 补充 `this.disposePromise` 守卫，使销毁后到达的请求快速返回 `-32000`（通知静默忽略）、已入队等待锁的 `session/prompt` 直接返回 `{ stopReason: "cancelled", sessionId }` 而不再访问已关闭的 `sessionStore` 或拉起工具进程，并补充回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
