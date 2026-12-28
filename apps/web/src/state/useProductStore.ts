@@ -10,17 +10,16 @@ import { getActiveStoreMessages } from '../i18n/storeToastMessages';
 import type {
   CompiledSystemPrompt, ExecutionPlane, FileCheckpointRecord,
   HarnessMode, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile, PermissionPolicy,
-  PersistentChatSession, ProductHostCapabilities, WireImageAttachment,
+  PersistentChatSession, ProductHostCapabilities, WireDocumentAttachment, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
-  ActiveStreamingRun, BootstrapRefreshResult, ComposerImageAttachment, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
+  ActiveStreamingRun, BootstrapRefreshResult, ConnectionRuntimeMode, LastRunOutcome, MainPageId,
   OsmatHomeMetadata, OsmatProductStore, ProductEffortLevel, ProductSettingsPatch, ProductSettingsState,
-  QueuedFollowUpItem, QuotedSnippet, ScopedQueuedPrompt, SessionFilterKind, UseProductStoreOptions,
+  QueuedFollowUpItem, ScopedQueuedPrompt, SessionFilterKind, UseProductStoreOptions,
 } from '../types/product';
 import {
-  appendQueuedItemToRecord, buildLiveRunPlaceholderSession, clearScopedItemsInRecord, clearSessionQueueInRecord,
+  appendQueuedItemToRecord, buildLiveRunPlaceholderSession, clearSessionQueueInRecord,
   createQueuedFollowUpItem, mergeLoadedSessionIntoList, removeQueuedItemFromRecord,
-  resolveAttachmentScopeKey,
 } from './productSessionTree';
 import { useSessionSearchJump } from './useSessionSearchJump';
 import { getBootstrapSwrScopeEpoch, resolveBootstrapSwrScopeKey } from './productAndroidBridge';
@@ -37,6 +36,7 @@ import { fetchActiveProductRuns, getStandaloneMemoryStore, getStandaloneSkillsRe
 import { captureGatewayScopeGuard, resetStateForGatewaySwitch, subscribeGatewayBaseStorage } from './productGatewaySwitch';
 import { useProductRunActions, type ReattachActiveSessionRunOptions, type SendPromptOptions } from './productRunActions';
 import { useProductSessionActions } from './useProductSessionActions';
+import { useScopedAttachments } from './useScopedAttachments';
 import { useTurnRestoreActions } from './turnRestoreApi';
 import {
   applyBootstrapModelReconciliation, applySelectedAgentChange, localComposerDefaults, readLocalMode,
@@ -121,8 +121,6 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setPermissionPolicyState(next.permissionPolicy);
     setStrengthProfileState(next.strengthProfile);
   }, []);
-  const [quotesByScope, setQuotesByScope] = useState<Record<string, QuotedSnippet[]>>({});
-  const [imagesByScope, setImagesByScope] = useState<Record<string, ComposerImageAttachment[]>>({});
   const [streamingRun, setStreamingRun] = useState<ActiveStreamingRun | null>(null);
   const [lastRunAborted, setLastRunAborted] = useState<boolean>(false);
   const [lastRunOutcome, setLastRunOutcome] = useState<LastRunOutcome | undefined>(undefined);
@@ -146,8 +144,6 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const sessionsRef = useRef<PersistentChatSession[]>([]);
   const streamingRunRef = useRef<ActiveStreamingRun | null>(null);
   const queuedBySessionRef = useRef<Record<string, QueuedFollowUpItem[]>>({});
-  const quotesByScopeRef = useRef<Record<string, QuotedSnippet[]>>({});
-  const imagesByScopeRef = useRef<Record<string, ComposerImageAttachment[]>>({});
   const runAbortRef = useRef<AbortController | null>(null);
   const manualAbortedRef = useRef<boolean>(false);
   const startingRunRef = useRef<boolean>(false);
@@ -177,8 +173,6 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   composerRef.current = { agentId: selectedAgentId, modelId: selectedModelId, effort: effortLevel, models };
   sessionsRef.current = sessions;
   settingsRef.current = settings;
-  quotesByScopeRef.current = quotesByScope;
-  imagesByScopeRef.current = imagesByScope;
   queuedBySessionRef.current = queuedBySession;
   const setPendingRestoreSessionId = useCallback((id: string | null) => {
     const next = id?.trim() || null;
@@ -194,38 +188,13 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }, [setPendingRestoreSessionId]);
   useEffect(() => () => { runAbortRef.current?.abort(); }, []);
 
-  const activeAttachmentScope = resolveAttachmentScopeKey(activeSessionId);
-  const quotes = useMemo(() => quotesByScope[activeAttachmentScope] ?? [], [quotesByScope, activeAttachmentScope]);
-  const attachedImages = useMemo(() => imagesByScope[activeAttachmentScope] ?? [], [imagesByScope, activeAttachmentScope]);
-
-  const addQuote = useCallback((label: string, text: string) => {
-    const clean = text.trim();
-    if (!clean || deletedSessionIdsRef.current.has(activeAttachmentScope)) return;
-    const scope = activeAttachmentScope;
-    const nextItem: QuotedSnippet = { id: `qt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, label: label.trim() || '引用片段', text: clean };
-    setQuotesByScope((prev) => ({ ...prev, [scope]: [...(prev[scope] ?? []), nextItem] }));
-  }, [activeAttachmentScope]);
-  const removeQuote = useCallback((id: string) => {
-    const scope = resolveAttachmentScopeKey(activeSessionIdRef.current);
-    setQuotesByScope((prev) => ({ ...prev, [scope]: (prev[scope] ?? []).filter((q) => q.id !== id) }));
-  }, []);
-  const clearQuotes = useCallback((scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => {
-    const scope = resolveAttachmentScopeKey(scopeSessionId ?? activeSessionIdRef.current);
-    setQuotesByScope((prev) => clearScopedItemsInRecord(prev, scope, onlyIds));
-  }, []);
-  const addImageAttachments = useCallback((images: ComposerImageAttachment[]) => {
-    if (!images.length || deletedSessionIdsRef.current.has(activeAttachmentScope)) return;
-    const scope = activeAttachmentScope;
-    setImagesByScope((prev) => ({ ...prev, [scope]: [...(prev[scope] ?? []), ...images] }));
-  }, [activeAttachmentScope]);
-  const removeImageAttachment = useCallback((id: string) => {
-    const scope = activeAttachmentScope;
-    setImagesByScope((prev) => ({ ...prev, [scope]: (prev[scope] ?? []).filter((img) => img.id !== id) }));
-  }, [activeAttachmentScope]);
-  const clearImageAttachments = useCallback((scopeSessionId?: string, onlyIds?: ReadonlyArray<string>) => {
-    const scope = resolveAttachmentScopeKey(scopeSessionId ?? activeSessionIdRef.current);
-    setImagesByScope((prev) => clearScopedItemsInRecord(prev, scope, onlyIds));
-  }, []);
+  const {
+    quotesByScopeRef, imagesByScopeRef, documentsByScopeRef,
+    setQuotesByScope, setImagesByScope, setDocumentsByScope,
+    quotes, addQuote, removeQuote, clearQuotes,
+    attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
+    attachedDocuments, addDocumentAttachments, removeDocumentAttachment, clearDocumentAttachments,
+  } = useScopedAttachments(activeSessionId, activeSessionIdRef, deletedSessionIdsRef);
 
   const {
     agents: rawAgents, setAgents, workspaces, setWorkspaces, switchSessionBranchLeaf,
@@ -597,17 +566,18 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     [queuedPrompts],
   );
   const queuedPrompt = useMemo(() => resolveActiveQueuedPrompt(queuedPromptEntry, activeSessionId), [queuedPromptEntry, activeSessionId]);
-  const enqueuePrompt = useCallback((text: string, targetSessionId?: string, images?: WireImageAttachment[]) => {
+  const enqueuePrompt = useCallback((text: string, targetSessionId?: string, images?: WireImageAttachment[], documents?: WireDocumentAttachment[]) => {
     const clean = text.trim();
     const sid = targetSessionId || activeSessionIdRef.current || streamingRunRef.current?.sessionId || '';
-    if (!clean && (!images || images.length === 0)) {
+    if (!clean && (!images || images.length === 0) && (!documents || documents.length === 0)) {
       const next = clearSessionQueueInRecord(queuedBySessionRef.current, targetSessionId ? sid : (sid || undefined));
       queuedBySessionRef.current = next;
       setQueuedBySession(next);
       return;
     }
     if (!sid) return;
-    const item = createQueuedFollowUpItem(sid, clean || '请分析附带的图片。', images);
+    const fallback = documents?.length && !images?.length ? '请分析附带的文档。' : '请分析附带的图片。';
+    const item = createQueuedFollowUpItem(sid, clean || fallback, images, documents);
     const next = appendQueuedItemToRecord(queuedBySessionRef.current, item);
     queuedBySessionRef.current = next;
     setQueuedBySession(next);
@@ -625,7 +595,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   } = useProductRunActions({
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
     strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
-    quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
+    quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, approvalSnapshotRef, submittingApprovalIdsRef, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, refreshAgentHub,
@@ -638,6 +608,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const applyGatewaySwitch = useCallback((url: string, persistStorage: boolean) => {
     gatewayScopeSeqRef.current += 1;
     clearPromptSuggestion();
+    documentsByScopeRef.current = {};
+    setDocumentsByScope({});
     resetStateForGatewaySwitch({
       runEpochRef, runAbortRef, manualAbortedRef, setLastRunAborted, streamingRunRef, setStreamingRun,
       liveEntriesRef, activeRunSettledRef, queuedBySessionRef, setQueuedBySession, clearAllApprovals,
@@ -720,7 +692,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     activeRunSettledRef, sendPromptRef, setSessions, setActiveSessionId,
     setPendingRestoreSessionId, setActivePageState, setDrawerOpen, setQuotesByScope,
     setImagesByScope, setQueuedBySession, clearSessionApproval, setLastRunAborted,
-    setStreamingRun, clearQuotes, clearImageAttachments, pushToast,
+    setStreamingRun, clearQuotes, clearImageAttachments, clearDocumentAttachments, pushToast,
   });
 
   const { previewTurnRestore, restoreTurn } = useTurnRestoreActions({ gatewayScopeSeqRef, streamingRunRef, setSessions, setCheckpoints, pushToast });
@@ -772,6 +744,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     setComposerText: setComposerTextValue,
     quotes, addQuote, removeQuote, clearQuotes,
     attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
+    attachedDocuments, addDocumentAttachments, removeDocumentAttachment, clearDocumentAttachments,
     streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, sendPrompt, steerActiveRun, promptSuggestion, clearPromptSuggestion,
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
@@ -794,6 +767,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, permissionPolicy, setPermissionPolicy, executionPlane, setExecutionPlane, effortLevel, generationParams, setGenerationParams,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
+    attachedDocuments, addDocumentAttachments, removeDocumentAttachment, clearDocumentAttachments,
     streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
     retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,

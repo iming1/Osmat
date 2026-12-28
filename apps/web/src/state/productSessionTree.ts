@@ -11,6 +11,7 @@ import {
   type PersistentChatSession,
   type SessionTreeEntry,
   type TodoChecklistItem,
+  type WireDocumentAttachment,
   type WireImageAttachment,
 } from '@osmat/protocol';
 
@@ -21,6 +22,7 @@ export interface QueuedFollowUpItem {
   sessionId: string;
   text: string;
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   createdAt: number;
 }
 
@@ -256,12 +258,14 @@ export function createQueuedFollowUpItem(
   sessionId: string,
   text: string,
   images?: WireImageAttachment[],
+  documents?: WireDocumentAttachment[],
 ): QueuedFollowUpItem {
   return {
     id: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     sessionId,
     text,
     ...(images && images.length > 0 ? { images: images.map((img) => ({ ...img })) } : {}),
+    ...(documents && documents.length > 0 ? { documents: documents.map((doc) => ({ ...doc })) } : {}),
     createdAt: Date.now(),
   };
 }

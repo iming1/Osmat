@@ -85,7 +85,7 @@ export { estimateTranscriptTokens, runCompressionCommitFence, type CompressionCo
 let loopEntryRunSeq = 0;
 
 export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promise<LiveAgentLoopResult> {
-  const { prompt, images, sessionId, decision, diy, streamTurn, workspace, codemodeRunner, signal, onEntry, onStreamDelta, onLoopEvent } = options;
+  const { prompt, images, documents, sessionId, decision, diy, streamTurn, workspace, codemodeRunner, signal, onEntry, onStreamDelta, onLoopEvent } = options;
   if (signal?.aborted) {
     onLoopEvent?.({ type: 'run_error', sessionId, turn: 0, message: ABORTED_LOOP_MESSAGE, aborted: true });
     return buildEarlyAbortedLoopResult(options);
@@ -163,7 +163,8 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const allowImages = !decision.enabledGuards.includes('multimodal-context-firewall');
   const hasUserImages = Boolean(images?.length);
   const validUserImages = hasUserImages && allowImages ? images : undefined;
-  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}) });
+  const userDocs = documents?.length ? documents : undefined;
+  const currentPrompt = appendEntry({ kind: 'user', title: 'User Prompt', content: prompt, ...(hasUserImages ? { images } : {}), ...(userDocs ? { documents: userDocs } : {}) });
   let activeTurnId = options.turnId ?? currentPrompt.id;
 
   onLoopEvent?.({
@@ -199,7 +200,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   let wirePromptContent = formatWirePromptContent(prompt, hasUserImages, allowImages, options.coordinationContext);
   const messages: WireConversationMessage[] = [
     ...seedPriorMessages(options.priorEntries, options.activeLeafId, allowImages),
-    { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}) },
+    { role: 'user', content: wirePromptContent, ...(validUserImages ? { images: validUserImages } : {}), ...(userDocs ? { documents: userDocs } : {}) },
   ];
   const totalUsage: WireTokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   let lastTurnUsage: WireTokenUsage | undefined;
@@ -290,7 +291,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
   const injectSteerMessages = (turn: number, cleaned: WireUserMessage[]): void => {
     const normalized = normalizeSteerMessagesForWire(cleaned, allowImages);
     for (const item of normalized) {
-      const attachment = item.images ? { images: item.images } : {};
+      const attachment = { ...(item.images ? { images: item.images } : {}), ...(item.documents ? { documents: item.documents } : {}) };
       const steerEntry = appendEntry({ kind: 'user', title: 'Live Steer Instruction', content: item.content, ...attachment });
       if (!options.turnId) activeTurnId = steerEntry.id;
       messages.push({ role: 'user', content: item.content, ...attachment });
@@ -299,7 +300,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     onLoopEvent?.({ type: 'steer_applied', sessionId, turn, messages: normalized.map((item) => item.content), steerIds });
   };
 
-  const drainCleanSteers = () => (hostHandlers.drainSteerMessages?.() ?? []).filter(message => Boolean(message.content.trim()) || (allowImages && Boolean(message.images?.length)));
+  const drainCleanSteers = () => (hostHandlers.drainSteerMessages?.() ?? []).filter(message => Boolean(message.content.trim()) || (allowImages && Boolean(message.images?.length)) || Boolean(message.documents?.length));
   const applyPendingSteerMessages = (turn: number): boolean => {
     const cleaned = drainCleanSteers();
     if (cleaned.length === 0) return false;

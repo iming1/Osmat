@@ -6,6 +6,7 @@ import {
   type SessionTreeEntry,
   type TodoChecklistItem,
   type WireConversationMessage,
+  type WireDocumentAttachment,
   type WireImageAttachment,
   type WireProtocol,
   type WireToolCall,
@@ -57,6 +58,9 @@ export function estimateTranscriptTokens(
     chars += msg.content.length + 16;
     if (msg.role !== 'assistant') {
       chars += (msg.images?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE * 4;
+      if (msg.role === 'user' && msg.documents?.length) {
+        for (const doc of msg.documents) chars += (doc.extractedText?.length ?? ESTIMATED_TOKENS_PER_IMAGE * 8);
+      }
       continue;
     }
     const signed = protocol === 'anthropic-messages' || protocol === 'gemini-generate-content';
@@ -209,11 +213,15 @@ export function formatWirePromptContent(
 export function normalizeSteerMessagesForWire(
   cleaned: WireUserMessage[],
   allowImages: boolean,
-): Array<{ content: string; images?: WireImageAttachment[] }> {
+): Array<{ content: string; images?: WireImageAttachment[]; documents?: WireDocumentAttachment[] }> {
   return cleaned.map((message) => {
     const hasImages = Boolean(message.images?.length);
     const content = resolveUserTextForWire(message.content, hasImages, allowImages);
-    return allowImages && hasImages ? { content, images: message.images } : { content };
+    return {
+      content,
+      ...(allowImages && hasImages ? { images: message.images } : {}),
+      ...(message.documents?.length ? { documents: message.documents } : {}),
+    };
   });
 }
 
@@ -363,7 +371,8 @@ export function messagesFromProjection(
     if (entry.kind === 'user') {
       const rawContent = entry.content ?? '';
       const hasImages = Boolean(entry.images && entry.images.length > 0);
-      if (!hasImages && rawContent.trim().length === 0) {
+      const hasDocs = Boolean(entry.documents && entry.documents.length > 0);
+      if (!hasImages && !hasDocs && rawContent.trim().length === 0) {
         if (!isCountedUserTurnEntry(entry)) continue;
         flushDanglingToolCalls();
         seeded.push({ role: 'user', content: EMPTY_USER_TURN_PLACEHOLDER });
@@ -374,6 +383,7 @@ export function messagesFromProjection(
         role: 'user',
         content: resolveUserTextForWire(rawContent, hasImages, allowImages),
         ...(allowImages && hasImages ? { images: entry.images } : {}),
+        ...(hasDocs ? { documents: entry.documents } : {}),
       });
       continue;
     }

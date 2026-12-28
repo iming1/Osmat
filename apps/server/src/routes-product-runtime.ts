@@ -24,7 +24,8 @@ import {
   isRunAuthoritativeForSession, materializeLegacyFlatSessionParents,
 } from './product-store-helpers.js';
 import {
-  createDetachedRunEventSink, dispatchRunOutcomeFcmPush, handleDetachedRunControlRoute, sanitizeIncomingImages,
+  createDetachedRunEventSink, dispatchRunOutcomeFcmPush, handleDetachedRunControlRoute,
+  sanitizeIncomingDocuments, sanitizeIncomingImages,
 } from './product-run-stream.js';
 import { MAX_RUN_BODY_BYTES, type ActiveRunController } from './product-run-registry.js';
 import { createMultiProtocolWireStreamer, createServerHostToolHandlers, executeInteractiveTerminal } from './production-executors.js';
@@ -206,12 +207,18 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_images' });
       return true;
     }
-    if (!msg.trim() && !images) {
+    const documents = sanitizeIncomingDocuments(body.documents);
+    if (body.documents !== undefined && (!Array.isArray(body.documents) || body.documents.length !== (documents?.length ?? 0))) {
+      sendJson(res, 400, { ok: false, error: 'invalid_documents', message: 'Invalid or oversized PDF document attachment.' });
+      return true;
+    }
+    if (!msg.trim() && !images && !documents) {
       sendJson(res, 400, { ok: false, error: 'invalid_message', message: 'Non-empty steer message is required.' });
       return true;
     }
     const steerId = typeof body.steerId === 'string' && body.steerId.length <= 128 ? body.steerId : undefined;
-    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || '请分析附带的图片。', images, steerId });
+    const defaultSteerText = documents && !images ? '请分析附带的文档。' : '请分析附带的图片。';
+    const enq = productStore.enqueueSteer(runId, { role: 'user', content: msg.trim() || defaultSteerText, images, documents, steerId });
     if (enq.error) {
       sendJson(res, enq.status, { ok: false, error: enq.error });
       return true;
@@ -240,8 +247,13 @@ export async function handleProductRuntimeRoute(
       sendJson(res, 400, { ok: false, error: 'invalid_images' });
       return true;
     }
-    if (!prompt && !attachedImages) {
-      sendJson(res, 400, { ok: false, error: 'prompt_required', message: 'Non-empty prompt or image attachment is required.' });
+    const attachedDocuments = sanitizeIncomingDocuments(body.documents);
+    if (body.documents !== undefined && (!Array.isArray(body.documents) || body.documents.length !== (attachedDocuments?.length ?? 0))) {
+      sendJson(res, 400, { ok: false, error: 'invalid_documents', message: 'Invalid or oversized PDF document attachment.' });
+      return true;
+    }
+    if (!prompt && !attachedImages && !attachedDocuments) {
+      sendJson(res, 400, { ok: false, error: 'prompt_required', message: 'Non-empty prompt or attachment is required.' });
       return true;
     }
     const rawRunId = typeof body.runId === 'string' ? body.runId : undefined;
@@ -254,7 +266,7 @@ export async function handleProductRuntimeRoute(
       });
       return true;
     }
-    const effectivePrompt = prompt || '请分析附带的图片。';
+    const effectivePrompt = prompt || (attachedDocuments && !attachedImages ? '请分析附带的文档。' : '请分析附带的图片。');
 
     const settings = productStore.getSettings();
     const requestedSessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
@@ -573,7 +585,7 @@ export async function handleProductRuntimeRoute(
         activeModelProfileId: settings.activeModelProfileId,
       });
       const loopRes = await runAdaptiveAgentLoop({
-        prompt: effectivePrompt, images: attachedImages, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
+        prompt: effectivePrompt, images: attachedImages, documents: attachedDocuments, sessionId: session.sessionId, runId: runCtrl.runId, model, decision, diy: effectiveDiy,
         strengthProfile, ...(resolvedGenerationParams ? { generationParams: resolvedGenerationParams } : {}),
         tieredTools: useTieredTools, contextPolicy: parseContextPolicy(body.contextPolicy),
         permissionPolicy: effectivePermissionPolicy, autoApprove: settings.autoApprove,

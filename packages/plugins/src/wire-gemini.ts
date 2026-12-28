@@ -9,11 +9,16 @@ import {
 import {
   forEachJsonSsePayload,
   modelSupportsImageInput,
+  modelSupportsPdfInput,
   normalizeWireEndpointBase,
   resolveThinkingBudgetTokens,
   resolveWireUserText,
 } from './wire-protocol-helpers.js';
 import { resolveGeminiGenerationConfig } from './wire-generation-params.js';
+import {
+  resolveWireUserTextWithDocuments,
+  toGeminiDocumentParts,
+} from './wire-documents.js';
 
 /**
  * Native Google Gemini `/v1beta/models/{model}:streamGenerateContent?alt=sse` protocol adapter.
@@ -66,6 +71,7 @@ function toGeminiFunctionDeclarations(tools: WireToolSchema[]): Array<Record<str
 
 export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record<string, unknown> {
   const allowImages = modelSupportsImageInput(request.model);
+  const allowPdf = modelSupportsPdfInput(request.model);
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>>; isFunctionResponse?: boolean }> = [];
   const pushOrMerge = (role: 'user' | 'model', parts: Array<Record<string, unknown>>, isFunctionResponse = false): void => {
     if (parts.length === 0) return;
@@ -82,9 +88,15 @@ export function buildGeminiGenerateContentBody(request: WireTurnRequest): Record
     const msg = request.messages[idx]!;
     if (msg.role === 'user') {
       const hasImages = Boolean(msg.images?.length);
-      const text = resolveWireUserText(msg.content, hasImages, allowImages);
+      const docParts = allowPdf ? toGeminiDocumentParts(msg.documents) : [];
+      const text = resolveWireUserTextWithDocuments(
+        resolveWireUserText(msg.content, hasImages, allowImages),
+        msg.documents,
+        allowPdf,
+      );
       const parts: Array<Record<string, unknown>> = [];
       if (text.length > 0) parts.push({ text });
+      parts.push(...docParts);
       if (allowImages) {
         for (const img of msg.images ?? []) {
           parts.push({ inlineData: { mimeType: img.mediaType, data: img.dataBase64 } });

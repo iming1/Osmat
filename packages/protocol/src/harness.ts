@@ -1,6 +1,6 @@
 import type { ExecutionPlane, ModelCapabilityTier, ReasoningEffort } from './model.js';
 import type { RunErrorCode } from './run-error.js';
-import type { WireImageAttachment, WireThinkingBlock, WireToolCall } from './m1.js';
+import type { WireDocumentAttachment, WireImageAttachment, WireThinkingBlock, WireToolCall } from './m1.js';
 
 /**
  * Adaptive Harness modes uniting Pi's Sovereign Minimalism with OMO's Heavy Guardrails & DAG.
@@ -155,6 +155,7 @@ export interface SessionTreeEntry {
   redactedThinking?: string;
   thinkingBlocks?: WireThinkingBlock[];
   images?: WireImageAttachment[];
+  documents?: WireDocumentAttachment[];
   toolCallId?: string;
   toolCalls?: WireToolCall[];
   toolName?: string;

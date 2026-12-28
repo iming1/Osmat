@@ -47,6 +47,7 @@ import { getOrCreateWorkspaceOps, handleProductRuntimeRoute, probeHostCapabiliti
 import { handleLocalMcpRoute } from './routes-local-mcp.js';
 import { handleConfigBackupRoute } from './routes-config-backup.js';
 import { handleDiagnosticsRoute } from './routes-diagnostics.js';
+import { handleDocumentExtractRoute } from './routes-document-extract.js';
 import { handleNotificationsRoute } from './routes-notifications.js';
 import {
   discoverMagpieModelsReadOnly,
@@ -720,6 +721,7 @@ export async function handleOsmatProductRoute(
   if (await handleAutomationRoute(req, res, pathname, method, options)) return true;
   if (await handleConfigBackupRoute(req, res, reqUrl, store, options)) return true;
   if (await handleDiagnosticsRoute(req, res, reqUrl, store, options)) return true;
+  if (await handleDocumentExtractRoute(req, res, pathname, method)) return true;
   if (await handleLocalMcpRoute(req, res, reqUrl, options)) return true;
   if (await handleSkillSourcesRoute(req, res, reqUrl, productStore)) return true;
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;

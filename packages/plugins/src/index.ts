@@ -22,12 +22,14 @@ export * from './memory-kibitzer.js';
 export * from './wire-sse-parsers.js';
 export * from './wire-gemini.js';
 export * from './wire-generation-params.js';
+export * from './wire-documents.js';
 export {
   hasUnsignedAnthropicToolContinuation,
   isAnthropicEndpointBase,
   isGeminiEndpointBase,
   isOpenAiCompatEndpointBase,
   modelSupportsImageInput,
+  modelSupportsPdfInput,
   normalizeWireEndpointBase,
   resolveThinkingBudgetTokens,
 } from './wire-protocol-helpers.js';
