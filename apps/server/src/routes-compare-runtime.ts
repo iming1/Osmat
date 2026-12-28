@@ -130,6 +130,10 @@ export async function handleCompareRuntimeRoute(
   }
 
   const body = await readJsonBody(req, 30_000, MAX_RUN_BODY_BYTES);
+  if (body.documents !== undefined && (!Array.isArray(body.documents) || body.documents.length > 0)) {
+    sendJson(res, 400, { ok: false, error: 'compare_documents_unsupported' });
+    return true;
+  }
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
   const attachedImages = sanitizeIncomingImages(body.images);
   if (body.images !== undefined && (!Array.isArray(body.images) || body.images.length !== (attachedImages?.length ?? 0))) {

@@ -17,17 +17,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createOsmatServer, type OsmatServer } from '../src/index.js';
+import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 import { ProductStore } from '../src/product-store.js';
 
 const cleanupDirs: string[] = [];
 const cleanupStores: ProductStore[] = [];
-const cleanupHubServers: OsmatServer[] = [];
+const cleanupHubServers: OsmatServerHandle[] = [];
 const cleanupWireServers: Server[] = [];
 
 afterEach(async () => {
-  for (const s of cleanupHubServers.splice(0)) {
-    await s.close();
+  for (const hub of cleanupHubServers.splice(0)) {
+    await hub.shutdown();
   }
   for (const st of cleanupStores.splice(0)) {
     st.close();
@@ -115,7 +115,7 @@ function writeOpenAiSse(
   res.end();
 }
 
-async function startTempHubServer(): Promise<{ hubUrl: string; srv: OsmatServer }> {
+async function startTempHubServer(): Promise<{ hubUrl: string; srv: OsmatServerHandle }> {
   const dir = mkdtempSync(join(tmpdir(), 'osmat-compare-hub-'));
   cleanupDirs.push(dir);
   const srv = createOsmatServer({
@@ -206,6 +206,15 @@ describe('POST /v1/runs/compare multiplexed SSE & persistence', () => {
       body: JSON.stringify({ sessionId: session.sessionId, prompt: 'Hi', modelIds: ['m1', 'm2', 'm3', 'm4', 'm5'] }),
     });
     expect(tooMany.status).toBe(400);
+
+    const withDocument = await fetch(`${hubUrl}/v1/runs/compare`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.sessionId, prompt: 'Read this', modelIds: ['m1', 'm2'], documents: [{}] }),
+    });
+    expect(withDocument.status).toBe(400);
+    expect(await withDocument.json()).toMatchObject({ error: 'compare_documents_unsupported' });
+    expect(srv.productStore.getSession(session.sessionId)?.entries).toEqual([]);
   });
 
   it('streams 2 models in parallel with read-only tools, 1 shared user entry, sibling assistant entries, and preserves default model', async () => {

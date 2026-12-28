@@ -2,17 +2,14 @@ import {
   Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { expandSlashCommandPrompt } from '@osmat/harness';
 import { MAX_IMAGE_FILE_BYTES, MAX_IMAGE_TOTAL_BYTES, supportedReasoningEffort, type ModelStrengthProfile } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
   buildTargetScopeKey,
-  clearAcceptedLocalDraft,
   clearSubmittedComposerText,
-  formatQuotedPrompt,
+  dispatchLocalFollowUp,
   resolveComposerWorkspaceInfo,
-  shouldClearSubmittedDraft,
   submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
@@ -378,40 +375,12 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
   const dispatchMidRunPrompt = (rawText: string, alternate = false) => {
     imeGuard.reset();
-    const trimmed = rawText.trim();
-    const text = trimmed ? expandSlashCommandPrompt(trimmed, store.commands ?? []).text : '';
     if (!canSendIdle || !checkLocalImages()) return;
-    const activeSid = store.activeSession?.sessionId;
-    const fullText = formatQuotedPrompt(text, store.quotes);
-    const queuedImgs = attachedImages.length > 0
-      ? attachedImages.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64, name: img.name }))
-      : undefined;
-    const queuedDocs = attachedDocuments.length > 0
-      ? attachedDocuments.map((d) => ({ mediaType: d.mediaType, dataBase64: d.dataBase64, name: d.name, sizeBytes: d.sizeBytes }))
-      : undefined;
-    const submittedDraft = composerTextRef.current;
-    const submittedScopeKey = draftScopeKey;
-    const submittedSessionId = activeSid ?? '';
-    const submittedQuoteIds = store.quotes.map((q) => q.id);
-    const submittedImageIds = attachedImages.map((img) => img.id);
-    const submittedDocIds = attachedDocuments.map((d) => d.id);
-    const clearSubmitted = () => {
-      const clearLiveText = draftScopeKeyRef.current === submittedScopeKey
-        && shouldClearSubmittedDraft(composerTextRef.current, submittedDraft);
-      clearAcceptedLocalDraft(submittedScopeKey, submittedDraft, draftScopeKeyRef.current, composerTextRef);
-      if (clearLiveText) store.setComposerText('');
-      if (submittedQuoteIds.length > 0) store.clearQuotes(submittedSessionId, submittedQuoteIds);
-      if (submittedImageIds.length > 0) store.clearImageAttachments?.(submittedSessionId, submittedImageIds);
-      if (submittedDocIds.length > 0) store.clearDocumentAttachments?.(submittedSessionId, submittedDocIds);
-    };
-    if (runningSendIntent(runningSend, alternate) === 'queue') {
-      if (queuedDocs) store.enqueuePrompt(fullText, activeSid, queuedImgs, queuedDocs);
-      else store.enqueuePrompt(fullText, activeSid, queuedImgs);
-      clearSubmitted();
-      store.pushToast(locale === 'en' ? 'Queued for next turn' : '已排入下一轮自动发送');
-    } else {
-      void store.steerActiveRun(fullText, queuedImgs, { targetSessionId: activeSid, onAccepted: clearSubmitted, ...(queuedDocs ? { documents: queuedDocs } : {}) });
+    if (isCurrentSessionCompareRunning) {
+      store.pushToast(isEn ? 'Finish the comparison before sending.' : '请等模型对比结束后再发送');
+      return;
     }
+    dispatchLocalFollowUp(store, rawText, runningSendIntent(runningSend, alternate), draftScopeKey, draftScopeKeyRef, composerTextRef, isEn);
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -423,6 +392,10 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
       return;
     }
     if (!canSendIdle) return;
+    if (attachedDocuments.length && (activeRemoteLaunch || compareTargets.modelIds.length >= 2)) {
+      store.pushToast(isEn ? 'Send documents to a single local model.' : '文档附件请使用本地单模型发送');
+      return;
+    }
     if (activeRemoteLaunch) {
       submitRemoteWorkspaceLaunch({
         activeRemoteLaunch, activeRemoteAgentId, agentHub, desktop, isPlatformGateway, isEn, store, composerText,

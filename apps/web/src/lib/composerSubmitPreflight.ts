@@ -467,6 +467,44 @@ export function preflightRemoteLaunch(params: {
   return { ok: true, initialPrompt, attachments };
 }
 
+export function dispatchLocalFollowUp(
+  store: OsmatProductStore,
+  rawText: string,
+  intent: 'queue' | 'steer',
+  scopeKey: string,
+  draftScopeKeyRef: MutableRefObject<string>,
+  composerTextRef: MutableRefObject<string>,
+  isEn: boolean,
+): void {
+  const sessionId = store.activeSession?.sessionId;
+  const text = rawText.trim();
+  const fullText = formatQuotedPrompt(text ? expandSlashCommandPrompt(text, store.commands ?? []).text : '', store.quotes);
+  const images = store.attachedImages ?? [];
+  const documents = store.attachedDocuments ?? [];
+  const queuedImages = images.length ? images.map(({ mediaType, dataBase64, name }) => ({ mediaType, dataBase64, name })) : undefined;
+  const queuedDocs = documents.length
+    ? documents.map(({ mediaType, dataBase64, name, extractedText }) => ({ mediaType, dataBase64, name, extractedText }))
+    : undefined;
+  const submitted = composerTextRef.current;
+  const quoteIds = store.quotes.map((quote) => quote.id);
+  const clearSubmitted = () => {
+    const clearText = draftScopeKeyRef.current === scopeKey && shouldClearSubmittedDraft(composerTextRef.current, submitted);
+    clearAcceptedLocalDraft(scopeKey, submitted, draftScopeKeyRef.current, composerTextRef);
+    if (clearText) store.setComposerText('');
+    if (quoteIds.length) store.clearQuotes(sessionId ?? '', quoteIds);
+    if (images.length) store.clearImageAttachments?.(sessionId ?? '', images.map((image) => image.id));
+    if (documents.length) store.clearDocumentAttachments?.(sessionId ?? '', documents.map((doc) => doc.id));
+  };
+  if (intent === 'queue') {
+    if (queuedDocs) store.enqueuePrompt(fullText, sessionId, queuedImages, queuedDocs);
+    else store.enqueuePrompt(fullText, sessionId, queuedImages);
+    clearSubmitted();
+    store.pushToast(isEn ? 'Queued for next turn' : '已排入下一轮自动发送');
+  } else {
+    void store.steerActiveRun(fullText, queuedImages, { targetSessionId: sessionId, onAccepted: clearSubmitted, ...(queuedDocs ? { documents: queuedDocs } : {}) });
+  }
+}
+
 export function submitRemoteWorkspaceLaunch(params: {
   activeRemoteLaunch: RemoteLaunchTarget;
   activeRemoteAgentId: string;
