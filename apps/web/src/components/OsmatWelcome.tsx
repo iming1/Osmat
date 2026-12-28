@@ -8,7 +8,9 @@ import { memo, type ReactNode } from 'react';
 import { useI18n } from '../i18n/messages';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { selectUrgentRemoteIntervention } from '../state/agentHubInterventionOrder';
+import { getNativeApprovalsList, selectPrimaryNativeApproval } from '../state/nativeApprovalStore';
 import type { OsmatProductStore } from '../types/product';
+import { jumpToUrgentIntervention, shouldSuppressWelcomeUrgentBanner } from '../utils/interventionFocus';
 import { intentPreloadHandlers, preloadSettingsPage } from '../utils/viewPreloader';
 import { BrandLogo } from './BrandLogo';
 import { IconChevronRight, IconShieldKey } from './Icons';
@@ -69,6 +71,7 @@ export interface OsmatWelcomeProps {
   store: OsmatProductStore;
   agentHub?: AgentHubGlobalStore;
   isMobile: boolean;
+  showInAppBanner?: boolean;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
   onOpenWorkstationSettings?: () => void;
   onOpenModelSettings?: () => void;
@@ -79,6 +82,7 @@ export const OsmatWelcome = memo(function OsmatWelcome({
   store,
   agentHub,
   isMobile,
+  showInAppBanner = false,
   onOpenRemoteSession,
   onOpenWorkstationSettings,
   onOpenModelSettings,
@@ -130,6 +134,16 @@ export const OsmatWelcome = memo(function OsmatWelcome({
     agentHub?.allPendingQuestions,
   );
   const topUrgent = urgentSummary.top;
+  const primaryNativeApproval = selectPrimaryNativeApproval(
+    getNativeApprovalsList(store),
+    store.activeSession?.sessionId,
+  );
+  const suppressUrgentInline = shouldSuppressWelcomeUrgentBanner({
+    showInAppBanner,
+    hasRemoteUrgent: Boolean(topUrgent),
+    hasPrimaryNativeApproval: Boolean(primaryNativeApproval),
+    drawerOpen: Boolean(store.drawerOpen),
+  });
   const urgentLabel = !topUrgent
     ? ''
     : topUrgent.kind === 'approval'
@@ -178,7 +192,7 @@ export const OsmatWelcome = memo(function OsmatWelcome({
         </button>
       ) : null}
 
-      {topUrgent ? (
+      {topUrgent && !suppressUrgentInline ? (
         <div className="welcome-urgent-inline">
           <span className="welcome-urgent-inline-copy">
             <IconShieldKey size={14} />
@@ -191,7 +205,7 @@ export const OsmatWelcome = memo(function OsmatWelcome({
           <button
             type="button"
             className="btn btn-compact btn-primary"
-            onClick={() => onOpenRemoteSession?.(topUrgent.item.runnerId, topUrgent.item.hubSessionId)}
+            onClick={() => jumpToUrgentIntervention(topUrgent, { openRemoteSession: onOpenRemoteSession })}
           >
             <span>
               {topUrgent.kind === 'approval'

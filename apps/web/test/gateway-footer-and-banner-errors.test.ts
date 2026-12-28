@@ -3,10 +3,11 @@
  * and localized banner error classification (`formatAgentHubBannerError`).
  * Author: Tanner
  */
-import { createElement } from 'react';
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { OsmatRemoteSidebar } from '../src/components/OsmatRemoteSidebar';
+import { describe, expect, it, vi } from 'vitest';
+import { OsmatRemoteSidebar, type OsmatRemoteSidebarProps } from '../src/components/OsmatRemoteSidebar';
+import { resolveSidebarStatusBanner, SidebarStatusBanner } from '../src/components/SidebarStatusBanner';
 import { I18nProvider, MESSAGES, type OsmatLocale } from '../src/i18n/messages';
 import type { RemoteRunnerInfo } from '../src/lib/agenthubRemoteFold';
 import { formatAgentHubBannerError } from '../src/lib/agenthubWorkspaceFormat';
@@ -314,5 +315,107 @@ describe('formatAgentHubBannerError classification in zh and en', () => {
   it('does not misclassify port numbers like 4080 as HTTP 408 timeout', () => {
     const res = formatAgentHubBannerError('Upstream error at http://localhost:4080/health', true);
     expect(res.summary).not.toContain('timed out');
+  });
+});
+
+function findElementByClass(node: ReactNode, className: string): ReactElement<{ className?: string; onClick?: () => void; children?: ReactNode }> | null {
+  if (!node) return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findElementByClass(child, className);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isValidElement<{ className?: string; onClick?: () => void; children?: ReactNode }>(node)) return null;
+  if (typeof node.props.className === 'string' && node.props.className.split(/\s+/).includes(className)) {
+    return node;
+  }
+  return findElementByClass(node.props.children, className);
+}
+
+describe('SidebarStatusBanner empty-error fallbacks and server-hub footer refresh', () => {
+  it('returns concise bilingual fallback banners for auth_required and error when error is empty without emoji or CJK leaks', () => {
+    const emojiRe = /\p{Extended_Pictographic}/u;
+    for (const phase of ['auth_required', 'error'] as const) {
+      const zh = resolveSidebarStatusBanner('', phase, false);
+      const en = resolveSidebarStatusBanner('', phase, true);
+      expect(zh).not.toBeNull();
+      expect(en).not.toBeNull();
+      expect(zh?.kind).toBe('error');
+      expect(en?.kind).toBe('error');
+      expect(zh?.detail).toBe('');
+      expect(en?.detail).toBe('');
+      expect(emojiRe.test(zh!.summary)).toBe(false);
+      expect(emojiRe.test(en!.summary)).toBe(false);
+      expect(CJK_RE.test(en!.summary)).toBe(false);
+      if (phase === 'auth_required') {
+        expect(zh!.summary).toContain('需要重新登录');
+        expect(en!.summary).toContain('Sign-in required');
+      } else {
+        expect(zh!.summary).toContain('网关连接异常');
+        expect(en!.summary).toContain('Gateway error');
+      }
+
+      const zhHtml = renderToStaticMarkup(createElement(SidebarStatusBanner, { error: '', gatewayPhase: phase, isEn: false }));
+      const enHtml = renderToStaticMarkup(createElement(SidebarStatusBanner, { error: '', gatewayPhase: phase, isEn: true }));
+      expect(zhHtml).toContain('role="alert"');
+      expect(zhHtml).toContain(zh!.summary);
+      expect(enHtml).toContain('role="alert"');
+      expect(enHtml).toContain(en!.summary);
+    }
+  });
+
+  it('routes OsmatRemoteSidebar footer status button click to agentHub.refreshSnapshot({ forceHello: true }) in configured server-hub and platform-gateway modes', () => {
+    const SidebarInner = (OsmatRemoteSidebar as unknown as { type: (props: OsmatRemoteSidebarProps) => ReactElement }).type;
+    const clickFooter = (store: OsmatProductStore, agentHub: AgentHubGlobalStore) => {
+      let capturedTree: ReactElement | null = null;
+      function Capture(props: OsmatRemoteSidebarProps) {
+        capturedTree = SidebarInner(props);
+        return null;
+      }
+      renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          { locale: 'zh', setLocale: () => {} },
+          createElement(Capture, { store, agentHub, isMobile: false }),
+        ),
+      );
+      const btn = findElementByClass(capturedTree, 'sidebar-quiet-status');
+      expect(btn, 'Expected .sidebar-quiet-status button element').not.toBeNull();
+      btn!.props.onClick?.();
+    };
+
+    // 1) Configured server-hub mode -> calls agentHub.refreshSnapshot({ forceHello: true })
+    const serverHubRefreshSnapshot = vi.fn(async () => {});
+    const serverHubRefreshBootstrap = vi.fn(async () => {});
+    clickFooter(
+      makeStore({ connectionMode: 'server-hub', refreshBootstrap: serverHubRefreshBootstrap }),
+      makeAgentHub({ configured: true, gatewayPhase: 'auth_required', refreshSnapshot: serverHubRefreshSnapshot }),
+    );
+    expect(serverHubRefreshSnapshot).toHaveBeenCalledTimes(1);
+    expect(serverHubRefreshSnapshot).toHaveBeenCalledWith({ forceHello: true });
+    expect(serverHubRefreshBootstrap).not.toHaveBeenCalled();
+
+    // 2) Platform-gateway mode -> calls agentHub.refreshSnapshot({ forceHello: true })
+    const gwRefreshSnapshot = vi.fn(async () => {});
+    const gwRefreshBootstrap = vi.fn(async () => {});
+    clickFooter(
+      makeStore({ connectionMode: 'platform-gateway', refreshBootstrap: gwRefreshBootstrap }),
+      makeAgentHub({ configured: true, gatewayPhase: 'error', refreshSnapshot: gwRefreshSnapshot }),
+    );
+    expect(gwRefreshSnapshot).toHaveBeenCalledTimes(1);
+    expect(gwRefreshSnapshot).toHaveBeenCalledWith({ forceHello: true });
+    expect(gwRefreshBootstrap).not.toHaveBeenCalled();
+
+    // 3) Unconfigured server-hub mode -> preserves store.refreshBootstrap()
+    const localRefreshSnapshot = vi.fn(async () => {});
+    const localRefreshBootstrap = vi.fn(async () => {});
+    clickFooter(
+      makeStore({ connectionMode: 'server-hub', refreshBootstrap: localRefreshBootstrap }),
+      makeAgentHub({ configured: false, gatewayPhase: 'unconfigured', refreshSnapshot: localRefreshSnapshot }),
+    );
+    expect(localRefreshBootstrap).toHaveBeenCalledTimes(1);
+    expect(localRefreshSnapshot).not.toHaveBeenCalled();
   });
 });

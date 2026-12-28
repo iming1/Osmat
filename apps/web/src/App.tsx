@@ -478,9 +478,11 @@ export function App() {
       ? enabledStagePlugins.find((plugin) => plugin.id === effectivePrimaryStage)
       : undefined;
   const isLocalStageVisible = !showRemoteSession && !activePluginStage && !store.settingsOpen;
+  const localScrollRef = useRef<HTMLDivElement | null>(null);
   const nativeComposerFold = useMobileComposerFold({
     enabled: isMobile && isLocalStageVisible && Boolean(store.activeSession),
     resetKey: store.activeSessionId ?? '',
+    getScrollHost: () => localScrollRef.current,
     isPromptFocused: () => typeof document !== 'undefined' && document.activeElement?.id === 'osmat-remote-prompt',
     onScroll: handleChatScroll,
   });
@@ -624,12 +626,13 @@ export function App() {
                 inert={(showRemoteSession || Boolean(activePluginStage)) || undefined}
               >
                 <div className="remote-session-view">
-                  <div className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={nativeComposerFold.onScroll}>
+                  <div ref={localScrollRef} className={`remote-scroll-area${store.activeSession === null ? ' is-welcome-centered' : ''}`} onScroll={nativeComposerFold.onScroll}>
                     {store.activeSession === null ? (
                       <OsmatWelcome
                         store={store}
                         agentHub={agentHub}
                         isMobile={isMobile}
+                        showInAppBanner={prefs.notifications.inAppBanner}
                         onOpenRemoteSession={openRemoteSessionWithTransition}
                         onOpenWorkstationSettings={() => openSettingsAt('plugins')}
                         onOpenModelSettings={() => openSettingsAt('connection', 'model')}

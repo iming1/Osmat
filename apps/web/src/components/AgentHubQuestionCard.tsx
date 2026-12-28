@@ -16,6 +16,7 @@ interface QuestionCardProps {
   question: RemotePendingQuestion;
   session?: RemoteSessionInfo;
   busy: boolean;
+  controlBlocked?: boolean;
   isEn: boolean;
   offline?: boolean;
   draft?: QuestionDraft;
@@ -65,6 +66,7 @@ export function AgentHubQuestionCard({
   question,
   session,
   busy,
+  controlBlocked = false,
   isEn,
   offline = false,
   draft,
@@ -118,8 +120,8 @@ export function AgentHubQuestionCard({
   const { picked, custom, preferCustom } = activeDraft;
   const { header, prompt, options, multiSelect } = question;
   const text = custom.trim();
-  const effectiveBusy = busy || status === 'submitting';
-  const controlsDisabled = offline || effectiveBusy || status === 'pending';
+  const isSubmitting = busy || status === 'submitting';
+  const controlsDisabled = offline || controlBlocked || isSubmitting || status === 'pending';
   const disabled = controlsDisabled || (!picked.length && !text);
   const projectedError = (!feedback || supersededFailure) && (status === 'failed' || status === 'rejected')
     ? answerState?.error
@@ -183,7 +185,7 @@ export function AgentHubQuestionCard({
       data-osmat-intervention="question"
       data-intervention-key={attemptKey}
       aria-labelledby={id}
-      aria-busy={effectiveBusy}
+      aria-busy={isSubmitting}
       onSubmit={submit}
     >
       <div className="ah-question-body">
@@ -224,7 +226,7 @@ export function AgentHubQuestionCard({
         <input type="text" className="field-input" placeholder={placeholder} aria-label={placeholder}
           value={custom} disabled={controlsDisabled} onChange={event => changeCustom(event.target.value)} />
         <button type="submit" className="btn btn-primary ah-touch-btn" disabled={disabled}>
-          {effectiveBusy ? (isEn ? 'Sending…' : '提交中…') : (isEn ? 'Submit' : '提交')}
+          {isSubmitting ? (isEn ? 'Sending…' : '提交中…') : (isEn ? 'Submit' : '提交')}
         </button>
       </div>
     </form>

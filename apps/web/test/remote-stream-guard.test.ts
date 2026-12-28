@@ -535,4 +535,103 @@ describe('createGuardedStreamFetch', () => {
 
     unsub();
   });
+
+  it('inherits external isAuthPaused and getRateLimitRemainingMs across recreated subscriptions and wakes on osmat:hub-token-ready, cooldown expiry, or abort', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const mockWin = {
+      ...createMockWindow(),
+      location: { hostname: 'osmat.example.test', protocol: 'https:', origin: 'https://osmat.example.test', port: '', pathname: '/' },
+    };
+    vi.stubGlobal('window', mockWin);
+
+    let authPaused = true;
+    const onAuthStatus = vi.fn((paused: boolean) => {
+      authPaused = paused;
+    });
+    const baseFetch = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
+
+    // Fresh guardedFetch simulating a recreated subscription after a network.online flap while auth-paused
+    const authGuarded = createGuardedStreamFetch(baseFetch, {
+      isAuthPaused: () => authPaused,
+      onAuthStatus,
+    });
+    const pausedAttempt = authGuarded('/v3/remote/stream');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(baseFetch).toHaveBeenCalledTimes(0);
+
+    // Token-ready wakes the wait, clears auth status, and rejects with AbortError without invoking baseFetch
+    mockWin.dispatchEvent(new Event('osmat:hub-token-ready'));
+    await expect(pausedAttempt).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onAuthStatus).toHaveBeenCalledWith(false);
+    expect(baseFetch).toHaveBeenCalledTimes(0);
+
+    // Once authPaused is cleared, subsequent call proceeds to baseFetch
+    const recoveredRes = await authGuarded('/v3/remote/stream');
+    expect(recoveredRes.status).toBe(200);
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+
+    // Abort during external auth pause rejects cleanly with 0 baseFetch calls
+    authPaused = true;
+    const acAuth = new AbortController();
+    const abortedAuth = authGuarded('/v3/remote/stream', { signal: acAuth.signal });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+    acAuth.abort();
+    await expect(abortedAuth).rejects.toMatchObject({ name: 'AbortError' });
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+
+    // Fresh guardedFetch inheriting an active 60s rate-limit cooldown waits until expiry, or aborts cleanly
+    let cooldownUntilMs = Date.now() + 60_000;
+    const rlFetch = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
+    const rlGuarded = createGuardedStreamFetch(rlFetch, {
+      getRateLimitRemainingMs: () => Math.max(0, cooldownUntilMs - Date.now()),
+    });
+    const rlAttempt = rlGuarded('/v3/remote/stream');
+    await vi.advanceTimersByTimeAsync(59_900);
+    expect(rlFetch).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await rlAttempt).status).toBe(200);
+    expect(rlFetch).toHaveBeenCalledTimes(1);
+
+    cooldownUntilMs = Date.now() + 60_000;
+    const acRl = new AbortController();
+    const abortedRl = rlGuarded('/v3/remote/stream', { signal: acRl.signal });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(rlFetch).toHaveBeenCalledTimes(1);
+    acRl.abort();
+    await expect(abortedRl).rejects.toMatchObject({ name: 'AbortError' });
+
+    // subscribeRemoteStream forwards isAuthPaused and getRateLimitRemainingMs into createGuardedStreamFetch
+    let subFetchCalls = 0;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => {
+      subFetchCalls += 1;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('id: 33\nevent: message\ndata: {"cursor":33,"runner_id":"r1","payload":{"ok":true}}\n\n'));
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const subCooldownUntil = Date.now() + 30_000;
+    const unsub = subscribeRemoteStream(
+      0,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => false,
+      () => Math.max(0, subCooldownUntil - Date.now()),
+    );
+    await vi.advanceTimersByTimeAsync(29_900);
+    expect(subFetchCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(subFetchCalls).toBe(1);
+    unsub();
+  });
 });
