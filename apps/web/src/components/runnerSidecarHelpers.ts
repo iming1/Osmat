@@ -65,6 +65,9 @@ export function resolveRunnerStateBadge(
   if (status?.hostNotRunning) {
     return { cls: 'pill-warn', label: m.ahRunnerHostNotRunning };
   }
+  if (status?.runnerStarting) {
+    return { cls: 'pill-warn', label: m.ahRunnerStarting };
+  }
   if (status?.state === 'managed_running') {
     if (status.remoteConnected === false) {
       return { cls: 'pill-warn', label: m.ahRunnerLocalOffline };
