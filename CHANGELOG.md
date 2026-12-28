@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Codex 接管控制条（`AgentHubControlStrip` / `.ah-context-strip.is-unified`）在玻璃材质与自定义壁纸下的对比度与无障碍问题：在 `mchose-glass.css` 玻璃按钮规则中排除 `.ah-strip-action-btn` 以保留无边框 `--cds-clay-ink` 对比度，在 `ux-v269.css` 中为 `data-has-backdrop="true"` 增补浅/深色半透明底衬（最差纯黑/纯白壁纸下全量文本与警告标签 >= 4.5:1）并将粗指针热区提升至 `var(--osmat-target-coarse, 44px)`，同时常驻挂载 `.visually-hidden` 的 `role="status"` / `role="alert"` 实时播报区并为装饰性 `.remote-status-dot` 补齐 `aria-hidden="true"`。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
