@@ -9,10 +9,10 @@ import { memo, Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, u
 import '../styles/settings-page.css';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n/messages';
-import { buildSettingsPluginCategoryMeta, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
+import { buildSettingsPluginCategoryMeta, resolveExternalUsageSubView, shouldResetUsagePluginSubView, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
 import { usePlatformGateway } from '../lib/platformGateway';
 import { getStoredGatewayBaseUrl } from '../state/productApiClient';
-import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
+import { isOptionalPluginRuntimePending, resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { OsmatUiPreferences, UpdateUiPrefsFn } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -129,6 +129,11 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     magpiePlugin,
     dovetPlugin,
   });
+  const pluginRuntimePending = isOptionalPluginRuntimePending({
+    connectionMode: store.connectionMode,
+    magpiePlugin,
+    dovetPlugin,
+  });
   const effectivePluginRegistry = useResolvedHostPluginRegistry({
     pluginRegistry,
     connectionMode: store.connectionMode,
@@ -236,11 +241,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setConnSubTarget({ seq: 0 });
       setUsageView('root');
     } else if (externalNavTarget.category === 'usage') {
-      const validUsageSub =
-        requestedSub === 'local' ||
-        requestedSub === 'workstations' ||
-        Boolean(requestedSub && usagePlugins.some((p) => p.id === requestedSub && p.manifest.enabled));
-      setUsageView(validUsageSub && requestedSub ? requestedSub : 'root');
+      setUsageView(resolveExternalUsageSubView(requestedSub, usagePlugins, pluginRuntimePending));
       setConnSubTarget({ seq: 0 });
       setPluginSubTarget({ seq: 0 });
     } else if (externalNavTarget.category === 'connection') {
@@ -253,14 +254,13 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
       setUsageView('root');
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [externalNavTarget, isMobile, enabledUsagePluginKey]);
+  }, [externalNavTarget, isMobile, enabledUsagePluginKey, pluginRuntimePending]);
 
   useEffect(() => {
-    if (usageView === 'root' || usageView === 'local' || usageView === 'workstations') return;
-    if (!usagePlugins.some((p) => p.id === usageView && p.manifest.enabled)) {
+    if (shouldResetUsagePluginSubView(usageView, usagePlugins, pluginRuntimePending)) {
       setUsageView('root');
     }
-  }, [usageView, enabledUsagePluginKey]);
+  }, [usageView, enabledUsagePluginKey, pluginRuntimePending]);
 
   useEffect(() => {
     if (isOpen) onActiveCategoryChange?.(activeCategory);

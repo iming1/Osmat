@@ -40,6 +40,15 @@ export function isOptionalPluginHostSupported(connectionMode: string): boolean {
   return connectionMode !== 'platform-gateway' && connectionMode !== 'browser-local';
 }
 
+export function isOptionalPluginRuntimePending({
+  connectionMode,
+  magpiePlugin,
+  dovetPlugin,
+}: OptionalPluginAvailabilityInput): boolean {
+  if (!isOptionalPluginHostSupported(connectionMode)) return false;
+  return magpiePlugin?.configLoaded === false || dovetPlugin?.configLoaded === false;
+}
+
 export function isSettingsPluginTrigger(settingsOpen: boolean, settingsCategory?: string | null): boolean {
   return settingsOpen && (settingsCategory === 'plugins' || settingsCategory === 'usage');
 }

@@ -1,13 +1,11 @@
 /**
  * Behavioral regression tests for registry-driven Settings plugin subview exit,
- * overlay Escape back-handler cleanup, and Settings search / Usage summary aggregation.
+ * deferred optional runtime hydration, overlay Escape back-handler cleanup,
+ * and Settings search / Usage summary aggregation.
  * Author: Tanner
  */
-import { createElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PublicMagpiePluginConfig } from '@osmat/protocol';
 import { MESSAGES } from '../src/i18n/messages';
-import { DEFAULT_MAGPIE_PUBLIC_CONFIG } from '../src/lib/magpiePluginClient';
 import {
   BUILTIN_PLUGIN_SETTINGS_SUBVIEWS,
   buildPluginsCategoryKeywordsFromRegistry,
@@ -17,366 +15,22 @@ import {
   createHostPluginRegistry,
   isBuiltinPluginSettingsSubView,
   resolveActiveSettingsPluginSubView,
+  resolveExternalUsageSubView,
   resolveSettingsPluginSubViewFallback,
-  type HostPluginEntry,
+  shouldResetUsagePluginSubView,
 } from '../src/plugins';
+import { createDormantDovetPluginStore, createDormantMagpiePluginStore } from '../src/state/deferredPluginStubs';
+import { isOptionalPluginRuntimePending, resolveOptionalPluginAvailability } from '../src/state/pluginAvailability';
 import { DEFAULT_UI_PREFS } from '../src/state/uiPreferences';
-import type { MagpiePluginStore } from '../src/state/useMagpiePluginStore';
-import type { OsmatProductStore } from '../src/types/product';
-
-interface MockHookHarness {
-  states: unknown[];
-  refs: Array<{ current: unknown }>;
-  memos: Array<{ deps?: unknown[]; value: unknown }>;
-  effects: Array<{ fn: () => void | (() => void); deps?: unknown[] }>;
-  prevDeps: Array<unknown[] | undefined>;
-  cleanups: Array<(() => void) | undefined>;
-  stateIdx: number;
-  refIdx: number;
-  memoIdx: number;
-  effectIdx: number;
-  idIdx: number;
-}
-
-function createHarness(): MockHookHarness {
-  return {
-    states: [],
-    refs: [],
-    memos: [],
-    effects: [],
-    prevDeps: [],
-    cleanups: [],
-    stateIdx: 0,
-    refIdx: 0,
-    memoIdx: 0,
-    effectIdx: 0,
-    idIdx: 0,
-  };
-}
-
-function flushEffects(h: MockHookHarness): void {
-  for (let i = 0; i < h.effects.length; i += 1) {
-    const entry = h.effects[i];
-    if (!entry) continue;
-    const prev = h.prevDeps[i];
-    const changed =
-      !prev ||
-      !entry.deps ||
-      prev.length !== entry.deps.length ||
-      entry.deps.some((v, idx) => !Object.is(v, prev[idx]));
-    if (changed) {
-      h.cleanups[i]?.();
-      const cleanup = entry.fn();
-      h.cleanups[i] = typeof cleanup === 'function' ? cleanup : undefined;
-      h.prevDeps[i] = entry.deps ? [...entry.deps] : undefined;
-    }
-  }
-}
-
-function unmountHarness(h: MockHookHarness): void {
-  for (const cleanup of h.cleanups) cleanup?.();
-  h.cleanups = [];
-}
-
-function collectText(node: ReactNode): string {
-  if (node === null || node === undefined || typeof node === 'boolean') return '';
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (Array.isArray(node)) return node.map(collectText).join(' ');
-  if (typeof node === 'object' && 'props' in node) {
-    const props = (node as ReactElement<{ children?: ReactNode; title?: unknown }>).props;
-    const titlePart = typeof props?.title === 'string' ? `${props.title} ` : '';
-    return `${titlePart}${collectText(props?.children)}`;
-  }
-  return '';
-}
-
-function findElement(
-  node: ReactNode,
-  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
-): ReactElement<Record<string, unknown>> | null {
-  if (!node || typeof node !== 'object') return null;
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const hit = findElement(child, predicate);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  const el = node as ReactElement<Record<string, unknown>>;
-  if (predicate(el)) return el;
-  return findElement(el.props?.children as ReactNode, predicate);
-}
-
-function makeProductStore(): OsmatProductStore {
-  return {
-    settingsOpen: true,
-    setSettingsOpen: vi.fn(),
-    connectionMode: 'server-hub',
-    hostCapabilities: { platform: 'linux' },
-    settings: {
-      hasAgentHubAuth: false,
-      agentHubBaseUrl: '',
-    },
-    sessions: [],
-    checkpoints: [],
-    models: [],
-    serverVersion: '2.11.7',
-    gatewayBaseUrl: '',
-    osmatHome: { rootDir: '~/.Osmat' },
-    pushToast: vi.fn(),
-    refreshAndroidStatus: vi.fn(async () => {}),
-    invokeShizukuAction: vi.fn(async () => ({ ok: false })),
-  } as unknown as OsmatProductStore;
-}
-
-function makeMagpieStore(overrides: Partial<PublicMagpiePluginConfig> = {}): MagpiePluginStore {
-  return {
-    config: {
-      ...DEFAULT_MAGPIE_PUBLIC_CONFIG,
-      enabled: true,
-      reusePrimaryEndpoint: false,
-      baseUrl: 'https://magpie.example.test',
-      effectiveBaseUrl: 'https://magpie.example.test',
-      hasApiKey: true,
-      apiKeyMasked: 'mp-***9',
-      ...overrides,
-    },
-    configLoaded: true,
-    statusline: null,
-    dashboard: null,
-    statuslineError: null,
-    dashboardError: null,
-    window: '24h',
-    setWindow: () => {},
-    sheetOpen: false,
-    setSheetOpen: () => {},
-    loadingDashboard: false,
-    refreshingQuotas: false,
-    savingConfig: false,
-    reloadConfig: async () => {},
-    saveConfig: vi.fn(async () => true),
-    probeConnection: vi.fn(async () => ({ ok: true, modelsCount: 1, baseUrl: 'https://magpie.example.test' })),
-    refreshDashboard: async () => {},
-    refreshQuotas: async () => {},
-    toggleMcpServer: async () => {},
-    listMcpTools: async () => ({ ok: true, server: '', tools: [] }),
-    invokeMcpTool: async () => ({ ok: true, server: '', tool: '', contentText: '' }),
-    fetchSessionRoute: async () => null,
-  };
-}
-
-function makeCustomPlugin(opts?: {
-  id?: string;
-  installed?: boolean;
-  enabled?: boolean;
-  withUsage?: boolean;
-  nestedRequiresEnabled?: boolean;
-  keywords?: string[];
-}): HostPluginEntry {
-  const id = opts?.id ?? 'acme-radar';
-  const enabled = opts?.enabled ?? true;
-  const installed = opts?.installed ?? true;
-  const withUsage = opts?.withUsage ?? true;
-  return {
-    id,
-    configLoaded: true,
-    keywords: opts?.keywords ?? ['quartz-beacon', 'observability'],
-    manifest: {
-      id,
-      name: 'Acme Radar Plugin',
-      version: '1.0.0',
-      category: 'observability',
-      installed,
-      enabled,
-      status: enabled ? 'ready' : 'disabled',
-      description: 'Custom observability plugin',
-      capabilities: ['telemetry'],
-      uiSlots: [
-        {
-          slot: 'settings',
-          label: 'Acme Radar 插件',
-          labelEn: 'Acme Radar Plugin',
-          description: '自定义观测插件配置',
-          descriptionEn: 'Custom observability settings',
-          requiresEnabled: false,
-          order: 30,
-        },
-        ...(withUsage
-          ? [
-              {
-                slot: 'usage' as const,
-                label: 'Acme Radar 用量',
-                labelEn: 'Acme Radar Usage',
-                description: '查看 Acme Radar 指标',
-                descriptionEn: 'Inspect Acme Radar metrics',
-                requiresEnabled: false,
-                order: 30,
-              },
-            ]
-          : []),
-      ],
-    },
-    settings: {
-      title: 'Acme Radar 插件',
-      titleEn: 'Acme Radar Plugin',
-      renderCustom: () => createElement('div', null, 'ACME_ROOT_BODY'),
-      subViews: [
-        {
-          id: `${id}-audit`,
-          parentId: id,
-          title: 'Acme Radar 审计',
-          titleEn: 'Acme Radar Audit',
-          requiresEnabled: opts?.nestedRequiresEnabled,
-          render: () => createElement('div', null, 'ACME_NESTED_AUDIT_BODY'),
-        },
-      ],
-    },
-    usage: withUsage
-      ? {
-          title: 'Acme Radar 用量',
-          titleEn: 'Acme Radar Usage',
-          render: () => createElement('div', null, 'ACME_USAGE_BODY'),
-        }
-      : undefined,
-  };
-}
-
-async function setupHookTestEnv(locale: 'zh' | 'en' = 'zh') {
-  vi.resetModules();
-  const h = createHarness();
-  const origDocument = globalThis.document;
-  const origWindow = globalThis.window;
-  const origHTMLElement = globalThis.HTMLElement;
-  if (typeof globalThis.HTMLElement === 'undefined') {
-    Object.defineProperty(globalThis, 'HTMLElement', {
-      value: class FakeHTMLElement {},
-      configurable: true,
-    });
-  }
-  Object.defineProperty(globalThis, 'document', {
-    value: {
-      body: {},
-      activeElement: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    },
-    configurable: true,
-  });
-  Object.defineProperty(globalThis, 'window', {
-    value: {
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      requestAnimationFrame: () => 0,
-      cancelAnimationFrame: () => {},
-      setTimeout: globalThis.setTimeout,
-      clearTimeout: globalThis.clearTimeout,
-    },
-    configurable: true,
-  });
-
-  vi.doMock('react', async () => {
-    const actual = await vi.importActual<typeof import('react')>('react');
-    return {
-      ...actual,
-      memo: <T,>(fn: T) => fn,
-      useId: () => `test-id-${h.idIdx++}`,
-      useState: <T,>(init: T | (() => T)) => {
-        const idx = h.stateIdx++;
-        if (!(idx in h.states)) {
-          h.states[idx] = typeof init === 'function' ? (init as () => T)() : init;
-        }
-        const setState = (next: T | ((prev: T) => T)) => {
-          h.states[idx] = typeof next === 'function'
-            ? (next as (prev: T) => T)(h.states[idx] as T)
-            : next;
-        };
-        return [h.states[idx] as T, setState] as const;
-      },
-      useRef: <T,>(init: T) => {
-        const idx = h.refIdx++;
-        if (!(idx in h.refs)) h.refs[idx] = { current: init };
-        return h.refs[idx] as { current: T };
-      },
-      useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
-        const idx = h.memoIdx++;
-        const prev = h.memos[idx];
-        const same =
-          prev &&
-          deps &&
-          prev.deps &&
-          deps.length === prev.deps.length &&
-          deps.every((v, i) => Object.is(v, prev.deps![i]));
-        if (same) return prev.value as T;
-        const value = fn();
-        h.memos[idx] = { deps: deps ? [...deps] : undefined, value };
-        return value;
-      },
-      useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
-      useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
-        const idx = h.effectIdx++;
-        h.effects[idx] = { fn, deps };
-      },
-      useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
-        const idx = h.effectIdx++;
-        h.effects[idx] = { fn, deps };
-      },
-    };
-  });
-
-  vi.doMock('react-dom', async () => {
-    const actual = await vi.importActual<typeof import('react-dom')>('react-dom');
-    return {
-      ...actual,
-      createPortal: (node: ReactNode) => node,
-    };
-  });
-
-  vi.doMock('../src/i18n/messages', async () => {
-    const actual = await vi.importActual<typeof import('../src/i18n/messages')>('../src/i18n/messages');
-    return {
-      ...actual,
-      useI18n: () => ({
-        locale,
-        t: actual.MESSAGES[locale],
-        m: actual.MESSAGES[locale],
-      }),
-    };
-  });
-
-  vi.doMock('../src/lib/platformGateway', async () => {
-    const actual = await vi.importActual<typeof import('../src/lib/platformGateway')>('../src/lib/platformGateway');
-    return {
-      ...actual,
-      usePlatformGateway: () => ({ account: null }),
-    };
-  });
-
-  const renderWithHarness = <T,>(renderFn: () => T): T => {
-    h.stateIdx = 0;
-    h.refIdx = 0;
-    h.memoIdx = 0;
-    h.effectIdx = 0;
-    h.idIdx = 0;
-    h.effects = [];
-    const tree = renderFn();
-    flushEffects(h);
-    return tree;
-  };
-
-  return {
-    renderWithHarness,
-    cleanup: () => {
-      unmountHarness(h);
-      Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true });
-      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
-      Object.defineProperty(globalThis, 'HTMLElement', { value: origHTMLElement, configurable: true });
-      vi.doUnmock('react');
-      vi.doUnmock('react-dom');
-      vi.doUnmock('../src/i18n/messages');
-      vi.doUnmock('../src/lib/platformGateway');
-    },
-  };
-}
+import {
+  collectText,
+  findElement,
+  makeCustomPlugin,
+  makeDovetStore,
+  makeMagpieStore,
+  makeProductStore,
+  setupHookTestEnv,
+} from './helpers/settings-plugin-nav-harness';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -733,6 +387,356 @@ describe('OsmatSettingsPage registry-driven search and Usage summary', () => {
       tree = renderPage();
       expect(collectText(tree)).toContain('Workstations · Local');
       expect(collectText(tree)).not.toContain('Acme Radar');
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe('Deferred optional plugin runtime cold-boot deep links', () => {
+  it('computes isOptionalPluginRuntimePending and usage subview fallback helpers accurately', () => {
+    expect(isOptionalPluginRuntimePending({ connectionMode: 'server-hub' })).toBe(false);
+    expect(
+      isOptionalPluginRuntimePending({
+        connectionMode: 'server-hub',
+        magpiePlugin: { configLoaded: false },
+        dovetPlugin: { configLoaded: true },
+      }),
+    ).toBe(true);
+    expect(
+      isOptionalPluginRuntimePending({
+        connectionMode: 'server-hub',
+        magpiePlugin: { configLoaded: true },
+        dovetPlugin: { configLoaded: false },
+      }),
+    ).toBe(true);
+    expect(
+      isOptionalPluginRuntimePending({
+        connectionMode: 'server-hub',
+        magpiePlugin: { configLoaded: true },
+        dovetPlugin: { configLoaded: true },
+      }),
+    ).toBe(false);
+    expect(
+      isOptionalPluginRuntimePending({
+        connectionMode: 'platform-gateway',
+        magpiePlugin: { configLoaded: false },
+        dovetPlugin: { configLoaded: false },
+      }),
+    ).toBe(false);
+    expect(
+      isOptionalPluginRuntimePending({
+        connectionMode: 'browser-local',
+        magpiePlugin: { configLoaded: false },
+        dovetPlugin: { configLoaded: false },
+      }),
+    ).toBe(false);
+
+    const enabledMagpie = [makeCustomPlugin({ id: 'magpie', enabled: true })];
+    const disabledMagpie = [makeCustomPlugin({ id: 'magpie', enabled: false })];
+    expect(resolveExternalUsageSubView('magpie', [], true)).toBe('magpie');
+    expect(resolveExternalUsageSubView('magpie', [], false)).toBe('root');
+    expect(resolveExternalUsageSubView('magpie', enabledMagpie, false)).toBe('magpie');
+    expect(resolveExternalUsageSubView('local', [], false)).toBe('local');
+    expect(shouldResetUsagePluginSubView('magpie', [], true)).toBe(false);
+    expect(shouldResetUsagePluginSubView('magpie', [], false)).toBe(true);
+    expect(shouldResetUsagePluginSubView('magpie', disabledMagpie, false)).toBe(true);
+    expect(shouldResetUsagePluginSubView('magpie', enabledMagpie, false)).toBe(false);
+    expect(shouldResetUsagePluginSubView('workstations', [], false)).toBe(false);
+  });
+
+  it.each([
+    { target: 'magpie' as const, expectedText: 'Magpie 云端网关插件' },
+    { target: 'dovet' as const, expectedText: 'Dovet' },
+    { target: 'magpie-telemetry' as const, expectedText: 'Magpie 配额与用量看板' },
+  ])('holds SettingsPluginsPanel cold-boot deep link "$target" until configLoaded transitions to true', async ({ target, expectedText }) => {
+    const env = await setupHookTestEnv('zh');
+    try {
+      const { SettingsPluginsPanel } = await import('../src/components/SettingsPluginsAndSystemPanels');
+      const store = makeProductStore('server-hub');
+      const dormantMagpie = createDormantMagpiePluginStore('server-hub', () => {});
+      const dormantDovet = createDormantDovetPluginStore('server-hub', () => {});
+      const pendingAvail = resolveOptionalPluginAvailability({
+        connectionMode: 'server-hub',
+        magpiePlugin: dormantMagpie,
+        dovetPlugin: dormantDovet,
+      });
+
+      // Cold boot render while configLoaded === false: must not overwrite subView to root
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: dormantMagpie,
+          dovetPlugin: dormantDovet,
+          magpieAvailable: pendingAvail.magpieAvailable,
+          dovetAvailable: pendingAvail.dovetAvailable,
+          settingsOpen: true,
+          initialSubView: target,
+          initialSubViewSeq: 1,
+        }),
+      );
+
+      // Once optional runtimes hydrate with configLoaded === true, deep link opens without seq change
+      const liveMagpie = makeMagpieStore({ enabled: true }, { configLoaded: true });
+      const liveDovet = makeDovetStore({ enabled: true }, { configLoaded: true });
+      const loadedAvail = resolveOptionalPluginAvailability({
+        connectionMode: 'server-hub',
+        magpiePlugin: liveMagpie,
+        dovetPlugin: liveDovet,
+      });
+      const tree = env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: liveMagpie,
+          dovetPlugin: liveDovet,
+          magpieAvailable: loadedAvail.magpieAvailable,
+          dovetAvailable: loadedAvail.dovetAvailable,
+          settingsOpen: true,
+          initialSubView: target,
+          initialSubViewSeq: 1,
+        }),
+      );
+      expect(collectText(tree)).toContain(expectedText);
+      expect(collectText(tree)).not.toContain('本地 MCP 服务');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('falls back to magpie when disabled and to root when uninstalled once configLoaded transitions to true', async () => {
+    const env = await setupHookTestEnv('zh');
+    try {
+      const { SettingsPluginsPanel } = await import('../src/components/SettingsPluginsAndSystemPanels');
+      const store = makeProductStore('server-hub');
+      const dormantMagpie = createDormantMagpiePluginStore('server-hub', () => {});
+      const dormantDovet = createDormantDovetPluginStore('server-hub', () => {});
+
+      // Cold boot deep link to magpie-telemetry while pending
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: dormantMagpie,
+          dovetPlugin: dormantDovet,
+          magpieAvailable: false,
+          dovetAvailable: false,
+          settingsOpen: true,
+          initialSubView: 'magpie-telemetry',
+          initialSubViewSeq: 1,
+        }),
+      );
+
+      // Loaded as installed but disabled -> falls back from magpie-telemetry to magpie
+      const disabledMagpie = makeMagpieStore({ enabled: false }, { configLoaded: true });
+      const liveDovet = makeDovetStore({ enabled: false }, { configLoaded: true });
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: disabledMagpie,
+          dovetPlugin: liveDovet,
+          magpieAvailable: true,
+          dovetAvailable: true,
+          settingsOpen: true,
+          initialSubView: 'magpie-telemetry',
+          initialSubViewSeq: 1,
+        }),
+      );
+      let tree = env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: disabledMagpie,
+          dovetPlugin: liveDovet,
+          magpieAvailable: true,
+          dovetAvailable: true,
+          settingsOpen: true,
+          initialSubView: 'magpie-telemetry',
+          initialSubViewSeq: 1,
+        }),
+      );
+      expect(collectText(tree)).toContain('Magpie 云端网关插件');
+      expect(collectText(tree)).not.toContain('Magpie 配额与用量看板');
+
+      // New cold-boot deep link to magpie that resolves as uninstalled -> falls back to root
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: dormantMagpie,
+          dovetPlugin: dormantDovet,
+          magpieAvailable: false,
+          dovetAvailable: false,
+          settingsOpen: true,
+          initialSubView: 'magpie',
+          initialSubViewSeq: 2,
+        }),
+      );
+      const uninstalledMagpie = makeMagpieStore(
+        { enabled: false },
+        { configLoaded: true, lifecycle: { installed: false, enabled: false, source: 'none', configPath: '', hasLegacyConfig: false } },
+      );
+      env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: uninstalledMagpie,
+          dovetPlugin: liveDovet,
+          magpieAvailable: false,
+          dovetAvailable: true,
+          settingsOpen: true,
+          initialSubView: 'magpie',
+          initialSubViewSeq: 2,
+        }),
+      );
+      tree = env.renderWithHarness(() =>
+        SettingsPluginsPanel({
+          store,
+          magpiePlugin: uninstalledMagpie,
+          dovetPlugin: liveDovet,
+          magpieAvailable: false,
+          dovetAvailable: true,
+          settingsOpen: true,
+          initialSubView: 'magpie',
+          initialSubViewSeq: 2,
+        }),
+      );
+      expect(collectText(tree)).toContain('本地 MCP 服务');
+      expect(collectText(tree)).not.toContain('Magpie 云端网关插件');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it.each(['platform-gateway', 'browser-local'] as const)(
+    'falls back immediately on unsupported host "%s" even when plugin stubs have configLoaded false',
+    async (connectionMode) => {
+      const env = await setupHookTestEnv('zh');
+      try {
+        const { SettingsPluginsPanel } = await import('../src/components/SettingsPluginsAndSystemPanels');
+        const store = makeProductStore(connectionMode);
+        const pendingMagpie = makeMagpieStore({ enabled: false }, { configLoaded: false });
+        const pendingDovet = makeDovetStore({ enabled: false }, { configLoaded: false });
+
+        env.renderWithHarness(() =>
+          SettingsPluginsPanel({
+            store,
+            magpiePlugin: pendingMagpie,
+            dovetPlugin: pendingDovet,
+            magpieAvailable: false,
+            dovetAvailable: false,
+            settingsOpen: true,
+            initialSubView: 'magpie',
+            initialSubViewSeq: 1,
+          }),
+        );
+        // Even if stores later appear available on a same-mount re-render, subView was already reset to root
+        const tree = env.renderWithHarness(() =>
+          SettingsPluginsPanel({
+            store: makeProductStore('server-hub'),
+            magpiePlugin: makeMagpieStore({ enabled: true }, { configLoaded: true }),
+            dovetPlugin: makeDovetStore({ enabled: true }, { configLoaded: true }),
+            magpieAvailable: true,
+            dovetAvailable: true,
+            settingsOpen: true,
+            initialSubView: 'magpie',
+            initialSubViewSeq: 1,
+          }),
+        );
+        expect(collectText(tree)).toContain('本地 MCP 服务');
+      } finally {
+        env.cleanup();
+      }
+    },
+  );
+
+  it('preserves OsmatSettingsPage usage/magpie deep link across hydration and clears pending state on close, category switch, or navigateUsage', async () => {
+    const env = await setupHookTestEnv('zh');
+    try {
+      const { OsmatSettingsPage } = await import('../src/components/OsmatSettingsPage');
+      const { SettingsUsagePanel } = await import('../src/components/SettingsUsagePanel');
+      const store = makeProductStore('server-hub');
+      const dormantMagpie = createDormantMagpiePluginStore('server-hub', () => {});
+      const dormantDovet = createDormantDovetPluginStore('server-hub', () => {});
+      const liveMagpie = makeMagpieStore({ enabled: true }, { configLoaded: true });
+      const disabledMagpie = makeMagpieStore({ enabled: false }, { configLoaded: true });
+      const liveDovet = makeDovetStore({ enabled: true }, { configLoaded: true });
+
+      const renderPage = (opts: {
+        open?: boolean;
+        connectionMode?: 'server-hub' | 'platform-gateway' | 'browser-local';
+        magpiePlugin?: typeof dormantMagpie;
+        dovetPlugin?: typeof dormantDovet;
+        externalNavTarget?: { category: 'usage' | 'plugins'; subView?: string; seq: number } | null;
+      }) =>
+        env.renderWithHarness(() =>
+          OsmatSettingsPage({
+            open: opts.open ?? true,
+            store: opts.connectionMode ? makeProductStore(opts.connectionMode) : store,
+            magpiePlugin: opts.magpiePlugin ?? dormantMagpie,
+            dovetPlugin: opts.dovetPlugin ?? dormantDovet,
+            isMobile: false,
+            themeMode: 'light',
+            onThemeModeChange: () => {},
+            prefs: DEFAULT_UI_PREFS,
+            updateUiPrefs: () => {},
+            resetAppearance: async () => {},
+            customMediaObjectUrl: '',
+            setCustomMediaObjectUrl: () => {},
+            externalNavTarget: opts.externalNavTarget,
+          }),
+        );
+
+      const getUsageSubView = (tree: ReturnType<typeof renderPage>) => {
+        const panel = findElement(tree, (el) => el.type === SettingsUsagePanel);
+        return panel?.props.subView as string | undefined;
+      };
+
+      // 1. Cold boot usage/magpie deep link while configLoaded === false
+      const nav1 = { category: 'usage' as const, subView: 'magpie', seq: 1 };
+      renderPage({ externalNavTarget: nav1 });
+      let tree = renderPage({ externalNavTarget: nav1 });
+      expect(getUsageSubView(tree)).toBe('magpie');
+
+      // Hydrate enabled -> stays on usage/magpie
+      tree = renderPage({ magpiePlugin: liveMagpie, dovetPlugin: liveDovet, externalNavTarget: nav1 });
+      expect(getUsageSubView(tree)).toBe('magpie');
+
+      // Hydrate disabled -> resets to root
+      renderPage({ magpiePlugin: disabledMagpie, dovetPlugin: liveDovet, externalNavTarget: nav1 });
+      tree = renderPage({ magpiePlugin: disabledMagpie, dovetPlugin: liveDovet, externalNavTarget: nav1 });
+      expect(getUsageSubView(tree)).toBe('root');
+
+      // 2. Closing Settings while pending clears usage/magpie so it does not reopen when loaded
+      const nav2 = { category: 'usage' as const, subView: 'magpie', seq: 2 };
+      renderPage({ externalNavTarget: nav2 });
+      renderPage({ open: false, externalNavTarget: nav2 });
+      tree = renderPage({ open: true, magpiePlugin: liveMagpie, dovetPlugin: liveDovet, externalNavTarget: nav2 });
+      expect(getUsageSubView(tree)).toBe('root');
+
+      // 3. Selecting another category while pending clears usage/magpie
+      const nav3 = { category: 'usage' as const, subView: 'magpie', seq: 3 };
+      renderPage({ externalNavTarget: nav3 });
+      tree = renderPage({ externalNavTarget: nav3 });
+      const connBtn = findElement(
+        tree,
+        (el) => el.type === 'button' && collectText(el).includes('账号与模型'),
+      );
+      expect(connBtn).not.toBeNull();
+      (connBtn!.props.onClick as () => void)();
+      tree = renderPage({ magpiePlugin: liveMagpie, dovetPlugin: liveDovet, externalNavTarget: nav3 });
+      expect(findElement(tree, (el) => el.type === SettingsUsagePanel)).toBeNull();
+
+      // 4. Calling navigateUsage while pending overwrites usage/magpie
+      const nav4 = { category: 'usage' as const, subView: 'magpie', seq: 4 };
+      renderPage({ externalNavTarget: nav4 });
+      tree = renderPage({ externalNavTarget: nav4 });
+      const usagePanel = findElement(tree, (el) => el.type === SettingsUsagePanel);
+      expect(usagePanel).not.toBeNull();
+      (usagePanel!.props.onNavigate as (v: string) => void)('local');
+      tree = renderPage({ magpiePlugin: liveMagpie, dovetPlugin: liveDovet, externalNavTarget: nav4 });
+      expect(getUsageSubView(tree)).toBe('local');
+
+      // 5. Unsupported host falls back immediately
+      const nav5 = { category: 'usage' as const, subView: 'magpie', seq: 5 };
+      renderPage({ connectionMode: 'browser-local', externalNavTarget: nav5 });
+      tree = renderPage({ connectionMode: 'browser-local', externalNavTarget: nav5 });
+      expect(getUsageSubView(tree)).toBe('root');
     } finally {
       env.cleanup();
     }
