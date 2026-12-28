@@ -32,6 +32,7 @@
 
 ### 新增
 
+- 同步 `vendor/agenthub` 与 `agenthub-compat.json` 至上游 `xiaoran7/agenthub` `6d30daee3b51`（含 A1/A2/A3 插件宿主契约），新增可选官方 P2 Magpie ACP 适配器 `apps/server/src/official-magpie-plugin-adapter.ts`（经 stdio JSON-RPC 2.0 桥接 `initialize`/`agenthub/probe`/`agenthub/models`，严守 `:3425` 只读边界、阻断 `:3430` 与同源凭据隔离），并在 `MagpiePluginLifecycleHost` 中支持按需选择 `official-acp` 或保留 `builtin-magpie` 回退与 `not_installed` 惰性初始化；已在 `magpie-plugin-adapter-parity.test.ts` 中对两套适配器全量通过四生命周期状态契约测试。
 - 只读规划、生成参数与文档附件可同时用于单模型会话。追加文档保留提取正文；远端启动和多模型对比不支持文档时提示并保留草稿，避免静默漏发附件。对比运行期间不向普通会话队列投递追问。
 
 - 新增跨本地与远端输入框的只读规划权限策略（`PermissionPolicy: 'plan'`）：扩展 `@osmat/protocol` 的 `PermissionPolicy`（保持 `HARNESS_MODES` 与 Android 端枚举不变）；在 `@osmat/harness` 工具面与审批门禁中硬过滤写入类内置与扩展工具、保留 `todo_write` / `context_checkpoint` 与只读子代理、对任何变更调用直接返回 `[PLAN_MODE_READONLY]` 且零审批弹窗，并在系统提示词易变层注入 `<plan_mode_readonly>` 约束；抽离服务端权限解析助手 `runtime-permission-policy.ts` 使 `POST /v1/runs/stream` 在规划模式下禁用实时审批；在 Web 本地与远端权限菜单接入「规划模式」（独立持久化本地 `permissionPolicy` 而不改动 `harnessMode`，远端映射为 `permission_mode: "plan"` 与 `sandbox: "read-only"`，不修改 `vendor/agenthub`），并补充 harness、server 与 web 单元测试。
