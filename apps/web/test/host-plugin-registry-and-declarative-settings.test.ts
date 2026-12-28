@@ -6,9 +6,113 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createElement } from 'react';
+import { createElement, isValidElement, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+
+type EffectEntry = { deps?: readonly unknown[]; cleanup?: (() => void) | void };
+type PendingEffect = { index: number; create: () => void | (() => void); deps?: readonly unknown[] };
+type HookHarness = {
+  cursor: number;
+  states: unknown[];
+  refs: Array<{ current: unknown }>;
+  effects: Array<EffectEntry | undefined>;
+  pendingEffects: PendingEffect[];
+  stateDirty: boolean;
+};
+
+const harnessState = vi.hoisted(() => ({ active: null as HookHarness | null }));
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useId() {
+      return harnessState.active ? ':r0:' : actual.useId();
+    },
+    useState<T>(initial: T | (() => T)) {
+      const h = harnessState.active;
+      if (!h) return actual.useState(initial);
+      const idx = h.cursor++;
+      if (!(idx in h.states)) {
+        h.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        const prevVal = h.states[idx] as T;
+        const nextVal = typeof next === 'function' ? (next as (prev: T) => T)(prevVal) : next;
+        if (!Object.is(prevVal, nextVal)) {
+          h.states[idx] = nextVal;
+          h.stateDirty = true;
+        }
+      };
+      return [h.states[idx] as T, setState] as const;
+    },
+    useRef<T>(initial: T) {
+      const h = harnessState.active;
+      if (!h) return actual.useRef(initial);
+      const idx = h.cursor++;
+      if (!h.refs[idx]) h.refs[idx] = { current: initial };
+      return h.refs[idx] as { current: T };
+    },
+    useEffect(create: () => void | (() => void), deps?: readonly unknown[]) {
+      const h = harnessState.active;
+      if (!h) return actual.useEffect(create, deps);
+      const idx = h.cursor++;
+      h.pendingEffects.push({ index: idx, create, deps });
+    },
+  };
+});
+
+function createHookHarness(): HookHarness {
+  return { cursor: 0, states: [], refs: [], effects: [], pendingEffects: [], stateDirty: false };
+}
+
+function renderFormTree(
+  h: HookHarness,
+  props: Parameters<typeof DeclarativePluginSettingsForm>[0],
+): ReactElement {
+  let tree!: ReactElement;
+  for (let pass = 0; pass < 4; pass += 1) {
+    h.stateDirty = false;
+    harnessState.active = h;
+    h.cursor = 0;
+    try {
+      tree = DeclarativePluginSettingsForm(props) as ReactElement;
+    } finally {
+      harnessState.active = null;
+    }
+    const items = h.pendingEffects.splice(0, h.pendingEffects.length);
+    for (const item of items) {
+      const prev = h.effects[item.index];
+      const changed = !prev || !prev.deps || !item.deps || prev.deps.length !== item.deps.length
+        || prev.deps.some((v, i) => !Object.is(v, item.deps?.[i]));
+      if (changed) {
+        prev?.cleanup?.();
+        h.effects[item.index] = { deps: item.deps, cleanup: item.create() };
+      }
+    }
+    if (!h.stateDirty) break;
+  }
+  return tree;
+}
+
+function collectElements(node: ReactNode, out: ReactElement[] = []): ReactElement[] {
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, out);
+  } else if (isValidElement(node)) {
+    out.push(node);
+    const props = node.props as { children?: ReactNode };
+    if (props?.children !== undefined) collectElements(props.children, out);
+  }
+  return out;
+}
+
+function findElement(
+  tree: ReactElement,
+  predicate: (el: ReactElement) => boolean,
+): ReactElement | undefined {
+  return collectElements(tree).find(predicate);
+}
 import type { PluginSettingsFieldDescriptor } from '@osmat/protocol';
 import {
   createHostPluginRegistry,
@@ -351,6 +455,184 @@ describe('DeclarativePluginSettingsForm & validation', () => {
       const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
       expect(src).not.toMatch(/dangerouslySetInnerHTML|\beval\s*\(|new\s+Function\s*\(|<iframe\b/i);
     }
+  });
+
+  it('preserves unsaved drafts, reveal toggles, clear state, and errors across equal-value and dirty re-renders', () => {
+    const h = createHookHarness();
+    const baseValues = {
+      enabled: true,
+      workspaceTag: 'prod-1',
+      endpointUrl: 'https://radar.example.test',
+      apiToken: 'stored-secret',
+      region: 'cn',
+      pollIntervalSec: 30,
+    };
+    const cloneFields = () => ALL_SIX_FIELDS.map((f) => ({ ...f, options: f.options?.map((o) => ({ ...o })) }));
+
+    let tree = renderFormTree(h, {
+      pluginId: 'acme-radar',
+      fields: cloneFields(),
+      initialValues: { ...baseValues },
+      isEn: true,
+      onSave: () => true,
+    });
+
+    // Clean form: toggle Show without editing values, then re-render with equal-value fresh refs
+    const showBtn = findElement(tree, (el) => el.type === 'button' && (el.props as { children?: unknown }).children === 'Show');
+    expect(showBtn).toBeDefined();
+    (showBtn!.props as { onClick: () => void }).onClick();
+    tree = renderFormTree(h, {
+      pluginId: 'acme-radar',
+      fields: cloneFields(),
+      initialValues: { ...baseValues },
+      isEn: true,
+      onSave: () => true,
+    });
+    const secretAfterReveal = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'apiToken');
+    expect((secretAfterReveal?.props as { type?: string }).type).toBe('text');
+
+    // Edit text to invalid empty, toggle Clear saved secret, and submit to trigger validation error
+    const tagInput = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag');
+    (tagInput!.props as { onChange: (e: { target: { value: string } }) => void }).onChange({ target: { value: '   ' } });
+    const clearBtn = findElement(tree, (el) => el.type === 'button' && (el.props as { children?: unknown }).children === 'Clear saved secret');
+    (clearBtn!.props as { onClick: () => void }).onClick();
+    tree = renderFormTree(h, {
+      pluginId: 'acme-radar',
+      fields: cloneFields(),
+      initialValues: { ...baseValues },
+      isEn: true,
+      onSave: () => true,
+    });
+    (tree.props as { onSubmit: (e: FormEvent) => void }).onSubmit({ preventDefault: () => {} } as FormEvent);
+
+    // Re-render with DIFFERENT initialValues while dirty: draft, reveal, clear, and errors must survive
+    tree = renderFormTree(h, {
+      pluginId: 'acme-radar',
+      fields: cloneFields(),
+      initialValues: { ...baseValues, workspaceTag: 'background-refresh' },
+      isEn: true,
+      onSave: () => true,
+    });
+    const tagAfterRefresh = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag');
+    const secretAfterRefresh = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'apiToken');
+    const alertAfterRefresh = findElement(tree, (el) => (el.props as { role?: string }).role === 'alert');
+    expect((tagAfterRefresh?.props as { value?: string }).value).toBe('   ');
+    expect((secretAfterRefresh?.props as { type?: string }).type).toBe('text');
+    expect((secretAfterRefresh?.props as { disabled?: boolean }).disabled).toBe(true);
+    expect(alertAfterRefresh).toBeDefined();
+  });
+
+  it('resets all state on pluginId switch, adopts new initialValues when clean, and keeps dirty draft when onSave returns false', async () => {
+    const h = createHookHarness();
+    const initialA = {
+      enabled: true,
+      workspaceTag: 'alpha-1',
+      endpointUrl: 'https://a.example.test',
+      apiToken: '',
+      region: 'cn',
+      pollIntervalSec: 30,
+    };
+
+    // 1. Clean form adopts updated initialValues
+    let tree = renderFormTree(h, {
+      pluginId: 'plugin-a',
+      fields: ALL_SIX_FIELDS,
+      initialValues: initialA,
+      isEn: true,
+      onSave: () => true,
+    });
+    tree = renderFormTree(h, {
+      pluginId: 'plugin-a',
+      fields: ALL_SIX_FIELDS,
+      initialValues: { ...initialA, workspaceTag: 'alpha-2' },
+      isEn: true,
+      onSave: () => true,
+    });
+    expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('alpha-2');
+
+    // 2. Failed save (onSave -> false) keeps dirty draft across subsequent parent re-renders
+    const failingSave = vi.fn(async () => false);
+    const tagInput = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag');
+    (tagInput!.props as { onChange: (e: { target: { value: string } }) => void }).onChange({ target: { value: 'draft-retry' } });
+    tree = renderFormTree(h, {
+      pluginId: 'plugin-a',
+      fields: ALL_SIX_FIELDS,
+      initialValues: { ...initialA, workspaceTag: 'alpha-2' },
+      isEn: true,
+      onSave: failingSave,
+    });
+    (tree.props as { onSubmit: (e: FormEvent) => void }).onSubmit({ preventDefault: () => {} } as FormEvent);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(failingSave).toHaveBeenCalledTimes(1);
+
+    tree = renderFormTree(h, {
+      pluginId: 'plugin-a',
+      fields: ALL_SIX_FIELDS,
+      initialValues: { ...initialA, workspaceTag: 'server-changed' },
+      isEn: true,
+      onSave: failingSave,
+    });
+    expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('draft-retry');
+
+    // 3. Successful save (onSave -> true) resets dirty flag so subsequent clean updates are adopted
+    const okSave = vi.fn(async () => true);
+    const toast = vi.fn();
+    tree = renderFormTree(h, {
+      pluginId: 'plugin-a',
+      fields: ALL_SIX_FIELDS,
+      initialValues: { ...initialA, workspaceTag: 'server-changed' },
+      isEn: true,
+      onSave: okSave,
+      onToast: toast,
+    });
+    (tree.props as { onSubmit: (e: FormEvent) => void }).onSubmit({ preventDefault: () => {} } as FormEvent);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(okSave).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith('Plugin settings saved.');
+
+    tree = renderFormTree(h, {
+      pluginId: 'plugin-a',
+      fields: ALL_SIX_FIELDS,
+      initialValues: { ...initialA, workspaceTag: 'post-save-sync' },
+      isEn: true,
+      onSave: okSave,
+    });
+    expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('post-save-sync');
+
+    // 4. Switching pluginId always resets all state even while dirty
+    const tagBeforeSwitch = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag');
+    (tagBeforeSwitch!.props as { onChange: (e: { target: { value: string } }) => void }).onChange({ target: { value: 'dirty-before-switch' } });
+    const showBeforeSwitch = findElement(tree, (el) => el.type === 'button' && (el.props as { children?: unknown }).children === 'Show');
+    (showBeforeSwitch!.props as { onClick: () => void }).onClick();
+    tree = renderFormTree(h, {
+      pluginId: 'plugin-b',
+      fields: ALL_SIX_FIELDS,
+      initialValues: { ...initialA, workspaceTag: 'beta-1' },
+      isEn: true,
+      onSave: () => true,
+    });
+    expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('beta-1');
+    expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'apiToken')?.props as { type?: string }).type).toBe('password');
+  });
+
+  it('applies declarative-secret-row wrapping class and preserves Tab order for secret controls', () => {
+    const html = renderToStaticMarkup(
+      createElement(DeclarativePluginSettingsForm, {
+        pluginId: 'acme-radar',
+        fields: ALL_SIX_FIELDS,
+        isEn: true,
+        onSave: () => true,
+      }),
+    );
+    expect(html).toContain('class="settings-field-row-head declarative-secret-row"');
+    const inputIdx = html.indexOf('name="apiToken"');
+    const showIdx = html.indexOf('>Show</button>');
+    const clearIdx = html.indexOf('>Clear saved secret</button>');
+    expect(inputIdx).toBeGreaterThan(-1);
+    expect(showIdx).toBeGreaterThan(inputIdx);
+    expect(clearIdx).toBeGreaterThan(showIdx);
   });
 });
 
