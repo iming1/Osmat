@@ -61,6 +61,21 @@ function resolveUltraGlassForTheme(
   return root.dataset.ultraGlass === 'true';
 }
 
+function resolveBackdropInkForTheme(
+  root: HTMLElement | null | undefined,
+  isDark: boolean,
+): 'dark' | 'light' {
+  if (isDark || !root?.dataset) return 'light';
+  if (root.dataset.backdropKind !== 'default') return 'light';
+  if (typeof root.style?.getPropertyValue === 'function') {
+    const veil = Number.parseFloat(root.style.getPropertyValue('--backdrop-veil-alpha'));
+    if (Number.isFinite(veil)) {
+      return veil >= 0.35 ? 'dark' : 'light';
+    }
+  }
+  return root.dataset.backdropInk === 'dark' ? 'dark' : 'light';
+}
+
 export function registerDesktopThemeSync(handler: DesktopThemeSyncHandler | null): void {
   desktopThemeSyncHandler = handler;
 }
@@ -98,6 +113,7 @@ export function applyOsmatTheme(
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   const activeAccentId = resolveActiveAccentId(root);
   const isUltraGlass = resolveUltraGlassForTheme(root, isDark);
+  const backdropInk = resolveBackdropInkForTheme(root, isDark);
   const { accentId, palette } = applyAccentTokensToStyle(
     root?.style,
     resolved,
@@ -108,6 +124,7 @@ export function applyOsmatTheme(
     root.dataset.theme = resolved;
     root.dataset.themeMode = mode;
     root.dataset.accent = accentId;
+    root.dataset.backdropInk = backdropInk;
     root.dataset.ultraGlass = isUltraGlass ? 'true' : 'false';
     const meta = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement | null;
     if (meta) meta.content = mode === 'system' ? 'light dark' : resolved;
