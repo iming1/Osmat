@@ -78,14 +78,22 @@ export function buildOptimisticSendPromptEntry(params: {
   };
 }
 
-type ExtractedRemoteCommandReceipt = NonNullable<RemoteCommandRecord['receipt']> & {
+type ExtractedRemoteCommandReceipt = Omit<NonNullable<RemoteCommandRecord['receipt']>, 'result'> & {
   client_cmd_id?: string;
+  result?: NonNullable<NonNullable<RemoteCommandRecord['receipt']>['result']> & {
+    response_sent?: boolean;
+    [key: string]: unknown;
+  };
 };
 
-export function extractRemoteCommandReceipt(result: {
-  data?: { receipt?: Partial<ExtractedRemoteCommandReceipt> } | null;
+export interface RemoteCommandReceiptCarrier {
+  data?: { receipt?: Partial<ExtractedRemoteCommandReceipt> | null } | null;
   errorPayload?: Record<string, unknown> | null;
-} | null | undefined): ExtractedRemoteCommandReceipt | undefined {
+}
+
+export function extractRemoteCommandReceipt(
+  result: RemoteCommandReceiptCarrier | null | undefined,
+): ExtractedRemoteCommandReceipt | undefined {
   if (!result) return undefined;
   if (result.data?.receipt && typeof result.data.receipt === 'object') {
     return result.data.receipt as ExtractedRemoteCommandReceipt;
@@ -95,6 +103,23 @@ export function extractRemoteCommandReceipt(result: {
   const candidate = raw as Record<string, unknown>;
   if (typeof candidate.status !== 'string') return undefined;
   return candidate as unknown as ExtractedRemoteCommandReceipt;
+}
+
+export function hasTerminalCommandReceipt(
+  res: RemoteCommandReceiptCarrier | null | undefined,
+  activeCmdId?: string,
+): boolean {
+  const receipt = extractRemoteCommandReceipt(res);
+  if (!receipt) return false;
+  if (receipt.client_cmd_id && activeCmdId && receipt.client_cmd_id !== activeCmdId) {
+    return false;
+  }
+  const status = receipt.status?.trim().toLowerCase();
+  return (
+    status === 'rejected' ||
+    status === 'failed' ||
+    (status === 'accepted' && receipt.result?.response_sent === false)
+  );
 }
 
 export function retainUnreconciled(prompts: OptimisticRemotePrompt[], excludeId?: string): OptimisticRemotePrompt[] {

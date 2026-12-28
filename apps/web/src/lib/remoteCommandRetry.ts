@@ -30,6 +30,7 @@ import {
   findRemoteSession,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
+  hasTerminalCommandReceipt,
   isNonAtomicConnectOnlyRetry,
   isTerminalTurnMismatchResult,
   isUnknownOutcomeError,
@@ -56,6 +57,7 @@ export {
   findRemoteSession,
   getSendPromptBlockReason,
   hasPendingAsyncStart,
+  hasTerminalCommandReceipt,
   isNonAtomicConnectOnlyRetry,
   isTerminalTurnMismatchResult,
   isUnknownOutcomeError,
@@ -293,15 +295,6 @@ function recordPendingApprovalCmdId(cmdIds: Map<string, string>, decisionKey: st
   pending.set(decisionKey, clientCmdId);
 }
 
-function hasTerminalApprovalReceipt(res: ApprovalDispatchResult, activeCmdId?: string): boolean {
-  const receipt = extractRemoteCommandReceipt(res);
-  const status = receipt?.status?.trim().toLowerCase();
-  return (
-    (status === 'rejected' || status === 'failed') &&
-    (!receipt?.client_cmd_id || !activeCmdId || receipt.client_cmd_id === activeCmdId)
-  );
-}
-
 export function getOrCreateApprovalCmdId(
   cmdIds: Map<string, string>,
   key: string,
@@ -370,7 +363,7 @@ export function settleApprovalDispatch(
     return { outcome, succeeded: true, tactile: approved ? 'confirm' : 'light', removeApproval: true };
   }
   const hasPendingAttempt = Boolean(activeCmdId && pendingApprovalCmdIds.get(cmdIds)?.get(decisionKey) === activeCmdId);
-  if (!hasPendingAttempt || hasTerminalApprovalReceipt(res, activeCmdId)) {
+  if (!hasPendingAttempt || hasTerminalCommandReceipt(res, activeCmdId)) {
     clearApprovalCmdIds(cmdIds, key, approved);
   }
   return { outcome: false, succeeded: false, tactile: 'reject', removeApproval: false };
