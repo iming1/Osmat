@@ -35,6 +35,7 @@ import { handleModelProbeRoute } from './routes-product-models.js';
 import { handleWorkspaceDreams } from './routes-workspace-dreams.js';
 import { handleProductSkillsRoute } from './routes-skills.js';
 import { handleProductCommandsRoute } from './routes-commands.js';
+import { handleProductRulesRoute } from './routes-rules.js';
 import {
   openOsmatHomeInExplorer,
   resolveDefaultOsmatHomeDir,
@@ -404,6 +405,8 @@ export async function handleOsmatProductRoute(
       ...(body.autoApprove && typeof body.autoApprove === 'object' && !Array.isArray(body.autoApprove)
         ? { autoApprove: body.autoApprove as ProductSettings['autoApprove'] }
         : {}),
+      ...(Array.isArray(body.sessionGroups) ? { sessionGroups: body.sessionGroups as ProductSettings['sessionGroups'] } : {}),
+      ...(Array.isArray(body.promptSnippets) ? { promptSnippets: body.promptSnippets as ProductSettings['promptSnippets'] } : {}),
     };
     productStore.updateSettings(patch);
     const updated = productStore.getSettings();
@@ -585,6 +588,7 @@ export async function handleOsmatProductRoute(
           ...(typeof body.title === 'string' ? { title: body.title } : {}),
           ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
           ...(typeof body.archived === 'boolean' ? { archived: body.archived } : {}),
+          ...(body.groupId === null ? { groupId: null } : typeof body.groupId === 'string' ? { groupId: body.groupId } : {}),
           ...(typeof body.workspaceLabel === 'string' ? { workspaceLabel: body.workspaceLabel } : {}),
           ...(clearWorkspace ? { workspacePath: '', workspaceLabel: '' } : validatedWorkspacePath ? { workspacePath: validatedWorkspacePath } : {}),
           ...(typeof body.agentId === 'string' ? { agentId: body.agentId } : {}),
@@ -724,6 +728,7 @@ export async function handleOsmatProductRoute(
   if (await handleSkillSourcesRoute(req, res, reqUrl, productStore)) return true;
   if (await handleProductSkillsRoute(req, res, reqUrl, options)) return true;
   if (await handleProductCommandsRoute(req, res, reqUrl, options)) return true;
+  if (await handleProductRulesRoute(req, res, reqUrl, options)) return true;
 
   return handleProductRuntimeRoute(req, res, pathname, method, store, options);
 }

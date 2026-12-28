@@ -65,11 +65,8 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   } = useProductLayoutState();
   // Route legacy page switches (`prompts` / `devices`; retired `terminal` -> `overview`) into the Right Context Sidebar
   const setActivePage = useCallback((page: MainPageId) => {
-    if (page === 'chat') {
-      setActivePageState('chat');
-      return;
-    }
     setActivePageState('chat');
+    if (page === 'chat') return;
     setRightSidebarTab(page === 'terminal' ? 'overview' : page);
     setRightSidebarOpen(true);
   }, [setRightSidebarOpen]);
@@ -230,6 +227,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     refreshAgentHub, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile,
     memory, setMemory, mutateMemory, skills, setSkills, skillsSyncSeqRef, connectionModeRef, reconcileSkills, toggleSkill, createSkill, patchSkill, deleteSkill,
     commands, refreshCommands, createCommand, patchCommand, deleteCommand,
+    rulesSummary, refreshRules, createRule, patchRule, deleteRule,
     terminalEngine, setTerminalEngine, terminalCwd, setTerminalCwd, terminalBusy, terminalHistory,
     commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat,
     androidStatus, setAndroidStatus, applyShizukuSnapshot, refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction,
@@ -700,6 +698,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     renameSession, applySessionPatch,
     togglePinSession,
     archiveSession,
+    assignSessionGroup,
     deleteSession,
     branchFromEntry,
     exportSessionMarkdown,
@@ -728,17 +727,17 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     pushToast(m.toastCheckpointRestored(res.checkpoint.filePath));
   }, [pushToast]);
 
-  const updateSettings = useCallback(async (patch: ProductSettingsPatch): Promise<boolean> => {
+  const updateSettings = useCallback(async (patch: ProductSettingsPatch, opts?: { silent?: boolean }): Promise<boolean> => {
     const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
     const outcome = await updateProductSettings(patch, settingsRef.current, scopeGuard.isCurrent);
     if (!scopeGuard.isCurrent()) return false;
     setSettings(outcome.settings);
     const m = getActiveStoreMessages();
     if (outcome.ok) {
-      pushToast(m.toastSettingsSaved);
+      if (!opts?.silent) pushToast(m.toastSettingsSaved);
       return true;
     }
-    pushToast(outcome.error ?? m.toastSettingsSaveFailed);
+    if (!opts?.silent) pushToast(outcome.error ?? m.toastSettingsSaveFailed);
     return false;
   }, [pushToast]);
 
@@ -752,12 +751,11 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     launchModalOpen: modals.launch, setLaunchModalOpen, findInChatOpen: modals.find, setFindInChatOpen,
     findInChatQuery, setFindInChatQuery, serverVersion, connectionMode, connectionLabel, gatewayBaseUrl, saveGatewayBaseUrl,
     hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId,
-    workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile,
-    refreshAgentHub,
+    workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
     sessionHistory: history?.id === activeSessionId ? history.state : undefined,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
-    archiveSession, deleteSession, branchFromEntry, switchSessionBranchLeaf,
+    archiveSession, assignSessionGroup, deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId,
     strengthProfile, setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane,
     effortLevel, setEffortLevel, generationParams, setGenerationParams,
@@ -769,7 +767,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals,
     resolvePendingApproval, retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt,
     refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
-    commands, refreshCommands, createCommand, patchCommand, deleteCommand,
+    commands, refreshCommands, createCommand, patchCommand, deleteCommand, rulesSummary, refreshRules, createRule, patchRule, deleteRule,
     terminalEngine, setTerminalEngine, terminalCwd, terminalBusy, terminalHistory, commandHistoryRing,
     execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat, androidStatus, applyShizukuSnapshot, refreshAndroidStatus,
     invokeShizukuAction, invokeTermuxAction, invokeMediaAction, toasts, pushToast, dismissToast, pauseToast, resumeToast,
@@ -782,17 +780,17 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     agents, selectedAgentId, setSelectedAgentId, workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit,
     browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, history,
-    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession,
+    sessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession, archiveSession, assignSessionGroup,
     deleteSession, branchFromEntry, switchSessionBranchLeaf,
     searchJumpTarget, clearSearchJumpTarget, jumpToSessionEntry, exportSessionMarkdown, exportSession, selectedModelId, setSelectedModelId, strengthProfile,
     setStrengthProfile, harnessMode, setHarnessMode, executionPlane, setExecutionPlane, effortLevel, generationParams, setGenerationParams,
     quotes, addQuote, removeQuote, clearQuotes, attachedImages, addImageAttachments, removeImageAttachment, clearImageAttachments,
     streamingRun, lastRunAborted, lastRunOutcome, queuedPrompt, queuedPromptEntry, queuedPrompts, promptSuggestion, clearPromptSuggestion,
     sendPrompt, steerActiveRun, enqueuePrompt, removeQueuedPrompt, promoteQueuedPromptToSteer, abortRun, pendingApproval, pendingApprovals, resolvePendingApproval,
-    retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints,
-    rollbackCheckpoint, previewTurnRestore, restoreTurn, settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills,
-    toggleSkill, createSkill, patchSkill, deleteSkill, commands, refreshCommands, createCommand, patchCommand, deleteCommand, terminalEngine, terminalCwd, terminalBusy, terminalHistory,
-    commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory, sendTerminalToChat, androidStatus, applyShizukuSnapshot,
-    refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction, toasts, pushToast, dismissToast, pauseToast, resumeToast,
+    retryLastTurn, regenerateFromEntry, editUserEntryAndRerun, checkpoints, rollbackCheckpoint, previewTurnRestore, restoreTurn,
+    settings, updateSettings, compiledPrompt, refreshCompiledPrompt, memory, mutateMemory, skills, toggleSkill, createSkill, patchSkill, deleteSkill,
+    commands, refreshCommands, createCommand, patchCommand, deleteCommand, rulesSummary, refreshRules, createRule, patchRule, deleteRule,
+    terminalEngine, terminalCwd, terminalBusy, terminalHistory, commandHistoryRing, execTerminalCommand, cancelTerminalCommand, clearTerminalHistory,
+    sendTerminalToChat, androidStatus, applyShizukuSnapshot, refreshAndroidStatus, invokeShizukuAction, invokeTermuxAction, invokeMediaAction, toasts, pushToast, dismissToast, pauseToast, resumeToast,
   ]);
 }

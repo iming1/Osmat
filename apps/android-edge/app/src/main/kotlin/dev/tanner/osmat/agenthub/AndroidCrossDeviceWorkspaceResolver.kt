@@ -103,4 +103,19 @@ internal object AndroidCrossDeviceWorkspaceResolver {
             canonicalWorkspacePathKey(label) == requestedKey
         }
     }
+
+    private val PROPAGATED_PEER_ERROR_STATUSES = setOf(401, 403, 429)
+
+    fun buildPropagatedPeerError(
+        res: AgentHubGatewayClient.GatewayCallResult,
+        formatErrorBody: (AgentHubGatewayClient.GatewayCallResult, String) -> String,
+    ): AgentHubGatewayClient.GatewayCallResult? {
+        if (res.status !in PROPAGATED_PEER_ERROR_STATUSES) return null
+        return AgentHubGatewayClient.GatewayCallResult(
+            ok = false,
+            status = res.status,
+            bodyJson = formatErrorBody(res, "Failed to fetch cross-device peers (HTTP ${res.status})."),
+            retryAfter = if (res.status == 429) res.retryAfter else null,
+        )
+    }
 }

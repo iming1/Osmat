@@ -172,6 +172,11 @@
   gap: 8px;
 }
 @media (max-width: 520px) {
+  .bg-source-stage {
+    height: auto;
+    max-height: none;
+    overflow-y: visible;
+  }
   .bg-source-meta-row {
     grid-template-columns: 1fr;
   }
