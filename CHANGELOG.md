@@ -11,6 +11,7 @@
 - 将配置备份的 URL 凭据脱敏与合并模式还原助手（`SENSITIVE_KEY_RE`、`SENSITIVE_VALUE_RE`、`hasRedactedPlaceholder`、`redactUrlSecrets`、`resolveRedactedUrl`）抽离至零依赖共享模块 `packages/protocol/src/config-backup-url-redaction.ts` 并由 `@osmat/protocol` 统一导出，移除 `apps/server/src/config-backup-validation.ts` 与 `apps/web/src/components/settingsBackupUiPrefs.ts` 中的重复实现并保留既有再导出，补充协议层单元测试。
 - 将 `scripts/smoke-viewport.mjs` 与 `scripts/smoke-plugin-migration.mjs` 重复的原生 Node 22+ CDP 浏览器发现、防锁号配置目录、启动、发现弹窗关闭与进程树清理逻辑抽取为共享模块 `scripts/smoke-cdp-harness.mjs`，统一 Linux CI 启动参数、45s 超时与异步进程回收，两份冒烟脚本均降至 630 行以内。
 - 加固 `scripts/smoke-plugin-migration.mjs` 在 Linux CI 下的 Headless Chrome 启动参数（补齐 `--password-store=basic`、`--disable-crash-reporter` 与 CI 默认 45 秒 DevTools 超时，保留调用方覆盖项），并更新 `AGENTS.md` 的 `verify-node` 本地复现文档以包含 `npm run smoke:plugin-migration`。
+- 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
 - 官方 Magpie ACP 适配器保留仅配置 Cloudflare Access 的同源请求；本地中转仅允许本次调用的探测与模型读取，禁止跟随重定向，显式路径缺失时不加载其他脚本。更新插件验收和回退指南。
 - Android 特权桥接无法及时确认当前页面时拒绝访问，不复用上一个页面的信任状态；加载重试保留独立的恢复策略。
 - 加固 `scripts/smoke-plugin-migration.mjs` 在 Linux CI 下的 Headless Chrome 启动参数（补齐 `--password-store=basic`、`--disable-crash-reporter` 与 CI 默认 45 秒 DevTools 超时，保留调用方覆盖项），并更新 `AGENTS.md` 的 `verify-node` 本地复现文档以包含 `npm run smoke:plugin-migration`。
