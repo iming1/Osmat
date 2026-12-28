@@ -282,7 +282,7 @@ export async function executeLiveOmoDagPrelude(params: {
       const workerModel = resolveModelForDagCategory(node.category, options.model, available, effectiveEndpoint);
       const taskPrompt =
         node.id === 'dag-explore'
-          ? `Explore the workspace structure, key files, and architectural dependencies relevant to:\n${options.prompt}\nIf you detect high architectural complexity requiring frontier reasoning, include "ESCALATE: deep-high — <reason>" in your report.`
+          ? `Explore the workspace structure, key files, and architectural dependencies relevant to:\n${options.prompt}\nIf you detect high architectural complexity requiring frontier reasoning, emit "ESCALATE: deep-high — <reason>" on its own line in your report.`
           : `Extract baseline constraints, tests, and verification criteria relevant to:\n${options.prompt}`;
       const call: WireToolCall = {
         id: `dag_${node.id}`,
@@ -361,11 +361,18 @@ export async function executeLiveOmoDagPrelude(params: {
     }),
   );
 
-  let activeModel = resolveModelForDagCategory('deep-low', options.model, available, effectiveEndpoint);
+  const hasWave1Success = wave1Results.some((r) => r.ok);
+  let activeModel = hasWave1Success
+    ? resolveModelForDagCategory('deep-low', options.model, available, effectiveEndpoint)
+    : options.model;
   const deepNode = dag.find((n) => n.id === 'dag-deep-low');
   if (deepNode && (deepNode.status === 'ready' || deepNode.status === 'skipped')) {
     dag = unskipDownstreamDagNodes(
-      dag.map((n) => (n.id === 'dag-deep-low' ? { ...n, status: 'running', residency: 'resident' } : n)),
+      dag.map((n) =>
+        n.id === 'dag-deep-low'
+          ? { ...n, assignedModel: activeModel.id, status: 'running', residency: 'resident' }
+          : n,
+      ),
       'dag-deep-low',
     );
   }
