@@ -304,6 +304,13 @@ dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(-
 }
 .timeline-find-nav-btn:hover:not(:disabled) { background: var(--cds-alpha-1); border-color: var(--remote-line-strong); }
 .timeline-find-nav-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.timeline-find-notice {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  margin-top: 6px; padding: 7px 12px; border-radius: 10px;
+  border: 1px solid var(--cds-clay); background: var(--remote-surface); box-shadow: var(--cds-shadow-sm);
+  color: var(--remote-ink); font-size: 12.5px; font-weight: 400;
+}
+.timeline-find-notice-btn { min-height: 26px; padding: 0 9px; font-weight: 500; }
 mark.chat-find-mark { background: rgba(246, 200, 95, 0.45); color: #3b2600; padding: 0 3px; border-radius: 4px; font-weight: 500; }
 mark.chat-find-mark.is-active { background: #a84b00; color: #ffffff; box-shadow: 0 0 0 1.5px rgba(168, 75, 0, 0.35); }
 :root[data-theme="dark"] mark.chat-find-mark { background: rgba(245, 190, 66, 0.32); color: #fde9b2; }

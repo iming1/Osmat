@@ -186,11 +186,18 @@ export function formatFindStatusAnnouncement(
 
 export { SearchHitBadge } from './SearchHitBadge';
 
+export interface TimelineFindHiddenTargetNotice {
+  message: string;
+  actionLabel: string;
+  onAction: () => void;
+}
+
 export interface TimelineFindBarProps {
   query: string;
   activeQuery: string;
   currentIndex: number;
   totalCount: number;
+  hiddenTargetNotice?: TimelineFindHiddenTargetNotice | null;
   locale: 'zh' | 'en';
   findLabel: string;
   clearLabel: string;
@@ -211,6 +218,8 @@ export interface UseTimelineFindControllerOptions<TUnit> {
   isOpen?: boolean;
   externalQuery: string;
   targetItem?: TimelineFindTargetItem | null;
+  targetHidden?: boolean;
+  hiddenTargetNotice?: TimelineFindHiddenTargetNotice | null;
   scopeKey: string;
   locale: 'zh' | 'en';
   findLabel: string;
@@ -244,6 +253,8 @@ export function useTimelineFindController<TUnit,>({
   isOpen = true,
   externalQuery,
   targetItem = null,
+  targetHidden = false,
+  hiddenTargetNotice = null,
   scopeKey,
   locale,
   findLabel,
@@ -266,7 +277,8 @@ export function useTimelineFindController<TUnit,>({
   const [localFindQuery, setLocalFindQuery] = useState<string>(() => externalQuery);
   const [debouncedFindQuery, setDebouncedFindQuery] = useState<string>(() => (isOpen ? externalQuery.trim() : ''));
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
-  const [revealToken, setRevealToken] = useState<number>(() => (isOpen && externalQuery.trim() ? 1 : 0));
+  const [revealToken, setRevealToken] = useState<number>(() => (isOpen && externalQuery.trim() && !targetHidden ? 1 : 0));
+  const [dismissedTargetNonce, setDismissedTargetNonce] = useState<number>(0);
 
   useTimelineFindCacheCleanup(isOpen, scopeKey, onCleanupCache);
   const activeKey = useRef('');
@@ -342,31 +354,40 @@ export function useTimelineFindController<TUnit,>({
     }
   }, [units, syncedUnits, flush, optionsKey, findQuery, cancelRefresh]);
 
+  const isTargetHidden = Boolean(
+    findQuery
+      && targetHidden
+      && targetItem?.itemId
+      && lastHandledTargetNonceRef.current !== targetItem.nonce
+      && dismissedTargetNonce !== targetItem.nonce,
+  );
+
   const pendingTargetIdx = useMemo(() => {
-    if (!findQuery || !targetItem?.itemId || lastHandledTargetNonceRef.current === targetItem.nonce) return -1;
+    if (!findQuery || !targetItem?.itemId || isTargetHidden) return -1;
+    if (lastHandledTargetNonceRef.current === targetItem.nonce || dismissedTargetNonce === targetItem.nonce) return -1;
     return findIndex.matches.findIndex(
       (match) => match.entryId === targetItem.itemId || match.toolItemId === targetItem.itemId,
     );
-  }, [findIndex.matches, findQuery, targetItem]);
+  }, [dismissedTargetNonce, findIndex.matches, findQuery, isTargetHidden, targetItem]);
 
   useEffect(() => {
     if (prevFindQueryRef.current === findQuery) return;
     prevFindQueryRef.current = findQuery;
     activeKey.current = '';
     setActiveMatchIndex(0);
-    if (findQuery) setRevealToken((tok) => tok + 1);
+    if (findQuery && !isTargetHidden) setRevealToken((tok) => tok + 1);
     else setRevealToken(0);
-  }, [findQuery]);
+  }, [findQuery, isTargetHidden]);
 
   useEffect(() => {
-    if (!targetItem?.itemId || !findQuery) return;
-    if (lastHandledTargetNonceRef.current === targetItem.nonce) return;
+    if (!targetItem?.itemId || !findQuery || isTargetHidden) return;
+    if (lastHandledTargetNonceRef.current === targetItem.nonce || dismissedTargetNonce === targetItem.nonce) return;
     if (pendingTargetIdx < 0) return;
     lastHandledTargetNonceRef.current = targetItem.nonce;
     activeKey.current = getFindMatchStableKey(findIndex.matches[pendingTargetIdx] ?? null);
     setActiveMatchIndex(pendingTargetIdx);
     setRevealToken((tok) => tok + 1);
-  }, [findIndex.matches, findQuery, pendingTargetIdx, targetItem]);
+  }, [dismissedTargetNonce, findIndex.matches, findQuery, isTargetHidden, pendingTargetIdx, targetItem]);
 
   const clampedMatchIndex = useMemo(
     () => pendingTargetIdx >= 0
@@ -374,7 +395,7 @@ export function useTimelineFindController<TUnit,>({
       : queryChanged ? 0 : resolveAnchoredFindMatchIndex(findIndex.matches, activeKey.current, activeMatchIndex),
     [findIndex.matches, pendingTargetIdx, queryChanged, activeMatchIndex],
   );
-  const activeFindMatch = findIndex.matches[clampedMatchIndex] ?? null;
+  const activeFindMatch = isTargetHidden ? null : (findIndex.matches[clampedMatchIndex] ?? null);
   useEffect(() => {
     activeKey.current = getFindMatchStableKey(activeFindMatch);
     if (activeMatchIndex !== clampedMatchIndex) setActiveMatchIndex(clampedMatchIndex);
@@ -404,7 +425,9 @@ export function useTimelineFindController<TUnit,>({
     notifyStreamingFrame,
   });
 
-  const findStatusAnnouncement = formatFindStatusAnnouncement(findQuery, findIndex.totalCount, locale);
+  const findStatusAnnouncement = isTargetHidden && hiddenTargetNotice
+    ? hiddenTargetNotice.message
+    : formatFindStatusAnnouncement(findQuery, findIndex.totalCount, locale);
   const [announcedFindStatus, setAnnouncedFindStatus] = useState(findStatusAnnouncement);
   useEffect(() => {
     if (!findStatusAnnouncement) {
@@ -417,7 +440,10 @@ export function useTimelineFindController<TUnit,>({
 
   const handleQueryChange = useCallback(
     (next: string) => {
-      if (targetItem) lastHandledTargetNonceRef.current = targetItem.nonce;
+      if (targetItem) {
+        lastHandledTargetNonceRef.current = targetItem.nonce;
+        setDismissedTargetNonce(targetItem.nonce);
+      }
       lastExternalQueryRef.current = next;
       setLocalFindQuery(next);
       onExternalQueryChange?.(next);
@@ -428,7 +454,10 @@ export function useTimelineFindController<TUnit,>({
   const stepFindMatch = useCallback(
     (delta: 1 | -1) => {
       if (!findQuery) return;
-      if (targetItem) lastHandledTargetNonceRef.current = targetItem.nonce;
+      if (targetItem) {
+        lastHandledTargetNonceRef.current = targetItem.nonce;
+        setDismissedTargetNonce(targetItem.nonce);
+      }
       cancelRefresh();
       const latest = latestUnits.current;
       const index = latest === indexedUnits ? findIndex : buildIndex(latest, findQuery, cache);
@@ -444,7 +473,10 @@ export function useTimelineFindController<TUnit,>({
   );
 
   const handleClear = useCallback(() => {
-    if (targetItem) lastHandledTargetNonceRef.current = targetItem.nonce;
+    if (targetItem) {
+      lastHandledTargetNonceRef.current = targetItem.nonce;
+      setDismissedTargetNonce(targetItem.nonce);
+    }
     cancelRefresh();
     activeKey.current = '';
     lastExternalQueryRef.current = '';
@@ -466,6 +498,7 @@ export function useTimelineFindController<TUnit,>({
     activeQuery: findQuery,
     currentIndex: clampedMatchIndex,
     totalCount: findIndex.totalCount,
+    hiddenTargetNotice: isTargetHidden ? hiddenTargetNotice : null,
     locale,
     findLabel,
     clearLabel,
@@ -492,6 +525,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
   activeQuery,
   currentIndex,
   totalCount,
+  hiddenTargetNotice = null,
   locale,
   findLabel,
   clearLabel,
@@ -534,80 +568,98 @@ export const TimelineFindBar = memo(function TimelineFindBar({
     onClose();
   };
 
-  return (
-    <div className="timeline-find-bar-slot">
-      <div
-        ref={barRef}
-        className="timeline-find-bar"
-        role="search"
+  const bar = (
+    <div
+      ref={barRef}
+      className="timeline-find-bar"
+      role="search"
+      aria-label={findLabel}
+      onKeyDown={(e) => {
+        if (isImeComposingEvent(e)) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleClose();
+        }
+      }}
+    >
+      <input
+        ref={inputRef}
+        type="search"
+        autoFocus={canAutoFocusInput()}
+        placeholder={locale === 'en' ? 'Find in conversation…' : '在当前对话中搜索关键词…'}
         aria-label={findLabel}
+        value={query}
+        onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => {
           if (isImeComposingEvent(e)) return;
-          if (e.key === 'Escape') {
+          if (e.key === 'Enter') {
             e.preventDefault();
-            e.stopPropagation();
-            handleClose();
+            onStep(e.shiftKey ? -1 : 1);
           }
         }}
+      />
+      {activeQuery ? (
+        <span className="pill tabular timeline-find-count" aria-hidden="true">
+          {totalCount > 0 ? `${currentIndex + 1} / ${totalCount}` : '0 / 0'}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        className="timeline-find-nav-btn"
+        disabled={totalCount === 0}
+        aria-label={locale === 'en' ? 'Previous match' : '上一处匹配'}
+        onClick={() => onStep(-1)}
       >
-        <input
-          ref={inputRef}
-          type="search"
-          autoFocus={canAutoFocusInput()}
-          placeholder={locale === 'en' ? 'Find in conversation…' : '在当前对话中搜索关键词…'}
-          aria-label={findLabel}
-          value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (isImeComposingEvent(e)) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              onStep(e.shiftKey ? -1 : 1);
-            }
-          }}
-        />
-        {activeQuery ? (
-          <span className="pill tabular timeline-find-count" aria-hidden="true">
-            {totalCount > 0 ? `${currentIndex + 1} / ${totalCount}` : '0 / 0'}
-          </span>
-        ) : null}
+        <IconArrowUp size={14} />
+      </button>
+      <button
+        type="button"
+        className="timeline-find-nav-btn"
+        disabled={totalCount === 0}
+        aria-label={locale === 'en' ? 'Next match' : '下一处匹配'}
+        onClick={() => onStep(1)}
+      >
+        <IconArrowDown size={14} />
+      </button>
+      {query ? (
         <button
           type="button"
-          className="timeline-find-nav-btn"
-          disabled={totalCount === 0}
-          aria-label={locale === 'en' ? 'Previous match' : '上一处匹配'}
-          onClick={() => onStep(-1)}
+          className="remote-search-clear"
+          aria-label={clearLabel}
+          onClick={handleClear}
         >
-          <IconArrowUp size={14} />
+          <IconClose size={12} />
         </button>
-        <button
-          type="button"
-          className="timeline-find-nav-btn"
-          disabled={totalCount === 0}
-          aria-label={locale === 'en' ? 'Next match' : '下一处匹配'}
-          onClick={() => onStep(1)}
-        >
-          <IconArrowDown size={14} />
-        </button>
-        {query ? (
-          <button
-            type="button"
-            className="remote-search-clear"
-            aria-label={clearLabel}
-            onClick={handleClear}
-          >
-            <IconClose size={12} />
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="btn btn-compact"
-          style={{ minHeight: 28, padding: '0 9px' }}
-          onClick={handleClose}
-        >
-          {closeLabel}
-        </button>
-      </div>
+      ) : null}
+      <button
+        type="button"
+        className="btn btn-compact"
+        style={{ minHeight: 28, padding: '0 9px' }}
+        onClick={handleClose}
+      >
+        {closeLabel}
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="timeline-find-bar-slot">
+      {hiddenTargetNotice ? (
+        <>
+          {bar}
+          <div className="timeline-find-notice" role="status">
+            <span>{hiddenTargetNotice.message}</span>
+            <button
+              type="button"
+              className="btn btn-compact timeline-find-notice-btn"
+              onClick={hiddenTargetNotice.onAction}
+            >
+              {hiddenTargetNotice.actionLabel}
+            </button>
+          </div>
+        </>
+      ) : bar}
     </div>
   );
 });

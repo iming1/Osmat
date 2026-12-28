@@ -69,8 +69,10 @@ import { searchProductSessions, type SessionSearchHit } from '../src/state/sessi
 import { searchSyncedMessages } from '../src/lib/searchSyncedMessages';
 import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
 import { useRemoteTimelineFind } from '../src/lib/remoteChatFind';
+import { TimelineFindBar } from '../src/components/TimelineFindBar';
 import { usePendingRemoteFind } from '../src/state/usePendingRemoteFind';
 import { CommandPaletteModal } from '../src/components/CommandPaletteAndCheckpoints';
+import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
 import { SidebarSearchHits, type SidebarSearchHitsProps } from '../src/components/SidebarSearchHits';
 import { useSessionSearchJump } from '../src/state/useSessionSearchJump';
 import type { AgentHubGlobalStore } from '../src/state/useAgentHubStore';
@@ -446,6 +448,87 @@ describe('Remote multi-hit navigation targets selected match itemId', () => {
     expect(earlyRes.findBarProps.currentIndex).toBe(0);
     expect(expandedTo).toContain(0);
   });
+
+  it('prompts and reveals hidden tool hits when showToolActivity=false without falling back to unrelated matches', () => {
+    const items: ConversationItem[] = [
+      { id: 'msg-assistant', kind: 'assistant', text: 'Shared needle in assistant text' },
+      { id: 'tool-unique', kind: 'tool', text: '', command: 'echo unique_tool_token_only', output: 'unique_tool_token_only and Shared needle' },
+    ];
+    const buildTurns = (showToolActivity: boolean) => items.map((item) => ({
+      blocks: buildTurnRenderBlocks([item], { agent: 'codex', mergeAdjacentTools: true, showReasoning: false, showToolActivity }),
+    }));
+
+    const runScenario = (query: string, expectedToolIdxAfterReveal: number, expectedCountBeforeReveal: number) => {
+      const h = createHarness();
+      let revealHiddenTools = false;
+      const render = () => {
+        const invoke = () => {
+          box.current = h;
+          h.stateIdx = 0;
+          h.refIdx = 0;
+          h.effectIdx = 0;
+          const effectiveShowTools = revealHiddenTools;
+          return useRemoteTimelineFind({
+            turns: buildTurns(effectiveShowTools),
+            findInChatOpen: true,
+            findInChatQuery: query,
+            findInChatTarget: { itemId: 'tool-unique', nonce: 1 },
+            targetHidden: !effectiveShowTools,
+            onRevealHiddenTools: () => { revealHiddenTools = true; },
+            showReasoning: false,
+            showToolActivity: effectiveShowTools,
+            locale: 'en',
+            findLabel: 'Find',
+            clearLabel: 'Clear',
+            closeLabel: 'Done',
+            sessionScopeKey: 'ah:r1::hub-hidden-tool',
+            hiddenEarlierCount: 0,
+            stageInnerRef: { current: null },
+            getScrollHost: () => null,
+            viewportStage: {
+              jumpToMessage: () => true,
+              keepAnchorPosition: () => {},
+              keepHistoryPosition: () => {},
+              notifyStreamingFrame: () => {},
+            },
+            setWindowLimit: () => {},
+          });
+        };
+        invoke();
+        flushEffects(h);
+        const res = invoke();
+        flushEffects(h);
+        return res;
+      };
+
+      const hiddenRes = render();
+      expect(hiddenRes.findIndex.totalCount).toBe(expectedCountBeforeReveal);
+      expect(hiddenRes.findBarProps.hiddenTargetNotice).not.toBeNull();
+      expect(hiddenRes.findBarProps.hiddenTargetNotice?.actionLabel).toBe('Show tool activity');
+      // Even when an ordinary match exists, do not silently reveal an unrelated item
+      expect(hiddenRes.getActivityRevealTarget('turn-0')).toBeUndefined();
+
+      const barHtml = renderToStaticMarkup(
+        (TimelineFindBar as unknown as { type: (p: typeof hiddenRes.findBarProps) => ReactNode }).type(hiddenRes.findBarProps),
+      );
+      expect(barHtml).toContain('Matched tool activity is hidden by display settings.');
+      expect(barHtml).toContain('Show tool activity');
+
+      // Explicit user action reveals tool activity and jumps directly to the tool hit
+      hiddenRes.findBarProps.hiddenTargetNotice!.onAction();
+      const revealedRes = render();
+      expect(revealedRes.findBarProps.hiddenTargetNotice).toBeNull();
+      expect(revealedRes.findBarProps.currentIndex).toBe(expectedToolIdxAfterReveal);
+      const activeMatch = revealedRes.findIndex.matches[revealedRes.findBarProps.currentIndex];
+      expect(activeMatch?.toolItemId).toBe('tool-unique');
+      expect(revealedRes.getActivityRevealTarget(activeMatch!.blockId)?.toolItemId).toBe('tool-unique');
+    };
+
+    // Case 1: query exists ONLY in the hidden tool item (0 visible matches before reveal)
+    runScenario('unique_tool_token_only', 0, 0);
+    // Case 2: query exists in both assistant message and hidden tool item (1 visible match before reveal, must target tool after reveal)
+    runScenario('Shared needle', 1, 1);
+  });
 });
 
 describe('SidebarSearchHits expandable multi-hit cards & jump-to-entry', () => {
@@ -583,5 +666,69 @@ describe('SidebarSearchHits expandable multi-hit cards & jump-to-entry', () => {
       entryId: 'e-earlier',
       query: 'config',
     });
+  });
+
+  it('prompts and reveals hidden local tool_call search jump hits when showToolActivity=false', () => {
+    const toolSession: PersistentChatSession = {
+      sessionId: 'sess-local-tool',
+      title: 'Local Tool Session',
+      createdAt: '2026-12-28T09:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+      pinned: false,
+      archived: false,
+      workspaceLabel: 'osmat',
+      modelId: 'gpt-5',
+      harnessMode: 'pi-sovereign',
+      executionPlane: 'cloud-hub',
+      activeLeafId: 'e-assistant',
+      entries: [
+        { id: 'e-user', parentId: null, timestamp: '2026-12-28T09:00:00.000Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'Run check' },
+        { id: 'e-tool', parentId: 'e-user', timestamp: '2026-12-28T09:00:01.000Z', kind: 'tool_call', harnessMode: 'pi-sovereign', toolName: 'bash', content: 'echo local_unique_tool_token' },
+        { id: 'e-assistant', parentId: 'e-tool', timestamp: '2026-12-28T09:00:02.000Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'Done.' },
+      ],
+      todos: [],
+    };
+    const store = {
+      activeSession: toolSession,
+      models: [],
+      streamingRun: null,
+      activeCompareRun: null,
+      findInChatOpen: false,
+      findInChatQuery: '',
+      sessionHistory: 'ready',
+      connectionMode: 'server-hub',
+      searchJumpTarget: { sessionId: 'sess-local-tool', entryId: 'e-tool', query: 'local_unique_tool_token' },
+      clearSearchJumpTarget: vi.fn(),
+      setFindInChatOpen: vi.fn(),
+      selectSession: vi.fn(),
+      addQuote: vi.fn(),
+      sendPrompt: vi.fn(),
+    } as unknown as OsmatProductStore;
+
+    const TimelineFn = (OsmatRemoteTimeline as unknown as { type: (p: Record<string, unknown>) => ReactNode }).type;
+    const h = createHarness();
+    box.current = h;
+    const renderTimeline = () => {
+      h.stateIdx = 0;
+      h.refIdx = 0;
+      h.effectIdx = 0;
+      return TimelineFn({
+        store,
+        isMobile: false,
+        chatPrefs: { showToolActivity: false, showReasoning: false, mergeAdjacentTools: true, showTimestamps: false, suggestedReplies: false },
+      });
+    };
+
+    const hiddenTree = renderTimeline();
+    const revealBtns = findButtons(hiddenTree, (p) => String(p.className ?? '').includes('timeline-find-notice-btn'));
+    expect(revealBtns).toHaveLength(1);
+    const hiddenHtml = renderToStaticMarkup(hiddenTree);
+    expect(hiddenHtml).not.toContain('data-message-id="e-tool"');
+
+    (revealBtns[0]!.props as { onClick: () => void }).onClick();
+    const revealedTree = renderTimeline();
+    expect(findButtons(revealedTree, (p) => String(p.className ?? '').includes('timeline-find-notice-btn'))).toHaveLength(0);
+    const revealedHtml = renderToStaticMarkup(revealedTree);
+    expect(revealedHtml).toContain('data-message-id="e-tool"');
   });
 });

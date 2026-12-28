@@ -162,6 +162,8 @@ export function useRemoteTimelineFind({
   findInChatOpen,
   findInChatQuery,
   findInChatTarget = null,
+  targetHidden = false,
+  onRevealHiddenTools,
   showReasoning,
   showToolActivity,
   locale,
@@ -181,6 +183,8 @@ export function useRemoteTimelineFind({
   findInChatOpen: boolean;
   findInChatQuery: string;
   findInChatTarget?: TimelineFindTargetItem | null;
+  targetHidden?: boolean;
+  onRevealHiddenTools?: () => void;
   showReasoning: boolean;
   showToolActivity: boolean;
   locale: 'zh' | 'en';
@@ -221,6 +225,16 @@ export function useRemoteTimelineFind({
     onFindInChatOpenChange?.(false);
   }, [onFindInChatOpenChange]);
 
+  const hiddenTargetNotice = targetHidden && onRevealHiddenTools
+    ? {
+        message: locale === 'en'
+          ? 'Matched tool activity is hidden by display settings.'
+          : '命中的工具活动已按显示偏好隐藏。',
+        actionLabel: locale === 'en' ? 'Show tool activity' : '显示工具活动',
+        onAction: onRevealHiddenTools,
+      }
+    : null;
+
   const {
     findQuery,
     findIndex,
@@ -232,6 +246,8 @@ export function useRemoteTimelineFind({
     isOpen: findInChatOpen,
     externalQuery: findInChatQuery,
     targetItem: findInChatTarget,
+    targetHidden,
+    hiddenTargetNotice,
     scopeKey: sessionScopeKey,
     locale,
     findLabel,

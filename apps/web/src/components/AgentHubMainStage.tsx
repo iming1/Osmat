@@ -85,6 +85,14 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
 
   const showReasoning = chatPrefs?.showReasoning === true;
   const showToolActivity = chatPrefs?.showToolActivity !== false;
+  const [revealHiddenTools, setRevealHiddenTools] = useState(false);
+  useEffect(() => {
+    setRevealHiddenTools(false);
+  }, [sessionScopeKey]);
+  useEffect(() => {
+    if (!findInChatOpen || showToolActivity) setRevealHiddenTools(false);
+  }, [findInChatOpen, showToolActivity]);
+  const effectiveShowToolActivity = showToolActivity || revealHiddenTools;
   const mergeAdjacentTools = chatPrefs?.mergeAdjacentTools !== false;
   const showTimestamps = Boolean(chatPrefs?.showTimestamps);
   const showSuggestedReplies = Boolean(chatPrefs?.suggestedReplies);
@@ -115,11 +123,11 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
 
   const liveProgressItemsRef = useRef<readonly MergedRemoteTranscriptItem[] | null>(null);
   const liveProgressItems = useMemo(() => {
-    const filtered = showToolActivity ? activeItems : activeItems.filter((it) => it.kind !== 'tool');
+    const filtered = effectiveShowToolActivity ? activeItems : activeItems.filter((it) => it.kind !== 'tool');
     const stabilized = stabilizeLiveProgressItems(liveProgressItemsRef.current, filtered);
     liveProgressItemsRef.current = stabilized;
     return stabilized;
-  }, [activeItems, showToolActivity]);
+  }, [activeItems, effectiveShowToolActivity]);
 
   const allTurns = useMemo(
     () =>
@@ -128,10 +136,10 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
         agent: session.agent,
         mergeAdjacentTools,
         showReasoning,
-        showToolActivity,
+        showToolActivity: effectiveShowToolActivity,
         isRemoteRunning,
       }),
-    [activeItems, session.agent, mergeAdjacentTools, showReasoning, showToolActivity, isRemoteRunning],
+    [activeItems, session.agent, mergeAdjacentTools, showReasoning, effectiveShowToolActivity, isRemoteRunning],
   );
   const hiddenEarlierCount = Math.min(
     readHistoryStart(sessionScopeKey) ?? allTurns.length,
@@ -158,7 +166,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
   );
 
   const lastItemLen = (activeItems.at(-1)?.text.length ?? 0) + (activeItems.at(-1)?.output?.length ?? 0);
-  const contentVersion = `${activeItems.length}:${activePendingApprovals.length}:${activePendingQuestions.length}:${isRemoteRunning ? 1 : 0}:${showToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
+  const contentVersion = `${activeItems.length}:${activePendingApprovals.length}:${activePendingQuestions.length}:${isRemoteRunning ? 1 : 0}:${effectiveShowToolActivity ? 1 : 0}:${showReasoning ? 1 : 0}:${mergeAdjacentTools ? 1 : 0}:${showTimestamps ? 1 : 0}:${textSize ?? ''}`;
 
   const viewportStage = useOsmatChatViewportStage({
     getScrollHost,
@@ -170,8 +178,21 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
     historyStart: hiddenEarlierCount,
   });
 
+  const isTargetHiddenTool = useMemo(
+    () => Boolean(
+      !effectiveShowToolActivity
+        && findInChatOpen
+        && findInChatTarget?.itemId
+        && activeItems.some((it) => it.id === findInChatTarget.itemId && it.kind === 'tool'),
+    ),
+    [activeItems, effectiveShowToolActivity, findInChatOpen, findInChatTarget?.itemId],
+  );
+  const handleRevealHiddenTools = useCallback(() => setRevealHiddenTools(true), []);
+
   const find = useRemoteTimelineFind({
-    turns: allTurns, findInChatOpen, findInChatQuery, findInChatTarget, showReasoning, showToolActivity, locale,
+    turns: allTurns, findInChatOpen, findInChatQuery, findInChatTarget,
+    targetHidden: isTargetHiddenTool, onRevealHiddenTools: handleRevealHiddenTools,
+    showReasoning, showToolActivity: effectiveShowToolActivity, locale,
     findLabel: t.findInChat, clearLabel: isEn ? 'Clear search' : '清空搜索', closeLabel: isEn ? 'Done' : '完成',
     sessionScopeKey, hiddenEarlierCount, stageInnerRef, getScrollHost, viewportStage,
     setWindowLimit, onFindInChatOpenChange, onFindInChatQueryChange,
@@ -551,7 +572,7 @@ export const AgentHubMainStage = memo(function AgentHubMainStage({
                   locale={locale}
                   suggestedFollowups={t.suggestedFollowups}
                   showReasoning={showReasoning}
-                  showToolActivity={showToolActivity}
+                  showToolActivity={effectiveShowToolActivity}
                   mergeAdjacentTools={mergeAdjacentTools}
                   showTimestamps={showTimestamps}
                   findQuery={find.findQuery}
