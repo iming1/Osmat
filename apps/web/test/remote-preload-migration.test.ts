@@ -263,6 +263,29 @@ describe('remote preload migration, warm refresh coalescing, and fenced binding 
     preloader.clear();
   });
 
+  it('shares a warm first page with a newly selected session without restarting the history read', async () => {
+    const session = makeSession('hub-warm');
+    const last = Promise.withResolvers<Response>();
+    const requests: number[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), 'https://osmat.test');
+      if (!url.pathname.includes('/events')) return Response.json(makeDetail(session, 30, 1));
+      const after = Number(url.searchParams.get('after'));
+      requests.push(after);
+      if (after) return last.promise;
+      return Response.json({ cursor: 30, has_more: true, events: [makeSnapshot('hub-warm', 10, 'first')] });
+    }));
+    const preloader = createRemotePreloader(() => ({ runners: [runner], sessions: [session], alreadyPreviewed: new Set<string>() }));
+    preloader.warm(session);
+    await vi.waitFor(() => expect(requests).toEqual([0, 10]));
+    const preview = vi.fn();
+    const completed = preloader.waitInFlight(session, new AbortController().signal, preview);
+    expect(preview).toHaveBeenCalledWith([expect.objectContaining({ cursor: 10 })], 10);
+    last.resolve(Response.json({ cursor: 30, has_more: false, events: [makeDelta('hub-warm', 30, 'last')] }));
+    expect(await completed).toBe(true);
+    expect(requests).toEqual([0, 10]);
+  });
+
   it('captures detailRequestedAt before readRemoteHistory in fetchAndCommit and adopts fenced binding updates via resolvePreloadedAdoption', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
@@ -343,6 +366,13 @@ describe('remote preload migration, warm refresh coalescing, and fenced binding 
     // Cache validation guards: expired TTL, direct local entry, unreceipted commands, or missing providerSessionId reject adoption.
     expect(resolvePreloadedAdoption({ cachedHit: cached, currentSession: initialSession, now: cached.fetchedAt + 2_500 })).toBeNull();
     expect(resolvePreloadedAdoption({ cachedHit: { ...cached, direct: true }, currentSession: initialSession, now: 11_200 })).toBeNull();
+    const direct = { ...cached, direct: true, bindingSnapshot: undefined };
+    expect(resolvePreloadedAdoption({ cachedHit: direct, currentSession: initialSession, localDirect: true, now: 11_200 })?.events).toBe(cached.events);
+    for (const changed of [{ hostGeneration: 'next' }, { providerSessionId: 'other' }, { currentTurnId: 'new-turn' }, { lastActivityAtMs: 11_100 }]) {
+      expect(resolvePreloadedAdoption({
+        cachedHit: direct, currentSession: { ...initialSession, ...changed }, localDirect: true, now: 11_200,
+      })).toBeNull();
+    }
     expect(resolvePreloadedAdoption({
       cachedHit: {
         ...cached,

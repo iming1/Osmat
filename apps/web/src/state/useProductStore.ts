@@ -2,7 +2,6 @@
  * Osmat v2.1.1 Production React Store (`useProductStore.ts`).
  * - Conversation-first workflow: zero-modal New Session, inline Agent / Workspace / Strength Profile selection
  * - Embedded AgentHub CLI process manager (`spawn`, `interrupt`, `release`, `detach`, `release-idle`)
- * - Collapsible Right Context Sidebar (`Overview`, `Review`, `Files`, `Terminal`, `Prompts`, `Devices`, `Processes`)
  * Author: Tanner
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
@@ -19,7 +18,7 @@ import type {
 } from '../types/product';
 import {
   appendQueuedItemToRecord, buildLiveRunPlaceholderSession, clearSessionQueueInRecord,
-  createQueuedFollowUpItem, removeQueuedItemFromRecord,
+  createQueuedFollowUpItem, knownSessionEntryCount, removeQueuedItemFromRecord,
 } from './productSessionTree';
 import { useProductSessionPagination } from './productSessionPagination';
 import { useSessionSearchJump } from './useSessionSearchJump';
@@ -61,17 +60,15 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   const {
     sidebarCollapsed, toggleSidebarCollapsed, sidebarWidth, setSidebarWidth,
     rightSidebarOpen, setRightSidebarOpen, rightSidebarWidth, setRightSidebarWidth,
-    rightSidebarTab, setRightSidebarTab, openContextSidebar,
+    rightSidebarTab, openContextSidebar,
     modals, setDrawerOpen, setCommandPaletteOpen, setCheckpointsModalOpen, setSettingsOpen, setLaunchModalOpen,
     findInChatQuery, setFindInChatQuery, setFindInChatOpen,
   } = useProductLayoutState();
-  // Route legacy page switches (`prompts` / `devices`; retired `terminal` -> `overview`) into the Right Context Sidebar
   const setActivePage = useCallback((page: MainPageId) => {
     setActivePageState('chat');
     if (page === 'chat') return;
-    setRightSidebarTab(page === 'terminal' ? 'overview' : page);
-    setRightSidebarOpen(true);
-  }, [setRightSidebarOpen]);
+    openContextSidebar(page === 'terminal' ? 'host' : page);
+  }, [openContextSidebar]);
 
   const [initialBoot] = useState(readCachedProductBootstrap);
   const [initialDefaults] = useState(() => initialBoot ?? resolveInitialProductBootDefaults());
@@ -437,8 +434,13 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
   }, [connectionMode, rightSidebarOpen, rightSidebarTab, bootstrapSeq, connectionModeRef, reconcileSkills, setMemory, setSkills]);
 
   const activeSession = useMemo(() => sessions.find((s) => s.sessionId === activeSessionId) ?? null, [sessions, activeSessionId]);
+  const sessionHistory = history?.id === activeSessionId ? history.state : undefined;
+  const activeSessionPagination = activeSessionId ? paginationBySession[activeSessionId] ?? null : null;
+  const summaryOnly = activeSession?.entries.length === 0 && knownSessionEntryCount(activeSession) > 0;
   const { compiledPrompt, setCompiledPrompt, promptCompileSeqRef, refreshCompiledPrompt, resetCompiledPrompt } = useCompiledPromptSync({
-    bootstrapped: bootstrapped && connectionMode !== 'platform-gateway', activeSessionId, activeLeafId: activeSession?.activeLeafId,
+    bootstrapped: bootstrapped && connectionMode !== 'platform-gateway' && !sessionHistory && !summaryOnly,
+    activeSessionId, activeLeafId: activeSession?.activeLeafId,
+    deferInitialPreview: activeSessionPagination?.hasMoreOlder,
     isActiveSessionRunning: Boolean(activeSessionId && streamingRun?.sessionId === activeSessionId),
     sessionsRef,
     selectedModelId, strengthProfile, selectedWorkspacePath, harnessMode, executionPlane,
@@ -718,7 +720,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
 
   return useMemo<OsmatProductStore>(() => ({
     activePage: activePageState, setActivePage, sidebarCollapsed, toggleSidebarCollapsed, sidebarWidth, setSidebarWidth,
-    drawerOpen: modals.drawer, setDrawerOpen, rightSidebarOpen, setRightSidebarOpen, rightSidebarWidth, setRightSidebarWidth, rightSidebarTab, setRightSidebarTab,
+    drawerOpen: modals.drawer, setDrawerOpen, rightSidebarOpen, setRightSidebarOpen, rightSidebarWidth, setRightSidebarWidth, rightSidebarTab,
     openContextSidebar, commandPaletteOpen: modals.palette, setCommandPaletteOpen,
     checkpointsModalOpen: modals.checkpoints, setCheckpointsModalOpen, settingsOpen: modals.settings, setSettingsOpen,
     launchModalOpen: modals.launch, setLaunchModalOpen, findInChatOpen: modals.find, setFindInChatOpen,
@@ -726,8 +728,7 @@ export function useProductStore(options?: UseProductStoreOptions): OsmatProductS
     hostCapabilities, osmatHome, models, magpieConnected, bootstrapped, refreshBootstrap, agents, selectedAgentId, setSelectedAgentId,
     workspaces, selectedWorkspacePath, selectWorkspacePath, refreshWorkspaceGit, browseWorkspaceDir, listWorkspaceTree, readWorkspaceFile, refreshAgentHub,
     sessions, sessionsUnavailable, activeSessionId, persistedLocalSessionId, activeSession, sessionFilter, setSessionFilter, sessionSearchQuery,
-    sessionHistory: history?.id === activeSessionId ? history.state : undefined,
-    activeSessionPagination: activeSessionId ? (paginationBySession[activeSessionId] ?? null) : null,
+    sessionHistory, activeSessionPagination,
     loadOlderHistory,
     setSessionSearchQuery, selectSession, openWelcome, createNewSession, renameSession, applySessionPatch, togglePinSession,
     archiveSession, assignSessionGroup, deleteSession, branchFromEntry, forkSession, switchSessionBranchLeaf,

@@ -45,7 +45,7 @@ function collectElements(node: ReactNode, out: AnyEl[] = []): AnyEl[] {
 
 function findButton(tree: ReactNode, label: string): AnyEl | undefined {
   return collectElements(tree).find(
-    (el) => el.type === 'button' && extractText(el.props.children as ReactNode).trim() === label,
+    (el) => el.type === 'button' && (el.props['aria-label'] === label || extractText(el.props.children as ReactNode).trim() === label),
   );
 }
 
@@ -81,6 +81,7 @@ function createHookRuntime() {
       const actual = await vi.importActual<typeof import('react')>('react');
       return {
         ...actual,
+        useContext: (context: { _currentValue?: unknown }) => context._currentValue,
         useId: () => `:inline-delete-test-${idIdx++}:`,
         useRef: <T,>(init: T) => {
           const idx = refIdx++;
@@ -337,7 +338,7 @@ describe('InlineConfirmDelete in PromptSkillsMemoryPage (custom skills)', () => 
       tree = render();
       expect(deleteSkill).toHaveBeenCalledTimes(1);
       expect(deleteSkill).toHaveBeenCalledWith('custom-2');
-      expect(findButton(tree, 'Back to Skills')).toBeUndefined();
+      expect(findButton(tree, 'Back')).toBeUndefined();
     } finally {
       unmount();
     }
@@ -368,7 +369,7 @@ describe('InlineConfirmDelete in PromptSkillsMemoryPage (custom skills)', () => 
 
       expect(deleteSkill).toHaveBeenCalledWith('custom-1');
       // Detail view stays open and inline error banner is rendered outside edit form
-      expect(findButton(tree, '返回技能列表')).toBeDefined();
+      expect(findButton(tree, '返回')).toBeDefined();
       expect(findAlerts(tree)).toContain('无法删除：文件只读');
       // Confirmation disarms back to initial Delete button
       expect(findButton(tree, '删除')).toBeDefined();
@@ -390,7 +391,7 @@ describe('InlineConfirmDelete in PromptSkillsMemoryPage (custom skills)', () => 
         tree = render();
         expect(findButton(tree, 'Delete')).toBeUndefined();
         expect(findButton(tree, 'Confirm delete')).toBeUndefined();
-        (findButton(tree, 'Back to Skills')!.props.onClick as () => void)();
+        (findButton(tree, 'Back')!.props.onClick as () => void)();
         tree = render();
       }
     } finally {
@@ -410,6 +411,7 @@ describe('InlineConfirmDelete in CommandsHubTab (global slash commands)', () => 
     vi.doUnmock('../src/components/Primitives');
     const rt = createHookRuntime();
     vi.doMock('react', rt.mockReact);
+    vi.doMock('../src/i18n/messages', () => ({ useI18n: () => ({ locale: opts?.isEn ? 'en' : 'zh' }) }));
 
     const { CommandsHubTab } = await import('../src/components/CommandsHubTab');
     const { consumeTopOverlayBack } = await import('../src/utils/overlayBackStack');
@@ -482,7 +484,7 @@ describe('InlineConfirmDelete in CommandsHubTab (global slash commands)', () => 
       expect(findButton(tree, 'Confirm delete')).toBeUndefined();
 
       // Back to list and select another command -> starts disarmed
-      (findButton(tree, 'Back to Commands')!.props.onClick as () => void)();
+      (findButton(tree, 'Back')!.props.onClick as () => void)();
       tree = render();
       const openStandup = collectElements(tree).find(
         (el) => el.type === 'button' && extractText(el.props.children as ReactNode).includes('/standup'),
@@ -499,7 +501,7 @@ describe('InlineConfirmDelete in CommandsHubTab (global slash commands)', () => 
       tree = render();
       expect(deleteCommand).toHaveBeenCalledTimes(1);
       expect(deleteCommand).toHaveBeenCalledWith('standup');
-      expect(findButton(tree, 'Back to Commands')).toBeUndefined();
+      expect(findButton(tree, 'Back')).toBeUndefined();
     } finally {
       unmount();
     }
@@ -525,7 +527,7 @@ describe('InlineConfirmDelete in CommandsHubTab (global slash commands)', () => 
       tree = render();
 
       expect(deleteCommand).toHaveBeenCalledWith('review-pr');
-      expect(findButton(tree, '返回命令列表')).toBeDefined();
+      expect(findButton(tree, '返回')).toBeDefined();
       expect(findAlerts(tree)).toContain('命令文件被占用');
       expect(findButton(tree, '删除')).toBeDefined();
       expect(findButton(tree, '确认删除')).toBeUndefined();

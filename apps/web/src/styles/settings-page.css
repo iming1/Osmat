@@ -34,6 +34,8 @@
   backdrop-filter: var(--glass-chrome-backdrop-filter, blur(var(--acrylic-blur, 22px)) saturate(175%));
   -webkit-backdrop-filter: var(--glass-chrome-backdrop-filter, blur(var(--acrylic-blur, 22px)) saturate(175%));
 }
+.settings-nav-group { display: flex; flex-direction: column; gap: 6px; }
+.settings-nav-group + .settings-nav-group { margin-top: 10px; }
 .settings-md-nav-item {
   width: 100%;
   min-height: 46px;
@@ -111,6 +113,7 @@
 .settings-md-detail-inner:focus {
   outline: none;
 }
+.settings-md-detail-inner:has([data-settings-cat]) { gap: 16px; }
 @media (prefers-reduced-motion: no-preference) {
   .settings-md-detail-inner { animation: osmat-stage-fade var(--dur-base) var(--ease-out) both; }
   .settings-md-detail-inner[data-dir="forward"] { animation: settings-slide-in-right var(--dur-base) var(--ease-out) both; }

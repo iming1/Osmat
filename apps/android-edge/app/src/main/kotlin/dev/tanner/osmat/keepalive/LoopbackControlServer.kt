@@ -143,6 +143,7 @@ class LoopbackControlServer(
         onRunFinished = context?.let { OsmatWorkOverlayManager::onLocalRunFinished },
     )
     private val magpieRoutes = LoopbackMagpieRoutes(json = json, configStore = configStore, magpieClient = magpieClient)
+    private val sidechat = LoopbackSidechat(json, configStore, wireClient)
     private val dovetRoutes = LoopbackDovetRoutes(json = json, dovetClient = dovetClient, workspaceRootProvider = { posixShell.workspaceRoot })
     private val agentRunner = OnDeviceAgentRunner(
         context = context, wireClient = wireClient, configStore = configStore, posixShell = posixShell,
@@ -424,6 +425,12 @@ class LoopbackControlServer(
                     boundPort = boundPort,
                 )
                 return false
+            }
+
+            req.path == "/v1/sidechat" && req.method == "POST" -> {
+                val (status, body) = sidechat.handle(req.body)
+                respondJson(output, status, body, canKeepAlive, false)
+                return canKeepAlive
             }
 
             req.path == "/v1/memory/dream" && (req.method == "GET" || req.method == "POST") -> {

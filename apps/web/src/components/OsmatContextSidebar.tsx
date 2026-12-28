@@ -1,48 +1,21 @@
-/**
- * Osmat v2.4.0 — Bilingual Hermes-Twin Right Sidebar & Mobile BottomSheet (`OsmatContextSidebar.tsx`).
- * Author: Tanner
- */
-import type { FileCheckpointRecord } from '@osmat/protocol';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, lazy, useMemo, useRef, useState } from 'react';
 import '../styles/context-sidebar.css';
 import { useI18n } from '../i18n/messages';
 import { workspaceLeafLabel } from '../lib/agenthubSessionTree';
-import {
-  aggregateSessionDiffsCached,
-  createDiffAggregationCache,
-  type DiffAggregationMemoState,
-} from '../lib/diffAggregationCache';
+import { aggregateSessionDiffsCached, createDiffAggregationCache, type DiffAggregationMemoState } from '../lib/diffAggregationCache';
 import { extractNativeFallbackToolDiffs } from '../lib/reviewPanelHelpers';
-import type { ParsedDiffStats } from '../lib/universalDiffParser';
-import {
-  RIGHT_SIDEBAR_DEFAULT_WIDTH,
-  clampRightSidebarWidth,
-} from '../state/useProductStoreAux';
+import { RIGHT_SIDEBAR_DEFAULT_WIDTH, clampRightSidebarWidth } from '../state/useProductStoreAux';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
 import type { RemoteDesktopStore } from '../state/useRemoteDesktopStore';
-import type { OsmatProductStore, RightSidebarTabId } from '../types/product';
-import { HostTelemetryModal } from './HostTelemetryModal';
-import { consumeTopOverlayBack } from './Primitives';
+import type { OsmatProductStore } from '../types/product';
 import { useBottomSheetPhysics } from '../utils/useBottomSheetPhysics';
+import { preloadContextPanel } from '../utils/viewPreloader';
+import { DetailTitleSlot } from './DetailTitle';
+import { HostTelemetryModal } from './HostTelemetryModal';
+import { IconArrowLeft, IconCheck, IconRefresh } from './Icons';
+import { consumeTopOverlayBack } from './Primitives';
 import { SidebarResizer } from './SidebarResizer';
-import { isMobilePlatformContext } from '../utils/tauriHostBridge';
-import { intentPreloadHandlers, preloadContextPanel } from '../utils/viewPreloader';
-import {
-  IconArrowLeft,
-  IconCheck,
-  IconCheckSquare,
-  IconChevronRight,
-  IconClose,
-  IconFileText,
-  IconLayers,
-  IconSwarm,
-  IconMonitor,
-  IconPhone,
-  IconRefresh,
-  IconSpark,
-  IconTopology,
-} from './Icons';
 
 const ContextTeamPanel = lazy(() =>
   (preloadContextPanel('team') as Promise<typeof import('./ContextTeamPanel')>).then((m) => ({ default: m.ContextTeamPanel })),
@@ -66,28 +39,8 @@ const PromptSkillsMemoryPage = lazy(() =>
   (preloadContextPanel('prompts') as Promise<typeof import('./PromptSkillsMemoryPage')>).then((m) => ({ default: m.PromptSkillsMemoryPage })),
 );
 
-const EMPTY_DIFFS: readonly ParsedDiffStats[] = [];
-const EMPTY_CHECKPOINTS: readonly FileCheckpointRecord[] = [];
-
-function ContextPanelSkeleton() {
-  return (
-    <div className="ctx-panel-stack" role="status" aria-busy="true" aria-label="Loading panel">
-      <div className="osmat-skeleton-card" style={{ height: 42 }} />
-      <div className="osmat-skeleton-card" style={{ height: 120 }} />
-      <div className="osmat-skeleton-card" style={{ height: 96 }} />
-    </div>
-  );
-}
-
 export function OsmatContextSidebar({
-  store,
-  agentHub,
-  dovetPlugin,
-  remoteDesktop,
-  onOpenAgentHubRunner,
-  onOpenSettingsHost,
-  isMobile,
-  isOverlay = false,
+  store, agentHub, dovetPlugin, remoteDesktop, onOpenAgentHubRunner, onOpenSettingsHost, onBindWorkstation, isMobile, isOverlay = false,
 }: {
   store: OsmatProductStore;
   agentHub?: AgentHubGlobalStore;
@@ -95,396 +48,105 @@ export function OsmatContextSidebar({
   remoteDesktop?: RemoteDesktopStore;
   onOpenAgentHubRunner?: () => void;
   onOpenSettingsHost?: () => void;
+  onBindWorkstation?: () => void;
   isMobile: boolean;
   isOverlay?: boolean;
 }) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const asideRef = useRef<HTMLElement | null>(null);
-  const [visitedTabs, setVisitedTabs] = useState<ReadonlyArray<RightSidebarTabId>>([]);
-  const [hostModalOpen, setHostModalOpen] = useState<boolean>(false);
-  const [filesRefresh, setFilesRefresh] = useState(0);
-  const [collabRefresh, setCollabRefresh] = useState(0);
-  const isPlatformGateway = store.connectionMode === 'platform-gateway';
-  const showMobileOnly = isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile);
-  const rightWidth = clampRightSidebarWidth(store.rightSidebarWidth ?? RIGHT_SIDEBAR_DEFAULT_WIDTH);
-  const activeRemoteSession = agentHub?.activeSession ?? null;
-  const canUseLocalHubPanels = store.connectionMode === 'server-hub' && !activeRemoteSession;
-  const tab: RightSidebarTabId =
-    (store.rightSidebarTab === 'collab' && !canUseLocalHubPanels) ||
-    (isPlatformGateway && (store.rightSidebarTab === 'prompts' || store.rightSidebarTab === 'devices'))
-      ? 'overview'
-      : store.rightSidebarTab;
-
-  useEffect(() => {
-    if (!store.rightSidebarOpen) return;
-    const current = tab;
-    if (current !== 'overview') {
-      void preloadContextPanel(current);
-      setVisitedTabs((prev) => (prev.includes(current) ? prev : [...prev, current]));
-    }
-  }, [store.rightSidebarOpen, tab]);
-
+  const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const remote = agentHub?.activeSession ?? null;
+  const requested = store.rightSidebarTab;
+  const localOnly = requested === 'collab' || requested === 'team' || requested === 'board';
+  const blocked = (localOnly && (store.connectionMode !== 'server-hub' || remote)) ||
+    (store.connectionMode === 'platform-gateway' && (requested === 'prompts' || requested === 'devices')) ||
+    (requested === 'steps' && remote);
+  const tab = blocked ? 'review' : requested;
+  const close = () => store.setRightSidebarOpen(false);
   const { dragBind } = useBottomSheetPhysics({
-    open: store.rightSidebarOpen && isMobile,
-    enabled: isMobile,
-    panelRef: asideRef,
-    onDismiss: () => store.setRightSidebarOpen(false),
-    dismissThresholdPx: 68,
+    open: store.rightSidebarOpen && tab !== 'host' && isMobile, enabled: isMobile, panelRef: asideRef, onDismiss: close,
   });
-
-  const needsReviewDiffs = store.rightSidebarOpen && (tab === 'overview' || tab === 'review');
-
-  const remoteDiffCacheRef = useRef<DiffAggregationMemoState | null>(null);
-  const nativeDiffCacheRef = useRef<DiffAggregationMemoState | null>(null);
-  const hasActiveRemote = Boolean(activeRemoteSession);
-  const activeRemoteItems = agentHub?.activeItems;
-  const remoteSessionDiffs = useMemo<readonly ParsedDiffStats[]>(
-    () => {
-      if (!needsReviewDiffs || !hasActiveRemote || !activeRemoteItems) {
-        return EMPTY_DIFFS;
-      }
-      remoteDiffCacheRef.current ??= createDiffAggregationCache();
-      return aggregateSessionDiffsCached(activeRemoteItems, remoteDiffCacheRef.current);
-    },
-    [activeRemoteItems, hasActiveRemote, needsReviewDiffs],
-  );
-  const sessionCheckpoints = useMemo<readonly FileCheckpointRecord[]>(
-    () => {
-      if (!needsReviewDiffs || hasActiveRemote || !store.activeSession) return EMPTY_CHECKPOINTS;
-      return store.checkpoints.filter((c) => c.sessionId === store.activeSession!.sessionId);
-    },
-    [hasActiveRemote, needsReviewDiffs, store.activeSession, store.checkpoints],
-  );
-  const nativeFallbackToolDiffs = useMemo<readonly ParsedDiffStats[]>(
-    () => {
-      if (!needsReviewDiffs || hasActiveRemote || !store.activeSession) {
-        return EMPTY_DIFFS;
-      }
-      nativeDiffCacheRef.current ??= createDiffAggregationCache();
-      return extractNativeFallbackToolDiffs(
-        store.activeSession.entries,
-        sessionCheckpoints,
-        nativeDiffCacheRef.current,
-      );
-    },
-    [hasActiveRemote, needsReviewDiffs, sessionCheckpoints, store.activeSession],
-  );
-  const nativeReviewCount =
-    needsReviewDiffs && !hasActiveRemote
-      ? sessionCheckpoints.length + nativeFallbackToolDiffs.length
-      : 0;
+  const needsReview = store.rightSidebarOpen && tab === 'review';
+  const remoteDiffCache = useRef<DiffAggregationMemoState | null>(null);
+  const nativeDiffCache = useRef<DiffAggregationMemoState | null>(null);
+  const activeItems = agentHub?.activeItems;
+  const hasRemote = Boolean(remote);
+  const remoteDiffs = useMemo(() => {
+    if (!needsReview || !hasRemote || !activeItems) return [];
+    remoteDiffCache.current ??= createDiffAggregationCache();
+    return aggregateSessionDiffsCached(activeItems, remoteDiffCache.current);
+  }, [activeItems, hasRemote, needsReview]);
+  const checkpoints = useMemo(() => !needsReview || hasRemote || !store.activeSession ? [] :
+    store.checkpoints.filter(item => item.sessionId === store.activeSession!.sessionId),
+  [hasRemote, needsReview, store.activeSession?.sessionId, store.checkpoints]);
+  const nativeDiffs = useMemo(() => {
+    if (!needsReview || hasRemote || !store.activeSession) return [];
+    nativeDiffCache.current ??= createDiffAggregationCache();
+    return extractNativeFallbackToolDiffs(store.activeSession.entries, checkpoints, nativeDiffCache.current);
+  }, [hasRemote, needsReview, checkpoints, store.activeSession?.entries]);
 
   if (!store.rightSidebarOpen) return null;
+  if (tab === 'host') return <HostTelemetryModal open onClose={close} store={store} agentHub={agentHub}
+    remoteDesktop={remoteDesktop} onOpenAgentHubRunner={onOpenAgentHubRunner} onOpenSettingsHost={onOpenSettingsHost}
+    onBindWorkstation={onBindWorkstation} />;
 
-  const isDrilled = tab !== 'overview';
-  const tabTitles: Record<RightSidebarTabId, string> = {
-    overview: t.auxTitle,
-    collab: t.tabCollab,
-    team: t.tabTeam,
-    board: t.tabBoard,
-    review: t.tabReview,
-    files: t.tabFiles,
-    prompts: t.tabPrompts,
-    devices: t.tabDevices,
-  };
-
-  const reviewCount = activeRemoteSession ? remoteSessionDiffs.length : nativeReviewCount;
-  const activeTodos =
-    store.streamingRun && store.streamingRun.todos.length > 0
-      ? store.streamingRun.todos
-      : (store.activeSession?.todos ?? []);
-  const activeRemoteRunner =
-    activeRemoteSession && agentHub
-      ? (agentHub.activeRunner ?? agentHub.runners.find((r) => r.id === activeRemoteSession.runnerId) ?? null)
-      : null;
-  const rawWs = (store.selectedWorkspacePath || store.activeSession?.workspacePath || '').trim();
-  const currentWsName = activeRemoteSession
-    ? workspaceLeafLabel(activeRemoteSession.workspacePath, activeRemoteRunner?.workspaceLabels)
-    : ((rawWs && rawWs !== '.' ? rawWs.split(/[/\\]/).filter(Boolean).pop() : '') ||
-      (store.activeSession?.workspaceLabel && store.activeSession.workspaceLabel !== '.' ? store.activeSession.workspaceLabel : '') ||
-      '');
-
-  const onlineRunners = (agentHub?.runners ?? []).filter((r) => r.online);
-  const hostEntryMeta = (() => {
-    const localRunner = agentHub?.runners.find((r) => r.localDirect === true);
-    if (localRunner?.deviceName) return localRunner.deviceName;
-    if (onlineRunners.length > 1) {
-      return isEn ? `${onlineRunners.length} online` : `${onlineRunners.length} 台在线`;
-    }
-    if (onlineRunners[0]?.deviceName) return onlineRunners[0].deviceName;
-    if (!showMobileOnly && !isPlatformGateway && store.connectionMode !== 'android-standalone') {
-      return isEn ? 'Local PC' : '本机';
-    }
-    return '';
-  })();
-  const hostEntryOnline = Boolean(
-    onlineRunners.length > 0 || (!showMobileOnly && !isPlatformGateway && store.connectionMode !== 'android-standalone'),
-  );
-
-  const dockedResizable = !isMobile && !isOverlay;
-  const dockedStyle: CSSProperties | undefined = dockedResizable
-    ? { width: rightWidth }
-    : undefined;
-
+  const title = {
+    collab: t.tabCollab, team: t.tabTeam, board: t.tabBoard, review: t.tabReview, files: t.tabFiles,
+    prompts: t.tabPrompts, devices: t.tabDevices, steps: t.currentSteps,
+  }[tab];
+  const reviewCount = remote ? remoteDiffs.length : checkpoints.length + nativeDiffs.length;
+  const run = store.streamingRun?.sessionId === store.activeSession?.sessionId ? store.streamingRun : null;
+  const todos = run?.todos?.length ? run.todos : store.activeSession?.todos ?? [];
+  const workspace = (store.selectedWorkspacePath || store.activeSession?.workspacePath || '').trim();
+  const runner = agentHub?.activeRunner ?? agentHub?.runners.find(item => item.id === remote?.runnerId);
+  const workspaceName = remote ? workspaceLeafLabel(remote.workspacePath, runner?.workspaceLabels)
+    : workspace && workspace !== '.' ? workspace.split(/[/\\]/).filter(Boolean).pop() : store.activeSession?.workspaceLabel;
+  const docked = !isMobile && !isOverlay;
+  const width = clampRightSidebarWidth(store.rightSidebarWidth ?? RIGHT_SIDEBAR_DEFAULT_WIDTH);
   return (
     <>
-      {isMobile || isOverlay ? (
-        <div
-          className="remote-drawer-backdrop open"
-          aria-hidden="true"
-          onClick={() => store.setRightSidebarOpen(false)}
-        />
-      ) : null}
-
-      <aside
-        ref={asideRef}
-        id="osmat-context-sidebar"
-        tabIndex={-1}
-        className={`osmat-context-sidebar${isMobile ? ' is-mobile-sheet' : ''}${isMobile && isDrilled ? ' is-wide' : ''}`}
-        style={dockedStyle}
-        aria-label={t.auxTitle}
-      >
-        {dockedResizable && store.setRightSidebarWidth && (
-          <SidebarResizer side="right" width={rightWidth} onResize={store.setRightSidebarWidth} />
-        )}
-        {isMobile ? (
-          <div className="ctx-sheet-handle-bar" {...dragBind}>
-            <span className="ht-sheet-handle" aria-hidden="true" />
-          </div>
-        ) : null}
-
+      {!docked && <div className="remote-drawer-backdrop open" aria-hidden="true" onClick={close} />}
+      <aside ref={asideRef} id="osmat-context-sidebar" tabIndex={-1} aria-labelledby="context-tool-title"
+        className={`osmat-context-sidebar${isMobile ? ' is-mobile-sheet' : ''}`} style={docked ? { width } : undefined}>
+        {docked && store.setRightSidebarWidth && <SidebarResizer side="right" width={width} onResize={store.setRightSidebarWidth} />}
+        {isMobile && <div className="ctx-sheet-handle-bar" {...dragBind}><span className="ht-sheet-handle" aria-hidden="true" /></div>}
         <div className="ctx-sidebar-header" {...(isMobile ? dragBind : {})}>
-          {isDrilled ? (
-            <button
-              type="button"
-              className="ctx-back-btn"
-              onClick={() => { if (tab !== 'files' || !consumeTopOverlayBack()) store.setRightSidebarTab('overview'); }}
-            >
-              <IconArrowLeft size={15} />
-              <strong>{tabTitles[tab]}</strong>
-            </button>
-          ) : (
-            <strong className="ctx-header-title">{t.auxTitle}</strong>
-          )}
-
-          <div className="ctx-header-actions">
-            {isDrilled ? (
-              <button
-                type="button"
-                className="remote-header-icon-btn"
-                aria-label={isEn ? 'Refresh' : '刷新'}
-                onClick={() => {
-                  if (tab === 'files') {
-                    setFilesRefresh(value => value + 1);
-                    return;
-                  }
-                  if (tab === 'collab') {
-                    setCollabRefresh(value => value + 1);
-                    return;
-                  }
-                  void store.refreshAgentHub(true);
-                  void store.refreshCompiledPrompt(false);
-                }}
-              >
-                <IconRefresh size={14} />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ht-sheet-close"
-              aria-label={t.closeAuxPanel}
-              onClick={() => store.setRightSidebarOpen(false)}
-            >
-              <IconClose size={15} />
-            </button>
-          </div>
+          <button type="button" className="remote-icon-btn" aria-label={isEn ? 'Back' : '返回'}
+            onClick={() => { if (!consumeTopOverlayBack()) close(); }}><IconArrowLeft size={18} /></button>
+          <strong id="context-tool-title" ref={setTitleSlot} className="ctx-header-title detail-title-slot"><span>{title}</span></strong>
+          {reviewCount > 0 && <span className="sidebar-count-badge tabular">{reviewCount}</span>}
+          {tab === 'steps' && <span className="ctx-muted-meta tabular">{todos.filter(item => item.status === 'completed').length}/{todos.length}</span>}
+          {(tab === 'files' || tab === 'collab' || tab === 'prompts') && <button type="button" className="remote-icon-btn" aria-label={isEn ? 'Refresh' : '刷新'}
+            onClick={() => {
+              if (tab === 'prompts') void store.refreshCompiledPrompt(false);
+              else setRefresh(value => value + 1);
+            }}><IconRefresh size={16} /></button>}
         </div>
-
-        <div className="ctx-sidebar-body">
-          {tab === 'overview' ? (
-            <>
-              <nav className="ctx-nav-menu" aria-label={t.auxTitle}>
-                {canUseLocalHubPanels ? (
-                  <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('collab'))} onClick={() => store.setRightSidebarTab('collab')}>
-                    <span className="ctx-nav-left">
-                      <span className="ctx-nav-tile"><IconTopology size={15} /></span>
-                      <span>{t.tabCollab}</span>
-                    </span>
-                    <span className="ctx-nav-right">
-                      <IconChevronRight size={14} />
-                    </span>
-                  </button>
-                ) : null}
-
-                {canUseLocalHubPanels ? (
-                  <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('team'))} onClick={() => store.setRightSidebarTab('team')}>
-                    <span className="ctx-nav-left">
-                      <span className="ctx-nav-tile"><IconSwarm size={15} /></span>
-                      <span>{t.tabTeam}</span>
-                    </span>
-                    <span className="ctx-nav-right">
-                      <IconChevronRight size={14} />
-                    </span>
-                  </button>
-                ) : null}
-
-                {canUseLocalHubPanels ? (
-                  <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('board'))} onClick={() => store.setRightSidebarTab('board')}>
-                    <span className="ctx-nav-left">
-                      <span className="ctx-nav-tile"><IconCheckSquare size={15} /></span>
-                      <span>{t.tabBoard}</span>
-                    </span>
-                    <span className="ctx-nav-right">
-                      <IconChevronRight size={14} />
-                    </span>
-                  </button>
-                ) : null}
-
-                {!isPlatformGateway || activeRemoteSession ? (
-                  <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('files'))} onClick={() => store.setRightSidebarTab('files')}>
-                    <span className="ctx-nav-left">
-                      <span className="ctx-nav-tile"><IconFileText size={15} /></span>
-                      <span>{t.tabFiles}</span>
-                    </span>
-                    <span className="ctx-nav-right">
-                      {currentWsName ? <span className="ctx-muted-meta" title={currentWsName}>{currentWsName}</span> : null}
-                      <IconChevronRight size={14} />
-                    </span>
-                  </button>
-                ) : null}
-
-                <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('review'))} onClick={() => store.setRightSidebarTab('review')}>
-                  <span className="ctx-nav-left">
-                    <span className="ctx-nav-tile"><IconLayers size={15} /></span>
-                    <span>{t.tabReview}</span>
-                  </span>
-                  <span className="ctx-nav-right">
-                    {reviewCount > 0 ? (
-                      <span className="sidebar-count-badge tabular">{reviewCount}</span>
-                    ) : null}
-                    <IconChevronRight size={14} />
-                  </span>
-                </button>
-
-                {!isPlatformGateway ? (
-                  <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('prompts'))} onClick={() => store.setRightSidebarTab('prompts')}>
-                    <span className="ctx-nav-left">
-                      <span className="ctx-nav-tile"><IconSpark size={15} /></span>
-                      <span>{t.tabPrompts}</span>
-                    </span>
-                    <span className="ctx-nav-right">
-                      <IconChevronRight size={14} />
-                    </span>
-                  </button>
-                ) : null}
-
-                <button type="button" className="ctx-nav-row" onClick={() => setHostModalOpen(true)}>
-                  <span className="ctx-nav-left">
-                    <span className="ctx-nav-tile"><IconMonitor size={15} /></span>
-                    <span>{isPlatformGateway || showMobileOnly ? (isEn ? 'Workstations & Remote' : '工作站与远控') : (isEn ? 'Host Status' : '本机电脑状态')}</span>
-                  </span>
-                  <span className="ctx-nav-right">
-                    <span className={`remote-status-dot ${hostEntryOnline ? 'online' : ''}`} aria-hidden="true" />
-                    {hostEntryMeta ? <span className="ctx-muted-meta" title={hostEntryMeta}>{hostEntryMeta}</span> : null}
-                    <IconChevronRight size={14} />
-                  </span>
-                </button>
-
-                {showMobileOnly && !isPlatformGateway ? (
-                  <button type="button" className="ctx-nav-row" {...intentPreloadHandlers(() => preloadContextPanel('devices'))} onClick={() => store.setRightSidebarTab('devices')}>
-                    <span className="ctx-nav-left">
-                      <span className="ctx-nav-tile"><IconPhone size={15} /></span>
-                      <span>{t.tabDevices}</span>
-                    </span>
-                    <span className="ctx-nav-right">
-                      <IconChevronRight size={14} />
-                    </span>
-                  </button>
-                ) : null}
-              </nav>
-
-              {activeTodos.length > 0 ? (
-                <>
-                  <div className="ctx-divider" />
-                  <section className="ctx-overview-section" aria-label={t.currentSteps}>
-                    <div className="ctx-section-head">
-                      <span className="ctx-section-title">{t.currentSteps}</span>
-                      <span className="ctx-muted-meta tabular">
-                        {activeTodos.filter((item) => item.status === 'completed').length}/{activeTodos.length}
-                      </span>
-                    </div>
-                    <div className="ctx-todo-mini-list">
-                      {activeTodos.map((item) => (
-                        <div key={item.id} className="ctx-todo-mini-row">
-                          {item.status === 'completed' ? (
-                            <span style={{ color: 'var(--remote-green)', display: 'inline-flex' }}><IconCheck size={14} /></span>
-                          ) : item.status === 'in_progress' ? (
-                            <span className="sidebar-live-dot" />
-                          ) : (
-                            <span className="ctx-todo-dot" />
-                          )}
-                          <span className={item.status === 'completed' ? 'is-done' : ''}>{item.title}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                </>
-              ) : null}
-            </>
-          ) : null}
-
-          {visitedTabs.map((mountedTab) => {
-            if (mountedTab === 'overview') return null;
-            const active = tab === mountedTab;
-            return (
-              <div
-                key={mountedTab}
-                className={`ctx-cached-tab${active ? '' : ' is-cached-hidden'}`}
-                aria-hidden={!active ? true : undefined}
-                inert={!active || undefined}
-              >
-                <Suspense fallback={<ContextPanelSkeleton />}>
-                  {mountedTab === 'collab' ? <ContextCollabPanel store={store} active={active} refresh={collabRefresh} /> : null}
-                  {mountedTab === 'team' ? <ContextTeamPanel store={store} active={active} /> : null}
-                  {mountedTab === 'board' ? <ContextBoardPanel store={store} active={active} /> : null}
-                  {mountedTab === 'review' ? (
-                    <ContextReviewPanel
-                      store={store}
-                      agentHub={agentHub}
-                      active={active}
-                      remoteSessionDiffs={remoteSessionDiffs}
-                      nativeFallbackToolDiffs={nativeFallbackToolDiffs}
-                    />
-                  ) : null}
-                  {mountedTab === 'files' ? (
-                    <ContextWorkspaceFilesPanel
-                      key={activeRemoteSession ? `${activeRemoteSession.runnerId}:${activeRemoteSession.hubSessionId}` : rawWs}
-                      store={store}
-                      active={active}
-                      remote={activeRemoteSession}
-                      workspaceName={currentWsName}
-                      refresh={filesRefresh}
-                      dovetPlugin={activeRemoteSession ? undefined : dovetPlugin}
-                    />
-                  ) : null}
-                  {mountedTab === 'prompts' ? <div className="ctx-embedded-page"><PromptSkillsMemoryPage store={store} isMobile={isMobile} /></div> : null}
-                  {mountedTab === 'devices' ? <div className="ctx-embedded-page"><DevicesAndNodesPage store={store} agentHub={agentHub} /></div> : null}
-                </Suspense>
-              </div>
-            );
-          })}
+        <div className="ctx-sidebar-body" key={tab}>
+          <Suspense fallback={<div className="osmat-skeleton-card" role="status" aria-label={title} style={{ height: 120 }} />}>
+            {tab === 'collab' && <ContextCollabPanel store={store} active refresh={refresh} />}
+            {tab === 'team' && <ContextTeamPanel store={store} active />}
+            {tab === 'board' && <ContextBoardPanel store={store} active />}
+            {tab === 'review' && <ContextReviewPanel store={store} agentHub={agentHub} active
+              remoteSessionDiffs={remoteDiffs} nativeFallbackToolDiffs={nativeDiffs} />}
+            {tab === 'files' && <ContextWorkspaceFilesPanel key={remote ? `${remote.runnerId}:${remote.hubSessionId}` : workspace}
+              store={store} active remote={remote} workspaceName={workspaceName ?? ''} refresh={refresh} dovetPlugin={remote ? undefined : dovetPlugin} />}
+            {tab === 'prompts' && <DetailTitleSlot.Provider value={titleSlot}>
+              <div className="ctx-embedded-page"><PromptSkillsMemoryPage store={store} isMobile={isMobile} /></div>
+            </DetailTitleSlot.Provider>}
+            {tab === 'devices' && <div className="ctx-embedded-page"><DevicesAndNodesPage store={store} agentHub={agentHub} /></div>}
+            {tab === 'steps' && <div className="ctx-todo-mini-list">
+              {todos.map(item => <div className="ctx-todo-mini-row" key={item.id}>
+                {item.status === 'completed' ? <IconCheck size={14} /> :
+                  <span className={item.status === 'in_progress' ? 'sidebar-live-dot' : 'ctx-todo-dot'} />}
+                <span className={item.status === 'completed' ? 'is-done' : ''}>{item.title}</span>
+              </div>)}
+            </div>}
+          </Suspense>
         </div>
       </aside>
-      <HostTelemetryModal
-        open={hostModalOpen}
-        onClose={() => setHostModalOpen(false)}
-        store={store}
-        agentHub={agentHub}
-        remoteDesktop={remoteDesktop}
-        onOpenAgentHubRunner={onOpenAgentHubRunner}
-        onOpenSettingsHost={onOpenSettingsHost}
-      />
     </>
   );
 }

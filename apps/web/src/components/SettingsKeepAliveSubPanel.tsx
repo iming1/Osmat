@@ -11,7 +11,8 @@ import {
   requestIgnoreBatteryOptimizationsAction,
 } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
-import { IconAlertFence, IconArrowLeft, IconBell, IconPhone, IconShieldKey } from './Icons';
+import { IconAlertFence, IconBell, IconPhone, IconShieldKey } from './Icons';
+import { DetailTitle } from './DetailTitle';
 import { SettingsDivider, SettingsNavRow, SettingsSection, SettingsSwitchRow } from './Primitives';
 
 export interface SettingsKeepAliveSubPanelProps {
@@ -34,13 +35,7 @@ export function SettingsKeepAliveSubPanel({
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={onBack}>
-          <IconArrowLeft size={14} />
-          <span>{isEn ? 'Back to Notifications' : '返回通知与保活'}</span>
-        </button>
-        <strong>{isEn ? 'Background Keep-Alive & Power' : '后台保活与防杀保护'}</strong>
-      </div>
+      <DetailTitle title={isEn ? 'Background Keep-Alive & Power' : '后台保活与防杀保护'} onBack={onBack} />
 
       <SettingsSection title={isEn ? 'Optional Persistent Notification' : '可选前台常驻保活'}>
         <SettingsSwitchRow

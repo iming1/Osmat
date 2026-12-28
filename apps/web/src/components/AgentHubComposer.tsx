@@ -32,7 +32,7 @@ import {
 import { resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { useComboboxAria } from '../utils/useAccessibleOverlay';
-import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, keepComposerButtonTarget, useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { useTextareaAutoResize } from '../utils/useTextareaAutoResize';
 import { useComposerPopoverStyle } from './ComposerModelPopover';
 import {
@@ -319,7 +319,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
-      el.focus();
+      if (canAutoFocusInput()) el.focus();
       try { el.setSelectionRange(nextCursor, nextCursor); } catch { /* ignore */ }
     });
   };
@@ -535,7 +535,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
-      el.focus();
+      if (canAutoFocusInput()) el.focus();
       try { el.setSelectionRange(nextCursor, nextCursor); } catch { /* ignore */ }
     });
   };
@@ -543,20 +543,13 @@ export const AgentHubComposer = memo(function AgentHubComposer({
   if (collapsed) {
     return (
       <div className="composer-folded-row">
-        <ComposerFoldedPill
-          onExpand={() => {
-            onExpandFolded?.();
-            if (typeof window !== 'undefined') {
-              window.requestAnimationFrame(() => textareaRef.current?.focus());
-            }
-          }}
-        />
+        <ComposerFoldedPill onExpand={() => onExpandFolded?.()} />
       </div>
     );
   }
 
   return (
-    <div className="remote-composer-shell ah-composer-shell">
+    <div className="remote-composer-shell ah-composer-shell" onMouseDownCapture={keepComposerButtonTarget} onClickCapture={keepComposerButtonTarget}>
       {composerSyncStatus === 'unsupported' ? (
         <div className="ah-queued-banner" role="status" data-composer-sync-capability="unsupported">
           <span className="ah-queued-text">
@@ -645,7 +638,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
             text: promptSuggestion,
           })}
           isEn={isEn}
-          onAccept={text => { onPromptDraftChange(text); textareaRef.current?.focus(); }}
+          onAccept={text => { onPromptDraftChange(text); if (canAutoFocusInput()) textareaRef.current?.focus(); }}
           onDismiss={onDismissPromptSuggestion}
         />
         <ComposerInput

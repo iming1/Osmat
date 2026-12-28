@@ -165,7 +165,7 @@ export function attachMobileEdgeSwipeListeners(
         s.setDrawerOpen(false);
         triggerTactileFeedback('light');
       } else if (!s.rightSidebarOpen && startX >= win.innerWidth - 30) {
-        s.openContextSidebar('overview');
+        s.openContextSidebar('review');
         triggerTactileFeedback('light');
       }
     }
@@ -199,10 +199,6 @@ export function handleOsmatAndroidBack(
   if (store.checkpointsModalOpen) { store.setCheckpointsModalOpen(false); return true; }
   if (store.settingsOpen) { store.setSettingsOpen(false); return true; }
   if (store.findInChatOpen) { store.setFindInChatOpen(false); return true; }
-  if (store.rightSidebarOpen && store.rightSidebarTab !== 'overview') {
-    store.setRightSidebarTab('overview');
-    return true;
-  }
   if (store.rightSidebarOpen && (isMobile || isCompactOverlay)) {
     store.setRightSidebarOpen(false);
     return true;

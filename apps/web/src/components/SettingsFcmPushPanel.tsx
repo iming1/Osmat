@@ -31,7 +31,6 @@ import {
 } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import {
-  IconArrowLeft,
   IconCheck,
   IconClose,
   IconPhone,
@@ -39,6 +38,7 @@ import {
   IconSend,
 } from './Icons';
 import { HelpTip, SettingsDivider, SettingsSection, SettingsSwitchRow } from './Primitives';
+import { DetailTitle } from './DetailTitle';
 
 export function SettingsFcmPushPanel({
   store,
@@ -337,13 +337,7 @@ export function SettingsFcmPushPanel({
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={onBack}>
-          <IconArrowLeft size={14} />
-          <span>{isEn ? 'Back to Notifications' : '返回通知与提醒'}</span>
-        </button>
-        <strong>{isEn ? 'Firebase Mobile Push (FCM)' : 'Firebase 手机推送 (FCM)'}</strong>
-      </div>
+      <DetailTitle title={isEn ? 'Firebase Mobile Push (FCM)' : 'Firebase 手机推送 (FCM)'} onBack={onBack} />
 
       <SettingsSection title={isEn ? 'FCM HTTP v1 Push Channel' : 'Firebase 推送通道 (FCM HTTP v1)'}>
         <SettingsSwitchRow

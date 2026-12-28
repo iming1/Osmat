@@ -91,7 +91,7 @@ export async function runGuardedBranchFromEntry(params: {
 export interface BranchSwitcherHooks {
   activeSessionIdRef?: MutableRefObject<string>;
   sessionsRef?: MutableRefObject<PersistentChatSession[]>;
-  hydrateBranch?: (sessionId: string) => Promise<PersistentChatSession | null | void>;
+  hydrateBranch?: (sessionId: string, leafId: string) => Promise<PersistentChatSession | null>;
   setCompiledPrompt?: Dispatch<SetStateAction<CompiledSystemPrompt | null>>;
   refreshCompiledPrompt?: (invalidate?: boolean, overrideLeafId?: string | null) => Promise<void> | void;
   captureGatewayScopeGuard?: () => GatewayScopeGuard;
@@ -123,17 +123,21 @@ export function createBranchSwitcher(
       const leafLoaded = Boolean(currentLoaded?.entries.some((entry) => entry.id === leaf));
       const hydrateBranch = hooks?.hydrateBranch;
       const canHydrate = !leafLoaded && hydrateBranch && (!hooks?.activeSessionIdRef || hooks.activeSessionIdRef.current === sid);
-      let hydrated: PersistentChatSession | null | void = null;
+      let hydrated: PersistentChatSession | null = null;
       if (canHydrate) {
-        hydrated = await Promise.resolve(hydrateBranch(sid)).catch(() => null);
+        hydrated = await hydrateBranch(sid, leaf).catch(() => null);
         if (!scopeGuard.isCurrent()) return false;
+        if (hydrated?.activeLeafId !== leaf && (!hooks?.activeSessionIdRef || hooks.activeSessionIdRef.current === sid)) {
+          pushToast(getActiveStoreMessages().toastBranchSwitchFailed);
+          return false;
+        }
       }
       if (!hydrated) {
         setSessions((prev) => applyConfirmedSessionPatch(prev, sid, updated, { fields: { activeLeafId: leaf }, syncTodos: true }));
       }
       if (!hooks?.activeSessionIdRef || hooks.activeSessionIdRef.current === sid) {
         hooks?.setCompiledPrompt?.(null);
-        void hooks?.refreshCompiledPrompt?.(false, hydrated?.activeLeafId ?? leaf);
+        void hooks?.refreshCompiledPrompt?.(false, leaf);
       }
       return true;
     };

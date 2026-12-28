@@ -250,7 +250,7 @@ class FakeElement {
   }
 }
 
-function setupFakeDom() {
+function setupFakeDom(touch = false) {
   const docListeners = new Map<string, Set<(event: unknown) => void>>();
   const winListeners = new Map<string, Set<(event: unknown) => void>>();
   const storageMap = new Map<string, string>();
@@ -277,7 +277,7 @@ function setupFakeDom() {
     innerHeight: 800,
     localStorage: storage,
     sessionStorage: storage,
-    matchMedia: () => ({ matches: true }),
+    matchMedia: (query: string) => ({ matches: query.includes('pointer: coarse') ? touch : !touch }),
     requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
     cancelAnimationFrame: () => {},
     addEventListener: (t: string, fn: (e: unknown) => void) => (winListeners.get(t) ?? winListeners.set(t, new Set()).get(t)!).add(fn),
@@ -376,10 +376,10 @@ afterEach(() => {
 });
 
 describe('useComposerPopoverFocus & portaled composer popovers', () => {
-  it('prioritizes search input > checked/selected/pressed button > range input > first enabled button', () => {
-    const { makeEl } = setupFakeDom();
+  it.each([false, true])('prioritizes search only without touch, then checked button, range and enabled button (touch=%s)', touch => {
+    const { makeEl } = setupFakeDom(touch);
     const withSearch = makeEl('div').append(makeEl('button', { 'aria-checked': 'true' }), makeEl('input', { type: 'search' }));
-    expect(findInitialPopoverFocusTarget(withSearch as unknown as HTMLElement)?.tagName).toBe('INPUT');
+    expect(findInitialPopoverFocusTarget(withSearch as unknown as HTMLElement)?.tagName).toBe(touch ? 'BUTTON' : 'INPUT');
 
     const withChecked = makeEl('div').append(makeEl('button'), makeEl('button', { 'aria-checked': 'true' }));
     expect(findInitialPopoverFocusTarget(withChecked as unknown as HTMLElement)).toBe(withChecked.children[1]);

@@ -2,7 +2,7 @@
  * Behavioral regression tests for Command Palette custom & disabled keybinding badges (`command-palette-keybindings.test.ts`).
  * Covers:
  * - Default shortcut badges when `keybindings` is omitted (macOS vs Windows/Linux)
- * - Remapped shortcut badges for `ah-sidebar`, `nav-overview`, `act-shortcuts`, and `act-find`
+ * - Remapped shortcut badges for `ah-sidebar`, `nav-review`, `act-shortcuts`, and `act-find`
  * - Disabled shortcuts (`enabled: false`) omitting the badge pill completely (`badge === undefined`)
  * - Mixed custom, disabled, and default overrides rendered through `CommandPaletteModal`
  * Author: Tanner
@@ -166,7 +166,7 @@ describe('Command Palette custom & disabled keybinding resolution', () => {
       const byId = new Map(items.map((item) => [item.id, item.badge]));
       return {
         sidebar: byId.get('ah-sidebar'),
-        overview: byId.get('nav-overview'),
+        review: byId.get('nav-review'),
         shortcuts: byId.get('act-shortcuts'),
         find: byId.get('act-find'),
       };
@@ -174,14 +174,14 @@ describe('Command Palette custom & disabled keybinding resolution', () => {
 
     expect(getBadges('Win32')).toEqual({
       sidebar: 'Alt+9',
-      overview: 'Ctrl+Shift+O',
+      review: 'Ctrl+Shift+O',
       shortcuts: undefined,
       find: 'Ctrl+Shift+F',
     });
 
     expect(getBadges('MacIntel')).toEqual({
       sidebar: 'Option+9',
-      overview: 'Cmd+Shift+O',
+      review: 'Cmd+Shift+O',
       shortcuts: undefined,
       find: 'Cmd+Shift+F',
     });
@@ -198,20 +198,20 @@ describe('Command Palette custom & disabled keybinding resolution', () => {
     setMockPlatform('Win32');
     const winDefaultBadges = extractOptionBadgesByLabel(renderPaletteHtml());
     expect(winDefaultBadges.get(MESSAGES.en.cmdkOpenAllChats)).toBe('Alt+1');
-    expect(winDefaultBadges.get(MESSAGES.en.cmdkOverviewDesktop)).toBe('Ctrl+I');
+    expect(winDefaultBadges.get(MESSAGES.en.tabReview)).toBe('Ctrl+I');
     expect(winDefaultBadges.get(MESSAGES.en.cmdkKeyboardShortcuts)).toBe('Ctrl+/');
     expect(winDefaultBadges.get(MESSAGES.en.cmdkFindInChat)).toBe('Ctrl+F');
 
     const winCustomBadges = extractOptionBadgesByLabel(renderPaletteHtml(custom));
     expect(winCustomBadges.get(MESSAGES.en.cmdkOpenAllChats)).toBe('Alt+8');
-    expect(winCustomBadges.get(MESSAGES.en.cmdkOverviewDesktop)).toBeUndefined();
+    expect(winCustomBadges.get(MESSAGES.en.tabReview)).toBeUndefined();
     expect(winCustomBadges.get(MESSAGES.en.cmdkKeyboardShortcuts)).toBe('Ctrl+Shift+/');
     expect(winCustomBadges.get(MESSAGES.en.cmdkFindInChat)).toBeUndefined();
 
     setMockPlatform('MacIntel');
     const macCustomBadges = extractOptionBadgesByLabel(renderPaletteHtml(custom));
     expect(macCustomBadges.get(MESSAGES.en.cmdkOpenAllChats)).toBe('Option+8');
-    expect(macCustomBadges.get(MESSAGES.en.cmdkOverviewDesktop)).toBeUndefined();
+    expect(macCustomBadges.get(MESSAGES.en.tabReview)).toBeUndefined();
     expect(macCustomBadges.get(MESSAGES.en.cmdkKeyboardShortcuts)).toBe('Cmd+Shift+/');
     expect(macCustomBadges.get(MESSAGES.en.cmdkFindInChat)).toBeUndefined();
   });

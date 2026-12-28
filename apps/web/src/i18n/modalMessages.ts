@@ -7,7 +7,7 @@
 export const MODAL_MESSAGES_ZH = {
   // Command Palette (Ctrl+K)
   cmdkTitle: '全局命令面板',
-  cmdkPlaceholder: '跳转页面、切换模型、检索会话、启停技能或执行操作…',
+  cmdkPlaceholder: '搜索会话和消息',
   cmdkSearchAria: '搜索命令、模型、页面、会话或技能',
   cmdkCloseAria: '关闭命令面板',
   cmdkResultsAria: '命令结果列表',
@@ -28,11 +28,7 @@ export const MODAL_MESSAGES_ZH = {
   cmdkOpenAllChats: '打开全部对话',
   cmdkOpenUsageInsights: '查看多机用量统计与能力洞察（设置）',
   cmdkOpenLocalRunner: '管理本机 osmat-runner 执行器状态（设置）',
-  cmdkRemoteSessionLabel: (title: string) => `远端会话：${title}`,
 
-  cmdkOverviewGateway: '打开右侧概览栏 (文件 / 变更 / 工作站远控)',
-  cmdkOverviewMobile: '打开右侧概览栏 (变更 / 文件 / 电脑与设备)',
-  cmdkOverviewDesktop: '打开右侧概览栏 (文件 / 变更 / 技能与记忆)',
   cmdkOpenSkillsMemory: '在侧栏打开：技能与长期记忆',
   cmdkSkillsCountBadge: (count: number) => `${count} 技能`,
   cmdkOpenDevices: '在侧栏打开：电脑工作站与设备协同 (AgentHub)',
@@ -107,7 +103,7 @@ export const MODAL_MESSAGES_ZH = {
 export const MODAL_MESSAGES_EN = {
   // Command Palette (Ctrl+K)
   cmdkTitle: 'Command Palette',
-  cmdkPlaceholder: 'Jump to a page, switch models, search sessions, toggle skills, or run actions…',
+  cmdkPlaceholder: 'Search chats and messages',
   cmdkSearchAria: 'Search commands, models, pages, sessions, or skills',
   cmdkCloseAria: 'Close command palette',
   cmdkResultsAria: 'Command results',
@@ -128,11 +124,7 @@ export const MODAL_MESSAGES_EN = {
   cmdkOpenAllChats: 'Open all conversations',
   cmdkOpenUsageInsights: 'View multi-host usage & insights (Settings)',
   cmdkOpenLocalRunner: 'Manage local osmat-runner status (Settings)',
-  cmdkRemoteSessionLabel: (title: string) => `Remote session: ${title}`,
 
-  cmdkOverviewGateway: 'Open context panel (Files / Changes / Workstation Remote)',
-  cmdkOverviewMobile: 'Open context panel (Changes / Files / PC & Devices)',
-  cmdkOverviewDesktop: 'Open context panel (Files / Changes / Skills & Memory)',
   cmdkOpenSkillsMemory: 'Open in sidebar: Skills & Long-Term Memory',
   cmdkSkillsCountBadge: (count: number) => `${count} ${count === 1 ? 'skill' : 'skills'}`,
   cmdkOpenDevices: 'Open in sidebar: Workstations & Device Synergy (AgentHub)',

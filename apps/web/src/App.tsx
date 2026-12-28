@@ -24,6 +24,7 @@ import { applyUiPrefsToDom, useUiPreferences } from './state/uiPreferences';
 import { useAndroidPushAndDeepLink } from './state/androidPushSync';
 import { hasInitialRemoteDeepLink, useWebPushDeepLink } from './state/useWebPushDeepLink';
 import { useAppNotifications } from './state/useAppNotifications';
+import { SessionReadProvider } from './state/sessionReadState';
 import { useAgentHubStore } from './state/useAgentHubStore';
 import { useDeferredOptionalPlugins } from './state/useDeferredOptionalPlugins';
 import { useProductStore } from './state/useProductStore';
@@ -243,6 +244,7 @@ export function App() {
     [store],
   );
   openModelSettingsRef.current = () => openSettingsAt('connection', 'model');
+  const openGatewaySettings = () => store.connectionMode === 'platform-gateway' ? openSettingsAt('remote') : openSettingsAt('connection', 'agenthub');
 
   const switchPrimaryStage = useCallback(
     (nextStage: PrimaryStageId, opts?: { clearRemote?: boolean }) => {
@@ -355,14 +357,14 @@ export function App() {
       } else if (qPage === 'insights') {
         openSettingsAt('usage');
       } else if (qPage === 'runner') {
-        openSettingsAt('plugins', 'runner');
+        openSettingsAt('remote', 'runner');
       } else if (qPage === 'prompts' || qPage === 'review' || qPage === 'files') {
         store.openContextSidebar(qPage);
       } else if (qPage === 'devices' || qPage === 'processes') {
         if (isMobilePlatformContext(store.hostCapabilities.platform, store.connectionMode, isMobile)) {
           store.openContextSidebar('devices');
         } else {
-          store.openContextSidebar('overview');
+          store.openContextSidebar('host');
         }
       } else if (qPage === 'settings') {
         store.setSettingsOpen(true);
@@ -434,8 +436,16 @@ export function App() {
   const showRemoteSession = effectivePrimaryStage === 'local' && agentHub.activeSession !== null;
   const hasActiveChat = Boolean(localChatId) || showRemoteSession;
   const activeKey = agentHub.activeSession ? `ah:${agentHub.activeSession.runnerId}::${agentHub.activeSession.hubSessionId}` : localChatId ?? '';
-  const { setFindInChatOpen } = store;
-  useEffect(() => { setFindInChatOpen(false); }, [activeKey, setFindInChatOpen]);
+  const { setFindInChatOpen, setFindInChatQuery } = store;
+  const pendingFind = useRef<{ key: string; query: string } | null>(null);
+  useEffect(() => {
+    const target = pendingFind.current;
+    pendingFind.current = null;
+    if (target && target.key === activeKey) {
+      setFindInChatQuery(target.query);
+      setFindInChatOpen(true);
+    } else setFindInChatOpen(false);
+  }, [activeKey, setFindInChatOpen, setFindInChatQuery]);
 
   useAppGlobalShortcuts({
     storeRef,
@@ -454,7 +464,7 @@ export function App() {
     `${primaryStage}:${store.activeSessionId}:${store.sidebarCollapsed}:${store.rightSidebarOpen}:${store.settingsOpen}:${settingsWarmed}:${prefs.chat.zoomPct}`,
   );
 
-  const rightDocked = store.rightSidebarOpen && !isMobile && !isCompactOverlay;
+  const rightDocked = store.rightSidebarOpen && store.rightSidebarTab !== 'host' && !isMobile && !isCompactOverlay;
   const enabledStagePlugins = pluginRegistry.resolveSlots('stage');
   const activePluginStage =
     !showRemoteSession && effectivePrimaryStage !== 'local'
@@ -519,6 +529,7 @@ export function App() {
 
   return (
     <I18nProvider locale={prefs.locale} setLocale={setLocale}>
+      <SessionReadProvider store={store} hub={agentHub} activeKey={hasActiveChat && !remoteDesktop.activeDesktopTarget ? activeKey : ''}>
       <a href="#osmat-main-content" className="skip-link visually-hidden">
         {prefs.locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
       </a>
@@ -558,6 +569,8 @@ export function App() {
             primaryStage={effectivePrimaryStage}
             onSwitchStage={switchPrimaryStage}
             onOpenRemoteSession={openRemoteSessionWithTransition}
+            onOpenDesktop={remoteDesktop.openRemoteDesktop}
+            onManageRemote={() => openSettingsAt('remote')}
             isMobile={isMobile}
             inTauriHost={inTauriHost}
             themeMode={themeMode}
@@ -616,7 +629,7 @@ export function App() {
                         isMobile={isMobile}
                         showInAppBanner={prefs.notifications.inAppBanner}
                         onOpenRemoteSession={openRemoteSessionWithTransition}
-                        onOpenWorkstationSettings={() => openSettingsAt('plugins')}
+                        onOpenWorkstationSettings={() => openSettingsAt('remote')}
                         onOpenModelSettings={() => openSettingsAt('connection', 'model')}
                         composerSlot={
                           <OsmatRemoteComposer
@@ -625,7 +638,7 @@ export function App() {
                             magpiePlugin={magpiePlugin}
                             dovetPlugin={dovetPlugin}
                             onOpenDovetStage={() => switchPrimaryStage('dovet')}
-                            onOpenGatewaySettings={() => (store.connectionMode === 'platform-gateway' ? openSettingsAt('plugins') : openSettingsAt('connection', 'agenthub'))}
+                            onOpenGatewaySettings={openGatewaySettings}
                             onOpenRemoteSession={openRemoteSessionWithTransition}
                             isMobile={isMobile}
                             stageVisible={isLocalStageVisible}
@@ -651,7 +664,7 @@ export function App() {
                       magpiePlugin={magpiePlugin}
                       dovetPlugin={dovetPlugin}
                       onOpenDovetStage={() => switchPrimaryStage('dovet')}
-                      onOpenGatewaySettings={() => (store.connectionMode === 'platform-gateway' ? openSettingsAt('plugins') : openSettingsAt('connection', 'agenthub'))}
+                      onOpenGatewaySettings={openGatewaySettings}
                       onOpenRemoteSession={openRemoteSessionWithTransition}
                       isMobile={isMobile}
                       stageVisible={isLocalStageVisible}
@@ -673,8 +686,9 @@ export function App() {
                   agentHub={agentHub}
                   dovetPlugin={dovetPlugin}
                   remoteDesktop={remoteDesktop}
-                  onOpenAgentHubRunner={() => openSettingsAt('plugins', 'runner')}
-                  onOpenSettingsHost={() => openSettingsAt('plugins', 'host-status')}
+                  onOpenAgentHubRunner={() => openSettingsAt('remote', 'runner')}
+                  onOpenSettingsHost={() => openSettingsAt('remote', 'host-status')}
+                  onBindWorkstation={openGatewaySettings}
                   isMobile={isMobile}
                   isOverlay={isMobile || isCompactOverlay}
                 />
@@ -684,7 +698,7 @@ export function App() {
         </main>
 
         {store.commandPaletteOpen ? (
-          <LazyStageSlot scope="command-palette" locale={prefs.locale} loadingLabel={msg.lazyLoadingCommandPalette} fallbackVariant="modal" onDismiss={() => store.setCommandPaletteOpen(false)}>
+          <LazyStageSlot scope="command-palette" locale={prefs.locale} loadingLabel={msg.lazyLoadingCommandPalette} fallbackVariant="modal" fallback={null} onDismiss={() => store.setCommandPaletteOpen(false)}>
             <CommandPaletteModal
               store={store}
               localChatId={localChatId}
@@ -696,8 +710,14 @@ export function App() {
               onSwitchStage={switchPrimaryStage}
               onOpenAgentHubSidebar={openAgentHubSidebar}
               onOpenSettingsUsage={() => openSettingsAt('usage')}
-              onOpenSettingsRunner={() => openSettingsAt('plugins', 'runner')}
+              onOpenSettingsRunner={() => openSettingsAt('remote', 'runner')}
               onOpenRemoteSession={openRemoteSessionWithTransition}
+              onFindRemote={(runnerId, hubSessionId, query) => {
+                const key = `ah:${runnerId}::${hubSessionId}`;
+                if (key !== activeKey) pendingFind.current = { key, query };
+                else { setFindInChatQuery(query); setFindInChatOpen(true); }
+                openRemoteSessionWithTransition(runnerId, hubSessionId);
+              }}
               onToggleQuickTheme={toggleQuickTheme}
               onOpenShortcuts={() => setShortcutsModalOpen(true)}
               onOpenForkDialog={openForkSession}
@@ -727,7 +747,7 @@ export function App() {
           scope="settings-page"
           locale={prefs.locale}
           fallbackVariant={store.settingsOpen ? 'modal' : 'stage'}
-          fallback={<SettingsLoadingShell open={store.settingsOpen} isMobile={isMobile} locale={prefs.locale} />}
+          fallback={<SettingsLoadingShell open={store.settingsOpen} isMobile={isMobile} gateway={store.connectionMode === 'platform-gateway'} locale={prefs.locale} />}
           onDismiss={() => store.setSettingsOpen(false)}
           dismissLabel={msg.errorBoundaryClose}
         >
@@ -772,6 +792,7 @@ export function App() {
         onOpenAgentHubSidebar={openAgentHubSidebar}
       />
       <ProductToastViewport store={store} />
+      </SessionReadProvider>
     </I18nProvider>
   );
 }

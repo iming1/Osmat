@@ -35,7 +35,7 @@ function createHeaderStore(overrides: Partial<OsmatProductStore> = {}): OsmatPro
     drawerOpen: false,
     sidebarCollapsed: false,
     rightSidebarOpen: false,
-    rightSidebarTab: 'overview',
+    rightSidebarTab: 'review',
     findInChatOpen: false,
     checkpoints: [],
     pendingApproval: null,
@@ -58,6 +58,7 @@ function createHeaderStore(overrides: Partial<OsmatProductStore> = {}): OsmatPro
 
 function renderHeaderTree(params: {
   locale?: OsmatLocale;
+  isMobile?: boolean;
   store?: Partial<OsmatProductStore>;
   agentHub?: Partial<AgentHubGlobalStore>;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
@@ -81,7 +82,8 @@ function renderHeaderTree(params: {
       primaryStage: 'local',
       onSwitchStage: vi.fn(),
       onOpenRemoteSession,
-      isMobile: false,
+      onManageRemote: vi.fn(),
+      isMobile: !!params.isMobile,
       inTauriHost: false,
       themeMode: 'light',
       showInAppBanner: true,
@@ -102,6 +104,25 @@ function renderHeaderTree(params: {
 }
 
 describe('OsmatRemoteHeader remote question fallback banner', () => {
+  it('replaces the drawer button with one working back button only when a parent can be opened', () => {
+    const child = {
+      runnerId: 'runner-1', hubSessionId: 'child', parentProviderSessionId: 'parent-id',
+      title: 'Child', agent: 'codex', online: false, executionState: 'idle',
+    } as AgentHubGlobalStore['activeSession'];
+    const parent = { runnerId: 'runner-1', hubSessionId: 'parent', providerSessionId: 'parent-id' };
+    const { html, tree, onOpenRemoteSession } = renderHeaderTree({
+      isMobile: true, agentHub: { activeSession: child, sessions: [parent] as AgentHubGlobalStore['sessions'] },
+    });
+    expect(html).not.toContain('mobile-menu-btn');
+    const buttons = findReactElements(tree, element => element.props['aria-label'] === '返回主会话');
+    expect(buttons).toHaveLength(1);
+    (buttons[0]!.props.onClick as () => void)();
+    expect(onOpenRemoteSession).toHaveBeenCalledWith('runner-1', 'parent');
+    const orphan = renderHeaderTree({ isMobile: true, agentHub: { activeSession: child, sessions: [], runners: [] } });
+    expect(orphan.html).toContain('mobile-menu-btn');
+    expect(orphan.html).not.toContain('返回主会话');
+  });
+
   it('renders a clickable banner for pending remote questions from other sessions (zh & en)', () => {
     const question = {
       questionId: 'q-101',

@@ -31,10 +31,10 @@ import {
   setDesktopRunnerAutoStart,
 } from '../utils/tauriHostBridge';
 import { useSettingsSubViewFocus } from '../utils/useSettingsSubViewFocus';
+import { DetailTitle } from './DetailTitle';
 import { AgentHubRunnerSidecarCard } from './AgentHubRunnerSidecarCard';
 import { ContextHostTelemetryCard } from './ContextHostTelemetryCard';
 import {
-  IconArrowLeft,
   IconHistory,
   IconMonitor,
   IconPhone,
@@ -86,6 +86,8 @@ const getBridge = (): AndroidSettingsBridge | undefined =>
 
 export function SettingsPluginsPanel({
   store,
+  devicesOnly = false,
+  onBindWorkstation,
   agentHub,
   magpiePlugin,
   dovetPlugin,
@@ -104,6 +106,8 @@ export function SettingsPluginsPanel({
   initialSubViewSeq = 0,
 }: {
   store: OsmatProductStore;
+  devicesOnly?: boolean;
+  onBindWorkstation?: () => void;
   agentHub?: AgentHubGlobalStore;
   magpiePlugin?: MagpiePluginStore;
   dovetPlugin?: DovetPluginStore;
@@ -170,32 +174,21 @@ export function SettingsPluginsPanel({
     }
   }, [isAndroidHost, subView]);
 
+  const parentView = subView === 'runner' ? runnerParent : registry.findSettingsSubView(subView)?.parentId ?? 'root';
   useEffect(() => {
     if (!settingsOpen || subView === 'root' || fallbackSubView === 'root') return;
-    return registerOverlayBackHandler(() => {
-      const resolvedPluginSub = registry.findSettingsSubView(subView);
-      if (resolvedPluginSub) {
-        setSubView(resolvedPluginSub.parentId);
-        return;
-      }
-      setSubView(subView === 'runner' ? runnerParent : 'root');
-    });
-  }, [settingsOpen, subView, fallbackSubView, runnerParent, registry]);
+    return registerOverlayBackHandler(() => setSubView(parentView));
+  }, [settingsOpen, subView, fallbackSubView, parentView]);
 
   if (subView === 'host-status') {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView('root')}>
-            <IconArrowLeft size={14} />
-            <span>{isEn ? 'Back to Plugins' : '返回执行器与设备'}</span>
-          </button>
-          <strong>{isEn ? 'PC & Workstation Status' : '本机电脑与工作站状态'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'Workstation status' : '工作站状态'} onBack={() => setSubView('root')} />
         <ContextHostTelemetryCard
           store={store}
           agentHub={agentHub}
           remoteDesktop={remoteDesktop}
+          onBindWorkstation={onBindWorkstation}
           variant="spacious"
           onOpenAgentHubRunner={!isAndroidHost ? () => { captureOpener(); setRunnerParent('host-status'); setSubView('runner'); } : undefined}
         />
@@ -245,13 +238,7 @@ export function SettingsPluginsPanel({
   if (subView === 'runner' && !isAndroidHost) {
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView(runnerParent)}>
-            <IconArrowLeft size={14} />
-            <span>{runnerParent === 'host-status' ? (isEn ? 'Back to status' : '返回工作站状态') : (isEn ? 'Back to Plugins' : '返回插件与工作站')}</span>
-          </button>
-          <strong>{isEn ? 'Integrated Runner (osmat-runner)' : '本机执行器 (osmat-runner)'}</strong>
-        </div>
+        <DetailTitle title={isEn ? 'Integrated Runner' : '本机执行器'} onBack={() => setSubView(runnerParent)} />
         <section className="ht-section" aria-label={isEn ? 'Desktop osmat-runner Supervision' : '桌面端 osmat-runner 一体化托管'}>
           <h2 className="ht-section-label">{isEn ? 'Desktop osmat-runner Supervision' : '桌面端 osmat-runner 一体化托管'}</h2>
           <AgentHubRunnerSidecarCard store={store} target={agentHub?.activeTarget} />
@@ -288,20 +275,10 @@ export function SettingsPluginsPanel({
     const sectionTitle = nestedSubView
       ? (isEn ? (nestedSubView.sectionTitleEn ?? nestedSubView.sectionTitle ?? headerTitle) : (nestedSubView.sectionTitle ?? headerTitle))
       : (isEn ? (plugin.settings?.sectionTitleEn ?? plugin.settings?.sectionTitle ?? headerTitle) : (plugin.settings?.sectionTitle ?? headerTitle));
-    const backLabel = parentId === 'root'
-      ? (isEn ? 'Back to Plugins' : '返回插件与工作站')
-      : (isEn ? `Back to ${pluginTitle}` : `返回 ${pluginTitle}`);
-
     return (
       <div ref={containerRef} tabIndex={-1} className="settings-pane-stack">
-        <div className="settings-sub-back-bar">
-          <button type="button" className="btn btn-compact btn-subtle" onClick={() => setSubView(parentId)}>
-            <IconArrowLeft size={14} />
-            <span>{backLabel}</span>
-          </button>
-          <strong>{headerTitle}</strong>
-        </div>
-        <SettingsSection title={sectionTitle}>
+        <DetailTitle title={headerTitle} onBack={() => setSubView(parentId)} />
+        <SettingsSection title={sectionTitle === headerTitle ? undefined : sectionTitle}>
           <div className="settings-inline-pad">
             <Suspense fallback={<div className="osmat-skeleton-card" style={{ height: 320 }} />}>
               {nestedSubView ? (
@@ -330,23 +307,21 @@ export function SettingsPluginsPanel({
   const cross = { ...DEFAULT_UI_PREFS.crossDevice!, ...(prefs.crossDevice ?? {}) };
   const primaryCrossEnabled = isMobileHost ? cross.enablePcControlTools : cross.enablePhoneControlTools;
 
-  return (
+  if (devicesOnly) return (
     <div ref={containerRef} className="settings-pane-stack">
-      <SettingsSection title={isEn ? 'Runner & Cross-Device Control' : '设备状态、执行器与跨端操控'}>
+      <SettingsSection title={isEn ? 'Workstations' : '工作站'}>
         <SettingsNavRow
           icon={<IconMonitor size={15} />}
-          title={isEn ? 'PC & Workstation Hardware Status' : '本机电脑与工作站状态'}
-          detail={isEn ? 'Live CPU, memory, disk metrics, Windows UIA & remote control' : '实时查看本机及工作站 CPU / 内存 / 磁盘负载、窗口巡检与远程操控'}
-          value={isEn ? 'Live' : '实时监控'}
-          badgeTone="ok"
+          title={isEn ? 'Remote desktop' : '远程桌面'}
+          detail={isEn ? 'Select a computer or check its status' : '选择要控制的电脑，查看设备状态'}
           onClick={() => { captureOpener(); setSubView('host-status'); }}
         />
         <SettingsDivider />
         {!isAndroidHost ? (
           <SettingsNavRow
             icon={<IconPlugins size={15} />}
-            title={isEn ? 'Integrated Runner (osmat-runner)' : '本机执行器 (osmat-runner)'}
-            detail={isEn ? 'Reuses AgentHub login to host sessions, remote control and telemetry' : '复用 AgentHub 账号，一体化托管工作站会话、远程操控与遥测'}
+            title={isEn ? 'Integrated Runner' : '本机执行器'}
+            detail={isEn ? 'osmat-runner uses your AgentHub login for sessions, remote control and telemetry' : '内置 osmat-runner 复用 AgentHub 账号，托管工作站会话、远控与遥测'}
             value={isEn ? 'Integrated' : '内置随启'}
             onClick={() => { captureOpener(); setRunnerParent('root'); setSubView('runner'); }}
           />
@@ -355,7 +330,7 @@ export function SettingsPluginsPanel({
         {updateUiPrefs ? (
           <SettingsNavRow
             icon={isMobileHost ? <IconMonitor size={15} /> : <IconPhone size={15} />}
-            title={isEn ? 'Cross-Device & Remote Control' : '跨端互控与远程操控'}
+            title={isEn ? 'Cross-device permissions' : '跨端控制权限'}
             detail={
               isMobileHost
                 ? (isEn ? 'Toggle native tools to control same-account PCs & runner-backed remote control' : '开关手机操控同账号电脑内置工具，以及远程操控复用 osmat-runner 策略')
@@ -367,7 +342,10 @@ export function SettingsPluginsPanel({
           />
         ) : null}
       </SettingsSection>
-
+    </div>
+  );
+  return (
+    <div ref={containerRef} className="settings-pane-stack">
       {store.connectionMode === 'server-hub' ? (
         <SettingsSection title={isEn ? 'Automation' : '自动化'}>
           <SettingsNavRow
