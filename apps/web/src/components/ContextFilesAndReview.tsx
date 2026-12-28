@@ -9,11 +9,15 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import {
+  aggregateSessionDiffsCached,
+  createDiffAggregationCache,
+  type DiffAggregationMemoState,
+} from '../lib/diffAggregationCache';
+import {
   extractNativeFallbackToolDiffs,
   resolveReviewGitTarget,
 } from '../lib/reviewPanelHelpers';
 import {
-  extractSessionDiffsFromItems,
   parseAllUnifiedDiffs,
   type ParsedDiffStats,
 } from '../lib/universalDiffParser';
@@ -138,6 +142,8 @@ function ContextReviewPanelImpl({
   const [gitError, setGitError] = useState<string | null>(null);
   const gitAbortRef = useRef<AbortController | null>(null);
   const gitReqSeqRef = useRef<number>(0);
+  const remoteDiffCacheRef = useRef<DiffAggregationMemoState | null>(null);
+  const nativeDiffCacheRef = useRef<DiffAggregationMemoState | null>(null);
   const rollback = useCheckpointRollbackController(store.rollbackCheckpoint);
 
   const activeRemote = agentHub?.activeSession ?? null;
@@ -247,7 +253,8 @@ function ContextReviewPanelImpl({
     if (precomputedRemoteSessionDiffs !== undefined || !hasActiveRemote || !activeRemoteItems) {
       return EMPTY_DIFFS;
     }
-    return extractSessionDiffsFromItems(activeRemoteItems);
+    remoteDiffCacheRef.current ??= createDiffAggregationCache();
+    return aggregateSessionDiffsCached(activeRemoteItems, remoteDiffCacheRef.current);
   }, [activeRemoteItems, hasActiveRemote, precomputedRemoteSessionDiffs]);
   const remoteSessionDiffs = precomputedRemoteSessionDiffs ?? fallbackRemoteSessionDiffs;
 
@@ -274,7 +281,12 @@ function ContextReviewPanelImpl({
     if (precomputedNativeFallbackToolDiffs !== undefined || hasActiveRemote || !store.activeSession) {
       return EMPTY_DIFFS;
     }
-    return extractNativeFallbackToolDiffs(store.activeSession.entries, osmatCheckpoints);
+    nativeDiffCacheRef.current ??= createDiffAggregationCache();
+    return extractNativeFallbackToolDiffs(
+      store.activeSession.entries,
+      osmatCheckpoints,
+      nativeDiffCacheRef.current,
+    );
   }, [hasActiveRemote, osmatCheckpoints, precomputedNativeFallbackToolDiffs, store.activeSession]);
   const osmatFallbackToolDiffs = precomputedNativeFallbackToolDiffs ?? fallbackOsmatToolDiffs;
 

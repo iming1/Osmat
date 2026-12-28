@@ -8,6 +8,10 @@ import type { FileCheckpointRecord, SessionTreeEntry } from '@osmat/protocol';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from './agenthubRemoteClient';
 import { isOpaqueWorkspaceId, normalizeReadableWorkspacePath } from './agenthubWorkspaceFormat';
 import {
+  aggregateParsedDiffsCached,
+  type DiffAggregationMemoState,
+} from './diffAggregationCache';
+import {
   aggregateFileDiffs,
   extractAllToolDiffs,
   normalizePathKey,
@@ -104,8 +108,11 @@ function getOrCreatePairedDiffItem(
 export function extractNativeFallbackToolDiffs(
   entries: ReadonlyArray<SessionTreeEntry>,
   checkpoints: ReadonlyArray<Pick<FileCheckpointRecord, 'filePath'>>,
+  cache?: DiffAggregationMemoState,
 ): ParsedDiffStats[] {
-  if (entries.length === 0) return [];
+  if (entries.length === 0) {
+    return cache ? aggregateParsedDiffsCached([], cache) : [];
+  }
 
   const resultByToolCallId = new Map<string, SessionTreeEntry>();
   const resultByParent = new Map<string, SessionTreeEntry>();
@@ -160,5 +167,5 @@ export function extractNativeFallbackToolDiffs(
     }
   }
 
-  return aggregateFileDiffs(extra);
+  return cache ? aggregateParsedDiffsCached(extra, cache) : aggregateFileDiffs(extra);
 }
