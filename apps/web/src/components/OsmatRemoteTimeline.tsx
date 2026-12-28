@@ -250,7 +250,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
     hasItems: turns.length > 0 || isStreamingSession,
     isLoading: store.sessionHistory === 'loading' && !entries.length,
     contentVersion,
-    submission: liveRun?.submittedEntryId,
+    submission: liveRun?.submissionToken,
     historyStart: hiddenEarlierCount,
   });
   useBranchPagerFocusRestore(timelineRef, sessionId, session?.activeLeafId);
