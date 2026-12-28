@@ -318,6 +318,9 @@ describe('Server auth mutual exclusion, same-gateway auto-bind rebind & local ru
         runnerSnapHits += 1;
         return { status: 200, body: { ok: true, result: { sessions: [], pending_approvals: [], pending_questions: [], cursor: runnerSnapHits } } };
       }
+      if (method === 'GET' && url === '/api/discover') {
+        return { status: 200, body: { ok: true, result: { workspaces: [], candidates: [] } } };
+      }
       return { status: 404, body: { ok: false } };
     });
     cleanups.push(fakeRunner.close);

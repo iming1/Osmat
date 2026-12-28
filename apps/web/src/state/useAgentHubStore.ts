@@ -19,6 +19,7 @@ import {
 } from './agentHubDiff';
 import { createIdempotencyGuard, useNetworkStatus } from '../utils/experienceContinuity';
 import { syncRemoteArchives, formatArchiveSyncFailureToast } from './archivedSessionsStore';
+import { syncRemoteGroupScope } from './sessionGroupsStore';
 import { resetRemoteComposerCapabilities, syncPendingChoices } from './remoteSessionPreferences';
 import {
   applyBindingUpdatesToSessions, interventionKey, questionKey,
@@ -299,12 +300,13 @@ export function useAgentHubStore(params: {
           (archiveScope, changes) => requestRemoteV3Json('/archives', { scope: archiveScope, changes }, undefined, undefined, AbortSignal.timeout(12_000)),
           (kind) => onToastRef.current(formatArchiveSyncFailureToast(kind)), scope.endpoint, scope.account);
       }
+      syncRemoteGroupScope(snap.archives?.scope, scope.endpoint, scope.account);
       if (!snap.gateway) syncPendingChoices(snap.sessions, scope);
       const prevRunners = runnersRef.current;
       const merged = mergeSlimRunnersWithoutFlash(prevRunners, snap.runners);
       const nextRunners = stabilizeRunners(prevRunners, merged);
       const prevSessions = sessionsRef.current;
-      const previewSessions = stabilizeSessions(prevSessions, snap.sessions, snapshotStartedAt, snap.cursor, feedback.cursorReset);
+      const previewSessions = stabilizeSessions(prevSessions, snap.sessions, snapshotStartedAt, snap.cursor, feedback.cursorReset, snap.retainedSessionKeys);
       const runnersChanged = nextRunners !== prevRunners;
       let sessionsChanged = previewSessions !== prevSessions;
       let committedSessions = previewSessions;
@@ -314,7 +316,7 @@ export function useAgentHubStore(params: {
         pruneQuestionDraftsForRunners(nextRunners);
       }
       setSessions((prev) => {
-        const next = prev === prevSessions ? previewSessions : stabilizeSessions(prev, snap.sessions, snapshotStartedAt, snap.cursor, feedback.cursorReset);
+        const next = prev === prevSessions ? previewSessions : stabilizeSessions(prev, snap.sessions, snapshotStartedAt, snap.cursor, feedback.cursorReset, snap.retainedSessionKeys);
         if (next !== prev) sessionsChanged = true;
         committedSessions = next;
         sessionsRef.current = next;

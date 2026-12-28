@@ -199,11 +199,16 @@ function parseRemoteRunner(r: Record<string, unknown>, fallbackId = ''): RemoteR
 
 type SessionList = Pick<RemoteSessionsSnapshot, 'cursor' | 'runners' | 'sessions'>;
 
+type RemoteSessionsSnapshotResult = RemoteSessionsSnapshot & {
+  gateway?: RemoteGatewayStatus;
+  retainedSessionKeys?: ReadonlySet<string>;
+};
+
 export async function fetchRemoteSessionsSnapshot(
   previous?: SessionList,
   localOnly: boolean | 'live' = false,
   signal?: AbortSignal,
-): Promise<RemoteSessionsSnapshot & { gateway?: RemoteGatewayStatus }> {
+): Promise<RemoteSessionsSnapshotResult> {
   const path = '/v3/remote/sessions' + (localOnly ? `?osmat_local=${localOnly === 'live' ? 'live' : '1'}` : '');
   const res = await fetchRemoteJson<Record<string, unknown>>(path, { signal: remoteRequestSignal(signal, 22_000) });
   if (!res.ok || !res.data) {
@@ -226,7 +231,7 @@ export async function fetchRemoteSessionsSnapshot(
 export function parseRemoteSessionsSnapshotData(
   raw: Record<string, unknown>,
   previous?: SessionList,
-): RemoteSessionsSnapshot & { gateway?: RemoteGatewayStatus } {
+): RemoteSessionsSnapshotResult {
   const rawRunners = Array.isArray(raw.runners) ? (raw.runners as Array<Record<string, unknown>>) : [];
   const runners: RemoteRunnerInfo[] = rawRunners
     .filter((r) => typeof r.runner_id === 'string' || typeof r.id === 'string')

@@ -274,6 +274,143 @@ describe('createAgentHubWakeController background online latch', () => {
       wake.dispose();
     }
   });
+
+  it('schedules 1 coalesced trailing wake at +1000ms when online or power-resumed follows a long-hidden visibility wake at +400ms', async () => {
+    vi.useFakeTimers();
+    for (const signal of ['online', 'power-resumed'] as const) {
+      vi.setSystemTime(60_000);
+      let hidden = false;
+      const wakes: WakeExecutionContext[] = [];
+      const wake = createAgentHubWakeController({ isHidden: () => hidden, onWake: (ctx) => wakes.push(ctx) });
+      try {
+        hidden = true;
+        wake.handleVisibilityChange();
+        await vi.advanceTimersByTimeAsync(3_500);
+        hidden = false;
+        wake.handleVisibilityChange();
+        expect(wakes).toEqual([{ reason: 'visibility', forceRevive: true, staleThresholdMs: 0, hiddenDurationMs: 3_500 }]);
+
+        await vi.advanceTimersByTimeAsync(400);
+        if (signal === 'online') wake.handleOnline();
+        else wake.handlePowerResumed();
+        expect(wake.hasPendingTrailingWake()).toBe(true);
+        expect(wakes).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(599);
+        expect(wakes).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wake.hasPendingTrailingWake()).toBe(false);
+        expect(wakes).toHaveLength(2);
+        expect(wakes[1]).toEqual({ reason: signal, forceRevive: true, staleThresholdMs: 0, hiddenDurationMs: null });
+      } finally {
+        wake.dispose();
+      }
+    }
+  });
+
+  it('clears latchedForceRevive in cooldown so an unrelated 500ms hide/show keeps forceRevive: false and 20_000ms threshold', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(70_000);
+    let hidden = false;
+    const wakes: WakeExecutionContext[] = [];
+    const wake = createAgentHubWakeController({ isHidden: () => hidden, onWake: (ctx) => wakes.push(ctx) });
+    try {
+      wake.handleOnline();
+      expect(wakes).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(100);
+      wake.handleOnline();
+      await vi.advanceTimersByTimeAsync(100);
+      hidden = false;
+      wake.handleVisibilityChange();
+      expect(wake.hasPendingTrailingWake()).toBe(false);
+      expect(wakes).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(500);
+      hidden = false;
+      wake.handleVisibilityChange();
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]).toEqual({
+        reason: 'visibility',
+        forceRevive: false,
+        staleThresholdMs: DEFAULT_WAKE_STALE_THRESHOLD_MS,
+        hiddenDurationMs: 500,
+      });
+    } finally {
+      wake.dispose();
+    }
+  });
+
+  it('re-latches forceRevive when re-hidden before a scheduled trailing connectivity wake fires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(80_000);
+    let hidden = false;
+    const wakes: WakeExecutionContext[] = [];
+    const wake = createAgentHubWakeController({ isHidden: () => hidden, onWake: (ctx) => wakes.push(ctx) });
+    try {
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(3_200);
+      hidden = false;
+      wake.handleVisibilityChange();
+      expect(wakes).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(300);
+      wake.handleOnline();
+      expect(wake.hasPendingTrailingWake()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(100);
+      hidden = true;
+      wake.handleVisibilityChange();
+      expect(wake.hasPendingTrailingWake()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(900);
+      hidden = false;
+      wake.handleVisibilityChange();
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]).toEqual({ reason: 'visibility', forceRevive: true, staleThresholdMs: 0, hiddenDurationMs: 900 });
+    } finally {
+      wake.dispose();
+    }
+  });
+
+  it('coalesces rapid online + power-resumed + pageshow bursts within 1s into a single trailing wake', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(90_000);
+    let hidden = false;
+    const wakes: WakeExecutionContext[] = [];
+    const wake = createAgentHubWakeController({ isHidden: () => hidden, onWake: (ctx) => wakes.push(ctx) });
+    try {
+      hidden = true;
+      wake.handleVisibilityChange();
+      await vi.advanceTimersByTimeAsync(3_500);
+      hidden = false;
+      wake.handleVisibilityChange();
+      expect(wakes).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(200);
+      wake.handleOnline();
+      await vi.advanceTimersByTimeAsync(200);
+      wake.handlePowerResumed();
+      await vi.advanceTimersByTimeAsync(200);
+      wake.handlePageShow({ persisted: true });
+      expect(wake.hasPendingTrailingWake()).toBe(true);
+      expect(wakes).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(wake.hasPendingTrailingWake()).toBe(false);
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]).toEqual({ reason: 'pageshow', forceRevive: true, staleThresholdMs: 0, hiddenDurationMs: null });
+    } finally {
+      wake.dispose();
+    }
+  });
 });
 
 function createEventTargetHost() {

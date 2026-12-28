@@ -174,6 +174,18 @@ export function compactSessionsForQuota(
   };
 }
 
+function evictBootstrapSwrCache(): boolean {
+  try {
+    if (window.localStorage.getItem(BOOTSTRAP_SWR_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(BOOTSTRAP_SWR_STORAGE_KEY);
+      return true;
+    }
+  } catch {
+    /* ignore storage removal failures so recovery can still escalate */
+  }
+  return false;
+}
+
 function tryCompactAuxiliaryStorageForQuota(key: string, activeSessionId?: string): {
   freedAny: boolean;
   compactedSessions: number;
@@ -182,13 +194,8 @@ function tryCompactAuxiliaryStorageForQuota(key: string, activeSessionId?: strin
   let freedAny = false;
   let compactedSessions = 0;
   let compactedEntries = 0;
-  try {
-    if (key !== BOOTSTRAP_SWR_STORAGE_KEY && window.localStorage.getItem(BOOTSTRAP_SWR_STORAGE_KEY) !== null) {
-      window.localStorage.removeItem(BOOTSTRAP_SWR_STORAGE_KEY);
-      freedAny = true;
-    }
-  } catch {
-    /* ignore */
+  if (key !== BOOTSTRAP_SWR_STORAGE_KEY && evictBootstrapSwrCache()) {
+    freedAny = true;
   }
   if (key !== SESSIONS_STORAGE_KEY) {
     try {
@@ -235,51 +242,63 @@ export function writeLocalJsonWithRecovery(
       return { ok: false, status: 'error', key, error: firstErr };
     }
 
-    let retryPayload = serialized;
+    let lastQuotaErr: unknown = firstErr;
     let compactedSessions = 0;
     let compactedEntries = 0;
-    let canRetry = false;
 
     if (key === SESSIONS_STORAGE_KEY && Array.isArray(value)) {
+      if (evictBootstrapSwrCache()) {
+        try {
+          window.localStorage.setItem(key, serialized);
+          return { ok: true, status: 'compacted', key, compactedSessions: 0, compactedEntries: 0 };
+        } catch (stage1Err) {
+          if (!isQuotaExceededError(stage1Err)) {
+            return { ok: false, status: 'error', key, error: stage1Err };
+          }
+          lastQuotaErr = stage1Err;
+        }
+      }
+
       const compacted = compactSessionsForQuota(value as PersistentChatSession[], options?.activeSessionId);
       compactedSessions = compacted.compactedSessions;
       compactedEntries = compacted.compactedEntries;
       if (compactedSessions > 0) {
-        retryPayload = JSON.stringify(compacted.sessions);
-        canRetry = true;
-      }
-      if (!canRetry) {
         try {
-          if (window.localStorage.getItem(BOOTSTRAP_SWR_STORAGE_KEY) !== null) {
-            window.localStorage.removeItem(BOOTSTRAP_SWR_STORAGE_KEY);
-            canRetry = true;
+          window.localStorage.setItem(key, JSON.stringify(compacted.sessions));
+          return { ok: true, status: 'compacted', key, compactedSessions, compactedEntries };
+        } catch (stage2Err) {
+          if (!isQuotaExceededError(stage2Err)) {
+            return { ok: false, status: 'error', key, error: stage2Err };
           }
-        } catch {
-          /* ignore */
+          lastQuotaErr = stage2Err;
         }
       }
     } else {
       const aux = tryCompactAuxiliaryStorageForQuota(key, options?.activeSessionId);
       compactedSessions = aux.compactedSessions;
       compactedEntries = aux.compactedEntries;
-      canRetry = aux.freedAny;
-    }
-
-    if (canRetry) {
-      try {
-        window.localStorage.setItem(key, retryPayload);
-        return { ok: true, status: 'compacted', key, compactedSessions, compactedEntries };
-      } catch (retryErr) {
-        if (!options?.silentQuotaWarning) {
-          emitLocalStorageQuotaWarning({ key, activeSessionId: options?.activeSessionId });
+      if (aux.freedAny) {
+        try {
+          window.localStorage.setItem(key, serialized);
+          return { ok: true, status: 'compacted', key, compactedSessions, compactedEntries };
+        } catch (retryErr) {
+          if (!isQuotaExceededError(retryErr)) {
+            return { ok: false, status: 'error', key, error: retryErr };
+          }
+          lastQuotaErr = retryErr;
         }
-        return { ok: false, status: 'quota_exceeded', key, compactedSessions, compactedEntries, error: retryErr };
       }
     }
 
     if (!options?.silentQuotaWarning) {
       emitLocalStorageQuotaWarning({ key, activeSessionId: options?.activeSessionId });
     }
-    return { ok: false, status: 'quota_exceeded', key, error: firstErr };
+    return {
+      ok: false,
+      status: 'quota_exceeded',
+      key,
+      ...(compactedSessions > 0 || compactedEntries > 0 ? { compactedSessions, compactedEntries } : {}),
+      error: lastQuotaErr,
+    };
   }
 }

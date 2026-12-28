@@ -85,6 +85,7 @@ export function areConversationsDisplayEqual(prev: Conversation, next: Conversat
       prev.session.title === next.session.title &&
       Boolean(prev.session.pinned) === Boolean(next.session.pinned) &&
       Boolean(prev.session.archived) === Boolean(next.session.archived) &&
+      (prev.session.groupId ?? null) === (next.session.groupId ?? null) &&
       prev.session.workspacePath === next.session.workspacePath &&
       prev.session.workspaceLabel === next.session.workspaceLabel &&
       prev.mirror?.runnerId === next.mirror?.runnerId &&
