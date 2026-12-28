@@ -69,7 +69,7 @@ import { SidebarAttentionStrip } from './SidebarAttentionStrip';
 import { SidebarBatchBar } from './SidebarBatchBar';
 import { SidebarGroupDialog } from './SidebarGroupDialog';
 import { SidebarGroupHeaderRow, SidebarTabActionBar } from './SidebarGroupSection';
-import { SidebarSearchHits } from './SidebarSearchHits';
+import { collectWorkspaceSearchOptions, SidebarSearchHits } from './SidebarSearchHits';
 import { intentPreloadHandlers, preloadCommandPalette } from '../utils/viewPreloader';
 import { SidebarClusterRow, SidebarSessionRow } from './SidebarSessionRow';
 import { SidebarStatusBanner } from './SidebarStatusBanner';
@@ -760,6 +760,9 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                 activeJumpEntryId={product.searchJumpEntryId}
                 hasMetadataMatches={visibleItems.length > 0}
                 allowedSessionIds={searchScope.allowedSessionIds ?? undefined}
+                includeArchived={showArchived}
+                workspaces={collectWorkspaceSearchOptions(product.sessions)}
+                groups={sessionGroups.length > 0 ? sessionGroups.map((g) => ({ value: g.id, label: g.name })) : undefined}
                 scopeHint={searchScopeHint}
                 isEn={isEn}
                 onSelectHit={handleSelectSearchHit}

@@ -38,17 +38,23 @@ import {
 import {
   buildSearchSessionsFtsLikeSql,
   buildSearchSessionsLikeSql,
-  buildSessionSearchPlan,
-  rowToFtsSearchHit,
-  rowToLikeSearchHit,
+  executeSqliteSessionSearch,
   SQL_SEARCH_SESSIONS_FTS,
   tokenizeForFts,
   type SessionSearchHit,
+  type SessionSearchOptions,
 } from './product-sqlite-search.js';
 import { hasSessionBranches, parseSessionEntryRows } from './session-page-helpers.js';
 import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
-export { isCorruptSqliteError, quarantineCorruptSqliteFiles, tryLoadNodeSqlite, type SessionSearchHit, type SessionSummaryRow };
+export {
+  isCorruptSqliteError,
+  quarantineCorruptSqliteFiles,
+  tryLoadNodeSqlite,
+  type SessionSearchHit,
+  type SessionSearchOptions,
+  type SessionSummaryRow,
+};
 
 const SQLITE_BUSY_CODE = 5;
 const SQLITE_LOCKED_CODE = 6;
@@ -685,37 +691,27 @@ export class ProductSqliteEngine {
     });
   }
 
-  searchSessions(query: string, limit = 20, offset = 0): SessionSearchHit[] {
+  searchSessions(query: string, limit = 20, offset = 0, options?: SessionSearchOptions): SessionSearchHit[] {
     this.flushBeforeRead();
     if (this.closed) return [];
     const clean = query.trim();
     if (!clean) return [];
     const capped = Math.max(1, Math.min(100, Math.trunc(Number.isFinite(limit) ? limit : 20)));
     const safeOffset = Math.max(0, Math.trunc(Number.isFinite(offset) ? offset : 0));
-
-    const plan = buildSessionSearchPlan(clean, this.ftsMode !== 'none');
-
-    if (plan.mode === 'fts') {
-      try {
-        return this.stSearchFts.all(plan.ftsQuery, capped, safeOffset).map((r) => rowToFtsSearchHit(r, clean));
-      } catch { /* fallback to LIKE */ }
-    } else if (plan.mode === 'fts-like') {
-      try {
-        const rows = this.stSearchFtsLike.all(
-          plan.ftsQuery,
-          plan.likePattern,
-          plan.likePattern,
-          plan.likePattern,
-          capped,
-          safeOffset,
-        );
-        return rows.map((r) => rowToLikeSearchHit(r, clean));
-      } catch { /* fallback to LIKE */ }
-    }
-
-    return this.stSearchLike
-      .all(plan.likePattern, plan.likePattern, plan.likePattern, capped, safeOffset)
-      .map((r) => rowToLikeSearchHit(r, clean));
+    return executeSqliteSessionSearch(
+      {
+        db: this.db,
+        ftsEnabled: this.ftsMode !== 'none',
+        lowerFn: this.hasUnicodeLower ? 'unicode_lower' : 'lower',
+        stSearchFts: this.stSearchFts,
+        stSearchFtsLike: this.stSearchFtsLike,
+        stSearchLike: this.stSearchLike,
+      },
+      clean,
+      capped,
+      safeOffset,
+      options,
+    );
   }
 
   scheduleAddCheckpoint(cp: FileCheckpointRecord, maxCheckpoints: number): void {
