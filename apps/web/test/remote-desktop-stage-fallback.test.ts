@@ -132,7 +132,7 @@ function findElement(node: ReactNode, type: unknown): ReactElement<Record<string
 }
 
 describe('RemoteDesktopStage post-ready JPEG fallback state', () => {
-  const flush = async (n = 6) => {
+  const flush = async (n = 20) => {
     for (let i = 0; i < n; i += 1) await Promise.resolve();
   };
 

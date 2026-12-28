@@ -18,35 +18,15 @@ import {
   validateJsonArray, validatePlainJsonObject,
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
-import {
-  buildFtsMatchQuery,
-  buildSessionSearchPlan,
-  escapeLikePattern,
-  extractEntryContent,
-  extractRawSnippet,
-  requiresLikeFallback,
-  rowToFtsSearchHit,
-  rowToLikeSearchHit,
-  tokenizeForFts,
-  type SessionSearchHit,
-  type SessionSearchPlan,
-} from './product-sqlite-search.js';
-import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
+import { extractEntryContent, tokenizeForFts } from './product-sqlite-search.js';
+import { clearCleanSqliteClose, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export {
-  buildFtsMatchQuery,
-  buildSessionSearchPlan,
-  closeSqliteWithWalTruncate,
-  escapeLikePattern,
-  extractEntryContent,
-  extractRawSnippet,
-  requiresLikeFallback,
-  rowToFtsSearchHit,
-  rowToLikeSearchHit,
-  tokenizeForFts,
-  type SessionSearchHit,
-  type SessionSearchPlan,
-};
+  buildFtsMatchQuery, buildSessionSearchPlan, escapeLikePattern, extractEntryContent, extractRawSnippet,
+  requiresLikeFallback, rowToFtsSearchHit, rowToLikeSearchHit, tokenizeForFts,
+  type SessionSearchHit, type SessionSearchPlan,
+} from './product-sqlite-search.js';
+export { closeSqliteWithWalTruncate } from './sqlite-quick-check.js';
 
 export interface SqliteStatementLike {
   run: (...params: unknown[]) => { changes?: number | bigint; lastInsertRowid?: number | bigint };
@@ -74,6 +54,7 @@ export interface SessionSummaryRow {
   title: string;
   pinned: boolean;
   archived: boolean;
+  groupId?: string | null;
   workspaceLabel: string;
   workspacePath?: string;
   agentId: string;
@@ -174,6 +155,7 @@ export function rowToSessionMeta(row: Record<string, unknown>): SessionSummaryRo
     title: String(row.title ?? '新建对话'),
     pinned: Number(row.pinned) === 1,
     archived: Number(row.archived) === 1,
+    ...(typeof row.group_id === 'string' && row.group_id.trim() ? { groupId: row.group_id.trim() } : {}),
     workspaceLabel: String(row.workspace_label ?? '.osmat-workspace'),
     ...(typeof row.workspace_path === 'string' && row.workspace_path ? { workspacePath: row.workspace_path } : {}),
     agentId: String(row.agent_id ?? 'osmat'),
@@ -232,6 +214,7 @@ const PRODUCT_SQLITE_CORE_DDL_SQL = `
     title TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
     archived INTEGER NOT NULL DEFAULT 0,
+    group_id TEXT,
     workspace_label TEXT NOT NULL DEFAULT '.osmat-workspace',
     workspace_path TEXT,
     agent_id TEXT NOT NULL DEFAULT 'osmat',
@@ -317,7 +300,7 @@ export function probeFtsTableAvailable(db: SqliteDatabaseLike): boolean {
   }
 }
 
-const PRODUCT_SQLITE_SCHEMA_VERSION = 10;
+const PRODUCT_SQLITE_SCHEMA_VERSION = 11;
 
 export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | 'none' {
   db.exec(PRODUCT_SQLITE_PRAGMAS_SQL);
@@ -358,6 +341,9 @@ export function initProductSqliteSchema(db: SqliteDatabaseLike): 'unicode61' | '
     }
     if (!sessionColumns.has('allowed_tools_json')) {
       db.exec("ALTER TABLE sessions ADD COLUMN allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!sessionColumns.has('group_id')) {
+      db.exec('ALTER TABLE sessions ADD COLUMN group_id TEXT');
     }
 
     const legacy = db.prepare("SELECT v FROM kv_store WHERE k = 'session_ext_map'").get();

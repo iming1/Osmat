@@ -114,7 +114,6 @@ export function deriveMagpieHealthStatus(input: MagpieHealthInput): MagpieHealth
 
 function hasDashboardTelemetry(dashboard: MagpieDashboardSnapshot): boolean {
   return Boolean(
-    dashboard.hello != null ||
     dashboard.statusline != null ||
     dashboard.usage != null ||
     dashboard.concurrency != null ||

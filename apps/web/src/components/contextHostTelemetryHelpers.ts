@@ -174,3 +174,29 @@ export function buildHostTelemetryTargets(params: {
   }
   return list;
 }
+
+export function resolveEffectiveHostTelemetryTarget(params: {
+  targets: ReadonlyArray<ActiveDeviceDetailTarget>;
+  selectedKey: string;
+  activeRunnerId: string | null;
+  canQueryLocalHost: boolean;
+}): ActiveDeviceDetailTarget | null {
+  const { targets, selectedKey, activeRunnerId, canQueryLocalHost } = params;
+  if (targets.length === 0) return null;
+  if (selectedKey) {
+    const found =
+      selectedKey === 'local-host'
+        ? targets.find((item) => item.isLocalHost)
+        : targets.find((item) => item.deviceKey === selectedKey || item.runnerId === selectedKey);
+    if (found) return found;
+  }
+  if (activeRunnerId) {
+    const active = targets.find((item) => item.runnerId === activeRunnerId);
+    if (active) return active;
+  }
+  if (canQueryLocalHost) {
+    const local = targets.find((item) => item.isLocalHost);
+    if (local) return local;
+  }
+  return targets.find((item) => item.online) ?? targets[0] ?? null;
+}

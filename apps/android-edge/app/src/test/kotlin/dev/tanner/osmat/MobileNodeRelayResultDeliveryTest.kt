@@ -107,7 +107,7 @@ class MobileNodeRelayResultDeliveryTest {
             runCatching { server.close() }
             activeSockets.forEach { runCatching { it.close() } }
             runCatching { acceptThread.join(1_000) }
-            workerThreads.toList().forEach { runCatching { it.join(1_000) } }
+            workerThreads.forEach { runCatching { it.join(1_000) } }
         }
     }
 

@@ -15,6 +15,7 @@ import { IconChevronRight, IconShieldKey } from './Icons';
 
 export type WelcomeGatewayBannerState =
   | { kind: 'none' }
+  | { kind: 'gateway-retrying'; error: string }
   | { kind: 'gateway-error'; error: string }
   | { kind: 'workstations-offline'; pairedCount: number }
   | { kind: 'no-workstation' };
@@ -23,10 +24,13 @@ export function deriveWelcomeGatewayBannerState(
   isPlatformGateway: boolean,
   agentHub?: Pick<AgentHubGlobalStore, 'loading' | 'error' | 'runners' | 'onlineRunners' | 'lastSyncedAt' | 'fromCache' | 'snapshotPartial'>,
 ): WelcomeGatewayBannerState {
-  if (!isPlatformGateway || !agentHub || agentHub.loading) {
+  if (!isPlatformGateway || !agentHub) {
     return { kind: 'none' };
   }
   const error = agentHub.error?.trim() ?? '';
+  if (agentHub.loading) {
+    return error ? { kind: 'gateway-retrying', error } : { kind: 'none' };
+  }
   if (error) {
     return { kind: 'gateway-error', error };
   }
@@ -48,6 +52,9 @@ export function runWelcomeGatewayBannerAction(
     openFallbackSettings: () => void;
   },
 ): void {
+  if (gatewayBanner.kind === 'gateway-retrying') {
+    return;
+  }
   const openWorkstationSettings = () => {
     if (opts.onOpenWorkstationSettings) opts.onOpenWorkstationSettings();
     else opts.openFallbackSettings();
@@ -105,17 +112,20 @@ export const OsmatWelcome = memo(function OsmatWelcome({
         store.models.length === 0 &&
         !hasConfiguredUpstream));
   const gatewayBanner = deriveWelcomeGatewayBannerState(isPlatformGateway, agentHub);
+  const isRetrying = gatewayBanner.kind === 'gateway-retrying';
 
   const bannerText =
-    gatewayBanner.kind === 'gateway-error'
-      ? (isEn ? 'Gateway connection failed · Click to retry' : '网关连接异常 · 点击重试同步')
-      : gatewayBanner.kind === 'workstations-offline'
-        ? (isEn
-          ? `${gatewayBanner.pairedCount} paired ${gatewayBanner.pairedCount === 1 ? 'workstation' : 'workstations'} offline · Open Settings to check`
-          : `已绑定 ${gatewayBanner.pairedCount} 台工作站均离线 · 前往设置查看`)
-        : gatewayBanner.kind === 'no-workstation'
-          ? (isEn ? 'No paired workstation yet · Open Settings to pair a computer' : '尚未绑定工作站 · 前往设置绑定电脑设备')
-          : t.setupGatewayBanner;
+    gatewayBanner.kind === 'gateway-retrying'
+      ? (isEn ? 'Gateway connection failed · Retrying…' : '网关连接异常 · 正在重试同步…')
+      : gatewayBanner.kind === 'gateway-error'
+        ? (isEn ? 'Gateway connection failed · Click to retry' : '网关连接异常 · 点击重试同步')
+        : gatewayBanner.kind === 'workstations-offline'
+          ? (isEn
+            ? `${gatewayBanner.pairedCount} paired ${gatewayBanner.pairedCount === 1 ? 'workstation' : 'workstations'} offline · Open Settings to check`
+            : `已绑定 ${gatewayBanner.pairedCount} 台工作站均离线 · 前往设置查看`)
+          : gatewayBanner.kind === 'no-workstation'
+            ? (isEn ? 'No paired workstation yet · Open Settings to pair a computer' : '尚未绑定工作站 · 前往设置绑定电脑设备')
+            : t.setupGatewayBanner;
 
   const handleBannerClick = () =>
     runWelcomeGatewayBannerAction(gatewayBanner, {
@@ -167,12 +177,14 @@ export const OsmatWelcome = memo(function OsmatWelcome({
         <button
           type="button"
           className="welcome-gateway-banner"
+          aria-busy={isRetrying || undefined}
+          aria-disabled={isRetrying || undefined}
           {...intentPreloadHandlers(preloadSettingsPage)}
           onClick={handleBannerClick}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <IconShieldKey size={16} />
-            <span>{bannerText}</span>
+            <span aria-live="polite">{bannerText}</span>
           </span>
           <IconChevronRight size={16} />
         </button>
