@@ -25,30 +25,41 @@ import java.util.Base64
  */
 class OsmatAndroidBridge(
     private val activity: MainActivity,
+    private val isTrustedOrigin: () -> Boolean = { activity.hasTrustedBridgeOrigin() },
 ) {
     private val appContext: Context
         get() = activity.applicationContext
     @Volatile private var hasExplicitActiveSessionSync: Boolean = false
 
+    internal fun requireTrustedBridgeOrigin(): Boolean = isTrustedOrigin()
+
     @JavascriptInterface
     fun startDictation(id: String, language: String) {
+        if (!requireTrustedBridgeOrigin()) return
         activity.runOnUiThread { activity.startDictation(id, language) }
     }
 
     @JavascriptInterface
     fun finishDictation(id: String, cancel: Boolean) {
+        if (!requireTrustedBridgeOrigin()) return
         activity.runOnUiThread { activity.dictation.finish(id, cancel) }
     }
 
     @JavascriptInterface
-    fun getLoopbackToken(): String = activity.resolveTrustedLoopbackToken()
+    fun getLoopbackToken(): String {
+        if (!requireTrustedBridgeOrigin()) return ""
+        return activity.resolveTrustedLoopbackToken()
+    }
 
     @JavascriptInterface
-    fun openExternalLink(url: String, choose: Boolean): Boolean =
-        OverlayExternalLinkHandoff.openUrl(activity, url, choose)
+    fun openExternalLink(url: String, choose: Boolean): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OverlayExternalLinkHandoff.openUrl(activity, url, choose)
+    }
 
     @JavascriptInterface
     fun setRemoteLandscape(enabled: Boolean) {
+        if (!requireTrustedBridgeOrigin()) return
         activity.runOnUiThread {
             activity.requestedOrientation = if (enabled) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -56,34 +67,50 @@ class OsmatAndroidBridge(
     }
 
     @JavascriptInterface
-    fun getEdgeStatusJson(): String = OsmatNativeStatusJson.buildEdgeStatusJson(
-        appContext = appContext,
-        secureStore = activity.secureStore,
-        boundPort = activity.keepAliveService?.boundPort ?: 0,
-        loopbackToken = activity.resolveTrustedLoopbackToken(),
-        shizukuArmed = activity.shizukuController.isArmed,
-    )
+    fun getEdgeStatusJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return OsmatNativeStatusJson.buildEdgeStatusJson(
+            appContext = appContext,
+            secureStore = activity.secureStore,
+            boundPort = activity.keepAliveService?.boundPort ?: 0,
+            loopbackToken = activity.resolveTrustedLoopbackToken(),
+            shizukuArmed = activity.shizukuController.isArmed,
+        )
+    }
 
     @JavascriptInterface
-    fun getFullNativeStatusJson(): String = OsmatNativeStatusJson.buildFullNativeStatusJson(
-        appContext = appContext,
-        secureStore = activity.secureStore,
-        keepAliveService = activity.keepAliveService,
-        shizukuBinderManager = activity.shizukuBinderManager,
-        loopbackToken = activity.resolveTrustedLoopbackToken(),
-    )
+    fun getFullNativeStatusJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return OsmatNativeStatusJson.buildFullNativeStatusJson(
+            appContext = appContext,
+            secureStore = activity.secureStore,
+            keepAliveService = activity.keepAliveService,
+            shizukuBinderManager = activity.shizukuBinderManager,
+            loopbackToken = activity.resolveTrustedLoopbackToken(),
+        )
+    }
 
     @JavascriptInterface
-    fun requestShizukuPermission(): Boolean = activity.shizukuBinderManager.requestPermission()
+    fun requestShizukuPermission(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return activity.shizukuBinderManager.requestPermission()
+    }
 
     @JavascriptInterface
-    fun openShizukuApp(): Boolean = activity.shizukuBinderManager.openShizukuApp()
+    fun openShizukuApp(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return activity.shizukuBinderManager.openShizukuApp()
+    }
 
     @JavascriptInterface
-    fun openWirelessDebuggingSettings(): Boolean = activity.shizukuBinderManager.openWirelessDebuggingSettings()
+    fun openWirelessDebuggingSettings(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return activity.shizukuBinderManager.openWirelessDebuggingSettings()
+    }
 
     @JavascriptInterface
     fun ensureEmbeddedTermuxJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
         val status = activity.keepAliveService?.ensureEmbeddedTermuxAsync()
         return status?.toJson()?.toString()
             ?: """{"ready":false,"state":"BOOTSTRAP_UNAVAILABLE","status":"bootstrap_unavailable"}"""
@@ -91,6 +118,7 @@ class OsmatAndroidBridge(
 
     @JavascriptInterface
     fun emergencyStopShizuku(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
         activity.shizukuBinderManager.disarmAndKillSwitch()
         return buildJsonObject {
             put("ok", true)
@@ -99,13 +127,33 @@ class OsmatAndroidBridge(
         }.toString()
     }
 
-    @JavascriptInterface fun openPowerWhitelistSettings(): Boolean = VivoPowerGuide.openBackgroundPowerSettings(activity)
-    @JavascriptInterface fun isIgnoringBatteryOptimizations(): Boolean = VivoPowerGuide.isIgnoringBatteryOptimizations(appContext)
-    @JavascriptInterface fun requestIgnoreBatteryOptimizations(): Boolean = VivoPowerGuide.requestIgnoreBatteryOptimizations(activity)
-    @JavascriptInterface fun openAutoStartSettings(): Boolean = VivoPowerGuide.openAutoStartSettings(activity)
+    @JavascriptInterface
+    fun openPowerWhitelistSettings(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return VivoPowerGuide.openBackgroundPowerSettings(activity)
+    }
+
+    @JavascriptInterface
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return VivoPowerGuide.isIgnoringBatteryOptimizations(appContext)
+    }
+
+    @JavascriptInterface
+    fun requestIgnoreBatteryOptimizations(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return VivoPowerGuide.requestIgnoreBatteryOptimizations(activity)
+    }
+
+    @JavascriptInterface
+    fun openAutoStartSettings(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return VivoPowerGuide.openAutoStartSettings(activity)
+    }
 
     @JavascriptInterface
     fun requestBiometricApproval(action: String, target: String, nonce: String): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
         val isShizukuArm = action == "shizuku_arm" || action == "arm_shizuku"
         val (effectiveNonce, ts, challenge) = runCatching {
             if (isShizukuArm) {
@@ -175,58 +223,81 @@ class OsmatAndroidBridge(
     }
 
     @JavascriptInterface
-    fun getNowPlayingJson(): String = activity.nowPlayingController.snapshotJson()
+    fun getNowPlayingJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return activity.nowPlayingController.snapshotJson()
+    }
 
     @JavascriptInterface
-    fun dispatchMediaAction(action: String, seekPositionMs: Long): String =
-        activity.nowPlayingController.dispatchTransportAction(
+    fun dispatchMediaAction(action: String, seekPositionMs: Long): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return activity.nowPlayingController.dispatchTransportAction(
             action = action,
             seekPositionMs = seekPositionMs.takeIf { it >= 0L },
         )
+    }
 
     @JavascriptInterface
-    fun getShizukuDiagnosticsJson(): String = buildJsonObject {
-        put("armed", activity.shizukuController.isArmed)
-        put("canDumpDisplay0", activity.shizukuController.canDumpUiXml(ShizukuController.PHYSICAL_DISPLAY_ID))
-        put("canDumpVirtualDisplay", activity.shizukuController.canDumpUiXml(1))
-        put("phantomProcessCheckCommand", activity.shizukuController.buildPhantomProcessCheckCommand())
-        put("shizuku", activity.shizukuBinderManager.refreshState().toJson())
-    }.toString()
+    fun getShizukuDiagnosticsJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return buildJsonObject {
+            put("armed", activity.shizukuController.isArmed)
+            put("canDumpDisplay0", activity.shizukuController.canDumpUiXml(ShizukuController.PHYSICAL_DISPLAY_ID))
+            put("canDumpVirtualDisplay", activity.shizukuController.canDumpUiXml(1))
+            put("phantomProcessCheckCommand", activity.shizukuController.buildPhantomProcessCheckCommand())
+            put("shizuku", activity.shizukuBinderManager.refreshState().toJson())
+        }.toString()
+    }
 
     @JavascriptInterface
     fun disarmShizuku() {
+        if (!requireTrustedBridgeOrigin()) return
         activity.shizukuBinderManager.disarmAndKillSwitch()
     }
 
     @JavascriptInterface
-    fun getSafeAreaInsetsJson(): String = activity.getSafeAreaInsetsJson()
+    fun getSafeAreaInsetsJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return activity.getSafeAreaInsetsJson()
+    }
 
     @JavascriptInterface
     fun setSystemBarTheme(isDark: Boolean) {
+        if (!requireTrustedBridgeOrigin()) return
         setSystemBarAppearance(isDark, false)
     }
 
     @JavascriptInterface
     fun setSystemBarAppearance(isDarkTheme: Boolean, darkTopBackdrop: Boolean) {
+        if (!requireTrustedBridgeOrigin()) return
         activity.applySystemBarAppearance(isDarkTheme, darkTopBackdrop)
     }
 
     @JavascriptInterface
     fun performHaptic(kind: String) {
+        if (!requireTrustedBridgeOrigin()) return
         activity.performWebViewHaptic(kind)
     }
 
     @JavascriptInterface
-    fun copyToClipboard(label: String, text: String): Boolean = runCatching {
-        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        clipboard.setPrimaryClip(ClipData.newPlainText(label.ifBlank { "Osmat" }, text))
-        true
-    }.getOrDefault(false)
+    fun copyToClipboard(label: String, text: String): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return runCatching {
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            clipboard.setPrimaryClip(ClipData.newPlainText(label.ifBlank { "Osmat" }, text))
+            true
+        }.getOrDefault(false)
+    }
 
-    @JavascriptInterface fun getNotificationPermissionState(): String = OsmatNotificationHelper.getNotificationPermissionState(activity)
+    @JavascriptInterface
+    fun getNotificationPermissionState(): String {
+        if (!requireTrustedBridgeOrigin()) return ""
+        return OsmatNotificationHelper.getNotificationPermissionState(activity)
+    }
 
     @JavascriptInterface
     fun requestNotificationPermission(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
         if (OsmatNotificationHelper.isNotificationPermissionGranted(activity)) {
             OsmatNotificationHelper.ensureAlertChannel(activity)
             return true
@@ -237,52 +308,132 @@ class OsmatAndroidBridge(
 
     @JavascriptInterface
     fun openNotificationSettings(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
         activity.runOnUiThread { OsmatNotificationHelper.openAppNotificationSettings(activity) }
         return true
     }
 
-    @JavascriptInterface fun isAlertChannelHeadsUpReady(): Boolean = OsmatNotificationHelper.isAlertChannelHeadsUpReady(appContext)
-    @JavascriptInterface fun openAlertChannelSettings(): Boolean { activity.runOnUiThread { OsmatNotificationHelper.openAlertChannelSettings(activity) }; return true }
-    @JavascriptInterface fun setNativeAlertsEnabled(enabled: Boolean): Boolean = OsmatNotificationHelper.setAlertsEnabled(appContext, enabled)
-    @JavascriptInterface fun postAlertNotification(title: String, body: String): Boolean = OsmatNotificationHelper.postAlertNotification(activity, title, body)
-    @JavascriptInterface fun postAlertNotification(title: String, body: String, sessionId: String?): Boolean =
-        OsmatNotificationHelper.postAlertNotification(activity, title, body, sessionId)
-    @JavascriptInterface fun playAlertSound(): Boolean = OsmatNotificationHelper.playAlertSound(activity)
-    @JavascriptInterface fun isPersistentKeepAliveEnabled(): Boolean = OsmatNotificationHelper.isPersistentKeepAliveEnabled(appContext)
+    @JavascriptInterface
+    fun isAlertChannelHeadsUpReady(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.isAlertChannelHeadsUpReady(appContext)
+    }
+
+    @JavascriptInterface
+    fun openAlertChannelSettings(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        activity.runOnUiThread { OsmatNotificationHelper.openAlertChannelSettings(activity) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun setNativeAlertsEnabled(enabled: Boolean): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.setAlertsEnabled(appContext, enabled)
+    }
+
+    @JavascriptInterface
+    fun postAlertNotification(title: String, body: String): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.postAlertNotification(activity, title, body)
+    }
+
+    @JavascriptInterface
+    fun postAlertNotification(title: String, body: String, sessionId: String?): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.postAlertNotification(activity, title, body, sessionId)
+    }
+
+    @JavascriptInterface
+    fun playAlertSound(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.playAlertSound(activity)
+    }
+
+    @JavascriptInterface
+    fun isPersistentKeepAliveEnabled(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.isPersistentKeepAliveEnabled(appContext)
+    }
 
     @JavascriptInterface
     fun setPersistentKeepAliveEnabled(enabled: Boolean): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
         OsmatNotificationHelper.setPersistentKeepAliveEnabled(appContext, enabled)
         activity.runOnUiThread { OsmatNotificationHelper.syncPersistentKeepAlive(appContext, enabled, activity.keepAliveService) }
         return enabled
     }
 
-    @JavascriptInterface fun getFcmStatusJson(): String = OsmatPushManager.buildStatusJson(appContext)
-    @JavascriptInterface fun refreshFcmToken(): Boolean = OsmatPushManager.refreshTokenAsync(appContext)
-    @JavascriptInterface fun canDrawOverlays(): Boolean = OsmatWorkOverlayManager.isOverlayPermissionGranted(appContext)
-    @JavascriptInterface fun requestOverlayPermission(): Boolean = OsmatWorkOverlayManager.requestOverlayPermission(activity)
-    @JavascriptInterface fun isWorkOverlayEnabled(): Boolean = OsmatWorkOverlayManager.isEnabled(appContext)
-    @JavascriptInterface fun releaseAbi(): String = BuildConfig.FLAVOR
-    @JavascriptInterface fun isAppInForeground(): Boolean = OsmatNotificationHelper.taskInForeground
+    @JavascriptInterface
+    fun getFcmStatusJson(): String {
+        if (!requireTrustedBridgeOrigin()) return UNTRUSTED_ORIGIN_JSON
+        return OsmatPushManager.buildStatusJson(appContext)
+    }
+
+    @JavascriptInterface
+    fun refreshFcmToken(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatPushManager.refreshTokenAsync(appContext)
+    }
+
+    @JavascriptInterface
+    fun canDrawOverlays(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatWorkOverlayManager.isOverlayPermissionGranted(appContext)
+    }
+
+    @JavascriptInterface
+    fun requestOverlayPermission(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatWorkOverlayManager.requestOverlayPermission(activity)
+    }
+
+    @JavascriptInterface
+    fun isWorkOverlayEnabled(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatWorkOverlayManager.isEnabled(appContext)
+    }
+
+    @JavascriptInterface
+    fun releaseAbi(): String {
+        if (!requireTrustedBridgeOrigin()) return ""
+        return BuildConfig.FLAVOR
+    }
+
+    @JavascriptInterface
+    fun isAppInForeground(): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatNotificationHelper.taskInForeground
+    }
 
     @JavascriptInterface
     fun setWorkOverlayEnabled(enabled: Boolean): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
         OsmatWorkOverlayManager.setEnabled(appContext, enabled)
         return enabled
     }
 
     @JavascriptInterface
-    fun syncRemoteWork(update: String) = OsmatWorkOverlayManager.syncRemoteWork(update)
+    fun syncRemoteWork(update: String) {
+        if (!requireTrustedBridgeOrigin()) return
+        OsmatWorkOverlayManager.syncRemoteWork(update)
+    }
 
     @JavascriptInterface
-    fun isRemoteWorkVisible(runnerId: String, hubSessionId: String): Boolean =
-        OsmatWorkOverlayManager.isRemoteWorkVisible(runnerId, hubSessionId)
+    fun isRemoteWorkVisible(runnerId: String, hubSessionId: String): Boolean {
+        if (!requireTrustedBridgeOrigin()) return false
+        return OsmatWorkOverlayManager.isRemoteWorkVisible(runnerId, hubSessionId)
+    }
 
     @JavascriptInterface
-    fun setOverlayToolActivity(enabled: Boolean) = OsmatWorkOverlayManager.setToolActivity(enabled)
+    fun setOverlayToolActivity(enabled: Boolean) {
+        if (!requireTrustedBridgeOrigin()) return
+        OsmatWorkOverlayManager.setToolActivity(enabled)
+    }
 
     @JavascriptInterface
     fun setActiveSessionKey(key: String) {
+        if (!requireTrustedBridgeOrigin()) return
         hasExplicitActiveSessionSync = true
         val clean = key.trim()
         OsmatNotificationHelper.activeSessionKey = clean
@@ -294,6 +445,7 @@ class OsmatAndroidBridge(
 
     @JavascriptInterface
     fun setFloatingSessionKey(key: String) {
+        if (!requireTrustedBridgeOrigin()) return
         activity.floatingSessionKey = key
         val mirrored = resolveMirroredActiveSessionKey(
             currentActiveSessionKey = OsmatNotificationHelper.activeSessionKey,
@@ -311,21 +463,28 @@ class OsmatAndroidBridge(
 
     @JavascriptInterface
     fun setOverlayAppearance(dark: Boolean, fill: String, ink: String) {
+        if (!requireTrustedBridgeOrigin()) return
         OsmatWorkOverlayManager.setAppearance(dark, fill, ink)
     }
 
     @JavascriptInterface
     fun setTaskAlerts(enabled: Boolean, replies: Boolean, approvals: Boolean) {
+        if (!requireTrustedBridgeOrigin()) return
         OsmatNotificationHelper.setTaskAlerts(appContext, enabled, replies, approvals)
     }
 
     @JavascriptInterface
-    fun consumePendingDeepLinkSession(): String = activity.consumePendingDeepLinkSession()
+    fun consumePendingDeepLinkSession(): String {
+        if (!requireTrustedBridgeOrigin()) return ""
+        return activity.consumePendingDeepLinkSession()
+    }
 
     @JavascriptInterface
     fun retryWorkbenchLoad(): Boolean = activity.retryWorkbenchLoadFromBridge()
 
     internal companion object {
+        internal const val UNTRUSTED_ORIGIN_JSON = """{"ok":false,"error":"untrusted_origin"}"""
+
         internal fun resolveMirroredActiveSessionKey(
             currentActiveSessionKey: String,
             floatingSessionKey: String,

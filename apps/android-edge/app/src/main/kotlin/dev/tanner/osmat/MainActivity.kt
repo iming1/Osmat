@@ -693,7 +693,7 @@ class MainActivity : FragmentActivity() {
         return if (token.isNotEmpty() && hasTrustedBridgeOrigin()) token else ""
     }
 
-    private fun hasTrustedBridgeOrigin(): Boolean {
+    internal fun hasTrustedBridgeOrigin(): Boolean {
         val port = keepAliveService?.boundPort?.takeIf { it > 0 } ?: loadedLoopbackPort
         return WebViewSecurityPolicy.isTrustedBridgeOrigin(resolveActiveWebViewUrl(), port)
     }
