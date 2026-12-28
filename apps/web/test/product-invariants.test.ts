@@ -15,7 +15,12 @@ import {
   readStoredUiPrefs,
   type AccentPresetId,
 } from '../src/state/uiPreferences';
-import { ACCENT_PALETTES, applyUiPrefsToDom } from '../src/state/uiPrefsAppearance';
+import {
+  ACCENT_PALETTES,
+  applyUiPrefsToDom,
+  isDefaultBackdropDarkInk,
+} from '../src/state/uiPrefsAppearance';
+import { applyOsmatTheme } from '../src/utils/osmatTheme';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
 
@@ -274,5 +279,89 @@ describe('Osmat Product Invariants & Anti-Regression Guardrails', () => {
     const timelineCss = readRepoFile('apps/web/src/styles/remote-timeline-composer.css');
     expect(timelineCss).toMatch(/\.remote-code-block,\s*\.remote-tool-output\s*\{[^}]*white-space:\s*pre-wrap;\s*overflow-wrap:\s*anywhere;/s);
     expect(timelineCss).toMatch(/\.remote-diff-del,\s*\.remote-diff-add\s*\{[^}]*white-space:\s*pre-wrap;\s*overflow-wrap:\s*anywhere;/s);
+  });
+
+  it('switches default-backdrop heading ink to dark under high light veil and restores light ink in dark or ultra-glass modes', () => {
+    expect(isDefaultBackdropDarkInk(false, 'default', 34)).toBe(false);
+    expect(isDefaultBackdropDarkInk(false, 'default', 35)).toBe(true);
+    expect(isDefaultBackdropDarkInk(false, 'default', 75)).toBe(true);
+    expect(isDefaultBackdropDarkInk(true, 'default', 75)).toBe(false);
+    expect(isDefaultBackdropDarkInk(false, 'none', 75)).toBe(false);
+    expect(isDefaultBackdropDarkInk(false, 'media', 75)).toBe(false);
+
+    const origDoc = (globalThis as { document?: unknown }).document;
+    try {
+      const vars = new Map<string, string>();
+      const dataset: Record<string, string> = { theme: 'light' };
+      const styleMock = {
+        setProperty: (k: string, v: string) => { vars.set(k, v); },
+        getPropertyValue: (k: string) => vars.get(k) ?? '',
+      };
+      (globalThis as { document?: unknown }).document = {
+        documentElement: { lang: 'zh-CN', dataset, style: styleMock },
+        querySelector: () => null,
+      };
+      (globalThis as { window?: unknown }).window = {
+        matchMedia: () => ({ matches: false }),
+      };
+
+      // High-veil light mode with default backdrop -> dark ink
+      applyUiPrefsToDom({
+        ...DEFAULT_UI_PREFS,
+        surfaceStyle: 'acrylic',
+        background: { ...DEFAULT_UI_PREFS.background, mode: 'default', glassAlpha: 0.72, veilPct: 75 },
+      });
+      expect(dataset.backdropKind).toBe('default');
+      expect(dataset.backdropInk).toBe('dark');
+      expect(dataset.ultraGlass).toBe('false');
+
+      // Live toggle from high-veil light -> dark -> light recomputes from --backdrop-veil-alpha
+      applyOsmatTheme('dark', { persist: false });
+      expect(dataset.backdropInk).toBe('light');
+      applyOsmatTheme('light', { persist: false });
+      expect(dataset.backdropInk).toBe('dark');
+
+      // Light ultra-glass (veilPct < 35) stays light ink
+      applyUiPrefsToDom({
+        ...DEFAULT_UI_PREFS,
+        surfaceStyle: 'acrylic',
+        background: { ...DEFAULT_UI_PREFS.background, mode: 'default', glassAlpha: 0.2, veilPct: 14 },
+      });
+      expect(dataset.ultraGlass).toBe('true');
+      expect(dataset.backdropInk).toBe('light');
+
+      // Dark mode with high veil stays light ink
+      dataset.theme = 'dark';
+      applyUiPrefsToDom({
+        ...DEFAULT_UI_PREFS,
+        surfaceStyle: 'acrylic',
+        background: { ...DEFAULT_UI_PREFS.background, mode: 'default', glassAlpha: 0.72, veilPct: 75 },
+      });
+      expect(dataset.backdropInk).toBe('light');
+
+      // Solid surface with high-veil default backdrop in light mode also gets dark ink
+      dataset.theme = 'light';
+      applyUiPrefsToDom({
+        ...DEFAULT_UI_PREFS,
+        surfaceStyle: 'solid',
+        background: { ...DEFAULT_UI_PREFS.background, mode: 'default', glassAlpha: 0.72, veilPct: 35 },
+      });
+      expect(dataset.backdropInk).toBe('dark');
+    } finally {
+      if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = origDoc;
+    }
+
+    const acrylicCss = readRepoFile('apps/web/src/styles/acrylic-and-backdrop.css');
+    const darkInkMatch = acrylicCss.match(
+      /:root\[data-backdrop-kind="default"\]\[data-backdrop-ink="dark"\]\s+:is\([^)]+\)\s*\{[^}]*\}/s,
+    );
+    expect(darkInkMatch).not.toBeNull();
+    const darkInkRule = darkInkMatch![0];
+    for (const sel of ['.remote-welcome h1', '.remote-welcome h2', '.welcome-minimal-title', '.ht-section-label']) {
+      expect(darkInkRule).toContain(sel);
+    }
+    expect(darkInkRule).toContain('color: var(--remote-ink, #121821);');
+    expect(darkInkRule).not.toContain('!important');
   });
 });
