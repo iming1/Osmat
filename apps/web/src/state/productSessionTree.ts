@@ -371,7 +371,9 @@ export function mergeLoadedSessionIntoList(
           return resolved;
         }
         if (session.activeLeafId !== before?.activeLeafId) {
-          if (session.entries.length && !isEntriesStale?.(session.entries)) {
+          const sessionHasActiveLeaf =
+            !session.activeLeafId || session.entries.some((entry) => entry.id === session.activeLeafId);
+          if (session.entries.length && sessionHasActiveLeaf && !isEntriesStale?.(session.entries)) {
             if (!before?.entries.length && session.entries[0]?.kind !== 'user') {
               resolved = mergeStreamingSessionHistory(fresh, session, session.entries);
               return resolved;

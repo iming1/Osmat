@@ -348,6 +348,8 @@ export function useProductStoreAux(params: {
   setSelectedWorkspacePathState: Dispatch<SetStateAction<string>>;
   workspaceExplicitlyClearedRef?: MutableRefObject<boolean>;
   setSessions: Dispatch<SetStateAction<PersistentChatSession[]>>;
+  sessionsRef?: MutableRefObject<PersistentChatSession[]>;
+  hydrateBranch?: (sessionId: string) => Promise<PersistentChatSession | null | void>;
   activeSessionIdRef: MutableRefObject<string>;
   gatewayScopeSeqRef?: MutableRefObject<number>;
   sessionPatchSeqRef?: MutableRefObject<SessionPatchSequence>;
@@ -359,7 +361,7 @@ export function useProductStoreAux(params: {
 }) {
   const {
     connectionMode, bootstrapSeq = 0, selectedWorkspacePath, setSelectedWorkspacePathState, workspaceExplicitlyClearedRef,
-    setSessions, activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef: externalPatchSeqRef, setCompiledPrompt, refreshCompiledPromptRef,
+    setSessions, sessionsRef, hydrateBranch, activeSessionIdRef, gatewayScopeSeqRef, sessionPatchSeqRef: externalPatchSeqRef, setCompiledPrompt, refreshCompiledPromptRef,
     setHostCapabilities, addQuote, pushToast,
   } = params;
   const localPatchSeqRef = useRef<SessionPatchSequence>(createSessionPatchSequence());
@@ -370,11 +372,13 @@ export function useProductStoreAux(params: {
     () =>
       createBranchSwitcher(setSessions, pushToast, {
         activeSessionIdRef,
+        sessionsRef,
+        hydrateBranch,
         setCompiledPrompt,
         refreshCompiledPrompt: (invalidate, overrideLeafId) => refreshCompiledPromptRef?.current(invalidate, overrideLeafId),
         captureGatewayScopeGuard: () => captureGatewayScopeGuard(gatewayScopeSeqRef),
       }),
-    [setSessions, pushToast, activeSessionIdRef, setCompiledPrompt, refreshCompiledPromptRef, gatewayScopeSeqRef],
+    [setSessions, sessionsRef, hydrateBranch, pushToast, activeSessionIdRef, setCompiledPrompt, refreshCompiledPromptRef, gatewayScopeSeqRef],
   );
   const [workspaces, setWorkspaces] = useState<WorkspaceDirectoryEntry[]>([]);
   const [memory, setMemory] = useState<DeclarativeMemoryState>(EMPTY_DECLARATIVE_MEMORY);
