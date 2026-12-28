@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Android 端 Magpie 看板快照将未鉴权 `/api/hello` 计入 `anyOk` 导致健康判定与缓存偏离 Node 端的问题：`MagpiePayloadNormalizer.buildDashboardSnapshot` 仅以 9 个鉴权 `/v1/magpie/*` 端点结果决定 `ok` 与 `shouldCache`（保留 `hello` 诊断元数据），避免 9 路鉴权失败或返回 HTML 登录页被误判为成功并缓存 8 秒，并补充 JVM 回归测试。
 - 中英文 README 改用同一会话的桌面修复和手机追问演示，展示包邮规则的代码差异、边界测试和实付对比，附 vivo 真机浏览器截图。
 - 补充 Android 回环监听重绑后的 SSE 回放回归测试（#1121）：过期游标返回 410 `replay_gap`，有效边界游标可按序读到重绑前后的事件。未改变运行时行为。
 - 修复 `@osmat/harness` Shell 守卫对 `sed` 粘连/组合短参数与脚本写文件的漏判：抽离纯同构模块 `packages/harness/src/collab-shell-sed.ts`（`inspectSedMutation`），按左到右解析 `-i` 备份后缀（保持 `-i.bak`/`-ie`/`-i ''` 语义）、`-e`/`-f` 粘连与组合短参（如 `-es/a/b/`、`-nes/a/b/`、`-fscript.sed`、`-nfscript.sed`）及 `--expression`/`--file`，扫描静态内联脚本中的 `w`/`W`/`s///w` 写文件命令（跳过正则、`s///` 替换体、`y///` 转换及 `/dev/null`）并对 `-f`/`--file`、动态脚本和空写入目标执行 fail-closed 拦截，同步补充回归与目标提取单测。
