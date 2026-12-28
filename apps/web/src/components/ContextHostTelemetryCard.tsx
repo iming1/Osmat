@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { formatSampledAtLabel, formatStorageBytes } from '../lib/remoteDesktopClient';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { useHostTelemetry } from '../state/useHostTelemetry';
 import type { ActiveDeviceDetailTarget, RemoteDesktopStore } from '../state/useRemoteDesktopStore';
@@ -177,7 +177,7 @@ export function ContextHostTelemetryCard({
       }
       if (!mountedRef.current || signal.aborted || seq !== runnerProbeSeqRef.current) return;
       const url = resolveHubApiUrl('/v1/desktop/osmat-runner/status');
-      const res = await fetch(url, withAndroidLoopbackAuth(url, { signal }));
+      const res = await fetchWithAndroidLoopbackAuth(url, { signal });
       const data = (await raceWithAbortSignal(res.json(), signal).catch(() => null)) as {
         runner?: {
           running?: boolean;

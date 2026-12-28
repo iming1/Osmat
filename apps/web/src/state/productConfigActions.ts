@@ -22,10 +22,10 @@ import type {
 } from '@osmat/protocol';
 import { cleanBaseUrl } from './modelProviderProfiles';
 import {
+  fetchWithAndroidLoopbackAuth,
   getActiveConnectionInfo,
   resolveHubApiUrl,
   updateProductSettings,
-  withAndroidLoopbackAuth,
 } from './productApiClient';
 import {
   buildDirectModelProbeHeaders,
@@ -107,8 +107,7 @@ function extractProbeErrorDetail(
 }
 
 async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 7_000) {
-  const authed = withAndroidLoopbackAuth(url, init);
-  const externalSignal = authed.signal ?? undefined;
+  const externalSignal = init.signal ?? undefined;
   const ctrl = new AbortController();
   let timedOut = false;
   const onExternalAbort = () => ctrl.abort(externalSignal?.reason);
@@ -121,7 +120,7 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeout
     ctrl.abort();
   }, timeoutMs);
   try {
-    const res = await fetch(url, { ...authed, signal: ctrl.signal });
+    const res = await fetchWithAndroidLoopbackAuth(url, { ...init, signal: ctrl.signal });
     const ct = (res.headers.get('content-type') ?? '').toLowerCase();
     const rawText = await res.text();
     const trimmed = rawText.trim();

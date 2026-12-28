@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AndroidEdgeBuildReport, ApkZipBreakdown, ConnectedAdbDeviceInfo } from '@osmat/protocol';
 import '../i18n/registerDevicesTerminalMessages';
 import { getMessages, useI18n, type OsmatLocale, type OsmatMessageBundle } from '../i18n/messages';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import { IconAlertFence, IconCheck, IconCompress, IconHash, IconPhone, IconRefresh } from './Icons';
 
 export interface AndroidApkAuditCardProps {
@@ -84,7 +84,7 @@ export async function fetchLiveApkAuditReport(
   }, 2_400);
   try {
     const apkUrl = resolveHubApiUrl('/v1/mobile/apk-status');
-    const res = await fetch(apkUrl, withAndroidLoopbackAuth(apkUrl, { signal: ctrl.signal }));
+    const res = await fetchWithAndroidLoopbackAuth(apkUrl, { signal: ctrl.signal });
     if (signal?.aborted) return { ok: false, aborted: true };
     if (!res.ok) {
       return { ok: false, aborted: false, error: m.apkHttpStatusErr(res.status) };
