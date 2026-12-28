@@ -195,6 +195,33 @@ describe('remote preload migration, warm refresh coalescing, and fenced binding 
     expect(secondRead!.events).toBe(cachedAfter.events);
   });
 
+  it('does not seed zero-cursor migrated cloud events ahead of server events when resume === 0', async () => {
+    const srcDelta = makeDelta('hub-src-zero', 40, 'Authoritative reply');
+    setCachedRemoteSessionEvents(runner.id, 'hub-src-zero', [srcDelta], 40, {
+      direct: false,
+      cursorMeta: { cursor: 40, lastPolledGlobalCursor: 45, replayEpoch: 'epoch-old' },
+    });
+
+    expect(migrateCachedRemoteSessionEvents(runner.id, 'hub-src-zero', 'hub-dst-zero')).toBe(true);
+    const migrated = getCachedRemoteSessionEvents(runner.id, 'hub-dst-zero')!;
+    expect(migrated.events.map(ev => ev.cursor)).toEqual([0]);
+
+    const dstSession = makeSession('hub-dst-zero');
+    const serverDelta = makeDelta('hub-dst-zero', 1, 'Authoritative reply');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/events')) {
+        return Response.json({ events: [serverDelta], cursor: 1, replay_epoch: 'epoch-1', truncated_reset: false });
+      }
+      return Response.json(makeDetail(dstSession, 1, 1));
+    }));
+
+    const source = () => ({ runners: [runner], sessions: [dstSession], alreadyPreviewed: new Set<string>() });
+    const firstRead = await readRemoteHistory({ runnerId: runner.id, hubSessionId: 'hub-dst-zero' }, migrated, new AbortController().signal, source);
+    expect(firstRead).not.toBeNull();
+    expect(firstRead!.events).toEqual([serverDelta]);
+    expect(firstRead!.events.some(ev => ev.cursor === 0)).toBe(false);
+  });
+
   it('coalesces non-gap fingerprint changes during an in-flight warm() preload instead of dropping the refresh', async () => {
     const s1 = makeSession('hub-warm', { lastActivityAtMs: 1_000, executionState: 'idle', currentTurnId: null });
     const s2 = makeSession('hub-warm', { lastActivityAtMs: 2_000, executionState: 'running', currentTurnId: 'turn-2' });

@@ -404,7 +404,7 @@ export function historyFetchWindow(cached: CachedRemoteSessionEntry | null, deta
   const reset = missing || (detail && lastGlobal >= 0 &&
     (detail.cursor < lastGlobal || detail.replay_epoch !== cached?.cursorMeta.replayEpoch));
   const resume = resolveFastResumeStartCursor(detail?.resume);
-  if (!cached || reset || resume > cursor) return { existingEvents: [], httpCursor: 0, startCursor: resume };
+  if (!cached || (!cached.direct && cursor === 0) || reset || resume > cursor) return { existingEvents: [], httpCursor: 0, startCursor: resume };
   return { existingEvents: cached.events, httpCursor: cursor, startCursor: cursor };
 }
 
