@@ -12,6 +12,8 @@ import {
   extractValidProfileOrigin,
   inferPresetIdFromBaseUrl,
   isModelProviderPresetId,
+  normalizeGenerationParams,
+  type ModelGenerationParams,
 } from '@osmat/protocol';
 
 export { extractValidProfileOrigin };
@@ -24,6 +26,7 @@ export interface StoredModelProviderProfile {
   baseUrl: string;
   apiKey: string;
   defaultModelId: string;
+  generationParams?: ModelGenerationParams;
   updatedAt?: string;
 }
 
@@ -36,6 +39,7 @@ export interface PublicModelProviderProfile {
   hasApiKey: boolean;
   apiKeyMasked: string;
   defaultModelId: string;
+  generationParams?: ModelGenerationParams;
   updatedAt?: string;
 }
 
@@ -48,6 +52,7 @@ export interface ModelProviderProfilePatch {
   clearApiKey?: boolean;
   copyKeyFromProfileId?: string;
   defaultModelId?: string;
+  generationParams?: ModelGenerationParams | null;
   updatedAt?: string;
 }
 
@@ -108,6 +113,7 @@ export function normalizeStoredProfiles(
       const name = cleanLine(rec.name) || defaultModelProviderProfileName(presetId, baseUrl);
       const apiKey = extractValidProfileOrigin(baseUrl) ? cleanLine(rec.apiKey) : '';
       const defaultModelId = cleanLine(rec.defaultModelId);
+      const generationParams = normalizeGenerationParams(rec.generationParams);
       const updatedAt = cleanLine(rec.updatedAt) || undefined;
       list.push({
         id,
@@ -116,6 +122,7 @@ export function normalizeStoredProfiles(
         baseUrl,
         apiKey,
         defaultModelId,
+        ...(generationParams ? { generationParams } : {}),
         ...(updatedAt ? { updatedAt } : {}),
       });
       if (list.length >= MAX_PROFILES) break;
@@ -193,6 +200,11 @@ export function mergeModelProfilesPatch(params: {
       }
     }
 
+    const hasGenerationParamsPatch = Object.prototype.hasOwnProperty.call(item, 'generationParams');
+    const generationParams = hasGenerationParamsPatch
+      ? normalizeGenerationParams(item.generationParams)
+      : normalizeGenerationParams(prev?.generationParams);
+
     next.push({
       id,
       name,
@@ -200,6 +212,7 @@ export function mergeModelProfilesPatch(params: {
       baseUrl,
       apiKey,
       defaultModelId,
+      ...(generationParams ? { generationParams } : {}),
       updatedAt: cleanLine(item.updatedAt) || prev?.updatedAt || nowIso,
     });
   }
@@ -285,6 +298,7 @@ export function toPublicModelProfiles(
     hasApiKey: p.apiKey.trim().length > 0,
     apiKeyMasked: maskSecret(p.apiKey),
     defaultModelId: p.defaultModelId,
+    ...(p.generationParams ? { generationParams: p.generationParams } : {}),
     ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
   }));
 }
@@ -312,6 +326,9 @@ export function parseModelProfilesPatchFromBody(body: Record<string, unknown>): 
           ? { copyKeyFromProfileId: cleanLine(rec.copyKeyFromProfileId) }
           : {}),
         ...(typeof rec.defaultModelId === 'string' ? { defaultModelId: rec.defaultModelId } : {}),
+        ...(Object.prototype.hasOwnProperty.call(rec, 'generationParams')
+          ? { generationParams: normalizeGenerationParams(rec.generationParams) ?? null }
+          : {}),
       });
     }
     out.modelProfiles = parsed;

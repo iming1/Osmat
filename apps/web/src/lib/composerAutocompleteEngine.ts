@@ -3,7 +3,7 @@
  * Hosts deterministic matching, draft/cursor helpers, workspace file cache controller, and slash capability gating.
  * Author: Tanner
  */
-import type { SkillDocument, SlashCommandDocument, WorkspaceTreeFileItem } from '@osmat/protocol';
+import type { ModelDescriptor, SkillDocument, SlashCommandDocument, WorkspaceTreeFileItem } from '@osmat/protocol';
 import { BUILTIN_SLASH_COMMAND_IDS } from '@osmat/harness';
 import type { NativeSlashCommand } from './agentSlashCommands';
 import {
@@ -28,7 +28,7 @@ export interface ComposerAutocompleteItem {
   description: string;
   badge?: string;
   icon?: MentionProviderId;
-  action?: 'compact' | 'new_session' | 'open_review' | 'focus_tree' | 'insert_text';
+  action?: 'compact' | 'new_session' | 'open_review' | 'focus_tree' | 'open_fork' | 'insert_text';
   insertText?: string;
 }
 
@@ -149,6 +149,7 @@ export function resolveComposerAutocomplete(params: {
   cursorIndex?: number;
   skills: ReadonlyArray<SkillDocument>;
   workspaceFiles: ReadonlyArray<WorkspaceTreeFileItem>;
+  models?: ReadonlyArray<ModelDescriptor>;
   isEn: boolean;
   agentId?: string;
   codexGoal?: boolean;
@@ -158,7 +159,7 @@ export function resolveComposerAutocomplete(params: {
   mentionCapabilities?: ComposerMentionCapabilities;
 }): ComposerAutocompleteMatch | null {
   const {
-    text, skills, workspaceFiles, isEn, agentId, codexGoal, nativeCommands, customCommands,
+    text, skills, workspaceFiles, models = [], isEn, agentId, codexGoal, nativeCommands, customCommands,
     disableFileMention = false, mentionCapabilities,
   } = params;
   const cursor = typeof params.cursorIndex === 'number' ? Math.max(0, Math.min(text.length, params.cursorIndex)) : text.length;
@@ -205,6 +206,14 @@ export function resolveComposerAutocomplete(params: {
               badge: isEn ? 'Context' : '上下文',
               action: 'compact',
               insertText: '/compact ',
+            },
+            {
+              id: 'cmd:fork',
+              mode: 'slash',
+              label: '/fork',
+              description: isEn ? 'Fork the current session or branch before a prior turn' : '分支当前会话或从任意历史轮次之前派生新会话',
+              badge: isEn ? 'Branch' : '分支',
+              action: 'open_fork',
             },
             {
               id: 'cmd:new',
@@ -311,6 +320,32 @@ export function resolveComposerAutocomplete(params: {
     // 2a. Typed provider prefixes: `@url:<arg>`, `@terminal:<arg>`, `@file:<path>`, `@dir:<path>`
     const typed = !quoted ? parseTypedMentionPrefix(query) : null;
     if (typed) {
+      if (typed.provider === 'model') {
+        if (!caps.models) return null;
+        const arg = typed.argument.trim();
+        const items: ComposerAutocompleteItem[] = models
+          .map((m, idx) => {
+            const score = arg
+              ? Math.max(fuzzyScore(m.id, arg), fuzzyScore(m.displayName || m.id, arg))
+              : 500 - idx;
+            return { m, score };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 8)
+          .map(({ m }) => ({
+            id: `mention:model:${m.id}`,
+            mode: 'mention' as const,
+            label: `@model:${m.id}`,
+            description: m.displayName || m.id,
+            badge: m.provider,
+            icon: 'model' as const,
+            action: 'insert_text' as const,
+            insertText: `@model:${m.id} `,
+          }));
+        if (items.length === 0) return null;
+        return { mode: 'mention', tokenStart, tokenEnd, query, items };
+      }
       if (typed.provider === 'url') {
         if (!caps.url) return null;
         return {

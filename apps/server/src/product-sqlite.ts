@@ -11,6 +11,7 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { deriveBranchPreview, type FileCheckpointRecord, type PersistentChatSession, type SessionTreeEntry, type TodoChecklistItem } from '@osmat/protocol';
+import { encodeGenerationParamsJson } from './generation-params-helpers.js';
 import {
   beginCorruptSqliteQuarantine,
   cleanupLegacySessionsFile,
@@ -200,16 +201,17 @@ export class ProductSqliteEngine {
     this.stUpsertSession = this.db.prepare(`
       INSERT INTO sessions (
         session_id, title, pinned, archived, group_id, workspace_label, workspace_path,
-        agent_id, strength_profile, effort, model_id, harness_mode, execution_plane,
+        agent_id, strength_profile, effort, generation_params_json, model_id, harness_mode, execution_plane,
         created_at, updated_at, parent_session_id, branched_from_entry_id,
         active_leaf_id, allowed_tools_json,
         todos_json, entry_count, last_preview
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         title=excluded.title, pinned=excluded.pinned, archived=excluded.archived,
         group_id=excluded.group_id,
         workspace_label=excluded.workspace_label, workspace_path=excluded.workspace_path,
         agent_id=excluded.agent_id, strength_profile=excluded.strength_profile, effort=excluded.effort,
+        generation_params_json=excluded.generation_params_json,
         model_id=excluded.model_id, harness_mode=excluded.harness_mode,
         execution_plane=excluded.execution_plane, updated_at=excluded.updated_at,
         active_leaf_id=excluded.active_leaf_id, allowed_tools_json=excluded.allowed_tools_json,
@@ -464,6 +466,7 @@ export class ProductSqliteEngine {
       s.agentId ?? 'osmat',
       s.strengthProfile ?? 'auto',
       s.effort ?? '',
+      encodeGenerationParamsJson(s.generationParams),
       s.modelId ?? '',
       s.harnessMode ?? 'auto',
       s.executionPlane ?? 'hybrid-auto',

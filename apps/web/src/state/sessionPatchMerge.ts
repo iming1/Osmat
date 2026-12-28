@@ -103,6 +103,9 @@ export function mergeBootstrapSessionsPreservingEntries(
       existing.harnessMode === nextItem.harnessMode &&
       existing.executionPlane === nextItem.executionPlane &&
       existing.strengthProfile === nextItem.strengthProfile &&
+      existing.generationParams?.temperature === nextItem.generationParams?.temperature &&
+      existing.generationParams?.topP === nextItem.generationParams?.topP &&
+      existing.generationParams?.maxOutputTokens === nextItem.generationParams?.maxOutputTokens &&
       sameAllowedTools(existing.allowedTools, nextItem.allowedTools) &&
       knownSessionEntryCount(existing) === knownSessionEntryCount(nextItem) &&
       existing.entries === nextItem.entries

@@ -341,19 +341,26 @@ export async function readRemoteHistory(
   if (!result.data || signal.aborted) return null;
   if (result.data.localSnapshotRequired) return readLocalSnapshot(detail);
   if (plan && !missingSnapshot && detail?.binding && !hasLoadedHistory(result.data.events)) void preview(plan);
-  const { cursor, truncatedReset } = result.data;
+  const { cursor, serverCursor, truncatedReset } = result.data;
   const events = gateway && visibleItems && !truncatedReset
     ? result.data.events.map(event => keepVisibleWindow(event, visibleItems))
     : result.data.events;
   const direct = local && !gateway;
   const snapshot = direct && events.length === 1 && extractSnapshotItemsArray(events[0]);
-  const verifiedCursor = truncatedReset ? cursor : Math.max(range.httpCursor, cursor);
+  const advancedByEvents = truncatedReset ? cursor > 0 : cursor > range.httpCursor;
+  const verifiedCursor = advancedByEvents
+    ? cursor
+    : (truncatedReset ? Math.max(cursor, serverCursor) : Math.max(range.httpCursor, cursor, serverCursor));
+  const lastPolledGlobalCursor =
+    typeof detail?.cursor === 'number' && !direct && verifiedCursor < detail.cursor && !advancedByEvents && (events.length === 0 || serverCursor > cursor)
+      ? verifiedCursor
+      : (detail?.cursor ?? cached?.cursorMeta.lastPolledGlobalCursor ?? -1);
   return {
     detail, events: snapshot ? [{ ...events[0]!, cursor: 0 }] : events, truncatedReset, direct, reconcile: false,
     commands: direct && knownCommands ? knownCommands : detail?.commands ?? knownCommands ?? [],
     cursorMeta: {
       cursor: direct ? 0 : verifiedCursor,
-      lastPolledGlobalCursor: detail?.cursor ?? cached?.cursorMeta.lastPolledGlobalCursor ?? -1,
+      lastPolledGlobalCursor,
       replayEpoch: detail?.replay_epoch,
     },
   };

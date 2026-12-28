@@ -14,9 +14,9 @@ import type {
 } from '@osmat/harness';
 import type {
   CompactionPayload, CompiledSystemPrompt, ContextEditPayload, DagNodeState, DeclarativeMemoryState, ExecutionPlane, FileCheckpointRecord,
-  HarnessMode, MemoryMutationResult, MemoryTargetFile, ModelDescriptor, ModelStrengthProfile,
+  HarnessMode, MemoryMutationResult, MemoryTargetFile, ModelDescriptor, ModelGenerationParams, ModelStrengthProfile,
   PermissionPolicy, PersistentChatSession, ProductHostCapabilities, RunStreamSseEvent, SessionTreeEntry,
-  SkillCategory, SkillDocument, TodoChecklistItem, TodoChecklistStatus, WireImageAttachment, WireTokenUsage,
+  SkillCategory, SkillDocument, TodoChecklistItem, TodoChecklistStatus, WireDocumentAttachment, WireImageAttachment, WireTokenUsage,
 } from '@osmat/protocol';
 import type { ConnectionRuntimeMode, MainPageId, ProductEffortLevel, ProductSettingsState } from '../types/product';
 import { getSessionActiveBranchEntries } from './productSessionTree';
@@ -86,10 +86,10 @@ export type NormalizedRunStreamEvent = (
 
 export interface StreamProductRunParams {
   connectionMode: ConnectionRuntimeMode; streamUrl: string; runId: string; sessionId: string;
-  prompt: string; images?: WireImageAttachment[]; modelId: string; persistModel?: boolean; agentId?: string; workspacePath?: string;
+  prompt: string; images?: WireImageAttachment[]; documents?: WireDocumentAttachment[]; modelId: string; persistModel?: boolean; agentId?: string; workspacePath?: string;
   strengthProfile?: ModelStrengthProfile; harnessMode: HarnessMode; permissionPolicy?: PermissionPolicy;
   truncateBeforeEntryId?: string; branchParentId?: string | null; executionPlane: ExecutionPlane;
-  effort: ProductEffortLevel; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
+  effort: ProductEffortLevel; generationParams?: ModelGenerationParams; settings: ProductSettingsState; hostCapabilities: ProductHostCapabilities;
   models: ModelDescriptor[]; signal: AbortSignal; onEvent: (event: NormalizedRunStreamEvent) => void;
   onReplayGap?: OnReplayGapCallback; idleTimeoutMs?: number;
 }
@@ -574,6 +574,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
     body: JSON.stringify({
       runId: params.runId, sessionId: params.sessionId, prompt: params.prompt, modelId: params.modelId,
       ...(params.images && params.images.length > 0 ? { images: params.images } : {}),
+      ...(params.documents && params.documents.length > 0 ? { documents: params.documents } : {}),
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
       ...(params.strengthProfile ? { strengthProfile: params.strengthProfile } : {}),
@@ -585,6 +586,7 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
       enableApprovals: true,
       suggestNextPrompt: params.agentId === 'osmat' || !params.agentId,
       harnessMode: params.harnessMode, executionPlane: params.executionPlane, effort: params.effort ?? '',
+      ...(params.generationParams ? { generationParams: params.generationParams } : {}),
       upstreamBaseUrl: params.settings.upstreamBaseUrl, apiBaseUrl: params.settings.upstreamBaseUrl,
       ...(params.settings.upstreamApiKey ? { upstreamApiKey: params.settings.upstreamApiKey, apiKey: params.settings.upstreamApiKey } : {}),
     }),
@@ -652,14 +654,14 @@ export async function streamProductRun(params: StreamProductRunParams): Promise<
 }
 
 export async function steerActiveProductRun(
-  baseUrl: string, mode: ConnectionRuntimeMode, runId: string, text: string, images?: WireImageAttachment[], steerId?: string,
+  baseUrl: string, mode: ConnectionRuntimeMode, runId: string, text: string, images?: WireImageAttachment[], steerId?: string, documents?: WireDocumentAttachment[],
 ): Promise<boolean | undefined> {
   if (mode !== 'server-hub' && mode !== 'android-standalone') return false;
   const url = `${baseUrl}/v1/runs/${encodeURIComponent(runId)}/steer`;
   try {
     const res = await fetchWithLoopbackTokenRetry(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(18_000),
-      body: JSON.stringify({ message: text, images, steerId }),
+      body: JSON.stringify({ message: text, images, ...(documents?.length ? { documents } : {}), steerId }),
     });
     return res.status >= 500 ? undefined : res.ok;
   } catch { return undefined; } // Delivery is unknown. Wait for the stream receipt instead of retrying.

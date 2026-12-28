@@ -117,7 +117,7 @@ import { mergeTranscriptEvents } from '../src/lib/agenthubRemoteClient';
 import { buildTurnRenderBlocks } from '../src/lib/agenthubTurnBlocks';
 import { AgentHubActivityGroup } from '../src/components/AgentHubActivityGroup';
 import { AgentHubMessageCard } from '../src/components/AgentHubMessageCard';
-import { OsmatHistoricalTurns } from '../src/components/OsmatHistoricalTurns';
+import { OsmatHistoricalTurnItem, OsmatHistoricalTurns } from '../src/components/OsmatHistoricalTurns';
 import { OsmatRemoteTimeline } from '../src/components/OsmatRemoteTimeline';
 import { buildTimelineBlocks, ToolGroupCard, type MergedToolItem } from '../src/components/TimelineToolGroupCard';
 import { MessageActionRow } from '../src/components/TimelineMessageActions';
@@ -328,7 +328,7 @@ describe('@osmat/web v2.5.0 Rendering Isolation & Hot-Path Performance', () => {
     }
     if (isValidElement(node)) {
       if (node.type === targetType) out.push(node);
-      if (node.type === OsmatHistoricalTurns) collectElements(renderWithHarness(OsmatHistoricalTurns, node.props, createHarness()), targetType, out);
+      if (node.type === OsmatHistoricalTurns || node.type === OsmatHistoricalTurnItem) collectElements(renderWithHarness(node.type, node.props, createHarness()), targetType, out);
       const props = node.props as Record<string, unknown>;
       if (props.children !== undefined) collectElements(props.children as ReactNode, targetType, out);
     }

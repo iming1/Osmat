@@ -305,4 +305,53 @@ describe('mergeLoadedSessionIntoList branch switch preservation during history h
     expect(streamingResult.resolved.activeLeafId).toBe('live-1');
     expect(streamingResult.resolved.entries.map((e) => e.id)).toEqual(['u1', 'leafA', 'leafB', 'live-1']);
   });
+
+  it('does not discard fresh branch entries when an async activeLeafId patch flushed onto old-branch entries missing the target leaf', () => {
+    const branchAEntries: SessionTreeEntry[] = [
+      makeEntry('u1', null, 'user', 'root prompt'),
+      makeEntry('leafA', 'u1', 'assistant', 'branch A answer'),
+    ];
+    const branchBEntries: SessionTreeEntry[] = [
+      makeEntry('u1', null, 'user', 'root prompt'),
+      makeEntry('leafB', 'u1', 'assistant', 'branch B answer'),
+    ];
+    const before = makeSession({
+      activeLeafId: 'leafA',
+      entries: branchAEntries,
+      updatedAt: '2026-12-26T10:01:00.000Z',
+    });
+    const confirmedPatchResponse = makeSession({
+      activeLeafId: 'leafB',
+      entries: [],
+      todos: [{ id: 'todo-b', title: 'Branch B task', status: 'completed' }],
+      updatedAt: '2026-12-26T10:02:00.000Z',
+    });
+    // Simulates React flushing applyConfirmedSessionPatch while loadHistory is in flight:
+    // activeLeafId becomes 'leafB' while entries still only contain branchAEntries (missing 'leafB').
+    const afterAsyncPatchFlush = applyConfirmedSessionPatch(
+      [before],
+      before.sessionId,
+      confirmedPatchResponse,
+      { fields: { activeLeafId: 'leafB' }, syncTodos: true },
+    );
+    const freshBranchB = makeSession({
+      activeLeafId: 'leafB',
+      entries: branchBEntries,
+      todos: [{ id: 'todo-b', title: 'Branch B task', status: 'completed' }],
+      updatedAt: '2026-12-26T10:02:00.000Z',
+    });
+
+    const { sessions, resolved } = mergeLoadedSessionIntoList(
+      afterAsyncPatchFlush,
+      freshBranchB,
+      before,
+      null,
+      isHydratedEntriesStale,
+    );
+
+    expect(resolved).toBe(freshBranchB);
+    expect(resolved.activeLeafId).toBe('leafB');
+    expect(resolved.entries.map((e) => e.id)).toEqual(['u1', 'leafB']);
+    expect(sessions[0]).toBe(freshBranchB);
+  });
 });

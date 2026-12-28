@@ -43,6 +43,11 @@ import {
   verifyWorktreeGitState,
 } from './worktree-git-helpers.js';
 import { isSlotManagedLocalPath } from './worktree-include-guard.js';
+import {
+  safeAbortGitOperation,
+  verifyMainBaseMatch,
+  verifyMainRepoGitState,
+} from './worktree-merge-helpers.js';
 
 const MAX_DIFF_PATCH_CHARS = 160 * 1024;
 const SLOT_SCAN_CONCURRENCY = 4;
@@ -476,6 +481,13 @@ export class WorktreeSlotManager {
       return { ok: false, slotId, cleanedUp: false, code: 'SLOT_NOT_FOUND', error: `Slot "${slotId}" does not exist on disk.` };
     }
     if (slot.status === 'merged') {
+      if (opts?.cleanupAfterMerge !== false) {
+        const removed = await this.removeSlotSerialized(slotId, { markStatus: 'merged' });
+        if (!removed.ok) {
+          return { ok: false, slotId, baseBranch: slot.baseBranch, cleanedUp: false, code: 'SLOT_CLEANUP_FAILED', error: removed.error };
+        }
+        return { ok: true, slotId, baseBranch: slot.baseBranch, cleanedUp: true };
+      }
       return { ok: false, slotId, cleanedUp: false, code: 'ALREADY_MERGED', error: 'Slot is already merged.' };
     }
 
@@ -494,7 +506,11 @@ export class WorktreeSlotManager {
     }
     if (!result.ok) {
       const current = this.getSlot(slotId);
-      if (result.code !== 'MAIN_BRANCH_MISMATCH' && result.code !== 'MAIN_WORKING_TREE_DIRTY') {
+      const isMainPrecondition =
+        result.code === 'MAIN_BRANCH_MISMATCH' ||
+        result.code === 'MAIN_WORKING_TREE_DIRTY' ||
+        result.code === 'MAIN_GIT_OPERATION_IN_PROGRESS';
+      if (!isMainPrecondition) {
         if (current) {
           const keepActive =
             result.code === 'SLOT_DIRTY' ||
@@ -543,44 +559,31 @@ export class WorktreeSlotManager {
     opts?: { autoCommitSlot?: boolean; recordDecision?: boolean },
   ): Promise<WorktreeMergeResult> {
     const { slotId } = slot;
-    // 1. Require main repo on baseBranch and clean working tree
-    const mainBranchRes = await execGit(slot.mainRepoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (!mainBranchRes.ok) throw new Error(mainBranchRes.stderr.trim());
-    const currentMainBranch = mainBranchRes.stdout.trim();
-    if (slot.baseBranch && currentMainBranch && currentMainBranch !== slot.baseBranch) {
-      return {
-        ok: false,
-        slotId,
-        baseBranch: slot.baseBranch,
-        cleanedUp: false,
-        code: 'MAIN_BRANCH_MISMATCH',
-        error: `Main repository is currently on "${currentMainBranch}" instead of "${slot.baseBranch}". Switch back before merging.`,
-      };
-    }
+    const fail = (code: string, error: string): WorktreeMergeResult => ({
+      ok: false,
+      slotId,
+      baseBranch: slot.baseBranch,
+      cleanedUp: false,
+      code,
+      error,
+    });
+    // 1. Require main repo on baseBranch (or matching detached HEAD), idle Git state, and clean working tree
+    const mainBaseCheck = await verifyMainBaseMatch(slot.mainRepoPath, slot.baseBranch);
+    if (!mainBaseCheck.ok) return fail(mainBaseCheck.code, mainBaseCheck.error);
+
+    const mainGitState = await verifyMainRepoGitState(slot.mainRepoPath);
+    if (!mainGitState.ok) return fail(mainGitState.code, mainGitState.error);
 
     const mainDirty = await this.scanMainDirtyFiles(slot.mainRepoPath);
     if (mainDirty.length > 0) {
-      return {
-        ok: false,
-        slotId,
-        baseBranch: slot.baseBranch,
-        cleanedUp: false,
-        code: 'MAIN_WORKING_TREE_DIRTY',
-        error: `Main working tree has ${mainDirty.length} uncommitted file(s) (${mainDirty.slice(0, 4).join(', ')}). Commit or stash them before sequential merge.`,
-      };
+      return fail(
+        'MAIN_WORKING_TREE_DIRTY',
+        `Main working tree has ${mainDirty.length} uncommitted file(s) (${mainDirty.slice(0, 4).join(', ')}). Commit or stash them before sequential merge.`,
+      );
     }
 
     const slotGitState = await verifyWorktreeGitState(slot.worktreePath, slot.branchName);
-    if (!slotGitState.ok) {
-      return {
-        ok: false,
-        slotId,
-        baseBranch: slot.baseBranch,
-        cleanedUp: false,
-        code: slotGitState.code,
-        error: slotGitState.error,
-      };
-    }
+    if (!slotGitState.ok) return fail(slotGitState.code, slotGitState.error);
 
     this.saveSlot({ ...slot, status: 'merging', lastError: undefined, updatedAt: new Date().toISOString() });
 
@@ -639,9 +642,7 @@ export class WorktreeSlotManager {
         const conflictFiles = unmergedRes.ok
           ? unmergedRes.stdout.split('\0').filter(Boolean)
           : freshSlot.changedFiles;
-        const aborted = await execGit(slot.worktreePath, ['rebase', '--abort']);
-        if (!aborted.ok) throw new Error(`${rebaseRes.stderr.trim()} ${aborted.stderr.trim()}`);
-
+        const abortOut = await safeAbortGitOperation(slot.worktreePath, 'rebase', rebaseRes.stderr);
         const conflictIntents = collectConflictIntents(conflictFiles, slot, this.arbiter);
         return {
           ok: false,
@@ -651,7 +652,9 @@ export class WorktreeSlotManager {
           conflictIntents,
           cleanedUp: false,
           code: 'REBASE_CONFLICT',
-          error: `Rebase onto ${slot.baseBranch} conflicted on: ${conflictFiles.join(', ')}. Aborted safely without touching main.`,
+          error: abortOut.aborted
+            ? `Rebase onto ${slot.baseBranch} conflicted on: ${conflictFiles.join(', ')}. Aborted safely without touching main.`
+            : `Rebase onto ${slot.baseBranch} failed: ${rebaseRes.stderr.trim() || 'unknown error'}`,
         };
       }
     }
@@ -667,16 +670,8 @@ export class WorktreeSlotManager {
       'merge', '--no-ff', slot.branchName, '-m', `Merge slot ${slot.slotId}: ${slot.taskTitle}`,
     ]);
     if (!mergeRes.ok) {
-      const aborted = await execGit(slot.mainRepoPath, ['merge', '--abort']);
-      if (!aborted.ok) throw new Error(`${mergeRes.stderr.trim()} ${aborted.stderr.trim()}`);
-      return {
-        ok: false,
-        slotId,
-        baseBranch: slot.baseBranch,
-        cleanedUp: false,
-        code: 'MERGE_FAILED',
-        error: `Merge failed: ${mergeRes.stderr.trim()}`,
-      };
+      await safeAbortGitOperation(slot.mainRepoPath, 'merge', mergeRes.stderr);
+      return fail('MERGE_FAILED', `Merge failed: ${mergeRes.stderr.trim()}`);
     }
 
     const postMergeHeadRes = await execGit(slot.mainRepoPath, ['rev-parse', 'HEAD']);

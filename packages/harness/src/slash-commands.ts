@@ -8,6 +8,7 @@ import type { SlashCommandDocument } from '@osmat/protocol';
 
 export const BUILTIN_SLASH_COMMAND_IDS: ReadonlySet<string> = new Set([
   'compact',
+  'fork',
   'new',
   'review',
   'tree',

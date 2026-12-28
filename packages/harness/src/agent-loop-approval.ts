@@ -126,7 +126,12 @@ export function resolvePermissionPolicy(
   explicitPolicy: PermissionPolicy | undefined,
   decision: HarnessDecision,
 ): PermissionPolicy {
-  if (explicitPolicy === 'strict' || explicitPolicy === 'full' || explicitPolicy === 'auto') {
+  if (
+    explicitPolicy === 'strict'
+    || explicitPolicy === 'full'
+    || explicitPolicy === 'auto'
+    || explicitPolicy === 'plan'
+  ) {
     return explicitPolicy;
   }
   if (decision.requestedMode === 'omo-guarded') return 'strict';
@@ -183,6 +188,19 @@ function isStrictReadonlyCall(
   return Boolean(allowedActions && action && allowedActions.has(action));
 }
 
+export function isStrictReadonlyToolName(toolName: string): boolean {
+  return STRICT_READONLY_TOOLS.has(toolName);
+}
+
+export function isReadonlyToolCall(
+  call: Pick<WireToolCall, 'name' | 'input'>,
+  extraToolAliases?: ReadonlyMap<string, string>,
+): boolean {
+  const canonicalName = resolveCanonicalToolName(call.name, extraToolAliases);
+  const action = readTrimmedString(call.input.action);
+  return isStrictReadonlyCall(canonicalName, action, call.input);
+}
+
 function describeStrictApprovalTarget(
   canonicalName: string,
   exposedName: string,
@@ -236,6 +254,7 @@ export function evaluateToolApprovalRequirement(params: {
   extraToolAliases?: ReadonlyMap<string, string>;
 }): Omit<ToolApprovalRequest, 'toolCallId' | 'toolName' | 'input'> | null {
   const { call, policy, sessionAllowedTools, autoApprove, extraToolAliases } = params;
+  if (policy === 'plan') return null;
   const canonicalName = resolveCanonicalToolName(call.name, extraToolAliases);
   const action = readTrimmedString(call.input.action);
   const cmd = extractShellCommand(canonicalName, action, call.input);

@@ -283,14 +283,25 @@ export function buildTimelineBlocks(
   }
   if (!previousBlocks || previousBlocks.length === 0) return blocks;
   const prevToolGroups = new Map<string, Extract<TimelineBlock, { kind: 'tool_group' }>>();
+  const prevEntryBlocks = new Map<string, Extract<TimelineBlock, { kind: 'entry' }>>();
   for (let i = 0; i < previousBlocks.length; i += 1) {
     const prev = previousBlocks[i];
-    if (prev?.kind === 'tool_group') prevToolGroups.set(prev.id, prev);
+    if (prev?.kind === 'tool_group') {
+      prevToolGroups.set(prev.id, prev);
+    } else if (prev?.kind === 'entry') {
+      prevEntryBlocks.set(prev.entry.id, prev);
+    }
   }
-  if (prevToolGroups.size === 0) return blocks;
   for (let i = 0; i < blocks.length; i += 1) {
     const block = blocks[i];
-    if (block?.kind !== 'tool_group') continue;
+    if (!block) continue;
+    if (block.kind === 'entry') {
+      const prev = prevEntryBlocks.get(block.entry.id);
+      if (prev && prev.entry === block.entry && prev.omitThinking === block.omitThinking) {
+        blocks[i] = prev;
+      }
+      continue;
+    }
     const prev = prevToolGroups.get(block.id);
     if (!prev) continue;
     if (sameToolGroupBlock(prev, block)) {

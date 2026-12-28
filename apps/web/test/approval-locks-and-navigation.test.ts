@@ -398,8 +398,10 @@ describe('Web native approval locks, 404/409 clearing, gateway switch cleanup, a
       },
     };
     (globalThis as unknown as { document: unknown }).document = {
-      getElementById: (id: string) =>
-        id === 'osmat-approval-banner' ? { focus: focusSpy, scrollIntoView: scrollSpy } : null,
+      querySelector: (selector: string) =>
+        selector.includes('data-osmat-intervention="native-approval"')
+          ? { focus: focusSpy, scrollIntoView: scrollSpy }
+          : null,
     };
 
     const fakeStore = {

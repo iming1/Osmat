@@ -213,6 +213,7 @@ export function createRunStreamEventProcessor(
   let sawRunError = false;
   let runErrorCode: RunErrorCode | undefined;
   let assistantSegmentSeq = 0;
+  let compactionSeq = 0;
   let deltaRafId: number | null = null;
   let dirtyDelta = false;
   let anchorParentId: string | null = null;
@@ -236,6 +237,17 @@ export function createRunStreamEventProcessor(
     }
   };
   syncAssistantSegmentSeq(knownEntryIds);
+  const syncCompactionSeq = (ids: Iterable<string>) => {
+    const compactPrefix = `${effectiveRunId}_compact_`;
+    for (const id of ids) {
+      if (!id.startsWith(compactPrefix)) continue;
+      const match = /^\d+_(\d+)$/.exec(id.slice(compactPrefix.length));
+      if (!match) continue;
+      const seq = Number(match[1]);
+      if (Number.isSafeInteger(seq) && seq > compactionSeq) compactionSeq = seq;
+    }
+  };
+  syncCompactionSeq(knownEntryIds);
   const nextParentId = () => liveEntries.at(-1)?.id ?? anchorParentId;
 
   const updateRun = (fn: (prev: ActiveStreamingRun) => ActiveStreamingRun) => {
@@ -333,6 +345,7 @@ export function createRunStreamEventProcessor(
     knownEntryIds.clear();
     for (const entry of canonical.entries) knownEntryIds.add(entry.id);
     syncAssistantSegmentSeq(knownEntryIds);
+    syncCompactionSeq(knownEntryIds);
     anchorParentId =
       (canonical.activeLeafId && knownEntryIds.has(canonical.activeLeafId) ? canonical.activeLeafId : null) ??
       canonical.entries.at(-1)?.id ??
@@ -379,6 +392,7 @@ export function createRunStreamEventProcessor(
     if (ev.runId && ev.runId !== effectiveRunId) {
       effectiveRunId = ev.runId;
       syncAssistantSegmentSeq(knownEntryIds);
+      syncCompactionSeq(knownEntryIds);
       dirtyDelta = true;
       updateRun((p) => ({ ...p, runId: effectiveRunId }));
     }
@@ -487,7 +501,7 @@ export function createRunStreamEventProcessor(
       for (const entry of buildLiveCompactionEntries({
         runId: effectiveRunId, parentId: nextParentId(), harnessMode: resolvedMode,
         trigger: ev.trigger, tokensBefore: ev.tokensBefore, tokensAfter: ev.tokensAfter,
-        summary: ev.summary, compaction: ev.compaction, edits: ev.edits,
+        summary: ev.summary, compaction: ev.compaction, edits: ev.edits, seq: ++compactionSeq,
       })) pushEntry(entry);
       pushToast(getActiveStoreMessages(getLocale).toastContextCheckpointSaved);
     } else if (ev.type === 'approval_needed') {

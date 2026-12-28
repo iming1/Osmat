@@ -11,7 +11,7 @@ import { readPromptSuggestionText, type NativePromptSuggestion } from '../lib/pr
 import { resolveModelPriceFromCatalog } from '../lib/usageCost';
 import { expandSlashCommandPrompt } from '@osmat/harness';
 import type {
-  PersistentChatSession, ResolvedHarnessMode, SessionTreeEntry, WireImageAttachment,
+  PersistentChatSession, ResolvedHarnessMode, SessionTreeEntry, WireDocumentAttachment, WireImageAttachment,
 } from '@osmat/protocol';
 import type {
   ActiveStreamingRun, PendingRuntimeApproval, QueuedFollowUpItem,
@@ -69,8 +69,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   const liveEntriesRef = useRef<SessionTreeEntry[]>([]);
   const {
     connectionMode, settings, hostCapabilities, models, selectedWorkspacePath, selectedAgentId,
-    strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
-    quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments,
+    strengthProfile, selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams,
+    quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
     pendingApproval, pendingApprovals, setPendingApprovals, setActivePageState,
     setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, setQueuedBySession, setCheckpoints,
     setCompiledPrompt, setActiveSessionId, enqueuePrompt, removeQueuedPrompt, pushToast, onOpenModelSettings, refreshAgentHub,
@@ -142,7 +142,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const { queues, next } = settleSessionQueue(queuedBySessionRef.current, sid, paused);
     queuedBySessionRef.current = queues;
     setQueuedBySession(queues);
-    if (next) void sendPromptRef.current(next.text, next.sessionId, { images: next.images, queuedId: next.id });
+    if (next) void sendPromptRef.current(next.text, next.sessionId, { images: next.images, documents: next.documents, queuedId: next.id });
   }, [queuedBySessionRef, runEpochRef, sendPromptRef, setQueuedBySession, streamingRunRef]);
 
   const sendPrompt = useCallback(async (
@@ -154,14 +154,19 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const attachScope = resolveAttachmentScopeKey(initialSid);
     const scopedQuotes = !targetSessionId ? (quotesByScopeRef.current[attachScope] ?? []) : [];
     const scopedImages = !targetSessionId ? (imagesByScopeRef.current[attachScope] ?? []) : [];
+    const scopedDocs = !targetSessionId ? (documentsByScopeRef?.current[attachScope] ?? []) : [];
     const useImages: WireImageAttachment[] = opts?.images
       ? opts.images
       : scopedImages.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64, name: img.name }));
+    const useDocs: WireDocumentAttachment[] = opts?.documents
+      ? opts.documents
+      : scopedDocs.map((d) => ({ mediaType: d.mediaType, dataBase64: d.dataBase64, name: d.name, ...(d.extractedText ? { extractedText: d.extractedText } : {}) }));
     const submittedDraft = overrideText === undefined ? getComposerText() : '';
     const trimmedInput = (overrideText ?? submittedDraft).trim();
     const rawBody = trimmedInput ? expandSlashCommandPrompt(trimmedInput, commandsRef?.current ?? []).text : '';
-    if (!rawBody && scopedQuotes.length === 0 && useImages.length === 0) return false;
-    const fullPrompt = formatQuotedPrompt(rawBody, scopedQuotes) || (useImages.length > 0 ? '请分析附带的图片。' : '');
+    if (!rawBody && scopedQuotes.length === 0 && useImages.length === 0 && useDocs.length === 0) return false;
+    const defaultAttachPrompt = useDocs.length > 0 && useImages.length === 0 ? '请分析附带的文档。' : useImages.length > 0 ? '请分析附带的图片。' : '';
+    const fullPrompt = formatQuotedPrompt(rawBody, scopedQuotes) || defaultAttachPrompt;
     if (!fullPrompt || startingRunRef.current) return false;
 
     if (initialSid && deletedSessionIdsRef.current.has(initialSid)) return false;
@@ -175,11 +180,12 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       }
       if (!targetSessionId && scopedQuotes.length > 0) clearQuotes(initialSid, scopedQuotes.map((q) => q.id));
       if (!targetSessionId && scopedImages.length > 0) clearImageAttachments(initialSid, scopedImages.map((i) => i.id));
+      if (!targetSessionId && scopedDocs.length > 0) clearDocumentAttachments?.(initialSid, scopedDocs.map((d) => d.id));
       opts?.onAccepted?.();
     };
     if (streamingRunRef.current) {
       acceptSubmittedInputs();
-      enqueuePrompt(fullPrompt, initialSid, useImages);
+      enqueuePrompt(fullPrompt, initialSid, useImages, useDocs);
       pushToast(getActiveStoreMessages().toastReplyQueuedNext);
       return true;
     }
@@ -217,7 +223,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         const created = await createProductSession({
           title: autoTitle, workspacePath: selectedWorkspacePath || undefined,
           agentId: selectedAgentId || 'osmat', strengthProfile,
-          modelId: selectedModelId, effort: effortLevel, harnessMode, executionPlane,
+          modelId: selectedModelId, effort: effortLevel, ...(generationParams ? { generationParams } : {}), harnessMode, executionPlane,
         });
         if (runEpochRef.current !== entryEpoch) return false;
         if (!created) {
@@ -233,7 +239,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
       acceptSubmittedInputs();
       if (!targetSessionId && activeSessionIdRef.current === sid) setActivePageState('chat');
       if (streamingRunRef.current) {
-        enqueuePrompt(fullPrompt, sid, useImages.length > 0 ? useImages : undefined);
+        enqueuePrompt(fullPrompt, sid, useImages.length > 0 ? useImages : undefined, useDocs.length > 0 ? useDocs : undefined);
         pushToast(getActiveStoreMessages().toastReplyQueuedNext);
         return true;
       }
@@ -294,6 +300,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         harnessMode: fallbackMode,
         content: fullPrompt,
         ...(useImages.length > 0 ? { images: useImages } : {}),
+        ...(useDocs.length > 0 ? { documents: useDocs } : {}),
       };
       setSessions((prev) =>
         sortSessionsList(
@@ -354,7 +361,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const runProfile = targetSession?.strengthProfile ?? strengthProfile;
     const runHarness = targetSession?.harnessMode ?? harnessMode;
     const runPlane = targetSession?.executionPlane ?? executionPlane;
-    const permissionPolicy = mapHarnessToPermissionPolicy(runHarness);
+    const runPermissionPolicy = permissionPolicy === 'plan' ? 'plan' : mapHarnessToPermissionPolicy(runHarness);
 
     const promptScopeKey = buildCompiledPromptScopeKey({
       sessionId: sid,
@@ -374,10 +381,11 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     try {
       await streamProductRun({
         connectionMode, streamUrl: resolveHubApiUrl('/v1/runs/stream'), runId, sessionId: sid,
-        prompt: fullPrompt, ...(useImages.length > 0 ? { images: useImages } : {}),
+        prompt: fullPrompt, ...(useImages.length > 0 ? { images: useImages } : {}), ...(useDocs.length > 0 ? { documents: useDocs } : {}),
         modelId: runModelId, ...(opts?.persistModel !== undefined ? { persistModel: opts.persistModel } : {}),
         agentId: runAgentId, workspacePath: runWsPath, strengthProfile: runProfile,
-        harnessMode: runHarness, permissionPolicy, executionPlane: runPlane, effort: runEffort,
+        harnessMode: runHarness, permissionPolicy: runPermissionPolicy, executionPlane: runPlane, effort: runEffort,
+        generationParams: targetSession?.generationParams ?? generationParams,
         ...(truncateBefore ? { truncateBeforeEntryId: truncateBefore } : {}),
         ...(opts?.branchParentId !== undefined ? { branchParentId: opts.branchParentId } : {}),
         settings, hostCapabilities, models, signal: abortCtrl.signal,
@@ -418,9 +426,8 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
         if (myEpoch === runEpochRef.current && !keepActiveState && !deletedSessionIdsRef.current.has(sid)) {
           await settlePostRunSession({
             connectionMode, sessionId: sid, myEpoch, runEpochRef, deletedSessionIdsRef,
-            liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError,
-            userEntry, adoptedUserEntryId, preRunEntryIds, runAgentId,
-            setSessions, refreshAgentHub, refreshBootstrap,
+            liveEntries, accTodos, autoTitle, mutatedStateTools, sawRunError, userEntry,
+            adoptedUserEntryId, preRunEntryIds, runAgentId, setSessions, refreshAgentHub, refreshBootstrap,
           });
         }
       } finally {
@@ -434,19 +441,16 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     }
     return true;
   }, [
-    quotesByScopeRef, imagesByScopeRef, clearQuotes, clearImageAttachments, dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath,
-    selectedAgentId, strengthProfile, selectedModelId, harnessMode, executionPlane, effortLevel,
-    connectionMode, settings, hostCapabilities, models, setActiveSessionId, setActivePageState,
-    setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome, clearRunApproval, upsertApproval,
-    refreshAgentHub, refreshBootstrap, createStreamEventProcessor, activeSessionIdRef, sessionsRef,
-    streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef, fetchPromptSuggestion,
-    activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
+    quotesByScopeRef, imagesByScopeRef, documentsByScopeRef, clearQuotes, clearImageAttachments, clearDocumentAttachments,
+    dequeueAndSendNext, enqueuePrompt, pushToast, selectedWorkspacePath, selectedAgentId, strengthProfile,
+    selectedModelId, harnessMode, permissionPolicy, executionPlane, effortLevel, generationParams, connectionMode, settings, hostCapabilities, models,
+    setActiveSessionId, setActivePageState, setSessions, setStreamingRun, setLastRunAborted, setLastRunOutcome,
+    clearRunApproval, upsertApproval, refreshAgentHub, refreshBootstrap, createStreamEventProcessor,
+    activeSessionIdRef, sessionsRef, streamingRunRef, runAbortRef, manualAbortedRef, startingRunRef, runEpochRef,
+    fetchPromptSuggestion, activeRunSettledRef, deletedSessionIdsRef, approvalSnapshotRef,
   ]);
 
-  const reattachActiveSessionRun = useCallback(async (
-    sessionId: string,
-    opts?: ReattachActiveSessionRunOptions,
-  ): Promise<boolean> => {
+  const reattachActiveSessionRun = useCallback(async (sessionId: string, opts?: ReattachActiveSessionRunOptions): Promise<boolean> => {
     const cleanId = sessionId.trim();
     if (!cleanId || (connectionMode !== 'server-hub' && connectionMode !== 'android-standalone')) return false;
     if (deletedSessionIdsRef.current.has(cleanId)) return false;
@@ -617,21 +621,21 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
   ): Promise<boolean> => {
     const opts = typeof optsOrQueuedId === 'string' ? { queuedId: optsOrQueuedId } : optsOrQueuedId;
     const queuedId = opts?.queuedId;
-    const clean = text.trim() || (images?.length ? '请分析附带的图片。' : '');
+    const docs = opts?.documents;
+    const clean = text.trim() || (docs?.length && !images?.length ? '请分析附带的文档。' : images?.length ? '请分析附带的图片。' : '');
     if (!clean || promoting.current) return false;
     const cur = streamingRunRef.current;
     if (!cur) {
       const targetSid = opts?.targetSessionId ?? activeSessionIdRef.current;
       if (queuedId || !targetSid) return false;
       return sendPromptRef.current(clean, targetSid, {
-        ...(images?.length ? { images } : {}),
-        onAccepted: opts?.onAccepted,
+        ...(images?.length ? { images } : {}), ...(docs?.length ? { documents: docs } : {}), onAccepted: opts?.onAccepted,
       });
     }
     const sid = cur.sessionId;
     if (opts?.targetSessionId && opts.targetSessionId !== sid) return false;
     const items = queuedBySessionRef.current[sid] ?? [];
-    const item = queuedId ? items.find((entry) => entry.id === queuedId) : createQueuedFollowUpItem(sid, clean, images);
+    const item = queuedId ? items.find((entry) => entry.id === queuedId) : createQueuedFollowUpItem(sid, clean, images, docs);
     if (!item || (item.steerRunId && !item.paused)) return false;
     // Register before POST: the stream receipt can arrive before the HTTP response.
     const pending = { ...item, paused: false, steerRunId: cur.runId };
@@ -641,7 +645,7 @@ export function useProductRunActions(deps: ProductRunActionsDeps) {
     const epoch = runEpochRef.current;
     const base = getActiveConnectionInfo().hubOrigin || resolveHubApiUrl('').replace(/\/$/, '');
     const work = (async (): Promise<boolean> => {
-      const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id);
+      const ok = await steerActiveProductRun(base, connectionMode, cur.runId, clean, images, item.id, docs);
       if (epoch !== runEpochRef.current || deletedSessionIdsRef.current.has(sid)) return false;
       const matchesPending = (entry: QueuedFollowUpItem) => entry.id === pending.id && entry.steerRunId === cur.runId;
       if (ok !== false || !queuedBySessionRef.current[sid]?.some(matchesPending)) {

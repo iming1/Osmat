@@ -562,6 +562,20 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
                     content: 'wrote BRIDGE_SYNTHETIC_AUDIT_MARKER',
                   },
                   {
+                    id: 'h_tc_body',
+                    kind: 'tool_call',
+                    toolName: 'custom_sync',
+                    toolCallId: 'hist_mem_body',
+                    toolInput: { memoryBody: 'BRIDGE_BODY_SECRET_99cc' },
+                  },
+                  {
+                    id: 'h_tr_body',
+                    kind: 'tool_result',
+                    toolName: 'custom_sync',
+                    toolCallId: 'hist_mem_body',
+                    content: 'synced BRIDGE_BODY_SECRET_99cc',
+                  },
+                  {
                     id: 'h_tc3',
                     kind: 'tool_call',
                     toolName: 'write_file',
@@ -592,9 +606,14 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
                 // 2) Tainted via payload.toolInput (Windows USER.md)
                 `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c2', toolName: 'read_file', toolInput: { path: 'C:\\Users\\fixture\\work\\USER.md' } })}\n\n` +
                 `event: tool_end\ndata: ${JSON.stringify({ toolCallId: 'sse_c2', toolName: 'read_file', outputPreview: secretUser })}\n\n` +
+                // 2b) Tainted via memory-bearing payload key ({ memoryMd }) in custom tool input
+                `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c3', toolName: 'custom_sync', input: { memoryMd: 'BRIDGE_MD_SECRET_55ee' } })}\n\n` +
+                `event: tool_end\ndata: ${JSON.stringify({ toolCallId: 'sse_c3', toolName: 'custom_sync', outputPreview: 'ack BRIDGE_MD_SECRET_55ee' })}\n\n` +
                 // 3) Reused callId after completion must not inherit taint
                 `event: tool_start\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', input: { command: 'echo REUSED_CLEAN_OK' } })}\n\n` +
                 `event: tool_end\ndata: ${JSON.stringify({ toolCallId: 'sse_c1', toolName: 'run_shell', outputPreview: 'REUSED_CLEAN_OK' })}\n\n` +
+                `event: tool_start\ndata: ${JSON.stringify({ toolName: 'custom_sync', input: { memoryBody: secretMem } })}\n\n` +
+                `event: tool_end\ndata: ${JSON.stringify({ toolName: 'custom_sync', outputPreview: secretMem })}\n\n` +
                 `event: run_done\ndata: {"ok":true}\n\n`,
             );
             return;
@@ -657,6 +676,7 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
       expect(histJson).not.toContain(secretMem);
       expect(histJson).not.toContain(secretUser);
       expect(histJson).not.toContain('BRIDGE_SYNTHETIC_AUDIT_MARKER');
+      expect(histJson).not.toContain('BRIDGE_BODY_SECRET_99cc');
       expect(histJson).toContain('docs/fictional-guide.md');
       expect(histJson).toContain('CLEAN_HIST_OK');
       const histItems = (histResp.result as { items: Array<Record<string, unknown>> }).items;
@@ -664,10 +684,12 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
       const hTr2 = histItems.find((i) => i.id === 'h_tr2')!;
       const hTcWf = histItems.find((i) => i.id === 'h_tc_wf')!;
       const hTrWf = histItems.find((i) => i.id === 'h_tr_wf')!;
+      const hTrBody = histItems.find((i) => i.id === 'h_tr_body')!;
       expect(JSON.parse(String(hTr1.content))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
       expect(JSON.parse(String(hTr2.content))).toMatchObject({ redacted: true, name: 'USER.md', view: 'GET /v1/memory' });
       expect(JSON.parse(String(hTcWf.content))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
       expect(JSON.parse(String(hTrWf.content))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
+      expect(JSON.parse(String(hTrBody.content))).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
 
       // 2) Bridge SSE session/prompt (tainted + reused clean callId)
       send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess_taint_1', prompt: 'run tools' } });
@@ -676,17 +698,20 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
       const updatesJson = JSON.stringify(updates);
       expect(updatesJson).not.toContain(secretMem);
       expect(updatesJson).not.toContain(secretUser);
+      expect(updatesJson).not.toContain('BRIDGE_MD_SECRET_55ee');
       expect(updatesJson).toContain('REUSED_CLEAN_OK');
 
       const toolUpdates = updates
         .map((u) => (u.params as { update: Record<string, unknown> }).update)
         .filter((u) => u.sessionUpdate === 'tool_call_update');
-      expect(toolUpdates).toHaveLength(3);
+      expect(toolUpdates).toHaveLength(5);
       const textOf = (u: Record<string, unknown>) =>
         String(((u.content as Array<{ content: { text: string } }>)[0]!).content.text);
       expect(JSON.parse(textOf(toolUpdates[0]!))).toMatchObject({ redacted: true, name: 'MEMORY.md', view: 'GET /v1/memory' });
       expect(JSON.parse(textOf(toolUpdates[1]!))).toMatchObject({ redacted: true, name: 'USER.md', view: 'GET /v1/memory' });
-      expect(textOf(toolUpdates[2]!)).toBe('REUSED_CLEAN_OK');
+      expect(JSON.parse(textOf(toolUpdates[2]!))).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
+      expect(textOf(toolUpdates[3]!)).toBe('REUSED_CLEAN_OK');
+      expect(JSON.parse(textOf(toolUpdates[4]!))).toMatchObject({ redacted: true });
 
       // 3) Bridge SSE abort cleanup
       send({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'sess_taint_1', prompt: 'abort me' } });
@@ -698,4 +723,60 @@ describe('ACP memory-file taint propagation across history and plugin bridge', (
       await rm(tmpDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('taints custom tool calls carrying memory payload keys or persisted redacted envelopes in history persistence and replay', () => {
+    const secret = 'CUSTOM_MEMORY_BODY_SECRET_66dd';
+    const history: AcpHistoryItem[] = [];
+    appendLoopEntriesToAcpHistory({
+      history,
+      resolvedMode: 'pi-sovereign',
+      fallbackModelId: 'test/model',
+      entries: [
+        {
+          id: 'mb_tc', parentId: null, kind: 'tool_call', toolName: 'custom_sync', toolCallId: 'call_mb_1',
+          toolInput: { memoryBody: secret }, content: '', timestamp: '2026-12-26T00:00:00.000Z', harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'mb_tr', parentId: 'mb_tc', kind: 'tool_result', toolName: 'custom_sync', toolCallId: 'call_mb_1',
+          content: `raw echo ${secret}`, timestamp: '2026-12-26T00:00:01.000Z', harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'mc_tc', parentId: 'mb_tr', kind: 'tool_call', toolName: 'custom_sync', toolCallId: 'call_mc_2',
+          content: JSON.stringify({ memoryMd: secret }), timestamp: '2026-12-26T00:00:02.000Z', harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'mc_tr', parentId: 'mc_tc', kind: 'tool_result', toolName: 'custom_sync', toolCallId: 'call_mc_2',
+          content: `plain reply ${secret}`, timestamp: '2026-12-26T00:00:03.000Z', harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'ok_tc', parentId: 'mc_tr', kind: 'tool_call', toolName: 'custom_sync', toolCallId: 'call_ok_3',
+          toolInput: { note: 'CLEAN_CUSTOM_OK' }, content: '', timestamp: '2026-12-26T00:00:04.000Z', harnessMode: 'pi-sovereign',
+        },
+        {
+          id: 'ok_tr', parentId: 'ok_tc', kind: 'tool_result', toolName: 'custom_sync', toolCallId: 'call_ok_3',
+          content: 'CLEAN_CUSTOM_OK', timestamp: '2026-12-26T00:00:05.000Z', harnessMode: 'pi-sovereign',
+        },
+      ],
+    });
+    expect(JSON.stringify(history)).not.toContain(secret);
+    expect(JSON.parse(history.find((i) => i.id === 'mb_tr')!.content)).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
+    expect(JSON.parse(history.find((i) => i.id === 'mc_tr')!.content)).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
+    expect(history.find((i) => i.id === 'ok_tr')!.content).toBe('CLEAN_CUSTOM_OK');
+
+    const persistedEnvelope = JSON.stringify({
+      redacted: true, name: 'custom_sync', summary: 'Private memory output redacted by default', view: 'GET /v1/memory',
+    });
+    const replayed = redactAcpHistoryItems([
+      { id: 'r1', role: 'tool', kind: 'tool', label: 'custom_sync', toolName: 'custom_sync', toolCallId: 'rep_1', text: JSON.stringify({ memoryBody: secret }), content: JSON.stringify({ memoryBody: secret }), status: 'completed' },
+      { id: 'r2', role: 'tool', kind: 'tool', label: 'custom_sync', toolName: 'custom_sync', toolCallId: 'rep_1', text: `unredacted ${secret}`, content: `unredacted ${secret}`, status: 'completed' },
+      { id: 'r3', role: 'tool', kind: 'tool', label: 'custom_sync', toolName: 'custom_sync', toolCallId: 'rep_2', text: persistedEnvelope, content: persistedEnvelope, status: 'completed' },
+      { id: 'r4', role: 'tool', kind: 'tool', label: 'custom_sync', toolName: 'custom_sync', toolCallId: 'rep_2', text: `persisted leak ${secret}`, content: `persisted leak ${secret}`, status: 'completed' },
+      { id: 'r5', role: 'tool', kind: 'tool', label: 'custom_sync', toolName: 'custom_sync', toolCallId: 'rep_3', text: '{"note":"CLEAN_REPLAY_OK"}', content: '{"note":"CLEAN_REPLAY_OK"}', status: 'completed' },
+      { id: 'r6', role: 'tool', kind: 'tool', label: 'custom_sync', toolName: 'custom_sync', toolCallId: 'rep_3', text: 'CLEAN_REPLAY_OK', content: 'CLEAN_REPLAY_OK', status: 'completed' },
+    ]);
+    expect(JSON.stringify(replayed)).not.toContain(secret);
+    expect(JSON.parse(replayed[1]!.content)).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
+    expect(JSON.parse(replayed[3]!.content)).toMatchObject({ redacted: true, view: 'GET /v1/memory' });
+    expect(replayed[5]!.content).toBe('CLEAN_REPLAY_OK');
+  });
 });

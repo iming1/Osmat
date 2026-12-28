@@ -736,7 +736,7 @@ export function applySlotProbeUpdates(
   return results;
 }
 
-const IN_PROGRESS_GIT_MARKERS = [
+export const IN_PROGRESS_GIT_MARKERS = [
   'MERGE_HEAD',
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
