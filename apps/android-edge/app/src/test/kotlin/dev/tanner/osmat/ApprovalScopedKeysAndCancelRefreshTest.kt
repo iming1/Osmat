@@ -159,11 +159,14 @@ class ApprovalScopedKeysAndCancelRefreshTest {
             ioDispatcher = dispatcher,
             pollGateway = { _, requested ->
                 pollCount++
-                val current = requested["ah:pc-1::hub-1"] ?: return@RemoteWorkMonitor 200 to emptyList()
-                200 to listOf(
-                    current.copy(
-                        state = "waiting",
-                        approval = WorkApproval(id = "ap-queued-2", turnId = "turn-2", tool = "bash", target = "deploy"),
+                val current = requested["ah:pc-1::hub-1"] ?: return@RemoteWorkMonitor RemoteWorkMonitor.GatewayPollResult(200, emptyList())
+                RemoteWorkMonitor.GatewayPollResult(
+                    200,
+                    listOf(
+                        current.copy(
+                            state = "waiting",
+                            approval = WorkApproval(id = "ap-queued-2", turnId = "turn-2", tool = "bash", target = "deploy"),
+                        ),
                     ),
                 )
             },
@@ -342,7 +345,7 @@ class ApprovalScopedKeysAndCancelRefreshTest {
             ioDispatcher = dispatcher,
             pollGateway = { _, _ ->
                 refreshPolls++
-                200 to emptyList()
+                RemoteWorkMonitor.GatewayPollResult(200, emptyList())
             },
         )
         monitor.bind(testGatewayClient())

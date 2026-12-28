@@ -606,12 +606,13 @@ internal class MobileNodeRelayWorker(
             if (result != null && !isRetryableResultPostResponse(result)) return
             if (attempt + 1 >= attempts) return
             if (isCancelledCheck()) return
-            val backoffMs = RESULT_POST_RETRY_BACKOFF_MS[attempt.coerceAtMost(RESULT_POST_RETRY_BACKOFF_MS.lastIndex)]
-            if (!AgentHubHttpCancelSupport.sleepWithCancel(backoffMs, isCancelledCheck)) return
+            val fallbackBackoffMs = RESULT_POST_RETRY_BACKOFF_MS[attempt.coerceAtMost(RESULT_POST_RETRY_BACKOFF_MS.lastIndex)]
+            val delayMs = if (result != null) computeFailureDelayMs(result, fallbackBackoffMs) else fallbackBackoffMs
+            if (!AgentHubHttpCancelSupport.sleepWithCancel(delayMs, isCancelledCheck)) return
         }
     }
 
-    private fun computeFailureDelayMs(
+    internal fun computeFailureDelayMs(
         res: AgentHubGatewayClient.GatewayCallResult,
         fallbackBackoffMs: Long,
     ): Long {
@@ -619,7 +620,7 @@ internal class MobileNodeRelayWorker(
             NativeAgentHubStreamPolicy.parseRetryAfterMs(
                 retryAfterHeader = res.retryAfter,
                 minMs = NativeAgentHubStreamPolicy.MIN_RETRY_AFTER_MS,
-                maxMs = NativeAgentHubStreamPolicy.MAX_BACKGROUND_RETRY_AFTER_MS,
+                maxMs = NativeAgentHubStreamPolicy.MAX_RETRY_AFTER_MS,
             )?.let { return it }
         }
         return fallbackBackoffMs
