@@ -31,7 +31,9 @@ const DEFAULT_ENDPOINT_SCOPE = 'default';
 const ANONYMOUS_ACCOUNT_SCOPE = 'anonymous';
 const DRAFT_SYNC_KEY_PREFIX = 'osmat.draft-sync:';
 const DRAFT_SYNC_LRU_KEY = 'osmat.draft-sync-lru';
+const DRAFT_TAB_ID_KEY = 'osmat.draft-tab-id';
 const MAX_DRAFT_SYNC_ENTRIES = 64;
+let fallbackDraftTabId: string | null = null;
 const BUSINESS_NOT_FOUND_RE = /(?:^|_)(?:session|device|runner)_not_found$/i;
 const UNSUPPORTED_CODE_RE = /^(HTTP_(404|405|501)|not_found|route_not_found|method_not_allowed|not_implemented|unsupported|draft_unsupported|capability_unsupported|unknown_action|invalid_action)$/i;
 
@@ -80,6 +82,26 @@ export function makeDraftTabId(): string {
     return `tab_${crypto.randomUUID()}`;
   }
   return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getOrCreateDraftTabId(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const storage = window.sessionStorage;
+      if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+        const existing = storage.getItem(DRAFT_TAB_ID_KEY)?.trim();
+        if (existing) return existing;
+        const created = makeDraftTabId();
+        storage.setItem(DRAFT_TAB_ID_KEY, created);
+        const persisted = storage.getItem(DRAFT_TAB_ID_KEY)?.trim();
+        if (persisted) return persisted;
+      }
+    } catch {
+      // Fall back to a module-scoped ID when sessionStorage is unavailable or throws.
+    }
+  }
+  if (!fallbackDraftTabId) fallbackDraftTabId = makeDraftTabId();
+  return fallbackDraftTabId;
 }
 
 export function readDraftSyncState(storageKey: string): DraftSyncMeta | null {

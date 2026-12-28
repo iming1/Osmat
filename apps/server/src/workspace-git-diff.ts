@@ -137,19 +137,44 @@ function buildBinaryPatch(filePath: string, isAdded: boolean, isDeleted: boolean
   return `--- ${oldHdr}\n+++ ${newHdr}\n@@ -0,0 +0,0 @@\n(binary file)`;
 }
 
+function firstStderrLine(...stderrs: Array<string | undefined>): string | undefined {
+  for (const stderr of stderrs) {
+    const line = stderr?.trim().split(/\r?\n/)[0]?.trim().slice(0, 240);
+    if (line) return line;
+  }
+  return undefined;
+}
+
+function parseUnquotedDiffGitHeaderPath(line: string): string {
+  if (line.startsWith('a/') && line.length >= 7 && (line.length - 5) % 2 === 0) {
+    const halfLen = (line.length - 5) / 2;
+    if (line.slice(2 + halfLen, 2 + halfLen + 3) === ' b/') {
+      const left = line.slice(2, 2 + halfLen);
+      const right = line.slice(2 + halfLen + 3);
+      if (left && left === right) return unquoteGitPath(right);
+    }
+  }
+  const headerMatch = /^a\/(.+?)\s+b\/(.+)$/.exec(line);
+  return headerMatch?.[2] ? unquoteGitPath(headerMatch[2]) : '';
+}
+
 function splitMultiFileGitDiff(rawDiff: string): Map<string, ParsedDiffEntry> {
   const map = new Map<string, ParsedDiffEntry>();
   if (!rawDiff.trim()) return map;
   const chunks = rawDiff.split(/^diff --git /m).filter((c) => c.trim().length > 0);
   for (const chunk of chunks) {
     const lines = chunk.split(/\r?\n/);
-    let filePath = '';
+    let diffHeaderPath = '';
     let renameFrom = '';
+    let renameTo = '';
+    let headerOldPath = '';
+    let headerNewPath = '';
     let added = 0;
     let removed = 0;
     const kept: string[] = [];
     let truncated = false;
     let seenHeader = false;
+    let inHunk = false;
     let isBinary = false;
     let binaryAdded = false;
     let binaryDeleted = false;
@@ -159,10 +184,9 @@ function splitMultiFileGitDiff(rawDiff: string): Map<string, ParsedDiffEntry> {
       if (i === 0) {
         const quotedHeader = /^"a\/((?:[^"\\]|\\.)+)"\s+"b\/((?:[^"\\]|\\.)+)"$/.exec(line);
         if (quotedHeader?.[2]) {
-          filePath = unquoteGitPath(`"${quotedHeader[2]}"`);
+          diffHeaderPath = unquoteGitPath(`"${quotedHeader[2]}"`);
         } else {
-          const headerMatch = /^a\/(.+?)\s+b\/(.+)$/.exec(line);
-          if (headerMatch?.[2]) filePath = unquoteGitPath(headerMatch[2]);
+          diffHeaderPath = parseUnquotedDiffGitHeaderPath(line);
         }
         continue;
       }
@@ -172,7 +196,7 @@ function splitMultiFileGitDiff(rawDiff: string): Map<string, ParsedDiffEntry> {
           continue;
         }
         if (line.startsWith('rename to ')) {
-          filePath = unquoteGitPath(line.slice(10));
+          renameTo = unquoteGitPath(line.slice(10));
           continue;
         }
         if (line.startsWith('Binary files ') && line.endsWith(' differ')) {
@@ -180,21 +204,21 @@ function splitMultiFileGitDiff(rawDiff: string): Map<string, ParsedDiffEntry> {
           const body = line.slice('Binary files '.length, -' differ'.length);
           if (body.startsWith('/dev/null and ')) {
             binaryAdded = true;
-            if (!filePath) {
+            if (!diffHeaderPath) {
               const right = unquoteGitPath(body.slice('/dev/null and '.length));
-              if (right && right !== '/dev/null') filePath = right.replace(/^b\//, '');
+              if (right && right !== '/dev/null') diffHeaderPath = right.replace(/^b\//, '');
             }
           } else if (body.endsWith(' and /dev/null')) {
             binaryDeleted = true;
-            if (!filePath) {
+            if (!diffHeaderPath) {
               const left = unquoteGitPath(body.slice(0, -' and /dev/null'.length));
-              if (left && left !== '/dev/null') filePath = left.replace(/^a\//, '');
+              if (left && left !== '/dev/null') diffHeaderPath = left.replace(/^a\//, '');
             }
-          } else if (!filePath) {
+          } else if (!diffHeaderPath) {
             const binMatch = /^(.+?) and (b\/.+|"b\/(?:[^"\\]|\\.)+")$/.exec(body);
             if (binMatch?.[2]) {
               const right = unquoteGitPath(binMatch[2]);
-              if (right && right !== '/dev/null') filePath = right.replace(/^b\//, '');
+              if (right && right !== '/dev/null') diffHeaderPath = right.replace(/^b\//, '');
             }
           }
           continue;
@@ -204,21 +228,25 @@ function splitMultiFileGitDiff(rawDiff: string): Map<string, ParsedDiffEntry> {
           continue;
         }
       }
-      if (line.startsWith('+++ ')) {
-        seenHeader = true;
-        const p = unquoteGitPath(line.slice(4).trim()).replace(/^b\//, '');
-        if (p && p !== '/dev/null') filePath = p;
-      } else if (line.startsWith('--- ')) {
-        seenHeader = true;
-        if (!filePath) {
+      if (!inHunk) {
+        if (line.startsWith('+++ ')) {
+          seenHeader = true;
+          const p = unquoteGitPath(line.slice(4).trim()).replace(/^b\//, '');
+          if (p && p !== '/dev/null') headerNewPath = p;
+        } else if (line.startsWith('--- ')) {
+          seenHeader = true;
           const p = unquoteGitPath(line.slice(4).trim()).replace(/^a\//, '');
-          if (p && p !== '/dev/null') filePath = p;
+          if (p && p !== '/dev/null') headerOldPath = p;
+        } else if (line.startsWith('@@ ')) {
+          seenHeader = true;
+          inHunk = true;
         }
+      } else if (line.startsWith('+')) {
+        added += 1;
+      } else if (line.startsWith('-')) {
+        removed += 1;
       }
       if (!seenHeader) continue;
-
-      if (line.startsWith('+') && !line.startsWith('+++')) added += 1;
-      else if (line.startsWith('-') && !line.startsWith('---')) removed += 1;
 
       if (kept.length < MAX_PATCH_LINES_PER_FILE) {
         kept.push(line);
@@ -227,6 +255,7 @@ function splitMultiFileGitDiff(rawDiff: string): Map<string, ParsedDiffEntry> {
       }
     }
 
+    const filePath = renameTo || headerNewPath || headerOldPath || diffHeaderPath;
     const normPath = filePath.replace(/\\/g, '/');
     if (!normPath || isSensitiveRelPath(normPath) || (renameFrom && isSensitiveRelPath(renameFrom))) continue;
     if (!seenHeader && isBinary) {
@@ -527,7 +556,7 @@ export async function collectWorkspaceGitDiff(workspaceDir: string): Promise<Wor
   ]);
   if (!statusRes.ok) {
     const error = statusRes.maxBufferExceeded ? 'git_status_truncated' : 'git_status_failed';
-    const message = statusRes.stderr?.trim().split(/\r?\n/)[0]?.slice(0, 240) || undefined;
+    const message = firstStderrLine(statusRes.stderr);
     return {
       ok: false,
       error,
@@ -558,6 +587,18 @@ export async function collectWorkspaceGitDiff(workspaceDir: string): Promise<Wor
     if (unstaged.maxBufferExceeded || staged.maxBufferExceeded) {
       bulkMaxBufferExceeded = true;
       forcePerFileFallback = true;
+    } else if (!unstaged.ok && !staged.ok) {
+      const message = firstStderrLine(staged.stderr, unstaged.stderr, diffRes.stderr);
+      return {
+        ok: false,
+        error: 'git_diff_failed',
+        ...(message ? { message } : {}),
+        workspacePath: workspaceDir,
+        isGitRepo: true,
+        totalAdded: 0,
+        totalRemoved: 0,
+        files: [],
+      };
     }
     const stagedDiffs = staged.ok ? splitMultiFileGitDiff(staged.stdout) : new Map<string, ParsedDiffEntry>();
     const unstagedDiffs = unstaged.ok ? splitMultiFileGitDiff(unstaged.stdout) : new Map<string, ParsedDiffEntry>();
@@ -565,6 +606,18 @@ export async function collectWorkspaceGitDiff(workspaceDir: string): Promise<Wor
     for (const [k, v] of unstagedDiffs.entries()) {
       if (!parsedDiffs.has(k)) parsedDiffs.set(k, v);
     }
+  } else {
+    const message = firstStderrLine(diffRes.stderr);
+    return {
+      ok: false,
+      error: 'git_diff_failed',
+      ...(message ? { message } : {}),
+      workspacePath: workspaceDir,
+      isGitRepo: true,
+      totalAdded: 0,
+      totalRemoved: 0,
+      files: [],
+    };
   }
   const files: WorkspaceGitFileDiff[] = [];
   const pendingIndexByGitPath = new Map<string, number>();

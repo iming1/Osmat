@@ -26,7 +26,12 @@ import {
   normalizeCommandReceiptResponse,
   syntheticRunnerUnavailableResult,
 } from './local-runner-protocol.js';
-import { resolveGatewayAdapter, type GatewayAdapterLifecycleSource } from './gateway-adapter-resolver.js';
+import {
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  resolveGatewayAdapter,
+  type GatewayAdapterLifecycleSource,
+} from './gateway-adapter-resolver.js';
 import type { MagpiePluginAdapter } from './magpie-plugin-adapter.js';
 import type { ProductStore } from './product-store.js';
 import { readJsonFileSafe } from './product-store-io.js';
@@ -76,7 +81,8 @@ export interface AgentHubRouteContext {
 
 async function resolveLiveOsmatModels(ctx: AgentHubRouteContext): Promise<Array<Record<string, unknown>>> {
   const settings = ctx.productStore.getSettings();
-  const baseRaw = settings.upstreamBaseUrl || ctx.magpieUrl || '';
+  const allowFallbackMagpie = isFallbackMagpieAllowed(ctx.magpieLifecycle, ctx.magpieUrl);
+  const baseRaw = settings.upstreamBaseUrl?.trim() || resolveFallbackMagpieUrl(ctx.magpieLifecycle, ctx.magpieUrl);
   if (!baseRaw.trim() || !ctx.store) {
     return settings.defaultModelId
       ? [{ id: settings.defaultModelId, name: settings.defaultModelId, display_name: settings.defaultModelId }]
@@ -89,7 +95,10 @@ async function resolveLiveOsmatModels(ctx: AgentHubRouteContext): Promise<Array<
     );
     const apiKey = sameOriginWithSaved ? settings.upstreamApiKey.trim() : '';
     const gatewayAdapter = resolveGatewayAdapter(ctx.magpiePlugin, endpointBase, ctx.magpieLifecycle);
-    const discovered = await discoverMagpieModelsReadOnly(ctx.store, baseRaw, apiKey, ctx.fetchImpl, { gatewayAdapter });
+    const discovered = await discoverMagpieModelsReadOnly(ctx.store, baseRaw, apiKey, ctx.fetchImpl, {
+      gatewayAdapter,
+      skipEnvFallback: !allowFallbackMagpie,
+    });
     if (!discovered.fallbackUsed && discovered.models.length > 0) {
       return discovered.models.map((m) => ({
         id: m.id,
@@ -506,10 +515,11 @@ export async function handleEmbeddedAgentHubRoute(
           ? runnerSidecar.hasConfirmedBindingFor(summary.baseUrl, summary.authFingerprint)
           : { bound: false, deviceId: null, boundGateway: null, routes: [] };
         const local = (binding.bound && binding.deviceId === targetRunnerId) || await localDirect.matchesLocalRunnerId(targetRunnerId);
+        const fallbackBase = resolveFallbackMagpieUrl(ctx.magpieLifecycle, ctx.magpieUrl);
         const body = local && enriched.status === 200 ? withLocalClaudeEfforts(
           enriched.body,
           readJsonFileSafe(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')),
-          resolveEffectiveUpstreamBase(ctx.productStore.getSettings().upstreamBaseUrl || ctx.magpieUrl),
+          resolveEffectiveUpstreamBase(ctx.productStore.getSettings().upstreamBaseUrl?.trim() || fallbackBase),
           osmatModels,
         ) : enriched.body;
         const proxyHeaders = (enriched.status === 429 || proxied.status === 429) && 'retryAfter' in proxied
