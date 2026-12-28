@@ -356,14 +356,18 @@ export class PooledStdioConnection {
 
 interface ScopeSignatureRecord {
   ownerId?: string;
+  homeDir: string;
   baseFile: string;
+  projectFile: string;
   baseSigs: Set<string>;
   projectSigs: Set<string>;
 }
 
 export interface McpPoolScopeProvenance {
   ownerId?: string;
+  homeDir?: string;
   baseFile?: string;
+  projectFile?: string;
   baseFileSignatures?: Iterable<string>;
   baseSignatures?: Iterable<string>;
   projectSignatures?: Iterable<string>;
@@ -579,7 +583,9 @@ export function registerMcpPoolOwnerSignatures(ownerId: string, signatures: Iter
     if (!record) {
       record = {
         ownerId: normalizedOwner,
+        homeDir: '',
         baseFile: '',
+        projectFile: '',
         baseSigs: new Set<string>(),
         projectSigs: new Set<string>(),
       };
@@ -619,7 +625,9 @@ export function reconcileMcpPoolScope(
   const hasSplitProvenance =
     provenance?.baseSignatures !== undefined || provenance?.projectSignatures !== undefined;
   const normalizedOwner = provenance?.ownerId?.trim() || undefined;
+  const resolvedHomeDir = provenance?.homeDir ?? '';
   const resolvedBaseFile = provenance?.baseFile ?? '';
+  const resolvedProjectFile = provenance?.projectFile ?? '';
   const nextBaseSigs = hasSplitProvenance ? new Set(provenance?.baseSignatures ?? []) : new Set<string>();
   const nextProjectSigs = hasSplitProvenance
     ? new Set(provenance?.projectSignatures ?? [])
@@ -638,7 +646,9 @@ export function reconcileMcpPoolScope(
   if (nextBaseSigs.size > 0 || nextProjectSigs.size > 0) {
     scopeSignatures.set(scopeKey, {
       ...(normalizedOwner ? { ownerId: normalizedOwner } : {}),
+      homeDir: resolvedHomeDir,
       baseFile: resolvedBaseFile,
+      projectFile: resolvedProjectFile,
       baseSigs: nextBaseSigs,
       projectSigs: nextProjectSigs,
     });
@@ -653,6 +663,27 @@ export function reconcileMcpPoolScope(
       for (const sig of [...record.baseSigs]) {
         if (!latestBaseFileSigs.has(sig)) {
           record.baseSigs.delete(sig);
+          candidates.add(sig);
+        }
+      }
+      if (record.baseSigs.size === 0 && record.projectSigs.size === 0) {
+        scopeSignatures.delete(otherKey);
+      }
+    }
+  }
+
+  if (resolvedHomeDir && resolvedProjectFile && provenance?.projectSignatures !== undefined) {
+    for (const [otherKey, record] of [...scopeSignatures.entries()]) {
+      if (
+        otherKey === scopeKey ||
+        record.homeDir !== resolvedHomeDir ||
+        record.projectFile !== resolvedProjectFile
+      ) {
+        continue;
+      }
+      for (const sig of [...record.projectSigs]) {
+        if (!nextProjectSigs.has(sig)) {
+          record.projectSigs.delete(sig);
           candidates.add(sig);
         }
       }
