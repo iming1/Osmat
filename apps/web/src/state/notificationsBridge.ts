@@ -30,6 +30,8 @@ export interface OsmatNotificationDispatchPrefs {
   ntfyToken: string;
 }
 
+export const NTFY_FETCH_TIMEOUT_MS = 10_000;
+
 export interface OsmatNotificationMetadata {
   type?: 'reply' | 'approval' | 'error' | 'test' | 'alert';
   sessionId?: string;
@@ -37,6 +39,7 @@ export interface OsmatNotificationMetadata {
   runnerId?: string;
   hubSessionId?: string;
   questionId?: string;
+  skipLocalAlerts?: boolean;
 }
 
 export type NotificationPermissionState = 'granted' | 'prompt' | 'blocked' | 'unsupported';
@@ -205,9 +208,10 @@ export async function dispatchOsmatNotification(
 
   const sessionId = meta?.sessionId?.trim() || undefined;
   const focused = bridge?.isAppInForeground?.() ?? (typeof document !== 'undefined' && !document.hidden && document.hasFocus());
+  const suppressLocal = nativeAlreadyHandlesAlert || Boolean(meta?.skipLocalAlerts);
   const delegateSessionAlertToAndroid = hasAndroidBridge && Boolean(sessionId);
   if (
-    !nativeAlreadyHandlesAlert &&
+    !suppressLocal &&
     typeof window !== 'undefined' &&
     (forceEvenIfFocused || !focused || delegateSessionAlertToAndroid)
   ) {
@@ -256,13 +260,13 @@ export async function dispatchOsmatNotification(
         localShown = true;
       } catch { /* ignore */ }
     }
-  } else if (!nativeAlreadyHandlesAlert && focused) {
+  } else if (!suppressLocal && focused) {
     bridge?.playAlertSound?.();
   }
 
   if (
     !hasAndroidBridge &&
-    !nativeAlreadyHandlesAlert &&
+    !suppressLocal &&
     typeof window !== 'undefined' &&
     notifPrefs.soundEnabled !== false
   ) {
@@ -291,16 +295,30 @@ export async function dispatchOsmatNotification(
       const targetUrl = isSubpathServer
         ? `${server}/${encTopic}?title=${encodeURIComponent(title)}`
         : server;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+      let timedOut = false;
+      const timeoutId = controller
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, NTFY_FETCH_TIMEOUT_MS)
+        : undefined;
       try {
         const res = await fetch(targetUrl, {
           method: 'POST',
           headers,
           body: isSubpathServer ? body : JSON.stringify({ topic, title, message: body }),
+          ...(controller ? { signal: controller.signal } : {}),
         });
         ntfySent = res.ok;
         if (!res.ok) ntfyError = `HTTP ${res.status}`;
       } catch (err) {
-        ntfyError = err instanceof Error ? err.message : 'Network error';
+        const isAbort = timedOut || (err as { name?: string } | null)?.name === 'AbortError';
+        ntfyError = isAbort
+          ? `Request timed out after ${Math.round(NTFY_FETCH_TIMEOUT_MS / 1000)}s`
+          : (err instanceof Error ? err.message : 'Network error');
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
       }
     }
   }
