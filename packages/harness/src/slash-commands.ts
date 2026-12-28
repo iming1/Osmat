@@ -159,6 +159,13 @@ export function expandSlashCommandTemplate(body: string, rawArguments: string): 
   return `${trimmedBody}\n\n${args}`;
 }
 
+export interface SlashCommandMatchResult {
+  matched: boolean;
+  commandId?: string;
+  body?: string;
+  rawArguments?: string;
+}
+
 export interface SlashCommandExpansionResult {
   expanded: boolean;
   commandId?: string;
@@ -169,6 +176,39 @@ const SLASH_INVOCATION_RE = /^\/([A-Za-z0-9][A-Za-z0-9-_]*)(?:\s+([\s\S]*))?$/;
 
 /**
  * Match a leading `/<command> [arguments]` prompt against available custom commands
+ * without expanding `$ARGUMENTS`, so callers can inspect template variables safely.
+ */
+export function matchSlashCommandPrompt(
+  prompt: string,
+  commands: ReadonlyArray<Pick<SlashCommandDocument, 'id' | 'body'>>,
+  reservedIds?: ReadonlySet<string>,
+): SlashCommandMatchResult {
+  const trimmed = prompt.trim();
+  if (!trimmed.startsWith('/') || commands.length === 0) {
+    return { matched: false };
+  }
+  const match = SLASH_INVOCATION_RE.exec(trimmed);
+  if (!match) {
+    return { matched: false };
+  }
+  const slug = match[1]!.toLowerCase();
+  if (BUILTIN_SLASH_COMMAND_IDS.has(slug) || reservedIds?.has(slug)) {
+    return { matched: false };
+  }
+  const found = commands.find((cmd) => cmd.id === slug);
+  if (!found) {
+    return { matched: false };
+  }
+  return {
+    matched: true,
+    commandId: found.id,
+    body: found.body,
+    rawArguments: match[2] ?? '',
+  };
+}
+
+/**
+ * Match a leading `/<command> [arguments]` prompt against available custom commands
  * and return the expanded prompt text. Leaves built-in and unknown commands untouched.
  */
 export function expandSlashCommandPrompt(
@@ -176,25 +216,13 @@ export function expandSlashCommandPrompt(
   commands: ReadonlyArray<Pick<SlashCommandDocument, 'id' | 'body'>>,
   reservedIds?: ReadonlySet<string>,
 ): SlashCommandExpansionResult {
-  const trimmed = prompt.trim();
-  if (!trimmed.startsWith('/') || commands.length === 0) {
-    return { expanded: false, text: prompt };
-  }
-  const match = SLASH_INVOCATION_RE.exec(trimmed);
-  if (!match) {
-    return { expanded: false, text: prompt };
-  }
-  const slug = match[1]!.toLowerCase();
-  if (BUILTIN_SLASH_COMMAND_IDS.has(slug) || reservedIds?.has(slug)) {
-    return { expanded: false, text: prompt };
-  }
-  const found = commands.find((cmd) => cmd.id === slug);
-  if (!found) {
+  const matched = matchSlashCommandPrompt(prompt, commands, reservedIds);
+  if (!matched.matched || !matched.commandId || matched.body === undefined) {
     return { expanded: false, text: prompt };
   }
   return {
     expanded: true,
-    commandId: found.id,
-    text: expandSlashCommandTemplate(found.body, match[2] ?? ''),
+    commandId: matched.commandId,
+    text: expandSlashCommandTemplate(matched.body, matched.rawArguments ?? ''),
   };
 }

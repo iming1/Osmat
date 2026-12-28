@@ -6,14 +6,15 @@
  * Author: Tanner
  */
 import { useMemo, useRef } from 'react';
-import type { PersistentChatSession } from '@osmat/protocol';
+import type { PersistentChatSession, SessionGroup } from '@osmat/protocol';
 import type { RemoteRunnerInfo, RemoteSessionInfo } from '../lib/agenthubRemoteClient';
 import type { SessionExportAction } from '../lib/sessionExport';
 import type { AgentHubGatewayPhase } from './agentHubFsm';
 import type { ActiveRemoteTarget, AgentHubGlobalStore, GlobalRemoteApproval, GlobalRemoteQuestion } from './useAgentHubStore';
-import type { ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval, SessionFilterKind } from '../types/product';
+import type { ConnectionRuntimeMode, OsmatProductStore, PendingRuntimeApproval, ProductSettingsPatch, SessionFilterKind } from '../types/product';
 
 const EMPTY_SESSIONS: readonly PersistentChatSession[] = [];
+const EMPTY_SESSION_GROUPS: readonly SessionGroup[] = [];
 const EMPTY_REMOTE_RUNNERS: readonly RemoteRunnerInfo[] = [];
 const EMPTY_REMOTE_SESSIONS: readonly RemoteSessionInfo[] = [];
 const EMPTY_APPROVALS: PendingRuntimeApproval[] = [];
@@ -27,6 +28,7 @@ const ZERO_PENDING = () => 0;
 
 export interface SidebarProductSlice {
   sessions: readonly PersistentChatSession[];
+  sessionGroups: readonly SessionGroup[];
   sessionsUnavailable?: boolean;
   activeSessionId: string;
   sessionFilter: SessionFilterKind;
@@ -44,6 +46,8 @@ export interface SidebarProductSlice {
   setDrawerOpen: (open: boolean) => void;
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
   archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) => Promise<boolean>;
+  assignSessionGroup: (id: string, groupId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
+  updateSettings: (patch: ProductSettingsPatch, opts?: { silent?: boolean }) => Promise<boolean>;
   renameSession: (id: string, title: string) => Promise<void>;
   togglePinSession: (id: string) => Promise<void>;
   exportSessionMarkdown: (sessionId: string) => Promise<void>;
@@ -84,6 +88,7 @@ export interface SidebarAgentHubSlice {
 export function extractSidebarProductSlice(store: OsmatProductStore): SidebarProductSlice {
   return {
     sessions: store.sessions ?? EMPTY_SESSIONS,
+    sessionGroups: store.settings?.sessionGroups ?? EMPTY_SESSION_GROUPS,
     sessionsUnavailable: store.sessionsUnavailable,
     activeSessionId: store.activeSessionId ?? '',
     sessionFilter: store.sessionFilter ?? 'all',
@@ -101,6 +106,8 @@ export function extractSidebarProductSlice(store: OsmatProductStore): SidebarPro
     setDrawerOpen: store.setDrawerOpen ?? NOOP,
     pushToast: store.pushToast ?? NOOP,
     archiveSession: store.archiveSession ?? ASYNC_FALSE,
+    assignSessionGroup: store.assignSessionGroup ?? ASYNC_FALSE,
+    updateSettings: store.updateSettings ?? ASYNC_FALSE,
     renameSession: store.renameSession ?? ASYNC_NOOP,
     togglePinSession: store.togglePinSession ?? ASYNC_NOOP,
     exportSessionMarkdown: store.exportSessionMarkdown ?? ASYNC_NOOP,
@@ -160,6 +167,10 @@ export function useSidebarStoreSlice(
         storeRef.current.pushToast?.(message, actionLabel, onAction),
       archiveSession: (id: string, archived?: boolean, fromMirror?: boolean) =>
         storeRef.current.archiveSession ? storeRef.current.archiveSession(id, archived, fromMirror) : Promise.resolve(false),
+      assignSessionGroup: (id: string, groupId: string | null, opts?: { silent?: boolean }) =>
+        storeRef.current.assignSessionGroup ? storeRef.current.assignSessionGroup(id, groupId, opts) : Promise.resolve(false),
+      updateSettings: (patch: ProductSettingsPatch, opts?: { silent?: boolean }) =>
+        storeRef.current.updateSettings ? storeRef.current.updateSettings(patch, opts) : Promise.resolve(false),
       renameSession: (id: string, title: string) =>
         storeRef.current.renameSession ? storeRef.current.renameSession(id, title) : Promise.resolve(),
       togglePinSession: (id: string) =>
@@ -205,6 +216,7 @@ export function useSidebarStoreSlice(
   );
 
   const sessions = store.sessions ?? EMPTY_SESSIONS;
+  const sessionGroups = store.settings?.sessionGroups ?? EMPTY_SESSION_GROUPS;
   const sessionsUnavailable = store.sessionsUnavailable;
   const activeSessionId = store.activeSessionId ?? '';
   const sessionFilter = store.sessionFilter ?? 'all';
@@ -220,6 +232,7 @@ export function useSidebarStoreSlice(
   const productSlice = useMemo<SidebarProductSlice>(
     () => ({
       sessions,
+      sessionGroups,
       sessionsUnavailable,
       activeSessionId,
       sessionFilter,
@@ -235,6 +248,7 @@ export function useSidebarStoreSlice(
     }),
     [
       sessions,
+      sessionGroups,
       sessionsUnavailable,
       activeSessionId,
       sessionFilter,

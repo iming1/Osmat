@@ -77,6 +77,28 @@ export interface UseProductSessionActionsParams {
   pushToast: (message: string, actionLabel?: string, onAction?: () => void) => void;
 }
 
+interface GroupAssignFlight {
+  count: number;
+  confirmedGroupId: string | null;
+  tail: Promise<void>;
+}
+
+interface GroupAssignTracker {
+  seqByScopeKey: Map<string, number>;
+  inFlightByScopeKey: Map<string, GroupAssignFlight>;
+}
+
+const groupAssignTrackers = new WeakMap<MutableRefObject<PersistentChatSession[]>, GroupAssignTracker>();
+
+function getGroupAssignTracker(sessionsRef: MutableRefObject<PersistentChatSession[]>): GroupAssignTracker {
+  let tracker = groupAssignTrackers.get(sessionsRef);
+  if (!tracker) {
+    tracker = { seqByScopeKey: new Map(), inFlightByScopeKey: new Map() };
+    groupAssignTrackers.set(sessionsRef, tracker);
+  }
+  return tracker;
+}
+
 export function useProductSessionActions(params: UseProductSessionActionsParams) {
   const {
     connectionMode, selectedWorkspacePath, selectedAgentId, strengthProfile,
@@ -185,6 +207,75 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     }
     return true;
   }, [gatewayScopeSeqRef, activeSessionIdRef, pendingRestoreSessionIdRef, setSessions, pushToast, setActiveSessionId, setPendingRestoreSessionId]);
+
+  const assignSessionGroup = useCallback(async (id: string, groupId: string | null, opts?: { silent?: boolean }): Promise<boolean> => {
+    const target = sessionsRef.current.find((s) => s.sessionId === id);
+    if (!target) return false;
+    const nextGroupId = typeof groupId === 'string' && groupId.trim() ? groupId.trim() : null;
+    const prevGroupId = typeof target.groupId === 'string' && target.groupId.trim() ? target.groupId.trim() : null;
+    const scopeGuard = captureGatewayScopeGuard(gatewayScopeSeqRef);
+    const scopeKey = `${gatewayScopeSeqRef.current}:${id}`;
+    const tracker = getGroupAssignTracker(sessionsRef);
+    const existingFlight = tracker.inFlightByScopeKey.get(scopeKey);
+    if (!existingFlight && nextGroupId === prevGroupId) return true;
+    const opSeq = (tracker.seqByScopeKey.get(scopeKey) ?? 0) + 1;
+    tracker.seqByScopeKey.set(scopeKey, opSeq);
+    const prevTail = existingFlight?.tail ?? null;
+    const flight: GroupAssignFlight = existingFlight ?? {
+      count: 0,
+      confirmedGroupId: prevGroupId,
+      tail: Promise.resolve(),
+    };
+    flight.count += 1;
+    tracker.inFlightByScopeKey.set(scopeKey, flight);
+    const applyGroup = (s: PersistentChatSession, gid: string | null): PersistentChatSession => {
+      if (gid) return { ...s, groupId: gid };
+      const copy = { ...s };
+      delete copy.groupId;
+      return copy;
+    };
+    setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, nextGroupId) : s)));
+    const releaseFlight = () => {
+      flight.count -= 1;
+      if (flight.count <= 0) {
+        tracker.inFlightByScopeKey.delete(scopeKey);
+        tracker.seqByScopeKey.delete(scopeKey);
+      }
+    };
+    const runOp = async (): Promise<boolean> => {
+      if (prevTail) {
+        await prevTail;
+        if (!scopeGuard.isCurrent()) {
+          releaseFlight();
+          return false;
+        }
+      }
+      const updated = await updateProductSession(id, { groupId: nextGroupId }).catch(() => null);
+      const isCurrentScope = scopeGuard.isCurrent();
+      const isLatestOp = tracker.seqByScopeKey.get(scopeKey) === opSeq;
+      if (updated && isCurrentScope) {
+        flight.confirmedGroupId = typeof updated.groupId === 'string' && updated.groupId.trim()
+          ? updated.groupId.trim()
+          : null;
+      }
+      releaseFlight();
+      if (!isCurrentScope) return false;
+      if (!updated) {
+        if (isLatestOp) {
+          setSessions((prev) => prev.map((s) => (s.sessionId === id ? applyGroup(s, flight.confirmedGroupId) : s)));
+          if (!opts?.silent) pushToast(getActiveStoreMessages().toastSettingsSaveFailed);
+        }
+        return false;
+      }
+      if (isLatestOp) {
+        setSessions((prev) => applyConfirmedSessionPatch(prev, id, updated));
+      }
+      return true;
+    };
+    const resultPromise = runOp();
+    flight.tail = resultPromise.then(() => undefined);
+    return resultPromise;
+  }, [gatewayScopeSeqRef, sessionsRef, setSessions, pushToast]);
 
   const deleteSession = useCallback(async (id: string, opts?: { silent?: boolean }): Promise<boolean> => {
     const silent = Boolean(opts?.silent);
@@ -302,6 +393,7 @@ export function useProductSessionActions(params: UseProductSessionActionsParams)
     applySessionPatch,
     togglePinSession,
     archiveSession,
+    assignSessionGroup,
     deleteSession,
     branchFromEntry,
     forkSession,
