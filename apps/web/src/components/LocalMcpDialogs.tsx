@@ -159,6 +159,20 @@ function candidateKey(c: Pick<LocalMcpDiscoveredCandidate, 'sourceId' | 'name'>)
   return `${c.sourceId}\0${c.name}`;
 }
 
+function buildDefaultImportState(
+  candidates: LocalMcpDiscoveredCandidate[],
+  targetScope: LocalMcpScope,
+): { selected: Record<string, boolean>; conflictActions: Record<string, LocalMcpConflictAction> } {
+  const selected: Record<string, boolean> = {};
+  const conflictActions: Record<string, LocalMcpConflictAction> = {};
+  for (const item of candidates) {
+    const key = candidateKey(item);
+    selected[key] = !item.conflict[targetScope];
+    conflictActions[key] = 'skip';
+  }
+  return { selected, conflictActions };
+}
+
 export function LocalMcpImportDialog({
   canUseWorkspace,
   workspacePath,
@@ -201,17 +215,9 @@ export function LocalMcpImportDialog({
       if (!mountedRef.current || ctrl.signal.aborted || seq !== scanSeqRef.current) return;
       if (res.ok) {
         setCandidates(res.candidates);
-        const targetScope = scopeRef.current;
-        const nextSelected: Record<string, boolean> = {};
-        const nextActions: Record<string, LocalMcpConflictAction> = {};
-        for (const item of res.candidates) {
-          const key = candidateKey(item);
-          const hasConflict = item.conflict[targetScope];
-          nextSelected[key] = !hasConflict;
-          nextActions[key] = 'skip';
-        }
-        setSelected(nextSelected);
-        setConflictActions(nextActions);
+        const defaults = buildDefaultImportState(res.candidates, scopeRef.current);
+        setSelected(defaults.selected);
+        setConflictActions(defaults.conflictActions);
       } else {
         setCandidates([]);
         setError(
@@ -273,7 +279,14 @@ export function LocalMcpImportDialog({
             compact
             disabled={busy}
             value={scope}
-            onChange={(next) => { setScope(next); setError(''); }}
+            onChange={(next) => {
+              if (next === scope) return;
+              setScope(next);
+              const defaults = buildDefaultImportState(candidates, next);
+              setSelected(defaults.selected);
+              setConflictActions(defaults.conflictActions);
+              setError('');
+            }}
             options={[
               { value: 'global', label: isEn ? 'Global' : '全局' },
               ...(canUseWorkspace ? [{ value: 'workspace' as const, label: isEn ? 'This workspace' : '当前工作区' }] : []),
