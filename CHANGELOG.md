@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 统一按 Magpie 插件生命周期门控回退网关地址解析（`resolveFallbackMagpieUrl` / `isFallbackMagpieAllowed`），覆盖 `/v1/models/probe`、`/v1/runs/stream`、`/v1/runs/compare`、`/v1/runs/live`、工作区记忆归档与 AgentHub 模型发现等路由，并为 `resolveModelDescriptor` 透传 `skipEnvFallback`，确保未安装或已停用 Magpie 且未配置自定义端点时对回退网关发起零出站请求。
+
 - 同一会话流式追加时复用未变化的分支索引，避免历史轮次因分页重复渲染。
 
 - 分页返回活跃分支长度和全会话条目数，避免导出只含尾页或遗漏其他分支。向前翻页时丢弃来自不同分支的响应。
