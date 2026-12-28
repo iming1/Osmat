@@ -48,11 +48,8 @@ import {
 } from './product-store-io.js';
 import { DiskSkillSynchronizer } from './skill-sync.js';
 import {
-  buildSessionPageFromFull,
-  clampSessionPageLimit,
-  clampSessionPageOffset,
-  type SessionPageOptions,
-  type SessionPageResult,
+  buildSessionPageFromFull, clampSessionPageLimit, clampSessionPageOffset,
+  type SessionPageOptions, type SessionPageResult,
 } from './session-page-helpers.js';
 import type { NodeWorkspaceOperations } from './workspace-ops.js';
 

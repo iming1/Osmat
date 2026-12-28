@@ -6,23 +6,12 @@ import { supportedReasoningEffort } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { AUTO_APPROVE_CATEGORIES, countEnabledAutoApprove, localComposerPermission } from '../lib/composerPermissions';
 import {
-  buildStrengthItems,
-  buildTargetScopeKey,
-  clearSubmittedComposerText,
-  isWithinLocalImageBudget,
-  resolveComposerGitBadgeState,
-  resolveComposerWorkspaceInfo,
-  resolveRemoteLaunchReservedSlashCommandIds,
-  submitMidRunPrompt,
-  submitRemoteWorkspaceLaunch,
+  buildStrengthItems, buildTargetScopeKey, clearSubmittedComposerText, isWithinLocalImageBudget,
+  resolveComposerGitBadgeState, resolveComposerWorkspaceInfo, resolveRemoteLaunchReservedSlashCommandIds,
+  submitMidRunPrompt, submitRemoteWorkspaceLaunch,
 } from '../lib/composerSubmitPreflight';
 import type { RemoteRunnerInfo } from '../lib/agenthubRemoteClient';
-import {
-  buildCleanRunnerWorkspaces,
-  formatRemoteAgentDisplayName,
-  normalizeReadableWorkspacePath,
-  resolveRemoteAgentModelOptions,
-} from '../lib/agenthubWorkspaceFormat';
+import { buildCleanRunnerWorkspaces, formatRemoteAgentDisplayName, normalizeReadableWorkspacePath, resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { useRemoteComposerPreferences, useRemoteLaunchTarget } from '../state/useRemoteComposerPreferences';
 import { useComposerText } from '../state/ephemeralStores';
 import { countSessionNativeApprovals, getNativeApprovalsList, nativeApprovalKey, selectSessionNativeApproval, useReviewedNativeApprovalKey } from '../state/nativeApprovalStore';
@@ -382,6 +371,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
     );
   }
 
+  const stopRun = () => void (isCurrentSessionCompareRunning ? store.abortCompareGroup?.() : store.abortRun());
   const checkLocalImages = () => {
     if (isWithinLocalImageBudget(attachedImages)) return true;
     store.pushToast(isEn ? 'Use up to 5 MiB per image and 20 MiB in total.' : '本机图片每张不超过 5 MiB，合计不超过 20 MiB');
@@ -705,7 +695,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
 
           <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} canSend={canSendIdle && !launchingRemote}
             sendLabel={isCurrentSessionRunning ? (queueDefault ? t.sendQueue : t.sendSteer) : t.sendBtn}
-            onStop={isCurrentSessionRunning ? () => void (isCurrentSessionCompareRunning ? store.abortCompareGroup?.() : store.abortRun()) : undefined} stopLabel={t.stopBtn}>
+            onStop={isCurrentSessionRunning ? stopRun : undefined} stopLabel={t.stopBtn}>
             <div ref={addWrapRef} className="remote-attach-menu-wrap">
               <button
                 type="button"
@@ -723,7 +713,7 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
                   hideWorkspaceFiles={Boolean(activeRemoteLaunch)}
                   onOpenDovetStage={onOpenDovetStage} onTriggerFileUpload={() => fileInputRef.current?.click()}
                   onTriggerPhotoUpload={() => photoInputRef.current?.click()}
-                  onStop={isCurrentSessionRunning && canSendIdle ? () => void store.abortRun() : undefined}
+                  onStop={isCurrentSessionRunning && canSendIdle ? stopRun : undefined}
                   onOpenWorkspacePicker={() => setOpenMenu('workspace')}
                   isMobile={isMobile} anchorRef={addWrapRef} composerCardRef={formRef}
                   onClose={() => setOpenMenu(null)}
