@@ -13,6 +13,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PublicMagpiePluginConfig } from '@osmat/protocol';
 import { MagpieCloudError } from '@osmat/plugins';
 import { createBuiltinMagpiePluginAdapter, type MagpiePluginAdapter } from './magpie-plugin-adapter.js';
+import {
+  createOfficialMagpiePluginAdapter,
+  type MagpiePluginAdapterMode,
+} from './official-magpie-plugin-adapter.js';
 import { MagpiePluginStore } from './magpie-plugin-store.js';
 import type { ProductStore } from './product-store.js';
 import { readJsonFileSafe, writeAtomicUtf8Sync } from './product-store-io.js';
@@ -46,6 +50,8 @@ export interface MagpiePluginLifecycleOptions {
   productStore: ProductStore;
   fallbackMagpieUrl?: string;
   adapter?: MagpiePluginAdapter;
+  adapterMode?: MagpiePluginAdapterMode;
+  officialAdapterEntryPath?: string;
   onStateChanged?: (prevAdapter: MagpiePluginAdapter | null, nextState: MagpiePluginLifecycleState) => void;
 }
 
@@ -71,6 +77,8 @@ export class MagpiePluginLifecycleHost {
   private readonly legacyConfigFile: string | null;
   private readonly productStore: ProductStore;
   private readonly fallbackMagpieUrl?: string;
+  private readonly adapterMode: MagpiePluginAdapterMode;
+  private readonly officialAdapterEntryPath?: string;
   private readonly onStateChanged?: (
     prevAdapter: MagpiePluginAdapter | null,
     nextState: MagpiePluginLifecycleState,
@@ -89,6 +97,10 @@ export class MagpiePluginLifecycleHost {
     this.legacyConfigFile = cleanDir ? join(cleanDir, 'magpie-plugin.json') : null;
     this.productStore = options.productStore;
     this.fallbackMagpieUrl = options.fallbackMagpieUrl?.trim() || undefined;
+    this.adapterMode =
+      options.adapterMode ??
+      (process.env.OSMAT_MAGPIE_ADAPTER_MODE?.trim() === 'official-acp' ? 'official-acp' : 'builtin');
+    this.officialAdapterEntryPath = options.officialAdapterEntryPath?.trim() || undefined;
     this.onStateChanged = options.onStateChanged;
     this.injectedAdapter = options.adapter ?? null;
     if (this.injectedAdapter) {
@@ -130,12 +142,21 @@ export class MagpiePluginLifecycleHost {
         productStore: this.productStore,
         fallbackMagpieUrl: this.fallbackMagpieUrl,
       });
-      this.adapter = createBuiltinMagpiePluginAdapter({
-        dataDir: this.dataDir,
-        productStore: this.productStore,
-        fallbackMagpieUrl: this.fallbackMagpieUrl,
-        store: this.store,
-      });
+      this.adapter =
+        this.adapterMode === 'official-acp'
+          ? createOfficialMagpiePluginAdapter({
+              dataDir: this.dataDir,
+              productStore: this.productStore,
+              fallbackMagpieUrl: this.fallbackMagpieUrl,
+              store: this.store,
+              adapterEntryPath: this.officialAdapterEntryPath,
+            })
+          : createBuiltinMagpiePluginAdapter({
+              dataDir: this.dataDir,
+              productStore: this.productStore,
+              fallbackMagpieUrl: this.fallbackMagpieUrl,
+              store: this.store,
+            });
     }
     return this.store;
   }
@@ -145,6 +166,10 @@ export class MagpiePluginLifecycleHost {
     if (this.injectedAdapter) return this.injectedAdapter;
     this.getStoreIfInstalled();
     return this.adapter ?? undefined;
+  }
+
+  public getAdapterMode(): MagpiePluginAdapterMode {
+    return this.adapterMode;
   }
 
   public getState(): MagpiePluginLifecycleState {
