@@ -36,6 +36,11 @@ function toSkillMetadataSummary(skill: SkillDocument) {
   };
 }
 
+function projectSkillToolResponse<T extends { skill?: SkillDocument }>(res: T) {
+  if (!res.skill || (res.skill.enabled && res.skill.scanStatus !== 'blocked')) return res;
+  return { ...res, skill: toSkillMetadataSummary(res.skill) };
+}
+
 export function dispatchSkillTool(params: {
   call: WireToolCall;
   skillsRegistry: SkillsRegistryPort;
@@ -94,7 +99,7 @@ export function dispatchSkillTool(params: {
         ...(requiresTools !== undefined ? { requiresTools } : {}),
       });
       if (res.ok) hostHandlers?.onSkillMutated?.(skillsRegistry.list());
-      return { toolStatus: res.ok ? 'completed' : 'failed', isError: !res.ok, content: JSON.stringify(res) };
+      return { toolStatus: res.ok ? 'completed' : 'failed', isError: !res.ok, content: JSON.stringify(projectSkillToolResponse(res)) };
     }
     if (action === 'patch') {
       const requiresTools = sanitizeRequiresTools(input.requiresTools);
@@ -108,7 +113,7 @@ export function dispatchSkillTool(params: {
         ...(requiresTools !== undefined ? { requiresTools } : {}),
       });
       if (res.ok) hostHandlers?.onSkillMutated?.(skillsRegistry.list());
-      return { toolStatus: res.ok ? 'completed' : 'failed', isError: !res.ok, content: JSON.stringify(res) };
+      return { toolStatus: res.ok ? 'completed' : 'failed', isError: !res.ok, content: JSON.stringify(projectSkillToolResponse(res)) };
     }
     if (action === 'toggle') {
       const skillId = String(input.id ?? '').trim();
@@ -116,10 +121,7 @@ export function dispatchSkillTool(params: {
       const nextEnabled = typeof input.enabled === 'boolean' ? input.enabled : !(existing?.enabled ?? true);
       const res = skillsRegistry.toggle(skillId, nextEnabled);
       if (res.ok) hostHandlers?.onSkillMutated?.(skillsRegistry.list());
-      const payload = res.skill?.scanStatus === 'blocked'
-        ? { ...res, skill: toSkillMetadataSummary(res.skill) }
-        : res;
-      return { toolStatus: res.ok ? 'completed' : 'failed', isError: !res.ok, content: JSON.stringify(payload) };
+      return { toolStatus: res.ok ? 'completed' : 'failed', isError: !res.ok, content: JSON.stringify(projectSkillToolResponse(res)) };
     }
     if (action === 'delete') {
       const res = skillsRegistry.delete(String(input.id ?? ''));

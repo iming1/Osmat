@@ -54,6 +54,7 @@ import {
   consumePrefetchedToolEntry,
   createEntryIdAllocator,
   drainPrefetchedBatch,
+  emitToolStartForLoop,
   evaluatePostTurnCompletionGuards,
   evaluateRepeatCallStep,
   executeExtraToolSafely,
@@ -587,10 +588,11 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
     const prefetchedSubagents: PrefetchedSubagentMap = new Map();
     const consumedToolIndices = new Set<number>();
     const consumedSubagentIndices = new Set<number>();
+    const emitToolStart = (c: WireToolCall) => emitToolStartForLoop({ sessionId, turn, call: c, allocateEntryId, pendingCallEntryIds, onLoopEvent });
     const skipRemaining = (fromIndex: number, reason: string, isError: boolean) =>
       skipRemainingBatchToolCalls({
         toolCalls: turnRes.toolCalls, fromIndex, reason, isError, prefetchedByIndex, prefetchedSubagents,
-        emitToolExchange, emitToolEnd: (c, st, err, msg, startedMs) => emitToolEnd(turn, c, st, err, msg, startedMs),
+        emitToolStart, emitToolExchange, emitToolEnd: (c, st, err, msg, startedMs) => emitToolEnd(turn, c, st, err, msg, startedMs),
       });
     const batchAbort = new AbortController();
     if (signal?.aborted) batchAbort.abort();
@@ -622,9 +624,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       const prefetchedEntry = prefetchedByIndex.get(callIdx);
       const prefetchedSub = prefetchedSubagents.get(callIdx);
       const toolStartMs = prefetchedEntry?.startedMs ?? prefetchedSub?.startedMs ?? Date.now();
-      const toolCallEntryId = allocateEntryId();
-      pendingCallEntryIds.set(call.id, toolCallEntryId);
-      onLoopEvent?.({ type: 'tool_start', sessionId, turn, entryId: toolCallEntryId, toolCallId: call.id, toolName: call.name, input: call.input });
+      const toolCallEntryId = emitToolStart(call);
 
       const repeatCheck = evaluateRepeatCallStep({
         call, lastCallName, lastCallInput, lastCallSig, consecutiveRepeats, enabledGuards: decision.enabledGuards,

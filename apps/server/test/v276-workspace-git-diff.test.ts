@@ -684,4 +684,86 @@ describe('collectWorkspaceGitDiff', () => {
       }
     }
   });
+
+  it('tracks inHunk state so YAML frontmatter --- and ++ lines are counted without phantom files', async () => {
+    const dir = makeTempDir();
+    initGitRepo(dir);
+
+    writeFileSync(join(dir, 'frontmatter.md'), 'body', 'utf8');
+    writeFileSync(join(dir, 'removed-fm.md'), '---\nold: 1\n---\n-- drop-me\nkeep', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: dir, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, windowsHide: true });
+
+    writeFileSync(join(dir, 'frontmatter.md'), '---\ntitle: Hi\n---\n++ fake-header\nbody', 'utf8');
+    writeFileSync(join(dir, 'removed-fm.md'), 'keep', 'utf8');
+
+    const res = await collectWorkspaceGitDiff(dir);
+    expect(res.ok).toBe(true);
+    expect(res.files).toHaveLength(2);
+    expect(res.files.find((f) => f.filePath === 'frontmatter.md')).toMatchObject({ status: 'modified', added: 4, removed: 0 });
+    expect(res.files.find((f) => f.filePath === 'removed-fm.md')).toMatchObject({ status: 'modified', added: 0, removed: 4 });
+    expect(res.totalAdded).toBe(4);
+    expect(res.totalRemoved).toBe(4);
+  });
+
+  it('parses edited and deleted paths containing " b/" without fabricating phantom entries', async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, 'foo b'), { recursive: true });
+    initGitRepo(dir);
+
+    writeFileSync(join(dir, 'foo b', 'edit.txt'), 'a\n', 'utf8');
+    writeFileSync(join(dir, 'foo b', 'del.txt'), 'gone1\ngone2\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: dir, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, windowsHide: true });
+
+    writeFileSync(join(dir, 'foo b', 'edit.txt'), 'a\nb\n', 'utf8');
+    unlinkSync(join(dir, 'foo b', 'del.txt'));
+
+    const res = await collectWorkspaceGitDiff(dir);
+    expect(res.ok).toBe(true);
+    expect(res.files).toHaveLength(2);
+    const edited = res.files.find((f) => f.filePath === 'foo b/edit.txt');
+    const deleted = res.files.find((f) => f.filePath === 'foo b/del.txt');
+    expect(edited).toMatchObject({ status: 'modified', added: 1, removed: 0 });
+    expect(edited?.patch).toContain('+b');
+    expect(deleted).toMatchObject({ status: 'deleted', added: 0, removed: 2 });
+    expect(deleted?.patch).toContain('-gone1');
+  });
+
+  it('returns git_diff_failed and HTTP 500 when git diff HEAD fails on a corrupt object', async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, 'data');
+    const repo = join(root, 'corrupt-diff');
+    mkdirSync(repo, { recursive: true });
+    initGitRepo(repo);
+
+    writeFileSync(join(repo, 'note.txt'), 'before\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, windowsHide: true });
+
+    const blobSha = execFileSync('git', ['rev-parse', 'HEAD:note.txt'], { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+    const blobPath = join(repo, '.git', 'objects', blobSha.slice(0, 2), blobSha.slice(2));
+    writeFileSync(join(repo, 'note.txt'), 'after\n', 'utf8');
+    chmodSync(blobPath, 0o644);
+    writeFileSync(blobPath, 'CORRUPT_BLOB', 'utf8');
+
+    const directRes = await collectWorkspaceGitDiff(repo);
+    expect(directRes).toMatchObject({ ok: false, error: 'git_diff_failed', isGitRepo: true, totalAdded: 0, totalRemoved: 0, files: [] });
+    expect(directRes.message).toBeTruthy();
+
+    const srv = createOsmatServer({ dataDir, workspaceDir: repo, port: 0, skipAdbProbe: true });
+    servers.push(srv);
+    const { url } = await srv.start(0);
+
+    const resp = await fetch(`${url}/v1/workspaces/diff?workspacePath=${encodeURIComponent(repo)}`);
+    expect(resp.status).toBe(500);
+    expect(await resp.json()).toMatchObject({
+      ok: false,
+      error: 'git_diff_failed',
+      isGitRepo: true,
+      totalAdded: 0,
+      totalRemoved: 0,
+      files: [],
+    });
+  });
 });

@@ -210,9 +210,15 @@ export function loadLocalMcpServers(input?: string | LocalMcpLoadOptions): Local
   const scopeKey = ownerId
     ? JSON.stringify([ownerId, canonicalHomeDir, canonicalBaseFile, canonicalProjectFile])
     : JSON.stringify([canonicalHomeDir, canonicalBaseFile, canonicalProjectFile]);
+  const distinctCanonicalProjectFile =
+    canonicalProjectFile && (!canonicalBaseFile || canonicalProjectFile !== canonicalBaseFile)
+      ? canonicalProjectFile
+      : '';
   reconcileMcpPoolScope(scopeKey, [...baseSignatures, ...projectSignatures], {
     ...(ownerId ? { ownerId } : {}),
+    homeDir: canonicalHomeDir,
     baseFile: canonicalBaseFile,
+    projectFile: distinctCanonicalProjectFile,
     baseFileSignatures,
     baseSignatures,
     projectSignatures,
