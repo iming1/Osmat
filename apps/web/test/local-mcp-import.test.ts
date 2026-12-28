@@ -230,6 +230,122 @@ describe('LocalMcpImportDialog & SettingsLocalMcpPanel Import Flow', () => {
     hooks.cleanupEffects();
   });
 
+  it('recomputes checkboxes from target scope conflicts and resets conflict actions to skip on scope switch', async () => {
+    vi.resetModules();
+    const hooks = createHookHarness();
+    vi.doMock('react', hooks.mockReact);
+    vi.doMock('../src/i18n/messages', () => ({ useI18n: () => ({ locale: 'en' }) }));
+
+    const discoverLocalMcpConfigs = vi.fn(async (): Promise<LocalMcpDiscoverResponse> => ({
+      ok: true,
+      sources: [{ sourceId: 'cursor', sourceLabel: 'Cursor', found: true, serverCount: 3 }],
+      candidates: [
+        {
+          sourceId: 'cursor',
+          sourceLabel: 'Cursor',
+          name: 'filesystem',
+          transport: 'stdio',
+          command: 'npx',
+          args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'],
+          envKeys: [],
+          headerKeys: [],
+          disabled: false,
+          conflict: { global: false, workspace: true },
+        },
+        {
+          sourceId: 'cursor',
+          sourceLabel: 'Cursor',
+          name: 'docs',
+          transport: 'http',
+          url: 'https://mcp.example.com/sse',
+          envKeys: [],
+          headerKeys: [],
+          disabled: false,
+          conflict: { global: true, workspace: false },
+        },
+        {
+          sourceId: 'cursor',
+          sourceLabel: 'Cursor',
+          name: 'shared',
+          transport: 'http',
+          url: 'https://mcp.example.com/shared',
+          envKeys: [],
+          headerKeys: [],
+          disabled: false,
+          conflict: { global: true, workspace: true },
+        },
+      ],
+      checkedAt: '2026-12-25T00:00:00.000Z',
+    }));
+
+    vi.doMock('../src/state/localMcpApi', async () => {
+      const actual = await vi.importActual<typeof import('../src/state/localMcpApi')>('../src/state/localMcpApi');
+      return { ...actual, discoverLocalMcpConfigs };
+    });
+
+    const { LocalMcpImportDialog } = await import('../src/components/LocalMcpDialogs');
+    const { SegmentedControl } = await import('../src/components/Primitives');
+    const onClose = vi.fn();
+    const onImport = vi.fn(async (_scope: LocalMcpScope, _selections: LocalMcpImportSelection[]) => '');
+
+    const renderDialog = () => {
+      const tree = hooks.runRender(() =>
+        LocalMcpImportDialog({
+          canUseWorkspace: true,
+          workspacePath: '/repo/app',
+          initialScope: 'global',
+          onClose,
+          onImport,
+        }),
+      );
+      return { tree, elements: collectElements(tree) };
+    };
+
+    renderDialog();
+    await flushMicrotasks();
+    let { elements } = renderDialog();
+
+    // Initial Global defaults: filesystem checked, docs & shared unchecked
+    let checkboxes = elements.filter((el) => el.type === 'input' && el.props.type === 'checkbox');
+    expect(checkboxes.map((el) => el.props.checked)).toEqual([true, false, false]);
+
+    // Enable docs & shared in Global and set both to Overwrite
+    (checkboxes[1]!.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: true } });
+    (checkboxes[2]!.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: true } });
+    ({ elements } = renderDialog());
+    const docsConflict = elements.find((el) => el.type === SegmentedControl && el.props.ariaLabel === 'Conflict action for docs');
+    const sharedConflict = elements.find((el) => el.type === SegmentedControl && el.props.ariaLabel === 'Conflict action for shared');
+    (docsConflict!.props.onChange as (next: 'skip' | 'overwrite') => void)('overwrite');
+    (sharedConflict!.props.onChange as (next: 'skip' | 'overwrite') => void)('overwrite');
+    ({ elements } = renderDialog());
+
+    // Switch scope to This workspace -> checkboxes recompute from workspace conflicts & actions reset to skip
+    const scopeControl = elements.find((el) => el.type === SegmentedControl && el.props.ariaLabel === 'Import to');
+    expect(scopeControl).toBeTruthy();
+    (scopeControl!.props.onChange as (next: LocalMcpScope) => void)('workspace');
+    ({ elements } = renderDialog());
+
+    checkboxes = elements.filter((el) => el.type === 'input' && el.props.type === 'checkbox');
+    expect(checkboxes.map((el) => el.props.checked)).toEqual([false, true, false]);
+
+    // Checking shared in workspace must default to Skip, not stale Overwrite
+    (checkboxes[2]!.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: true } });
+    ({ elements } = renderDialog());
+    const workspaceSharedConflict = elements.find(
+      (el) => el.type === SegmentedControl && el.props.ariaLabel === 'Conflict action for shared',
+    );
+    expect(workspaceSharedConflict?.props.value).toBe('skip');
+
+    // Submit in workspace -> docs imported without conflictAction, shared carries skip (never stale overwrite)
+    const form = elements.find((el) => el.type === 'form');
+    await (form!.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({ preventDefault: () => undefined });
+    expect(onImport).toHaveBeenCalledWith('workspace', [
+      { sourceId: 'cursor', serverName: 'docs' },
+      { sourceId: 'cursor', serverName: 'shared', conflictAction: 'skip' },
+    ]);
+    hooks.cleanupEffects();
+  });
+
   it('blocks import when the raw JSON editor is dirty and reloads status and editor after successful import', async () => {
     vi.resetModules();
     const hooks = createHookHarness();

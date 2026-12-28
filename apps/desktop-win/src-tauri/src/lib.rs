@@ -100,7 +100,12 @@ pub(crate) fn request_app_quit(app: &AppHandle) {
     });
 }
 
-fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: bool) -> bool {
+fn uncloak_and_reveal_main(
+    app: &AppHandle,
+    expected_gen: u64,
+    activate_focus: bool,
+    pending_eval_script: Option<String>,
+) -> bool {
     if app.get_webview_window("main").is_none() {
         return false;
     }
@@ -139,6 +144,9 @@ fn uncloak_and_reveal_main(app: &AppHandle, expected_gen: u64, activate_focus: b
         if plan.focus {
             let _ = live_win.set_focus();
         }
+        if let Some(script) = pending_eval_script {
+            let _ = live_win.eval(&script);
+        }
     })
     .is_ok()
 }
@@ -167,9 +175,9 @@ pub(crate) fn open_or_focus_main_window_with_seq(
         if let ExistingWindowAction::RevealNow {
             generation,
             activate_focus: focus,
-        } = window_lifecycle::on_open_or_focus_existing(activate_focus)
+        } = window_lifecycle::on_open_or_focus_existing(activate_focus, eval_script.clone())
         {
-            let _ = uncloak_and_reveal_main(app, generation, focus);
+            let _ = uncloak_and_reveal_main(app, generation, focus, None);
             if let Some(script) = eval_script {
                 let _ = win.eval(&script);
             }
@@ -287,6 +295,7 @@ pub(crate) fn open_or_focus_main_window_with_seq(
                     &fallback_handle,
                     claim.generation,
                     claim.activate_focus,
+                    claim.pending_eval_script,
                 );
             }
         }
@@ -419,7 +428,12 @@ async fn osmat_first_frame_ready(
         if !QUIT_REQUESTED.load(Ordering::SeqCst) {
             if let Some(claim) = window_lifecycle::claim_initial_reveal(window_gen) {
                 webview_recovery::on_first_frame_ready(claim.generation);
-                let _ = uncloak_and_reveal_main(&app, claim.generation, claim.activate_focus);
+                let _ = uncloak_and_reveal_main(
+                    &app,
+                    claim.generation,
+                    claim.activate_focus,
+                    claim.pending_eval_script,
+                );
             } else if let Some(gen) =
                 window_gen.filter(|&g| window_lifecycle::current_window_generation() == g)
             {
