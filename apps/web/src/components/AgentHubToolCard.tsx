@@ -7,6 +7,7 @@
  * Author: Tanner
  */
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { countChatFindMatches } from '../utils/chatFindMatch';
 import { prefersReducedMotion } from '../utils/interactionPhysics';
 import { copyTextUniversal, highlightFind } from './MarkdownCodeAndBlocks';
 import type { ConversationItem } from '../lib/agenthubRemoteFold';
@@ -18,7 +19,13 @@ import {
 } from '../lib/universalDiffParser';
 import { IconCheck, IconChevronRight, IconCopy, IconQuote } from './Icons';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
-import { inferToolCategory, ToolCodeSection, ToolGlyph, toolPreview } from './ToolActivitySummary';
+import {
+  inferToolCategory,
+  renderBoundedFindHighlight,
+  ToolCodeSection,
+  ToolGlyph,
+  toolPreview,
+} from './ToolActivitySummary';
 
 export type { ParsedDiffStats };
 
@@ -154,6 +161,7 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
   defaultOpen = false,
   findQuery = '',
   revealToken,
+  revealMatchIndex,
   onQuote,
 }: {
   item: ConversationItem;
@@ -162,6 +170,7 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
   defaultOpen?: boolean;
   findQuery?: string;
   revealToken?: number;
+  revealMatchIndex?: number;
   onQuote?: (label: string, text: string) => void;
 }) {
   const [open, setOpen] = useState(() => defaultOpen || Boolean(revealToken));
@@ -201,6 +210,21 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
     !(command && isCommandPreview(item.description, command)) ? item.description : undefined;
   const fullDetail = !diffStats && !command && cleanDetail !== description ? cleanDetail : '';
   const hasBody = Boolean(diffStats || fullDetail || command || item.output?.trim() || description);
+
+  const findOffsets = useMemo(() => {
+    const q = findQuery.trim();
+    if (!q) return { command: 0, fullDetail: 0, description: 0, output: 0 };
+    const previewCount = cleanDetail && preview ? countChatFindMatches(preview, q) : 0;
+    const commandCount = diffSource !== 'command' && command ? countChatFindMatches(command, q) : 0;
+    const fullDetailCount = fullDetail ? countChatFindMatches(fullDetail, q) : 0;
+    const descCount = description ? countChatFindMatches(description, q) : 0;
+    return {
+      command: previewCount,
+      fullDetail: previewCount + commandCount,
+      description: previewCount + commandCount + fullDetailCount,
+      output: previewCount + commandCount + fullDetailCount + descCount,
+    };
+  }, [findQuery, cleanDetail, preview, diffSource, command, fullDetail, description]);
 
   const toolPayload = [
     command,
@@ -268,8 +292,14 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
           <div className="osmat-disclosure-inner">
             <div className="ah-tool-body">
               {diffSource !== 'command' && command && (
-                <ToolCodeSection label={inferToolCategory(label) === 'command'
-                  ? (isEn ? 'Command' : '命令') : (isEn ? 'Input' : '输入')} text={command} findQuery={findQuery} />
+                <ToolCodeSection
+                  label={inferToolCategory(label) === 'command'
+                    ? (isEn ? 'Command' : '命令') : (isEn ? 'Input' : '输入')}
+                  text={command}
+                  findQuery={findQuery}
+                  revealMatchIndex={revealMatchIndex}
+                  occurrenceOffset={findOffsets.command}
+                />
               )}
               {allDiffs.length === 1 ? (
                 <UnifiedDiffViewer
@@ -307,10 +337,37 @@ export const AgentHubToolCard = memo(function AgentHubToolCard({
                   ))}
                 </div>
               )}
-              {fullDetail && <ToolCodeSection label={isEn ? 'Input' : '输入'} text={fullDetail} findQuery={findQuery} />}
-              {description && <p className="ah-tool-desc-copy">{findQuery ? highlightFind(description, findQuery, `td-${item.id}`) : description}</p>}
+              {fullDetail && (
+                <ToolCodeSection
+                  label={isEn ? 'Input' : '输入'}
+                  text={fullDetail}
+                  findQuery={findQuery}
+                  revealMatchIndex={revealMatchIndex}
+                  occurrenceOffset={findOffsets.fullDetail}
+                />
+              )}
+              {description && (
+                <p className="ah-tool-desc-copy">
+                  {findQuery
+                    ? renderBoundedFindHighlight(description, findQuery, `td-${item.id}`, {
+                        targetMatchIndex: typeof revealMatchIndex === 'number' ? revealMatchIndex - findOffsets.description : undefined,
+                        occurrenceBase: findOffsets.description,
+                      })
+                    : description}
+                </p>
+              )}
               {item.output?.trim() && diffSource !== 'output' && (
-                <ToolCodeSection label={isEn ? 'Output' : '输出'} text={item.output} output findQuery={findQuery} />
+                <ToolCodeSection
+                  label={isEn ? 'Output' : '输出'}
+                  text={item.output}
+                  output
+                  isLive={status === 'running'}
+                  isEn={isEn}
+                  findQuery={findQuery}
+                  revealToken={revealToken}
+                  revealMatchIndex={revealMatchIndex}
+                  occurrenceOffset={findOffsets.output}
+                />
               )}
               <div className="ah-tool-foot-actions">
                 <button type="button" className={`ah-mini-copy-btn${copied ? ' is-copied' : ''}`} onClick={() => void handleCopyOutput()}>
