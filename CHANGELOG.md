@@ -41,6 +41,7 @@
 
 ### 修复
 
+- 修复侧边栏远端会话树在仅列出单个工作站时将 `selectedRunnerId: "all"` 折叠为该单一工作站 ID 导致其余离线/缓存工作站会话被隐藏的问题（`apps/web/src/lib/agenthubSessionTree.ts`）：在 `buildAgentHubSidebarModel` 中始终保留 `selectedRunnerId === "all"` 对应的 `effectiveRunnerId === "all"`（显式单工作站筛选、空值回退与 `activeRunner` 推导保持不变），并新增独立回归测试 `apps/web/test/sidebar-all-runner-filter.test.ts`。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
 - 加固本地配置与记忆加载校验：`readOsmatMemoryFileSafe` 改用 `lstatSync` + `realpathSync.native` + `isPathInsideRoot` 约束记忆读取在 `.Osmat` 根目录内，拒绝符号链接及越界目标并记录 `MEMORY_PATH_SYMLINK` / `MEMORY_PATH_OUTSIDE_ROOT` 诊断；`readOsmatConfigOverrides` 与 `validateConfigBackupBundle` 对 `autoApprove` 逐项校验，非法非布尔值改为 fail-closed（`false`）并报告 `INVALID_BOOLEAN` 及未知键诊断；`@osmat/plugins` 的 `isHttpUrl` 与 `liveApiEndpoint` 校验拦截 ASCII 控制字符并按叶裁剪。
 - 修复远端排队消息重试破坏 FIFO 顺序、忽略 `runningSend: "queue"` 偏好、队列清空重填后残留 `queueIndex` 遮蔽失败队首，以及空闲阻塞态误报"等待当前轮次结束"的问题（`AgentHubComposerDock.tsx`、`codexControlView.ts`、`AgentHubMainStage.tsx`）：仅允许队首（`selectedIndex === 0`）按 `runningSend` 意图决定轮次中 steer（保留非失败项显式 `Send Now`），通过 `useEffect` 在队列清空、缩短或队首新转入失败时重置 `queueIndex` 为 `0`（重置后仍支持手动翻页），并为桌面端占用、释放/切换控制权、浏览器/工作站离线、待审批/提问、运行中与待受理乐观消息输出精确中英双语提示文案。
