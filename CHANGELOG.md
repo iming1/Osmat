@@ -16,6 +16,7 @@
 - 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
 - Android 推送通知对账逻辑抽离为包内共享的 `InterventionNotificationReconciler`（统一目标匹配、网关快照对账、后台线程执行与 JSON/会话键解析），`ApprovalNotificationReconciler` 与 `QuestionNotificationReconciler` 保持薄门面并消除二者跨文件依赖。
 
+- 为 `MagpiePluginStore` 持久化归一化 `boundOrigin` 并在 `MagpieEffectiveConnection` 暴露 `originBound`，在 `modelHeaders` 与 `resolveGatewayAdapter` 中门控同源绑定状态：当启用 `reusePrimaryEndpoint` 并切换主模型服务商至非 Magpie 端点时，不再向第三方端点发送 `X-Magpie-Session`、`X-Magpie-Prices`、`X-Magpie-Drawers`、`X-Magpie-Account` 或 `CF-Access-*` 请求头，且跳过 `magpie_price` 注入；切回原 Magpie origin 后自动恢复路由，旧版 `magpie-plugin.json` 启动加载时自动迁移。
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
