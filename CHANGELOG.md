@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复多模型并行对比破坏原生聊天滚动与流式流畅度的问题：将 `liveCompareRun` 接入 `useOsmatChatViewportStage` 的提交重置与流式帧回调，在 `DETAIL_SCROLL_SELECTOR` / `DETAIL_CLICK_SELECTOR` 补齐 `.compare-card-body` 与对比控制按钮（含 `.compare-fold-btn`），为 `.compare-group-shell` 与 `.compare-card` 补齐 `data-message-id` 并在展开/网格切换/折叠前通过 `keepAnchorPosition` 锁定阅读锚点；抽离 `React.memo(CompareCard)` 隔离兄弟卡重渲染并为流式卡片启用 `MarkdownView` 的 `isStreaming` 模式，在 `compareRunActions.ts` 增加按动画帧合并 `text_delta`/`thinking_delta`（终态/结构事件前同步刷盘、取消/切代立即清理）以及基于 `copyTextUniversal` + `createCopyFeedbackController` 的卸载清理。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
