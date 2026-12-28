@@ -73,7 +73,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
   {
     id: 'nav-sidebar-search',
     group: 'navigation',
-    label: { en: 'Focus sidebar search & all conversations', zh: '聚焦侧栏搜索与全部对话' },
+    label: { en: 'Search chats and messages', zh: '搜索会话和消息' },
     bindings: [['Alt', '1'], ['Alt', '2']],
     keywords: 'sidebar search conversations chats list 侧栏 搜索 全部对话 列表',
     customizable: true,
@@ -170,9 +170,9 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutEntry[] = [
   {
     id: 'panel-right-sidebar',
     group: 'window-panels',
-    label: { en: 'Toggle right context panel', zh: '展开或收起右侧概览栏' },
+    label: { en: 'Toggle file changes', zh: '展开或收起变更记录' },
     bindings: [['Mod', 'I']],
-    keywords: 'right sidebar context overview panel 右侧栏 概览 面板',
+    keywords: 'right sidebar changes review diff 右侧栏 变更记录',
     customizable: true,
   },
   {

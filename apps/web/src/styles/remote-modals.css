@@ -206,7 +206,7 @@ dialog.osmat-dialog::backdrop { background: rgba(10, 15, 13, 0.44); backdrop-fil
    ========================================================================== */
 .settings-page {
   position: fixed; inset: 0; z-index: 210; display: flex; flex-direction: column;
-  background: var(--remote-bg); color: var(--remote-ink); overflow: hidden; animation: ht-fade-in 0.18s ease both;
+  background: var(--remote-bg); color: var(--remote-ink); overflow: hidden;
 }
 .settings-page:focus { outline: none; }
 /* State-cached pre-rendered Settings (`modern-web-guidance` `faster-spa-view-transitions`) */
@@ -237,6 +237,7 @@ dialog.osmat-dialog::backdrop { background: rgba(10, 15, 13, 0.44); backdrop-fil
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
 .ht-settings-title-group { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.detail-title-slot > span:not(:last-child) { display: none; }
 .ht-settings-title-group h1 { margin: 0; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.015em; color: var(--remote-ink); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ht-settings-search {
   display: flex; align-items: center; gap: 8px; flex: 0 1 220px; min-width: 136px; height: 36px; padding: 0 12px;

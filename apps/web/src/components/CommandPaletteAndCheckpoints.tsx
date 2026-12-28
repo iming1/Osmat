@@ -16,12 +16,15 @@ import {
   type SessionSearchHit,
 } from '../state/sessionSearchClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
+import { discoverySearchEntries, searchSyncedMessages } from '../lib/searchSyncedMessages';
 import type { OsmatProductStore } from '../types/product';
 import type { PrimaryStageId } from '../utils/experienceContinuity';
 import type { ShortcutKeybindingsMap } from '../utils/shortcutKeybindings';
 import { isMobilePlatformContext } from '../utils/tauriHostBridge';
 import { isImeComposingEvent, useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useNativeModalDialog } from '../utils/useNativeModalDialog';
+import { AgentHubBrandIcon } from './AgentHubBrandIcon';
+import { SessionUnreadDot } from '../state/sessionReadState';
 import {
   IconBranch, IconCpu, IconKeyboard,
   IconChat, IconClose, IconCompress, IconDownload, IconLayers, IconMonitor, IconMoon, IconPhone,
@@ -55,6 +58,7 @@ export {
 type PaletteMessageSearchState = 'idle' | 'loading' | 'success' | 'error';
 
 const CMDK_SEARCH_DEBOUNCE_MS = 200;
+const PAGE_SIZE = 48;
 
 export function CommandPaletteModal({
   store,
@@ -69,6 +73,7 @@ export function CommandPaletteModal({
   onOpenSettingsUsage,
   onOpenSettingsRunner,
   onOpenRemoteSession,
+  onFindRemote,
   onToggleQuickTheme,
   onOpenShortcuts,
   onOpenForkDialog,
@@ -85,6 +90,7 @@ export function CommandPaletteModal({
   onOpenSettingsUsage?: () => void;
   onOpenSettingsRunner?: () => void;
   onOpenRemoteSession?: (runnerId: string, hubSessionId: string) => void;
+  onFindRemote?: (runnerId: string, hubSessionId: string, query: string) => void;
   onToggleQuickTheme: () => void;
   onOpenShortcuts?: () => void;
   onOpenForkDialog?: (sessionId: string) => void;
@@ -92,73 +98,76 @@ export function CommandPaletteModal({
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
   const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const lastCompEndRef = useRef<number | null>(null);
 
-  const [query, setQuery] = useState<string>('');
+  const [query, setQuery] = useState(store.sessionSearchQuery ?? '');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [remoteHits, setRemoteHits] = useState<Awaited<ReturnType<typeof searchSyncedMessages>>>([]);
+  const hubRef = useRef(agentHub);
+  hubRef.current = agentHub;
+  const [actionsOnly, setActionsOnly] = useState(false);
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [messageHits, setMessageHits] = useState<SessionSearchHit[]>([]);
   const [messageSearchState, setMessageSearchState] = useState<PaletteMessageSearchState>('idle');
   const [searchRetryNonce, setSearchRetryNonce] = useState<number>(0);
   const cleanQuery = query.trim();
 
+  useLayoutEffect(() => {
+    if (closeRef.current) closeRef.current.autofocus = isMobile;
+  }, [isMobile]);
+
   useNativeModalDialog(dialogRef, store.commandPaletteOpen, () => store.setCommandPaletteOpen(false), {
     resetReturnValue: true,
   });
 
   useEffect(() => {
-    if (!store.commandPaletteOpen) {
-      setMessageHits([]);
-      setMessageSearchState('idle');
-      return;
-    }
-    setQuery('');
+    if (!store.commandPaletteOpen) return;
+    setQuery(store.sessionSearchQuery ?? '');
     setActiveIdx(0);
-    setMessageHits([]);
-    setMessageSearchState('idle');
-    window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [store.commandPaletteOpen]);
 
   useEffect(() => {
-    if (!store.commandPaletteOpen || cleanQuery.length < 2 || !supportsCrossSessionSearch(store.connectionMode)) {
-      setMessageHits([]);
+    setRemoteHits([]);
+    setMessageHits([]);
+    const local = supportsCrossSessionSearch(store.connectionMode);
+    if (actionsOnly || !store.commandPaletteOpen || cleanQuery.length < 2 || (!local && !hubRef.current)) {
       setMessageSearchState('idle');
       return;
     }
     setMessageSearchState('loading');
-    setMessageHits([]);
     const ctrl = new AbortController();
-    const timer = window.setTimeout(() => {
-      void searchProductSessions({
-        query: cleanQuery,
-        limit: DEFAULT_SESSION_SEARCH_LIMIT,
-        offset: 0,
-        connectionMode: store.connectionMode,
-        signal: ctrl.signal,
-      }).then((res) => {
-        if (ctrl.signal.aborted || res.aborted) return;
-        if (res.ok) {
-          setMessageHits(res.hits);
-          setMessageSearchState('success');
-        } else {
-          setMessageHits([]);
-          setMessageSearchState('error');
-        }
-      });
+    const { signal } = ctrl;
+    const timer = window.setTimeout(async () => {
+      const hub = hubRef.current;
+      const [localResult, remoteResult] = await Promise.allSettled([
+        local ? searchProductSessions({ query: cleanQuery, limit: DEFAULT_SESSION_SEARCH_LIMIT, offset: 0,
+          connectionMode: store.connectionMode, signal }).then(result => {
+          if (!signal.aborted && result.ok) setMessageHits(result.hits);
+          return result.ok;
+        }) : true,
+        hub && searchSyncedMessages(hub, cleanQuery, signal).then(hits => {
+          if (!signal.aborted) setRemoteHits(hits);
+        }),
+      ]);
+      if (signal.aborted) return;
+      const failed = localResult.status === 'rejected' || !localResult.value || remoteResult.status === 'rejected';
+      setMessageSearchState(failed ? 'error' : 'success');
     }, CMDK_SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [cleanQuery, store.commandPaletteOpen, store.connectionMode, searchRetryNonce]);
+  }, [cleanQuery, store.commandPaletteOpen, store.connectionMode, agentHub?.endpointKey, searchRetryNonce, actionsOnly]);
 
   const handleQueryChange = (nextQuery: string) => {
     const nextClean = nextQuery.trim();
     setQuery(nextQuery);
     if (nextClean === cleanQuery) return;
+    setRemoteHits([]);
     setMessageHits([]);
-    if (store.commandPaletteOpen && nextClean.length >= 2 && supportsCrossSessionSearch(store.connectionMode)) {
+    if (!actionsOnly && store.commandPaletteOpen && nextClean.length >= 2 && supportsCrossSessionSearch(store.connectionMode)) {
       setMessageSearchState('loading');
     } else {
       setMessageSearchState('idle');
@@ -239,6 +248,8 @@ export function CommandPaletteModal({
     return messageHits.map((hit) => ({
       id: `msg-${hit.sessionId}-${hit.entryId ?? 'title'}`,
       group: 'messages',
+      agent: 'osmat',
+      sessionKey: hit.sessionId,
       label: hit.title.trim() || t.newChatTitle,
       snippet: hit.snippet,
       keywords: `${hit.title} ${hit.snippet}`,
@@ -252,10 +263,29 @@ export function CommandPaletteModal({
     }));
   }, [messageHits, onSwitchStage, query, store, t.newChatTitle]);
 
-  const filtered = useMemo(
-    () => [...filterPaletteEntries(allItems, query), ...messageEntries],
-    [allItems, query, messageEntries],
-  );
+  const discovered = useMemo(() => agentHub && onOpenRemoteSession
+    ? discoverySearchEntries(agentHub, (runner, candidate) => {
+      dialogRef.current?.close();
+      void agentHub.resumeCandidate(runner, candidate, { onOptimisticOpen: onOpenRemoteSession });
+    }) : [], [agentHub?.runners, agentHub?.sessions, agentHub?.resumeCandidate, onOpenRemoteSession]);
+  const filtered = useMemo(() => {
+    const matches = filterPaletteEntries([...allItems, ...discovered], query, !isMobile && !cleanQuery);
+    if (!isMobile && !cleanQuery) return matches;
+    const commands = matches.filter(item => !item.capBucket);
+    if (actionsOnly) return commands;
+    const titles = matches.filter(item => item.capBucket).map(item => ({ ...item, group: 'sessions' as const }));
+    const snippets: PaletteEntry[] = remoteHits.map(({ session, snippet }) => ({
+      id: `hit-${session.runnerId}-${session.hubSessionId}`, group: 'messages', label: session.title, snippet,
+      agent: session.agent, sessionKey: `ah:${session.runnerId}::${session.hubSessionId}`,
+      keywords: '', run: () => {
+        dialogRef.current?.close();
+        onFindRemote?.(session.runnerId, session.hubSessionId, cleanQuery);
+      },
+    }));
+    const results = [...titles, ...messageEntries, ...snippets];
+    if (isMobile) return cleanQuery ? results : titles.sort((left, right) => (right.updated ?? 0) - (left.updated ?? 0));
+    return [...results, ...commands];
+  }, [allItems, discovered, query, cleanQuery, messageEntries, remoteHits, actionsOnly, isMobile, onFindRemote]);
 
   const safeActiveIdx = clampPaletteActiveIndex(activeIdx, filtered.length);
 
@@ -265,9 +295,10 @@ export function CommandPaletteModal({
     itemCount: filtered.length,
   });
 
+  const renderCount = Math.min(filtered.length, Math.max(visibleCount, safeActiveIdx + 1));
   const groupedFiltered = useMemo(() => {
     const groups: Array<{ key: PaletteGroupKey; labelId: string; items: Array<{ item: PaletteEntry; idx: number }> }> = [];
-    for (let idx = 0; idx < filtered.length; idx += 1) {
+    for (let idx = 0; idx < renderCount; idx += 1) {
       const item = filtered[idx]!;
       const last = groups[groups.length - 1];
       if (last && last.key === item.group) {
@@ -277,9 +308,13 @@ export function CommandPaletteModal({
       }
     }
     return groups;
-  }, [filtered, combobox.listboxId]);
+  }, [filtered, combobox.listboxId, renderCount]);
 
-  useEffect(() => { setActiveIdx(0); }, [query]);
+  useLayoutEffect(() => {
+    setActiveIdx(0);
+    setVisibleCount(PAGE_SIZE);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [query, actionsOnly]);
 
   useEffect(() => {
     if (activeIdx !== 0 && (filtered.length === 0 || activeIdx >= filtered.length || activeIdx < 0)) {
@@ -315,10 +350,9 @@ export function CommandPaletteModal({
           <circle cx="11" cy="11" r="7.5" /><line x1="20" y1="20" x2="16.35" y2="16.35" />
         </svg>
         <input
-          ref={inputRef}
           type="search"
-          autoFocus
-          placeholder={t.cmdkPlaceholder}
+          autoFocus={!isMobile}
+          placeholder={actionsOnly ? (isEn ? 'Actions, pages and models' : '操作、页面和模型') : t.cmdkPlaceholder}
           aria-label={t.cmdkSearchAria}
           {...combobox.comboboxProps}
           value={query}
@@ -326,17 +360,28 @@ export function CommandPaletteModal({
           onCompositionEnd={(e) => { lastCompEndRef.current = e.timeStamp; }}
           onKeyDown={handleInputKeyDown}
         />
-        <button type="button" className="remote-modal-close" aria-label={t.cmdkCloseAria} onClick={() => dialogRef.current?.close()}>
+        <button ref={closeRef} type="button" className="remote-modal-close" aria-label={t.cmdkCloseAria} onClick={() => dialogRef.current?.close()}>
           <IconClose size={15} />
         </button>
       </div>
 
+      {isMobile && <div className="cmdk-modes">
+        <button type="button" aria-pressed={!actionsOnly} onClick={() => setActionsOnly(false)}>{isEn ? 'Chats' : '会话'}</button>
+        <button type="button" aria-pressed={actionsOnly} onClick={() => setActionsOnly(true)}>{isEn ? 'Actions' : '操作'}</button>
+      </div>}
       {filtered.length > 0 ? (
         <>
-          <div ref={listRef} id={combobox.listboxId} className="cmdk-list" role="listbox" aria-label={t.cmdkResultsAria}>
+          <div ref={listRef} id={combobox.listboxId} className="cmdk-list" role="listbox" aria-label={t.cmdkResultsAria}
+            onScroll={({ currentTarget: list }) => {
+              if (renderCount < filtered.length && list.scrollHeight - list.scrollTop - list.clientHeight < 320) {
+                setVisibleCount(renderCount + PAGE_SIZE);
+              }
+            }}>
             {groupedFiltered.map((group) => (
               <div key={group.labelId} role="group" aria-labelledby={group.labelId} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <div id={group.labelId} className="cmdk-group-label" role="presentation">{groupLabels[group.key]}</div>
+                <div id={group.labelId} className="cmdk-group-label" role="presentation">
+                  {isMobile && !cleanQuery && group.key === 'sessions' ? (isEn ? 'Recent chats' : '最近会话') : groupLabels[group.key]}
+                </div>
                 {group.items.map(({ item, idx }) => (
                   <button
                     key={item.id}
@@ -344,16 +389,19 @@ export function CommandPaletteModal({
                     type="button"
                     role="option"
                     aria-selected={idx === safeActiveIdx}
+                    aria-posinset={idx + 1}
+                    aria-setsize={filtered.length}
                     data-cmdk-idx={idx}
                     className={`cmdk-item${item.snippet ? ' cmdk-item-with-snippet' : ''}`}
                     data-active={idx === safeActiveIdx ? 'true' : 'false'}
-                    onMouseEnter={() => setActiveIdx(idx)}
+                    onPointerEnter={event => { if (event.pointerType === 'mouse') setActiveIdx(idx); }}
                     onClick={item.run}
                   >
                     <span style={{ display: 'inline-flex', alignItems: item.snippet ? 'flex-start' : 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                      {item.group === 'remote' ? <IconMonitor size={14} />
+                      {item.agent ? <AgentHubBrandIcon agent={item.agent} size={18} />
+                      : item.group === 'remote' || item.capBucket === 'remoteSessions' ? <IconMonitor size={16} />
                       : item.group === 'models' ? <IconCpu size={14} />
-                      : item.group === 'messages' ? <IconChat size={14} />
+                      : item.group === 'messages' || item.group === 'sessions' ? <IconChat size={16} />
                       : item.group === 'pages' ? (
                         item.id === 'nav-prompts' ? <IconSpark size={14} /> : item.id === 'nav-devices' ? <IconPhone size={14} /> : <IconChat size={14} />
                       ) : item.group === 'skills' ? <IconSpark size={14} />
@@ -375,7 +423,8 @@ export function CommandPaletteModal({
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
                       )}
                     </span>
-                    {item.badge ? <span className="pill tabular">{item.badge}</span> : null}
+                    {item.sessionKey && <SessionUnreadDot sessionKey={item.sessionKey} isEn={isEn} />}
+                    {item.badge && (!isMobile || item.capBucket) ? <span className="pill tabular">{item.badge}</span> : null}
                   </button>
                 ))}
               </div>
@@ -408,10 +457,17 @@ export function CommandPaletteModal({
               </button>
             </div>
           ) : (
-            <div className="muted-text cmdk-search-status" role="status">{t.cmdkEmptyResult(query)}</div>
+            <div className="muted-text cmdk-search-status" role="status">
+              {cleanQuery ? t.cmdkEmptyResult(query) : isEn ? 'No recent chats' : '暂无最近会话'}
+            </div>
           )}
         </div>
       )}
+      {cleanQuery && !actionsOnly && <button type="button" className="cmdk-filter" onClick={() => {
+        store.setSessionSearchQuery(cleanQuery);
+        dialogRef.current?.close();
+        onOpenAgentHubSidebar?.();
+      }}>{isEn ? 'Filter sidebar by this search' : '用此关键词筛选侧栏'}</button>}
     </dialog>
   );
 }

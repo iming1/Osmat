@@ -722,12 +722,12 @@ describe('plugin availability and Settings/Usage row gating', () => {
 
       (view.searchInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'magpie' } });
       view = availableH.render();
-      expect(textContent(view.tree)).toContain('Runner, Devices & Plugins');
+      expect(textContent(view.tree)).toContain('Plugins & Automation');
       expect(textContent(view.tree)).not.toContain(MESSAGES.en.settingsNoMatch);
 
       (view.searchInput!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'dovet' } });
       view = availableH.render();
-      expect(textContent(view.tree)).toContain('Runner, Devices & Plugins');
+      expect(textContent(view.tree)).toContain('Plugins & Automation');
       expect(textContent(view.tree)).not.toContain(MESSAGES.en.settingsNoMatch);
     } finally {
       availableH.unmount();

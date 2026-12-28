@@ -7,7 +7,8 @@ import type { BotView } from '@osmat/protocol';
 import { useI18n } from '../i18n/messages';
 import { fetchProductJson, jsonPost, resolveHubApiUrl } from '../state/productApiClient';
 import type { OsmatProductStore } from '../types/product';
-import { IconArrowLeft } from './Icons';
+import { DetailTitle } from './DetailTitle';
+import { registerOverlayBackHandler } from '../utils/overlayBackStack';
 import { InlineErrorBanner, ModalDialog, SettingsDivider, SettingsFieldRow, SettingsSection } from './Primitives';
 
 export function SettingsBotsPanel({ store, onBack, onOpenSession }: {
@@ -26,6 +27,8 @@ export function SettingsBotsPanel({ store, onBack, onOpenSession }: {
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<BotView | null>(null);
   const [editing, setEditing] = useState<BotView | 'new' | null>(null);
+  const closeEditor = useCallback(() => { setEditing(null); setError(''); }, []);
+  useEffect(() => editing ? registerOverlayBackHandler(closeEditor) : undefined, [editing, closeEditor]);
   const [memoryOf, setMemoryOf] = useState('');
   const [name, setName] = useState('');
   const [persona, setPersona] = useState('');
@@ -108,21 +111,16 @@ export function SettingsBotsPanel({ store, onBack, onOpenSession }: {
 
   const modelLabel = (id: string) => store.models.find((model) => model.id === id)?.displayName ?? id;
   const label = { name: isEn ? 'Name' : '名称', persona: isEn ? 'Persona' : '设定', model: isEn ? 'Model' : '模型' };
+  const editorTitle = editing === 'new' ? (isEn ? 'New assistant' : '新建助手') : (isEn ? 'Edit assistant' : '编辑助手');
 
   return (
     <div className="settings-pane-stack">
-      <div className="settings-sub-back-bar">
-        <button type="button" className="btn btn-compact btn-subtle" onClick={editing ? () => { setEditing(null); setError(''); } : onBack}>
-          <IconArrowLeft size={14} />
-          <span>{editing ? (isEn ? 'Back to assistants' : '返回助手列表') : (isEn ? 'Back to Plugins' : '返回执行器与设备')}</span>
-        </button>
-        <strong>{isEn ? 'Assistants' : '常驻助手'}</strong>
-      </div>
+      <DetailTitle title={editing ? editorTitle : isEn ? 'Assistants' : '常驻助手'} onBack={editing ? closeEditor : onBack} />
       {editing ? (
         <>
           {error ? <p className="settings-form-error" role="alert">{error}</p> : null}
           <form className="settings-pane-stack" onSubmit={(event) => { void submit(event); }}>
-            <SettingsSection title={editing === 'new' ? (isEn ? 'New assistant' : '新建助手') : (isEn ? 'Edit assistant' : '编辑助手')}>
+            <SettingsSection>
               <SettingsFieldRow title={label.name}>
                 <input className="field-input" aria-label={label.name} required maxLength={40} value={name} onChange={(event) => setName(event.target.value)} />
               </SettingsFieldRow>

@@ -1,5 +1,6 @@
 package dev.tanner.osmat.keepalive
 
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -64,7 +65,12 @@ internal class FloatingSessionWindow(
         },
         onDockChanged = onDockChanged,
     )
-    private val controls = WorkOverlayControls(owner, ::back, root::collapse, onClose, root.dragListener())
+    private val controls = WorkOverlayControls(owner, ::back, ::returnToApp, root::collapse, onClose, root.dragListener())
+
+    private fun returnToApp() {
+        root.dismissImeAndResetPadding()
+        owner.startActivity(Intent(owner, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
 
     private fun back() {
         browser.evaluateJavascript("Boolean(window.__osmatHandleAndroidBack?.())") { handled ->

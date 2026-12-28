@@ -584,6 +584,7 @@ describe('@osmat/web v2.5.0 UX craft & first-class AgentHub', () => {
     ];
 
     const defaultFiltered = filterPaletteEntries(entries, '');
+    expect(filterPaletteEntries(entries, '', false)).toHaveLength(entries.length);
     expect(defaultFiltered.filter((e) => e.capBucket === 'remoteSessions')).toHaveLength(MAX_REMOTE_SESSION_RESULTS);
     expect(defaultFiltered.filter((e) => e.capBucket === 'localSessions')).toHaveLength(MAX_LOCAL_SESSION_RESULTS);
     expect(defaultFiltered.some((e) => e.id === 'ah-sidebar')).toBe(true);
@@ -676,7 +677,7 @@ describe('@osmat/web v2.5.0 UX craft & first-class AgentHub', () => {
     expect(new Set(enGroups).size).toBe(enGroups.length);
     expect(en.paletteHtml).not.toMatch(/[\u4e00-\u9fff]/);
     expect(en.paletteHtml).toContain('Command Palette');
-    expect(en.paletteHtml).toContain('Remote session: RemoteBuild-01');
+    expect(en.paletteHtml).toContain('>RemoteBuild-01<');
     expect(en.paletteHtml).toContain('Sessions');
     expect(en.paletteHtml).toContain('Pinned');
     expect(en.paletteHtml).toContain('Archived');
@@ -694,7 +695,7 @@ describe('@osmat/web v2.5.0 UX craft & first-class AgentHub', () => {
     expect(zhGroups).toEqual(['AgentHub', '页面', '操作', '会话', '技能']);
     expect(new Set(zhGroups).size).toBe(zhGroups.length);
     expect(zh.paletteHtml).toContain('全局命令面板');
-    expect(zh.paletteHtml).toContain('远端会话：RemoteBuild-01');
+    expect(zh.paletteHtml).toContain('>RemoteBuild-01<');
     expect(zh.paletteHtml).toContain('已置顶');
     expect(zh.paletteHtml).toContain('已归档');
     expect(zh.checkpointsHtml).toContain('文件检查点与回滚');

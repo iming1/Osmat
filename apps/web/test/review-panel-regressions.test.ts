@@ -54,7 +54,7 @@ function makeMockStore(overrides: Partial<OsmatProductStore> = {}): OsmatProduct
     activeSession: null,
     checkpoints: [],
     rightSidebarOpen: true,
-    rightSidebarTab: 'overview',
+    rightSidebarTab: 'review',
     rightSidebarWidth: 340,
     streamingRun: null,
     hostCapabilities: {
@@ -484,7 +484,7 @@ describe('ContextReviewPanel & OsmatContextSidebar integration', () => {
       activeSession: session,
       checkpoints: [makeCheckpoint('src/checked.ts')],
       rightSidebarOpen: true,
-      rightSidebarTab: 'overview',
+      rightSidebarTab: 'review',
     });
 
     const sidebarHtml = renderToStaticMarkup(
@@ -590,7 +590,7 @@ describe('ContextReviewPanel & OsmatContextSidebar integration', () => {
   });
 
   it('reuses precomputed remoteSessionDiffs in ContextReviewPanel without rerunning extractSessionDiffsFromItems', () => {
-    const store = makeMockStore({ rightSidebarOpen: true, rightSidebarTab: 'overview' });
+    const store = makeMockStore({ rightSidebarOpen: true, rightSidebarTab: 'review' });
     const activeItems = [
       {
         id: 't1',

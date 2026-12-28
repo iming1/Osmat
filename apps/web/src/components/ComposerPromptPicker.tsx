@@ -10,7 +10,7 @@ import { extractPromptVariables } from '@osmat/harness';
 import type { PromptSnippet } from '@osmat/protocol';
 import { filterPromptSnippets } from '../state/promptSnippetsStore';
 import { useComboboxAria } from '../utils/useAccessibleOverlay';
-import { useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
+import { canAutoFocusInput, useImeCompositionGuard, type ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconClose, IconSearch } from './Icons';
 import { registerOverlayBackHandler } from './Primitives';
 
@@ -71,7 +71,7 @@ export function ComposerPromptPicker({
   }, [activeIndex, safeActiveIndex, filtered]);
 
   useEffect(() => {
-    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    if (canAutoFocusInput()) window.requestAnimationFrame(() => searchInputRef.current?.focus());
   }, []);
 
   useEffect(() => registerOverlayBackHandler(onClose), [onClose]);

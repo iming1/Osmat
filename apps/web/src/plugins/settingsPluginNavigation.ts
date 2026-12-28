@@ -28,7 +28,7 @@ export const BUILTIN_USAGE_SETTINGS_SUBVIEWS: ReadonlySet<string> = new Set([
 ]);
 
 const BASE_PLUGINS_SETTINGS_KEYWORDS =
-  'plugin 插件 mcp local_mcp mcp.json 本地 runner osmat-runner 跨端 远程操控 手机操控电脑 电脑操控手机 定时任务 schedule cron 自动化 本机电脑状态 cpu 内存 磁盘 硬件 窗口巡检';
+  'plugin 插件 mcp local_mcp mcp.json 本地 定时任务 schedule cron 自动化 assistants 常驻助手';
 
 const BASE_USAGE_SETTINGS_KEYWORDS =
   'usage 用量 统计 洞察 insights token cost 费用 quota 配额 账本 mcp skills';

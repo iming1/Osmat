@@ -39,7 +39,7 @@ function makeMockStore(overrides: Partial<OsmatProductStore> = {}): OsmatProduct
     activeSession: null,
     checkpoints: [],
     rightSidebarOpen: true,
-    rightSidebarTab: 'overview',
+    rightSidebarTab: 'review',
     rightSidebarWidth: 340,
     streamingRun: null,
     hostCapabilities: {
@@ -189,10 +189,9 @@ describe('sidebar review scoping, disclosure ARIA, and empty-patch fallback regr
     const store = makeMockStore({
       activeSession: null,
       checkpoints: historicalCheckpoints,
-      rightSidebarTab: 'overview',
+      rightSidebarTab: 'review',
     });
 
-    // Overview sidebar Review tab must NOT show leaked count badge
     const sidebarHtml = renderToStaticMarkup(
       createElement(I18nProvider, null, createElement(OsmatContextSidebar, { store, isMobile: false })),
     );

@@ -23,7 +23,8 @@ import { isRemoteFrameForSession } from './agentHubFsm';
 import { normalizePositiveCursor } from './sessionStateFence';
 import { clearPromptImages, restorePromptImages } from './remotePromptImages';
 import { clearRemoteFoldLineageCache } from '../lib/remoteFoldLineage';
-import { canReadPureLocalHistory, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory, type HistorySource } from './agentHubHistory';
+import { canReadPureLocalHistory, hasLoadedHistory, mergeHistoryWithLiveEvents, mergeStreamFrames, readRemoteHistory,
+  waitForHistoryPreload, type HistoryPageHandler, type HistorySource, type InFlightPreload } from './agentHubHistory';
 import type { BoundRateLimitCooldown } from '../lib/rateLimitCooldown';
 import type { RemoteReadGuardCallbacks } from '../lib/remoteReadGuard';
 import type { ActiveRemoteTarget } from './useAgentHubActions';
@@ -41,6 +42,7 @@ export interface CachedRemoteSessionEntry {
   cursor: number;
   cursorMeta: SessionCursorMeta;
   fetchedAt: number;
+  preloadedFor?: RemoteSessionInfo;
   bindingSnapshot?: CachedRemoteBindingSnapshot;
   prepared?: { turn: string | null; transcript: ReturnType<typeof foldRemoteEvents> };
 }
@@ -213,6 +215,7 @@ export function setCachedRemoteSessionEvents(
     cursor,
     cursorMeta: nextMeta,
     fetchedAt: options?.preserveHttpCursor ? (prev?.fetchedAt ?? 0) : Date.now(),
+    preloadedFor: options?.preserveHttpCursor ? prev?.preloadedFor : undefined,
     bindingSnapshot,
     prepared: preservedPrepared,
     estBytes,
@@ -522,8 +525,6 @@ function isSaveDataEnabled(): boolean {
   return Boolean(conn?.saveData);
 }
 
-type InFlightPreload = { promise: Promise<boolean>; controller: AbortController; kind: 'pool' | 'warm' };
-
 export function createRemotePreloader(
   source: HistorySource,
   rateLimit?: Pick<BoundRateLimitCooldown, 'isCoolingDown'> & { isAuthPaused?: () => boolean } & RemoteReadGuardCallbacks,
@@ -547,9 +548,16 @@ export function createRemotePreloader(
     if (blocked) return false;
     const epoch = cacheEpoch;
     const cached = peekRemoteSession(target) ?? null;
+    const session = source().sessions.find(item => item.runnerId === target.runnerId && item.hubSessionId === target.hubSessionId);
     const detailRequestedAt = Date.now();
     const guardAlive = () => !signal.aborted && epoch === cacheEpoch;
-    const result = await readRemoteHistory(target, cached, signal, source, undefined, false, true, reconcileGap, {
+    const onPage: HistoryPageHandler = (events, cursor) => {
+      const pending = inFlight.get(remoteSessionCacheKey(target.runnerId, target.hubSessionId));
+      if (!guardAlive() || pending?.controller.signal !== signal || !hasLoadedHistory(events)) return;
+      pending.page = [events, cursor];
+      pending.onPage?.(events, cursor);
+    };
+    const result = await readRemoteHistory(target, cached, signal, source, onPage, false, true, reconcileGap, {
       localOnly,
       onAuthError: (s) => { if (guardAlive()) rateLimit?.onAuthError?.(s); },
       onRateLimited: (ms) => { if (guardAlive()) rateLimit?.onRateLimited?.(ms); },
@@ -578,10 +586,8 @@ export function createRemotePreloader(
       });
     const entry = peekRemoteSession(target);
     if (!entry) return false;
-    entry.prepared = {
-      turn,
-      transcript: foldRemoteEvents(events, target.hubSessionId, entry.commands, turn, entry.retries),
-    };
+    entry.preloadedFor = session;
+    entry.prepared = { turn, transcript: foldRemoteEvents(events, target.hubSessionId, entry.commands, turn, entry.retries) };
     const transcript = entry.prepared.transcript;
     transcript.items = restorePromptImages(transcript.items, target.runnerId, target.hubSessionId, entry.commands);
     return true;
@@ -718,18 +724,9 @@ export function createRemotePreloader(
     inFlight.set(key, { promise, controller: request, kind: 'warm' });
   }
 
-  async function waitInFlight(target: ActiveRemoteTarget, signal?: AbortSignal): Promise<boolean> {
+  function waitInFlight(target: ActiveRemoteTarget, signal?: AbortSignal, onPage?: HistoryPageHandler) {
     const pending = inFlight.get(remoteSessionCacheKey(target.runnerId, target.hubSessionId));
-    if (!pending) return false;
-    if (!signal) return pending.promise;
-    if (signal.aborted) return false;
-    let committed = false;
-    await new Promise<void>(resolve => {
-      const done = () => { signal.removeEventListener('abort', done); resolve(); };
-      signal.addEventListener('abort', done, { once: true });
-      void pending.promise.then((ok) => { committed = ok; }).finally(done);
-    });
-    return !signal.aborted && committed;
+    return waitForHistoryPreload(pending, signal, onPage);
   }
 
   function accept(frames: readonly StreamFrame[]) {

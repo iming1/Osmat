@@ -34,6 +34,9 @@ export interface PaletteEntry {
   id: string;
   group: PaletteGroupKey;
   capBucket?: PaletteCapBucket;
+  agent?: string;
+  sessionKey?: string;
+  updated?: number;
   label: string;
   snippet?: string;
   badge?: string;
@@ -46,7 +49,7 @@ export function clampPaletteActiveIndex(activeIndex: number, itemCount: number):
   return activeIndex >= 0 && activeIndex < itemCount ? activeIndex : 0;
 }
 
-export function filterPaletteEntries(entries: readonly PaletteEntry[], query: string): PaletteEntry[] {
+export function filterPaletteEntries(entries: readonly PaletteEntry[], query: string, limitSessions = true): PaletteEntry[] {
   const q = query.trim().toLowerCase();
   const matched = q
     ? entries.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(q))
@@ -64,10 +67,10 @@ export function filterPaletteEntries(entries: readonly PaletteEntry[], query: st
   let remoteCount = 0;
   let localCount = 0;
   for (const item of matched) {
-    if (item.capBucket === 'remoteSessions') {
+    if (limitSessions && item.capBucket === 'remoteSessions') {
       if (remoteCount >= MAX_REMOTE_SESSION_RESULTS) continue;
       remoteCount += 1;
-    } else if (item.capBucket === 'localSessions') {
+    } else if (limitSessions && item.capBucket === 'localSessions') {
       if (localCount >= MAX_LOCAL_SESSION_RESULTS) continue;
       localCount += 1;
     }
@@ -159,7 +162,10 @@ export function buildCommandPaletteItems({
             id: `ah-sess-${sess.runnerId}-${sess.hubSessionId}`,
             group: 'remote',
             capBucket: 'remoteSessions',
-            label: t.cmdkRemoteSessionLabel(sess.title),
+            agent: sess.agent,
+            sessionKey: `ah:${sess.runnerId}::${sess.hubSessionId}`,
+            label: sess.title,
+            updated: sess.lastActivityAtMs,
             badge: getAgentBrandMeta(sess.agent).label,
             keywords: `agenthub osmat remote session 远端 会话 ${sess.title} ${runnerName} ${sess.runnerId} ${sess.agent} ${sess.workspacePath}`,
             run: () => { onClose(); onOpenRemoteSession(sess.runnerId, sess.hubSessionId); },
@@ -179,12 +185,19 @@ export function buildCommandPaletteItems({
         ] as PaletteEntry[])
       : []),
     {
-      id: 'nav-overview',
+      id: 'nav-review',
       group: 'pages',
-      label: isPlatformGateway ? t.cmdkOverviewGateway : showMobileOnly ? t.cmdkOverviewMobile : t.cmdkOverviewDesktop,
+      label: t.tabReview,
       badge: resolveCommandPaletteShortcutBadge('panel-right-sidebar', keybindings),
-      keywords: 'overview sidebar context panel 概览 侧栏 右侧',
-      run: () => { onClose(); store.openContextSidebar('overview'); },
+      keywords: 'review changes diff 文件 变更 记录',
+      run: () => { onClose(); store.openContextSidebar('review'); },
+    },
+    {
+      id: 'nav-remote',
+      group: 'pages',
+      label: t.remoteControl,
+      keywords: 'remote desktop workstation 远程桌面 远程控制 工作站 远控',
+      run: () => { onClose(); store.openContextSidebar('host'); },
     },
     ...(!isPlatformGateway
       ? ([
@@ -384,6 +397,9 @@ export function buildCommandPaletteItems({
       id: `sess-${sess.sessionId}`,
       group: 'sessions',
       capBucket: 'localSessions',
+      agent: 'osmat',
+      sessionKey: sess.sessionId,
+      updated: Date.parse(sess.updatedAt) || 0,
       label: sess.title,
       badge: sess.archived ? t.cmdkBadgeArchived : sess.pinned ? t.cmdkBadgePinned : (sess.modelId.split('/').pop() ?? ''),
       keywords: `${sess.title} ${sess.modelId} session 会话`,

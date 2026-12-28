@@ -47,13 +47,7 @@
 .header-remote-h1 { display: flex; align-items: center; gap: 8px; }
 .header-title-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .header-subtle-title { color: var(--remote-secondary) !important; font-weight: 500 !important; }
-.header-back-crumb {
-  display: inline-flex; align-items: center; gap: 4px; min-block-size: 28px; padding: 2px 9px 2px 6px;
-  margin-inline-start: -4px; border: 1px solid var(--remote-line); border-radius: 999px;
-  background: var(--remote-surface); color: var(--remote-secondary); font-size: 0.78rem; font-weight: 500;
-  cursor: pointer; flex-shrink: 0; transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-.header-back-crumb:hover { border-color: var(--cds-clay); color: var(--cds-clay-ink); background: var(--cds-clay-soft); }
+.header-back-btn { flex: none; border-radius: 50%; }
 .remote-mobile-attention-banner.is-urgent {
   background: color-mix(in oklab, var(--remote-amber) 14%, var(--remote-surface));
   border-bottom-color: var(--amber-border);
@@ -107,8 +101,7 @@
   overflow: hidden;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .osmat-stage-pane:not(.is-cached-hidden),
-  .ctx-cached-tab:not(.is-cached-hidden) {
+  .osmat-stage-pane:not(.is-cached-hidden) {
     animation: osmat-stage-fade 140ms var(--ease-out) both;
   }
 }
@@ -116,13 +109,11 @@
   from { opacity: 0.72; }
   to { opacity: 1; }
 }
-.osmat-stage-pane.is-cached-hidden,
-.ctx-cached-tab.is-cached-hidden {
+.osmat-stage-pane.is-cached-hidden {
   display: none;
 }
 @supports (content-visibility: hidden) {
-  .osmat-stage-pane.is-cached-hidden,
-  .ctx-cached-tab.is-cached-hidden {
+  .osmat-stage-pane.is-cached-hidden {
     display: flex;
     content-visibility: hidden;
     position: absolute;

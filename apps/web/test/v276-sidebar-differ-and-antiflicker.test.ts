@@ -557,9 +557,8 @@ describe('UI layout & CSS invariants for Images 1-4', () => {
     expect(prodCss).not.toMatch(/\.session-row\.selected[\s\S]{0,160}border-left/);
   });
 
-  it('enforces anti-wrap on right sidebar primary nav labels (Image 3) & thin arrowless scrollbar (Image 1)', () => {
-    const ctxCss = readCss('context-sidebar.css');
-    expect(ctxCss).toMatch(/\.ctx-nav-left\s*\{[\s\S]*?flex-shrink:\s*0;[\s\S]*?white-space:\s*nowrap;/);
+  it('keeps action labels on one line and uses a thin arrowless scrollbar', () => {
+    expect(readCss('sidechat.css')).toMatch(/\.session-actions-menu button span\s*\{[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/);
 
     const tokensCss = readCss('cds-tokens.css');
     expect(tokensCss).toContain('::-webkit-scrollbar-button');

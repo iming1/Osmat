@@ -218,12 +218,43 @@ export function applyHistoryRetryDecision(
   return { outcome: decision.outcome, failureReason: decision.failureReason };
 }
 
+export type HistoryPageHandler = (events: RemoteEventEnvelope[], cursor: number) => void;
+
+export interface InFlightPreload {
+  promise: Promise<boolean>;
+  controller: AbortController;
+  kind: 'warm' | 'pool';
+  page?: Parameters<HistoryPageHandler>;
+  onPage?: HistoryPageHandler;
+}
+
+export async function waitForHistoryPreload(pending?: InFlightPreload, signal?: AbortSignal, onPage?: HistoryPageHandler) {
+  if (!pending || signal?.aborted || pending.controller.signal.aborted) return false;
+  if (onPage) {
+    pending.onPage = onPage;
+    if (pending.page) onPage(...pending.page);
+  }
+  try {
+    if (!signal) return await pending.promise;
+    return await new Promise<boolean>(resolve => {
+      const cancel = () => resolve(false);
+      signal.addEventListener('abort', cancel, { once: true });
+      void pending.promise.then(result => {
+        signal.removeEventListener('abort', cancel);
+        resolve(result);
+      });
+    });
+  } finally {
+    if (pending.onPage === onPage) pending.onPage = undefined;
+  }
+}
+
 export async function readRemoteHistory(
   target: ActiveRemoteTarget,
   cached: CachedRemoteSessionEntry | null,
   signal: AbortSignal,
   source: HistorySource,
-  onPage?: (events: RemoteEventEnvelope[], cursor: number) => void,
+  onPage?: HistoryPageHandler,
   preferLocal = false,
   backgroundPreload = false,
   reconcileGap = false,
@@ -508,21 +539,28 @@ export interface PreloadedAdoptionResult {
 export function resolvePreloadedAdoption(params: {
   cachedHit: CachedRemoteSessionEntry | null;
   currentSession: RemoteSessionInfo | undefined;
+  localDirect?: boolean;
   now?: number;
 }): PreloadedAdoptionResult | null {
   const { cachedHit, currentSession, now = Date.now() } = params;
+  const preloaded = cachedHit?.preloadedFor;
+  const snapshot = cachedHit?.bindingSnapshot;
   if (
     !cachedHit ||
+    (!preloaded && !snapshot) ||
     !hasLoadedHistory(cachedHit.events) ||
-    cachedHit.direct ||
-    cachedHit.cursorMeta.lastPolledGlobalCursor < 0 ||
+    (cachedHit.direct ? !params.localDirect : cachedHit.cursorMeta.lastPolledGlobalCursor < 0) ||
     cachedHit.commands.some(c => !c.receipt) ||
     !currentSession?.providerSessionId ||
+    (preloaded && (preloaded.hostGeneration !== currentSession.hostGeneration ||
+      !sameProviderSessionId(preloaded.providerSessionId, currentSession.providerSessionId) ||
+      preloaded.currentTurnId !== currentSession.currentTurnId || preloaded.lastActivityAtMs !== currentSession.lastActivityAtMs)) ||
+    (snapshot?.binding.host_generation && snapshot.binding.host_generation !== currentSession.hostGeneration) ||
+    (snapshot?.binding.provider_session_id && !sameProviderSessionId(snapshot.binding.provider_session_id, currentSession.providerSessionId)) ||
     now - cachedHit.fetchedAt >= 2_500
   ) {
     return null;
   }
-  const snapshot = cachedHit.bindingSnapshot;
   const snapshotCursor = normalizePositiveCursor(snapshot?.cursor);
   const bindingUpdate =
     snapshot && shouldEmitHistoryBindingUpdate(currentSession, snapshotCursor, snapshot.requestedAt)
