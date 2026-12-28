@@ -62,7 +62,10 @@ class AndroidRunRegistryRegistrationRaceTest {
                     registry.startDetachedRun(
                         runId = "run-abort-race-1",
                         sessionId = sessionId,
-                        onWakeAcquire = { wakeAcquired.set(true) },
+                        onWakeAcquire = {
+                            wakeAcquired.set(true)
+                            1L
+                        },
                         onWakeRelease = { wakeReleased.set(true) },
                     ) {
                         blockExecuted.set(true)
@@ -132,7 +135,10 @@ class AndroidRunRegistryRegistrationRaceTest {
                     registry.startDetachedRun(
                         runId = "run-sup-race-1",
                         sessionId = sessionId,
-                        onWakeAcquire = { run1WakeAcquired.set(true) },
+                        onWakeAcquire = {
+                            run1WakeAcquired.set(true)
+                            1L
+                        },
                     ) {
                         val current = activeConcurrency.incrementAndGet()
                         maxConcurrency.accumulateAndGet(current, ::maxOf)

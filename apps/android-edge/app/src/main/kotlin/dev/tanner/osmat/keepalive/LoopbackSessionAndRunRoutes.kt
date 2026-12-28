@@ -32,8 +32,8 @@ internal class LoopbackSessionAndRunRoutes(
     private val configStore: SecureConfigStore,
     private val agentRunner: OnDeviceAgentRunner,
     private val runRegistry: AndroidRunRegistry,
-    private val onRunWakeAcquire: (() -> Unit)?,
-    private val onRunWakeRelease: (() -> Unit)?,
+    private val onRunWakeAcquire: (() -> Long)?,
+    private val onRunWakeRelease: ((Long) -> Unit)?,
     private val onInlineApprovalNeeded: ((approvalId: String, summary: String, sessionId: String?, runId: String?) -> Unit)? = null,
 ) {
 
