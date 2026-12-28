@@ -15,13 +15,22 @@ import type {
 } from '@osmat/protocol';
 import { buildUnifiedDiffPatch, computeLineHash2, formatHashlinesText, verifyAndApplyHashlineEdit } from '@osmat/harness';
 import { applySmartEdit, checkPostEditSyntaxAndLines, computeContentReadToken } from './code-intel-and-edit.js';
-import { canonicalizeSegment, isPathInsideRoot, isRelativeEscape } from './workspace-path-guard.js';
 import {
+  canonicalizeSegment,
+  FORBIDDEN_PATH_SEGMENTS,
+  hasForbiddenPathSegment,
+  isPathInsideRoot,
+  isRelativeEscape,
+} from './workspace-path-guard.js';
+import {
+  countLinesInBuffer,
   createProtectedDataDirContext,
   hasForbiddenSegment,
+  isBinaryBuffer,
   isProtectedDataPath,
   MAX_READ_FILE_BYTES,
   type ProtectedDataDirContext,
+  readBoundedTextFile,
   resolveJailedWorkspacePath,
 } from './workspace-jail.js';
 import { decodeUtf8Tail, Utf8TailRing } from './utf8-output.js';
@@ -37,8 +46,8 @@ const MAX_LINE_COUNT_CACHE = 8_192;
 const MAX_WORKSPACE_FILES = 20_000;
 const IO_CONCURRENCY = 24;
 const IGNORED_DIRS = new Set([
-  '.git', '.ssh', 'node_modules', '.osmat', '.osmat-data',
-  'target', 'dist', 'build', '.gradle', '.next', '.turbo', 'out', '__pycache__',
+  ...FORBIDDEN_PATH_SEGMENTS,
+  'node_modules', 'target', 'dist', 'build', '.gradle', '.next', '.turbo', 'out', '__pycache__',
 ]);
 const ANCHOR_RE = /^\s*(\d+)#([A-Za-z]{2})(?:\|.*)?$/;
 const ECHOED_PREFIX_RE = /^\s*\d+#[A-Za-z]{2}\|/;
@@ -48,26 +57,6 @@ const SEED_README = `# Osmat Jailed Workspace (.osmat-workspace)\n\nIsolated loc
 const emptyDiff = () => ({ additions: 0, deletions: 0, patch: '' });
 const toLf = (raw: string) => (raw.indexOf('\r') === -1 ? raw : raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n'));
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-const BINARY_CHECK_BYTES = 8_192;
-
-function isBinaryBuffer(buf: Buffer): boolean {
-  return buf.subarray(0, Math.min(BINARY_CHECK_BYTES, buf.length)).includes(0);
-}
-
-/** Count lines directly over raw UTF-8 Buffer bytes without decoding or regex splitting; returns undefined if binary (NUL byte). */
-function countLinesInBuffer(buf: Buffer): number | undefined {
-  const len = buf.length;
-  if (len === 0) return 0;
-  let lines = 1;
-  for (let i = 0; i < len; i += 1) {
-    const b = buf[i]!;
-    if (b === 0) return undefined;
-    if (b === 10) lines += 1;
-    else if (b === 13 && (i + 1 >= len || buf[i + 1] !== 10)) lines += 1;
-  }
-  return lines;
-}
 
 const failRead = (path: string, error: string, notFound?: boolean): WorkspaceReadResult => ({
   ok: false, path, content: '', totalLines: 0, returnedLines: 0, startLine: 1, endLine: 0, truncated: false, lineEnding: 'LF', readToken: '', error,
@@ -239,10 +228,12 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
             const full = join(dir, d.name);
             // Symlinks are already excluded and rootDir is canonicalized, so zero syscalls needed here!
             if (checkProtected && this.isProtectedDataPath(full, true)) continue;
+            const relRaw = full.slice(rootPrefixLen);
+            const relNorm = isWin ? relRaw.replace(/\\/g, '/') : relRaw;
+            if (hasForbiddenPathSegment(relNorm)) continue;
             if (d.isDirectory()) subDirs.push(full);
             else if (d.isFile()) {
-              const relRaw = full.slice(rootPrefixLen);
-              out.push(isWin ? relRaw.replace(/\\/g, '/') : relRaw);
+              out.push(relNorm);
             }
           }
           return subDirs;
@@ -468,7 +459,12 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
     return this.withFileLock(resolved.relPath, async () => {
       try {
         const existed = existsSync(resolved.absPath);
-        const prevBuf = existed ? await readFile(resolved.absPath) : Buffer.alloc(0);
+        let prevBuf: Buffer = Buffer.alloc(0);
+        if (existed) {
+          const existing = await readBoundedTextFile(resolved.absPath, resolved.relPath, 'write');
+          if (!existing.ok) return failWrite(resolved.relPath, existing.error);
+          prevBuf = existing.buf;
+        }
         const prevRaw = existed ? prevBuf.toString('utf8') : '';
         const lineEnding: 'LF' | 'CRLF' = existed && prevRaw.includes('\r\n') ? 'CRLF' : 'LF';
         if (existed && params.readToken !== undefined) {
@@ -500,15 +496,9 @@ export class NodeWorkspaceOperations implements WorkspaceOperations {
     return this.withFileLock(resolved.relPath, async () => {
       try {
         if (!existsSync(resolved.absPath)) return failEdit(resolved.relPath, `File not found: ${resolved.relPath}`);
-        const st = await stat(resolved.absPath);
-        if (!st.isFile()) return failEdit(resolved.relPath, `Not a regular file: "${resolved.relPath}"`);
-        if (st.size > MAX_READ_FILE_BYTES) {
-          return failEdit(resolved.relPath, `File "${resolved.relPath}" (${Math.round(st.size / (1024 * 1024))} MiB) exceeds 16 MiB text edit limit.`);
-        }
-        const prevBuf = await readFile(resolved.absPath);
-        if (isBinaryBuffer(prevBuf)) {
-          return failEdit(resolved.relPath, `File "${resolved.relPath}" appears to be binary (contains NUL bytes) and cannot be edited as UTF-8 text.`);
-        }
+        const existing = await readBoundedTextFile(resolved.absPath, resolved.relPath, 'edit');
+        if (!existing.ok) return failEdit(resolved.relPath, existing.error);
+        const prevBuf = existing.buf;
         const prevRaw = prevBuf.toString('utf8');
         const origEnding: 'LF' | 'CRLF' = prevRaw.includes('\r\n') ? 'CRLF' : 'LF';
         if (input.readToken !== undefined) {

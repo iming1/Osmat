@@ -303,4 +303,88 @@ describe('@osmat/harness — tool_search camelCase/CJK recall & failed auto-acti
     expect(resumedNames).not.toContain('bg_process');
     expect(resumedNames).not.toContain('delete_file');
   });
+
+  it('enforces explicit positive finite wildcard limits while preserving undefined and invalid-limit fallbacks', () => {
+    const diy = makeDiy();
+    const decision = routeTaskAndModel(FRONTIER_MODEL, analyzeTaskPrompt('Wildcard tool search limits', 'desktop'), diy, 'pi-sovereign');
+    const baseTools = buildHarnessToolSchemas(decision, { tiered: true, surface: 'desktop', adbConnected: true, subagentDepth: 0 });
+    const fullTools = buildHarnessToolSchemas(decision, { surface: 'desktop', adbConnected: true, subagentDepth: 0 });
+    const baseNames = new Set(baseTools.map((t) => t.name));
+    const deferredPool: WireToolSchema[] = [
+      ...fullTools.filter((t) => !baseNames.has(t.name)),
+      ...EXTRA_DEFERRED_TOOLS,
+    ];
+    const activeMap = new Map(baseTools.map((t) => [t.name, t]));
+    const allInactiveNames = deferredPool.filter((t) => !activeMap.has(t.name)).map((t) => t.name);
+
+    expect(rankDeferredTools(deferredPool, activeMap, '*', 3).map((t) => t.name)).toEqual(allInactiveNames.slice(0, 3));
+    expect(rankDeferredTools(deferredPool, activeMap, 'all', 2).map((t) => t.name)).toEqual(allInactiveNames.slice(0, 2));
+    expect(rankDeferredTools(deferredPool, activeMap, '', 4).map((t) => t.name)).toEqual(allInactiveNames.slice(0, 4));
+    expect(rankDeferredTools(deferredPool, activeMap, '*', 2.9).map((t) => t.name)).toEqual(allInactiveNames.slice(0, 2));
+
+    for (const fallbackLimit of [undefined, 0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(
+        rankDeferredTools(deferredPool, activeMap, '*', fallbackLimit).map((t) => t.name),
+        `limit=${String(fallbackLimit)} should preserve full wildcard activation`,
+      ).toEqual(allInactiveNames);
+    }
+  });
+
+  it('matches inflected English queries via -ied, doubled-consonant collapse, and silent-e restoration without regressing double-consonant or non-silent-e roots', () => {
+    const diy = makeDiy();
+    const decision = routeTaskAndModel(FRONTIER_MODEL, analyzeTaskPrompt('Inflected tool search queries', 'desktop'), diy, 'pi-sovereign');
+    const baseTools = buildHarnessToolSchemas(decision, { tiered: true, surface: 'desktop', adbConnected: true, subagentDepth: 0 });
+    const fullTools = buildHarnessToolSchemas(decision, { surface: 'desktop', adbConnected: true, subagentDepth: 0 });
+    const baseNames = new Set(baseTools.map((t) => t.name));
+    const deferredPool: WireToolSchema[] = [
+      ...fullTools.filter((t) => !baseNames.has(t.name)),
+      ...EXTRA_DEFERRED_TOOLS,
+    ];
+    const activeMap = new Map(baseTools.map((t) => [t.name, t]));
+
+    const inflectedCases: Array<[string, string]> = [
+      ['stopping', 'bg_process'],
+      ['logging', 'bg_process'],
+      ['browsing', 'web_fetch'],
+      ['scraping', 'web_fetch'],
+      ['observing', 'desktop_inspect'],
+      ['pausing', 'android_media_control'],
+      ['capturing', 'desktop_inspect'],
+      ['queried', 'weather_query'],
+    ];
+    for (const [query, expectedTool] of inflectedCases) {
+      const rankedNames = rankDeferredTools(deferredPool, activeMap, query).map((t) => t.name);
+      expect(rankedNames, `inflected query "${query}" should include "${expectedTool}"`).toContain(expectedTool);
+    }
+
+    // Non-silent-e stems continue matching normally
+    expect(rankDeferredTools(deferredPool, activeMap, 'fetching').map((t) => t.name)).toContain('web_fetch');
+    expect(rankDeferredTools(deferredPool, activeMap, 'reading').map((t) => t.name)).toContain('skill_view');
+    expect(rankDeferredTools(deferredPool, activeMap, 'checking').map((t) => t.name)).toContain('desktop_inspect');
+
+    // Double-consonant roots (call/poll/pass/add/diff/buzz) are preserved without collapsing to cal/pol/pas/ad/dif/buz
+    const doubleConsonantPool: WireToolSchema[] = [
+      { name: 'rpc_call', description: 'Invoke an RPC call endpoint.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'job_poll', description: 'Poll status of a job.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'gate_pass', description: 'Pass a verification gate.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'item_add', description: 'Add a new item to the queue.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'patch_diff', description: 'Compute a file diff.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'alert_buzz', description: 'Trigger a short buzz alert.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'cal_sync', description: 'Sync calendar entries.', inputSchema: { type: 'object', properties: {} } },
+    ];
+    const emptyActive = new Map<string, WireToolSchema>();
+    const preservedCases: Array<[string, string]> = [
+      ['calling', 'rpc_call'],
+      ['polling', 'job_poll'],
+      ['passing', 'gate_pass'],
+      ['adding', 'item_add'],
+      ['diffing', 'patch_diff'],
+      ['buzzing', 'alert_buzz'],
+    ];
+    for (const [query, expectedTool] of preservedCases) {
+      const ranked = rankDeferredTools(doubleConsonantPool, emptyActive, query);
+      expect(ranked[0]?.name, `query "${query}" should rank "${expectedTool}" first`).toBe(expectedTool);
+    }
+    expect(rankDeferredTools(doubleConsonantPool, emptyActive, 'calling').map((t) => t.name)).not.toContain('cal_sync');
+  });
 });
