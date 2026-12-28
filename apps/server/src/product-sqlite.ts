@@ -207,14 +207,15 @@ export class ProductSqliteEngine {
   private prepareStatements(): void {
     this.stUpsertSession = this.db.prepare(`
       INSERT INTO sessions (
-        session_id, title, pinned, archived, workspace_label, workspace_path,
+        session_id, title, pinned, archived, group_id, workspace_label, workspace_path,
         agent_id, strength_profile, effort, model_id, harness_mode, execution_plane,
         created_at, updated_at, parent_session_id, branched_from_entry_id,
         active_leaf_id, allowed_tools_json,
         todos_json, entry_count, last_preview
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         title=excluded.title, pinned=excluded.pinned, archived=excluded.archived,
+        group_id=excluded.group_id,
         workspace_label=excluded.workspace_label, workspace_path=excluded.workspace_path,
         agent_id=excluded.agent_id, strength_profile=excluded.strength_profile, effort=excluded.effort,
         model_id=excluded.model_id, harness_mode=excluded.harness_mode,
@@ -465,6 +466,7 @@ export class ProductSqliteEngine {
       title,
       s.pinned ? 1 : 0,
       s.archived ? 1 : 0,
+      typeof s.groupId === 'string' && s.groupId.trim() ? s.groupId.trim() : null,
       s.workspaceLabel ?? '.osmat-workspace',
       s.workspacePath ?? null,
       s.agentId ?? 'osmat',
