@@ -521,6 +521,8 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
       '**' + '$a * b * c '.repeat(500),
       '**' + '$a$ '.repeat(500),
       '**' + '$$a '.repeat(500),
+      '**' + '$10** '.repeat(500),
+      '*' + '$5* '.repeat(500),
     ];
     const startMs = performance.now();
     for (const input of pathologicalInputs) {
@@ -537,5 +539,109 @@ describe('CJK currency lookahead & inline double-dollar math', () => {
     const replay = replayStreaming(streamDoc, 5);
     expect(replay.invalidations).toBe(0);
     expect(replay.blocks).toEqual(splitMarkdownBlocks(streamDoc));
+  });
+
+  it('prevents inline math candidates from crossing enclosing emphasis boundaries around prices and adjacent formulas', () => {
+    const cases: Array<{
+      input: string;
+      expectedEmph: string;
+      expectedMath: string;
+      findQuery: string;
+      expectedMarks: number;
+    }> = [
+      {
+        input: '**only $10**,$x$',
+        expectedEmph: '<strong>only $10</strong>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$10',
+        expectedMarks: 1,
+      },
+      {
+        input: '**price $10.00** ($x$)',
+        expectedEmph: '<strong>price $10.00</strong>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$10.00',
+        expectedMarks: 1,
+      },
+      {
+        input: '*$5*,$x$',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: '*$5* ($x$)',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: '__only $10__,$x$',
+        expectedEmph: '<strong>only $10</strong>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$10',
+        expectedMarks: 1,
+      },
+      {
+        input: '_$5_,$x$',
+        expectedEmph: '<em>$5</em>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$5',
+        expectedMarks: 1,
+      },
+      {
+        input: '~~$10~~,$x$',
+        expectedEmph: '<del>$10</del>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$10',
+        expectedMarks: 1,
+      },
+      {
+        input: '==$10==,$x$',
+        expectedEmph: '<mark class="md-mark">$10</mark>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$10',
+        expectedMarks: 1,
+      },
+      {
+        input: '***$10***,$x$',
+        expectedEmph: '<strong><em>$10</em></strong>',
+        expectedMath: '<code class="md-math-inline md-math-fallback">x</code>',
+        findQuery: '$10',
+        expectedMarks: 1,
+      },
+    ];
+
+    for (const tc of cases) {
+      const html = renderToStaticMarkup(
+        createElement(MarkdownView, { content: tc.input, isStreaming: false }),
+      );
+      expect(html).toContain(tc.expectedEmph);
+      expect(html).toContain(tc.expectedMath);
+      expect(html).not.toContain('x$');
+
+      const findHtml = renderToStaticMarkup(
+        createElement(MarkdownView, { content: tc.input, isStreaming: false, findQuery: tc.findQuery }),
+      );
+      const marks = (findHtml.match(/class="chat-find-mark"/g) ?? []).length;
+      expect(marks).toBe(tc.expectedMarks);
+      expect(countMarkdownOccurrences(tc.input, tc.findQuery)).toBe(marks);
+    }
+
+    const multiPriceDoc = '**cost $5** and **price $10.00** ($x$)';
+    const thinkingHtml = renderToStaticMarkup(
+      createElement(AgentHubThinkingAccordion, {
+        text: multiPriceDoc,
+        defaultOpen: true,
+        isLive: false,
+        findQuery: '$10.00',
+      }),
+    );
+    expect(thinkingHtml).toContain('<strong><span>cost $5</span></strong>');
+    expect(thinkingHtml).toContain('<mark class="chat-find-mark">$10.00</mark>');
+    expect(thinkingHtml).toContain('<code class="md-math-inline md-math-fallback">x</code>');
+    expect(countMarkdownOccurrences(multiPriceDoc, '$10.00')).toBe(1);
   });
 });

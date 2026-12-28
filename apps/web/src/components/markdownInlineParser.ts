@@ -13,9 +13,9 @@ import {
   type NestedListItemNode,
 } from './MarkdownExtras';
 import {
+  buildInlineMathSpanSource,
   extractDisplayMathBody,
   extractInlineMathBody,
-  INLINE_MATH_SPAN_SOURCE,
   INLINE_MATH_TOKEN_SOURCE,
 } from './MarkdownMath';
 
@@ -26,20 +26,25 @@ const BARE_URL_CJK_STOP =
 const MD_IMAGE_TOKEN_SOURCE = '!\\[([^\\]\\n]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
 const MD_LINK_TOKEN_SOURCE = '\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|(?:\\/?[a-zA-Z]:[\\\\/](?:[^()\\n]|\\([^()\\n]*\\))+)|(?:\\/(?!\\/|\\\\|\\s)(?:[^()/\\n]|\\([^()/\\n]*\\))+\\/(?:[^()\\n]|\\([^()\\n]*\\))+)|(?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
 
-function inlineSpanAtom(delimiter: string) {
+function inlineSpanAtom(delimiter: string, closingBoundary: string) {
+  const mathSpan = buildInlineMathSpanSource(closingBoundary);
   return (
     '(?:`[^`\\n]+`|`(?![^`\\n]+`)|' +
-    INLINE_MATH_SPAN_SOURCE +
+    mathSpan +
     '|(?!(?:' +
-    INLINE_MATH_SPAN_SOURCE +
+    mathSpan +
     '))\\$|\\\\.|[^`\\\\$\\n' +
     delimiter +
     '])'
   );
 }
 
-const INLINE_SPAN_ATOM = inlineSpanAtom('*');
-const INLINE_UNDERSCORE_ATOM = inlineSpanAtom('_');
+const INLINE_BOLD_ITALIC_STAR_ATOM = inlineSpanAtom('*', '\\*\\*\\*');
+const INLINE_BOLD_ITALIC_UNDERSCORE_ATOM = inlineSpanAtom('_', '___(?![A-Za-z0-9_])');
+const INLINE_BOLD_STAR_ATOM = inlineSpanAtom('*', '\\*\\*');
+const INLINE_BOLD_UNDERSCORE_ATOM = inlineSpanAtom('_', '__(?![A-Za-z0-9_])');
+const INLINE_ITALIC_STAR_ATOM = inlineSpanAtom('*', '(?<!\\s)\\*(?!\\*)');
+const INLINE_ITALIC_UNDERSCORE_ATOM = inlineSpanAtom('_', '(?<!\\s)_(?![A-Za-z0-9_])');
 
 const INLINE_TOKEN_SOURCE = [
   '(`{2,})([^\\n]+?)\\1',
@@ -51,16 +56,16 @@ const INLINE_TOKEN_SOURCE = [
   '<sup>([^<\\n]+?)<\\/sup>',
   '<sub>([^<\\n]+?)<\\/sub>',
   MD_IMAGE_TOKEN_SOURCE,
-  `\\*\\*\\*${INLINE_SPAN_ATOM}+?\\*\\*\\*`,
-  `(?<![A-Za-z0-9_])___${INLINE_UNDERSCORE_ATOM}+?___(?![A-Za-z0-9_])`,
-  `\\*\\*${INLINE_SPAN_ATOM}+?\\*\\*`,
-  `(?<![A-Za-z0-9_])__${INLINE_UNDERSCORE_ATOM}+?__(?![A-Za-z0-9_])`,
-  `~~${inlineSpanAtom('~')}+?~~`,
-  `==${inlineSpanAtom('=')}+?==`,
+  `\\*\\*\\*${INLINE_BOLD_ITALIC_STAR_ATOM}+?\\*\\*\\*`,
+  `(?<![A-Za-z0-9_])___${INLINE_BOLD_ITALIC_UNDERSCORE_ATOM}+?___(?![A-Za-z0-9_])`,
+  `\\*\\*${INLINE_BOLD_STAR_ATOM}+?\\*\\*`,
+  `(?<![A-Za-z0-9_])__${INLINE_BOLD_UNDERSCORE_ATOM}+?__(?![A-Za-z0-9_])`,
+  `~~${inlineSpanAtom('~', '~~')}+?~~`,
+  `==${inlineSpanAtom('=', '==')}+?==`,
   MD_LINK_TOKEN_SOURCE,
   '<((?:https?:\\/\\/|mailto:)[^\\s<>]+)>',
-  `(?<!\\*)\\*(?!\\s)${INLINE_SPAN_ATOM}+?(?<!\\s)\\*(?!\\*)`,
-  `(?<![A-Za-z0-9_])_(?!\\s)${INLINE_UNDERSCORE_ATOM}+?(?<!\\s)_(?![A-Za-z0-9_])`,
+  `(?<!\\*)\\*(?!\\s)${INLINE_ITALIC_STAR_ATOM}+?(?<!\\s)\\*(?!\\*)`,
+  `(?<![A-Za-z0-9_])_(?!\\s)${INLINE_ITALIC_UNDERSCORE_ATOM}+?(?<!\\s)_(?![A-Za-z0-9_])`,
   `\\bhttps?:\\/\\/[^\\s<>()${BARE_URL_CJK_STOP}]+(?:\\([^\\s<>()${BARE_URL_CJK_STOP}]*\\)|[^\\s<>().,!?;:'"\\]}${BARE_URL_CJK_STOP}])`,
 ].join('|');
 

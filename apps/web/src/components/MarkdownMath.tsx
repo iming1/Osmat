@@ -93,12 +93,21 @@ const INLINE_MATH_CURRENCY_GUARD =
   '(?!\\d[\\d,.]*(?:(?:\\s*[-–—~～/]\\s*\\$)|(?:[-–~～]\\d[\\d,.]*)?(?:\\/[\\u3400-\\u9fff]|(?:[kKmMbB]|USD|usd|\\/[a-zA-Z]{2,})?[,.;:!?)}\\]]?(?:\\s*[\\u3000-\\u303f\\u3400-\\u9fff\\uff00-\\uffef\\u2013\\u2014\\u2018\\u2019\\u201c\\u201d\\u2026]|\\s+(?:[a-zA-Z]{2,}|[aA]\\s+[a-zA-Z]{2,})|\\s*$))))';
 
 /**
- * Capturing-group-free inline math span matcher (`$$...$$` or `$...$`) reused by both
- * `INLINE_MATH_RE` and `markdownInlineParser.ts` (`inlineSpanAtom`).
+ * Builds a capturing-group-free inline math span matcher (`$$...$$` or `$...$`) reused by both
+ * `INLINE_MATH_RE` and `markdownInlineParser.ts` (`inlineSpanAtom`). When `forbiddenBoundary`
+ * is provided, prevents a candidate math span from crossing the enclosing emphasis delimiter.
  */
-export const INLINE_MATH_SPAN_SOURCE =
-  `(?:${EVEN_BACKSLASH_LOOKBEHIND}\\$\\$(?!\\$)(?:\\\\.|[^$\\\\\\n])+?${EVEN_BACKSLASH_LOOKBEHIND}\\$\\$|` +
-  `${EVEN_BACKSLASH_LOOKBEHIND}\\$(?!\\$)(?!\\s)${INLINE_MATH_CURRENCY_GUARD}(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)${EVEN_BACKSLASH_LOOKBEHIND}\\$(?!\\d))`;
+export function buildInlineMathSpanSource(forbiddenBoundary?: string): string {
+  const bodyAtom = forbiddenBoundary
+    ? `(?:(?!${forbiddenBoundary})(?:\\\\.|[^$\\\\\\n]))`
+    : '(?:\\\\.|[^$\\\\\\n])';
+  return (
+    `(?:${EVEN_BACKSLASH_LOOKBEHIND}\\$\\$(?!\\$)${bodyAtom}+?${EVEN_BACKSLASH_LOOKBEHIND}\\$\\$|` +
+    `${EVEN_BACKSLASH_LOOKBEHIND}\\$(?!\\$)(?!\\s)${INLINE_MATH_CURRENCY_GUARD}${bodyAtom}+?(?<!\\s)${EVEN_BACKSLASH_LOOKBEHIND}\\$(?!\\d))`
+  );
+}
+
+export const INLINE_MATH_SPAN_SOURCE = buildInlineMathSpanSource();
 
 /**
  * Inline `$$...$$` / `$...$` matcher rejecting currency literals like `$10`, `$50.00`,
