@@ -7,6 +7,7 @@ import { invokeTauriCommand, isTauriDesktopHost } from './tauriHostBridge';
 
 export interface DesktopNotificationTarget {
   sessionId?: string;
+  approvalId?: string;
   runnerId?: string;
   hubSessionId?: string;
   questionId?: string;
@@ -19,11 +20,13 @@ export function normalizeDesktopNotificationTarget(
 ): DesktopNotificationTarget | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId.trim() : '';
+  const approvalId = typeof raw.approvalId === 'string' ? raw.approvalId.trim() : '';
   const runnerId = typeof raw.runnerId === 'string' ? raw.runnerId.trim() : '';
   const hubSessionId = typeof raw.hubSessionId === 'string' ? raw.hubSessionId.trim() : '';
   const questionId = typeof raw.questionId === 'string' ? raw.questionId.trim() : '';
   const normalized: DesktopNotificationTarget = {};
   if (sessionId) normalized.sessionId = sessionId;
+  if (approvalId) normalized.approvalId = approvalId;
   if (runnerId) normalized.runnerId = runnerId;
   if (hubSessionId) normalized.hubSessionId = hubSessionId;
   if (questionId) normalized.questionId = questionId;

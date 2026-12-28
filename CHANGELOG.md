@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Windows 桌面端系统通知（Toast）与顶栏的待审批/待回复跳转链路：在 Web 与 Tauri Rust 桥接层（`notificationsBridge.ts`、`tauriNotificationBridge.ts`、`desktop_actions.rs`、`toast_activation.rs`）透传并校验 `approvalId`（保持 `deny_unknown_fields` 与长度限制）；在 `useDesktopNotificationDeepLink` 中对照当前已水合会话校验远端目标、对新会话单次刷新、切换 `workspaceOwnerId` 时清理待处理跳转并丢弃失效目标避免打开空占位会话，打开后自动聚焦对应审批/提问卡片（本地审批标记已查看键，永不自动批准）；同时在 `OsmatRemoteHeader` 仅在移动端由本机审批横幅抑制远端横幅，并同步对齐 `OsmatWelcome` 与 `shouldSuppressWelcomeUrgentBanner` 的桌面端去重逻辑。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。

@@ -152,6 +152,7 @@ export const OsmatWelcome = memo(function OsmatWelcome({
     showInAppBanner,
     hasRemoteUrgent: Boolean(topUrgent),
     hasPrimaryNativeApproval: Boolean(primaryNativeApproval),
+    isMobile,
     drawerOpen: Boolean(store.drawerOpen),
   });
   const urgentLabel = !topUrgent

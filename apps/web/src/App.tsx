@@ -384,12 +384,8 @@ export function App() {
 
   useDesktopNotificationDeepLink({
     enabled: inTauriHost,
-    bootstrapped: store.bootstrapped === true,
-    activeLocalSessionId: store.activeSessionId,
-    activeRemoteTarget: agentHub.activeTarget,
-    agentHubConfigured: agentHub.configured,
-    agentHubFromCache: agentHub.fromCache,
-    agentHubLastSyncedAt: agentHub.lastSyncedAt,
+    store,
+    agentHub,
     onOpenRemoteSession: openRemoteSessionWithTransition,
     onOpenLocalSession: openLocalSessionWithTransition,
   });
