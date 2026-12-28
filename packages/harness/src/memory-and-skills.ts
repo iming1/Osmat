@@ -76,7 +76,7 @@ const SECRET_PATTERNS: SecretPattern[] = [
     replace: '[REDACTED_PRIVATE_KEY]',
   },
   {
-    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"((?:\\[^\s]|[^\s"\\]){8,})"|'((?:\\[^\s]|[^\s'\\]){8,})'|([^\s"',;]+))/gi,
+    re: /(['"]?(?:api[_-]?key|access[_-]?token|secret[_-]?key|client[_-]?secret|password)['"]?\s*[:=]\s*)(?:"((?:\\[^\r\n]|[^"\r\n\\]){8,})"|'((?:\\[^\r\n]|[^'\r\n\\]){8,})'|([^\s"',;]+))/gi,
     replace: (match, g1 = '', dq = '', sq = '', uq = '') => {
       if (dq || sq) {
         const value = dq || sq;
@@ -270,15 +270,17 @@ export class DeclarativeMemoryStore implements DeclarativeMemoryStorePort {
       }
       return kept;
     };
+    const splitRawEntries = (raw: string): string[] =>
+      raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(MEMORY_ENTRY_DELIMITER);
     this.memoryEntries = initial?.memoryEntries
       ? sanitizeInitial(initial.memoryEntries, MEMORY_CHAR_LIMIT)
       : initial?.memoryRaw
-        ? sanitizeInitial(initial.memoryRaw.split(MEMORY_ENTRY_DELIMITER), MEMORY_CHAR_LIMIT)
+        ? sanitizeInitial(splitRawEntries(initial.memoryRaw), MEMORY_CHAR_LIMIT)
         : [];
     this.userEntries = initial?.userEntries
       ? sanitizeInitial(initial.userEntries, USER_CHAR_LIMIT)
       : initial?.userRaw
-        ? sanitizeInitial(initial.userRaw.split(MEMORY_ENTRY_DELIMITER), USER_CHAR_LIMIT)
+        ? sanitizeInitial(splitRawEntries(initial.userRaw), USER_CHAR_LIMIT)
         : [];
     this.updatedAt = initial?.updatedAt ?? new Date().toISOString();
   }
