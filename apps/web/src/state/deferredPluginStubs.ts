@@ -118,9 +118,18 @@ export function createDormantMagpiePluginStore(
 ): MagpiePluginStore {
   const blocked = isBlockedPluginMode(connectionMode);
   const unavailableError = blocked ? BLOCKED_MODE_ERROR : LOADING_RUNTIME_ERROR;
+  const unavailableLifecycleOutcome = {
+    ok: false,
+    lifecycle: null,
+    config: null,
+    error: unavailableError,
+    message: unavailableError,
+  };
   return {
     config: DORMANT_MAGPIE_CONFIG,
     configLoaded: connectionMode === 'platform-gateway',
+    lifecycle: null,
+    lifecycleBusy: false,
     statusline: null,
     dashboard: null,
     statuslineError: null,
@@ -135,6 +144,22 @@ export function createDormantMagpiePluginStore(
     savingConfig: false,
     reloadConfig: async () => {
       if (!blocked) onActivateRuntime();
+    },
+    reloadLifecycle: async () => {
+      if (!blocked) onActivateRuntime();
+      return null;
+    },
+    installPlugin: async () => {
+      if (!blocked) onActivateRuntime();
+      return unavailableLifecycleOutcome;
+    },
+    migrateLegacyPlugin: async () => {
+      if (!blocked) onActivateRuntime();
+      return unavailableLifecycleOutcome;
+    },
+    uninstallPlugin: async () => {
+      if (!blocked) onActivateRuntime();
+      return unavailableLifecycleOutcome;
     },
     saveConfig: async () => {
       if (!blocked) onActivateRuntime();

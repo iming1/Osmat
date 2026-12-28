@@ -53,6 +53,8 @@
 3. 核对默认产品不变量：Android 维持 `DEFAULT_PERSISTENT_KEEPALIVE = false`（零常驻通知栏图标）；Web 端不预加载未启用的插件运行时。
 
 #### 旅程 2：安装/启用与配置（Install / Enable & Configure）
+
+在支持生命周期接口的 Web 或 Windows 宿主上，进入设置中的 Magpie 卡片。未安装时只保留设置入口，不展示用量、顶栏或工作台入口；有旧配置时才提供迁移。安装与迁移都要显式选择。卸载须二次确认，按 Escape 应取消确认并交还焦点。卸载后等待旧保存和刷新响应返回，确认卡片仍显示未安装、轮询未恢复。这里管理的是宿主中的 Magpie 实例，不会下载外部插件包。
 1. **已合入的 Osmat 宿主生命周期与配置基线**（详见 [05-PLUGIN-ECOSYSTEM.md](05-PLUGIN-ECOSYSTEM.md) 第 2 节）：
    - **Windows Hub / Web（Node 服务端 `apps/server/src/magpie-plugin-lifecycle.ts`）**：
      - 查询状态：`GET /v1/plugins/magpie/lifecycle` 返回 `state`（`not_installed` / `installed_disabled` / `installed_enabled`）、`installed`、`enabled`、`storeInitialized`、`hasLegacyConfig`、`migratedFromLegacy` 与 `updatedAt`。新实例默认为 `not_installed`，不构造 `MagpiePluginStore`、不自动读取遗留 `<dataDir>/magpie-plugin.json`，除生命周期端点外的 `/v1/plugins/magpie/*` 统一返回 `404 MAGPIE_PLUGIN_NOT_INSTALLED`。
