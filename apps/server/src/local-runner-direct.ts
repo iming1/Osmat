@@ -49,11 +49,14 @@ import {
   buildLocalRunnerIdentity,
   extractLocalSnapshotPayload,
   getFreshCachedLiveCatalog,
+  isCacheableLocalLiveSnapshot,
   matchesLocalRunnerIdentity,
   parseLocalLiveSnapshot,
+  reconcileLocalLiveCatalogMismatch,
   reconcileLocalSnapshotGenerationMismatch,
   selectFreshCachedLightSnapshot,
   syncCachedCloudWorkspaceLabels,
+  toLocalLightSnapshot,
   upsertLocalRunnerEntry,
   type InFlightSnapshotEntry,
   type LocalRunnerIdentity,
@@ -279,6 +282,16 @@ export class LocalOsmatRunnerDirectClient {
     return run;
   }
 
+  private async fetchLiveCatalogResponses(port: number, purpose: 'catalog' | 'takeover') {
+    const [statusRes, snapRes, discoverRes, modelsRes] = await Promise.all([
+      this.requestLocalApi(port, 'GET', '/api/status', undefined, 2_000),
+      this.requestLocalApi(port, 'GET', '/api/snapshot', undefined, 2_500),
+      this.requestLocalApi(port, 'GET', '/api/discover', undefined, 8_000),
+      purpose === 'catalog' ? this.requestLocalApi(port, 'GET', '/api/models', undefined, 2_500) : null,
+    ]);
+    return { statusRes, snapRes, discoverRes, modelsRes };
+  }
+
   public async fetchLiveSnapshot(
     verifiedStatus?: VerifiedLocalRunnerStatus,
   ): Promise<LocalRunnerLiveSnapshot | null> {
@@ -292,10 +305,14 @@ export class LocalOsmatRunnerDirectClient {
     }
     if (this.inFlightLiveSnap) this.snapGeneration += 1;
     let cacheGen = this.snapGeneration;
-    const run = this.fetchLiveSnapshotUncached('catalog', status, (beforeInv, afterInv) => {
+    let allowLiveCache = true;
+    const run = this.fetchLiveSnapshotUncached('catalog', status, (beforeInv, afterInv, nextAllowLiveCache) => {
       if (cacheGen === beforeInv) cacheGen = afterInv;
+      if (nextAllowLiveCache === false) allowLiveCache = false;
     }, cacheGen).then((snap) => {
-      if (snap && cacheGen === this.snapGeneration) this.cachedLiveSnap = { at: Date.now(), snap };
+      if (snap && allowLiveCache && cacheGen === this.snapGeneration && isCacheableLocalLiveSnapshot(snap)) {
+        this.cachedLiveSnap = { at: Date.now(), snap };
+      }
       return snap;
     }).finally(() => {
       if (this.inFlightLiveSnap?.promise === run) this.inFlightLiveSnap = null;
@@ -307,23 +324,17 @@ export class LocalOsmatRunnerDirectClient {
   private async fetchLiveSnapshotUncached(
     purpose: 'catalog' | 'takeover',
     verifiedStatus?: VerifiedLocalRunnerStatus,
-    onSelfInvalidate?: (beforeInv: number, afterInv: number) => void,
+    onSelfInvalidate?: (beforeInv: number, afterInv: number, allowLiveCache?: boolean) => void,
     expectedCacheGen?: number,
   ): Promise<LocalRunnerLiveSnapshot | null> {
     const status = verifiedStatus ?? await this.getVerifiedLocalRunnerStatus();
     if (!status) return null;
     let cursorGen = expectedCacheGen ?? this.snapGeneration;
-    let allowCache = true;
-    const port = status.port;
-    const [statusRes, snapRes, discoverRes, modelsRes] = await Promise.all([
-      this.requestLocalApi(port, 'GET', '/api/status', undefined, 2_000),
-      this.requestLocalApi(port, 'GET', '/api/snapshot', undefined, 2_500),
-      this.requestLocalApi(port, 'GET', '/api/discover', undefined, 8_000),
-      purpose === 'catalog' ? this.requestLocalApi(port, 'GET', '/api/models', undefined, 2_500) : null,
-    ]);
+    let allowLightCache = true;
+    const { statusRes, snapRes, discoverRes, modelsRes } = await this.fetchLiveCatalogResponses(status.port, purpose);
     if (!snapRes.ok) return null;
 
-    const parsed = parseLocalLiveSnapshot({
+    let resolved = parseLocalLiveSnapshot({
       status,
       statusResJson: statusRes.json,
       snapResJson: snapRes.json,
@@ -332,42 +343,34 @@ export class LocalOsmatRunnerDirectClient {
       modelsResJson: modelsRes?.json,
       defaultRunnerId: LOCAL_UNBOUND_RUNNER_ID,
     });
-    if (!parsed) return null;
+    if (!resolved) return null;
 
-    const statusDrifted = parsed.hostGeneration !== status.hostGeneration;
-    const bindingMismatch = detectBindingHostGenerationMismatch(parsed.hostGeneration, parsed.sessions);
+    const statusDrifted = resolved.hostGeneration !== status.hostGeneration;
+    const bindingMismatch = detectBindingHostGenerationMismatch(resolved.hostGeneration, resolved.sessions);
     if (statusDrifted || bindingMismatch) {
       const isCurrent = expectedCacheGen === undefined || expectedCacheGen === this.snapGeneration;
       const beforeInv = this.snapGeneration;
       if (isCurrent) this.invalidateRunnerStatusCache();
       const afterInv = this.snapGeneration;
-      allowCache = isCurrent;
-      if (bindingMismatch) {
-        const reconciled = await reconcileLocalSnapshotGenerationMismatch({
-          currentStatus: { ...status, hostGeneration: parsed.hostGeneration },
-          payload: parsed,
-          getVerifiedStatus: () => this.getVerifiedLocalRunnerStatus(!isCurrent),
-          fetchSnapshot: (p) => this.requestLocalApi(p, 'GET', '/api/snapshot', undefined, 2_500),
-          filterOnPersistentMismatch: purpose !== 'takeover',
-        });
-        Object.assign(parsed, {
-          hostGeneration: reconciled.status.hostGeneration,
-          runnerId: reconciled.status.deviceId?.trim() || LOCAL_UNBOUND_RUNNER_ID,
-          deviceName: reconciled.status.deviceName?.trim() || '本机 osmat-runner',
-          port: reconciled.status.port,
-          ...reconciled.payload,
-        });
-        allowCache = isCurrent && reconciled.allowCache;
-      }
-      if (allowCache) {
-        if (cursorGen === beforeInv) cursorGen = afterInv;
-        onSelfInvalidate?.(beforeInv, afterInv);
-      }
+      const reconciled = await reconcileLocalLiveCatalogMismatch({
+        initialStatus: status,
+        parsed: resolved,
+        getVerifiedStatus: () => this.getVerifiedLocalRunnerStatus(!isCurrent),
+        fetchCatalog: (p) => this.fetchLiveCatalogResponses(p, purpose),
+        filterOnPersistentMismatch: purpose !== 'takeover',
+        defaultRunnerId: LOCAL_UNBOUND_RUNNER_ID,
+      });
+      resolved = reconciled.snapshot;
+      allowLightCache = isCurrent && reconciled.allowLightCache;
+      const allowLiveCache = isCurrent && reconciled.allowLiveCache;
+      if (allowLightCache && cursorGen === beforeInv) cursorGen = afterInv;
+      onSelfInvalidate?.(beforeInv, afterInv, allowLiveCache);
     }
-    if (allowCache && cursorGen === this.snapGeneration) {
-      this.noteLocalCursor(parsed.cursor, cursorGen, parsed);
+    if (allowLightCache && cursorGen === this.snapGeneration) {
+      this.cachedLightSnap = { at: Date.now(), snap: toLocalLightSnapshot(resolved) };
+      this.noteLocalCursor(resolved.cursor, cursorGen, resolved);
     }
-    return parsed;
+    return resolved;
   }
 
   public async executeCommandDirect(
