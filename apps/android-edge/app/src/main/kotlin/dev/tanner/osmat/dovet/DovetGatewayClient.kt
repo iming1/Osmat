@@ -86,16 +86,7 @@ class DovetGatewayClient(
         val errorJson: String? = null,
     )
 
-    fun getConfig(): DovetConfig = DovetConfig(
-        enabled = configStore.getSecret(KEY_ENABLED) == "true",
-        serverUrl = configStore.getSecret(KEY_SERVER_URL)?.trim()?.ifEmpty { DEFAULT_SERVER_URL } ?: DEFAULT_SERVER_URL,
-        authCode = configStore.getSecret(KEY_AUTH_CODE)?.trim().orEmpty(),
-        defaultRoom = configStore.getSecret(KEY_DEFAULT_ROOM)?.trim() ?: DEFAULT_ROOM,
-        senderId = DovetGuards.normalizeSenderId(configStore.getSecret(KEY_SENDER_ID), DEFAULT_SENDER_ID),
-        senderName = configStore.getSecret(KEY_SENDER_NAME)?.trim()?.ifEmpty { DEFAULT_SENDER_NAME } ?: DEFAULT_SENDER_NAME,
-        enableAgentTools = configStore.getSecret(KEY_ENABLE_AGENT_TOOLS) != "false",
-        notifyOnDeliver = configStore.getSecret(KEY_NOTIFY_ON_DELIVER) == "true",
-    )
+    fun getConfig(): DovetConfig = DovetConfigSupport.read(configStore)
 
     fun saveConfig(
         enabled: Boolean? = null,
@@ -107,36 +98,18 @@ class DovetGatewayClient(
         senderName: String? = null,
         enableAgentTools: Boolean? = null,
         notifyOnDeliver: Boolean? = null,
-    ): DovetConfig {
-        val prevEffectiveUrl = configStore.getSecret(KEY_SERVER_URL)?.trim()?.ifEmpty { DEFAULT_SERVER_URL } ?: DEFAULT_SERVER_URL
-        val nextUrl = serverUrl?.let { DovetGuards.normalizeBaseUrl(it) }
-        val nextEffectiveUrl = nextUrl?.ifEmpty { DEFAULT_SERVER_URL }
-        val originChanged = nextEffectiveUrl != null &&
-            prevEffectiveUrl != nextEffectiveUrl &&
-            !HttpOriginGuard.isSameOrigin(prevEffectiveUrl, nextEffectiveUrl)
-
-        val effectiveAuthCode = authCode?.takeUnless { LoopbackHttpSupport.isMaskedSecretPlaceholder(it) }
-        enabled?.let { configStore.putSecret(KEY_ENABLED, if (it) "true" else "false") }
-        nextUrl?.let { configStore.putSecret(KEY_SERVER_URL, it.ifEmpty { DEFAULT_SERVER_URL }) }
-        if (clearAuthCode || (originChanged && effectiveAuthCode.isNullOrBlank())) {
-            configStore.removeSecret(KEY_AUTH_CODE)
-        } else if (!effectiveAuthCode.isNullOrBlank()) {
-            configStore.putSecret(KEY_AUTH_CODE, effectiveAuthCode.replace("\r", "").replace("\n", "").trim())
-        }
-        defaultRoom?.let { raw ->
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || DovetGuards.ROOM_RE.matches(trimmed)) {
-                configStore.putSecret(KEY_DEFAULT_ROOM, trimmed.lowercase())
-            }
-        }
-        senderId?.takeIf { it.isNotBlank() }?.let {
-            configStore.putSecret(KEY_SENDER_ID, DovetGuards.normalizeSenderId(it, DEFAULT_SENDER_ID))
-        }
-        senderName?.trim()?.takeIf { it.isNotEmpty() }?.let { configStore.putSecret(KEY_SENDER_NAME, it.take(48)) }
-        enableAgentTools?.let { configStore.putSecret(KEY_ENABLE_AGENT_TOOLS, if (it) "true" else "false") }
-        notifyOnDeliver?.let { configStore.putSecret(KEY_NOTIFY_ON_DELIVER, if (it) "true" else "false") }
-        return getConfig()
-    }
+    ): DovetConfig = DovetConfigSupport.save(
+        configStore = configStore,
+        enabled = enabled,
+        serverUrl = serverUrl,
+        authCode = authCode,
+        clearAuthCode = clearAuthCode,
+        defaultRoom = defaultRoom,
+        senderId = senderId,
+        senderName = senderName,
+        enableAgentTools = enableAgentTools,
+        notifyOnDeliver = notifyOnDeliver,
+    )
 
     fun publicConfigJson(): JsonObject = getConfig().toPublicJson()
 
@@ -769,15 +742,6 @@ class DovetGatewayClient(
         private const val MAX_FILE_BYTES = 256L * 1024L * 1024L
         private const val MAX_IN_MEMORY_DOWNLOAD_BYTES = 32L * 1024L * 1024L
         private const val MAX_TEXT_PREVIEW_BYTES = 32 * 1024
-
-        private const val KEY_ENABLED = "dovet_plugin_enabled"
-        private const val KEY_SERVER_URL = "dovet_plugin_server_url"
-        private const val KEY_AUTH_CODE = "dovet_plugin_auth_code"
-        private const val KEY_DEFAULT_ROOM = "dovet_plugin_default_room"
-        private const val KEY_SENDER_ID = "dovet_plugin_sender_id"
-        private const val KEY_SENDER_NAME = "dovet_plugin_sender_name"
-        private const val KEY_ENABLE_AGENT_TOOLS = "dovet_plugin_enable_agent_tools"
-        private const val KEY_NOTIFY_ON_DELIVER = "dovet_plugin_notify_on_deliver"
 
         fun normalizeBaseUrl(raw: String): String = DovetGuards.normalizeBaseUrl(raw)
         fun normalizeRoom(raw: String?, fallback: String): String? = DovetGuards.normalizeRoom(raw, fallback)
