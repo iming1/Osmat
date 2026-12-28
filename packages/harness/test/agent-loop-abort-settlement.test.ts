@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  LiveAgentLoopOptions,
   ModelDescriptor,
   OsmatDiyProfile,
   RunStreamSseEvent,
+  SessionTreeEntry,
   WireStreamFn,
   WorkspaceOperations,
 } from '@osmat/protocol';
 import { analyzeTaskPrompt, routeTaskAndModel, runAdaptiveAgentLoop } from '../src/index.js';
+import { handlePostToolApprovalPause } from '../src/agent-loop-turn-helpers.js';
 
 /**
  * Regression tests for settling aborted tool calls in `runAdaptiveAgentLoop`
@@ -417,5 +420,323 @@ describe('runAdaptiveAgentLoop abort tool settlement', () => {
       startedEvents.findIndex((e) => e.type === 'run_error'),
     );
     expect(startedResult.entries.some((e) => e.kind === 'tool_result' && e.toolCallId === 'tc_started_abort' && e.toolStatus === 'failed' && e.isError === true)).toBe(true);
+  });
+
+  it('settles pre-tool approval rejection with aborted signal cleanly without executing tool', async () => {
+    const decision = routeTaskAndModel(
+      FRONTIER_MODEL,
+      analyzeTaskPrompt('Run a shell command'),
+      DIY,
+      'omo-guarded',
+    );
+    const abortCtrl = new AbortController();
+    const events: RunStreamSseEvent[] = [];
+    let shellCalls = 0;
+    const ws: WorkspaceOperations = {
+      ...createWorkspace(),
+      async execShell(command) {
+        shellCalls += 1;
+        return { ok: true, exitCode: 0, stdout: command, stderr: '' };
+      },
+    };
+
+    const result = await runAdaptiveAgentLoop({
+      prompt: 'Run a shell command',
+      sessionId: 'sess-approval-reject-abort',
+      model: FRONTIER_MODEL,
+      decision,
+      diy: DIY,
+      permissionPolicy: 'strict',
+      workspace: ws,
+      signal: abortCtrl.signal,
+      onLoopEvent: (ev) => events.push(ev),
+      awaitToolApproval: async () => {
+        abortCtrl.abort();
+        throw new Error('AbortError: approval channel closed');
+      },
+      streamTurn: async (req) => ({
+        ok: true,
+        protocolUsed: 'anthropic-messages',
+        stopReason: 'tool_use',
+        thinking: '',
+        text: '',
+        toolCalls: [
+          {
+            id: 'tc_reject_abort',
+            name: 'exec_shell',
+            input: { command: 'echo should-not-run' },
+            inputJson: JSON.stringify({ command: 'echo should-not-run' }),
+          },
+        ],
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 1,
+        usage: { inputTokens: 15, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+    expect(shellCalls).toBe(0);
+    const starts = events.filter((e) => e.type === 'tool_start');
+    const ends = events.filter((e) => e.type === 'tool_end');
+    const errors = events.filter((e) => e.type === 'run_error');
+    expect(starts).toHaveLength(1);
+    expect(ends).toHaveLength(1);
+    expect(errors).toHaveLength(1);
+    expect(ends[0]).toMatchObject({
+      toolCallId: 'tc_reject_abort',
+      toolName: 'exec_shell',
+      status: 'failed',
+      isError: true,
+    });
+    expect(ends[0]!.outputPreview).toContain('AbortError: approval channel closed');
+    expect(errors[0]!.aborted).toBe(true);
+    expect(events.findIndex((e) => e.type === 'tool_end')).toBeLessThan(
+      events.findIndex((e) => e.type === 'run_error'),
+    );
+    expect(result.entries.some((e) => e.kind === 'approval_gate')).toBe(false);
+    expect(result.entries.some((e) => e.kind === 'tool_result' && e.toolCallId === 'tc_reject_abort' && e.toolStatus === 'failed' && e.isError === true)).toBe(true);
+  });
+
+  it('settles pre-tool approval transport and non-Error rejections, skips queued batch calls, and emits run_error', async () => {
+    const decision = routeTaskAndModel(
+      FRONTIER_MODEL,
+      analyzeTaskPrompt('Run a shell command then read file'),
+      DIY,
+      'omo-guarded',
+    );
+    const events: RunStreamSseEvent[] = [];
+    let shellCalls = 0;
+    let readCalls = 0;
+    const ws: WorkspaceOperations = {
+      ...createWorkspace(),
+      async execShell(command) {
+        shellCalls += 1;
+        return { ok: true, exitCode: 0, stdout: command, stderr: '' };
+      },
+      async readFile(path) {
+        readCalls += 1;
+        return { path, content: 'hello\n', readToken: 'tok-1', totalLines: 1 };
+      },
+    };
+
+    const result = await runAdaptiveAgentLoop({
+      prompt: 'Run a shell command then read file',
+      sessionId: 'sess-approval-reject-transport',
+      model: FRONTIER_MODEL,
+      decision,
+      diy: DIY,
+      permissionPolicy: 'strict',
+      workspace: ws,
+      onLoopEvent: (ev) => events.push(ev),
+      awaitToolApproval: async () => {
+        throw new Error('approval transport disconnected');
+      },
+      streamTurn: async (req) => ({
+        ok: true,
+        protocolUsed: 'anthropic-messages',
+        stopReason: 'tool_use',
+        thinking: '',
+        text: '',
+        toolCalls: [
+          {
+            id: 'tc_transport_1',
+            name: 'exec_shell',
+            input: { command: 'echo blocked' },
+            inputJson: JSON.stringify({ command: 'echo blocked' }),
+          },
+          {
+            id: 'tc_transport_2',
+            name: 'read_file',
+            input: { path: 'README.md' },
+            inputJson: JSON.stringify({ path: 'README.md' }),
+          },
+        ],
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 1,
+        usage: { inputTokens: 15, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }),
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.errorMessage).toContain('[APPROVAL_ERROR]');
+    expect(result.errorMessage).toContain('approval transport disconnected');
+    expect(shellCalls).toBe(0);
+    expect(readCalls).toBe(0);
+
+    const starts = events.filter((e) => e.type === 'tool_start');
+    const ends = events.filter((e) => e.type === 'tool_end');
+    const errors = events.filter((e) => e.type === 'run_error');
+    expect(starts.map((e) => e.toolCallId)).toEqual(['tc_transport_1', 'tc_transport_2']);
+    expect(ends.map((e) => e.toolCallId)).toEqual(['tc_transport_1', 'tc_transport_2']);
+    expect(ends[0]).toMatchObject({ toolCallId: 'tc_transport_1', status: 'failed', isError: true });
+    expect(ends[1]).toMatchObject({ toolCallId: 'tc_transport_2', status: 'blocked', isError: true });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.aborted).toBeUndefined();
+    expect(errors[0]!.message).toContain('approval transport disconnected');
+    const lastEndIdx = events.map((e) => e.type).lastIndexOf('tool_end');
+    const errIdx = events.findIndex((e) => e.type === 'run_error');
+    expect(lastEndIdx).toBeGreaterThan(-1);
+    expect(lastEndIdx).toBeLessThan(errIdx);
+    expect(result.entries.some((e) => e.kind === 'tool_result' && e.toolCallId === 'tc_transport_1' && e.toolStatus === 'failed' && e.isError === true)).toBe(true);
+    expect(result.entries.some((e) => e.kind === 'tool_result' && e.toolCallId === 'tc_transport_2' && e.toolStatus === 'blocked' && e.isError === true)).toBe(true);
+
+    // Non-Error plain object rejection is formatted safely
+    const nonErrEvents: RunStreamSseEvent[] = [];
+    const nonErrRes = await runAdaptiveAgentLoop({
+      prompt: 'Run a shell command',
+      sessionId: 'sess-approval-reject-object',
+      model: FRONTIER_MODEL,
+      decision,
+      diy: DIY,
+      permissionPolicy: 'strict',
+      workspace: ws,
+      onLoopEvent: (ev) => nonErrEvents.push(ev),
+      awaitToolApproval: async () => Promise.reject({ code: 503, detail: 'approval service unavailable' }),
+      streamTurn: async (req) => ({
+        ok: true,
+        protocolUsed: 'anthropic-messages',
+        stopReason: 'tool_use',
+        thinking: '',
+        text: '',
+        toolCalls: [
+          {
+            id: 'tc_obj_reject',
+            name: 'exec_shell',
+            input: { command: 'echo blocked' },
+            inputJson: JSON.stringify({ command: 'echo blocked' }),
+          },
+        ],
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 1,
+        usage: { inputTokens: 15, outputTokens: 8, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }),
+    });
+
+    expect(nonErrRes.ok).toBe(false);
+    expect(nonErrRes.errorMessage).toContain('approval service unavailable');
+    expect(nonErrEvents.filter((e) => e.type === 'tool_end')).toHaveLength(1);
+    expect(nonErrEvents.filter((e) => e.type === 'run_error')).toHaveLength(1);
+  });
+
+  it('catches post-tool approval rejections without resuming and preserves CashierHardFence bypass', async () => {
+    const decision = routeTaskAndModel(
+      FRONTIER_MODEL,
+      analyzeTaskPrompt('Handle post-tool pause'),
+      DIY,
+      'omo-guarded',
+    );
+    const makeAppendEntry = () => {
+      const entries: SessionTreeEntry[] = [];
+      const appendEntry = (partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>): SessionTreeEntry => {
+        const entry: SessionTreeEntry = {
+          id: `e-${entries.length + 1}`,
+          parentId: entries.at(-1)?.id ?? null,
+          timestamp: '2026-12-27T00:00:00.000Z',
+          harnessMode: decision.resolvedMode,
+          ...partial,
+        };
+        entries.push(entry);
+        return entry;
+      };
+      return { entries, appendEntry };
+    };
+    const baseOptions = {
+      prompt: 'Handle post-tool pause',
+      sessionId: 'sess-post-tool-reject',
+      model: FRONTIER_MODEL,
+      decision,
+      diy: DIY,
+      workspace: createWorkspace(),
+      streamTurn: async () => { throw new Error('unused'); },
+    } as LiveAgentLoopOptions;
+    const call = { id: 'tc_post_1', name: 'desktop_act', input: { action: 'click' }, inputJson: '{"action":"click"}' };
+
+    // 1) Post-tool rejection with aborted signal -> 'aborted'
+    const abortCtrl = new AbortController();
+    const abortNotes: string[] = [];
+    const abortStatus = await handlePostToolApprovalPause({
+      pauseForApproval: { code: 'CRITICAL_CONFIRM', reason: 'Need owner confirmation' },
+      call,
+      turn: 1,
+      sessionId: 'sess-post-tool-reject',
+      options: {
+        ...baseOptions,
+        awaitToolApproval: async () => {
+          abortCtrl.abort();
+          throw new Error('aborted waiting for post-tool approval');
+        },
+      },
+      signal: abortCtrl.signal,
+      appendEntry: makeAppendEntry().appendEntry,
+      deferredPostToolNotes: abortNotes,
+    });
+    expect(abortStatus).toBe('aborted');
+    expect(abortNotes).toEqual([]);
+
+    // 2) Post-tool rejection with transport/non-Error error -> structured fatal error without resuming
+    const errNotes: string[] = [];
+    const errStatus = await handlePostToolApprovalPause({
+      pauseForApproval: { code: 'CRITICAL_CONFIRM', reason: 'Need owner confirmation' },
+      call,
+      turn: 1,
+      sessionId: 'sess-post-tool-reject',
+      options: {
+        ...baseOptions,
+        awaitToolApproval: async () => Promise.reject('post-tool approval socket closed'),
+      },
+      appendEntry: makeAppendEntry().appendEntry,
+      deferredPostToolNotes: errNotes,
+    });
+    expect(errStatus).toEqual({
+      kind: 'error',
+      message: '[APPROVAL_ERROR] Tool "desktop_act" approval failed: post-tool approval socket closed',
+    });
+    expect(errNotes).toEqual([]);
+
+    // 3) Control: CashierHardFence still bypasses awaitToolApproval and pauses immediately
+    let approvalInvoked = false;
+    const fenceEvents: RunStreamSseEvent[] = [];
+    const fenceResult = await runAdaptiveAgentLoop({
+      prompt: 'Tap pay now',
+      sessionId: 'sess-cashier-bypass',
+      model: FRONTIER_MODEL,
+      decision,
+      diy: DIY,
+      permissionPolicy: 'full',
+      tieredTools: false,
+      workspace: createWorkspace(),
+      hostCapabilities: { platform: 'darwin', workspaceRoot: '/mock-workspace', adbDevicesCount: 1 },
+      onLoopEvent: (ev) => fenceEvents.push(ev),
+      awaitToolApproval: async () => {
+        approvalInvoked = true;
+        throw new Error('should not be called for CashierHardFence');
+      },
+      streamTurn: async (req) => ({
+        ok: true,
+        protocolUsed: 'anthropic-messages',
+        stopReason: 'tool_use',
+        thinking: '',
+        text: '',
+        toolCalls: [
+          {
+            id: 'tc_cashier_1',
+            name: 'phone_screen_act',
+            input: { actions: ['tap pay now'] },
+            inputJson: JSON.stringify({ actions: ['tap pay now'] }),
+          },
+        ],
+        resolvedModel: req.model.id,
+        resolvedProvider: req.model.provider,
+        ttftMs: 1,
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }),
+    });
+    expect(approvalInvoked).toBe(false);
+    expect(fenceResult.ok).toBe(true);
+    expect(fenceResult.pausedForApproval?.code).toBe('CASHIER_HARD_FENCE_BLOCKED');
+    expect(fenceEvents.some((e) => e.type === 'approval_needed' && e.code === 'CASHIER_HARD_FENCE_BLOCKED')).toBe(true);
   });
 });

@@ -23,7 +23,7 @@ import {
   resolveEffectiveLeafId,
   validateToolCallArguments,
 } from './agent-loop-helpers.js';
-import { resolveToolSchemaForCall } from './agent-loop-tool-surface.js';
+import { formatApprovalErrorMessage, resolveToolSchemaForCall } from './agent-loop-tool-surface.js';
 import { dispatchWorkspaceOrCodemodeTool, stableJson } from './agent-tools.js';
 import { verifyClaimReceipt } from './omo-guards.js';
 import { sessionBranch } from './pi-sovereign.js';
@@ -474,6 +474,8 @@ export async function executeExtraToolSafely(params: {
   }
 }
 
+export type PostToolApprovalOutcome = 'aborted' | 'paused' | 'resumed' | { kind: 'error'; message: string };
+
 export async function handlePostToolApprovalPause(params: {
   pauseForApproval: { code: string; reason: string };
   call: WireToolCall;
@@ -483,7 +485,7 @@ export async function handlePostToolApprovalPause(params: {
   signal?: AbortSignal;
   appendEntry: (partial: Omit<SessionTreeEntry, 'id' | 'parentId' | 'timestamp' | 'harnessMode'>) => SessionTreeEntry;
   deferredPostToolNotes: string[];
-}): Promise<'aborted' | 'paused' | 'resumed'> {
+}): Promise<PostToolApprovalOutcome> {
   const { pauseForApproval, call, turn, sessionId, options, signal } = params;
   params.appendEntry({
     kind: 'approval_gate',
@@ -495,14 +497,19 @@ export async function handlePostToolApprovalPause(params: {
   });
   // CashierHardFence is a non-bypassable hard stop: always hand off to the physical display immediately.
   if (options.awaitToolApproval && !pauseForApproval.code.includes('CASHIER')) {
-    const decisionRes = await options.awaitToolApproval({
-      toolCallId: call.id, toolName: call.name, input: call.input,
-      code: pauseForApproval.code, reason: pauseForApproval.reason, risk: 'critical',
-    });
-    if (signal?.aborted) return 'aborted';
-    if (!decisionRes.approved) return 'paused';
-    params.deferredPostToolNotes.push(`[APPROVAL_GRANTED] Owner confirmed "${pauseForApproval.code}". Continue safely.`);
-    return 'resumed';
+    try {
+      const decisionRes = await options.awaitToolApproval({
+        toolCallId: call.id, toolName: call.name, input: call.input,
+        code: pauseForApproval.code, reason: pauseForApproval.reason, risk: 'critical',
+      });
+      if (signal?.aborted) return 'aborted';
+      if (!decisionRes.approved) return 'paused';
+      params.deferredPostToolNotes.push(`[APPROVAL_GRANTED] Owner confirmed "${pauseForApproval.code}". Continue safely.`);
+      return 'resumed';
+    } catch (err) {
+      if (signal?.aborted) return 'aborted';
+      return { kind: 'error', message: formatApprovalErrorMessage(call.name, err) };
+    }
   }
   options.onLoopEvent?.({
     type: 'approval_needed', sessionId, turn, toolCallId: call.id, toolName: call.name,
@@ -604,6 +611,25 @@ export function createEntryIdAllocator(params: {
       return candidateId;
     },
     nextCheckpointId: () => `${params.sessionId}-${params.runTag}-cp-${String(++checkpointSeq).padStart(2, '0')}`,
+  };
+}
+
+export function buildRunStartSseEvent(params: {
+  runId?: string;
+  sessionId: string;
+  userEntryId: string;
+  modelId: string;
+  decision: HarnessDecision;
+}): Extract<RunStreamSseEvent, { type: 'run_start' }> {
+  return {
+    type: 'run_start',
+    ...(params.runId ? { runId: params.runId } : {}),
+    sessionId: params.sessionId,
+    userEntryId: params.userEntryId,
+    modelId: params.modelId,
+    resolvedMode: params.decision.resolvedMode,
+    executionPlane: params.decision.executionPlane,
+    timestamp: new Date().toISOString(),
   };
 }
 
