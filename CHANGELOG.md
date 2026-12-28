@@ -134,12 +134,12 @@
 - 切换工作区时自动重置技能与命令的编辑表单、删除确认及错误提示，并中止进行中的技能正文加载请求；`loadSkillForEdit` 直接拒绝 `project` 作用域与内置技能，避免跨工作区残留草稿或触发 409 冲突。
 - Android Shizuku Binder 调用（`execAllowlisted`、`screencap`、`dumpCompactUiXml`、`setClipboardText`）统一先捕获 `TransactionTooLargeException` 并返回可恢复错误，不再误落入 `RemoteException` 触发撤防与解绑。
 - Android 通知栏审批透传 `sessionId` 与 `runId` 作用域并拒绝空白 `approvalId`，避免并发会话同名工具调用串台；锁屏拦截与解析失败（`scope_mismatch`、`ambiguous_tool_call_id`、`service_unavailable`、`not_found`）改为在 `osmat_alerts_v3` 渠道更新中文反馈提示并按可恢复性保留重试或打开应用入口，仅在审批成功解析后立即清除通知。
-- 修复 Android 端无 Runner 标识的 `cancel_approval` / `cancel_question` 推送（`ah::<hubSessionId>`）在多工作站共享同一 `hubSessionId` 时误清除兄弟工作站活跃提醒并写入通配墓碑的问题：新增共享 `isRunnerlessAgentHubSessionKey` 判定，在 `RemoteWorkMonitor`、`ApprovalNotificationReconciler` 与 `QuestionNotificationReconciler` 中统一强制单会话作用域消歧（多 Runner 命中或空问题 ID 时改为触发网关快照对账而不本地清除或写墓碑），单 Runner 命中时将墓碑收窄至具体 `ah:<runnerId>::<hubSessionId>` 并保留零活跃通知时的乱序取消兼容。
 - 修复 Web 端解析内联文本附件时被附件内部 Markdown 代码块提前截断的问题：`codexTranscript.ts` 改用感知嵌套代码围栏（反引号与波浪线）的线性扫描器剥离附件外层包装，避免附件正文泄漏到消息气泡、破坏侧栏首句标题或导致 Codex 接管回放出现重复用户消息。
 - 运行中追加消息在轮次刚结束收到显式 4xx 拒绝时，轮询补接先等待进行中的 steer 请求完成，并按条目 ID 与 runId 匹配恢复到普通待发队列；5xx 或网络异常等不确定结果仍保留暂停态避免盲重放。
 - Web 网关无 `Retry-After` 头的 HTTP 429 改用有界指数退避（5s 起步、保留已有更长冷却、成功或切换鉴权后清零）；SSE 401/403 同步暂停 store `authGuardRef` 并驱动 `gatewayPhase` 进入 `auth_required`；唤醒控制器合并冷却窗内多事件突发为单次唤醒（仅非强制唤醒后收到更强 `forceRevive` 时补发）并监听 `pageshow`（`persisted === true`），收紧唤醒窗口内直连重连的重复同步；`server-hub` 已配置远端网关时按 `gatewayPhase` 展示降级状态，`offline_cached` 无错误文案时显示中英文离线缓存提示条。
 - 对齐 Node 与 Android 云端代理转发 `POST /v3/remote/runners/:id/commands` 的默认超时至 30 秒（与本机直连一致），保持 `POST` 零重试与显式超时覆盖语义，避免 20–30 秒慢响应被误中断为 502 与 `indeterminate`。
 - 输入框模型提示词建议（`ComposerPromptSuggestion`）在 Osmat 原生与 AgentHub 远端双轨统一受 `prefs.chat.suggestedReplies` 开关控制，关闭时不渲染且原生端跳过无用请求；开启时为建议条补充独立关闭按钮（`IconClose` 与中英文 `aria-label`），按当前轮次持久化关闭并在有模型建议的轮次自动隐藏时间线启发式建议行（关闭后不回弹，新一轮完成后自动恢复）。
+- 修复诊断卡片本机路径外泄与中止/超时挂起问题：`AgentHubRunnerSidecarCard` 新增 `sanitizeRunnerBinaryName` 仅在可见文本与 `title` 中展示脱敏后的可执行文件名（拒绝裸盘符、`.` 与 `..` 并回退缺失提示，保持服务端 `binaryPath` 不变）；`desktopDriverClient` 为 `tryTauriCandidates` / `tryTauriCandidatesDetailed` 接入调用方 `AbortSignal` 与有界超时（默认 `2400ms`，`verifyDesktopFloorJob` 为 `4000ms`），中止时立即退出候选循环且不回退 HTTP；`AndroidApkAuditCard` 使用 `raceWithAbortSignal` 竞争 `res.json()` 并将解析异常归类为无效诊断数据（`apkInvalidDataErr`），补充行为回归测试 `apps/web/test/diagnostic-cards-body-abort.test.ts`。
 - 修复后台断连、重连中止或运行报错时误发「回复已完成」：用 `lastRunOutcome` 区分完成、中止、断连与失败，保留独立的错误提醒。将中止时的审批清理与快照隔离收回审批模块，避免旧快照恢复已取消的审批。
 - Android Shizuku 控屏执行器在已观测屏幕发生旋转、尺寸变化或前台切换时，对 `tap x y` 与 `swipe` 同样按共享漂移校验返回可恢复的 `STALE_ELEMENT`（保留未观测或同批变更后的坐标操作，且先校验语法返回 `INVALID_ACTION`），并将 `swipe` 坐标钳制到当前显示边界内。
 - 补齐远端未知结果重试的会话发送锁与释放控制权拦截、未知结果中断后的静默快照与后台历史对账，以及控制权 FSM `CMD_FAIL` 对 `acquiring` / `releasing` / `interrupting` 阶段的作用域保护。
@@ -179,6 +179,7 @@
 - 修复编辑、删除或导入未授权工作区 `.Osmat/mcp.json` 时静默自动信任并启动剩余 MCP 服务的问题：仅在首次创建或修改已授权工作区配置时自动更新信任哈希，未授权配置保存后保持待授权状态并在设置页提示需点击"信任并启用"后运行。
 - 自建网关 Nginx 模板补齐 `location = /v3/remote/media`（`proxy_read_timeout 86400s` / `proxy_send_timeout 86400s`），修复远程桌面静态画面 60 秒后断流；`DesktopStream`（GET 推流与控制 POST）及 `remoteDesktopClient`（远控 RPC 与遥测）在 HTTP 401 时立即派发 `PLATFORM_AUTH_EXPIRED_EVENT` 并零重试快速退出。
 - Android 远端审批通知 ID、去重键、取消墓碑与 `RemoteWorkMonitor` 跟踪改为按 `(sessionKey, turnId, approvalId)` 作用域隔离，并在通知 extras 中写入审批与轮次元数据；收到 `cancel_approval` 时增加轮次围栏、兼容无会话/无轮次旧载荷的单会话精准撤回与多会话快照对账，并在取消后触发权威状态刷新以防排队审批遗漏，同时修复轮询回写复制状态时丢弃 `turnId` 的问题。
+- Android 收到未标工作站的审批或提问取消推送时，单一匹配只撤回该工作站对应轮次并抑制重复通知。多台电脑同名时先与网关核对，避免误清其他电脑上的提醒；通知尚未到达时仍能处理提前到达的取消。
 - 原生工具审批提交改为按网关作用域代次（gatewayScopeSeqRef）防串台，不再因其他会话启动、重连或删除推进 runEpochRef 而遗漏提交锁释放；请求失败或遇到 200/404/409 及会话删除时均可正常收敛并支持立即手动重试，切换网关时仍丢弃旧网关迟到响应。
 - Codex 释放控制权并收敛为 `control_connected: false`、`execution_state: "unknown"` 且无活动轮次时，Web Android 桥接（`syncAndroidWork`）与 Android 后台轮询（`RemoteWorkMonitor.reconcile`）统一按 `stopped` 静默清理跟踪状态、撤回已解除的审批/提问通知并停止轮询，不触发完成提醒，同时保留 `desktop_active: true` 桌面预览与断网降级行为。
 - 加固 Markdown 内联 SVG 预览清洗器（`apps/web/src/components/MarkdownCodePreview.tsx`）：在 `sanitizeSvgElement` 中拒绝非 `http://www.w3.org/2000/svg` 命名空间元素，改为仅允许 `Element`（`nodeType === 1`）与 `Text`（`nodeType === 3`）子节点以剥离 `CDATASection`、`Comment`、`ProcessingInstruction` 等非白名单节点，禁止 `title`/`desc` HTML 集成点保留子元素并在剥离后无文本时移除空节点；在 `sanitizeSvgMarkup` 序列化输出阶段增加 `<![CDATA[` 纵深拦截，补充回归测试（`apps/web/test/markdown-code-preview.test.ts`）。

@@ -642,14 +642,17 @@ internal object AgentHubFcmPayloadHandler {
                 }
                 if (ambiguousApprovalEntries.isEmpty() && ambiguousQuestionEntries.isEmpty()) {
                     recordCancelTombstone(action.kind, action.targetId, sessionKey = tombstoneSessionKey, turnId = tombstoneTurnId)
+                    when (action.kind) {
+                        "approval" -> onRemoteApprovalCancelled(action.targetId, tombstoneSessionKey, tombstoneTurnId)
+                        "question" -> onRemoteQuestionCancelled(action.targetId, tombstoneSessionKey, tombstoneTurnId)
+                    }
+                } else {
+                    ambiguousApprovalEntries.forEach { cancelIds.remove(it.id) }
+                    ambiguousQuestionEntries.forEach { cancelIds.remove(it.id) }
                 }
                 cancelIds.forEach { id ->
                     untrackActiveInterventionNotification(id)
                     untrackActiveAgentHubNotification(id)
-                }
-                when (action.kind) {
-                    "approval" -> onRemoteApprovalCancelled(action.targetId, action.sessionKey, turnId)
-                    "question" -> onRemoteQuestionCancelled(action.targetId, action.sessionKey, turnId)
                 }
                 var canceled = false
                 cancelIds.forEach { id ->
