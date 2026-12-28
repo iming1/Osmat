@@ -683,8 +683,8 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
                     onToggleArchive={handleToggleSingleArchive} onExportRemote={handleExportRemote}
                     groups={sessionGroups}
                     currentGroupId={resolveConversationGroupId(item, groupCtl.validGroupIds, groupCtl.remoteGroups.getGroupId)}
-                    onMoveToGroup={(target, gid) => { void groupCtl.moveConversationToGroup(target, gid); }}
-                    onCreateGroupForItem={(target) => groupCtl.openCreateDialog(target)}
+                    onMoveToGroup={groupCtl.moveConversationToGroup}
+                    onCreateGroupForItem={groupCtl.openCreateDialog}
                     onStartRename={handleStartRename} onCloseRename={handleCloseRename}
                   />
                 );

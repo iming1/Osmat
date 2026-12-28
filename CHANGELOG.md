@@ -25,7 +25,7 @@
 
 ### 性能优化
 
-- 稳定侧边栏 `SidebarAgentHubPanel` 中 `handleExportRemote` 回调引用（`apps/web/src/components/SidebarAgentHubPanel.tsx`、`apps/web/test/sidebar-export-callback-memo.test.ts`）：参照同文件 `archiveDepsRef`/`openDepsRef` 模式新增 `exportDepsRef` 并在回调内按需读取最新 `hub`、`product.pushToast` 与 `isEn`，将 `useCallback` 依赖收窄为 `[]`，恢复 `SidebarSessionRow` 的 `React.memo` 隔离，使切换活跃会话与单会话 SSE 更新时的行重渲染从全量已挂载行降至 O(1) 变更行，同时补充渲染计数与防过期闭包回归测试。
+- 侧栏导出始终读取当前会话、语言和提示目标；稳定导出、移入分组和新建分组回调。切换会话或单条 SSE 更新只重绘变化的行，补充渲染计数和导出内容回归。
 - 并行化服务端运行时初始化并优化磁盘技能异步扫描（`apps/server/src/routes-product-runtime.ts`、`apps/server/src/magpie-model-discovery.ts`、`apps/server/src/osmat-home-skills-async.ts`、`apps/server/src/osmat-home.ts`、`apps/server/src/skill-sync.ts`）：在 `POST /v1/prompt/compile` 与 `POST /v1/runs/stream` 中通过 `Promise.all` 并行执行模型解析、宿主能力探测与工作区技能加载；为 `resolveModelDescriptor` 新增可选 `onDiscovery` 回调并在 `omo-dag` 模式下复用首阶段或预发现的实时模型目录，避免重复发起模型发现请求；将异步磁盘技能扫描拆分为有界并发（上限 16）子模块并在 `DiskSkillSynchronizer` 与项目技能缓存中通过预扫描快照复用 `realpath`/`stat` 元数据，冷加载文件系统调用由 `5N + 4` 降至 `3N + 2`（保持排序、签名、软链隔离、256 KiB 上限、重名优先级与并发 `mutate()` 代次保护不变），补充并发初始化与扫描回归测试。
 - #1049 将原生和 AgentHub 页内查找统一为共享控制器和匹配累加器。外部查询立即同步、键入保留 120 毫秒防抖，切换会话清空查找。流式索引按字段缓存命中数，不重复缓存每个匹配对象。
 - 将 Git 技能安装器（`apps/server/src/skill-installer.ts`、`apps/server/src/routes-skill-sources.ts`）全面迁移为异步 `node:fs/promises` 并以有界并发（6 路）执行多技能目录扫描与文件拷贝，从 `apps/server/src/osmat-home-skills.ts` 抽出纯函数 `formatSkillMarkdown()`（并经 `apps/server/src/osmat-home.ts` 复导出）供异步写入规范化 `SKILL.md` 前置元数据，保持单进程克隆锁、确定性目录顺序与重名检测及全部安全/体积门禁不变，消除大仓库预览与安装对 Osmat Hub 事件循环的阻塞，并补充 5 ms 定时器低漂移与并发忙锁回归测试。

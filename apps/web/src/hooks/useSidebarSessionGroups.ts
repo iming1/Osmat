@@ -63,6 +63,7 @@ export function useSidebarSessionGroups({
   pushToast,
 }: UseSidebarSessionGroupsDeps) {
   const remoteGroups = useRemoteSessionGroups();
+  const { assignOne } = remoteGroups;
   const collapsed = useCollapsedSessionGroups();
   const [dialog, setDialog] = useState<GroupDialogState>(null);
 
@@ -74,14 +75,14 @@ export function useSidebarSessionGroups({
       const ok = await assignSessionGroup(item.session.sessionId, targetId);
       if (!ok) return false;
     } else {
-      remoteGroups.assignOne(item, targetId);
+      assignOne(item, targetId);
     }
     const targetName = targetId
       ? groups.find((g) => g.id === targetId)?.name ?? ''
       : (isEn ? 'Ungrouped' : '未分组');
     pushToast(isEn ? `Moved to ${targetName}` : `已移至「${targetName}」`);
     return true;
-  }, [assignSessionGroup, groups, isEn, pushToast, remoteGroups, validGroupIds]);
+  }, [assignOne, assignSessionGroup, groups, isEn, pushToast, validGroupIds]);
 
   const moveConversationsBatch = useCallback(async (items: readonly Conversation[], groupId: string | null) => {
     if (items.length === 0) return { succeeded: 0, failed: 0 };
