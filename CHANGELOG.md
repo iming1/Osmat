@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 修复双栏差异表（`SplitDiffTable`）无障碍语义与闲置行内评论按钮对比度：移除 `<table>` 上的 `role="presentation"` 与空占位单元格的 `aria-hidden="true"`，补齐 `.visually-hidden` 的本地化 `<caption>` 与四列 `<th scope="col">` 表头，在 `SplitDiffTable` 与 `UnifiedDiffViewer` 共享区分旧版/新版侧的 `formatDiffCommentButtonLabel`，并移除 `.ah-diff-comment-trigger` 的闲置 `opacity: 0.45`（单栏可评论行同步解除 `.ah-diff-gutter` 降透明度）；同时在 `cds-tokens.css` 新增 `--osmat-target-min: 24px` / `--osmat-target-coarse: 44px` 令牌，为 Insights 趋势柱与热力图格子、差异视图模式切换/评论触发/关闭按钮、模型对比移除与清除按钮以及 `HelpTip` 触发器统一落实 WCAG 2.2 SC 2.5.8 最小 24x24 CSS px 点击热区（粗指针保留 44x44 `::after` 扩展）。
+- 修复共享提示词库浮层（`ComposerPromptPicker`，同时服务 Osmat 原生与 AgentHub 远端输入框）的 WCAG 2.2 SC 4.1.2 辅助功能缺失：复用 `useComboboxAria` 为搜索框暴露完整 combobox ARIA 属性并在空结果时清空 `aria-controls` / `aria-activedescendant`，为 `listbox` 与每个 `option` 绑定确定性 `id` 并同步裁剪后的 `safeActiveIndex`，同时为 Agent 范围切换按钮补充 `aria-pressed` 并新增行为单元测试。
 - Magpie 卸载、重装或切换连接后，旧的设置保存与生命周期刷新回执不再重新启用已失效的配置。保留未提供生命周期接口的宿主读取配置的能力。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。

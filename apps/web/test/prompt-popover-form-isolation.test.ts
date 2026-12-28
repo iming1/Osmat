@@ -143,6 +143,22 @@ function findElement(
   return findElement(el.props.children as ReactNode, predicate);
 }
 
+function findElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  acc: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return acc;
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, acc);
+    return acc;
+  }
+  if (!isValidElement(node)) return acc;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (predicate(el)) acc.push(el);
+  return findElements(el.props.children as ReactNode, predicate, acc);
+}
+
 function makeKeyEvent(overrides: {
   key: string;
   shiftKey?: boolean;
@@ -516,5 +532,144 @@ describe('prompt popover form isolation & focus restoration', () => {
 
     unmountHarness(controlHarness);
     unmountHarness(hookHarness);
+  });
+
+  it('ComposerPromptPicker exposes combobox ARIA, option IDs, arrow-key activeDescendant transitions, empty-result clearing, and aria-pressed toggle', () => {
+    const onSelectSnippet = vi.fn();
+    const onClose = vi.fn();
+    const multiSnippets: PromptSnippet[] = [
+      SAMPLE_SNIPPETS[0]!,
+      {
+        id: 'sn-1b',
+        title: 'Incident Triage',
+        body: 'Triage incident timeline.',
+        description: 'Collect root cause clues',
+        agentIds: ['osmat'],
+        order: 1,
+      },
+      SAMPLE_SNIPPETS[1]!,
+    ];
+
+    const h = createHarness();
+    let currentSnippets: readonly PromptSnippet[] = multiSnippets;
+    const renderPicker = () =>
+      runHarness(h, () =>
+        ComposerPromptPicker({
+          snippets: currentSnippets,
+          activeAgentId: 'osmat',
+          isEn: true,
+          onSelectSnippet,
+          onClose,
+        }),
+      );
+
+    // 1. Initial populated state: combobox ARIA attrs, listbox ID, option IDs, and scope toggle aria-pressed="false"
+    let tree = renderPicker();
+    let searchInput = findElement(tree, (el) => el.type === 'input')!;
+    let listbox = findElement(tree, (el) => el.props.role === 'listbox')!;
+    let options = findElements(tree, (el) => el.props.role === 'option');
+    let scopeBtn = findElement(
+      tree,
+      (el) => el.type === 'button' && typeof el.props.className === 'string' && el.props.className.includes('composer-prompt-scope-btn'),
+    )!;
+
+    expect(options).toHaveLength(2);
+    expect(listbox.props.id).toEqual(expect.any(String));
+    expect(options[0]!.props.id).toEqual(expect.any(String));
+    expect(options[1]!.props.id).toEqual(expect.any(String));
+    expect(options[0]!.props.id).not.toBe(options[1]!.props.id);
+
+    expect(searchInput.props.role).toBe('combobox');
+    expect(searchInput.props['aria-expanded']).toBe(true);
+    expect(searchInput.props['aria-autocomplete']).toBe('list');
+    expect(searchInput.props['aria-haspopup']).toBe('listbox');
+    expect(searchInput.props['aria-controls']).toBe(listbox.props.id);
+    expect(searchInput.props['aria-activedescendant']).toBe(options[0]!.props.id);
+    expect(options[0]!.props['aria-selected']).toBe(true);
+    expect(options[1]!.props['aria-selected']).toBe(false);
+    expect(scopeBtn.props['aria-pressed']).toBe(false);
+
+    // 2. ArrowDown / ArrowUp keep aria-activedescendant, aria-selected, and .is-active in lockstep
+    const arrowDown = makeKeyEvent({ key: 'ArrowDown', targetTag: 'INPUT' });
+    (searchInput.props.onKeyDown as (e: ReactKeyboardEvent<HTMLInputElement>) => void)(
+      arrowDown.event as ReactKeyboardEvent<HTMLInputElement>,
+    );
+    tree = renderPicker();
+    searchInput = findElement(tree, (el) => el.type === 'input')!;
+    options = findElements(tree, (el) => el.props.role === 'option');
+    expect(searchInput.props['aria-activedescendant']).toBe(options[1]!.props.id);
+    expect(options[0]!.props['aria-selected']).toBe(false);
+    expect(options[1]!.props['aria-selected']).toBe(true);
+    expect(String(options[1]!.props.className)).toContain('is-active');
+
+    const arrowUp = makeKeyEvent({ key: 'ArrowUp', targetTag: 'INPUT' });
+    (searchInput.props.onKeyDown as (e: ReactKeyboardEvent<HTMLInputElement>) => void)(
+      arrowUp.event as ReactKeyboardEvent<HTMLInputElement>,
+    );
+    tree = renderPicker();
+    searchInput = findElement(tree, (el) => el.type === 'input')!;
+    options = findElements(tree, (el) => el.props.role === 'option');
+    expect(searchInput.props['aria-activedescendant']).toBe(options[0]!.props.id);
+    expect(options[0]!.props['aria-selected']).toBe(true);
+
+    // 3. Move to index 1, then shrink snippets prop: safeActiveIndex clamps immediately and keeps Enter in sync
+    (searchInput.props.onKeyDown as (e: ReactKeyboardEvent<HTMLInputElement>) => void)(
+      makeKeyEvent({ key: 'ArrowDown', targetTag: 'INPUT' }).event as ReactKeyboardEvent<HTMLInputElement>,
+    );
+    tree = renderPicker();
+    currentSnippets = [multiSnippets[0]!, multiSnippets[2]!];
+    tree = renderPicker();
+    searchInput = findElement(tree, (el) => el.type === 'input')!;
+    options = findElements(tree, (el) => el.props.role === 'option');
+    expect(options).toHaveLength(1);
+    expect(searchInput.props['aria-activedescendant']).toBe(options[0]!.props.id);
+    expect(options[0]!.props['aria-selected']).toBe(true);
+    expect(String(options[0]!.props.className)).toContain('is-active');
+
+    (searchInput.props.onKeyDown as (e: ReactKeyboardEvent<HTMLInputElement>) => void)(
+      makeKeyEvent({ key: 'Enter', timeStamp: 3000, targetTag: 'INPUT' }).event as ReactKeyboardEvent<HTMLInputElement>,
+    );
+    expect(onSelectSnippet).toHaveBeenCalledWith(expect.objectContaining({ id: 'sn-1' }));
+
+    // 4. Toggling scope button flips aria-pressed to true, reveals all agents, and resets active option to index 0
+    currentSnippets = multiSnippets;
+    tree = renderPicker();
+    searchInput = findElement(tree, (el) => el.type === 'input')!;
+    (searchInput.props.onKeyDown as (e: ReactKeyboardEvent<HTMLInputElement>) => void)(
+      makeKeyEvent({ key: 'ArrowDown', targetTag: 'INPUT' }).event as ReactKeyboardEvent<HTMLInputElement>,
+    );
+    tree = renderPicker();
+    scopeBtn = findElement(
+      tree,
+      (el) => el.type === 'button' && typeof el.props.className === 'string' && el.props.className.includes('composer-prompt-scope-btn'),
+    )!;
+    (scopeBtn.props.onClick as () => void)();
+    tree = renderPicker();
+    // Second render applies reset effect from showAllAgents change
+    tree = renderPicker();
+    scopeBtn = findElement(
+      tree,
+      (el) => el.type === 'button' && typeof el.props.className === 'string' && el.props.className.includes('composer-prompt-scope-btn'),
+    )!;
+    searchInput = findElement(tree, (el) => el.type === 'input')!;
+    options = findElements(tree, (el) => el.props.role === 'option');
+    expect(scopeBtn.props['aria-pressed']).toBe(true);
+    expect(options).toHaveLength(3);
+    expect(searchInput.props['aria-activedescendant']).toBe(options[0]!.props.id);
+    expect(options[0]!.props['aria-selected']).toBe(true);
+
+    // 5. Empty search query result clears aria-controls and aria-activedescendant with aria-expanded="false"
+    (searchInput.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'no-such-prompt-xyz' },
+    });
+    tree = renderPicker();
+    searchInput = findElement(tree, (el) => el.type === 'input')!;
+    expect(findElement(tree, (el) => el.props.role === 'listbox')).toBeNull();
+    expect(searchInput.props.role).toBe('combobox');
+    expect(searchInput.props['aria-expanded']).toBe(false);
+    expect(searchInput.props['aria-controls']).toBeUndefined();
+    expect(searchInput.props['aria-activedescendant']).toBeUndefined();
+
+    unmountHarness(h);
   });
 });
