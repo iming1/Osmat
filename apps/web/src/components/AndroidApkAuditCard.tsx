@@ -8,6 +8,7 @@ import '../i18n/registerDevicesTerminalMessages';
 import { getMessages, useI18n, type OsmatLocale, type OsmatMessageBundle } from '../i18n/messages';
 import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
 import { IconAlertFence, IconCheck, IconCompress, IconHash, IconPhone, IconRefresh } from './Icons';
+import { raceWithAbortSignal } from './runnerSidecarHelpers';
 
 export interface AndroidApkAuditCardProps {
   open?: boolean;
@@ -93,7 +94,21 @@ export async function fetchLiveApkAuditReport(
     if (!ct.includes('application/json')) {
       return { ok: false, aborted: false, error: m.apkNonJsonErr };
     }
-    const report = unwrapApkReport(await res.json());
+    let payload: unknown;
+    try {
+      payload = await raceWithAbortSignal(res.json(), ctrl.signal);
+    } catch (jsonErr) {
+      if (signal?.aborted) return { ok: false, aborted: true };
+      if (timedOut || (jsonErr instanceof Error && jsonErr.name === 'AbortError')) {
+        return { ok: false, aborted: false, error: m.apkTimeoutErr };
+      }
+      return { ok: false, aborted: false, error: m.apkInvalidDataErr };
+    }
+    if (signal?.aborted) return { ok: false, aborted: true };
+    if (timedOut) {
+      return { ok: false, aborted: false, error: m.apkTimeoutErr };
+    }
+    const report = unwrapApkReport(payload);
     if (!report) {
       return { ok: false, aborted: false, error: m.apkInvalidDataErr };
     }

@@ -51,10 +51,9 @@ internal class DesktopPreviewExpiryTracker(
         providerSessionId: String,
         activityAtMs: Long,
         runnerLatestActivityMs: Long,
-        nowOverrideMs: Long? = null,
     ): Boolean {
         if (activityAtMs <= 0L) return false
-        val now = nowOverrideMs ?: nowMs()
+        val now = nowMs()
         val key = "$runnerId::$providerSessionId"
         val prev = observations[key]
         val unchanged = prev != null && activityAtMs <= prev.lastActivityAtMs

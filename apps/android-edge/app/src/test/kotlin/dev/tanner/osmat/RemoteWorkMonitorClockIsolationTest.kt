@@ -94,7 +94,6 @@ class RemoteWorkMonitorClockIsolationTest {
             requested = mapOf(previewTask.key to previewTask),
             payload = previewSnapshot,
             previewExpiryTracker = tracker,
-            nowMs = { elapsedMs },
         ) {
             """{"hello":{"discovery":{"candidates":[{"provider_session_id":"codex-native-1","provider":"codex",
                 "execution_state":"running","desktop_active":true,"last_activity_at_ms":$activityMs}]}}}"""
@@ -165,7 +164,7 @@ class RemoteWorkMonitorClockIsolationTest {
         val monitor = RemoteWorkMonitor(
             onChange = {},
             onFinish = {},
-            nowMs = { elapsedMs },
+            previewExpiryTracker = DesktopPreviewExpiryTracker { elapsedMs },
         )
 
         // Record observation for Account A and expire it after 30 minutes
