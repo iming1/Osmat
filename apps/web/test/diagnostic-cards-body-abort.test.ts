@@ -108,13 +108,22 @@ vi.mock('react', async (importOriginal) => {
   };
 });
 
-import { fetchDesktopSnapshot } from '../src/utils/desktopDriverClient';
+import type { DesktopHostDoctorReport, LiveDesktopWindowInfo } from '@osmat/protocol';
+import {
+  captureDesktopWindowPrint,
+  fetchDesktopSnapshot,
+  inspectDesktopWindowUia,
+  verifyDesktopFloorJob,
+} from '../src/utils/desktopDriverClient';
 import { AgentHubRunnerSidecarCard } from '../src/components/AgentHubRunnerSidecarCard';
+import { sanitizeRunnerBinaryName } from '../src/components/runnerSidecarHelpers';
+import { fetchLiveApkAuditReport } from '../src/components/AndroidApkAuditCard';
 import { WindowsLiveDriverCard } from '../src/components/WindowsLiveDriverCard';
 import { AGENTHUB_PANEL_MESSAGES_EN, AGENTHUB_PANEL_MESSAGES_ZH } from '../src/i18n/agentHubPanelMessages';
 import { DEVICES_TERMINAL_MESSAGES_EN, DEVICES_TERMINAL_MESSAGES_ZH } from '../src/i18n/devicesTerminalMessages';
 import type { OsmatProductStore } from '../src/types/product';
 import type { DesktopOsmatRunnerStatus } from '../src/utils/tauriHostBridge';
+import { findElements, getText } from './helpers/runnerSidecarTestHelpers';
 
 function resetHarness(): void {
   h.states = [];
@@ -421,5 +430,270 @@ describe('HTTP headers received with slow/hanging JSON body', () => {
     expect(DEVICES_TERMINAL_MESSAGES_EN.winDriverNotReadyCached).toContain('keeping previous');
     expect(DEVICES_TERMINAL_MESSAGES_EN.winDisconnectedCached).toContain('keeping previous');
     expect(DEVICES_TERMINAL_MESSAGES_EN.winCachedSampleAt('12:00:00')).toBe('Cached 12:00:00');
+  });
+});
+
+function makeTestWindow(): LiveDesktopWindowInfo {
+  return {
+    hwnd: 202,
+    pid: 5001,
+    exeName: 'notepad.exe',
+    className: 'Notepad',
+    normalizedClass: 'StandardWin32Window',
+    title: 'Notes',
+    rect: { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 },
+    integrityLevel: 'Medium',
+    inSelfSet: false,
+    isProtectedBlacklisted: false,
+    gateAllowed: true,
+    selectedRoute: 'L1_UIA_InvokePattern_PrintWindow',
+  };
+}
+
+function makeTestHostStatus(): DesktopHostDoctorReport {
+  return {
+    ok: true,
+    platform: 'win32',
+    driverAvailable: true,
+    dpiAwareness: 'PerMonitorAwareV2',
+    pid: 1234,
+    selfSetPids: [1234],
+    protectedVaultBlacklist: ['KeePassXC'],
+    floorJobSupported: true,
+    uiaSupported: true,
+    printWindowSupported: true,
+    cdpSupported: true,
+  };
+}
+
+function setTauriInvoke(invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>): void {
+  (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+    location: { hostname: 'tauri.localhost', protocol: 'http:', origin: 'http://tauri.localhost' },
+    __TAURI_INTERNALS__: { invoke },
+  };
+}
+
+describe('AgentHubRunnerSidecarCard runner binary path sanitization', () => {
+  it('extracts only the final basename and rejects drive roots, dot segments, and empty paths', () => {
+    expect(sanitizeRunnerBinaryName('osmat-runner.exe', 'C:\\Users\\example-user\\.Osmat\\runner\\osmat-runner.exe')).toBe('osmat-runner.exe');
+    expect(sanitizeRunnerBinaryName(null, 'C:\\Users\\example-user\\.Osmat\\runner\\osmat-runner.exe')).toBe('osmat-runner.exe');
+    expect(sanitizeRunnerBinaryName(undefined, '/home/example-user/.Osmat/runner/osmat-runner/')).toBe('osmat-runner');
+    expect(sanitizeRunnerBinaryName('C:\\Users\\example-user\\bin\\custom-runner.exe', null)).toBe('custom-runner.exe');
+    expect(sanitizeRunnerBinaryName('C:\\', 'D:\\Users\\example-user\\osmat-runner.exe')).toBe('osmat-runner.exe');
+    expect(sanitizeRunnerBinaryName(null, 'C:\\')).toBe('');
+    expect(sanitizeRunnerBinaryName(null, 'D:/')).toBe('');
+    expect(sanitizeRunnerBinaryName(null, 'C:')).toBe('');
+    expect(sanitizeRunnerBinaryName('.', '..')).toBe('');
+    expect(sanitizeRunnerBinaryName('   ', '///')).toBe('');
+  });
+
+  it('renders only sanitized basename in visible text and title attribute with or without binaryName', async () => {
+    const rawWinPath = 'C:\\Users\\example-user\\.Osmat\\runner\\osmat-runner.exe';
+    const store = {
+      connectionMode: 'server-hub',
+      hostCapabilities: { platform: 'linux' },
+      selectedWorkspacePath: '',
+      pushToast: vi.fn(),
+      settings: { hasAgentHubAuth: false, agentHubAuthFingerprint: '', agentHubBaseUrl: 'https://hub.example.test' },
+    } as unknown as OsmatProductStore;
+
+    for (const status of [
+      makeRunnerStatus({ binaryName: 'osmat-runner.exe', binaryPath: rawWinPath }),
+      makeRunnerStatus({ binaryName: null, binaryPath: rawWinPath }),
+    ]) {
+      resetHarness();
+      globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, runner: status }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch;
+
+      renderWithHarness(() => AgentHubRunnerSidecarCard({ store }));
+      flushEffects();
+      await flushMicrotasks(24);
+      const { tree, html } = renderWithHarness(() => AgentHubRunnerSidecarCard({ store }));
+
+      expect(html).not.toContain('example-user');
+      expect(html).not.toContain('C:\\Users');
+      const binarySpan = findElements(tree, (el) => el.type === 'span' && el.props?.title === 'osmat-runner.exe')[0];
+      expect(binarySpan).toBeDefined();
+      expect(getText(binarySpan)).toBe('osmat-runner.exe');
+    }
+  });
+
+  it('falls back to the missing-binary hint for bare drive roots and dot segments', async () => {
+    const store = {
+      connectionMode: 'server-hub',
+      hostCapabilities: { platform: 'linux' },
+      selectedWorkspacePath: '',
+      pushToast: vi.fn(),
+      settings: { hasAgentHubAuth: false, agentHubAuthFingerprint: '', agentHubBaseUrl: 'https://hub.example.test' },
+    } as unknown as OsmatProductStore;
+
+    for (const edgePath of ['C:\\', '.', '..']) {
+      resetHarness();
+      const status = makeRunnerStatus({ binaryFound: false, binaryName: null, binaryPath: edgePath });
+      globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, runner: status }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch;
+
+      renderWithHarness(() => AgentHubRunnerSidecarCard({ store }));
+      flushEffects();
+      await flushMicrotasks(24);
+      const { html } = renderWithHarness(() => AgentHubRunnerSidecarCard({ store }));
+
+      expect(html).toContain('runner/osmat-runner.exe');
+      expect(html).toContain('~/.Osmat/runner/');
+      expect(html).not.toContain(`title="${edgePath}"`);
+    }
+  });
+});
+
+describe('desktopDriverClient Tauri IPC abort and timeout racing', () => {
+  it('aborts hung Tauri IPC immediately across all four functions without HTTP fallthrough', async () => {
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const win = makeTestWindow();
+
+    const snapCmds: string[] = [];
+    setTauriInvoke((cmd) => { snapCmds.push(cmd); return new Promise(() => {}); });
+    const c1 = new AbortController();
+    const p1 = fetchDesktopSnapshot(c1.signal);
+    c1.abort();
+    expect((await p1).aborted).toBe(true);
+    expect(snapCmds).toEqual(['osmat_desktop_host_status']);
+
+    const floorCmds: string[] = [];
+    setTauriInvoke((cmd) => { floorCmds.push(cmd); return new Promise(() => {}); });
+    const c2 = new AbortController();
+    const p2 = verifyDesktopFloorJob(c2.signal);
+    c2.abort();
+    const r2 = await p2;
+    expect(r2.source).toBe('disconnected');
+    expect(r2.result.ok).toBe(false);
+    expect(r2.result.detail).toBe('请求已取消');
+    expect(floorCmds).toEqual(['osmat_verify_floor_job']);
+
+    const uiaCmds: string[] = [];
+    setTauriInvoke((cmd) => { uiaCmds.push(cmd); return new Promise(() => {}); });
+    const c3 = new AbortController();
+    const p3 = inspectDesktopWindowUia(win, c3.signal);
+    c3.abort();
+    const r3 = await p3;
+    expect(r3.ok).toBe(false);
+    expect(r3.error).toBe('请求已取消');
+    expect(uiaCmds).toEqual(['osmat_inspect_uia']);
+
+    const capCmds: string[] = [];
+    setTauriInvoke((cmd) => { capCmds.push(cmd); return new Promise(() => {}); });
+    const c4 = new AbortController();
+    const p4 = captureDesktopWindowPrint(win, c4.signal);
+    c4.abort();
+    const r4 = await p4;
+    expect(r4.ok).toBe(false);
+    expect(r4.error).toBe('请求已取消');
+    expect(capCmds).toEqual(['osmat_capture_window']);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('bounds hung Tauri IPC by timeout across all four functions', async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.fn(async () => { throw new Error('local hub offline'); });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const win = makeTestWindow();
+
+    const snapCmds: string[] = [];
+    setTauriInvoke((cmd) => {
+      snapCmds.push(cmd);
+      if (cmd === 'osmat_desktop_host_status') return Promise.resolve(makeTestHostStatus());
+      return new Promise(() => {});
+    });
+    const snapPromise = fetchDesktopSnapshot();
+    await vi.advanceTimersByTimeAsync(2_400);
+    const snap = await snapPromise;
+    expect(snap.source).toBe('tauri-ipc');
+    expect(snap.hostStatus).not.toBeNull();
+    expect(snap.windowsOk).toBe(false);
+    expect(snap.windowsError).toBe('请求超时，请确认本机桌面服务正在运行。');
+    expect(snapCmds).toEqual(['osmat_desktop_host_status', 'osmat_desktop_windows']);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const floorCmds: string[] = [];
+    setTauriInvoke((cmd) => { floorCmds.push(cmd); return new Promise(() => {}); });
+    let floorSettled = false;
+    const floorPromise = verifyDesktopFloorJob().then((res) => { floorSettled = true; return res; });
+    await vi.advanceTimersByTimeAsync(3_900);
+    expect(floorSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await floorPromise).result.ok).toBe(false);
+    expect(floorCmds).toEqual(['osmat_verify_floor_job']);
+
+    const uiaCmds: string[] = [];
+    setTauriInvoke((cmd) => { uiaCmds.push(cmd); return new Promise(() => {}); });
+    const uiaPromise = inspectDesktopWindowUia(win);
+    await vi.advanceTimersByTimeAsync(2_400);
+    expect((await uiaPromise).ok).toBe(false);
+    expect(uiaCmds).toEqual(['osmat_inspect_uia']);
+
+    const capCmds: string[] = [];
+    setTauriInvoke((cmd) => { capCmds.push(cmd); return new Promise(() => {}); });
+    const capPromise = captureDesktopWindowPrint(win);
+    await vi.advanceTimersByTimeAsync(2_400);
+    expect((await capPromise).ok).toBe(false);
+    expect(capCmds).toEqual(['osmat_capture_window']);
+  });
+});
+
+describe('fetchLiveApkAuditReport body abort, timeout, and malformed JSON classification', () => {
+  it('settles promptly with aborted: true when caller aborts during stalled res.json()', async () => {
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      json: () => new Promise(() => {}),
+    })) as unknown as typeof fetch;
+
+    const ctrl = new AbortController();
+    const pending = fetchLiveApkAuditReport(ctrl.signal, 'zh');
+    await flushMicrotasks();
+    ctrl.abort();
+    expect(await pending).toEqual({ ok: false, aborted: true });
+  });
+
+  it('returns m.apkTimeoutErr when res.json() stalls past the 2_400 ms timeout in zh and en', async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      json: () => new Promise(() => {}),
+    })) as unknown as typeof fetch;
+
+    const zhPending = fetchLiveApkAuditReport(undefined, 'zh');
+    await vi.advanceTimersByTimeAsync(2_400);
+    expect(await zhPending).toEqual({ ok: false, aborted: false, error: DEVICES_TERMINAL_MESSAGES_ZH.apkTimeoutErr });
+
+    const enPending = fetchLiveApkAuditReport(undefined, 'en');
+    await vi.advanceTimersByTimeAsync(2_400);
+    expect(await enPending).toEqual({ ok: false, aborted: false, error: DEVICES_TERMINAL_MESSAGES_EN.apkTimeoutErr });
+  });
+
+  it('classifies malformed JSON SyntaxError as m.apkInvalidDataErr in both zh and en', async () => {
+    globalThis.fetch = vi.fn(async () => new Response('{not valid json', {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as unknown as typeof fetch;
+
+    expect(await fetchLiveApkAuditReport(undefined, 'zh')).toEqual({
+      ok: false,
+      aborted: false,
+      error: DEVICES_TERMINAL_MESSAGES_ZH.apkInvalidDataErr,
+    });
+    expect(await fetchLiveApkAuditReport(undefined, 'en')).toEqual({
+      ok: false,
+      aborted: false,
+      error: DEVICES_TERMINAL_MESSAGES_EN.apkInvalidDataErr,
+    });
   });
 });
