@@ -77,8 +77,9 @@ export function mergeRunnerHostGenerationMap(
 export function remoteSessionPriorityScore(entry: Record<string, unknown>): number {
   const b = asRecord(entry.binding);
   const state = String(b?.execution_state ?? entry.execution_state ?? '').trim().toLowerCase();
-  const ctrl = Boolean(b?.control_connected ?? entry.control_connected);
-  const running = state === 'running' || state === 'awaiting_permission' || state === 'awaiting_input';
+  const releasing = state === 'releasing_control';
+  const ctrl = Boolean(b?.control_connected ?? entry.control_connected) || releasing;
+  const running = releasing || state === 'running' || state === 'awaiting_permission' || state === 'awaiting_input';
   return (ctrl ? 4 : 0) + (running ? 2 : 0) + (entry.online === true ? 1 : 0);
 }
 

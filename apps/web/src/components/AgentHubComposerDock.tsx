@@ -74,12 +74,12 @@ export function writeRemoteSessionQuotes(scopeKey: string, next: QuotedSnippet[]
   remoteQuotesByScope.set(scopeKey, next);
 }
 
-export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: string): boolean {
+export function migrateRemoteSessionQuotes(fromScopeKey: string, toScopeKey: string, overwriteIfPresent = false): boolean {
   if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey) return false;
   const source = remoteQuotesByScope.get(fromScopeKey);
   if (!source || source.length === 0) return false;
   const target = remoteQuotesByScope.get(toScopeKey);
-  if (target && target.length > 0) return false;
+  if (target && target.length > 0 && !overwriteIfPresent) return false;
   remoteQuotesByScope.delete(fromScopeKey);
   writeRemoteSessionQuotes(toScopeKey, source);
   return true;

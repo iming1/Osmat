@@ -1,5 +1,6 @@
 package dev.tanner.osmat.magpie
 
+import dev.tanner.osmat.keepalive.HttpOriginGuard
 import dev.tanner.osmat.keepalive.LoopbackHttpSupport
 import dev.tanner.osmat.keepalive.arrOrNull
 import dev.tanner.osmat.keepalive.objOrNull
@@ -84,6 +85,56 @@ internal object MagpieModelProbeSupport {
 
     fun isMaskedApiKeyPlaceholder(rawKey: String, savedMasked: String = ""): Boolean =
         LoopbackHttpSupport.isMaskedSecretPlaceholder(rawKey, savedMasked)
+
+    fun resolveProbeConnection(
+        eff: MagpieCloudGatewayClient.ResolvedConnection,
+        baseUrlOverride: String? = null,
+        apiKeyOverride: String? = null,
+        cfClientIdOverride: String? = null,
+        cfClientSecretOverride: String? = null,
+        clearApiKey: Boolean = false,
+        clearCfSecret: Boolean = false,
+        reusePrimaryEndpointOverride: Boolean? = null,
+    ): MagpieCloudGatewayClient.ResolvedConnection {
+        val rawOverride = baseUrlOverride?.trim()
+        val targetBase = when (reusePrimaryEndpointOverride) {
+            true -> eff.baseUrl
+            false -> rawOverride ?: eff.baseUrl
+            null -> rawOverride?.takeIf { it.isNotEmpty() } ?: eff.baseUrl
+        }
+        val sameOrigin = targetBase.isNotEmpty() && eff.baseUrl.isNotEmpty() &&
+            HttpOriginGuard.isSameOrigin(targetBase, eff.baseUrl)
+        val explicitKey = apiKeyOverride?.trim()?.takeIf {
+            it.isNotEmpty() && !LoopbackHttpSupport.isMaskedSecretPlaceholder(it)
+        }
+        val resolvedCfClientId = when {
+            clearCfSecret -> ""
+            cfClientIdOverride != null -> cfClientIdOverride.trim()
+            sameOrigin -> eff.cfClientId
+            else -> ""
+        }
+        val rawCfSecretOverride = cfClientSecretOverride?.trim()
+        val resolvedCfSecret = when {
+            clearCfSecret || resolvedCfClientId.isBlank() -> ""
+            rawCfSecretOverride == null -> if (sameOrigin) eff.cfClientSecret else ""
+            rawCfSecretOverride.isEmpty() -> ""
+            LoopbackHttpSupport.isMaskedSecretPlaceholder(rawCfSecretOverride) ->
+                if (sameOrigin) eff.cfClientSecret else ""
+            else -> rawCfSecretOverride
+        }
+        return MagpieCloudGatewayClient.ResolvedConnection(
+            baseUrl = targetBase,
+            apiKey = when {
+                clearApiKey -> ""
+                explicitKey != null -> explicitKey
+                sameOrigin -> eff.apiKey
+                else -> ""
+            },
+            cfClientId = resolvedCfClientId,
+            cfClientSecret = resolvedCfSecret,
+            pinnedAccount = eff.pinnedAccount,
+        )
+    }
 
     fun extractChatModelsArray(json: Json, rawJson: String): JsonArray? {
         val el = runCatching { json.parseToJsonElement(rawJson.trim()) }.getOrNull() ?: return null

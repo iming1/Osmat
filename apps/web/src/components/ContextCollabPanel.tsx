@@ -16,7 +16,7 @@ import type {
 } from '@osmat/protocol';
 import '../i18n/registerCollabWorkspaceMessages';
 import { useI18n, type MessageCatalog } from '../i18n/messages';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import type { OsmatProductStore } from '../types/product';
 import {
   IconCheck,
@@ -33,16 +33,13 @@ async function collabFetchJson<T>(
   init?: RequestInit,
 ): Promise<{ ok: boolean; status: number; data: T | null }> {
   const url = resolveHubApiUrl(path);
-  const res = await fetch(
-    url,
-    withAndroidLoopbackAuth(url, {
-      ...init,
-      headers: {
-        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(init?.headers ?? {}),
-      },
-    }),
-  );
+  const res = await fetchWithAndroidLoopbackAuth(url, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
   const data = (await res.json().catch(() => null)) as T | null;
   return { ok: res.ok, status: res.status, data };
 }

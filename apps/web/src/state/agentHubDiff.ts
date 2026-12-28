@@ -373,13 +373,15 @@ export function stabilizeSessions(
   snapshotStartedAt?: number,
   snapshotCursor?: number,
   cursorReset?: boolean,
+  retainedSessionKeys?: ReadonlySet<string>,
 ): RemoteSessionInfo[] {
   if (prev === next) return prev;
   const prevByKey = new Map(prev.map((s) => [`${s.runnerId}::${s.hubSessionId}`, s]));
   let allSame = prev.length === next.length;
   const stabilized = next.map((incoming, idx) => {
-    const old = prevByKey.get(`${incoming.runnerId}::${incoming.hubSessionId}`);
-    const session = preserveFinishedCodexTurn(old, reconcileSessionSnapshot(old, incoming, snapshotStartedAt, snapshotCursor, cursorReset));
+    const key = `${incoming.runnerId}::${incoming.hubSessionId}`;
+    const old = prevByKey.get(key);
+    const session = preserveFinishedCodexTurn(old, reconcileSessionSnapshot(old, incoming, snapshotStartedAt, snapshotCursor, cursorReset, retainedSessionKeys?.has(key)));
     if (old && sessionEqual(old, session)) {
       if (prev[idx] !== old) allSame = false;
       return old;
@@ -404,7 +406,7 @@ export function historyFetchWindow(cached: CachedRemoteSessionEntry | null, deta
   const reset = missing || (detail && lastGlobal >= 0 &&
     (detail.cursor < lastGlobal || detail.replay_epoch !== cached?.cursorMeta.replayEpoch));
   const resume = resolveFastResumeStartCursor(detail?.resume);
-  if (!cached || reset || resume > cursor) return { existingEvents: [], httpCursor: 0, startCursor: resume };
+  if (!cached || (!cached.direct && cursor === 0) || reset || resume > cursor) return { existingEvents: [], httpCursor: 0, startCursor: resume };
   return { existingEvents: cached.events, httpCursor: cursor, startCursor: cursor };
 }
 
@@ -413,10 +415,10 @@ export function stabilizeEvents(
   next: RemoteEventEnvelope[],
 ): RemoteEventEnvelope[] {
   if (prev === next) return prev;
-  // Local-direct snapshots wrap the full conversation in one `history/snapshot` envelope whose synthetic
-  // `cursor` or `binding` metadata may tick even when the actual transcript items did NOT change.
-  if (prev.length === 1 && next.length === 1 && prev[0]!.runner_id === next[0]!.runner_id) {
-    if ((prev[0]!.cursor === 0) !== (next[0]!.cursor === 0)) return next;
+  // Local-direct snapshots (`cursor === 0`) wrap the full conversation in one `history/snapshot` envelope
+  // whose `binding` metadata may tick even when the actual transcript items did NOT change.
+  if (prev.length === 1 && next.length === 1 && prev[0]!.runner_id === next[0]!.runner_id &&
+    prev[0]!.cursor === 0 && next[0]!.cursor === 0) {
     const prevItems = extractSnapshotItemsArray(prev[0]);
     const nextItems = extractSnapshotItemsArray(next[0]);
     if (prevItems && nextItems) return sameEventValue(prevItems, nextItems) ? prev : next;

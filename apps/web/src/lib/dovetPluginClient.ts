@@ -15,13 +15,13 @@ import type {
   PublicDovetPluginConfig,
 } from '@osmat/protocol';
 import {
+  fetchWithAndroidLoopbackAuth,
   getAndroidLoopbackToken,
   getDesktopHubToken,
   isAndroidLoopbackHostRuntime,
   isAndroidLoopbackRequestUrl,
   isDesktopLocalHubRequestUrl,
   resolveHubApiUrl,
-  withAndroidLoopbackAuth,
 } from '../state/productApiClient';
 
 function appendLocalHubTokenIfNeeded(url: string): string {
@@ -68,7 +68,7 @@ async function fetchDovetJson<T>(path: string, init: RequestInit = {}): Promise<
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   try {
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { ...init, signal }));
+    const res = await fetchWithAndroidLoopbackAuth(url, { ...init, signal });
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (!raw) {
       return { ok: false, status: res.status, data: null, code: `HTTP_${res.status}`, message: `HTTP ${res.status}` };

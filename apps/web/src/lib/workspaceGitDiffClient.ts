@@ -4,7 +4,7 @@
  * and keeps `productApiClient.ts` well below the 800-line limit.
  * Author: Tanner
  */
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 
 export interface WorkspaceGitFileDiff {
   filePath: string;
@@ -67,7 +67,7 @@ export async function fetchWorkspaceGitDiff(
 ): Promise<{ ok: true; data: WorkspaceGitDiffPayload } | { ok: false; error: string; aborted?: boolean }> {
   try {
     const url = resolveHubApiUrl(`/v1/workspaces/diff?workspacePath=${encodeURIComponent(workspacePath)}`);
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { signal }));
+    const res = await fetchWithAndroidLoopbackAuth(url, { signal });
     if (signal.aborted) return { ok: false, error: '', aborted: true };
     const data = (await res.json().catch(() => null)) as WorkspaceGitDiffPayload | null;
     if (signal.aborted) return { ok: false, error: '', aborted: true };

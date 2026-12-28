@@ -81,4 +81,69 @@ describe('syncAndroidWork concurrent single-turn approvals', () => {
       ['waiting_input', undefined],
     ]);
   });
+
+  it('records native finish coverage only for sessions tracked with notifyOnFinish=true on failure/completion', () => {
+    const selectedSession = { ...baseSession, hubSessionId: 'hub-sel', executionState: 'running', currentTurnId: 'turn-sel' };
+    const unselectedSession = { ...baseSession, hubSessionId: 'hub-unsel', executionState: 'running', currentTurnId: 'turn-unsel' };
+    const tracked = new Map();
+    const finishedCovered = new Set<string>();
+    const updates: Array<Record<string, unknown>> = [];
+
+    // Even with showAll=true (workOverlayEnabled=true), unselected session has notifyOnFinish=false
+    syncAndroidWork(
+      { ...baseStore, sessions: [selectedSession, unselectedSession], activeSession: selectedSession },
+      tracked,
+      (payload) => updates.push(JSON.parse(payload)),
+      true,
+      false,
+      true,
+      finishedCovered,
+    );
+    expect(tracked.get('ah:pc-1::hub-sel')?.notifyOnFinish).toBe(true);
+    expect(tracked.get('ah:pc-1::hub-unsel')?.notifyOnFinish).toBe(false);
+    expect(finishedCovered.size).toBe(0);
+
+    // Both transition to terminal states: selected -> failed (covered), unselected -> completed (not covered)
+    syncAndroidWork(
+      {
+        ...baseStore,
+        sessions: [
+          { ...selectedSession, executionState: 'failed' },
+          { ...unselectedSession, executionState: 'completed' },
+        ],
+        activeSession: { ...selectedSession, executionState: 'failed' },
+      },
+      tracked,
+      (payload) => updates.push(JSON.parse(payload)),
+      true,
+      false,
+      true,
+      finishedCovered,
+    );
+    expect(finishedCovered.has('ah:pc-1::hub-sel')).toBe(true);
+    expect(finishedCovered.has('ah:pc-1::hub-unsel')).toBe(false);
+
+    // Stopped/cancelled transition on a selected session is NOT covered by native onFinish
+    const cancelledSession = { ...baseSession, hubSessionId: 'hub-stop', executionState: 'running', currentTurnId: 'turn-stop' };
+    syncAndroidWork(
+      { ...baseStore, sessions: [cancelledSession], activeSession: cancelledSession },
+      tracked,
+      (payload) => updates.push(JSON.parse(payload)),
+      true,
+      false,
+      false,
+      finishedCovered,
+    );
+    expect(finishedCovered.size).toBe(0);
+    syncAndroidWork(
+      { ...baseStore, sessions: [{ ...cancelledSession, executionState: 'cancelled' }], activeSession: { ...cancelledSession, executionState: 'cancelled' } },
+      tracked,
+      (payload) => updates.push(JSON.parse(payload)),
+      true,
+      false,
+      false,
+      finishedCovered,
+    );
+    expect(finishedCovered.has('ah:pc-1::hub-stop')).toBe(false);
+  });
 });

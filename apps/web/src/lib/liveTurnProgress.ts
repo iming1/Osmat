@@ -231,6 +231,7 @@ interface RemoteTurnAnchorEntry {
   wasWaiting: boolean;
   idleSinceMs: number | null;
   lastIdleActivityMs: number | null;
+  lastObservedActivityMs: number | null;
 }
 
 const REMOTE_TURN_ANCHORS = new Map<string, RemoteTurnAnchorEntry>();
@@ -239,14 +240,25 @@ function normalizeActivityMs(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function setRemoteTurnAnchor(scopeKey: string, entry: RemoteTurnAnchorEntry): void {
+function setRemoteTurnAnchor(
+  scopeKey: string,
+  entry: Omit<RemoteTurnAnchorEntry, 'lastObservedActivityMs'>,
+  activityMs: number | null,
+): void {
+  const prevObserved = REMOTE_TURN_ANCHORS.get(scopeKey)?.lastObservedActivityMs ?? null;
+  const lastObservedActivityMs =
+    activityMs !== null
+      ? prevObserved !== null
+        ? Math.max(prevObserved, activityMs)
+        : activityMs
+      : prevObserved;
   if (REMOTE_TURN_ANCHORS.has(scopeKey)) {
     REMOTE_TURN_ANCHORS.delete(scopeKey);
   } else if (REMOTE_TURN_ANCHORS.size >= MAX_REMOTE_TURN_ANCHORS) {
     const oldestKey = REMOTE_TURN_ANCHORS.keys().next().value;
     if (oldestKey !== undefined) REMOTE_TURN_ANCHORS.delete(oldestKey);
   }
-  REMOTE_TURN_ANCHORS.set(scopeKey, entry);
+  REMOTE_TURN_ANCHORS.set(scopeKey, { ...entry, lastObservedActivityMs });
 }
 
 export function resetRemoteTurnStartAnchorsForTest(): void {
@@ -264,7 +276,11 @@ export function getRemoteTurnAnchorCountForTest(): number {
  * - Preserves `startedAtMs` across approval/input waiting pauses (`options.isWaiting`) regardless of pause duration,
  *   and across brief idle flickers (5s for matching `turnKey`, 1.5s when `prev.turnKey` is empty).
  * - On an `idle -> running` revisit, honors recent `fallbackLastActivityMs` (`< 1h`) when it is strictly newer than
- *   the last recorded same-host `lastIdleActivityMs`; otherwise anchors cleanly to `nowMs`.
+ *   the last recorded same-host `lastIdleActivityMs`, or when no running baseline exists yet (`startedAtMs === 0` and
+ *   `lastIdleActivityMs === null`); otherwise anchors cleanly to `nowMs`.
+ * - On a direct `running -> running` turn switch with a different non-empty `turnKey`, honors recent
+ *   `fallbackLastActivityMs` (`< 1h`) when it is strictly newer than the monotonic `lastObservedActivityMs` watermark;
+ *   otherwise anchors cleanly to `nowMs`.
  * - On first observation of an ALREADY-running session, honors recent `fallbackLastActivityMs` (`< 1h`) so resumed progress stays truthful.
  */
 export function resolveAnchoredRemoteTurnStart(
@@ -294,7 +310,7 @@ export function resolveAnchoredRemoteTurnStart(
           wasWaiting: true,
           idleSinceMs: null,
           lastIdleActivityMs: prev.lastIdleActivityMs,
-        });
+        }, activityMs);
       } else {
         const seededStartMs =
           hasRecentActivity &&
@@ -309,7 +325,7 @@ export function resolveAnchoredRemoteTurnStart(
           wasWaiting: true,
           idleSinceMs: null,
           lastIdleActivityMs: prev?.lastIdleActivityMs ?? null,
-        });
+        }, activityMs);
       }
       return null;
     }
@@ -321,12 +337,12 @@ export function resolveAnchoredRemoteTurnStart(
         wasWaiting: false,
         idleSinceMs: nowMs,
         lastIdleActivityMs: activityMs,
-      });
+      }, activityMs);
     } else if (prev && !prev.wasRunning && !prev.wasWaiting && prev.startedAtMs > 0 && prev.idleSinceMs !== null) {
       setRemoteTurnAnchor(scopeKey, {
         ...prev,
         lastIdleActivityMs: activityMs ?? prev.lastIdleActivityMs,
-      });
+      }, activityMs);
     } else {
       setRemoteTurnAnchor(scopeKey, {
         turnKey,
@@ -335,7 +351,7 @@ export function resolveAnchoredRemoteTurnStart(
         wasWaiting: false,
         idleSinceMs: nowMs,
         lastIdleActivityMs: activityMs ?? prev?.lastIdleActivityMs ?? null,
-      });
+      }, activityMs);
     }
     return null;
   }
@@ -349,7 +365,7 @@ export function resolveAnchoredRemoteTurnStart(
       wasWaiting: false,
       idleSinceMs: null,
       lastIdleActivityMs: null,
-    });
+    }, activityMs);
     return prev.startedAtMs;
   }
 
@@ -361,7 +377,7 @@ export function resolveAnchoredRemoteTurnStart(
       wasWaiting: false,
       idleSinceMs: null,
       lastIdleActivityMs: null,
-    });
+    }, activityMs);
     return prev.startedAtMs;
   }
 
@@ -389,21 +405,32 @@ export function resolveAnchoredRemoteTurnStart(
         wasWaiting: false,
         idleSinceMs: null,
         lastIdleActivityMs: null,
-      });
+      }, activityMs);
       return prev.startedAtMs;
     }
   }
 
-  const isFirstObservation = !prev;
+  const isFirstRunningWithoutBaseline =
+    !prev ||
+    (!prev.wasRunning && !prev.wasWaiting && prev.startedAtMs === 0 && prev.lastIdleActivityMs === null);
   const hasNewerActivitySinceIdle =
     Boolean(prev && !prev.wasRunning && !prev.wasWaiting) &&
     prev?.lastIdleActivityMs !== null &&
     prev?.lastIdleActivityMs !== undefined &&
     activityMs !== null &&
     activityMs > prev.lastIdleActivityMs;
-  const startedAtMs = hasRecentActivity && activityMs !== null && (isFirstObservation || hasNewerActivitySinceIdle)
-    ? activityMs
-    : nowMs;
+  const hasNewerActivityOnTurnSwitch =
+    Boolean(prev?.wasRunning && prev.turnKey && turnKey && prev.turnKey !== turnKey) &&
+    prev?.lastObservedActivityMs !== null &&
+    prev?.lastObservedActivityMs !== undefined &&
+    activityMs !== null &&
+    activityMs > prev.lastObservedActivityMs;
+  const startedAtMs =
+    hasRecentActivity &&
+    activityMs !== null &&
+    (isFirstRunningWithoutBaseline || hasNewerActivitySinceIdle || hasNewerActivityOnTurnSwitch)
+      ? activityMs
+      : nowMs;
   setRemoteTurnAnchor(scopeKey, {
     turnKey,
     startedAtMs,
@@ -411,7 +438,7 @@ export function resolveAnchoredRemoteTurnStart(
     wasWaiting: false,
     idleSinceMs: null,
     lastIdleActivityMs: null,
-  });
+  }, activityMs);
   return startedAtMs;
 }
 
