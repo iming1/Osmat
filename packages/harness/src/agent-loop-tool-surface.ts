@@ -384,8 +384,16 @@ export async function gateAndActivateToolCall(params: {
     emitToolExchange,
     emitToolEnd: (c, st, isErr, msg) => emitToolEnd(c, st, isErr, msg),
   });
-  if (signal?.aborted || approvalOutcome === 'aborted') return 'aborted';
-  if (approvalOutcome === 'blocked') return 'skip';
+  if (approvalOutcome === 'aborted') return 'aborted';
+  if (approvalOutcome === 'blocked') return signal?.aborted ? 'aborted' : 'skip';
+  if (signal?.aborted) {
+    settleAbortedToolCall({
+      call,
+      emitToolExchange,
+      emitToolEnd: (c, st, isErr, msg) => emitToolEnd(c, st, isErr, msg),
+    });
+    return 'aborted';
+  }
 
   maybeAutoActivateDeferredTool({
     callName: call.name, toolSchemaMap, deferredToolPool, activeTools, nextSections, appendEntry,

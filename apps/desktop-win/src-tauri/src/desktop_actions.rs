@@ -220,12 +220,12 @@ fn sta_com_should_uninit(hr: HRESULT) -> Option<bool> {
     }
 }
 
-struct StaComGuard {
+pub(crate) struct StaComGuard {
     should_uninit: bool,
 }
 
 impl StaComGuard {
-    fn enter() -> Option<Self> {
+    pub(crate) fn enter() -> Option<Self> {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         sta_com_should_uninit(hr).map(|should_uninit| Self { should_uninit })
     }

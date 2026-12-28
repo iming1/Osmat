@@ -256,6 +256,28 @@ export async function consumePrefetchedToolEntry(params: {
   return prefetchedRes.outcome;
 }
 
+export function emitToolStartForLoop(params: {
+  sessionId: string;
+  turn: number;
+  call: WireToolCall;
+  allocateEntryId: () => string;
+  pendingCallEntryIds: Map<string, string>;
+  onLoopEvent?: LiveAgentLoopOptions['onLoopEvent'];
+}): string {
+  const entryId = params.allocateEntryId();
+  params.pendingCallEntryIds.set(params.call.id, entryId);
+  params.onLoopEvent?.({
+    type: 'tool_start',
+    sessionId: params.sessionId,
+    turn: params.turn,
+    entryId,
+    toolCallId: params.call.id,
+    toolName: params.call.name,
+    input: params.call.input,
+  });
+  return entryId;
+}
+
 export function skipRemainingBatchToolCalls(params: {
   toolCalls: readonly WireToolCall[];
   fromIndex: number;
@@ -263,16 +285,18 @@ export function skipRemainingBatchToolCalls(params: {
   isError: boolean;
   prefetchedByIndex: PrefetchedToolMap;
   prefetchedSubagents: PrefetchedSubagentMap;
+  emitToolStart: (call: WireToolCall) => void;
   emitToolExchange: (call: WireToolCall, status: 'blocked', content: string, isError: boolean) => void;
   emitToolEnd: (call: WireToolCall, status: 'blocked', isError: boolean, content: string, startedMs: number) => void;
 }): void {
-  const { toolCalls, fromIndex, reason, isError, prefetchedByIndex, prefetchedSubagents, emitToolExchange, emitToolEnd } = params;
+  const { toolCalls, fromIndex, reason, isError, prefetchedByIndex, prefetchedSubagents, emitToolStart, emitToolExchange, emitToolEnd } = params;
   const baseReason = reason.replace(/\]$/, '');
   for (let remIdx = fromIndex + 1; remIdx < toolCalls.length; remIdx += 1) {
     const skipped = toolCalls[remIdx]!;
     const prefetchedStartMs = prefetchedByIndex.get(remIdx)?.startedMs ?? prefetchedSubagents.get(remIdx)?.startedMs;
     const suffix = prefetchedStartMs !== undefined ? 'prefetched branch cancelled in-flight' : 'never started';
     const detail = `${baseReason} (${suffix})]`;
+    emitToolStart(skipped);
     emitToolExchange(skipped, 'blocked', detail, isError);
     emitToolEnd(skipped, 'blocked', isError, detail, prefetchedStartMs ?? Date.now());
   }
