@@ -212,7 +212,13 @@ pub(crate) fn open_or_focus_main_window_with_feedback(
             let body = format!(
                 "WebView2 窗口创建失败，可点击托盘图标重试。错误详情已写入 crash.log：{err}"
             );
-            let _ = crate::desktop_actions::notify(app, "无法打开 Osmat 工作台窗口", &body, None);
+            let _ = crate::desktop_actions::notify(
+                app,
+                "无法打开 Osmat 工作台窗口",
+                &body,
+                None,
+                false,
+            );
         },
     );
 }
@@ -236,7 +242,13 @@ pub(crate) fn report_webview_crash_circuit_breaker(app: &AppHandle, detail: &str
             let body = format!(
                 "WebView2 渲染进程连续异常，已退回托盘以防止空白卡死，请点击托盘图标重新打开（详情见 crash.log）：{reason}"
             );
-            let _ = crate::desktop_actions::notify(app, "Osmat 窗口异常已退回托盘", &body, None);
+            let _ = crate::desktop_actions::notify(
+                app,
+                "Osmat 窗口异常已退回托盘",
+                &body,
+                None,
+                false,
+            );
         },
     );
 }
@@ -311,6 +323,7 @@ pub(crate) fn setup_tray_icon(app: &AppHandle) -> tauri::Result<()> {
                             "重启本机 osmat-runner 失败",
                             &outcome.message,
                             None,
+                            false,
                         );
                     }
                 });

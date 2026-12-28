@@ -104,7 +104,7 @@ function detachGestureUnlock(): void {
   boundGestureHandler = null;
 }
 
-function ensureDesktopAudioGestureUnlock(): void {
+export function ensureDesktopAudioGestureUnlock(): void {
   if (gestureUnlockBound || typeof window === 'undefined') return;
   if (typeof window.addEventListener !== 'function') return;
   const onGesture = () => {

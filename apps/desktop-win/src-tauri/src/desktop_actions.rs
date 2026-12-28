@@ -69,7 +69,12 @@ fn register_notifications(app: &AppHandle) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-fn toast_xml(title: &str, body: &str, target: Option<&DesktopNotificationTarget>) -> String {
+fn toast_xml(
+    title: &str,
+    body: &str,
+    target: Option<&DesktopNotificationTarget>,
+    silent: bool,
+) -> String {
     let escape = |value: &str, limit| {
         value
             .trim()
@@ -90,8 +95,13 @@ fn toast_xml(title: &str, body: &str, target: Option<&DesktopNotificationTarget>
             )
         })
         .unwrap_or_default();
+    let audio_tag = if silent {
+        r#"<audio silent="true"/>"#
+    } else {
+        ""
+    };
     format!(
-        r#"<toast{launch_attr}><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        r#"<toast{launch_attr}><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>{audio_tag}</toast>"#,
         escape(title, 80),
         escape(body, 220)
     )
@@ -175,6 +185,7 @@ pub fn notify(
     title: &str,
     body: &str,
     target: Option<DesktopNotificationTarget>,
+    silent: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     if title.trim().is_empty() && body.trim().is_empty() {
         return Ok(false);
@@ -192,6 +203,7 @@ pub fn notify(
         title,
         body,
         normalized_target.as_ref(),
+        silent,
     )))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     notifier.Show(&toast)?;

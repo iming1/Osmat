@@ -108,9 +108,13 @@ pub(crate) async fn osmat_notify_desktop(
     title: String,
     body: String,
     target: Option<desktop_actions::DesktopNotificationTarget>,
+    silent: Option<bool>,
 ) -> bool {
-    run_blocking_bool(move || desktop_actions::notify(&app, &title, &body, target).unwrap_or(false))
-        .await
+    let silent = silent.unwrap_or(false);
+    run_blocking_bool(move || {
+        desktop_actions::notify(&app, &title, &body, target, silent).unwrap_or(false)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -8,7 +8,8 @@ import type { OsmatLocale } from '../i18n/messages';
 import type { RemoteSessionInfo } from '../lib/agenthubRemoteFold';
 import { getAgentBrandMeta, isLiveWaitingExecutionState, isRemoteSessionRunning, isTerminalExecutionState } from '../lib/agenthubSessionTree';
 import { collectCurrentTurnTools, extractLivePlanSteps, overlayToolLabel, resolveAnchoredRemoteTurnStart } from '../lib/liveTurnProgress';
-import { androidWorkBridge } from './notificationsBridge';
+import { ensureDesktopAudioGestureUnlock } from './desktopAlertSound';
+import { androidWorkBridge, hasAndroidNotificationBridge } from './notificationsBridge';
 import { questionKey } from './agentHubInterventions';
 import { peekRemoteSession } from './agentHubPreload';
 import {
@@ -297,6 +298,11 @@ export function useAppNotifications(params: {
     [store.connectionMode, notifications],
   );
   useDesktopActivityReporter(store.connectionMode);
+  useEffect(() => {
+    if (!hasAndroidNotificationBridge()) {
+      ensureDesktopAudioGestureUnlock();
+    }
+  }, []);
   const trackedWork = useRef(new Map<string, TrackedWork>());
   const finishedWithNativeNotifyRef = useRef<Set<string>>(new Set());
   useEffect(() => {

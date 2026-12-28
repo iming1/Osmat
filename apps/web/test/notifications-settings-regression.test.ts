@@ -101,9 +101,13 @@ vi.mock('../src/i18n/messages', async () => {
   };
 });
 
-vi.mock('../src/state/desktopAlertSound', () => ({
-  playDesktopAlertSound: (...args: unknown[]) => mocks.playDesktopAlertSound(...args),
-}));
+vi.mock('../src/state/desktopAlertSound', async () => {
+  const actual = await vi.importActual<typeof import('../src/state/desktopAlertSound')>('../src/state/desktopAlertSound');
+  return {
+    ...actual,
+    playDesktopAlertSound: (...args: unknown[]) => mocks.playDesktopAlertSound(...args),
+  };
+});
 
 vi.mock('../src/state/productConfigActions', () => ({
   fetchFcmPushStatus: (...args: unknown[]) => mocks.fetchFcmPushStatus(...args),

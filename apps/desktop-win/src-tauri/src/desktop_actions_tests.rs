@@ -161,14 +161,32 @@ fn toast_treats_message_as_text() {
         hub_session_id: None,
         question_id: Some("q&1".into()),
     };
-    let content = toast_xml("A & B", "</text>\0\n<actions/>", Some(&target));
+    let content = toast_xml("A & B", "</text>\0\n<actions/>", Some(&target), false);
     assert!(content.contains("A &amp; B"));
     assert!(content.contains("&lt;/text&gt;  &lt;actions/&gt;"));
     assert!(content.contains(r#"<toast launch=""#));
     assert!(content.contains("&quot;sessionId&quot;:&quot;ah:r1::s1&quot;"));
+    assert!(!content.contains("<audio"));
     let xml = XmlDocument::new().unwrap();
     xml.LoadXml(&HSTRING::from(content)).unwrap();
     ToastNotification::CreateToastNotification(&xml).unwrap();
+}
+
+#[test]
+fn toast_xml_emits_silent_audio_element_only_when_silent() {
+    let silent_content = toast_xml("Reply Ready", "Task finished", None, true);
+    assert!(silent_content.contains(r#"<audio silent="true"/>"#));
+    let silent_xml = XmlDocument::new().unwrap();
+    silent_xml.LoadXml(&HSTRING::from(silent_content)).unwrap();
+    ToastNotification::CreateToastNotification(&silent_xml).unwrap();
+
+    let audible_content = toast_xml("Reply Ready", "Task finished", None, false);
+    assert!(!audible_content.contains("<audio"));
+    let audible_xml = XmlDocument::new().unwrap();
+    audible_xml
+        .LoadXml(&HSTRING::from(audible_content))
+        .unwrap();
+    ToastNotification::CreateToastNotification(&audible_xml).unwrap();
 }
 
 #[test]
