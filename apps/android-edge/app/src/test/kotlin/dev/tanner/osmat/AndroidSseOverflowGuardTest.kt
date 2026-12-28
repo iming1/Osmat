@@ -513,6 +513,7 @@ class AndroidSseOverflowGuardTest {
             assertTrue("expected resyncRequired flag", gapResp.contains("\"resyncRequired\":true"))
             assertTrue("expected oldestRetainedSeq=277", gapResp.contains("\"oldestRetainedSeq\":277"))
             assertTrue("expected latestSeq=1300", gapResp.contains("\"latestSeq\":1300"))
+            assertTrue("expected finished=true", gapResp.contains("\"finished\":true"))
             assertEquals("must not emit any SSE ids on replay gap", emptyList<Long>(), extractSseIds(gapResp))
 
             // ?after=0 is also evicted (oldestRetainedSeq=277 > 1) and must return HTTP 410 replay_gap.
