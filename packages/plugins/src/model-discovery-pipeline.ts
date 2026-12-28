@@ -5,11 +5,17 @@
  * Zero `node:*` imports and zero DOM globals.
  * Author: Tanner
  */
-import type { GatewayModelAdapter, ModelCapabilityTier, ModelDescriptor } from '@osmat/protocol';
+import type {
+  GatewayModelAdapter,
+  ModelCapabilityTier,
+  ModelDescriptor,
+  WireProtocol,
+} from '@osmat/protocol';
 import {
   classifyModel,
   getDefaultModelCatalog,
   normalizeRawModel,
+  resolveTierFromScore,
   type RawModelMetadata,
 } from './model-catalog.js';
 import { isGeminiEndpointBase } from './wire-protocol-helpers.js';
@@ -100,6 +106,26 @@ export function findBuiltinModelMatch(
   return catalog.find((m) => stripProviderPrefix(m.id).toLowerCase() === bareTarget);
 }
 
+const PRICE_REASON_DELTAS: Readonly<Record<string, number>> = {
+  'price:frontier-premium': 12,
+  'price:workhorse-band': 3,
+  'price:ultra-cheap-or-local': -10,
+};
+
+const WIRE_API_NATIVE_ENDPOINT: Readonly<Record<WireProtocol, string>> = {
+  'anthropic-messages': '/v1/messages',
+  'openai-responses': '/v1/responses',
+  'gemini-generate-content': '/v1beta/models',
+  'openai-completions': '/v1/chat/completions',
+};
+
+function extractPinnedTierOverride(live: ModelDescriptor): ModelCapabilityTier | undefined {
+  const pinned = live.tierReasons.find((r) => r.startsWith('override:pinned-'));
+  if (!pinned) return undefined;
+  const tier = pinned.slice('override:pinned-'.length);
+  return tier === 'frontier' || tier === 'workhorse' || tier === 'fast_weak' ? tier : live.tier;
+}
+
 export function backfillModelDescriptorFromBuiltin(
   live: ModelDescriptor,
   builtin: ModelDescriptor,
@@ -144,6 +170,37 @@ export function backfillModelDescriptorFromBuiltin(
   if (needsMaxOut) delete merged.maxOutputTokensUnknown;
   if (needsReasoning) delete merged.reasoningUnknown;
   if (needsEfforts) delete merged.supportedEffortsUnknown;
+
+  if (needsDisplayName || needsReasoning || needsEfforts || needsContext || needsMaxOut) {
+    const pinnedOverride = extractPinnedTierOverride(live);
+    const recomputed = classifyModel(
+      {
+        id: merged.id,
+        display_name: merged.displayName,
+        owned_by: merged.provider,
+        reasoning: merged.reasoning,
+        supportedEfforts: merged.supportedEfforts,
+        context_window: merged.contextWindow,
+        max_output_tokens: merged.maxOutputTokens,
+        native_endpoints: [WIRE_API_NATIVE_ENDPOINT[merged.preferredWireApi] ?? '/v1/chat/completions'],
+      },
+      pinnedOverride,
+    );
+    let score = recomputed.tierScore;
+    const reasons = [...recomputed.tierReasons];
+    for (const reason of live.tierReasons) {
+      if (reason.startsWith('price:')) {
+        const delta = PRICE_REASON_DELTAS[reason];
+        if (delta !== undefined) score += delta;
+        reasons.push(reason);
+      }
+    }
+    const clampedScore = Math.max(0, Math.min(100, score));
+    merged.tierScore = clampedScore;
+    merged.tier = resolveTierFromScore(clampedScore, pinnedOverride);
+    merged.tierReasons = reasons;
+  }
+
   return merged;
 }
 
@@ -180,16 +237,17 @@ export function parseDiscoveredModelsPayload(
     const normalized = normalizeDiscoveredRawModel(item, isGemini);
     if (!normalized || !isChatCapableDiscoveredModel(normalized)) continue;
     const classified = classifyModel(normalized, options?.tierOverrides?.[normalized.id]);
-    const enriched =
-      options?.gatewayAdapter?.enrichModelDescriptor?.(
-        classified,
-        normalized as unknown as Record<string, unknown>,
-      ) ?? classified;
     if (!builtinCatalog) {
       builtinCatalog = getDefaultModelCatalog(options?.tierOverrides);
     }
-    const builtin = findBuiltinModelMatch(builtinCatalog, enriched.id);
-    out.push(builtin ? backfillModelDescriptorFromBuiltin(enriched, builtin) : enriched);
+    const builtin = findBuiltinModelMatch(builtinCatalog, classified.id);
+    const backfilled = builtin ? backfillModelDescriptorFromBuiltin(classified, builtin) : classified;
+    const enriched =
+      options?.gatewayAdapter?.enrichModelDescriptor?.(
+        backfilled,
+        normalized as unknown as Record<string, unknown>,
+      ) ?? backfilled;
+    out.push(enriched);
   }
   return out;
 }

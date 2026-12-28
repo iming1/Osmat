@@ -25,23 +25,30 @@ function NativeLightDismissDialog({
   onClose,
   ariaLabel,
   className = '',
+  dismissible = true,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   ariaLabel: string;
   className?: string;
+  dismissible?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
-  useNativeModalDialog(ref, open, onClose);
+  useNativeModalDialog(ref, open, () => {
+    if (dismissible) onClose();
+  });
 
   return (
     <dialog
       ref={ref}
       aria-label={ariaLabel}
       className={`dovet-native-dialog ${className}`.trim()}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      onCancel={(event) => {
+        if (!dismissible) event.preventDefault();
+      }}
+      {...({ closedby: dismissible ? 'any' : 'none' } as Record<string, string>)}
     >
       {open ? children : null}
     </dialog>
@@ -291,32 +298,51 @@ export function DovetConfirmDialog({
   description: string;
   confirmLabel: string;
   onCancel: () => void;
-  onConfirm: () => Promise<void> | void;
+  onConfirm: () => Promise<boolean | void> | boolean | void;
 }) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
   const [busy, setBusy] = useState(false);
+  const handleCancel = () => {
+    if (!busy) onCancel();
+  };
 
   return (
-    <NativeLightDismissDialog open={open} onClose={onCancel} ariaLabel={title}>
+    <NativeLightDismissDialog open={open} onClose={handleCancel} ariaLabel={title} dismissible={!busy}>
       <div className="dovet-dialog-shell is-compact">
         <header className="dovet-dialog-head">
           <h2>{title}</h2>
-          <button type="button" className="remote-icon-btn" aria-label={isEn ? 'Close' : '关闭'} onClick={onCancel}>
+          <button
+            type="button"
+            className="remote-icon-btn"
+            aria-label={isEn ? 'Close' : '关闭'}
+            disabled={busy}
+            onClick={handleCancel}
+          >
             <IconClose size={16} />
           </button>
         </header>
         <div className="dovet-dialog-body">
           <p className="dovet-confirm-desc">{description}</p>
           <footer className="dovet-dialog-foot">
-            <button type="button" className="btn btn-subtle" onClick={onCancel}>{isEn ? 'Cancel' : '取消'}</button>
+            <button type="button" className="btn btn-subtle" disabled={busy} onClick={handleCancel}>
+              {isEn ? 'Cancel' : '取消'}
+            </button>
             <button
               type="button"
               className="btn btn-danger dovet-btn-danger"
               disabled={busy}
               onClick={async () => {
+                if (busy) return;
                 setBusy(true);
-                try { await onConfirm(); onCancel(); } finally { setBusy(false); }
+                try {
+                  const result = await onConfirm();
+                  if (result !== false) onCancel();
+                } catch {
+                  // Keep dialog open when confirmation throws so the user can retry or cancel.
+                } finally {
+                  setBusy(false);
+                }
               }}
             >
               <IconTrash size={14} />
