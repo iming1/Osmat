@@ -60,15 +60,33 @@ export function ComposerPromptPicker({
 
   useEffect(() => registerOverlayBackHandler(onClose), [onClose]);
 
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (localImeGuard.isComposingKeyEvent(e) || externalImeGuard?.isComposingKeyEvent(e)) return;
+  const isComposing = (e: ReactKeyboardEvent<HTMLElement>) =>
+    localImeGuard.isComposingKeyEvent(e) || Boolean(externalImeGuard?.isComposingKeyEvent(e));
+
+  const handleDialogKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       onClose();
+    }
+  };
+
+  const handleSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(e)) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       return;
     }
-    if (filtered.length === 0) return;
+    if (filtered.length === 0) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActiveIndex((prev) => (prev + 1) % filtered.length);
@@ -79,10 +97,26 @@ export function ComposerPromptPicker({
       setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter') {
       e.preventDefault();
-      const target = filtered[activeIndex] ?? filtered[0];
-      if (target) onSelectSnippet(target);
+      e.stopPropagation();
+      if (!e.shiftKey) {
+        const target = filtered[activeIndex] ?? filtered[0];
+        if (target) onSelectSnippet(target);
+      }
+    }
+  };
+
+  const handleListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(e) || filtered.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % filtered.length);
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
     }
   };
 
@@ -92,7 +126,7 @@ export function ComposerPromptPicker({
       data-composer-popover="prompt-picker"
       role="dialog"
       aria-label={isEn ? 'Prompt library' : '提示词库'}
-      onKeyDown={handleKeyDown}
+      onKeyDown={handleDialogKeyDown}
     >
       <div className="composer-prompt-head">
         <strong className="composer-prompt-title">{isEn ? 'Prompt Library' : '提示词库'}</strong>
@@ -142,6 +176,7 @@ export function ComposerPromptPicker({
           value={query}
           placeholder={isEn ? 'Search prompts…' : '搜索提示词…'}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleSearchKeyDown}
           onCompositionStart={localImeGuard.onCompositionStart}
           onCompositionEnd={localImeGuard.onCompositionEnd}
           onBlur={localImeGuard.onBlur}
@@ -155,7 +190,12 @@ export function ComposerPromptPicker({
             : (isEn ? 'No matching prompts.' : '未找到匹配的提示词。')}
         </div>
       ) : (
-        <div className="composer-prompt-list" role="listbox" aria-label={isEn ? 'Saved prompts' : '已保存提示词'}>
+        <div
+          className="composer-prompt-list"
+          role="listbox"
+          aria-label={isEn ? 'Saved prompts' : '已保存提示词'}
+          onKeyDown={handleListKeyDown}
+        >
           {filtered.map((snippet, idx) => {
             const varCount = extractPromptVariables(snippet.body).length;
             const isSelected = idx === activeIndex;
