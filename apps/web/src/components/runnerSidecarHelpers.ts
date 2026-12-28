@@ -14,6 +14,23 @@ import type {
 export const RUNNER_STATUS_TIMEOUT_MS = 8_000;
 export const RUNNER_ACTION_TIMEOUT_MS = 15_000;
 
+function extractSafeBinaryBasename(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().replace(/[\\/]+$/g, '');
+  if (!trimmed) return '';
+  const segments = trimmed.split(/[\\/]/).filter(Boolean);
+  const base = segments[segments.length - 1] ?? '';
+  if (!base || base === '.' || base === '..' || /^[A-Za-z]:$/.test(base)) return '';
+  return base;
+}
+
+export function sanitizeRunnerBinaryName(
+  binaryName: string | null | undefined,
+  binaryPath: string | null | undefined,
+): string {
+  return extractSafeBinaryBasename(binaryName) || extractSafeBinaryBasename(binaryPath);
+}
+
 export function normalizeGatewayUrl(raw: string | null | undefined): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';

@@ -440,4 +440,104 @@ describe('Remote control local routing, error propagation, and tri-state host_ru
     expect(await bridge.announceLocalRemoteControl('dev-local-1')).toBe(true);
     expect(Object.prototype.hasOwnProperty.call(announcePayloads[2], 'host_running')).toBe(false);
   });
+
+  it('preserves tri-state nullable hostRunning across /remote-control/session, pc_control, and POST /v1/remote-control/session', async () => {
+    const cases: Array<{ label: string; body: Record<string, unknown>; expected: boolean | null }> = [
+      { label: 'omitted', body: { device_code: '111-222-333' }, expected: null },
+      { label: 'explicit null', body: { device_code: '111-222-333', host_running: null }, expected: null },
+      { label: 'string', body: { device_code: '111-222-333', host_running: 'true' }, expected: null },
+      { label: 'explicit false', body: { device_code: '111-222-333', host_running: false }, expected: false },
+      { label: 'explicit true', body: { device_code: '111-222-333', host_running: true }, expected: true },
+    ];
+
+    for (const testCase of cases) {
+      const agentHubClient = {
+        getStatusSummary: () => ({ configured: true, hasAuth: true }),
+        proxyJson: vi.fn(async () => ({ ok: true, status: 200, body: testCase.body })),
+      } as unknown as AgentHubGatewayClient;
+      const bridge = new CrossDeviceBridge(agentHubClient, undefined, undefined, null);
+      const ctx = makeRouteCtx(bridge, agentHubClient);
+
+      const plan = await bridge.resolveRunnerRemoteControlSession({ runnerId: 'remote-pc-tri' });
+      expect(plan.ok, testCase.label).toBe(true);
+      expect(plan.hostRunning, testCase.label).toBe(testCase.expected);
+
+      const toolRes = await bridge.executeTool('pc_control', {
+        runnerId: 'remote-pc-tri',
+        action: 'remote_control_info',
+      });
+      expect(toolRes.ok, testCase.label).toBe(true);
+      expect((toolRes.data as { hostRunning: boolean | null }).hostRunning, testCase.label).toBe(testCase.expected);
+
+      const sessionRes = createMockResponse();
+      await handleEmbeddedAgentHubRoute(
+        createMockRequest('POST', '/v1/remote-control/session', { runnerId: 'remote-pc-tri' }),
+        sessionRes.res,
+        new URL('http://127.0.0.1/v1/remote-control/session'),
+        ctx,
+      );
+      expect(sessionRes.statusCode, testCase.label).toBe(200);
+      expect(JSON.parse(sessionRes.bodyText).hostRunning, testCase.label).toBe(testCase.expected);
+    }
+
+    // Manual mode returns hostRunning: null
+    const manualClient = {
+      getStatusSummary: () => ({ configured: true, hasAuth: true }),
+      proxyJson: vi.fn(async () => ({ ok: true, status: 200, body: { device_code: '111-222-333', host_running: true } })),
+    } as unknown as AgentHubGatewayClient;
+    const manualBridge = new CrossDeviceBridge(manualClient, undefined, undefined, null);
+    manualBridge.updateConfig({ reuseRunnerForRemoteControl: false });
+    const manualPlan = await manualBridge.resolveRunnerRemoteControlSession({ runnerId: 'remote-pc-tri' });
+    expect(manualPlan.ok).toBe(false);
+    expect(manualPlan.source).toBe('manual');
+    expect(manualPlan.hostRunning).toBeNull();
+  });
+
+  it('preserves tri-state nullable hostRunning across /system fallback and local telemetry', async () => {
+    const fallbackCases: Array<{ label: string; openuu: Record<string, unknown>; expected: boolean | null }> = [
+      { label: 'fallback omitted', openuu: { deviceCode: '444555666' }, expected: null },
+      { label: 'fallback null', openuu: { deviceCode: '444555666', running: null }, expected: null },
+      { label: 'fallback string', openuu: { deviceCode: '444555666', running: 'false' }, expected: null },
+      { label: 'fallback false', openuu: { deviceCode: '444555666', running: false }, expected: false },
+      { label: 'fallback true', openuu: { deviceCode: '444555666', running: true }, expected: true },
+    ];
+
+    for (const testCase of fallbackCases) {
+      const agentHubClient = {
+        getStatusSummary: () => ({ configured: true, hasAuth: true }),
+        proxyJson: vi.fn(async (method: string) =>
+          method === 'POST'
+            ? { ok: false, status: 404, body: { error: 'not_found' } }
+            : { ok: true, status: 200, body: { system: { remoteDesktop: { openuu: testCase.openuu } } } },
+        ),
+      } as unknown as AgentHubGatewayClient;
+      const bridge = new CrossDeviceBridge(agentHubClient, undefined, undefined, null);
+      const plan = await bridge.resolveRunnerRemoteControlSession({ runnerId: 'remote-pc-fallback' });
+      expect(plan.ok, testCase.label).toBe(true);
+      expect(plan.source, testCase.label).toBe('osmat-runner');
+      expect(plan.hostRunning, testCase.label).toBe(testCase.expected);
+    }
+
+    for (const running of [null, false, true] as const) {
+      const telemetry = {
+        getSnapshot: vi.fn(async () => ({
+          ok: true,
+          source: 'osmat-node',
+          hostname: 'LOCAL-WORKSTATION',
+          remoteDesktop: {
+            openuu: { installed: true, serviceInstalled: false, running, deviceCode: '777888999', coordUrl: 'http://100.64.0.9:8787' },
+          },
+        })),
+      } as unknown as DesktopSystemTelemetryService;
+      const agentHubClient = {
+        getStatusSummary: () => ({ configured: false, hasAuth: false }),
+        proxyJson: vi.fn(),
+      } as unknown as AgentHubGatewayClient;
+      const bridge = new CrossDeviceBridge(agentHubClient, telemetry, undefined, null);
+      const plan = await bridge.resolveRunnerRemoteControlSession({ isLocalHost: true });
+      expect(plan.ok).toBe(true);
+      expect(plan.source).toBe('local-telemetry');
+      expect(plan.hostRunning).toBe(running);
+    }
+  });
 });

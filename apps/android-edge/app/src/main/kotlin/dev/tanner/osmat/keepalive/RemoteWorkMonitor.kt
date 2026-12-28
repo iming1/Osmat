@@ -2,6 +2,7 @@ package dev.tanner.osmat.keepalive
 
 import dev.tanner.osmat.agenthub.AgentHubGatewayClient
 import dev.tanner.osmat.agenthub.MobileNodeRelayWorker
+import dev.tanner.osmat.agenthub.NativeAgentHubStreamPolicy
 import dev.tanner.osmat.push.AgentHubFcmPayloadHandler
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -47,6 +48,7 @@ internal data class RemoteWork(
     val pausedMs: Long = 0,
 ) {
     val key get() = "ah:$runnerId::$hubSessionId"
+    val effectiveApprovalTurnId get() = turnId.trim().ifEmpty { approval?.turnId?.trim().orEmpty() }
     val overlayId get() = "$key:$startedAtMs"
     val timerStartedAtMs get() = if (running && !reconnecting && startedAtMs > 0) startedAtMs + pausedMs else 0L
     val waiting get() = state == "waiting" || state == "waiting_input"
@@ -57,6 +59,8 @@ internal data class RemoteWork(
     val stopped get() = state in setOf("interrupted", "stopped", "cancelled", "canceled", "exited", "terminated")
 
     fun matchesTurn(otherTurn: String) = turnId.isBlank() || otherTurn.isBlank() || turnId == otherTurn
+
+    fun matchesPushTurn(turn: String) = turn.isBlank() || effectiveApprovalTurnId.isEmpty() || effectiveApprovalTurnId == turn
 
     fun matchesSessionKey(sessionKey: String): Boolean = matchesAgentHubSessionKey(key, sessionKey)
 }
@@ -74,8 +78,14 @@ internal class RemoteWorkMonitor(
     private val onRetractNotification: (Int) -> Unit = {},
     scope: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val pollGateway: (AgentHubGatewayClient, Map<String, RemoteWork>) -> Pair<Int, List<RemoteWork>> = ::defaultPollGateway,
+    private val pollGateway: (AgentHubGatewayClient, Map<String, RemoteWork>) -> GatewayPollResult = ::defaultPollGateway,
 ) {
+    internal data class GatewayPollResult(
+        val status: Int,
+        val updates: List<RemoteWork>,
+        val retryAfter: String? = null,
+    )
+
     private val monitorScope: CoroutineScope by lazy { scope ?: defaultScope() }
     private val watching = linkedMapOf<String, RemoteWork>()
     private val notifiedApprovalIds = linkedSetOf<String>()
@@ -222,22 +232,19 @@ internal class RemoteWorkMonitor(
     fun finishFromPush(key: String, turnId: String, sentAtMs: Long) {
         val cleanKey = key.trim()
         if (cleanKey.isEmpty()) return
-        var changed = false
-        for ((watchedKey, work) in watching.entries.toList()) {
-            if (!work.matchesSessionKey(cleanKey)) continue
-            if (!work.matchesTurn(turnId)) continue
-            val skewToleranceMs = if (turnId.isNotBlank() && work.turnId == turnId) {
-                AgentHubFcmPayloadHandler.COMPLETION_CLOCK_SKEW_MS
-            } else {
-                0L
-            }
-            val minValidSentAtMs = (work.startedAtMs - skewToleranceMs).coerceAtLeast(0L)
-            if (sentAtMs > 0 && sentAtMs < minValidSentAtMs) continue
-            watching.remove(watchedKey)
-            retractClearedInterventions(work, null)
-            changed = true
+        val matching = watching.values.filter { it.matchesSessionKey(cleanKey) && it.matchesPushTurn(turnId) }
+        if (matching.size > 1) {
+            refreshAuthoritativeState()
+            return
         }
-        if (changed) sync()
+        val work = matching.singleOrNull() ?: return
+        val skewToleranceMs = if (turnId.isNotBlank() && work.effectiveApprovalTurnId == turnId) {
+            AgentHubFcmPayloadHandler.COMPLETION_CLOCK_SKEW_MS
+        } else 0L
+        if (sentAtMs > 0 && sentAtMs < work.startedAtMs - skewToleranceMs) return
+        watching.remove(work.key)
+        retractClearedInterventions(work, null)
+        sync()
     }
 
     fun cancelApprovalFromPush(approvalId: String, sessionKey: String? = null, turnId: String = "") {
@@ -247,7 +254,7 @@ internal class RemoteWorkMonitor(
         val cleanTurn = turnId.trim()
         val matching = watching.entries.toList().filter { (_, work) ->
             (cleanSession.isEmpty() || work.matchesSessionKey(cleanSession)) &&
-                work.matchesTurn(cleanTurn) &&
+                work.matchesPushTurn(cleanTurn) &&
                 work.approval?.id?.trim() == cleanId
         }
         if (matching.isEmpty()) return
@@ -333,15 +340,16 @@ internal class RemoteWorkMonitor(
         if (refreshJob?.isActive == true) return
         refreshJob = monitorScope.launch {
             val requested = watching.toMap()
-            val (status, updates) = withContext(ioDispatcher) {
+            val pollResult = withContext(ioDispatcher) {
                 pollGateway(gateway, requested)
             }
-            if (status == 401 || status == 403) {
+            if (pollResult.status == 401 || pollResult.status == 403) {
                 watching.replaceAll { _, work -> work.copy(state = "auth", start = false) }
                 publish()
                 return@launch
             }
-            applyPollUpdates(requested, updates)
+            if (pollResult.status == 429) return@launch
+            applyPollUpdates(requested, pollResult.updates)
         }
     }
 
@@ -383,7 +391,7 @@ internal class RemoteWorkMonitor(
     }
 
     private fun approvalNotificationKey(work: RemoteWork, approvalId: String): String =
-        "${work.key}:${work.turnId.trim()}:${approvalId.trim()}"
+        "${work.key}:${work.effectiveApprovalTurnId}:${approvalId.trim()}"
 
     private fun notifyApprovalIfNeeded(work: RemoteWork) {
         if (!work.waiting) return
@@ -414,12 +422,14 @@ internal class RemoteWorkMonitor(
     private fun retractClearedInterventions(previous: RemoteWork, next: RemoteWork?) {
         val prevApprovalId = previous.approval?.id?.trim().orEmpty()
         val nextApprovalId = if (next?.waiting == true) next.approval?.id?.trim().orEmpty() else ""
+        val prevApprovalTurnId = previous.effectiveApprovalTurnId
+        val nextApprovalTurnId = next?.effectiveApprovalTurnId.orEmpty()
         val sameApproval = prevApprovalId == nextApprovalId &&
-            (next == null || previous.turnId.trim() == next.turnId.trim())
+            (next == null || prevApprovalTurnId == nextApprovalTurnId)
         if (previous.waiting && prevApprovalId.isNotEmpty() && !sameApproval) {
-            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, previous.turnId)
+            val scopedId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key, prevApprovalTurnId)
             onRetractNotification(scopedId)
-            if (previous.turnId.isNotBlank()) {
+            if (prevApprovalTurnId.isNotEmpty()) {
                 val sessionOnlyId = AgentHubFcmPayloadHandler.approvalNotificationId(prevApprovalId, previous.key)
                 if (sessionOnlyId != scopedId && AgentHubFcmPayloadHandler.isActiveInterventionNotification(sessionOnlyId)) {
                     onRetractNotification(sessionOnlyId)
@@ -483,7 +493,7 @@ internal class RemoteWorkMonitor(
                     slowCheck = true
                     publish()
                 }
-                val (status, updates) = try {
+                val pollResult = try {
                     withContext(ioDispatcher) {
                         pollGateway(gateway, requested)
                     }
@@ -492,15 +502,18 @@ internal class RemoteWorkMonitor(
                 }
                 val slow = slowCheck
                 slowCheck = false
-                if (status == 401 || status == 403) {
+                if (pollResult.status == 401 || pollResult.status == 403) {
                     watching.replaceAll { _, work -> work.copy(state = "auth", start = false) }
                     publish()
                     break
                 }
-                applyPollUpdates(requested, updates)
+                if (pollResult.status != 429) {
+                    applyPollUpdates(requested, pollResult.updates)
+                }
                 if (watching.isEmpty()) break
                 if (slow) publish()
-                delay(advancePollInterval())
+                val fallbackDelayMs = advancePollInterval()
+                delay(resolvePollDelayMs(pollResult.status, pollResult.retryAfter, fallbackDelayMs))
             }
         }
     }
@@ -523,16 +536,44 @@ internal class RemoteWorkMonitor(
             },
         )
 
-        private fun defaultPollGateway(
+        internal fun defaultPollGateway(
             gateway: AgentHubGatewayClient,
             requested: Map<String, RemoteWork>,
-        ): Pair<Int, List<RemoteWork>> {
+        ): GatewayPollResult {
             val response = gateway.proxyJson("GET", "/v3/remote/sessions", null, STATUS_CHECK_MS.toInt())
+            if (response.status == 429) {
+                return GatewayPollResult(
+                    status = response.status,
+                    updates = emptyList(),
+                    retryAfter = response.retryAfter,
+                )
+            }
             val updates = reconcile(requested, if (response.ok) response.bodyJson else null) { runner ->
                 val path = "/v3/remote/runners/${MobileNodeRelayWorker.encodeSegment(runner)}/hello"
                 gateway.proxyJson("GET", path, null, STATUS_CHECK_MS.toInt()).takeIf { it.ok }?.bodyJson
             }
-            return response.status to updates
+            return GatewayPollResult(
+                status = response.status,
+                updates = updates,
+                retryAfter = response.retryAfter,
+            )
+        }
+
+        internal fun resolvePollDelayMs(
+            status: Int,
+            retryAfter: String?,
+            fallbackIntervalMs: Long,
+            nowEpochMs: Long = System.currentTimeMillis(),
+        ): Long {
+            if (status == 429 || status == 503) {
+                NativeAgentHubStreamPolicy.parseRetryAfterMs(
+                    retryAfterHeader = retryAfter,
+                    minMs = NativeAgentHubStreamPolicy.MIN_RETRY_AFTER_MS,
+                    maxMs = NativeAgentHubStreamPolicy.MAX_RETRY_AFTER_MS,
+                    nowEpochMs = nowEpochMs,
+                )?.let { return it }
+            }
+            return fallbackIntervalMs
         }
 
         internal fun nextPollIntervalMs(

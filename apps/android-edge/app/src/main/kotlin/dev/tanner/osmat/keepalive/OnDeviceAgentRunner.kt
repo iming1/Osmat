@@ -205,17 +205,9 @@ class OnDeviceAgentRunner(
         var currentTodos: JsonArray = existingSession?.todos?.takeIf { it.isNotEmpty() }
             ?.let(OnDeviceAgentHelpers::toTodoJsonArray) ?: JsonArray(emptyList())
 
-        val useDreams = compactFocus == null && resolvedBaseUrl.trimEnd('/') == storedCfg.apiBaseUrl.trimEnd('/')
-            && resolvedApiKey == storedCfg.apiKey
-        val recall = if (useDreams) dreams.context(effectivePrompt) else ""
-        conversation.add(PhoneDirectWireClient.AgentMessage.User(content = effectivePrompt + recall, images = params.images))
         val sessionAllowedTools = LinkedHashSet<String>(existingSession?.allowedTools.orEmpty())
         val grantedAllowedToolsInRun = LinkedHashSet<String>()
         val pendingPersist = ArrayList<SecureConfigStore.StoredSessionMessage>(8)
-        pendingPersist.add(SecureConfigStore.StoredSessionMessage(
-            role = "user", content = effectivePrompt, timestampMs = System.currentTimeMillis(),
-            entryId = "${params.runId}_user", imageCount = params.images.size, dreamEligible = useDreams,
-        ))
         fun flushPersistedMessages(abortOnFenced: Boolean = true): Throwable? {
             if (pendingPersist.isEmpty()) return null
             val batch = pendingPersist.toList()
@@ -292,7 +284,7 @@ class OnDeviceAgentRunner(
             return commitCheckpoint(trigger, staged) ?: staged.toOutcome(compacted = false)
         }
         if (compactFocus != null) {
-            val staged = stageCheckpoint(compactFocus.ifEmpty { "Manual checkpoint" }, params.keepRecentTurns + 1)
+            val staged = stageCheckpoint(compactFocus.ifEmpty { "Manual checkpoint" }, params.keepRecentTurns)
             val committed = commitCheckpoint("manual", staged)
             val focusNote = if (compactFocus.isNotEmpty()) "（聚焦：$compactFocus）" else ""
             val reply = if (committed != null) {
@@ -300,9 +292,6 @@ class OnDeviceAgentRunner(
             } else {
                 "已跳过上下文压缩$focusNote，估算用量未降低（${staged.tokensBefore} → ${staged.tokensAfter} Token），保留现有历史不变。"
             }
-            pendingPersist.add(SecureConfigStore.StoredSessionMessage(
-                role = "assistant", content = reply, timestampMs = System.currentTimeMillis(), entryId = "${params.runId}_assistant",
-            ))
             val compactFlushErr = flushPersistedMessages()
             if (compactFlushErr != null) {
                 val errMsg = compactFlushErr.message?.takeIf { it.isNotBlank() } ?: "Failed to persist session messages."
@@ -317,6 +306,14 @@ class OnDeviceAgentRunner(
             })
             return@withContext AgentRunSummary(true, params.runId, params.sessionId, resolvedModel, 0, reply, currentTodos)
         }
+        val useDreams = resolvedBaseUrl.trimEnd('/') == storedCfg.apiBaseUrl.trimEnd('/')
+            && resolvedApiKey == storedCfg.apiKey
+        val recall = if (useDreams) dreams.context(effectivePrompt) else ""
+        conversation.add(PhoneDirectWireClient.AgentMessage.User(content = effectivePrompt + recall, images = params.images))
+        pendingPersist.add(SecureConfigStore.StoredSessionMessage(
+            role = "user", content = effectivePrompt, timestampMs = System.currentTimeMillis(),
+            entryId = "${params.runId}_user", imageCount = params.images.size, dreamEligible = useDreams,
+        ))
         val mpExtraHeaders = LinkedHashMap<String, String>()
         val enabledMcpServers = resolveMagpieHeadersAndMcp(resolvedBaseUrl, mpExtraHeaders, params.sessionId)
         val registeredTools = OnDeviceToolCatalog.buildRegisteredToolSpecs(

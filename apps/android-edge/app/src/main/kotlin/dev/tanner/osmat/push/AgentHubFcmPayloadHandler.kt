@@ -675,6 +675,9 @@ internal object AgentHubFcmPayloadHandler {
                     if (action.sessionKey != null && duplicateCompletion(action.sessionKey, turnId, sentAtMs)) return false
                     if (action.sessionKey != null) {
                         onRemotePushFinished(action.sessionKey, turnId, sentAtMs)
+                        AgentHubFcmCompletionCleanup.cancelActiveInterventions(
+                            context, action.sessionKey, turnId, activeNotifications, cancelNotification,
+                        )
                     }
                     if (!allowed) return false
                 } else {

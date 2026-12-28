@@ -21,6 +21,27 @@ const GIT_EXTENDED_HEADER_RE =
   /^(?:old mode |new mode |new file mode |deleted file mode |copy from |copy to |rename from |rename to |similarity index |dissimilarity index |Binary files |GIT binary patch$)/;
 const FILE_HEADER_PATH_RE = /^(?:---|[+]{3}) (?:[ab]\/|\/dev\/null\b|dev\/null\b)/;
 
+const GIT_ESCAPES: Record<string, string> = {
+  '"': '"', '\\': '\\', a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+};
+
+export function extractDiffHeaderPath(headerLine: string): string {
+  const path = headerLine.slice(4).split('\t', 1)[0]!.trim();
+  if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) {
+    return path.replace(/^(['`])(.*)\1$/, '$2');
+  }
+  const inner = path.slice(1, -1);
+  try {
+    return inner.replace(/(?:\\[0-3][0-7]{2})+|\\(["\\abfnrtv])/g, (run, escape?: string) => {
+      if (escape) return GIT_ESCAPES[escape]!;
+      const bytes = Uint8Array.from(run.split('\\').slice(1), octal => Number.parseInt(octal, 8));
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    });
+  } catch {
+    return inner;
+  }
+}
+
 export function parseHunkHeader(line: string): ParsedHunkHeader | null {
   const m = HUNK_HEADER_RE.exec(line);
   if (!m) return null;
