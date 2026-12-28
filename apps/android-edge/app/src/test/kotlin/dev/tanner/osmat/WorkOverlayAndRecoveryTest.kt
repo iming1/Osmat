@@ -307,14 +307,20 @@ class WorkOverlayAndRecoveryTest {
     fun `interrupted desktop preview expires without a completion alert and resumes on new activity`() {
         val task = RemoteWork("pc", "one", state = "running", startedAtMs = 123, desktopSessionId = "native")
         val snapshot = """{"sessions":[{"runner_id":"pc","hub_session_id":"one","execution_state":"running"}]}"""
-        fun reconcile(age: Long) = RemoteWorkMonitor.reconcile(mapOf(task.key to task), snapshot) {
+        var elapsedMs = 1_000L
+        val tracker = dev.tanner.osmat.keepalive.DesktopPreviewExpiryTracker { elapsedMs }
+        fun reconcile(remoteActivityMs: Long) = RemoteWorkMonitor.reconcile(
+            mapOf(task.key to task), snapshot, previewExpiryTracker = tracker,
+        ) {
             """{"hello":{"discovery":{"candidates":[{"provider_session_id":"native","provider":"codex",
-                "execution_state":"running","desktop_active":true,"last_activity_at_ms":${System.currentTimeMillis() - age}}]}}}"""
+                "execution_state":"running","desktop_active":true,"last_activity_at_ms":$remoteActivityMs}]}}}"""
         }
-        val expired = reconcile(46 * 60_000L).single()
+        assertTrue(reconcile(100_000L).isEmpty())
+        elapsedMs += 30 * 60_000L
+        val expired = reconcile(100_000L).single()
         assertEquals("unknown", expired.state)
         assertFalse(expired.completed)
-        assertTrue(reconcile(1_000L).isEmpty())
+        assertTrue(reconcile(105_000L).isEmpty())
     }
 
     @Test

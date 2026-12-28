@@ -551,7 +551,9 @@ internal class AndroidCrossDevicePcClient(
         var tailnetRelay = ""
         var publicCoord = ""
         var publicRelay = ""
-        var hostRunning = false
+        var hostRunning: Boolean? = null
+        fun JsonObject.runningFlag(key: String): Boolean? =
+            (this[key] as? JsonPrimitive)?.takeUnless { it.isString }.asBooleanOrNull()
         var source = "manual"
         var errorStatus: Int? = null
         var errorCode: String? = null
@@ -597,7 +599,7 @@ internal class AndroidCrossDevicePcClient(
                     ingestUrl(obj["public_relay_url"].asStringOrNull(), isRelay = true, expectedTailnet = false)
                     ingestUrl(obj["coord_url"].asStringOrNull() ?: obj["coordUrl"].asStringOrNull(), isRelay = false)
                     ingestUrl(obj["relay_url"].asStringOrNull() ?: obj["relayUrl"].asStringOrNull(), isRelay = true)
-                    hostRunning = obj["host_running"].asBooleanOrNull() != false
+                    hostRunning = obj.runningFlag("host_running")
                 }
             } else if (rcRes.status in REMOTE_CONTROL_FALLBACK_STATUSES) {
                 val sysRes = agentHubClient.proxyJson(
@@ -614,7 +616,7 @@ internal class AndroidCrossDevicePcClient(
                         val openuu = snap["remoteDesktop"].asJsonObjectOrNull()?.get("openuu").asJsonObjectOrNull()
                         if (openuu != null) {
                             source = "osmat-runner"
-                            hostRunning = openuu["running"].asBooleanOrNull() == true
+                            hostRunning = openuu.runningFlag("running")
                             deviceCode = openuu["deviceCode"].asStringOrNull().orEmpty().filter { it.isDigit() }.take(9)
                             ingestUrl(openuu["coordUrl"].asStringOrNull(), isRelay = false)
                             ingestUrl(openuu["relayUrl"].asStringOrNull(), isRelay = true)

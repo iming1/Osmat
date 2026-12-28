@@ -11,7 +11,9 @@ import dev.tanner.osmat.security.SecureConfigStore
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -597,10 +599,24 @@ class AndroidCrossDeviceBridgeTest {
     @Test
     fun remoteControlResolverSanitizesUrlsBlocksThirdPartyAndRespectsReuseToggle() {
         val requests = AtomicInteger(0)
+        val triCases = listOf(
+            Triple("pc-omit", """{"device_code":"111222333"}""", null),
+            Triple("pc-null", """{"device_code":"111222333","host_running":null}""", null),
+            Triple("pc-string", """{"device_code":"111222333","host_running":"true"}""", null),
+            Triple("pc-false", """{"device_code":"111222333","host_running":false}""", false),
+            Triple("pc-sys-omit", """{"deviceCode":"444555666"}""", null),
+            Triple("pc-sys-null", """{"deviceCode":"444555666","running":null}""", null),
+            Triple("pc-sys-string", """{"deviceCode":"444555666","running":"false"}""", null),
+            Triple("pc-sys-false", """{"deviceCode":"444555666","running":false}""", false),
+            Triple("pc-sys-true", """{"deviceCode":"444555666","running":true}""", true),
+        )
         val (server, stopServer) = startMockHub { method, target, _ ->
             requests.incrementAndGet()
-            if (method == "POST" && target == "/v3/remote/runners/pc-1/remote-control/session") {
-                200 to """
+            val tri = triCases.firstOrNull { (rid) ->
+                target == if (rid.startsWith("pc-sys-")) "/v3/remote/runners/$rid/system" else "/v3/remote/runners/$rid/remote-control/session"
+            }
+            when {
+                method == "POST" && target == "/v3/remote/runners/pc-1/remote-control/session" -> 200 to """
                     {
                       "device_code": "123-456-789",
                       "tailnet_coord_url": "http://user:pass@100.64.0.42:8080/coord?secret=1#hash",
@@ -612,8 +628,8 @@ class AndroidCrossDeviceBridgeTest {
                       "host_running": true
                     }
                 """.trimIndent()
-            } else {
-                404 to """{"ok":false}"""
+                tri != null -> 200 to if (tri.first.startsWith("pc-sys-")) """{"system":{"remoteDesktop":{"openuu":${tri.second}}}}""" else tri.second
+                else -> 404 to """{"ok":false}"""
             }
         }
         val tempDir = Files.createTempDirectory("osmat-rc-sanitize-").toFile()
@@ -638,6 +654,7 @@ class AndroidCrossDeviceBridgeTest {
             )!!
             assertFalse("pc_control(remote_control_info) must return ok=false when manual/unresolved", okDisabled)
             assertEquals("manual", json.parseToJsonElement(rawDisabled).jsonObject["source"]?.jsonPrimitive?.contentOrNull)
+            assertEquals(JsonNull, json.parseToJsonElement(rawDisabled).jsonObject["hostRunning"])
             assertEquals("Must not hit network when reuseRunnerForRemoteControl=false", 0, requests.get())
 
             // 2. Enable reuseRunnerForRemoteControl = true -> verify strict URL sanitization
@@ -653,6 +670,16 @@ class AndroidCrossDeviceBridgeTest {
             assertEquals("Spoofed 100.evil.com must be rejected", "", plan["tailnetRelayUrl"]?.jsonPrimitive?.contentOrNull)
             assertEquals("Blocked openuu.org skipped; clean coord_url kept", "https://rc.example.com/coord", plan["publicCoordUrl"]?.jsonPrimitive?.contentOrNull)
             assertEquals("wss://rc.example.com/relay", plan["publicRelayUrl"]?.jsonPrimitive?.contentOrNull)
+            // 3. Tri-state nullable hostRunning parity across /remote-control/session, /system fallback, pc_control, and loopback route
+            for ((rid, _, expected) in triCases + Triple("pc-1", "", true)) {
+                val (okTri, rawTri) = bridge.executePcTool("pc_control", buildJsonObject { put("runnerId", rid); put("action", "remote_control_info") })!!
+                assertTrue(okTri)
+                assertEquals(JsonPrimitive(expected), json.parseToJsonElement(rawTri).jsonObject["hostRunning"])
+                var res = 0 to ""
+                assertTrue(bridge.tryHandleLoopbackRoute("POST", "/v1/remote-control/session", """{"runnerId":"$rid"}""") { s, b -> res = s to b })
+                assertEquals(200, res.first)
+                assertEquals(JsonPrimitive(expected), json.parseToJsonElement(res.second).jsonObject["hostRunning"])
+            }
         } finally {
             stopServer()
             tempDir.deleteRecursively()

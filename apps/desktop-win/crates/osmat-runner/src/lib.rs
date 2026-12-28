@@ -28,10 +28,12 @@ pub use discovery::{
     DiscoveredProviderSummary, LocalOsmatHubSessionsProbe, RunnerDiscoveryReport,
 };
 pub use lifecycle::{
-    apply_runner_auto_start_pref, collect_requested_workspaces, parse_cli_args,
-    read_runner_boot_log_tail, run_atomic_runner_restart, wait_for_managed_runner_ready,
-    CliCommand, LegacyMigrationOutcome, OsmatRunnerStatus, RunnerActionOutcome,
-    RunnerStartWaitOutcome, RUNNER_PREFS_SAVE_FAILED_MSG,
+    apply_runner_auto_start_pref, check_startup_generation, collect_requested_workspaces,
+    commit_spawned_runner_if_current, parse_cli_args, read_runner_boot_log_tail,
+    request_managed_runner_stop, run_atomic_runner_restart, wait_for_legacy_runner_release,
+    wait_for_managed_runner_ready, CliCommand, LegacyMigrationOutcome, LegacyTakeoverWaitOutcome,
+    OsmatRunnerStatus, RunnerActionOutcome, RunnerStartWaitOutcome, StartupCommitOutcome,
+    RUNNER_PREFS_SAVE_FAILED_MSG,
 };
 pub use migration::{
     migrate_legacy_config_between, migrate_legacy_runtime_state_between, LegacyMigrationReport,

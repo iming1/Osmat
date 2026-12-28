@@ -308,4 +308,49 @@ describe('@osmat/server v0.5.0 M2 desktop bridge & routes', () => {
     expect(afterInactive.activitySource).toBe('none');
     expect(afterInactive.shouldSuppressMobilePush).toBe(false);
   });
+
+  it('omits workingSetMb and privateBytesMb when absent from driver doctor JSON', async () => {
+    const dir = await createTempDir('osmat-m2-doctor-no-mem-');
+    const wsDir = join(dir, 'workspace');
+    mkdirSync(wsDir, { recursive: true });
+
+    const mjsPath = join(dir, 'mock-win-driver-no-mem.mjs');
+    const mockNoMemDriver = [
+      'const [sub] = process.argv.slice(2);',
+      'if (sub === "doctor") {',
+      '  process.stdout.write(JSON.stringify({',
+      '    ok: true, platform: "win32", driverAvailable: true, dpiAwareness: "PerMonitorAwareV2",',
+      '    pid: process.pid, integrityLevel: "Medium", integrityRid: 8192, selfSetPids: [process.pid],',
+      '    floorJobKernelVerified: true, antiFlashCloakSupported: true, snapLayoutsSupported: true,',
+      '    webviewLoaded: false',
+      '  }));',
+      '} else { process.exit(2); }',
+    ].join('\n');
+    await writeFile(mjsPath, mockNoMemDriver, 'utf8');
+
+    let driverEntryPath = mjsPath;
+    if (process.platform === 'win32') {
+      const cmdPath = join(dir, 'mock-win-driver-no-mem.cmd');
+      await writeFile(cmdPath, ['@echo off', `"${process.execPath}" "${mjsPath}" %*`, ''].join('\r\n'), 'ascii');
+      driverEntryPath = cmdPath;
+    }
+
+    const bridge = new DesktopNativeBridge({ driverBinPath: driverEntryPath });
+    const report = await bridge.doctor();
+    expect(report.ok).toBe(true);
+    expect(report.driverAvailable).toBe(true);
+    expect(report.workingSetMb).toBeUndefined();
+    expect(report.privateBytesMb).toBeUndefined();
+
+    const server = createOsmatServer({ port: 0, workspaceDir: wsDir, winDriverBin: driverEntryPath, skipAdbProbe: true });
+    activeServers.push(server);
+    const { url } = await server.start(0, '127.0.0.1');
+
+    const statusRes = await fetch(`${url}/v1/desktop/host-status`);
+    expect(statusRes.status).toBe(200);
+    const statusBody = (await statusRes.json()) as Record<string, unknown>;
+    expect(statusBody.ok).toBe(true);
+    expect('workingSetMb' in statusBody).toBe(false);
+    expect('privateBytesMb' in statusBody).toBe(false);
+  });
 });

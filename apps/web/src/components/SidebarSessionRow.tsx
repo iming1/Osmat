@@ -1,4 +1,5 @@
 import { memo, type ReactNode } from 'react';
+import type { SessionGroup } from '@osmat/protocol';
 import type { AgentHubSidebarItem, AgentHubSidebarSubItem } from '../lib/agenthubSessionTree';
 import { conversationSelectionKey, type ClusterGroup, type Conversation } from '../lib/conversationList';
 import { subagentLabels } from '../lib/agenthubSubagentHelpers';
@@ -30,6 +31,10 @@ export interface SidebarSessionRowProps {
   onCancelWarm: () => void;
   onToggleArchive: (item: AgentHubSidebarItem) => void;
   onExportRemote?: (item: AgentHubSidebarItem, action: SessionExportAction) => void | Promise<unknown>;
+  groups?: readonly SessionGroup[];
+  currentGroupId?: string | null;
+  onMoveToGroup?: (item: Conversation, groupId: string | null) => void;
+  onCreateGroupForItem?: (item: Conversation) => void;
   onStartRename: (sessionId: string) => void;
   onCloseRename: () => void;
 }
@@ -101,6 +106,10 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
   onCancelWarm,
   onToggleArchive,
   onExportRemote,
+  groups,
+  currentGroupId,
+  onMoveToGroup,
+  onCreateGroupForItem,
   onStartRename,
   onCloseRename,
 }: SidebarSessionRowProps) {
@@ -186,11 +195,22 @@ export const SidebarSessionRow = memo(function SidebarSessionRow({
               </span>
             ) : null}
             {item.kind === 'local' ? (
-              <LocalSessionActions session={item.session} store={localActions} onRename={() => onStartRename(item.session.sessionId)} />
+              <LocalSessionActions
+                session={item.session}
+                store={localActions}
+                groups={groups}
+                onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
+                onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}
+                onRename={() => onStartRename(item.session.sessionId)}
+              />
             ) : (
               <RemoteSessionRowMenu
                 title={item.title}
                 showArchived={showArchived}
+                groups={groups}
+                currentGroupId={currentGroupId}
+                onMoveToGroup={onMoveToGroup ? (gid) => onMoveToGroup(item, gid) : undefined}
+                onCreateGroup={onCreateGroupForItem ? () => onCreateGroupForItem(item) : undefined}
                 onExport={(action) => onExportRemote?.(item, action)}
                 onToggleArchive={() => onToggleArchive(item)}
               />

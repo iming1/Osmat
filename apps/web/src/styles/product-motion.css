@@ -69,7 +69,7 @@
   .remote-icon-btn:active,
   .header-action-pill:active,
   .sidebar-new-chat-btn:active,
-  .welcome-gateway-banner:active,
+  .welcome-gateway-banner:not([aria-disabled="true"]):active,
   .ctx-nav-row:active,
   .ctx-agent-pill:active,
   .composer-tier-option:active {
