@@ -23,6 +23,20 @@ export type GatewayAdapterLifecycleSource = Pick<
   'isEnabled' | 'getAdapterIfInstalled'
 >;
 
+export function isFallbackMagpieAllowed(
+  magpieLifecycle?: Pick<GatewayAdapterLifecycleSource, 'isEnabled'>,
+  magpieUrl?: string,
+): boolean {
+  return magpieLifecycle ? magpieLifecycle.isEnabled() : Boolean(magpieUrl?.trim());
+}
+
+export function resolveFallbackMagpieUrl(
+  magpieLifecycle?: Pick<GatewayAdapterLifecycleSource, 'isEnabled'>,
+  magpieUrl?: string,
+): string {
+  return isFallbackMagpieAllowed(magpieLifecycle, magpieUrl) ? (magpieUrl?.trim() || '') : '';
+}
+
 export function resolveGatewayAdapter(
   magpiePlugin?: GatewayAdapterPluginSource,
   endpointBase?: string,
