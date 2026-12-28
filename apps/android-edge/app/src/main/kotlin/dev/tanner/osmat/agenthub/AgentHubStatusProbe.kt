@@ -1,5 +1,6 @@
 package dev.tanner.osmat.agenthub
 
+import dev.tanner.osmat.keepalive.HttpOriginGuard
 import dev.tanner.osmat.keepalive.LoopbackHttpSupport
 import dev.tanner.osmat.keepalive.arrOrNull
 import dev.tanner.osmat.keepalive.parseObjectOrNull
@@ -117,7 +118,8 @@ internal object AgentHubStatusProbe {
     }
 
     private fun timeoutCallResult(baseUrl: String, deadlineMs: Long): AgentHubGatewayClient.GatewayCallResult {
-        val targetUrl = "${baseUrl.trimEnd('/')}$STATUS_PROBE_PATH"
+        val safeBaseUrl = HttpOriginGuard.stripEmbeddedUrlCredentials(baseUrl)
+        val targetUrl = "${safeBaseUrl.trimEnd('/')}$STATUS_PROBE_PATH"
         val (causeCode, msg) = LoopbackHttpSupport.classifyNetworkFailure(
             SocketTimeoutException("AgentHub status probe exceeded ${deadlineMs}ms deadline"),
             targetUrl,
@@ -163,7 +165,7 @@ internal object AgentHubStatusProbe {
             put("ok", true)
             put("configured", true)
             put("connected", probe.ok)
-            put("baseUrl", cfg.baseUrl)
+            put("baseUrl", HttpOriginGuard.stripEmbeddedUrlCredentials(cfg.baseUrl))
             put("hasAuth", cfg.token.isNotBlank() || cfg.cookie.isNotBlank())
             put("statusCode", probe.status)
             if (code != null) put("code", code)

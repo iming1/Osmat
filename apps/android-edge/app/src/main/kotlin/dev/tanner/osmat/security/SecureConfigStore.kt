@@ -104,7 +104,7 @@ class SecureConfigStore private constructor(
         fun toPublicJson(): JsonObject = buildJsonObject {
             put("apiBaseUrl", HttpOriginGuard.stripEmbeddedUrlCredentials(apiBaseUrl)); put("hasApiKey", apiKey.isNotBlank()); put("apiKeyMasked", maskApiKey(apiKey))
             put("wireProtocol", wireProtocol); put("defaultModel", defaultModel); put("startInstruction", startInstruction)
-            put("agentHubBaseUrl", agentHubBaseUrl); put("hasAgentHubAuth", hasAgentHubAuth); put("agentHubTokenMasked", agentHubTokenMasked)
+            put("agentHubBaseUrl", HttpOriginGuard.stripEmbeddedUrlCredentials(agentHubBaseUrl)); put("hasAgentHubAuth", hasAgentHubAuth); put("agentHubTokenMasked", agentHubTokenMasked)
             put("agentHubAuthFingerprint", agentHubAuthFingerprint)
             put("modelProfiles", GatewayModelProfiles.toPublicProfilesJson(modelProfiles, ::maskApiKey))
             put("activeModelProfileId", activeModelProfileId)
@@ -119,7 +119,7 @@ class SecureConfigStore private constructor(
         val cfClientSecret: String = "",
     ) {
         fun toPublicJson(): JsonObject = buildJsonObject {
-            put("agentHubBaseUrl", baseUrl)
+            put("agentHubBaseUrl", HttpOriginGuard.stripEmbeddedUrlCredentials(baseUrl))
             put("hasAgentHubAuth", token.isNotBlank() || cookie.isNotBlank())
             put("agentHubTokenMasked", maskApiKey(token.ifBlank { cookie }))
             put("agentHubAuthFingerprint", computeAgentHubAuthFingerprint(token, cookie))
