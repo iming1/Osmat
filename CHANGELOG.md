@@ -47,6 +47,7 @@
 
 ### 修复
 
+- 修复远端 Insights 面板（`AgentHubInsightsPanel`）在缓存超过 60 秒新鲜期且无请求报错时停留在过期态无法自动刷新的问题：统一 `visibilitychange`、`online` 与 `osmat:power-resumed` 恢复监听，在标签页可见、未加载中且网络可用时自动刷新过期缓存（离线仅标记过期不发起无效请求），并补充恢复与防重入回归测试。
 - 修复 Windows 桌面端在 Runner 启动探测、身份初始化或旧版接管等待期间退出卡顿 4–8 秒的问题：新增原子生命周期代次计数 `RUNNER_LIFECYCLE_GEN`，将状态探测、`ensure_runner_identity_initialized`（支持 `APP_SHUTTING_DOWN` 提前中止）、Node 解析、旧版接管轮询与就绪等待移出 `runner_lock()` 并仅在短暂状态校验与子进程/`FloorJobCage` 注册时持锁，`stop_managed_runner()` 立即递增代次、唤醒看门狗并有界回收托管进程与作业笼，保留 `EXTERNAL_RUNNER_PROTECTED` 与并发防重复启动语义并补充 Rust 回归单测。
 - 修复欢迎页 `platform-gateway` 网关异常重试横幅（`OsmatWelcome.tsx`）在点击或按 Enter 触发 `refreshSnapshot()` 期间因 `agentHub.loading` 卸载按钮导致键盘焦点跌落至 `BODY` 及输入框容器纵向跳动的问题：新增 `gateway-retrying` 状态保持 `.welcome-gateway-banner` 原地挂载，通过 `aria-busy="true"`、`aria-disabled="true"`、`aria-live="polite"`、中英文重试文案与 `cursor: progress` 提供行内忙碌反馈并在重试期间屏蔽重复触发（不使用原生 `disabled` 属性）。
 - 修复多标签页共享草稿互相覆盖与卸载后已发草稿复现。区分各标签页的未保存编辑，仅在确定未送达时恢复原草稿；重载后按 `clientCmdId` 对账重试。排队与直发的在途日志仅保存命令摘要、作用域、标识与时间，不复制提示词和附件正文，最多保留 64 项、有效期 24 小时。
