@@ -6,6 +6,7 @@ import { dictationLanguage, insertDictation, startDictation, type DictationPhase
 import { readSessionDraft, writeSessionDraft } from '../utils/experienceContinuity';
 import type { ImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { IconArrowUp, IconCheck, IconChevronDown, IconClose, IconShieldKey, IconStop } from './Icons';
+import { ComposerPromptToolbarControl, type ComposerPromptToolbarConfig } from './ComposerPromptToolbarControl';
 import { registerOverlayBackHandler } from './Primitives';
 
 interface DictationOrigin {
@@ -371,10 +372,11 @@ export function ComposerInput({ attachments, context, suggestion, children }: {
 }
 
 export function ComposerToolbar({
-  voice, children, canSend, sendDisabled = false, sendLabel, onStop, stopDisabled, stopLabel,
+  voice, children, promptPicker, canSend, sendDisabled = false, sendLabel, onStop, stopDisabled, stopLabel,
 }: {
   voice: ReturnType<typeof useComposerVoice>;
   children: ReactNode;
+  promptPicker?: ComposerPromptToolbarConfig;
   canSend: boolean;
   sendDisabled?: boolean;
   sendLabel: string;
@@ -385,6 +387,7 @@ export function ComposerToolbar({
   return (
     <div className="remote-composer-toolbar">
       {!voice.active && children}
+      {!voice.active && promptPicker ? <ComposerPromptToolbarControl config={promptPicker} /> : null}
       {voice.controls}
       {!voice.active && (onStop && !canSend ? (
         <button key="stop" type="button" className="remote-interrupt-btn" disabled={stopDisabled} onClick={onStop}

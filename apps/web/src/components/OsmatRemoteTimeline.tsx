@@ -424,6 +424,7 @@ export const OsmatRemoteTimeline = memo(function OsmatRemoteTimeline({
         <Suspense fallback={ssrFindFallback}>
           <LazyTimelineFindController
             visibleBlocks={visibleBlocks}
+            optionsKey={windowPrefKey}
             showReasoning={showReasoning}
             storeFindQuery={store.findInChatQuery}
             sessionId={sessionId}
