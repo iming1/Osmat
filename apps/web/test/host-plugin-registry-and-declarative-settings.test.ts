@@ -533,59 +533,30 @@ describe('DeclarativePluginSettingsForm & validation', () => {
       pollIntervalSec: 30,
     };
 
-    // 1. Clean form adopts updated initialValues
-    let tree = renderFormTree(h, {
-      pluginId: 'plugin-a',
-      fields: ALL_SIX_FIELDS,
-      initialValues: initialA,
-      isEn: true,
-      onSave: () => true,
-    });
-    tree = renderFormTree(h, {
-      pluginId: 'plugin-a',
-      fields: ALL_SIX_FIELDS,
-      initialValues: { ...initialA, workspaceTag: 'alpha-2' },
-      isEn: true,
-      onSave: () => true,
-    });
+    const form = { pluginId: 'plugin-a', fields: ALL_SIX_FIELDS, isEn: true, onSave: () => true };
+    const updated = { ...initialA, workspaceTag: 'alpha-2' };
+    const changed = { ...initialA, workspaceTag: 'server-changed' };
+    renderFormTree(h, { ...form, initialValues: initialA });
+    let tree = renderFormTree(h, { ...form, initialValues: updated });
     expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('alpha-2');
 
     // 2. Failed save (onSave -> false) keeps dirty draft across subsequent parent re-renders
     const failingSave = vi.fn(async () => false);
     const tagInput = findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag');
     (tagInput!.props as { onChange: (e: { target: { value: string } }) => void }).onChange({ target: { value: 'draft-retry' } });
-    tree = renderFormTree(h, {
-      pluginId: 'plugin-a',
-      fields: ALL_SIX_FIELDS,
-      initialValues: { ...initialA, workspaceTag: 'alpha-2' },
-      isEn: true,
-      onSave: failingSave,
-    });
+    tree = renderFormTree(h, { ...form, initialValues: updated, onSave: failingSave });
     (tree.props as { onSubmit: (e: FormEvent) => void }).onSubmit({ preventDefault: () => {} } as FormEvent);
     await Promise.resolve();
     await Promise.resolve();
     expect(failingSave).toHaveBeenCalledTimes(1);
 
-    tree = renderFormTree(h, {
-      pluginId: 'plugin-a',
-      fields: ALL_SIX_FIELDS,
-      initialValues: { ...initialA, workspaceTag: 'server-changed' },
-      isEn: true,
-      onSave: failingSave,
-    });
+    tree = renderFormTree(h, { ...form, initialValues: changed, onSave: failingSave });
     expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('draft-retry');
 
     // 3. Successful save (onSave -> true) resets dirty flag so subsequent clean updates are adopted
     const okSave = vi.fn(async () => true);
     const toast = vi.fn();
-    tree = renderFormTree(h, {
-      pluginId: 'plugin-a',
-      fields: ALL_SIX_FIELDS,
-      initialValues: { ...initialA, workspaceTag: 'server-changed' },
-      isEn: true,
-      onSave: okSave,
-      onToast: toast,
-    });
+    tree = renderFormTree(h, { ...form, initialValues: changed, onSave: okSave, onToast: toast });
     (tree.props as { onSubmit: (e: FormEvent) => void }).onSubmit({ preventDefault: () => {} } as FormEvent);
     await Promise.resolve();
     await Promise.resolve();
@@ -593,10 +564,8 @@ describe('DeclarativePluginSettingsForm & validation', () => {
     expect(toast).toHaveBeenCalledWith('Plugin settings saved.');
 
     tree = renderFormTree(h, {
-      pluginId: 'plugin-a',
-      fields: ALL_SIX_FIELDS,
+      ...form,
       initialValues: { ...initialA, workspaceTag: 'post-save-sync' },
-      isEn: true,
       onSave: okSave,
     });
     expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('post-save-sync');
@@ -615,6 +584,30 @@ describe('DeclarativePluginSettingsForm & validation', () => {
     });
     expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'workspaceTag')?.props as { value?: string }).value).toBe('beta-1');
     expect((findElement(tree, (el) => el.type === 'input' && (el.props as { name?: string }).name === 'apiToken')?.props as { type?: string }).type).toBe('password');
+  });
+
+  it('does not overwrite the next plugin or toast when the previous save finishes late', async () => {
+    const harness = createHookHarness();
+    const fields = ALL_SIX_FIELDS.filter((field) => field.key === 'workspaceTag');
+    const toast = vi.fn();
+    let finish!: (ok: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+    const first = renderFormTree(harness, {
+      pluginId: 'plugin-a', fields, isEn: true, initialValues: { workspaceTag: 'alpha-1' },
+      onSave: () => pending, onToast: toast,
+    });
+    (first.props as { onSubmit: (event: FormEvent) => void }).onSubmit({ preventDefault() {} } as FormEvent);
+    const second = {
+      pluginId: 'plugin-b', fields, isEn: true, initialValues: { workspaceTag: 'beta-1' },
+      onSave: () => true,
+    };
+    const next = renderFormTree(harness, second);
+    expect(findElement(next, (element) => element.type === 'input')?.props).toMatchObject({ disabled: false });
+    finish(true);
+    await pending;
+    const current = renderFormTree(harness, second);
+    expect(findElement(current, (element) => element.type === 'input')?.props).toMatchObject({ value: 'beta-1' });
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it('applies declarative-secret-row wrapping class and preserves Tab order for secret controls', () => {

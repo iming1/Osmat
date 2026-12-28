@@ -168,6 +168,7 @@ export function DeclarativePluginSettingsForm({
   const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
   const [isDirty, setIsDirty] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const pendingSave = useRef<symbol | null>(null);
   const prevPluginIdRef = useRef(pluginId);
   const prevBaselineKeyRef = useRef(baselineKey);
 
@@ -175,6 +176,10 @@ export function DeclarativePluginSettingsForm({
     const pluginChanged = prevPluginIdRef.current !== pluginId;
     const baselineChanged = prevBaselineKeyRef.current !== baselineKey;
     if (!pluginChanged && (!baselineChanged || isDirty)) return;
+    if (pluginChanged) {
+      pendingSave.current = null;
+      setSubmitting(false);
+    }
     prevPluginIdRef.current = pluginId;
     prevBaselineKeyRef.current = baselineKey;
     setValues(baselineValues);
@@ -197,13 +202,15 @@ export function DeclarativePluginSettingsForm({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving || submitting) return;
+    if (saving || pendingSave.current) return;
     const validationErrors = validateDeclarativePluginSettings(fields, values, isEn);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
       return;
     }
     if (!onSave) return;
+    const request = Symbol();
+    pendingSave.current = request;
     setSubmitting(true);
     try {
       const normalized: PluginSettingsValues = { ...values };
@@ -214,7 +221,7 @@ export function DeclarativePluginSettingsForm({
         }
       }
       const ok = await onSave(normalized, clearedSecrets);
-      if (ok) {
+      if (ok && pendingSave.current === request) {
         const savedValues = buildInitialDeclarativeValues(fields, normalized);
         prevBaselineKeyRef.current = buildDeclarativeBaselineKey(pluginId, fields, savedValues);
         setValues(savedValues);
@@ -225,7 +232,10 @@ export function DeclarativePluginSettingsForm({
         onToast?.(isEn ? 'Plugin settings saved.' : '插件配置已保存。');
       }
     } finally {
-      setSubmitting(false);
+      if (pendingSave.current === request) {
+        pendingSave.current = null;
+        setSubmitting(false);
+      }
     }
   };
 
