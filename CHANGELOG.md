@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 为 Hub 优雅关闭补充有界运行排空与子进程清理预算（`ProductRunRegistry.abortAndDrainActiveRuns`、`createServerShutdown`、`runShutdownWithHardExit`）：`POST /v1/internal/shutdown` 在刷新存储前等待在途运行处理完收尾写入（默认 500ms 预算，保持 HTTP 200 契约不变）；子进程清理（`runnerSidecar.shutdown`、`stopBackgroundProcesses`、`disposeMcpPool`）受独立超时预算（默认 1500ms）约束并保留错误上报，确保终态 `store.flush()`、`productStore.flush()`、`productStore.close()` 与 `collab.close()` 始终执行；独立模式 `SIGINT`/`SIGTERM` 增加硬退出兜底定时器（默认 5000ms），并将 Windows 宿主 `stop_managed_hub_child()` 的 HTTP 200 后退出等待窗口对齐至 2500ms。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
