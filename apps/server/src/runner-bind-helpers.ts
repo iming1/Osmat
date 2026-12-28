@@ -6,7 +6,32 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AgentHubRouteContext } from './routes-agenthub-v3.js';
 import { readJsonBody, sendJson } from './routes-v2.js';
-import { doesBindOutcomeMatchTarget, resolveAutoBindPreflightFailure } from './runner-status-probe.js';
+import {
+  doesBindOutcomeMatchTarget,
+  normalizeRunnerBindGatewayUrl,
+  resolveAutoBindPreflightFailure,
+  type DesktopRunnerStatus,
+} from './runner-status-probe.js';
+
+export function enrichRunnerAccountBindingStatus(
+  status: DesktopRunnerStatus,
+  ctx: Pick<AgentHubRouteContext, 'agentHubClient' | 'runnerSidecar'>,
+): DesktopRunnerStatus {
+  if (typeof ctx.agentHubClient?.getStatusSummary !== 'function') return status;
+  const summary = ctx.agentHubClient.getStatusSummary();
+  if (!summary.configured || !summary.hasAuth || !summary.baseUrl) {
+    return status;
+  }
+  const confirmed = ctx.runnerSidecar.hasConfirmedBindingFor(summary.baseUrl, summary.authFingerprint);
+  const normalizedBound = normalizeRunnerBindGatewayUrl(status.boundGateway);
+  const normalizedTarget = normalizeRunnerBindGatewayUrl(summary.baseUrl);
+  const sameGatewayBound = Boolean(normalizedBound && normalizedTarget && normalizedBound === normalizedTarget);
+  return {
+    ...status,
+    accountBindingConfirmed: confirmed.bound,
+    accountBindingMismatch: sameGatewayBound && !confirmed.bound,
+  };
+}
 
 export function sendLoginSuperseded(res: ServerResponse): true {
   sendJson(res, 409, { ok: false, error: 'LOGIN_SUPERSEDED', message: '登录已被后续操作取代。' });
@@ -58,7 +83,7 @@ export async function handleDesktopRunnerAutoBindRoute(
         alreadyBound: true,
         deviceId: confirmed.deviceId,
         boundGateway: confirmed.boundGateway,
-        status: st,
+        status: enrichRunnerAccountBindingStatus(st, ctx),
         message: '本机 osmat-runner 已绑定至同一平台网关',
       });
       return true;
@@ -71,7 +96,7 @@ export async function handleDesktopRunnerAutoBindRoute(
     sendJson(res, preflightFailure.statusCode, preflightFailure);
     return true;
   }
-  if (!runnerState.running && !runnerState.binaryFound) {
+  if (!runnerState.running && !runnerState.runnerStarting && !runnerState.binaryFound) {
     sendJson(res, 502, {
       ok: false,
       status: runnerState,
@@ -101,7 +126,10 @@ export async function handleDesktopRunnerAutoBindRoute(
     await finalizeMatchedRunnerBind(ctx, targetGateway, summary.authFingerprint, bindRes.deviceId);
   }
   if (!current()) return sendLoginSuperseded(res);
-  sendJson(res, bindRes.statusCode ?? (bindRes.ok ? 200 : 502), bindRes);
+  const responseBody = bindRes.status
+    ? { ...bindRes, status: enrichRunnerAccountBindingStatus(bindRes.status, ctx) }
+    : bindRes;
+  sendJson(res, bindRes.statusCode ?? (bindRes.ok ? 200 : 502), responseBody);
   return true;
 }
 
@@ -122,7 +150,7 @@ export async function tryAutoBindRunnerAfterLogin(
     }
     return;
   }
-  const st = await runnerSidecar.getStatus(false);
+  const st = await runnerSidecar.getStatus(true);
   if (!current()) return;
   const preflightFailure = resolveAutoBindPreflightFailure(st);
   if (preflightFailure) {
@@ -133,7 +161,7 @@ export async function tryAutoBindRunnerAfterLogin(
     };
     return;
   }
-  if (!st.running && !st.binaryFound) return;
+  if (!st.running && !st.runnerStarting && !st.binaryFound) return;
   const codeRes = await agentHubClient.createDeviceBindingCode(300);
   if (!current() || !codeRes.ok || !codeRes.bindingCode) return;
   const targetGateway = codeRes.baseUrl || boundBaseUrl;

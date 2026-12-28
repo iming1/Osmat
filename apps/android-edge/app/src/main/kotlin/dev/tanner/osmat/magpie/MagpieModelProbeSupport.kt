@@ -132,7 +132,7 @@ internal object MagpieModelProbeSupport {
             },
             cfClientId = resolvedCfClientId,
             cfClientSecret = resolvedCfSecret,
-            pinnedAccount = eff.pinnedAccount,
+            pinnedAccount = if (sameOrigin) eff.pinnedAccount else "",
         )
     }
 

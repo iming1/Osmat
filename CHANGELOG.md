@@ -4,17 +4,29 @@
 
 ## [Unreleased]
 
+- 切换主模型来源后，Magpie 看板、模型列表和 MCP 不再向未确认的新来源发请求。通用模型探测仍可用，切回绑定源或重新确认插件设置即可恢复。
+- 服务端与 Web 共用同级会话分支索引和比较规则；移除未使用的 Web 注册表上下文、辅助导出及旧 Magpie 模型目录包装函数。备份回滚测试在大小写不敏感的文件系统上也会先建立原始命令。
 - Android 直连请求取消后不再为恢复 HTTP 状态码重新读取已断开的连接；外链移交额外排除 `*.localhost` 和 `127.*` 数字回环地址。容器检查在 Nginx 模板变量残留时明确失败。
 - CI 新增按路径触发的 `docker-checks` 门禁并接入 `ci-gate`（`.github/workflows/ci.yml`、`AGENTS.md`）：在 `nginx:1.29-alpine` 内校验 `deploy/nginx/osmat-platform-web.conf.template` 的 `envsubst` 渲染与 `nginx -t`，通过 Buildx 缓存构建 `deploy/hub.Dockerfile` 与 `deploy/platform-web.Dockerfile`，并启动容器实测 `/v1/health` 与 `/manifest.webmanifest` HTTP 200 冒烟探活，同时在 `AGENTS.md` 补充本地复现命令。
 - 修复 `@osmat/harness` 中 OMO-DAG 与子代理附件透传及模型归属不一致问题：`runIsolatedDelegatedSubagent` 支持显式传入 `images` 并固定将 `documents` 置为 `undefined`，防止父轮次 PDF 附件泄漏到所有委派子代理；`executeLiveOmoDagPrelude` 仅在 `dag-explore` 节点为 `multimodal-looker` 且目标模型支持图像输入时透传 `options.images`（继续受子循环 `multimodal-context-firewall` 守卫约束）；`planFrontierDag` 按 `exploreCategory` 解析 `dag-explore.assignedModel`，避免首帧 `dag_update` 误报纯文本快模型，并补充回归测试。
-- 官方 Magpie ACP 适配器保留仅配置 Cloudflare Access 的同源请求；本地中转仅允许本次调用的探测与模型读取，禁止跟随重定向，显式路径缺失时不加载其他脚本。更新插件验收和回退指南。
-- Android 特权桥接无法及时确认当前页面时拒绝访问，不复用上一个页面的信任状态；加载重试保留独立的恢复策略。
+- 修复本机 Runner 迁移后解绑回弹与状态守卫：在 `~/.Osmat/runner/legacy-migration.json` 原子持久化迁移标记，解绑删除 `binding.json` 后不再回退或重拷 `~/.agenthub/binding.json`（保留现有 `binding.json` / `device.json` 的同设备 mtime 增量刷新与无损回滚）；`hasConfirmedBindingFor` 要求 `binding.registered === true` 以对齐上游 Runner；`stop()` 在外部 Runner 处于 `daemon_starting`（`runnerStarting`）时返回 `409 EXTERNAL_RUNNER_PROTECTED`，并将元数据与绑定校验辅助函数下沉至 `osmat-runner-migration.ts`。
+- 将配置备份的 URL 凭据脱敏与合并模式还原助手（`SENSITIVE_KEY_RE`、`SENSITIVE_VALUE_RE`、`hasRedactedPlaceholder`、`redactUrlSecrets`、`resolveRedactedUrl`）抽离至零依赖共享模块 `packages/protocol/src/config-backup-url-redaction.ts` 并由 `@osmat/protocol` 统一导出，移除 `apps/server/src/config-backup-validation.ts` 与 `apps/web/src/components/settingsBackupUiPrefs.ts` 中的重复实现并保留既有再导出，补充协议层单元测试。
+- 将 `scripts/smoke-viewport.mjs` 与 `scripts/smoke-plugin-migration.mjs` 重复的原生 Node 22+ CDP 浏览器发现、防锁号配置目录、启动、发现弹窗关闭与进程树清理逻辑抽取为共享模块 `scripts/smoke-cdp-harness.mjs`，统一 Linux CI 启动参数、45s 超时与异步进程回收，两份冒烟脚本均降至 630 行以内。
 - 加固 `scripts/smoke-plugin-migration.mjs` 在 Linux CI 下的 Headless Chrome 启动参数（补齐 `--password-store=basic`、`--disable-crash-reporter` 与 CI 默认 45 秒 DevTools 超时，保留调用方覆盖项），并更新 `AGENTS.md` 的 `verify-node` 本地复现文档以包含 `npm run smoke:plugin-migration`。
 - 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
+- Android 推送通知对账逻辑抽离为包内共享的 `InterventionNotificationReconciler`（统一目标匹配、网关快照对账、后台线程执行与 JSON/会话键解析），`ApprovalNotificationReconciler` 与 `QuestionNotificationReconciler` 保持薄门面并消除二者跨文件依赖。
+- 官方 Magpie ACP 适配器保留仅配置 Cloudflare Access 的同源请求；本地中转仅允许本次调用的探测与模型读取，禁止跟随重定向，显式路径缺失时不加载其他脚本。更新插件验收和回退指南。
+- Android 特权桥接无法及时确认当前页面时拒绝访问，不复用上一个页面的信任状态；加载重试保留独立的恢复策略。
+
+- 为 `MagpiePluginStore` 持久化归一化 `boundOrigin` 并在 `MagpieEffectiveConnection` 暴露 `originBound`，在 `modelHeaders` 与 `resolveGatewayAdapter` 中门控同源绑定状态：当启用 `reusePrimaryEndpoint` 并切换主模型服务商至非 Magpie 端点时，不再向第三方端点发送 `X-Magpie-Session`、`X-Magpie-Prices`、`X-Magpie-Drawers`、`X-Magpie-Account` 或 `CF-Access-*` 请求头，且跳过 `magpie_price` 注入；切回原 Magpie origin 后自动恢复路由，旧版 `magpie-plugin.json` 启动加载时自动迁移。
+- 修复 Android 端切换主模型服务商后 Magpie `pinnedAccount` 与 `reusePrimaryEndpoint` 跨源残留问题：将 `pinnedAccount` 纳入 `credentialOrigin` 绑定与跨源清理，并在主网关切换至不同 origin 时解绑 `reusePrimaryEndpoint` 且保留原 Magpie 地址，确保新服务商的对话与模型探测请求不再携带 `X-Magpie-*` 或 `CF-Access-*` 请求头。
 
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
+
+- Windows 桌面宿主启动内嵌 Node Hub 时无条件注入 `OSMAT_RUNNER_SUPERVISED_BY_HOST=1` 与 `OSMAT_AUTO_START_RUNNER=0`（即使启动时 `osmat-runner.exe` 缺失也由 Tauri 单一托管，防止 Node 在 `FloorJobCage` 外拉起重复 Runner）；交互式停止 `stop_osmat_runner_interactive` 在获取 `runner_op_lock` 前递增 `RUNNER_LIFECYCLE_GEN` 并唤醒看门狗，旧版 Runner 接管在启动前复检 `op_gen`，显著缩短启动/接管期停止延迟并保持 `409 EXTERNAL_RUNNER_PROTECTED` 外部 Runner 保护不变。
+- 修复桌面宿主托管（`tauri-host`）执行器启动中（`runnerStarting`）被自动绑定预检误判为 `409 RUNNER_NOT_RUNNING` 的问题，并在登录后自动绑定改用实时状态探测（`getStatus(true)`）；同时在服务端与 Web 端（含 Tauri 桌面模式）暴露 `accountBindingConfirmed` / `accountBindingMismatch`，同网关切换账号后在执行器卡片展示账号不一致提示与主操作重新绑定按钮（`forceRebind: true`）。
 
 - Windows CI 的 8 组服务端测试改为最多两个并发进程，降低临时工作树和桌面运行时同时启动时的资源压力。保留全部用例和原 15 秒单测超时。
 
@@ -106,6 +118,7 @@
 - 修复 Windows 桌面端运行时 `msedgewebview2.exe` 崩溃导致无边框主窗口白屏且失控的问题（`apps/desktop-win/src-tauri/src/webview_recovery.rs`、`lib.rs`、`tray_and_selftest.rs`）：新增 `ICoreWebView2::add_ProcessFailed` COM 监听、纯 Rust 故障类型分级器与单次重试 `RecoveryBudget` 熔断状态机（按窗口代次过滤陈旧回调并忽略退出中事件）；首次致命/主帧崩溃在后台线程自动重载或重建窗口，待 `osmat_first_frame_ready` 重置预算，连续二次崩溃触发熔断写入 `crash.log`、释放失效 HWND 回托盘并更新错误提示与限频通知，补充纯 Rust 单元测试。
 - 修复远端输入框偏好同步（`apps/web/src/state/remoteSessionPreferences.ts`）中 `session.composer === undefined` 切换为 `unsupported` 时未清理 `clearPendingStore(scopeKey)` 导致待同步计数残留的问题，并引入单调作用域代次 `scopeGen` 在 `setRemotePreferenceScope` 切换作用域时围栏在途 `syncSessionChoice` 完成、错误回调、递归重试与 `inFlight` 锁释放，消除跨账号/跨网关切页后的过时写入与锁卡死，补充 `apps/web/test/remote-preference-scope-fence.test.ts` 回归测试。
 - 修复 Android 端运行中止、被新运行覆盖、会话删除或服务关闭时向待审批 `CompletableDeferred` 误回填 `approved = false` 导致发出虚假 `approval_resolved` 拒绝事件的问题（`apps/android-edge/app/src/main/kotlin/dev/tanner/osmat/keepalive/AndroidRunRegistry.kt`）：在 `cancelEntryExecution` 与 `finishRun` 中改为以 `CancellationException` 取消待审批 `deferred`，并在 `awaitApproval` 恢复后校验 `entry.cancelled` 再发布 `approval_resolved`，保留用户显式拒绝事件与行内通知清理，补充 `AndroidRunRegistryApprovalCancelTest.kt` 回归测试。
+- 修复 Dovet 互传工作台在途上传静默丢文件、跨频道滚动跳动、失败文件误清及选择器竞态与触屏删除入口隐藏问题（`DovetStage.tsx`、`dovetStageUploadQueue.ts`、`DovetComposerPicker.tsx`、`dovet-stage.css`、`remote-timeline-composer.css`）：为粘贴、拖拽与选文件接入有界按频道顺序上传队列与入队提示（复用既有幂等投递语义），以 `activeRoomRef` 守卫 `setSubmission` 隔离跨频道滚动，按文件标识增量更新 `failedFilesByRoom` 保留无关失败项；`DovetComposerPicker` 动态渲染 `dovetPlugin.channels` 自定义频道并支持横向滚动与完整 ARIA 键盘导航，同时在 `handlePick` 阻塞并发拉取并按挂载/频道/`serviceRevision` 守卫迟到回写；在触屏（`hover: none` / `pointer: coarse`）及窄屏（`<= 760px`）常显 `.dovet-channel-del`（`>= 32px` 点击热区与 `>= 4.5:1` 对比度），补充回归测试。
 - 统一按 Magpie 插件生命周期门控回退网关地址解析（`resolveFallbackMagpieUrl` / `isFallbackMagpieAllowed`），覆盖 `/v1/models/probe`、`/v1/runs/stream`、`/v1/runs/compare`、`/v1/runs/live`、工作区记忆归档与 AgentHub 模型发现等路由，并为 `resolveModelDescriptor` 透传 `skipEnvFallback`，确保未安装或已停用 Magpie 且未配置自定义端点时对回退网关发起零出站请求。
 - 修复断线或冷启动离线归档/取消归档远端会话在重连至 `revision > 0` 账号作用域后丢失的问题，并为 `syncMirroredArchives` 补齐网关来源与租户重置代次围栏（`apps/web/src/state/archivedSessionsStore.ts`）：离线态（`storageKey === LEGACY_KEY`）增量写入专用 `osmat.archivedRemoteSessions.v1.offlinePending` 队列，重连时按已连接工作站合并至作用域 `.pending` 并分配单调序号（不覆盖更新的作用域待发条目、不复活已过期 `LEGACY_KEY` 旧键，且随 `clearPlatformTenantCaches()` 清理），同时阻止切网关或租户重置后的延迟镜像回调污染 `.native` 与 `retryMirror`。
 - 修复桌面原生运行与 ACP 会话在批次跳过及免审工具中止时的 `tool_start` / `tool_end` 失配问题（`packages/harness/src/agent-loop-turn-helpers.ts`、`packages/harness/src/agent-loop.ts`、`packages/harness/src/agent-loop-tool-surface.ts`）：在 `skipRemainingBatchToolCalls` 跳过剩余批次工具前经 `emitToolStartForLoop` 补发配对的 `tool_start` 并对齐 `pendingCallEntryIds`；在 `gateAndActivateToolCall` 检测到非审批工具中止（`signal?.aborted` 且 `approvalOutcome === 'proceed'`）时调用 `settleAbortedToolCall` 结算 `tool_end` 与 `tool_result` 条目且避免重复结算，补充 harness 与服务端/ACP 回归测试。

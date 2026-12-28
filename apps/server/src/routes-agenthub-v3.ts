@@ -47,6 +47,7 @@ import {
 import { discoverMagpieModelsReadOnly, hasSameUrlOrigin, readJsonBody, resolveEffectiveUpstreamBase, sendJson } from './routes-v2.js';
 import { handleWorkspaceRoute } from './routes-workspaces.js';
 import {
+  enrichRunnerAccountBindingStatus,
   handleDesktopRunnerAutoBindRoute,
   sendLoginSuperseded,
   tryAutoBindRunnerAfterLogin,
@@ -170,7 +171,7 @@ export async function handleEmbeddedAgentHubRoute(
     method === 'GET' &&
     (pathname === '/v1/desktop/osmat-runner/status' || pathname === '/v1/desktop/agenthub-runner/status')
   ) {
-    const status = await runnerSidecar.getStatus();
+    const status = enrichRunnerAccountBindingStatus(await runnerSidecar.getStatus(), ctx);
     sendJson(res, 200, { ok: true, runner: status });
     return true;
   }

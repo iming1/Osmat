@@ -346,12 +346,6 @@ export async function compileStandalonePrompt(params: {
   return compileThreeTierSystemPrompt(args);
 }
 
-export function sliceEntriesForBranch(entries: SessionTreeEntry[], entryId: string): SessionTreeEntry[] | null {
-  if (!entryId) return entries.map((e) => ({ ...e }));
-  if (!entries.some((e) => e.id === entryId)) return null;
-  return getSessionActiveBranchEntries(entries, entryId).map((e) => ({ ...e }));
-}
-
 export function formatSessionMarkdown(session: PersistentChatSession): { markdown: string; filename: string } {
   const lines: string[] = [
     `# ${session.title}`, '', `- **Session ID**: \`${session.sessionId}\``, `- **Model**: \`${session.modelId}\``,

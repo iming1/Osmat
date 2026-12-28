@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import type { PersistentChatSession, SessionTreeEntry } from '@osmat/protocol';
+import { sameBranchSiblingInfo, type PersistentChatSession, type SessionTreeEntry } from '@osmat/protocol';
 import type { ActiveStreamingRun } from '../types/product';
 import {
   fetchProductJson,
@@ -156,24 +156,6 @@ export function prependOlderSessionEntries(
     merged.push(entry);
   }
   return merged;
-}
-
-function sameBranchSiblingInfo(a: BranchSiblingInfo, b: BranchSiblingInfo): boolean {
-  if (
-    a.index !== b.index ||
-    a.total !== b.total ||
-    a.prevLeafId !== b.prevLeafId ||
-    a.nextLeafId !== b.nextLeafId ||
-    a.siblings.length !== b.siblings.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < a.siblings.length; i += 1) {
-    if (a.siblings[i]!.entryId !== b.siblings[i]!.entryId || a.siblings[i]!.leafId !== b.siblings[i]!.leafId) {
-      return false;
-    }
-  }
-  return true;
 }
 
 /**

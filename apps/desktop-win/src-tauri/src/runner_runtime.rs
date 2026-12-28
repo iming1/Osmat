@@ -634,6 +634,8 @@ fn stop_osmat_runner_locked() -> RunnerActionOutcome {
 }
 
 pub fn stop_osmat_runner_interactive() -> RunnerActionOutcome {
+    bump_lifecycle_gen();
+    notify_watchdog_wake();
     let _guard = runner_op_lock().lock().unwrap_or_else(|e| e.into_inner());
     stop_osmat_runner_locked()
 }

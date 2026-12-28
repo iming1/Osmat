@@ -7,6 +7,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -27,6 +28,13 @@ import type { OsmatProductStore } from '../types/product';
 import { copyTextUniversal } from './MarkdownView';
 import { DovetRoomErrorBar, DovetRoomStatusView } from './DovetRoomStatusView';
 import { DovetConfirmDialog, DovetCreateChannelDialog, DovetLightboxDialog } from './DovetStageModals';
+import {
+  enqueueDovetUploadBatch,
+  MAX_QUEUED_UPLOAD_FILES_PER_ROOM,
+  mergeFailedFilesForRoom,
+  shiftDovetUploadBatch,
+  type DovetQueuedUploadBatch,
+} from './dovetStageUploadQueue';
 import {
   IconArrowUp,
   IconCheck,
@@ -144,9 +152,24 @@ export const DovetStage = memo(function DovetStage({
   const getScrollHost = useCallback(() => streamRef.current, []);
   const lastCompEndRef = useRef<number | null>(null);
   const textSubmittingRef = useRef(false);
-  const fileUploadingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const uploadQueuesRef = useRef(new Map<string, DovetQueuedUploadBatch[]>());
+  const activeUploadRoomsRef = useRef(new Set<string>());
 
   const activeRoom = dovetPlugin.activeRoom;
+  const activeRoomRef = useRef(activeRoom);
+  activeRoomRef.current = activeRoom;
+  const serviceRevisionRef = useRef(dovetPlugin.serviceRevision);
+  serviceRevisionRef.current = dovetPlugin.serviceRevision;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadQueuesRef.current.clear();
+      activeUploadRoomsRef.current.clear();
+    };
+  }, []);
   const draft = drafts.get(activeRoom) ?? '';
   const failedFiles = failedFilesByRoom.get(activeRoom) ?? [];
   const activeChannel = useMemo(
@@ -201,12 +224,15 @@ export const DovetStage = memo(function DovetStage({
     if (!clean || textSubmittingRef.current || dovetPlugin.sendingText) return;
     textSubmittingRef.current = true;
     const targetRoom = activeRoom;
+    const startRevision = serviceRevisionRef.current;
     const submittedDraft = draft;
     try {
       const ok = await dovetPlugin.sendText(clean, { room: targetRoom });
-      if (ok) {
+      if (ok && mountedRef.current && serviceRevisionRef.current === startRevision) {
         setDrafts((current) => (current.get(targetRoom) === submittedDraft ? new Map(current).set(targetRoom, '') : current));
-        setSubmission((count) => count + 1);
+        if (activeRoomRef.current === targetRoom) {
+          setSubmission((count) => count + 1);
+        }
       }
     } finally {
       textSubmittingRef.current = false;
@@ -225,47 +251,82 @@ export const DovetStage = memo(function DovetStage({
     }
   };
 
-  const handleFilesSelected = useCallback(async (list: FileList | File[]) => {
-    const files = Array.from(list);
-    if (files.length === 0 || fileUploadingRef.current || dovetPlugin.uploadingFiles) return;
-    fileUploadingRef.current = true;
-    const targetRoom = activeRoom;
-    const channelTitle = activeChannel?.title || targetRoom || (isEn ? 'Dovet' : '设备互传');
+  const drainRoomUploadQueue = useCallback(async (targetRoom: string, startRevision: number) => {
+    if (activeUploadRoomsRef.current.has(targetRoom)) return;
+    activeUploadRoomsRef.current.add(targetRoom);
     try {
-      const result = await dovetPlugin.uploadFiles(files, { room: targetRoom });
-      if (result.deliveredCount > 0) {
-        setSubmission((count) => count + 1);
-      }
-      setFailedFilesByRoom((current) => {
-        const next = new Map(current);
-        if (result.failed.length > 0) next.set(targetRoom, result.failed.map((item) => item.file));
-        else next.delete(targetRoom);
-        return next;
-      });
-      if (result.ok) {
-        store.pushToast(
-          isEn
-            ? `Delivered ${result.deliveredCount} file(s) to ${channelTitle}`
-            : `已将 ${result.deliveredCount} 个文件发送到「${channelTitle}」`,
-        );
-      } else if (result.deliveredCount > 0 && result.failedCount > 0) {
-        store.pushToast(
-          isEn
-            ? `Delivered ${result.deliveredCount}/${result.totalCount} file(s); ${result.failedCount} failed`
-            : `已发送 ${result.deliveredCount}/${result.totalCount} 个文件，${result.failedCount} 个失败`,
-        );
-      } else if (result.failedCount > 0) {
-        const firstReason = result.failed[0]?.message;
-        store.pushToast(
-          isEn
-            ? `${result.failedCount} file(s) failed${firstReason ? `: ${firstReason}` : ''}`
-            : `${result.failedCount} 个文件发送失败${firstReason ? `：${firstReason}` : ''}`,
-        );
+      while (mountedRef.current && serviceRevisionRef.current === startRevision) {
+        const batch = shiftDovetUploadBatch(uploadQueuesRef.current, targetRoom);
+        if (!batch) break;
+        const result = await dovetPlugin.uploadFiles(batch.files, { room: batch.room });
+        if (!mountedRef.current || serviceRevisionRef.current !== startRevision) {
+          uploadQueuesRef.current.delete(targetRoom);
+          break;
+        }
+        if (result.deliveredCount > 0 && activeRoomRef.current === batch.room) {
+          setSubmission((count) => count + 1);
+        }
+        setFailedFilesByRoom((current) => {
+          const merged = mergeFailedFilesForRoom(current.get(batch.room) ?? [], batch.room, batch.files, result);
+          const next = new Map(current);
+          if (merged.length > 0) next.set(batch.room, merged);
+          else next.delete(batch.room);
+          return next;
+        });
+        if (result.ok) {
+          store.pushToast(
+            isEn
+              ? `Delivered ${result.deliveredCount} file(s) to ${batch.channelTitle}`
+              : `已将 ${result.deliveredCount} 个文件发送到「${batch.channelTitle}」`,
+          );
+        } else if (result.deliveredCount > 0 && result.failedCount > 0) {
+          store.pushToast(
+            isEn
+              ? `Delivered ${result.deliveredCount}/${result.totalCount} file(s); ${result.failedCount} failed`
+              : `已发送 ${result.deliveredCount}/${result.totalCount} 个文件，${result.failedCount} 个失败`,
+          );
+        } else if (result.failedCount > 0) {
+          const firstReason = result.failed[0]?.message;
+          store.pushToast(
+            isEn
+              ? `${result.failedCount} file(s) failed${firstReason ? `: ${firstReason}` : ''}`
+              : `${result.failedCount} 个文件发送失败${firstReason ? `：${firstReason}` : ''}`,
+          );
+        }
       }
     } finally {
-      fileUploadingRef.current = false;
+      activeUploadRoomsRef.current.delete(targetRoom);
     }
-  }, [dovetPlugin, activeRoom, activeChannel?.title, store, isEn]);
+  }, [dovetPlugin, store, isEn]);
+
+  const handleFilesSelected = useCallback(async (list: FileList | File[]) => {
+    const files = Array.from(list);
+    if (files.length === 0) return;
+    const targetRoom = activeRoomRef.current;
+    const startRevision = serviceRevisionRef.current;
+    const channelTitle = activeChannel?.title || targetRoom || (isEn ? 'Dovet' : '设备互传');
+    const isBusy = activeUploadRoomsRef.current.has(targetRoom);
+    const { acceptedCount, droppedCount, pendingFilesCount } = enqueueDovetUploadBatch(
+      uploadQueuesRef.current,
+      { room: targetRoom, channelTitle, files },
+    );
+    if (droppedCount > 0) {
+      store.pushToast(
+        isEn
+          ? `Upload queue limit (${MAX_QUEUED_UPLOAD_FILES_PER_ROOM}) reached for ${channelTitle}; ${droppedCount} file(s) not queued`
+          : `「${channelTitle}」上传队列已达上限（${MAX_QUEUED_UPLOAD_FILES_PER_ROOM}），${droppedCount} 个文件未入队`,
+      );
+    } else if (isBusy && acceptedCount > 0) {
+      store.pushToast(
+        isEn
+          ? `Queued ${acceptedCount} file(s) for ${channelTitle} (${pendingFilesCount} pending)`
+          : `已将 ${acceptedCount} 个文件加入「${channelTitle}」上传队列（待传 ${pendingFilesCount} 个）`,
+      );
+    }
+    if (acceptedCount > 0 && !isBusy) {
+      await drainRoomUploadQueue(targetRoom, startRevision);
+    }
+  }, [activeChannel?.title, drainRoomUploadQueue, store, isEn]);
 
   const handlePaste = (e: ReactClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items ?? []);
@@ -278,7 +339,6 @@ export const DovetStage = memo(function DovetStage({
     }
     if (pastedFiles.length > 0) {
       e.preventDefault();
-      if (fileUploadingRef.current || dovetPlugin.uploadingFiles) return;
       void handleFilesSelected(pastedFiles);
     }
   };
@@ -286,7 +346,6 @@ export const DovetStage = memo(function DovetStage({
   const handleDrop = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragging(false);
-    if (fileUploadingRef.current || dovetPlugin.uploadingFiles) return;
     if (e.dataTransfer?.files?.length) {
       void handleFilesSelected(e.dataTransfer.files);
     }
@@ -633,7 +692,6 @@ export const DovetStage = memo(function DovetStage({
             className="dovet-attach-btn"
             title={isEn ? 'Upload file(s)' : '选择文件发送'}
             aria-label={isEn ? 'Upload file' : '上传文件'}
-            disabled={dovetPlugin.uploadingFiles}
             onClick={() => fileInputRef.current?.click()}
           >
             <IconFolder size={16} />

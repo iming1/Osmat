@@ -53,7 +53,12 @@ export function resolveGatewayAdapter(
   if (!initialPlugin) return undefined;
   const normalizedEndpoint = resolveEffectiveUpstreamBase(endpointBase);
   const initialConnection = initialPlugin.resolveEffectiveConnection();
-  if (!normalizedEndpoint || !initialConnection.baseUrl || !hasSameUrlOrigin(normalizedEndpoint, initialConnection.baseUrl)) {
+  if (
+    !normalizedEndpoint ||
+    !initialConnection.originBound ||
+    !initialConnection.baseUrl ||
+    !hasSameUrlOrigin(normalizedEndpoint, initialConnection.baseUrl)
+  ) {
     return undefined;
   }
   return createMagpieGatewayAdapter({
@@ -61,13 +66,13 @@ export function resolveGatewayAdapter(
       const active = resolveActivePlugin();
       if (!active?.getPublicConfig().enabled) return false;
       const conn = active.resolveEffectiveConnection();
-      return Boolean(conn.baseUrl && hasSameUrlOrigin(normalizedEndpoint, conn.baseUrl));
+      return Boolean(conn.originBound && conn.baseUrl && hasSameUrlOrigin(normalizedEndpoint, conn.baseUrl));
     },
     matchOrigin: (targetBase: string) => {
       const active = resolveActivePlugin();
       if (!active?.getPublicConfig().enabled) return false;
       const conn = active.resolveEffectiveConnection();
-      return Boolean(conn.baseUrl && hasSameUrlOrigin(targetBase, conn.baseUrl));
+      return Boolean(conn.originBound && conn.baseUrl && hasSameUrlOrigin(targetBase, conn.baseUrl));
     },
     resolveBaseHeaders: (targetBase: string) => {
       const active = resolveActivePlugin();

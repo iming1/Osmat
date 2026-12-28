@@ -16,7 +16,7 @@ export function createMagpieMcpToolRuntime(
   if (!magpiePluginStore?.getRawConfig().enabled) return null;
   const initialRaw = magpiePluginStore.getRawConfig();
   const initialEff = magpiePluginStore.resolveEffectiveConnection();
-  if (!initialEff.baseUrl || initialRaw.enabledMcpServers.length === 0) return null;
+  if (!initialEff.originBound || !initialEff.baseUrl || initialRaw.enabledMcpServers.length === 0) return null;
 
   return {
     runtimeId: 'magpie_mcp',
@@ -48,7 +48,7 @@ export function createMagpieMcpToolRuntime(
         };
       }
       const effMp = magpiePluginStore.resolveEffectiveConnection();
-      if (!effMp.baseUrl) {
+      if (!effMp.originBound || !effMp.baseUrl) {
         return {
           ok: false,
           isError: true,

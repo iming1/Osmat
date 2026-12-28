@@ -358,25 +358,6 @@ object GatewayModelProfiles {
         )
     }
 
-    fun shouldClearBoundMagpieCredentials(
-        prevPrimaryBase: String,
-        nextPrimaryBase: String,
-        reusePrimaryEndpoint: Boolean,
-        magpieBaseUrl: String,
-        credentialOrigin: String,
-    ): Boolean {
-        if (!reusePrimaryEndpoint) return false
-        if (prevPrimaryBase.isEmpty() || HttpOriginGuard.isSameOrigin(prevPrimaryBase, nextPrimaryBase)) return false
-        val oldOrigin = HttpOriginGuard.extractNormalizedOrigin(prevPrimaryBase)
-        val prevEffective = if (magpieBaseUrl.isBlank()) prevPrimaryBase else magpieBaseUrl
-        val nextEffective = if (magpieBaseUrl.isBlank()) nextPrimaryBase else magpieBaseUrl
-        val prevMagpieOrigin = HttpOriginGuard.extractNormalizedOrigin(prevEffective)
-        val nextMagpieOrigin = HttpOriginGuard.extractNormalizedOrigin(nextEffective)
-        return magpieBaseUrl.isBlank() ||
-            (oldOrigin.isNotEmpty() && credentialOrigin == oldOrigin) ||
-            prevMagpieOrigin != nextMagpieOrigin
-    }
-
     data class UnifiedGatewayEndpoint(
         val profiles: List<StoredModelProfile>,
         val activeId: String,

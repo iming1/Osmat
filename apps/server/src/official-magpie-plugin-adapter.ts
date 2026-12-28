@@ -601,6 +601,9 @@ export function createOfficialMagpiePluginAdapter(
 
     try {
       const eff = store.resolveEffectiveConnection();
+      if (eff.baseUrl && !eff.originBound) {
+        throw new MagpieCloudError(409, 'MAGPIE_ORIGIN_CHANGED', 'Confirm the new gateway in Magpie settings.');
+      }
       const validation = validateMagpieEndpoint(eff.baseUrl, Boolean(eff.cfClientId || eff.cfClientSecret));
       if (!validation.ok) {
         throw new MagpieCloudError(400, validation.code, validation.message);

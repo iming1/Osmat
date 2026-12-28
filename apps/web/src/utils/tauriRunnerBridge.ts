@@ -25,6 +25,8 @@ export interface DesktopOsmatRunnerStatus {
   deviceId: string | null;
   deviceName: string | null;
   boundGateway: string | null;
+  accountBindingConfirmed?: boolean;
+  accountBindingMismatch?: boolean;
   remoteConnected?: boolean | null;
   remoteTransport?: string | null;
   remoteEndpoint?: string | null;

@@ -3,7 +3,7 @@ import type { ModelDescriptor, WireStreamEvent } from '@osmat/protocol';
 import {
   buildAnthropicMessagesBody,
   buildOpenAiCompletionsBody,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   hasUnsignedAnthropicToolContinuation,
   parseOpenAiCompletionsSse,
   streamWireModelTurn,
@@ -40,7 +40,7 @@ describe('wire Chat Completions reasoning fallback, thinkingBlocks replay, and t
   });
 
   it('replays thinkingBlocks into reasoning_content (skipping redacted_thinking) and gates max_completion_tokens to OpenAI reasoning families', () => {
-    const baseModel = getBuiltinModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
+    const baseModel = getDefaultModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
     const fireworksR1: ModelDescriptor = {
       ...baseModel,
       id: 'accounts/fireworks/models/deepseek-r1',
@@ -212,7 +212,7 @@ describe('wire Chat Completions reasoning fallback, thinkingBlocks replay, and t
       },
     });
 
-    const baseModel = getBuiltinModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
+    const baseModel = getDefaultModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
     const openRouterGemini: ModelDescriptor = { ...baseModel, id: 'google/gemini-2.5-pro', reasoning: true };
     const openRouterClaude: ModelDescriptor = { ...baseModel, id: 'anthropic/claude-sonnet-4-6', reasoning: true };
     const assistantMsg = {
@@ -280,7 +280,7 @@ describe('wire Chat Completions reasoning fallback, thinkingBlocks replay, and t
   });
 
   it('omits reasoning_details on unknown hosts, missing provenance, and cross-gateway switches', async () => {
-    const baseModel = getBuiltinModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
+    const baseModel = getDefaultModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
     const openRouterModel: ModelDescriptor = {
       ...baseModel,
       id: 'anthropic/claude-sonnet-4-6',
@@ -432,7 +432,7 @@ describe('wire Chat Completions reasoning fallback, thinkingBlocks replay, and t
     expect(parsed.redactedThinking).toBe('opaque_or_encrypted');
     expect(parsed.thinkingBlocks).toHaveLength(2);
 
-    const baseModel = getBuiltinModelCatalog()[0]!;
+    const baseModel = getDefaultModelCatalog()[0]!;
     const claudeModel: ModelDescriptor = {
       ...baseModel,
       id: 'claude-sonnet-4-6',
@@ -531,7 +531,7 @@ describe('wire Chat Completions reasoning fallback, thinkingBlocks replay, and t
   });
 
   it('handles Anthropic replay edge cases: foreign-only empty turn, mixed native/OpenRouter order, origin-only tag, and legacy fallback', () => {
-    const baseModel = getBuiltinModelCatalog()[0]!;
+    const baseModel = getDefaultModelCatalog()[0]!;
     const claudeModel: ModelDescriptor = {
       ...baseModel,
       id: 'claude-sonnet-4-6',

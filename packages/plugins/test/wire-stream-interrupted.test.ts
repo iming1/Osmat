@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAnthropicMessagesBody,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   OSMAT_FRESH_SOCKET_SYMBOL,
   streamWireModelTurn,
 } from '../src/index.js';
 import { attachAnthropicUserCacheBreakpoint } from '../src/wire-protocol-helpers.js';
 
-const model = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+const model = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
 const frame = (data: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`);
 const textFrame = frame({ choices: [{ index: 0, delta: { content: 'partial' } }] });
 const doneFrame = new TextEncoder().encode('data: [DONE]\n\n');

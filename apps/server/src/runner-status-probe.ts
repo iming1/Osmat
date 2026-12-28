@@ -51,6 +51,8 @@ export interface DesktopRunnerStatus {
   deviceId: string | null;
   deviceName: string | null;
   boundGateway: string | null;
+  accountBindingConfirmed?: boolean;
+  accountBindingMismatch?: boolean;
   remoteConnected?: boolean | null;
   remoteTransport?: string | null;
   remoteEndpoint?: string | null;
@@ -302,6 +304,9 @@ export function resolveAutoBindPreflightFailure(status: DesktopRunnerStatus): Ru
     return buildRunnerPortConflictResult(status);
   }
   if (status.supervisedBy === 'tauri-host' && !status.running) {
+    if (status.runnerStarting === true && status.hostNotRunning !== true) {
+      return null;
+    }
     return buildHostSupervisedNotRunningResult(status);
   }
   return null;

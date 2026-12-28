@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyMagpieModel, resolveModelListUrl, streamWireModelTurn } from '../src/index.js';
+import { classifyModel, resolveModelListUrl, streamWireModelTurn } from '../src/index.js';
 
 function sseResponse(payload: string): Response {
   const bytes = new TextEncoder().encode(payload);
@@ -16,7 +16,7 @@ function sseResponse(payload: string): Response {
 
 describe('Wire client direct native vs OpenAI-compatible endpoint routing', () => {
   it('routes bare anthropic/* models on direct api.anthropic.com to /v1/messages and on OpenAI-compat proxies to /v1/chat/completions', async () => {
-    const bareClaude = classifyMagpieModel({ id: 'anthropic/claude-sonnet-4-6', owned_by: 'anthropic' });
+    const bareClaude = classifyModel({ id: 'anthropic/claude-sonnet-4-6', owned_by: 'anthropic' });
     expect(bareClaude.preferredWireApi).toBe('openai-completions');
 
     const seenUrls: string[] = [];
@@ -61,7 +61,7 @@ describe('Wire client direct native vs OpenAI-compatible endpoint routing', () =
   });
 
   it('routes bare google/* models on direct generativelanguage.googleapis.com to /v1beta and keeps /openai compat on completions', async () => {
-    const bareGemini = classifyMagpieModel({ id: 'google/gemini-2.5-pro', owned_by: 'google' });
+    const bareGemini = classifyModel({ id: 'google/gemini-2.5-pro', owned_by: 'google' });
     expect(bareGemini.preferredWireApi).toBe('openai-completions');
 
     const seenUrls: string[] = [];
@@ -130,7 +130,7 @@ describe('Wire client direct native vs OpenAI-compatible endpoint routing', () =
   });
 
   it('maps Gemini inputTokenLimit, outputTokenLimit, thinking, and native wire protocol metadata', () => {
-    const geminiPro = classifyMagpieModel({
+    const geminiPro = classifyModel({
       id: 'gemini-2.5-pro',
       display_name: 'Gemini 2.5 Pro',
       inputTokenLimit: 1_048_576,
@@ -146,7 +146,7 @@ describe('Wire client direct native vs OpenAI-compatible endpoint routing', () =
     expect(geminiPro.reasoningUnknown).toBeUndefined();
     expect(geminiPro.preferredWireApi).toBe('gemini-generate-content');
 
-    const geminiNonThinking = classifyMagpieModel({
+    const geminiNonThinking = classifyModel({
       id: 'gemini-2.0-flash',
       inputTokenLimit: 1_048_576,
       outputTokenLimit: 8_192,

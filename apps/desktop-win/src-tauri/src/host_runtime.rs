@@ -605,14 +605,7 @@ pub(crate) fn ensure_local_hub_online_for_watchdog() -> LocalHubBootStatus {
         if let Some(ref drv) = win_driver_bin {
             cmd.env("OSMAT_WIN_DRIVER_BIN", drv);
         }
-        if let Some(ref bin) = runner_sidecar_bin {
-            cmd.env("OSMAT_RUNNER_BIN", bin);
-            cmd.env("OSMAT_AGENTHUB_RUNNER_BIN", bin);
-            // Rust host directly supervises `osmat-runner` under its own FloorJobCage;
-            // prevent Node hub from racing a duplicate auto-spawn.
-            cmd.env("OSMAT_RUNNER_SUPERVISED_BY_HOST", "1");
-            cmd.env("OSMAT_AUTO_START_RUNNER", "0");
-        }
+        apply_hub_runner_supervision_env(&mut cmd, runner_sidecar_bin.as_deref());
 
         let child = match cage.spawn_command(&mut cmd) {
             Ok(c) => c,
@@ -716,6 +709,21 @@ pub(crate) fn ensure_local_hub_online_for_watchdog() -> LocalHubBootStatus {
         } else {
             last_err
         }),
+    }
+}
+
+pub(crate) fn apply_hub_runner_supervision_env(
+    cmd: &mut Command,
+    runner_sidecar_bin: Option<&Path>,
+) {
+    // Rust host exclusively supervises `osmat-runner` under its own FloorJobCage;
+    // always prevent Node hub from spawning an uncaged runner even when the binary
+    // is absent at hub boot.
+    cmd.env("OSMAT_RUNNER_SUPERVISED_BY_HOST", "1");
+    cmd.env("OSMAT_AUTO_START_RUNNER", "0");
+    if let Some(bin) = runner_sidecar_bin {
+        cmd.env("OSMAT_RUNNER_BIN", bin);
+        cmd.env("OSMAT_AGENTHUB_RUNNER_BIN", bin);
     }
 }
 

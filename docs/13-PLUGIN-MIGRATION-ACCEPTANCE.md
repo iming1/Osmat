@@ -64,6 +64,8 @@
    - 先核验官方插件目录，再为服务进程设置 `OSMAT_MAGPIE_ADAPTER_MODE=official-acp` 和 `OSMAT_MAGPIE_ACP_ADAPTER_PATH`（指向受信任的 `plugins/magpie/adapter.mjs` 绝对路径，保留同目录依赖）。重启后用已启用的插件检查 `/v1/plugins/magpie/models` 的 `adapterId` 为 `official-magpie-acp`。指定路径缺失时返回 503，不改用其他脚本。撤销两项配置并重启可恢复默认内置模式。
 
 #### 旅程 3：只读 `:3425` 云端数据验证（Read-Only `:3425` Verification）
+
+启用复用主端点后切换到另一来源，插件模型列表与看板应返回 `409 MAGPIE_ORIGIN_CHANGED`，MCP 不应发起请求。普通模型发现仍可用，但不带 Magpie 专用头。切回原来源，或在确认新来源确实为 Magpie 后保存插件配置，再检查恢复情况。
 1. **严格只读与测试隔离红线（硬性禁止项）**：
    - **禁止触碰 `:3430` 控制面**：输入指向 `:3430` 或触发 `3xx` 重定向至非允许目标的 URL 时，服务端、Android 客户端与配置恢复校验必须显式拦截并报错。
    - **禁止触碰生产服务**：O4 自动化与回归验收一律使用本地回环夹具（fixture / mock HTTP server）或隔离的受控 `:3425` 测试实例，严禁将 CI 或回归测试直连生产网关。

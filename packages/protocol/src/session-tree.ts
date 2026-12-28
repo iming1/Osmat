@@ -360,3 +360,100 @@ export function truncateSessionTreeEntries(
 
   return { entries: nextEntries, activeLeafId };
 }
+
+export interface BranchSiblingTarget {
+  entryId: string;
+  leafId: string;
+}
+
+export interface BranchSiblingInfo {
+  index: number;
+  total: number;
+  prevLeafId: string | null;
+  nextLeafId: string | null;
+  siblings: BranchSiblingTarget[];
+}
+
+export function sameBranchSiblingInfo(a: BranchSiblingInfo, b: BranchSiblingInfo): boolean {
+  if (a === b) return true;
+  if (
+    a.index !== b.index ||
+    a.total !== b.total ||
+    a.prevLeafId !== b.prevLeafId ||
+    a.nextLeafId !== b.nextLeafId ||
+    a.siblings.length !== b.siblings.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.siblings.length; i += 1) {
+    if (a.siblings[i]!.entryId !== b.siblings[i]!.entryId || a.siblings[i]!.leafId !== b.siblings[i]!.leafId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes `< index+1 / total >` sibling branch navigation descriptors for `user` and `assistant`
+ * entries sharing the same `parentId` after normalizing any leading legacy flat prefix.
+ * When `includedEntryIds` is provided, only descriptors for those entry IDs are materialized.
+ */
+export function indexSiblingBranches(
+  entries: readonly SessionTreeEntry[],
+  includedEntryIds?: ReadonlySet<string>,
+): Map<string, BranchSiblingInfo> {
+  const index = new Map<string, BranchSiblingInfo>();
+  if (
+    entries.length < 2 ||
+    (includedEntryIds && includedEntryIds.size === 0) ||
+    (!entries.some((entry) => entry.parentId) && entries.some((entry) => entry.kind !== 'user'))
+  ) {
+    return index;
+  }
+
+  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
+  const lastChild = new Map<string, string>();
+  const groups = new Map<string, string[]>();
+  for (const entry of normalizedEntries) {
+    if (entry.parentId) lastChild.set(entry.parentId, entry.id);
+    if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
+    const key = `${entry.kind}:${entry.parentId ?? ''}`;
+    const group = groups.get(key);
+    if (group) group.push(entry.id);
+    else groups.set(key, [entry.id]);
+  }
+
+  const leaves = new Map<string, string>();
+  const resolveDeepestLeafId = (startId: string): string => {
+    let current = startId;
+    const seen = new Set<string>();
+    while (!leaves.has(current) && lastChild.has(current)) {
+      seen.add(current);
+      const next = lastChild.get(current)!;
+      if (seen.has(next)) return current;
+      current = next;
+    }
+    const leaf = leaves.get(current) ?? current;
+    for (const ancestor of seen) leaves.set(ancestor, leaf);
+    return leaf;
+  };
+
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    if (includedEntryIds && !group.some((entryId) => includedEntryIds.has(entryId))) continue;
+    const siblings = group.map((entryId) => ({ entryId, leafId: resolveDeepestLeafId(entryId) }));
+    for (let position = 0; position < siblings.length; position += 1) {
+      const entryId = siblings[position]!.entryId;
+      if (includedEntryIds && !includedEntryIds.has(entryId)) continue;
+      index.set(entryId, {
+        index: position,
+        total: siblings.length,
+        prevLeafId: siblings[position - 1]?.leafId ?? null,
+        nextLeafId: siblings[position + 1]?.leafId ?? null,
+        siblings,
+      });
+    }
+  }
+
+  return index;
+}

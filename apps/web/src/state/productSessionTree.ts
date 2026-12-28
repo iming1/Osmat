@@ -4,10 +4,14 @@
  * Author: Tanner
  */
 import {
+  indexSiblingBranches,
   normalizeGenerationParams,
   normalizeLegacyFlatEntryParents,
   projectActiveBranchEntries,
   resolveBranchTodos,
+  sameBranchSiblingInfo,
+  type BranchSiblingInfo,
+  type BranchSiblingTarget,
   type ModelGenerationParams,
   type PersistentChatSession,
   type SessionTreeEntry,
@@ -15,6 +19,8 @@ import {
   type WireDocumentAttachment,
   type WireImageAttachment,
 } from '@osmat/protocol';
+
+export type { BranchSiblingInfo, BranchSiblingTarget };
 
 export interface QueuedFollowUpItem {
   paused?: boolean;
@@ -25,19 +31,6 @@ export interface QueuedFollowUpItem {
   images?: WireImageAttachment[];
   documents?: WireDocumentAttachment[];
   createdAt: number;
-}
-
-export interface BranchSiblingTarget {
-  entryId: string;
-  leafId: string;
-}
-
-export interface BranchSiblingInfo {
-  index: number;
-  total: number;
-  prevLeafId: string | null;
-  nextLeafId: string | null;
-  siblings: BranchSiblingTarget[];
 }
 
 export const WELCOME_ATTACHMENT_SCOPE = '__welcome__';
@@ -81,82 +74,29 @@ export function getSessionActiveBranchEntries(
 
 /**
  * Computes `< index+1 / total >` sibling branch navigation targets for a user or assistant entry
- * when multiple non-destructive branches share the same `parentId`.
+ * when multiple non-destructive branches share the same `parentId`, preserving `previousIndex`
+ * and unchanged descriptor object references when branch topology has not changed.
  */
-function sameBranchSiblingInfo(a: BranchSiblingInfo, b: BranchSiblingInfo): boolean {
-  if (
-    a.index !== b.index ||
-    a.total !== b.total ||
-    a.prevLeafId !== b.prevLeafId ||
-    a.nextLeafId !== b.nextLeafId ||
-    a.siblings.length !== b.siblings.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < a.siblings.length; i += 1) {
-    if (a.siblings[i]!.entryId !== b.siblings[i]!.entryId || a.siblings[i]!.leafId !== b.siblings[i]!.leafId) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export function buildSiblingBranchIndex(
   entries: ReadonlyArray<SessionTreeEntry>,
   previousIndex?: ReadonlyMap<string, BranchSiblingInfo>,
 ): Map<string, BranchSiblingInfo> {
-  const index = new Map<string, BranchSiblingInfo>();
-  if (entries.length < 2 || (!entries.some(entry => entry.parentId) && entries.some(entry => entry.kind !== 'user'))) {
+  const index = indexSiblingBranches(entries);
+  if (index.size === 0) {
     return previousIndex instanceof Map && previousIndex.size === 0 ? previousIndex : index;
   }
-  const normalizedEntries = normalizeLegacyFlatEntryParents(entries);
-  const lastChild = new Map<string, string>();
-  const groups = new Map<string, string[]>();
-  for (const entry of normalizedEntries) {
-    if (entry.parentId) lastChild.set(entry.parentId, entry.id);
-    if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
-    const key = `${entry.kind}:${entry.parentId ?? ''}`;
-    const group = groups.get(key);
-    if (group) group.push(entry.id);
-    else groups.set(key, [entry.id]);
-  }
-  const leaves = new Map<string, string>();
-  const resolveDeepestLeafId = (startId: string): string => {
-    let current = startId;
-    const seen = new Set<string>();
-    while (!leaves.has(current) && lastChild.has(current)) {
-      seen.add(current);
-      const next = lastChild.get(current)!;
-      if (seen.has(next)) return current;
-      current = next;
+  if (!previousIndex) return index;
+
+  let unchanged = previousIndex instanceof Map && previousIndex.size === index.size;
+  for (const [entryId, nextInfo] of index) {
+    const prevInfo = previousIndex.get(entryId);
+    if (prevInfo && sameBranchSiblingInfo(prevInfo, nextInfo)) {
+      index.set(entryId, prevInfo);
+    } else {
+      unchanged = false;
     }
-    const leaf = leaves.get(current) ?? current;
-    for (const ancestor of seen) leaves.set(ancestor, leaf);
-    return leaf;
-  };
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const siblings = group.map(entryId => ({ entryId, leafId: resolveDeepestLeafId(entryId) }));
-    siblings.forEach(({ entryId }, position) => {
-      const nextInfo: BranchSiblingInfo = {
-        index: position, total: siblings.length, siblings,
-        prevLeafId: siblings[position - 1]?.leafId ?? null,
-        nextLeafId: siblings[position + 1]?.leafId ?? null,
-      };
-      const prevInfo = previousIndex?.get(entryId);
-      index.set(entryId, prevInfo && sameBranchSiblingInfo(prevInfo, nextInfo) ? prevInfo : nextInfo);
-    });
   }
-  if (previousIndex instanceof Map && previousIndex.size === index.size) {
-    let unchanged = true;
-    for (const [entryId, info] of index) {
-      if (previousIndex.get(entryId) !== info) {
-        unchanged = false;
-        break;
-      }
-    }
-    if (unchanged) return previousIndex;
-  }
+  if (unchanged && previousIndex instanceof Map) return previousIndex;
   return index;
 }
 

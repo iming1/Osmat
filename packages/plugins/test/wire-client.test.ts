@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ModelDescriptor, WireStreamEvent, WireToolSchema } from '@osmat/protocol';
 import {
   buildAnthropicMessagesBody, buildOpenAiCompletionsBody, buildOpenAiResponsesBody,
-  buildWireRequestHeaders, consumeSseStream, createMagpieGatewayAdapter, getBuiltinModelCatalog,
+  buildWireRequestHeaders, consumeSseStream, createMagpieGatewayAdapter, getDefaultModelCatalog,
   parseAnthropicMessagesSse, parseGeminiGenerateContentSse, parseOpenAiCompletionsSse,
   parseOpenAiResponsesSse, resolveWireEndpointUrl, streamWireModelTurn,
 } from '../src/index.js';
@@ -106,7 +106,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
   });
 
   it('streams Anthropic /v1/messages SSE with cache_control, coalesced tool_results, thinking, and X-Magpie-Model', async () => {
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const events: WireStreamEvent[] = [];
 
     const { baseUrl, captured } = await startMockServer((_req, res) => {
@@ -211,7 +211,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
 
   it('streams OpenAI /v1/responses SSE with instructions, supported xhigh reasoning, and function_call roundtrip', async () => {
     const codexModel: ModelDescriptor = {
-      ...getBuiltinModelCatalog().find((m) => m.id === 'openai/gpt-5.4-pro')!,
+      ...getDefaultModelCatalog().find((m) => m.id === 'openai/gpt-5.4-pro')!,
       id: 'cloud/codex/gpt-6.2-codex',
       provider: 'codex',
       preferredWireApi: 'openai-responses',
@@ -298,7 +298,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
   });
 
   it('streams OpenAI /v1/chat/completions SSE with chunked delta.tool_calls and finish_reason: length', async () => {
-    const deepseek = getBuiltinModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
+    const deepseek = getDefaultModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
 
     const { baseUrl, captured } = await startMockServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -337,7 +337,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
   });
 
   it('handles HTTP non-200 errors and AbortSignal gracefully without throwing', async () => {
-    const deepseek = getBuiltinModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
+    const deepseek = getDefaultModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
     const events: WireStreamEvent[] = [];
 
     const { baseUrl } = await startMockServer((_req, res) => {
@@ -464,7 +464,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
   });
 
   it('builds 3-tier Anthropic cache breakpoints, coalesces roles, sanitizes broken tool JSON, and preserves OpenAI reasoning_content', () => {
-    const model = getBuiltinModelCatalog()[0]!;
+    const model = getDefaultModelCatalog()[0]!;
 
     const anth3Tier = buildAnthropicMessagesBody({
       endpointBase: 'http://127.0.0.1:3425',
@@ -528,7 +528,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
   });
 
   it('blocks 3xx redirects without forwarding credentials and surfaces nested err.cause instead of opaque fetch failed', async () => {
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const { baseUrl } = await startMockServer((_req, res) => {
       res.writeHead(302, { Location: 'https://evil.example/steal' });
       res.end();
@@ -595,7 +595,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
 
   it('redacts apiKey and URL credentials across HTTP 401/403, non-SSE 200, SSE error frames, and network errors', async () => {
     const fixtureKey = 'sk-test-fixture-redaction-0001';
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const baseReq = {
       endpointBase: 'https://api.example.com',
       apiKey: fixtureKey,
@@ -759,7 +759,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
   });
 
   it('normalizes invalid cross-provider Anthropic tool IDs deterministically without collisions', () => {
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const rawIds = ['toolu_valid-1', 'a_b', 'functions.read_file:0', 'a.b', 'a:b'];
     const body = buildAnthropicMessagesBody({
       endpointBase: 'https://api.anthropic.com',
@@ -785,7 +785,7 @@ describe('Multi-Protocol SSE Wire Client (@osmat/plugins)', () => {
 
   it('strips image_url for explicit text-only completions models but keeps images when modalitiesUnknown is true', () => {
     const img = { mediaType: 'image/png' as const, dataBase64: 'iVBORw0KGgo=', name: 's.png' };
-    const model = (modalitiesUnknown: boolean) => ({ ...getBuiltinModelCatalog()[0]!, id: 'deepseek-chat', modalities: { input: ['text'] as Array<'text' | 'image'>, output: ['text'] as Array<'text'> }, modalitiesUnknown });
+    const model = (modalitiesUnknown: boolean) => ({ ...getDefaultModelCatalog()[0]!, id: 'deepseek-chat', modalities: { input: ['text'] as Array<'text' | 'image'>, output: ['text'] as Array<'text'> }, modalitiesUnknown });
     const build = (u: boolean) => buildOpenAiCompletionsBody({ endpointBase: 'https://api.deepseek.com/v1', apiKey: 'k', sessionId: 's', model: model(u), systemBlocks: [], tools: [], messages: [{ role: 'user', content: '', images: [img] }] });
     const stripped = build(false);
     expect(JSON.stringify(stripped)).not.toContain('image_url');

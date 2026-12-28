@@ -285,9 +285,15 @@ export async function handleMagpiePluginRoute(
     return true;
   }
 
+  const activeConnection = ctx.magpiePluginStore.resolveEffectiveConnection();
+  if (activeConnection.baseUrl && !activeConnection.originBound) {
+    sendJson(res, 409, { ok: false, code: 'MAGPIE_ORIGIN_CHANGED', error: 'MAGPIE_ORIGIN_CHANGED' });
+    return true;
+  }
+
   // 3. Aggregated Read-Only Dashboard Snapshot (TTL + single-flight coalesced)
   if (method === 'GET' && pathname === '/v1/plugins/magpie/dashboard') {
-    const eff = ctx.magpiePluginStore.resolveEffectiveConnection();
+    const eff = activeConnection;
     if (!eff.baseUrl) {
       sendJson(res, 200, {
         ok: false,

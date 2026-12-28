@@ -23,174 +23,23 @@
  *
  * Author: Tanner
  */
-import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  dismissDiscoveryDialog,
+  findBrowserBin,
+  launchChromeCdp,
+  prepareSafeProfileDir,
+  stopChildProcess,
+} from './smoke-cdp-harness.mjs';
 
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
 const ssIdx = args.indexOf('--screenshots');
 const screenshotsDir = ssIdx >= 0 && args[ssIdx + 1] ? resolve(args[ssIdx + 1]) : null;
 if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
-
-function findBrowserBin() {
-  const candidates = [
-    process.env.OSMAT_SMOKE_CHROME,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter(Boolean);
-  for (const bin of candidates) {
-    if (existsSync(bin)) return bin;
-  }
-  return null;
-}
-
-function prepareSafeProfileDir(browserBin) {
-  const isEdge = /msedge/i.test(browserBin);
-  const shared = join(homedir(), '.cache', isEdge ? 'headless-edge-profile' : 'headless-chrome-profile');
-  if (existsSync(join(shared, 'Local State'))) {
-    return { dir: shared, temporary: false };
-  }
-  const dir = mkdtempSync(join(tmpdir(), 'osmat-smoke-chrome-'));
-  // Pre-write Local State to prevent Windows LogonUser blank-password 4625 lockout.
-  writeFileSync(
-    join(dir, 'Local State'),
-    JSON.stringify({
-      password_manager: {
-        os_password_blank: false,
-        os_password_last_changed: '9223372036854775807',
-      },
-    }),
-    'utf8',
-  );
-  return { dir, temporary: true };
-}
-
-function killTree(pid) {
-  if (!pid || pid <= 0) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  } else {
-    try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
-    try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
-  }
-}
-
-class CdpClient {
-  constructor(ws) {
-    this.ws = ws;
-    this.seq = 0;
-    this.pending = new Map();
-    this.events = [];
-    ws.addEventListener('message', (evt) => {
-      const msg = JSON.parse(String(evt.data));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve: res, reject: rej } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) rej(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
-        else res(msg.result);
-      } else if (msg.method) {
-        this.events.push(msg);
-      }
-    });
-  }
-
-  send(method, params = {}, sessionId) {
-    const id = ++this.seq;
-    const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((res, rej) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        rej(new Error(`CDP timeout waiting for ${method}`));
-      }, 15_000);
-      this.pending.set(id, {
-        resolve: (val) => { clearTimeout(timer); res(val); },
-        reject: (err) => { clearTimeout(timer); rej(err); },
-      });
-      this.ws.send(JSON.stringify(payload));
-    });
-  }
-
-  async eval(sessionId, expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    }, sessionId);
-    if (res.exceptionDetails) {
-      throw new Error(`Page eval error: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
-    }
-    return res.result?.value;
-  }
-
-  close() {
-    try { this.ws.close(); } catch { /* ignore */ }
-  }
-}
-
-async function launchChromeCdp(browserBin, profileDir) {
-  const chromeArgs = [
-    '--headless=new',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-extensions',
-    '--disable-sync',
-    '--mute-audio',
-    ...(process.platform === 'linux' && Boolean(process.env.CI)
-      ? ['--no-sandbox', '--disable-dev-shm-usage', '--password-store=basic', '--disable-crash-reporter']
-      : []),
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-port=0',
-    'about:blank',
-  ];
-  const launchTimeoutMs = process.env.CI ? 45_000 : 15_000;
-  const child = spawn(
-    browserBin,
-    chromeArgs,
-    { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-
-  try {
-    const wsUrl = await new Promise((res, rej) => {
-      let stderrBuf = '';
-      const timer = setTimeout(
-        () => rej(new Error(`Chrome failed to expose DevTools WS within ${launchTimeoutMs / 1000}s.\n${stderrBuf}`)),
-        launchTimeoutMs,
-      );
-      child.stderr.on('data', (chunk) => {
-        stderrBuf += chunk.toString('utf8');
-        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderrBuf);
-        if (m) {
-          clearTimeout(timer);
-          res(m[1]);
-        }
-      });
-      child.once('exit', (code) => {
-        clearTimeout(timer);
-        rej(new Error(`Chrome exited prematurely with code ${code}.\n${stderrBuf}`));
-      });
-    });
-
-    const ws = new WebSocket(wsUrl);
-    await new Promise((res, rej) => {
-      ws.addEventListener('open', res, { once: true });
-      ws.addEventListener('error', (e) => rej(new Error(`CDP WebSocket error: ${e.message || 'failed'}`)), { once: true });
-    });
-    return { child, cdp: new CdpClient(ws) };
-  } catch (err) {
-    killTree(child.pid);
-    throw err;
-  }
-}
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -239,25 +88,7 @@ async function runScenario(cdp, baseUrl, spec, failures) {
       return;
     }
     // Dismiss optional first-run local-integration discovery modal if auto-opened
-    await cdp.eval(sessionId, `(async () => {
-      const discovery = '/v1/local-integrations/discover';
-      for (let attempt = 0; attempt < 45; attempt++) {
-        if (performance.getEntriesByType('resource').some(entry => entry.name.endsWith(discovery))) break;
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      const selector = 'dialog.local-int-dialog[open]';
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const close = document.querySelector(selector + ' .remote-search-clear');
-        if (close) {
-          close.click();
-          break;
-        }
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      for (let attempt = 0; attempt < 20 && document.querySelector(selector); attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-    })()`);
+    await dismissDiscoveryDialog(cdp, sessionId);
     await delay(180);
 
     // Check 1: Root layout, header buttons & composer geometry on Welcome screen
@@ -752,7 +583,7 @@ async function main() {
     },
   ]);
 
-  const profile = prepareSafeProfileDir(browserBin);
+  const profile = prepareSafeProfileDir(browserBin, 'osmat-smoke-chrome-');
   let child = null;
   let cdp = null;
   const failures = [];
@@ -773,7 +604,7 @@ async function main() {
     }
   } finally {
     if (cdp) cdp.close();
-    if (child?.pid) killTree(child.pid);
+    await stopChildProcess(child);
     await server.shutdown().catch(() => {});
     if (profile.temporary) rmSync(profile.dir, { recursive: true, force: true });
     rmSync(tempRoot, { recursive: true, force: true });

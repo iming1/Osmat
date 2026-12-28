@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WireStreamEvent } from '@osmat/protocol';
 import {
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   parseAnthropicMessagesSse,
   parseOpenAiCompletionsSse,
   parseOpenAiResponsesSse,
@@ -34,7 +34,7 @@ function byteStream(text: string): ReadableStream<Uint8Array> {
 
 describe('Wire Client Retry Guards, Responses Dedup & Usage Accounting (@osmat/plugins)', () => {
   it('honors retry-after-ms and Retry-After up to 60s, emits clean backoff abort error, rejects non-SSE HTTP 200, and guards empty SSE streams', async () => {
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
 
     // 1. Retry-After (30s, >60s clamped to 60_000ms) & retry-after-ms & HTTP-date & blank fallback
     const recordedDelays: number[] = [];
@@ -436,7 +436,7 @@ describe('Wire Client Retry Guards, Responses Dedup & Usage Accounting (@osmat/p
     expect(chatOverflow.streamError).toBe('context_length_exceeded: Please reduce the length of the messages.');
 
     // 4. HTTP error extraction preserves structured error.code/type and still redacts apiKey
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const secretKey = 'sk-secret-http-err-999999';
     const httpErr = await streamWireModelTurn({
       endpointBase: 'https://api.example.com/v1',

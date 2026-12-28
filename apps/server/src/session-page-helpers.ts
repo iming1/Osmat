@@ -6,8 +6,11 @@
  * Author: Tanner
  */
 import {
+  indexSiblingBranches,
   projectActiveBranchEntries,
   resolveBranchTodos,
+  type BranchSiblingInfo,
+  type BranchSiblingTarget,
   type PersistentChatSession,
   type SessionTreeEntry,
 } from '@osmat/protocol';
@@ -16,18 +19,8 @@ import { cloneEntry } from './product-store-helpers.js';
 export const DEFAULT_SESSION_PAGE_LIMIT = 100;
 export const MAX_SESSION_PAGE_LIMIT = 500;
 
-export interface SessionBranchSiblingTarget {
-  entryId: string;
-  leafId: string;
-}
-
-export interface SessionBranchSiblingInfo {
-  index: number;
-  total: number;
-  prevLeafId: string | null;
-  nextLeafId: string | null;
-  siblings: SessionBranchSiblingTarget[];
-}
+export type SessionBranchSiblingTarget = BranchSiblingTarget;
+export type SessionBranchSiblingInfo = BranchSiblingInfo;
 
 export interface SessionPageOptions {
   offset?: number;
@@ -98,67 +91,15 @@ export function computeSessionPageSlice(
 
 /**
  * Computes lightweight sibling-fork descriptors for `loadedEntries` from the full session tree.
- * Matches the web `buildSiblingBranchIndex` grouping and deepest-leaf resolution semantics.
+ * Delegates to `@osmat/protocol` `indexSiblingBranches` so server and web share identical semantics.
  */
 export function computeSiblingBranchDescriptors(
   fullEntries: readonly SessionTreeEntry[],
   loadedEntries: readonly SessionTreeEntry[],
 ): Record<string, SessionBranchSiblingInfo> {
-  const result: Record<string, SessionBranchSiblingInfo> = {};
-  if (
-    loadedEntries.length === 0 ||
-    fullEntries.length < 2 ||
-    (!fullEntries.some((entry) => entry.parentId) && fullEntries.some((entry) => entry.kind !== 'user'))
-  ) {
-    return result;
-  }
-
+  if (loadedEntries.length === 0) return {};
   const loadedIds = new Set(loadedEntries.map((entry) => entry.id));
-  const lastChild = new Map<string, string>();
-  const groups = new Map<string, string[]>();
-
-  for (const entry of fullEntries) {
-    if (entry.parentId) lastChild.set(entry.parentId, entry.id);
-    if (entry.kind !== 'user' && entry.kind !== 'assistant') continue;
-    const key = `${entry.kind}:${entry.parentId ?? ''}`;
-    const group = groups.get(key);
-    if (group) group.push(entry.id);
-    else groups.set(key, [entry.id]);
-  }
-
-  const leaves = new Map<string, string>();
-  const resolveDeepestLeafId = (startId: string): string => {
-    let current = startId;
-    const seen = new Set<string>();
-    while (!leaves.has(current) && lastChild.has(current)) {
-      seen.add(current);
-      const next = lastChild.get(current)!;
-      if (seen.has(next)) return current;
-      current = next;
-    }
-    const leaf = leaves.get(current) ?? current;
-    for (const ancestor of seen) leaves.set(ancestor, leaf);
-    return leaf;
-  };
-
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    if (!group.some((entryId) => loadedIds.has(entryId))) continue;
-    const siblings = group.map((entryId) => ({ entryId, leafId: resolveDeepestLeafId(entryId) }));
-    for (let position = 0; position < siblings.length; position += 1) {
-      const entryId = siblings[position]!.entryId;
-      if (!loadedIds.has(entryId)) continue;
-      result[entryId] = {
-        index: position,
-        total: siblings.length,
-        prevLeafId: siblings[position - 1]?.leafId ?? null,
-        nextLeafId: siblings[position + 1]?.leafId ?? null,
-        siblings,
-      };
-    }
-  }
-
-  return result;
+  return Object.fromEntries(indexSiblingBranches(fullEntries, loadedIds));
 }
 
 export function buildSessionPageFromFull(

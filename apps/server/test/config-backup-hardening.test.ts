@@ -440,6 +440,7 @@ describe('config backup restore hardening', () => {
 
     // Remove lowercase so only deploy.MD remains
     rmSync(lowerPath, { force: true });
+    writeFileSync(upperPath, origUpperContent, 'utf8');
 
     const store = makeStore(dataDir);
     const ctx = { productStore: store, serverVersion: '2.11.7', osmatHomeDir: dataDir };

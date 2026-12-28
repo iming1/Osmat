@@ -1,7 +1,7 @@
 /**
  * Osmat — Server OMO-DAG Provider Isolation Regression Tests.
  * Verifies that HTTP product runtime discovery fallback and ACP server sessions
- * never leak cross-provider entries from `getBuiltinModelCatalog()` into `omo-dag`.
+ * never leak cross-provider entries from `getDefaultModelCatalog()` into `omo-dag`.
  * Author: Tanner
  */
 import { mkdtemp, rm } from 'node:fs/promises';
