@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 将配置备份的 URL 凭据脱敏与合并模式还原助手（`SENSITIVE_KEY_RE`、`SENSITIVE_VALUE_RE`、`hasRedactedPlaceholder`、`redactUrlSecrets`、`resolveRedactedUrl`）抽离至零依赖共享模块 `packages/protocol/src/config-backup-url-redaction.ts` 并由 `@osmat/protocol` 统一导出，移除 `apps/server/src/config-backup-validation.ts` 与 `apps/web/src/components/settingsBackupUiPrefs.ts` 中的重复实现并保留既有再导出，补充协议层单元测试。
+
 - Windows 文件操作回调显式持有路径，解决 Rust 闭包类型推断失败；文件下的子路径与真实缺失目录分别返回 400 和 404。ACP 工具配对测试在清理前关闭 SQLite。
 
 - 离线归档迁移到账号待同步队列时，目标写入失败会保留原队列，存储恢复后可继续同步。
