@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复默认 `pi-sovereign`（`full` 策略）及无交互审批回调路径下灾难性 Shell 命令（`CATASTROPHIC_SHELL_COMMAND`）绕过审批直接放行的问题：`enforcePreToolApprovalGate` 改为先执行 `evaluateToolApprovalRequirement`（仅 `plan` 模式提前返回），缺少 `awaitToolApproval` 时对 `CATASTROPHIC_SHELL_COMMAND` 执行 fail-closed 拦截并记录 `blocked` 状态 `approval_gate`（保留非灾难命令既有行为）；`resolveRuntimePermissionConfig` 在未显式 `disableApprovals` 时为 `pi-sovereign` 挂载实时审批等待器，普通命令保持免弹窗自动执行，灾难性命令触发实时人工确认并在拒绝/中止时清理待审卡片。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
