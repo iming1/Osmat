@@ -500,6 +500,137 @@ describe('workspace isolation, error recovery, and folder navigation regressions
     panel.unmount();
     expect(unmountSignal.aborted).toBe(true);
   });
+
+  it('defers directory and preview fetches while hidden cached files panel switches workspaces and remote sessions', async () => {
+    const listWorkspaceTree = vi.fn<OsmatProductStore['listWorkspaceTree']>(async (subPath) =>
+      subPath === 'src'
+        ? [{ path: 'src/index.ts', name: 'index.ts', isDir: false, sizeBytes: 120, updatedAt: '' }]
+        : [
+            { path: 'src', name: 'src', isDir: true, sizeBytes: 0, updatedAt: '' },
+            { path: 'README.md', name: 'README.md', isDir: false, sizeBytes: 64, updatedAt: '' },
+          ],
+    );
+    const readWorkspaceFile = vi.fn<OsmatProductStore['readWorkspaceFile']>(async (path) => ({
+      ok: true,
+      path,
+      content: 'readme body',
+      truncated: false,
+    }));
+    const remoteFetchSpy = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        ok: true,
+        entries: [{ path: 'remote.ts', name: 'remote.ts', isDir: false, sizeBytes: 32 }],
+        truncated: false,
+      }),
+    }));
+    vi.stubGlobal('fetch', remoteFetchSpy);
+
+    const storeA = makeMinimalStore({
+      selectedWorkspacePath: '/tmp/ws-a',
+      listWorkspaceTree,
+      readWorkspaceFile,
+    });
+    const panel = await mountFilesPanel();
+
+    // Active in ws-a: loads root directory (1 call) and opens README.md preview
+    panel.render({ store: storeA, active: true, refresh: 0 });
+    await flushMicrotasks();
+    let tree = panel.render({ store: storeA, active: true, refresh: 0 });
+    expect(listWorkspaceTree).toHaveBeenCalledTimes(1);
+    const readmeBtn = findButtonContaining(tree, 'README.md');
+    (readmeBtn!.props.onClick as () => void)();
+    await flushMicrotasks();
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+
+    // Hide cached tab, trigger workspace switches (ws-a -> ws-b -> remote session -> ws-c) and refresh
+    panel.render({ store: storeA, active: false, refresh: 1 });
+    await flushMicrotasks();
+    const storeB = makeMinimalStore({
+      selectedWorkspacePath: '/tmp/ws-b',
+      listWorkspaceTree,
+      readWorkspaceFile,
+    });
+    panel.render({ store: storeB, active: false, refresh: 1 });
+    await flushMicrotasks();
+    panel.render({
+      store: storeB,
+      active: false,
+      remote: { runnerId: 'r1', hubSessionId: 'hub-1' } as never,
+      refresh: 1,
+    });
+    await flushMicrotasks();
+    const storeC = makeMinimalStore({
+      selectedWorkspacePath: '/tmp/ws-c',
+      listWorkspaceTree,
+      readWorkspaceFile,
+    });
+    tree = panel.render({ store: storeC, active: false, refresh: 1 });
+    await flushMicrotasks();
+
+    // Zero directory or preview fetches occurred while hidden, and stale ws-a files were cleared
+    expect(listWorkspaceTree).toHaveBeenCalledTimes(1);
+    expect(remoteFetchSpy).not.toHaveBeenCalled();
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(extractText(tree)).not.toContain('README.md');
+
+    // Reactivate tab in ws-c -> fetches once for ws-c
+    panel.render({ store: storeC, active: true, refresh: 1 });
+    await flushMicrotasks();
+    tree = panel.render({ store: storeC, active: true, refresh: 1 });
+    expect(listWorkspaceTree).toHaveBeenCalledTimes(2);
+    expect(extractText(tree)).toContain('README.md');
+    panel.unmount();
+  });
+
+  it('preserves truncation notice and loaded files on failed local refresh while clearing on failed subdir navigation', async () => {
+    let call = 0;
+    const listWorkspaceTree = vi.fn<OsmatProductStore['listWorkspaceTree']>(async (subPath, opts) => {
+      call += 1;
+      if (call === 1) {
+        opts?.onTruncated?.(true);
+        return [
+          { path: 'src', name: 'src', isDir: true, sizeBytes: 0, updatedAt: '' },
+          { path: 'big.txt', name: 'big.txt', isDir: false, sizeBytes: 2048, updatedAt: '' },
+        ];
+      }
+      // Mirrors fetchProductWorkspaceFiles contract: reports onTruncated(false) before throwing
+      opts?.onTruncated?.(false);
+      throw new Error(subPath ? 'subdir failed' : 'refresh failed');
+    });
+
+    const store = makeMinimalStore({
+      selectedWorkspacePath: '/tmp/ws-large',
+      listWorkspaceTree,
+    });
+    const panel = await mountFilesPanel();
+    panel.render({ store, active: true, refresh: 0 });
+    await flushMicrotasks();
+    let tree = panel.render({ store, active: true, refresh: 0 });
+    expect(extractText(tree)).toContain('big.txt');
+    expect(extractText(tree)).toContain('目录较大，仅显示部分文件');
+
+    // Failed local refresh of the same directory preserves files + truncation notice behind alert
+    panel.render({ store, active: true, refresh: 1 });
+    await flushMicrotasks();
+    tree = panel.render({ store, active: true, refresh: 1 });
+    expect(findAlerts(tree)[0]).toContain('refresh failed');
+    expect(extractText(tree)).toContain('big.txt');
+    expect(extractText(tree)).toContain('目录较大，仅显示部分文件');
+
+    // Failed navigation into a subdirectory clears stale parent files and truncation notice
+    const srcBtn = findButtonContaining(tree, 'src');
+    (srcBtn!.props.onClick as () => void)();
+    panel.render({ store, active: true, refresh: 1 });
+    await flushMicrotasks();
+    tree = panel.render({ store, active: true, refresh: 1 });
+    expect(findAlerts(tree)[0]).toContain('subdir failed');
+    expect(extractText(tree)).not.toContain('big.txt');
+    expect(extractText(tree)).not.toContain('目录较大，仅显示部分文件');
+    panel.unmount();
+  });
 });
 
 type AnyEl = ReactElement<Record<string, unknown>>;

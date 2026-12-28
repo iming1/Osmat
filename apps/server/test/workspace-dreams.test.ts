@@ -27,6 +27,7 @@ describe('Workspace memory', () => {
         };
       },
     });
+    srv.productStore.updateSettings({ upstreamBaseUrl: endpoint });
     const { url } = await srv.start(0, '127.0.0.1');
     const api = url + '/v1/memory/dream';
     const post = (body: object) => fetch(api, { method: 'POST', headers, body: JSON.stringify(body) });

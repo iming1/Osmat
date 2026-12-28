@@ -48,6 +48,23 @@ export function createSerializedAttachmentQueue(): SerializedAttachmentQueue {
 
 const ALLOWED_IMAGE_MIME = new Set<WireImageAttachment['mediaType']>(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const UNSUPPORTED_IMAGE_EXT_RE = /\.(heic|heif|svg|bmp|tiff?|ico|avif|jxl|psd|raw|cr2|nef|arw|dng)$/i;
+const TEXT_ATTACHMENT_EXT_RE =
+  /\.(txt|md|markdown|json|yaml|yml|toml|ini|cfg|conf|env|csv|tsv|log|xml|html|htm|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|kts|c|h|cc|cpp|hpp|cs|php|sql|sh|bash|zsh|ps1|bat|cmd|dockerfile|makefile|gitignore|swift|dart|vue|svelte|graphql|proto)$/i;
+
+export function isTextAttachment(file: File): boolean {
+  return file.type.startsWith('text/') ||
+    /json|xml|javascript|typescript|yaml|x-sh|x-python/i.test(file.type) ||
+    TEXT_ATTACHMENT_EXT_RE.test(file.name);
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
 
 /**
  * Infers a supported raster image MIME type from `file.type` (normalizing `image/jpg`)
@@ -66,7 +83,18 @@ export function inferImageMediaType(file: Pick<File, 'name' | 'type'>): WireImag
 }
 
 const remoteAttachmentClientIds = new WeakMap<object, string>();
+const attachmentRefMutations = new WeakMap<object, number>();
 let nextRemoteAttachmentClientId = 1;
+
+export function bumpAttachmentRefMutation(attachmentsRef: { current: unknown }): number {
+  const next = (attachmentRefMutations.get(attachmentsRef) ?? 0) + 1;
+  attachmentRefMutations.set(attachmentsRef, next);
+  return next;
+}
+
+export function getAttachmentRefMutation(attachmentsRef: { current: unknown }): number {
+  return attachmentRefMutations.get(attachmentsRef) ?? 0;
+}
 
 /**
  * Returns a stable client-only ID for a staged remote attachment without mutating
@@ -93,6 +121,7 @@ export function syncRemoveRemoteAttachmentById<T extends RemoteAttachmentWireIte
   setAttachments: (updater: (prev: T[]) => T[]) => void,
   clientId: string,
 ): void {
+  bumpAttachmentRefMutation(attachmentsRef);
   attachmentsRef.current = removeRemoteAttachmentByClientId(attachmentsRef.current, clientId);
   setAttachments((prev) => removeRemoteAttachmentByClientId(prev, clientId));
 }

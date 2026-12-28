@@ -551,6 +551,7 @@ export async function resolveModelDescriptor(params: {
   probeLiveMagpie: boolean;
   extraHeaders?: Record<string, string>;
   gatewayAdapter?: GatewayModelAdapter;
+  skipEnvFallback?: boolean;
   fetchImpl?: typeof fetch;
   onDiscovery?: (outcome: MagpieDiscoveryOutcome) => void;
 }): Promise<ModelDescriptor> {
@@ -563,10 +564,11 @@ export async function resolveModelDescriptor(params: {
       params.upstreamBaseUrl,
       params.upstreamApiKey,
       params.fetchImpl,
-      params.extraHeaders || params.gatewayAdapter
+      params.extraHeaders || params.gatewayAdapter || params.skipEnvFallback
         ? {
             ...(params.extraHeaders ? { extraHeaders: params.extraHeaders } : {}),
             ...(params.gatewayAdapter ? { gatewayAdapter: params.gatewayAdapter } : {}),
+            ...(params.skipEnvFallback ? { skipEnvFallback: true } : {}),
           }
         : undefined,
     );

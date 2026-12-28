@@ -79,6 +79,7 @@ export interface ActiveAtToken {
   tokenStart: number;
   query: string;
   quoted: boolean;
+  typedQuoted?: boolean;
 }
 
 function isWhitespaceChar(text: string, index: number): boolean {
@@ -98,6 +99,21 @@ export function extractActiveAtToken(beforeCursor: string): ActiveAtToken | null
             tokenStart: i,
             query: beforeCursor.slice(i + 2),
             quoted: true,
+          };
+        }
+        i = closeQuote + 1;
+        continue;
+      }
+      const typedQuoteMatch = /^(file|dir):"/i.exec(beforeCursor.slice(i + 1));
+      if (typedQuoteMatch) {
+        const quoteIdx = i + typedQuoteMatch[0].length;
+        const closeQuote = beforeCursor.indexOf('"', quoteIdx + 1);
+        if (closeQuote === -1) {
+          return {
+            tokenStart: i,
+            query: beforeCursor.slice(i + 1),
+            quoted: true,
+            typedQuoted: true,
           };
         }
         i = closeQuote + 1;
@@ -318,7 +334,7 @@ export function resolveComposerAutocomplete(params: {
     };
 
     // 2a. Typed provider prefixes: `@url:<arg>`, `@terminal:<arg>`, `@file:<path>`, `@dir:<path>`
-    const typed = !quoted ? parseTypedMentionPrefix(query) : null;
+    const typed = !quoted || atToken.typedQuoted ? parseTypedMentionPrefix(query) : null;
     if (typed) {
       if (typed.provider === 'model') {
         if (!caps.models) return null;
@@ -489,6 +505,7 @@ export function createWorkspaceFilesCacheController(
   let loadedCacheKey = '';
   let inFlightRootKey = '';
   const fetchedSubDirs = new Set<string>();
+  const failedSubDirs = new Set<string>();
   const subDirSeqs = new Map<string, number>();
   const subDirEntries = new Map<string, WorkspaceTreeFileItem[]>();
 
@@ -504,6 +521,7 @@ export function createWorkspaceFilesCacheController(
     loadedCacheKey = '';
     inFlightRootKey = '';
     fetchedSubDirs.clear();
+    failedSubDirs.clear();
     subDirSeqs.clear();
     subDirEntries.clear();
   };
@@ -533,6 +551,7 @@ export function createWorkspaceFilesCacheController(
       if (loadedCacheKey !== cacheKey && inFlightRootKey !== cacheKey) {
         inFlightRootKey = cacheKey;
         fetchedSubDirs.clear();
+        failedSubDirs.clear();
         subDirSeqs.clear();
         subDirEntries.clear();
         const rootSeq = ++rootReqSeq;
@@ -559,7 +578,12 @@ export function createWorkspaceFilesCacheController(
       if (slashIdx > 0) {
         const subDir = activeAtQuery.slice(0, slashIdx).replace(/^\/+/, '');
         const currentFiles = state.path === workspacePath ? state.files : [];
-        if (subDir && !fetchedSubDirs.has(subDir) && !currentFiles.some((f) => f.path.startsWith(`${subDir}/`))) {
+        if (
+          subDir
+          && !fetchedSubDirs.has(subDir)
+          && !failedSubDirs.has(subDir)
+          && !currentFiles.some((f) => f.path.startsWith(`${subDir}/`))
+        ) {
           fetchedSubDirs.add(subDir);
           const subSeq = ++subDirReqSeq;
           subDirSeqs.set(subDir, subSeq);
@@ -576,7 +600,7 @@ export function createWorkspaceFilesCacheController(
                 }
               } catch {
                 if (epoch === workspaceEpoch && subDirSeqs.get(subDir) === subSeq) {
-                  fetchedSubDirs.delete(subDir);
+                  failedSubDirs.add(subDir);
                 }
               }
             })(),
