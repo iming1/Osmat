@@ -227,14 +227,15 @@ where
         || poll_managed_child_or_reap_cage(child_slot, cage_slot).is_some();
     if managed_alive && (!clear_stop || (current.runner_starting && within_starting_grace)) {
         arm_and_wake_live(current.binary_found);
+        let message = if current.runner_starting {
+            "检测到 Osmat 托管的 osmat-runner 正在启动中，已复用当前启动过程".to_string()
+        } else {
+            "检测到 Osmat 托管的 osmat-runner 进程仍在存活，已交由看门狗继续监测".to_string()
+        };
         return StartReapResolution::ShortCircuit(RunnerActionOutcome {
             ok: true,
             status: current,
-            message: if current.runner_starting {
-                "检测到 Osmat 托管的 osmat-runner 正在启动中，已复用当前启动过程".to_string()
-            } else {
-                "检测到 Osmat 托管的 osmat-runner 进程仍在存活，已交由看门狗继续监测".to_string()
-            },
+            message,
             error: None,
         });
     }
