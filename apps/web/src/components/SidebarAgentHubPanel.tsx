@@ -428,17 +428,21 @@ export const SidebarAgentHubPanel = memo(function SidebarAgentHubPanel({
   const handleStartRename = useCallback((sessionId: string) => setRenamingId(sessionId), []);
   const handleCloseRename = useCallback(() => setRenamingId(null), []);
 
+  const exportDepsRef = useRef({ hub, pushToast: product.pushToast, isEn });
+  exportDepsRef.current = { hub, pushToast: product.pushToast, isEn };
+
   const handleExportRemote = useCallback((item: AgentHubSidebarItem, action: SessionExportAction) => {
-    const activeCtx = hub.getActiveRemoteExportContext?.();
-    const bound = item.boundSession ?? (item.hubSessionId ? hub.sessions.find(s => s.runnerId === item.runnerId && s.hubSessionId === item.hubSessionId) : undefined);
+    const { hub: curHub, pushToast, isEn: curIsEn } = exportDepsRef.current;
+    const activeCtx = curHub.getActiveRemoteExportContext?.();
+    const bound = item.boundSession ?? (item.hubSessionId ? curHub.sessions.find(s => s.runnerId === item.runnerId && s.hubSessionId === item.hubSessionId) : undefined);
     return runRemoteSessionExport(action, {
       session: bound ?? null, runnerId: item.runnerId, runnerOnline: item.runnerOnline,
-      runners: hub.runners, sessions: hub.sessions, verifiedLocalRunnerId: hub.verifiedLocalRunnerId,
-      activeTarget: activeCtx?.activeTarget ?? hub.activeTarget, activeItems: activeCtx?.activeItems,
-      activePlanSteps: activeCtx?.activePlanSteps, streamConnected: hub.streamConnected,
-      pushToast: product.pushToast, isEn,
+      runners: curHub.runners, sessions: curHub.sessions, verifiedLocalRunnerId: curHub.verifiedLocalRunnerId,
+      activeTarget: activeCtx?.activeTarget ?? curHub.activeTarget, activeItems: activeCtx?.activeItems,
+      activePlanSteps: activeCtx?.activePlanSteps, streamConnected: curHub.streamConnected,
+      pushToast, isEn: curIsEn,
     });
-  }, [hub, product.pushToast, isEn]);
+  }, []);
 
   const localActions = useMemo(
     () => ({
