@@ -272,14 +272,6 @@ export function isWorkspaceTreeMentionQuery(query: string, bareQuoted = false): 
   return extractWorkspaceTreeQuery(query, bareQuoted) !== null;
 }
 
-export function stripTypedFileQueryPrefix(query: string): string {
-  const parsed = parseTypedMentionPrefix(query);
-  if (parsed && (parsed.provider === 'file' || parsed.provider === 'dir')) {
-    return parsed.argument;
-  }
-  return query;
-}
-
 export function formatWorkspaceMentionItem(
   item: WorkspaceTreeFileItem,
   opts: { isEn: boolean; quoted: boolean; prefix?: 'file' | 'dir' },

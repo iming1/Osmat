@@ -56,7 +56,7 @@ import {
   preloadSettingsPage,
   scheduleIdlePreloads,
 } from './utils/viewPreloader';
-import { HostPluginRegistryContext, HostPluginStages, createBuiltinHostPluginRegistry } from './plugins';
+import { HostPluginStages, createBuiltinHostPluginRegistry } from './plugins';
 import type { SettingsCategoryId, SettingsExternalNavTarget } from './components/OsmatSettingsPage';
 
 const AgentHubMainStage = lazy(() => preloadAgentHubMain().then((m) => ({ default: m.AgentHubMainStage })));
@@ -518,7 +518,6 @@ export function App() {
   }, []);
 
   return (
-    <HostPluginRegistryContext.Provider value={pluginRegistry}>
     <I18nProvider locale={prefs.locale} setLocale={setLocale}>
       <a href="#osmat-main-content" className="skip-link visually-hidden">
         {prefs.locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
@@ -774,6 +773,5 @@ export function App() {
       />
       <ProductToastViewport store={store} />
     </I18nProvider>
-    </HostPluginRegistryContext.Provider>
   );
 }
