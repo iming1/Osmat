@@ -380,7 +380,7 @@ export function writeSessionDraft(scopeKey: string, text: string): boolean {
   return true;
 }
 
-export function migrateSessionDraft(fromKey: string, toKey: string): boolean {
+export function migrateSessionDraft(fromKey: string, toKey: string, overwriteIfPresent = false): boolean {
   if (!fromKey || !toKey || fromKey === toKey) return false;
   ensureDraftStorageListener();
   const map = readDraftMap();
@@ -390,7 +390,7 @@ export function migrateSessionDraft(fromKey: string, toKey: string): boolean {
     return false;
   }
   const target = typeof map[toKey] === 'string' ? map[toKey]! : '';
-  if (target) {
+  if (target && !overwriteIfPresent) {
     syncDraftMirrorFromMap(map);
     return false;
   }
@@ -664,11 +664,12 @@ export function migrateScrollPosition(
   fromScopeKey: string,
   toScopeKey: string,
   transformAnchor?: (anchor: MessageAnchor) => MessageAnchor,
+  overwriteIfPresent = false,
 ): boolean {
   if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey) return false;
   hydrateScrollMap();
   const source = memoryScrollMap.get(fromScopeKey);
-  if (source === undefined || memoryScrollMap.has(toScopeKey)) return false;
+  if (source === undefined || (!overwriteIfPresent && memoryScrollMap.has(toScopeKey))) return false;
   memoryScrollMap.delete(fromScopeKey);
   const nextValue =
     transformAnchor && typeof source === 'object' && source.anchor
