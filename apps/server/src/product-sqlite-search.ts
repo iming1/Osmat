@@ -50,6 +50,8 @@ export const SQL_SEARCH_SESSIONS_FTS = `
   ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC
 `;
 
+const SAFE_ENTRY_CONTENT_SQL = `CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json, '$.content') END`;
+
 export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 'unicode_lower'): string {
   return `
   WITH matched AS (
@@ -59,7 +61,7 @@ export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower'
     FROM session_fts f
     JOIN session_entries e ON f.rowid > 0 AND e.row_id = f.rowid
     WHERE session_fts MATCH ?
-      AND ${lowerFn}(coalesce(json_extract(e.payload_json, '$.content'), '')) LIKE ? ESCAPE '\\'
+      AND ${lowerFn}(coalesce(${SAFE_ENTRY_CONTENT_SQL}, '')) LIKE ? ESCAPE '\\'
     GROUP BY e.session_id
   ),
   paged AS (
@@ -84,7 +86,7 @@ export function buildSearchSessionsFtsLikeSql(lowerFn: 'unicode_lower' | 'lower'
     p.updated_at,
     p.last_preview,
     e.entry_id AS matched_entry_id,
-    json_extract(e.payload_json, '$.content') AS matched_content
+    ${SAFE_ENTRY_CONTENT_SQL} AS matched_content
   FROM paged p
   LEFT JOIN session_entries e ON p.best_rowid IS NOT NULL AND e.row_id = p.best_rowid
   ORDER BY p.pinned DESC, p.updated_at DESC, p.session_id ASC
@@ -105,10 +107,10 @@ export function buildSearchSessionsLikeSql(lowerFn: 'unicode_lower' | 'lower' = 
     SELECT
       e.session_id,
       e.entry_id,
-      json_extract(e.payload_json, '$.content') AS matched_content,
+      ${SAFE_ENTRY_CONTENT_SQL} AS matched_content,
       ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.seq DESC) AS rn
     FROM session_entries e
-    WHERE ${lowerFn}(coalesce(json_extract(e.payload_json, '$.content'), '')) LIKE ? ESCAPE '\\'
+    WHERE ${lowerFn}(coalesce(${SAFE_ENTRY_CONTENT_SQL}, '')) LIKE ? ESCAPE '\\'
   ) m ON m.session_id = s.session_id AND m.rn = 1
   WHERE ${lowerFn}(s.title) LIKE ? ESCAPE '\\'
      OR ${lowerFn}(s.last_preview) LIKE ? ESCAPE '\\'
