@@ -4,7 +4,7 @@
  * Author: Tanner
  */
 import { getMessages, type OsmatLocale } from '../i18n/messages';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import type {
   DesktopOsmatRunnerStatus,
   DesktopRunnerActionOutcome,
@@ -171,14 +171,15 @@ export async function requestAutoBindRunner(
   const url = resolveHubApiUrl('/v1/desktop/osmat-runner/auto-bind');
   const bound = createBoundedAbort(options?.timeoutMs ?? RUNNER_ACTION_TIMEOUT_MS, options?.signal);
   try {
-    const res = await fetchImpl(
+    const res = await fetchWithAndroidLoopbackAuth(
       url,
-      withAndroidLoopbackAuth(url, {
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(forceRebind ? { forceRebind: true } : {}),
         signal: bound.ctrl.signal,
-      }),
+      },
+      (targetUrl, init) => fetchImpl(targetUrl, init),
     );
     const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
       if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;

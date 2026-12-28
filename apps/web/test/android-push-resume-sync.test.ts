@@ -47,6 +47,7 @@ vi.mock('../src/state/productApiClient', () => ({
     androidOrigin: harness.hubOrigin,
   }),
   resolveHubApiUrl: (path: string) => `${harness.hubOrigin}${path}`,
+  fetchWithAndroidLoopbackAuth: (url: string, init?: RequestInit) => globalThis.fetch(url, init),
   withAndroidLoopbackAuth: (_url: string, init?: RequestInit) => init ?? {},
 }));
 

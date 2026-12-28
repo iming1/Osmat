@@ -68,6 +68,9 @@ export function makeBaseParams(overrides: {
   lastRunAborted?: boolean;
   lastRunOutcome?: LastRunOutcome;
   sessions?: Array<{ sessionId: string; title: string }>;
+  agentHubSessions?: Array<Record<string, unknown>>;
+  agentHubActiveSession?: Record<string, unknown> | null;
+  agentHubRunners?: Array<Record<string, unknown>>;
   allPendingApprovals?: Array<Record<string, unknown>>;
   allPendingQuestions?: Array<Record<string, unknown>>;
 }) {
@@ -84,12 +87,12 @@ export function makeBaseParams(overrides: {
     agentHub: {
       configured: true,
       fromCache: false,
-      sessions: [],
-      activeSession: null,
+      sessions: overrides.agentHubSessions ?? [],
+      activeSession: overrides.agentHubActiveSession ?? null,
       activeItems: [],
       activePlanSteps: [],
       activeRetry: null,
-      runners: [],
+      runners: overrides.agentHubRunners ?? [],
       allPendingApprovals: overrides.allPendingApprovals ?? [],
       allPendingQuestions: overrides.allPendingQuestions ?? [],
     } as never,
