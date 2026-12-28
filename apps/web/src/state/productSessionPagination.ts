@@ -384,7 +384,7 @@ export function useProductSessionPagination(deps: {
     }
 
     const latestSession = sessionsRef.current.find((s) => s.sessionId === sid);
-    if (!latestSession || latestSession.activeLeafId !== expectedLeafId) {
+    if (!latestSession || latestSession.activeLeafId !== expectedLeafId || page.session.activeLeafId !== expectedLeafId) {
       clearLoading();
       return false;
     }

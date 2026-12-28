@@ -16,7 +16,7 @@ import { createOsmatServer, type OsmatServerHandle } from '../src/index.js';
 
 interface PaginatedSessionPayload {
   ok: boolean;
-  session: PersistentChatSession;
+  session: PersistentChatSession & { entryCount: number };
   totalEntries: number;
   offset: number;
   limit: number;
@@ -258,6 +258,7 @@ describe('GET /v1/sessions/:id paginated bounds, ETag/304, gzip & DELETE evictio
     expect(tailBody.limit).toBe(100);
     expect(tailBody.hasMore).toBe(true);
     expect(tailBody.session.entries).toHaveLength(100);
+    expect(tailBody.session.entryCount).toBe(1200);
     expect(tailBody.session.entries[0]!.id).toBe('h-e1101');
     expect(tailBody.session.entries.at(-1)!.id).toBe('h-e1200');
     expect(tailWire.body.length).toBeLessThan(fullWire.body.length * 0.15);
@@ -293,6 +294,8 @@ describe('GET /v1/sessions/:id paginated bounds, ETag/304, gzip & DELETE evictio
     const forkRes = await fetch(`${url}/v1/sessions/${forked.sessionId}?branch=active&tail=1&limit=4`);
     expect(forkRes.status).toBe(200);
     const forkBody = (await forkRes.json()) as PaginatedSessionPayload;
+    expect(forkBody.totalEntries).toBe(4);
+    expect(forkBody.session.entryCount).toBe(7);
     expect(forkBody.session.entries.map((e) => e.id)).toEqual(['u1', 'a1_b', 'u2_b', 'a2_b']);
     expect(forkBody.siblingBranches?.a1_b).toEqual({
       index: 1,

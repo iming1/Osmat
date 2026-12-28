@@ -37,7 +37,7 @@ import {
   resetActiveConnectionInfo, setActiveConnectionInfo,
 } from './productBootstrapConn';
 import { probeDirectModels } from './productModelProbe';
-import { applyLocalSessionPatch, type LocalSessionPatch } from './productSessionTree';
+import { applyLocalSessionPatch, knownSessionEntryCount, type LocalSessionPatch } from './productSessionTree';
 import { getDesktopLocalHubToken, isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { isPlatformGatewayBuild } from '../lib/platformGateway';
 import { clientVersion } from '../lib/clientRelease';
@@ -661,7 +661,8 @@ export async function exportProductSessionMarkdown(sessionId: string, fallbackSe
       return { markdown: res.data.markdown, filename: res.data.filename };
     }
   }
-  const target = fallbackSession ?? (await fetchProductSession(sessionId));
+  const target = fallbackSession && knownSessionEntryCount(fallbackSession) === fallbackSession.entries.length
+    ? fallbackSession : await fetchProductSession(sessionId);
   return target ? formatSessionMarkdown(target) : null;
 }
 

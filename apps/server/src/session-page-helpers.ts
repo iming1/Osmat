@@ -37,7 +37,7 @@ export interface SessionPageOptions {
 }
 
 export interface SessionPageResult {
-  session: PersistentChatSession;
+  session: PersistentChatSession & { entryCount: number };
   totalEntries: number;
   offset: number;
   limit: number;
@@ -175,6 +175,7 @@ export function buildSessionPageFromFull(
   return {
     session: {
       ...full,
+      entryCount: full.entries.length,
       entries: page.slice.map(cloneEntry),
       todos: resolveBranchTodos(full.entries, full.activeLeafId, full.todos),
     },

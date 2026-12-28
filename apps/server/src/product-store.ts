@@ -357,7 +357,7 @@ export class ProductStore {
       const limit = clampSessionPageLimit(opts.limit);
       const pageEntries = this.sqlite.getSessionEntries(cleanId, { offset, limit });
       return {
-        session: summaryRowToSession(meta, pageEntries, false),
+        session: { ...summaryRowToSession(meta, pageEntries, false), entryCount: meta.entryCount },
         totalEntries: meta.entryCount,
         offset,
         limit,
