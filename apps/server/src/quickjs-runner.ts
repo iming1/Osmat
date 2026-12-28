@@ -31,7 +31,7 @@ export interface QuickJsCodemodeOptions {
   productionOnly?: boolean;
   signal?: AbortSignal;
   hostHandlers?: ExtendedHostToolHandlers;
-  memoryStore?: DeclarativeMemoryStorePort;
+  memoryStore?: DeclarativeMemoryStorePort | null;
   sessionId?: string;
   readTokensByPath?: Map<string, string>;
   onFileModified?: (relPath: string) => void;

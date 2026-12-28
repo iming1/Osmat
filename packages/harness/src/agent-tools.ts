@@ -1,4 +1,5 @@
 import type {
+  CodemodeExecutionResult,
   CodemodeSandboxRunner,
   DeclarativeMemoryStorePort,
   ExtendedHostToolHandlers,
@@ -11,7 +12,6 @@ import type {
   WorkspaceOperations,
 } from '@osmat/protocol';
 import { PI_STRONG_CORE_TOOLS } from './adaptive-router.js';
-import { executeCustomCodemodeScript } from './codemode-custom.js';
 import { DeclarativeMemoryStore, SkillsRegistry } from './memory-and-skills.js';
 import { checkNoSleepPollingCommand, formatHashlinesText } from './omo-guards.js';
 import {
@@ -662,6 +662,16 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
     }
 
     if (call.name === 'codemode') {
+      if (!codemodeRunner) {
+        return {
+          toolStatus: 'failed',
+          isError: true,
+          content: JSON.stringify({
+            ok: false,
+            error: 'Codemode execution requires an isolated sandbox runner (codemodeRunner); host-realm fallback is disabled.',
+          }),
+        };
+      }
       const code = String(input.code ?? '');
       const updatedDuringCodemode = new Set<string>();
       const hasOwnSet = Object.prototype.hasOwnProperty.call(readTokensByPath, 'set');
@@ -678,11 +688,9 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
         updatedDuringCodemode.delete(key);
         return rawDelete(key);
       };
-      let cmRes: Awaited<ReturnType<typeof executeCustomCodemodeScript>>;
+      let cmRes: CodemodeExecutionResult;
       try {
-        cmRes = codemodeRunner
-          ? await codemodeRunner(code, { signal, productionOnly: true, readTokensByPath })
-          : await executeCustomCodemodeScript(code);
+        cmRes = await codemodeRunner(code, { signal, productionOnly: true, readTokensByPath });
       } finally {
         if (hasOwnSet) readTokensByPath.set = prevSet;
         else delete (readTokensByPath as Partial<Map<string, string>>).set;
@@ -739,7 +747,7 @@ export async function dispatchWorkspaceOrCodemodeTool(params: {
       }
       const summary = {
         ok: cmRes.ok,
-        engine: cmRes.engine ?? 'preview-async-fn',
+        engine: cmRes.engine ?? 'quickjs-wasi',
         ...(memoryTainted ? { memoryTainted: true, ...(memoryTargets.length > 0 ? { memoryTargets } : {}) } : {}),
         finalOutput: cmRes.finalOutput,
         consoleLogs: cmRes.consoleLogs ?? [],

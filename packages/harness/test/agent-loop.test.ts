@@ -246,6 +246,7 @@ describe('@osmat/harness — buildHarnessToolSchemas & runAdaptiveAgentLoop', ()
 
     const result = await runAdaptiveAgentLoop({
       prompt, sessionId: 'sess-pi-01', model: FRONTIER_MODEL, decision, diy, streamTurn, workspace,
+      codemodeRunner: async (code) => ({ ok: true, engine: 'quickjs-wasi', executedCode: code, consoleLogs: ['fetched batch size 2'], warmStartMs: 1, totalDurationMs: 2, journal: [], finalOutput: JSON.stringify({ count: 2, pad: 'X'.repeat(260) }), telemetry: { toolCalls: 1, estimatedRawTokens: 100, codemodeOutputTokens: 20, tokenSavingsPct: 80, totalDurationMs: 2 } }),
       onEntry: (e) => emittedEntries.push(e),
       onStreamDelta: (d) => streamedDeltas.push(d)
     });

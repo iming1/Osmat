@@ -1,14 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CodemodeJournalEntry } from '@osmat/protocol';
+import type {
+  CodemodeJournalEntry,
+  CodemodeSandboxRunner,
+  ExtendedHostToolHandlers,
+  HarnessDecision,
+  LiveAgentLoopOptions,
+  LiveAgentLoopResult,
+  ModelDescriptor,
+  OsmatDiyProfile,
+  WorkspaceOperations,
+} from '@osmat/protocol';
 import * as codemodeModule from '../src/codemode.js';
 import {
+  DeclarativeMemoryStore,
   compileToolsToTypeDeclarations,
   createGuardedToolsProxy,
+  dispatchWorkspaceOrCodemodeTool,
   executeCodemodePreset,
   executeCustomCodemodeScript,
   getDefaultCodemodeTools,
   getPresetCodemodeSource,
   parseSpecWeightGrams,
+  runIsolatedDelegatedSubagent,
   stableJson,
 } from '../src/index.js';
 
@@ -639,5 +652,136 @@ describe('@osmat/harness — Custom Codemode Sandbox, Crash Replay & Security Gu
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('fails closed in dispatchWorkspaceOrCodemodeTool when codemodeRunner is undefined without polluting host prototypes', async () => {
+    const decision: HarnessDecision = {
+      resolvedMode: 'pi-sovereign', executionPlane: 'desktop-hub', modelTier: 'frontier',
+      hashlineEnabled: false, selfCompactionEnabled: false, enabledGuards: [], rationale: ['test'],
+    };
+    const readTokensByPath = new Map([['keep.ts', 'tok-1']]);
+    const outcome = await dispatchWorkspaceOrCodemodeTool({
+      call: {
+        id: 'cm_fail_closed',
+        name: 'codemode',
+        input: { code: "Object.prototype.__osmatFailClosedProbe = 1; Array.prototype.__osmatFailClosedProbe = 1; return 'ran';" },
+        inputJson: '{}',
+      },
+      decision,
+      workspace: { listFiles: vi.fn(async () => []) } as unknown as WorkspaceOperations,
+      codemodeRunner: undefined,
+      readTokensByPath,
+    });
+
+    expect(outcome.toolStatus).toBe('failed');
+    expect(outcome.isError).toBe(true);
+    const parsed = JSON.parse(outcome.content) as { ok?: boolean; error?: string };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.error).toMatch(/isolated sandbox runner/i);
+    expect(readTokensByPath.get('keep.ts')).toBe('tok-1');
+    expect('__osmatFailClosedProbe' in Object.prototype).toBe(false);
+    expect('__osmatFailClosedProbe' in Array.prototype).toBe(false);
+  });
+
+  it('forwards child-scoped codemodeRunner in runIsolatedDelegatedSubagent without leaking parent memoryStore or hostHandlers', async () => {
+    const parentRunner = vi.fn<CodemodeSandboxRunner>(async (code) => ({
+      ok: true, engine: 'quickjs-wasi', executedCode: code, consoleLogs: [], warmStartMs: 1, totalDurationMs: 2,
+      journal: [], finalOutput: 'child-ok',
+      telemetry: { toolCalls: 0, estimatedRawTokens: 1, codemodeOutputTokens: 1, tokenSavingsPct: 0, totalDurationMs: 2 },
+    }));
+    const parentMemoryStore = new DeclarativeMemoryStore({ memoryMd: 'TOP_SECRET_PARENT_MEMORY' });
+    const parentHostHandlers: ExtendedHostToolHandlers = {
+      webFetch: vi.fn(),
+      drainSteerMessages: vi.fn(() => ['parent-steer']),
+      onTodoUpdate: vi.fn(),
+      onSkillMutated: vi.fn(),
+      onCheckpointCreated: vi.fn(),
+    };
+    const model: ModelDescriptor = {
+      id: 'test-model', provider: 'anthropic', label: 'Test', protocol: 'anthropic-messages', tier: 'frontier', contextWindowTokens: 200_000,
+    };
+    const decision: HarnessDecision = {
+      resolvedMode: 'pi-sovereign', executionPlane: 'desktop-hub', modelTier: 'frontier',
+      hashlineEnabled: false, selfCompactionEnabled: false, enabledGuards: [], rationale: ['test'],
+    };
+    const diy: OsmatDiyProfile = {
+      preferredMode: 'auto', executionPlane: 'desktop-hub', hashlineEnabled: false,
+      selfCompactionEnabled: false, codemodeEnabled: true, maxToolCallsPerTurn: 8,
+    };
+    const baseParentOptions: LiveAgentLoopOptions = {
+      prompt: 'parent', sessionId: 'parent-session', model, decision, diy, streamTurn: vi.fn(),
+      workspace: {} as WorkspaceOperations, codemodeRunner: parentRunner, memoryStore: parentMemoryStore, hostHandlers: parentHostHandlers,
+    };
+    const stubLoopResult = (sessionId: string): LiveAgentLoopResult => ({
+      ok: true, sessionId, usedLiveWire: false, ttftMs: 1, harnessMode: 'pi-sovereign',
+      resolvedModel: model.id, resolvedProvider: model.provider, protocolUsed: 'anthropic-messages',
+      turnsExecuted: 1, entries: [], todos: [],
+      totalUsage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      compactionsTriggered: 0, guardsTriggered: [], workspaceFilesModified: [], activeLeafId: null,
+    });
+
+    let capturedChildOpts: LiveAgentLoopOptions | undefined;
+    await runIsolatedDelegatedSubagent({
+      call: { id: 'sub_cm_1', name: 'delegate_subagent', input: { role: 'Scout', task: 'Inspect', readonly: false }, inputJson: '{}' },
+      parentOptions: baseParentOptions,
+      parentHostHandlers,
+      sessionAllowedTools: new Set(),
+      subagentDepth: 0,
+      maxTurns: 8,
+      runLoop: async (opts) => {
+        capturedChildOpts = opts;
+        await opts.codemodeRunner?.('return 1;', {
+          productionOnly: true, memoryStore: parentMemoryStore, hostHandlers: parentHostHandlers, sessionId: 'parent-session',
+        });
+        return stubLoopResult(opts.sessionId);
+      },
+    });
+
+    expect(capturedChildOpts?.codemodeRunner).toBeDefined();
+    expect(capturedChildOpts?.codemodeRunner).not.toBe(parentRunner);
+    expect(parentRunner).toHaveBeenCalledTimes(1);
+    const forwardedOpts = parentRunner.mock.calls[0]?.[1];
+    expect(forwardedOpts?.memoryStore).toBeNull();
+    expect(forwardedOpts?.sessionId).toBe(capturedChildOpts?.sessionId);
+    expect(forwardedOpts?.sessionId).not.toBe('parent-session');
+    expect(forwardedOpts?.hostHandlers).not.toBe(parentHostHandlers);
+    expect(forwardedOpts?.hostHandlers?.webFetch).toBe(parentHostHandlers.webFetch);
+    expect(forwardedOpts?.hostHandlers?.drainSteerMessages).toBeUndefined();
+    expect(forwardedOpts?.hostHandlers?.onTodoUpdate).toBeUndefined();
+    expect(forwardedOpts?.hostHandlers?.onSkillMutated).toBeUndefined();
+
+    let noRunnerChildOpts: LiveAgentLoopOptions | undefined;
+    await runIsolatedDelegatedSubagent({
+      call: { id: 'sub_cm_2', name: 'delegate_subagent', input: { role: 'Scout', task: 'Inspect', readonly: true }, inputJson: '{}' },
+      parentOptions: { ...baseParentOptions, codemodeRunner: undefined },
+      parentHostHandlers,
+      sessionAllowedTools: new Set(),
+      subagentDepth: 0,
+      maxTurns: 8,
+      runLoop: async (opts) => {
+        noRunnerChildOpts = opts;
+        return stubLoopResult(opts.sessionId);
+      },
+    });
+    expect(noRunnerChildOpts?.codemodeRunner).toBeUndefined();
+  });
+
+  it('does not invoke Array.prototype.reduce after lock release in legacy executeCustomCodemodeScript', async () => {
+    const reduceSpy = vi.spyOn(Array.prototype, 'reduce');
+    try {
+      const okRes = await executeCustomCodemodeScript("await tools.read_file({ path: 'a.ts' }); return 'ok';");
+      expect(okRes.ok).toBe(true);
+      expect(okRes.journal.length).toBe(1);
+      expect(reduceSpy).not.toHaveBeenCalled();
+
+      const errRes = await executeCustomCodemodeScript("await tools.read_file({ path: 'a.ts' }); throw new Error('boom');");
+      expect(errRes.ok).toBe(false);
+      expect(errRes.journal.length).toBe(1);
+      expect(reduceSpy).not.toHaveBeenCalled();
+    } finally {
+      reduceSpy.mockRestore();
+    }
+    expect(Object.getOwnPropertyNames(Object.prototype)).not.toContain('__osmatFailClosedProbe');
+    expect(Object.getOwnPropertyNames(Array.prototype)).not.toContain('__osmatFailClosedProbe');
   });
 });

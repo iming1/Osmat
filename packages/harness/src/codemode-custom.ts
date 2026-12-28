@@ -453,12 +453,20 @@ export async function executeCustomCodemodeScript(
     onFatalError: (err) => { fatalSandboxError = err; }
   });
 
+  const sumJournalDurationMs = (entries: readonly CodemodeJournalEntry[]): number => {
+    let sum = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      sum += entries[i]!.durationMs;
+    }
+    return sum;
+  };
+
   try {
     const rawValue = await runLockedWithTimeout(toolsProxy, safeConsole, () => { disposed = true; });
     if (fatalSandboxError) throw fatalSandboxError;
 
     const elapsedWall = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
-    const journalMs = journal.reduce((sum, item) => sum + item.durationMs, 0);
+    const journalMs = sumJournalDurationMs(journal);
     const totalDurationMs = Number((warmStartMs + Math.max(elapsedWall, journalMs)).toFixed(2));
     const finalOutput = formatFinalOutput(rawValue);
 
@@ -470,7 +478,7 @@ export async function executeCustomCodemodeScript(
     const effectiveErr = fatalSandboxError ?? err;
     const errorHint = effectiveErr instanceof Error ? `${effectiveErr.name}: ${effectiveErr.message}` : String(effectiveErr);
     const elapsedWall = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
-    const journalMs = journal.reduce((sum, item) => sum + item.durationMs, 0);
+    const journalMs = sumJournalDurationMs(journal);
     const totalDurationMs = Number((warmStartMs + Math.max(elapsedWall, journalMs)).toFixed(2));
     const haltedOut = 'Blocked or halted by Osmat Codemode sandbox guard.';
 
