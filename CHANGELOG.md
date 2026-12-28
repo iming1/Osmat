@@ -72,6 +72,8 @@
 
 ### 测试
 
+- CI `verify-node` 任务在 `npm run smoke:viewport` 后接入 `npm run smoke:plugin-migration`，每次 PR 与推送至 `main` 自动执行 O4 真浏览器插件生命周期冒烟。
+
 - 真实浏览器焦点回归在启动时即登记 Chrome 子进程，连接失败也会清理。给 CI 冷启动预留 30 秒，保留所有焦点和布局断言。
 
 - 桌面 Rust 门禁也覆盖工作台和随包依赖的变更：`apps/web/`、`packages/harness/`、`packages/mobile-bridge/` 与 `packages/plugins/`。
