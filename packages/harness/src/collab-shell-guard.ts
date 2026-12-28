@@ -106,8 +106,13 @@ function inspectCommandMutation(
   if (cmd === 'git') {
     const parsed = parseGitInvocation(args);
     const sub = parsed.subcommand;
+    if (sub === 'apply' || sub === 'am') {
+      const firstArg = parsed.subcommandArgs[0]?.value.toLowerCase();
+      if (sub === 'apply' && (firstArg === '--help' || firstArg === '-h')) return NO_MUTATION;
+      return makeMutation(`git_${sub}`, [], `git ${sub} mutates working-tree files without verifiable target paths.`);
+    }
     if (sub !== 'mv' && sub !== 'rm') return NO_MUTATION;
-    if (parsed.cwdOverrideInvalid) return makeMutation(`git_${sub}`, [], `git -C/--work-tree cannot be safely verified for git ${sub}.`);
+    if (parsed.cwdOverrideInvalid) return makeMutation(`git_${sub}`, [], `git -C/--git-dir/--work-tree cannot be safely verified for git ${sub}.`);
     const { pos } = collectPositionalArgs(parsed.subcommandArgs, new Set());
     if (sub === 'mv') {
       const { valid, targets } = resolveCopyMoveTargets({ pos, includeSources: true });
