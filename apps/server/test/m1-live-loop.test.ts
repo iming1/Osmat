@@ -304,6 +304,7 @@ describe('@osmat/server v0.4.0 M1 workspace jail, QuickJS-WASI sandbox & live lo
       magpieUrl: mockUrl,
       skipAdbProbe: true,
     });
+    hub.magpieLifecycle.install({ enabled: true });
     cleanups.push(() => hub.shutdown());
     const started = await hub.start(0, '127.0.0.1');
 

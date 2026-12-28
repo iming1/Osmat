@@ -38,8 +38,10 @@ internal object SessionHistoryTrimmer {
             (checkpoint + 1 until messages.size).any { messages[it].role == "user" }
 
         if (jumpToPostCheckpoint) {
-            // Stale pre-compaction messages pushed the history over maxMessages after a new user turn.
-            start = checkpoint + 1
+            // Retain the unsummarized keepRecentTurns window before the latest full checkpoint.
+            val windowStart = findPreCheckpointWindowStart(messages, checkpoint)
+            start = maxOf(windowStart, rawStart)
+            while (start < checkpoint && SessionStoreSupport.isToolRole(messages[start].role)) start++
         } else {
             // Keep the last checkpoint even when snapping forward to a newer user turn.
             if (checkpoint in 0 until start) start++
@@ -103,6 +105,37 @@ internal object SessionHistoryTrimmer {
 
         val tail = messages.drop(start)
         return if (anchor in 0 until start) listOf(messages[anchor]) + tail else tail
+    }
+
+    private fun findPreCheckpointWindowStart(
+        messages: List<SecureConfigStore.StoredSessionMessage>,
+        checkpoint: Int,
+    ): Int {
+        val keepRecentTurns = messages[checkpoint].keepRecentTurns
+        if (keepRecentTurns <= 0 || checkpoint <= 0) return checkpoint
+        val prevCheckpoint = (checkpoint - 1 downTo 0).firstOrNull {
+            messages[it].role == "compaction" && !messages[it].foldOnly
+        } ?: -1
+        val scopeStart = prevCheckpoint + 1
+        if (scopeStart >= checkpoint) return checkpoint
+
+        val users = (scopeStart until checkpoint).filter { messages[it].role == "user" }
+        val assistants = (scopeStart until checkpoint).filter { messages[it].role == "assistant" }
+        if (users.isEmpty() && assistants.isEmpty()) return checkpoint
+
+        val latest = assistants.lastOrNull()
+        val protectedStart = assistants.getOrNull(assistants.size - keepRecentTurns) ?: scopeStart
+        val userCut = users.getOrNull(users.size - keepRecentTurns)
+        val requestedCut = when {
+            userCut != null && userCut > scopeStart -> userCut
+            assistants.size > keepRecentTurns -> protectedStart
+            else -> scopeStart
+        }
+        return if (latest != null && latest < requestedCut && messages[latest].toolCalls.isNotEmpty()) {
+            minOf(protectedStart, latest)
+        } else {
+            requestedCut
+        }
     }
 
     private fun findBoundedUserTurn(

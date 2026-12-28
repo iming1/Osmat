@@ -17,6 +17,11 @@ import {
 } from '@osmat/plugins';
 import type { AdbCommandRunner } from './android-apk-inspector.js';
 import type { DesktopNativeBridge } from './desktop-bridge.js';
+import {
+  isFallbackMagpieAllowed,
+  resolveFallbackMagpieUrl,
+  type GatewayAdapterLifecycleSource,
+} from './gateway-adapter-resolver.js';
 import { createProxyAwareServerFetch } from './outbound-http.js';
 import { createServerHostToolHandlers } from './production-executors.js';
 import { executeQuickJsWasiCodemode } from './quickjs-runner.js';
@@ -27,6 +32,7 @@ import type { NodeWorkspaceOperations } from './workspace-ops.js';
 export interface OsmatM1RouteOptions {
   workspace: WorkspaceOperations;
   desktopBridge?: DesktopNativeBridge;
+  magpieLifecycle?: GatewayAdapterLifecycleSource;
   magpieUrl?: string;
   skipAdbProbe?: boolean;
   adbBinPath?: string;
@@ -88,7 +94,10 @@ export async function handleLiveRunBody(
       : typeof body.apiBaseUrl === 'string' && body.apiBaseUrl.trim()
         ? body.apiBaseUrl.trim()
         : undefined;
-  const storedBase = options.magpieUrl ?? process.env.OSMAT_MAGPIE_URL ?? effectiveDiy.liveApiEndpoint;
+  const rawFallbackMagpieUrl = options.magpieUrl ?? process.env.OSMAT_MAGPIE_URL;
+  const allowFallbackMagpie = isFallbackMagpieAllowed(options.magpieLifecycle, rawFallbackMagpieUrl);
+  const fallbackMagpieUrl = resolveFallbackMagpieUrl(options.magpieLifecycle, rawFallbackMagpieUrl);
+  const storedBase = fallbackMagpieUrl || effectiveDiy.liveApiEndpoint || '';
   const endpointBase = requestedEndpointOverride ?? storedBase;
   const allowStoredLiveKey = !requestedEndpointOverride || hasSameUrlOrigin(endpointBase, storedBase);
   const apiKey =
@@ -97,8 +106,10 @@ export async function handleLiveRunBody(
       : (allowStoredLiveKey ? effectiveDiy.liveApiKey.replace(/[\r\n]+/g, '').trim() : '');
 
   let model = builtinCatalog.find((m) => m.id === input.requestedModelId);
-  if (!model && (options.magpieUrl || process.env.OSMAT_MAGPIE_URL || endpointBase)) {
-    const discovery = await discoverMagpieModelsReadOnly(store, endpointBase, apiKey, options.fetchImpl);
+  if (!model && endpointBase) {
+    const discovery = await discoverMagpieModelsReadOnly(store, endpointBase, apiKey, options.fetchImpl, {
+      skipEnvFallback: !allowFallbackMagpie,
+    });
     model = discovery.models.find((m) => m.id === input.requestedModelId);
   }
   if (!model) {

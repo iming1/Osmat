@@ -376,14 +376,14 @@ describe('Shared draft pull guard & clear cleanup regressions', () => {
     // In-flight send resolves after unmount and calls sharedDraft.clear()
     result.clear();
 
-    const persisted = JSON.parse(store.get(storageKey) ?? 'null') as { revision: number; dirty: boolean } | null;
-    expect(persisted).toEqual({ revision: 1, dirty: true });
+    const persisted = JSON.parse(store.get(storageKey) ?? 'null') as { revision: number; dirty: boolean; ownerTabId?: string; textHash?: string } | null;
+    expect(persisted).toEqual({ revision: 1, dirty: true, ownerTabId: expect.any(String), textHash: expect.any(String) });
     expect(draftAction('', { text: 'sent-prompt', revision: 1 }, persisted)).toBe('push');
 
     // Also verify when no prior sync entry existed before unmount while enabled
     store.delete(storageKey);
     result.clear();
-    expect(JSON.parse(store.get(storageKey) ?? 'null')).toEqual({ revision: 0, dirty: true });
+    expect(JSON.parse(store.get(storageKey) ?? 'null')).toEqual({ revision: 0, dirty: true, ownerTabId: expect.any(String), textHash: expect.any(String) });
   });
 
   it('deletes legacy draft key when clearing a scoped draft in anonymous or local scope, while isolating explicit accounts', () => {

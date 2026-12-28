@@ -8,13 +8,15 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { MAX_REMOTE_ATTACHMENT_BYTES, MAX_REMOTE_COMMAND_BYTES } from '@osmat/protocol';
 import type { RemoteSessionInfo } from './agenthubRemoteClient';
 import {
+  bumpAttachmentRefMutation,
   createRemoteEnvelopeBudgetTracker,
   exceedsRemoteCommandBudget,
+  getAttachmentRefMutation,
   inferImageMediaType,
+  isTextAttachment,
   type SerializedAttachmentQueue,
 } from './composerAttachmentIntake';
 import type { SendRemotePromptOptions } from '../state/useAgentHubActions';
-import { isTextAttachment } from '../components/ComposerAuxiliaryBars';
 
 const MAX_UTF8_TEXT_ATTACHMENT_BYTES = 64 * 1024;
 
@@ -64,7 +66,12 @@ export async function readFileAsRemoteAttachment(file: File): Promise<RemoteAtta
       });
     };
     reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
+    reader.onabort = () => resolve(null);
+    try {
+      reader.readAsDataURL(file);
+    } catch {
+      resolve(null);
+    }
   });
 }
 
@@ -133,6 +140,8 @@ export function commitAgentHubAttachmentsWithBudget(options: CommitAgentHubAttac
   let deferredOutcome: CommitOutcome | null = null;
   let deferredFlushScheduled = false;
   let emittedStatus: 'none' | 'committed' | 'overflow' = 'none';
+  let commitMutation = 0;
+  let optimisticList: RemoteAttachmentPayload[] | null = null;
 
   setAttachments((prev) => {
     if (isScopeStale?.()) {
@@ -157,7 +166,13 @@ export function commitAgentHubAttachmentsWithBudget(options: CommitAgentHubAttac
           const settled = deferredOutcome;
           deferredOutcome = null;
           if (!settled || settled.status === 'stale' || isScopeStale?.()) return;
-          attachmentsRef.current = settled.list;
+          if (
+            optimisticList !== null &&
+            getAttachmentRefMutation(attachmentsRef) === commitMutation &&
+            attachmentsRef.current === optimisticList
+          ) {
+            attachmentsRef.current = settled.list;
+          }
           if (settled.status === 'committed') {
             if (emittedStatus !== 'committed') {
               emittedStatus = 'committed';
@@ -176,6 +191,7 @@ export function commitAgentHubAttachmentsWithBudget(options: CommitAgentHubAttac
 
   if (syncResult.outcome) {
     if (syncResult.outcome.status === 'stale' || isScopeStale?.()) return false;
+    bumpAttachmentRefMutation(attachmentsRef);
     attachmentsRef.current = syncResult.outcome.list;
     if (syncResult.outcome.status === 'overflow') {
       onToast?.(remoteAttachmentBudgetOverflowToast(isEn));
@@ -186,7 +202,9 @@ export function commitAgentHubAttachmentsWithBudget(options: CommitAgentHubAttac
   }
   if (isScopeStale?.()) return false;
   // Deferred React updater: optimistically sync ref until React flushes the queued updater.
-  attachmentsRef.current = [...attachmentsRef.current, ...incoming];
+  optimisticList = [...attachmentsRef.current, ...incoming];
+  commitMutation = bumpAttachmentRefMutation(attachmentsRef);
+  attachmentsRef.current = optimisticList;
   return true;
 }
 
