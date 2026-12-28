@@ -264,39 +264,15 @@ class MagpieCloudGatewayClient(
         reusePrimaryEndpointOverride: Boolean? = null,
     ): GatewayCallResult {
         val eff = resolveEffectiveConnection(reusePrimaryEndpointOverride)
-        val rawOverride = baseUrlOverride?.trim()
-        val targetBase = when (reusePrimaryEndpointOverride) {
-            true -> eff.baseUrl
-            false -> rawOverride ?: eff.baseUrl
-            null -> rawOverride?.takeIf { it.isNotEmpty() } ?: eff.baseUrl
-        }
-        val sameOrigin = targetBase.isNotEmpty() && eff.baseUrl.isNotEmpty() &&
-            HttpOriginGuard.isSameOrigin(targetBase, eff.baseUrl)
-        val explicitKey = apiKeyOverride?.trim()?.takeIf {
-            it.isNotEmpty() && !LoopbackHttpSupport.isMaskedSecretPlaceholder(it)
-        }
-        val explicitCfSecret = cfClientSecretOverride?.trim()?.takeIf {
-            it.isNotEmpty() && !LoopbackHttpSupport.isMaskedSecretPlaceholder(it)
-        }
-        val conn = ResolvedConnection(
-            baseUrl = targetBase,
-            apiKey = when {
-                clearApiKey -> ""
-                explicitKey != null -> explicitKey
-                sameOrigin -> eff.apiKey
-                else -> ""
-            },
-            cfClientId = when {
-                clearCfSecret -> ""
-                else -> cfClientIdOverride?.trim()?.takeIf { it.isNotEmpty() } ?: if (sameOrigin) eff.cfClientId else ""
-            },
-            cfClientSecret = when {
-                clearCfSecret -> ""
-                explicitCfSecret != null -> explicitCfSecret
-                sameOrigin -> eff.cfClientSecret
-                else -> ""
-            },
-            pinnedAccount = eff.pinnedAccount,
+        val conn = MagpieModelProbeSupport.resolveProbeConnection(
+            eff = eff,
+            baseUrlOverride = baseUrlOverride,
+            apiKeyOverride = apiKeyOverride,
+            cfClientIdOverride = cfClientIdOverride,
+            cfClientSecretOverride = cfClientSecretOverride,
+            clearApiKey = clearApiKey,
+            clearCfSecret = clearCfSecret,
+            reusePrimaryEndpointOverride = reusePrimaryEndpointOverride,
         )
         val validated = validateEndpoint(conn.baseUrl, conn.cfClientId.isNotBlank() || conn.cfClientSecret.isNotBlank())
             ?: return invalidEndpointResult(conn.baseUrl)

@@ -5,7 +5,7 @@
  * - Reconnects on its own, keeping the last picture on screen.
  * Author: Tanner
  */
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import { dispatchPlatformAuthExpired } from './platformGateway';
 import { isBusinessNotFoundCode, type RunnerDesktopInputPayload } from './remoteDesktopClient';
 
@@ -329,7 +329,7 @@ export class DesktopStream {
       this.sentConfig = this.config;
       const query = new URLSearchParams(Object.entries(this.config).map(([key, value]) => [key, String(value)]));
       const url = resolveHubApiUrl(`${this.basePath()}?${query}`);
-      const res = await fetch(url, withAndroidLoopbackAuth(url, { signal, cache: 'no-store' }));
+      const res = await fetchWithAndroidLoopbackAuth(url, { signal, cache: 'no-store' });
       if (res.status === 401) {
         dispatchPlatformAuthExpired();
         return 'auth_expired';
@@ -590,15 +590,12 @@ export class DesktopStream {
     if (!connection || !this.streamId) return false;
     const url = resolveHubApiUrl(`${this.basePath()}/${this.streamId}`);
     try {
-      const res = await fetch(
-        url,
-        withAndroidLoopbackAuth(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: AbortSignal.any([connection.signal, AbortSignal.timeout(8_000)]),
-        }),
-      );
+      const res = await fetchWithAndroidLoopbackAuth(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.any([connection.signal, AbortSignal.timeout(8_000)]),
+      });
       if (res.status === 401) {
         dispatchPlatformAuthExpired();
         connection.abort('auth_expired');

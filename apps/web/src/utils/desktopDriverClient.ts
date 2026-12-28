@@ -10,8 +10,7 @@ import type {
   FloorJobVerificationResult,
   LiveDesktopWindowInfo,
 } from '@osmat/protocol';
-import { LOCAL_HUB_ORIGIN, resolveHubApiUrl } from '../state/productApiClient';
-import { withAndroidLoopbackAuth } from '../state/productAndroidBridge';
+import { fetchWithAndroidLoopbackAuth, LOCAL_HUB_ORIGIN, resolveHubApiUrl } from '../state/productApiClient';
 import type { OsmatLocale } from '../i18n/messages';
 import { invokeTauriCommand, isTauriDesktopHost } from './tauriHostBridge';
 
@@ -291,7 +290,7 @@ async function fetchDesktopJson(
     ctrl.abort();
   }, timeoutMs);
   try {
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { ...init, signal: ctrl.signal }));
+    const res = await fetchWithAndroidLoopbackAuth(url, { ...init, signal: ctrl.signal });
     const ctype = (res.headers.get('content-type') ?? '').toLowerCase();
     let data: Record<string, unknown> | unknown[] | null = null;
     if (ctype.includes('application/json')) {

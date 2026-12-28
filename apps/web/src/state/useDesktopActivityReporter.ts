@@ -10,7 +10,7 @@ import type { ConnectionRuntimeMode } from '../types/product';
 import { registerPreReleaseFlushHandler } from '../utils/experienceContinuity';
 import { isTauriDesktopHost } from '../utils/tauriHostBridge';
 import { hasAndroidNotificationBridge } from './notificationsBridge';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from './productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from './productApiClient';
 
 const ACTIVE_REPORT_THROTTLE_MS = 25_000;
 
@@ -32,7 +32,7 @@ export async function reportDesktopActivitySignal(params: {
   if (!isNonAndroidDesktopClient()) return false;
   try {
     const url = resolveHubApiUrl('/v1/desktop/presence');
-    const init = withAndroidLoopbackAuth(url, {
+    const res = await fetchWithAndroidLoopbackAuth(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -44,7 +44,6 @@ export async function reportDesktopActivitySignal(params: {
       }),
       ...(params.keepalive ? { keepalive: true } : {}),
     });
-    const res = await fetch(url, init);
     return res.ok;
   } catch {
     return false;
