@@ -34,7 +34,7 @@ import {
 } from './product-sqlite.js';
 import {
   applyOriginSafeSettingsPatch, applySessionMetaPatch, assertValidPatchActiveLeafId, buildBranchedSessionInput, buildDefaultProductSettings, buildNewSessionRecord,
-  cloneEntry, cloneSession, formatSessionExportMarkdown, loadSqliteBootSnapshot,
+  cloneSession, formatSessionExportMarkdown, loadSqliteBootSnapshot,
   maskSecretKey, mergeSeedSkills, normalizeProductSettings, pruneSessionCheckpoints, searchHotSessionsInMemory, sessionToSummaryRow,
   stripCheckpointBlobs, summaryRowToSession, syncBranchTodosToSessionAndMeta, toPublicProductSettings,
   type ActiveRunController, type ActiveRunSummary, type CreateSessionInput, type PendingRunApprovalState, type SessionRunSettings,
@@ -47,8 +47,9 @@ import {
   type PersistedCheckpointRecord,
 } from './product-store-io.js';
 import { DiskSkillSynchronizer } from './skill-sync.js';
+import { applySessionAppendMutation } from './session-append-helpers.js';
 import {
-  buildSessionPageFromFull, clampSessionPageLimit, clampSessionPageOffset,
+  buildSessionPageFromFull, hasSessionBranches, tryBuildColdSessionPage,
   type SessionPageOptions, type SessionPageResult,
 } from './session-page-helpers.js';
 import type { NodeWorkspaceOperations } from './workspace-ops.js';
@@ -271,6 +272,8 @@ export class ProductStore {
     if (!meta || !this.sqlite) return undefined;
     const entries = this.sqlite.getSessionEntries(cleanId);
     const full = summaryRowToSession(meta, entries, false);
+    syncBranchTodosToSessionAndMeta(full, meta, full.todos);
+    meta.lastPreview = deriveBranchPreview(full.entries, full.activeLeafId);
     this.touchHotSession(full);
     this.buildEntryIndex(cleanId, full.entries);
     return full;
@@ -352,17 +355,9 @@ export class ProductStore {
     const cleanId = id.trim();
     const meta = this.sessionMeta.get(cleanId);
     if (!meta) return undefined;
-    if (this.sqlite && !this.hotSessions.has(cleanId) && opts?.limit !== undefined && !opts.activeBranchOnly && !opts.tail) {
-      const offset = clampSessionPageOffset(opts.offset);
-      const limit = clampSessionPageLimit(opts.limit);
-      const pageEntries = this.sqlite.getSessionEntries(cleanId, { offset, limit });
-      return {
-        session: { ...summaryRowToSession(meta, pageEntries, false), entryCount: meta.entryCount },
-        totalEntries: meta.entryCount,
-        offset,
-        limit,
-        hasMore: offset + pageEntries.length < meta.entryCount,
-      };
+    if (this.sqlite && !this.hotSessions.has(cleanId) && (opts?.limit !== undefined || opts?.tail)) {
+      const fastPage = tryBuildColdSessionPage(this.sqlite, meta, opts);
+      if (fastPage) return fastPage;
     }
     const full = this.getOrLoadSessionRef(cleanId);
     if (!full) return undefined;
@@ -408,6 +403,9 @@ export class ProductStore {
 
   createSession(input: CreateSessionInput = {}): PersistentChatSession {
     const session = buildNewSessionRecord(input, { workspaceLabel: this.workspaceLabel, settings: this.settings });
+    if (session.entries.length > 0) {
+      session.todos = resolveBranchTodos(session.entries, session.activeLeafId, session.todos);
+    }
     this.sessionMeta.set(session.sessionId, sessionToSummaryRow(session));
     this.touchHotSession(session);
     this.buildEntryIndex(session.sessionId, session.entries);
@@ -474,37 +472,8 @@ export class ProductStore {
     let indexById = this.sessionEntryIndex.get(cleanId);
     if (!indexById) indexById = this.buildEntryIndex(cleanId, existing.entries);
 
-    const deltaRows: Array<{ seq: number; entry: SessionTreeEntry }> = [];
-    for (let i = 0; i < incomingEntries.length; i += 1) {
-      const cloned = cloneEntry(incomingEntries[i]!);
-      const prevIdx = indexById.get(cloned.id);
-      if (prevIdx !== undefined) {
-        existing.entries[prevIdx] = cloned;
-        deltaRows.push({ seq: prevIdx, entry: cloned });
-      } else {
-        const nextSeq = existing.entries.length;
-        indexById.set(cloned.id, nextSeq);
-        existing.entries.push(cloned);
-        deltaRows.push({ seq: nextSeq, entry: cloned });
-      }
-    }
-    if (incomingEntries.length > 0 && !preserveActiveLeaf) {
-      const lastAppendedId = incomingEntries[incomingEntries.length - 1]!.id;
-      existing.activeLeafId = lastAppendedId;
-      meta.activeLeafId = lastAppendedId;
-    }
-    if (Array.isArray(todos)) {
-      const clonedTodos = todos.map((t) => ({ ...t }));
-      existing.todos = clonedTodos;
-      meta.todos = clonedTodos;
-    } else if (incomingEntries.length > 0) {
-      syncBranchTodosToSessionAndMeta(existing, meta, existing.todos);
-    }
     const now = new Date().toISOString();
-    existing.updatedAt = now;
-    meta.updatedAt = now;
-    meta.entryCount = existing.entries.length;
-    meta.lastPreview = deriveBranchPreview(existing.entries, existing.activeLeafId);
+    const deltaRows = applySessionAppendMutation(existing, meta, indexById, incomingEntries, todos, preserveActiveLeaf, now);
     this.bumpSessionRevision(cleanId);
 
     if (this.sqlite) {
@@ -514,6 +483,7 @@ export class ProductStore {
         lastPreview: meta.lastPreview,
         todos: meta.todos,
         activeLeafId: meta.activeLeafId,
+        hasBranches: meta.hasBranches,
       });
     } else {
       this.writer?.markSessionDirty(cleanId);
@@ -561,6 +531,7 @@ export class ProductStore {
     existing.updatedAt = now;
     meta.updatedAt = now;
     meta.entryCount = existing.entries.length;
+    meta.hasBranches = hasSessionBranches(existing.entries);
     meta.lastPreview = deriveBranchPreview(existing.entries, existing.activeLeafId);
     this.promptCache.invalidate(cleanId);
     this.bumpSessionRevision(cleanId);

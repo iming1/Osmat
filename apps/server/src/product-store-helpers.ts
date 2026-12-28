@@ -24,6 +24,7 @@ import { getBuiltinSkills } from '@osmat/harness';
 import { sameGenerationParams } from './generation-params-helpers.js';
 import type { ProductSqliteEngine, SessionSearchHit, SessionSummaryRow } from './product-sqlite.js';
 import { beginCorruptSqliteQuarantine, extractRawSnippet, isCorruptSqliteError } from './product-sqlite-schema.js';
+import { hasSessionBranches } from './session-page-helpers.js';
 import {
   VALID_MODES,
   VALID_PLANES,
@@ -180,6 +181,7 @@ export function sessionToSummaryRow(s: PersistentChatSession): SessionSummaryRow
     todos: s.todos.map((t) => ({ ...t })),
     entryCount: s.entries.length,
     lastPreview: deriveBranchPreview(s.entries, s.activeLeafId),
+    hasBranches: hasSessionBranches(s.entries),
   };
 }
 
