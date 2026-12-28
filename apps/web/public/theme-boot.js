@@ -152,6 +152,7 @@
       bgMode === "default" &&
       clampedAlpha < 0.36 &&
       clampedVeil < 0.35;
+    var isBackdropDarkInk = !isDark && bgMode === "default" && clampedVeil >= 0.35;
     var pal = palettes[accentId];
     var rootStyle = root.style;
 
@@ -162,6 +163,7 @@
     root.dataset.pureBlack = pureBlack && bgMode === "none" ? "true" : "false";
     root.dataset.hasBackdrop = bgMode !== "none" ? "true" : "false";
     root.dataset.backdropKind = bgMode;
+    root.dataset.backdropInk = isBackdropDarkInk ? "dark" : "light";
     root.dataset.ultraGlass = isUltraGlass ? "true" : "false";
     root.dataset.glassBlurZero = effectiveBlur <= 0 ? "true" : "false";
 

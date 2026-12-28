@@ -347,4 +347,289 @@ class ApprovalActionReceiverTest {
             registry.close()
         }
     }
+
+    @Test
+    fun `rapid duplicate inline approve deny and mixed taps within TTL stay silent and re-cancel notification`() {
+        val pairs = listOf(
+            ApprovalActionReceiver.ACTION_APPROVE to ApprovalActionReceiver.ACTION_APPROVE,
+            ApprovalActionReceiver.ACTION_DENY to ApprovalActionReceiver.ACTION_DENY,
+            ApprovalActionReceiver.ACTION_APPROVE to ApprovalActionReceiver.ACTION_DENY,
+        )
+
+        for ((idx, pair) in pairs.withIndex()) {
+            val (firstAction, secondAction) = pair
+            val tracker = ApprovalActionReceiver.RecentInlineResolutionTracker()
+            val events = mutableListOf<Pair<String, String>>()
+            val cancelled = mutableListOf<Int>()
+            val feedbacks = mutableListOf<ApprovalActionReceiver.InlineFeedback>()
+            var pending = true
+            val notifId = 300_600 + idx
+            val approvalId = "appr-dup-$idx"
+
+            val firstOk = ApprovalActionReceiver.handleInlineDecision(
+                action = firstAction,
+                approvalId = approvalId,
+                notifId = notifId,
+                keyguardLocked = false,
+                resolve = { id, _, _, _, sid, rid ->
+                    if (pending) {
+                        pending = false
+                        AndroidRunRegistry.ResolveApprovalResult(
+                            found = true,
+                            approvalId = id,
+                            sessionId = sid,
+                            runId = rid,
+                        )
+                    } else {
+                        AndroidRunRegistry.ResolveApprovalResult(found = false)
+                    }
+                },
+                publish = { evt, payload -> events.add(evt to payload) },
+                cancelNotification = { cancelled.add(it) },
+                postFeedback = { feedbacks.add(it) },
+                sessionId = "sess-$idx",
+                runId = "run-$idx",
+                nowMs = 10_000L,
+                recentResolutions = tracker,
+            )
+            assertTrue(firstOk)
+            assertEquals(listOf("approval.resolved"), events.map { it.first })
+            assertEquals(listOf(notifId), cancelled)
+            assertTrue(feedbacks.isEmpty())
+
+            val secondOk = ApprovalActionReceiver.handleInlineDecision(
+                action = secondAction,
+                approvalId = approvalId,
+                notifId = notifId,
+                keyguardLocked = false,
+                resolve = { _, _, _, _, _, _ -> AndroidRunRegistry.ResolveApprovalResult(found = false) },
+                publish = { evt, payload -> events.add(evt to payload) },
+                cancelNotification = { cancelled.add(it) },
+                postFeedback = { feedbacks.add(it) },
+                sessionId = "sess-$idx",
+                runId = "run-$idx",
+                nowMs = 10_000L + ApprovalActionReceiver.RECENT_RESOLUTION_TTL_MS,
+                recentResolutions = tracker,
+            )
+            assertTrue(secondOk)
+            assertEquals(listOf("approval.resolved"), events.map { it.first })
+            assertEquals(listOf(notifId, notifId), cancelled)
+            assertTrue(feedbacks.isEmpty())
+        }
+    }
+
+    @Test
+    fun `taps after TTL expiry genuinely expired approvals and different scopes still emit NOT_FOUND feedback`() {
+        val tracker = ApprovalActionReceiver.RecentInlineResolutionTracker()
+        val resolvedOk = ApprovalActionReceiver.handleInlineDecision(
+            action = ApprovalActionReceiver.ACTION_APPROVE,
+            approvalId = "tc-shared",
+            notifId = 300_700,
+            keyguardLocked = false,
+            resolve = { _, _, _, _, sid, rid ->
+                AndroidRunRegistry.ResolveApprovalResult(
+                    found = true,
+                    approvalId = "appr-A",
+                    sessionId = sid,
+                    runId = rid,
+                )
+            },
+            publish = { _, _ -> },
+            cancelNotification = {},
+            sessionId = "sess-A",
+            runId = "run-A",
+            nowMs = 20_000L,
+            recentResolutions = tracker,
+        )
+        assertTrue(resolvedOk)
+
+        data class NotFoundCase(
+            val label: String,
+            val approvalId: String,
+            val sessionId: String?,
+            val runId: String?,
+            val nowMs: Long,
+        )
+
+        val cases = listOf(
+            NotFoundCase("genuinely expired approval", "appr-never-resolved", "sess-A", "run-A", 20_500L),
+            NotFoundCase("different sessionId", "tc-shared", "sess-B", "run-A", 20_500L),
+            NotFoundCase("different runId", "tc-shared", "sess-A", "run-B", 20_500L),
+            NotFoundCase("after TTL expiry", "tc-shared", "sess-A", "run-A", 20_000L + ApprovalActionReceiver.RECENT_RESOLUTION_TTL_MS + 1L),
+        )
+
+        for ((idx, tc) in cases.withIndex()) {
+            val events = mutableListOf<Pair<String, String>>()
+            val cancelled = mutableListOf<Int>()
+            val feedbacks = mutableListOf<ApprovalActionReceiver.InlineFeedback>()
+            val ok = ApprovalActionReceiver.handleInlineDecision(
+                action = ApprovalActionReceiver.ACTION_APPROVE,
+                approvalId = tc.approvalId,
+                notifId = 300_710 + idx,
+                keyguardLocked = false,
+                resolve = { _, _, _, _, _, _ -> AndroidRunRegistry.ResolveApprovalResult(found = false) },
+                publish = { evt, payload -> events.add(evt to payload) },
+                cancelNotification = { cancelled.add(it) },
+                postFeedback = { feedbacks.add(it) },
+                sessionId = tc.sessionId,
+                runId = tc.runId,
+                nowMs = tc.nowMs,
+                recentResolutions = tracker,
+            )
+            assertFalse(ok, tc.label)
+            assertTrue(cancelled.isEmpty(), tc.label)
+            assertEquals(ApprovalActionReceiver.FeedbackKind.NOT_FOUND, feedbacks.single().kind, tc.label)
+            val (evtName, evtBody) = events.single()
+            assertEquals("approval.failed", evtName, tc.label)
+            val json = Json.parseToJsonElement(evtBody) as JsonObject
+            assertEquals("APPROVAL_NOT_FOUND", json["code"]?.jsonPrimitive?.content, tc.label)
+        }
+    }
+
+    @Test
+    fun `in-app resolved approval still emits NOT_FOUND on stale inline notification tap`() = runBlocking {
+        val registry = AndroidRunRegistry()
+        val tracker = ApprovalActionReceiver.RecentInlineResolutionTracker()
+        try {
+            val ready = CompletableDeferred<Unit>()
+            val decision = CompletableDeferred<AndroidRunRegistry.ApprovalDecision>()
+            val runId = registry.startDetachedRun(runId = "run-inapp", sessionId = "sess-inapp") { handle ->
+                val d = handle.awaitApproval(
+                    turn = 1,
+                    toolCallId = "tc-inapp",
+                    toolName = "bash",
+                    input = buildJsonObject {},
+                    code = "HIGH_RISK",
+                    reason = "in-app approval test",
+                    risk = "high",
+                    onInlineNotify = { _, _ -> ready.complete(Unit) },
+                )
+                decision.complete(d)
+            }
+            withTimeout(5_000L) { ready.await() }
+
+            // Resolve directly via registry (simulating LoopbackSessionAndRunRoutes in-app HTTP POST)
+            val inAppResult = registry.resolveApproval(
+                approvalIdOrToolCallId = "tc-inapp",
+                approved = true,
+                sessionId = "sess-inapp",
+                runId = runId,
+            )
+            assertTrue(inAppResult.found)
+            assertTrue(withTimeout(5_000L) { decision.await() }.approved)
+
+            // Tapping the stale inline notification must still report NOT_FOUND
+            val events = mutableListOf<Pair<String, String>>()
+            val cancelled = mutableListOf<Int>()
+            val feedbacks = mutableListOf<ApprovalActionReceiver.InlineFeedback>()
+            val ok = ApprovalActionReceiver.handleInlineDecision(
+                action = ApprovalActionReceiver.ACTION_APPROVE,
+                approvalId = "tc-inapp",
+                notifId = 300_800,
+                keyguardLocked = false,
+                resolve = { id, approved, allow, reason, sid, rid ->
+                    registry.resolveApproval(id, approved, allow, reason, sid, rid)
+                },
+                publish = { evt, payload -> events.add(evt to payload) },
+                cancelNotification = { cancelled.add(it) },
+                postFeedback = { feedbacks.add(it) },
+                sessionId = "sess-inapp",
+                runId = runId,
+                nowMs = 30_000L,
+                recentResolutions = tracker,
+            )
+            assertFalse(ok)
+            assertTrue(cancelled.isEmpty())
+            assertEquals("approval.failed", events.single().first)
+            assertEquals(ApprovalActionReceiver.FeedbackKind.NOT_FOUND, feedbacks.single().kind)
+        } finally {
+            registry.close()
+        }
+    }
+
+    @Test
+    fun `typed conflicts and lockscreen guard bypass recent resolution tracker`() {
+        val tracker = ApprovalActionReceiver.RecentInlineResolutionTracker()
+        tracker.record(
+            resolvedApprovalId = "appr-guard",
+            requestedApprovalId = "appr-guard",
+            sessionId = "sess-g",
+            runId = "run-g",
+            nowMs = 40_000L,
+        )
+
+        // Lockscreen approve still blocks
+        val lockedFeedbacks = mutableListOf<ApprovalActionReceiver.InlineFeedback>()
+        val lockedOk = ApprovalActionReceiver.handleInlineDecision(
+            action = ApprovalActionReceiver.ACTION_APPROVE,
+            approvalId = "appr-guard",
+            notifId = 300_850,
+            keyguardLocked = true,
+            resolve = { _, _, _, _, _, _ -> error("must not resolve while locked") },
+            publish = { _, _ -> },
+            cancelNotification = {},
+            postFeedback = { lockedFeedbacks.add(it) },
+            sessionId = "sess-g",
+            runId = "run-g",
+            nowMs = 40_100L,
+            recentResolutions = tracker,
+        )
+        assertFalse(lockedOk)
+        assertEquals(ApprovalActionReceiver.FeedbackKind.LOCKSCREEN_UNLOCK_REQUIRED, lockedFeedbacks.single().kind)
+
+        // Typed conflict bypasses tracker
+        val conflictFeedbacks = mutableListOf<ApprovalActionReceiver.InlineFeedback>()
+        val conflictOk = ApprovalActionReceiver.handleInlineDecision(
+            action = ApprovalActionReceiver.ACTION_DENY,
+            approvalId = "appr-guard",
+            notifId = 300_851,
+            keyguardLocked = false,
+            resolve = { _, _, _, _, _, _ ->
+                AndroidRunRegistry.ResolveApprovalResult(
+                    found = false,
+                    conflict = OsmatKeepAliveService.CONFLICT_SERVICE_UNAVAILABLE,
+                )
+            },
+            publish = { _, _ -> },
+            cancelNotification = {},
+            postFeedback = { conflictFeedbacks.add(it) },
+            sessionId = "sess-g",
+            runId = "run-g",
+            nowMs = 40_200L,
+            recentResolutions = tracker,
+        )
+        assertFalse(conflictOk)
+        assertEquals(ApprovalActionReceiver.FeedbackKind.SERVICE_UNAVAILABLE, conflictFeedbacks.single().kind)
+    }
+
+    @Test
+    fun `tracker evicts oldest entry past 64 cap and expires entries safely on backward clock jump`() {
+        val tracker = ApprovalActionReceiver.RecentInlineResolutionTracker()
+        for (i in 0 until ApprovalActionReceiver.MAX_RECENT_RESOLUTIONS) {
+            tracker.record(
+                resolvedApprovalId = "appr-$i",
+                requestedApprovalId = "appr-$i",
+                sessionId = "sess-$i",
+                runId = "run-$i",
+                nowMs = 50_000L + i,
+            )
+        }
+        assertTrue(tracker.wasRecentlyResolved("appr-0", "sess-0", "run-0", nowMs = 50_100L))
+
+        // 65th entry evicts appr-0 while keeping appr-1 and appr-64
+        tracker.record(
+            resolvedApprovalId = "appr-64",
+            requestedApprovalId = "appr-64",
+            sessionId = "sess-64",
+            runId = "run-64",
+            nowMs = 50_200L,
+        )
+        assertFalse(tracker.wasRecentlyResolved("appr-0", "sess-0", "run-0", nowMs = 50_200L))
+        assertTrue(tracker.wasRecentlyResolved("appr-1", "sess-1", "run-1", nowMs = 50_200L))
+        assertTrue(tracker.wasRecentlyResolved("appr-64", "sess-64", "run-64", nowMs = 50_200L))
+
+        // Backward wall-clock jump expires all entries resolved in the future safely
+        assertFalse(tracker.wasRecentlyResolved("appr-64", "sess-64", "run-64", nowMs = 50_199L))
+        assertFalse(tracker.wasRecentlyResolved("appr-64", "sess-64", "run-64", nowMs = 50_201L))
+    }
 }
