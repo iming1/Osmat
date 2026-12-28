@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 - 切换主模型来源后，Magpie 看板、模型列表和 MCP 不再向未确认的新来源发请求。通用模型探测仍可用，切回绑定源或重新确认插件设置即可恢复。
+- Web 端新增 Magpie 生命周期客户端（`magpieLifecycleClient.ts`）与设置卡片（`MagpiePluginLifecycleCard.tsx`）：支持在 `Settings -> Plugins` 中直接查看未安装状态、全新安装、检测并一键迁移旧版 `magpie-plugin.json`，以及带行内确认和键盘 `Escape` 焦点回退的卸载流程；未安装时跳过 `/v1/plugins/magpie/config` 拉取并隐藏用量、顶栏与控制台入口，卸载时清理遥测、探针状态、持久化激活提示并自动退出 Magpie 视图。
 - 服务端与 Web 共用同级会话分支索引和比较规则；移除未使用的 Web 注册表上下文、辅助导出及旧 Magpie 模型目录包装函数。备份回滚测试在大小写不敏感的文件系统上也会先建立原始命令。
 - Android 直连请求取消后不再为恢复 HTTP 状态码重新读取已断开的连接；外链移交额外排除 `*.localhost` 和 `127.*` 数字回环地址。容器检查在 Nginx 模板变量残留时明确失败。
 - CI 新增按路径触发的 `docker-checks` 门禁并接入 `ci-gate`（`.github/workflows/ci.yml`、`AGENTS.md`）：在 `nginx:1.29-alpine` 内校验 `deploy/nginx/osmat-platform-web.conf.template` 的 `envsubst` 渲染与 `nginx -t`，通过 Buildx 缓存构建 `deploy/hub.Dockerfile` 与 `deploy/platform-web.Dockerfile`，并启动容器实测 `/v1/health` 与 `/manifest.webmanifest` HTTP 200 冒烟探活，同时在 `AGENTS.md` 补充本地复现命令。

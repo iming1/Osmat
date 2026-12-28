@@ -16,6 +16,7 @@ export interface PluginAvailabilityState {
   config?: { enabled?: boolean };
   configLoaded?: boolean;
   installed?: boolean;
+  lifecycle?: { installed?: boolean } | null;
 }
 
 export interface OptionalPluginAvailabilityInput {
@@ -98,7 +99,7 @@ function isSinglePluginAvailable(
   plugin: PluginAvailabilityState | null | undefined,
 ): boolean {
   if (!hostSupported || !plugin) return false;
-  if (plugin.installed === false) return false;
+  if (plugin.installed === false || plugin.lifecycle?.installed === false) return false;
   if (plugin.installed === true) return true;
   if (plugin.config?.enabled) return true;
   return plugin.configLoaded !== false;
