@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 Magpie 插件停用、未配置有效地址或处于受阻连接模式（`browser-local` / `platform-gateway`）时仍发出 MCP 与会话路由请求的问题：在 `useMagpiePluginStore` 导出 `isMagpieModeBlocked` 并通过统一守卫门控 `refreshDashboard`、`refreshQuotas`、`listMcpTools`、`invokeMcpTool` 与 `fetchSessionRoute`（受阻时零网络请求并返回安全本地回退值），同时在 `OsmatRemoteTimeline` 按启用态、非空 `effectiveBaseUrl` 与连接模式门控路由拉取并在不可用时立即清空陈旧 `sessionRoute`，补充专项单元测试。
 - 中英文 README 改用同一会话的桌面修复和手机追问演示，展示包邮规则的代码差异、边界测试和实付对比，附 vivo 真机浏览器截图。
 - 补充 Android 回环监听重绑后的 SSE 回放回归测试（#1121）：过期游标返回 410 `replay_gap`，有效边界游标可按序读到重绑前后的事件。未改变运行时行为。
 - 修复 `@osmat/harness` Shell 守卫对 `sed` 粘连/组合短参数与脚本写文件的漏判：抽离纯同构模块 `packages/harness/src/collab-shell-sed.ts`（`inspectSedMutation`），按左到右解析 `-i` 备份后缀（保持 `-i.bak`/`-ie`/`-i ''` 语义）、`-e`/`-f` 粘连与组合短参（如 `-es/a/b/`、`-nes/a/b/`、`-fscript.sed`、`-nfscript.sed`）及 `--expression`/`--file`，扫描静态内联脚本中的 `w`/`W`/`s///w` 写文件命令（跳过正则、`s///` 替换体、`y///` 转换及 `/dev/null`）并对 `-f`/`--file`、动态脚本和空写入目标执行 fail-closed 拦截，同步补充回归与目标提取单测。
