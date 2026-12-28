@@ -73,7 +73,7 @@ pub fn build_doctor_report(webview_loaded: Option<bool>) -> DesktopHostDoctorRep
         .unwrap_or_else(|| ("Unknown".to_string(), 0));
     let self_set_pids = collect_self_set_pids();
     let floor_job_kernel_verified = FloorJobCage::new().is_ok();
-    let (working_set_mb, private_bytes_mb) = get_own_memory_mb();
+    let (working_set_mb, private_bytes_mb) = get_own_memory_mb().unzip();
 
     DesktopHostDoctorReport {
         ok: floor_job_kernel_verified,
@@ -88,7 +88,59 @@ pub fn build_doctor_report(webview_loaded: Option<bool>) -> DesktopHostDoctorRep
         anti_flash_cloak_supported: true,
         snap_layouts_supported: true,
         webview_loaded,
-        working_set_mb: Some(working_set_mb),
-        private_bytes_mb: Some(private_bytes_mb),
+        working_set_mb,
+        private_bytes_mb,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_doctor_report(
+        floor_job_kernel_verified: bool,
+        own_memory_mb: Option<(f64, f64)>,
+    ) -> DesktopHostDoctorReport {
+        let (working_set_mb, private_bytes_mb) = own_memory_mb.unzip();
+        DesktopHostDoctorReport {
+            ok: floor_job_kernel_verified,
+            platform: "win32".to_string(),
+            driver_available: true,
+            dpi_awareness: "PerMonitorAwareV2".to_string(),
+            pid: 4242,
+            integrity_level: "Medium".to_string(),
+            integrity_rid: 0x2000,
+            self_set_pids: vec![4242],
+            floor_job_kernel_verified,
+            anti_flash_cloak_supported: true,
+            snap_layouts_supported: true,
+            webview_loaded: Some(true),
+            working_set_mb,
+            private_bytes_mb,
+        }
+    }
+
+    #[test]
+    fn doctor_report_serializes_present_memory_fields() {
+        let report = sample_doctor_report(true, Some((19.4, 11.2)));
+        let value = serde_json::to_value(&report).expect("serialize doctor report");
+
+        assert_eq!(value.get("ok"), Some(&serde_json::json!(true)));
+        assert_eq!(value.get("workingSetMb"), Some(&serde_json::json!(19.4)));
+        assert_eq!(value.get("privateBytesMb"), Some(&serde_json::json!(11.2)));
+    }
+
+    #[test]
+    fn doctor_report_omits_missing_memory_without_failing_ok() {
+        let report = sample_doctor_report(true, None);
+        let value = serde_json::to_value(&report).expect("serialize doctor report");
+
+        assert_eq!(value.get("ok"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            value.get("floorJobKernelVerified"),
+            Some(&serde_json::json!(true))
+        );
+        assert!(value.get("workingSetMb").is_none());
+        assert!(value.get("privateBytesMb").is_none());
     }
 }
