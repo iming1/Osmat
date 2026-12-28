@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 修复 `@osmat/plugins` 中 `summarizeUsageWindowFromSeries` 按严格 `ts <= nowMs` 过滤序列桶导致 UTC+ 网关本地早间纯日期桶（`YYYY-MM-DD`）与小幅时钟超前 ISO 时间戳被误丢弃的问题：按时间格式区分未来上界容差（纯日期桶放宽至 `+14h`，完整时间戳放宽至 `+5m`），继续拦截远未来异常条目并保持下界窗口切分与不可解析回退 `null` 语义，同步补充回归单元测试。
 - 中英文 README 改用同一会话的桌面修复和手机追问演示，展示包邮规则的代码差异、边界测试和实付对比，附 vivo 真机浏览器截图。
 - 补充 Android 回环监听重绑后的 SSE 回放回归测试（#1121）：过期游标返回 410 `replay_gap`，有效边界游标可按序读到重绑前后的事件。未改变运行时行为。
 - 修复 `@osmat/harness` Shell 守卫对 `sed` 粘连/组合短参数与脚本写文件的漏判：抽离纯同构模块 `packages/harness/src/collab-shell-sed.ts`（`inspectSedMutation`），按左到右解析 `-i` 备份后缀（保持 `-i.bak`/`-ie`/`-i ''` 语义）、`-e`/`-f` 粘连与组合短参（如 `-es/a/b/`、`-nes/a/b/`、`-fscript.sed`、`-nfscript.sed`）及 `--expression`/`--file`，扫描静态内联脚本中的 `w`/`W`/`s///w` 写文件命令（跳过正则、`s///` 替换体、`y///` 转换及 `/dev/null`）并对 `-f`/`--file`、动态脚本和空写入目标执行 fail-closed 拦截，同步补充回归与目标提取单测。
