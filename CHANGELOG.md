@@ -20,6 +20,7 @@
 - 修复共享提示词库浮层（`ComposerPromptPicker`，同时服务 Osmat 原生与 AgentHub 远端输入框）的 WCAG 2.2 SC 4.1.2 辅助功能缺失：复用 `useComboboxAria` 为搜索框暴露完整 combobox ARIA 属性并在空结果时清空 `aria-controls` / `aria-activedescendant`，为 `listbox` 与每个 `option` 绑定确定性 `id` 并同步裁剪后的 `safeActiveIndex`，同时为 Agent 范围切换按钮补充 `aria-pressed` 并新增行为单元测试。
 - 多模型对比弹窗内，方向键在可选模型间循环，跳过禁用项，不再跳到清空或关闭按钮。Esc 关闭后焦点回到触发按钮。移动端回复和差异来源标签支持方向键、Home 和 End，并为读屏软件关联当前面板。
 - 修复多模型并行对比路由（`POST /v1/runs/compare`）调用 `readWorkspaceAgentsMd` 时遗漏 `productStore.osmatHome?.rootDir` 导致规则回退读取 `~/.Osmat` 的问题，使自定义配置目录下的全局规则生效且已停用的工作区 `AGENTS.md` 保持过滤，并补充 HTTP 回归测试。
+- 修复 `@osmat/harness` 中 OMO-DAG 模型透传与升级解析守卫：将升级后的 `activeModel` 透传至串行与并发预取的 `delegate_subagent` 子代理，Wave 1 全部失败时保留用户主模型并同步 `dag-deep-low.assignedModel`，并将 `ESCALATE:` 升级信号解析收紧为代码块外的独立行指令以拒绝否定或引用文本误触发。
 - Magpie 卸载、重装或切换连接后，旧的设置保存与生命周期刷新回执不再重新启用已失效的配置。保留未提供生命周期接口的宿主读取配置的能力。
 - 切换插件后立即解锁新表单，旧保存请求返回时不覆盖新草稿、不清空新提交状态或弹出旧提示。窄屏换行仅作用于密钥行。
 - 将设置页插件子视图回退判定、用量摘要与搜索关键词聚合抽离至纯函数模块 `apps/web/src/plugins/settingsPluginNavigation.ts`，移除 `SettingsPluginsPanel` 对 `magpie-telemetry` 的硬编码与 `OsmatSettingsPage` / `pluginAvailability.ts` 的 Magpie 专属摘要和关键词分支：任意宿主注册插件在停用、卸载或注销时均自动退出过期子视图并清理浮层返回监听，且按 `HostPluginEntry.keywords` 与注册槽位自动参与设置搜索与用量摘要。

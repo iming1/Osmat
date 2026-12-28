@@ -401,7 +401,7 @@ describe('@osmat/harness — Pi SystemDelta, Session Branch Projection & Frontie
     const dag = planFrontierDag(profile, FRONTIER_MODEL);
     expect(dag.filter((n) => n.dependsOn.length === 0).map((n) => n.id)).toEqual(['dag-explore', 'dag-quick']);
 
-    const signal = parseEscalationSignal('Worker blocked -> ESCALATE: deep-high — 跨包状态耦合');
+    const signal = parseEscalationSignal('Worker blocked.\nESCALATE: deep-high — 跨包状态耦合');
     expect(signal?.targetCategory).toBe('deep-high');
 
     const escalated = escalateDagNode(dag, 'dag-deep-low', 'deep-high', '跨包状态耦合', FRONTIER_MODEL.id);

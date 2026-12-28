@@ -20,7 +20,8 @@ const VALID_CATEGORIES = new Set<TaskCategory>([
   'multimodal-looker'
 ]);
 
-const ESCALATE_SIGNAL_RE = /\bESCALATE\s*:\s*([a-z-]+)(?:\s*[—\-:|]\s*(.+))?/i;
+const ESCALATE_SIGNAL_RE = /^[ \t]*ESCALATE\s*:\s*([a-z-]+)(?:\s*[—\-:|]\s*(.+))?[ \t]*$/i;
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/;
 
 export function cloneDagNodes(nodes: DagNodeState[]): DagNodeState[] {
   return nodes.map((node) => ({
@@ -30,23 +31,40 @@ export function cloneDagNodes(nodes: DagNodeState[]): DagNodeState[] {
 }
 
 /**
- * Parses clean-room `ESCALATE: <category>` worker boundary handoff signals.
+ * Parses clean-room `ESCALATE: <category>` standalone worker boundary handoff directives,
+ * ignoring fenced code blocks, blockquotes, quotes, and inline/negated prose mentions.
  */
 export function parseEscalationSignal(
   workerOutput: string
 ): { targetCategory: TaskCategory; reason: string } | null {
-  const match = workerOutput.match(ESCALATE_SIGNAL_RE);
-  if (!match || !match[1]) {
-    return null;
+  let activeFence: { char: string; len: number } | null = null;
+  for (const rawLine of workerOutput.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (activeFence) {
+      if (trimmed.length >= activeFence.len && [...trimmed].every((c) => c === activeFence!.char)) {
+        activeFence = null;
+      }
+      continue;
+    }
+    const fenceMatch = rawLine.match(FENCE_OPEN_RE);
+    if (fenceMatch?.[1]) {
+      const ch = fenceMatch[1][0]!;
+      const len = fenceMatch[1].length;
+      if (ch !== '`' || !trimmed.slice(len).includes('`')) {
+        activeFence = { char: ch, len };
+      }
+      continue;
+    }
+    const match = rawLine.match(ESCALATE_SIGNAL_RE);
+    if (!match || !match[1]) continue;
+    const candidate = match[1].trim().toLowerCase() as TaskCategory;
+    if (!VALID_CATEGORIES.has(candidate)) continue;
+    return {
+      targetCategory: candidate,
+      reason: match[2]?.trim() || `触发架构复杂度边界，升级至 ${candidate} 节点处理。`
+    };
   }
-  const candidate = match[1].trim().toLowerCase() as TaskCategory;
-  if (!VALID_CATEGORIES.has(candidate)) {
-    return null;
-  }
-  return {
-    targetCategory: candidate,
-    reason: match[2]?.trim() || `触发架构复杂度边界，升级至 ${candidate} 节点处理。`
-  };
+  return null;
 }
 
 function isTermuxLocalModel(model: ModelDescriptor): boolean {

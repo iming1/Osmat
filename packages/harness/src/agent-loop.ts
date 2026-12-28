@@ -604,7 +604,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       });
 
       planConcurrentReadonlySubagents({
-        ...prefetch, prefetchedSubagents, parentOptions: options, parentHostHandlers: hostHandlers,
+        ...prefetch, prefetchedSubagents, parentOptions: activeModel === options.model ? options : { ...options, model: activeModel }, parentHostHandlers: hostHandlers,
         subagentDepth, maxTurns, runLoop: runAdaptiveAgentLoop,
       });
 
@@ -660,7 +660,7 @@ export async function runAdaptiveAgentLoop(options: LiveAgentLoopOptions): Promi
       } else if (call.name === 'delegate_subagent') {
         const sub = await executeDelegatedSubagentForLoop({
           call, callIdx, prefetchedSub, consumedSubagentIndices,
-          parentOptions: options, parentHostHandlers: hostHandlers, parentTurnId: activeTurnId,
+          parentOptions: activeModel === options.model ? options : { ...options, model: activeModel }, parentHostHandlers: hostHandlers, parentTurnId: activeTurnId,
           sessionAllowedTools, subagentDepth, maxTurns, runLoop: runAdaptiveAgentLoop,
           lastKnownContentByPath, readTokensByPath, totalUsage,
           recordModified, recordGuard, checkpoints, appendEntry,
