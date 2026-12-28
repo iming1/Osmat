@@ -366,4 +366,83 @@ describe('mergeDedupedRemoteSessions dual-index collisions', () => {
     expect(mixedMerged[0]?.execution_state).toBe('running');
     expect(mixedMerged[0]?.control_connected).toBe(true);
   });
+
+  it('keeps fresher running hubIdx over older idle provIdx when incoming binding is stale, while fencing stale-gen hubIdx', () => {
+    const baseSameGen = [
+      {
+        runner_id: 'dev_1',
+        hub_session_id: 'hub-old',
+        provider_session_id: 'codex-thread-live',
+        provider: 'codex',
+        online: true,
+        control_connected: false,
+        execution_state: 'idle',
+        host_generation: 'gen-1',
+        last_activity_at_ms: 2_000,
+        binding: {
+          hub_session_id: 'hub-old',
+          provider_session_id: 'codex-thread-live',
+          control_connected: false,
+          execution_state: 'idle',
+          host_generation: 'gen-1',
+          last_activity_at_ms: 2_000,
+        },
+      },
+      {
+        runner_id: 'dev_1',
+        hub_session_id: 'hub-live',
+        provider: 'codex',
+        online: true,
+        control_connected: true,
+        execution_state: 'running',
+        current_turn_id: 'turn-live-9',
+        host_generation: 'gen-1',
+        last_activity_at_ms: 9_000,
+        binding: {
+          hub_session_id: 'hub-live',
+          control_connected: true,
+          execution_state: 'running',
+          current_turn_id: 'turn-live-9',
+          host_generation: 'gen-1',
+          last_activity_at_ms: 9_000,
+        },
+      },
+    ];
+
+    const staleIncoming = [
+      {
+        hub_session_id: 'hub-live',
+        provider_session_id: 'codex-thread-live',
+        provider: 'codex',
+        control_connected: false,
+        execution_state: 'idle',
+        last_activity_at_ms: 1_000,
+      },
+    ];
+
+    const mergedSameGen = mergeDedupedRemoteSessions(baseSameGen, 'dev_1', 'gen-1', staleIncoming, new Map());
+    expect(mergedSameGen).toHaveLength(1);
+    expect(mergedSameGen[0]?.hub_session_id).toBe('hub-live');
+    expect(mergedSameGen[0]?.execution_state).toBe('running');
+    expect(mergedSameGen[0]?.control_connected).toBe(true);
+    expect(mergedSameGen[0]?.current_turn_id).toBe('turn-live-9');
+    expect(mergedSameGen[0]?.last_activity_at_ms).toBe(9_000);
+    expect((mergedSameGen[0]?.binding as Record<string, unknown>)?.provider_session_id).toBe('codex-thread-live');
+
+    // Host-generation fencing: stale-gen hubIdx (gen-1) must lose to live-gen provIdx (gen-2).
+    const baseStaleHubGen = [
+      {
+        ...baseSameGen[0]!,
+        host_generation: 'gen-2',
+        binding: { ...baseSameGen[0]!.binding, host_generation: 'gen-2' },
+      },
+      baseSameGen[1]!,
+    ];
+
+    const mergedGenFenced = mergeDedupedRemoteSessions(baseStaleHubGen, 'dev_1', 'gen-2', staleIncoming, new Map());
+    expect(mergedGenFenced).toHaveLength(1);
+    expect(mergedGenFenced[0]?.hub_session_id).toBe('hub-old');
+    expect(mergedGenFenced[0]?.host_generation).toBe('gen-2');
+    expect(mergedGenFenced[0]?.execution_state).toBe('idle');
+  });
 });
