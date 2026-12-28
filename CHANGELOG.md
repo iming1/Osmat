@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 修复并发多 `OSMAT_HOME` 共享工作区时本地 MCP 连接池运行期驱逐误杀兄弟主目录与工作区停用/删除泄漏问题（`apps/server/src/mcp-client.ts`、`apps/server/src/mcp-config.ts`、`apps/server/src/mcp-pool.ts`）：移除运行期 `workspace_mcp_unapproved` 与 `mcp_server_disabled` 分支对 `evictMcpServerFromPool` 的直接全局驱逐，改为按调用方作用域对账或仅释放对应 `ownerId` 签名（保留 `local-mcp-management.ts` 手动重探与跨主目录热池共享）；在 `McpPoolScopeProvenance` 与 `ScopeSignatureRecord` 中追踪 `computeProjectMcpConfigHash` 计算的 `.Osmat/mcp.json` SHA-256 哈希，当工作区配置被编辑或删除时同步清扫跨主目录陈旧作用域引用并立即回收 stdio 子进程与 Streamable HTTP 会话，补充 `apps/server/test/mcp-crosshome-eviction-and-disable.test.ts` 回归测试。
+
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
