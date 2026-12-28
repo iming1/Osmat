@@ -378,9 +378,9 @@ export async function updatePlatformAvatar(dataUrl: string | null): Promise<stri
   return res.avatar_data_url;
 }
 
-export async function fetchPlatformWebSessions(): Promise<PlatformWebSession[]> {
-  return withPlatformFetch('/v1/auth/sessions', undefined, async (res, signal) => {
-    if (!res.ok) throw await toError(res, signal);
+export async function fetchPlatformWebSessions(signal?: AbortSignal): Promise<PlatformWebSession[]> {
+  return withPlatformFetch('/v1/auth/sessions', signal ? { signal } : undefined, async (res, activeSignal) => {
+    if (!res.ok) throw await toError(res, activeSignal);
     const body = (await res.json()) as { sessions: PlatformWebSession[] };
     return Array.isArray(body.sessions) ? body.sessions : [];
   });

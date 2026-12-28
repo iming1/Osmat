@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/messages';
 import { formatSampledAtLabel, formatStorageBytes } from '../lib/remoteDesktopClient';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import { useHostTelemetry } from '../state/useHostTelemetry';
 import type { ActiveDeviceDetailTarget, RemoteDesktopStore } from '../state/useRemoteDesktopStore';
@@ -19,6 +19,7 @@ import {
   formatCompactActivity,
   formatCompactPower,
   meterTone,
+  resolveEffectiveHostTelemetryTarget,
   resolveLocalRunnerReadiness,
   resolveLocalRunnerReadinessDisplay,
   shortCpuLabel,
@@ -88,22 +89,16 @@ export function ContextHostTelemetryCard({
   const activeRunnerId = agentHub?.activeRunner?.id ?? null;
   const [selectedKey, setSelectedKey] = useState<string>('');
 
-  const effectiveTarget = useMemo<ActiveDeviceDetailTarget | null>(() => {
-    if (targets.length === 0) return null;
-    if (selectedKey) {
-      const found = targets.find((item) => item.deviceKey === selectedKey);
-      if (found) return found;
-    }
-    if (activeRunnerId) {
-      const active = targets.find((item) => item.runnerId === activeRunnerId);
-      if (active) return active;
-    }
-    if (canQueryLocalHost) {
-      const local = targets.find((item) => item.isLocalHost);
-      if (local) return local;
-    }
-    return targets.find((item) => item.online) ?? targets[0] ?? null;
-  }, [activeRunnerId, canQueryLocalHost, selectedKey, targets]);
+  const effectiveTarget = useMemo<ActiveDeviceDetailTarget | null>(
+    () =>
+      resolveEffectiveHostTelemetryTarget({
+        targets,
+        selectedKey,
+        activeRunnerId,
+        canQueryLocalHost,
+      }),
+    [activeRunnerId, canQueryLocalHost, selectedKey, targets],
+  );
 
   useEffect(() => {
     if (activeRunnerId) {
@@ -177,7 +172,7 @@ export function ContextHostTelemetryCard({
       }
       if (!mountedRef.current || signal.aborted || seq !== runnerProbeSeqRef.current) return;
       const url = resolveHubApiUrl('/v1/desktop/osmat-runner/status');
-      const res = await fetch(url, withAndroidLoopbackAuth(url, { signal }));
+      const res = await fetchWithAndroidLoopbackAuth(url, { signal });
       const data = (await raceWithAbortSignal(res.json(), signal).catch(() => null)) as {
         runner?: {
           running?: boolean;
@@ -323,7 +318,7 @@ export function ContextHostTelemetryCard({
                 className={`ctx-host-chip${active ? ' active' : ''}`}
                 aria-pressed={active}
                 title={fullTitle}
-                onClick={() => setSelectedKey(item.deviceKey)}
+                onClick={() => setSelectedKey(item.isLocalHost ? 'local-host' : item.deviceKey)}
               >
                 <span className={`remote-status-dot ${item.online ? 'online' : ''}`} />
                 <span className="ctx-host-chip-label">{item.deviceName}</span>

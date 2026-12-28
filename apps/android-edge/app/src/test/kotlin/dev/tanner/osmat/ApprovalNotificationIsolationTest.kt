@@ -432,7 +432,7 @@ class ApprovalNotificationIsolationTest {
                 ioDispatcher = dispatcher,
                 pollGateway = { _, requested ->
                     pollCount++
-                    200 to RemoteWorkMonitor.reconcile(requested, nextSnapshot)
+                    RemoteWorkMonitor.GatewayPollResult(200, RemoteWorkMonitor.reconcile(requested, nextSnapshot))
                 },
             )
             monitor.bind(gateway)

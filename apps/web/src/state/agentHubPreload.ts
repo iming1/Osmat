@@ -339,6 +339,7 @@ export function migrateCachedRemoteSessionEvents(
   runnerId: string,
   fromHubSessionId: string,
   toHubSessionId: string,
+  overwriteIfPresent = false,
 ): boolean {
   if (!fromHubSessionId || !toHubSessionId || fromHubSessionId === toHubSessionId) return false;
   const sourceKey = remoteSessionCacheKey(runnerId, fromHubSessionId);
@@ -346,7 +347,14 @@ export function migrateCachedRemoteSessionEvents(
   if (!source || (source.events.length === 0 && source.commands.length === 0)) return false;
   const targetKey = remoteSessionCacheKey(runnerId, toHubSessionId);
   const target = sessionEventCache.get(targetKey);
-  if (target && (target.events.length > 0 || target.commands.length > 0)) return false;
+  if (target && (target.events.length > 0 || target.commands.length > 0)) {
+    const sourceIsFresher = overwriteIfPresent && (
+      source.events.length > target.events.length
+      || source.commands.length > target.commands.length
+      || source.fetchedAt > target.fetchedAt
+    );
+    if (!sourceIsFresher) return false;
+  }
   if (target) {
     sessionEventCache.delete(targetKey);
     totalCacheBytes = Math.max(0, totalCacheBytes - (target.estBytes ?? 0));

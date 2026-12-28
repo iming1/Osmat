@@ -270,6 +270,7 @@ dialog.v2-dialog:where(.shortcuts-dialog) { width: min(620px, calc(100vw / var(-
   border-radius: 14px; border: 1px solid var(--amber-border); background: var(--amber-tint); color: var(--remote-ink);
   font-size: 14px; font-weight: 500; text-align: left; cursor: pointer;
 }
+.welcome-gateway-banner[aria-busy="true"] { cursor: progress; }
 .welcome-grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 28px; }
 
 /* Timeline: Find Bar, Tool Group Pill, Bounded Output, Message Action Row & Todo Card */

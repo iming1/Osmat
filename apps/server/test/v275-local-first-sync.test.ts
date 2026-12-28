@@ -66,7 +66,7 @@ describe('Osmat v2.7.5 — Local-First Sync & Snapshot Cache', () => {
       if (url.pathname === '/api/discover') {
         discoverCalls += 1;
         res.writeHead(200, JSON_HEADERS);
-        res.end(JSON.stringify({ result: [] }));
+        res.end(JSON.stringify({ result: { candidates: [], available_agents: [] } }));
         return;
       }
       if (url.pathname === '/api/snapshot') {

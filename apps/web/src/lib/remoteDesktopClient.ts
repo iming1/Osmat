@@ -6,7 +6,7 @@
  * Author: Tanner
  */
 import type { DeviceSystemSnapshot } from '@osmat/protocol';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import { dispatchPlatformAuthExpired } from './platformGateway';
 
 export type TelemetryErrorKind = 'timeout' | 'unsupported' | 'business_not_found' | 'http' | 'network';
@@ -185,7 +185,14 @@ export function formatTelemetryError(
           : '读取工作站硬件状态超时（10s），请检查连接后重试。');
   }
 
-  if (!isLocalHost && !online && (kind === 'http' || kind === 'network' || !kind)) {
+  const normalizedCode = res.errorCode?.trim().toLowerCase() ?? '';
+  const isOfflineFailure =
+    kind === 'network' ||
+    !kind ||
+    normalizedCode === 'runner_offline' ||
+    (kind === 'http' && res.httpStatus === 503 && !res.serverMessage?.trim() && !normalizedCode);
+
+  if (!isLocalHost && !online && isOfflineFailure) {
     return (
       offlineMessage ??
       (isEn
@@ -246,15 +253,12 @@ async function callRunnerDesktopRpc<T extends Record<string, unknown>>(
     const url = resolveHubApiUrl(path);
     const deadline = AbortSignal.timeout(15_000);
     const reqSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const res = await fetch(
-      url,
-      withAndroidLoopbackAuth(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: reqSignal,
-      }),
-    );
+    const res = await fetchWithAndroidLoopbackAuth(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: reqSignal,
+    });
     if (res.status === 401) dispatchPlatformAuthExpired();
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && raw && raw.ok !== false) {
@@ -573,7 +577,7 @@ export async function fetchLocalDesktopSystemStatus(
   const { deadline, reqSignal } = composeTelemetrySignal(signal);
   try {
     const url = resolveHubApiUrl(`/v1/desktop/system-status${force ? '?force=1' : ''}`);
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { signal: reqSignal }));
+    const res = await fetchWithAndroidLoopbackAuth(url, { signal: reqSignal });
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && data) {
       const snapshot = sanitizeDeviceSystemSnapshot(data, 'osmat-node');
@@ -606,7 +610,7 @@ export async function fetchRemoteRunnerSystemStatus(
   try {
     const path = `/v3/remote/runners/${encodeURIComponent(runnerId)}/system${force ? '?force=1' : ''}`;
     const url = resolveHubApiUrl(path);
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { signal: reqSignal }));
+    const res = await fetchWithAndroidLoopbackAuth(url, { signal: reqSignal });
     if (res.status === 401) dispatchPlatformAuthExpired();
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && raw) {

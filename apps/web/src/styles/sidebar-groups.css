@@ -1,0 +1,302 @@
+/* ==========================================================================
+   Osmat Sidebar Session Groups & Collapsible Folder Headers (`sidebar-groups.css`)
+   Uses existing design tokens, font weights 400/500/600, tabular-nums, zero !important.
+   Author: Tanner
+   ========================================================================== */
+
+.ah-sb-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ah-sb-new-group-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--remote-line);
+  background: var(--remote-surface);
+  color: var(--remote-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.ah-sb-new-group-btn:hover:not(:disabled) {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.ah-sb-group-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 4px;
+  border-radius: 8px;
+}
+
+.ah-sb-group-header:has(.session-menu-popover) {
+  z-index: 3;
+}
+
+.ah-sb-group-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--remote-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ah-sb-group-toggle:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.ah-sb-group-caret {
+  flex-shrink: 0;
+  color: var(--remote-muted);
+  transition: transform 0.14s ease;
+}
+
+.ah-sb-group-caret.is-open {
+  transform: rotate(90deg);
+}
+
+.ah-sb-group-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--remote-secondary);
+}
+
+.ah-sb-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ah-sb-group-count {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--cds-alpha-1);
+  color: var(--remote-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ah-sb-group-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ah-sb-group-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--remote-secondary);
+  cursor: pointer;
+  opacity: 0.72;
+}
+
+.ah-sb-group-header:hover .ah-sb-group-more-btn,
+.ah-sb-group-more-btn:focus-visible,
+.ah-sb-group-header:has(.session-menu-popover) .ah-sb-group-more-btn {
+  opacity: 1;
+}
+
+.ah-sb-group-more-btn:hover {
+  background: var(--remote-hover);
+  color: var(--remote-ink);
+}
+
+.session-menu-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--remote-line);
+}
+
+.session-menu-group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-menu-subtrigger {
+  justify-content: space-between;
+}
+
+.session-menu-subtrigger-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-menu-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.session-menu-subitem {
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.session-menu-subitem.is-active {
+  font-weight: 600;
+  color: var(--cds-clay-ink);
+}
+
+.session-menu-check-slot {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.session-menu-subitem-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ah-sb-batch-move-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ah-sb-batch-move {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--remote-line);
+  border-radius: 7px;
+  background: var(--remote-surface);
+  color: var(--remote-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ah-sb-batch-move:hover:not(:disabled) {
+  background: var(--remote-hover);
+}
+
+.ah-sb-batch-move:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ah-sb-batch-move-menu {
+  left: 0;
+  right: auto;
+  min-width: 168px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.ah-sb-group-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ah-sb-group-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--remote-ink);
+}
+
+.ah-sb-group-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ah-sb-group-counter {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--remote-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ah-sb-group-counter.is-over {
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+
+.ah-sb-group-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--remote-line-strong);
+  background: var(--remote-surface);
+  color: var(--remote-ink);
+  font-size: 13.5px;
+  font-weight: 400;
+  box-sizing: border-box;
+}
+
+.ah-sb-group-input:focus {
+  outline: none;
+  border-color: var(--cds-clay);
+  box-shadow: 0 0 0 2px var(--cds-clay-soft);
+}
+
+.ah-sb-group-error {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--danger-ink);
+}

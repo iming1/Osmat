@@ -18,7 +18,7 @@ import type {
   PublicMagpiePluginConfig,
 } from '@osmat/protocol';
 import { normalizeQuotaWindow, normalizeRequestRow, resolveUsageTotalTokens } from '@osmat/plugins';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 
 export interface MagpieRequestOptions {
   signal?: AbortSignal;
@@ -75,7 +75,7 @@ async function fetchMagpieJson<T>(
   const deadline = AbortSignal.timeout(15_000);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   try {
-    const res = await fetch(url, withAndroidLoopbackAuth(url, { ...init, signal }));
+    const res = await fetchWithAndroidLoopbackAuth(url, { ...init, signal });
     const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (!raw) return { ok: false, status: res.status, data: null, error: `HTTP_${res.status}`, message: `HTTP ${res.status}` };
     if (!res.ok) {

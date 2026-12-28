@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import '../i18n/registerAgentHubPanelMessages';
 import { useI18n } from '../i18n/messages';
-import { resolveHubApiUrl, withAndroidLoopbackAuth } from '../state/productApiClient';
+import { fetchWithAndroidLoopbackAuth, resolveHubApiUrl } from '../state/productApiClient';
 import type { OsmatProductStore } from '../types/product';
 import { WindowsControlPanel } from './WindowsControlPanel';
 import {
@@ -37,6 +37,7 @@ import {
   resolveRunnerStateBadge,
   RUNNER_ACTION_TIMEOUT_MS,
   RUNNER_STATUS_TIMEOUT_MS,
+  sanitizeRunnerBinaryName,
 } from './runnerSidecarHelpers';
 
 export {
@@ -108,7 +109,7 @@ export function AgentHubRunnerSidecarCard({
         return;
       }
       const url = resolveHubApiUrl('/v1/desktop/osmat-runner/status');
-      const res = await fetch(url, withAndroidLoopbackAuth(url, { signal: ctrl.signal }));
+      const res = await fetchWithAndroidLoopbackAuth(url, { signal: ctrl.signal });
       const data = (await raceWithAbortSignal(res.json(), ctrl.signal).catch((jsonErr) => {
         if (ctrl.signal.aborted || timedOut) throw jsonErr;
         return null;
@@ -209,15 +210,12 @@ export function AgentHubRunnerSidecarCard({
         return;
       }
       const url = resolveHubApiUrl(`/v1/desktop/osmat-runner/${action}`);
-      const res = await fetch(
-        url,
-        withAndroidLoopbackAuth(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ workspacePath: store.selectedWorkspacePath || undefined }),
-          signal: bound.ctrl.signal,
-        }),
-      );
+      const res = await fetchWithAndroidLoopbackAuth(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspacePath: store.selectedWorkspacePath || undefined }),
+        signal: bound.ctrl.signal,
+      });
       const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
         if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;
         return {};
@@ -292,7 +290,7 @@ export function AgentHubRunnerSidecarCard({
         return;
       }
       const url = resolveHubApiUrl('/v1/desktop/osmat-runner/migrate-legacy');
-      const res = await fetch(url, withAndroidLoopbackAuth(url, { method: 'POST', signal: bound.ctrl.signal }));
+      const res = await fetchWithAndroidLoopbackAuth(url, { method: 'POST', signal: bound.ctrl.signal });
       const data = (await raceWithAbortSignal(res.json(), bound.ctrl.signal).catch((jsonErr) => {
         if (bound.ctrl.signal.aborted || bound.isTimedOut()) throw jsonErr;
         return {};
@@ -485,6 +483,7 @@ export function AgentHubRunnerSidecarCard({
           const nodeLabel = cleanDeviceName
             ? (cleanDeviceId ? `${cleanDeviceName} (${cleanDeviceId.slice(-6)})` : cleanDeviceName)
             : cleanDeviceId;
+          const binaryLabel = sanitizeRunnerBinaryName(status.binaryName, status.binaryPath);
           return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5, minWidth: 0 }}>
             {nodeLabel ? (
@@ -515,11 +514,11 @@ export function AgentHubRunnerSidecarCard({
               <span className="muted-text" style={{ flexShrink: 0 }}>{m.ahRunnerConsoleUrlLabel}</span>
               <span className="mono" style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'right' }}>{status.consoleUrl}</span>
             </div>
-            {status.binaryPath ? (
+            {binaryLabel ? (
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                 <span className="muted-text">{m.ahRunnerBinaryLabel}</span>
-                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '68%' }} title={status.binaryPath}>
-                  {status.binaryName || status.binaryPath}
+                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '68%' }} title={binaryLabel}>
+                  {binaryLabel}
                 </span>
               </div>
             ) : (

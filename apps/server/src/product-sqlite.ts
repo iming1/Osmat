@@ -44,6 +44,7 @@ import {
   tokenizeForFts,
   type SessionSearchHit,
 } from './product-sqlite-search.js';
+import { clearCleanSqliteClose, closeSqliteWithWalTruncate, runStartupQuickCheckIfNeeded } from './sqlite-quick-check.js';
 
 export { isCorruptSqliteError, quarantineCorruptSqliteFiles, tryLoadNodeSqlite, type SessionSearchHit, type SessionSummaryRow };
 
@@ -160,16 +161,7 @@ export class ProductSqliteEngine {
           chmodSync(this.dbPath, 0o600);
         } catch { /* ignore on platforms without POSIX chmod */ }
         this.initSchema();
-        const checkRow = this.db.prepare('PRAGMA quick_check(1)').get();
-        if (checkRow && typeof checkRow === 'object') {
-          const result = Object.values(checkRow)[0];
-          if (result !== 'ok') {
-            throw Object.assign(
-              new Error(`SQLITE_CORRUPT: PRAGMA quick_check(1) returned ${String(result)}`),
-              { errcode: 11 },
-            );
-          }
-        }
+        runStartupQuickCheckIfNeeded(this.db, this.dbPath, { recoveryPending });
         this.hasUnicodeLower = this.registerUnicodeLower();
         this.prepareStatements();
         this.migrateLegacyJsonIfNeeded(maxCheckpoints, skipLegacyMigration);
@@ -207,14 +199,15 @@ export class ProductSqliteEngine {
   private prepareStatements(): void {
     this.stUpsertSession = this.db.prepare(`
       INSERT INTO sessions (
-        session_id, title, pinned, archived, workspace_label, workspace_path,
+        session_id, title, pinned, archived, group_id, workspace_label, workspace_path,
         agent_id, strength_profile, effort, model_id, harness_mode, execution_plane,
         created_at, updated_at, parent_session_id, branched_from_entry_id,
         active_leaf_id, allowed_tools_json,
         todos_json, entry_count, last_preview
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         title=excluded.title, pinned=excluded.pinned, archived=excluded.archived,
+        group_id=excluded.group_id,
         workspace_label=excluded.workspace_label, workspace_path=excluded.workspace_path,
         agent_id=excluded.agent_id, strength_profile=excluded.strength_profile, effort=excluded.effort,
         model_id=excluded.model_id, harness_mode=excluded.harness_mode,
@@ -465,6 +458,7 @@ export class ProductSqliteEngine {
       title,
       s.pinned ? 1 : 0,
       s.archived ? 1 : 0,
+      typeof s.groupId === 'string' && s.groupId.trim() ? s.groupId.trim() : null,
       s.workspaceLabel ?? '.osmat-workspace',
       s.workspacePath ?? null,
       s.agentId ?? 'osmat',
@@ -758,16 +752,15 @@ export class ProductSqliteEngine {
 
   close(): void {
     if (this.closed) return;
+    let flushOk = true;
     try {
       this.flushSync();
-    } catch { /* ignore on shutdown */ }
+    } catch {
+      flushOk = false;
+    }
     this.closed = true;
-    try {
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch { /* ignore */ }
-    try {
-      this.db.close();
-    } catch { /* ignore */ }
+    closeSqliteWithWalTruncate(this.db, flushOk ? this.dbPath : undefined);
+    if (!flushOk) clearCleanSqliteClose(this.dbPath);
   }
 
   /** Releases the handle without flushing or checkpointing, so a quarantined WAL keeps its original bytes. */
@@ -776,5 +769,6 @@ export class ProductSqliteEngine {
     try {
       this.db.close();
     } catch { /* ignore */ }
+    clearCleanSqliteClose(this.dbPath);
   }
 }

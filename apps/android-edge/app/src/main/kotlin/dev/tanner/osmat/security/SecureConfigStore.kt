@@ -193,6 +193,7 @@ class SecureConfigStore private constructor(
         val dreamEligible: Boolean = true,
         val keepRecentTurns: Int = 2,
         val foldOnly: Boolean = false,
+        val foldAllKeptToolResults: Boolean = false,
         val retainedTokens: Int = 0,
         val checkpointContext: StoredContext? = null,
         val modelId: String = "",
@@ -252,6 +253,10 @@ class SecureConfigStore private constructor(
     fun getSecret(key: String): String? = secrets.get(key)
 
     fun removeSecret(key: String) = secrets.remove(key)
+
+    fun <T> withConfigLock(block: () -> T): T = synchronized(configLock, block)
+
+    fun requireSecretsReadable(vararg keys: String) = secrets.requireReadable(*keys)
 
     fun isHandoffCompleted(): Boolean = getSecret(KEY_HANDOFF_COMPLETED) == "true"
 
@@ -683,6 +688,11 @@ class SecureConfigStore private constructor(
         sessionDiskStore.writeSession(updated)
         val evictedIds = previous.mapNotNull { old -> old.id.takeIf { it !in nextIds } }
         val unpersistedFailures = sessionDiskStore.evictSessions(evictedIds)
+        for (evictedId in evictedIds) {
+            if (evictedId !in unpersistedFailures) {
+                sessionEpochs.bump(evictedId)
+            }
+        }
         val published = if (unpersistedFailures.isEmpty()) {
             next
         } else {
