@@ -109,6 +109,9 @@ export function sameProviderSessionId(a: string | null | undefined, b: string | 
 
 export function preserveFinishedCodexTurn(previous: RemoteSessionInfo | undefined, incoming: RemoteSessionInfo) {
   if (!previous || !previous.controlConnected || !incoming.controlConnected ||
+      normalizeAgentProviderId(incoming.agent) !== 'codex' || normalizeAgentProviderId(previous.agent) !== 'codex' ||
+      (typeof previous.bindingCursor === 'number' && typeof incoming.bindingCursor === 'number' &&
+        previous.bindingCursor > 0 && Number.isFinite(incoming.bindingCursor) && incoming.bindingCursor > previous.bindingCursor) ||
       previous.hostGeneration !== incoming.hostGeneration || !sameProviderSessionId(previous.providerSessionId, incoming.providerSessionId) ||
       (previous.currentTurnId ?? null) !== null || (incoming.currentTurnId ?? null) !== null ||
       !isTerminalExecutionState(previous.executionState) || !isLiveRunningExecutionState(incoming.executionState)) return incoming;

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- 收紧远端会话终态守卫 `preserveFinishedCodexTurn` 的生效范围至 Codex 且 `bindingCursor` 未严格递增的场景：通过 `normalizeAgentProviderId` 同时校验 `incoming.agent` 与 `previous.agent`，并在双方 `bindingCursor` 均为正数且严格递增时放行新轮次 `running` 状态，修复受控非 Codex 会话（`claude`、`gemini`、`antigravity`、`osmat`、`acp`）及游标推进后的新轮次在 SSE 与快照轮询下被压回 `completed` 的问题，同时保留未携带游标或游标未推进的旧 Codex 快照防回弹保护并补充回归测试。
 - Responses 流按消息合并增量、输出项和终态正文，避免首段内容遮掉正式答案；仅收到文本增量就断开的连接不再视为正常完成。
 - 会话首屏合并同一次选择的并发请求，Hub 默认只读当前分支最近 100 条，提示词预览按需编译。切换分支后另取新叶，旧响应不能覆盖新分支。远端等待工作站连接回执，打开正在预加载的会话时可先读已返回的分页。
 - 移动端全局搜索按最近活动列出本机、已绑定及可打开的发现会话，滚动续显并标注来源。搜索已同步正文时分片执行，切词可取消。本机与远端未读蓝点按连接和账号保存在本设备；同条数的新回答可重新提示，远端仅显示旧缓存时不清除未读。
