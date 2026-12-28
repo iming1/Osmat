@@ -12,7 +12,12 @@ import {
   splitTableCells,
   type NestedListItemNode,
 } from './MarkdownExtras';
-import { extractDisplayMathBody, extractInlineMathBody, INLINE_MATH_TOKEN_SOURCE } from './MarkdownMath';
+import {
+  extractDisplayMathBody,
+  extractInlineMathBody,
+  INLINE_MATH_SPAN_SOURCE,
+  INLINE_MATH_TOKEN_SOURCE,
+} from './MarkdownMath';
 
 const BARE_URL_CJK_STOP =
   '\\u3001\\u3002\\u3008-\\u3011\\u3014-\\u301b\\u301d-\\u301f' +
@@ -22,7 +27,15 @@ const MD_IMAGE_TOKEN_SOURCE = '!\\[([^\\]\\n]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\
 const MD_LINK_TOKEN_SOURCE = '\\[([^\\]\\n]+)\\]\\((<[^<>\\n]+>|(?:\\/?[a-zA-Z]:[\\\\/](?:[^()\\n]|\\([^()\\n]*\\))+)|(?:\\/(?!\\/|\\\\|\\s)(?:[^()/\\n]|\\([^()/\\n]*\\))+\\/(?:[^()\\n]|\\([^()\\n]*\\))+)|(?:[^()\\s]|\\([^()\\s]*\\))+)\\)';
 
 function inlineSpanAtom(delimiter: string) {
-  return '(?:`[^`\\n]+`|`(?![^`\\n]+`)|\\\\.|[^`\\\\\\n' + delimiter + '])';
+  return (
+    '(?:`[^`\\n]+`|`(?![^`\\n]+`)|' +
+    INLINE_MATH_SPAN_SOURCE +
+    '|(?!(?:' +
+    INLINE_MATH_SPAN_SOURCE +
+    '))\\$|\\\\.|[^`\\\\$\\n' +
+    delimiter +
+    '])'
+  );
 }
 
 const INLINE_SPAN_ATOM = inlineSpanAtom('*');

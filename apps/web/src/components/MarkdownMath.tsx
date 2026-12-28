@@ -47,15 +47,24 @@ function ensureKatexLoaded(): Promise<KatexModule | null> {
   return katexLoadPromise;
 }
 
+const EVEN_BACKSLASH_LOOKBEHIND = '(?<=(?:^|[^\\\\])(?:\\\\\\\\)*)';
+const UNESCAPED_DOUBLE_DOLLAR_RE = /(?<=(?:^|[^\\])(?:\\\\)*)\$\$/;
+const ODD_TRAILING_BACKSLASH_RE = /(?<!\\)(?:\\\\)*\\$/;
+
 /**
- * Extracts a standalone display-math block (`$$...$$`) if the entire block is wrapped in `$$`.
+ * Extracts a standalone display-math block (`$$...$$`) if the entire block is wrapped in `$$`
+ * and does not contain internal unescaped `$$` delimiters.
  */
 export function extractDisplayMathBody(block: string): string | null {
   const trimmed = block.trim();
   if (!trimmed.startsWith('$$') || !trimmed.endsWith('$$') || trimmed.length < 5) {
     return null;
   }
-  const inner = trimmed.slice(2, -2).trim();
+  const rawInner = trimmed.slice(2, -2);
+  if (UNESCAPED_DOUBLE_DOLLAR_RE.test(rawInner) || ODD_TRAILING_BACKSLASH_RE.test(rawInner)) {
+    return null;
+  }
+  const inner = rawInner.trim();
   return inner.length > 0 ? inner : null;
 }
 
@@ -80,6 +89,17 @@ export function extractInlineMathBody(raw: string): string | null {
   return body;
 }
 
+const INLINE_MATH_CURRENCY_GUARD =
+  '(?!\\d[\\d,.]*(?:(?:\\s*[-–—~～/]\\s*\\$)|(?:[-–~～]\\d[\\d,.]*)?(?:\\/[\\u3400-\\u9fff]|(?:[kKmMbB]|USD|usd|\\/[a-zA-Z]{2,})?[,.;:!?)}\\]]?(?:\\s*[\\u3000-\\u303f\\u3400-\\u9fff\\uff00-\\uffef\\u2013\\u2014\\u2018\\u2019\\u201c\\u201d\\u2026]|\\s+(?:[a-zA-Z]{2,}|[aA]\\s+[a-zA-Z]{2,})|\\s*$))))';
+
+/**
+ * Capturing-group-free inline math span matcher (`$$...$$` or `$...$`) reused by both
+ * `INLINE_MATH_RE` and `markdownInlineParser.ts` (`inlineSpanAtom`).
+ */
+export const INLINE_MATH_SPAN_SOURCE =
+  `(?:${EVEN_BACKSLASH_LOOKBEHIND}\\$\\$(?!\\$)(?:\\\\.|[^$\\\\\\n])+?${EVEN_BACKSLASH_LOOKBEHIND}\\$\\$|` +
+  `${EVEN_BACKSLASH_LOOKBEHIND}\\$(?!\\$)(?!\\s)${INLINE_MATH_CURRENCY_GUARD}(?:\\\\.|[^$\\\\\\n])+?(?<!\\s)${EVEN_BACKSLASH_LOOKBEHIND}\\$(?!\\d))`;
+
 /**
  * Inline `$$...$$` / `$...$` matcher rejecting currency literals like `$10`, `$50.00`,
  * CJK prices (`$10元`, `$10，`, `$10-$20`, `$10/月`), or escaped `\$` even when followed
@@ -90,8 +110,10 @@ export function extractInlineMathBody(raw: string): string | null {
  * IMPORTANT: Must contain NO capturing groups so `INLINE_TOKEN_SOURCE` positional groups
  * in `markdownInlineParser.ts` do not shift.
  */
-const INLINE_MATH_RE =
-  /(?:(?<!\\)\$\$(?!\$)(?:\\.|[^$\\\n])+?(?<!\\)\$\$|(?<!\\)\$(?!\$)(?!\s)(?!\d[\d,.]*(?:(?:\s*[-–—~～/]\s*\$)|(?:[-–~～]\d[\d,.]*)?(?:\/[\u3400-\u9fff]|(?:[kKmMbB]|USD|usd|\/[a-zA-Z]{2,})?[,.;:!?)}\]]?(?:\s*[\u3000-\u303f\u3400-\u9fff\uff00-\uffef\u2013\u2014\u2018\u2019\u201c\u201d\u2026]|\s+[a-zA-Z]|\s*$))))(?:\\.|[^$\\\n])+?(?<!\s)(?<!\\)\$(?!\d)|(?<!\\)\${2,})/g;
+const INLINE_MATH_RE = new RegExp(
+  `(?:${INLINE_MATH_SPAN_SOURCE}|${EVEN_BACKSLASH_LOOKBEHIND}` + '\\${2,})',
+  'g',
+);
 export const INLINE_MATH_TOKEN_SOURCE = INLINE_MATH_RE.source;
 
 export function splitInlineMathSegments(
