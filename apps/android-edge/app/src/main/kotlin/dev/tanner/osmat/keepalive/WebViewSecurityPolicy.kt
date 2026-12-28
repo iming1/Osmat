@@ -26,6 +26,14 @@ internal object WebViewSecurityPolicy {
         val headers: Map<String, String>,
     )
 
+    fun resolveNavigationLoopbackPort(
+        boundPort: Int?,
+        loadedLoopbackPort: Int,
+        defaultPort: Int = LoopbackControlServer.DEFAULT_PORT,
+    ): Int = boundPort?.takeIf { it > 0 }
+        ?: loadedLoopbackPort.takeIf { it > 0 }
+        ?: defaultPort
+
     fun buildLoopbackBootUrl(
         loopbackHost: String = LoopbackControlServer.LOOPBACK_HOST,
         boundPort: Int,

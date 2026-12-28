@@ -17,6 +17,7 @@
 - 技能写入和删除按读取时相同的大小与正文条件匹配同名文件，不覆盖排在有效技能之前的空正文草稿。
 
 - 记忆注入的已有行数必须是非负安全整数。CR、CRLF 与 Unicode 行分隔符都计入 200 行上限，防止不同来源的文本被少算。
+- 修复 Android WebView 导航回环端口解析与外部浏览器移交校验：`MainActivity.shouldOverrideUrlLoading` 通过 `WebViewSecurityPolicy.resolveNavigationLoopbackPort` 优先复用已加载的 `loadedLoopbackPort`（避免服务解绑或端口为 `0` 时误回退默认端口），同时在 `OverlayExternalLinkHandoff.isAllowedExternalUrl` 规范化非 `mailto` 主机名并拦截 `127.0.0.1`、`localhost`、`[::1]`、`::1` 与 `0.0.0.0`，防止临时端口回环地址（含 `osmat_token`）被移交至外部浏览器。
 
 - 同一会话流式追加时复用未变化的分支索引，避免历史轮次因分页重复渲染。
 
