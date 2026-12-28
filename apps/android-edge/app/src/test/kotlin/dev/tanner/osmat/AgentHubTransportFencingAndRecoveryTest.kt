@@ -562,4 +562,150 @@ class AgentHubTransportFencingAndRecoveryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun activeScreen429RetryAfter45sHonoredUpTo60sWhileExponentialBackoffStaysAt15s() {
+        val policy = NativeAgentHubScreenBackoffPolicy()
+        assertEquals(45_000L, policy.retryDelayMs(1_000L, retryAfterMs = 45_000L, screenInteractive = true))
+        assertEquals(60_000L, policy.retryDelayMs(1_000L, retryAfterMs = 120_000L, screenInteractive = true))
+        assertEquals(15_000L, policy.retryDelayMs(45_000L, retryAfterMs = null, screenInteractive = true, jitterFn = { it }))
+        assertEquals(120_000L, policy.retryDelayMs(180_000L, retryAfterMs = null, screenInteractive = false, jitterFn = { it }))
+
+        val (dir, store) = newStore("osmat-429-45s-")
+        val upstreamHit = CountDownLatch(1)
+        val (server, stop, acceptThread) = startMockServer { sock, _, _ ->
+            readHttpRequest(sock)
+            writeJsonResponse(
+                sock.getOutputStream(),
+                "429 Too Many Requests",
+                """{"ok":false,"error":"rate_limited"}""",
+                extraHeaders = "Retry-After: 45\r\n",
+            )
+            upstreamHit.countDown()
+        }
+        try {
+            store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-429-45s")
+            val client = AgentHubGatewayClient(store, json)
+            val stream = NativeAgentHubKeepAliveStream(store, client)
+            stream.setScreenInteractive(true)
+            stream.start()
+            try {
+                assertTrue("Expected upstream 429 hit", upstreamHit.await(4, TimeUnit.SECONDS))
+                assertTrue(
+                    "Expected active cooldown >= 40s on screen-on 429 Retry-After: 45",
+                    waitUntil(2_000L) { (stream.activeCooldownRetryAfterSeconds() ?: 0L) >= 40L },
+                )
+            } finally {
+                stream.close()
+            }
+        } finally {
+            stop.countDown()
+            runCatching { server.close() }
+            acceptThread.join(1_000)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun forcedHandoverResetsBackoffSkipsTransientPenaltyAndReconnectsImmediately() {
+        val decision = NativeAgentHubStreamPolicy.evaluateReconnectDecision(
+            networkAvailable = true,
+            paused = false,
+            connectedAtMs = 0L,
+            hasTransientDisconnect = true,
+            forcedHandover = true,
+            backoffResetRequested = true,
+            receivedAnyFrame = false,
+        )
+        assertFalse(decision.shouldIncrementTransientRetries)
+        assertTrue(decision.shouldResetBackoff)
+        assertTrue(decision.skipSleep)
+
+        val (dir, store) = newStore("osmat-handover-fast-")
+        val firstConnected = CountDownLatch(1)
+        val secondConnected = CountDownLatch(1)
+        val (server, stop, acceptThread) = startMockServer { sock, idx, stopLatch ->
+            readHttpRequest(sock)
+            writeSse200(sock.getOutputStream(), "ep-handover", ": open\n\n")
+            if (idx == 1) firstConnected.countDown() else secondConnected.countDown()
+            stopLatch.await(5, TimeUnit.SECONDS)
+        }
+        try {
+            store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-handover")
+            val client = AgentHubGatewayClient(store, json)
+            val slowPolicy = NativeAgentHubScreenBackoffPolicy(
+                initialBackoffMs = 5_000L,
+                interactiveMaxBackoffMs = 15_000L,
+                screenOffMaxBackoffMs = 120_000L,
+            )
+            val stream = NativeAgentHubKeepAliveStream(store, client, backoffPolicy = slowPolicy)
+            stream.start()
+            try {
+                assertTrue("Expected initial SSE connect", firstConnected.await(4, TimeUnit.SECONDS))
+                assertTrue(waitUntil(2_000L) { stream.telemetry().upstreamConnected })
+                val startNanos = System.nanoTime()
+                stream.setNetworkAvailable(available = true, forceRefresh = true)
+                assertTrue("Expected immediate handover reconnect", secondConnected.await(2, TimeUnit.SECONDS))
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+                assertTrue("Forced handover must reconnect without 5s backoff sleep, took ${elapsedMs}ms", elapsedMs < 1_500L)
+            } finally {
+                stream.close()
+            }
+        } finally {
+            stop.countDown()
+            runCatching { server.close() }
+            acceptThread.join(1_000)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun loopbackSseCooldownBlocksNonRelayQueryBeforeProxySseStream() {
+        val (dir, store) = newStore("osmat-loopback-nonrelay-429-")
+        val upstreamHits = AtomicInteger(0)
+        val first429 = CountDownLatch(1)
+        val (server, stop, acceptThread) = startMockServer { sock, _, _ ->
+            readHttpRequest(sock)
+            upstreamHits.incrementAndGet()
+            writeJsonResponse(
+                sock.getOutputStream(),
+                "429 Too Many Requests",
+                """{"ok":false,"error":"rate_limited"}""",
+                extraHeaders = "Retry-After: 45\r\n",
+            )
+            first429.countDown()
+        }
+        store.saveAgentHubConfig(baseUrl = "http://127.0.0.1:${server.localPort}", token = "tok-cooldown")
+        val loopback = LoopbackControlServer(requestedPort = 0, configStore = store)
+        val relay = loopback.nativeAgentHubStream
+        val loopbackPort = loopback.start()
+        relay.start()
+        try {
+            assertTrue("Expected relay to hit upstream 429", first429.await(4, TimeUnit.SECONDS))
+            assertTrue(waitUntil(2_000L) { (relay.activeCooldownRetryAfterSeconds() ?: 0L) >= 40L })
+            val hitsBefore = upstreamHits.get()
+
+            val conn = (URI("http://127.0.0.1:$loopbackPort/v3/remote/stream?session=sess-nonrelay").toURL()
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2_000
+                readTimeout = 2_000
+            }
+            try {
+                assertEquals(429, conn.responseCode)
+                val retryAfter = conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 0L
+                assertTrue("Expected Retry-After >= 40s, got $retryAfter", retryAfter >= 40L)
+            } finally {
+                conn.disconnect()
+            }
+            assertEquals("Non-relay SSE query during cooldown must not call proxySseStream", hitsBefore, upstreamHits.get())
+        } finally {
+            relay.close()
+            loopback.close()
+            stop.countDown()
+            runCatching { server.close() }
+            acceptThread.join(1_000)
+            dir.deleteRecursively()
+        }
+    }
 }
