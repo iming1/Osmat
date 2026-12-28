@@ -13,7 +13,7 @@ import {
   normalizeUsageSummary,
   summarizeUsageWindowFromSeries,
 } from '../src/magpie-cloud-normalizers.js';
-import { classifyMagpieModel } from '../src/magpie-plugin.js';
+import { classifyModel } from '../src/model-catalog.js';
 import { MagpieCloudClient } from '../src/magpie-cloud-client.js';
 
 describe('@osmat/plugins Magpie normalizers and classifier hardening', () => {
@@ -291,27 +291,27 @@ describe('@osmat/plugins Magpie normalizers and classifier hardening', () => {
   });
 
   it('safely classifies malformed /v1/models payloads without throwing and keeps listModels resilient', async () => {
-    const nonArrayEndpoints = classifyMagpieModel({
+    const nonArrayEndpoints = classifyModel({
       id: 'm1',
       endpoints: '/v1/messages' as unknown as string[],
     });
     expect(nonArrayEndpoints.preferredWireApi).toBe('openai-completions');
     expect(nonArrayEndpoints.provider).toBe('unknown');
 
-    const nullInNativeEndpoints = classifyMagpieModel({
+    const nullInNativeEndpoints = classifyModel({
       id: 'm2',
       native_endpoints: [null as unknown as string, '/v1/messages'],
     });
     expect(nullInNativeEndpoints.preferredWireApi).toBe('anthropic-messages');
 
-    const invalidNativeFallsBackToValidEndpoints = classifyMagpieModel({
+    const invalidNativeFallsBackToValidEndpoints = classifyModel({
       id: 'm2b',
       native_endpoints: [null as unknown as string],
       endpoints: ['/v1/responses'],
     });
     expect(invalidNativeFallsBackToValidEndpoints.preferredWireApi).toBe('openai-responses');
 
-    const nonStringOwnerAndDisplay = classifyMagpieModel({
+    const nonStringOwnerAndDisplay = classifyModel({
       id: 'm3',
       owned_by: 12345 as unknown as string,
       display_name: { bad: true } as unknown as string,

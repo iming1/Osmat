@@ -9,12 +9,11 @@ import type { ModelDescriptor } from '@osmat/protocol';
 import {
   backfillModelDescriptorFromBuiltin,
   buildModelProbeHeaders,
-  classifyMagpieModel,
   classifyModel,
   createMagpieGatewayAdapter,
   extractRawModelsPayload,
   findBuiltinModelMatch,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   isChatCapableDiscoveredModel,
   normalizeDiscoveredRawModel,
   parseDiscoveredModelsPayload,
@@ -83,12 +82,16 @@ describe('@osmat/plugins model-discovery-pipeline', () => {
   });
 
   it('backfills unknown capabilities from builtin catalog while preserving explicit upstream values', () => {
-    const catalog = getBuiltinModelCatalog();
-    const builtinOpus = findBuiltinModelMatch(catalog, 'claude-opus-4-6');
-    expect(builtinOpus?.id).toBe('anthropic/claude-opus-4-6');
+    const adapter = createMagpieGatewayAdapter();
+    const catalog = getDefaultModelCatalog();
+    const matchedOpus = findBuiltinModelMatch(catalog, 'claude-opus-4-6');
+    expect(matchedOpus?.id).toBe('anthropic/claude-opus-4-6');
+    const builtinOpus = adapter.enrichModelDescriptor!(matchedOpus!, {
+      magpie_price: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+    });
 
-    const rawLive = classifyMagpieModel({ id: 'claude-opus-4-6' });
-    const filled = backfillModelDescriptorFromBuiltin(rawLive, builtinOpus!);
+    const rawLive = classifyModel({ id: 'claude-opus-4-6' });
+    const filled = backfillModelDescriptorFromBuiltin(rawLive, builtinOpus);
     expect(filled).toMatchObject({
       id: 'claude-opus-4-6',
       displayName: 'Claude Opus 4.6',
@@ -98,11 +101,11 @@ describe('@osmat/plugins model-discovery-pipeline', () => {
       supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
     });
     expect(filled.modalities.input).toContain('image');
-    expect(filled.price).toEqual(builtinOpus!.price);
+    expect(filled.price).toEqual(builtinOpus.price);
     expect(filled.contextWindowUnknown).toBeUndefined();
     expect(filled.supportedEffortsUnknown).toBeUndefined();
 
-    const customContext = classifyMagpieModel({ id: 'gpt-5.4-pro', context_window: 500_000 });
+    const customContext = classifyModel({ id: 'gpt-5.4-pro', context_window: 500_000 });
     const builtinGpt = findBuiltinModelMatch(catalog, 'gpt-5.4-pro')!;
     const filledGpt = backfillModelDescriptorFromBuiltin(customContext, builtinGpt);
     expect(filledGpt.contextWindow).toBe(500_000);
@@ -235,7 +238,8 @@ describe('@osmat/plugins model-discovery-pipeline', () => {
   });
 
   it('recomputes frontier tier in direct backfillModelDescriptorFromBuiltin while preserving wireApi, explicit overrides, tier pins, and price metadata', () => {
-    const catalog = getBuiltinModelCatalog();
+    const adapter = createMagpieGatewayAdapter();
+    const catalog = getDefaultModelCatalog();
     const builtinOpus = findBuiltinModelMatch(catalog, 'anthropic/claude-opus-4-6')!;
     const builtinGpt = findBuiltinModelMatch(catalog, 'openai/gpt-5.4-pro')!;
 
@@ -273,10 +277,11 @@ describe('@osmat/plugins model-discovery-pipeline', () => {
     expect(backfilledPinned.tierReasons).not.toContain('reasoning:absent');
 
     // 4. Existing price metadata and price:* score delta are preserved on direct backfill
-    const pricedLive = classifyMagpieModel({
+    const pricedRaw = {
       id: 'anthropic/claude-opus-4-6',
       magpie_price: { input: 0.05, output: 0.2 },
-    });
+    };
+    const pricedLive = adapter.enrichModelDescriptor!(classifyModel(pricedRaw), pricedRaw);
     expect(pricedLive.tierReasons).toContain('price:ultra-cheap-or-local');
     const backfilledPriced = backfillModelDescriptorFromBuiltin(pricedLive, builtinOpus);
     expect(backfilledPriced.price).toEqual({ input: 0.05, output: 0.2 });

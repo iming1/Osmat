@@ -10,7 +10,7 @@ import {
   buildGeminiGenerateContentBody,
   createMagpieGatewayAdapter,
   describeFetchError,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   normalizeWireEndpointBase,
   resolveGeminiStreamUrl,
   resolveModelListUrl,
@@ -18,7 +18,7 @@ import {
   streamWireModelTurn,
 } from '../src/index.js';
 
-const CLAUDE_MODEL = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+const CLAUDE_MODEL = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
 const GEMINI_MODEL: ModelDescriptor = {
   ...CLAUDE_MODEL,
   id: 'google/gemini-2.5-pro',

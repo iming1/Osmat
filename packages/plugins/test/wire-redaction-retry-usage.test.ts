@@ -8,7 +8,7 @@ import type { ModelDescriptor } from '@osmat/protocol';
 import {
   buildOpenAiCompletionsBody,
   describeFetchError,
-  getBuiltinModelCatalog,
+  getDefaultModelCatalog,
   parseOpenAiCompletionsSse,
   redactUrlSecretsInMessage,
   sanitizeUrlForError,
@@ -46,7 +46,7 @@ describe('Wire Redaction, Retry-After, DeepSeek Payload & Cache Write Usage (@os
     expect(shortInfo.detail).toBe('Upstream error connecting to host');
 
     // End-to-end streamWireModelTurn network failure with key straddling 180-char boundary
-    const model = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const model = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const result = await streamWireModelTurn({
       endpointBase: 'https://api.example.com/v1',
       apiKey: syntheticKey,
@@ -97,7 +97,7 @@ describe('Wire Redaction, Retry-After, DeepSeek Payload & Cache Write Usage (@os
   });
 
   it('falls back to backoff on negative Retry-After, clamps Retry-After: 0 to 100ms, and preserves retry-after-ms precedence', async () => {
-    const sonnet = getBuiltinModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
+    const sonnet = getDefaultModelCatalog().find((m) => m.id === 'anthropic/claude-sonnet-4-6')!;
     const recordedDelays: number[] = [];
     const origSetTimeout = globalThis.setTimeout;
     globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
@@ -150,7 +150,7 @@ describe('Wire Redaction, Retry-After, DeepSeek Payload & Cache Write Usage (@os
   });
 
   it('emits empty reasoning_content on DeepSeek reasoner tool turns while keeping strict OpenAI/Azure/Gemini omitting it', () => {
-    const baseModel = getBuiltinModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
+    const baseModel = getDefaultModelCatalog().find((m) => m.id === 'workbuddy/deepseek-v4.1-flash')!;
     const toolMessages = [
       { role: 'user' as const, content: 'read file' },
       {
