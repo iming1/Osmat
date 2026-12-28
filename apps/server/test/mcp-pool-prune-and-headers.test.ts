@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildLocalMcpToolsRuntime,
   disposeLocalMcpPool,
   getLocalMcpPoolStats,
   invokeLocalMcpServer,
   loadLocalMcpServers,
 } from '../src/mcp-client.js';
+import { saveLocalMcpConfigAndReload, trustWorkspaceLocalMcpConfig } from '../src/local-mcp-management.js';
 import { buildMcpServerSignature } from '../src/mcp-pool.js';
 import { approveProjectMcpConfig } from '../src/mcp-trust.js';
 
@@ -27,6 +29,13 @@ function isPidAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function extractRuntimeStdioPid(content: string): number {
+  const pid = (JSON.parse(content) as { pid?: unknown }).pid;
+  expect(typeof pid).toBe('number');
+  expect(pid as number).toBeGreaterThan(0);
+  return pid as number;
 }
 
 function writeTestStdioServer(dir: string): string {
@@ -529,6 +538,167 @@ describe('MCP pool base-layer pruning and case-insensitive HTTP header merging',
       expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 0, httpCount: 1 });
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it('evicts ownerId-keyed project stdio and HTTP sessions on trustWorkspaceLocalMcpConfig(false) while isolating sibling home and project', async () => {
+    const root = makeTempDir('osmat-mcp-owner-revoke-');
+    const homeA = join(root, 'home-a');
+    const homeB = join(root, 'home-b');
+    const projA = join(root, 'proj-a');
+    const projB = join(root, 'proj-b');
+    mkdirSync(homeA, { recursive: true });
+    mkdirSync(homeB, { recursive: true });
+    mkdirSync(join(projA, '.Osmat'), { recursive: true });
+    mkdirSync(join(projB, '.Osmat'), { recursive: true });
+    const script = writeTestStdioServer(root);
+    const srv = await startStrictHttpMcpServer();
+
+    try {
+      writeFileSync(
+        join(projA, '.Osmat', 'mcp.json'),
+        JSON.stringify({
+          mcpServers: {
+            projAStdio: { command: process.execPath, args: [script, 'proj-a'] },
+            projAHttp: { url: `${srv.url}?proj=a` },
+          },
+        }),
+        'utf8',
+      );
+      writeFileSync(
+        join(projB, '.Osmat', 'mcp.json'),
+        JSON.stringify({
+          mcpServers: {
+            projBStdio: { command: process.execPath, args: [script, 'proj-b'] },
+            projBHttp: { url: `${srv.url}?proj=b` },
+          },
+        }),
+        'utf8',
+      );
+
+      // 1. Single ownerId-keyed runtime in homeA/projA warms stdio + HTTP, then revoking trust evicts both to 0.
+      approveProjectMcpConfig(projA, homeA);
+      const rtA1 = buildLocalMcpToolsRuntime({ osmatHomeDir: homeA, workspaceRoot: projA, ownerId: 'acp-homeA-projA' })!;
+      const resStdio1 = await rtA1.execute({ name: 'local_mcp', input: { server: 'projAStdio', action: 'call_tool', tool: 'probe', arguments: {} } });
+      const resHttp1 = await rtA1.execute({ name: 'local_mcp', input: { server: 'projAHttp', action: 'call_tool', tool: 'ping', arguments: {} } });
+      expect(resStdio1?.ok && resHttp1?.ok).toBe(true);
+      const pidA1 = extractRuntimeStdioPid(resStdio1!.content);
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 1, httpCount: 1 });
+
+      const revoke1 = await trustWorkspaceLocalMcpConfig(false, { osmatHomeDir: homeA, workspaceRoot: projA });
+      expect(revoke1.ok).toBe(true);
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 0, httpCount: 0 });
+      await expect.poll(() => srv.deletedSessions, { timeout: 2000 }).toEqual(['strict-sid-1']);
+      await expect.poll(() => isPidAlive(pidA1), { timeout: 2000 }).toBe(false);
+
+      // 2. Cross-home and cross-project isolation: homeA/projA, homeB/projA, and homeA/projB are all active.
+      approveProjectMcpConfig(projA, homeA);
+      approveProjectMcpConfig(projA, homeB);
+      approveProjectMcpConfig(projB, homeA);
+      const rtHomeAProjA = buildLocalMcpToolsRuntime({ osmatHomeDir: homeA, workspaceRoot: projA, ownerId: 'acp-a-projA' })!;
+      const rtHomeBProjA = buildLocalMcpToolsRuntime({ osmatHomeDir: homeB, workspaceRoot: projA, ownerId: 'acp-b-projA' })!;
+      const rtHomeAProjB = buildLocalMcpToolsRuntime({ osmatHomeDir: homeA, workspaceRoot: projB, ownerId: 'acp-a-projB' })!;
+
+      const rAStdio = await rtHomeAProjA.execute({ name: 'local_mcp', input: { server: 'projAStdio', action: 'call_tool', tool: 'probe', arguments: {} } });
+      const rAHttp = await rtHomeAProjA.execute({ name: 'local_mcp', input: { server: 'projAHttp', action: 'call_tool', tool: 'ping', arguments: {} } });
+      const rBStdio = await rtHomeBProjA.execute({ name: 'local_mcp', input: { server: 'projAStdio', action: 'call_tool', tool: 'probe', arguments: {} } });
+      const rBHttp = await rtHomeBProjA.execute({ name: 'local_mcp', input: { server: 'projAHttp', action: 'call_tool', tool: 'ping', arguments: {} } });
+      const rProjBStdio = await rtHomeAProjB.execute({ name: 'local_mcp', input: { server: 'projBStdio', action: 'call_tool', tool: 'probe', arguments: {} } });
+      const rProjBHttp = await rtHomeAProjB.execute({ name: 'local_mcp', input: { server: 'projBHttp', action: 'call_tool', tool: 'ping', arguments: {} } });
+      expect(rAStdio?.ok && rAHttp?.ok && rBStdio?.ok && rBHttp?.ok && rProjBStdio?.ok && rProjBHttp?.ok).toBe(true);
+      const pidA2 = extractRuntimeStdioPid(rAStdio!.content);
+      const pidProjB = extractRuntimeStdioPid(rProjBStdio!.content);
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 2, httpCount: 2 });
+
+      // Revoking projA in homeA must NOT evict homeB/projA or homeA/projB.
+      await trustWorkspaceLocalMcpConfig(false, { osmatHomeDir: homeA, workspaceRoot: projA });
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 2, httpCount: 2 });
+      expect(srv.deletedSessions).toEqual(['strict-sid-1']);
+      expect(isPidAlive(pidA2)).toBe(true);
+      expect(isPidAlive(pidProjB)).toBe(true);
+
+      // Revoking projA in homeB now evicts projA while keeping homeA/projB intact.
+      await trustWorkspaceLocalMcpConfig(false, { osmatHomeDir: homeB, workspaceRoot: projA });
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 1, httpCount: 1 });
+      await expect.poll(() => srv.deletedSessions, { timeout: 2000 }).toEqual(['strict-sid-1', 'strict-sid-2']);
+      await expect.poll(() => isPidAlive(pidA2), { timeout: 2000 }).toBe(false);
+      expect(isPidAlive(pidProjB)).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('evicts ownerId-keyed project stdio and HTTP sessions on workspace config disable or file deletion without affecting sibling project', async () => {
+    const root = makeTempDir('osmat-mcp-owner-disable-');
+    const homeA = join(root, 'home-a');
+    const projA = join(root, 'proj-a');
+    const projB = join(root, 'proj-b');
+    mkdirSync(homeA, { recursive: true });
+    mkdirSync(join(projA, '.Osmat'), { recursive: true });
+    mkdirSync(join(projB, '.Osmat'), { recursive: true });
+    const script = writeTestStdioServer(root);
+    const srv = await startStrictHttpMcpServer();
+
+    try {
+      writeFileSync(
+        join(projA, '.Osmat', 'mcp.json'),
+        JSON.stringify({
+          mcpServers: {
+            projAStdio: { command: process.execPath, args: [script, 'a'] },
+            projAHttp: { url: `${srv.url}?p=a` },
+          },
+        }),
+        'utf8',
+      );
+      writeFileSync(
+        join(projB, '.Osmat', 'mcp.json'),
+        JSON.stringify({
+          mcpServers: {
+            projBStdio: { command: process.execPath, args: [script, 'b'] },
+            projBHttp: { url: `${srv.url}?p=b` },
+          },
+        }),
+        'utf8',
+      );
+      approveProjectMcpConfig(projA, homeA);
+      approveProjectMcpConfig(projB, homeA);
+
+      const rtA = buildLocalMcpToolsRuntime({ osmatHomeDir: homeA, workspaceRoot: projA, ownerId: 'acp-disable-a' })!;
+      const rtB = buildLocalMcpToolsRuntime({ osmatHomeDir: homeA, workspaceRoot: projB, ownerId: 'acp-disable-b' })!;
+      const rAStdio = await rtA.execute({ name: 'local_mcp', input: { server: 'projAStdio', action: 'call_tool', tool: 'probe', arguments: {} } });
+      const rAHttp = await rtA.execute({ name: 'local_mcp', input: { server: 'projAHttp', action: 'call_tool', tool: 'ping', arguments: {} } });
+      const rBStdio = await rtB.execute({ name: 'local_mcp', input: { server: 'projBStdio', action: 'call_tool', tool: 'probe', arguments: {} } });
+      const rBHttp = await rtB.execute({ name: 'local_mcp', input: { server: 'projBHttp', action: 'call_tool', tool: 'ping', arguments: {} } });
+      expect(rAStdio?.ok && rAHttp?.ok && rBStdio?.ok && rBHttp?.ok).toBe(true);
+      const pidA = extractRuntimeStdioPid(rAStdio!.content);
+      const pidB = extractRuntimeStdioPid(rBStdio!.content);
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 2, httpCount: 2 });
+
+      // Disabling projA servers via saveLocalMcpConfigAndReload evicts projA only; projB stays alive.
+      const saved = await saveLocalMcpConfigAndReload(
+        'workspace',
+        JSON.stringify({
+          mcpServers: {
+            projAStdio: { command: process.execPath, args: [script, 'a'], disabled: true },
+            projAHttp: { url: `${srv.url}?p=a`, disabled: true },
+          },
+        }),
+        { osmatHomeDir: homeA, workspaceRoot: projA },
+      );
+      expect(saved.ok).toBe(true);
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 1, httpCount: 1 });
+      await expect.poll(() => srv.deletedSessions, { timeout: 2000 }).toEqual(['strict-sid-1']);
+      await expect.poll(() => isPidAlive(pidA), { timeout: 2000 }).toBe(false);
+      expect(isPidAlive(pidB)).toBe(true);
+
+      // Deleting projB/.Osmat/mcp.json and reloading without ownerId still clears projB's ownerId-keyed sessions to 0.
+      rmSync(join(projB, '.Osmat', 'mcp.json'), { force: true });
+      expect(loadLocalMcpServers({ osmatHomeDir: homeA, workspaceRoot: projB })).toEqual([]);
+      expect(getLocalMcpPoolStats()).toEqual({ stdioCount: 0, httpCount: 0 });
+      await expect.poll(() => srv.deletedSessions, { timeout: 2000 }).toEqual(['strict-sid-1', 'strict-sid-2']);
+      await expect.poll(() => isPidAlive(pidB), { timeout: 2000 }).toBe(false);
+    } finally {
+      await srv.close();
     }
   });
 });
