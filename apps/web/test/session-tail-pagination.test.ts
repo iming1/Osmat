@@ -305,6 +305,119 @@ describe('tail-first session pagination client and store hydration', () => {
     expect(sessions[0]!.entries.map((e) => e.id)).toEqual(['u1', 'leafB']);
   });
 
+  it('populates unloaded sibling branch entries via createBranchSwitcher -> async setSessions -> loadHistory without empty-timeline flash or stale discard', async () => {
+    await connectServerHub();
+    const branchA: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: '2026-12-27T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'hi' },
+      { id: 'leafA', parentId: 'u1', timestamp: '2026-12-27T00:00:01Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'A' },
+    ];
+    const branchB: SessionTreeEntry[] = [
+      { id: 'u1', parentId: null, timestamp: '2026-12-27T00:00:00Z', kind: 'user', harnessMode: 'pi-sovereign', content: 'hi' },
+      { id: 'leafB', parentId: 'u1', timestamp: '2026-12-27T00:00:02Z', kind: 'assistant', harnessMode: 'pi-sovereign', content: 'B' },
+    ];
+
+    let sessions: PersistentChatSession[] = [
+      { ...makeSession('s-race', branchA, 'leafA'), updatedAt: '2026-12-27T01:00:00.000Z' },
+    ];
+    const sessionsRef = { current: sessions };
+    const observedSnapshots: Array<{ activeLeafId: string | null | undefined; entryIds: string[] }> = [];
+    const pendingUpdaters: Array<(prev: PersistentChatSession[]) => PersistentChatSession[]> = [];
+    const flushSessions = () => {
+      while (pendingUpdaters.length > 0) {
+        const updater = pendingUpdaters.shift()!;
+        sessions = updater(sessions);
+        sessionsRef.current = sessions;
+        const cur = sessions[0];
+        if (cur) {
+          observedSnapshots.push({ activeLeafId: cur.activeLeafId, entryIds: cur.entries.map((e) => e.id) });
+        }
+      }
+    };
+    const setSessions = (next: PersistentChatSession[] | ((prev: PersistentChatSession[]) => PersistentChatSession[])) => {
+      pendingUpdaters.push(typeof next === 'function' ? next : () => next);
+    };
+
+    const activeSessionIdRef = { current: 's-race' };
+    const selectSessionSeqRef = { current: 0 };
+    const gatewayScopeSeqRef = { current: 0 };
+    const deletedSessionIdsRef = { current: new Set<string>() };
+    const streamingRunRef = { current: null as ActiveStreamingRun | null };
+    const setHistory = vi.fn();
+
+    let resolvePageFetch!: (res: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(async (_input: string | URL, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        return Response.json({
+          ok: true,
+          session: {
+            ...makeSession('s-race', [], 'leafB'),
+            updatedAt: '2026-12-27T01:05:00.000Z',
+            todos: [{ id: 'todo-b', title: 'Branch B todo', status: 'pending' }],
+          },
+        });
+      }
+      return await new Promise<Response>((resolve) => {
+        resolvePageFetch = resolve;
+      });
+    }));
+
+    const { render } = mountPaginationHook({
+      sessionsRef,
+      setSessions,
+      activeSessionIdRef,
+      selectSessionSeqRef,
+      gatewayScopeSeqRef,
+      deletedSessionIdsRef,
+      streamingRunRef,
+      getLiveEntries: () => [],
+      setHistory,
+    });
+
+    const switchLeaf = createBranchSwitcher(setSessions, vi.fn(), {
+      activeSessionIdRef,
+      sessionsRef,
+      hydrateBranch: (sid) => render().loadHistory(sid),
+    });
+
+    const switchPromise = switchLeaf('s-race', 'leafB');
+    // Wait until fetchProductSessionPage is in flight.
+    await vi.waitFor(() => {
+      expect(resolvePageFetch).toBeTypeOf('function');
+    });
+
+    // Simulate React flushing any queued setSessions while GET /v1/sessions/:id is still in flight.
+    flushSessions();
+    // Timeline must not flash into a mismatched { activeLeafId: 'leafB', entries: [u1, leafA] } state.
+    expect(sessions[0]!.activeLeafId).toBe('leafA');
+    expect(sessions[0]!.entries.map((e) => e.id)).toEqual(['u1', 'leafA']);
+
+    // Resolve the paginated GET for the newly active branch B.
+    resolvePageFetch(Response.json({
+      ok: true,
+      session: {
+        ...makeSession('s-race', branchB, 'leafB'),
+        updatedAt: '2026-12-27T01:05:00.000Z',
+        todos: [{ id: 'todo-b', title: 'Branch B todo', status: 'pending' }],
+      },
+      totalEntries: 2,
+      offset: 0,
+      limit: 100,
+      hasMore: false,
+    }));
+
+    const ok = await switchPromise;
+    flushSessions();
+
+    expect(ok).toBe(true);
+    expect(sessions[0]!.activeLeafId).toBe('leafB');
+    expect(sessions[0]!.entries.map((e) => e.id)).toEqual(['u1', 'leafB']);
+    expect(sessions[0]!.todos).toEqual([{ id: 'todo-b', title: 'Branch B todo', status: 'pending' }]);
+    // Verify no intermediate snapshot ever had activeLeafId === 'leafB' without 'leafB' in entries.
+    expect(
+      observedSnapshots.some((snap) => snap.activeLeafId === 'leafB' && !snap.entryIds.includes('leafB')),
+    ).toBe(false);
+  });
+
   it('hydrates full session in useSessionSearchJump when target entry is outside the loaded tail window', async () => {
     const mk = (id: string, parentId: string | null, kind: 'user' | 'assistant'): SessionTreeEntry => ({
       id,
