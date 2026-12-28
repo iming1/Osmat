@@ -258,13 +258,23 @@ class AndroidCrossDeviceErrorDiagnosticsTest {
             assertEquals(1, healthy["phones"]!!.jsonArray.size)
             assertNull("warning must be omitted when both gateway calls succeed", healthy["warning"])
 
-            // 2. Sessions fails (401), mobile-nodes succeeds -> partial phones kept + warning attached
-            sessionsResp = 401 to """{"code":"UNAUTHORIZED","message":"Session token expired."}"""
+            // 2a. Sessions fails (500), mobile-nodes succeeds -> partial phones kept + warning attached
+            sessionsResp = 500 to """{"code":"SESSIONS_UNAVAILABLE","message":"Sessions backend unavailable."}"""
             val sessionsFailed = fetchPeers()
             assertEquals(true, sessionsFailed["ok"]?.jsonPrimitive?.booleanOrNull)
             assertEquals(0, sessionsFailed["pcs"]!!.jsonArray.size)
             assertEquals(1, sessionsFailed["phones"]!!.jsonArray.size)
-            assertEquals("Session token expired.", sessionsFailed["warning"]?.jsonPrimitive?.contentOrNull)
+            assertEquals("Sessions backend unavailable.", sessionsFailed["warning"]?.jsonPrimitive?.contentOrNull)
+
+            // 2b. Sessions fails (401) -> propagates HTTP 401 directly instead of swallowing into HTTP 200
+            sessionsResp = 401 to """{"code":"UNAUTHORIZED","message":"Session token expired."}"""
+            var authStatus = 0
+            var authBody = ""
+            assertTrue(bridge.tryHandleLoopbackRoute("GET", "/v1/cross-device/peers", "") { st, b -> authStatus = st; authBody = b })
+            assertEquals(401, authStatus)
+            val authObj = json.parseToJsonElement(authBody).jsonObject
+            assertEquals(false, authObj["ok"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals("Session token expired.", authObj["message"]?.jsonPrimitive?.contentOrNull)
 
             // 3. Sessions succeeds, mobile-nodes fails (503 with code only) -> partial pcs kept + warning attached
             sessionsResp = 200 to """{"runners":[{"runner_id":"pc-1","online":true,"hello":{"device_name":"LabPC"}}]}"""
