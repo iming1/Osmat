@@ -499,7 +499,7 @@ class AgentHubGatewayClient(
                 requestMethod = "GET"
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = SSE_READ_TIMEOUT_MS
+                readTimeout = SSE_PRE_HEADER_READ_TIMEOUT_MS
                 setRequestProperty("Accept", contentType)
                 setRequestProperty("Accept-Encoding", "identity")
                 setRequestProperty("Cache-Control", "no-cache")
@@ -531,7 +531,7 @@ class AgentHubGatewayClient(
             }
             if (code !in 200..299) {
                 val retryAfter = RetryAfterHeaderCodec.extractSanitized(conn, code)
-                val errBody = conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val errBody = RetryAfterHeaderCodec.readBoundedUtf8(conn.errorStream)
                 headersWritten = true
                 writeRawJson(clientOutput, code, wrapJsonOrError(errBody, false, "HTTP_$code"), loopbackHost, boundPort, retryAfter)
                 return
@@ -546,6 +546,7 @@ class AgentHubGatewayClient(
                 writeRawJson(clientOutput, if (desktopPath == null) 502 else 501, invalidSseErr, loopbackHost, boundPort)
                 return
             }
+            conn.readTimeout = SSE_READ_TIMEOUT_MS
             val replayEpoch = conn.getHeaderField("x-agenthub-replay-epoch")?.trim()?.takeIf { it.isNotEmpty() }
             val header = buildString {
                 append("HTTP/1.1 200 OK\r\n")
@@ -647,6 +648,7 @@ class AgentHubGatewayClient(
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 20_000
         private const val LARGE_READ_TIMEOUT_MS = 30_000
+        internal const val SSE_PRE_HEADER_READ_TIMEOUT_MS = 10_000
         internal const val SSE_READ_TIMEOUT_MS = 65_000
         private const val MAX_IDEMPOTENT_GET_ATTEMPTS = 3
         internal const val MAX_RETRY_AFTER_MS = RetryAfterHeaderCodec.MAX_RETRY_AFTER_MS

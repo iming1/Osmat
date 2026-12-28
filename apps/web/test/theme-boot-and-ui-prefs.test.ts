@@ -381,6 +381,7 @@ const PARITY_DATASET_KEYS = [
   'glassActive',
   'hasBackdrop',
   'backdropKind',
+  'backdropInk',
   'pureBlack',
   'ultraGlass',
   'glassBlurZero',
@@ -513,6 +514,14 @@ describe('theme-boot.js vs applyUiPrefsToDom parity contract', () => {
           accent: 'blue',
           surfaceStyle: 'acrylic',
           background: { mode: 'default', glassSchemaVer: 7, glassAlpha: 0.2, acrylicBlurPx: 24, veilPct: 0 },
+        },
+      },
+      {
+        name: 'default wallpaper uses dark ink at the high veil threshold on first paint',
+        theme: 'light',
+        raw: {
+          surfaceStyle: 'acrylic',
+          background: { mode: 'default', glassSchemaVer: 7, glassAlpha: 0.2, veilPct: 35 },
         },
       },
       {
