@@ -66,6 +66,8 @@ export interface OsmatRemoteComposerProps {
   folded?: boolean;
   runningSend?: RunningSendMode;
   suggestedReplies?: boolean;
+  pinnedModelIds?: readonly string[];
+  onTogglePinModel?: (modelId: string) => void;
   onExpandFolded?: () => void;
   onOpenForkDialog?: () => void;
   initialRemoteLaunchTarget?: RemoteLaunchTarget | null;
@@ -73,7 +75,7 @@ export interface OsmatRemoteComposerProps {
 
 export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
   store, agentHub, magpiePlugin, dovetPlugin, onOpenDovetStage, onOpenGatewaySettings, onOpenRemoteSession, isMobile,
-  stageVisible = true, folded = false, runningSend, suggestedReplies = false, onExpandFolded, onOpenForkDialog, initialRemoteLaunchTarget = null,
+  stageVisible = true, folded = false, runningSend, suggestedReplies = false, pinnedModelIds, onTogglePinModel, onExpandFolded, onOpenForkDialog, initialRemoteLaunchTarget = null,
 }: OsmatRemoteComposerProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
@@ -740,13 +742,15 @@ export const OsmatRemoteComposer = memo(function OsmatRemoteComposer({
                     open={openMenu === 'model'} onToggle={() => setOpenMenu(prev => prev === 'model' ? null : 'model')}>
                     {back => (
                       <ComposerModelList
-                        store={store} magpiePlugin={magpiePlugin} onBack={back} advOpen={advOpen} onAdvOpenChange={setAdvOpen}
+                        store={store} magpiePlugin={magpiePlugin} pinnedModelIds={pinnedModelIds} onTogglePinModel={onTogglePinModel}
+                        onBack={back} advOpen={advOpen} onAdvOpenChange={setAdvOpen}
                         strengthItems={strengthItems} onSelectAgent={handleAgentSelect} onClose={() => setOpenMenu(null)}
                       />
                     )}
                   </ComposerModelControl>
                   {store.setCompareModelIds && (store.connectionMode === 'server-hub' || store.connectionMode === 'android-standalone') && (store.selectedAgentId === 'osmat' || !store.selectedAgentId) ? (
                     <MultiModelTargetPicker models={store.models} selectedModelIds={store.compareModelIds ?? []} onChangeSelected={store.setCompareModelIds}
+                      pinnedModelIds={pinnedModelIds} onTogglePinModel={onTogglePinModel}
                       open={openMenu === 'compare'} onToggle={() => setOpenMenu(prev => prev === 'compare' ? null : 'compare')} onClose={() => setOpenMenu(null)}
                       isEn={isEn} isMobile={isMobile} composerCardRef={formRef} disabled={isCurrentSessionRunning} />
                   ) : null}

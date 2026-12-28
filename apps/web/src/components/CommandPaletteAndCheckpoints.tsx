@@ -68,6 +68,7 @@ export function CommandPaletteModal({
   isMobile = false,
   themeMode,
   keybindings,
+  pinnedModelIds,
   onSwitchStage,
   onOpenAgentHubSidebar,
   onOpenSettingsUsage,
@@ -85,6 +86,7 @@ export function CommandPaletteModal({
   isMobile?: boolean;
   themeMode: OsmatThemeMode;
   keybindings?: ShortcutKeybindingsMap;
+  pinnedModelIds?: readonly string[];
   onSwitchStage?: (next: PrimaryStageId, opts?: { clearRemote?: boolean }) => void;
   onOpenAgentHubSidebar?: () => void;
   onOpenSettingsUsage?: () => void;
@@ -209,6 +211,7 @@ export function CommandPaletteModal({
         isEn,
         t,
         keybindings,
+        pinnedModelIds,
         onClose: () => dialogRef.current?.close(),
         onSwitchStage,
         onOpenAgentHubSidebar,
@@ -230,6 +233,7 @@ export function CommandPaletteModal({
       isEn,
       t,
       keybindings,
+      pinnedModelIds,
       onOpenAgentHubSidebar,
       onOpenSettingsUsage,
       onOpenSettingsRunner,

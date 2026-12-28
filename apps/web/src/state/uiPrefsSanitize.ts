@@ -54,6 +54,26 @@ export function sanitizeNotificationPrefs(
   };
 }
 
+const MAX_PINNED_MODEL_IDS = 200;
+
+export function sanitizePinnedModelIds(
+  raw: unknown,
+  fallback: readonly string[] = [],
+): string[] {
+  const source = Array.isArray(raw) ? raw : fallback;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of source) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_PINNED_MODEL_IDS) break;
+  }
+  return out;
+}
+
 export function sanitizeChatUiPrefs(
   raw: unknown,
   defaults: OsmatChatUiPrefs,
@@ -80,5 +100,6 @@ export function sanitizeChatUiPrefs(
     suggestedReplies: pickBoolean(src.suggestedReplies, defaults.suggestedReplies),
     closeToTray: pickBoolean(src.closeToTray, defaults.closeToTray),
     zoomPct: src.zoomPct === 90 || src.zoomPct === 100 || src.zoomPct === 110 ? src.zoomPct : defaults.zoomPct,
+    pinnedModelIds: sanitizePinnedModelIds(src.pinnedModelIds, defaults.pinnedModelIds ?? []),
   };
 }

@@ -29,6 +29,7 @@ import {
   type TextScaleStop,
 } from '../state/uiPreferences';
 import { ACCENT_PALETTES, isValidExternalMediaUrl } from '../state/uiPrefsAppearance';
+import { sanitizePinnedModelIds } from '../state/uiPrefsSanitize';
 
 export { redactUrlSecrets, resolveRedactedUrl };
 
@@ -287,6 +288,7 @@ export function mergeRestoredUiPrefs(
       typeof rawChat.zoomPct === 'number' && VALID_ZOOM_PCT.has(rawChat.zoomPct as OsmatChatUiPrefs['zoomPct'])
         ? (rawChat.zoomPct as OsmatChatUiPrefs['zoomPct'])
         : base.chat.zoomPct,
+    pinnedModelIds: sanitizePinnedModelIds(rawChat.pinnedModelIds, base.chat.pinnedModelIds ?? []),
   };
 
   // Cross-device preferences sanitization

@@ -25,4 +25,5 @@ import './ux-v269.css';
 import './sidebar-groups.css';
 import './diff-viewer-split.css';
 import './compare-cards.css';
+import './model-picker-enhancements.css';
 import './prompt-library.css';

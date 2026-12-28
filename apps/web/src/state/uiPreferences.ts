@@ -23,7 +23,7 @@ import {
   isValidExternalMediaUrl,
   type AccentPaletteTokens,
 } from './uiPrefsAppearance';
-import { sanitizeChatUiPrefs, sanitizeNotificationPrefs } from './uiPrefsSanitize';
+import { sanitizeChatUiPrefs, sanitizeNotificationPrefs, sanitizePinnedModelIds } from './uiPrefsSanitize';
 
 export {
   ACCENT_PALETTES,
@@ -124,6 +124,7 @@ export interface OsmatChatUiPrefs {
   suggestedReplies: boolean;
   closeToTray: boolean;
   zoomPct: 90 | 100 | 110;
+  pinnedModelIds?: string[];
 }
 
 export interface OsmatCrossDevicePrefs {
@@ -263,6 +264,7 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
     suggestedReplies: false,
     closeToTray: true,
     zoomPct: 100,
+    pinnedModelIds: [],
   },
   crossDevice: {
     enablePcControlTools: true,
@@ -272,6 +274,19 @@ export const DEFAULT_UI_PREFS: OsmatUiPreferences = {
   },
   keybindings: {},
 };
+
+export function togglePinnedModelId(
+  current: readonly string[] | undefined,
+  modelId: string,
+): string[] {
+  const clean = sanitizePinnedModelIds(current);
+  const target = modelId.trim();
+  if (!target) return clean;
+  if (clean.includes(target)) {
+    return clean.filter((id) => id !== target);
+  }
+  return sanitizePinnedModelIds([...clean, target]);
+}
 
 export function applySurfaceMaterialChoice(
   prev: OsmatUiPreferences,

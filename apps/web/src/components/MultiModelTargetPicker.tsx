@@ -4,17 +4,29 @@
  * with `@model:` mentions in the prompt text. Uses viewport-clamped portal positioning.
  * Author: Tanner
  */
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ModelDescriptor } from '@osmat/protocol';
 import { parseModelMentionsFromPrompt } from '../lib/composerMentionProviders';
 import { clearAcceptedLocalDraft, shouldClearSubmittedDraft } from '../lib/composerSubmitPreflight';
+import {
+  filterAndPartitionModels,
+  getAvailableCapabilityTags,
+  type ModelCapabilityTag,
+} from '../lib/modelCatalogFilters';
 import { triggerOsmatHaptic } from '../state/uiPreferences';
 import type { OsmatProductStore } from '../types/product';
 import { getActiveCssZoom } from '../utils/tauriHostBridge';
 import { handleRovingSelectionKeyDown, resolveRovingTabIndex } from '../utils/useAccessibleOverlay';
+import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
 import { computeComposerPopoverBounds, useComposerPopoverFocus } from './ComposerModelPopover';
-import { IconCheck, IconClose, IconLayers } from './Icons';
+import { IconCheck, IconClose, IconLayers, IconSearch } from './Icons';
+import {
+  ModelCapabilityBadges,
+  ModelCapabilityFilterChips,
+  ModelFilterEmptyState,
+  ModelPinButton,
+} from './ModelCatalogControls';
 import { ModelVendorIcon } from './ModelVendorIcon';
 
 export const MIN_COMPARE_TARGETS = 2;
@@ -80,6 +92,8 @@ export interface MultiModelTargetPickerProps {
   models: readonly ModelDescriptor[];
   selectedModelIds: readonly string[];
   onChangeSelected: (next: string[]) => void;
+  pinnedModelIds?: readonly string[];
+  onTogglePinModel?: (modelId: string) => void;
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -93,6 +107,8 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
   models,
   selectedModelIds,
   onChangeSelected,
+  pinnedModelIds,
+  onTogglePinModel,
   open,
   onToggle,
   onClose,
@@ -106,8 +122,18 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
+  const [query, setQuery] = useState('');
+  const [activeTags, setActiveTags] = useState<ModelCapabilityTag[]>([]);
+  const imeGuard = useImeCompositionGuard({ scopeKey: open ? 'open' : 'closed' });
   const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
   const isRendered = models.length >= MIN_COMPARE_TARGETS;
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setActiveTags([]);
+    }
+  }, [open]);
 
   useComposerPopoverFocus({
     open: open && isRendered,
@@ -170,13 +196,69 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
 
   const count = selectedModelIds.length;
   const active = count >= MIN_COMPARE_TARGETS;
-  const rovingOptionStates = models.map((m) => {
+  const availableTags = useMemo(() => getAvailableCapabilityTags(models), [models]);
+  const effectiveTags = useMemo(
+    () => activeTags.filter((tag) => availableTags.includes(tag)),
+    [activeTags, availableTags],
+  );
+  const trimmedQuery = query.trim();
+  const { pinned, remaining, ordered } = useMemo(
+    () => filterAndPartitionModels(models, { query: trimmedQuery, activeTags: effectiveTags, pinnedModelIds }),
+    [models, trimmedQuery, effectiveTags, pinnedModelIds],
+  );
+  const pinnedSet = useMemo(() => new Set(pinned.map((m) => m.id)), [pinned]);
+  const toggleTag = (tag: ModelCapabilityTag) =>
+    setActiveTags((prev) => (prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]));
+
+  const rovingOptionStates = ordered.map((m) => {
     const checked = selectedSet.has(m.id);
     return {
       active: checked,
       disabled: !checked && count >= MAX_COMPARE_TARGETS,
     };
   });
+  const orderedIndexMap = new Map(ordered.map((m, idx) => [m.id, idx]));
+
+  const renderOptionRow = (m: ModelDescriptor) => {
+    const idx = orderedIndexMap.get(m.id) ?? 0;
+    const checked = selectedSet.has(m.id);
+    const limitReached = !checked && count >= MAX_COMPARE_TARGETS;
+    const isPinned = pinnedSet.has(m.id);
+    return (
+      <div key={m.id} className="compare-picker-row">
+        <button
+          type="button"
+          role="option"
+          tabIndex={resolveRovingTabIndex(rovingOptionStates, idx)}
+          aria-selected={checked}
+          disabled={limitReached}
+          className={`compare-picker-item${checked ? ' is-selected' : ''}`}
+          onClick={() => toggleModel(m.id)}
+        >
+          <span className={`compare-picker-check${checked ? ' is-checked' : ''}`} aria-hidden="true">
+            {checked ? <IconCheck size={12} /> : null}
+          </span>
+          <ModelVendorIcon modelId={m.id} provider={m.provider} size={15} />
+          <span className="compare-picker-item-text">
+            <span className="compare-picker-item-name">{m.displayName || m.id}</span>
+            <span className="compare-picker-item-sub">
+              <span className="compare-picker-item-meta">{m.provider}</span>
+              <ModelCapabilityBadges model={m} isEn={isEn} />
+            </span>
+          </span>
+        </button>
+        {onTogglePinModel ? (
+          <ModelPinButton
+            modelId={m.id}
+            displayName={m.displayName || m.id}
+            pinned={isPinned}
+            isEn={isEn}
+            onTogglePin={onTogglePinModel}
+          />
+        ) : null}
+      </div>
+    );
+  };
   const label = isEn ? 'Compare' : '对比';
   const ariaLabel = count > 0
     ? (isEn ? `Compare models (${count} selected)` : `多模型对比（已选 ${count} 个）`)
@@ -239,6 +321,37 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
                 </div>
               </div>
 
+              <div className="compare-picker-search-wrap">
+                <div className="composer-ws-search">
+                  <IconSearch size={13} className="composer-ws-search-icon" />
+                  <input
+                    type="search"
+                    value={query}
+                    {...imeGuard.inputProps}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={isEn ? 'Filter models…' : '筛选模型…'}
+                    aria-label={isEn ? 'Filter compare models' : '筛选对比模型'}
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="remote-search-clear"
+                      onClick={() => setQuery('')}
+                      aria-label={isEn ? 'Clear' : '清空'}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <ModelCapabilityFilterChips
+                availableTags={availableTags}
+                activeTags={effectiveTags}
+                onToggleTag={toggleTag}
+                isEn={isEn}
+                className="is-compare"
+              />
+
               <div
                 className="compare-picker-list"
                 role="listbox"
@@ -248,31 +361,29 @@ export const MultiModelTargetPicker = memo(function MultiModelTargetPicker({
                   handleRovingSelectionKeyDown(event, { mode: 'listbox' });
                 }}
               >
-                {models.map((m, idx) => {
-                  const checked = selectedSet.has(m.id);
-                  const limitReached = !checked && count >= MAX_COMPARE_TARGETS;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      role="option"
-                      tabIndex={resolveRovingTabIndex(rovingOptionStates, idx)}
-                      aria-selected={checked}
-                      disabled={limitReached}
-                      className={`compare-picker-item${checked ? ' is-selected' : ''}`}
-                      onClick={() => toggleModel(m.id)}
-                    >
-                      <span className={`compare-picker-check${checked ? ' is-checked' : ''}`} aria-hidden="true">
-                        {checked ? <IconCheck size={12} /> : null}
-                      </span>
-                      <ModelVendorIcon modelId={m.id} provider={m.provider} size={15} />
-                      <span className="compare-picker-item-text">
-                        <span className="compare-picker-item-name">{m.displayName || m.id}</span>
-                        <span className="compare-picker-item-meta">{m.provider}</span>
-                      </span>
-                    </button>
-                  );
-                })}
+                {ordered.length > 0 ? (
+                  <>
+                    {pinned.length > 0 ? (
+                      <>
+                        <div className="composer-model-group-label">{isEn ? 'Pinned' : '已置顶'}</div>
+                        {pinned.map(renderOptionRow)}
+                        {remaining.length > 0 ? (
+                          <div className="composer-model-group-label">{isEn ? 'All models' : '全部模型'}</div>
+                        ) : null}
+                      </>
+                    ) : null}
+                    {remaining.map(renderOptionRow)}
+                  </>
+                ) : (
+                  <ModelFilterEmptyState
+                    message={isEn ? 'No models match active filters' : '当前筛选条件无匹配模型'}
+                    isEn={isEn}
+                    onReset={() => {
+                      setQuery('');
+                      setActiveTags([]);
+                    }}
+                  />
+                )}
               </div>
 
               <div className="compare-picker-footer">
