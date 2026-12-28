@@ -403,8 +403,8 @@
 - 修复 Anthropic `/v1/messages` 序列化（`formatAnthropicMessages`）回放来自 OpenRouter 的异源 `thinking` / `redacted_thinking` 思考块并遮蔽 `hasUnsignedAnthropicToolContinuation` 检测的问题：在 `packages/plugins/src/wire-protocol-helpers.ts` 抽离 `selectAnthropicThinkingBlocksForReplay`，过滤携带 `reasoningDetail` 或 `reasoningDetailOrigin` 的块且在非空 `thinkingBlocks` 全部过滤后不回退顶层 `thinkingSignature`/`redactedThinking`，确保跨服务商工具续传自动关闭扩展思考并在后续新用户轮次恢复，同时保留原生 Anthropic 签名块与旧版字段回退，补充回归测试。
 
 - 对齐 Android 本地 Wire 协议构建器与 TypeScript 契约：新增 `PhoneWireContractHelpers`，修复 Anthropic 连续助手消息合并时将 `thinking`/`redacted_thinking` 置顶、保留带签名的空思考块、跳过纯空白用户文本块的 `cache_control`；为 DeepSeek 工具调用轮次补齐 `reasoning_content: ""`；为四协议与 `phone_screen_observe` 接入 `supportsImageInput` 多模态降级门禁（纯文本模型省略原图并标记 `screenshotOmitted: true`）；补齐 Chat Completions SSE 的 `cache_write_tokens` / `prompt_cache_write_tokens` 解析并新增 JVM 单元测试。
-- `POST /v1/runs/stream` 在写入 SQLite 前按截断预览校验分支和叶子。找不到截断锚点时保留原历史；被裁掉、不存在、空白或非字符串的叶子 ID 返回 400，重启后历史不变。仍支持显式 `null` 和分支父节点优先级。
 - 修复本机直连会话回读（`readSessionDirect`）在 `/api/events` 返回无顶层游标空页时回退并发 `/api/snapshot` 游标导致静默跳过未读回复或误报 `502 CURSOR_REGRESSION` 的问题，空页改为保持 `after` 不变（保留显式 `eventsCursor` 与 `truncated` 重置游标优先级）；同时修复 `submitRunnerCommand` 本地回退云端后在 HTTP 200 归一化 `indeterminate`/`rejected`/`failed` 回执中误展开未水合 `session` 导致游标归零的问题，改为展开已水合 `cloudSession` 以保留 `resolvedCloudCursor`，并新增 `apps/server/test/local-readback-and-failover-cursor.test.ts` 回归测试。
+- `POST /v1/runs/stream` 在写入 SQLite 前按截断预览校验分支和叶子。找不到截断锚点时保留原历史；被裁掉、不存在、空白或非字符串的叶子 ID 返回 400，重启后历史不变。仍支持显式 `null` 和分支父节点优先级。
 
 ## [2.11.7] - 2026-12-26
 
