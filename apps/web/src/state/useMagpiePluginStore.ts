@@ -194,6 +194,12 @@ export function useMagpiePluginStore(params: {
     configAbortRef.current = null;
   }, []);
 
+  const invalidateConfigRequests = useCallback(() => {
+    abortPendingConfigLoad();
+    saveSeqRef.current += 1;
+    setSavingConfig(false);
+  }, [abortPendingConfigLoad]);
+
   const reloadConfig = useCallback(async () => {
     abortPendingConfigLoad();
     if (isMagpieModeBlocked(connectionMode)) {
@@ -215,6 +221,7 @@ export function useMagpiePluginStore(params: {
       lifecycleRef.current = lifecycleRes.lifecycle;
       setLifecycle(lifecycleRes.lifecycle);
       if (!lifecycleRes.lifecycle.installed) {
+        invalidateConfigRequests();
         configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
         enabledRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG.enabled;
         effectiveBaseUrlRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG.effectiveBaseUrl;
@@ -223,29 +230,20 @@ export function useMagpiePluginStore(params: {
         setClientMagpieProbeState(null);
         return;
       }
-      const cfg = await fetchMagpiePluginConfig({ signal: controller.signal });
-      if (gen !== configGenRef.current || controller.signal.aborted) return;
-      if (cfg) {
-        configRef.current = cfg;
-        enabledRef.current = cfg.enabled;
-        effectiveBaseUrlRef.current = cfg.effectiveBaseUrl;
-        setConfig(cfg);
-        setConfigLoaded(true);
-      }
+    } else if (lifecycleRes.supported || (lifecycleRes.status === 0 && lifecycleRef.current)) {
       return;
+    } else {
+      lifecycleRef.current = null;
+      setLifecycle(null);
     }
-    if (!lifecycleRes.supported) {
-      const cfg = await fetchMagpiePluginConfig({ signal: controller.signal });
-      if (gen !== configGenRef.current || controller.signal.aborted) return;
-      if (cfg) {
-        configRef.current = cfg;
-        enabledRef.current = cfg.enabled;
-        effectiveBaseUrlRef.current = cfg.effectiveBaseUrl;
-        setConfig(cfg);
-        setConfigLoaded(true);
-      }
-    }
-  }, [connectionMode, abortPendingConfigLoad]);
+    const cfg = await fetchMagpiePluginConfig({ signal: controller.signal });
+    if (gen !== configGenRef.current || controller.signal.aborted || !cfg) return;
+    configRef.current = cfg;
+    enabledRef.current = cfg.enabled;
+    effectiveBaseUrlRef.current = cfg.effectiveBaseUrl;
+    setConfig(cfg);
+    setConfigLoaded(true);
+  }, [connectionMode, abortPendingConfigLoad, invalidateConfigRequests]);
 
   const reloadLifecycle = useCallback(async (): Promise<MagpiePluginLifecycleStatus | null> => {
     if (isMagpieModeBlocked(connectionModeRef.current)) {
@@ -253,11 +251,13 @@ export function useMagpiePluginStore(params: {
       setLifecycle(null);
       return null;
     }
+    const gen = configGenRef.current;
     const res = await fetchMagpiePluginLifecycle();
-    if (!res.ok || !res.lifecycle) return null;
+    if (gen !== configGenRef.current || !res.ok || !res.lifecycle) return null;
     lifecycleRef.current = res.lifecycle;
     setLifecycle(res.lifecycle);
     if (!res.lifecycle.installed) {
+      invalidateConfigRequests();
       abortAndInvalidateTelemetry();
       configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
       enabledRef.current = false;
@@ -270,9 +270,13 @@ export function useMagpiePluginStore(params: {
       setClientMagpieProbeState(null);
     }
     return res.lifecycle;
-  }, [abortAndInvalidateTelemetry]);
+  }, [abortAndInvalidateTelemetry, invalidateConfigRequests]);
 
   useEffect(() => {
+    lifecycleSeqRef.current += 1;
+    saveSeqRef.current += 1;
+    setLifecycleBusy(false);
+    setSavingConfig(false);
     void reloadConfig();
   }, [connectionMode, primaryBaseUrl, reloadConfig]);
 
@@ -294,6 +298,8 @@ export function useMagpiePluginStore(params: {
 
   // Abort everything on unmount
   useEffect(() => () => {
+    lifecycleSeqRef.current += 1;
+    saveSeqRef.current += 1;
     configGenRef.current += 1;
     configAbortRef.current?.abort();
     statuslineGenRef.current += 1;
@@ -504,7 +510,7 @@ export function useMagpiePluginStore(params: {
           };
         }
         const nextConfig = res.config ?? DEFAULT_MAGPIE_PUBLIC_CONFIG;
-        abortPendingConfigLoad();
+        invalidateConfigRequests();
         abortAndInvalidateTelemetry();
         lifecycleRef.current = res.lifecycle;
         configRef.current = nextConfig;
@@ -527,7 +533,7 @@ export function useMagpiePluginStore(params: {
         if (seq === lifecycleSeqRef.current) setLifecycleBusy(false);
       }
     },
-    [abortPendingConfigLoad, abortAndInvalidateTelemetry],
+    [abortPendingConfigLoad, abortAndInvalidateTelemetry, invalidateConfigRequests],
   );
 
   const installPlugin = useCallback(
@@ -569,7 +575,7 @@ export function useMagpiePluginStore(params: {
           message: detail,
         };
       }
-      abortPendingConfigLoad();
+      invalidateConfigRequests();
       abortAndInvalidateTelemetry();
       configRef.current = DEFAULT_MAGPIE_PUBLIC_CONFIG;
       enabledRef.current = false;
@@ -588,7 +594,7 @@ export function useMagpiePluginStore(params: {
     } finally {
       if (seq === lifecycleSeqRef.current) setLifecycleBusy(false);
     }
-  }, [abortPendingConfigLoad, abortAndInvalidateTelemetry]);
+  }, [abortPendingConfigLoad, abortAndInvalidateTelemetry, invalidateConfigRequests]);
 
   const probeConnection = useCallback(
     (draft?: MagpieProbeDraft, options?: MagpieRequestOptions) => probeMagpiePlugin(draft, options),

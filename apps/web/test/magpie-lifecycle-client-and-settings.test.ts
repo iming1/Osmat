@@ -464,9 +464,27 @@ describe('useMagpiePluginStore lifecycle transitions and teardown', () => {
     expect(store.lifecycle?.migratedFromLegacy).toBe(true);
     expect(store.config.enabled).toBe(true);
 
-    // Confirm uninstall clears probe state, resets config/lifecycle, and notifies tools changed
+    let finishSave!: () => void;
+    vi.spyOn(magpiePluginClient, 'updateMagpiePluginConfig').mockImplementationOnce(() =>
+      new Promise((resolve) => {
+        finishSave = () => resolve({ ok: true, config: makeConfig({ enabled: true }) });
+      }),
+    );
+    let finishRead!: () => void;
+    lifecycleSpy.mockImplementationOnce(() => new Promise((resolve) => {
+      finishRead = () => resolve({
+        ok: true, supported: true, status: 200, lifecycle: makeLifecycle({ state: 'installed_enabled' }),
+      });
+    }));
+    const pendingSave = store.saveConfig({ enabled: true });
+    const pendingRead = store.reloadLifecycle!();
     const uninstallOutcome = await store.uninstallPlugin!();
+    finishRead();
+    finishSave();
+    expect(await pendingRead).toBeNull();
+    expect(await pendingSave).toBe(false);
     store = renderStore();
+    expect(store.savingConfig).toBe(false);
     expect(uninstallOutcome.ok).toBe(true);
     expect(uninstallSpy).toHaveBeenCalledTimes(1);
     expect(store.lifecycle?.state).toBe('not_installed');

@@ -9,14 +9,10 @@ import { memo, Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, u
 import '../styles/settings-page.css';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n/messages';
-import { useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
+import { buildSettingsPluginCategoryMeta, useResolvedHostPluginRegistry, type HostPluginRegistry } from '../plugins';
 import { usePlatformGateway } from '../lib/platformGateway';
 import { getStoredGatewayBaseUrl } from '../state/productApiClient';
-import {
-  buildPluginsCategoryKeywords,
-  buildUsageCategorySummary,
-  resolveOptionalPluginAvailability,
-} from '../state/pluginAvailability';
+import { resolveOptionalPluginAvailability } from '../state/pluginAvailability';
 import type { OsmatUiPreferences, UpdateUiPrefsFn } from '../state/uiPreferences';
 import type { AgentHubGlobalStore } from '../state/useAgentHubStore';
 import type { DovetPluginStore } from '../state/useDovetPluginStore';
@@ -144,6 +140,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
     messages: m,
   });
   const usagePlugins = effectivePluginRegistry.resolveSlots('usage', { includeDisabled: true });
+  const pluginCategoryMeta = buildSettingsPluginCategoryMeta(effectivePluginRegistry, isEn);
   const [pluginSubTarget, setPluginSubTarget] = useState<{ view?: PluginSubView; seq: number }>({ seq: 0 });
   const [usageView, setUsageView] = useState<UsageSubView>('root');
   const [connSubTarget, setConnSubTarget] = useState<{ view?: 'root' | 'model' | 'agenthub' | 'gateway'; seq: number }>({ seq: 0 });
@@ -413,16 +410,16 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
         label: isEn ? 'Usage & Insights' : '用量统计',
         summary: agentHub?.configured && store.settings.hasAgentHubAuth
           ? (isEn ? `${onlineRunnersCount} PCs · Tokens & Cost` : `${onlineRunnersCount} 台工作站 · Token 与费用`)
-          : buildUsageCategorySummary(isEn, pluginAvailability.magpieAvailable),
+          : pluginCategoryMeta.usageSummary,
         icon: <IconBarChart size={16} />,
-        keywords: 'usage 用量 统计 洞察 insights token cost 费用 quota 配额 账本 mcp skills',
+        keywords: pluginCategoryMeta.usageKeywords,
       },
       {
         id: 'plugins',
         label: isEn ? 'Runner, Devices & Plugins' : '执行器、跨端与插件',
         summary: isEn ? 'Runner · Local MCP · Plugins' : 'osmat-runner · 本地 MCP · 插件',
         icon: <IconPlugins size={16} />,
-        keywords: buildPluginsCategoryKeywords(pluginAvailability),
+        keywords: pluginCategoryMeta.pluginsKeywords,
       },
       {
         id: 'chat',
@@ -461,7 +458,7 @@ export const OsmatSettingsPage = memo(function OsmatSettingsPage({
           : 'desktop 桌面 tray 托盘 zoom 缩放 version 版本 update 检查更新 reset 重置 自启',
       },
     ],
-    [agentHub?.configured, isEn, isPlatformGateway, localizedConn, onlineRunnersCount, platformCtx.account?.user.email, pluginAvailability.dovetAvailable, pluginAvailability.magpieAvailable, prefs.notifications.ntfyEnabled, prefs.surfaceStyle, showMobileOnly, store.serverVersion, store.settings.agentHubBaseUrl, store.settings.hasAgentHubAuth, t],
+    [agentHub?.configured, isEn, isPlatformGateway, localizedConn, onlineRunnersCount, platformCtx.account?.user.email, pluginCategoryMeta.pluginsKeywords, pluginCategoryMeta.usageKeywords, pluginCategoryMeta.usageSummary, prefs.notifications.ntfyEnabled, prefs.surfaceStyle, showMobileOnly, store.serverVersion, store.settings.agentHubBaseUrl, store.settings.hasAgentHubAuth, t],
   );
 
   if (typeof document === 'undefined') return null;

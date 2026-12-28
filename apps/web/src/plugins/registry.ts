@@ -32,6 +32,7 @@ export interface HostPluginSettingsSubView {
   titleEn?: string;
   sectionTitle?: string;
   sectionTitleEn?: string;
+  requiresEnabled?: boolean;
   render: (ctx: HostPluginSettingsRenderContext) => ReactNode;
 }
 
