@@ -100,6 +100,7 @@ fn reveal_state_machine_blocks_late_callbacks_and_webview_reloads() {
         Some(InitialRevealClaim {
             generation: gen1,
             activate_focus: true,
+            pending_eval_script: None,
         })
     );
     assert_eq!(
@@ -117,6 +118,7 @@ fn reveal_state_machine_blocks_late_callbacks_and_webview_reloads() {
         Some(InitialRevealClaim {
             generation: gen2,
             activate_focus: false,
+            pending_eval_script: None,
         })
     );
     assert_eq!(machine.claim_initial_reveal(Some(gen2)), None);
@@ -151,6 +153,7 @@ fn reveal_state_machine_rejects_stale_cross_generation_callbacks() {
         Some(InitialRevealClaim {
             generation: gen2,
             activate_focus: false,
+            pending_eval_script: None,
         })
     );
 }
@@ -162,11 +165,11 @@ fn reveal_state_machine_merges_cloaked_wakes_and_forwards_post_claim_wakes() {
 
     // Background open followed by foreground tray wake while cloaked merges focus.
     assert_eq!(
-        machine.on_open_or_focus_existing(true),
+        machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::MergedIntoPendingReveal
     );
     assert_eq!(
-        machine.on_open_or_focus_existing(false),
+        machine.on_open_or_focus_existing(false, None),
         ExistingWindowAction::MergedIntoPendingReveal
     );
     assert_eq!(
@@ -174,19 +177,20 @@ fn reveal_state_machine_merges_cloaked_wakes_and_forwards_post_claim_wakes() {
         Some(InitialRevealClaim {
             generation: gen,
             activate_focus: true,
+            pending_eval_script: None,
         })
     );
 
     // Concurrent tray wake arriving immediately after claim transitions synchronously to Revealed.
     assert_eq!(
-        machine.on_open_or_focus_existing(true),
+        machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::RevealNow {
             generation: gen,
             activate_focus: true,
         }
     );
     assert_eq!(
-        machine.on_open_or_focus_existing(false),
+        machine.on_open_or_focus_existing(false, None),
         ExistingWindowAction::RevealNow {
             generation: gen,
             activate_focus: false,
@@ -370,7 +374,7 @@ fn reopen_cancels_pending_release_in_revealed_state_and_allows_reschedule() {
     assert_eq!(machine.try_schedule_release(), Some(gen));
 
     assert_eq!(
-        machine.on_open_or_focus_existing(true),
+        machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::RevealNow {
             generation: gen,
             activate_focus: true,
@@ -397,7 +401,7 @@ fn reopen_cancels_pending_release_in_cloaked_state_and_allows_reschedule() {
     assert_eq!(machine.try_schedule_release(), Some(gen));
 
     assert_eq!(
-        machine.on_open_or_focus_existing(true),
+        machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::MergedIntoPendingReveal
     );
     assert_eq!(machine.begin_release_window(Some(gen)), None);
@@ -479,7 +483,7 @@ fn reopen_canceling_pending_release_restores_live_toast_eval_eligibility() {
     assert!(!machine.can_eval_live_toast());
 
     assert_eq!(
-        machine.on_open_or_focus_existing(true),
+        machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::RevealNow {
             generation: gen1,
             activate_focus: true,
@@ -492,7 +496,7 @@ fn reopen_canceling_pending_release_restores_live_toast_eval_eligibility() {
     let mut closed_machine = WindowRevealMachine::new();
     assert!(!closed_machine.can_eval_live_toast());
     assert_eq!(
-        closed_machine.on_open_or_focus_existing(true),
+        closed_machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::RevealNow {
             generation: 0,
             activate_focus: true,
@@ -509,7 +513,7 @@ fn reopen_canceling_pending_release_restores_live_toast_eval_eligibility() {
     let gen2 = cloaked_machine.begin_window_create(false);
     assert_eq!(cloaked_machine.try_schedule_release(), Some(gen2));
     assert_eq!(
-        cloaked_machine.on_open_or_focus_existing(true),
+        cloaked_machine.on_open_or_focus_existing(true, None),
         ExistingWindowAction::MergedIntoPendingReveal
     );
     assert_eq!(cloaked_machine.begin_release_window(Some(gen2)), None);
