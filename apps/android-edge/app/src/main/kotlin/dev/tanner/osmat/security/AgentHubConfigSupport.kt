@@ -22,7 +22,7 @@ internal object AgentHubConfigSupport {
 
     fun read(getSecret: (String) -> String?): SecureConfigStore.AgentHubGatewayConfig =
         SecureConfigStore.AgentHubGatewayConfig(
-            baseUrl = getSecret(KEY_BASE_URL)?.trim().orEmpty(),
+            baseUrl = HttpOriginGuard.stripEmbeddedUrlCredentials(getSecret(KEY_BASE_URL).orEmpty()),
             token = getSecret(KEY_TOKEN)?.trim().orEmpty(),
             cookie = getSecret(KEY_COOKIE)?.trim().orEmpty(),
             cfClientId = getSecret(KEY_CF_ID)?.trim().orEmpty(),
@@ -41,8 +41,9 @@ internal object AgentHubConfigSupport {
         clearAuth: Boolean = false,
         clearCfSecret: Boolean = false,
     ): SecureConfigStore.AgentHubGatewayConfig {
-        val prevUrl = getSecret(KEY_BASE_URL)?.trim().orEmpty()
-        val originChanged = baseUrl != null && prevUrl.isNotEmpty() && !HttpOriginGuard.isSameOrigin(prevUrl, baseUrl.trim())
+        val prevUrl = HttpOriginGuard.stripEmbeddedUrlCredentials(getSecret(KEY_BASE_URL).orEmpty())
+        val sanitizedBaseUrl = baseUrl?.let(HttpOriginGuard::stripEmbeddedUrlCredentials)
+        val originChanged = sanitizedBaseUrl != null && prevUrl.isNotEmpty() && !HttpOriginGuard.isSameOrigin(prevUrl, sanitizedBaseUrl)
         val effToken = token?.takeUnless { LoopbackHttpSupport.isMaskedSecretPlaceholder(it) }
         val effCookie = cookie?.takeUnless { LoopbackHttpSupport.isMaskedSecretPlaceholder(it) }
         val trimmedCfId = cfClientId?.trim()
@@ -71,7 +72,7 @@ internal object AgentHubConfigSupport {
             removeSecret(KEY_CF_ID)
         }
 
-        baseUrl?.let { putSecret(KEY_BASE_URL, it.trim()) }
+        sanitizedBaseUrl?.let { putSecret(KEY_BASE_URL, it) }
         if (!shouldClearAuth) {
             if (!effToken.isNullOrBlank()) putSecret(KEY_TOKEN, effToken.trim())
             else if (!effCookie.isNullOrBlank()) putSecret(KEY_COOKIE, effCookie.trim())

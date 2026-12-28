@@ -395,4 +395,71 @@ class AgentHubStatusProbeTest {
         assertEquals("HTTP_503", res.body["code"]?.jsonPrimitive?.content)
         assertFalse(res.body.toString().contains("secret-tok"))
     }
+
+    @Test
+    fun stripsEmbeddedUrlCredentialsInNormalizeTimeoutAndLoopbackStatus() {
+        val rawCfg = SecureConfigStore.AgentHubGatewayConfig(
+            baseUrl = "https://alice:s3cr3t@hub.example.org/api",
+            token = "tok-1",
+        )
+        val norm = AgentHubStatusProbe.normalize(
+            cfg = rawCfg,
+            probe = AgentHubGatewayClient.GatewayCallResult(ok = true, status = 200, bodyJson = """{"runners":[],"sessions":[]}"""),
+            json = json,
+        )
+        assertEquals("https://hub.example.org/api", norm.body["baseUrl"]?.jsonPrimitive?.content)
+        assertFalse(norm.body.toString().contains("s3cr3t"))
+        assertFalse(norm.body.toString().contains("alice"))
+
+        val tempRoot = Files.createTempDirectory("osmat-status-cred-").toFile()
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            upstream.createContext("/v3/remote/sessions") { ex ->
+                val bytes = """{"runners":[{"id":"r1"}],"sessions":[]}""".toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            upstream.start()
+
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
+            // Pre-persisted raw credential-bearing URL is sanitized on read & timeout error message
+            store.putSecret("agenthub_base_url", "https://alice:s3cr3t@hub.example.org")
+            val timedOut = AgentHubStatusProbe.probe(
+                configStore = store,
+                json = json,
+                totalTimeoutMs = 50L,
+                executeProbe = { _, _, _, _ ->
+                    Thread.sleep(300L)
+                    AgentHubGatewayClient.GatewayCallResult(ok = false, status = 502, bodyJson = "{}")
+                },
+            )
+            assertEquals("https://hub.example.org", timedOut.body["baseUrl"]?.jsonPrimitive?.content)
+            assertEquals("UPSTREAM_TIMEOUT", timedOut.body["causeCode"]?.jsonPrimitive?.content)
+            assertFalse(timedOut.body.toString().contains("s3cr3t"))
+            assertFalse(timedOut.body.toString().contains("alice"))
+
+            // Saving credential-bearing URL strips userinfo so AgentHubGatewayClient connects cleanly
+            val cleanUpstream = "http://127.0.0.1:${upstream.address.port}"
+            store.saveAgentHubConfig(baseUrl = "http://bob:topsecret@127.0.0.1:${upstream.address.port}", token = "tok-2")
+            LoopbackControlServer(
+                requestedPort = 0,
+                configStore = store,
+                posixShell = EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")),
+            ).use { server ->
+                server.start()
+                val res = getStatus(server.baseUrl)
+                assertEquals(200, res.status)
+                assertFalse(res.body.contains("topsecret"))
+                assertFalse(res.body.contains("bob"))
+                val obj = parseObj(res.body)
+                assertEquals(true, obj["connected"]?.jsonPrimitive?.booleanOrNull)
+                assertEquals(cleanUpstream, obj["baseUrl"]?.jsonPrimitive?.content)
+                assertEquals(1, obj["runnersCount"]?.jsonPrimitive?.intOrNull)
+            }
+        } finally {
+            upstream.stop(0)
+            tempRoot.deleteRecursively()
+        }
+    }
 }

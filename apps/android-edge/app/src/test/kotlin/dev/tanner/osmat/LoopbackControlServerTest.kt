@@ -715,6 +715,56 @@ class LoopbackControlServerTest {
         }
     }
 
+    @Test
+    fun stripsEmbeddedCredentialsFromAgentHubBaseUrlOnSaveReadAndConfigRoutes() {
+        val tempRoot = Files.createTempDirectory("osmat-hub-cred-").toFile()
+        try {
+            val store = SecureConfigStore(SecureConfigStore.generateJvmTestKey(), storageDir = File(tempRoot, "store"))
+            assertEquals("https://hub.example.com", SecureConfigStore.StandaloneGatewayConfig(agentHubBaseUrl = "https://u:p@hub.example.com").toPublicJson()["agentHubBaseUrl"]?.jsonPrimitive?.content)
+            assertEquals("https://hub.example.com", SecureConfigStore.AgentHubGatewayConfig(baseUrl = "https://u:p@hub.example.com").toPublicJson()["agentHubBaseUrl"]?.jsonPrimitive?.content)
+
+            // Pre-persisted raw credential-bearing URL is sanitized on read and GET /v1/config
+            store.putSecret("agenthub_base_url", "https://legacy:oldpass@hub.example.com")
+            assertEquals("https://hub.example.com", store.getAgentHubConfig().baseUrl)
+
+            LoopbackControlServer(
+                requestedPort = 0,
+                configStore = store,
+                posixShell = EmbeddedPosixShell(workspaceRoot = File(tempRoot, "ws")),
+            ).use { server ->
+                val port = server.start()
+                val (getCode, getBody) = rawSocketHttp(port, "GET", "/v1/config")
+                assertEquals(200, getCode)
+                assertEquals("https://hub.example.com", json.parseToJsonElement(getBody).jsonObject["agentHubBaseUrl"]?.jsonPrimitive?.content)
+                assertFalse(getBody.contains("oldpass"))
+
+                // POST /v1/config strips credentials on save and preserves token on same-origin update
+                val (postCode, postBody) = rawSocketHttp(
+                    port, "POST", "/v1/config",
+                    body = """{"agentHubBaseUrl":"https://alice:hunter9@hub.example.com","agentHubToken":"tok-hub-1"}""",
+                )
+                assertEquals(200, postCode)
+                assertEquals("https://hub.example.com", json.parseToJsonElement(postBody).jsonObject["agentHubBaseUrl"]?.jsonPrimitive?.content)
+                assertFalse(postBody.contains("hunter9"))
+                assertEquals("https://hub.example.com", store.getAgentHubConfig().baseUrl)
+                assertEquals("tok-hub-1", store.getAgentHubConfig().token)
+
+                // Malformed non-HTTP credential-bearing URL strips to "" and clears stale credentials via originChanged
+                val (badCode, badBody) = rawSocketHttp(
+                    port, "POST", "/v1/config",
+                    body = """{"agentHubBaseUrl":"ftp://bob:badpass@hub.example.com"}""",
+                )
+                assertEquals(200, badCode)
+                assertEquals("", json.parseToJsonElement(badBody).jsonObject["agentHubBaseUrl"]?.jsonPrimitive?.content)
+                assertFalse(badBody.contains("badpass"))
+                assertEquals("", store.getAgentHubConfig().baseUrl)
+                assertEquals("", store.getAgentHubConfig().token)
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
     private fun rawSocketHttp(
         port: Int,
         method: String,
