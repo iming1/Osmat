@@ -254,3 +254,101 @@ describe('mergeDedupedRemoteSessions binding.title precedence', () => {
     expect(byHub.get('hub-4')?.title).toBe('Retained Cloud Title');
   });
 });
+
+describe('mergeDedupedRemoteSessions stale local binding field precedence', () => {
+  it('preserves fresher Cloud metadata and clears zombie current_turn_id on idle/terminal sessions', () => {
+    const freshSubagents = [{ id: 'sub-cloud-2', execution_state: 'idle' }];
+    const merged = mergeDedupedRemoteSessions(
+      [{
+        runner_id: 'dev_1',
+        hub_session_id: 'hub-stale-meta',
+        provider_session_id: 'codex_meta_1',
+        provider: 'codex',
+        host_generation: 'gen-2',
+        execution_state: 'idle',
+        control_connected: false,
+        last_activity_at_ms: 1_700_000_090_000,
+        binding: {
+          hub_session_id: 'hub-stale-meta',
+          provider_session_id: 'codex_meta_1',
+          host_generation: 'gen-2',
+          execution_state: 'idle',
+          control_connected: false,
+          model: 'gpt-5-codex',
+          reasoning_effort: 'high',
+          subagents: freshSubagents,
+          last_activity_at_ms: 1_700_000_090_000,
+        },
+      }],
+      'dev_1',
+      'gen-2',
+      [{
+        hub_session_id: 'hub-stale-meta',
+        provider_session_id: 'codex_meta_1',
+        provider: 'codex',
+        host_generation: 'gen-2',
+        execution_state: 'running',
+        control_connected: true,
+        model: 'gpt-4o-mini',
+        reasoning_effort: 'low',
+        subagents: [{ id: 'sub-stale-1', execution_state: 'running' }],
+        current_turn_id: 'zombie-turn-99',
+        last_activity_at_ms: 1_700_000_010_000,
+      }],
+      new Map(),
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.execution_state).toBe('idle');
+    expect(merged[0]?.current_turn_id).toBeNull();
+    const binding = merged[0]?.binding as Record<string, unknown>;
+    expect(binding.model).toBe('gpt-5-codex');
+    expect(binding.reasoning_effort).toBe('high');
+    expect(binding.subagents).toEqual(freshSubagents);
+    expect(binding.current_turn_id).toBeNull();
+  });
+
+  it('retains binding.current_turn_id when incoming binding is stale but Cloud session is still running without freshTurnId', () => {
+    const merged = mergeDedupedRemoteSessions(
+      [{
+        runner_id: 'dev_1',
+        hub_session_id: 'hub-running-keep-turn',
+        provider_session_id: 'codex_meta_2',
+        provider: 'codex',
+        host_generation: 'gen-2',
+        execution_state: 'running',
+        control_connected: true,
+        last_activity_at_ms: 1_700_000_090_000,
+        binding: {
+          hub_session_id: 'hub-running-keep-turn',
+          provider_session_id: 'codex_meta_2',
+          host_generation: 'gen-2',
+          execution_state: 'running',
+          control_connected: true,
+          model: 'gpt-5-codex',
+          last_activity_at_ms: 1_700_000_090_000,
+        },
+      }],
+      'dev_1',
+      'gen-2',
+      [{
+        hub_session_id: 'hub-running-keep-turn',
+        provider_session_id: 'codex_meta_2',
+        provider: 'codex',
+        host_generation: 'gen-2',
+        execution_state: 'running',
+        control_connected: true,
+        model: 'gpt-4o-mini',
+        current_turn_id: 'active-turn-7',
+        last_activity_at_ms: 1_700_000_010_000,
+      }],
+      new Map(),
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.execution_state).toBe('running');
+    const binding = merged[0]?.binding as Record<string, unknown>;
+    expect(binding.model).toBe('gpt-5-codex');
+    expect(binding.current_turn_id).toBe('active-turn-7');
+  });
+});

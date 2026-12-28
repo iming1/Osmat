@@ -110,7 +110,7 @@ export class WorktreeSlotManager {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    closeSqliteWithWalTruncate(this.db);
+    closeSqliteWithWalTruncate(this.db, this.dbPath);
   }
 
   private saveSlot(slot: WorktreeSlotRecord): void {

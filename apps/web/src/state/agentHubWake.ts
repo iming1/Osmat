@@ -40,6 +40,7 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
   let latchedForceRevive = false;
   let lastWakeAtMs: number | null = null;
   let lastWakeForceRevive = false;
+  let lastWakeReason: WakeTriggerReason | null = null;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
   let pending: { reason: WakeTriggerReason; forceRevive: boolean; hiddenDurationMs: number | null } | null = null;
   let disposed = false;
@@ -51,6 +52,7 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
   const executeWake = (reason: WakeTriggerReason, forceRevive: boolean, hiddenDurationMs: number | null) => {
     lastWakeAtMs = now();
     lastWakeForceRevive = forceRevive;
+    lastWakeReason = reason;
     latchedForceRevive = false;
     pending = null;
     onWake({ reason, forceRevive, staleThresholdMs: forceRevive ? 0 : staleThresholdMs, hiddenDurationMs });
@@ -68,14 +70,19 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
     const currentNow = now();
     const hiddenDurationMs = hiddenAtMs !== null ? Math.max(0, currentNow - hiddenAtMs) : null;
     hiddenAtMs = null;
-    const forceRevive = isForceReviveReason(reason) || latchedForceRevive || (hiddenDurationMs !== null && hiddenDurationMs >= minHiddenForceReviveMs);
+    const hasConnectivitySignal = isForceReviveReason(reason) || latchedForceRevive;
+    const forceRevive = hasConnectivitySignal || (hiddenDurationMs !== null && hiddenDurationMs >= minHiddenForceReviveMs);
     if (lastWakeAtMs === null || currentNow - lastWakeAtMs >= cooldownMs) {
       cancelPending();
       executeWake(reason, forceRevive, hiddenDurationMs);
       return;
     }
-    // Coalesce burst events within cooldown into the leading wake unless a stronger forceRevive upgrade arrives.
-    if (!forceRevive || lastWakeForceRevive) {
+    // Coalesce burst events within cooldown into the leading wake unless a stronger forceRevive upgrade
+    // or a connectivity/resume signal arrives after a leading visibility wake.
+    const shouldScheduleTrailing =
+      forceRevive && (!lastWakeForceRevive || (hasConnectivitySignal && lastWakeReason === 'visibility'));
+    latchedForceRevive = false;
+    if (!shouldScheduleTrailing) {
       return;
     }
     pending = {
@@ -107,7 +114,7 @@ export function createAgentHubWakeController(options: AgentHubWakeOptions) {
     if (!event?.persisted) return;
     trigger('pageshow');
   };
-  const dispose = () => { disposed = true; latchedForceRevive = false; lastWakeForceRevive = false; cancelPending(); };
+  const dispose = () => { disposed = true; latchedForceRevive = false; lastWakeForceRevive = false; lastWakeReason = null; cancelPending(); };
   const attach = (
     doc: Pick<Document, 'addEventListener' | 'removeEventListener'> | null = typeof document !== 'undefined' ? document : null,
     win: Pick<Window, 'addEventListener' | 'removeEventListener'> | null = typeof window !== 'undefined' ? window : null,
