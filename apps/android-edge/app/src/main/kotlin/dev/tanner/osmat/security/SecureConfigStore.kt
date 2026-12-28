@@ -193,6 +193,7 @@ class SecureConfigStore private constructor(
         val dreamEligible: Boolean = true,
         val keepRecentTurns: Int = 2,
         val foldOnly: Boolean = false,
+        val foldAllKeptToolResults: Boolean = false,
         val retainedTokens: Int = 0,
         val checkpointContext: StoredContext? = null,
         val modelId: String = "",
