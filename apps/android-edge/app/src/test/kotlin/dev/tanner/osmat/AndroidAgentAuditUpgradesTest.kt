@@ -72,8 +72,21 @@ class AndroidAgentAuditUpgradesTest {
         val result = replay.last() as PhoneDirectWireClient.AgentMessage.ToolResult
         assertEquals(assistant.toolCalls.single().id, result.toolCallId)
         assertEquals("last", result.content)
-        val followUp = history + marker + StoredSessionMessage("user", "continue") + StoredSessionMessage("assistant", "ok")
-        assertEquals(marker, SessionStoreSupport.trimMessagesAtTurnBoundary(followUp).first())
+        val postUser = StoredSessionMessage("user", "continue")
+        val postAssistant = StoredSessionMessage("assistant", "ok")
+        val followUp = history + marker + postUser + postAssistant
+        val trimmedFollowUp = SessionStoreSupport.trimMessagesAtTurnBoundary(followUp)
+        assertEquals(history.takeLast(2) + listOf(marker, postUser, postAssistant), trimmedFollowUp)
+        val followUpReplay = OnDeviceAgentHelpers.rehydrateConversation(trimmedFollowUp).messages
+        assertEquals(5, followUpReplay.size)
+        val followUpSummary = followUpReplay.first() as PhoneDirectWireClient.AgentMessage.User
+        assertEquals(compacted.summary, followUpSummary.checkpointSummary)
+        val followUpAssistant = followUpReplay[1] as PhoneDirectWireClient.AgentMessage.Assistant
+        assertEquals("gemini-82", followUpAssistant.toolCalls.single().thoughtSignature)
+        assertEquals("claude-82", followUpAssistant.thinkingBlocks.single().signature)
+        assertEquals("last", (followUpReplay[2] as PhoneDirectWireClient.AgentMessage.ToolResult).content)
+        assertEquals("continue", (followUpReplay[3] as PhoneDirectWireClient.AgentMessage.User).content)
+        assertEquals("ok", (followUpReplay[4] as PhoneDirectWireClient.AgentMessage.Assistant).content)
     }
 
     @Test

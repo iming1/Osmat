@@ -44,6 +44,7 @@ const inFlight = new Set<string>();
 const capabilityByScope = new Map<string, ComposerSyncStatus>();
 const capabilityListeners = new Set<() => void>();
 let capabilityResetGen = 0;
+let scopeGen = 0;
 
 function notifyCapabilityListeners() {
   for (const listener of capabilityListeners) listener();
@@ -97,6 +98,10 @@ export function setRemotePreferenceScope(scope?: RemotePreferenceScope | string)
   const explicitChanged = nextExplicit !== activeExplicitAccount;
   activeScopeKey = nextScopeKey;
   activeExplicitAccount = nextExplicit;
+  if (scopeKeyChanged) {
+    scopeGen += 1;
+    inFlight.clear();
+  }
   if (scopeKeyChanged || explicitChanged) notifyScopeListeners();
   if (scopeKeyChanged) notifyCapabilityListeners();
   return activeScopeKey;
@@ -146,6 +151,7 @@ export function resetRemotePreferenceStateForTest() {
   const scopeChanged = activeScopeKey !== 'default' || activeExplicitAccount !== false;
   const capabilityChanged = activeScopeKey !== 'default' || capabilityByScope.size > 0;
   capabilityResetGen += 1;
+  scopeGen += 1;
   activeScopeKey = 'default';
   activeExplicitAccount = false;
   inFlight.clear();
@@ -370,6 +376,7 @@ export async function syncSessionChoice(
   const lockKey = `${scopeKey}::${entryId}`;
   if (session.composer === undefined) {
     setRemoteComposerCapability(scopeKey, 'unsupported');
+    clearPendingStore(scopeKey);
     return;
   }
   if (session.composer === null) {
@@ -383,13 +390,19 @@ export async function syncSessionChoice(
   const sentPatch: Patch = { ...initialEntry.patch };
   const sentTokens: FieldTokens = { ...initialEntry.tokens };
   const resetGen = capabilityResetGen;
+  const capturedScopeGen = scopeGen;
+  const isStaleSync = () => (
+    resetGen !== capabilityResetGen
+    || scopeKey !== activeScopeKey
+    || capturedScopeGen !== scopeGen
+  );
   inFlight.add(lockKey);
   try {
     const path = `/sessions/${encodeURIComponent(session.runnerId)}/${encodeURIComponent(session.hubSessionId)}/composer`;
     const result = await requestRemoteV3Json<{ composer: SharedComposer }>(
       path, sentPatch, undefined, undefined, AbortSignal.timeout(12_000),
     );
-    if (resetGen !== capabilityResetGen) return;
+    if (isStaleSync()) return;
     const shared = parseSharedComposer(result.composer);
     if (!shared) throw new Error('invalid_composer');
     setRemoteComposerCapability(scopeKey, 'supported');
@@ -423,7 +436,7 @@ export async function syncSessionChoice(
     const base = shared.revision < (cached.revision ?? 0) ? cached : { ...cached, ...shared };
     writeLocalJson(storageKey, remainingPatch ? { ...base, ...remainingPatch } : base);
   } catch (error) {
-    if (resetGen !== capabilityResetGen) return;
+    if (isStaleSync()) return;
     if (isUnsupportedComposerGatewayError(error)) {
       setRemoteComposerCapability(scopeKey, 'unsupported');
       clearPendingStore(scopeKey);
@@ -432,11 +445,11 @@ export async function syncSessionChoice(
     onFailure?.();
     return;
   } finally {
-    if (resetGen === capabilityResetGen) {
+    if (resetGen === capabilityResetGen && capturedScopeGen === scopeGen) {
       inFlight.delete(lockKey);
     }
   }
-  if (resetGen !== capabilityResetGen) return;
+  if (isStaleSync()) return;
   if (readPendingStore(scopeKey).entries[entryId]) {
     await syncSessionChoice(session, onFailure, scopeKey);
   }
