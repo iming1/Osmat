@@ -419,6 +419,20 @@ describe('Deferred optional plugin runtime cold-boot deep links', () => {
     ).toBe(false);
     expect(
       isOptionalPluginRuntimePending({
+        connectionMode: 'server-hub',
+        magpiePlugin: { configLoaded: false, lifecycle: { installed: false } },
+        dovetPlugin: { configLoaded: true },
+      }),
+    ).toBe(false);
+    expect(
+      isOptionalPluginRuntimePending({
+        connectionMode: 'server-hub',
+        magpiePlugin: { configLoaded: false, installed: false },
+        dovetPlugin: { configLoaded: true },
+      }),
+    ).toBe(false);
+    expect(
+      isOptionalPluginRuntimePending({
         connectionMode: 'platform-gateway',
         magpiePlugin: { configLoaded: false },
         dovetPlugin: { configLoaded: false },
@@ -570,15 +584,20 @@ describe('Deferred optional plugin runtime cold-boot deep links', () => {
       );
       const uninstalledMagpie = makeMagpieStore(
         { enabled: false },
-        { configLoaded: true, lifecycle: { installed: false, enabled: false, source: 'none', configPath: '', hasLegacyConfig: false } },
+        { configLoaded: false, lifecycle: { installed: false, enabled: false, source: 'none', configPath: '', hasLegacyConfig: false } },
       );
+      const uninstalledAvail = resolveOptionalPluginAvailability({
+        connectionMode: 'server-hub',
+        magpiePlugin: uninstalledMagpie,
+        dovetPlugin: liveDovet,
+      });
       env.renderWithHarness(() =>
         SettingsPluginsPanel({
           store,
           magpiePlugin: uninstalledMagpie,
           dovetPlugin: liveDovet,
-          magpieAvailable: false,
-          dovetAvailable: true,
+          magpieAvailable: uninstalledAvail.magpieAvailable,
+          dovetAvailable: uninstalledAvail.dovetAvailable,
           settingsOpen: true,
           initialSubView: 'magpie',
           initialSubViewSeq: 2,
@@ -589,8 +608,8 @@ describe('Deferred optional plugin runtime cold-boot deep links', () => {
           store,
           magpiePlugin: uninstalledMagpie,
           dovetPlugin: liveDovet,
-          magpieAvailable: false,
-          dovetAvailable: true,
+          magpieAvailable: uninstalledAvail.magpieAvailable,
+          dovetAvailable: uninstalledAvail.dovetAvailable,
           settingsOpen: true,
           initialSubView: 'magpie',
           initialSubViewSeq: 2,
@@ -736,6 +755,19 @@ describe('Deferred optional plugin runtime cold-boot deep links', () => {
       const nav5 = { category: 'usage' as const, subView: 'magpie', seq: 5 };
       renderPage({ connectionMode: 'browser-local', externalNavTarget: nav5 });
       tree = renderPage({ connectionMode: 'browser-local', externalNavTarget: nav5 });
+      expect(getUsageSubView(tree)).toBe('root');
+
+      // 6. Cold boot usage/magpie resolves as uninstalled (configLoaded: false + lifecycle.installed: false) -> resets to root
+      const uninstalledMagpie = makeMagpieStore(
+        { enabled: false },
+        { configLoaded: false, lifecycle: { installed: false, enabled: false, source: 'none', configPath: '', hasLegacyConfig: false } },
+      );
+      const nav6 = { category: 'usage' as const, subView: 'magpie', seq: 6 };
+      renderPage({ externalNavTarget: nav6 });
+      tree = renderPage({ externalNavTarget: nav6 });
+      expect(getUsageSubView(tree)).toBe('magpie');
+      renderPage({ magpiePlugin: uninstalledMagpie, dovetPlugin: liveDovet, externalNavTarget: nav6 });
+      tree = renderPage({ magpiePlugin: uninstalledMagpie, dovetPlugin: liveDovet, externalNavTarget: nav6 });
       expect(getUsageSubView(tree)).toBe('root');
     } finally {
       env.cleanup();

@@ -40,13 +40,24 @@ export function isOptionalPluginHostSupported(connectionMode: string): boolean {
   return connectionMode !== 'platform-gateway' && connectionMode !== 'browser-local';
 }
 
+function isSinglePluginRuntimePending(
+  plugin: PluginAvailabilityState | null | undefined,
+): boolean {
+  if (!plugin) return false;
+  if (plugin.installed === false || plugin.lifecycle?.installed === false) return false;
+  return plugin.configLoaded === false;
+}
+
 export function isOptionalPluginRuntimePending({
   connectionMode,
   magpiePlugin,
   dovetPlugin,
 }: OptionalPluginAvailabilityInput): boolean {
   if (!isOptionalPluginHostSupported(connectionMode)) return false;
-  return magpiePlugin?.configLoaded === false || dovetPlugin?.configLoaded === false;
+  return (
+    isSinglePluginRuntimePending(magpiePlugin) ||
+    isSinglePluginRuntimePending(dovetPlugin)
+  );
 }
 
 export function isSettingsPluginTrigger(settingsOpen: boolean, settingsCategory?: string | null): boolean {
