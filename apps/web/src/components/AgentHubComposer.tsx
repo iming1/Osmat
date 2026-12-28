@@ -17,27 +17,19 @@ import {
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type Dispatch,
-  type MutableRefObject,
-  type SetStateAction,
 } from 'react';
 import { MESSAGES } from '../i18n/messages';
 import { expandSlashCommandPrompt } from '@osmat/harness';
-import { MAX_REMOTE_ATTACHMENT_BYTES, type SlashCommandDocument } from '@osmat/protocol';
+import { MAX_REMOTE_ATTACHMENT_BYTES } from '@osmat/protocol';
 import { runningSendIntent } from '../lib/sendIntent';
-import type { RunningSendMode } from '../state/uiPreferences';
-import type { RemoteDraft } from '../state/useRemotePromptQueue';
-import type { RemoteContextUsage } from '@xiaoran7/agenthub-remote-core/fold';
 import { RemoteContextButton } from './RemoteContextButton';
 import { useRemoteComposerPreferences } from '../state/useRemoteComposerPreferences';
-import type { RemoteSessionInfo } from '../lib/agenthubRemoteClient';
 import { isRasterImageAttachment } from '@xiaoran7/agenthub-remote-core/fold';
 import {
   buildRemoteReservedSlashCommandIds,
   isCodexGoalCommand,
-  type NativeSlashCommand,
 } from '../lib/agentSlashCommands';
-import { resolveRemoteAgentModelOptions, type RemoteAgentModelChoice } from '../lib/agenthubWorkspaceFormat';
+import { resolveRemoteAgentModelOptions } from '../lib/agenthubWorkspaceFormat';
 import { triggerTactileFeedback } from '../utils/interactionPhysics';
 import { useComboboxAria } from '../utils/useAccessibleOverlay';
 import { useImeCompositionGuard } from '../utils/useImeCompositionGuard';
@@ -67,8 +59,14 @@ import {
 } from '../lib/composerSubmitPreflight';
 import { ComposerFoldedPill } from './ComposerAuxiliaryBars';
 import { ComposerInput, ComposerPermissionButton, ComposerPromptSuggestion, ComposerToolbar, useComposerVoice } from './ComposerToolbar';
+import { useComposerPromptControl } from './ComposerPromptToolbarControl';
 import { resolveVisibleComposerPromptSuggestion } from '../lib/promptSuggestion';
-import { AgentHubComposerPopover, RemoteModelControl } from './ComposerRemoteControls';
+import {
+  AgentHubComposerPopover,
+  RemoteModelControl,
+  type AgentHubComposerProps,
+  type AgentHubComposerSubmitPayload,
+} from './ComposerRemoteControls';
 import {
   applyAutocompleteSelectionWithCursor,
   ComposerSlashAndFileMenu,
@@ -93,73 +91,14 @@ export {
   type RemoteAttachmentPayload,
   type RemoteAttachmentSizeStatus,
 };
-
-export type AgentHubComposerSubmitPayload = RemoteDraft;
-
-export interface AgentHubComposerProps {
-  session: RemoteSessionInfo;
-  runnerLabel: string;
-  contextUsage?: RemoteContextUsage | null;
-  modelOptions?: ReadonlyArray<RemoteAgentModelChoice>;
-  codexGoal?: boolean;
-  nativeCommands?: ReadonlyArray<NativeSlashCommand>;
-  customCommands?: ReadonlyArray<SlashCommandDocument>;
-  isMobile: boolean;
-  isEn: boolean;
-  stageVisible?: boolean;
-  isControlled?: boolean;
-  isRemoteRunning: boolean;
-  turnTransition?: 'starting' | 'stopping';
-  cmdBusy: boolean;
-  controlPending?: boolean;
-  browserOnline: boolean;
-  desktopOccupied?: boolean;
-  canDeliverNow?: boolean;
-  canEnqueuePrompt?: boolean;
-  writeBlockedReason?: string;
-  canSteer?: boolean;
-  runningSend?: RunningSendMode;
-  queueLength?: number;
-  sendingQueued?: boolean;
-  queueMutating?: boolean;
-  queuedState?: 'waiting' | 'sending' | 'failed';
-  queuedError?: string;
-  queueHeadPaused?: boolean;
-  retryDisabledReason?: string;
-  queueIndex?: number;
-  onQueueIndexChange?: (index: number) => void;
-  canSendGoalNow?: boolean;
-  promptDraft: string;
-  suggestedReplies?: boolean;
-  draftScopeKey?: string;
-  promptSuggestion?: string;
-  onDismissPromptSuggestion?: () => void;
-  queuedPrompt: string;
-  queuedAttachmentCount?: number;
-  attachments: RemoteAttachmentPayload[];
-  hasQuotes?: boolean;
-  setAttachments: Dispatch<SetStateAction<RemoteAttachmentPayload[]>>;
-  onPromptDraftChange: (next: string) => void;
-  onSubmitPrompt: (payload: AgentHubComposerSubmitPayload, queue?: boolean, wasSlashCommand?: boolean) => Promise<void>;
-  onToggleControl?: (takeControl: boolean) => void;
-  onInterrupt: () => void;
-  onRetryQueued?: () => void;
-  onFlushQueuedNow: () => void;
-  onEditQueued: () => void;
-  onCancelQueued: () => void;
-  onToast?: (message: string) => void;
-  isInputActiveRef?: MutableRefObject<() => boolean>;
-  folded?: boolean;
-  hasSharedDraftConflict?: boolean;
-  onExpandFolded?: () => void;
-}
+export type { AgentHubComposerProps, AgentHubComposerSubmitPayload };
 
 export { computeOpenSlashDraft };
 
 export const AgentHubComposer = memo(function AgentHubComposer({
   session,
   codexGoal,
-  nativeCommands, customCommands,
+  nativeCommands, customCommands, promptSnippets = [],
   runnerLabel,
   modelOptions = [],
   isMobile,
@@ -454,7 +393,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
     });
   };
 
-  const submit = (alternate = false) => {
+  const submit = (alternate = false, overridePromptText?: string) => {
     if (voice.active || submitting.current || queueMutating || turnTransition) return;
     const queueIntent = runningSendIntent(runningSend, alternate) === 'queue';
     const canDirectNow = canDeliverNow || (canSendGoalNow && isGoalDraft) || (allowSteer && !queueIntent);
@@ -467,11 +406,14 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       );
       return;
     }
-    const text = promptDraft.trim();
+    const text = (overridePromptText ?? promptDraft).trim();
     if (!text && attachments.length === 0 && !hasQuotes) return;
-    const wasSlashCommand = text.startsWith('/');
+    if (overridePromptText === undefined && promptControl.tryInterceptSlashVariables(text, customCommands ?? [], reservedSlashCommandIds, alternate)) {
+      return;
+    }
+    const wasSlashCommand = overridePromptText !== undefined || text.startsWith('/');
     const prompt = text
-      ? expandSlashCommandPrompt(text, customCommands ?? [], reservedSlashCommandIds).text
+      ? (overridePromptText !== undefined ? text : expandSlashCommandPrompt(text, customCommands ?? [], reservedSlashCommandIds).text)
       : (hasQuotes ? '' : (isEn ? 'Inspect the attached file(s).' : '请查看附件内容。'));
     if ((isGoalDraft || (codexGoal && isCodexGoalCommand(prompt))) && (attachments.length > 0 || hasQuotes)) {
       onToast?.(
@@ -514,6 +456,25 @@ export const AgentHubComposer = memo(function AgentHubComposer({
       : onSubmitPrompt(submitPayload, queueIntent)
     ).finally(() => { submitting.current = false; });
   };
+
+  const promptControl = useComposerPromptControl({
+    snippets: promptSnippets,
+    activeAgentId: session.agent,
+    isEn,
+    imeGuard,
+    textareaRef,
+    getCurrentText: () => promptDraftRef.current,
+    onChangeText: (nextText, nextCursor) => {
+      promptDraftRef.current = nextText;
+      setSlashIndex(0);
+      onPromptDraftChange(nextText);
+      setCursorIndex(nextCursor);
+    },
+    onSendFilledText: (expandedText, alternateSend) => submit(alternateSend, expandedText),
+    onWillOpenPicker: () => setOpenPopover(null),
+    scopeKey: sessionScopeKey,
+    disabled: !stageVisible,
+  });
 
   const handleFormSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -743,7 +704,7 @@ export const AgentHubComposer = memo(function AgentHubComposer({
           />
         </ComposerInput>
 
-        <ComposerToolbar voice={voice} canSend={canSend && !writeBlocked && !turnTransition} sendDisabled={queueMutating}
+        <ComposerToolbar voice={voice} promptPicker={promptControl.toolbarConfig} canSend={canSend && !writeBlocked && !turnTransition} sendDisabled={queueMutating}
           sendLabel={writeBlocked && writeBlockedReason ? writeBlockedReason : willSendNow ? (allowSteer ? copy.sendSteer : copy.sendBtn) : copy.addToQueue}
           onStop={canInterruptTurn ? onInterrupt : undefined}
           stopDisabled={turnTransition === 'stopping' || (cmdBusy && turnTransition !== 'starting')}
