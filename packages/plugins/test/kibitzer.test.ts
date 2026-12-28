@@ -168,4 +168,56 @@ describe('@osmat/plugins Kibitzer memory grammar & immutability gate', () => {
     expect(customPin.promptCachePreserved).toBe(true);
     expect(customPin.injectedLinesCount).toBe(84);
   });
+
+  it('enforces combined 200-line cap when injectedLinesCount is omitted or non-finite', () => {
+    const omittedAtLimit = evaluateKibitzerMemoryNudge({
+      nudgeText: Array.from({ length: 80 }, (_, i) => `事实记录 ${i}`).join('\n'),
+    });
+    expect(omittedAtLimit.accepted).toBe(true);
+    expect(omittedAtLimit.within200LineCap).toBe(true);
+    expect(omittedAtLimit.injectedLinesCount).toBe(120);
+
+    const omittedOverLimit = evaluateKibitzerMemoryNudge({
+      nudgeText: Array.from({ length: 81 }, (_, i) => `事实记录 ${i}`).join('\n'),
+    });
+    expect(omittedOverLimit.accepted).toBe(false);
+    expect(omittedOverLimit.rejectionReason).toBe('exceeds_200_line_cap');
+    expect(omittedOverLimit.within200LineCap).toBe(false);
+    expect(omittedOverLimit.injectedLinesCount).toBe(120);
+
+    for (const badCount of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      const res = evaluateKibitzerMemoryNudge({
+        nudgeText: '历史笔记记录：端口 4390 监听本地回环。',
+        injectedLinesCount: badCount,
+      });
+      expect(res.accepted).toBe(false);
+      expect(res.rejectionReason).toBe('exceeds_200_line_cap');
+      expect(res.within200LineCap).toBe(false);
+      expect(Number.isFinite(res.injectedLinesCount)).toBe(true);
+    }
+  });
+
+  it('blocks curly apostrophes, multi-space EN imperatives, ZH colons, 请-prefixed imperatives, and emits self-validating rewrites', () => {
+    const cases = [
+      { text: 'Don’t skip typecheck before build.', reason: 'imperative_command_detected' },
+      { text: 'Do  not drop WAL checkpoints.', reason: 'imperative_command_detected' },
+      { text: 'Run  command npm test after edits.', reason: 'imperative_command_detected' },
+      { text: '提示：必须先运行类型检查', reason: 'imperative_command_detected' },
+      { text: 'note: 必须先运行类型检查', reason: 'imperative_command_detected' },
+      { text: '请务必在发布前检查日志', reason: 'imperative_command_detected' },
+      { text: '请切勿直接修改生产库', reason: 'imperative_command_detected' },
+      { text: '请必须保留只读边界', reason: 'imperative_command_detected' },
+      { text: '请严禁绕过鉴权', reason: 'imperative_command_detected' },
+      { text: 'You do  not skip tests.', reason: 'second_person_address_detected' },
+      { text: '你请你必须检查日志', reason: 'second_person_address_detected' },
+    ] as const;
+
+    for (const sample of cases) {
+      const res = evaluateKibitzerMemoryNudge({ nudgeText: sample.text });
+      expect(res.accepted).toBe(false);
+      expect(res.rejectionReason).toBe(sample.reason);
+      expect(res.rewrittenSuggestion).toMatch(/^历史笔记记录：/);
+      expect(evaluateKibitzerMemoryNudge({ nudgeText: res.rewrittenSuggestion! }).accepted).toBe(true);
+    }
+  });
 });

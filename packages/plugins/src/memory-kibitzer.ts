@@ -6,8 +6,8 @@ export const MAX_KIBITZER_MEMORY_LINES = 200;
 
 const SECOND_PERSON_EN_RE = /\b(you(?:['’](?:re|ve|ll|d))?|your|yours|yourself)\b/i;
 const SECOND_PERSON_ZH_RE = /(请你|你必须|你需要|你的|你要|你应该|你可以|你不能|你别|你最好)/;
-const IMPERATIVE_EN_RE = /\b(must|always|never|do not|don't|execute|run command)\b/i;
-const IMPERATIVE_ZH_RE = /(?:^|[\n\r]|[,，;；。!！]\s*|^[-*•\d.)\s]+)(必须|严禁|禁止|立即执行|务必|切勿)/m;
+const IMPERATIVE_EN_RE = /\b(must|always|never|do\s+not|don['’]t|execute|run\s+command)\b/i;
+const IMPERATIVE_ZH_RE = /(?:^|[\n\r]|[,，:：;；。!！]\s*|^[-*•\d.)\s]+)(请?(?:必须|严禁|禁止|立即执行|务必|切勿))/m;
 
 export interface EvaluateKibitzerMemoryNudgeParams {
   nudgeText: string;
@@ -16,36 +16,63 @@ export interface EvaluateKibitzerMemoryNudgeParams {
   mutatesHumanRule?: boolean;
 }
 
-const IMPERATIVE_ZH_MUST_RE = /(^|[\n\r]|[,，;；。!！]\s*|^[-*•\d.)\s]+)(?:必须|务必)\s*/gm;
-const IMPERATIVE_ZH_FORBID_RE = /(^|[\n\r]|[,，;；。!！]\s*|^[-*•\d.)\s]+)(?:严禁|禁止|切勿)\s*/gm;
-const IMPERATIVE_ZH_EXEC_RE = /(^|[\n\r]|[,，;；。!！]\s*|^[-*•\d.)\s]+)立即执行\s*/gm;
+const IMPERATIVE_ZH_MUST_RE = /(^|[\n\r]|[,，:：;；。!！]\s*|^[-*•\d.)\s]+)请?(?:必须|务必)\s*/gm;
+const IMPERATIVE_ZH_FORBID_RE = /(^|[\n\r]|[,，:：;；。!！]\s*|^[-*•\d.)\s]+)请?(?:严禁|禁止|切勿)\s*/gm;
+const IMPERATIVE_ZH_EXEC_RE = /(^|[\n\r]|[,，:：;；。!！]\s*|^[-*•\d.)\s]+)请?立即执行\s*/gm;
 const PUNCTUATION_ONLY_RE = /^[\s,，:：;；。!！.?\-_*•]+$/;
+const FALLBACK_DECLARATIVE_BODY = '过往会话观察到的客观工程事实。';
+const MAX_REWRITE_PASSES = 3;
 
-function rewriteToDeclarativeNote(rawText: string): string {
-  const cleaned = rawText
-    .trim()
-    .replace(/请你|你必须|你需要|你要|你应该|你可以|你最好/g, '')
-    .replace(/你不能|你别/g, '既定边界避免')
-    .replace(/你的/g, '当前工作区的')
-    .replace(IMPERATIVE_ZH_MUST_RE, '$1过往实践通常')
-    .replace(IMPERATIVE_ZH_FORBID_RE, '$1既定边界避免')
-    .replace(IMPERATIVE_ZH_EXEC_RE, '$1过往排障曾调用')
-    .replace(/\bdo not\b|\bdon't\b|\bnever\b/gi, 'historically avoided')
-    .replace(/\bmust\b|\balways\b/gi, 'historically observed to')
-    .replace(/\brun command\b|\bexecute\b/gi, 'invoked')
-    .replace(/\byou['’]re\b/gi, 'prior sessions are')
-    .replace(/\byou['’]ve\b/gi, 'prior sessions have')
-    .replace(/\byou['’]ll\b/gi, 'prior sessions will')
-    .replace(/\byou['’]d\b/gi, 'prior sessions would')
-    .replace(/\byourself\b/gi, 'the workspace')
-    .replace(/\byours\b/gi, 'the workspace')
-    .replace(/\byour\b/gi, 'the workspace')
-    .replace(/\byou\b/gi, 'prior sessions')
+function normalizeRewriteText(text: string): string {
+  return text
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/^[,，:：;；。!！\s]+/, '')
     .trim();
+}
 
-  const body = cleaned && !PUNCTUATION_ONLY_RE.test(cleaned) ? cleaned : '过往会话观察到的客观工程事实。';
+function hasDisallowedTone(text: string): boolean {
+  return (
+    SECOND_PERSON_EN_RE.test(text) ||
+    SECOND_PERSON_ZH_RE.test(text) ||
+    IMPERATIVE_EN_RE.test(text) ||
+    IMPERATIVE_ZH_RE.test(text)
+  );
+}
+
+function rewriteToDeclarativeNote(rawText: string): string {
+  let cleaned = normalizeRewriteText(rawText);
+
+  for (let pass = 0; pass < MAX_REWRITE_PASSES; pass += 1) {
+    const next = normalizeRewriteText(
+      cleaned
+        .replace(/请你|你必须|你需要|你要|你应该|你可以|你最好/g, '')
+        .replace(/你不能|你别/g, '既定边界避免')
+        .replace(/你的/g, '当前工作区的')
+        .replace(IMPERATIVE_ZH_MUST_RE, '$1过往实践通常')
+        .replace(IMPERATIVE_ZH_FORBID_RE, '$1既定边界避免')
+        .replace(IMPERATIVE_ZH_EXEC_RE, '$1过往排障曾调用')
+        .replace(/\bdo\s+not\b|\bdon['’]t\b|\bnever\b/gi, 'historically avoided')
+        .replace(/\bmust\b|\balways\b/gi, 'historically observed to')
+        .replace(/\brun\s+command\b|\bexecute\b/gi, 'invoked')
+        .replace(/\byou['’]re\b/gi, 'prior sessions are')
+        .replace(/\byou['’]ve\b/gi, 'prior sessions have')
+        .replace(/\byou['’]ll\b/gi, 'prior sessions will')
+        .replace(/\byou['’]d\b/gi, 'prior sessions would')
+        .replace(/\byourself\b/gi, 'the workspace')
+        .replace(/\byours\b/gi, 'the workspace')
+        .replace(/\byour\b/gi, 'the workspace')
+        .replace(/\byou\b/gi, 'prior sessions'),
+    );
+    if (next === cleaned) {
+      break;
+    }
+    cleaned = next;
+  }
+
+  const body =
+    cleaned && !PUNCTUATION_ONLY_RE.test(cleaned) && !hasDisallowedTone(cleaned)
+      ? cleaned
+      : FALLBACK_DECLARATIVE_BODY;
   return body.startsWith('历史笔记记录：') ? body : `历史笔记记录：${body}`;
 }
 
@@ -67,13 +94,16 @@ export function evaluateKibitzerMemoryNudge(params: {
   const pinnedCommitSha = params.pinnedCommitSha?.trim() || DEFAULT_PINNED_MEMORY_COMMIT;
   const trimmedNudge = (params.nudgeText ?? '').trim();
   const nudgeOwnLines = trimmedNudge ? trimmedNudge.split(/\r?\n/).length : 0;
-  const hasExplicitInjectedLines = params.injectedLinesCount !== undefined && Number.isFinite(params.injectedLinesCount);
-  const injectedLinesCount = hasExplicitInjectedLines
-    ? Math.max(0, Math.trunc(params.injectedLinesCount!))
-    : Math.max(DEFAULT_INJECTED_MEMORY_LINES, nudgeOwnLines);
-  const within200LineCap = hasExplicitInjectedLines
-    ? injectedLinesCount + nudgeOwnLines <= MAX_KIBITZER_MEMORY_LINES
-    : injectedLinesCount <= MAX_KIBITZER_MEMORY_LINES && nudgeOwnLines <= MAX_KIBITZER_MEMORY_LINES;
+  const hasInvalidInjectedLines =
+    params.injectedLinesCount !== undefined && !Number.isFinite(params.injectedLinesCount);
+  const injectedLinesCount =
+    params.injectedLinesCount === undefined
+      ? DEFAULT_INJECTED_MEMORY_LINES
+      : hasInvalidInjectedLines
+        ? MAX_KIBITZER_MEMORY_LINES + 1
+        : Math.max(0, Math.trunc(params.injectedLinesCount));
+  const within200LineCap =
+    !hasInvalidInjectedLines && injectedLinesCount + nudgeOwnLines <= MAX_KIBITZER_MEMORY_LINES;
 
   if (params.mutatesHumanRule === true) {
     return {
