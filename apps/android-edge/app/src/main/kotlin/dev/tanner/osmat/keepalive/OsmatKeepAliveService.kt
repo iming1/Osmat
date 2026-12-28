@@ -28,7 +28,6 @@ import dev.tanner.osmat.agenthub.NativeAgentHubStreamPolicy
 import dev.tanner.osmat.agenthub.NetworkCapabilitySnapshot
 import dev.tanner.osmat.privilege.EmbeddedTermuxBootstrap
 import java.security.SecureRandom
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Isolated special-use ForegroundService hosting the `127.0.0.1` [LoopbackControlServer],
@@ -53,8 +52,16 @@ class OsmatKeepAliveService : Service() {
     private var activeNetwork: Network? = null
     private var networkWasLost: Boolean = false
     private var lastNetworkCapabilities: NetworkCapabilitySnapshot? = null
-    private val wakeLockMutex = Any()
-    private val activeRunCount = AtomicInteger(0)
+    private val wakeLockCoordinator = TaskWakeLockCoordinator(
+        maxTimeoutMs = MAX_WAKE_LOCK_TIMEOUT_MS,
+        onAcquireUnderlying = { clamped ->
+            taskWakeLock?.acquire(clamped)
+        },
+        onReleaseUnderlying = {
+            val wl = taskWakeLock ?: return@TaskWakeLockCoordinator
+            if (wl.isHeld) wl.release()
+        },
+    )
 
     val loopbackToken: String = generateLoopbackToken()
 
@@ -82,7 +89,7 @@ class OsmatKeepAliveService : Service() {
             streamHub = sharedStreamHub,
             authToken = loopbackToken,
             onRunWakeAcquire = { acquireBoundedTaskWakeLock() },
-            onRunWakeRelease = { releaseTaskWakeLock() },
+            onRunWakeRelease = { leaseToken -> releaseTaskWakeLock(leaseToken) },
             onInlineApprovalNeeded = { approvalId, summary, sessionId, runId ->
                 postInlineApprovalNotification(approvalId, summary, sessionId, runId)
             },
@@ -340,39 +347,14 @@ class OsmatKeepAliveService : Service() {
         super.onDestroy()
     }
 
-    fun acquireBoundedTaskWakeLock(timeoutMs: Long = MAX_WAKE_LOCK_TIMEOUT_MS) {
-        val clamped = timeoutMs.coerceIn(1_000L, MAX_WAKE_LOCK_TIMEOUT_MS)
-        activeRunCount.incrementAndGet()
-        synchronized(wakeLockMutex) {
-            runCatching {
-                val wl = taskWakeLock ?: return
-                wl.acquire(clamped)
-            }
-        }
-    }
+    fun acquireBoundedTaskWakeLock(timeoutMs: Long = MAX_WAKE_LOCK_TIMEOUT_MS): Long =
+        wakeLockCoordinator.acquire(timeoutMs)
 
-    fun releaseTaskWakeLock() {
-        val remaining = activeRunCount.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
-        if (remaining == 0) {
-            synchronized(wakeLockMutex) {
-                if (activeRunCount.get() == 0) {
-                    runCatching {
-                        val wl = taskWakeLock ?: return
-                        if (wl.isHeld) wl.release()
-                    }
-                }
-            }
-        }
-    }
+    fun releaseTaskWakeLock(leaseToken: Long): Boolean =
+        wakeLockCoordinator.release(leaseToken)
 
     private fun forceReleaseAllTaskWakeLocks() {
-        activeRunCount.set(0)
-        synchronized(wakeLockMutex) {
-            runCatching {
-                val wl = taskWakeLock ?: return
-                if (wl.isHeld) wl.release()
-            }
-        }
+        wakeLockCoordinator.forceReleaseAll()
     }
 
     fun postInlineApprovalNotification(

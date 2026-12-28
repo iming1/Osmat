@@ -322,6 +322,28 @@ class FloatingFileChooserCoordinatorTest {
     }
 
     @Test
+    fun `external link handoff rejects loopback hosts and ephemeral token urls`() {
+        assertFalse(
+            OverlayExternalLinkHandoff.isAllowedExternalUrl(
+                "http://127.0.0.1:43912/index.html?osmat_token=secret-token",
+                "http",
+                "127.0.0.1",
+            ),
+        )
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://localhost:4391/", "http", "localhost"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://app.localhost/", "http", "app.localhost"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://127.0.0.2/", "http", "127.0.0.2"))
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://127.example.com/", "https", "127.example.com"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://LOCALHOST.:4391/", "https", "LOCALHOST."))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://  localhost. :4391/", "http", "  localhost. "))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://[::1]:4391/", "http", "[::1]"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://[::1]:4391/", "http", "::1"))
+        assertFalse(OverlayExternalLinkHandoff.isAllowedExternalUrl("http://0.0.0.0:4391/", "http", "0.0.0.0"))
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("https://example.com/docs", "https", "example.com"))
+        assertTrue(OverlayExternalLinkHandoff.isAllowedExternalUrl("mailto:tanner@example.com", "mailto", null))
+    }
+
+    @Test
     fun `external link handoff collapses overlay before launch on main and background threads`() {
         val mainEvents = mutableListOf<String>()
         val mainOk = OverlayExternalLinkHandoff.dispatchOnUiThread(

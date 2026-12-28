@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal object OverlayExternalLinkHandoff {
     private val ALLOWED_SCHEMES = setOf("https", "http", "mailto")
+    private val BLOCKED_LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "[::1]", "::1", "0.0.0.0")
     internal const val EXTERNAL_INTENT_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK
 
     internal enum class DispatchResult {
@@ -24,10 +26,16 @@ internal object OverlayExternalLinkHandoff {
     }
 
     internal fun isAllowedExternalUrl(url: String, scheme: String?, host: String?): Boolean {
-        val normalized = scheme?.lowercase() ?: return false
+        val normalized = scheme?.lowercase(Locale.US) ?: return false
         if (normalized !in ALLOWED_SCHEMES) return false
         if (url.any { it.isISOControl() }) return false
-        if (normalized != "mailto" && host.isNullOrBlank()) return false
+        if (normalized != "mailto") {
+            val normalizedHost = host?.trim()?.lowercase(Locale.US)?.trimEnd('.').orEmpty()
+            if (normalizedHost.isEmpty() || normalizedHost in BLOCKED_LOOPBACK_HOSTS ||
+                normalizedHost.endsWith(".localhost") || normalizedHost.startsWith("127.") &&
+                normalizedHost.all { it.isDigit() || it == '.' }
+            ) return false
+        }
         return true
     }
 

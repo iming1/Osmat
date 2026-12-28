@@ -257,7 +257,11 @@ open class PhoneDirectWireClient(
                 }
                 conn.setFixedLengthStreamingMode(bodyBytes.size)
                 conn.outputStream.use { out -> out.write(bodyBytes); out.flush() }
-                val code = LoopbackHttpSupport.readResponseCodeSafely(conn)
+                if (isAttemptCancelled()) {
+                    closeConn()
+                    return cancelledOutcome(request.protocol)
+                }
+                val code = LoopbackHttpSupport.readResponseCodeSafely(conn, isAttemptCancelled)
                 if (code in 300..399) {
                     closeConn()
                     return errorOutcome(request.protocol, code, "HTTP $code: Redirect blocked for security; configure the final API endpoint directly.")

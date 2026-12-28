@@ -112,6 +112,8 @@ class AndroidRunRegistry(
         val sessionId: String,
         val startedAtIso: String,
         var acceptsSteer: Boolean,
+        val onWakeAcquire: (() -> Long)? = null,
+        val onWakeRelease: ((Long) -> Unit)? = null,
     ) {
         @Volatile var status: String = STATUS_RUNNING
         @Volatile var finished: Boolean = false
@@ -123,6 +125,8 @@ class AndroidRunRegistry(
         @Volatile var pendingApproval: PendingApproval? = null
         @Volatile var sessionEpoch: Long? = null
         @Volatile var promptSuggestion: Deferred<JsonObject?>? = null
+        var activeWakeLease: Long? = null
+        var wakeClosed: Boolean = false
         val cancelled = AtomicBoolean(false)
         val events = ArrayDeque<BufferedRunEvent>(64)
         var lastSeq: Long = 0L
@@ -238,6 +242,23 @@ class AndroidRunRegistry(
                 }
             }
 
+            val leaseToRelease = synchronized(lock) {
+                val stillPending = !entry.cancelled.get() &&
+                    !entry.finished &&
+                    entry.pendingApproval === pending &&
+                    !deferred.isCompleted
+                if (stillPending) {
+                    val lease = entry.activeWakeLease
+                    entry.activeWakeLease = null
+                    lease
+                } else {
+                    null
+                }
+            }
+            if (leaseToRelease != null) {
+                runCatching { entry.onWakeRelease?.invoke(leaseToRelease) }
+            }
+
             val decision = try {
                 deferred.await()
             } catch (e: CancellationException) {
@@ -278,8 +299,8 @@ class AndroidRunRegistry(
     fun startDetachedRun(
         runId: String,
         sessionId: String,
-        onWakeAcquire: (() -> Unit)? = null,
-        onWakeRelease: (() -> Unit)? = null,
+        onWakeAcquire: (() -> Long)? = null,
+        onWakeRelease: ((Long) -> Unit)? = null,
         resolveSessionEpoch: ((supersededSameSession: Boolean) -> Long)? = null,
         acceptsSteer: Boolean = true,
         block: suspend (RunHandle) -> Unit,
@@ -291,6 +312,8 @@ class AndroidRunRegistry(
             sessionId = cleanSessionId,
             startedAtIso = Instant.now().toString(),
             acceptsSteer = acceptsSteer,
+            onWakeAcquire = onWakeAcquire,
+            onWakeRelease = onWakeRelease,
         )
         val superseded = ArrayList<ActiveRunEntry>(2)
         val handle = RunHandle(entry)
@@ -313,7 +336,7 @@ class AndroidRunRegistry(
             val supersededSameSession = superseded.any { it.sessionId == cleanSessionId }
             entry.sessionEpoch = resolveSessionEpoch?.invoke(supersededSameSession)
             val createdJob = scope.launch(start = CoroutineStart.LAZY) {
-                onWakeAcquire?.invoke()
+                acquireRunWakeLock(entry)
                 try {
                     for (pj in priorJobs) {
                         if (entry.cancelled.get()) throw CancellationException("Run aborted.")
@@ -359,7 +382,7 @@ class AndroidRunRegistry(
                         )
                     }
                 } finally {
-                    onWakeRelease?.invoke()
+                    releaseRunWakeLock(entry)
                 }
             }
             entry.job = createdJob
@@ -516,6 +539,7 @@ class AndroidRunRegistry(
         if (target.isEmpty()) return ResolveApprovalResult(found = false)
         val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
         val cleanRunId = runId?.trim()?.takeIf { it.isNotEmpty() }
+        var matchedEntry: ActiveRunEntry? = null
         var matched: PendingApproval? = null
         var conflict: String? = null
         var conflictMessage: String? = null
@@ -540,6 +564,7 @@ class AndroidRunRegistry(
                     }
                     else -> {
                         val entry = scoped[0]
+                        matchedEntry = entry
                         matched = entry.pendingApproval
                         entry.pendingApproval = null
                         entry.status = STATUS_RUNNING
@@ -550,8 +575,10 @@ class AndroidRunRegistry(
         if (conflict != null) {
             return ResolveApprovalResult(found = false, conflict = conflict, message = conflictMessage)
         }
+        val entry = matchedEntry ?: return ResolveApprovalResult(found = false)
         val pending = matched ?: return ResolveApprovalResult(found = false)
         dismissApprovalNotification(pending.approvalId)
+        acquireRunWakeLock(entry)
         pending.deferred.complete(ApprovalDecision(approved = approved, allowInSession = allowInSession, reason = reason))
         return ResolveApprovalResult(
             found = true,
@@ -684,6 +711,38 @@ class AndroidRunRegistry(
     private fun notifySubscribersClosed(subscribers: List<RunSubscriber>) {
         for (sub in subscribers) {
             sub.onClose?.let { cb -> runCatching { cb.invoke() } }
+        }
+    }
+
+    private fun acquireRunWakeLock(entry: ActiveRunEntry) {
+        val acquire = entry.onWakeAcquire ?: return
+        if (synchronized(lock) { entry.wakeClosed || entry.finished || entry.cancelled.get() }) {
+            return
+        }
+        val newLease = runCatching { acquire.invoke() }.getOrNull() ?: return
+        val leaseToRelease = synchronized(lock) {
+            if (entry.wakeClosed || entry.finished || entry.cancelled.get()) {
+                newLease
+            } else {
+                val previous = entry.activeWakeLease
+                entry.activeWakeLease = newLease
+                previous
+            }
+        }
+        if (leaseToRelease != null) {
+            runCatching { entry.onWakeRelease?.invoke(leaseToRelease) }
+        }
+    }
+
+    private fun releaseRunWakeLock(entry: ActiveRunEntry) {
+        val leaseToRelease = synchronized(lock) {
+            entry.wakeClosed = true
+            val lease = entry.activeWakeLease
+            entry.activeWakeLease = null
+            lease
+        }
+        if (leaseToRelease != null) {
+            runCatching { entry.onWakeRelease?.invoke(leaseToRelease) }
         }
     }
 

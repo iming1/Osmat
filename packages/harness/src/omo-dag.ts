@@ -200,6 +200,11 @@ export function planFrontierDag(
     : profile.requiresMobileActuation && !profile.requiresRepoOrShell
       ? 'mobile-operator'
       : 'unspecified-low';
+  const exploreModel = hasLiveModels
+    ? resolveModelForDagCategory(exploreCategory, primaryModel, availableModels, endpointBase).id
+    : exploreCategory === 'multimodal-looker'
+      ? primaryModel.id
+      : fastWorkerModel;
 
   const nodes: DagNodeState[] = [
     {
@@ -208,7 +213,7 @@ export function planFrontierDag(
         ? 'explore: 多平台界面锚点与能力探测'
         : 'explore: 跨模块依赖图与边界扫描',
       category: exploreCategory,
-      assignedModel: fastWorkerModel,
+      assignedModel: exploreModel,
       dependsOn: [],
       status: 'ready',
       residency: 'resident'
