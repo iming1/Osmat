@@ -489,24 +489,24 @@ pub async fn osmat_file_link(
         allow_open,
         path,
         FileActionHandlers {
-            open_blocking: |open_path| open_file_blocking(&open_path),
-            choose_on_main: |choose_path| {
+            open_blocking: |open_path: String| open_file_blocking(&open_path),
+            choose_on_main: |choose_path: String| {
                 let win = window.clone();
                 async move {
                     run_on_main(&win, move |owner| choose_file_on_main(owner, &choose_path)).await
                 }
             },
-            save_prompt_on_main: |prompt_path| {
+            save_prompt_on_main: |prompt_path: PathBuf| {
                 let win = window.clone();
                 async move {
                     run_on_main(&win, move |owner| prompt_save_as(owner, &prompt_path)).await
                 }
             },
-            save_copy_blocking: |source, target, appended| {
+            save_copy_blocking: |source: PathBuf, target: PathBuf, appended| {
                 copy_saved_file(&source, &target, appended)
             },
-            copy_text_blocking: |read_path| read_copyable_text(&read_path),
-            reveal_blocking: |reveal_path| reveal_file_blocking(&reveal_path),
+            copy_text_blocking: |read_path: PathBuf| read_copyable_text(&read_path),
+            reveal_blocking: |reveal_path: String| reveal_file_blocking(&reveal_path),
         },
     )
     .await

@@ -77,6 +77,26 @@ describe('archivedSessionsStore — offline pending queue & mirror generation fe
     resetArchivedRemoteSessionCacheForTests();
   });
 
+  it('keeps the offline delta when the scoped pending write fails', async () => {
+    const scope = 'storage-failure';
+    const key = 'h:r1:pending';
+    disconnectArchiveSync();
+    writeArchivedRemoteSessionKeys(new Set([key]));
+    const original = localStorage.setItem.bind(localStorage);
+    localStorage.setItem = (name, value) => {
+      if (name === `${LEGACY_KEY}.${scope}.pending`) throw new Error('storage unavailable');
+      original(name, value);
+    };
+    const snapshot = { scope, revision: 2, keys: [] };
+    const runners = [{ id: 'r1' }];
+    const send = async () => ({ ...snapshot, revision: 3, keys: [key] });
+    await syncRemoteArchives(snapshot, runners, send);
+    expect(JSON.parse(localStorage.getItem(OFFLINE_PENDING_KEY) ?? '{}')[key]?.archived).toBe(true);
+    localStorage.setItem = original;
+    expect(await syncRemoteArchives(snapshot, runners, send)).toBe('synced');
+    expect(readArchivedRemoteSessionKeys().has(key)).toBe(true);
+  });
+
   it('persists offline archive and unarchive deltas after disconnectArchiveSync() and flushes on reconnect to revision > 0', async () => {
     const scope = 'acct-user-1';
     const origin = 'https://gw.example.com';

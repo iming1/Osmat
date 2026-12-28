@@ -391,7 +391,7 @@ function mergeOfflinePendingIntoScope(runners: readonly { id: string }[]): void 
     delete offline[key];
     offlineChanged = true;
   }
-  if (scopedChanged) writeLocalJson(pendingKey(), scoped);
+  if (scopedChanged && !writeLocalJson(pendingKey(), scoped).ok) return;
   if (offlineChanged) writeLocalJson(OFFLINE_PENDING_KEY, offline);
 }
 

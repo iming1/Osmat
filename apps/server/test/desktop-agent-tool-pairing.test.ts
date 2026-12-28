@@ -49,9 +49,11 @@ function parseSseFrames(raw: string): Array<{ event: string; data: Record<string
 
 describe('@osmat/server tool_start / tool_end pairing across Native HTTP SSE and ACP', () => {
   const activeServers: OsmatServerHandle[] = [];
+  const activeAcpServers: OsmatAcpServer[] = [];
   const tempDirs: string[] = [];
 
   afterEach(async () => {
+    while (activeAcpServers.length) await activeAcpServers.pop()!.dispose();
     while (activeServers.length > 0) await activeServers.pop()!.shutdown();
     while (tempDirs.length > 0) {
       await rm(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
@@ -319,6 +321,7 @@ describe('@osmat/server tool_start / tool_end pairing across Native HTTP SSE and
       dataDir,
       streamTurn: streamTurnOverride,
     });
+    activeAcpServers.push(acp);
     const [newLine] = await acp.handleRpcLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: wsDir, model: 'anthropic/claude-opus-4-6' } }));
     const sid = (JSON.parse(newLine!) as { result: { sessionId: string } }).result.sessionId;
     const lines = await acp.handleRpcLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: sid, prompt: 'Fix add in math.mjs' } }));
